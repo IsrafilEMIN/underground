@@ -62,6 +62,10 @@ ug_fact() {
   printf '%s\n' "$value"
 }
 
+ug_tailscale_ip() {
+  /sbin/ifconfig | awk '$1 == "inet" && $2 ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./ && !n++ { print $2 }'
+}
+
 ug_err() {
   local tool=$1
   shift

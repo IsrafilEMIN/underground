@@ -1,0 +1,11 @@
+diff --git a/host/agent/carly-omp b/host/agent/carly-omp
+--- a/host/agent/carly-omp
++++ b/host/agent/carly-omp
+@@ -21,7 +21,6 @@
+       shift 2
+       ;;
+     --tools)
+-      ((!have_tools)) || refuse 'repeated --tools'
+       (($# >= 2)) || refuse '--tools needs a list'
+       [[ $2 =~ ^[a-z_]+(,[a-z_]+)*$ ]] || refuse "refused tools list $2: expected names of a-z and _ joined by commas"
+       tools=$2 have_tools=1

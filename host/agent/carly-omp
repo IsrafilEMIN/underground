@@ -1,0 +1,50 @@
+#!/bin/bash
+set -eo pipefail
+
+root=@ROOT@
+code=$root/code
+
+refuse() {
+  printf 'carly-omp: %s\n' "$*" >&2
+  printf 'usage: carly-omp --system-prompt <text> [--tools <list>] [--continue]\n' >&2
+  exit 64
+}
+
+# Tern's owner shim runs this through sudo, so every flag past the allowlist would reach omp as the agent.
+prompt= have_prompt=0 tools= have_tools=0 cont=0
+while (($#)); do
+  case $1 in
+    --system-prompt)
+      ((!have_prompt)) || refuse 'repeated --system-prompt'
+      (($# >= 2)) || refuse '--system-prompt needs the prompt text'
+      prompt=$2 have_prompt=1
+      shift 2
+      ;;
+    --tools)
+      ((!have_tools)) || refuse 'repeated --tools'
+      (($# >= 2)) || refuse '--tools needs a list'
+      [[ $2 =~ ^[a-z_]+(,[a-z_]+)*$ ]] || refuse "refused tools list $2: expected names of a-z and _ joined by commas"
+      tools=$2 have_tools=1
+      shift 2
+      ;;
+    --continue)
+      ((!cont)) || refuse 'repeated --continue'
+      cont=1
+      shift
+      ;;
+    *) refuse "refused argument $1" ;;
+  esac
+done
+[[ -n $prompt ]] || refuse 'missing --system-prompt'
+
+source "$code/agent-env" || { printf 'carly-omp: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2; exit 1; }
+ug_agent_env carly-omp || exit 1
+cd "$HOME"
+sessions=$HOME/.omp/carly/sessions
+mkdir -p "$sessions"
+
+args=(--mode rpc --no-tools)
+((!have_tools)) || args+=(--tools "$tools")
+args+=(--no-skills --no-rules --no-extensions --no-lsp --no-title --model @smol --system-prompt "$prompt" --session-dir "$sessions")
+((!cont)) || args+=(--continue)
+exec "$code/bin/omp" "${args[@]}"
