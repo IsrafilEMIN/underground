@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+
+self=${BASH_SOURCE[0]}
+while [[ -L $self ]]; do
+  link=$(readlink "$self")
+  [[ $link == /* ]] && self=$link || self="$(dirname "$self")/$link"
+done
+src=$(cd "$(dirname "$self")/../.." && pwd -P)
+# shellcheck source=host/lib/ug.bash disable=SC1091
+source "$src/host/lib/ug.bash"
+root=$(ug_fact root)
+agent_user=$(ug_fact agent_user)
+
+# Tern's usage widget runs here as the owner, who holds no credentials, so it reads the usage-only broker.
+if [[ ${1:-} == usage ]]; then
+  export OMP_AUTH_BROKER_URL=http://127.0.0.1:$(ug_fact usage_broker_port) OMP_AUTH_BROKER_TOKEN=usage-only
+  exec "$root/code/bin/omp" "$@"
+fi
+
+args=("$@")
+rpc='' prompt='' has_prompt='' tools='' resume=''
+for ((i = 0; i < $#; i++)); do
+  next=${args[i + 1]-}
+  case ${args[i]} in
+    --mode=rpc) rpc=1 ;;
+    --mode) [[ $next != rpc ]] || rpc=1; i=$((i + 1)) ;;
+    --system-prompt=*) prompt=${args[i]#*=} has_prompt=1 ;;
+    --system-prompt) prompt=$next has_prompt=1; i=$((i + 1)) ;;
+    --tools=*) tools=${args[i]#*=} ;;
+    --tools) tools=$next; i=$((i + 1)) ;;
+    --continue) resume=1 ;;
+  esac
+done
+
+if [[ -z $rpc ]]; then
+  ts_ip=$(ug_tailscale_ip) || ts_ip=''
+  [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
+  ug_die omp "omp here only serves Tern's usage widget and Carly; run the agent in the Tern host $agent_user@$ts_ip:$(ug_fact agent_tern_port)"
+fi
+
+[[ -n $has_prompt ]] || ug_die omp "Carly's rpc call has no --system-prompt"
+# Carly runs as the agent, who cannot read the owner's Library, so the prompt file travels as text.
+if [[ -f $prompt ]]; then
+  prompt=$(cat -- "$prompt") || ug_die omp "cannot read Carly's system prompt $prompt"
+fi
+carly=(--system-prompt "$prompt")
+[[ -z $tools ]] || carly+=(--tools "$tools")
+[[ -z $resume ]] || carly+=(--continue)
+cd /
+exec sudo -n -u "$agent_user" "$root/code/bin/carly-omp" "${carly[@]}"

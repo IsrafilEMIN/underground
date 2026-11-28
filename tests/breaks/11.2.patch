@@ -1,0 +1,9 @@
+diff --git a/host/bin/ug-omp b/host/bin/ug-omp
+--- a/host/bin/ug-omp
++++ b/host/bin/ug-omp
+@@ -47,5 +47,4 @@ fi
+ carly=(--system-prompt "$prompt")
+ [[ -z $tools ]] || carly+=(--tools "$tools")
+ [[ -z $resume ]] || carly+=(--continue)
+-cd /
+ exec sudo -n -u "$agent_user" "$root/code/bin/carly-omp" "${carly[@]}"

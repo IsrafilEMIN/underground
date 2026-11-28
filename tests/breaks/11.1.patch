@@ -1,0 +1,12 @@
+diff --git a/host/bin/ug-omp b/host/bin/ug-omp
+--- a/host/bin/ug-omp
++++ b/host/bin/ug-omp
+@@ -14,7 +14,7 @@ agent_user=$(ug_fact agent_user)
+ 
+ # Tern's usage widget runs here as the owner, who holds no credentials, so it reads the usage-only broker.
+ if [[ ${1:-} == usage ]]; then
+-  export OMP_AUTH_BROKER_URL=http://127.0.0.1:$(ug_fact usage_broker_port) OMP_AUTH_BROKER_TOKEN=usage-only
++  export OMP_AUTH_BROKER_URL=http://127.0.0.1:$(ug_fact usage_broker_port) OMP_AUTH_BROKER_TOKEN=owner
+   exec "$root/code/bin/omp" "$@"
+ fi
+ 
