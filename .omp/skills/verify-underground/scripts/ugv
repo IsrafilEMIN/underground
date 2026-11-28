@@ -115,7 +115,7 @@ cmd_up() {
     source "$base/src/host/lib/ug.bash"
     # shellcheck source=/dev/null
     source "$base/src/host/lib/services.bash"
-    for f in agent-start agent-env agent-dream agent-home-tar agent-unpack agent-pf.conf agent-pf-load zsh/zshenv zsh/zshrc; do
+    for f in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshrc; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
     # agent-tern is rendered to prove the template, never run: Tern is not in the stand-in.
@@ -124,7 +124,7 @@ cmd_up() {
   ln -s "$base/stubs/omp" "$code/bin/omp"
   ln -s "$code/agent-start" "$code/session-bin/omp"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
-  install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/src/host/agent/agent-check" "$code/bin/"
+  install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$code/bin/"
   install -m 444 "$base/src"/host/usage-broker/*.ts "$code/usage-broker/"
   install -m 444 "$base/src/host/facts" "$code/"
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/meta/rendered/agent-env" "$code/"

@@ -1,0 +1,12 @@
+diff --git a/host/agent/carly-omp b/host/agent/carly-omp
+--- a/host/agent/carly-omp
++++ b/host/agent/carly-omp
+@@ -32,7 +32,7 @@
+       cont=1
+       shift
+       ;;
+-    *) refuse "refused argument $1" ;;
++    *) shift ;;
+   esac
+ done
+ [[ -n $prompt ]] || refuse 'missing --system-prompt'

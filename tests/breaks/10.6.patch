@@ -1,0 +1,11 @@
+diff --git a/host/agent/carly-omp b/host/agent/carly-omp
+--- a/host/agent/carly-omp
++++ b/host/agent/carly-omp
+@@ -35,7 +35,6 @@
+     *) refuse "refused argument $1" ;;
+   esac
+ done
+-[[ -n $prompt ]] || refuse 'missing --system-prompt'
+ 
+ source "$code/agent-env" || { printf 'carly-omp: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2; exit 1; }
+ ug_agent_env carly-omp || exit 1

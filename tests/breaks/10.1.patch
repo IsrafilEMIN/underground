@@ -1,0 +1,11 @@
+diff --git a/host/agent/carly-omp b/host/agent/carly-omp
+--- a/host/agent/carly-omp
++++ b/host/agent/carly-omp
+@@ -45,6 +45,6 @@
+ 
+ args=(--mode rpc --no-tools)
+ ((!have_tools)) || args+=(--tools "$tools")
+-args+=(--no-skills --no-rules --no-extensions --no-lsp --no-title --model @smol --system-prompt "$prompt" --session-dir "$sessions")
++args+=(--no-rules --no-extensions --no-lsp --no-title --model @smol --system-prompt "$prompt" --session-dir "$sessions")
+ ((!cont)) || args+=(--continue)
+ exec "$code/bin/omp" "${args[@]}"
