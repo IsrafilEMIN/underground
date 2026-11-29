@@ -54,6 +54,20 @@ fi
 
 run=$runs/$(date -u -r "$end_epoch" +%Y%m%dT%H%M%SZ)
 mkdir -p "$run"
+cat >"$run/config.yml" <<'YAML'
+modelRoles:
+  default: opencode-go/deepseek-v4.1-flash:max
+  slow: opencode-go/deepseek-v4.1-flash:max
+  advisor: opencode-go/deepseek-v4.1-flash:max
+  plan: opencode-go/deepseek-v4.1-flash:max
+  task: opencode-go/deepseek-v4.1-flash:max
+  smol: opencode-go/deepseek-v4.1-flash:max
+  commit: opencode-go/deepseek-v4.1-flash:max
+  tiny: opencode-go/deepseek-v4.1-flash:max
+  memory: opencode-go/deepseek-v4.1-flash:max
+  vision: opencode-go/deepseek-v4.1-flash:max
+  web: opencode-go/deepseek-v4.1-flash:max
+YAML
 old_runs=("$runs"/*/)
 for ((i = 0; i < ${#old_runs[@]} - keep_runs; i++)); do
   rm -rf "${old_runs[i]}"
@@ -245,7 +259,7 @@ message="$(<"$code/dream-prompt.md")
 - Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml), $HOME/.pi/agent (AGENTS.md, skills/, settings.json, models.json) and $HOME/.gemini/config (plugins/, skills/)"
 
 omp_rc=0
-(cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \
+(cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \
   </dev/null >"$run/answer.md" 2>"$run/omp.err" || omp_rc=$?
 report=$dreams/$report_date.md
 if [[ -e $report ]]; then
