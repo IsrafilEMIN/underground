@@ -5,3 +5,8 @@ setting mnemopi.noEmbeddings=true: underground runs mnemopi without an embedding
 setting skills.enabled=true: the review flow loads the dream-review skill when the user says 'review the dream'
 skill dream-review: the review flow loads this skill when the user says 'review the dream'
 file .omp/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
+
+pi setting enableSkillCommands=true: the review flow loads /skill:dream-review when needed
+pi skill dream-review: the review flow loads this skill when the user says 'review the dream'
+pi file .pi/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
+pi file .pi/agent/models.json: pi needs gateway model configuration pointing at auth-gateway

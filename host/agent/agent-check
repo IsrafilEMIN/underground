@@ -1,56 +1,126 @@
 #!/bin/bash
 set -euo pipefail
 
-setting_re='^setting ([^=[:space:]]+)=([^[:space:]]*): (.+)$'
-file_re='^file ([^[:space:]]+): (.+)$'
-skill_re='^skill ([^[:space:]/]+): (.+)$'
+setting_re='^(omp |pi )?setting ([^=[:space:]]+)=([^[:space:]]*): (.+)$'
+file_re='^(omp |pi )?file ([^[:space:]]+): (.+)$'
+skill_re='^(omp |pi )?skill ([^[:space:]/]+): (.+)$'
 
 die() {
   printf 'agent-check: %s\n' "$*" >&2
   exit 1
 }
 
-if (($# > 1)); then
-  printf 'usage: agent-check [requirements-file]\n' >&2
+usage() {
+  printf 'usage: agent-check [--harness omp|pi|all] [requirements-file]\n' >&2
   exit 64
-fi
+}
+
+harness=all
+while (($#)); do
+  case $1 in
+    --harness)
+      (($# >= 2)) || usage
+      case $2 in
+        omp | pi | all) harness=$2 ;;
+        *) usage ;;
+      esac
+      shift 2
+      ;;
+    --harness=*)
+      val=${1#*=}
+      case $val in
+        omp | pi | all) harness=$val ;;
+        *) usage ;;
+      esac
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      usage
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+(($# <= 1)) || usage
+
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 export PATH=$self_dir:$PATH
 requirements=${1:-$self_dir/requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
-keys=()
-expected=()
-reasons=()
-skills=()
-skill_reasons=()
+want_harness() {
+  local scope=${1% }
+  [[ -n $scope ]] || scope=omp
+  [[ $harness == all || $harness == "$scope" ]]
+}
+
+omp_keys=()
+omp_expected=()
+omp_reasons=()
+omp_skills=()
+omp_skill_reasons=()
+
+pi_keys=()
+pi_expected=()
+pi_reasons=()
+pi_skills=()
+pi_skill_reasons=()
+
 while IFS= read -r line || [[ -n $line ]]; do
   if [[ -z ${line//[[:space:]]/} ]]; then
     continue
   elif [[ $line =~ $setting_re ]]; then
-    keys+=("${BASH_REMATCH[1]}")
-    expected+=("${BASH_REMATCH[2]}")
-    reasons+=("${BASH_REMATCH[3]}")
+    scope=${BASH_REMATCH[1]% }
+    [[ -n $scope ]] || scope=omp
+    want_harness "$scope" || continue
+    if [[ $scope == pi ]]; then
+      pi_keys+=("${BASH_REMATCH[2]}")
+      pi_expected+=("${BASH_REMATCH[3]}")
+      pi_reasons+=("${BASH_REMATCH[4]}")
+    else
+      omp_keys+=("${BASH_REMATCH[2]}")
+      omp_expected+=("${BASH_REMATCH[3]}")
+      omp_reasons+=("${BASH_REMATCH[4]}")
+    fi
   elif [[ $line =~ $file_re ]]; then
-    [[ -e $HOME/${BASH_REMATCH[1]} ]] ||
-      printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    scope=${BASH_REMATCH[1]% }
+    [[ -n $scope ]] || scope=omp
+    want_harness "$scope" || continue
+    [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
+      printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   elif [[ $line =~ $skill_re ]]; then
-    [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[1]}/SKILL.md ]] || {
-      skills+=("${BASH_REMATCH[1]}")
-      skill_reasons+=("${BASH_REMATCH[2]}")
-    }
+    scope=${BASH_REMATCH[1]% }
+    [[ -n $scope ]] || scope=omp
+    want_harness "$scope" || continue
+    if [[ $scope == pi ]]; then
+      if [[ ! -e $HOME/.pi/agent/skills/${BASH_REMATCH[2]}/SKILL.md && ! -e $HOME/.agents/skills/${BASH_REMATCH[2]}/SKILL.md ]]; then
+        pi_skills+=("${BASH_REMATCH[2]}")
+        pi_skill_reasons+=("${BASH_REMATCH[3]}")
+      fi
+    else
+      [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
+        omp_skills+=("${BASH_REMATCH[2]}")
+        omp_skill_reasons+=("${BASH_REMATCH[3]}")
+      }
+    fi
   else
     printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
   fi
 done <"$requirements"
 
 plugins_unreadable() {
-  printf 'agent-check cannot read the omp plugins (%s), so %s skills that underground needs are not checked\n' "$1" "${#skills[@]}"
+  printf 'agent-check cannot read the omp plugins (%s), so %s skills that underground needs are not checked\n' "$1" "${#omp_skills[@]}"
 }
 
-check_skills() {
+check_omp_skills() {
   local plugins paths i path
-  ((${#skills[@]})) || return 0
+  ((${#omp_skills[@]})) || return 0
   command -v omp >/dev/null 2>&1 || { plugins_unreadable 'omp is not on PATH'; return 0; }
   command -v jq >/dev/null 2>&1 || { plugins_unreadable 'jq is not on PATH'; return 0; }
   plugins=$(omp plugin list --json 2>/dev/null) || { plugins_unreadable 'omp plugin list failed'; return 0; }
@@ -59,48 +129,154 @@ check_skills() {
     | (.marketplace // [])[] | (.entries // [])[]
     | select(.enabled != false) | .installPath | strings
   ' <<<"$plugins" 2>/dev/null) || { plugins_unreadable 'omp printed plugins that are not json'; return 0; }
-  for i in "${!skills[@]}"; do
+  for i in "${!omp_skills[@]}"; do
     while IFS= read -r path; do
-      if [[ -n $path && -e $path/skills/${skills[i]}/SKILL.md ]]; then continue 2; fi
+      if [[ -n $path && -e $path/skills/${omp_skills[i]}/SKILL.md ]]; then continue 2; fi
     done <<<"$paths"
-    printf 'the %s skill is missing; underground needs it: %s. install the omp plugin that has it, or add it to your agent-config skills/\n' "${skills[i]}" "${skill_reasons[i]}"
+    printf 'the %s skill is missing; underground needs it: %s. install the omp plugin that has it, or add it to your agent-config skills/\n' "${omp_skills[i]}" "${omp_skill_reasons[i]}"
   done
 }
 
-check_skills
-
-((${#keys[@]})) || exit 0
-
-settings_unreadable() {
-  printf 'agent-check cannot read the omp settings (%s), so %s settings that underground needs are not checked\n' "$1" "${#keys[@]}"
-  exit 0
+omp_settings_unreadable() {
+  printf 'agent-check cannot read the omp settings (%s), so %s settings that underground needs are not checked\n' "$1" "${#omp_keys[@]}"
 }
 
-command -v omp >/dev/null 2>&1 || settings_unreadable 'omp is not on PATH'
-command -v jq >/dev/null 2>&1 || settings_unreadable 'jq is not on PATH'
-settings=$(omp config list --json 2>/dev/null) || settings_unreadable 'omp config list failed'
-actual=$(jq -r '
-  if type != "object" then error("not an object") else . end
-  | . as $all
-  | $ARGS.positional[] as $key
-  | if ($all | has($key)) | not then "unknown"
-    elif ($all[$key] | has("value")) | not then "unset"
-    else "value " + ($all[$key].value | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
-    end
-' --args "${keys[@]}" <<<"$settings" 2>/dev/null) || settings_unreadable 'omp printed settings that are not json'
+check_omp_settings() {
+  local settings actual i state key want reason
+  ((${#omp_keys[@]})) || return 0
+  command -v omp >/dev/null 2>&1 || { omp_settings_unreadable 'omp is not on PATH'; return 0; }
+  command -v jq >/dev/null 2>&1 || { omp_settings_unreadable 'jq is not on PATH'; return 0; }
+  settings=$(omp config list --json 2>/dev/null) || { omp_settings_unreadable 'omp config list failed'; return 0; }
+  actual=$(jq -r '
+    if type != "object" then error("not an object") else . end
+    | . as $all
+    | $ARGS.positional[] as $key
+    | if ($all | has($key)) | not then "unknown"
+      elif ($all[$key] | has("value")) | not then "unset"
+      else "value " + ($all[$key].value | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
+      end
+  ' --args "${omp_keys[@]}" <<<"$settings" 2>/dev/null) || { omp_settings_unreadable 'omp printed settings that are not json'; return 0; }
 
-i=0
-while IFS= read -r state; do
-  key=${keys[i]} want=${expected[i]} reason=${reasons[i]}
-  i=$((i + 1))
-  case $state in
-    unknown)
-      printf '%s is not a setting of this omp; underground needs %s: %s. update omp\n' "$key" "$want" "$reason" ;;
-    unset)
-      printf '%s is unset; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "$want" "$reason" ;;
-    "value $want") ;;
-    *)
-      printf '%s is %s; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "${state#value }" "$want" "$reason" ;;
+  i=0
+  while IFS= read -r state; do
+    key=${omp_keys[i]} want=${omp_expected[i]} reason=${omp_reasons[i]}
+    i=$((i + 1))
+    case $state in
+      unknown)
+        printf '%s is not a setting of this omp; underground needs %s: %s. update omp\n' "$key" "$want" "$reason" ;;
+      unset)
+        printf '%s is unset; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "$want" "$reason" ;;
+      "value $want") ;;
+      *)
+        printf '%s is %s; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "${state#value }" "$want" "$reason" ;;
+    esac
+  done <<<"$actual"
+}
+
+resolve_pi_path() {
+  local raw=$1
+  case $raw in
+    '~') printf '%s\n' "$HOME" ;;
+    '~/'*) printf '%s\n' "$HOME/${raw#\~/}" ;;
+    /*) printf '%s\n' "$raw" ;;
+    *) printf '%s\n' "$HOME/.pi/agent/$raw" ;;
   esac
-done <<<"$actual"
+}
+
+pi_skill_found_in_dir() {
+  local dir=$1 name=$2
+  [[ -d $dir ]] || return 1
+  [[ -e $dir/$name/SKILL.md || -e $dir/skills/$name/SKILL.md ]]
+}
+
+check_pi_skills() {
+  local cfg=$HOME/.pi/agent/settings.json i name entry resolved git_dir pkg_dir found
+  local -a extra_dirs=()
+  ((${#pi_skills[@]})) || return 0
+  if [[ -f $cfg && -r $cfg ]] && command -v jq >/dev/null 2>&1; then
+    while IFS= read -r entry; do
+      [[ -n $entry && $entry != '!'* && $entry != '-'* ]] || continue
+      entry=${entry#+}
+      extra_dirs+=("$(resolve_pi_path "$entry")")
+    done < <(jq -r '
+      if type != "object" then empty else . end
+      | ((.skills // [])[] | strings),
+        ((.packages // [])[] | if type == "string" then . elif type == "object" then (.source // empty) else empty end | strings)
+    ' "$cfg" 2>/dev/null || true)
+  fi
+  for i in "${!pi_skills[@]}"; do
+    name=${pi_skills[i]}
+    found=0
+    for entry in ${extra_dirs[@]+"${extra_dirs[@]}"}; do
+      if pi_skill_found_in_dir "$entry" "$name"; then
+        found=1
+        break
+      fi
+    done
+    if ((!found)) && [[ -d $HOME/.pi/agent/git ]]; then
+      while IFS= read -r -d '' git_dir; do
+        if [[ -e $git_dir ]]; then
+          found=1
+          break
+        fi
+      done < <(find "$HOME/.pi/agent/git" -maxdepth 6 -path "*/skills/$name/SKILL.md" -print0 2>/dev/null)
+    fi
+    if ((!found)) && [[ -d $HOME/.pi/agent/npm/node_modules ]]; then
+      while IFS= read -r -d '' pkg_dir; do
+        if [[ -e $pkg_dir ]]; then
+          found=1
+          break
+        fi
+      done < <(find "$HOME/.pi/agent/npm/node_modules" -maxdepth 5 -path "*/skills/$name/SKILL.md" -print0 2>/dev/null)
+    fi
+    ((found)) ||
+      printf 'the pi %s skill is missing; underground needs it: %s. install the pi package that has it, or add it to your agent-config skills/\n' "$name" "${pi_skill_reasons[i]}"
+  done
+}
+
+pi_settings_unreadable() {
+  printf 'agent-check cannot read the pi settings (%s), so %s pi settings that underground needs are not checked\n' "$1" "${#pi_keys[@]}"
+}
+
+check_pi_settings() {
+  local cfg=$HOME/.pi/agent/settings.json actual i state key want reason
+  ((${#pi_keys[@]})) || return 0
+  command -v jq >/dev/null 2>&1 || { pi_settings_unreadable 'jq is not on PATH'; return 0; }
+  if [[ ! -f $cfg ]]; then
+    for i in "${!pi_keys[@]}"; do
+      printf 'pi setting %s is unset; underground needs %s: %s. set it in your agent-config settings.json\n' "${pi_keys[i]}" "${pi_expected[i]}" "${pi_reasons[i]}"
+    done
+    return 0
+  fi
+  actual=$(jq -r '
+    if type != "object" then error("not an object") else . end
+    | . as $all
+    | $ARGS.positional[] as $key
+    | ($key | split(".")) as $path
+    | (reduce $path[] as $p ({ok: true, cur: $all};
+        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
+        else {ok: false, cur: null} end)) as $res
+    | if $res.ok | not then "unset"
+      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
+      end
+  ' --args "${pi_keys[@]}" <"$cfg" 2>/dev/null) || { pi_settings_unreadable '~/.pi/agent/settings.json is not valid json'; return 0; }
+
+  i=0
+  while IFS= read -r state; do
+    key=${pi_keys[i]} want=${pi_expected[i]} reason=${pi_reasons[i]}
+    i=$((i + 1))
+    case $state in
+      unset)
+        printf 'pi setting %s is unset; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "$want" "$reason" ;;
+      "value $want") ;;
+      *)
+        printf 'pi setting %s is %s; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "${state#value }" "$want" "$reason" ;;
+    esac
+  done <<<"$actual"
+}
+
+check_omp_skills
+check_omp_settings
+check_pi_skills
+check_pi_settings
 exit 0

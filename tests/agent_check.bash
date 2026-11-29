@@ -157,6 +157,14 @@ t_8_7() {
   assert_contains 'the dream-review skill is missing; underground needs it:' "$ac_out" 'host/requirements needs the dream-review skill'
   assert_contains '~/.omp/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .omp/agent/extensions/underground-guard.ts'
+  assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
+    'host/requirements needs pi setting enableSkillCommands=true'
+  assert_contains 'the pi dream-review skill is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the pi dream-review skill'
+  assert_contains '~/.pi/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .pi/agent/extensions/underground-guard.ts'
+  assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .pi/agent/models.json'
 }
 
 t_8_8() {
@@ -247,4 +255,60 @@ agent-check cannot read the omp settings (omp config list failed), so 1 settings
 the helper skill is missing; underground needs it: the dream calls it. install the omp plugin that has it, or add it to your agent-config skills/
 agent-check cannot read the omp settings (omp printed settings that are not json), so 1 settings that underground needs are not checked' \
     "$ac_out" 'agent-check still warns about skills, before the settings, when it cannot read the settings'
+}
+
+t_8_12() {
+  ac_setup
+  ac_requirements \
+    'setting memory.backend=mnemopi: omp only' \
+    'file .omp/agent/extensions/guard.ts: omp guard' \
+    'pi setting enableSkillCommands=true: pi skills on' \
+    'pi setting terminal.showTerminalProgress=false: nested key' \
+    'pi skill dream-review: pi dream review' \
+    'pi file .pi/agent/models.json: pi gateway models'
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 ($ac_err)"
+  assert_contains 'memory.backend is not a setting of this omp' "$ac_out" '--harness omp checks omp settings'
+  assert_contains '~/.omp/agent/extensions/guard.ts is missing' "$ac_out" '--harness omp checks omp files'
+  [[ $ac_out != *'pi setting'* && $ac_out != *'.pi/agent'* ]] || fail "--harness omp leaked pi checks: $ac_out"
+
+  rm -f "$AC_STUBS/omp"
+  ac_run --harness pi "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 without omp ($ac_err)"
+  [[ $ac_out != *'omp'* ]] || fail "--harness pi leaked omp checks: $ac_out"
+  assert_contains '~/.pi/agent/models.json is missing' "$ac_out" '--harness pi checks pi files'
+  assert_contains 'the pi dream-review skill is missing' "$ac_out" '--harness pi checks pi skills'
+  assert_contains 'pi setting enableSkillCommands is unset' "$ac_out" '--harness pi checks missing settings.json'
+
+  mkdir -p "$AC_HOME/.pi/agent" "$AC_HOME/.agents/arkan/skills/dream-review" || fail 'cannot create pi fixtures'
+  : >"$AC_HOME/.pi/agent/models.json"
+  : >"$AC_HOME/.agents/arkan/skills/dream-review/SKILL.md"
+  printf '{"enableSkillCommands":true,"terminal":{"showTerminalProgress":false},"packages":["~/.agents/arkan"]}\n' >"$AC_HOME/.pi/agent/settings.json"
+  ac_run --harness pi "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 when met ($ac_err)"
+  assert_eq '' "$ac_out" '--harness pi prints nothing when settings, files and local package skills are met'
+}
+
+t_8_13() {
+  ac_setup
+  ac_requirements \
+    'pi setting enableSkillCommands=true: pi skills on' \
+    'pi skill dream-review: pi dream review'
+  mkdir -p "$AC_HOME/.pi/agent/git/github.com/acme/arkan/skills/dream-review" || fail 'cannot create pi git package fixture'
+  : >"$AC_HOME/.pi/agent/git/github.com/acme/arkan/skills/dream-review/SKILL.md"
+  printf '{"enableSkillCommands":false}\n' >"$AC_HOME/.pi/agent/settings.json"
+  ac_run --harness pi "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 with wrong setting ($ac_err)"
+  assert_eq 'pi setting enableSkillCommands is false; underground needs true: pi skills on. set it in your agent-config settings.json' \
+    "$ac_out" 'agent-check finds skills in ~/.pi/agent/git packages and reports wrong pi settings'
+
+  printf 'not json\n' >"$AC_HOME/.pi/agent/settings.json"
+  ac_run --harness pi "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 with corrupt settings.json ($ac_err)"
+  assert_eq 'agent-check cannot read the pi settings (~/.pi/agent/settings.json is not valid json), so 1 pi settings that underground needs are not checked' \
+    "$ac_out" 'agent-check warns once when ~/.pi/agent/settings.json is not valid json'
+
+  ac_run --harness bad "$AC_REQ"
+  assert_eq 64 "$ac_rc" 'an unknown --harness exits 64'
 }
