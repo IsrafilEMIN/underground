@@ -1,0 +1,11 @@
+--- a/host/agent/pi-launcher
++++ b/host/agent/pi-launcher
+@@ -2,7 +2,7 @@
+ root=@ROOT@
+ PATH=$root/node/@NODE_PIN@/bin:$PATH
+ export PATH
+-PI_SKIP_VERSION_CHECK=1
++PI_SKIP_VERSION_CHECK=0
+ PI_SELF_UPDATE_COMMAND=/usr/bin/false
+ export PI_SKIP_VERSION_CHECK PI_SELF_UPDATE_COMMAND
+ exec "$root/pi/@PI_PIN@/node_modules/.bin/pi" "$@"

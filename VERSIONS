@@ -1,6 +1,13 @@
 omp=19.1.0
 omp_sha256=dca5643669ed5e553f707bd065499babd0fe3030696bbb24c9da09c798af5abb
 omp_release=https://github.com/can1357/oh-my-pi/releases/download
+node=22.23.5
+node_sha256=e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d
+node_release=https://nodejs.org/dist
+pi=1.7.0
+pi_pkg_sha256=d7624bfaff7ffc52e677d48b005ce73f6507d1a57bfdcdaf6b4c328166c16202
+pi_lock_sha256=b5a15d21f7805cbbb35165202a1177675b675aadf7fca73a4baf24f81527dc82
+pi_release=https://pi.dev/api/installer/releases
 restic=0.19.1
 restic_bz2_sha256=7be0a144ccc377880f294204aa271d76e4b79554b42a751151d425ce6ebac143
 restic_release=https://github.com/restic/restic/releases/download
