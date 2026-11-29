@@ -518,15 +518,9 @@ if [[ -z $opencode_url ]]; then
   opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
 fi
 if [[ -n $opencode_url ]]; then
-  ug_say ok "opencode" "service at $opencode_url"
-  if opencode_pair=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" pair --url "$opencode_url") 2>&1 ); then
-    ug_say ok "opencode" "pair link below; it works once and expires in 5 minutes"
-    printf '%s\n' "$opencode_pair"
-  else
-    ug_say warn "opencode" "cannot print a pair link: ${opencode_pair//$'\n'/ }"
-  fi
+  ug_say ok "opencode" "service at $opencode_url; pairing is client-side, use opencode pair only if the app is not paired"
 else
-  ug_say warn "opencode" "no service URL; run opencode service start as $agent_user"
+  ug_say warn "opencode" "service is not running; run opencode service start as $agent_user"
 fi
 
 model_start=$(date +%s)

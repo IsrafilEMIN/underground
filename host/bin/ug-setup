@@ -384,5 +384,5 @@ ug_step services
 start_services
 check_agent
 setup_tern
-later+=("OpenCode: if the app is not paired, run 'opencode service status' in the agent Tern shell, then 'opencode pair --url <the URL it prints>'")
+later+=("OpenCode: the service check above is the server status; if the app is not paired, run 'opencode service status' in the agent Tern shell, then 'opencode pair --url <that URL>'")
 finish
