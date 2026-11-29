@@ -1,0 +1,11 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -135,7 +135,7 @@
+   if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
+     paths+=("$omp_cfg_path") targets+=(.config/opencode)
+   fi
+-  if [[ -n $omp_cfg_path && $has_pi_cfg -eq 0 && -f $omp_cfg_path/pi-settings.json ]]; then
++  if false; then
+     paths+=("$omp_cfg_path") targets+=(.pi/agent)
+   fi
+   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
