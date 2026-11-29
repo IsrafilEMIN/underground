@@ -1,0 +1,29 @@
+# Paths of the agent home included in restic backups.
+# Directives:
+#   include <relpath>   directory or file under the agent home to archive
+#   sqlite <relpath>    standalone SQLite database outside include dirs to snapshot cleanly
+#   exclude <pattern>   relative path (with /) or basename glob (without /) to skip
+
+include .omp/agent
+include .gemini/config
+include .gemini/antigravity-cli
+include scratch
+
+sqlite .omp/stats.db
+
+exclude .omp/agent/cache
+exclude .gemini/config/plugins/underground
+exclude .gemini/antigravity-cli/antigravity-oauth-token
+exclude .gemini/antigravity-cli/cache
+exclude .gemini/antigravity-cli/bin
+exclude .gemini/antigravity-cli/builtin
+exclude .gemini/antigravity-cli/log
+exclude .gemini/antigravity-cli/crashes
+exclude .gemini/antigravity-cli/daemon
+exclude .gemini/antigravity-cli/persistent_terminals
+exclude .gemini/antigravity-cli/presence
+exclude .gemini/antigravity-cli/updater
+exclude .gemini/antigravity-cli/cli.log
+exclude .gemini/antigravity-cli/last_check.timestamp
+exclude models.db*
+exclude node_modules
