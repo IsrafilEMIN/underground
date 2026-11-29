@@ -10,6 +10,9 @@ setup_pins() {
   su_opencode=$(sed -n 's/^opencode=//p' "$file")
   su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
   su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
+  su_browse=$(sed -n 's/^browse=//p' "$file")
+  su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
+  su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
 }
 
 t_12_1() {
@@ -24,6 +27,10 @@ t_12_1() {
   [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
   [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||
     fail "VERSIONS has no opencode release: [$su_opencode_release]"
+  [[ $su_browse =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no browse pin: [$su_browse]"
+  [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
+  [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
+    fail "VERSIONS has no browse release: [$su_browse_release]"
 
   ug_mktemp_dir
   dir=$UG_TMPDIR/root
