@@ -1,0 +1,41 @@
+# pi: answers `update` (fault: pi-update), `--version`, `list`, `config`, `auth` and `mcp`
+# with fixed output. A session or `-p` call records its environment, prints the notices
+# the ug-notices.ts extension would show, and for `-p` prints $base/fixtures/pi-answer.md
+# (fault: pi).
+case ${1:-} in
+  update)
+    fault pi-update
+    log_note "update"
+    printf 'Packages are already up to date\n'
+    exit 0
+    ;;
+  --version | -v)
+    printf '1.7.0\n'
+    exit 0
+    ;;
+  --list-models)
+    printf 'provider      model                          context  max-out  thinking  images\n'
+    printf 'opencode-go   deepseek-v4.1-flash            128K     16.4K    yes       no\n'
+    exit 0
+    ;;
+  list | config | auth | mcp | install | remove | uninstall | --help | -h)
+    printf 'pi-stub: %s\n' "$1"
+    exit 0
+    ;;
+esac
+log_note "HOME=$HOME"
+log_note "UG_NOTICES=$(printf '%q' "${UG_NOTICES-}")"
+log_note "UG_GATEWAY_TOKEN=${UG_GATEWAY_TOKEN:+set}"
+log_note "OMP_AUTH_BROKER_URL=${OMP_AUTH_BROKER_URL-<unset>}"
+fault pi
+prompt=
+for a in "$@"; do [[ $a != -p && $a != --print ]] || prompt=1; done
+if [[ -n $prompt ]]; then
+  [[ ! -f $base/fixtures/pi-answer.md ]] || cat "$base/fixtures/pi-answer.md"
+  exit 0
+fi
+printf 'pi-stub: session started in %s\n' "$PWD"
+while IFS= read -r line; do
+  [[ -z ${line//[[:space:]]/} ]] || printf 'pi-stub: warning notice: %s\n' "$line"
+done <<<"${UG_NOTICES-}"
+exit 0

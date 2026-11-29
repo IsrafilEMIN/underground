@@ -1,0 +1,10 @@
+--- a/host/agent/agent-home-tar
++++ b/host/agent/agent-home-tar
+@@ -104,7 +104,6 @@
+ members=()
+ for rel in ${includes[@]+"${includes[@]}"}; do
+   [[ -e $home/$rel || -L $home/$rel ]] || continue
+-  check_inside_home "$rel"
+   members+=("./$rel")
+   if [[ -d $home/$rel ]]; then
+     if ((${#prune_expr[@]})); then

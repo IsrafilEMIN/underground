@@ -7,7 +7,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Work from the repo root of the worktree under test. Set `U=.omp/skills/verify-underground/scripts/ugv`.
 - Build a fresh stand-in per run: `RUN=$(date +%Y%m%d-%H%M%S)-<feature>` and `$U up "$RUN"`. Base is `/private/tmp/ugv-$RUN`; this map writes it as `B=/private/tmp/ugv-$RUN`.
 - `$U doctor "$RUN"` ends with `doctor: ok` before the first drive.
-- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
+- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp and pi setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
 - Never drive the real install (`/Library/Underground`, real `HOME`, real `sudo`). Never drive a stand-in that another run created.
 
 ## Driving conventions
@@ -40,11 +40,11 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Start an agent session](./session-start.md) covers `omp` in the agent's Tern shell: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
-- [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes).
+- [Start an agent session](./session-start.md) covers `omp` and `pi` in the agent's Tern shell: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, the pi package update, and the background sync with its reset guard and cleanup.
+- [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes), including the pi formatter for `.pi/agent` targets.
 - [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents, retries, check failure, and the `backup/last` and `root/status/backup-last` records.
-- [Nightly dream](./dream.md) covers `agent-dream`: skip, success report, failures, and the lock.
-- [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp settings, agent-config files and skills (from the user skills dir or an omp plugin).
+- [Nightly dream](./dream.md) covers `agent-dream`: skip, success report from omp and pi sessions, failures, and the lock.
+- [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp and pi settings, agent-config files and skills (from the user skills dir, an omp plugin or a pi package).
 
 ## Not drivable in the stand-in
 

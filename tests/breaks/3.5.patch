@@ -1,0 +1,10 @@
+--- a/host/backup-paths
++++ b/host/backup-paths
+@@ -5,7 +5,6 @@
+ #   exclude <pattern>   relative path (with /) or basename glob (without /) to skip
+ 
+ include .omp/agent
+-include .pi/agent
+ include scratch
+ 
+ sqlite .omp/stats.db
