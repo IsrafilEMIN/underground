@@ -524,33 +524,10 @@ else
   ug_say warn "opencode" "service is not running; run opencode service start as $agent_user"
 fi
 
-model_start=$(date +%s)
-model_rc=0
-model_out=$( (cd / && ug_as "$agent_user" /bin/sh -c '
-  set -m
-  "$1" -p "Reply with: ok" </dev/null & child=$!
-  ( i=$2
-    while [ "$i" -gt 0 ]; do
-      kill -0 "$child" 2>/dev/null || exit 0
-      sleep 1
-      i=$(( i - 1 ))
-    done
-    kill -TERM -- "-$child" 2>/dev/null
-    sleep 5
-    kill -KILL -- "-$child" 2>/dev/null ) >/dev/null 2>&1 &
-  wait "$child" 2>/dev/null
-  exit $?
-' sh "$code/agent-start" 60 2>&1) ) || model_rc=$?
-model_elapsed=$(( $(date +%s) - model_start ))
-model_cut=""
-[[ $model_elapsed -lt 60 ]] || model_cut=", cut off at the 60 s limit"
-model_note=${model_out//$'\n'/ }
-model_note=${model_note:0:200}
-if [[ $model_rc -eq 0 ]]; then
-  ug_say ok "model call" "answered in ${model_elapsed}s: ${model_note:-no output}"
-else
-  ug_say warn "model call" "$code/agent-start exited $model_rc after ${model_elapsed}s$model_cut: ${model_note:-no output}; setup continues"
-fi
+omp_ver=$( (cd / && ug_as "$agent_user" "$code/bin/omp" --version) 2>/dev/null ) || omp_ver=""
+[[ $omp_ver == "omp/$omp_pin" ]] ||
+  ug_die ug-agent-setup "$code/bin/omp answered [${omp_ver:-nothing}], not omp/$omp_pin; the agent cannot start omp"
+ug_say ok "omp" "omp/$omp_pin answers --version"
 
 agy_ver=$( (cd / && ug_as "$agent_user" "$code/session-bin/agy" --version) 2>/dev/null ) || agy_ver=""
 agy_ver=${agy_ver%%$'\n'*}
