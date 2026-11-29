@@ -1,0 +1,11 @@
+diff --git a/host/lib/format-agy-plugin.ts b/host/lib/format-agy-plugin.ts
+--- a/host/lib/format-agy-plugin.ts
++++ b/host/lib/format-agy-plugin.ts
+@@ -142,7 +142,6 @@
+     const src = join(srcDir, dir);
+     if (existsSync(src)) cpSync(src, join(outDir, dir), { recursive: true });
+   }
+-  copyAgents(join(srcDir, "agents"), join(outDir, "agents"));
+ 
+   for (const file of ["mcp_config.json", "hooks.json", "NOTICE", "LICENSE"]) {
+     const src = join(srcDir, file);

@@ -1,12 +1,11 @@
-diff --git a/host/agent/agent-home-tar b/host/agent/agent-home-tar
-index 6dd95d2..c715e7b 100755
---- a/host/agent/agent-home-tar
-+++ b/host/agent/agent-home-tar
-@@ -27,7 +27,6 @@ if [[ -f $home/.omp/stats.db ]]; then
- fi
+diff --git a/host/backup-paths b/host/backup-paths
+--- a/host/backup-paths
++++ b/host/backup-paths
+@@ -11,7 +11,6 @@
  
- args=(--no-xattrs
--  --exclude ./.omp/agent/cache
-   --exclude 'models.db*'
-   --exclude node_modules)
- copies=()
+ sqlite .omp/stats.db
+ 
+-exclude .omp/agent/cache
+ exclude .gemini/config/plugins/underground
+ exclude .gemini/antigravity-cli/antigravity-oauth-token
+ exclude .gemini/antigravity-cli/cache

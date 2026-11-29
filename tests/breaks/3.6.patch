@@ -1,0 +1,11 @@
+diff --git a/host/agent/agent-home-tar b/host/agent/agent-home-tar
+--- a/host/agent/agent-home-tar
++++ b/host/agent/agent-home-tar
+@@ -33,7 +33,6 @@
+   IFS='/' read -r -a segs <<<"$rel"
+   for seg in "${segs[@]}"; do
+     cur=$cur/$seg
+-    [[ ! -L $cur ]] || die "refused symlink in backup path $rel"
+   done
+   if [[ -d $target ]]; then
+     resolved=$(cd -P "$target" 2>/dev/null && pwd -P) || die "cannot resolve $rel"

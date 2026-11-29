@@ -1,0 +1,12 @@
+diff --git a/host/lib/format-agy-plugin.ts b/host/lib/format-agy-plugin.ts
+--- a/host/lib/format-agy-plugin.ts
++++ b/host/lib/format-agy-plugin.ts
+@@ -163,7 +163,7 @@
+   });
+ 
+   const preferredOrder = ["AGENTS.md", "RULES.md", "WATCHDOG.md"];
+-  const skipDocs = new Set(["README.md", "CHANGELOG.md", "LICENSE.md"]);
++  const skipDocs = new Set(["README.md", "CHANGELOG.md", "LICENSE.md", "RULES.md"]);
+   const topFiles = readdirSync(srcDir, { withFileTypes: true })
+     .filter((e) => e.isFile() && e.name.endsWith(".md") && !skipDocs.has(e.name))
+     .map((e) => e.name);
