@@ -356,3 +356,30 @@ YAML
   assert_eq no "$([[ -e $oc/service.json ]] && echo yes || echo no)" 'the opencode target does not overwrite service.json'
   assert_contains 'ug-sync: synced ugagent:.config/opencode' "$us_err" 'the log names the opencode target'
 }
+
+t_6_10() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config om
+  mkdir -p "$cfg/harnesses/omp/themes"
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
+  printf 'bindings:\n  - ctrl+x\n' >"$cfg/harnesses/omp/keybindings.yml"
+  printf 'theme: omp\n' >"$cfg/harnesses/omp/themes/omp.yml"
+  printf 'secret\n' >"$cfg/harnesses/omp/.secret"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the omp harness fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync installs the omp harness entries ($us_err)"
+  om=$US_AGENT/.omp/agent
+  assert_eq $'memory:\n  backend: omp' "$(cat "$om/config.yml")" \
+    'the omp harness config replaces the root copy'
+  assert_eq $'bindings:\n  - ctrl+x' "$(cat "$om/keybindings.yml")" \
+    'the omp harness keybindings are installed'
+  assert_eq 'theme: omp' "$(cat "$om/themes/omp.yml")" \
+    'the omp harness directories are installed'
+  assert_eq no "$([[ -e $om/.secret ]] && echo yes || echo no)" \
+    'the omp harness dotfiles are skipped'
+  assert_eq no "$([[ -e $om/harnesses ]] && echo yes || echo no)" \
+    'the omp target does not install the repository harness layout'
+}

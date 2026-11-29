@@ -1,4 +1,5 @@
 #!/usr/bin/env ruby
+require 'fileutils'
 require 'json'
 require 'yaml'
 
@@ -147,6 +148,15 @@ def convert_models(models, gateway, token)
   out
 end
 
+def install_omp_harness(root)
+  harness = File.join(root, 'harnesses/omp')
+  return unless File.directory?(harness)
+  Dir.children(harness).sort.each do |name|
+    next if name.start_with?('.')
+    FileUtils.cp_r(File.join(harness, name), root, remove_destination: true)
+  end
+end
+
 def convert_omp(models, gateway, token)
   out = expand(models, gateway, token)
   providers = out['providers']
@@ -286,12 +296,7 @@ models_path = File.join(root, 'models.yml')
 config_path = File.join(root, 'config.yml')
 overlay_path = File.join(root, 'pi-settings.json')
 
-if harness == 'omp'
-  preferred_config = File.join(root, 'harnesses/omp/config.yml')
-  if File.file?(preferred_config)
-    File.binwrite(config_path, File.binread(preferred_config))
-  end
-end
+install_omp_harness(root) if harness == 'omp'
 
 if File.file?(models_path)
   models = load_yaml(models_path)
