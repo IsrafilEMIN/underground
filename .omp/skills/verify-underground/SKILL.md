@@ -19,13 +19,13 @@ The real install is one per machine (users `ugagent`/`ugauth`, `/Library/Undergr
 | path | what it is |
 |---|---|
 | `src/` | copy of this worktree's `host/` and `VERSIONS`, including uncommitted edits; `src/host/facts` points `root`, `agent_home`, `auth_home` into the base and every port at 9 |
-| `root/code/` | `host/agent/*` rendered with the repo's own `ug_render` and laid out like the agent code step of `host/bin/ug-agent-setup` (`agent-start`, `agent-env`, `agent-dream`, `agent-tern` (rendered, never run), `requirements`, `ug-notices.ts`, `session-bin/omp` → `agent-start`, `zsh/{.zshenv,.zprofile,.zshrc}`, `authorized_keys/ugagent`, `bin/{omp,gh,agent-check,agent-home-tar,agent-unpack,carly-omp}`; no `bin/tern`) |
+| `root/code/` | `host/agent/*` rendered with the repo's own `ug_render` and laid out like the agent code step of `host/bin/ug-agent-setup` (`agent-start`, `agent-env`, `agent-dream`, `agent-tern` (rendered, never run), `requirements`, `backup-paths`, `ug-notices.ts`, `agy-plugins/underground/`, `session-bin/{omp,agy}` → `agent-start`, `zsh/{.zshenv,.zprofile,.zshrc}`, `authorized_keys/ugagent`, `bin/{omp,agy,gh,agent-check,agent-home-tar,agent-unpack,carly-omp,agy-omp-ext-hook.mjs}`; no `bin/tern`) |
 | `root/gateway-token`, `root/logs/`, `root/status/` | what `agent-env` and `agent-start` read; `ug-backup` writes `status/backup-last` |
 | `owner-home/` (mode 700) | owner `HOME`; `.ssh/id_ed25519` (its public key and the keys in `host/tern-keys` are in `root/code/authorized_keys/ugagent`, as setup copies them for Tern); `.local/share/underground/` holds an empty `sources`, `backup/{password,config}` and the pinned restic path |
-| `agent-home/` (mode 700) | the agent `HOME`; `.omp/agent/` has placeholder files for the `file` lines of `host/requirements` and a placeholder `skills/<name>/SKILL.md` for each `skill <name>` line (scaffolding); `.gitconfig` rewrites `https://github.com/` to `origins/`, so the background sync of a `ugv repo` clone stays offline |
+| `agent-home/` (mode 700) | the agent `HOME`; `.omp/agent/` and `.gemini/` hold placeholder files for `host/requirements` (scaffolding); `.gitconfig` rewrites `https://github.com/` to `origins/`, so the background sync of a `ugv repo` clone stays offline |
 | `stubs/` | first on the owner `PATH` (see below) |
 | `calls/<stub>.log` | every stub call: time, cwd, argv, notes |
-| `fixtures/` | `omp-config.json` (meets `host/requirements`), `omp-plugins.json` (no plugins: `{"npm":[],"marketplace":[]}`), optional `omp-answer.md`, `gh-pr-list` |
+| `fixtures/` | `omp-config.json` (meets `host/requirements`), `omp-plugins.json` (no plugins: `{"npm":[],"marketplace":[]}`), `agy-plugins.json` (`underground` enabled), optional `omp-answer.md`, `gh-pr-list` |
 | `faults/` | `ugv fault` files that make a stub fail |
 | `backup-repo/` | the restic stand-in; `snapshots/NNN.tar` are the real `agent-home-tar` streams |
 | `origins/`, `seeds/` | local bare repos and their seed checkouts from `ugv repo`; the agent clone is `agent-home/work/<owner>/<name>` |
@@ -40,9 +40,10 @@ Stubs replace only production boundaries. Everything between them is the real co
 | `nc` | the port answers |
 | `restic` | local repo in `backup-repo/`; `backup --stdin-from-command -- CMD` really runs CMD and stores its stdout |
 | `omp` (`root/code/bin/omp`) | `config list --json` → `fixtures/omp-config.json`; `config get` → `(not set)`; `plugin list --json` → `fixtures/omp-plugins.json`; a session prints `omp-stub: session started in <cwd>` and one `omp-stub: warning notice: <line>` per `UG_NOTICES` line, as `ug-notices.ts` would show them; `-p` prints `fixtures/omp-answer.md`; all record `HOME`, `UG_NOTICES`, gateway token presence, broker URL |
+| `agy` (`root/code/bin/agy`) | `plugin list --json` → `fixtures/agy-plugins.json`; a session prints `agy-stub: session started in <cwd>` and one `agy-stub: warning notice: <line>` per `UG_NOTICES` line; records `HOME`, `UG_NOTICES`, `AGY_CLI_DISABLE_AUTO_UPDATE` |
 | `gh` | `pr list` prints `fixtures/gh-pr-list`; everything else is refused |
 
-Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `gh`.
+Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `agy`, `agy-plugins` (`agy plugin ...`), `gh`.
 
 ## Launch
 

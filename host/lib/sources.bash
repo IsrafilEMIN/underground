@@ -1,5 +1,7 @@
 # shellcheck shell=bash
 
+ug_sources_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+
 ug_expand_home() {
   case $1 in
     '~') printf '%s\n' "$2" ;;
@@ -29,6 +31,8 @@ ug_read_sources() {
     case /$target/ in
       */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
     esac
+    [[ $target != .gemini/config/plugins/underground ]] ||
+      { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
     for (( n=0; n<${#targets[@]}; n++ )); do
       prev=${targets[n]}
       [[ $target != "$prev" ]] ||
@@ -45,6 +49,31 @@ ug_read_sources() {
   done <"$file"
 }
 
+ug_format_agy_plugin() {
+  local src=$1 out=$2 name=$3 unpack=$4
+  local script=$ug_sources_dir/format-agy-plugin.py root
+  root=${unpack%/code/bin/*}
+  [[ $root != "$unpack" ]] || root=/Library/Underground
+  /usr/bin/python3 "$script" "$src" "$out" "$name" "$root"
+}
+
+ug_sync_one() {
+  local path=$1 target=$2 agent=$3 unpack=$4
+  local plugin_name tmp rc=0
+  if [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
+    plugin_name=${target#.gemini/config/plugins/}
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-agy.XXXXXX") || return 1
+    mkdir -p "$tmp/src" "$tmp/out" &&
+      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      ug_format_agy_plugin "$tmp/src" "$tmp/out" "$plugin_name" "$unpack" &&
+      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
+  else
+    ( cd / && git -C "$path" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "$target" )
+  fi
+}
+
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5
   local -a paths=() targets=() pids=()
@@ -55,7 +84,7 @@ ug_sync_sources() {
     paths+=("$path") targets+=("$target")
   done <<<"$pairs"
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( cd / && git -C "${paths[n]}" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "${targets[n]}" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do

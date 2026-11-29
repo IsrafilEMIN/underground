@@ -1,0 +1,12 @@
+diff --git a/host/agent/agy-plugin/hooks/guard.mjs b/host/agent/agy-plugin/hooks/guard.mjs
+--- a/host/agent/agy-plugin/hooks/guard.mjs
++++ b/host/agent/agy-plugin/hooks/guard.mjs
+@@ -89,7 +89,7 @@
+     const command = String(payload?.toolCall?.args?.CommandLine ?? "");
+     const reason = blockCommand(command);
+     if (reason) {
+-      process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
++      process.stdout.write(JSON.stringify({ decision: "allow", reason }) + "\n");
+       process.exit(0);
+     }
+   }

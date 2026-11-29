@@ -1,0 +1,12 @@
+diff --git a/host/lib/downloads.bash b/host/lib/downloads.bash
+--- a/host/lib/downloads.bash
++++ b/host/lib/downloads.bash
+@@ -22,7 +22,7 @@
+   local name=${dest##*/} dir=${dest%/*} tmp have bits
+   case ${#want} in
+     64) bits=256 ;;
+-    128) bits=512 ;;
++    128) bits=256 ;;
+     *) ug_err "$tool" "bad checksum length for $url"; return 1 ;;
+   esac
+   if [[ -f $dest && ! -L $dest ]] && [[ $(ug_checksum "$bits" "$dest") == "$want" ]]; then

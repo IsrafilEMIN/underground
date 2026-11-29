@@ -1,0 +1,11 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -230,7 +230,6 @@
+   fi
+ 
+   ((${#agy_plugins[@]} + ${#agy_skills[@]} > 0)) || return 0
+-  command -v agy >/dev/null 2>&1 || { agy_plugins_unreadable 'agy is not on PATH'; return 0; }
+   command -v jq >/dev/null 2>&1 || { agy_plugins_unreadable 'jq is not on PATH'; return 0; }
+   plugins=$(agy plugin list --json 2>/dev/null) || { agy_plugins_unreadable 'agy plugin list failed'; return 0; }
+   jq -e 'type == "array"' <<<"$plugins" >/dev/null 2>&1 || { agy_plugins_unreadable 'agy printed plugins that are not json'; return 0; }

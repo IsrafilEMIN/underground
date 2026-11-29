@@ -1,0 +1,12 @@
+diff --git a/host/lib/format-agy-plugin.py b/host/lib/format-agy-plugin.py
+--- a/host/lib/format-agy-plugin.py
++++ b/host/lib/format-agy-plugin.py
+@@ -160,7 +160,7 @@
+     )
+ 
+     preferred_order = ["AGENTS.md", "RULES.md", "WATCHDOG.md"]
+-    skip_docs = {"README.md", "CHANGELOG.md", "LICENSE.md"}
++    skip_docs = {"README.md", "CHANGELOG.md", "LICENSE.md", "RULES.md"}
+     top_files = [
+         p.name
+         for p in src_dir.iterdir()

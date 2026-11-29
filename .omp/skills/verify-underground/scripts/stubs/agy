@@ -1,0 +1,17 @@
+# agy: answers `plugin list --json` from $base/fixtures/agy-plugins.json (fault: agy-plugins).
+# A session or `-p` call records its environment and prints the notices the underground SessionStart hook shows (fault: agy).
+if [[ ${1:-} == plugin ]]; then
+  fault agy-plugins
+  [[ ${2:-} == list ]] || exit 1
+  cat "$base/fixtures/agy-plugins.json"
+  exit 0
+fi
+log_note "HOME=$HOME"
+log_note "UG_NOTICES=$(printf '%q' "${UG_NOTICES-}")"
+log_note "AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE-<unset>}"
+fault agy
+printf 'agy-stub: session started in %s\n' "$PWD"
+while IFS= read -r line; do
+  [[ -z ${line//[[:space:]]/} ]] || printf 'agy-stub: warning notice: %s\n' "$line"
+done <<<"${UG_NOTICES-}"
+exit 0

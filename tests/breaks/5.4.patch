@@ -1,0 +1,11 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -36,7 +36,6 @@
+ }
+ 
+ if [[ $harness == agy ]]; then
+-  ensure_agy_plugin
+   case ${1:-} in
+     acp | agent | agents | changelog | conversations | help | install | mcp | mic-serve | models | plugin | plugins | remote-control | update | --help | -h | --version | -v)
+       exec "$harness_bin" "$@"

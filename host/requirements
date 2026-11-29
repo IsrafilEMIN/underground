@@ -5,3 +5,9 @@ setting mnemopi.noEmbeddings=true: underground runs mnemopi without an embedding
 setting skills.enabled=true: the review flow loads the dream-review skill when the user says 'review the dream'
 skill dream-review: the review flow loads this skill when the user says 'review the dream'
 file .omp/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
+
+agy plugin underground: underground hooks show startup notices and block destructive commands in agy
+agy skill dream-review: the review flow loads this skill when the user says 'review the dream'
+agy setting toolPermission!=always-proceed: always-proceed bypasses approval prompts for commands outside the sandbox
+agy setting allowNonWorkspaceAccess!=true: non-workspace access lets agy read and edit files outside the active repo
+agy auth: agy needs a Google OAuth login or GEMINI_API_KEY configuration

@@ -74,3 +74,57 @@ t_6_2() {
   us_run
   assert_eq 0 "$us_rc" "the same fixture with an empty sources file exits 0 ($us_err)"
 }
+
+t_6_3() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config
+  mkdir -p "$cfg/skills/digest" "$cfg/extensions"
+  printf '# working rules\n- follow tests\n' >"$cfg/AGENTS.md"
+  printf 'reply in lowercase\n' >"$cfg/RULES.md"
+  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
+  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
+  printf 'providers: {}\n' >"$cfg/models.yml"
+  printf -- '---\nname: digest\ndescription: summarize articles\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
+  printf 'export default function (pi) { pi.on("tool_call", () => undefined); }\n' >"$cfg/extensions/no-comments.ts"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit agent-config fixture'
+  cat >"$US_SOURCES" <<'EOF'
+~/repos/agent-config .gemini/config/plugins/agent-config
+EOF
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync formats agent-config for agy ($us_err)"
+  local out=$US_AGENT/.gemini/config/plugins/agent-config
+  assert_eq agent-config "$(jq -r '.name' "$out/plugin.json")" 'plugin.json names agent-config'
+  assert_contains 'follow tests' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes AGENTS.md'
+  assert_contains 'reply in lowercase' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes RULES.md'
+  assert_contains 'watch comments' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes WATCHDOG.md'
+  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are copied into the plugin'
+  assert_eq yes "$([[ -f $out/extensions/no-comments.ts && -x $out/hooks/run-extensions.sh && -f $out/hooks.json ]] && echo yes || echo no)" 'extensions are wired through hooks.json'
+  assert_contains "$US_ROOT/code/bin/agy-omp-ext-hook.mjs" "$(cat "$out/hooks/run-extensions.sh")" 'hook runner points at the root code dir'
+  assert_eq no "$([[ -e $out/config.yml || -e $out/models.yml ]] && echo yes || echo no)" 'omp-only yaml configs are stripped'
+}
+
+t_6_4() {
+  us_fixture
+  local arkan=$US_HOME/repos/arkan
+  mkdir -p "$arkan/.claude-plugin" "$arkan/skills/dream-review" "$arkan/agents"
+  printf '{"name":"arkan","description":"skills plugin","author":{"name":"IsrafilEMIN"}}\n' >"$arkan/.claude-plugin/plugin.json"
+  printf -- '---\nname: dream-review\ndescription: review dream proposals\n---\n# Dream review\n' >"$arkan/skills/dream-review/SKILL.md"
+  printf -- '---\nname: verify-reader\ndescription: read-only source reader\ntools: read, grep, glob\nthinking-level: high\n---\n# Reader\n' >"$arkan/agents/verify-reader.md"
+  us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
+    fail 'cannot commit arkan fixture'
+  cat >"$US_SOURCES" <<'EOF'
+~/repos/arkan .gemini/config/plugins/arkan
+EOF
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync converts Claude-plugin repo for agy ($us_err)"
+  local out=$US_AGENT/.gemini/config/plugins/arkan
+  assert_eq arkan "$(jq -r '.name' "$out/plugin.json")" 'converted plugin.json keeps plugin name'
+  assert_eq 1.0.0 "$(jq -r '.version' "$out/plugin.json")" 'converted plugin.json defaults missing version'
+  assert_eq yes "$([[ -f $out/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'converted plugin keeps skills'
+  assert_contains $'tools:\n  - read_file\n  - run_command' "$(cat "$out/agents/verify-reader.md")" 'agent tools string converts to agy YAML list'
+  assert_contains 'commandExecutionPolicy: sandbox' "$(cat "$out/agents/verify-reader.md")" 'read-only agent defaults to sandbox policy'
+  assert_contains 'model: pro' "$(cat "$out/agents/verify-reader.md")" 'high thinking-level maps to model pro'
+  [[ $(cat "$out/agents/verify-reader.md") != *'thinking-level:'* ]] || fail 'unknown thinking-level field should be removed'
+  assert_eq no "$([[ -e $out/.claude-plugin ]] && echo yes || echo no)" '.claude-plugin metadata dir is stripped'
+}

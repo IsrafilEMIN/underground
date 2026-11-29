@@ -1,11 +1,11 @@
 diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -76,7 +76,6 @@
-   exit 0
- }
- 
--command -v omp >/dev/null 2>&1 || settings_unreadable 'omp is not on PATH'
- command -v jq >/dev/null 2>&1 || settings_unreadable 'jq is not on PATH'
- settings=$(omp config list --json 2>/dev/null) || settings_unreadable 'omp config list failed'
- actual=$(jq -r '
+@@ -166,7 +166,6 @@
+ check_omp_settings() {
+   local settings actual i state key want reason
+   ((${#omp_keys[@]})) || return 0
+-  command -v omp >/dev/null 2>&1 || { omp_settings_unreadable 'omp is not on PATH'; return 0; }
+   command -v jq >/dev/null 2>&1 || { omp_settings_unreadable 'jq is not on PATH'; return 0; }
+   settings=$(omp config list --json 2>/dev/null) || { omp_settings_unreadable 'omp config list failed'; return 0; }
+   actual=$(jq -r '

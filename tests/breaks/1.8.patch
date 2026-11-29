@@ -1,9 +1,8 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
-index 44089d4..2bda1cf 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -31,8 +31,6 @@ ug_read_sources() {
-     esac
+@@ -35,8 +35,6 @@
+       { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
      for (( n=0; n<${#targets[@]}; n++ )); do
        prev=${targets[n]}
 -      [[ $target != "$prev" ]] ||

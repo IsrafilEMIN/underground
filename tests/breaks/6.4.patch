@@ -1,0 +1,11 @@
+diff --git a/host/lib/format-agy-plugin.py b/host/lib/format-agy-plugin.py
+--- a/host/lib/format-agy-plugin.py
++++ b/host/lib/format-agy-plugin.py
+@@ -137,7 +137,6 @@
+         src = src_dir / dirname
+         if src.exists():
+             copy_tree(src, out_dir / dirname)
+-    copy_agents(src_dir / "agents", out_dir / "agents")
+ 
+     for filename in ("mcp_config.json", "hooks.json", "NOTICE", "LICENSE"):
+         src = src_dir / filename

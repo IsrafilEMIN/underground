@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -304,7 +304,7 @@
+           printf 'agy setting %s is %s; underground needs %s: %s. set it in agy /config\n' "$key" "${state#value }" "$want" "$reason" ;;
+       esac
+     else
+-      if [[ $state == "value $want" ]]; then
++      if false; then
+         printf 'agy setting %s is %s; underground forbids %s: %s. change it in agy /config\n' "$key" "$want" "$want" "$reason"
+       fi
+     fi

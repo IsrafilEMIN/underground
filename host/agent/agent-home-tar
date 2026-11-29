@@ -6,30 +6,134 @@ if [[ $# -ne 0 ]]; then
   exit 64
 fi
 
+root=@ROOT@
 home=@AGENT_HOME@
+manifest=$root/code/backup-paths
+rel_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+excl_re='^[A-Za-z0-9._/*-]+$'
 
 die() {
   printf 'agent-home-tar: %s\n' "$*" >&2
   exit 1
 }
 
+[[ -f $manifest && -r $manifest ]] || die "cannot read backup manifest $manifest"
+home_real=$(cd -P "$home" 2>/dev/null && pwd -P) || die "cannot resolve agent home $home"
+
+check_rel() {
+  local kind=$1 val=$2
+  [[ $val =~ $rel_re ]] || die "bad $kind path in $manifest: $val"
+  case /$val/ in
+    */./*|*/../*) die "bad $kind path in $manifest: $val has a . or .. component" ;;
+  esac
+}
+
+check_inside_home() {
+  local rel=$1 target=$home/$1 cur=$home seg resolved
+  IFS='/' read -r -a segs <<<"$rel"
+  for seg in "${segs[@]}"; do
+    cur=$cur/$seg
+    [[ ! -L $cur ]] || die "refused symlink in backup path $rel"
+  done
+  if [[ -d $target ]]; then
+    resolved=$(cd -P "$target" 2>/dev/null && pwd -P) || die "cannot resolve $rel"
+  else
+    resolved=$(cd -P "$(dirname "$target")" 2>/dev/null && pwd -P) || die "cannot resolve parent of $rel"
+    resolved=$resolved/$(basename "$target")
+  fi
+  [[ $resolved == "$home_real"/* ]] || die "refused backup path $rel outside $home_real"
+}
+
+includes=()
+explicit_dbs=()
+excl_paths=()
+excl_names=()
+while IFS= read -r line || [[ -n $line ]]; do
+  line=${line%%$'\r'}
+  [[ -n ${line//[[:space:]]/} && $line != '#'* ]] || continue
+  read -r kind val extra <<<"$line"
+  [[ -n $val && -z $extra ]] || die "bad line in $manifest: $line"
+  case $kind in
+    include)
+      check_rel include "$val"
+      includes+=("$val")
+      ;;
+    sqlite)
+      check_rel sqlite "$val"
+      explicit_dbs+=("$val")
+      ;;
+    exclude)
+      [[ $val =~ $excl_re && $val != /* ]] || die "bad exclude pattern in $manifest: $val"
+      case /$val/ in
+        */./*|*/../*) die "bad exclude pattern in $manifest: $val has a . or .. component" ;;
+      esac
+      if [[ $val == */* ]]; then
+        excl_paths+=("$val")
+      else
+        excl_names+=("$val")
+      fi
+      ;;
+    *)
+      die "unknown directive in $manifest: $line"
+      ;;
+  esac
+done <"$manifest"
+
 tmp=$(mktemp -d "$home/.ug-backup-tar.XXXXXX") || die "could not make a temporary folder in $home"
 trap 'rm -rf -- "$tmp"' EXIT
 
-db_files=()
-if [[ -d $home/.omp/agent ]]; then
-  while IFS= read -r -d '' db; do
-    db_files+=("$db")
-  done < <(find "$home/.omp/agent" \( -path "$home/.omp/agent/cache" -o -name 'models.db*' \) -prune -o -type f -name '*.db' -print0)
-fi
-if [[ -f $home/.omp/stats.db ]]; then
-  db_files+=("$home/.omp/stats.db")
-fi
+prune_expr=()
+for p in ${excl_paths[@]+"${excl_paths[@]}"}; do
+  ((${#prune_expr[@]} == 0)) || prune_expr+=(-o)
+  prune_expr+=(-path "$home/$p")
+done
+for p in ${excl_names[@]+"${excl_names[@]}"}; do
+  ((${#prune_expr[@]} == 0)) || prune_expr+=(-o)
+  prune_expr+=(-name "$p")
+done
 
-args=(--no-xattrs
-  --exclude ./.omp/agent/cache
-  --exclude 'models.db*'
-  --exclude node_modules)
+db_files=()
+add_db() {
+  local candidate=$1 existing
+  for existing in ${db_files[@]+"${db_files[@]}"}; do
+    [[ $existing != "$candidate" ]] || return 0
+  done
+  db_files+=("$candidate")
+}
+
+members=()
+for rel in ${includes[@]+"${includes[@]}"}; do
+  [[ -e $home/$rel || -L $home/$rel ]] || continue
+  check_inside_home "$rel"
+  members+=("./$rel")
+  if [[ -d $home/$rel ]]; then
+    if ((${#prune_expr[@]})); then
+      while IFS= read -r -d '' db; do
+        add_db "$db"
+      done < <(find "$home/$rel" \( "${prune_expr[@]}" \) -prune -o -type f -name '*.db' -print0)
+    else
+      while IFS= read -r -d '' db; do
+        add_db "$db"
+      done < <(find "$home/$rel" -type f -name '*.db' -print0)
+    fi
+  fi
+done
+
+for rel in ${explicit_dbs[@]+"${explicit_dbs[@]}"}; do
+  [[ -e $home/$rel || -L $home/$rel ]] || continue
+  check_inside_home "$rel"
+  [[ -f $home/$rel ]] || continue
+  add_db "$home/$rel"
+done
+
+args=(--no-xattrs)
+for p in ${excl_paths[@]+"${excl_paths[@]}"}; do
+  args+=(--exclude "./$p")
+done
+for p in ${excl_names[@]+"${excl_names[@]}"}; do
+  args+=(--exclude "$p")
+done
+
 copies=()
 n=0
 for db in ${db_files[@]+"${db_files[@]}"}; do
@@ -41,13 +145,7 @@ for db in ${db_files[@]+"${db_files[@]}"}; do
   n=$((n + 1))
 done
 
-members=()
-if [[ -d $home/.omp/agent ]]; then
-  members+=(./.omp/agent)
-fi
-if [[ -d $home/scratch ]]; then
-  members+=(./scratch)
-fi
+((${#members[@]} + ${#copies[@]} > 0)) || die "nothing to back up from $manifest"
 
 /usr/bin/tar -C "$home" -c "${args[@]}" ${members[@]+"${members[@]}"} ${copies[@]+"${copies[@]}"} ||
   die "tar failed with status $?, so this run stores no snapshot"

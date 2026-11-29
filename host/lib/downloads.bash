@@ -7,16 +7,25 @@ ug_pin_checked() {
   printf '%s\n' "$value"
 }
 
-ug_sha256() {
-  local out
-  out=$(shasum -a 256 "$1") || return 1
+ug_checksum() {
+  local bits=$1 file=$2 out
+  out=$(shasum -a "$bits" "$file") || return 1
   printf '%s\n' "${out%% *}"
+}
+
+ug_sha256() {
+  ug_checksum 256 "$1"
 }
 
 ug_fetch_pinned() {
   local url=$1 want=$2 dest=$3 tool=$4
-  local name=${dest##*/} dir=${dest%/*} tmp have
-  if [[ -f $dest && ! -L $dest ]] && [[ $(ug_sha256 "$dest") == "$want" ]]; then
+  local name=${dest##*/} dir=${dest%/*} tmp have bits
+  case ${#want} in
+    64) bits=256 ;;
+    128) bits=512 ;;
+    *) ug_err "$tool" "bad checksum length for $url"; return 1 ;;
+  esac
+  if [[ -f $dest && ! -L $dest ]] && [[ $(ug_checksum "$bits" "$dest") == "$want" ]]; then
     ug_say same "$name" "in place"
     return 0
   fi
@@ -29,14 +38,14 @@ ug_fetch_pinned() {
     ug_err "$tool" "download of $url failed"
     return 1
   fi
-  if ! have=$(ug_sha256 "$tmp"); then
+  if ! have=$(ug_checksum "$bits" "$tmp"); then
     rm -f "$tmp"
     ug_err "$tool" "cannot checksum the download of $url"
     return 1
   fi
   if [[ $have != "$want" ]]; then
     rm -f "$tmp"
-    ug_err "$tool" "$url has SHA-256 $have, want $want; nothing changed"
+    ug_err "$tool" "$url has SHA-$bits $have, want $want; nothing changed"
     return 1
   fi
   if ! mv -f "$tmp" "$dest"; then
