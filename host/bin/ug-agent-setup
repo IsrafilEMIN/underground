@@ -352,6 +352,12 @@ if [[ -f $data/engine-key ]]; then
 else
   ug_say warn "engine key" "no $data/engine-key; the agent cannot authenticate to the engine"
 fi
+if [[ -f $data/opencode-go-key ]]; then
+  install -m 400 -o "$agent_user" -g staff "$data/opencode-go-key" "$root/opencode-go-key"
+  ug_say ok "opencode go key" "$root/opencode-go-key, $agent_user mode 0400"
+else
+  ug_say warn "opencode go key" "no $data/opencode-go-key; omp and pi cannot use OpenCode Go"
+fi
 
 ug_step "agent code"
 for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
@@ -493,7 +499,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | opencode | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
+    omp | node | pi | agy | opencode | gh | tern | code | github-app | logs | engine-key | opencode-go-key | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"

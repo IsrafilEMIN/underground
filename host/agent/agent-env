@@ -13,4 +13,8 @@ ug_agent_env() {
     key=$(tr -d '[:space:]' <"$root/engine-key")
     [[ -z $key ]] || export STRATA_API_KEY="$key"
   fi
+  if [[ -r $root/opencode-go-key ]]; then
+    key=$(tr -d '[:space:]' <"$root/opencode-go-key")
+    [[ -z $key ]] || export OPENCODE_API_KEY="$key"
+  fi
 }

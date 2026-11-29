@@ -245,7 +245,7 @@ message="$(<"$code/dream-prompt.md")
 - Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml), $HOME/.pi/agent (AGENTS.md, skills/, settings.json, models.json) and $HOME/.gemini/config (plugins/, skills/)"
 
 omp_rc=0
-(cd "$runs" && omp -p --no-session --model default --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \
+(cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \
   </dev/null >"$run/answer.md" 2>"$run/omp.err" || omp_rc=$?
 report=$dreams/$report_date.md
 if [[ -e $report ]]; then
