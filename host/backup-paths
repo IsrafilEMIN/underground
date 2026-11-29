@@ -1,0 +1,19 @@
+# Paths of the agent home included in restic backups.
+# Directives:
+#   include <relpath>   directory or file under the agent home to archive
+#   sqlite <relpath>    standalone SQLite database outside include dirs to snapshot cleanly
+#   exclude <pattern>   relative path (with /) or basename glob (without /) to skip
+
+include .omp/agent
+include .pi/agent
+include scratch
+
+sqlite .omp/stats.db
+
+exclude .omp/agent/cache
+exclude .pi/agent/install
+exclude .pi/agent/npm
+exclude .pi/agent/tmp
+exclude .pi/agent/bin
+exclude models.db*
+exclude node_modules
