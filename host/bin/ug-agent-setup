@@ -102,6 +102,9 @@ agy_build=$(ug_pin_checked "$src/VERSIONS" agy_build '^[0-9A-Za-z.+-]+$' ug-agen
 agy_tgz_sha=$(ug_pin_checked "$src/VERSIONS" agy_tgz_sha512 '^[0-9a-f]{128}$' ug-agent-setup)
 agy_release=$(ug_pin_checked "$src/VERSIONS" agy_release '^https://storage\.googleapis\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ug-agent-setup)
 agy_team=$(ug_pin_checked "$src/VERSIONS" agy_team '^[A-Z0-9]{10}$' ug-agent-setup)
+opencode_pin=$(ug_pin_checked "$src/VERSIONS" opencode '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+opencode_sha=$(ug_pin_checked "$src/VERSIONS" opencode_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+opencode_release=$(ug_pin_checked "$src/VERSIONS" opencode_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
 
 cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
@@ -167,13 +170,14 @@ if [[ ! -x $node_bin || $("$node_bin" --version 2>/dev/null) != "v$node_pin" ]];
   /usr/bin/tar -xzf "$node_archive" -C "$node_stage" --strip-components=1 ||
     ug_die ug-agent-setup "cannot extract $node_archive; nothing changed"
   chown -R root:wheel "$node_stage"
-  chmod -R a-w "$node_stage"
+  chmod -R a-w,a+rX "$node_stage"
   rm -rf "$node_dir"
   mv "$node_stage" "$node_dir"
 fi
 for old in "$root"/node/*; do
   [[ $old == "$node_dir" || $old == "$node_archive" ]] || rm -rf "$old"
 done
+chmod -R a-w,a+rX "$node_dir" || ug_die ug-agent-setup "cannot make $node_dir readable by $agent_user"
 ug_say ok "node" "$node_pin installed, old versions removed"
 
 pi_dir=$root/pi/$pi_pin
@@ -193,13 +197,14 @@ if [[ ! -x $pi_bin || $(PATH=$node_dir/bin:$PATH "$pi_bin" --version 2>/dev/null
   [[ $(PATH=$node_dir/bin:$PATH "$pi_stage/node_modules/.bin/pi" --version 2>/dev/null) == "$pi_pin" ]] ||
     ug_die ug-agent-setup "the pi $pi_pin install does not answer $pi_pin; nothing changed"
   chown -R root:wheel "$pi_stage"
-  chmod -R a-w "$pi_stage"
+  chmod -R a-w,a+rX "$pi_stage"
   rm -rf "$pi_dir"
   mv "$pi_stage" "$pi_dir"
 fi
 for old in "$root"/pi/*; do
   [[ $old == "$pi_dir" || $old == "$pi_pkg" || $old == "$pi_lock" ]] || rm -rf "$old"
 done
+chmod -R a-w,a+rX "$pi_dir" || ug_die ug-agent-setup "cannot make $pi_dir readable by $agent_user"
 ug_say ok "pi" "$pi_pin installed, old versions removed"
 
 gh_dir=$root/gh/$gh_pin
@@ -268,6 +273,25 @@ for old in "$root"/agy/*; do
   [[ $old == "$agy_dir" ]] || rm -rf "$old"
 done
 ug_say ok "agy" "$agy_pin installed, old versions removed"
+
+opencode_dir=$root/opencode/$opencode_pin
+opencode_bin=$opencode_dir/opencode
+opencode_zip=$root/opencode/opencode-$opencode_pin.zip
+install -d -m 755 -o root -g wheel "$root/opencode" "$opencode_dir"
+ug_fetch_pinned "$opencode_release/v$opencode_pin/opencode-darwin-arm64.zip" "$opencode_sha" "$opencode_zip" ug-agent-setup || exit 1
+if [[ ! -x $opencode_bin || $("$opencode_bin" --version 2>/dev/null) != "opencode v$opencode_pin" ]]; then
+  opencode_tmp=$(mktemp "$opencode_dir/.opencode.XXXXXX")
+  cleanup+=("$opencode_tmp")
+  unzip -p "$opencode_zip" opencode >"$opencode_tmp" || ug_die ug-agent-setup "cannot unzip $opencode_zip; nothing changed"
+  chown root:wheel "$opencode_tmp"
+  chmod 555 "$opencode_tmp"
+  mv -f "$opencode_tmp" "$opencode_bin"
+fi
+ug_ensure_owner_mode "$opencode_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $opencode_bin root:wheel 0555; the agent could change it"
+for old in "$root"/opencode/*; do
+  [[ $old == "$opencode_dir" || $old == "$opencode_zip" ]] || rm -rf "$old"
+done
+ug_say ok "opencode" "$opencode_pin installed, old versions removed"
 
 rendered_dir=$(mktemp -d)
 cleanup+=("$rendered_dir")
@@ -348,6 +372,7 @@ install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/sessio
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
 ln -s "$agy_bin" "$code.new/bin/agy"
+ln -s "$opencode_bin" "$code.new/bin/opencode"
 ln -s "$tern_bin" "$code.new/bin/tern"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/pi"
@@ -468,7 +493,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
+    omp | node | pi | agy | opencode | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -481,6 +506,11 @@ pi_ver=$( (cd / && ug_as "$agent_user" "$code/bin/pi" --version) 2>/dev/null ) |
 [[ $pi_ver == "$pi_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/pi answered [${pi_ver:-nothing}], not $pi_pin; the agent cannot start pi"
 ug_say ok "pi" "$pi_pin answers --version"
+
+opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/dev/null ) || opencode_ver=""
+[[ $opencode_ver == "opencode v$opencode_pin" ]] ||
+  ug_die ug-agent-setup "$code/bin/opencode answered [${opencode_ver:-nothing}], not opencode v$opencode_pin; the agent cannot start opencode"
+ug_say ok "opencode" "opencode v$opencode_pin answers --version"
 
 model_start=$(date +%s)
 model_rc=0

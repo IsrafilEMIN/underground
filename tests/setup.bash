@@ -7,6 +7,9 @@ setup_pins() {
   su_pi=$(sed -n 's/^pi=//p' "$file")
   su_pi_pkg_sha=$(sed -n 's/^pi_pkg_sha256=//p' "$file")
   su_pi_lock_sha=$(sed -n 's/^pi_lock_sha256=//p' "$file")
+  su_opencode=$(sed -n 's/^opencode=//p' "$file")
+  su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
+  su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
 }
 
 t_12_1() {
@@ -17,6 +20,10 @@ t_12_1() {
   [[ $su_pi =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no pi pin: [$su_pi]"
   [[ $su_pi_pkg_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no pi package sha256: [$su_pi_pkg_sha]"
   [[ $su_pi_lock_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no pi lock sha256: [$su_pi_lock_sha]"
+  [[ $su_opencode =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no opencode pin: [$su_opencode]"
+  [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
+  [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||
+    fail "VERSIONS has no opencode release: [$su_opencode_release]"
 
   ug_mktemp_dir
   dir=$UG_TMPDIR/root

@@ -21,3 +21,6 @@ agy_build=1.5.20-6722198040346624
 agy_tgz_sha512=06e86a6cf6d7a23b81228675603bd7550bdb5d491d78fb01100dad8880b07e87435c40f636399bf3437ab377712d5d35f180041c7324b8a1c4860428e60779c0
 agy_release=https://storage.googleapis.com/antigravity-public/antigravity-cli
 agy_team=EQHXZ8M8AV
+opencode=2.4.2
+opencode_sha256=d5a8c9fb4b121ebd531d9369d7ba6ce8af91c9d4d51d6685dbb4e0c7224fa5f3
+opencode_release=https://github.com/anomalyco/opencode/releases/download
