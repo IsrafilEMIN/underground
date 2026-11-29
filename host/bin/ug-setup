@@ -210,7 +210,7 @@ install_service_code() {
   local dir="$data/services" f
   rm -rf "$dir"
   install -d -m 700 "$dir" "$dir/host/bin" "$dir/host/lib"
-  for f in host/bin/ug-backup host/bin/ug-auth host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
+  for f in host/bin/ug-backup host/bin/ug-auth host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/format-agy-plugin.ts host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
     put "$src/$f" "$dir/$f" 444
   done
   chmod 555 "$dir/host/bin/ug-backup" "$dir/host/bin/ug-auth" "$dir/host/bin/ug-omp" "$dir/host/bin/ug-sync"
