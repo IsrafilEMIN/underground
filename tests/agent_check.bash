@@ -340,7 +340,7 @@ t_8_15() {
     'pi setting enableSkillCommands=true: pi skills on' \
     'pi setting terminal.showTerminalProgress=false: nested key' \
     'pi skill dream-review: pi dream review' \
-    'pi file .pi/agent/models.json: pi gateway models'
+    'pi file .pi/agent/models.json: pi provider models'
 
   ac_run --harness omp "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 ($ac_err)"

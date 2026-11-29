@@ -25,8 +25,7 @@ case ${1:-} in
 esac
 log_note "HOME=$HOME"
 log_note "UG_NOTICES=$(printf '%q' "${UG_NOTICES-}")"
-log_note "UG_GATEWAY_TOKEN=${UG_GATEWAY_TOKEN:+set}"
-log_note "OMP_AUTH_BROKER_URL=${OMP_AUTH_BROKER_URL-<unset>}"
+log_note "STRATA_API_KEY=${STRATA_API_KEY:+set}"
 fault pi
 prompt=
 for a in "$@"; do [[ $a != -p && $a != --print ]] || prompt=1; done

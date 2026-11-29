@@ -49,7 +49,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Not drivable in the stand-in
 
 - `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`).
-- `host/bin/ug-auth`: needs `sudo -u ugauth` and the running auth broker. Only validation (`ug-auth bogus`, `ug-auth revoke abc` exit 64) runs; the `sudo` stub refuses the rest.
-- The auth broker, auth gateway and usage broker daemons.
 - The Tern daemon (`com.underground.agent-tern`, `code/agent-tern`), Tern's key login and `tern remote trust`; `ugv up` renders `code/agent-tern` but never runs it.
 - The LaunchAgents (`com.underground.backup`, `com.underground.sources`) and their schedules; drive `host/bin/ug-backup` and `host/bin/ug-sync` by hand instead.

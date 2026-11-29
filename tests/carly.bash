@@ -6,9 +6,8 @@ carly_fixture() {
   cy_root=$UG_TMPDIR/root
   cy_calls=$UG_TMPDIR/calls
   mkdir -p "$cy_home" "$cy_root/code/bin" "$cy_calls" || fail 'cannot make the fixture dirs'
-  printf 'gateway-secret\n' >"$cy_root/gateway-token"
   render "$UG_REPO_ROOT/host/agent/agent-env" "$cy_root/code/agent-env" \
-    AGENT_HOME="$cy_home" ROOT="$cy_root" USAGE_BROKER_PORT=9
+    AGENT_HOME="$cy_home" ROOT="$cy_root"
   render "$UG_REPO_ROOT/host/agent/carly-omp" "$cy_root/code/bin/carly-omp" ROOT="$cy_root"
   cat >"$cy_root/code/omp-stub" <<EOF
 #!/bin/bash

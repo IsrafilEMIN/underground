@@ -15,7 +15,6 @@ data=$HOME/$(ug_fact owner_data)
 sources="$data/sources"
 unpack=$(ug_fact root)/code/bin/agent-unpack
 agent_user=$(ug_fact agent_user)
-gateway_port=$(ug_fact gateway_port)
 
 log() { printf '%s ug-sync: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
@@ -25,7 +24,7 @@ if [[ ! -f $sources ]]; then
 fi
 
 status=0
-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "127.0.0.1:$gateway_port") || status=1
+synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src") || status=1
 while IFS= read -r target; do
   [[ -z $target ]] || log "synced $agent_user:$target"
 done <<<"$synced"

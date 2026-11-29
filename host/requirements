@@ -9,7 +9,7 @@ file .omp/agent/extensions/underground-guard.ts: this extension blocks destructi
 pi setting enableSkillCommands=true: the review flow loads /skill:dream-review when needed
 pi skill dream-review: the review flow loads this skill when the user says 'review the dream'
 pi file .pi/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
-pi file .pi/agent/models.json: pi needs gateway model configuration pointing at auth-gateway
+pi file .pi/agent/models.json: pi needs its provider model configuration
 
 agy plugin underground: underground hooks show startup notices and block destructive commands in agy
 agy plugin agent-config: synced agent-config provides rules, skills and extensions for agy

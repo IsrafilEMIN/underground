@@ -24,7 +24,7 @@ def fail!(message)
 end
 
 def parse_args(argv)
-  opts = { root: nil, gateway: nil, token: 'UG_GATEWAY_TOKEN' }
+  opts = { root: nil, gateway: '', token: '' }
   until argv.empty?
     arg = argv.shift
     case arg
@@ -35,7 +35,6 @@ def parse_args(argv)
     end
   end
   fail!('missing --root') unless opts[:root]
-  fail!('missing --gateway') unless opts[:gateway]
   fail!("no such folder #{opts[:root]}") unless File.directory?(opts[:root])
   opts
 end
@@ -51,7 +50,8 @@ end
 def expand(value, gateway, token)
   case value
   when String
-    text = value.gsub('@GATEWAY@', gateway).gsub('@GATEWAY_TOKEN@', "$#{token}")
+    text = value.gsub('@GATEWAY@', gateway.to_s)
+    text = text.gsub('@GATEWAY_TOKEN@', token.to_s.empty? ? '' : "$#{token}")
     left = text[/@[A-Z_]+@/]
     fail!("unknown placeholder #{left} in #{value}") if left
     text
@@ -66,6 +66,8 @@ end
 
 def api_key(value, gateway, token)
   text = expand(value, gateway, token)
+  return nil if text.nil?
+  return nil if text.is_a?(String) && text.empty?
   return text unless text.is_a?(String)
   return text if text.start_with?('$', '!')
   return "$#{text}" if text =~ /\A[A-Z_][A-Z0-9_]*\z/
@@ -120,7 +122,7 @@ def convert_provider(provider, gateway, token)
   out['apiKey'] = key if key
   out['api'] = provider['api'] if provider.key?('api')
   out['authHeader'] = provider['authHeader'] if provider.key?('authHeader')
-  out['authHeader'] = true if base && base.include?(gateway)
+  out['authHeader'] = true if key && !key.empty?
   out['headers'] = expand(provider['headers'], gateway, token) if provider.key?('headers')
   compat = filtered_compat(provider['compat'])
   out['compat'] = compat if compat

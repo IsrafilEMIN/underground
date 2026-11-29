@@ -9,5 +9,5 @@ diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 -    paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
 -  fi
    for (( n=0; n<${#paths[@]}; n++ )); do
-     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$gateway" ) &
+     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &
      pids+=($!)

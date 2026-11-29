@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 
-dr_env_vars='^(HOME|TMPDIR|PATH|OMP_AUTH_BROKER_URL|OMP_AUTH_BROKER_TOKEN|GIT_CONFIG_[A-Z0-9_]+|UG_GATEWAY_TOKEN)='
+dr_env_vars='^(HOME|TMPDIR|PATH|STRATA_API_KEY|GIT_CONFIG_[A-Z0-9_]+)='
 
 dr_iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%S.000Z; }
 
@@ -21,14 +21,14 @@ dream_fixture() {
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
   mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" "$dr_calls" || fail 'cannot make the fixture dirs'
-  printf 'gateway-secret\n' >"$dr_root/gateway-token"
+  printf 'engine-secret\n' >"$dr_root/engine-key"
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
   : >"$dr_root/code/ug-notices.ts"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
   for name in agent-env agent-start agent-dream; do
     render "$UG_REPO_ROOT/host/agent/$name" "$dr_root/code/$name" \
-      AGENT_HOME="$dr_home" ROOT="$dr_root" USAGE_BROKER_PORT=9
+      AGENT_HOME="$dr_home" ROOT="$dr_root"
   done
   cat >"$dr_root/code/omp-stub" <<EOF
 #!/bin/bash
@@ -124,11 +124,10 @@ t_9_1() {
       printf 'HOME=%s\n' "$dr_home"
       printf 'TMPDIR=%s\n' "$(getconf DARWIN_USER_TEMP_DIR)"
       printf 'PATH=%s/code/bin:/usr/bin:/bin:/usr/sbin:/sbin\n' "$dr_root"
-      printf 'OMP_AUTH_BROKER_URL=http://127.0.0.1:9\nOMP_AUTH_BROKER_TOKEN=usage-only\n'
+      printf 'STRATA_API_KEY=engine-secret\n'
       printf 'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=credential.https://github.com.helper\nGIT_CONFIG_VALUE_0=\n'
       printf 'GIT_CONFIG_KEY_1=credential.https://github.com.helper\n'
       printf 'GIT_CONFIG_VALUE_1=!f() { t=$("%s/code/bin/gh-app-token") || exit 1; echo username=x-access-token; echo "password=$t"; }; f\n' "$dr_root"
-      printf 'UG_GATEWAY_TOKEN=gateway-secret\n'
     } | LC_ALL=C sort
   )
   assert_eq "$want" "$start_env" 'agent-start gives omp the agent environment'

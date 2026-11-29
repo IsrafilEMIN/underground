@@ -1,6 +1,6 @@
 # Shared head of every ugv stub. ugv up prepends base= and name= and appends the stub body.
 # Stubs stand in for production boundaries only: privilege changes, launchd, ssh, the backup
-# host, GitHub and the omp binary with its model gateway.
+# host, GitHub and the omp, pi and agy binaries.
 
 log_call() {
   local line

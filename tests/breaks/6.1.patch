@@ -1,11 +1,11 @@
 --- a/host/bin/ug-sync
 +++ b/host/bin/ug-sync
-@@ -25,7 +25,7 @@
+@@ -23,7 +23,7 @@
  fi
  
  status=0
--synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "127.0.0.1:$gateway_port") || status=1
-+synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "127.0.0.1:$gateway_port") || status=1
+-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src") || status=1
++synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src") || status=1
  while IFS= read -r target; do
    [[ -z $target ]] || log "synced $agent_user:$target"
  done <<<"$synced"

@@ -145,22 +145,20 @@ us_pi_repo() {
 us_pi_models() {
   cat >"$US_HOME/repos/alpha/models.yml" <<'YAML'
 providers:
-  anthropic:
-    transport: pi-native
-    baseUrl: "http://@GATEWAY@"
-    apiKey: "@GATEWAY_TOKEN@"
-  lm:
-    transport: pi-native
-    baseUrl: "http://@GATEWAY@"
-    apiKey: "UG_GATEWAY_TOKEN"
+  strata:
+    baseUrl: "http://100.112.254.92:8081/v1"
+    apiKey: "STRATA_API_KEY"
     api: openai-completions
     models:
-      - id: local
-        name: Local
-        maxTokens: 4096
+      - id: qwen3.8-flash-next-iq3_s
+        name: qwen 3.8 flash next (iq3_s)
+        maxTokens: 16384
         reasoning: true
         thinking:
-          efforts: [low, xhigh]
+          mode: effort
+          efforts: [low, medium, xhigh]
+          defaultLevel: xhigh
+          requiresEffort: false
         compat:
           thinkingFormat: qwen-chat-template
           qwenTemplateReasoningEffort: true
@@ -197,20 +195,18 @@ t_6_5() {
   printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
   us_run
   assert_eq 0 "$us_rc" "ug-sync formats a pi target ($us_err)"
-  assert_eq 'http://127.0.0.1:4000' "$(jq -r '.providers.anthropic.baseUrl' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json expands the gateway placeholder'
-  assert_eq '$UG_GATEWAY_TOKEN' "$(jq -r '.providers.anthropic.apiKey' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json expands the gateway token placeholder'
-  assert_eq '$UG_GATEWAY_TOKEN' "$(jq -r '.providers.lm.apiKey' "$US_AGENT/.pi/agent/models.json")" \
+  assert_eq 'http://100.112.254.92:8081/v1' "$(jq -r '.providers.strata.baseUrl' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json keeps the direct engine base URL'
+  assert_eq '$STRATA_API_KEY' "$(jq -r '.providers.strata.apiKey' "$US_AGENT/.pi/agent/models.json")" \
     'models.json turns a bare env name into pi interpolation'
-  assert_eq true "$(jq -r '.providers.anthropic.authHeader' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json sends the gateway bearer'
-  assert_eq null "$(jq -r '.providers.anthropic.transport' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json drops the omp transport field'
-  assert_eq null "$(jq -r '.providers.lm.models[0].compat.qwenTemplateReasoningEffort' "$US_AGENT/.pi/agent/models.json")" \
+  assert_eq true "$(jq -r '.providers.strata.authHeader' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json sends the engine bearer'
+  assert_eq openai-completions "$(jq -r '.providers.strata.api' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json keeps the direct OpenAI-compatible provider'
+  assert_eq null "$(jq -r '.providers.strata.models[0].compat.qwenTemplateReasoningEffort' "$US_AGENT/.pi/agent/models.json")" \
     'models.json drops an omp-only compat field'
-  assert_eq '{"minimal":null,"low":"low","medium":null,"high":null,"xhigh":"xhigh","max":null}' \
-    "$(jq -c '.providers.lm.models[0].thinkingLevelMap' "$US_AGENT/.pi/agent/models.json")" \
+  assert_eq '{"minimal":null,"low":"low","medium":"medium","high":null,"xhigh":"xhigh","max":null}' \
+    "$(jq -c '.providers.strata.models[0].thinkingLevelMap' "$US_AGENT/.pi/agent/models.json")" \
     'models.json maps thinking efforts to pi levels'
   assert_eq no "$([[ -e $US_AGENT/.pi/agent/models.yml ]] && echo yes || echo no)" 'the omp models.yml is not synced to pi'
   assert_eq no "$([[ -e $US_AGENT/.pi/agent/RULES.md ]] && echo yes || echo no)" 'RULES.md is not synced to pi'
