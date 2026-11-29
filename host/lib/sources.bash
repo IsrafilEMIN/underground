@@ -51,21 +51,10 @@ ug_read_sources() {
 
 ug_format_agy_plugin() {
   local src=$1 out=$2 name=$3 unpack=$4
-  local script=$ug_sources_dir/format-agy-plugin.ts root omp_bin
+  local script=$ug_sources_dir/format-agy-plugin.py root
   root=${unpack%/code/bin/*}
   [[ $root != "$unpack" ]] || root=/Library/Underground
-  omp_bin=${unpack%/*}/omp
-  if [[ -x $omp_bin && $(head -c 2 "$omp_bin" 2>/dev/null) != '#!' ]]; then
-    BUN_BE_BUN=1 "$omp_bin" "$script" "$src" "$out" "$name" "$root"
-  elif [[ -x /Library/Underground/code/bin/omp ]]; then
-    BUN_BE_BUN=1 /Library/Underground/code/bin/omp "$script" "$src" "$out" "$name" "$root"
-  elif command -v omp >/dev/null 2>&1; then
-    BUN_BE_BUN=1 "$(command -v omp)" "$script" "$src" "$out" "$name" "$root"
-  elif command -v bun >/dev/null 2>&1; then
-    bun "$script" "$src" "$out" "$name" "$root"
-  else
-    return 1
-  fi
+  /usr/bin/python3 "$script" "$src" "$out" "$name" "$root"
 }
 
 ug_sync_one() {

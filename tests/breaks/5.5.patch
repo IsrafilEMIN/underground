@@ -1,7 +1,7 @@
-diff --git a/host/agent/agy-plugin/hooks/guard.ts b/host/agent/agy-plugin/hooks/guard.ts
---- a/host/agent/agy-plugin/hooks/guard.ts
-+++ b/host/agent/agy-plugin/hooks/guard.ts
-@@ -86,7 +86,7 @@
+diff --git a/host/agent/agy-plugin/hooks/guard.mjs b/host/agent/agy-plugin/hooks/guard.mjs
+--- a/host/agent/agy-plugin/hooks/guard.mjs
++++ b/host/agent/agy-plugin/hooks/guard.mjs
+@@ -89,7 +89,7 @@
      const command = String(payload?.toolCall?.args?.CommandLine ?? "");
      const reason = blockCommand(command);
      if (reason) {

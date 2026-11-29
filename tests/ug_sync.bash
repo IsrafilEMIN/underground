@@ -100,7 +100,7 @@ EOF
   assert_contains 'watch comments' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes WATCHDOG.md'
   assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are copied into the plugin'
   assert_eq yes "$([[ -f $out/extensions/no-comments.ts && -x $out/hooks/run-extensions.sh && -f $out/hooks.json ]] && echo yes || echo no)" 'extensions are wired through hooks.json'
-  assert_contains "$US_ROOT/code/bin/agy-omp-ext-hook.ts" "$(cat "$out/hooks/run-extensions.sh")" 'hook runner points at the root code dir'
+  assert_contains "$US_ROOT/code/bin/agy-omp-ext-hook.mjs" "$(cat "$out/hooks/run-extensions.sh")" 'hook runner points at the root code dir'
   assert_eq no "$([[ -e $out/config.yml || -e $out/models.yml ]] && echo yes || echo no)" 'omp-only yaml configs are stripped'
 }
 

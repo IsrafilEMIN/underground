@@ -94,7 +94,8 @@ EOF
   assert_eq no "$([[ -e $UG_TMPDIR/check.args ]] && echo yes || echo no)" 'passthrough subcommands skip agent-check'
 }
 
-st_bun_run() {
+st_js_run() {
+  local node_bin
   if [[ -x /Library/Underground/code/bin/omp ]]; then
     BUN_BE_BUN=1 /Library/Underground/code/bin/omp "$@"
   elif command -v omp >/dev/null 2>&1; then
@@ -102,7 +103,13 @@ st_bun_run() {
   elif command -v bun >/dev/null 2>&1; then
     bun "$@"
   else
-    fail 'no bun or omp runtime available to execute hook tests'
+    node_bin=$(command -v node 2>/dev/null || true)
+    [[ -n $node_bin ]] || for node_bin in /opt/homebrew/bin/node /usr/local/bin/node; do
+      [[ -x $node_bin ]] && break
+      node_bin=
+    done
+    [[ -n $node_bin ]] || fail 'no omp, bun, or node runtime available to execute hook tests'
+    "$node_bin" "$@"
   fi
 }
 
@@ -117,20 +124,20 @@ t_5_5() {
   assert_contains '> - first warning' "$(jq -r '.injectSteps[0].systemMessage.metadata.user_markdown' <<<"$out")" 'notices.sh formats first notice into user_markdown'
   assert_contains '> - second warning' "$(jq -r '.injectSteps[0].systemMessage.metadata.user_markdown' <<<"$out")" 'notices.sh formats second notice into user_markdown'
 
-  out=$(st_bun_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.ts" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"echo ok"}}}')
-  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.ts delegates safe commands with decision allow'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"echo ok"}}}')
+  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.mjs delegates safe commands with decision allow'
 
-  out=$(st_bun_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.ts" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.ts denies rm commands'
-  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.ts includes trash hint for file delete'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies rm commands'
+  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.mjs includes trash hint for file delete'
 
-  out=$(st_bun_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.ts" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"python3 -c \"import os; os.remove(\x27a\x27)\""}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.ts denies inline delete APIs'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"python3 -c \"import os; os.remove(\x27a\x27)\""}}}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies inline delete APIs'
 
   local ext_dir=$UG_TMPDIR/exts
   mkdir -p "$ext_dir"
-  cat >"$ext_dir/block-todo.ts" <<'EOF'
-export default function (pi: { on: (ev: string, fn: (e: { toolName: string; input: Record<string, string> }) => unknown) => void }) {
+  cat >"$ext_dir/block-todo.mjs" <<'EOF'
+export default function (pi) {
   pi.on("tool_call", (event) => {
     const body = event.input.content ?? event.input.new_string ?? "";
     if ((event.toolName === "write" || event.toolName === "edit") && body.includes("FORBIDDEN")) {
@@ -139,10 +146,10 @@ export default function (pi: { on: (ev: string, fn: (e: { toolName: string; inpu
   });
 }
 EOF
-  out=$(st_bun_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.ts" "$ext_dir" <<<'{"toolCall":{"name":"write_file","args":{"Path":"a.ts","Content":"FORBIDDEN"}},"cwd":"/tmp"}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.ts denies write_file when extension blocks'
-  assert_eq 'blocked by ext' "$(jq -r '.reason' <<<"$out")" 'agy-omp-ext-hook.ts forwards extension reason'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"write_file","args":{"Path":"a.ts","Content":"FORBIDDEN"}},"cwd":"/tmp"}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.mjs denies write_file when extension blocks'
+  assert_eq 'blocked by ext' "$(jq -r '.reason' <<<"$out")" 'agy-omp-ext-hook.mjs forwards extension reason'
 
-  out=$(st_bun_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.ts" "$ext_dir" <<<'{"toolCall":{"name":"edit_file","args":{"Path":"a.ts","Target":"x","Replacement":"ok"}},"cwd":"/tmp"}')
-  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.ts returns allow when extension permits edit_file'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"edit_file","args":{"Path":"a.ts","Target":"x","Replacement":"ok"}},"cwd":"/tmp"}')
+  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.mjs returns allow when extension permits edit_file'
 }

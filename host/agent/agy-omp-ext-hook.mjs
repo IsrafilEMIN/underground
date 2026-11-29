@@ -2,11 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-type ToolEvent = { toolName: string; input: Record<string, unknown> };
-type HandlerResult = { block?: boolean; reason?: string } | void;
-type ToolHandler = (event: ToolEvent, ctx: { cwd: string }) => HandlerResult | Promise<HandlerResult>;
-
-function mapToolEvents(name: string, args: Record<string, unknown>): ToolEvent[] {
+function mapToolEvents(name, args) {
   if (name === "run_command") {
     return [{ toolName: "bash", input: { command: String(args.CommandLine ?? "") } }];
   }
@@ -45,7 +41,7 @@ function mapToolEvents(name: string, args: Record<string, unknown>): ToolEvent[]
   if (name === "multi_replace_file_content") {
     const path = String(args.TargetFile ?? "");
     const chunks = Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks : [];
-    return chunks.map((chunk: Record<string, unknown>) => ({
+    return chunks.map((chunk) => ({
       toolName: "edit",
       input: {
         path,
@@ -59,7 +55,7 @@ function mapToolEvents(name: string, args: Record<string, unknown>): ToolEvent[]
 
 async function main() {
   const extDir = process.argv[2];
-  let payload: { toolCall?: { name?: string; args?: Record<string, unknown> }; cwd?: string };
+  let payload;
   try {
     payload = JSON.parse(readFileSync(0, "utf8"));
   } catch {
@@ -71,7 +67,7 @@ async function main() {
   }
 
   const toolName = String(payload?.toolCall?.name ?? "");
-  const args = (payload?.toolCall?.args ?? {}) as Record<string, unknown>;
+  const args = payload?.toolCall?.args ?? {};
   const events = mapToolEvents(toolName, args);
   if (!extDir || !existsSync(extDir) || events.length === 0) {
     process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
@@ -82,9 +78,9 @@ async function main() {
     .filter((f) => !f.startsWith(".") && /\.(?:ts|js|mjs)$/.test(f) && !/\.test\./.test(f))
     .sort();
 
-  const handlers: ToolHandler[] = [];
+  const handlers = [];
   const pi = {
-    on(eventName: string, handler: ToolHandler) {
+    on(eventName, handler) {
       if (eventName === "tool_call" && typeof handler === "function") {
         handlers.push(handler);
       }
