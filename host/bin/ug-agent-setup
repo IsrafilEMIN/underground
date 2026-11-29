@@ -355,7 +355,7 @@ fi
 
 
 ug_step "agent code"
-for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
+for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
 render "host/agent/agent-tern" -e "s|@TERN@|$tern_bin|g"
@@ -390,7 +390,7 @@ install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"
 install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf"
 install -m 555 -o root -g wheel "$rendered_dir/agent-pf-load" "$code.new/pf-load"
-install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-tern" "$code.new/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-opencode" "$rendered_dir/agent-tern" "$code.new/"
 install -m 444 -o root -g wheel "$rendered_dir/zshenv" "$code.new/zsh/.zshenv"
 install -m 444 -o root -g wheel "$src/host/agent/zsh/zprofile" "$code.new/zsh/.zprofile"
 install -m 444 -o root -g wheel "$rendered_dir/zshrc" "$code.new/zsh/.zshrc"
@@ -514,14 +514,14 @@ opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/
 ug_say ok "opencode" "opencode v$opencode_pin answers --version"
 
 opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
-if [[ -z $opencode_url ]]; then
+if [[ $opencode_url != http://* ]]; then
   (cd / && ug_as "$agent_user" "$code/bin/opencode" service start >/dev/null 2>&1) || true
   opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
 fi
-if [[ -n $opencode_url ]]; then
-  ug_say ok "opencode" "service at $opencode_url; pairing is client-side, use opencode pair only if the app is not paired"
+if [[ $opencode_url == http://* ]]; then
+  ug_say ok "opencode" "service at $opencode_url; launchd keeps it running, pairing is client-side"
 else
-  ug_say warn "opencode" "service is not running; run opencode service start as $agent_user"
+  ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run opencode service start as $agent_user"
 fi
 
 omp_ver=$( (cd / && ug_as "$agent_user" "$code/bin/omp" --version) 2>/dev/null ) || omp_ver=""

@@ -1,0 +1,39 @@
+#!/bin/bash
+set -eo pipefail
+
+root=@ROOT@
+code=$root/code
+source "$code/agent-env" || { printf 'agent-opencode: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2; exit 1; }
+ug_agent_env agent-opencode || exit 1
+
+case ${1:-} in
+  '') ;;
+  --once) once=1 ;;
+  *) printf 'usage: agent-opencode [--once]\n' >&2; exit 64 ;;
+esac
+
+opencode=$code/bin/opencode
+interval=30
+
+say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+url() { "$opencode" service status 2>/dev/null | head -n 1; }
+
+# The service is a detached child, so launchd cannot restart it directly. This
+# loop keeps it up, including at boot, before the Tailscale address exists.
+while :; do
+  current=$(url) || current=
+  if [[ $current != http://* ]]; then
+    if out=$("$opencode" service start 2>&1); then
+      current=$(url) || current=
+      if [[ $current == http://* ]]; then
+        say "started $current"
+      else
+        say "service start did not make the service answer: ${current:-nothing}"
+      fi
+    else
+      say "cannot start the service: ${out%%$'\n'*}"
+    fi
+  fi
+  [[ -z ${once:-} ]] || exit 0
+  sleep "$interval"
+done

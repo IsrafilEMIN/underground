@@ -1,0 +1,11 @@
+--- a/host/agent/agent-opencode
++++ b/host/agent/agent-opencode
+@@ -22,7 +22,7 @@
+ # loop keeps it up, including at boot, before the Tailscale address exists.
+ while :; do
+   current=$(url) || current=
+-  if [[ $current != http://* ]]; then
++  if [[ $current == http://* ]]; then
+     if out=$("$opencode" service start 2>&1); then
+       current=$(url) || current=
+       if [[ $current == http://* ]]; then
