@@ -353,6 +353,7 @@ else
   ug_say warn "engine key" "no $data/engine-key; the agent cannot authenticate to the engine"
 fi
 
+
 ug_step "agent code"
 for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
@@ -511,6 +512,17 @@ opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/
 [[ $opencode_ver == "opencode v$opencode_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/opencode answered [${opencode_ver:-nothing}], not opencode v$opencode_pin; the agent cannot start opencode"
 ug_say ok "opencode" "opencode v$opencode_pin answers --version"
+
+opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
+if [[ -z $opencode_url ]]; then
+  (cd / && ug_as "$agent_user" "$code/bin/opencode" service start >/dev/null 2>&1) || true
+  opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
+fi
+if [[ -n $opencode_url ]]; then
+  ug_say ok "opencode" "service at $opencode_url; pairing is client-side, use opencode pair only if the app is not paired"
+else
+  ug_say warn "opencode" "service is not running; run opencode service start as $agent_user"
+fi
 
 model_start=$(date +%s)
 model_rc=0

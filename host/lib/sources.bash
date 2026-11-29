@@ -104,10 +104,18 @@ ug_sync_one() {
   fi
 }
 
+ug_target_present() {
+  local want=$1 target
+  for target in "${targets[@]}"; do
+    [[ $target == "$want" ]] && return 0
+  done
+  return 1
+}
+
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0
+  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
@@ -115,12 +123,31 @@ ug_sync_sources() {
     [[ $target != .omp/agent ]] || omp_cfg_path=$path
     [[ $target != .gemini/config/plugins/agent-config ]] || has_agy_cfg=1
     [[ $target != .config/opencode ]] || has_opencode_cfg=1
+    [[ $target != .pi/agent ]] || has_pi_cfg=1
   done <<<"$pairs"
   if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
     paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
   fi
   if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
     paths+=("$omp_cfg_path") targets+=(.config/opencode)
+  fi
+  if [[ -n $omp_cfg_path && $has_pi_cfg -eq 0 && -f $omp_cfg_path/pi-settings.json ]]; then
+    paths+=("$omp_cfg_path") targets+=(.pi/agent)
+  fi
+  if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
+    while IFS= read -r repo || [[ -n $repo ]]; do
+      [[ -n $repo && $repo != '#'* ]] || continue
+      repo=$(ug_expand_home "$repo" "$owner_home")
+      [[ $repo == /* && -d $repo ]] || continue
+      name=${repo##*/}
+      [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != underground ]] || continue
+      if ! ug_target_present ".agents/$name"; then
+        paths+=("$repo") targets+=(".agents/$name")
+      fi
+      if ! ug_target_present ".gemini/config/plugins/$name"; then
+        paths+=("$repo") targets+=(".gemini/config/plugins/$name")
+      fi
+    done <"$omp_cfg_path/skill-repos"
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &

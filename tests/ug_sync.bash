@@ -383,3 +383,43 @@ t_6_10() {
   assert_eq no "$([[ -e $om/harnesses ]] && echo yes || echo no)" \
     'the omp target does not install the repository harness layout'
 }
+
+t_6_11() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan pi
+  mkdir -p "$cfg" "$arkan/skills/dream-review" "$arkan/.claude-plugin"
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  cat >"$cfg/models.yml" <<'YAML'
+providers:
+  strata:
+    baseUrl: "http://100.112.254.92:8081/v1"
+    api: openai-completions
+    apiKey: STRATA_API_KEY
+    models:
+      - id: qwen3.8-flash-next-iq3_s
+        name: Qwen3.8 Flash Next
+        maxTokens: 16384
+        reasoning: true
+YAML
+  printf '%s\n' '{"defaultProvider":"strata","defaultModel":"qwen3.8-flash-next-iq3_s","enableSkillCommands":true,"packages":["~/.agents/arkan"]}' >"$cfg/pi-settings.json"
+  printf '~/repos/arkan\n' >"$cfg/skill-repos"
+  printf -- '---\nname: dream-review\ndescription: review the dream\n---\n# Dream review\n' >"$arkan/skills/dream-review/SKILL.md"
+  printf '{"name":"arkan","description":"skills"}\n' >"$arkan/.claude-plugin/plugin.json"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the pi/skill fixture'
+  us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
+    fail 'cannot commit the arkan fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync auto-adds pi and skill-repos targets ($us_err)"
+  pi=$US_AGENT/.pi/agent
+  assert_eq strata "$(jq -r '.defaultProvider' "$pi/settings.json")" 'pi settings use the canonical default provider'
+  assert_eq qwen3.8-flash-next-iq3_s "$(jq -r '.defaultModel' "$pi/settings.json")" 'pi settings use the canonical default model'
+  assert_eq true "$(jq -r '.enableSkillCommands' "$pi/settings.json")" 'pi settings enable skill commands'
+  assert_eq yes "$([[ -f $pi/models.json ]] && echo yes || echo no)" 'the pi model config is rendered'
+  assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'the skill repo is installed under .agents'
+  assert_eq arkan "$(jq -r '.name' "$US_AGENT/.gemini/config/plugins/arkan/plugin.json")" 'the skill repo is converted for agy'
+  assert_contains 'ug-sync: synced ugagent:.pi/agent' "$us_err" 'the log names the pi target'
+  assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
+  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/arkan' "$us_err" 'the log names the agy skill plugin'
+}

@@ -2,6 +2,9 @@
 
 ug_agent_env() {
   local root=@ROOT@ key
+  # Older installs exported these. Clear them so a long-lived Tern shell does
+  # not keep sending omp to the removed usage broker.
+  unset OMP_AUTH_BROKER_URL OMP_AUTH_BROKER_TOKEN
   TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)
   export HOME=@AGENT_HOME@ TMPDIR PATH=@ROOT@/code/bin:/usr/bin:/bin:/usr/sbin:/sbin
   export AGY_CLI_DISABLE_AUTO_UPDATE=true

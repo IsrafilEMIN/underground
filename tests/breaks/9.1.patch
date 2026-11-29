@@ -1,8 +1,7 @@
 diff --git a/host/agent/agent-env b/host/agent/agent-env
 --- a/host/agent/agent-env
 +++ b/host/agent/agent-env
-@@ -8,6 +8,6 @@
-   export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0= GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!f() { t=$("@ROOT@/code/bin/gh-app-token") || exit 1; echo username=x-access-token; echo "password=$t"; }; f'
+@@ -12,5 +12,5 @@
    if [[ -r $root/engine-key ]]; then
      key=$(tr -d '[:space:]' <"$root/engine-key")
 -    [[ -z $key ]] || export STRATA_API_KEY="$key"

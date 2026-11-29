@@ -231,7 +231,7 @@ t_9_5() {
   assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the omp answer'
 
   args=$(sed -n 1,8p "$dr_calls/omp.args")
-  assert_eq $'-p\n--no-session\n--model\ndefault\n--tools\nread,grep,glob,retain,memory_edit\n--max-time\n30m' "$args" 'omp runs headless with the dream tools'
+  assert_eq $'-p\n--no-session\n--model\nopencode-go/deepseek-v4.1-flash\n--tools\nread,grep,glob,retain,memory_edit\n--max-time\n30m' "$args" 'omp runs headless with the dream tools'
   assert_eq "$dr_dreams/run" "$(cat "$dr_calls/omp.cwd")" 'omp runs in the fixed run dir'
   assert_contains "- Digest: $dr_dreams/run/" "$(cat "$dr_calls/omp.args")" 'the prompt names the digest path'
   digest=$(dr_digest)
