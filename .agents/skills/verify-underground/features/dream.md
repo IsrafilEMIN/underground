@@ -22,7 +22,7 @@ Every night at 04:00 launchd runs `code/agent-dream` as `ugagent`, with stdout a
 
 Preconditions:
 
-- `U=.omp/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-dream`, `B=/private/tmp/ugv-$RUN`, `$U up "$RUN"` printed `ready: run=$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
+- `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-dream`, `B=/private/tmp/ugv-$RUN`, `$U up "$RUN"` printed `ready: run=$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
 - Fresh baseline: no sessions, no mnemopi db, no `dreams/` dir, empty `root/logs/agent-dream.log`, no `fixtures/omp-answer.md`, no faults.
 - Run the bullets in order in one stand-in; each later bullet relies on the state the earlier ones left.
 

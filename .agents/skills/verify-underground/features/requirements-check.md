@@ -27,7 +27,7 @@
 
 Preconditions:
 
-- Repo root; `U=.omp/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-reqcheck`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`.
+- Repo root; `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-reqcheck`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`.
 - `$U doctor "$RUN"` ends with `doctor: ok`.
 - Baseline from `ugv up`: `$B/fixtures/omp-config.json` meets every `setting` line, every `file` line and every `skill` line (as `.omp/agent/skills/<name>/SKILL.md`) exists under `$B/agent-home`, `$B/fixtures/omp-plugins.json` lists no plugin, no faults. Run the bullets in this order; each one keeps the state of the ones before it.
 

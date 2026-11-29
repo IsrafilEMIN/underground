@@ -27,7 +27,7 @@
 
 Preconditions:
 
-- Fresh stand-in: `U=.omp/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-backup`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
+- Fresh stand-in: `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-backup`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
 - `D=owner-home/.local/share/underground` (relative to `$B`; `look` runs in `$B`). The baseline config is `repo=sftp:verify@backup.invalid:/ugv-$RUN`, `$D/backup/last` and `root/status/backup-last` are missing, `root/status/` exists, and `$B/backup-repo` does not exist.
 - Run the bullets in order: the snapshot seeds come before `first-run`, and the later failure bullets need the repo and the `last` value from the good runs.
 

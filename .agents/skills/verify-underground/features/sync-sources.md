@@ -24,7 +24,7 @@ The owner lists git repos in `~/.local/share/underground/sources`, one `<repo pa
 
 Preconditions:
 
-- Baseline from [README.md](./README.md): `U=.omp/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-sync-sources`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
+- Baseline from [README.md](./README.md): `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-sync-sources`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
 - `sources` is empty and `agent-home` has no `agent-config/` or `apps/`. Run the bullets in order; each bullet uses the state of the bullets before it.
 - In every `ug-sync` step, the step's `calls/` show `sudo` with argv `-n -u ugagent $B/root/code/bin/agent-unpack <target>` for each source that passed the line checks. The launchd schedule itself is not driven; `host/bin/ug-sync` as the owner is the same program.
 

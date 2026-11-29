@@ -93,7 +93,7 @@ cmd_up() {
   data=$base/owner-home/.local/share/underground
 
   # 1. the code under test: this worktree, including uncommitted edits
-  /usr/bin/rsync -a --exclude .git --exclude .omp --exclude .DS_Store "$repo/" "$base/src/"
+  /usr/bin/rsync -a --exclude .git --exclude .omp --exclude .agents --exclude .DS_Store "$repo/" "$base/src/"
   src_state >"$base/meta/src-state"
   sed -i '' \
     -e "s|^root=.*|root=$root|" \

@@ -29,7 +29,7 @@ The owner opens the agent's shell in his Tern app (remote host `ugagent@<mac tai
 
 Preconditions:
 
-- Fresh stand-in, from the repo root: `U=.omp/skills/verify-underground/scripts/ugv; RUN=$(date +%Y%m%d-%H%M%S)-session-start; B=/private/tmp/ugv-$RUN; $U up "$RUN"; $U doctor "$RUN"` ends with `doctor: ok`.
+- Fresh stand-in, from the repo root: `U=.agents/skills/verify-underground/scripts/ugv; RUN=$(date +%Y%m%d-%H%M%S)-session-start; B=/private/tmp/ugv-$RUN; $U up "$RUN"; $U doctor "$RUN"` ends with `doctor: ok`.
 - The baseline has no `root/status/backup-last`, so every start shows the `no good backup yet` notice until the backup bullets seed it. Ignore it in the other bullets.
 - Notices are proven in the step stdout as `omp-stub: warning notice: <line>` and in the step's `omp` call note `UG_NOTICES=...`.
 - `--cwd` is relative to `$B`; the agent's default cwd is `agent-home`.
