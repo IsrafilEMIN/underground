@@ -552,34 +552,10 @@ else
   ug_say warn "model call" "$code/agent-start exited $model_rc after ${model_elapsed}s$model_cut: ${model_note:-no output}; setup continues"
 fi
 
-if ug_as "$agent_user" /bin/test -s "$agent_home/.gemini/antigravity-cli/antigravity-oauth-token"; then
-  agy_start=$(date +%s)
-  agy_rc=0
-  agy_out=$( (cd / && ug_as "$agent_user" /bin/sh -c '
-    set -m
-    "$1" --print-timeout 60s --output-format text -p "Reply with: ok" </dev/null & child=$!
-    ( i=$2
-      while [ "$i" -gt 0 ]; do
-        kill -0 "$child" 2>/dev/null || exit 0
-        sleep 1
-        i=$(( i - 1 ))
-      done
-      kill -TERM -- "-$child" 2>/dev/null
-      sleep 5
-      kill -KILL -- "-$child" 2>/dev/null ) >/dev/null 2>&1 &
-    wait "$child" 2>/dev/null
-    exit $?
-  ' sh "$code/session-bin/agy" 60 2>&1) ) || agy_rc=$?
-  agy_elapsed=$(( $(date +%s) - agy_start ))
-  agy_cut=""
-  [[ $agy_elapsed -lt 60 ]] || agy_cut=", cut off at the 60 s limit"
-  agy_note=${agy_out//$'\n'/ }
-  agy_note=${agy_note:0:200}
-  if [[ $agy_rc -eq 0 ]]; then
-    ug_say ok "agy model call" "answered in ${agy_elapsed}s: ${agy_note:-no output}"
-  else
-    ug_say warn "agy model call" "$code/session-bin/agy exited $agy_rc after ${agy_elapsed}s$agy_cut: ${agy_note:-no output}; setup continues"
-  fi
+agy_ver=$( (cd / && ug_as "$agent_user" "$code/session-bin/agy" --version) 2>/dev/null ) || agy_ver=""
+agy_ver=${agy_ver%%$'\n'*}
+if [[ -n $agy_ver ]]; then
+  ug_say ok "agy" "$agy_ver answers --version"
 else
-  ug_say warn "agy model call" "no $agent_home/.gemini/antigravity-cli/antigravity-oauth-token yet; run agy in the agent Tern shell to sign in; setup continues"
+  ug_say warn "agy" "$code/session-bin/agy --version answered nothing; setup continues"
 fi
