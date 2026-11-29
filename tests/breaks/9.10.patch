@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -85,7 +85,7 @@
+ while IFS=$'\t' read -r _ harness f; do
+   if [[ -n $f ]]; then session_files+=("$f"); session_harness+=("$harness"); fi
+ done < <(
+-  for pair in "omp:$HOME/.omp/agent" "pi:$HOME/.pi/agent"; do
++  for pair in "omp:$HOME/.omp/agent"; do
+     harness=${pair%%:*}
+     base=${pair#*:}
+     for f in "$base"/sessions/*/*.jsonl; do
