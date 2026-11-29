@@ -263,3 +263,41 @@ t_6_7() {
   assert_eq no "$([[ -e $US_AGENT/.pi/agent ]] && echo yes || echo no)" 'nothing is unpacked when the formatter fails'
   assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'the unpack helper does not run when the formatter fails'
 }
+
+t_6_8() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config override=$US_HOME/repos/agy-override out
+  mkdir -p "$cfg/skills/digest" "$override"
+  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
+  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
+  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit agent-config fixture'
+  printf '# explicit agy override\n' >"$override/AGENTS.md"
+  us_git -C "$override" init -q -b main && us_git -C "$override" add . && us_git -C "$override" commit -q -m init ||
+    fail 'cannot commit override fixture'
+
+  cat >"$US_SOURCES" <<'EOF'
+~/repos/agent-config .omp/agent
+EOF
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync auto-derives agy agent-config from .omp/agent ($us_err)"
+  assert_eq yes "$([[ -f $US_AGENT/.omp/agent/config.yml ]] && echo yes || echo no)" 'the .omp/agent target receives the raw config'
+  out=$US_AGENT/.gemini/config/plugins/agent-config
+  assert_eq agent-config "$(jq -r '.name' "$out/plugin.json")" 'auto-derived agy plugin has plugin.json'
+  assert_contains 'run tests' "$(cat "$out/rules/AGENTS.md")" 'auto-derived agy plugin includes AGENTS.md'
+  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'auto-derived agy plugin includes skills'
+  assert_eq no "$([[ -e $out/config.yml ]] && echo yes || echo no)" 'auto-derived agy plugin strips omp-only yaml'
+  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'log reports .omp/agent sync'
+  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/agent-config' "$us_err" 'log reports auto-derived agy plugin sync'
+
+  rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
+  cat >"$US_SOURCES" <<'EOF'
+~/repos/agent-config .omp/agent
+~/repos/agy-override .gemini/config/plugins/agent-config
+EOF
+  us_run
+  assert_eq 0 "$us_rc" "explicit agy plugin target overrides auto-derivation ($us_err)"
+  assert_contains 'explicit agy override' "$(cat "$out/rules/AGENTS.md")" 'explicit target wins over auto-derived .omp/agent'
+  assert_eq 2 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'explicit target is not synced twice'
+}

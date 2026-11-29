@@ -85,12 +85,17 @@ ug_sync_one() {
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} gateway=${7:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0
+  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
     paths+=("$path") targets+=("$target")
+    [[ $target != .omp/agent ]] || omp_cfg_path=$path
+    [[ $target != .gemini/config/plugins/agent-config ]] || has_agy_cfg=1
   done <<<"$pairs"
+  if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
+    paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
+  fi
   for (( n=0; n<${#paths[@]}; n++ )); do
     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$gateway" ) &
     pids+=($!)

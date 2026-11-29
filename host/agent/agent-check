@@ -6,6 +6,7 @@ file_re='^(omp |agy |pi )?file ([^[:space:]]+): (.+)$'
 skill_re='^(omp |agy |pi )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
 auth_re='^agy auth: (.+)$'
+pin_re='^agy pin: (.+)$'
 
 die() {
   printf 'agent-check: %s\n' "$*" >&2
@@ -17,6 +18,7 @@ usage() {
   exit 64
 }
 
+caller_path=$PATH
 harness=all
 pos=()
 while (($#)); do
@@ -80,6 +82,7 @@ agy_plugin_reasons=()
 agy_skills=()
 agy_skill_reasons=()
 agy_auth_reasons=()
+agy_pin_reasons=()
 
 pi_keys=()
 pi_expected=()
@@ -146,6 +149,9 @@ while IFS= read -r line || [[ -n $line ]]; do
   elif [[ $line =~ $auth_re ]]; then
     want_harness agy || continue
     agy_auth_reasons+=("${BASH_REMATCH[1]}")
+  elif [[ $line =~ $pin_re ]]; then
+    want_harness agy || continue
+    agy_pin_reasons+=("${BASH_REMATCH[1]}")
   else
     printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
   fi
@@ -263,7 +269,7 @@ check_agy_plugins_and_skills() {
       disabled)
         printf 'the agy %s plugin is disabled; underground needs it: %s. run agy plugin enable %s\n' "$name" "${agy_plugin_reasons[i]}" "$name" ;;
       *)
-        printf 'the agy %s plugin is missing; underground needs it: %s. run host/bin/ug-setup or start agy through session-bin\n' "$name" "${agy_plugin_reasons[i]}" ;;
+        printf 'the agy %s plugin is missing; underground needs it: %s. run host/bin/ug-sync or host/bin/ug-setup\n' "$name" "${agy_plugin_reasons[i]}" ;;
     esac
   done
 
@@ -339,6 +345,51 @@ check_agy_auth() {
   for i in "${!agy_auth_reasons[@]}"; do
     printf 'agy is not signed in; underground needs it: %s. run agy in the agent Tern shell to sign in\n' "${agy_auth_reasons[i]}"
   done
+}
+
+resolve_link_target() {
+  local p=$1 dir base hops=0
+  while [[ -L $p ]]; do
+    ((++hops <= 40)) || return 1
+    dir=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+    base=$(readlink "$p") || return 1
+    if [[ $base == /* ]]; then p=$base; else p=$dir/$base; fi
+  done
+  dir=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$p")"
+}
+
+check_agy_pin() {
+  local local_agy=$HOME/.local/bin/agy code_dir= resolved= caller_agy= caller_dir= local_dir= warned_local=0 i
+  ((${#agy_pin_reasons[@]})) || return 0
+  if [[ $self_dir == */code/bin ]]; then
+    code_dir=$(cd -P "${self_dir%/bin}" 2>/dev/null && pwd -P) || code_dir=
+  fi
+  if [[ -e $local_agy || -L $local_agy ]]; then
+    resolved=$(resolve_link_target "$local_agy" 2>/dev/null || true)
+    if [[ -z $code_dir || ! -L $local_agy || ! -e $local_agy || $resolved != "$code_dir/"* ]]; then
+      warned_local=1
+      for i in "${!agy_pin_reasons[@]}"; do
+        printf '~/.local/bin/agy exists; %s. remove it with trash ~/.local/bin/agy\n' "${agy_pin_reasons[i]}"
+      done
+    fi
+  fi
+  if [[ -n $code_dir ]]; then
+    caller_agy=$(PATH=$caller_path command -v agy 2>/dev/null || true)
+    if [[ -n $caller_agy ]]; then
+      caller_dir=$(cd -P "$(dirname "$caller_agy")" 2>/dev/null && pwd -P) || caller_dir=
+      local_dir=$(cd -P "$HOME/.local/bin" 2>/dev/null && pwd -P) || local_dir=
+      if [[ $warned_local -eq 1 && -n $local_dir && $caller_dir == "$local_dir" && ${caller_agy##*/} == agy ]]; then
+        return 0
+      fi
+      resolved=$(resolve_link_target "$caller_agy" 2>/dev/null || true)
+      if [[ $caller_dir != "$code_dir/bin" && $caller_dir != "$code_dir/session-bin" && $resolved != "$code_dir/"* ]]; then
+        for i in "${!agy_pin_reasons[@]}"; do
+          printf 'agy on PATH resolves to %s instead of %s/session-bin/agy; %s. remove the shadowed binary or fix ~/.zshrc\n' "$caller_agy" "$code_dir" "${agy_pin_reasons[i]}"
+        done
+      fi
+    fi
+  fi
 }
 
 resolve_pi_path() {
@@ -448,6 +499,7 @@ check_omp_settings
 check_agy_plugins_and_skills
 check_agy_settings
 check_agy_auth
+check_agy_pin
 check_pi_skills
 check_pi_settings
 exit 0

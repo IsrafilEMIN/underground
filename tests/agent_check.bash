@@ -166,6 +166,10 @@ t_8_7() {
   assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .pi/agent/models.json'
   assert_contains 'agy is not signed in; underground needs it:' "$ac_out" 'host/requirements needs agy auth'
+  ac_agy 'printf "[]\n"'
+  ac_run --harness agy "$UG_REPO_ROOT/host/requirements"
+  assert_contains 'the agy underground plugin is missing; underground needs it:' "$ac_out" 'host/requirements needs agy plugin underground'
+  assert_contains 'the agy agent-config plugin is missing; underground needs it:' "$ac_out" 'host/requirements needs agy plugin agent-config'
 }
 
 t_8_8() {
@@ -382,4 +386,50 @@ t_8_16() {
 
   ac_run --harness bad "$AC_REQ"
   assert_eq 64 "$ac_rc" 'an unknown --harness exits 64'
+}
+
+t_8_17() {
+  ac_setup
+  local code=$UG_TMPDIR/code rogue=$UG_TMPDIR/rogue
+  mkdir -p "$code/bin" "$code/session-bin" "$rogue" || fail 'cannot make code and rogue dirs'
+  cp "$UG_REPO_ROOT/host/agent/agent-check" "$code/bin/agent-check" || fail 'cannot copy agent-check'
+  printf '#!/bin/sh\nexit 0\n' >"$code/session-bin/agy" && chmod +x "$code/session-bin/agy"
+  printf '#!/bin/sh\nexit 0\n' >"$rogue/agy" && chmod +x "$rogue/agy"
+  ac_requirements 'agy pin: unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary'
+
+  ac_rc=0
+  env -i HOME="$AC_HOME" PATH="$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
+  ac_out=$(cat "$UG_TMPDIR/out")
+  assert_eq 0 "$ac_rc" 'agent-check exits 0 when agy resolves inside code/session-bin'
+  assert_eq '' "$ac_out" 'no warning when ~/.local/bin/agy is absent and PATH points at code/session-bin'
+
+  mkdir -p "$AC_HOME/.local/bin"
+  printf '#!/bin/sh\nexit 0\n' >"$AC_HOME/.local/bin/agy" && chmod +x "$AC_HOME/.local/bin/agy"
+  ac_rc=0
+  env -i HOME="$AC_HOME" PATH="$AC_HOME/.local/bin:$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
+  ac_out=$(cat "$UG_TMPDIR/out")
+  assert_eq 0 "$ac_rc" 'agent-check exits 0 when ~/.local/bin/agy exists'
+  assert_eq '~/.local/bin/agy exists; unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary. remove it with trash ~/.local/bin/agy' \
+    "$ac_out" 'warns once for unmanaged ~/.local/bin/agy even when ~/.local/bin is first on PATH'
+
+  rm -f "$AC_HOME/.local/bin/agy"
+  ln -s "$code/session-bin/agy" "$AC_HOME/.local/bin/agy"
+  ac_rc=0
+  env -i HOME="$AC_HOME" PATH="$AC_HOME/.local/bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
+  ac_out=$(cat "$UG_TMPDIR/out")
+  assert_eq 0 "$ac_rc" 'agent-check exits 0 when ~/.local/bin/agy symlinks into code/'
+  assert_eq '' "$ac_out" 'accepts ~/.local/bin/agy symlink pointing inside underground code/'
+
+  rm -f "$AC_HOME/.local/bin/agy"
+  ac_rc=0
+  env -i HOME="$AC_HOME" PATH="$rogue:$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
+  ac_out=$(cat "$UG_TMPDIR/out")
+  assert_eq 0 "$ac_rc" 'agent-check exits 0 when another PATH entry shadows agy'
+  assert_contains "agy on PATH resolves to $rogue/agy instead of " "$ac_out" 'warns when an unmanaged PATH entry shadows agy'
+
+  ac_rc=0
+  env -i HOME="$AC_HOME" PATH="$rogue:$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness omp "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
+  ac_out=$(cat "$UG_TMPDIR/out")
+  assert_eq 0 "$ac_rc" 'agent-check --harness omp exits 0'
+  assert_eq '' "$ac_out" 'agy pin check does not run under --harness omp'
 }
