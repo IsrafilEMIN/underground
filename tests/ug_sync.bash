@@ -423,3 +423,57 @@ YAML
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
   assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/arkan' "$us_err" 'the log names the agy skill plugin'
 }
+
+t_6_12() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config oc
+  mkdir -p "$cfg/harnesses/opencode"
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  cat >"$cfg/models.yml" <<'YAML'
+providers:
+  strata:
+    baseUrl: "http://100.112.254.92:8081/v1"
+    api: openai-completions
+    apiKey: STRATA_API_KEY
+    models:
+      - id: qwen3.8-flash-next-iq3_s
+        name: Qwen3.8 Flash Next
+default: strata/qwen3.8-flash-next-iq3_s
+YAML
+  cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
+{"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"existing":{"type":"remote","url":"https://example.com/mcp"}}},"instructions":["CONTRIBUTING.md"]}
+JSON
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the opencode defaults fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync renders the opencode defaults ($us_err)"
+  oc=$US_AGENT/.config/opencode/opencode.jsonc
+  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'opencode configures browse as a local MCP server'
+  assert_eq '/Library/Underground/code/bin/browse mcp' \
+    "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" 'opencode runs the pinned browse binary'
+  assert_eq 'https://example.com/mcp' "$(jq -r '.mcp.servers.existing.url' "$oc")" \
+    'opencode keeps the MCP servers the template already has'
+  assert_eq 'CONTRIBUTING.md ~/.omp/agent/AGENTS.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
+    'opencode loads the shared AGENTS.md after the template instructions'
+}
+
+t_6_13() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config oc
+  mkdir -p "$cfg/harnesses/opencode"
+  cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
+{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash"}
+JSON
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the template-only fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync renders an opencode template without models.yml ($us_err)"
+  oc=$US_AGENT/.config/opencode/opencode.jsonc
+  assert_eq dark-poimandres "$(jq -r '.theme' "$oc")" 'the template-only config keeps the template theme'
+  assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.model' "$oc")" 'the template-only config keeps the template model'
+  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config gets the browse MCP server'
+  assert_eq '~/.omp/agent/AGENTS.md' "$(jq -r '.instructions[0]' "$oc")" \
+    'the template-only config loads the shared AGENTS.md'
+}

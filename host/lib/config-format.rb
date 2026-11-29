@@ -20,6 +20,8 @@ VALID_COMPAT = %w[
 ].freeze
 
 HARNESSES = %w[omp pi opencode].freeze
+BROWSE_COMMAND = ['/Library/Underground/code/bin/browse', 'mcp'].freeze
+AGENTS_INSTRUCTION = '~/.omp/agent/AGENTS.md'.freeze
 
 def fail!(message)
   warn "config-format: #{message}"
@@ -200,6 +202,19 @@ def opencode_models(provider, gateway, token)
   out
 end
 
+# Underground installs browse and syncs the shared AGENTS.md into .omp/agent, so every OpenCode config points at both.
+def add_opencode_defaults(out)
+  mcp = out['mcp'].is_a?(Hash) ? out['mcp'] : {}
+  servers = mcp['servers'].is_a?(Hash) ? mcp['servers'] : {}
+  servers['browse'] = { 'type' => 'local', 'command' => BROWSE_COMMAND.dup }
+  mcp['servers'] = servers
+  out['mcp'] = mcp
+  instructions = out['instructions'].is_a?(Array) ? out['instructions'] : []
+  instructions << AGENTS_INSTRUCTION unless instructions.include?(AGENTS_INSTRUCTION)
+  out['instructions'] = instructions
+  out
+end
+
 def convert_opencode(models, gateway, token, template)
   providers = models['providers']
   fail!('models.yml has no providers mapping') unless providers.is_a?(Hash)
@@ -228,7 +243,7 @@ def convert_opencode(models, gateway, token, template)
     model = "#{first_id}/#{first_model}" if first_id && first_model
   end
   out['model'] = model if model
-  out
+  add_opencode_defaults(out)
 end
 
 def model_ref(value, roles, seen)
@@ -298,7 +313,16 @@ overlay_path = File.join(root, 'pi-settings.json')
 
 install_omp_harness(root) if harness == 'omp'
 
-if File.file?(models_path)
+if harness == 'opencode'
+  template_path = File.join(root, 'harnesses/opencode/opencode.jsonc')
+  template = File.file?(template_path) ? load_json(template_path) : {}
+  out = if File.file?(models_path)
+          convert_opencode(load_yaml(models_path), gateway, token, template)
+        else
+          add_opencode_defaults(template)
+        end
+  File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
+elsif File.file?(models_path)
   models = load_yaml(models_path)
   case harness
   when 'omp'
@@ -307,11 +331,6 @@ if File.file?(models_path)
     out = convert_models(models, gateway, token)
     File.write(File.join(root, 'models.json'), JSON.pretty_generate(out) + "\n")
     File.delete(models_path)
-  when 'opencode'
-    template_path = File.join(root, 'harnesses/opencode/opencode.jsonc')
-    template = File.file?(template_path) ? load_json(template_path) : {}
-    out = convert_opencode(models, gateway, token, template)
-    File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
   end
 end
 
