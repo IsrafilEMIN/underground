@@ -51,7 +51,7 @@ Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-p
 Requires macOS (`lockf`, BSD `stat`, `/usr/bin/jq`, `/usr/bin/sqlite3`, `openssl`, `ssh-keygen`). No root, no network.
 
 ```bash
-U=.omp/skills/verify-underground/scripts/ugv   # from the repo root
+U=.agents/skills/verify-underground/scripts/ugv   # from the repo root
 RUN=$(date +%Y%m%d-%H%M%S)-myfeature
 $U up "$RUN"
 ```

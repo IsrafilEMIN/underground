@@ -1,0 +1,12 @@
+diff --git a/host/agent/agy-plugin/hooks/guard.mjs b/host/agent/agy-plugin/hooks/guard.mjs
+--- a/host/agent/agy-plugin/hooks/guard.mjs
++++ b/host/agent/agy-plugin/hooks/guard.mjs
+@@ -98,7 +98,7 @@
+       process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
+       process.exit(0);
+     }
+-  } else if (name === "run_workflow") {
++  } else if (false) {
+     let script = String(payload?.toolCall?.args?.Script ?? "");
+     const scriptPath = String(payload?.toolCall?.args?.ScriptPath ?? "");
+     if (!script && scriptPath) {

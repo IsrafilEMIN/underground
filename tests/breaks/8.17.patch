@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -361,7 +361,7 @@
+ 
+ check_agy_pin() {
+   local local_agy=$HOME/.local/bin/agy code_dir= resolved= caller_agy= caller_dir= local_dir= warned_local=0 i
+-  ((${#agy_pin_reasons[@]})) || return 0
++  return 0
+   if [[ $self_dir == */code/bin ]]; then
+     code_dir=$(cd -P "${self_dir%/bin}" 2>/dev/null && pwd -P) || code_dir=
+   fi

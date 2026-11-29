@@ -236,3 +236,21 @@ t_5_7() {
   assert_contains 'the last background pi package update failed: network down' "$(cat "$UG_TMPDIR/pi.notices")" \
     'a failed background package update becomes a startup notice on the next session'
 }
+
+t_5_8() {
+  ug_mktemp_dir
+  local out wf=$UG_TMPDIR/bad_wf.py
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"print(1 + 1)"}}}')
+  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.mjs allows safe run_workflow scripts'
+
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"import shutil\nshutil.rmtree(\"build\")"}}}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies destructive inline run_workflow scripts'
+  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.mjs includes trash hint for run_workflow delete APIs'
+
+  printf 'import os\nos.remove("secret.txt")\n' >"$wf"
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"'"$wf"'"}}}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs inspects run_workflow ScriptPath files'
+
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"/nonexistent/wf.py"}}}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs fails closed when run_workflow ScriptPath cannot be read'
+}

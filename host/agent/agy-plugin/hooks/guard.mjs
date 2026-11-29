@@ -69,6 +69,11 @@ export function blockCommand(command) {
   return label ? reasonFor(label) : undefined;
 }
 
+export function blockScript(script) {
+  const label = firstMatch(EVAL_RULES, script);
+  return label ? reasonFor(label) : undefined;
+}
+
 const isMain =
   Boolean(process.argv[1]) &&
   realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
@@ -88,6 +93,27 @@ if (isMain) {
   if (name === "run_command") {
     const command = String(payload?.toolCall?.args?.CommandLine ?? "");
     const reason = blockCommand(command);
+    if (reason) {
+      process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
+      process.exit(0);
+    }
+  } else if (name === "run_workflow") {
+    let script = String(payload?.toolCall?.args?.Script ?? "");
+    const scriptPath = String(payload?.toolCall?.args?.ScriptPath ?? "");
+    if (!script && scriptPath) {
+      try {
+        script = readFileSync(scriptPath, "utf8");
+      } catch {
+        process.stdout.write(
+          JSON.stringify({
+            decision: "deny",
+            reason: `underground guard: cannot read run_workflow ScriptPath ${scriptPath}. Pass inline Script instead.`,
+          }) + "\n",
+        );
+        process.exit(0);
+      }
+    }
+    const reason = blockScript(script);
     if (reason) {
       process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
       process.exit(0);

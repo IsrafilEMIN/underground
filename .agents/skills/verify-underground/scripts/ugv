@@ -93,7 +93,7 @@ cmd_up() {
   data=$base/owner-home/.local/share/underground
 
   # 1. the code under test: this worktree, including uncommitted edits
-  /usr/bin/rsync -a --exclude .git --exclude .omp --exclude .DS_Store "$repo/" "$base/src/"
+  /usr/bin/rsync -a --exclude .git --exclude .omp --exclude .agents --exclude .DS_Store "$repo/" "$base/src/"
   src_state >"$base/meta/src-state"
   sed -i '' \
     -e "s|^root=.*|root=$root|" \
@@ -173,7 +173,7 @@ cmd_up() {
     -e 's|^agy skill \([^:/]*\):.*|.gemini/config/skills/\1/SKILL.md|p' "$reqs")
   printf 'verify-agy-oauth-token\n' >"$home/.gemini/antigravity-cli/antigravity-oauth-token"
   ln -s "$code/agy-plugins/underground" "$home/.gemini/config/plugins/underground"
-  printf '[{"name":"underground","enabled":true,"version":"1.0.0","skills":[]}]\n' >"$base/fixtures/agy-plugins.json"
+  printf '[{"name":"underground","enabled":true,"version":"1.0.0","skills":[]},{"name":"agent-config","enabled":true,"version":"1.0.0","skills":[]}]\n' >"$base/fixtures/agy-plugins.json"
   printf '{"npm":[],"marketplace":[]}\n' >"$base/fixtures/omp-plugins.json"
   {
     printf '{'

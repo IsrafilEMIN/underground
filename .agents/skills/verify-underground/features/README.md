@@ -4,7 +4,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 ## Baseline preconditions
 
-- Work from the repo root of the worktree under test. Set `U=.omp/skills/verify-underground/scripts/ugv`.
+- Work from the repo root of the worktree under test. Set `U=.agents/skills/verify-underground/scripts/ugv`.
 - Build a fresh stand-in per run: `RUN=$(date +%Y%m%d-%H%M%S)-<feature>` and `$U up "$RUN"`. Base is `/private/tmp/ugv-$RUN`; this map writes it as `B=/private/tmp/ugv-$RUN`.
 - `$U doctor "$RUN"` ends with `doctor: ok` before the first drive.
 - The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp, pi and agy setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
