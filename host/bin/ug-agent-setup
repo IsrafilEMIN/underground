@@ -512,6 +512,23 @@ opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/
   ug_die ug-agent-setup "$code/bin/opencode answered [${opencode_ver:-nothing}], not opencode v$opencode_pin; the agent cannot start opencode"
 ug_say ok "opencode" "opencode v$opencode_pin answers --version"
 
+opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
+if [[ -z $opencode_url ]]; then
+  (cd / && ug_as "$agent_user" "$code/bin/opencode" service start >/dev/null 2>&1) || true
+  opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
+fi
+if [[ -n $opencode_url ]]; then
+  ug_say ok "opencode" "service at $opencode_url"
+  if opencode_pair=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" pair --url "$opencode_url") 2>&1 ); then
+    ug_say ok "opencode" "pair link below; it works once and expires in 5 minutes"
+    printf '%s\n' "$opencode_pair"
+  else
+    ug_say warn "opencode" "cannot print a pair link: ${opencode_pair//$'\n'/ }"
+  fi
+else
+  ug_say warn "opencode" "no service URL; run opencode service start as $agent_user"
+fi
+
 model_start=$(date +%s)
 model_rc=0
 model_out=$( (cd / && ug_as "$agent_user" /bin/sh -c '
