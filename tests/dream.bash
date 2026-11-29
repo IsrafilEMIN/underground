@@ -231,14 +231,14 @@ t_9_5() {
   assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the omp answer'
 
   args=$(sed -n 1,4p "$dr_calls/omp.args")
-  assert_eq $'-p\n--no-session\n--model\nopencode-go/deepseek-v4.1-flash' "$args" 'omp runs headless with the OpenCode Go model'
+  assert_eq $'-p\n--no-session\n--model\nopencode-go/deepseek-v4.1-flash:max' "$args" 'omp runs headless with the OpenCode Go model'
   assert_contains '--config' "$(cat "$dr_calls/omp.args")" 'omp loads the dream role overlay'
   assert_contains '--tools' "$(cat "$dr_calls/omp.args")" 'omp gets the dream tool list'
   assert_contains 'read,grep,glob,retain,memory_edit' "$(cat "$dr_calls/omp.args")" 'omp gets the dream tools'
   assert_contains '--max-time' "$(cat "$dr_calls/omp.args")" 'omp gets the dream time limit'
   assert_contains '30m' "$(cat "$dr_calls/omp.args")" 'omp gets the 30 minute limit'
   dream_cfg=$(find "$dr_dreams/run" -name config.yml | head -n 1)
-  assert_contains 'memory: opencode-go/deepseek-v4.1-flash' "$(cat "$dream_cfg")" 'the dream overlay sends auxiliary roles to OpenCode Go'
+  assert_contains 'memory: opencode-go/deepseek-v4.1-flash:max' "$(cat "$dream_cfg")" 'the dream overlay sends auxiliary roles to OpenCode Go'
   assert_eq "$dr_dreams/run" "$(cat "$dr_calls/omp.cwd")" 'omp runs in the fixed run dir'
   assert_contains "- Digest: $dr_dreams/run/" "$(cat "$dr_calls/omp.args")" 'the prompt names the digest path'
   digest=$(dr_digest)
