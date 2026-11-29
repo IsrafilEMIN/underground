@@ -5,22 +5,53 @@ root=@ROOT@
 code=$root/code
 source "$code/agent-env" || { printf 'agent-start: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2; exit 1; }
 ug_agent_env agent-start || exit 1
-agent=$HOME/.omp/agent
 
 die() {
   printf 'agent-start: %s\n' "$*" >&2
   exit 1
 }
+
+invoked=${0##*/}
+case $invoked in
+  agy) harness=agy ;;
+  omp | agent-start) harness=omp ;;
+  *) die "unknown session command $invoked; expected omp or agy" ;;
+esac
+
+omp_agent=$HOME/.omp/agent
 export UG_NOTICES=
 add_notice() { UG_NOTICES=${UG_NOTICES:+$UG_NOTICES$'\n'}$1; }
 
-omp_bin=$(readlink "$code/bin/omp") || die "no $code/bin/omp; the owner runs host/bin/ug-setup"
+harness_bin=$(readlink "$code/bin/$harness") || die "no $code/bin/$harness; the owner runs host/bin/ug-setup"
+
+ensure_agy_plugin() {
+  local plugins_dir=$HOME/.gemini/config/plugins src=$code/agy-plugins/underground link
+  [[ -d $src ]] || return 0
+  mkdir -p "$plugins_dir"
+  link=$plugins_dir/underground
+  if [[ -d $link && ! -L $link ]]; then
+    rm -rf "$link"
+  fi
+  ln -sfn "$src" "$link"
+}
+
+if [[ $harness == agy ]]; then
+  ensure_agy_plugin
+  case ${1:-} in
+    acp | agent | agents | changelog | conversations | help | install | mcp | mic-serve | models | plugin | plugins | remote-control | update | --help | -h | --version | -v)
+      exec "$harness_bin" "$@"
+      ;;
+  esac
+fi
 
 # The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
-start_omp() {
+start_harness() {
+  if [[ $harness == agy ]]; then
+    exec "$harness_bin" "$@"
+  fi
   [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so omp cannot show its warnings; the owner runs host/bin/ug-agent-setup"
-  { "$omp_bin" --extension "$code/ug-notices.ts" "$@" 2>&1 1>&3 3>&- | { trap '' INT; /usr/bin/grep --line-buffered -v -F -e 'dataFromCheckingString received error' -e 'Spell server connection invalidated' >&2 || true; }; } 3>&1
+  { "$harness_bin" --extension "$code/ug-notices.ts" "$@" 2>&1 1>&3 3>&- | { trap '' INT; /usr/bin/grep --line-buffered -v -F -e 'dataFromCheckingString received error' -e 'Spell server connection invalidated' >&2 || true; }; } 3>&1
   exit 0
 }
 
@@ -221,7 +252,7 @@ dream_report() {
   local log=$root/logs/agent-dream.log line failed= report= newest=0 t f note summary
   line=$(tail -n 1 "$log" 2>/dev/null) || line=
   [[ ! $line =~ ^[^\ ]+\ failed:\ (.*)$ ]] || failed=${BASH_REMATCH[1]}
-  for f in "$agent"/dreams/*.md; do
+  for f in "$omp_agent"/dreams/*.md; do
     [[ -f $f ]] || continue
     t=$(stat -f %m "$f") || continue
     if ((t > newest)); then newest=$t report=$f; fi
@@ -247,13 +278,18 @@ dream_report() {
 agent_check_report() {
   local out line
   [[ -f $code/bin/agent-check ]] || return 0
-  out=$("$code/bin/agent-check" "$code/requirements" 2>/dev/null) || true
+  out=$("$code/bin/agent-check" "$code/requirements" --harness "$harness" 2>/dev/null) || true
   while IFS= read -r line; do
     [[ -z $line ]] || add_notice "$line"
   done <<<"$out"
 }
 
-for dir in "$HOME/.omp" "$agent"; do
+if [[ $harness == agy ]]; then
+  dirs=("$HOME/.gemini" "$HOME/.gemini/config" "$HOME/.gemini/config/plugins")
+else
+  dirs=("$HOME/.omp" "$omp_agent")
+fi
+for dir in "${dirs[@]}"; do
   if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -f "$dir"; fi
   mkdir -p "$dir"
 done
@@ -264,13 +300,13 @@ agent_check_report
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
 repo=${common#"$HOME/work/"}
 repo=${repo%/.git}
-[[ $common == "$HOME/work/$repo/.git" && $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || start_omp "$@"
+[[ $common == "$HOME/work/$repo/.git" && $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || start_harness "$@"
 clone=$HOME/work/$repo
 origin=$(git -C "$clone" config --get remote.origin.url) || origin=
-[[ $origin == "https://github.com/$repo.git" || $origin == "https://github.com/$repo" ]] || start_omp "$@"
+[[ $origin == "https://github.com/$repo.git" || $origin == "https://github.com/$repo" ]] || start_harness "$@"
 
 git -C "$clone" config remote.origin.followRemoteHEAD always
 sync_report "$clone"
 clean_report "$clone"
 GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
-start_omp "$@"
+start_harness "$@"
