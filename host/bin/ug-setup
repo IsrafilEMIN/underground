@@ -302,8 +302,8 @@ setup_tern() {
     ug_say same tern "host $host is known to Tern"
   else
     ug_say warn tern "host $host is not listed by tern remote hosts; add it in Tern"
+    later+=("Tern: add remote host $agent_user@$host in the Tern app; $how")
   fi
-  later+=("open Tern, choose Add remote host, and enter $agent_user@$host (replace an older $agent_user@127.0.0.1:$port host); $how. typing omp, pi or agy in that shell starts the agent in the current folder; repos live in $agent_home/work/<owner>/<name> there; the agent accepts the phone keys in host/tern-keys")
   compgen -G "$HOME/.ssh/id_*.pub" >/dev/null ||
     later+=("you have no ssh key in $HOME/.ssh, so Tern cannot log in to the agent; run ssh-keygen -t ed25519, then run host/bin/ug-setup again")
 }
@@ -384,4 +384,5 @@ ug_step services
 start_services
 check_agent
 setup_tern
+later+=("OpenCode: if the app is not paired, run 'opencode service status' in the agent Tern shell, then 'opencode pair --url <the URL it prints>'")
 finish
