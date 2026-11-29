@@ -20,7 +20,6 @@ fetch_fixture() {
   fx_origin=$UG_TMPDIR/gh/$fx_repo.git
   fx_clone=$fx_home/work/$fx_repo
   mkdir -p "$fx_home/work/acme" "$fx_root/code/bin" "$fx_root/status" "$UG_TMPDIR/gh/acme" || fail 'cannot make the fixture dirs'
-  printf 'gateway-secret\n' >"$fx_root/gateway-token"
   date +%s >"$fx_root/status/backup-last"
   : >"$fx_root/code/ug-notices.ts"
   printf '#!/bin/bash\npwd -P >%q\nprintf %%s "${UG_NOTICES-}" >%q\n' "$UG_TMPDIR/omp.cwd" "$UG_TMPDIR/notices" >"$fx_root/code/omp-stub"
@@ -29,9 +28,9 @@ fetch_fixture() {
   printf '#!/bin/bash\n[[ ! -f %q ]] || cat %q\n' "$UG_TMPDIR/open-prs" "$UG_TMPDIR/open-prs" >"$fx_root/code/bin/gh"
   chmod +x "$fx_root/code/bin/gh"
   render "$UG_REPO_ROOT/host/agent/agent-start" "$UG_TMPDIR/agent-start" \
-    AGENT_HOME="$fx_home" ROOT="$fx_root" USAGE_BROKER_PORT=9 OWNER_DATA=.local/share/underground
+    AGENT_HOME="$fx_home" ROOT="$fx_root" OWNER_DATA=.local/share/underground
   render "$UG_REPO_ROOT/host/agent/agent-env" "$fx_root/code/agent-env" \
-    AGENT_HOME="$fx_home" ROOT="$fx_root" USAGE_BROKER_PORT=9
+    AGENT_HOME="$fx_home" ROOT="$fx_root"
   fx_git init -q --bare -b main "$fx_origin" || fail 'cannot make the bare origin'
   fx_git init -q -b main "$UG_TMPDIR/seed" || fail 'cannot make the seed repo'
   fx_git -C "$UG_TMPDIR/seed" remote add origin "$fx_origin"

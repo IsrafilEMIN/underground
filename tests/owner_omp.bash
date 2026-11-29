@@ -23,7 +23,7 @@ oo_fixture() {
 EOF
   cat >"$OO_ROOT/code/bin/omp" <<EOF
 #!/bin/sh
-printf '%s\n' "\$OMP_AUTH_BROKER_URL" "\$OMP_AUTH_BROKER_TOKEN" "\$@" >>"$UG_TMPDIR/omp.log"
+printf '%s\n' "\$@" >>"$UG_TMPDIR/omp.log"
 EOF
   chmod +x "$OO_STUBS/sudo" "$OO_ROOT/code/bin/omp"
   OO_PROMPT=$OO_HOME/Library/Caches/Tern/carly/main/system.md
@@ -44,14 +44,6 @@ oo_run() {
 oo_carly_argv() {
   printf '%s\n' --mode rpc --no-tools --tools read,grep,bash,write --no-skills --no-rules --no-extensions --no-lsp --no-title \
     --model @smol --system-prompt "$OO_PROMPT" --session-dir "$OO_HOME/Library/Caches/Tern/carly/main/sessions"
-}
-
-t_11_1() {
-  oo_fixture
-  oo_run usage --json
-  assert_eq 0 "$oo_rc" "omp usage exits 0 ($oo_err)"
-  assert_eq "$(printf '%s\n' http://127.0.0.1:18765 usage-only usage --json)" "$oo_omp" 'omp usage runs the pinned omp with the usage broker env and the same args'
-  assert_eq '<none>' "$oo_sudo" 'omp usage does not call sudo'
 }
 
 t_11_2() {

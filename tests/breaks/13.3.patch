@@ -1,0 +1,11 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -169,6 +169,6 @@
+   text = expand(value, gateway, token)
+   return nil unless text.is_a?(String) && !text.empty?
+   name = text.sub(/\A\$/, '')
+-  return '{file:/Library/Underground/engine-key}' if name == 'STRATA_API_KEY'
++  return "{env:#{name}}" if name == 'STRATA_API_KEY'
+   return name if name.start_with?('{env:', '{file:')
+   "{env:#{name}}"

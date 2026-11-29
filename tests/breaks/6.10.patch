@@ -1,0 +1,13 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -151,8 +151,8 @@
+ def install_omp_harness(root)
+   harness = File.join(root, 'harnesses/omp')
+   return unless File.directory?(harness)
+   Dir.children(harness).sort.each do |name|
+-    next if name.start_with?('.')
++    next if name.start_with?('.') || name != 'config.yml'
+     FileUtils.cp_r(File.join(harness, name), root, remove_destination: true)
+   end
+ end

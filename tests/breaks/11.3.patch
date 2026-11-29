@@ -1,11 +1,11 @@
 diff --git a/host/bin/ug-omp b/host/bin/ug-omp
 --- a/host/bin/ug-omp
 +++ b/host/bin/ug-omp
-@@ -36,6 +36,7 @@ done
+@@ -30,6 +30,7 @@
  if [[ -z $rpc ]]; then
    ts_ip=$(ug_tailscale_ip) || ts_ip=''
    [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
 +  exec "$root/code/bin/omp" "$@"
-   ug_die omp "omp here only serves Tern's usage widget and Carly; run the agent in the Tern host $agent_user@$ts_ip:$(ug_fact agent_tern_port)"
+   ug_die omp "omp here only serves Carly; run the agent in the Tern host $agent_user@$ts_ip:$(ug_fact agent_tern_port)"
  fi
  

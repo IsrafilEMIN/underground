@@ -12,12 +12,6 @@ source "$src/host/lib/ug.bash"
 root=$(ug_fact root)
 agent_user=$(ug_fact agent_user)
 
-# Tern's usage widget runs here as the owner, who holds no credentials, so it reads the usage-only broker.
-if [[ ${1:-} == usage ]]; then
-  export OMP_AUTH_BROKER_URL=http://127.0.0.1:$(ug_fact usage_broker_port) OMP_AUTH_BROKER_TOKEN=usage-only
-  exec "$root/code/bin/omp" "$@"
-fi
-
 args=("$@")
 rpc='' prompt='' has_prompt='' tools='' resume=''
 for ((i = 0; i < $#; i++)); do
@@ -36,7 +30,7 @@ done
 if [[ -z $rpc ]]; then
   ts_ip=$(ug_tailscale_ip) || ts_ip=''
   [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
-  ug_die omp "omp here only serves Tern's usage widget and Carly; run the agent in the Tern host $agent_user@$ts_ip:$(ug_fact agent_tern_port)"
+  ug_die omp "omp here only serves Carly; run the agent in the Tern host $agent_user@$ts_ip:$(ug_fact agent_tern_port)"
 fi
 
 [[ -n $has_prompt ]] || ug_die omp "Carly's rpc call has no --system-prompt"

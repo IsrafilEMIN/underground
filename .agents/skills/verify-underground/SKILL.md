@@ -7,10 +7,10 @@ description: Drive the Underground host scripts (ug-backup, ug-sync, and the age
 
 Underground is a macOS host kit, not a server. Its users touch command-line tools:
 
-- The **owner** (an admin account) runs `host/bin/ug-setup` once. He then adds the remote host `ugagent@<mac tailscale ip>:18376` in his Tern app on the mac and the phone (the phone's key is in `host/tern-keys`) and types `omp`, `pi` or `agy` in that shell to start an agent session. launchd runs `host/bin/ug-backup` daily and `host/bin/ug-sync` every 5 minutes as the owner. `host/bin/ug-auth` manages model credentials.
+- The **owner** (an admin account) runs `host/bin/ug-setup` once. He then adds the remote host `ugagent@<mac tailscale ip>:18376` in his Tern app on the mac and the phone (the phone's key is in `host/tern-keys`) and types `omp`, `pi` or `agy` in that shell to start an agent session. launchd runs `host/bin/ug-backup` daily and `host/bin/ug-sync` every 5 minutes as the owner.
 - The **agent** (user `ugagent`) gets its shell from the `com.underground.agent-tern` daemon (`code/agent-tern`, `tern remote serve --user`). Its zsh files (`code/zsh`) load `code/agent-env` and put `code/session-bin` first, so `omp` is `code/session-bin/omp` → `code/agent-start` → omp, `pi` is `code/session-bin/pi` → `code/agent-start` → pi, and `agy` is `code/session-bin/agy` → `code/agent-start` → agy, with warning notices, in the folder where it was typed. launchd runs `code/agent-dream` nightly. `code/bin/agent-check` reports missing omp, pi and agy settings, agent-config files and skills.
 
-The real install is one per machine (users `ugagent`/`ugauth`, `/Library/Underground`, system LaunchDaemons, Tern on UDP 18376, which `code/pf.conf` opens to loopback and the tailnet only). It cannot run twice, and it belongs to the user. **Never drive it**: do not run `ug-setup`, `ug-agent-setup`, `ug-auth`, `ug-sync` or `sudo` against it, and do not run host scripts with your real `HOME`. Verify in a stand-in instead.
+The real install is one per machine (user `ugagent`, `/Library/Underground`, system LaunchDaemons, Tern on UDP 18376, which `code/pf.conf` opens to loopback and the tailnet only). It cannot run twice, and it belongs to the user. **Never drive it**: do not run `ug-setup`, `ug-agent-setup`, `ug-sync` or `sudo` against it, and do not run host scripts with your real `HOME`. Verify in a stand-in instead.
 
 ## How the stand-in works
 
@@ -18,9 +18,9 @@ The real install is one per machine (users `ugagent`/`ugauth`, `/Library/Undergr
 
 | path | what it is |
 |---|---|
-| `src/` | copy of this worktree's `host/` and `VERSIONS`, including uncommitted edits; `src/host/facts` points `root`, `agent_home`, `auth_home` into the base and every port at 9 |
+| `src/` | copy of this worktree's `host/` and `VERSIONS`, including uncommitted edits; `src/host/facts` points `root` and `agent_home` into the base and `agent_tern_port` at 9 |
 | `root/code/` | `host/agent/*` rendered with the repo's own `ug_render` and laid out like the agent code step of `host/bin/ug-agent-setup` (`agent-start`, `agent-env`, `agent-dream`, `agent-tern` (rendered, never run), `requirements`, `backup-paths`, `ug-notices.ts`, `agy-plugins/underground/`, `session-bin/{omp,pi,agy}` → `agent-start`, `zsh/{.zshenv,.zprofile,.zshrc}`, `authorized_keys/ugagent`, `bin/{omp,pi,agy,gh,agent-check,agent-home-tar,agent-unpack,carly-omp,agy-omp-ext-hook.mjs}`; no `bin/tern`) |
-| `root/gateway-token`, `root/logs/`, `root/status/` | what `agent-env` and `agent-start` read; `ug-backup` writes `status/backup-last` |
+| `root/engine-key`, `root/logs/`, `root/status/` | `agent-env` exports `STRATA_API_KEY` when `root/engine-key` exists, and `agent-start` reads the status; `ug-backup` writes `status/backup-last` |
 | `owner-home/` (mode 700) | owner `HOME`; `.ssh/id_ed25519` (its public key and the keys in `host/tern-keys` are in `root/code/authorized_keys/ugagent`, as setup copies them for Tern); `.local/share/underground/` holds an empty `sources`, `backup/{password,config}` and the pinned restic path |
 | `agent-home/` (mode 700) | the agent `HOME`; `.omp/agent/`, `.pi/agent/` and `.gemini/` hold placeholder files for `host/requirements`, and `.pi/agent/settings.json` meets the `pi setting` lines (scaffolding); `.gitconfig` rewrites `https://github.com/` to `origins/`, so the background sync of a `ugv repo` clone stays offline |
 | `stubs/` | first on the owner `PATH` (see below) |
@@ -39,8 +39,8 @@ Stubs replace only production boundaries. Everything between them is the real co
 | `launchctl` | `print` exits 113 (not loaded); every other verb is refused |
 | `nc` | the port answers |
 | `restic` | local repo in `backup-repo/`; `backup --stdin-from-command -- CMD` really runs CMD and stores its stdout |
-| `omp` (`root/code/bin/omp`) | `config list --json` → `fixtures/omp-config.json`; `config get` → `(not set)`; `plugin list --json` → `fixtures/omp-plugins.json`; a session prints `omp-stub: session started in <cwd>` and one `omp-stub: warning notice: <line>` per `UG_NOTICES` line, as `ug-notices.ts` would show them; `-p` prints `fixtures/omp-answer.md`; all record `HOME`, `UG_NOTICES`, gateway token presence, broker URL |
-| `pi` (`root/code/bin/pi`) | `update` prints `Packages are already up to date` (fault `pi-update`); `--version` prints `1.7.0`; a session prints `pi-stub: session started in <cwd>` and one `pi-stub: warning notice: <line>` per `UG_NOTICES` line; `-p` prints `fixtures/pi-answer.md` (fault `pi`); all record `HOME`, `UG_NOTICES`, gateway token presence, broker URL |
+| `omp` (`root/code/bin/omp`) | `config list --json` → `fixtures/omp-config.json`; `config get` → `(not set)`; `plugin list --json` → `fixtures/omp-plugins.json`; a session prints `omp-stub: session started in <cwd>` and one `omp-stub: warning notice: <line>` per `UG_NOTICES` line, as `ug-notices.ts` would show them; `-p` prints `fixtures/omp-answer.md`; all record `HOME`, `UG_NOTICES`, `STRATA_API_KEY` presence |
+| `pi` (`root/code/bin/pi`) | `update` prints `Packages are already up to date` (fault `pi-update`); `--version` prints `1.7.0`; a session prints `pi-stub: session started in <cwd>` and one `pi-stub: warning notice: <line>` per `UG_NOTICES` line; `-p` prints `fixtures/pi-answer.md` (fault `pi`); all record `HOME`, `UG_NOTICES`, `STRATA_API_KEY` presence |
 | `agy` (`root/code/bin/agy`) | `plugin list --json` → `fixtures/agy-plugins.json`; a session prints `agy-stub: session started in <cwd>` and one `agy-stub: warning notice: <line>` per `UG_NOTICES` line; records `HOME`, `UG_NOTICES`, `AGY_CLI_DISABLE_AUTO_UPDATE` |
 | `gh` | `pr list` prints `fixtures/gh-pr-list`; everything else is refused |
 
@@ -132,7 +132,6 @@ These steps run only on the real host, by the owner. Report them as not verified
 
 - `host/bin/ug-setup` and `host/bin/ug-agent-setup`: user creation, `/Library/Underground` install with root ownership and modes, the root-owned Tern.app copy, sudoers, sshd deny file, pf rules, LaunchDaemons/LaunchAgents load, `tern remote trust`, downloads of the pinned node/pi/omp/agy/gh/restic.
 - The Tern daemon and app (`code/agent-tern`, key login from `authorized_keys`, the UDP health probe) and the real `sudo` policy; the stand-in plays the Tern shell with `ugv agent`, and the `sudo` stub only mimics the policy.
-- `host/bin/ug-auth`, the auth broker, gateway and usage broker (`host/usage-broker/`).
 - restic against the sftp backup host, GitHub (`gh`, `gh-app-token`, fetches from github.com), and the omp, pi or agy TUI with a real model call.
 - File ownership: everything in the stand-in belongs to the user running `ugv`.
 - `host/agent/ug-notices.ts`: the omp and pi stubs print the notices themselves, so a broken extension still passes. The notice proof is the `UG_NOTICES` value in the step's `calls/omp.log` or `calls/pi.log`; only a real omp or pi with `--extension` exercises the extension.

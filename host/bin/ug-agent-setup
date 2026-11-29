@@ -26,15 +26,6 @@ ug_as() {
   fi
 }
 
-ug_read_as() {
-  ug_as "$1" /bin/cat -- "$2"
-}
-
-# shellcheck disable=SC2016
-ug_write_as() {
-  ug_as "$1" /bin/sh -c 'umask 077 && /bin/cat >"$1" && /bin/chmod 600 "$1"' sh "$2"
-}
-
 ug_user_walls() {
   local owner_home=$1 key keys login other target home open=0
   local -a targets
@@ -90,10 +81,7 @@ code=$root/code
 data=$owner_home/$(ug_fact owner_data)
 agent_user=$(ug_fact agent_user)
 agent_home=$(ug_fact agent_home)
-auth_user=$(ug_fact auth_user)
-auth_home=$(ug_fact auth_home)
 tern_port=$(ug_fact agent_tern_port)
-ip_port='^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$'
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -156,7 +144,6 @@ make_user() {
 }
 
 make_user "$agent_user" "Underground agent" /bin/zsh "$agent_home"
-make_user "$auth_user" "Underground logins" /usr/bin/false "$auth_home"
 
 ug_step "agent tools"
 omp_dir=$root/omp/$omp_pin
@@ -334,10 +321,15 @@ ug_say ok "system sshd" "denies $agent_user"
 
 [[ -d $data ]] || ug_die ug-agent-setup "$data is missing; run host/bin/ug-setup first"
 
-ug_step "agent code"
-engine=$(sed -n 's/^engine=//p' "$data/addresses" 2>/dev/null) || true
-[[ $engine =~ $ip_port ]] || ug_die ug-agent-setup "$data/addresses needs an engine=<ip>:<port> line"
+ug_step "engine key"
+if [[ -f $data/engine-key ]]; then
+  install -m 400 -o "$agent_user" -g staff "$data/engine-key" "$root/engine-key"
+  ug_say ok "engine key" "$root/engine-key, $agent_user mode 0400"
+else
+  ug_say warn "engine key" "no $data/engine-key; the agent cannot authenticate to the engine"
+fi
 
+ug_step "agent code"
 for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
@@ -352,7 +344,7 @@ pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-set
 install -d -m 755 -o root -g wheel "$pi_dir/bin"
 install -m 555 -o root -g wheel "$rendered_dir/pi-launcher" "$pi_dir/bin/pi"
 rm -rf "$code.new" "$code.old"
-install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/usage-broker" "$code.new/authorized_keys" "$code.new/agy-plugins/underground/hooks"
+install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/agy-plugins/underground/hooks"
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
 ln -s "$agy_bin" "$code.new/bin/agy"
@@ -366,7 +358,6 @@ install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.mjs" "$code.ne
 install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$code.new/agy-plugins/underground/"
 install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$code.new/agy-plugins/underground/hooks/"
-install -m 444 -o root -g wheel "$src"/host/usage-broker/*.ts "$code.new/usage-broker/"
 install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$rendered_dir/agent-env" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements"
@@ -416,29 +407,13 @@ else
   ug_say warn "app repos" "cannot list them (no app key, or GitHub does not answer); kept $app_repos"
 fi
 
-ug_step "gateway"
-ug_as "$auth_user" install -d -m 700 "$auth_home/.omp"
-if ! ug_as "$auth_user" /bin/test -s "$auth_home/.omp/auth-gateway.token"; then
-  openssl rand -hex 32 | ug_write_as "$auth_user" "$auth_home/.omp/auth-gateway.token"
-  ug_say changed "gateway bearer" "new token for $auth_user"
-fi
-gateway_token=$(ug_read_as "$auth_user" "$auth_home/.omp/auth-gateway.token" 2>/dev/null | tr -d '[:space:]') || gateway_token=""
-[[ $gateway_token =~ ^[A-Za-z0-9._~+=-]{12,}$ ]] || ug_die ug-agent-setup "$auth_home/.omp/auth-gateway.token is missing or holds invalid characters"
-token_tmp=$(mktemp "$root/.gateway-token.XXXXXX")
-cleanup+=("$token_tmp")
-printf '%s\n' "$gateway_token" >"$token_tmp"
-chown "$agent_user:staff" "$token_tmp"
-chmod 400 "$token_tmp"
-mv -f "$token_tmp" "$root/gateway-token"
-ug_say ok "agent bearer" "$root/gateway-token, $agent_user mode 0400"
-
 ug_step "daemons"
 
 # shellcheck disable=SC2154
 start_services() {
   local label name scope user template health log watch rendered out file want key logline kind
   while IFS='|' read -r label name scope user template health log watch; do
-    render "$template" -e "s|@OMP@|$omp_bin|g" -e "s|@ENGINE@|$engine|g"
+    render "$template" -e "s|@OMP@|$omp_bin|g"
     rendered=$rendered_dir/${template##*/}
     want=$(ug_service_login "$user") || ug_die ug-agent-setup "service table gives $label user $user, not root or a key of host/facts"
     for key in StandardOutPath StandardErrorPath; do
@@ -472,7 +447,7 @@ retire_daemons() {
 }
 
 walls=$(ug_user_walls "$owner_home") || ug_die ug-agent-setup "a wall between users is open: ${walls//$'\n'/; }; no service loaded"
-ug_say ok "walls" "$agent_user and $auth_user cannot read your home or each other's"
+ug_say ok "walls" "$agent_user cannot read your home"
 retire_daemons
 start_services
 
@@ -493,7 +468,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | gh | tern | code | github-app | logs | gateway-token | tern-remote | status) ;;
+    omp | node | pi | agy | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -502,38 +477,6 @@ for item in "$root"/* "$root"/.[!.]*; do
 done
 
 ug_step "checks"
-gateway_port=$(ug_fact gateway_port)
-usage_broker_port=$(ug_fact usage_broker_port)
-
-agent_http() {
-  local url=$1 out
-  out=$( (cd / && ug_as "$agent_user" curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url") 2>/dev/null ) || true
-  printf '%s\n' "${out:-no answer}"
-}
-
-models_url=http://127.0.0.1:${gateway_port}/v1/models
-models_noauth=$(agent_http "$models_url")
-[[ $models_noauth == 401 ]] ||
-  ug_die ug-agent-setup "$models_url answered $models_noauth without a bearer, not 401; anything on port $gateway_port could call the models"
-models=$( (cd / && printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '[:space:]' <"$root/gateway-token")" |
-  ug_as "$agent_user" curl -K - -sS -w $'\n%{http_code}' --max-time 10 "$models_url" 2>/dev/null) ) || true
-models_code=${models##*$'\n'}
-models_list=${models%$'\n'*}
-[[ -n $models_code ]] || models_code="did not answer"
-[[ $models_code == 200 ]] ||
-  ug_die ug-agent-setup "$models_url answered $models_code with the bearer in $root/gateway-token; the agent cannot call the gateway"
-[[ $models_list == *'"id":'* ]] ||
-  ug_die ug-agent-setup "$models_url lists no model; the agent has nothing to call"
-ug_say ok "gateway auth" "401 without a bearer, 200 with it, models listed"
-
-usage_url=http://127.0.0.1:${usage_broker_port}/v1/usage
-usage_code=$(agent_http "$usage_url")
-if [[ $usage_code == 200 ]]; then
-  ug_say ok "usage broker" "answers 200"
-else
-  ug_say warn "usage broker" "$usage_url answered $usage_code; setup continues"
-fi
-
 pi_ver=$( (cd / && ug_as "$agent_user" "$code/bin/pi" --version) 2>/dev/null ) || pi_ver=""
 [[ $pi_ver == "$pi_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/pi answered [${pi_ver:-nothing}], not $pi_pin; the agent cannot start pi"

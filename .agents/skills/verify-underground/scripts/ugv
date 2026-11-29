@@ -98,7 +98,6 @@ cmd_up() {
   sed -i '' \
     -e "s|^root=.*|root=$root|" \
     -e "s|^agent_home=.*|agent_home=$home|" \
-    -e "s|^auth_home=.*|auth_home=$base/auth-home|" \
     -e 's|_port=.*|_port=9|' \
     "$base/src/host/facts"
 
@@ -108,8 +107,8 @@ cmd_up() {
   done
 
   # 3. agent root, laid out like host/bin/ug-agent-setup (agent code); Tern itself is not laid out
-  mkdir -p "$code/bin" "$code/session-bin" "$code/zsh" "$code/usage-broker" "$code/authorized_keys" "$code/agy-plugins/underground/hooks" "$root/logs" "$root/status" "$base/meta/rendered"
-  printf 'verify-gateway-token\n' >"$root/gateway-token"
+  mkdir -p "$code/bin" "$code/session-bin" "$code/zsh" "$code/authorized_keys" "$code/agy-plugins/underground/hooks" "$root/logs" "$root/status" "$base/meta/rendered"
+  printf 'verify-engine-key\n' >"$root/engine-key"
   (
     # shellcheck source=/dev/null
     source "$base/src/host/lib/ug.bash"
@@ -133,7 +132,6 @@ cmd_up() {
   install -m 444 "$base/src/host/agent/agy-plugin/plugin.json" "$base/src/host/agent/agy-plugin/hooks.json" "$code/agy-plugins/underground/"
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/agent/agy-plugin/hooks/guard.mjs" "$code/agy-plugins/underground/hooks/"
-  install -m 444 "$base/src"/host/usage-broker/*.ts "$code/usage-broker/"
   install -m 444 "$base/src/host/facts" "$code/"
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"

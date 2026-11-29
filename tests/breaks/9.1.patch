@@ -1,12 +1,11 @@
 diff --git a/host/agent/agent-env b/host/agent/agent-env
 --- a/host/agent/agent-env
 +++ b/host/agent/agent-env
-@@ -4,7 +4,7 @@
-   local who=$1 root=@ROOT@
-   TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)
-   export HOME=@AGENT_HOME@ TMPDIR PATH=@ROOT@/code/bin:/usr/bin:/bin:/usr/sbin:/sbin
--  export OMP_AUTH_BROKER_URL=http://127.0.0.1:@USAGE_BROKER_PORT@ OMP_AUTH_BROKER_TOKEN=usage-only
-+  export OMP_AUTH_BROKER_URL=http://127.0.0.1:@USAGE_BROKER_PORT@
-   export AGY_CLI_DISABLE_AUTO_UPDATE=true
+@@ -8,6 +8,6 @@
    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0= GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!f() { t=$("@ROOT@/code/bin/gh-app-token") || exit 1; echo username=x-access-token; echo "password=$t"; }; f'
- 
+   if [[ -r $root/engine-key ]]; then
+     key=$(tr -d '[:space:]' <"$root/engine-key")
+-    [[ -z $key ]] || export STRATA_API_KEY="$key"
++    [[ -z $key ]] || export STRATA_API_KEY=wrong
+   fi
+ }
