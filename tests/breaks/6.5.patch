@@ -1,0 +1,11 @@
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -68,7 +68,7 @@
+   text = expand(value, gateway, token)
+   return text unless text.is_a?(String)
+   return text if text.start_with?('$', '!')
+-  return "$#{text}" if text =~ /\A[A-Z_][A-Z0-9_]*\z/
++  return text if text =~ /\A[A-Z_][A-Z0-9_]*\z/
+   text
+ end
+ 

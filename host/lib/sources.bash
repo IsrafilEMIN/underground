@@ -58,9 +58,17 @@ ug_format_agy_plugin() {
 }
 
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} gateway=${6:-}
   local plugin_name tmp rc=0
-  if [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
+  if [[ $target == .pi/agent || $target == */.pi/agent ]]; then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-pi.XXXXXX") || return 1
+    ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
+      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --gateway "$gateway" &&
+      ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
+  elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
     plugin_name=${target#.gemini/config/plugins/}
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-agy.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
@@ -75,7 +83,7 @@ ug_sync_one() {
 }
 
 ug_sync_sources() {
-  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5
+  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} gateway=${7:-}
   local -a paths=() targets=() pids=()
   local pairs path target n failed=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
@@ -84,7 +92,7 @@ ug_sync_sources() {
     paths+=("$path") targets+=("$target")
   done <<<"$pairs"
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$gateway" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do

@@ -103,7 +103,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh nc restic omp agy gh gh-app-token; do
+  for f in sudo launchctl ssh nc restic omp pi agy gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
 
@@ -122,8 +122,10 @@ cmd_up() {
     out=$(ug_render "$base/meta/rendered/agent-tern" "$base/src/host/agent/agent-tern" host/agent/agent-tern -e "s|@TERN@|$code/bin/tern|g") || { printf '%s\n' "$out" >&2; exit 1; }
   ) || die 'rendering host/agent templates failed'
   ln -s "$base/stubs/omp" "$code/bin/omp"
+  ln -s "$base/stubs/pi" "$code/bin/pi"
   ln -s "$base/stubs/agy" "$code/bin/agy"
   ln -s "$code/agent-start" "$code/session-bin/omp"
+  ln -s "$code/agent-start" "$code/session-bin/pi"
   ln -s "$code/agent-start" "$code/session-bin/agy"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$code/bin/"
@@ -155,7 +157,7 @@ cmd_up() {
   ln -s "$base/stubs/restic" "$data/restic/$pin/restic"
 
   # 5. agent home that meets host/requirements (verification scaffolding)
-  mkdir -p "$home/.omp/agent" "$home/.gemini/antigravity-cli" "$home/.gemini/config/plugins"
+  mkdir -p "$home/.omp/agent" "$home/.pi/agent" "$home/.gemini/antigravity-cli" "$home/.gemini/config/plugins"
   chmod 700 "$home"
   # agent-start fetches https://github.com/<slug>.git; keep every agent git call offline
   printf '[url "%s/origins/"]\n\tinsteadOf = https://github.com/\n' "$base" >"$home/.gitconfig"
@@ -163,7 +165,12 @@ cmd_up() {
   while IFS= read -r f; do
     mkdir -p "$(dirname "$home/$f")"
     printf '# ugv scaffolding: stands in for the agent-config file %s\n' "$f" >"$home/$f"
-  done < <(sed -n -e 's/^file \([^:]*\):.*/\1/p' -e 's|^skill \([^:/]*\):.*|.omp/agent/skills/\1/SKILL.md|p' -e 's|^agy skill \([^:/]*\):.*|.gemini/config/skills/\1/SKILL.md|p' "$reqs")
+  done < <(sed -n \
+    -e 's/^file \([^:]*\):.*/\1/p' \
+    -e 's|^skill \([^:/]*\):.*|.omp/agent/skills/\1/SKILL.md|p' \
+    -e 's/^pi file \([^:]*\):.*/\1/p' \
+    -e 's|^pi skill \([^:/]*\):.*|.pi/agent/skills/\1/SKILL.md|p' \
+    -e 's|^agy skill \([^:/]*\):.*|.gemini/config/skills/\1/SKILL.md|p' "$reqs")
   printf 'verify-agy-oauth-token\n' >"$home/.gemini/antigravity-cli/antigravity-oauth-token"
   ln -s "$code/agy-plugins/underground" "$home/.gemini/config/plugins/underground"
   printf '[{"name":"underground","enabled":true,"version":"1.0.0","skills":[]}]\n' >"$base/fixtures/agy-plugins.json"
@@ -177,6 +184,14 @@ cmd_up() {
     done < <(sed -n 's/^setting \([^=]*\)=\([^:]*\):.*/\1=\2/p' "$reqs")
     printf '}\n'
   } | /usr/bin/jq . >"$base/fixtures/omp-config.json"
+  printf '{}\n' >"$home/.pi/agent/settings.json"
+  while IFS='=' read -r key_name want; do
+    case $want in
+      true | false) /usr/bin/jq --arg k "$key_name" --argjson v "$want" '. + {($k): $v}' "$home/.pi/agent/settings.json" >"$home/.pi/agent/settings.json.new" ;;
+      *) /usr/bin/jq --arg k "$key_name" --arg v "$want" '. + {($k): $v}' "$home/.pi/agent/settings.json" >"$home/.pi/agent/settings.json.new" ;;
+    esac
+    mv "$home/.pi/agent/settings.json.new" "$home/.pi/agent/settings.json"
+  done < <(sed -n 's/^pi setting \([^=]*\)=\([^:]*\):.*/\1=\2/p' "$reqs")
 
   printf '%s\n' "$run" >"$base/meta/ready"
   printf 'ready: run=%s\n  base=%s\n  evidence=%s\n  src=%s (%s)\n' "$run" "$base" "$evidence" "$repo" "$(cat "$base/meta/src-state")"
@@ -193,15 +208,17 @@ cmd_doctor() {
     problems+=("rendered code still names the real host: $(grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" | tr '\n' ' ')")
   fi
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
+  [[ $(readlink "$base/root/code/bin/pi" 2>/dev/null) == "$base/stubs/pi" ]] || problems+=("code/bin/pi is not the pi stub")
   [[ $(readlink "$base/root/code/bin/agy" 2>/dev/null) == "$base/stubs/agy" ]] || problems+=("code/bin/agy is not the agy stub")
   [[ $(readlink "$base/root/code/session-bin/omp" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/omp does not point at code/agent-start")
+  [[ $(readlink "$base/root/code/session-bin/pi" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/pi does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/agy" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/agy does not point at code/agent-start")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/agy-plugins/underground/plugin.json ]] || problems+=("code/agy-plugins/underground/plugin.json is missing")
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh nc restic omp agy gh; do
+  for f in sudo launchctl ssh nc restic omp pi agy gh; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   [[ -n $(find "$base/owner-home" -maxdepth 0 -perm 700 2>/dev/null) ]] || problems+=("owner-home is not mode 700")

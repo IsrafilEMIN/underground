@@ -7,13 +7,13 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Work from the repo root of the worktree under test. Set `U=.omp/skills/verify-underground/scripts/ugv`.
 - Build a fresh stand-in per run: `RUN=$(date +%Y%m%d-%H%M%S)-<feature>` and `$U up "$RUN"`. Base is `/private/tmp/ugv-$RUN`; this map writes it as `B=/private/tmp/ugv-$RUN`.
 - `$U doctor "$RUN"` ends with `doctor: ok` before the first drive.
-- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
+- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp, pi and agy setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
 - Never drive the real install (`/Library/Underground`, real `HOME`, real `sudo`). Never drive a stand-in that another run created.
 
 ## Driving conventions
 
 - Start every recipe from a fresh `ugv up` unless its preconditions say otherwise. Faults and seeded files stay until `down`.
-- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in the agent's Tern shell and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp` is the session start); observations through `$U look "$RUN" <label> -- <cmd>`.
+- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in the agent's Tern shell and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp`, `code/session-bin/pi` and `code/session-bin/agy` are the session starts); observations through `$U look "$RUN" <label> -- <cmd>`.
 - Give every step a `--label` that names the sub-feature ID, so the evidence dir reads as the proof.
 - Treat commands as literal. Quoted strings and flags are exact.
 - Seed state with plain writes under `$B`; make the write a `look` step when the seeded value is part of the proof.
@@ -40,11 +40,11 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Start an agent session](./session-start.md) covers `omp` in the agent's Tern shell: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
-- [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes).
+- [Start an agent session](./session-start.md) covers `omp`, `pi` and `agy` in the agent's Tern shell: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
+- [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes), including the pi formatter for `.pi/agent` targets and the agy plugin formatter.
 - [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents, retries, check failure, and the `backup/last` and `root/status/backup-last` records.
-- [Nightly dream](./dream.md) covers `agent-dream`: skip, success report, failures, and the lock.
-- [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp settings, agent-config files and skills (from the user skills dir or an omp plugin).
+- [Nightly dream](./dream.md) covers `agent-dream`: skip, success report from omp, pi and agy sessions, failures, and the lock.
+- [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp, pi and agy settings, agent-config files and skills.
 
 ## Not drivable in the stand-in
 

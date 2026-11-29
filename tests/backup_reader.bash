@@ -159,3 +159,43 @@ t_3_6() {
   assert_eq 1 "$bt_rc" 'a symlink in a backup include path fails'
   assert_contains 'refused symlink' "$bt_err" 'stderr explains the symlink refusal'
 }
+
+t_3_7() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  bt_put .pi/agent/settings.json
+  bt_put .pi/agent/models.json
+  bt_put .pi/agent/sessions/s1.jsonl
+  bt_put .pi/agent/install/releases/1.7.0/bin.js
+  bt_put .pi/agent/npm/cache/pkg.tgz
+  bt_put .pi/agent/tmp/extensions/tmp.js
+  bt_put .pi/agent/bin/pi
+  bt_put scratch/notes.txt
+  /usr/bin/sqlite3 "$BT_HOME/.pi/agent/custom.db" 'pragma journal_mode=wal;' 'create table t(v text);' "insert into t values('pi-row');" >/dev/null ||
+    fail 'cannot create pi sqlite fixture'
+  bt_run
+  assert_eq 0 "$bt_rc" "the run with .pi/agent succeeds: $bt_err"
+  assert_eq './.omp/agent/ ./.omp/agent/config.yml ./.pi/agent/ ./.pi/agent/custom.db ./.pi/agent/models.json ./.pi/agent/sessions/ ./.pi/agent/sessions/s1.jsonl ./.pi/agent/settings.json ./scratch/ ./scratch/notes.txt' \
+    "$(bt_members)" 'the archive includes .pi/agent and its sqlite db without install, npm, tmp and bin'
+}
+
+t_3_8() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  printf 'include ../outside\n' >"$BT_MANIFEST"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a manifest with .. fails'
+  assert_contains 'bad include path' "$bt_err" 'stderr explains the bad include path'
+
+  printf 'include /etc/passwd\n' >"$BT_MANIFEST"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a manifest with an absolute path fails'
+  assert_contains 'bad include path' "$bt_err" 'stderr explains the absolute path refusal'
+
+  cp "$UG_REPO_ROOT/host/backup-paths" "$BT_MANIFEST"
+  mkdir -p "$UG_TMPDIR/outside/agent"
+  ln -s "$UG_TMPDIR/outside" "$BT_HOME/.pi"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a symlink in a backup include path fails'
+  assert_contains 'refused symlink' "$bt_err" 'stderr explains the symlink refusal'
+}

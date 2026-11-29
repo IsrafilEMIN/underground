@@ -128,3 +128,138 @@ EOF
   [[ $(cat "$out/agents/verify-reader.md") != *'thinking-level:'* ]] || fail 'unknown thinking-level field should be removed'
   assert_eq no "$([[ -e $out/.claude-plugin ]] && echo yes || echo no)" '.claude-plugin metadata dir is stripped'
 }
+
+us_pi_repo() {
+  local repo=$US_HOME/repos/alpha
+  us_repo
+  mkdir -p "$repo/skills/demo" "$repo/extensions"
+  printf '# agent rules\n' >"$repo/AGENTS.md"
+  printf '# demo skill\n' >"$repo/skills/demo/SKILL.md"
+  printf '// guard\n' >"$repo/extensions/guard.ts"
+  printf 'old rules\n' >"$repo/RULES.md"
+  printf 'old watchdog\n' >"$repo/WATCHDOG.md"
+  us_git -C "$repo" add -A && us_git -C "$repo" commit -q -m config ||
+    fail 'cannot commit the pi config files'
+}
+
+us_pi_models() {
+  cat >"$US_HOME/repos/alpha/models.yml" <<'YAML'
+providers:
+  anthropic:
+    transport: pi-native
+    baseUrl: "http://@GATEWAY@"
+    apiKey: "@GATEWAY_TOKEN@"
+  lm:
+    transport: pi-native
+    baseUrl: "http://@GATEWAY@"
+    apiKey: "UG_GATEWAY_TOKEN"
+    api: openai-completions
+    models:
+      - id: local
+        name: Local
+        maxTokens: 4096
+        reasoning: true
+        thinking:
+          efforts: [low, xhigh]
+        compat:
+          thinkingFormat: qwen-chat-template
+          qwenTemplateReasoningEffort: true
+YAML
+  us_git -C "$US_HOME/repos/alpha" add models.yml &&
+    us_git -C "$US_HOME/repos/alpha" commit -q -m models ||
+    fail 'cannot commit models.yml'
+}
+
+us_pi_settings() {
+  cat >"$US_HOME/repos/alpha/config.yml" <<'YAML'
+modelRoles:
+  default: "@slow"
+  slow: opencode-go/deepseek-v4.1-flash:max
+hideThinkingBlock: true
+doubleEscapeAction: none
+terminal:
+  showProgress: false
+skills:
+  enabled: true
+shellPath: null
+shellCommandPrefix: "set -o pipefail"
+YAML
+  printf '%s\n' '{"theme":"dark-poimandres","defaultModel":"overlay-model","tuiMode":"regular"}' >"$US_HOME/repos/alpha/pi-settings.json"
+  us_git -C "$US_HOME/repos/alpha" add config.yml pi-settings.json &&
+    us_git -C "$US_HOME/repos/alpha" commit -q -m settings ||
+    fail 'cannot commit the pi settings files'
+}
+
+t_6_5() {
+  us_fixture
+  us_pi_repo
+  us_pi_models
+  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync formats a pi target ($us_err)"
+  assert_eq 'http://127.0.0.1:4000' "$(jq -r '.providers.anthropic.baseUrl' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json expands the gateway placeholder'
+  assert_eq '$UG_GATEWAY_TOKEN' "$(jq -r '.providers.anthropic.apiKey' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json expands the gateway token placeholder'
+  assert_eq '$UG_GATEWAY_TOKEN' "$(jq -r '.providers.lm.apiKey' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json turns a bare env name into pi interpolation'
+  assert_eq true "$(jq -r '.providers.anthropic.authHeader' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json sends the gateway bearer'
+  assert_eq null "$(jq -r '.providers.anthropic.transport' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json drops the omp transport field'
+  assert_eq null "$(jq -r '.providers.lm.models[0].compat.qwenTemplateReasoningEffort' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json drops an omp-only compat field'
+  assert_eq '{"minimal":null,"low":"low","medium":null,"high":null,"xhigh":"xhigh","max":null}' \
+    "$(jq -c '.providers.lm.models[0].thinkingLevelMap' "$US_AGENT/.pi/agent/models.json")" \
+    'models.json maps thinking efforts to pi levels'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent/models.yml ]] && echo yes || echo no)" 'the omp models.yml is not synced to pi'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent/RULES.md ]] && echo yes || echo no)" 'RULES.md is not synced to pi'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent/WATCHDOG.md ]] && echo yes || echo no)" 'WATCHDOG.md is not synced to pi'
+  assert_eq '# agent rules' "$(cat "$US_AGENT/.pi/agent/AGENTS.md")" 'AGENTS.md is synced to pi'
+  assert_eq '# demo skill' "$(cat "$US_AGENT/.pi/agent/skills/demo/SKILL.md")" 'skills are synced to pi'
+}
+
+t_6_6() {
+  us_fixture
+  us_pi_repo
+  us_pi_models
+  us_pi_settings
+  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync writes pi settings ($us_err)"
+  assert_eq opencode-go "$(jq -r '.defaultProvider' "$US_AGENT/.pi/agent/settings.json")" \
+    'settings.json resolves the default model role'
+  assert_eq overlay-model "$(jq -r '.defaultModel' "$US_AGENT/.pi/agent/settings.json")" \
+    'the pi-settings.json overlay wins over a translated key'
+  assert_eq max "$(jq -r '.defaultThinkingLevel' "$US_AGENT/.pi/agent/settings.json")" \
+    'settings.json keeps the thinking level of the default role'
+  assert_eq true "$(jq -r '.hideThinkingBlock' "$US_AGENT/.pi/agent/settings.json")" 'hideThinkingBlock is shared'
+  assert_eq none "$(jq -r '.doubleEscapeAction' "$US_AGENT/.pi/agent/settings.json")" 'doubleEscapeAction is shared'
+  assert_eq false "$(jq -r '.terminal.showTerminalProgress' "$US_AGENT/.pi/agent/settings.json")" \
+    'terminal.showProgress becomes pi terminal.showTerminalProgress'
+  assert_eq true "$(jq -r '.enableSkillCommands' "$US_AGENT/.pi/agent/settings.json")" \
+    'skills.enabled becomes enableSkillCommands'
+  assert_eq 'set -o pipefail' "$(jq -r '.shellCommandPrefix' "$US_AGENT/.pi/agent/settings.json")" \
+    'shellCommandPrefix is shared'
+  assert_eq null "$(jq -r '.shellPath' "$US_AGENT/.pi/agent/settings.json")" 'a null shellPath is omitted'
+  assert_eq dark-poimandres "$(jq -r '.theme' "$US_AGENT/.pi/agent/settings.json")" 'the overlay is merged'
+  assert_eq regular "$(jq -r '.tuiMode' "$US_AGENT/.pi/agent/settings.json")" 'the overlay keeps its own keys'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent/config.yml ]] && echo yes || echo no)" 'the omp config.yml is not synced to pi'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent/pi-settings.json ]] && echo yes || echo no)" 'the overlay is not synced to pi'
+}
+
+t_6_7() {
+  us_fixture
+  us_pi_repo
+  printf 'providers: [\n' >"$US_HOME/repos/alpha/models.yml"
+  us_git -C "$US_HOME/repos/alpha" add models.yml &&
+    us_git -C "$US_HOME/repos/alpha" commit -q -m broken ||
+    fail 'cannot commit the broken models.yml'
+  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 1 "$us_rc" 'ug-sync fails when the pi models do not parse'
+  assert_contains 'config-format:' "$us_err" 'the log names the formatter error'
+  assert_contains 'cannot sync' "$us_err" 'the log names the target that failed'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent ]] && echo yes || echo no)" 'nothing is unpacked when the formatter fails'
+  assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'the unpack helper does not run when the formatter fails'
+}

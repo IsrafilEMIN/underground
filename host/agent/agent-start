@@ -15,10 +15,12 @@ invoked=${0##*/}
 case $invoked in
   agy) harness=agy ;;
   omp | agent-start) harness=omp ;;
-  *) die "unknown session command $invoked; expected omp or agy" ;;
+  pi) harness=pi ;;
+  *) die "unknown session command $invoked; expected omp, pi or agy" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
+pi_agent=$HOME/.pi/agent
 export UG_NOTICES=
 add_notice() { UG_NOTICES=${UG_NOTICES:+$UG_NOTICES$'\n'}$1; }
 
@@ -44,13 +46,21 @@ if [[ $harness == agy ]]; then
   esac
 fi
 
+if [[ $harness == pi ]]; then
+  case ${1:-} in
+    install | remove | uninstall | update | list | config | auth | mcp | --help | -h | --version | -v | --list-models)
+      exec "$harness_bin" "$@"
+      ;;
+  esac
+fi
+
 # The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
   if [[ $harness == agy ]]; then
     exec "$harness_bin" "$@"
   fi
-  [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so omp cannot show its warnings; the owner runs host/bin/ug-agent-setup"
+  [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so $harness cannot show its warnings; the owner runs host/bin/ug-agent-setup"
   { "$harness_bin" --extension "$code/ug-notices.ts" "$@" 2>&1 1>&3 3>&- | { trap '' INT; /usr/bin/grep --line-buffered -v -F -e 'dataFromCheckingString received error' -e 'Spell server connection invalidated' >&2 || true; }; } 3>&1
   exit 0
 }
@@ -235,6 +245,45 @@ sync_report() {
   fi
 }
 
+pi_pkg_report() {
+  local status last
+  status=$(head -n 1 "$pi_agent/.ug-pkg-update.status" 2>/dev/null) || status=
+  [[ ${status%% *} == failed ]] || return 0
+  last=$(tail -n 1 "$pi_agent/.ug-pkg-update.log" 2>/dev/null) || last=
+  add_notice "the last background pi package update failed: ${last:-no log line}"
+}
+
+pi_pkg_update_bg() {
+  local pi_bin=$1 dir=$2
+  cd / || return 0
+  /usr/bin/lockf -k -t 0 "$dir/.ug-pkg-update.lock" /bin/bash -c '
+    printf "%s\n" "$(date +%s)" >"$2/.ug-pkg-update.last"
+    if "$1" update --extensions --no-approve; then
+      printf "ok %s\n" "$(date +%s)" >"$2/.ug-pkg-update.status"
+    else
+      printf "failed %s\n" "$(date +%s)" >"$2/.ug-pkg-update.status"
+      exit 1
+    fi
+  ' _ "$pi_bin" "$dir"
+}
+
+maybe_pi_pkg_update() {
+  local cfg=$pi_agent/settings.json last now interval=3600 arg
+  for arg in "$@"; do
+    case $arg in
+      -p | --print) return 0 ;;
+    esac
+  done
+  [[ -f $cfg && -r $cfg ]] || return 0
+  jq -e 'type == "object" and ((.packages // []) | length > 0)' "$cfg" >/dev/null 2>&1 || return 0
+  last=$(head -n 1 "$pi_agent/.ug-pkg-update.last" 2>/dev/null) || last=0
+  now=$(date +%s)
+  if [[ $last =~ ^[0-9]+$ ]] && ((now - last < interval)); then
+    return 0
+  fi
+  GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f pi_pkg_update_bg); pi_pkg_update_bg \"\$@\"" _ "$harness_bin" "$pi_agent" </dev/null >>"$pi_agent/.ug-pkg-update.log" 2>&1 &
+}
+
 backup_report() {
   local last now read_log="read ~/@OWNER_DATA@/backup/backup.log in the owner account"
   last=$(head -n 1 "$root/status/backup-last" 2>/dev/null) || last=
@@ -286,6 +335,8 @@ agent_check_report() {
 
 if [[ $harness == agy ]]; then
   dirs=("$HOME/.gemini" "$HOME/.gemini/config" "$HOME/.gemini/config/plugins")
+elif [[ $harness == pi ]]; then
+  dirs=("$HOME/.pi" "$pi_agent")
 else
   dirs=("$HOME/.omp" "$omp_agent")
 fi
@@ -296,6 +347,10 @@ done
 backup_report
 dream_report
 agent_check_report
+if [[ $harness == pi ]]; then
+  pi_pkg_report
+  maybe_pi_pkg_update "$@"
+fi
 
 common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
 repo=${common#"$HOME/work/"}

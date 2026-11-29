@@ -17,9 +17,10 @@ dream_fixture() {
   dr_root=$UG_TMPDIR/root
   dr_dreams=$dr_home/.omp/agent/dreams
   dr_sessions=$dr_home/.omp/agent/sessions/-work-acme-widget
+  dr_pi_sessions=$dr_home/.pi/agent/sessions/-work-acme-widget
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
-  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_calls" || fail 'cannot make the fixture dirs'
+  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" "$dr_calls" || fail 'cannot make the fixture dirs'
   printf 'gateway-secret\n' >"$dr_root/gateway-token"
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
@@ -58,14 +59,14 @@ dr_answer() {
 }
 
 dr_session() {
-  local id=$1 items=${2:-1} size=${3:-20}
+  local id=$1 items=${2:-1} size=${3:-20} dir=${4:-$dr_sessions}
   jq -nc --arg id "$id" --arg at "$(dr_iso "$(date +%s)")" --argjson items "$items" --argjson size "$size" '
     {type: "session", id: $id, timestamp: $at, cwd: "/work/acme"},
     (range($items) | {type: "message", timestamp: $at, message: {role: "user", content: [{type: "text", text: ("prompt \($id) " + ("u" * $size))}]}}),
     {type: "message", timestamp: $at, message: {role: "assistant", stopReason: "toolUse", content: [{type: "text", text: "thinking aloud \($id)"}]}},
     {type: "message", timestamp: $at, message: {role: "toolResult", isError: true, toolName: "bash", content: [{type: "text", text: "tool broke in \($id)"}]}},
     {type: "message", timestamp: $at, message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "final answer \($id)"}]}}
-  ' >"$dr_sessions/2026-11-21T00-00-00-000Z_$id.jsonl" || fail "cannot write the session $id"
+  ' >"$dir/2026-11-21T00-00-00-000Z_$id.jsonl" || fail "cannot write the session $id"
 }
 
 dr_db() {
@@ -369,4 +370,22 @@ t_9_10() {
   assert_contains 'permission error in agy-conv-1' "$digest" 'the digest keeps agy ERROR steps'
   assert_contains 'failed cmd in agy-conv-1' "$digest" 'the digest keeps agy non-zero command failures'
   assert_contains 'agy final answer agy-conv-1' "$digest" 'the digest keeps agy final assistant answers'
+}
+
+t_9_11() {
+  local digest
+  dream_fixture
+  dr_session s-omp 1 20 "$dr_sessions"
+  dr_session s-pi 1 20 "$dr_pi_sessions"
+  dr_answer $'# Dream\n\nSummary: both harnesses\n'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream reads omp and pi sessions ($dr_out)"
+  digest=$(dr_digest)
+  assert_contains '## Session s-omp' "$digest" 'the digest names the omp session'
+  assert_contains 'harness: omp' "$digest" 'the digest tags an omp session'
+  assert_contains '## Session s-pi' "$digest" 'the digest names the pi session'
+  assert_contains 'harness: pi' "$digest" 'the digest tags a pi session'
+  assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
+  assert_contains 'prompt s-pi' "$digest" 'the pi session body is present'
+  assert_contains "$dr_home/.pi/agent" "$(cat "$dr_calls/omp.args")" 'the dream prompt names the pi config folder'
 }

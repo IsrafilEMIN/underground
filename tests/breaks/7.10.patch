@@ -1,9 +1,8 @@
-diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -297,7 +297,7 @@
- dream_report
- agent_check_report
+@@ -352,7 +352,7 @@
+   maybe_pi_pkg_update "$@"
+ fi
  
 -common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
 +common=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || common=

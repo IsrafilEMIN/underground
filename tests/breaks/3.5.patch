@@ -1,9 +1,8 @@
-diff --git a/host/backup-paths b/host/backup-paths
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -13,7 +13,6 @@
- 
- exclude .omp/agent/cache
+@@ -18,7 +18,6 @@
+ exclude .pi/agent/tmp
+ exclude .pi/agent/bin
  exclude .gemini/config/plugins/underground
 -exclude .gemini/antigravity-cli/antigravity-oauth-token
  exclude .gemini/antigravity-cli/cache

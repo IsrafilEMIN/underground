@@ -76,7 +76,7 @@ reduce (inputs | fromjson? | objects) as $e ({id: null, cwd: null, items: []};
   if $e.type == "session" then .id = $e.id | .cwd = $e.cwd else .items += [$e | item] end)
 | select(.items | length > 0)
 | (.items | join("\n\n")) as $body
-| "## Session \(.id // $fallback_id)\nharness: omp · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
+| "## Session \(.id // $fallback_id)\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
   + "\n\n"'
 
@@ -120,6 +120,11 @@ done < <(
       t=$(stat -f %m "$f") || continue
       if ((t > start_epoch)); then printf '%s\tomp\t%s\n' "$t" "$f"; fi
     done
+    for f in "$HOME"/.pi/agent/sessions/*/*.jsonl; do
+      [[ -f $f ]] || continue
+      t=$(stat -f %m "$f") || continue
+      if ((t > start_epoch)); then printf '%s\tpi\t%s\n' "$t" "$f"; fi
+    done
     for f in "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; do
       [[ -f $f ]] || continue
       t=$(stat -f %m "$f") || continue
@@ -148,7 +153,7 @@ for idx in "${!session_files[@]}"; do
     id=${id##*_}
     filter=$session_jq
   fi
-  if ! jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$filter" <"$f" >"$section" 2>/dev/null; then
+  if ! jq -nrR --arg start "$start" --arg file "$f" --arg harness "$h" --arg fallback_id "$id" --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$filter" <"$f" >"$section" 2>/dev/null; then
     unreadable+=("$id")
     continue
   fi
@@ -237,7 +242,7 @@ message="$(<"$code/dream-prompt.md")
 - Date: $report_date
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new). Read all of it with the read tool, in ranges when it is long.
-- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml) and $HOME/.gemini/config (plugins/, skills/)"
+- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml), $HOME/.pi/agent (AGENTS.md, skills/, settings.json, models.json) and $HOME/.gemini/config (plugins/, skills/)"
 
 omp_rc=0
 (cd "$runs" && omp -p --no-session --model default --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \

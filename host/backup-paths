@@ -5,6 +5,7 @@
 #   exclude <pattern>   relative path (with /) or basename glob (without /) to skip
 
 include .omp/agent
+include .pi/agent
 include .gemini/config
 include .gemini/antigravity-cli
 include scratch
@@ -12,6 +13,10 @@ include scratch
 sqlite .omp/stats.db
 
 exclude .omp/agent/cache
+exclude .pi/agent/install
+exclude .pi/agent/npm
+exclude .pi/agent/tmp
+exclude .pi/agent/bin
 exclude .gemini/config/plugins/underground
 exclude .gemini/antigravity-cli/antigravity-oauth-token
 exclude .gemini/antigravity-cli/cache

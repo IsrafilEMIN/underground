@@ -97,6 +97,13 @@ ip_port='^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$'
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
+node_pin=$(ug_pin_checked "$src/VERSIONS" node '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+node_sha=$(ug_pin_checked "$src/VERSIONS" node_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+node_release=$(ug_pin_checked "$src/VERSIONS" node_release '^https://nodejs\.org/dist$' ug-agent-setup)
+pi_pin=$(ug_pin_checked "$src/VERSIONS" pi '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+pi_pkg_sha=$(ug_pin_checked "$src/VERSIONS" pi_pkg_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+pi_lock_sha=$(ug_pin_checked "$src/VERSIONS" pi_lock_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+pi_release=$(ug_pin_checked "$src/VERSIONS" pi_release '^https://pi\.dev/api/installer/releases$' ug-agent-setup)
 gh_pin=$(ug_pin_checked "$src/VERSIONS" gh '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 gh_zip_sha=$(ug_pin_checked "$src/VERSIONS" gh_zip_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -161,6 +168,52 @@ for old in "$root"/omp/*; do
   [[ $old == "$omp_dir" ]] || rm -rf "$old"
 done
 ug_say ok "omp" "$omp_pin installed, old versions removed"
+
+node_dir=$root/node/$node_pin
+node_archive=$root/node/node-v$node_pin-darwin-arm64.tar.gz
+node_bin=$node_dir/bin/node
+install -d -m 755 -o root -g wheel "$root/node"
+ug_fetch_pinned "$node_release/v$node_pin/node-v$node_pin-darwin-arm64.tar.gz" "$node_sha" "$node_archive" ug-agent-setup || exit 1
+if [[ ! -x $node_bin || $("$node_bin" --version 2>/dev/null) != "v$node_pin" ]]; then
+  node_stage=$(mktemp -d "$root/node/.node.XXXXXX")
+  cleanup+=("$node_stage")
+  /usr/bin/tar -xzf "$node_archive" -C "$node_stage" --strip-components=1 ||
+    ug_die ug-agent-setup "cannot extract $node_archive; nothing changed"
+  chown -R root:wheel "$node_stage"
+  chmod -R a-w "$node_stage"
+  rm -rf "$node_dir"
+  mv "$node_stage" "$node_dir"
+fi
+for old in "$root"/node/*; do
+  [[ $old == "$node_dir" || $old == "$node_archive" ]] || rm -rf "$old"
+done
+ug_say ok "node" "$node_pin installed, old versions removed"
+
+pi_dir=$root/pi/$pi_pin
+pi_bin=$pi_dir/node_modules/.bin/pi
+pi_pkg=$root/pi/pi-$pi_pin-package.json
+pi_lock=$root/pi/pi-$pi_pin-package-lock.json
+install -d -m 755 -o root -g wheel "$root/pi"
+ug_fetch_pinned "$pi_release/$pi_pin/package.json" "$pi_pkg_sha" "$pi_pkg" ug-agent-setup || exit 1
+ug_fetch_pinned "$pi_release/$pi_pin/package-lock.json" "$pi_lock_sha" "$pi_lock" ug-agent-setup || exit 1
+if [[ ! -x $pi_bin || $(PATH=$node_dir/bin:$PATH "$pi_bin" --version 2>/dev/null) != "$pi_pin" ]]; then
+  pi_stage=$(mktemp -d "$root/pi/.pi.XXXXXX")
+  cleanup+=("$pi_stage")
+  cp "$pi_pkg" "$pi_stage/package.json"
+  cp "$pi_lock" "$pi_stage/package-lock.json"
+  (cd "$pi_stage" && PATH=$node_dir/bin:$PATH npm ci --ignore-scripts --omit=dev --include=optional --no-fund --no-audit --loglevel=error --progress=false) ||
+    ug_die ug-agent-setup "npm ci for pi $pi_pin failed; nothing changed"
+  [[ $(PATH=$node_dir/bin:$PATH "$pi_stage/node_modules/.bin/pi" --version 2>/dev/null) == "$pi_pin" ]] ||
+    ug_die ug-agent-setup "the pi $pi_pin install does not answer $pi_pin; nothing changed"
+  chown -R root:wheel "$pi_stage"
+  chmod -R a-w "$pi_stage"
+  rm -rf "$pi_dir"
+  mv "$pi_stage" "$pi_dir"
+fi
+for old in "$root"/pi/*; do
+  [[ $old == "$pi_dir" || $old == "$pi_pkg" || $old == "$pi_lock" ]] || rm -rf "$old"
+done
+ug_say ok "pi" "$pi_pin installed, old versions removed"
 
 gh_dir=$root/gh/$gh_pin
 gh_bin=$gh_dir/gh
@@ -293,14 +346,19 @@ render "host/agent/zsh/zshenv"
 render "host/agent/zsh/zshrc"
 render "host/agent/gh-app-token"
 render "host/agent/gh" -e "s|@GH@|$gh_bin|g"
+render "host/agent/pi-launcher" -e "s|@NODE_PIN@|$node_pin|g" -e "s|@PI_PIN@|$pi_pin|g"
 render "host/agent/agy-plugin/hooks/guard.sh"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
+install -d -m 755 -o root -g wheel "$pi_dir/bin"
+install -m 555 -o root -g wheel "$rendered_dir/pi-launcher" "$pi_dir/bin/pi"
 rm -rf "$code.new" "$code.old"
 install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/usage-broker" "$code.new/authorized_keys" "$code.new/agy-plugins/underground/hooks"
 ln -s "$omp_bin" "$code.new/bin/omp"
+ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
 ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$tern_bin" "$code.new/bin/tern"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
+ln -s "$code/agent-start" "$code.new/session-bin/pi"
 ln -s "$code/agent-start" "$code.new/session-bin/agy"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$code.new/bin/"
@@ -435,7 +493,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | agy | gh | tern | code | github-app | logs | gateway-token | tern-remote | status) ;;
+    omp | node | pi | agy | gh | tern | code | github-app | logs | gateway-token | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -475,6 +533,11 @@ if [[ $usage_code == 200 ]]; then
 else
   ug_say warn "usage broker" "$usage_url answered $usage_code; setup continues"
 fi
+
+pi_ver=$( (cd / && ug_as "$agent_user" "$code/bin/pi" --version) 2>/dev/null ) || pi_ver=""
+[[ $pi_ver == "$pi_pin" ]] ||
+  ug_die ug-agent-setup "$code/bin/pi answered [${pi_ver:-nothing}], not $pi_pin; the agent cannot start pi"
+ug_say ok "pi" "$pi_pin answers --version"
 
 model_start=$(date +%s)
 model_rc=0
