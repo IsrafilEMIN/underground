@@ -55,7 +55,7 @@ ug_format_agy_plugin() {
   root=${unpack%/code/bin/*}
   [[ $root != "$unpack" ]] || root=/Library/Underground
   omp_bin=${unpack%/*}/omp
-  if [[ -x $omp_bin ]]; then
+  if [[ -x $omp_bin && $(head -c 2 "$omp_bin" 2>/dev/null) != '#!' ]]; then
     BUN_BE_BUN=1 "$omp_bin" "$script" "$src" "$out" "$name" "$root"
   elif [[ -x /Library/Underground/code/bin/omp ]]; then
     BUN_BE_BUN=1 /Library/Underground/code/bin/omp "$script" "$src" "$out" "$name" "$root"
@@ -70,15 +70,16 @@ ug_format_agy_plugin() {
 
 ug_sync_one() {
   local path=$1 target=$2 agent=$3 unpack=$4
-  local plugin_name tmp
+  local plugin_name tmp rc=0
   if [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
     plugin_name=${target#.gemini/config/plugins/}
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-agy.XXXXXX") || return 1
-    trap 'rm -rf -- "$tmp"' EXIT
-    mkdir -p "$tmp/src" "$tmp/out" || return 1
-    ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" || return 1
-    ug_format_agy_plugin "$tmp/src" "$tmp/out" "$plugin_name" "$unpack" || return 1
-    ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" )
+    mkdir -p "$tmp/src" "$tmp/out" &&
+      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      ug_format_agy_plugin "$tmp/src" "$tmp/out" "$plugin_name" "$unpack" &&
+      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
   else
     ( cd / && git -C "$path" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "$target" )
   fi
