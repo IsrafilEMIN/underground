@@ -45,9 +45,24 @@ ug_read_sources() {
   done <"$file"
 }
 
+ug_sync_pi_target() {
+  local repo=$1 target=$2 agent=$3 unpack=$4 src=$5 gateway=$6 tool=$7
+  (
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-pi.XXXXXX") || { ug_err "$tool" "cannot make a temp folder for $target"; exit 1; }
+    trap 'rm -rf "$tmp"' EXIT
+    git -C "$repo" archive --format=tar HEAD | /usr/bin/tar -x -C "$tmp" ||
+      { ug_err "$tool" "cannot read the last commit of $repo"; exit 1; }
+    [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] ||
+      { ug_err "$tool" "no formatter for $target; run host/bin/ug-setup"; exit 1; }
+    /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --gateway "$gateway" ||
+      { ug_err "$tool" "cannot format $repo for $target"; exit 1; }
+    /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target"
+  )
+}
+
 ug_sync_sources() {
-  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5
-  local -a paths=() targets=() pids=()
+  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} gateway=${7:-}
+  local -a paths=() targets=() run_paths=() run_targets=() pids=()
   local pairs path target n failed=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
@@ -55,14 +70,28 @@ ug_sync_sources() {
     paths+=("$path") targets+=("$target")
   done <<<"$pairs"
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( cd / && git -C "${paths[n]}" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "${targets[n]}" ) &
+    case ${targets[n]} in
+      .pi/agent | */.pi/agent)
+        if [[ -z $src || -z $gateway ]]; then
+          ug_err "$tool" "${targets[n]} needs the formatter and the gateway address"
+          failed=1
+          continue
+        fi
+        ug_sync_pi_target "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$gateway" "$tool" &
+        ;;
+      *)
+        ( cd / && git -C "${paths[n]}" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "${targets[n]}" ) &
+        ;;
+    esac
+    run_paths+=("${paths[n]}")
+    run_targets+=("${targets[n]}")
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
     if wait "${pids[n]}"; then
-      printf '%s\n' "${targets[n]}"
+      printf '%s\n' "${run_targets[n]}"
     else
-      ug_err "$tool" "cannot sync ${paths[n]} to $agent:${targets[n]}; is it a git repository with a HEAD commit, and did host/bin/ug-setup grant the unpack helper?"
+      ug_err "$tool" "cannot sync ${run_paths[n]} to $agent:${run_targets[n]}; is it a git repository with a HEAD commit, and did host/bin/ug-setup grant the unpack helper?"
       failed=1
     fi
   done
