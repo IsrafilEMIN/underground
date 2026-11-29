@@ -337,3 +337,36 @@ t_9_9() {
     done
   ) || exit $?
 }
+
+dr_agy_session() {
+  local id=$1 dir=$dr_home/.gemini/antigravity-cli/brain/$1/.system_generated/logs at
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  mkdir -p "$dir" || fail "cannot make agy session dir $id"
+  jq -nc --arg id "$id" --arg at "$at" '
+    {type: "USER_INPUT", source: "USER_EXPLICIT", created_at: $at, status: "DONE", content: "<USER_REQUEST>\nfix build in \($id)\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"},
+    {type: "PLANNER_RESPONSE", source: "MODEL", created_at: $at, status: "DONE", content: "intermediate note \($id)", tool_calls: [{name: "run_command"}]},
+    {type: "GENERIC", source: "MODEL", created_at: $at, status: "ERROR", content: "permission error in \($id)"},
+    {type: "GENERIC", source: "MODEL", created_at: $at, status: "DONE", content: "Command exited with code 2.\nfailed cmd in \($id)"},
+    {type: "PLANNER_RESPONSE", source: "MODEL", created_at: $at, status: "DONE", content: "agy final answer \($id)"}
+  ' >"$dir/transcript.jsonl" || fail "cannot write agy transcript $id"
+}
+
+t_9_10() {
+  local digest
+  dream_fixture
+  dr_session omp1
+  dr_agy_session agy-conv-1
+  dr_answer $'# Dream\n\nSummary: 1 added, 0 invalidated, 0 proposals.\n'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream with mixed omp and agy sessions exits 0 ($dr_out)"
+  digest=$(dr_digest)
+  assert_contains 'harness: omp' "$digest" 'the digest tags omp sessions'
+  assert_contains 'harness: agy' "$digest" 'the digest tags agy sessions'
+  assert_contains '## Session agy-conv-1' "$digest" 'the digest names the agy conversation id'
+  assert_contains 'fix build in agy-conv-1' "$digest" 'the digest keeps the agy user prompt'
+  [[ $digest != *'<USER_REQUEST>'* && $digest != *'<ADDITIONAL_METADATA>'* ]] || fail 'the digest must strip agy request wrapper tags'
+  [[ $digest != *'intermediate note agy-conv-1'* ]] || fail 'the digest must skip intermediate tool-call planner responses'
+  assert_contains 'permission error in agy-conv-1' "$digest" 'the digest keeps agy ERROR steps'
+  assert_contains 'failed cmd in agy-conv-1' "$digest" 'the digest keeps agy non-zero command failures'
+  assert_contains 'agy final answer agy-conv-1' "$digest" 'the digest keeps agy final assistant answers'
+}

@@ -76,19 +76,56 @@ reduce (inputs | fromjson? | objects) as $e ({id: null, cwd: null, items: []};
   if $e.type == "session" then .id = $e.id | .cwd = $e.cwd else .items += [$e | item] end)
 | select(.items | length > 0)
 | (.items | join("\n\n")) as $body
-| "## Session \(.id // $fallback_id)\ncwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
+| "## Session \(.id // $fallback_id)\nharness: omp · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
   + "\n\n"'
 
+agy_session_jq='
+def norm_ts: if (. // "") == "" then "" elif test("\\.[0-9]+Z$") then . else sub("Z$"; ".000Z") end;
+def clean_user:
+  sub("^\\s*<USER_REQUEST>\\r?\\n?"; "")
+  | sub("\\r?\\n?</USER_REQUEST>.*$"; ""; "m");
+def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
+def item:
+  ((.created_at // "") | norm_ts) as $at
+  | if $at > $start then
+      if .type == "USER_INPUT" and .source == "USER_EXPLICIT" and ((.content // "") | type == "string") and ((.content // "") | length) > 0 then
+        "### user \($at)\n" + (.content | clean_user | cut($item_cap))
+      elif .type == "PLANNER_RESPONSE" and .source == "MODEL" and ((.tool_calls // []) | length) == 0 and ((.content // "") | type == "string") and ((.content // "") | length) > 0 then
+        "### assistant final answer \($at)\n" + (.content | cut($item_cap))
+      elif .status == "ERROR" and ((.content // "") | type == "string") and ((.content // "") | length) > 0 then
+        "### tool error \($at)\n" + (.content | cut($item_cap))
+      elif .type == "GENERIC" and ((.content // "") | type == "string") and ((.content // "") | test("Command exited with code [1-9][0-9]*")) then
+        "### tool error \($at)\n" + (.content | cut($item_cap))
+      else empty end
+    else empty end;
+[inputs | fromjson? | objects | item] as $items
+| select(($items | length) > 0)
+| ($items | join("\n\n")) as $body
+| "## Session \($fallback_id)\nharness: agy · file: \($file) · entries: \($items | length)\n\n"
+  + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
+  + "\n\n"'
+
+session_harnesses=()
 session_files=()
-while IFS=$'\t' read -r _ f; do
-  if [[ -n $f ]]; then session_files+=("$f"); fi
+while IFS=$'\t' read -r _ h f; do
+  if [[ -n $f ]]; then
+    session_harnesses+=("$h")
+    session_files+=("$f")
+  fi
 done < <(
-  for f in "$HOME"/.omp/agent/sessions/*/*.jsonl; do
-    [[ -f $f ]] || continue
-    t=$(stat -f %m "$f") || continue
-    if ((t > start_epoch)); then printf '%s\t%s\n' "$t" "$f"; fi
-  done | sort -rn
+  {
+    for f in "$HOME"/.omp/agent/sessions/*/*.jsonl; do
+      [[ -f $f ]] || continue
+      t=$(stat -f %m "$f") || continue
+      if ((t > start_epoch)); then printf '%s\tomp\t%s\n' "$t" "$f"; fi
+    done
+    for f in "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; do
+      [[ -f $f ]] || continue
+      t=$(stat -f %m "$f") || continue
+      if ((t > start_epoch)); then printf '%s\tagy\t%s\n' "$t" "$f"; fi
+    done
+  } | sort -rn
 )
 
 sessions_body=$run/sessions.md
@@ -98,11 +135,20 @@ used=0
 left_out=()
 unreadable=()
 section=$run/section.md
-for f in ${session_files[@]+"${session_files[@]}"}; do
-  id=${f##*/}
-  id=${id%.jsonl}
-  id=${id##*_}
-  if ! jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$session_jq" <"$f" >"$section" 2>/dev/null; then
+for idx in "${!session_files[@]}"; do
+  h=${session_harnesses[idx]}
+  f=${session_files[idx]}
+  if [[ $h == agy ]]; then
+    parent=${f%/.system_generated/logs/transcript.jsonl}
+    id=${parent##*/}
+    filter=$agy_session_jq
+  else
+    id=${f##*/}
+    id=${id%.jsonl}
+    id=${id##*_}
+    filter=$session_jq
+  fi
+  if ! jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$filter" <"$f" >"$section" 2>/dev/null; then
     unreadable+=("$id")
     continue
   fi
@@ -191,7 +237,7 @@ message="$(<"$code/dream-prompt.md")
 - Date: $report_date
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new). Read all of it with the read tool, in ranges when it is long.
-- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml)"
+- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml) and $HOME/.gemini/config (plugins/, skills/)"
 
 omp_rc=0
 (cd "$runs" && omp -p --no-session --model default --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \
