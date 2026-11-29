@@ -112,7 +112,11 @@ setup_backup() {
   fi
   backup_target_read "$backup/config" >/dev/null 2>&1 || return 0
   if ! backup_target_up; then
-    ug_say warn backup "$target does not answer ssh without a prompt; run ssh-keygen -t ed25519, then ssh-copy-id $target"
+    if ((${#wake[@]})); then
+      ug_say warn backup "$target does not answer ssh now; the nightly backup will run its wake command first. If it is already awake, run ssh-keygen -t ed25519, then ssh-copy-id $target"
+    else
+      ug_say warn backup "$target does not answer ssh; run ssh-keygen -t ed25519, then ssh-copy-id $target"
+    fi
     return 0
   fi
   restic_bin="$data/restic/$restic_pin/restic"
