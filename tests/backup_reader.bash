@@ -113,6 +113,56 @@ t_3_4() {
 t_3_5() {
   bt_home
   bt_put .omp/agent/config.yml
+  bt_put .gemini/config/config.json
+  bt_put .gemini/config/plugins/agent-config/plugin.json
+  bt_put .gemini/config/plugins/underground/plugin.json
+  bt_put .gemini/antigravity-cli/settings.json
+  bt_put .gemini/antigravity-cli/antigravity-oauth-token
+  bt_put .gemini/antigravity-cli/brain/c1/.system_generated/logs/transcript.jsonl
+  bt_put .gemini/antigravity-cli/cache/blob
+  bt_put .gemini/antigravity-cli/bin/tool
+  bt_put .gemini/antigravity-cli/builtin/skills/x/SKILL.md
+  bt_put .gemini/antigravity-cli/log/a.log
+  bt_put .gemini/antigravity-cli/crashes/c.dmp
+  bt_put .gemini/antigravity-cli/daemon/sock
+  bt_put .gemini/antigravity-cli/persistent_terminals/t1
+  bt_put .gemini/antigravity-cli/presence/p1
+  bt_put .gemini/antigravity-cli/updater/u1
+  bt_put .gemini/antigravity-cli/cli.log
+  bt_put .gemini/antigravity-cli/last_check.timestamp
+  bt_put scratch/notes.txt
+  /usr/bin/sqlite3 "$BT_HOME/.gemini/antigravity-cli/conversation_summaries.db" 'pragma journal_mode=wal;' 'create table t(v text);' "insert into t values('agy-row');" >/dev/null ||
+    fail 'cannot create agy sqlite fixture'
+  bt_run
+  assert_eq 0 "$bt_rc" "the run with .gemini succeeds: $bt_err"
+  assert_eq './.gemini/antigravity-cli/ ./.gemini/antigravity-cli/brain/ ./.gemini/antigravity-cli/brain/c1/ ./.gemini/antigravity-cli/brain/c1/.system_generated/ ./.gemini/antigravity-cli/brain/c1/.system_generated/logs/ ./.gemini/antigravity-cli/brain/c1/.system_generated/logs/transcript.jsonl ./.gemini/antigravity-cli/conversation_summaries.db ./.gemini/antigravity-cli/settings.json ./.gemini/config/ ./.gemini/config/config.json ./.gemini/config/plugins/ ./.gemini/config/plugins/agent-config/ ./.gemini/config/plugins/agent-config/plugin.json ./.omp/agent/ ./.omp/agent/config.yml ./scratch/ ./scratch/notes.txt' \
+    "$(bt_members)" 'the archive includes .gemini config and state with conversation_summaries.db and excludes oauth token, underground plugin and volatile dirs'
+}
+
+t_3_6() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  printf 'include ../outside\n' >"$BT_MANIFEST"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a manifest with .. fails'
+  assert_contains 'bad include path' "$bt_err" 'stderr explains the bad include path'
+
+  printf 'include /etc/passwd\n' >"$BT_MANIFEST"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a manifest with an absolute path fails'
+  assert_contains 'bad include path' "$bt_err" 'stderr explains the absolute path refusal'
+
+  cp "$UG_REPO_ROOT/host/backup-paths" "$BT_MANIFEST"
+  mkdir -p "$UG_TMPDIR/outside/config"
+  ln -s "$UG_TMPDIR/outside" "$BT_HOME/.gemini"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a symlink in a backup include path fails'
+  assert_contains 'refused symlink' "$bt_err" 'stderr explains the symlink refusal'
+}
+
+t_3_7() {
+  bt_home
+  bt_put .omp/agent/config.yml
   bt_put .pi/agent/settings.json
   bt_put .pi/agent/models.json
   bt_put .pi/agent/sessions/s1.jsonl
@@ -129,7 +179,7 @@ t_3_5() {
     "$(bt_members)" 'the archive includes .pi/agent and its sqlite db without install, npm, tmp and bin'
 }
 
-t_3_6() {
+t_3_8() {
   bt_home
   bt_put .omp/agent/config.yml
   printf 'include ../outside\n' >"$BT_MANIFEST"

@@ -13,9 +13,10 @@ die() {
 
 invoked=${0##*/}
 case $invoked in
-  pi) harness=pi ;;
+  agy) harness=agy ;;
   omp | agent-start) harness=omp ;;
-  *) die "unknown session command $invoked; expected omp or pi" ;;
+  pi) harness=pi ;;
+  *) die "unknown session command $invoked; expected omp, pi or agy" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
@@ -24,6 +25,26 @@ export UG_NOTICES=
 add_notice() { UG_NOTICES=${UG_NOTICES:+$UG_NOTICES$'\n'}$1; }
 
 harness_bin=$(readlink "$code/bin/$harness") || die "no $code/bin/$harness; the owner runs host/bin/ug-setup"
+
+ensure_agy_plugin() {
+  local plugins_dir=$HOME/.gemini/config/plugins src=$code/agy-plugins/underground link
+  [[ -d $src ]] || return 0
+  mkdir -p "$plugins_dir"
+  link=$plugins_dir/underground
+  if [[ -d $link && ! -L $link ]]; then
+    rm -rf "$link"
+  fi
+  ln -sfn "$src" "$link"
+}
+
+if [[ $harness == agy ]]; then
+  ensure_agy_plugin
+  case ${1:-} in
+    acp | agent | agents | changelog | conversations | help | install | mcp | mic-serve | models | plugin | plugins | remote-control | update | --help | -h | --version | -v)
+      exec "$harness_bin" "$@"
+      ;;
+  esac
+fi
 
 if [[ $harness == pi ]]; then
   case ${1:-} in
@@ -34,8 +55,11 @@ if [[ $harness == pi ]]; then
 fi
 
 # The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
-# grep ignores SIGINT so that a Ctrl-C cannot close the harness's stderr.
+# grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
+  if [[ $harness == agy ]]; then
+    exec "$harness_bin" "$@"
+  fi
   [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so $harness cannot show its warnings; the owner runs host/bin/ug-agent-setup"
   { "$harness_bin" --extension "$code/ug-notices.ts" "$@" 2>&1 1>&3 3>&- | { trap '' INT; /usr/bin/grep --line-buffered -v -F -e 'dataFromCheckingString received error' -e 'Spell server connection invalidated' >&2 || true; }; } 3>&1
   exit 0
@@ -309,7 +333,9 @@ agent_check_report() {
   done <<<"$out"
 }
 
-if [[ $harness == pi ]]; then
+if [[ $harness == agy ]]; then
+  dirs=("$HOME/.gemini" "$HOME/.gemini/config" "$HOME/.gemini/config/plugins")
+elif [[ $harness == pi ]]; then
   dirs=("$HOME/.pi" "$pi_agent")
 else
   dirs=("$HOME/.omp" "$omp_agent")

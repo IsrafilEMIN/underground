@@ -1,5 +1,7 @@
 # shellcheck shell=bash
 
+ug_sources_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+
 ug_expand_home() {
   case $1 in
     '~') printf '%s\n' "$2" ;;
@@ -29,6 +31,8 @@ ug_read_sources() {
     case /$target/ in
       */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
     esac
+    [[ $target != .gemini/config/plugins/underground ]] ||
+      { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
     for (( n=0; n<${#targets[@]}; n++ )); do
       prev=${targets[n]}
       [[ $target != "$prev" ]] ||
@@ -45,24 +49,42 @@ ug_read_sources() {
   done <"$file"
 }
 
-ug_sync_pi_target() {
-  local repo=$1 target=$2 agent=$3 unpack=$4 src=$5 gateway=$6 tool=$7
-  (
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-pi.XXXXXX") || { ug_err "$tool" "cannot make a temp folder for $target"; exit 1; }
-    trap 'rm -rf "$tmp"' EXIT
-    git -C "$repo" archive --format=tar HEAD | /usr/bin/tar -x -C "$tmp" ||
-      { ug_err "$tool" "cannot read the last commit of $repo"; exit 1; }
-    [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] ||
-      { ug_err "$tool" "no formatter for $target; run host/bin/ug-setup"; exit 1; }
-    /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --gateway "$gateway" ||
-      { ug_err "$tool" "cannot format $repo for $target"; exit 1; }
-    /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target"
-  )
+ug_format_agy_plugin() {
+  local src=$1 out=$2 name=$3 unpack=$4
+  local script=$ug_sources_dir/format-agy-plugin.py root
+  root=${unpack%/code/bin/*}
+  [[ $root != "$unpack" ]] || root=/Library/Underground
+  /usr/bin/python3 "$script" "$src" "$out" "$name" "$root"
+}
+
+ug_sync_one() {
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} gateway=${6:-}
+  local plugin_name tmp rc=0
+  if [[ $target == .pi/agent || $target == */.pi/agent ]]; then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-pi.XXXXXX") || return 1
+    ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
+      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --gateway "$gateway" &&
+      ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
+  elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
+    plugin_name=${target#.gemini/config/plugins/}
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-agy.XXXXXX") || return 1
+    mkdir -p "$tmp/src" "$tmp/out" &&
+      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      ug_format_agy_plugin "$tmp/src" "$tmp/out" "$plugin_name" "$unpack" &&
+      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
+  else
+    ( cd / && git -C "$path" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "$target" )
+  fi
 }
 
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} gateway=${7:-}
-  local -a paths=() targets=() run_paths=() run_targets=() pids=()
+  local -a paths=() targets=() pids=()
   local pairs path target n failed=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
@@ -70,28 +92,14 @@ ug_sync_sources() {
     paths+=("$path") targets+=("$target")
   done <<<"$pairs"
   for (( n=0; n<${#paths[@]}; n++ )); do
-    case ${targets[n]} in
-      .pi/agent | */.pi/agent)
-        if [[ -z $src || -z $gateway ]]; then
-          ug_err "$tool" "${targets[n]} needs the formatter and the gateway address"
-          failed=1
-          continue
-        fi
-        ug_sync_pi_target "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$gateway" "$tool" &
-        ;;
-      *)
-        ( cd / && git -C "${paths[n]}" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "${targets[n]}" ) &
-        ;;
-    esac
-    run_paths+=("${paths[n]}")
-    run_targets+=("${targets[n]}")
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$gateway" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
     if wait "${pids[n]}"; then
-      printf '%s\n' "${run_targets[n]}"
+      printf '%s\n' "${targets[n]}"
     else
-      ug_err "$tool" "cannot sync ${run_paths[n]} to $agent:${run_targets[n]}; is it a git repository with a HEAD commit, and did host/bin/ug-setup grant the unpack helper?"
+      ug_err "$tool" "cannot sync ${paths[n]} to $agent:${targets[n]}; is it a git repository with a HEAD commit, and did host/bin/ug-setup grant the unpack helper?"
       failed=1
     fi
   done

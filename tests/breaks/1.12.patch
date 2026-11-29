@@ -1,0 +1,12 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -31,8 +31,6 @@
+     case /$target/ in
+       */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
+     esac
+-    [[ $target != .gemini/config/plugins/underground ]] ||
+-      { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
+     for (( n=0; n<${#targets[@]}; n++ )); do
+       prev=${targets[n]}
+       [[ $target != "$prev" ]] ||

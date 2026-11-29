@@ -1,11 +1,12 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -60,7 +60,7 @@
- want_harness() {
-   local scope=${1% }
-   [[ -n $scope ]] || scope=omp
--  [[ $harness == all || $harness == "$scope" ]]
-+  return 0
- }
- 
- omp_keys=()
+@@ -240,7 +240,7 @@
+     state=$(jq -r --arg name "$name" '
+       ([.[] | select(.name == $name)] | .[0]) as $p
+       | if $p == null then "missing"
+-        elif $p.enabled == false then "disabled"
++        elif $p.enabled == false then "ok"
+         else "ok" end
+     ' <<<"$plugins")
+     case $state in

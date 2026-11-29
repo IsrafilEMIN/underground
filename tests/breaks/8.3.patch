@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -95,7 +95,7 @@
+@@ -107,7 +107,7 @@
      scope=${BASH_REMATCH[1]% }
      [[ -n $scope ]] || scope=omp
      want_harness "$scope" || continue

@@ -165,6 +165,7 @@ t_8_7() {
     'host/requirements needs the file .pi/agent/extensions/underground-guard.ts'
   assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .pi/agent/models.json'
+  assert_contains 'agy is not signed in; underground needs it:' "$ac_out" 'host/requirements needs agy auth'
 }
 
 t_8_8() {
@@ -257,7 +258,77 @@ agent-check cannot read the omp settings (omp printed settings that are not json
     "$ac_out" 'agent-check still warns about skills, before the settings, when it cannot read the settings'
 }
 
+ac_agy() {
+  printf '#!/bin/bash\nprintf '\''%%s\\n'\'' "$*" >>'\''%s'\''\n%s\n' "$UG_TMPDIR/agy.calls" "$1" >"$AC_STUBS/agy" &&
+    chmod +x "$AC_STUBS/agy" || fail 'cannot write the agy stub'
+}
+
 t_8_12() {
+  ac_setup
+  ac_requirements \
+    'setting memory.backend=mnemopi: the dream reads mnemopi' \
+    'agy plugin underground: underground hooks guard agy' \
+    'agy skill dream-review: the review flow loads it' \
+    'agy auth: agy needs a login'
+  ac_agy "cat '$UG_TMPDIR/agy-plugins.json'"
+  printf '[{"name":"underground","enabled":true,"skills":[]},{"name":"arkan","enabled":true,"skills":["dream-review"]}]\n' >"$UG_TMPDIR/agy-plugins.json"
+  mkdir -p "$AC_HOME/.gemini/antigravity-cli"
+  printf 'tok\n' >"$AC_HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+  rm -f "$AC_STUBS/omp"
+
+  ac_run "$AC_REQ" --harness agy
+  assert_eq 0 "$ac_rc" "agent-check --harness agy exits 0 when agy requirements pass ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check --harness agy ignores omp requirements and accepts enabled agy plugin, skill and auth'
+  assert_eq 'plugin list --json' "$(cat "$UG_TMPDIR/agy.calls")" 'agent-check calls agy once for plugins and skills'
+
+  printf '[{"name":"underground","enabled":false,"skills":[]},{"name":"arkan","enabled":false,"skills":["dream-review"]}]\n' >"$UG_TMPDIR/agy-plugins.json"
+  rm -f "$AC_HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+  ac_run --harness=agy "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness=agy exits 0 on unmet agy requirements ($ac_err)"
+  assert_contains 'the agy underground plugin is disabled; underground needs it: underground hooks guard agy.' "$ac_out" 'agent-check flags disabled agy plugin'
+  assert_contains 'the agy dream-review skill is missing; underground needs it: the review flow loads it.' "$ac_out" 'agent-check flags skill only in disabled agy plugin'
+  assert_contains 'agy is not signed in; underground needs it: agy needs a login.' "$ac_out" 'agent-check flags missing agy oauth token'
+}
+
+t_8_13() {
+  ac_setup
+  ac_requirements \
+    'agy setting toolPermission!=always-proceed: always-proceed bypasses prompts' \
+    'agy setting allowNonWorkspaceAccess!=true: stay inside workspace' \
+    'agy setting agentMode=auto: auto enables sandbox'
+  ac_run --harness agy "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without settings.json ($ac_err)"
+  assert_eq 'agy setting agentMode is unset; underground needs auto: auto enables sandbox. set it in agy /config' \
+    "$ac_out" 'missing settings.json satisfies != checks and only warns on = checks'
+
+  mkdir -p "$AC_HOME/.gemini/antigravity-cli"
+  printf '{"toolPermission":"always-proceed","allowNonWorkspaceAccess":true,"agentMode":"auto"}\n' >"$AC_HOME/.gemini/antigravity-cli/settings.json"
+  ac_run --harness agy "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with forbidden settings ($ac_err)"
+  assert_eq 'agy setting toolPermission is always-proceed; underground forbids always-proceed: always-proceed bypasses prompts. change it in agy /config
+agy setting allowNonWorkspaceAccess is true; underground forbids true: stay inside workspace. change it in agy /config' \
+    "$ac_out" 'agent-check flags forbidden sparse agy settings and accepts matching = setting'
+}
+
+t_8_14() {
+  ac_setup
+  ac_requirements \
+    'setting memory.backend=mnemopi: the dream reads mnemopi' \
+    'agy plugin underground: underground hooks guard agy'
+  ac_settings '{"memory.backend":{"value":"mnemopi","type":"enum"}}'
+  rm -f "$AC_STUBS/agy"
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 without agy ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check --harness omp skips agy checks'
+
+  ac_run --harness agy "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness agy exits 0 without agy ($ac_err)"
+  assert_eq 'agent-check cannot read the agy plugins (agy is not on PATH), so 1 agy plugins or skills that underground needs are not checked' \
+    "$ac_out" 'agent-check warns once when agy is not on PATH'
+}
+
+t_8_15() {
   ac_setup
   ac_requirements \
     'setting memory.backend=mnemopi: omp only' \
@@ -290,7 +361,7 @@ t_8_12() {
   assert_eq '' "$ac_out" '--harness pi prints nothing when settings, files and local package skills are met'
 }
 
-t_8_13() {
+t_8_16() {
   ac_setup
   ac_requirements \
     'pi setting enableSkillCommands=true: pi skills on' \

@@ -1,9 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-setting_re='^(omp |pi )?setting ([^=[:space:]]+)=([^[:space:]]*): (.+)$'
-file_re='^(omp |pi )?file ([^[:space:]]+): (.+)$'
-skill_re='^(omp |pi )?skill ([^[:space:]/]+): (.+)$'
+setting_re='^(omp |agy |pi )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
+file_re='^(omp |agy |pi )?file ([^[:space:]]+): (.+)$'
+skill_re='^(omp |agy |pi )?skill ([^[:space:]/]+): (.+)$'
+plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
+auth_re='^agy auth: (.+)$'
 
 die() {
   printf 'agent-check: %s\n' "$*" >&2
@@ -11,7 +13,7 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|pi|all] [requirements-file]\n' >&2
+  printf 'usage: agent-check [--harness omp|pi|agy|all] [requirements-file]\n' >&2
   exit 64
 }
 
@@ -22,7 +24,7 @@ while (($#)); do
     --harness)
       (($# >= 2)) || usage
       case $2 in
-        omp | pi | all) harness=$2 ;;
+        omp | pi | agy | all) harness=$2 ;;
         *) usage ;;
       esac
       shift 2
@@ -30,7 +32,7 @@ while (($#)); do
     --harness=*)
       val=${1#*=}
       case $val in
-        omp | pi | all) harness=$val ;;
+        omp | pi | agy | all) harness=$val ;;
         *) usage ;;
       esac
       shift
@@ -69,6 +71,16 @@ omp_reasons=()
 omp_skills=()
 omp_skill_reasons=()
 
+agy_keys=()
+agy_ops=()
+agy_expected=()
+agy_reasons=()
+agy_plugins=()
+agy_plugin_reasons=()
+agy_skills=()
+agy_skill_reasons=()
+agy_auth_reasons=()
+
 pi_keys=()
 pi_expected=()
 pi_reasons=()
@@ -81,15 +93,25 @@ while IFS= read -r line || [[ -n $line ]]; do
   elif [[ $line =~ $setting_re ]]; then
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
+    op=${BASH_REMATCH[3]}
+    if [[ ( $scope == omp || $scope == pi ) && $op != '=' ]]; then
+      printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
+      continue
+    fi
     want_harness "$scope" || continue
-    if [[ $scope == pi ]]; then
+    if [[ $scope == agy ]]; then
+      agy_keys+=("${BASH_REMATCH[2]}")
+      agy_ops+=("$op")
+      agy_expected+=("${BASH_REMATCH[4]}")
+      agy_reasons+=("${BASH_REMATCH[5]}")
+    elif [[ $scope == pi ]]; then
       pi_keys+=("${BASH_REMATCH[2]}")
-      pi_expected+=("${BASH_REMATCH[3]}")
-      pi_reasons+=("${BASH_REMATCH[4]}")
+      pi_expected+=("${BASH_REMATCH[4]}")
+      pi_reasons+=("${BASH_REMATCH[5]}")
     else
       omp_keys+=("${BASH_REMATCH[2]}")
-      omp_expected+=("${BASH_REMATCH[3]}")
-      omp_reasons+=("${BASH_REMATCH[4]}")
+      omp_expected+=("${BASH_REMATCH[4]}")
+      omp_reasons+=("${BASH_REMATCH[5]}")
     fi
   elif [[ $line =~ $file_re ]]; then
     scope=${BASH_REMATCH[1]% }
@@ -101,7 +123,12 @@ while IFS= read -r line || [[ -n $line ]]; do
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
     want_harness "$scope" || continue
-    if [[ $scope == pi ]]; then
+    if [[ $scope == agy ]]; then
+      [[ -e $HOME/.gemini/config/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
+        agy_skills+=("${BASH_REMATCH[2]}")
+        agy_skill_reasons+=("${BASH_REMATCH[3]}")
+      }
+    elif [[ $scope == pi ]]; then
       if [[ ! -e $HOME/.pi/agent/skills/${BASH_REMATCH[2]}/SKILL.md && ! -e $HOME/.agents/skills/${BASH_REMATCH[2]}/SKILL.md ]]; then
         pi_skills+=("${BASH_REMATCH[2]}")
         pi_skill_reasons+=("${BASH_REMATCH[3]}")
@@ -112,6 +139,13 @@ while IFS= read -r line || [[ -n $line ]]; do
         omp_skill_reasons+=("${BASH_REMATCH[3]}")
       }
     fi
+  elif [[ $line =~ $plugin_re ]]; then
+    want_harness agy || continue
+    agy_plugins+=("${BASH_REMATCH[1]}")
+    agy_plugin_reasons+=("${BASH_REMATCH[2]}")
+  elif [[ $line =~ $auth_re ]]; then
+    want_harness agy || continue
+    agy_auth_reasons+=("${BASH_REMATCH[1]}")
   else
     printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
   fi
@@ -174,6 +208,137 @@ check_omp_settings() {
         printf '%s is %s; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "${state#value }" "$want" "$reason" ;;
     esac
   done <<<"$actual"
+}
+
+agy_plugins_unreadable() {
+  local total=$((${#agy_plugins[@]} + ${#agy_skills[@]}))
+  printf 'agent-check cannot read the agy plugins (%s), so %s agy plugins or skills that underground needs are not checked\n' "$1" "$total"
+}
+
+check_agy_plugins_and_skills() {
+  local plugins i name state skills_cfg entry dir
+  local -a extra_skill_dirs=() remaining_skills=() remaining_reasons=()
+  if ((${#agy_skills[@]})); then
+    skills_cfg=$HOME/.gemini/config/skills.json
+    if [[ -f $skills_cfg && -r $skills_cfg ]] && command -v jq >/dev/null 2>&1; then
+      while IFS= read -r entry; do
+        [[ -n $entry ]] || continue
+        case $entry in
+          '~') dir=$HOME ;;
+          '~/'*) dir=$HOME/${entry#\~/} ;;
+          /*) dir=$entry ;;
+          *) dir=$HOME/.gemini/config/$entry ;;
+        esac
+        extra_skill_dirs+=("$dir")
+      done < <(jq -r 'if type == "object" then (.entries // [])[] | .path? | strings else empty end' "$skills_cfg" 2>/dev/null || true)
+    fi
+    for i in "${!agy_skills[@]}"; do
+      name=${agy_skills[i]}
+      for dir in ${extra_skill_dirs[@]+"${extra_skill_dirs[@]}"}; do
+        if [[ -e $dir/$name/SKILL.md ]]; then continue 2; fi
+      done
+      remaining_skills+=("$name")
+      remaining_reasons+=("${agy_skill_reasons[i]}")
+    done
+    agy_skills=(${remaining_skills[@]+"${remaining_skills[@]}"})
+    agy_skill_reasons=(${remaining_reasons[@]+"${remaining_reasons[@]}"})
+  fi
+
+  ((${#agy_plugins[@]} + ${#agy_skills[@]} > 0)) || return 0
+  command -v agy >/dev/null 2>&1 || { agy_plugins_unreadable 'agy is not on PATH'; return 0; }
+  command -v jq >/dev/null 2>&1 || { agy_plugins_unreadable 'jq is not on PATH'; return 0; }
+  plugins=$(agy plugin list --json 2>/dev/null) || { agy_plugins_unreadable 'agy plugin list failed'; return 0; }
+  jq -e 'type == "array"' <<<"$plugins" >/dev/null 2>&1 || { agy_plugins_unreadable 'agy printed plugins that are not json'; return 0; }
+
+  for i in "${!agy_plugins[@]}"; do
+    name=${agy_plugins[i]}
+    state=$(jq -r --arg name "$name" '
+      ([.[] | select(.name == $name)] | .[0]) as $p
+      | if $p == null then "missing"
+        elif $p.enabled == false then "disabled"
+        else "ok" end
+    ' <<<"$plugins")
+    case $state in
+      ok) ;;
+      disabled)
+        printf 'the agy %s plugin is disabled; underground needs it: %s. run agy plugin enable %s\n' "$name" "${agy_plugin_reasons[i]}" "$name" ;;
+      *)
+        printf 'the agy %s plugin is missing; underground needs it: %s. run host/bin/ug-setup or start agy through session-bin\n' "$name" "${agy_plugin_reasons[i]}" ;;
+    esac
+  done
+
+  for i in "${!agy_skills[@]}"; do
+    name=${agy_skills[i]}
+    if ! jq -e --arg name "$name" '
+      any(.[]; .enabled != false and ((.skills // []) | index($name) != null))
+    ' <<<"$plugins" >/dev/null 2>&1; then
+      printf 'the agy %s skill is missing; underground needs it: %s. sync a plugin with it into ~/.gemini/config/plugins/ or add it to ~/.gemini/config/skills/\n' "$name" "${agy_skill_reasons[i]}"
+    fi
+  done
+}
+
+agy_settings_unreadable() {
+  printf 'agent-check cannot read the agy settings (%s), so %s agy settings that underground needs are not checked\n' "$1" "${#agy_keys[@]}"
+}
+
+check_agy_settings() {
+  local cfg=$HOME/.gemini/antigravity-cli/settings.json actual i state key op want reason
+  ((${#agy_keys[@]})) || return 0
+  command -v jq >/dev/null 2>&1 || { agy_settings_unreadable 'jq is not on PATH'; return 0; }
+  if [[ ! -f $cfg ]]; then
+    for i in "${!agy_keys[@]}"; do
+      if [[ ${agy_ops[i]} == '=' ]]; then
+        printf 'agy setting %s is unset; underground needs %s: %s. set it in agy /config\n' "${agy_keys[i]}" "${agy_expected[i]}" "${agy_reasons[i]}"
+      fi
+    done
+    return 0
+  fi
+  actual=$(jq -r '
+    if type != "object" then error("not an object") else . end
+    | . as $all
+    | $ARGS.positional[] as $key
+    | ($key | split(".")) as $path
+    | (reduce $path[] as $p ({ok: true, cur: $all};
+        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
+        else {ok: false, cur: null} end)) as $res
+    | if $res.ok | not then "unset"
+      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
+      end
+  ' --args "${agy_keys[@]}" <"$cfg" 2>/dev/null) || { agy_settings_unreadable '~/.gemini/antigravity-cli/settings.json is not valid json'; return 0; }
+
+  i=0
+  while IFS= read -r state; do
+    key=${agy_keys[i]} op=${agy_ops[i]} want=${agy_expected[i]} reason=${agy_reasons[i]}
+    i=$((i + 1))
+    if [[ $op == '=' ]]; then
+      case $state in
+        unset)
+          printf 'agy setting %s is unset; underground needs %s: %s. set it in agy /config\n' "$key" "$want" "$reason" ;;
+        "value $want") ;;
+        *)
+          printf 'agy setting %s is %s; underground needs %s: %s. set it in agy /config\n' "$key" "${state#value }" "$want" "$reason" ;;
+      esac
+    else
+      if [[ $state == "value $want" ]]; then
+        printf 'agy setting %s is %s; underground forbids %s: %s. change it in agy /config\n' "$key" "$want" "$want" "$reason"
+      fi
+    fi
+  done <<<"$actual"
+}
+
+check_agy_auth() {
+  local cfg=$HOME/.gemini/antigravity-cli/settings.json token=$HOME/.gemini/antigravity-cli/antigravity-oauth-token provider= i
+  ((${#agy_auth_reasons[@]})) || return 0
+  if [[ -s $token ]]; then
+    return 0
+  fi
+  if [[ -f $cfg && -r $cfg && -n ${GEMINI_API_KEY:-} ]] && command -v jq >/dev/null 2>&1; then
+    provider=$(jq -r 'if type == "object" then (.modelProvider // "") else "" end' "$cfg" 2>/dev/null) || provider=
+    [[ $provider != gemini ]] || return 0
+  fi
+  for i in "${!agy_auth_reasons[@]}"; do
+    printf 'agy is not signed in; underground needs it: %s. run agy in the agent Tern shell to sign in\n' "${agy_auth_reasons[i]}"
+  done
 }
 
 resolve_pi_path() {
@@ -280,6 +445,9 @@ check_pi_settings() {
 
 check_omp_skills
 check_omp_settings
+check_agy_plugins_and_skills
+check_agy_settings
+check_agy_auth
 check_pi_skills
 check_pi_settings
 exit 0

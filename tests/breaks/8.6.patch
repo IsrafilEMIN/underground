@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -54,7 +54,7 @@
+@@ -56,7 +56,7 @@
  
  self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
  export PATH=$self_dir:$PATH

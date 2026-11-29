@@ -1,6 +1,6 @@
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -10,7 +10,6 @@
+@@ -12,7 +12,6 @@
  
  sqlite .omp/stats.db
  

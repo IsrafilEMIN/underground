@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -167,8 +167,7 @@
+@@ -186,8 +186,7 @@
      case $state in
        unknown)
          printf '%s is not a setting of this omp; underground needs %s: %s. update omp\n' "$key" "$want" "$reason" ;;

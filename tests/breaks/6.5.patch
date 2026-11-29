@@ -1,13 +1,11 @@
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -44,8 +44,8 @@
-   value = YAML.safe_load(File.read(path), [], [], false)
-   fail!("#{path} is not a mapping") unless value.is_a?(Hash)
-   value
--rescue Psych::Exception => e
--  fail!("cannot read #{path}: #{e.message}")
-+rescue Psych::Exception
-+  { 'providers' => {} }
+@@ -68,7 +68,7 @@
+   text = expand(value, gateway, token)
+   return text unless text.is_a?(String)
+   return text if text.start_with?('$', '!')
+-  return "$#{text}" if text =~ /\A[A-Z_][A-Z0-9_]*\z/
++  return text if text =~ /\A[A-Z_][A-Z0-9_]*\z/
+   text
  end
  
- def expand(value, gateway, token)

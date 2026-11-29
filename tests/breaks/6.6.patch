@@ -1,0 +1,11 @@
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -207,7 +207,7 @@
+ if File.file?(overlay_path)
+   overlay = JSON.parse(File.read(overlay_path))
+   fail!("#{overlay_path} is not a json object") unless overlay.is_a?(Hash)
+-  settings = deep_merge(settings || {}, overlay)
++  settings = settings || {}
+   File.delete(overlay_path)
+ end
+ if settings

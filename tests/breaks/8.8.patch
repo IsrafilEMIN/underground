@@ -1,8 +1,9 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -113,7 +113,7 @@
-       }
-     fi
+@@ -132,7 +132,7 @@
+     want_harness agy || continue
+     agy_auth_reasons+=("${BASH_REMATCH[1]}")
    else
 -    printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
 +    continue

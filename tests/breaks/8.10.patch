@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -130,7 +130,7 @@
+@@ -149,7 +149,7 @@
    paths=$(jq -r '
      if type != "object" then error("not an object") else . end
      | (.marketplace // [])[] | (.entries // [])[]

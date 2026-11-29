@@ -1,6 +1,6 @@
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -326,7 +326,7 @@
+@@ -352,7 +352,7 @@
    maybe_pi_pkg_update "$@"
  fi
  

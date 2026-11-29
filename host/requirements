@@ -10,3 +10,9 @@ pi setting enableSkillCommands=true: the review flow loads /skill:dream-review w
 pi skill dream-review: the review flow loads this skill when the user says 'review the dream'
 pi file .pi/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
 pi file .pi/agent/models.json: pi needs gateway model configuration pointing at auth-gateway
+
+agy plugin underground: underground hooks show startup notices and block destructive commands in agy
+agy skill dream-review: the review flow loads this skill when the user says 'review the dream'
+agy setting toolPermission!=always-proceed: always-proceed bypasses approval prompts for commands outside the sandbox
+agy setting allowNonWorkspaceAccess!=true: non-workspace access lets agy read and edit files outside the active repo
+agy auth: agy needs a Google OAuth login or GEMINI_API_KEY configuration

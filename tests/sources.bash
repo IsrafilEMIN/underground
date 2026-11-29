@@ -247,3 +247,21 @@ EOF
   assert_eq 0 "$rs_rc" 'the same list without the plugin line is accepted'
   assert_eq "$(src_lines "$UG_HOME/repos/alpha" apps/alpha)" "$rs_out" 'the same list without the plugin line prints its source'
 }
+
+t_1_12() {
+  local bad=.gemini/config/plugins/underground
+  src_home
+  cat >"$UG_TMPDIR/sources" <<EOF
+~/repos/alpha apps/alpha
+~/repos/override $bad
+EOF
+  read_sources "$UG_TMPDIR/sources" "$UG_HOME"
+  assert_eq 1 "$rs_rc" 'the reserved underground agy plugin target is refused'
+  assert_contains "$bad" "$rs_err" 'stderr names the reserved target'
+  cat >"$UG_TMPDIR/control" <<'EOF'
+~/repos/alpha apps/alpha
+~/repos/arkan .gemini/config/plugins/arkan
+EOF
+  read_sources "$UG_TMPDIR/control" "$UG_HOME"
+  assert_eq 0 "$rs_rc" 'other agy plugin targets are accepted'
+}

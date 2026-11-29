@@ -1,11 +1,11 @@
---- a/host/lib/config-format.rb
-+++ b/host/lib/config-format.rb
-@@ -207,7 +207,7 @@
- if File.file?(overlay_path)
-   overlay = JSON.parse(File.read(overlay_path))
-   fail!("#{overlay_path} is not a json object") unless overlay.is_a?(Hash)
--  settings = deep_merge(settings || {}, overlay)
-+  settings = settings || {}
-   File.delete(overlay_path)
- end
- if settings
+diff --git a/host/lib/format-agy-plugin.py b/host/lib/format-agy-plugin.py
+--- a/host/lib/format-agy-plugin.py
++++ b/host/lib/format-agy-plugin.py
+@@ -137,7 +137,6 @@
+         src = src_dir / dirname
+         if src.exists():
+             copy_tree(src, out_dir / dirname)
+-    copy_agents(src_dir / "agents", out_dir / "agents")
+ 
+     for filename in ("mcp_config.json", "hooks.json", "NOTICE", "LICENSE"):
+         src = src_dir / filename

@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -147,7 +147,6 @@
+@@ -166,7 +166,6 @@
  check_omp_settings() {
    local settings actual i state key want reason
    ((${#omp_keys[@]})) || return 0

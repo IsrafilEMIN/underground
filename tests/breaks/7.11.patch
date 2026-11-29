@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -332,7 +332,6 @@
+@@ -303,7 +303,6 @@
  [[ $common == "$HOME/work/$repo/.git" && $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || start_harness "$@"
  clone=$HOME/work/$repo
  origin=$(git -C "$clone" config --get remote.origin.url) || origin=

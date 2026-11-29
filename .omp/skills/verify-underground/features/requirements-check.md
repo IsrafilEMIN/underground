@@ -1,6 +1,6 @@
 # Requirements check
 
-`agent-check` compares the agent's omp and pi settings, agent-config files and skills with `requirements` and prints one warning line per unmet item. A `pi` prefix scopes a line to pi; an unprefixed line scopes it to omp; `--harness omp|pi|all` selects which lines to check. A `skill <name>` line is met by `~/.omp/agent/skills/<name>/SKILL.md` or by the same `skills/<name>/SKILL.md` in an enabled omp plugin from `omp plugin list --json`. It prints nothing and exits 0 when every item is met. The agent side runs it as `code/bin/agent-check code/requirements` at every session start, and each warning line shows in the agent session as a notice. `host/bin/ug-setup` runs it as the agent at the end of setup and prints each line as an `agent check` warning.
+`agent-check` compares the agent's omp settings, agent-config files and skills with `requirements` and prints one warning line per unmet item. A `skill <name>` line is met by `~/.omp/agent/skills/<name>/SKILL.md` or by the same `skills/<name>/SKILL.md` in an enabled omp plugin from `omp plugin list --json`. It prints nothing and exits 0 when every item is met. The agent side runs it as `code/bin/agent-check code/requirements` at every session start, and each warning line shows in the agent session as a notice. `host/bin/ug-setup` runs it as the agent at the end of setup and prints each line as an `agent check` warning.
 
 ## Sub-features
 
@@ -16,11 +16,10 @@
 - `check-usage` two or more arguments: usage on stderr, exit 64.
 - `check-unreadable` the requirements file is unreadable or absent: `agent-check: cannot read the requirements file ...` on stderr, exit 1.
 - `check-omp` the owner sees the same lines as `omp-stub: warning notice:` lines when they type `omp` in the agent's Tern shell.
-- `check-pi` the pi lines check `~/.pi/agent/settings.json`, pi files and pi skills, and the owner sees them as `pi-stub: warning notice:` lines when they type `pi`.
 
 ## How to get to it (user POV)
 
-- The owner types `omp` or `pi` in the agent's Tern shell (`code/session-bin/omp` or `code/session-bin/pi`, links to `code/agent-start`); the session start runs the check for that harness and shows each line as a warning notice.
+- The owner types `omp` in the agent's Tern shell (`code/session-bin/omp`, a link to `code/agent-start`); the session start runs the check and shows each line as a warning notice.
 - The agent runs `/Library/Underground/code/bin/agent-check /Library/Underground/code/requirements` in its own shell.
 - The owner runs `host/bin/ug-setup`; its last step `agent check` prints `every requirement is met` or one warning per line. Not drivable in the stand-in (real users and `sudo`); only `host/bin/ug-setup x` (exit 64, usage) runs.
 
@@ -33,9 +32,6 @@ Preconditions:
 - Baseline from `ugv up`: `$B/fixtures/omp-config.json` meets every `setting` line, every `file` line and every `skill` line (as `.omp/agent/skills/<name>/SKILL.md`) exists under `$B/agent-home`, `$B/fixtures/omp-plugins.json` lists no plugin, no faults. Run the bullets in this order; each one keeps the state of the ones before it.
 
 - **All met (`check-met`).** The agent runs the check. Run `$U agent "$RUN" --label check-met -- code/bin/agent-check "$B/root/code/requirements"`. Exit `0`, empty stdout and stderr; the only stub call is `omp: ... argv=config list --json`. The same result from the code dir: `$U agent "$RUN" --label check-met-cwd --cwd root -- code/bin/agent-check code/requirements` (exit `0`, no output).
-- **Pi met (`check-pi`).** Run `$U agent "$RUN" --label check-pi-met -- code/bin/agent-check "$B/root/code/requirements" --harness pi`. Exit `0`, no output; no stub call (pi settings are read from the file).
-- **Pi missing file and skill (`check-pi`).** Move `$B/agent-home/.pi/agent/models.json` and `$B/agent-home/.pi/agent/skills/dream-review` away, then run `$U agent "$RUN" --label check-pi-missing -- code/bin/agent-check "$B/root/code/requirements" --harness pi`. Stdout is `~/.pi/agent/models.json is missing; underground needs it: pi needs gateway model configuration pointing at auth-gateway. add it to your agent-config` and `the pi dream-review skill is missing; underground needs it: ...`.
-- **Pi session start (`check-pi`).** With the two files missing, run `$U agent "$RUN" --label check-pi-session -- code/session-bin/pi`. Exit `0`; stdout has both lines as `pi-stub: warning notice: ...`, and the pi call note holds them in `UG_NOTICES`.
 - **Look: met settings.** Run `$U look "$RUN" check-met -- /usr/bin/jq -c . fixtures/omp-config.json`. One line: `{"memory.backend":{"value":"mnemopi"},"mnemopi.scoping":{"value":"global"},"mnemopi.autoRetain":{"value":"false"},"mnemopi.noEmbeddings":{"value":"true"},"skills.enabled":{"value":"true"}}`.
 - **Session start, all met (`check-omp`).** The owner types `omp` in the Tern shell. Run `$U agent "$RUN" --label check-omp-met -- code/session-bin/omp`. Exit `0`; stdout is `omp-stub: session started in $B/agent-home` and only one notice, `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`. No requirement notice.
 - **Seed a missing skill.** Move the user copy of the dream-review skill away. Run `$U look "$RUN" seed-missing-skill -- mv agent-home/.omp/agent/skills/dream-review agent-home/.omp/dream-review.away`. Exit `0`.

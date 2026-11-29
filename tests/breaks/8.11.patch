@@ -1,6 +1,7 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -126,7 +126,7 @@
+@@ -145,7 +145,7 @@
    ((${#omp_skills[@]})) || return 0
    command -v omp >/dev/null 2>&1 || { plugins_unreadable 'omp is not on PATH'; return 0; }
    command -v jq >/dev/null 2>&1 || { plugins_unreadable 'jq is not on PATH'; return 0; }
