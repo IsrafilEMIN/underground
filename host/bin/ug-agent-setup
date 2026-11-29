@@ -167,13 +167,14 @@ if [[ ! -x $node_bin || $("$node_bin" --version 2>/dev/null) != "v$node_pin" ]];
   /usr/bin/tar -xzf "$node_archive" -C "$node_stage" --strip-components=1 ||
     ug_die ug-agent-setup "cannot extract $node_archive; nothing changed"
   chown -R root:wheel "$node_stage"
-  chmod -R a-w "$node_stage"
+  chmod -R a-w,a+rX "$node_stage"
   rm -rf "$node_dir"
   mv "$node_stage" "$node_dir"
 fi
 for old in "$root"/node/*; do
   [[ $old == "$node_dir" || $old == "$node_archive" ]] || rm -rf "$old"
 done
+chmod -R a-w,a+rX "$node_dir" || ug_die ug-agent-setup "cannot make $node_dir readable by $agent_user"
 ug_say ok "node" "$node_pin installed, old versions removed"
 
 pi_dir=$root/pi/$pi_pin
@@ -193,13 +194,14 @@ if [[ ! -x $pi_bin || $(PATH=$node_dir/bin:$PATH "$pi_bin" --version 2>/dev/null
   [[ $(PATH=$node_dir/bin:$PATH "$pi_stage/node_modules/.bin/pi" --version 2>/dev/null) == "$pi_pin" ]] ||
     ug_die ug-agent-setup "the pi $pi_pin install does not answer $pi_pin; nothing changed"
   chown -R root:wheel "$pi_stage"
-  chmod -R a-w "$pi_stage"
+  chmod -R a-w,a+rX "$pi_stage"
   rm -rf "$pi_dir"
   mv "$pi_stage" "$pi_dir"
 fi
 for old in "$root"/pi/*; do
   [[ $old == "$pi_dir" || $old == "$pi_pkg" || $old == "$pi_lock" ]] || rm -rf "$old"
 done
+chmod -R a-w,a+rX "$pi_dir" || ug_die ug-agent-setup "cannot make $pi_dir readable by $agent_user"
 ug_say ok "pi" "$pi_pin installed, old versions removed"
 
 gh_dir=$root/gh/$gh_pin
@@ -330,6 +332,7 @@ else
 fi
 
 ug_step "agent code"
+opencode_bin=$agent_home/.opencode/bin/opencode
 for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
@@ -348,6 +351,9 @@ install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/sessio
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
 ln -s "$agy_bin" "$code.new/bin/agy"
+if [[ -x $opencode_bin ]]; then
+  ln -s "$opencode_bin" "$code.new/bin/opencode"
+fi
 ln -s "$tern_bin" "$code.new/bin/tern"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/pi"
@@ -381,6 +387,12 @@ tern_key_count=$(wc -l <"$tern_keys" | tr -d ' ')
 mv "$code.new" "$code"
 rm -rf "$code.old"
 ug_say ok "agent code" "rebuilt in $code"
+if [[ -x $opencode_bin ]]; then
+  opencode_ver=$("$opencode_bin" --version 2>/dev/null) || opencode_ver=""
+  ug_say ok "opencode" "${opencode_ver:-unknown version} user-managed at $opencode_bin"
+else
+  ug_say warn "opencode" "no $opencode_bin; install OpenCode as $agent_user, then run host/bin/ug-setup"
+fi
 if [[ $tern_key_count -eq 0 ]]; then
   ug_say warn "tern keys" "no ed25519, ecdsa or rsa key in $owner_home/.ssh/id_*.pub, so Tern cannot log in as $agent_user; run: ssh-keygen -t ed25519, then host/bin/ug-setup"
 else
