@@ -102,6 +102,11 @@ gh_zip_sha=$(ug_pin_checked "$src/VERSIONS" gh_zip_sha256 '^[0-9a-f]{64}$' ug-ag
 gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
 tern_app=$(ug_pin_checked "$src/VERSIONS" tern_app '^/Applications/[A-Za-z0-9 ._-]+\.app$' ug-agent-setup)
 tern_team=$(ug_pin_checked "$src/VERSIONS" tern_team '^[A-Z0-9]{10}$' ug-agent-setup)
+agy_pin=$(ug_pin_checked "$src/VERSIONS" agy '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+agy_build=$(ug_pin_checked "$src/VERSIONS" agy_build '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+agy_tgz_sha=$(ug_pin_checked "$src/VERSIONS" agy_tgz_sha512 '^[0-9a-f]{128}$' ug-agent-setup)
+agy_release=$(ug_pin_checked "$src/VERSIONS" agy_release '^https://storage\.googleapis\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ug-agent-setup)
+agy_team=$(ug_pin_checked "$src/VERSIONS" agy_team '^[A-Z0-9]{10}$' ug-agent-setup)
 
 cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
@@ -202,6 +207,28 @@ for old in "$root"/tern/*; do
 done
 ug_say ok "tern" "$tern_ver copied from $tern_app, old versions removed"
 
+agy_dir=$root/agy/$agy_pin
+agy_bin=$agy_dir/agy
+agy_tgz=$agy_dir/agy.tar.gz
+agy_req="anchor apple generic and certificate leaf[subject.OU] = \"$agy_team\""
+install -d -m 755 -o root -g wheel "$root/agy" "$agy_dir"
+ug_fetch_pinned "$agy_release/$agy_build/darwin-arm/cli_mac_arm64.tar.gz" "$agy_tgz_sha" "$agy_tgz" ug-agent-setup || exit 1
+if [[ ! -x $agy_bin ]] || ! codesign --verify --strict -R="$agy_req" "$agy_bin" 2>/dev/null; then
+  agy_tmp=$(mktemp -d "$agy_dir/.agy.XXXXXX")
+  cleanup+=("$agy_tmp")
+  tar -xzf "$agy_tgz" -C "$agy_tmp" antigravity || ug_die ug-agent-setup "cannot extract antigravity from $agy_tgz; nothing changed"
+  codesign --verify --strict -R="$agy_req" "$agy_tmp/antigravity" 2>/dev/null ||
+    ug_die ug-agent-setup "extracted agy from $agy_tgz does not carry a valid signature of team $agy_team; nothing changed"
+  chown root:wheel "$agy_tmp/antigravity"
+  chmod 555 "$agy_tmp/antigravity"
+  mv -f "$agy_tmp/antigravity" "$agy_bin"
+fi
+ug_ensure_owner_mode "$agy_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $agy_bin root:wheel 0555; the agent could change it"
+for old in "$root"/agy/*; do
+  [[ $old == "$agy_dir" ]] || rm -rf "$old"
+done
+ug_say ok "agy" "$agy_pin installed, old versions removed"
+
 rendered_dir=$(mktemp -d)
 cleanup+=("$rendered_dir")
 
@@ -266,14 +293,21 @@ render "host/agent/zsh/zshenv"
 render "host/agent/zsh/zshrc"
 render "host/agent/gh-app-token"
 render "host/agent/gh" -e "s|@GH@|$gh_bin|g"
+render "host/agent/agy-plugin/hooks/guard.sh"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
 rm -rf "$code.new" "$code.old"
-install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/usage-broker" "$code.new/authorized_keys"
+install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/usage-broker" "$code.new/authorized_keys" "$code.new/agy-plugins/underground/hooks"
 ln -s "$omp_bin" "$code.new/bin/omp"
+ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$tern_bin" "$code.new/bin/tern"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
+ln -s "$code/agent-start" "$code.new/session-bin/agy"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$code.new/bin/"
+install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.ts" "$code.new/bin/"
+install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$code.new/agy-plugins/underground/"
+install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
+install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.ts" "$code.new/agy-plugins/underground/hooks/"
 install -m 444 -o root -g wheel "$src"/host/usage-broker/*.ts "$code.new/usage-broker/"
 install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$rendered_dir/agent-env" "$code.new/"
@@ -401,7 +435,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | gh | tern | code | github-app | logs | gateway-token | tern-remote | status) ;;
+    omp | agy | gh | tern | code | github-app | logs | gateway-token | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -468,4 +502,36 @@ if [[ $model_rc -eq 0 ]]; then
   ug_say ok "model call" "answered in ${model_elapsed}s: ${model_note:-no output}"
 else
   ug_say warn "model call" "$code/agent-start exited $model_rc after ${model_elapsed}s$model_cut: ${model_note:-no output}; setup continues"
+fi
+
+if ug_as "$agent_user" /bin/test -s "$agent_home/.gemini/antigravity-cli/antigravity-oauth-token"; then
+  agy_start=$(date +%s)
+  agy_rc=0
+  agy_out=$( (cd / && ug_as "$agent_user" /bin/sh -c '
+    set -m
+    "$1" --print-timeout 60s --output-format text -p "Reply with: ok" </dev/null & child=$!
+    ( i=$2
+      while [ "$i" -gt 0 ]; do
+        kill -0 "$child" 2>/dev/null || exit 0
+        sleep 1
+        i=$(( i - 1 ))
+      done
+      kill -TERM -- "-$child" 2>/dev/null
+      sleep 5
+      kill -KILL -- "-$child" 2>/dev/null ) >/dev/null 2>&1 &
+    wait "$child" 2>/dev/null
+    exit $?
+  ' sh "$code/session-bin/agy" 60 2>&1) ) || agy_rc=$?
+  agy_elapsed=$(( $(date +%s) - agy_start ))
+  agy_cut=""
+  [[ $agy_elapsed -lt 60 ]] || agy_cut=", cut off at the 60 s limit"
+  agy_note=${agy_out//$'\n'/ }
+  agy_note=${agy_note:0:200}
+  if [[ $agy_rc -eq 0 ]]; then
+    ug_say ok "agy model call" "answered in ${agy_elapsed}s: ${agy_note:-no output}"
+  else
+    ug_say warn "agy model call" "$code/session-bin/agy exited $agy_rc after ${agy_elapsed}s$agy_cut: ${agy_note:-no output}; setup continues"
+  fi
+else
+  ug_say warn "agy model call" "no $agent_home/.gemini/antigravity-cli/antigravity-oauth-token yet; run agy in the agent Tern shell to sign in; setup continues"
 fi

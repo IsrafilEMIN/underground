@@ -299,7 +299,7 @@ setup_tern() {
     ug_say warn tern "tern remote trust $host $fp failed: ${out//$'\n'/ }"
     how="its host key is not trusted yet; run: $tern remote trust $host $fp"
   fi
-  later+=("open Tern, choose Add remote host, and enter $agent_user@$host (replace an older $agent_user@127.0.0.1:$port host); $how. typing omp in that shell starts the agent in the current folder; repos live in $agent_home/work/<owner>/<name> there; the agent accepts the phone keys in host/tern-keys")
+  later+=("open Tern, choose Add remote host, and enter $agent_user@$host (replace an older $agent_user@127.0.0.1:$port host); $how. typing omp or agy in that shell starts the agent in the current folder; repos live in $agent_home/work/<owner>/<name> there; the agent accepts the phone keys in host/tern-keys")
   compgen -G "$HOME/.ssh/id_*.pub" >/dev/null ||
     later+=("you have no ssh key in $HOME/.ssh, so Tern cannot log in to the agent; run ssh-keygen -t ed25519, then run host/bin/ug-setup again")
 }
