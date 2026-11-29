@@ -60,12 +60,34 @@ ug_format_agy_plugin() {
 ug_sync_one() {
   local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-}
   local plugin_name tmp rc=0
-  if [[ $target == .pi/agent || $target == */.pi/agent ]]; then
+  if [[ $target == .omp/agent || $target == */.omp/agent ]]; then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-omp.XXXXXX") || return 1
+    ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
+      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --harness omp &&
+      rm -rf "$tmp/harnesses" &&
+      ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
+  elif [[ $target == .pi/agent || $target == */.pi/agent ]]; then
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-pi.XXXXXX") || return 1
     ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --harness pi &&
+      rm -rf "$tmp/harnesses" &&
       ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
+  elif [[ $target == .config/opencode ]]; then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-opencode.XXXXXX") || return 1
+    mkdir -p "$tmp/src" "$tmp/out" &&
+      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --harness opencode &&
+      [[ -f $tmp/src/opencode.jsonc ]] &&
+      cp "$tmp/src/opencode.jsonc" "$tmp/out/opencode.jsonc" &&
+      { [[ ! -f $tmp/src/harnesses/opencode/cli.json ]] || cp "$tmp/src/harnesses/opencode/cli.json" "$tmp/out/cli.json"; } &&
+      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
     rm -rf -- "$tmp"
     return "$rc"
   elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
@@ -85,16 +107,20 @@ ug_sync_one() {
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0
+  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
     paths+=("$path") targets+=("$target")
     [[ $target != .omp/agent ]] || omp_cfg_path=$path
     [[ $target != .gemini/config/plugins/agent-config ]] || has_agy_cfg=1
+    [[ $target != .config/opencode ]] || has_opencode_cfg=1
   done <<<"$pairs"
   if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
     paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
+  fi
+  if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
+    paths+=("$omp_cfg_path") targets+=(.config/opencode)
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &

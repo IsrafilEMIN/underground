@@ -51,6 +51,10 @@ us_run() {
   us_err=$(cat "$UG_TMPDIR/err")
 }
 
+us_yaml_json() {
+  /usr/bin/ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))' "$1"
+}
+
 t_6_1() {
   us_fixture
   us_repo
@@ -132,10 +136,11 @@ EOF
 us_pi_repo() {
   local repo=$US_HOME/repos/alpha
   us_repo
-  mkdir -p "$repo/skills/demo" "$repo/extensions"
+  mkdir -p "$repo/skills/demo" "$repo/extensions" "$repo/harnesses/opencode"
   printf '# agent rules\n' >"$repo/AGENTS.md"
   printf '# demo skill\n' >"$repo/skills/demo/SKILL.md"
   printf '// guard\n' >"$repo/extensions/guard.ts"
+  printf '{"$schema":"https://opencode.ai/config.json"}\n' >"$repo/harnesses/opencode/opencode.jsonc"
   printf 'old rules\n' >"$repo/RULES.md"
   printf 'old watchdog\n' >"$repo/WATCHDOG.md"
   us_git -C "$repo" add -A && us_git -C "$repo" commit -q -m config ||
@@ -209,6 +214,7 @@ t_6_5() {
     "$(jq -c '.providers.strata.models[0].thinkingLevelMap' "$US_AGENT/.pi/agent/models.json")" \
     'models.json maps thinking efforts to pi levels'
   assert_eq no "$([[ -e $US_AGENT/.pi/agent/models.yml ]] && echo yes || echo no)" 'the omp models.yml is not synced to pi'
+  assert_eq no "$([[ -e $US_AGENT/.pi/agent/harnesses ]] && echo yes || echo no)" 'repository harness layout is not synced to pi'
   assert_eq no "$([[ -e $US_AGENT/.pi/agent/RULES.md ]] && echo yes || echo no)" 'RULES.md is not synced to pi'
   assert_eq no "$([[ -e $US_AGENT/.pi/agent/WATCHDOG.md ]] && echo yes || echo no)" 'WATCHDOG.md is not synced to pi'
   assert_eq '# agent rules' "$(cat "$US_AGENT/.pi/agent/AGENTS.md")" 'AGENTS.md is synced to pi'
@@ -296,4 +302,57 @@ EOF
   assert_eq 0 "$us_rc" "explicit agy plugin target overrides auto-derivation ($us_err)"
   assert_contains 'explicit agy override' "$(cat "$out/rules/AGENTS.md")" 'explicit target wins over auto-derived .omp/agent'
   assert_eq 2 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'explicit target is not synced twice'
+}
+
+t_6_9() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config om oc out
+  mkdir -p "$cfg/harnesses/opencode" "$cfg/harnesses/omp"
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf 'memory:\n  backend: root\n' >"$cfg/config.yml"
+  printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
+  cat >"$cfg/models.yml" <<'YAML'
+providers:
+  strata:
+    baseUrl: "http://100.112.254.92:8081/v1"
+    api: openai-completions
+    apiKey: STRATA_API_KEY
+    models:
+      - id: qwen3.8-flash-next-iq3_s
+        name: Qwen3.8 Flash Next (IQ3_S)
+        context: 262144
+        maxTokens: 16384
+        reasoning: true
+        thinking:
+          efforts: [low, medium, xhigh]
+        compat:
+          thinkingFormat: qwen-chat-template
+default: strata/qwen3.8-flash-next-iq3_s
+YAML
+  printf '{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres"}\n' >"$cfg/harnesses/opencode/opencode.jsonc"
+  printf '{"cli":true}\n' >"$cfg/harnesses/opencode/cli.json"
+  printf '{"password":"generated"}\n' >"$cfg/harnesses/opencode/service.json"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the opencode fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync renders omp and auto-added opencode targets ($us_err)"
+  om=$US_AGENT/.omp/agent
+  oc=$US_AGENT/.config/opencode
+  out=$(us_yaml_json "$om/models.yml")
+  assert_eq null "$(jq -r '.default' <<<"$out")" 'the omp target drops the canonical default'
+  assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" 'the omp target drops context'
+  assert_eq STRATA_API_KEY "$(jq -r '.providers.strata.apiKey' <<<"$out")" 'the omp target keeps the bare key'
+  assert_eq $'memory:\n  backend: omp' "$(cat "$om/config.yml")" \
+    'the omp target prefers harnesses/omp/config.yml'
+  assert_eq no "$([[ -e $om/harnesses ]] && echo yes || echo no)" \
+    'the omp target does not install the repository harness layout'
+  assert_eq strata/qwen3.8-flash-next-iq3_s "$(jq -r '.model' "$oc/opencode.jsonc")" \
+    'the auto-added opencode target names the default model'
+  assert_eq '{file:/Library/Underground/engine-key}' \
+    "$(jq -r '.providers.strata.settings.apiKey' "$oc/opencode.jsonc")" \
+    'the opencode target points at the engine key file'
+  assert_eq yes "$([[ -f $oc/cli.json ]] && echo yes || echo no)" 'the opencode target carries cli.json'
+  assert_eq no "$([[ -e $oc/service.json ]] && echo yes || echo no)" 'the opencode target does not overwrite service.json'
+  assert_contains 'ug-sync: synced ugagent:.config/opencode' "$us_err" 'the log names the opencode target'
 }

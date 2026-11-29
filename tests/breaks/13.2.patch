@@ -1,0 +1,10 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -108,6 +108,5 @@
+     out['thinkingLevelMap'] = map unless map.empty?
+   end
+-  out['contextWindow'] = expand(model['context'], gateway, token) if model.key?('context')
+   %w[input inputLimits cost promptCache contextWindow maxTokens samplingParams
+      samplingParamsByThinkingLevel headers].each do |key|
+     out[key] = expand(model[key], gateway, token) if model.key?(key)

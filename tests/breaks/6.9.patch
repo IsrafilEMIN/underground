@@ -1,0 +1,13 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -117,9 +117,6 @@
+   if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
+     paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
+   fi
+-  if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
+-    paths+=("$omp_cfg_path") targets+=(.config/opencode)
+-  fi
+   for (( n=0; n<${#paths[@]}; n++ )); do
+     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &
+     pids+=($!)

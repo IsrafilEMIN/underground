@@ -18,24 +18,28 @@ VALID_COMPAT = %w[
   imageInput sendImageOptInHeader
 ].freeze
 
+HARNESSES = %w[omp pi opencode].freeze
+
 def fail!(message)
   warn "config-format: #{message}"
   exit 1
 end
 
 def parse_args(argv)
-  opts = { root: nil, gateway: '', token: '' }
+  opts = { root: nil, gateway: '', token: '', harness: 'pi' }
   until argv.empty?
     arg = argv.shift
     case arg
     when '--root' then opts[:root] = argv.shift
     when '--gateway' then opts[:gateway] = argv.shift
     when '--token' then opts[:token] = argv.shift
+    when '--harness' then opts[:harness] = argv.shift
     else fail!("unknown argument #{arg}")
     end
   end
   fail!('missing --root') unless opts[:root]
   fail!("no such folder #{opts[:root]}") unless File.directory?(opts[:root])
+  fail!("unknown harness #{opts[:harness]}; use #{HARNESSES.join(', ')}") unless HARNESSES.include?(opts[:harness])
   opts
 end
 
@@ -103,6 +107,7 @@ def convert_model(model, gateway, token)
     map = thinking_map(model['thinking'])
     out['thinkingLevelMap'] = map unless map.empty?
   end
+  out['contextWindow'] = expand(model['context'], gateway, token) if model.key?('context')
   %w[input inputLimits cost promptCache contextWindow maxTokens samplingParams
      samplingParamsByThinkingLevel headers].each do |key|
     out[key] = expand(model[key], gateway, token) if model.key?(key)
@@ -139,6 +144,80 @@ def convert_models(models, gateway, token)
   providers.each do |id, provider|
     out['providers'][id] = convert_provider(provider, gateway, token)
   end
+  out
+end
+
+def convert_omp(models, gateway, token)
+  out = expand(models, gateway, token)
+  providers = out['providers']
+  fail!('models.yml has no providers mapping') unless providers.is_a?(Hash)
+  out.delete('default')
+  providers.each do |_id, provider|
+    fail!('a provider entry is not a mapping') unless provider.is_a?(Hash)
+    provider.delete('transport')
+    next unless provider['models'].is_a?(Array)
+    provider['models'].each do |model|
+      fail!('a model entry is not a mapping') unless model.is_a?(Hash)
+      model.delete('context')
+      model.delete('transport')
+    end
+  end
+  out
+end
+
+def opencode_api_key(value, gateway, token)
+  text = expand(value, gateway, token)
+  return nil unless text.is_a?(String) && !text.empty?
+  name = text.sub(/\A\$/, '')
+  return '{file:/Library/Underground/engine-key}' if name == 'STRATA_API_KEY'
+  return name if name.start_with?('{env:', '{file:')
+  "{env:#{name}}"
+end
+
+def opencode_models(provider, gateway, token)
+  models = provider['models']
+  return {} unless models.is_a?(Array)
+  out = {}
+  models.each do |model|
+    fail!('a model entry is not a mapping') unless model.is_a?(Hash)
+    id = model['id']
+    fail!('a model entry has no id') unless id.is_a?(String) && !id.empty?
+    entry = { 'name' => (model['name'] || id).to_s }
+    context = expand(model['context'], gateway, token) if model.key?('context')
+    entry['limit'] = { 'context' => context } unless context.nil?
+    out[id] = entry
+  end
+  out
+end
+
+def convert_opencode(models, gateway, token, template)
+  providers = models['providers']
+  fail!('models.yml has no providers mapping') unless providers.is_a?(Hash)
+  out = template.is_a?(Hash) ? template : {}
+  converted = {}
+  providers.each do |id, provider|
+    fail!('a provider entry is not a mapping') unless provider.is_a?(Hash)
+    settings = {}
+    settings['baseURL'] = expand(provider['baseUrl'], gateway, token) if provider.key?('baseUrl')
+    key = opencode_api_key(provider['apiKey'], gateway, token) if provider.key?('apiKey')
+    settings['apiKey'] = key if key
+    converted[id] = {
+      'name' => id,
+      'package' => '@opencode/ai/providers/openai-compatible',
+      'settings' => settings,
+      'models' => opencode_models(provider, gateway, token)
+    }
+  end
+  out['providers'] = converted
+  out.delete('model')
+  default = models['default']
+  model = default if default.is_a?(String) && !default.empty?
+  if model.nil?
+    first_id, first = converted.first
+    first_model = first && first['models'].keys.first
+    model = "#{first_id}/#{first_model}" if first_id && first_model
+  end
+  out['model'] = model if model
   out
 end
 
@@ -190,34 +269,63 @@ def convert_settings(config, overlay)
   deep_merge(out, overlay)
 end
 
+def load_json(path)
+  value = JSON.parse(File.read(path))
+  fail!("#{path} is not a json object") unless value.is_a?(Hash)
+  value
+rescue JSON::ParserError => e
+  fail!("cannot read #{path}: #{e.message}")
+end
+
 opts = parse_args(ARGV.dup)
 root = opts[:root]
 gateway = opts[:gateway]
 token = opts[:token]
+harness = opts[:harness]
 models_path = File.join(root, 'models.yml')
 config_path = File.join(root, 'config.yml')
 overlay_path = File.join(root, 'pi-settings.json')
 
+if harness == 'omp'
+  preferred_config = File.join(root, 'harnesses/omp/config.yml')
+  if File.file?(preferred_config)
+    File.binwrite(config_path, File.binread(preferred_config))
+  end
+end
+
 if File.file?(models_path)
-  out = convert_models(load_yaml(models_path), gateway, token)
-  File.write(File.join(root, 'models.json'), JSON.pretty_generate(out) + "\n")
-  File.delete(models_path)
+  models = load_yaml(models_path)
+  case harness
+  when 'omp'
+    File.write(models_path, YAML.dump(convert_omp(models, gateway, token)))
+  when 'pi'
+    out = convert_models(models, gateway, token)
+    File.write(File.join(root, 'models.json'), JSON.pretty_generate(out) + "\n")
+    File.delete(models_path)
+  when 'opencode'
+    template_path = File.join(root, 'harnesses/opencode/opencode.jsonc')
+    template = File.file?(template_path) ? load_json(template_path) : {}
+    out = convert_opencode(models, gateway, token, template)
+    File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
+  end
 end
 
-settings = nil
-settings = convert_settings(load_yaml(config_path), {}) if File.file?(config_path)
-if File.file?(overlay_path)
-  overlay = JSON.parse(File.read(overlay_path))
-  fail!("#{overlay_path} is not a json object") unless overlay.is_a?(Hash)
-  settings = deep_merge(settings || {}, overlay)
-  File.delete(overlay_path)
-end
-if settings
-  File.write(File.join(root, 'settings.json'), JSON.pretty_generate(settings) + "\n")
-  File.delete(config_path) if File.file?(config_path)
-end
+if harness == 'pi'
+  settings = nil
+  settings = convert_settings(load_yaml(config_path), {}) if File.file?(config_path)
+  if File.file?(overlay_path)
+    overlay = JSON.parse(File.read(overlay_path))
+    fail!("#{overlay_path} is not a json object") unless overlay.is_a?(Hash)
+    settings = deep_merge(settings || {}, overlay)
+    File.delete(overlay_path)
+  end
+  if settings
+    File.write(File.join(root, 'settings.json'), JSON.pretty_generate(settings) + "\n")
+    File.delete(config_path) if File.file?(config_path)
+  end
 
-%w[RULES.md WATCHDOG.md].each do |name|
-  path = File.join(root, name)
-  File.delete(path) if File.file?(path)
+  %w[RULES.md WATCHDOG.md].each do |name|
+    path = File.join(root, name)
+    File.delete(path) if File.file?(path)
+  end
 end
