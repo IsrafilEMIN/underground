@@ -1,0 +1,11 @@
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -66,7 +66,7 @@
+ # The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
+ # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
+ start_harness() {
+-  if [[ $harness == agy || $harness == claude ]]; then
++  if [[ $harness == agy ]]; then
+     exec "$harness_bin" "$@"
+   fi
+   [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so $harness cannot show its warnings; the owner runs host/bin/ug-agent-setup"

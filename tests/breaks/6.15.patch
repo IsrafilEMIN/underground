@@ -1,0 +1,12 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -163,9 +163,6 @@
+       fi
+     done <"$omp_cfg_path/skill-repos"
+   fi
+-  if [[ -n $omp_cfg_path ]] && ! ug_target_present .claude; then
+-    paths+=("$omp_cfg_path") targets+=(.claude)
+-  fi
+   for (( n=0; n<${#paths[@]}; n++ )); do
+     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &
+     pids+=($!)

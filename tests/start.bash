@@ -253,3 +253,48 @@ t_5_8() {
   out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"/nonexistent/wf.py"}}}')
   assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs fails closed when run_workflow ScriptPath cannot be read'
 }
+
+claude_start_fixture() {
+  start_fixture
+  cat >"$st_root/code/claude-stub" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >'$UG_TMPDIR/claude.args'
+printf '%s' "\${UG_NOTICES-<unset>}" >'$UG_TMPDIR/claude.notices'
+printf '%s' "\${DISABLE_AUTOUPDATER-<unset>}" >'$UG_TMPDIR/claude.noupdate'
+EOF
+  chmod +x "$st_root/code/claude-stub"
+  ln -s "$st_root/code/claude-stub" "$st_root/code/bin/claude"
+  ln -s "$st_root/code/agent-start" "$st_root/code/session-bin/claude"
+  cat >"$st_root/code/bin/agent-check" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >'$UG_TMPDIR/check.args'
+printf 'claude check line\n'
+EOF
+  chmod +x "$st_root/code/bin/agent-check"
+  st_backup_age 3600
+}
+
+run_claude_start() {
+  rm -f "$UG_TMPDIR/claude.args" "$UG_TMPDIR/claude.notices" "$UG_TMPDIR/check.args"
+  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/claude" "$@") >"$UG_TMPDIR/claude.out" 2>&1 ||
+    fail "session-bin/claude exited non-zero: $(cat "$UG_TMPDIR/claude.out")"
+}
+
+t_5_9() {
+  claude_start_fixture
+  run_claude_start
+  assert_eq '' "$(cat "$UG_TMPDIR/claude.args")" 'agent-start runs claude without the omp extension flag'
+  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'agent-start exports UG_NOTICES for claude'
+  assert_eq 1 "$(cat "$UG_TMPDIR/claude.noupdate")" 'agent-env disables the claude auto-updater'
+  assert_eq "$st_root/code/requirements --harness claude" "$(cat "$UG_TMPDIR/check.args")" \
+    'agent-start scopes agent-check to claude'
+  [[ -d $st_home/.claude ]] || fail 'session-bin/claude creates ~/.claude'
+
+  run_claude_start --version
+  assert_eq '--version' "$(cat "$UG_TMPDIR/claude.args")" 'agent-start passes claude --version through untouched'
+  assert_eq '' "$(cat "$UG_TMPDIR/claude.notices")" 'claude passthrough subcommands skip startup notices'
+  assert_eq no "$([[ -e $UG_TMPDIR/check.args ]] && echo yes || echo no)" 'claude passthrough subcommands skip agent-check'
+
+  run_claude_start update
+  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'claude update is not passed through, so the startup path runs'
+}

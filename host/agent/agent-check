@@ -14,7 +14,7 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|pi|agy|all] [requirements-file]\n' >&2
+  printf 'usage: agent-check [--harness omp|pi|agy|claude|all] [requirements-file]\n' >&2
   exit 64
 }
 
@@ -26,7 +26,7 @@ while (($#)); do
     --harness)
       (($# >= 2)) || usage
       case $2 in
-        omp | pi | agy | all) harness=$2 ;;
+        omp | pi | agy | claude | all) harness=$2 ;;
         *) usage ;;
       esac
       shift 2
@@ -34,7 +34,7 @@ while (($#)); do
     --harness=*)
       val=${1#*=}
       case $val in
-        omp | pi | agy | all) harness=$val ;;
+        omp | pi | agy | claude | all) harness=$val ;;
         *) usage ;;
       esac
       shift

@@ -14,9 +14,10 @@ die() {
 invoked=${0##*/}
 case $invoked in
   agy) harness=agy ;;
+  claude) harness=claude ;;
   omp | agent-start) harness=omp ;;
   pi) harness=pi ;;
-  *) die "unknown session command $invoked; expected omp, pi or agy" ;;
+  *) die "unknown session command $invoked; expected omp, pi, agy or claude" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
@@ -54,10 +55,18 @@ if [[ $harness == pi ]]; then
   esac
 fi
 
+if [[ $harness == claude ]]; then
+  case ${1:-} in
+    auth | mcp | doctor | plugin | config | --help | -h | --version | -v)
+      exec "$harness_bin" "$@"
+      ;;
+  esac
+fi
+
 # The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
-  if [[ $harness == agy ]]; then
+  if [[ $harness == agy || $harness == claude ]]; then
     exec "$harness_bin" "$@"
   fi
   [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so $harness cannot show its warnings; the owner runs host/bin/ug-agent-setup"
@@ -335,6 +344,8 @@ agent_check_report() {
 
 if [[ $harness == agy ]]; then
   dirs=("$HOME/.gemini" "$HOME/.gemini/config" "$HOME/.gemini/config/plugins")
+elif [[ $harness == claude ]]; then
+  dirs=("$HOME/.claude")
 elif [[ $harness == pi ]]; then
   dirs=("$HOME/.pi" "$pi_agent")
 else
