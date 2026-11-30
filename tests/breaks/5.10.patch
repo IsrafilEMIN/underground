@@ -1,0 +1,11 @@
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -59,7 +59,7 @@
+   local market=$HOME/.agents/arkan/.claude-plugin/marketplace.json json
+   [[ -f $market && -x $code/bin/claude ]] || return 0
+   json=$("$harness_bin" plugin list --json 2>/dev/null) || return 0
+-  claude_plugin_listed <<<"$json" && return 0
++  :
+   "$harness_bin" plugin install arkan --marketplace "$HOME/.agents/arkan" --json -y -s user >/dev/null 2>&1 ||
+     add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in the agent Tern shell'
+ }

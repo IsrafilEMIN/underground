@@ -38,6 +38,32 @@ ensure_agy_plugin() {
   ln -sfn "$src" "$link"
 }
 
+claude_plugin_listed() {
+  /usr/bin/ruby -rjson -e '
+    found = false
+    walk = lambda do |value|
+      case value
+      when Array then value.each { |item| walk.call(item) }
+      when Hash
+        names = value.values_at("name", "id", "plugin").grep(String)
+        found = true if value["enabled"] != false && names.any? { |name| name == "arkan" || name.start_with?("arkan@") }
+        value.each_value { |item| walk.call(item) }
+      end
+    end
+    walk.call(JSON.parse(STDIN.read))
+    exit(found ? 0 : 1)
+  '
+}
+
+ensure_claude_plugin() {
+  local market=$HOME/.agents/arkan/.claude-plugin/marketplace.json json
+  [[ -f $market && -x $code/bin/claude ]] || return 0
+  json=$("$harness_bin" plugin list --json 2>/dev/null) || return 0
+  claude_plugin_listed <<<"$json" && return 0
+  "$harness_bin" plugin install arkan --marketplace "$HOME/.agents/arkan" --json -y -s user >/dev/null 2>&1 ||
+    add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in the agent Tern shell'
+}
+
 if [[ $harness == agy ]]; then
   ensure_agy_plugin
   case ${1:-} in
@@ -56,6 +82,7 @@ if [[ $harness == pi ]]; then
 fi
 
 if [[ $harness == claude ]]; then
+  ensure_claude_plugin
   case ${1:-} in
     auth | mcp | doctor | plugin | config | --help | -h | --version | -v)
       exec "$harness_bin" "$@"

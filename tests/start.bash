@@ -258,6 +258,16 @@ claude_start_fixture() {
   start_fixture
   cat >"$st_root/code/claude-stub" <<EOF
 #!/bin/bash
+if [[ \$1 == plugin && \$2 == list ]]; then
+  printf '%s\n' "\$*" >>'$UG_TMPDIR/claude.plugin-calls'
+  cat '$UG_TMPDIR/claude.plugins.json' 2>/dev/null || printf '[]\n'
+  exit 0
+fi
+if [[ \$1 == plugin && \$2 == install ]]; then
+  printf '%s\n' "\$*" >>'$UG_TMPDIR/claude.plugin-calls'
+  printf '%s\n' "\$*" >>'$UG_TMPDIR/claude.installs'
+  exit "\$(cat '$UG_TMPDIR/claude.install.rc' 2>/dev/null || echo 0)"
+fi
 printf '%s\n' "\$*" >'$UG_TMPDIR/claude.args'
 printf '%s' "\${UG_NOTICES-<unset>}" >'$UG_TMPDIR/claude.notices'
 printf '%s' "\${DISABLE_AUTOUPDATER-<unset>}" >'$UG_TMPDIR/claude.noupdate'
@@ -275,7 +285,8 @@ EOF
 }
 
 run_claude_start() {
-  rm -f "$UG_TMPDIR/claude.args" "$UG_TMPDIR/claude.notices" "$UG_TMPDIR/check.args"
+  rm -f "$UG_TMPDIR/claude.args" "$UG_TMPDIR/claude.notices" "$UG_TMPDIR/check.args" \
+    "$UG_TMPDIR/claude.installs" "$UG_TMPDIR/claude.plugin-calls"
   (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/claude" "$@") >"$UG_TMPDIR/claude.out" 2>&1 ||
     fail "session-bin/claude exited non-zero: $(cat "$UG_TMPDIR/claude.out")"
 }
@@ -297,4 +308,44 @@ t_5_9() {
 
   run_claude_start update
   assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'claude update is not passed through, so the startup path runs'
+}
+
+claude_plugin_fixture() {
+  claude_start_fixture
+  mkdir -p "$st_home/.agents/arkan/.claude-plugin" || fail 'cannot make the arkan marketplace'
+  printf '{"name":"arkan"}\n' >"$st_home/.agents/arkan/.claude-plugin/marketplace.json"
+  printf '[]\n' >"$UG_TMPDIR/claude.plugins.json"
+}
+
+t_5_10() {
+  local install
+  claude_plugin_fixture
+  install="plugin install arkan --marketplace $st_home/.agents/arkan --json -y -s user"
+  run_claude_start
+  assert_eq "$install" "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" \
+    'agent-start installs arkan from the agent marketplace'
+  assert_eq 'plugin list --json' "$(head -n 1 "$UG_TMPDIR/claude.plugin-calls" 2>/dev/null)" \
+    'agent-start reads the installed plugins from the claude json output'
+  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'a good arkan install adds no notice'
+
+  printf '[{"name":"arkan","marketplace":"arkan","enabled":true}]\n' >"$UG_TMPDIR/claude.plugins.json"
+  run_claude_start
+  assert_eq '' "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" 'an installed arkan plugin is not installed again'
+  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'an installed arkan plugin prints nothing'
+
+  printf '[{"name":"arkan","enabled":false}]\n' >"$UG_TMPDIR/claude.plugins.json"
+  run_claude_start
+  assert_eq "$install" "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" 'a disabled arkan plugin is installed again'
+
+  printf '[]\n' >"$UG_TMPDIR/claude.plugins.json"
+  printf '1\n' >"$UG_TMPDIR/claude.install.rc"
+  run_claude_start
+  assert_eq $'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in the agent Tern shell\nclaude check line' \
+    "$(cat "$UG_TMPDIR/claude.notices")" 'a failed arkan install becomes one notice and the session continues'
+  rm -f "$UG_TMPDIR/claude.install.rc"
+
+  rm -rf "$st_home/.agents/arkan"
+  run_claude_start
+  assert_eq no "$([[ -e $UG_TMPDIR/claude.plugin-calls ]] && echo yes || echo no)" \
+    'without ~/.agents/arkan/.claude-plugin/marketplace.json claude is not asked about plugins'
 }
