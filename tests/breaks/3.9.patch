@@ -1,0 +1,10 @@
+--- a/host/backup-paths
++++ b/host/backup-paths
+@@ -34,7 +34,6 @@
+ exclude .gemini/antigravity-cli/last_check.timestamp
+ exclude .claude/downloads
+ exclude .claude/statsig
+-exclude finances/.venv
+ exclude finances/reports
+ exclude models.db*
+ exclude node_modules
