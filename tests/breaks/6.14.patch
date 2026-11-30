@@ -1,0 +1,11 @@
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -164,7 +164,7 @@
+   %w[AGENTS.md RULES.md WATCHDOG.md].each do |name|
+     path = File.join(root, name)
+     next unless File.file?(path)
+-    sections << "## #{name}\n\n#{File.read(path).strip}\n"
++    sections << File.read(path).strip
+   end
+   File.write(File.join(root, 'CLAUDE.md'), sections.join("\n")) unless sections.empty?
+ end

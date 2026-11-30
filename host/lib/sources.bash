@@ -90,6 +90,20 @@ ug_sync_one() {
       ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
     rm -rf -- "$tmp"
     return "$rc"
+  elif [[ $target == .claude ]]; then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-claude.XXXXXX") || return 1
+    mkdir -p "$tmp/src" "$tmp/out" &&
+      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --harness claude &&
+      { [[ ! -f $tmp/src/CLAUDE.md ]] || cp "$tmp/src/CLAUDE.md" "$tmp/out/CLAUDE.md"; } &&
+      { [[ ! -f $tmp/src/settings.json ]] || cp "$tmp/src/settings.json" "$tmp/out/settings.json"; } &&
+      { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
+      { [[ ! -d $tmp/src/agents ]] || cp -R "$tmp/src/agents" "$tmp/out/agents"; } &&
+      { [[ ! -d $tmp/src/commands ]] || cp -R "$tmp/src/commands" "$tmp/out/commands"; } &&
+      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+    rm -rf -- "$tmp"
+    return "$rc"
   elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
     plugin_name=${target#.gemini/config/plugins/}
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-agy.XXXXXX") || return 1
@@ -148,6 +162,9 @@ ug_sync_sources() {
         paths+=("$repo") targets+=(".gemini/config/plugins/$name")
       fi
     done <"$omp_cfg_path/skill-repos"
+  fi
+  if [[ -n $omp_cfg_path ]] && ! ug_target_present .claude; then
+    paths+=("$omp_cfg_path") targets+=(.claude)
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &

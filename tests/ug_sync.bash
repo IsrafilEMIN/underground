@@ -301,7 +301,8 @@ EOF
   us_run
   assert_eq 0 "$us_rc" "explicit agy plugin target overrides auto-derivation ($us_err)"
   assert_contains 'explicit agy override' "$(cat "$out/rules/AGENTS.md")" 'explicit target wins over auto-derived .omp/agent'
-  assert_eq 2 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'explicit target is not synced twice'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'the explicit agy target is not synced twice, next to .omp/agent and the auto-added .claude'
 }
 
 t_6_9() {
@@ -476,4 +477,65 @@ JSON
   assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config gets the browse MCP server'
   assert_eq '~/.omp/agent/AGENTS.md' "$(jq -r '.instructions[0]' "$oc")" \
     'the template-only config loads the shared AGENTS.md'
+}
+
+t_6_14() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config out
+  mkdir -p "$cfg/skills/digest" "$cfg/agents" "$cfg/commands" "$cfg/rules" "$cfg/harnesses/claude" ||
+    fail 'cannot make the claude fixture'
+  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
+  printf 'reply in lowercase\n' >"$cfg/RULES.md"
+  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
+  printf 'folded rules\n' >"$cfg/rules/extra.md"
+  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
+  printf -- '---\nname: reviewer\ndescription: review\n---\n# Reviewer\n' >"$cfg/agents/reviewer.md"
+  printf '/review: review the change\n' >"$cfg/commands/review.md"
+  printf '{"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$cfg/harnesses/claude/settings.json"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the claude fixture'
+  printf '~/repos/agent-config .claude\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync formats the claude target ($us_err)"
+  out=$US_AGENT/.claude
+  assert_eq $'## AGENTS.md\n\n# shared rules\n- run tests\n\n## RULES.md\n\nreply in lowercase\n\n## WATCHDOG.md\n\n# Watchdog notes\nwatch comments' \
+    "$(cat "$out/CLAUDE.md")" 'CLAUDE.md folds AGENTS.md, RULES.md and WATCHDOG.md under their headings'
+  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$out/settings.json")" \
+    'the claude harness ships settings.json'
+  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are synced to claude'
+  assert_eq yes "$([[ -f $out/agents/reviewer.md ]] && echo yes || echo no)" 'agents are synced to claude'
+  assert_eq yes "$([[ -f $out/commands/review.md ]] && echo yes || echo no)" 'commands are synced to claude'
+  assert_eq no "$([[ -e $out/rules ]] && echo yes || echo no)" 'rules/ is folded into CLAUDE.md instead of copied'
+  assert_eq no "$([[ -e $out/harnesses ]] && echo yes || echo no)" 'the repository harness layout is not synced to claude'
+  assert_eq no "$([[ -e $out/models.yml || -e $out/models.json ]] && echo yes || echo no)" \
+    'claude gets no model catalog'
+  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the claude target'
+}
+
+t_6_15() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config claude
+  mkdir -p "$cfg" || fail 'cannot make the agent-config fixture'
+  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the agent-config fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync auto-derives the claude target ($us_err)"
+  claude=$US_AGENT/.claude
+  assert_eq yes "$([[ -f $claude/CLAUDE.md ]] && echo yes || echo no)" 'the .omp/agent source also fills .claude'
+  assert_contains 'run tests' "$(cat "$claude/CLAUDE.md")" 'the auto-derived .claude target folds AGENTS.md'
+  [[ $(cat "$claude/CLAUDE.md") != *'## WATCHDOG.md'* ]] || fail 'a missing WATCHDOG.md must not get a heading'
+  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'the omp config is unpacked once each for .omp/agent, the agy plugin and the auto-derived .claude'
+
+  rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
+  cat >"$US_SOURCES" <<'EOF'
+~/repos/agent-config .omp/agent
+~/repos/agent-config .claude
+EOF
+  us_run
+  assert_eq 0 "$us_rc" "an explicit claude target is accepted next to .omp/agent ($us_err)"
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
 }

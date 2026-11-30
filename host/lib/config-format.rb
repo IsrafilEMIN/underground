@@ -19,7 +19,7 @@ VALID_COMPAT = %w[
   imageInput sendImageOptInHeader
 ].freeze
 
-HARNESSES = %w[omp pi opencode].freeze
+HARNESSES = %w[omp pi opencode claude].freeze
 BROWSE_COMMAND = ['/Library/Underground/code/bin/browse', 'mcp'].freeze
 AGENTS_INSTRUCTION = '~/.omp/agent/AGENTS.md'.freeze
 
@@ -152,6 +152,25 @@ end
 
 def install_omp_harness(root)
   harness = File.join(root, 'harnesses/omp')
+  return unless File.directory?(harness)
+  Dir.children(harness).sort.each do |name|
+    next if name.start_with?('.')
+    FileUtils.cp_r(File.join(harness, name), root, remove_destination: true)
+  end
+end
+
+def write_claude_md(root)
+  sections = []
+  %w[AGENTS.md RULES.md WATCHDOG.md].each do |name|
+    path = File.join(root, name)
+    next unless File.file?(path)
+    sections << "## #{name}\n\n#{File.read(path).strip}\n"
+  end
+  File.write(File.join(root, 'CLAUDE.md'), sections.join("\n")) unless sections.empty?
+end
+
+def install_claude_harness(root)
+  harness = File.join(root, 'harnesses/claude')
   return unless File.directory?(harness)
   Dir.children(harness).sort.each do |name|
     next if name.start_with?('.')
@@ -332,6 +351,13 @@ elsif File.file?(models_path)
     File.write(File.join(root, 'models.json'), JSON.pretty_generate(out) + "\n")
     File.delete(models_path)
   end
+end
+
+if harness == 'claude'
+  write_claude_md(root)
+  FileUtils.rm_rf(File.join(root, 'rules'))
+  install_claude_harness(root)
+  FileUtils.rm_rf(File.join(root, 'harnesses'))
 end
 
 if harness == 'pi'

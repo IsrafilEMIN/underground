@@ -105,6 +105,9 @@ agy_team=$(ug_pin_checked "$src/VERSIONS" agy_team '^[A-Z0-9]{10}$' ug-agent-set
 opencode_pin=$(ug_pin_checked "$src/VERSIONS" opencode '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 opencode_sha=$(ug_pin_checked "$src/VERSIONS" opencode_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 opencode_release=$(ug_pin_checked "$src/VERSIONS" opencode_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
+claude_pin=$(ug_pin_checked "$src/VERSIONS" claude '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+claude_sha=$(ug_pin_checked "$src/VERSIONS" claude_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+claude_release=$(ug_pin_checked "$src/VERSIONS" claude_release '^https://downloads\.claude\.ai/claude-code-releases$' ug-agent-setup)
 browse_pin=$(ug_pin_checked "$src/VERSIONS" browse '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 browse_sha=$(ug_pin_checked "$src/VERSIONS" browse_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 browse_release=$(ug_pin_checked "$src/VERSIONS" browse_release '^https://anoma\.ly/release/browse$' ug-agent-setup)
@@ -296,6 +299,25 @@ for old in "$root"/opencode/*; do
 done
 ug_say ok "opencode" "$opencode_pin installed, old versions removed"
 
+claude_dir=$root/claude/$claude_pin
+claude_bin=$claude_dir/claude
+claude_dl=$root/claude/claude-$claude_pin
+install -d -m 755 -o root -g wheel "$root/claude" "$claude_dir"
+ug_fetch_pinned "$claude_release/$claude_pin/darwin-arm64/claude" "$claude_sha" "$claude_dl" ug-agent-setup || exit 1
+if [[ ! -x $claude_bin || $("$claude_bin" --version 2>/dev/null) != "$claude_pin (Claude Code)" ]]; then
+  claude_tmp=$(mktemp "$claude_dir/.claude.XXXXXX")
+  cleanup+=("$claude_tmp")
+  cp "$claude_dl" "$claude_tmp" || ug_die ug-agent-setup "cannot copy $claude_dl; nothing changed"
+  chown root:wheel "$claude_tmp"
+  chmod 555 "$claude_tmp"
+  mv -f "$claude_tmp" "$claude_bin"
+fi
+ug_ensure_owner_mode "$claude_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $claude_bin root:wheel 0555; the agent could change it"
+for old in "$root"/claude/*; do
+  [[ $old == "$claude_dir" || $old == "$claude_dl" ]] || rm -rf "$old"
+done
+ug_say ok "claude" "$claude_pin installed, old versions removed"
+
 browse_dir=$root/browse/$browse_pin
 browse_bin=$browse_dir/browse
 browse_tgz=$root/browse/browse-$browse_pin.tgz
@@ -396,11 +418,13 @@ ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
 ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$opencode_bin" "$code.new/bin/opencode"
+ln -s "$claude_bin" "$code.new/bin/claude"
 ln -s "$browse_bin" "$code.new/bin/browse"
 ln -s "$tern_bin" "$code.new/bin/tern"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/pi"
 ln -s "$code/agent-start" "$code.new/session-bin/agy"
+ln -s "$code/agent-start" "$code.new/session-bin/claude"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$code.new/bin/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.mjs" "$code.new/bin/"
@@ -517,7 +541,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | opencode | browse | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
+    omp | node | pi | agy | opencode | claude | browse | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -535,6 +559,11 @@ opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/
 [[ $opencode_ver == "opencode v$opencode_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/opencode answered [${opencode_ver:-nothing}], not opencode v$opencode_pin; the agent cannot start opencode"
 ug_say ok "opencode" "opencode v$opencode_pin answers --version"
+
+claude_ver=$( (cd / && ug_as "$agent_user" "$code/bin/claude" --version) 2>/dev/null ) || claude_ver=""
+[[ $claude_ver == "$claude_pin (Claude Code)" ]] ||
+  ug_die ug-agent-setup "$code/bin/claude answered [${claude_ver:-nothing}], not $claude_pin (Claude Code); the agent cannot start claude"
+ug_say ok "claude" "$claude_pin (Claude Code) answers --version"
 
 browse_ver=$( (cd / && ug_as "$agent_user" "$code/bin/browse" --version) 2>/dev/null ) || browse_ver=""
 [[ $browse_ver == "$browse_pin" ]] ||
