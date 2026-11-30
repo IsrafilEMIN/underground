@@ -105,6 +105,9 @@ agy_team=$(ug_pin_checked "$src/VERSIONS" agy_team '^[A-Z0-9]{10}$' ug-agent-set
 opencode_pin=$(ug_pin_checked "$src/VERSIONS" opencode '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 opencode_sha=$(ug_pin_checked "$src/VERSIONS" opencode_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 opencode_release=$(ug_pin_checked "$src/VERSIONS" opencode_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
+browse_pin=$(ug_pin_checked "$src/VERSIONS" browse '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+browse_sha=$(ug_pin_checked "$src/VERSIONS" browse_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+browse_release=$(ug_pin_checked "$src/VERSIONS" browse_release '^https://anoma\.ly/release/browse$' ug-agent-setup)
 
 cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
@@ -293,6 +296,25 @@ for old in "$root"/opencode/*; do
 done
 ug_say ok "opencode" "$opencode_pin installed, old versions removed"
 
+browse_dir=$root/browse/$browse_pin
+browse_bin=$browse_dir/browse
+browse_tgz=$root/browse/browse-$browse_pin.tgz
+install -d -m 755 -o root -g wheel "$root/browse" "$browse_dir"
+ug_fetch_pinned "$browse_release/files/$browse_sha/opencode-browse-darwin-arm64-$browse_pin.tgz" "$browse_sha" "$browse_tgz" ug-agent-setup || exit 1
+if [[ ! -x $browse_bin || $("$browse_bin" --version 2>/dev/null) != "$browse_pin" ]]; then
+  browse_tmp=$(mktemp "$browse_dir/.browse.XXXXXX")
+  cleanup+=("$browse_tmp")
+  tar -xzf "$browse_tgz" -O package/bin/browse >"$browse_tmp" || ug_die ug-agent-setup "cannot extract package/bin/browse from $browse_tgz; nothing changed"
+  chown root:wheel "$browse_tmp"
+  chmod 555 "$browse_tmp"
+  mv -f "$browse_tmp" "$browse_bin"
+fi
+ug_ensure_owner_mode "$browse_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $browse_bin root:wheel 0555; the agent could change it"
+for old in "$root"/browse/*; do
+  [[ $old == "$browse_dir" || $old == "$browse_tgz" ]] || rm -rf "$old"
+done
+ug_say ok "browse" "$browse_pin installed, old versions removed"
+
 rendered_dir=$(mktemp -d)
 cleanup+=("$rendered_dir")
 
@@ -374,6 +396,7 @@ ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
 ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$opencode_bin" "$code.new/bin/opencode"
+ln -s "$browse_bin" "$code.new/bin/browse"
 ln -s "$tern_bin" "$code.new/bin/tern"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/pi"
@@ -494,7 +517,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | opencode | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
+    omp | node | pi | agy | opencode | browse | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -512,6 +535,20 @@ opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/
 [[ $opencode_ver == "opencode v$opencode_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/opencode answered [${opencode_ver:-nothing}], not opencode v$opencode_pin; the agent cannot start opencode"
 ug_say ok "opencode" "opencode v$opencode_pin answers --version"
+
+browse_ver=$( (cd / && ug_as "$agent_user" "$code/bin/browse" --version) 2>/dev/null ) || browse_ver=""
+[[ $browse_ver == "$browse_pin" ]] ||
+  ug_die ug-agent-setup "$code/bin/browse answered [${browse_ver:-nothing}], not $browse_pin; the agent cannot start browse"
+ug_say ok "browse" "$browse_pin answers --version"
+
+browse_status=$( (cd / && ug_as "$agent_user" "$code/bin/browse" status --json) 2>/dev/null ) || browse_status=""
+if [[ -z $browse_status ]]; then
+  ug_say warn "browse" "$code/bin/browse status did not answer; run it in the agent Tern shell"
+elif /usr/bin/jq -e '.extension.connected == true' >/dev/null 2>&1 <<<"$browse_status"; then
+  ug_say ok "browse" "the extension is connected"
+else
+  ug_say warn "browse" "the extension is not connected; in the agent Tern shell run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
+fi
 
 opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
 if [[ $opencode_url != http://* ]]; then

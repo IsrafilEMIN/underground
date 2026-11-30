@@ -1,0 +1,11 @@
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -242,7 +242,7 @@
+     model = "#{first_id}/#{first_model}" if first_id && first_model
+   end
+   out['model'] = model if model
+-  add_opencode_defaults(out)
++  out
+ end
+ 
+ def model_ref(value, roles, seen)

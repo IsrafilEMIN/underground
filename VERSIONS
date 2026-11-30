@@ -24,3 +24,6 @@ agy_team=EQHXZ8M8AV
 opencode=2.4.2
 opencode_sha256=d5a8c9fb4b121ebd531d9369d7ba6ce8af91c9d4d51d6685dbb4e0c7224fa5f3
 opencode_release=https://github.com/anomalyco/opencode/releases/download
+browse=0.1.5
+browse_sha256=d63b30d9b89d05070a3310d2d80435e06ab9cc35216b801acc68f969e14202bf
+browse_release=https://anoma.ly/release/browse

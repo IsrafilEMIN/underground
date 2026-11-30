@@ -1,0 +1,11 @@
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -318,7 +318,7 @@
+   out = if File.file?(models_path)
+           convert_opencode(load_yaml(models_path), gateway, token, template)
+         else
+-          add_opencode_defaults(template)
++          template
+         end
+   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
+ elsif File.file?(models_path)
