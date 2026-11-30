@@ -199,3 +199,19 @@ t_3_8() {
   assert_eq 1 "$bt_rc" 'a symlink in a backup include path fails'
   assert_contains 'refused symlink' "$bt_err" 'stderr explains the symlink refusal'
 }
+
+t_3_9() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  bt_put finances/books/main.beancount
+  bt_put finances/raw/2026/receipt.jpg
+  bt_put finances/.git/HEAD
+  bt_put finances/.git/objects/pack/pack-1.pack
+  bt_put finances/.venv/bin/python
+  bt_put finances/.venv/lib/site.py
+  bt_put finances/reports/balance.html
+  bt_run
+  assert_eq 0 "$bt_rc" "the run with finances succeeds: $bt_err"
+  assert_eq './.omp/agent/ ./.omp/agent/config.yml ./finances/ ./finances/.git/ ./finances/.git/HEAD ./finances/.git/objects/ ./finances/.git/objects/pack/ ./finances/.git/objects/pack/pack-1.pack ./finances/books/ ./finances/books/main.beancount ./finances/raw/ ./finances/raw/2026/ ./finances/raw/2026/receipt.jpg ./scratch/' \
+    "$(bt_members)" 'the archive includes finances with its .git and without .venv and reports'
+}
