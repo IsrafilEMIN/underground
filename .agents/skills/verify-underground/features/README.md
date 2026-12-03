@@ -13,7 +13,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Driving conventions
 
 - Start every recipe from a fresh `ugv up` unless its preconditions say otherwise. Faults and seeded files stay until `down`.
-- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in the agent's Tern shell and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp`, `code/session-bin/pi` and `code/session-bin/agy` are the session starts); observations through `$U look "$RUN" <label> -- <cmd>`.
+- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in a herdr-core terminal and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp`, `code/session-bin/pi` and `code/session-bin/agy` are the session starts); observations through `$U look "$RUN" <label> -- <cmd>`.
 - Give every step a `--label` that names the sub-feature ID, so the evidence dir reads as the proof.
 - Treat commands as literal. Quoted strings and flags are exact.
 - Seed state with plain writes under `$B`; make the write a `look` step when the seeded value is part of the proof.
@@ -40,7 +40,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Start an agent session](./session-start.md) covers `omp`, `pi` and `agy` in the agent's Tern shell: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
+- [Start an agent session](./session-start.md) covers `omp`, `pi` and `agy` in a herdr-core terminal: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
 - [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes), including the pi formatter for `.pi/agent` targets and the agy plugin formatter.
 - [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents, retries, check failure, and the `backup/last` and `root/status/backup-last` records.
 - [Nightly dream](./dream.md) covers `agent-dream`: skip, success report from omp, pi and agy sessions, failures, and the lock.
@@ -49,5 +49,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Not drivable in the stand-in
 
 - `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`).
-- The Tern daemon (`com.underground.agent-tern`, `code/agent-tern`), Tern's key login and `tern remote trust`; `ugv up` renders `code/agent-tern` but never runs it.
+- The herdr-core daemon (`com.underground.agent-herdr`, `code/agent-herdr`) and its key login over ssh; `ugv up` renders `code/agent-herdr` but never runs it.
 - The LaunchAgents (`com.underground.backup`, `com.underground.sources`) and their schedules; drive `host/bin/ug-backup` and `host/bin/ug-sync` by hand instead.

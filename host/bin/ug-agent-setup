@@ -81,7 +81,6 @@ code=$root/code
 data=$owner_home/$(ug_fact owner_data)
 agent_user=$(ug_fact agent_user)
 agent_home=$(ug_fact agent_home)
-tern_port=$(ug_fact agent_tern_port)
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -95,8 +94,9 @@ pi_release=$(ug_pin_checked "$src/VERSIONS" pi_release '^https://pi\.dev/api/ins
 gh_pin=$(ug_pin_checked "$src/VERSIONS" gh '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 gh_zip_sha=$(ug_pin_checked "$src/VERSIONS" gh_zip_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
-tern_app=$(ug_pin_checked "$src/VERSIONS" tern_app '^/Applications/[A-Za-z0-9 ._-]+\.app$' ug-agent-setup)
-tern_team=$(ug_pin_checked "$src/VERSIONS" tern_team '^[A-Z0-9]{10}$' ug-agent-setup)
+herdr_core_pin=$(ug_pin_checked "$src/VERSIONS" herdr_core '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+herdr_core_sha=$(ug_pin_checked "$src/VERSIONS" herdr_core_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+herdr_core_release=$(ug_pin_checked "$src/VERSIONS" herdr_core_release '^https://releases\.herdr\.dev/core$' ug-agent-setup)
 agy_pin=$(ug_pin_checked "$src/VERSIONS" agy '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 agy_build=$(ug_pin_checked "$src/VERSIONS" agy_build '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 agy_tgz_sha=$(ug_pin_checked "$src/VERSIONS" agy_tgz_sha512 '^[0-9a-f]{128}$' ug-agent-setup)
@@ -229,34 +229,24 @@ for old in "$root"/gh/*; do
 done
 ug_say ok "gh" "$gh_pin installed, old versions removed"
 
-[[ -d $tern_app ]] || ug_die ug-agent-setup "no $tern_app; install Tern.app into /Applications, then run host/bin/ug-setup"
-tern_req="anchor apple generic and certificate leaf[subject.OU] = \"$tern_team\""
-codesign --verify --strict -R="$tern_req" "$tern_app" 2>/dev/null ||
-  ug_die ug-agent-setup "$tern_app does not carry a valid signature of team $tern_team; install Tern.app again, then run host/bin/ug-setup"
-tern_ver=$( (cd / && ug_as "$agent_user" "$tern_app/Contents/MacOS/tern" --version) 2>/dev/null) || tern_ver=""
-tern_ver=$(sed -n 's/^tern \([0-9A-Za-z.+-]*\) (\([0-9a-f]*\))$/\1-\2/p' <<<"$tern_ver")
-[[ $tern_ver =~ ^[0-9A-Za-z.+-]+$ ]] || ug_die ug-agent-setup "$tern_app/Contents/MacOS/tern --version does not print tern <version> (<commit>)"
-# A lone copy of the tern binary fails codesign and macOS kills it, so the whole signed bundle is copied.
-tern_dir=$root/tern/$tern_ver
-tern_bundle=$tern_dir/Tern.app
-tern_bin=$tern_bundle/Contents/MacOS/tern
-install -d -m 755 -o root -g wheel "$root/tern"
-if ! codesign --verify --strict -R="$tern_req" "$tern_bundle" 2>/dev/null; then
-  rm -rf "$tern_dir"
-  install -d -m 755 -o root -g wheel "$tern_dir"
-  tern_tmp=$(mktemp -d "$tern_dir/.Tern.XXXXXX")
-  cleanup+=("$tern_tmp")
-  ditto "$tern_app" "$tern_tmp/Tern.app"
-  chown -R root:wheel "$tern_tmp/Tern.app"
-  chmod -R a-w "$tern_tmp/Tern.app"
-  codesign --verify --strict -R="$tern_req" "$tern_tmp/Tern.app" 2>/dev/null ||
-    ug_die ug-agent-setup "the copy of $tern_app in $tern_tmp fails its signature check; nothing changed"
-  mv "$tern_tmp/Tern.app" "$tern_bundle"
+herdr_core_dir=$root/herdr-core/$herdr_core_pin
+herdr_core_bin=$herdr_core_dir/herdr-core
+herdr_core_tgz=$root/herdr-core/herdr-core-$herdr_core_pin-macos-aarch64.tar.gz
+install -d -m 755 -o root -g wheel "$root/herdr-core" "$herdr_core_dir"
+ug_fetch_pinned "$herdr_core_release/$herdr_core_pin/herdr-core-macos-aarch64.tar.gz" "$herdr_core_sha" "$herdr_core_tgz" ug-agent-setup || exit 1
+if [[ ! -x $herdr_core_bin || $("$herdr_core_bin" --version 2>/dev/null) != "hc $herdr_core_pin" ]]; then
+  herdr_core_tmp=$(mktemp "$herdr_core_dir/.herdr-core.XXXXXX")
+  cleanup+=("$herdr_core_tmp")
+  tar -xzf "$herdr_core_tgz" -O herdr-core >"$herdr_core_tmp" || ug_die ug-agent-setup "cannot extract herdr-core from $herdr_core_tgz; nothing changed"
+  chown root:wheel "$herdr_core_tmp"
+  chmod 555 "$herdr_core_tmp"
+  mv -f "$herdr_core_tmp" "$herdr_core_bin"
 fi
-for old in "$root"/tern/*; do
-  [[ $old == "$tern_dir" ]] || rm -rf "$old"
+ug_ensure_owner_mode "$herdr_core_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $herdr_core_bin root:wheel 0555; the agent could change it"
+for old in "$root"/herdr-core/*; do
+  [[ $old == "$herdr_core_dir" || $old == "$herdr_core_tgz" ]] || rm -rf "$old"
 done
-ug_say ok "tern" "$tern_ver copied from $tern_app, old versions removed"
+ug_say ok "herdr-core" "$herdr_core_pin installed, old versions removed"
 
 agy_dir=$root/agy/$agy_pin
 agy_bin=$agy_dir/agy
@@ -369,23 +359,38 @@ if [[ ! -f $gh_app_dir/github-app.json || ! -f $gh_app_dir/github-app.pem ]]; th
   ug_say warn "github app" "no key yet; put the app key in $data/github-app.pem and {\"client_id\":\"<id>\",\"installation_id\":<n>} in $data/github-app.json, then run host/bin/ug-setup"
 fi
 
-tern_state=$root/tern-remote
-install -d -m 700 -o "$agent_user" -g staff "$tern_state"
-ug_ensure_owner_mode "$tern_state" "$agent_user:staff" 0700 ||
-  ug_die ug-agent-setup "cannot make $tern_state $agent_user mode 0700"
 install -d -m 755 -o "$owner" -g staff "$root/status"
 ug_ensure_owner_mode "$root/status" "$owner:staff" 0755 ||
   ug_die ug-agent-setup "cannot make $root/status $owner mode 0755"
 
 deny=/etc/ssh/sshd_config.d/010-underground-deny-ugagent.conf
-deny_dir=$(mktemp -d)
-cleanup+=("$deny_dir")
-printf 'DenyUsers %s\n' "$agent_user" >"$deny_dir/deny"
-install -m 444 -o root -g wheel "$deny_dir/deny" "$deny"
-ssh-keygen -q -t ed25519 -N '' -f "$deny_dir/host_key"
-ug_sshd_denies_agent /etc/ssh/sshd_config "$deny_dir/host_key" ||
-  ug_die ug-agent-setup "system sshd does not deny $agent_user despite $deny; keep Remote Login off"
-ug_say ok "system sshd" "denies $agent_user"
+had_deny=0
+[[ ! -f $deny ]] || had_deny=1
+rm -f "$deny"
+keys_conf=/etc/ssh/sshd_config.d/020-underground-agent-keys.conf
+keys_dir=$(mktemp -d)
+cleanup+=("$keys_dir")
+printf 'Match User %s\n    AuthorizedKeysFile %s\n    SetEnv ZDOTDIR=%s\nMatch all\n' "$agent_user" "$code/authorized_keys/$agent_user" "$code/zsh" >"$keys_dir/agent-keys"
+keys_changed=0
+cmp -s "$keys_dir/agent-keys" "$keys_conf" || keys_changed=1
+install -m 444 -o root -g wheel "$keys_dir/agent-keys" "$keys_conf"
+ssh-keygen -q -t ed25519 -N '' -f "$keys_dir/host_key"
+ug_sshd_allows_agent /etc/ssh/sshd_config "$keys_dir/host_key" "$code/authorized_keys/$agent_user" "$code/zsh" ||
+  ug_die ug-agent-setup "system sshd does not accept the keys in $code/authorized_keys/$agent_user for $agent_user; fix $keys_conf"
+ug_say ok "system sshd" "accepts $agent_user with the keys in $code/authorized_keys/$agent_user"
+case $(/usr/sbin/systemsetup -getremotelogin 2>/dev/null) in
+  *On)
+    ug_say ok "remote login" "on"
+    ((!had_deny && !keys_changed)) ||
+      ug_say warn "system sshd" "the sshd drop-in changed; turn Remote Login off and on, or restart the mac, so a running sshd reads it"
+    ;;
+  *Off*)
+    ug_say warn "remote login" "Remote Login is off, so herdr-core clients cannot reach $agent_user over ssh; turn it on in System Settings > General > Sharing > Remote Login, then run host/bin/ug-setup again"
+    ;;
+  *)
+    ug_say warn "remote login" "cannot read the Remote Login state; check System Settings > General > Sharing > Remote Login so herdr-core clients can reach $agent_user over ssh"
+    ;;
+esac
 
 [[ -d $data ]] || ug_die ug-agent-setup "$data is missing; run host/bin/ug-setup first"
 
@@ -402,7 +407,7 @@ ug_step "agent code"
 for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
-render "host/agent/agent-tern" -e "s|@TERN@|$tern_bin|g"
+render "host/agent/agent-herdr" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
 render "host/agent/zsh/zshenv"
 render "host/agent/zsh/zshrc"
 render "host/agent/gh-app-token"
@@ -420,7 +425,8 @@ ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$opencode_bin" "$code.new/bin/opencode"
 ln -s "$claude_bin" "$code.new/bin/claude"
 ln -s "$browse_bin" "$code.new/bin/browse"
-ln -s "$tern_bin" "$code.new/bin/tern"
+ln -s "$herdr_core_bin" "$code.new/bin/herdr-core"
+ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/pi"
 ln -s "$code/agent-start" "$code.new/session-bin/agy"
@@ -437,27 +443,31 @@ install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"
 install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf"
 install -m 555 -o root -g wheel "$rendered_dir/agent-pf-load" "$code.new/pf-load"
-install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-opencode" "$rendered_dir/agent-tern" "$code.new/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-opencode" "$rendered_dir/agent-herdr" "$code.new/"
 install -m 444 -o root -g wheel "$rendered_dir/zshenv" "$code.new/zsh/.zshenv"
 install -m 444 -o root -g wheel "$src/host/agent/zsh/zprofile" "$code.new/zsh/.zprofile"
 install -m 444 -o root -g wheel "$rendered_dir/zshrc" "$code.new/zsh/.zshrc"
-tern_keys=$code.new/authorized_keys/$agent_user
-: >"$tern_keys"
-for pub in "$owner_home"/.ssh/id_*.pub "$src/host/tern-keys"; do
+agent_keys=$code.new/authorized_keys/$agent_user
+: >"$agent_keys"
+for pub in "$owner_home"/.ssh/id_*.pub "$src/host/agent-keys"; do
   [[ -f $pub && ! -L $pub ]] || continue
-  awk '$1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$pub" >>"$tern_keys"
+  awk '$1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$pub" >>"$agent_keys"
 done
 chown -hR root:wheel "$code.new"
-chmod 444 "$tern_keys"
-tern_key_count=$(wc -l <"$tern_keys" | tr -d ' ')
+chmod 444 "$agent_keys"
+agent_key_count=$(wc -l <"$agent_keys" | tr -d ' ')
 [[ ! -e $code ]] || mv "$code" "$code.old"
 mv "$code.new" "$code"
 rm -rf "$code.old"
+install -d -m 755 -o "$agent_user" -g staff "$agent_home/.local/bin"
+ln -sfn "$code/bin/herdr-core" "$agent_home/.local/bin/herdr-core"
+ln -sfn "$code/bin/hc" "$agent_home/.local/bin/hc"
+[[ ! -L $agent_home/.local/bin/herdr || $(readlink "$agent_home/.local/bin/herdr") != "$code/bin/herdr" ]] || rm -f "$agent_home/.local/bin/herdr"
 ug_say ok "agent code" "rebuilt in $code"
-if [[ $tern_key_count -eq 0 ]]; then
-  ug_say warn "tern keys" "no ed25519, ecdsa or rsa key in $owner_home/.ssh/id_*.pub, so Tern cannot log in as $agent_user; run: ssh-keygen -t ed25519, then host/bin/ug-setup"
+if [[ $agent_key_count -eq 0 ]]; then
+  ug_say warn "agent keys" "no ed25519, ecdsa or rsa key in $owner_home/.ssh/id_*.pub, so herdr-core clients cannot log in as $agent_user; run: ssh-keygen -t ed25519, then host/bin/ug-setup"
 else
-  ug_say ok "tern keys" "$tern_key_count keys from $owner_home/.ssh and host/tern-keys in $code/authorized_keys/$agent_user"
+  ug_say ok "agent keys" "$agent_key_count keys from $owner_home/.ssh and host/agent-keys in $code/authorized_keys/$agent_user"
 fi
 
 sudoers_tmp=$(mktemp) || ug_die ug-agent-setup "cannot make a temp file for the sudoers rules"
@@ -480,13 +490,27 @@ else
   ug_say warn "app repos" "cannot list them (no app key, or GitHub does not answer); kept $app_repos"
 fi
 
+ug_step "herdr-core"
+herdr_core_ver=$( (cd / && ug_as "$agent_user" "$code/bin/herdr-core" --version) 2>/dev/null ) || herdr_core_ver=""
+[[ $herdr_core_ver == "hc $herdr_core_pin" ]] ||
+  ug_die ug-agent-setup "$code/bin/herdr-core answered [${herdr_core_ver:-nothing}], not hc $herdr_core_pin; the agent cannot run herdr-core"
+[[ $(readlink "$agent_home/.local/bin/herdr-core") == "$code/bin/herdr-core" ]] ||
+  ug_die ug-agent-setup "$agent_home/.local/bin/herdr-core does not point at $code/bin/herdr-core; remote clients cannot find herdr-core on PATH"
+ug_say ok "herdr-core" "hc $herdr_core_pin answers --version; $agent_home/.local/bin/herdr-core finds it"
+"$code/pf-load" || ug_die ug-agent-setup "$code/pf-load failed, so ssh is not closed to the tailnet"
+if pfctl -a com.apple/underground -sr 2>/dev/null | grep -qx 'block return in quick proto tcp from any to any port = 22'; then
+  ug_say ok "pf" "ssh on port 22 is open to loopback and the tailnet only"
+else
+  ug_say warn "pf" "cannot read the block rule for port 22; check sudo pfctl -a com.apple/underground -sr"
+fi
+
 ug_step "daemons"
 
 # shellcheck disable=SC2154
 start_services() {
   local label name scope user template health log watch rendered out file want key logline kind
   while IFS='|' read -r label name scope user template health log watch; do
-    render "$template" -e "s|@OMP@|$omp_bin|g"
+    render "$template" -e "s|@OMP@|$omp_bin|g" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
     rendered=$rendered_dir/${template##*/}
     want=$(ug_service_login "$user") || ug_die ug-agent-setup "service table gives $label user $user, not root or a key of host/facts"
     for key in StandardOutPath StandardErrorPath; do
@@ -524,24 +548,11 @@ ug_say ok "walls" "$agent_user cannot read your home"
 retire_daemons
 start_services
 
-ug_step "tern host"
-tern_key=$( (cd / && ug_as "$agent_user" "$code/bin/tern" remote host-key --state-dir "$tern_state") 2>&1) ||
-  ug_die ug-agent-setup "tern remote host-key failed: ${tern_key//$'\n'/; }"
-tern_fp=$(sed -n 's/.*"fingerprint":"\(SHA256:[A-Za-z0-9+/=]*\)".*/\1/p' <<<"$tern_key")
-[[ -n $tern_fp ]] || ug_die ug-agent-setup "tern remote host-key printed no fingerprint: ${tern_key//$'\n'/; }"
-tern_host_tmp=$(mktemp "$data/.tern-host.XXXXXX") || ug_die ug-agent-setup "cannot make a temp file for $data/tern-host"
-cleanup+=("$tern_host_tmp")
-printf '127.0.0.1:%s %s\n' "$tern_port" "$tern_fp" >"$tern_host_tmp"
-chown "$owner:staff" "$tern_host_tmp"
-chmod 600 "$tern_host_tmp"
-mv -f "$tern_host_tmp" "$data/tern-host"
-ug_say ok "tern host" "127.0.0.1:$tern_port $tern_fp in $data/tern-host"
-
 ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | opencode | claude | browse | gh | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
+    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
@@ -572,11 +583,11 @@ ug_say ok "browse" "$browse_pin answers --version"
 
 browse_status=$( (cd / && ug_as "$agent_user" "$code/bin/browse" status --json) 2>/dev/null ) || browse_status=""
 if [[ -z $browse_status ]]; then
-  ug_say warn "browse" "$code/bin/browse status did not answer; run it in the agent Tern shell"
+  ug_say warn "browse" "$code/bin/browse status did not answer; run it in a herdr-core terminal"
 elif /usr/bin/jq -e '.extension.connected == true' >/dev/null 2>&1 <<<"$browse_status"; then
   ug_say ok "browse" "the extension is connected"
 else
-  ug_say warn "browse" "the extension is not connected; in the agent Tern shell run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
+  ug_say warn "browse" "the extension is not connected; in a herdr-core terminal run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
 fi
 
 opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""

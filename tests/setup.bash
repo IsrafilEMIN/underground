@@ -16,6 +16,9 @@ setup_pins() {
   su_browse=$(sed -n 's/^browse=//p' "$file")
   su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
   su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
+  su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
+  su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
+  su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
 }
 
 t_12_1() {
@@ -38,6 +41,10 @@ t_12_1() {
   [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
   [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
     fail "VERSIONS has no browse release: [$su_browse_release]"
+  [[ $su_herdr_core =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no herdr-core pin: [$su_herdr_core]"
+  [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
+  [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
+    fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
 
   ug_mktemp_dir
   dir=$UG_TMPDIR/root
@@ -58,4 +65,23 @@ EOF
   assert_contains 'skip=1' "$su_out" 'the launcher skips the pi.dev version check'
   assert_contains 'self=/usr/bin/false' "$su_out" 'the launcher blocks pi self-update'
   assert_contains 'args=--version' "$su_out" 'the launcher passes arguments through'
+}
+
+t_12_2() {
+  local out
+  ug_mktemp_dir
+  out=$UG_TMPDIR/agent-herdr
+  render "$UG_REPO_ROOT/host/agent/agent-herdr" "$out" \
+    ROOT=/Library/Underground AGENT_HOME=/Users/ugagent HERDR_CORE=/Library/Underground/herdr-core/0.1.23/herdr-core
+  assert_contains 'exec "/Library/Underground/herdr-core/0.1.23/herdr-core" serve' "$(cat "$out")" \
+    'agent-herdr runs the pinned herdr-core server'
+  assert_contains 'export HC_LAUNCHD_DIRECT=$PPID' "$(cat "$out")" \
+    'agent-herdr keeps the launchd job as the core parent'
+  assert_contains 'export SHELL=/bin/zsh ZDOTDIR=$code/zsh' "$(cat "$out")" \
+    'agent-herdr gives herdr-core terminals the agent zsh files'
+  assert_eq 'com.underground.agent-herdr' \
+    "$(sed -n 's/^\(com\.underground\.agent-herdr\)|.*/\1/p' "$UG_REPO_ROOT/host/services")" \
+    'host/services declares the herdr-core service'
+  assert_eq 0 "$(grep -c '^com\.underground\.agent-tern|' "$UG_REPO_ROOT/host/services")" \
+    'host/services no longer declares the Tern service'
 }

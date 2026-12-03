@@ -340,7 +340,7 @@ t_5_10() {
   printf '[]\n' >"$UG_TMPDIR/claude.plugins.json"
   printf '1\n' >"$UG_TMPDIR/claude.install.rc"
   run_claude_start
-  assert_eq $'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in the agent Tern shell\nclaude check line' \
+  assert_eq $'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane\nclaude check line' \
     "$(cat "$UG_TMPDIR/claude.notices")" 'a failed arkan install becomes one notice and the session continues'
   rm -f "$UG_TMPDIR/claude.install.rc"
 

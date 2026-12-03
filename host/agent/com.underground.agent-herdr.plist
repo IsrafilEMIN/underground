@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.underground.agent-tern</string>
+  <string>com.underground.agent-herdr</string>
   <key>UserName</key>
   <string>@AGENT_USER@</string>
   <key>GroupName</key>
@@ -11,7 +11,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>@ROOT@/code/agent-tern</string>
+    <string>@ROOT@/code/agent-herdr</string>
   </array>
   <key>WorkingDirectory</key>
   <string>@AGENT_HOME@</string>
@@ -20,9 +20,9 @@
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>@ROOT@/logs/agent-tern.log</string>
+  <string>@ROOT@/logs/agent-herdr.log</string>
   <key>StandardErrorPath</key>
-  <string>@ROOT@/logs/agent-tern.log</string>
+  <string>@ROOT@/logs/agent-herdr.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key>

@@ -1,0 +1,14 @@
+#!/bin/bash
+set -eo pipefail
+
+root=@ROOT@
+code=$root/code
+source "$code/agent-env" || { printf 'agent-herdr: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2; exit 1; }
+ug_agent_env agent-herdr || exit 1
+
+# Panes are login zsh with ZDOTDIR, so the zsh files load agent-env and put session-bin, where omp runs agent-start, first.
+export SHELL=/bin/zsh ZDOTDIR=$code/zsh
+# Keep the launchd job as the core's parent instead of letting hc detach into a one-shot job of its own.
+export HC_LAUNCHD_DIRECT=$PPID
+# It serves a unix socket in the agent home; remote clients reach it through sshd, and code/pf.conf lets ssh in only from loopback and the tailnet.
+exec "@HERDR_CORE@" serve

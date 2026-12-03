@@ -16,7 +16,7 @@ Every night at 04:00 launchd runs `code/agent-dream` as `ugagent`, with stdout a
 
 - launchd starts `/Library/Underground/code/agent-dream` as `ugagent` at 04:00 every day (`com.underground.agent-dream`); output goes to `/Library/Underground/logs/agent-dream.log`. In the stand-in, run `code/agent-dream` as the agent.
 - The agent reads `~/.omp/agent/dreams/<date>.md` (and `run/<UTC time>/digest.md`, `answer.md`, `omp.err` for detail).
-- The owner sees the outcome as a warning notice when they type `omp` in the agent's Tern shell (`code/session-bin/omp`); see [session-start.md](./session-start.md) for the other start notices.
+- The owner sees the outcome as a warning notice when they type `omp` in a herdr-core terminal (`code/session-bin/omp`); see [session-start.md](./session-start.md) for the other start notices.
 
 ## Driving it with ugv
 

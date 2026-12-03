@@ -15,11 +15,11 @@
 - `check-bad-line` a line of the requirements file that is neither `setting`, `file` nor `skill`: `agent-check cannot read this line of ...`.
 - `check-usage` two or more arguments: usage on stderr, exit 64.
 - `check-unreadable` the requirements file is unreadable or absent: `agent-check: cannot read the requirements file ...` on stderr, exit 1.
-- `check-omp` the owner sees the same lines as `omp-stub: warning notice:` lines when they type `omp` in the agent's Tern shell.
+- `check-omp` the owner sees the same lines as `omp-stub: warning notice:` lines when they type `omp` in a herdr-core terminal.
 
 ## How to get to it (user POV)
 
-- The owner types `omp` in the agent's Tern shell (`code/session-bin/omp`, a link to `code/agent-start`); the session start runs the check and shows each line as a warning notice.
+- The owner types `omp` in a herdr-core terminal (`code/session-bin/omp`, a link to `code/agent-start`); the session start runs the check and shows each line as a warning notice.
 - The agent runs `/Library/Underground/code/bin/agent-check /Library/Underground/code/requirements` in its own shell.
 - The owner runs `host/bin/ug-setup`; its last step `agent check` prints `every requirement is met` or one warning per line. Not drivable in the stand-in (real users and `sudo`); only `host/bin/ug-setup x` (exit 64, usage) runs.
 
@@ -33,7 +33,7 @@ Preconditions:
 
 - **All met (`check-met`).** The agent runs the check. Run `$U agent "$RUN" --label check-met -- code/bin/agent-check "$B/root/code/requirements"`. Exit `0`, empty stdout and stderr; the only stub call is `omp: ... argv=config list --json`. The same result from the code dir: `$U agent "$RUN" --label check-met-cwd --cwd root -- code/bin/agent-check code/requirements` (exit `0`, no output).
 - **Look: met settings.** Run `$U look "$RUN" check-met -- /usr/bin/jq -c . fixtures/omp-config.json`. One line: `{"memory.backend":{"value":"mnemopi"},"mnemopi.scoping":{"value":"global"},"mnemopi.autoRetain":{"value":"false"},"mnemopi.noEmbeddings":{"value":"true"},"skills.enabled":{"value":"true"}}`.
-- **Session start, all met (`check-omp`).** The owner types `omp` in the Tern shell. Run `$U agent "$RUN" --label check-omp-met -- code/session-bin/omp`. Exit `0`; stdout is `omp-stub: session started in $B/agent-home` and only one notice, `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`. No requirement notice.
+- **Session start, all met (`check-omp`).** The owner types `omp` in the herdr-core terminal. Run `$U agent "$RUN" --label check-omp-met -- code/session-bin/omp`. Exit `0`; stdout is `omp-stub: session started in $B/agent-home` and only one notice, `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`. No requirement notice.
 - **Seed a missing skill.** Move the user copy of the dream-review skill away. Run `$U look "$RUN" seed-missing-skill -- mv agent-home/.omp/agent/skills/dream-review agent-home/.omp/dream-review.away`. Exit `0`.
 - **Missing skill (`check-missing-skill`).** Run `$U agent "$RUN" --label check-missing-skill -- code/bin/agent-check "$B/root/code/requirements"`. Exit `0`, empty stderr, stdout is only `the dream-review skill is missing; underground needs it: the review flow loads this skill when the user says 'review the dream'. install the omp plugin that has it, or add it to your agent-config skills/`. Stub calls show `omp: ... argv=config list --json` and `omp: ... argv=plugin list --json`.
 - **Seed a plugin skill.** Install a fake arkan plugin that has the skill. Run `P=$B/agent-home/.omp/plugins/cache/plugins/arkan___arkan___0.1.7; mkdir -p $P/skills/dream-review && printf '# dream-review from the arkan plugin\n' > $P/skills/dream-review/SKILL.md && /usr/bin/jq -n --arg p "$P" '{npm:[],marketplace:[{id:"arkan@arkan",scope:"user",entries:[{scope:"user",installPath:$p,version:"0.1.7"}]}]}' > $B/fixtures/omp-plugins.json`, then `$U look "$RUN" seed-plugin-skill -- cat fixtures/omp-plugins.json`. It shows one `marketplace` entry `arkan@arkan` whose `installPath` is `$B/agent-home/.omp/plugins/cache/plugins/arkan___arkan___0.1.7`.

@@ -1,5 +1,5 @@
 # ssh: only ug-backup calls ssh, to probe the backup host; every destination answers (stand-in).
-# The owner reaches the agent through Tern, which the stand-in does not have.
+# The agent's sshd is on the real host, not in the stand-in.
 fault ssh
 dest=
 while (($#)); do
