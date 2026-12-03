@@ -378,6 +378,12 @@ ssh-keygen -q -t ed25519 -N '' -f "$keys_dir/host_key"
 ug_sshd_allows_agent /etc/ssh/sshd_config "$keys_dir/host_key" "$code/authorized_keys/$agent_user" "$code/zsh" ||
   ug_die ug-agent-setup "system sshd does not accept the keys in $code/authorized_keys/$agent_user for $agent_user; fix $keys_conf"
 ug_say ok "system sshd" "accepts $agent_user with the keys in $code/authorized_keys/$agent_user"
+if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
+  dseditgroup -o checkmember -m "$agent_user" com.apple.access_ssh >/dev/null 2>&1 ||
+    dseditgroup -o edit -a "$agent_user" -t user com.apple.access_ssh ||
+    ug_die ug-agent-setup "cannot add $agent_user to the Remote Login allow-list com.apple.access_ssh"
+  ug_say ok "remote login" "allow-list com.apple.access_ssh includes $agent_user"
+fi
 case $(/usr/sbin/systemsetup -getremotelogin 2>/dev/null) in
   *On)
     ug_say ok "remote login" "on"
