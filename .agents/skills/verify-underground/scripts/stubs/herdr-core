@@ -1,0 +1,4 @@
+fault herdr-core
+if [[ ${1:-} == --version ]]; then
+  sed -n 's/^herdr_core=/hc /p' "$base/src/VERSIONS"
+fi

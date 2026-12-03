@@ -1,16 +1,16 @@
 ---
 name: verify-underground
-description: Drive the Underground host scripts (ug-backup, ug-sync, and the agent-side agent-start session start that omp, pi or agy runs in the agent's Tern shell, agent-dream, agent-check, agent-unpack) end to end in a disposable stand-in host under /tmp, with stubs only at sudo, launchd, the backup host's ssh, GitHub and the omp/pi/agy model binaries. Reach for it to prove a change to host/ works the way the owner or the agent experiences it, without touching the real /Library/Underground install.
+description: Drive the Underground host scripts (ug-backup, ug-sync, and the agent-side agent-start session start that omp, pi or agy runs in a herdr-core terminal, agent-dream, agent-check, agent-unpack) end to end in a disposable stand-in host under /tmp, with stubs only at sudo, launchd, the backup host's ssh, GitHub and the omp/pi/agy model binaries. Reach for it to prove a change to host/ works the way the owner or the agent experiences it, without touching the real /Library/Underground install.
 ---
 
 # Verify Underground
 
 Underground is a macOS host kit, not a server. Its users touch command-line tools:
 
-- The **owner** (an admin account) runs `host/bin/ug-setup` once. He then adds the remote host `ugagent@<mac tailscale ip>:18376` in his Tern app on the mac and the phone (the phone's key is in `host/tern-keys`) and types `omp`, `pi` or `agy` in that shell to start an agent session. launchd runs `host/bin/ug-backup` daily and `host/bin/ug-sync` every 5 minutes as the owner.
-- The **agent** (user `ugagent`) gets its shell from the `com.underground.agent-tern` daemon (`code/agent-tern`, `tern remote serve --user`). Its zsh files (`code/zsh`) load `code/agent-env` and put `code/session-bin` first, so `omp` is `code/session-bin/omp` → `code/agent-start` → omp, `pi` is `code/session-bin/pi` → `code/agent-start` → pi, and `agy` is `code/session-bin/agy` → `code/agent-start` → agy, with warning notices, in the folder where it was typed. launchd runs `code/agent-dream` nightly. `code/bin/agent-check` reports missing omp, pi and agy settings, agent-config files and skills.
+- The **owner** (an admin account) runs `host/bin/ug-setup` once. He then adds the machine `ugagent@<mac tailscale ip>` in the Herdr app on the mac and the phone (the keys are in `host/agent-keys`) and types `omp`, `pi` or `agy` in a terminal to start an agent session. launchd runs `host/bin/ug-backup` daily and `host/bin/ug-sync` every 5 minutes as the owner.
+- The **agent** (user `ugagent`) gets its panes from the `com.underground.agent-herdr` daemon (`code/agent-herdr`, `herdr-core serve`). Its zsh files (`code/zsh`) load `code/agent-env` and put `code/session-bin` first, so `omp` is `code/session-bin/omp` → `code/agent-start` → omp, `pi` is `code/session-bin/pi` → `code/agent-start` → pi, and `agy` is `code/session-bin/agy` → `code/agent-start` → agy, with warning notices, in the folder where it was typed. launchd runs `code/agent-dream` nightly. `code/bin/agent-check` reports missing omp, pi and agy settings, agent-config files and skills.
 
-The real install is one per machine (user `ugagent`, `/Library/Underground`, system LaunchDaemons, Tern on UDP 18376, which `code/pf.conf` opens to loopback and the tailnet only). It cannot run twice, and it belongs to the user. **Never drive it**: do not run `ug-setup`, `ug-agent-setup`, `ug-sync` or `sudo` against it, and do not run host scripts with your real `HOME`. Verify in a stand-in instead.
+The real install is one per machine (user `ugagent`, `/Library/Underground`, system LaunchDaemons, herdr-core on a unix socket, and macOS sshd on port 22, which `code/pf.conf` opens to loopback and the tailnet only; the sshd drop-in also sets `ZDOTDIR` so an ssh shell loads `code/zsh`). It cannot run twice, and it belongs to the user. **Never drive it**: do not run `ug-setup`, `ug-agent-setup`, `ug-sync` or `sudo` against it, and do not run host scripts with your real `HOME`. Verify in a stand-in instead.
 
 ## How the stand-in works
 
@@ -18,10 +18,10 @@ The real install is one per machine (user `ugagent`, `/Library/Underground`, sys
 
 | path | what it is |
 |---|---|
-| `src/` | copy of this worktree's `host/` and `VERSIONS`, including uncommitted edits; `src/host/facts` points `root` and `agent_home` into the base and `agent_tern_port` at 9 |
-| `root/code/` | `host/agent/*` rendered with the repo's own `ug_render` and laid out like the agent code step of `host/bin/ug-agent-setup` (`agent-start`, `agent-env`, `agent-dream`, `agent-tern` (rendered, never run), `requirements`, `backup-paths`, `ug-notices.ts`, `agy-plugins/underground/`, `session-bin/{omp,pi,agy}` → `agent-start`, `zsh/{.zshenv,.zprofile,.zshrc}`, `authorized_keys/ugagent`, `bin/{omp,pi,agy,gh,agent-check,agent-home-tar,agent-unpack,carly-omp,agy-omp-ext-hook.mjs}`; no `bin/tern`) |
+| `src/` | copy of this worktree's `host/` and `VERSIONS`, including uncommitted edits; `src/host/facts` points `root` and `agent_home` into the base |
+| `root/code/` | `host/agent/*` rendered with the repo's own `ug_render` and laid out like the agent code step of `host/bin/ug-agent-setup` (`agent-start`, `agent-env`, `agent-dream`, `agent-herdr` (rendered, never run), `requirements`, `backup-paths`, `ug-notices.ts`, `agy-plugins/underground/`, `session-bin/{omp,pi,agy}` → `agent-start`, `zsh/{.zshenv,.zprofile,.zshrc}`, `authorized_keys/ugagent`, `bin/{omp,pi,agy,herdr-core,hc,gh,agent-check,agent-home-tar,agent-unpack,carly-omp,agy-omp-ext-hook.mjs}`) |
 | `root/engine-key`, `root/logs/`, `root/status/` | `agent-env` exports `STRATA_API_KEY` when `root/engine-key` exists, and `agent-start` reads the status; `ug-backup` writes `status/backup-last` |
-| `owner-home/` (mode 700) | owner `HOME`; `.ssh/id_ed25519` (its public key and the keys in `host/tern-keys` are in `root/code/authorized_keys/ugagent`, as setup copies them for Tern); `.local/share/underground/` holds an empty `sources`, `backup/{password,config}` and the pinned restic path |
+| `owner-home/` (mode 700) | owner `HOME`; `.ssh/id_ed25519` (its public key and the keys in `host/agent-keys` are in `root/code/authorized_keys/ugagent`, as setup copies them for sshd); `.local/share/underground/` holds an empty `sources`, `backup/{password,config}` and the pinned restic path |
 | `agent-home/` (mode 700) | the agent `HOME`; `.omp/agent/`, `.pi/agent/` and `.gemini/` hold placeholder files for `host/requirements`, and `.pi/agent/settings.json` meets the `pi setting` lines (scaffolding); `.gitconfig` rewrites `https://github.com/` to `origins/`, so the background sync of a `ugv repo` clone stays offline |
 | `stubs/` | first on the owner `PATH` (see below) |
 | `calls/<stub>.log` | every stub call: time, cwd, argv, notes |
@@ -42,9 +42,10 @@ Stubs replace only production boundaries. Everything between them is the real co
 | `omp` (`root/code/bin/omp`) | `config list --json` → `fixtures/omp-config.json`; `config get` → `(not set)`; `plugin list --json` → `fixtures/omp-plugins.json`; a session prints `omp-stub: session started in <cwd>` and one `omp-stub: warning notice: <line>` per `UG_NOTICES` line, as `ug-notices.ts` would show them; `-p` prints `fixtures/omp-answer.md`; all record `HOME`, `UG_NOTICES`, `STRATA_API_KEY` presence |
 | `pi` (`root/code/bin/pi`) | `update` prints `Packages are already up to date` (fault `pi-update`); `--version` prints `1.7.0`; a session prints `pi-stub: session started in <cwd>` and one `pi-stub: warning notice: <line>` per `UG_NOTICES` line; `-p` prints `fixtures/pi-answer.md` (fault `pi`); all record `HOME`, `UG_NOTICES`, `STRATA_API_KEY` presence |
 | `agy` (`root/code/bin/agy`) | `plugin list --json` → `fixtures/agy-plugins.json`; a session prints `agy-stub: session started in <cwd>` and one `agy-stub: warning notice: <line>` per `UG_NOTICES` line; records `HOME`, `UG_NOTICES`, `AGY_CLI_DISABLE_AUTO_UPDATE` |
+| `herdr-core` (`root/code/bin/herdr-core`) | `--version` prints the pin from `VERSIONS`; it proves that a terminal resolves the agent's herdr-core binary |
 | `gh` | `pr list` prints `fixtures/gh-pr-list`; everything else is refused |
 
-Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `pi`, `pi-update` (`pi update ...`), `agy`, `agy-plugins` (`agy plugin ...`), `gh`.
+Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `pi`, `pi-update` (`pi update ...`), `agy`, `agy-plugins` (`agy plugin ...`), `herdr-core`, `gh`.
 
 ## Launch
 
@@ -68,7 +69,7 @@ Optional baseline gate: `/bin/bash tests/run` (about 2 minutes, all `ok`, exit 0
 $U doctor "$RUN"
 ```
 
-Read-only. It prints run, base, evidence, the source state, active faults and live processes of the run, and ends with `doctor: ok` (exit 0) or `doctor: FAIL` plus one line per problem (exit 1). It checks that `src/host/facts` points into the base, that no rendered file in `root/code` names `/Library/Underground` or `/Users/ugagent`, that `code/bin/omp` and `code/bin/pi` are the stubs, that `code/session-bin/omp` and `code/session-bin/pi` point at `code/agent-start`, that the three `code/zsh` files exist, that all stubs exist, that `owner-home` is mode 700, the macOS tools, and that the worktree has not changed since `up`. Run it first, and again whenever a result looks off.
+Read-only. It prints run, base, evidence, the source state, active faults and live processes of the run, and ends with `doctor: ok` (exit 0) or `doctor: FAIL` plus one line per problem (exit 1). It checks that `src/host/facts` points into the base, that no rendered file in `root/code` names `/Library/Underground` or `/Users/ugagent`, that `code/bin/omp`, `code/bin/pi` and `code/bin/herdr-core` are the stubs, that `code/session-bin/omp` and `code/session-bin/pi` point at `code/agent-start`, that `code/agent-herdr` exists, that the three `code/zsh` files exist, that all stubs exist, that `owner-home` is mode 700, the macOS tools, and that the worktree has not changed since `up`. Run it first, and again whenever a result looks off.
 
 ## Drive
 
@@ -82,7 +83,7 @@ $U look  "$RUN" LABEL -- CMD [ARGS...]                                   # read-
 
 - `host/...` resolves to `src/host/...`; `code/...` resolves to `root/code/...`. `--cwd` is relative to the base.
 - `owner` runs with `env -i HOME=owner-home PATH=stubs:/usr/bin:/bin:/usr/sbin:/sbin TERM=dumb NO_COLOR=1`, an empty git config and `GIT_CEILING_DIRECTORIES=/tmp`, in `owner-home` by default. This is the owner's shell.
-- `agent` runs with `env -i HOME=agent-home USER=ugagent PATH=/usr/bin:/bin:/usr/sbin:/sbin`, in `agent-home` by default. This is what a Tern shell (before its zsh files run) and launchd give the agent scripts. The owner's `omp` in the Tern shell is `$U agent "$RUN" --cwd <folder> -- code/session-bin/omp [ARGS...]`; the folder decides the repo. To run the zsh files too, add `--env ZDOTDIR=$B/root/code/zsh` and run `/bin/zsh -i -c 'omp ...'`.
+- `agent` runs with `env -i HOME=agent-home USER=ugagent PATH=/usr/bin:/bin:/usr/sbin:/sbin`, in `agent-home` by default. This is what a herdr-core terminal (before its zsh files run) and launchd give the agent scripts. The owner's `omp` in a herdr-core terminal is `$U agent "$RUN" --cwd <folder> -- code/session-bin/omp [ARGS...]`; the folder decides the repo. To run the zsh files too, add `--env ZDOTDIR=$B/root/code/zsh` and run `/bin/zsh -i -c 'omp ...'`.
 - `look` runs CMD in the base with your own env; use it for `cat`, `ls`, `tar -tf`, `git -C`.
 - stdin passes through, so `$U agent "$RUN" -- code/bin/agent-unpack apps/x < some.tar` works.
 
@@ -130,8 +131,8 @@ It waits up to 5 s for processes whose command line names the base (for example 
 
 These steps run only on the real host, by the owner. Report them as not verified:
 
-- `host/bin/ug-setup` and `host/bin/ug-agent-setup`: user creation, `/Library/Underground` install with root ownership and modes, the root-owned Tern.app copy, sudoers, sshd deny file, pf rules, LaunchDaemons/LaunchAgents load, `tern remote trust`, downloads of the pinned node/pi/omp/agy/gh/restic.
-- The Tern daemon and app (`code/agent-tern`, key login from `authorized_keys`, the UDP health probe) and the real `sudo` policy; the stand-in plays the Tern shell with `ugv agent`, and the `sudo` stub only mimics the policy.
+- `host/bin/ug-setup` and `host/bin/ug-agent-setup`: user creation, `/Library/Underground` install with root ownership and modes, the root-owned herdr-core binary, sudoers, the sshd key drop-in, pf rules, LaunchDaemons/LaunchAgents load, downloads of the pinned node/pi/omp/agy/gh/restic/herdr-core.
+- The herdr-core daemon (`code/agent-herdr`, key login from `authorized_keys`, the unix socket) and the real `sudo` policy; the stand-in plays a herdr-core terminal with `ugv agent`, and the `sudo` stub only mimics the policy.
 - restic against the sftp backup host, GitHub (`gh`, `gh-app-token`, fetches from github.com), and the omp, pi or agy TUI with a real model call.
 - File ownership: everything in the stand-in belongs to the user running `ugv`.
 - `host/agent/ug-notices.ts`: the omp and pi stubs print the notices themselves, so a broken extension still passes. The notice proof is the `UG_NOTICES` value in the step's `calls/omp.log` or `calls/pi.log`; only a real omp or pi with `--extension` exercises the extension.

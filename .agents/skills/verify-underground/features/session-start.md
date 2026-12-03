@@ -1,10 +1,10 @@
 # Start an agent session
 
-The owner opens the agent's shell in his Tern app (remote host `ugagent@<mac tailscale ip>:18376`, served by the `com.underground.agent-tern` daemon) and types `omp`. The Tern shell's zsh files (`code/zsh`) load the agent environment and put `code/session-bin` first on `PATH`, so `omp` is `code/session-bin/omp`, a link to `code/agent-start`. `agent-start` never changes the folder: omp starts where the owner typed it. Before omp opens, it adds warning notices for a missing or old backup (from `root/status/backup-last`), a pending or failed nightly dream, agent-check findings, a failed background fetch, a main checkout that did not move, and cleanup items it kept. When the folder belongs to a clone at `~/work/<owner>/<name>` (its main checkout or a linked worktree) whose origin is `https://github.com/<owner>/<name>(.git)`, it also syncs that clone in the background: the main checkout moves to origin's default branch only when it is detached or on the default branch with no tracked changes, `.git/ug-fetch.status` records `ok <epoch>` or `failed <epoch>`, and idle worktrees and branches that origin already holds are removed. Any other folder starts omp with no sync and no clone.
+The owner opens a terminal in the Herdr app (machine `ugagent@<mac tailscale ip>`, served by the `com.underground.agent-herdr` daemon) and types `omp`. The herdr-core terminal's zsh files (`code/zsh`) load the agent environment and put `code/session-bin` first on `PATH`, so `omp` is `code/session-bin/omp`, a link to `code/agent-start`. `agent-start` never changes the folder: omp starts where the owner typed it. Before omp opens, it adds warning notices for a missing or old backup (from `root/status/backup-last`), a pending or failed nightly dream, agent-check findings, a failed background fetch, a main checkout that did not move, and cleanup items it kept. When the folder belongs to a clone at `~/work/<owner>/<name>` (its main checkout or a linked worktree) whose origin is `https://github.com/<owner>/<name>(.git)`, it also syncs that clone in the background: the main checkout moves to origin's default branch only when it is detached or on the default branch with no tracked changes, `.git/ug-fetch.status` records `ok <epoch>` or `failed <epoch>`, and idle worktrees and branches that origin already holds are removed. Any other folder starts omp with no sync and no clone.
 
 ## Sub-features
 
-- `ss-tern-shell` the Tern shell's zsh files make `omp` resolve to `code/session-bin/omp`, and arguments after `omp` reach omp.
+- `ss-herdr-core-shell` the herdr-core terminal's zsh files make `omp` resolve to `code/session-bin/omp`, and arguments after `omp` reach omp.
 - `ss-plain` a folder outside any clone (for example the agent home): omp starts there, no sync.
 - `ss-backup-none` no `root/status/backup-last`: notice `no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`.
 - `ss-backup-old` a `status/backup-last` older than 2 days: notice `the last good backup is N days old; read ~/.local/share/underground/backup/backup.log in the owner account`.
@@ -22,8 +22,8 @@ The owner opens the agent's shell in his Tern app (remote host `ugagent@<mac tai
 
 ## How to get to it (user POV)
 
-- The owner adds the remote host `ugagent@<mac tailscale ip>:18376` in Tern on the mac and the phone (once; `host/bin/ug-setup` trusts its host key on the mac), opens its shell, `cd`s to a folder and types `omp [ARGS...]`.
-- In the stand-in, play the Tern shell as the agent: `$U agent "$RUN" --cwd <folder under $B> -- code/session-bin/omp [ARGS...]`. For the zsh path itself, run `/bin/zsh -i -c 'omp ...'` with `ZDOTDIR` set to the stand-in's `root/code/zsh`, as `code/agent-tern` sets it.
+- The owner adds the machine `ugagent@<mac tailscale ip>` in the Herdr app on the mac or phone, opens a terminal, `cd`s to a folder and types `omp [ARGS...]`.
+- In the stand-in, play the herdr-core terminal as the agent: `$U agent "$RUN" --cwd <folder under $B> -- code/session-bin/omp [ARGS...]`. For the zsh path itself, run `/bin/zsh -i -c 'omp ...'` with `ZDOTDIR` set to the stand-in's `root/code/zsh`, as `code/agent-herdr` sets it.
 
 ## Driving it with ugv
 
@@ -35,7 +35,7 @@ Preconditions:
 - `--cwd` is relative to `$B`; the agent's default cwd is `agent-home`.
 - The background sync outlives the `ugv agent` step. Before each `look` at the clone, wait for it: `while pgrep -f "$B/agent-home/work/acme/widget" >/dev/null; do sleep 0.2; done`. Its stub calls (`gh pr list`) land in the next step or in `$U calls "$RUN" gh`.
 
-- **Tern shell (`ss-tern-shell`, `ss-plain`, `ss-backup-none`).** Run `$U agent "$RUN" --label ss-tern-shell --env ZDOTDIR=$B/root/code/zsh -- /bin/zsh -i -c 'command -v omp; omp --model x/y'`. Exit `0`; stdout `$B/root/code/session-bin/omp`, `omp-stub: session started in $B/agent-home` and `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`; the omp session call argv is `--extension $B/root/code/ug-notices.ts --model x/y` with `HOME=$B/agent-home` and `STRATA_API_KEY=set`.
+- **Herdr-core terminal (`ss-herdr-core-shell`, `ss-plain`, `ss-backup-none`).** Run `$U agent "$RUN" --label ss-herdr-core-shell --env ZDOTDIR=$B/root/code/zsh -- /bin/zsh -i -c 'command -v omp; omp --model x/y'`. Exit `0`; stdout `$B/root/code/session-bin/omp`, `omp-stub: session started in $B/agent-home` and `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`; the omp session call argv is `--extension $B/root/code/ug-notices.ts --model x/y` with `HOME=$B/agent-home` and `STRATA_API_KEY=set`.
 - **Plain start.** Run `$U agent "$RUN" --label ss-plain -- code/session-bin/omp`. Exit `0`; `omp-stub: session started in $B/agent-home` and only the backup notice; the only stub calls are `omp config list --json` (agent-check) and the session call.
 - **Backup 3 days old (`ss-backup-old`).** Run `$U look "$RUN" ss-backup-old-seed -- /bin/sh -c 'printf "%s\n" $(( $(date +%s) - 3*86400 - 60 )) >root/status/backup-last; cat root/status/backup-last'`, then `$U agent "$RUN" --label ss-backup-old -- code/session-bin/omp`. Stdout has `omp-stub: warning notice: the last good backup is 3 days old; read ~/.local/share/underground/backup/backup.log in the owner account`.
 - **Fresh backup (`ss-backup-fresh`).** Run `$U look "$RUN" ss-backup-fresh-seed -- /bin/sh -c 'date +%s >root/status/backup-last; cat root/status/backup-last'`, then `$U agent "$RUN" --label ss-backup-fresh -- code/session-bin/omp`. Stdout is only `omp-stub: session started in $B/agent-home`; the omp note reads `UG_NOTICES=''`. Keep this file; the later bullets then show only their own notices.
@@ -72,5 +72,5 @@ Preconditions:
 - The backup age is whole days, rounded down, and the notice starts above 2 days (172800 s). Seed 3 days plus a margin, as above.
 - Sweep ageing needs all of the worktree's `HEAD`, `index`, `logs/HEAD` and `logs/refs/heads/<branch>` aged. Any `git` command that touches the worktree after `touch -t` makes it fresh again.
 - `ss-check` uses `$B/fixtures/omp-config.json`. Restore it, or every later start carries setting notices.
-- `/bin/zsh -i` in a step has no terminal; it is only a proof that the zsh files resolve `omp`. The Tern daemon itself (`code/agent-tern`, rendered but never run) is not in the stand-in.
+- `/bin/zsh -i` in a step has no terminal; it is only a proof that the zsh files resolve `omp`. The herdr-core daemon itself (`code/agent-herdr`, rendered but never run) is not in the stand-in.
 - Always wait for the background sync before a `look`, or the status file is missing or from the previous run. `ugv down` also waits up to 5 s for it.

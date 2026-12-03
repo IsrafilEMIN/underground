@@ -1,6 +1,6 @@
 # Back up the agent home
 
-`ug-backup` saves the agent home (`.omp/agent` and `scratch`) to the restic repo on the backup host once a day. launchd runs it as the owner, and the owner can run it by hand. The first run makes the repo. Each good run clears stale locks, saves one snapshot (tried twice), checks a part of the repo data and records the time in the owner's `backup/last` and in `<root>/status/backup-last` (mode 644, for the agent). Every failure is one log line on stderr and exit 1, and both records stay as they were. The agent session start (`code/agent-start`, reached by typing `omp` in the agent's Tern shell) reads `status/backup-last` and warns when there is no good backup or it is more than 2 days old.
+`ug-backup` saves the agent home (`.omp/agent` and `scratch`) to the restic repo on the backup host once a day. launchd runs it as the owner, and the owner can run it by hand. The first run makes the repo. Each good run clears stale locks, saves one snapshot (tried twice), checks a part of the repo data and records the time in the owner's `backup/last` and in `<root>/status/backup-last` (mode 644, for the agent). Every failure is one log line on stderr and exit 1, and both records stay as they were. The agent session start (`code/agent-start`, reached by typing `omp` in a herdr-core terminal) reads `status/backup-last` and warns when there is no good backup or it is more than 2 days old.
 
 ## Sub-features
 
@@ -21,7 +21,7 @@
 
 - launchd runs `host/bin/ug-backup` daily as the owner (LaunchAgent installed by `ug-setup`; not drivable in the stand-in, see Gotchas). Its stderr goes to `~/.local/share/underground/backup/backup.log`.
 - The owner runs `host/bin/ug-backup` by hand in a terminal.
-- The owner sees the result at the next session start in the agent's Tern shell as a backup notice, or no notice (see [session-start.md](./session-start.md)).
+- The owner sees the result at the next session start in a herdr-core terminal as a backup notice, or no notice (see [session-start.md](./session-start.md)).
 
 ## Driving it with ugv
 
