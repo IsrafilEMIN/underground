@@ -374,10 +374,16 @@ printf 'Match User %s\n    AuthorizedKeysFile %s\n    SetEnv ZDOTDIR=%s\nMatch a
 keys_changed=0
 cmp -s "$keys_dir/agent-keys" "$keys_conf" || keys_changed=1
 install -m 444 -o root -g wheel "$keys_dir/agent-keys" "$keys_conf"
+printf 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512\n' >"$keys_dir/pqc-server"
+printf 'KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512\n' >"$keys_dir/pqc-client"
+cmp -s "$keys_dir/pqc-server" /etc/ssh/sshd_config.d/000-pqc.conf || keys_changed=1
+install -m 444 -o root -g wheel "$keys_dir/pqc-server" /etc/ssh/sshd_config.d/000-pqc.conf
+install -m 444 -o root -g wheel "$keys_dir/pqc-client" /etc/ssh/ssh_config.d/000-pqc.conf
 ssh-keygen -q -t ed25519 -N '' -f "$keys_dir/host_key"
 ug_sshd_allows_agent /etc/ssh/sshd_config "$keys_dir/host_key" "$code/authorized_keys/$agent_user" "$code/zsh" ||
   ug_die ug-agent-setup "system sshd does not accept the keys in $code/authorized_keys/$agent_user for $agent_user; fix $keys_conf"
 ug_say ok "system sshd" "accepts $agent_user with the keys in $code/authorized_keys/$agent_user"
+ug_say ok "ssh key exchange" "sshd accepts only ML-KEM or sntrup761 hybrid key exchange; ssh tries them first"
 if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
   dseditgroup -o checkmember -m "$agent_user" com.apple.access_ssh >/dev/null 2>&1 ||
     dseditgroup -o edit -a "$agent_user" -t user com.apple.access_ssh ||
@@ -558,7 +564,7 @@ ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
   case ${item##*/} in
-    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | tern | code | github-app | logs | engine-key | tern-remote | status) ;;
+    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | code | github-app | logs | engine-key | status) ;;
     *)
       rm -rf "$item"
       ug_say changed "${item##*/}" "deleted from $root; no longer used"
