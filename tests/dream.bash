@@ -110,7 +110,7 @@ dr_digest() {
 }
 
 t_9_1() {
-  local want start_env
+  local want start_env path=/usr/bin:/bin:/usr/sbin:/sbin
   dream_fixture
   run_start
   start_env=$(cat "$dr_calls/omp.env")
@@ -119,11 +119,13 @@ t_9_1() {
   dr_answer $'# Dream\n\nSummary: ok\n'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with one session exits 0 ($dr_out)"
+  [[ ! -x /opt/homebrew/opt/curl/bin/curl ]] || path=/opt/homebrew/opt/curl/bin:$path
+  [[ ! -x /opt/homebrew/bin/openssl ]] || path=/opt/homebrew/bin:$path
   want=$(
     {
       printf 'HOME=%s\n' "$dr_home"
       printf 'TMPDIR=%s\n' "$(getconf DARWIN_USER_TEMP_DIR)"
-      printf 'PATH=%s/code/bin:/usr/bin:/bin:/usr/sbin:/sbin\n' "$dr_root"
+      printf 'PATH=%s/code/bin:%s\n' "$dr_root" "$path"
       printf 'STRATA_API_KEY=engine-secret\n'
       printf 'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=credential.https://github.com.helper\nGIT_CONFIG_VALUE_0=\n'
       printf 'GIT_CONFIG_KEY_1=credential.https://github.com.helper\n'
