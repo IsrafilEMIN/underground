@@ -10,7 +10,7 @@ include .gemini/config
 include .gemini/antigravity-cli
 include scratch
 include .claude
-include finances
+include personal-agent
 
 sqlite .omp/stats.db
 
@@ -34,7 +34,7 @@ exclude .gemini/antigravity-cli/cli.log
 exclude .gemini/antigravity-cli/last_check.timestamp
 exclude .claude/downloads
 exclude .claude/statsig
-exclude finances/.venv
-exclude finances/reports
+exclude personal-agent/personal-finance/.venv
+exclude personal-agent/personal-finance/reports
 exclude models.db*
 exclude node_modules
