@@ -30,7 +30,7 @@ done
 if [[ -z $rpc ]]; then
   ts_ip=$(ug_tailscale_ip) || ts_ip=''
   [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
-  ug_die omp "omp here only serves Carly; run the agent in the Tern host $agent_user@$ts_ip:$(ug_fact agent_tern_port)"
+  ug_die omp "omp here only serves Carly; run the agent in the herdr-core session on $agent_user@$ts_ip over ssh"
 fi
 
 [[ -n $has_prompt ]] || ug_die omp "Carly's rpc call has no --system-prompt"

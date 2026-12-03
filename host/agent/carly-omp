@@ -10,7 +10,7 @@ refuse() {
   exit 64
 }
 
-# Tern's owner shim runs this through sudo, so every flag past the allowlist would reach omp as the agent.
+# ug-omp runs this through sudo, so every flag past the allowlist would reach omp as the agent.
 prompt= have_prompt=0 tools= have_tools=0 cont=0
 while (($#)); do
   case $1 in

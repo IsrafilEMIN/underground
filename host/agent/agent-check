@@ -343,7 +343,7 @@ check_agy_auth() {
     [[ $provider != gemini ]] || return 0
   fi
   for i in "${!agy_auth_reasons[@]}"; do
-    printf 'agy is not signed in; underground needs it: %s. run agy in the agent Tern shell to sign in\n' "${agy_auth_reasons[i]}"
+    printf 'agy is not signed in; underground needs it: %s. run agy in a Herdr pane to sign in\n' "${agy_auth_reasons[i]}"
   done
 }
 

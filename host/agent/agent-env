@@ -2,7 +2,7 @@
 
 ug_agent_env() {
   local root=@ROOT@ key path=/usr/bin:/bin:/usr/sbin:/sbin
-  # Older installs exported these. Clear them so a long-lived Tern shell does
+  # Older installs exported these. Clear them so a long-lived agent shell does
   # not keep sending omp to the removed usage broker.
   unset OMP_AUTH_BROKER_URL OMP_AUTH_BROKER_TOKEN
   [[ ! -x /opt/homebrew/opt/curl/bin/curl ]] || path=/opt/homebrew/opt/curl/bin:$path

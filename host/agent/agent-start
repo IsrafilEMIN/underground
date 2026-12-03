@@ -61,7 +61,7 @@ ensure_claude_plugin() {
   json=$("$harness_bin" plugin list --json 2>/dev/null) || return 0
   claude_plugin_listed <<<"$json" && return 0
   "$harness_bin" plugin install arkan --marketplace "$HOME/.agents/arkan" --json -y -s user >/dev/null 2>&1 ||
-    add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in the agent Tern shell'
+    add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane'
 }
 
 if [[ $harness == agy ]]; then
@@ -90,7 +90,7 @@ if [[ $harness == claude ]]; then
   esac
 fi
 
-# The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
+# The herdr-core service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
   if [[ $harness == agy || $harness == claude ]]; then

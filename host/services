@@ -1,6 +1,6 @@
 com.underground.backup|backup|agent|owner|host/launchd/com.underground.backup.plist|launchd|@DATA@/backup/backup.log|
 com.underground.sources|sources sync|agent|owner|host/launchd/com.underground.sources.plist|launchd|@DATA@/sources.log|
-com.underground.agent-tern|agent tern|daemon|agent_user|host/agent/com.underground.agent-tern.plist|udp 0.0.0.0:@AGENT_TERN_PORT@|@ROOT@/logs/agent-tern.log|@ROOT@/code/agent-tern @ROOT@/code/agent-env @ROOT@/code/zsh @ROOT@/code/authorized_keys/@AGENT_USER@
+com.underground.agent-herdr|agent herdr-core|daemon|agent_user|host/agent/com.underground.agent-herdr.plist|launchd|@ROOT@/logs/agent-herdr.log|@ROOT@/code/agent-herdr @ROOT@/code/agent-env @ROOT@/code/zsh @ROOT@/code/authorized_keys/@AGENT_USER@ @ROOT@/herdr-core
 com.underground.agent-pf|agent pf|daemon|root|host/agent/com.underground.agent-pf.plist|launchd||@ROOT@/code/pf-load @ROOT@/code/pf.conf
 com.underground.agent-dream|agent dream|daemon|agent_user|host/agent/com.underground.agent-dream.plist|launchd|@ROOT@/logs/agent-dream.log|@ROOT@/code/agent-dream @ROOT@/code/agent-env @ROOT@/code/dream-prompt.md
 com.underground.agent-opencode|agent opencode|daemon|agent_user|host/agent/com.underground.agent-opencode.plist|launchd|@ROOT@/logs/agent-opencode.log|@ROOT@/code/agent-opencode @ROOT@/code/agent-env
