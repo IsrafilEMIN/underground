@@ -7,7 +7,7 @@ oo_fixture() {
   OO_HOME=$UG_TMPDIR/home
   OO_ROOT=$UG_TMPDIR/root
   OO_STUBS=$UG_TMPDIR/stubs
-  mkdir -p "$OO_SRC/host/bin" "$OO_HOME/.local/bin" "$OO_HOME/Library/Caches/Tern/carly/main" "$OO_ROOT/code/bin" "$OO_STUBS" ||
+  mkdir -p "$OO_SRC/host/bin" "$OO_HOME/.local/bin" "$OO_HOME/Library/Caches/underground/carly/main" "$OO_ROOT/code/bin" "$OO_STUBS" ||
     fail 'cannot make the fixture dirs'
   cp "$UG_REPO_ROOT/host/bin/ug-omp" "$OO_SRC/host/bin/ug-omp" &&
     cp -R "$UG_REPO_ROOT/host/lib" "$OO_SRC/host/lib" || fail 'cannot copy ug-omp and its libraries'
@@ -26,11 +26,11 @@ EOF
 printf '%s\n' "\$@" >>"$UG_TMPDIR/omp.log"
 EOF
   chmod +x "$OO_STUBS/sudo" "$OO_ROOT/code/bin/omp"
-  OO_PROMPT=$OO_HOME/Library/Caches/Tern/carly/main/system.md
+  OO_PROMPT=$OO_HOME/Library/Caches/underground/carly/main/system.md
   printf 'You are Carly.\nKeep answers short.\n' >"$OO_PROMPT"
 }
 
-# Tern spawns omp by name from the owner's PATH with a bare env, from its own folder.
+# The owner's terminal spawns omp by name from the owner's PATH with a bare env, from its own folder.
 oo_run() {
   oo_rc=0
   rm -f "$UG_TMPDIR/sudo.log" "$UG_TMPDIR/omp.log"
@@ -43,7 +43,7 @@ oo_run() {
 
 oo_carly_argv() {
   printf '%s\n' --mode rpc --no-tools --tools read,grep,bash,write --no-skills --no-rules --no-extensions --no-lsp --no-title \
-    --model @smol --system-prompt "$OO_PROMPT" --session-dir "$OO_HOME/Library/Caches/Tern/carly/main/sessions"
+    --model @smol --system-prompt "$OO_PROMPT" --session-dir "$OO_HOME/Library/Caches/underground/carly/main/sessions"
 }
 
 t_11_2() {
@@ -67,8 +67,8 @@ t_11_3() {
     # shellcheck disable=SC2086
     oo_run $args
     [[ $oo_rc -ne 0 ]] || fail "omp $args exits 0"
-    assert_contains "run the agent in the Tern host ugagent@" "$oo_err" "omp $args points at the agent's Tern host"
-    assert_contains ':18376' "$oo_err" "omp $args names the agent's Tern port"
+    assert_contains "run the agent in the herdr-core session on ugagent@" "$oo_err" "omp $args points at the agent's herdr-core session"
+    assert_contains 'over ssh' "$oo_err" "omp $args names the agent's ssh host"
     assert_eq '<none>' "$oo_sudo" "omp $args does not call sudo"
     assert_eq '<none>' "$oo_omp" "omp $args does not run the pinned omp"
   done

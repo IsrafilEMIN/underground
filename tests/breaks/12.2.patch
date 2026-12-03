@@ -1,0 +1,9 @@
+diff --git a/host/agent/agent-herdr b/host/agent/agent-herdr
+--- a/host/agent/agent-herdr
++++ b/host/agent/agent-herdr
+@@ -11,4 +11,4 @@
+ # Keep the launchd job as the core's parent instead of letting hc detach into a one-shot job of its own.
+ export HC_LAUNCHD_DIRECT=$PPID
+ # It serves a unix socket in the agent home; remote clients reach it through sshd, and code/pf.conf lets ssh in only from loopback and the tailnet.
+-exec "@HERDR_CORE@" serve
++exec "@HERDR_CORE@" --version

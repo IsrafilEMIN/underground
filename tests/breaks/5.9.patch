@@ -1,7 +1,7 @@
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
 @@ -66,7 +66,7 @@
- # The Tern service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
+ # The herdr-core service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
  # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
  start_harness() {
 -  if [[ $harness == agy || $harness == claude ]]; then

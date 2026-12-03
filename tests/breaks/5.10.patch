@@ -7,5 +7,5 @@
 -  claude_plugin_listed <<<"$json" && return 0
 +  :
    "$harness_bin" plugin install arkan --marketplace "$HOME/.agents/arkan" --json -y -s user >/dev/null 2>&1 ||
-     add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in the agent Tern shell'
+     add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane'
  }
