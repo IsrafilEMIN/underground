@@ -1,0 +1,11 @@
+--- a/host/agent/agent-tern-guard
++++ b/host/agent/agent-tern-guard
+@@ -69,7 +69,7 @@
+       user=${BASH_REMATCH[2]}
+       cmd=${BASH_REMATCH[3]}
+       read -r exe one two rest <<<"$cmd"
+-      if [[ $exe == *"/Tern.app/Contents/MacOS/"* || ( ${exe##*/} == tern && $one == remote && $two == serve ) ]]; then
++      if false; then
+         printf '%s|%s|%s\n' "$pid" "$user" "$cmd"
+       fi
+     done

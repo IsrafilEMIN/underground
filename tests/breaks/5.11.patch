@@ -1,0 +1,11 @@
+--- a/host/agent/agent-env
++++ b/host/agent/agent-env
+@@ -7,7 +7,7 @@
+   unset OMP_AUTH_BROKER_URL OMP_AUTH_BROKER_TOKEN
+   [[ ! -x /opt/homebrew/opt/curl/bin/curl ]] || bin_path=/opt/homebrew/opt/curl/bin:$bin_path
+   [[ ! -x /opt/homebrew/bin/openssl ]] || bin_path=/opt/homebrew/bin:$bin_path
+-  TMPDIR=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
++  TMPDIR=
+   export HOME=@AGENT_HOME@ TMPDIR PATH=@ROOT@/code/session-bin:@ROOT@/code/bin:$bin_path
+   export AGY_CLI_DISABLE_AUTO_UPDATE=true
+   export DISABLE_AUTOUPDATER=1

@@ -68,20 +68,180 @@ EOF
 }
 
 t_12_2() {
-  local out
+  local out plist wrap stubs real rc
+  setup_pins
   ug_mktemp_dir
   out=$UG_TMPDIR/agent-herdr
   render "$UG_REPO_ROOT/host/agent/agent-herdr" "$out" \
-    ROOT=/Library/Underground AGENT_HOME=/Users/ugagent HERDR_CORE=/Library/Underground/herdr-core/0.1.23/herdr-core
-  assert_contains 'exec "/Library/Underground/herdr-core/0.1.23/herdr-core" serve' "$(cat "$out")" \
+    ROOT=/Library/Underground AGENT_HOME=/Users/ugagent HERDR_CORE=/Library/Underground/herdr-core/$su_herdr_core/herdr-core
+  assert_contains "exec \"/Library/Underground/herdr-core/$su_herdr_core/herdr-core\" serve" "$(cat "$out")" \
     'agent-herdr runs the pinned herdr-core server'
   assert_contains 'export HC_LAUNCHD_DIRECT=$PPID' "$(cat "$out")" \
     'agent-herdr keeps the launchd job as the core parent'
   assert_contains 'export SHELL=/bin/zsh ZDOTDIR=$code/zsh' "$(cat "$out")" \
     'agent-herdr gives herdr-core terminals the agent zsh files'
-  assert_eq 'com.underground.agent-herdr' \
-    "$(sed -n 's/^\(com\.underground\.agent-herdr\)|.*/\1/p' "$UG_REPO_ROOT/host/services")" \
-    'host/services declares the herdr-core service'
-  assert_eq 0 "$(grep -c '^com\.underground\.agent-tern|' "$UG_REPO_ROOT/host/services")" \
-    'host/services no longer declares the Tern service'
+
+  plist=$UG_TMPDIR/com.underground.agent-herdr.plist
+  render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
+    ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
+  plutil -lint -s "$plist" || fail 'the rendered herdr plist is not a valid plist'
+  assert_eq com.underground.agent-herdr "$(plutil -extract Label raw -o - "$plist")" 'the herdr plist keeps its label'
+  assert_eq ugagent "$(plutil -extract UserName raw -o - "$plist")" 'launchd runs herdr-core as the agent user'
+  assert_eq /Library/Underground/code/agent-herdr "$(plutil -extract ProgramArguments.1 raw -o - "$plist")" \
+    'launchd runs the installed agent-herdr wrapper'
+  assert_eq /Users/ugagent "$(plutil -extract WorkingDirectory raw -o - "$plist")" 'herdr-core runs in the agent home'
+  assert_eq Interactive "$(plutil -extract ProcessType raw -o - "$plist")" 'herdr-core is not throttled as a light job'
+  assert_eq 30 "$(plutil -extract ThrottleInterval raw -o - "$plist")" 'a crash loop is throttled'
+  assert_eq false "$(plutil -extract KeepAlive.SuccessfulExit raw -o - "$plist")" \
+    'KeepAlive restarts herdr-core only after a crash'
+  assert_eq true "$(plutil -convert json -o - "$plist" | jq -r '.KeepAlive.PathState["/Users/ugagent/.local/state/herdr-core/default/restart-env.json"]')" \
+    'KeepAlive restarts a core that asked for a planned restart'
+  if plutil -extract RunAtLoad raw -o - "$plist" >/dev/null 2>&1; then fail 'RunAtLoad is redundant under KeepAlive'; fi
+  assert_eq /Library/Underground/logs/agent-herdr.log "$(plutil -extract StandardOutPath raw -o - "$plist")" \
+    'herdr-core logs where the services row says'
+
+  assert_contains '|hc @ROOT@/code/bin/hc|' "$(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services")" \
+    'setup probes herdr-core through its server status'
+  [[ $(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services") != *authorized_keys* ]] ||
+    fail 'the herdr job must not restart when an ssh key is added'
+
+  stubs=$UG_TMPDIR/stubs
+  real=$UG_TMPDIR/real-herdr
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"%s"\n' "$UG_TMPDIR/real.calls" >"$real"
+  chmod +x "$real"
+  wrap=$UG_TMPDIR/herdr-core
+  render "$UG_REPO_ROOT/host/agent/herdr-core" "$wrap" HERDR_CORE="$real"
+  chmod +x "$wrap"
+  printf '#!/bin/sh\nexit 1\n' >"$stubs/launchctl"
+  chmod +x "$stubs/launchctl"
+  run_wrap() {
+    rc=0
+    env -i HOME="$UG_TMPDIR/home" PATH="$stubs:/usr/bin:/bin" "$wrap" "$@" >"$UG_TMPDIR/wrap.out" 2>"$UG_TMPDIR/wrap.err" || rc=$?
+  }
+  run_wrap --version
+  assert_eq 0 "$rc" 'the herdr wrapper answers --version without a running core'
+  assert_eq '--version' "$(cat "$UG_TMPDIR/real.calls")" 'the wrapper passes --version to the pinned binary'
+  run_wrap connect
+  assert_eq 1 "$rc" 'the wrapper refuses a client when the launchd job is down'
+  assert_contains 'launchd job is not running' "$(cat "$UG_TMPDIR/wrap.err")" 'the wrapper names the launchd job that is down'
+  run_wrap update
+  assert_eq 1 "$rc" 'the wrapper refuses an app-driven update'
+  assert_contains 'bump herdr_core in VERSIONS' "$(cat "$UG_TMPDIR/wrap.err")" 'the wrapper names the pinned upgrade path'
+  printf '#!/bin/sh\nprintf "\\tpid = %%s\\n" "%s"\n' "$$" >"$stubs/launchctl"
+  chmod +x "$stubs/launchctl"
+  mkdir -p "$UG_TMPDIR/home/.local/state/herdr-core/default"
+  : >"$UG_TMPDIR/home/.local/state/herdr-core/default/default.sock"
+  run_wrap connect
+  assert_eq 0 "$rc" 'the wrapper lets a client through to the launchd core'
+  assert_eq 'connect' "$(cat "$UG_TMPDIR/real.calls")" 'the wrapper passes client commands to the pinned binary'
+}
+
+t_12_4() {
+  local out script stubs calls rc
+  ug_mktemp_dir
+  out=$UG_TMPDIR/pf.conf
+  render "$UG_REPO_ROOT/host/agent/agent-pf.conf" "$out" ROOT=/Library/Underground
+  assert_eq 'pass in quick on lo0 proto tcp from any to any port 22
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
+block return in quick proto tcp from any to any port 22' "$(cat "$out")" \
+    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet, then blocks the rest'
+  script=$UG_TMPDIR/pf-load
+  render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
+  sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
+  stubs=$UG_TMPDIR/stubs
+  calls=$UG_TMPDIR/pf.calls
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\ncase "$*" in "-s info") printf "Status: %%s\\n" "${PF_STATUS:-Enabled}" ;; esac\n' "$calls" >"$stubs/pfctl"
+  chmod +x "$stubs/pfctl"
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" PF_STATUS=Enabled /bin/sh "$script" >/dev/null 2>&1 || rc=$?
+  assert_eq 0 "$rc" 'pf-load loads the anchor'
+  assert_contains '-q -a com.apple/underground -f /Library/Underground/code/pf.conf' "$(cat "$calls")" \
+    'pf-load replaces the underground anchor'
+  [[ $(cat "$calls") != *'-q -E'* ]] || fail 'pf-load must not enable an already enabled pf'
+  : >"$calls"
+  env -i PATH="$stubs:/usr/bin:/bin" PF_STATUS=Disabled /bin/sh "$script" >/dev/null 2>&1 || true
+  assert_contains '-q -E' "$(cat "$calls")" 'pf-load enables pf when it is disabled'
+}
+
+t_12_5() {
+  local conf keys stubs log rc
+  ug_mktemp_dir
+  conf=$UG_TMPDIR/sshd-pqc.conf
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf"
+  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" \
+    'sshd offers only PQ key exchange, including the alias OpenSSH 9.0-9.8 knows'
+  conf=$UG_TMPDIR/ssh-pqc.conf
+  render "$UG_REPO_ROOT/host/agent/ssh/ssh-000-pqc.conf" "$conf"
+  assert_contains 'sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" 'the ssh client tries the PQ alias first'
+  conf=$UG_TMPDIR/sshd-no-password.conf
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-no-password.conf" "$conf"
+  assert_eq 'PasswordAuthentication no
+KbdInteractiveAuthentication no' "$(cat "$conf")" 'sshd turns password and keyboard-interactive auth off for every user'
+  keys=$UG_TMPDIR/agent-keys.conf
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-020-agent-keys.conf" "$keys" ROOT=/Library/Underground AGENT_USER=ugagent
+  assert_eq 'Match User ugagent
+    AuthorizedKeysFile /Library/Underground/code/authorized_keys/ugagent
+    SetEnv ZDOTDIR=/Library/Underground/code/zsh
+Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDIR'
+
+  stubs=$UG_TMPDIR/stubs
+  log=$UG_TMPDIR/dseditgroup.calls
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\nexit 0\n' >"$stubs/dscl"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\n[ "$1" != "-o" ] || [ "$2" != "checkmember" ] || exit "${DSEDIT_MEMBER:-1}"\nexit 0\n' "$log" >"$stubs/dseditgroup"
+  chmod +x "$stubs/dscl" "$stubs/dseditgroup"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/services.bash"
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" DSEDIT_MEMBER=1 /bin/bash -c 'source "$1"; source "$2"; ug_facts_file=$3; ug_access_ssh_add ugagent' _ \
+    "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" || rc=$?
+  assert_eq 0 "$rc" 'an agent outside the Remote Login allow-list is added'
+  assert_contains '-o edit -a ugagent -t user com.apple.access_ssh' "$(cat "$log")" \
+    'setup adds the agent to com.apple.access_ssh'
+  : >"$log"
+  env -i PATH="$stubs:/usr/bin:/bin" DSEDIT_MEMBER=0 /bin/bash -c 'source "$1"; source "$2"; ug_facts_file=$3; ug_access_ssh_add ugagent' _ \
+    "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" || rc=$?
+  assert_eq 0 "$rc" 'an agent already in the allow-list is left alone'
+  [[ $(cat "$log") != *'-o edit'* ]] || fail 'setup does not edit an allow-list that already names the agent'
+}
+
+t_12_6() {
+  local kept gone
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  for kept in omp node pi agy opencode claude browse gh herdr-core code github-app logs engine-key status; do
+    ug_leftover_kept "$kept" || fail "$kept is a kept top-level entry"
+  done
+  for gone in tern tern-remote addresses; do
+    if ug_leftover_kept "$gone"; then fail "$gone must be deleted from the root"; fi
+  done
+}
+
+t_12_7() {
+  local backup rc
+  ug_mktemp_dir
+  backup=$UG_TMPDIR/backup
+  mkdir -p "$backup"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/backup-target.bash"
+  rc=0
+  ug_backup_password_prepare "$backup" || rc=$?
+  assert_eq 2 "$rc" 'setup creates a password when no repo is configured'
+  [[ -s $backup/password ]] || fail 'setup wrote no password for a fresh backup'
+  printf 'keep-me\n' >"$backup/password"
+  rc=0
+  ug_backup_password_prepare "$backup" || rc=$?
+  assert_eq 0 "$rc" 'an existing password is left alone'
+  assert_eq 'keep-me' "$(cat "$backup/password")" 'setup does not replace an existing password'
+  rm -f "$backup/password"
+  printf 'repo=sftp:u@h:/p\n' >"$backup/config"
+  rc=0
+  ug_backup_password_prepare "$backup" || rc=$?
+  assert_eq 12 "$rc" 'setup refuses to make a new password when config names a repo'
+  [[ ! -e $backup/password ]] || fail 'setup wrote a password that cannot open the existing repo'
 }

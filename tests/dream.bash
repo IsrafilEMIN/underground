@@ -125,7 +125,7 @@ t_9_1() {
     {
       printf 'HOME=%s\n' "$dr_home"
       printf 'TMPDIR=%s\n' "$(getconf DARWIN_USER_TEMP_DIR)"
-      printf 'PATH=%s/code/bin:%s\n' "$dr_root" "$path"
+      printf 'PATH=%s/code/session-bin:%s/code/bin:%s\n' "$dr_root" "$dr_root" "$path"
       printf 'STRATA_API_KEY=engine-secret\n'
       printf 'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=credential.https://github.com.helper\nGIT_CONFIG_VALUE_0=\n'
       printf 'GIT_CONFIG_KEY_1=credential.https://github.com.helper\n'
@@ -329,7 +329,7 @@ t_9_9() {
     ug_service_probe daemon "$label" "$health" || fail 'the dream row has no usable health'
     assert_eq "launchctl print system/$label" "${ug_probe[*]}" 'setup probes the dream as a loaded system job'
     plist=$UG_TMPDIR/$label.plist
-    out=$(ug_render "$plist" "$UG_REPO_ROOT/$template" "$template" -e "s|@OMP@|omp|g" -e "s|@ENGINE@|1.2.3.4:5|g") || fail "$out"
+    out=$(ug_render "$plist" "$UG_REPO_ROOT/$template" "$template") || fail "$out"
     plutil -lint -s "$plist" || fail 'the rendered dream plist is not a valid plist'
     get() { plutil -extract "$1" raw -o - "$plist"; }
     assert_eq "$label" "$(get Label)" 'the plist label matches the services row'

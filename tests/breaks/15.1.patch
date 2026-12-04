@@ -1,0 +1,7 @@
+--- a/host/agent/agent-pf-tern.conf
++++ b/host/agent/agent-pf-tern.conf
+@@ -1,4 +1,3 @@
+-block return in quick proto udp from any to any port { 8376, 18376 }
+ block return in quick proto tcp from any to any port { 8376, 18376 }
+ block return out quick proto udp from any to any port { 8376, 18376 }
+ block return out quick proto tcp from any to any port { 8376, 18376 }

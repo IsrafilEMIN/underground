@@ -5,6 +5,9 @@ source "$TESTS_DIR/lib.bash" || { printf 'run: cannot read %s/lib.bash\n' "$TEST
 
 ug_load_tests || { printf 'run: a test file cannot be read\n' >&2; exit 2; }
 
+dups=$(grep -hoE '^t_[0-9_]+\(\)' "$TESTS_DIR"/*.bash | sort | uniq -d)
+[[ -z $dups ]] || { printf 'run: duplicate test ids: %s\n' "$dups" >&2; exit 2; }
+
 ids=()
 if (($# == 0)); then
   all=$(ug_test_ids)

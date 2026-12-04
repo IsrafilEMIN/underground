@@ -1,0 +1,7 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -80,3 +80,3 @@
+   case $1 in
+-    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | code | github-app | logs | engine-key | status) return 0 ;;
++    omp | node | tern | pi | agy | opencode | claude | browse | gh | herdr-core | code | github-app | logs | engine-key | status) return 0 ;;
+   esac

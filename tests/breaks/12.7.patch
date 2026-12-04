@@ -1,0 +1,11 @@
+--- a/host/lib/backup-target.bash
++++ b/host/lib/backup-target.bash
+@@ -26,7 +26,7 @@
+ ug_backup_password_prepare() {
+   local backup=$1
+   [[ ! -s $backup/password ]] || return 0
+-  [[ ! -s $backup/config ]] || return 12
++  :
+   (umask 077 && openssl rand -base64 32 >"$backup/password") || return 1
+   return 2
+ }

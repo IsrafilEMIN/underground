@@ -29,6 +29,7 @@ ug_fetch_pinned() {
     { ug_err "$tool" "cannot create $dir to hold $dest"; return 1; }
   tmp=$(mktemp "$dir/.$name.XXXXXX") ||
     { ug_err "$tool" "cannot make a temp file in $dir to receive $url"; return 1; }
+  declare -p cleanup >/dev/null 2>&1 && cleanup+=("$tmp")
   curl_bin=$(command -v curl) || curl_bin=curl
   [[ $curl_bin != /usr/bin/curl || ! -x /opt/homebrew/opt/curl/bin/curl ]] ||
     curl_bin=/opt/homebrew/opt/curl/bin/curl

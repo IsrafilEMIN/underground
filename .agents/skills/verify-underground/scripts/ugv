@@ -113,9 +113,11 @@ cmd_up() {
     source "$base/src/host/lib/ug.bash"
     # shellcheck source=/dev/null
     source "$base/src/host/lib/services.bash"
-    for f in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshrc agy-plugin/hooks/guard.sh; do
+    source "$base/src/host/lib/tern.bash"
+    for f in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc agy-plugin/hooks/guard.sh; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
+    ug_tern_pf >>"$base/meta/rendered/agent-pf.conf" || { printf 'cannot append the Tern pf block\n' >&2; exit 1; }
     # agent-herdr is rendered to prove the template, never run: herdr-core is a stub.
     out=$(ug_render "$base/meta/rendered/agent-herdr" "$base/src/host/agent/agent-herdr" host/agent/agent-herdr -e "s|@HERDR_CORE@|$code/bin/herdr-core|g") || { printf '%s\n' "$out" >&2; exit 1; }
   ) || die 'rendering host/agent templates failed'
@@ -128,7 +130,7 @@ cmd_up() {
   ln -s "$code/agent-start" "$code/session-bin/pi"
   ln -s "$code/agent-start" "$code/session-bin/agy"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
-  install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$code/bin/"
+  install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
   install -m 444 "$base/src/host/agent/agy-omp-ext-hook.mjs" "$code/bin/"
   install -m 444 "$base/src/host/agent/agy-plugin/plugin.json" "$base/src/host/agent/agy-plugin/hooks.json" "$code/agy-plugins/underground/"
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
@@ -139,8 +141,10 @@ cmd_up() {
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-herdr" "$code/"
   install -m 444 "$base/meta/rendered/zshenv" "$code/zsh/.zshenv"
-  install -m 444 "$base/src/host/agent/zsh/zprofile" "$code/zsh/.zprofile"
+  install -m 444 "$base/meta/rendered/zprofile" "$code/zsh/.zprofile"
   install -m 444 "$base/meta/rendered/zshrc" "$code/zsh/.zshrc"
+  install -d -m 700 "$home"
+  install -m 444 "$base/meta/rendered/zshenv-home" "$home/.zshenv"
 
   # 4. owner home with the data dir host/bin/ug-setup would have written; its ssh key is what a herdr-core client logs in with
   mkdir -p "$base/owner-home/.ssh" "$data/backup"
@@ -215,6 +219,8 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/session-bin/pi" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/pi does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/agy" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/agy does not point at code/agent-start")
   [[ -f $base/root/code/agent-herdr ]] || problems+=("code/agent-herdr is missing")
+  [[ -x $base/root/code/bin/agent-tern-guard ]] || problems+=("code/bin/agent-tern-guard is missing")
+  [[ -f $base/agent-home/.zshenv ]] || problems+=("agent-home/.zshenv is missing")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/agy-plugins/underground/plugin.json ]] || problems+=("code/agy-plugins/underground/plugin.json is missing")
   for f in .zshenv .zprofile .zshrc; do

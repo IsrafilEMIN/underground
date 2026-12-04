@@ -6,9 +6,22 @@ ac_setup() {
   AC_STUBS=$UG_TMPDIR/stubs
   AC_REQ=$UG_TMPDIR/requirements
   AC_CALLS=$UG_TMPDIR/omp.calls
-  mkdir -p "$AC_HOME" "$AC_STUBS" || fail 'cannot make the scratch home and stubs'
+  mkdir -p "$AC_HOME" "$AC_STUBS" "$UG_TMPDIR/code/bin" || fail 'cannot make the scratch home and stubs'
   printf '%s\n' '{"npm":[],"marketplace":[]}' >"$UG_TMPDIR/plugins.json" || fail 'cannot write the stub plugins'
+  cp "$UG_REPO_ROOT/host/agent/agent-check" "$UG_TMPDIR/code/bin/agent-check" || fail 'cannot copy agent-check'
+  printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/launchctl" &&
+    printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/ps" &&
+    printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/lsof" &&
+    chmod +x "$AC_STUBS/launchctl" "$AC_STUBS/ps" "$AC_STUBS/lsof" || fail 'cannot write the Tern stubs'
+  ac_check_tree "$UG_TMPDIR/code"
+  AC_CHECK=$UG_TMPDIR/code/bin/agent-check
   ac_settings '{}'
+}
+
+ac_check_tree() {
+  local code=$1
+  cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
+  cp "$UG_REPO_ROOT/host/facts" "$code/facts" || fail 'cannot copy the facts'
 }
 
 ac_stub() {
@@ -43,7 +56,7 @@ ac_requirements() {
 }
 
 ac_run() {
-  local check=${AC_CHECK:-$UG_REPO_ROOT/host/agent/agent-check}
+  local check=${AC_CHECK:-$UG_TMPDIR/code/bin/agent-check}
   ac_rc=0
   env -i HOME="$AC_HOME" PATH="$AC_STUBS:/usr/bin:/bin" "$check" "$@" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
   ac_out=$(cat "$UG_TMPDIR/out")
@@ -130,6 +143,7 @@ t_8_6() {
   ac_setup
   mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$UG_TMPDIR/code/bin/agent-check" || fail 'cannot copy agent-check'
+  ac_check_tree "$UG_TMPDIR/code"
   printf '%s\n' 'file .omp/agent/marker: the default file is read' >"$UG_TMPDIR/code/bin/requirements" ||
     fail 'cannot write the default requirements'
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check ac_run
@@ -189,6 +203,7 @@ t_8_9() {
   ac_setup
   mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$UG_TMPDIR/code/bin/agent-check" || fail 'cannot copy agent-check'
+  ac_check_tree "$UG_TMPDIR/code"
   mv "$AC_STUBS/omp" "$UG_TMPDIR/code/bin/omp" || fail 'cannot move the omp stub next to agent-check'
   ac_requirements 'setting memory.backend=mnemopi: the dream reads mnemopi'
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check ac_run "$AC_REQ"
@@ -393,6 +408,7 @@ t_8_17() {
   local code=$UG_TMPDIR/code rogue=$UG_TMPDIR/rogue
   mkdir -p "$code/bin" "$code/session-bin" "$rogue" || fail 'cannot make code and rogue dirs'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$code/bin/agent-check" || fail 'cannot copy agent-check'
+  ac_check_tree "$code"
   printf '#!/bin/sh\nexit 0\n' >"$code/session-bin/agy" && chmod +x "$code/session-bin/agy"
   printf '#!/bin/sh\nexit 0\n' >"$rogue/agy" && chmod +x "$rogue/agy"
   ac_requirements 'agy pin: unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary'
