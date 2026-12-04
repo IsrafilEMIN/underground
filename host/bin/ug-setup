@@ -19,6 +19,8 @@ source "$src/host/lib/github.bash"
 source "$src/host/lib/sources.bash"
 # shellcheck source=host/lib/backup-target.bash disable=SC1091
 source "$src/host/lib/backup-target.bash"
+# shellcheck source=host/lib/tern.bash disable=SC1091
+source "$src/host/lib/tern.bash"
 data="$HOME/$(ug_fact owner_data)"
 real=$(cd "$data" 2>/dev/null && pwd -P) || real=$data
 case $src/ in
@@ -30,7 +32,6 @@ esac
 
 bin_dir="$HOME/.local/bin"
 agents_dir="$HOME/Library/LaunchAgents"
-addresses_file="$data/addresses"
 
 trap 'ug_stopped $? $LINENO "$BASH_COMMAND" ug-setup host/bin/ug-setup' ERR
 
@@ -75,13 +76,18 @@ install_restic() {
 setup_backup() {
   local backup="$data/backup"
   local fix="write $backup/config: repo=sftp:<user>@<host>:<path>, optional wake=<cmd> and sleep=<cmd>; no backup runs until then"
-  local err='' answer='' wake_in='' sleep_in='' tmp restic_bin status=0 out
+  local err='' answer='' wake_in='' sleep_in='' tmp restic_bin status=0 out pass_rc=0
   install -d -m 700 "$backup"
-  if [[ ! -s $backup/password ]]; then
-    (umask 077 && openssl rand -base64 32 >"$backup/password") || ug_die ug-setup "cannot write $backup/password"
-    ug_say changed "backup password" "created $backup/password"
-    later+=("save $backup/password in your password manager; without it, a lost mac means a lost backup")
-  fi
+  ug_backup_password_prepare "$backup" || pass_rc=$?
+  case $pass_rc in
+    0) ;;
+    2)
+      ug_say changed "backup password" "created $backup/password"
+      later+=("save $backup/password in your password manager; without it, a lost mac means a lost backup")
+      ;;
+    12) ug_die ug-setup "$backup/password is missing but $backup/config names a repo; restore the password; a new one cannot open the existing backups" ;;
+    *) ug_die ug-setup "cannot write $backup/password" ;;
+  esac
   if [[ ! -f $backup/config ]] || ! err=$(backup_target_read "$backup/config" 2>&1 >/dev/null); then
     [[ -z $err ]] || ug_say warn backup "${err//$'\n'/ }"
     if [[ -t 0 ]]; then
@@ -117,6 +123,7 @@ setup_backup() {
     else
       ug_say warn backup "$target does not answer ssh; run ssh-keygen -t ed25519, then ssh-copy-id $target"
     fi
+    later+=("backup: $target does not answer ssh; run ssh-keygen -t ed25519, then ssh-copy-id $target")
     return 0
   fi
   restic_bin="$data/restic/$restic_pin/restic"
@@ -124,8 +131,14 @@ setup_backup() {
   case $status in
     0) ug_say ok backup "$repo opens with the password" ;;
     10) ug_say ok backup "$repo is empty; ug-backup creates it on its first run" ;;
-    12) ug_say warn backup "$repo does not open with $backup/password; wrong password" ;;
-    *) ug_say warn backup "restic cannot check $repo (exit $status): ${out//$'\n'/ }" ;;
+    12)
+      ug_say warn backup "$repo does not open with $backup/password; wrong password"
+      later+=("backup: $repo does not open with $backup/password; restore the password that made the repo, or point $backup/config at another repo")
+      ;;
+    *)
+      ug_say warn backup "restic cannot check $repo (exit $status): ${out//$'\n'/ }"
+      later+=("backup: restic cannot check $repo (exit $status): ${out//$'\n'/ }")
+      ;;
   esac
 }
 
@@ -174,7 +187,8 @@ setup_sources() {
     ug_die ug-setup "fix $data/sources and run host/bin/ug-setup again"
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
-    [[ -d $path/.git ]] || { ug_say warn source "$path is not a git repository; not updated"; continue; }
+    git -C "$path" rev-parse --git-dir >/dev/null 2>&1 ||
+      { ug_say warn source "$path is not a git repository; not updated"; continue; }
     check_source "$path"
   done <<<"$pairs"
   [[ -s $data/sources ]] ||
@@ -211,38 +225,18 @@ retire_agents() {
 }
 
 install_service_code() {
-  local dir="$data/services" f
-  rm -rf "$dir"
-  install -d -m 700 "$dir" "$dir/host/bin" "$dir/host/lib"
+  local dir="$data/services" new="$data/services.new" old="$data/services.old" f
+  rm -rf "$new" "$old"
+  install -d -m 700 "$new" "$new/host/bin" "$new/host/lib"
   for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/config-format.rb host/lib/format-agy-plugin.py host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
-    put "$src/$f" "$dir/$f" 444
+    put "$src/$f" "$new/$f" 444
   done
-  chmod 555 "$dir/host/bin/ug-backup" "$dir/host/bin/ug-omp" "$dir/host/bin/ug-sync"
+  chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-sync"
+  [[ ! -e $dir ]] || mv "$dir" "$old"
+  mv "$new" "$dir"
+  rm -rf "$old"
   link "$dir/host/bin/ug-omp" "$bin_dir/omp"
   ug_say ok "service code" "installed in $dir, omp (Carly) in $bin_dir"
-}
-
-write_addresses() {
-  local engine tmp
-  local fix="write $addresses_file with one engine=<ip>:<port> line naming the inference engine"
-  engine=$(sed -n 's/^engine=//p' "$addresses_file" 2>/dev/null | head -1) || true
-  if [[ $engine =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]]; then
-    ug_say same engine "$engine"
-    return 0
-  fi
-  [[ -t 0 ]] || ug_die ug-setup "no $addresses_file with an engine=<ip>:<port> line, and no terminal to ask for the engine address; $fix"
-  read -r -p "  ? inference engine address (ip:port): " engine || engine=''
-  [[ $engine =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || ug_die ug-setup "the engine address '$engine' is not <ip>:<port>; nothing was written. Run setup again, or $fix"
-  tmp=$(mktemp "$addresses_file.XXXXXX")
-  cleanup+=("$tmp")
-  printf 'engine=%s\n' "$engine" >"$tmp"
-  chmod 600 "$tmp"
-  mv -f "$tmp" "$addresses_file"
-  ug_say changed engine "wrote $engine to $addresses_file"
-}
-
-prepare_services() {
-  write_addresses
 }
 
 # shellcheck disable=SC2154
@@ -273,7 +267,7 @@ sync_sources() {
 }
 
 setup_herdr_core() {
-  local root agent_user host ts_ip key_count
+  local root agent_user host ts_ip key_count owner_keys
   root=$(ug_fact root)
   agent_user=$(ug_fact agent_user)
   ug_step herdr-core
@@ -281,21 +275,43 @@ setup_herdr_core() {
   host=${ts_ip:-127.0.0.1}
   if [[ -n $ts_ip ]]; then
     ug_say ok herdr-core "herdr-core clients reach $agent_user@$host over ssh"
+    later+=("herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'")
   else
     ug_say warn herdr-core "this mac has no Tailscale address, so herdr-core clients cannot reach it from the tailnet; turn on Tailscale, then run host/bin/ug-setup again"
     later+=("herdr-core: turn on Tailscale on this mac, then run host/bin/ug-setup again so the client host is right")
   fi
-  key_count=$(wc -l <"$root/code/authorized_keys/$agent_user" 2>/dev/null | tr -d ' ') || key_count=0
-  if [[ ${key_count:-0} -eq 0 ]]; then
-    ug_say warn herdr-core "no ssh key is in $root/code/authorized_keys/$agent_user, so herdr-core cannot log in as $agent_user"
-    later+=("you have no ssh key in $HOME/.ssh, so herdr-core cannot log in to the agent; run ssh-keygen -t ed25519, then host/bin/ug-setup again")
+  owner_keys=$(ug_owner_key_count "$HOME")
+  key_count=$(grep -c '^ssh-' "$root/code/authorized_keys/$agent_user" 2>/dev/null || true)
+  if [[ ${owner_keys:-0} -eq 0 ]]; then
+    ug_say warn "herdr-core keys" "you have no ssh key in $HOME/.ssh/id_*.pub; only the bundled herdr-mobile key can log in as $agent_user"
+    later+=("you have no ssh key in $HOME/.ssh, so herdr-core cannot log in with your key; run ssh-keygen -t ed25519, then host/bin/ug-setup again")
+  elif [[ ${key_count:-0} -eq 0 ]]; then
+    ug_say warn "herdr-core keys" "no ssh key is in $root/code/authorized_keys/$agent_user, so herdr-core cannot log in as $agent_user"
+    later+=("no ssh key is installed for $agent_user; run host/bin/ug-setup again")
   else
-    ug_say ok "herdr-core keys" "$key_count keys in $root/code/authorized_keys/$agent_user"
+    ug_say ok "herdr-core keys" "$owner_keys of your keys and host/agent-keys in $root/code/authorized_keys/$agent_user"
   fi
-  later+=("herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run 'hc machine add $agent_user@$host --name underground' where hc or the Herdr app is installed")
-  case $( (cd / && sudo -n /usr/sbin/systemsetup -getremotelogin) 2>/dev/null) in
-    *"Remote Login: Off"*) later+=("Remote Login is off; turn it on in System Settings > General > Sharing > Remote Login, then run host/bin/ug-setup again") ;;
-  esac
+}
+
+check_tern() {
+  local flag out line
+  flag=$(ug_tern_flag) || ug_die ug-setup "host/facts needs tern=on or tern=off"
+  ug_step tern
+  if [[ $flag == on ]]; then
+    ug_say ok tern "allowed by host/facts; no Tern block is installed"
+    return 0
+  fi
+  if out=$("$src/host/agent/agent-tern-guard" --check 2>&1); then
+    if [[ -z $out ]]; then
+      ug_say ok tern "unsupported by host/facts; no Tern job, process or listener found"
+      return 0
+    fi
+    while IFS= read -r line; do
+      [[ -z $line ]] || { ug_say warn tern "$line"; later+=("$line"); }
+    done <<<"$out"
+  else
+    ug_say warn tern "cannot check for Tern: ${out//$'\n'/ }"
+  fi
 }
 
 check_app_repos() {
@@ -351,15 +367,13 @@ finish() {
 install_restic
 retire_agents
 install_service_code
+check_tern
 
 ug_step backup
 setup_backup
 
 ug_step sources
 setup_sources
-
-ug_step engine
-prepare_services
 
 ug_step "agent user"
 ug_say ok sudo "running host/bin/ug-agent-setup; it may ask for your password"

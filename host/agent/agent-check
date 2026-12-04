@@ -494,6 +494,19 @@ check_pi_settings() {
   done <<<"$actual"
 }
 
+check_tern() {
+  local check=$self_dir/agent-tern-guard out
+  if [[ ! -x $check ]]; then
+    printf 'agent-check cannot read the Tern check (%s is missing), so Tern is not checked\n' "$check"
+    return 0
+  fi
+  if out=$("$check" --check 2>&1); then
+    [[ -z $out ]] || printf '%s\n' "$out"
+  else
+    printf 'agent-check cannot read the Tern check (%s)\n' "${out:-$check failed}"
+  fi
+}
+
 check_omp_skills
 check_omp_settings
 check_agy_plugins_and_skills
@@ -502,4 +515,5 @@ check_agy_auth
 check_agy_pin
 check_pi_skills
 check_pi_settings
+check_tern
 exit 0

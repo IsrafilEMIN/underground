@@ -23,18 +23,15 @@ ug_service_probe() {
   ug_probe_hint="sudo launchctl print $domain/$label"
   [[ $scope == daemon ]] || ug_probe_hint="launchctl print $domain/$label"
   case $scope:$kind in
-    *:http) ug_probe=(ug_http_answers "$target") ;;
-    *:port) ug_probe=(ug_port_answers "${target%:*}" "${target##*:}") ;;
+    *:hc) ug_probe=(ug_hc_answers "$target") ;;
     *:launchd) ug_probe=(launchctl print "$domain/$label") ;;
     *) printf 'the service table gives %s the health kind %s, which a job of scope %s cannot use\n' "$label" "$kind" "$scope"; return 1 ;;
   esac
 }
 
-ug_service_data() { printf '%s\n' "${UG_DATA:-$HOME/$(ug_fact owner_data)}"; }
-
 ug_service_expand() {
   local text=$1 name value data
-  data=$(ug_service_data)
+  data=$HOME/$(ug_fact owner_data)
   while [[ $text =~ @([A-Z_]+)@ ]]; do
     name=${BASH_REMATCH[1]}
     name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
@@ -69,17 +66,48 @@ ug_wait() {
   return 1
 }
 
-ug_http_answers() { curl -fsS -o /dev/null --max-time 1 "$1"; }
+ug_hc_status() {
+  local hc=$1 user
+  user=$(ug_fact agent_user) || return 1
+  (cd / && sudo -n -u "$user" -H "$hc" server status 2>/dev/null)
+}
 
-ug_port_answers() { nc -z -w 1 "$1" "$2"; }
+ug_hc_answers() {
+  local out
+  out=$(ug_hc_status "$1") || return 1
+  /usr/bin/jq -e '.pid and .version' >/dev/null 2>&1 <<<"$out"
+}
+
+ug_sshd_kex=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+
+ug_access_ssh_add() {
+  local user=$1
+  dseditgroup -o checkmember -m "$user" com.apple.access_ssh >/dev/null 2>&1 && return 0
+  dseditgroup -o edit -a "$user" -t user com.apple.access_ssh
+}
 
 ug_sshd_allows_agent() {
-  local config=$1 hostkey=$2 keys=$3 zsh=$4 agent out
+  local config=$1 hostkey=$2 keys=$3 zsh=$4 agent out allow groups group ok=1
   agent=$(ug_fact agent_user) || return 1
   out=$(/usr/sbin/sshd -T -f "$config" -o HostKey="$hostkey" -C "user=$agent,host=localhost,addr=127.0.0.1" 2>/dev/null) || return 1
   grep -qix "denyusers $agent" <<<"$out" && return 1
   grep -qix "authorizedkeysfile $keys" <<<"$out" || return 1
-  grep -qix "setenv zdotdir=$zsh" <<<"$out"
+  grep -qix "setenv zdotdir=$zsh" <<<"$out" || return 1
+  grep -qix "kexalgorithms $ug_sshd_kex" <<<"$out" || return 1
+  grep -qix 'passwordauthentication no' <<<"$out" || return 1
+  grep -qix 'kbdinteractiveauthentication no' <<<"$out" || return 1
+  allow=$(sed -n 's/^[Aa]llow[Uu]sers //p' <<<"$out")
+  if [[ -n $allow ]]; then
+    [[ " $allow " == *" $agent "* ]] || return 1
+  fi
+  groups=$(sed -n 's/^[Aa]llow[Gg]roups //p' <<<"$out")
+  if [[ -n $groups ]]; then
+    for group in $groups; do
+      dseditgroup -o checkmember -m "$agent" "$group" >/dev/null 2>&1 && { ok=0; break; }
+    done
+    ((ok == 0)) || return 1
+  fi
+  return 0
 }
 
 ug_render() {
@@ -117,6 +145,7 @@ ug_ensure_service() {
   fi
   install -m 644 "$rendered" "$plist" || { printf 'cannot install %s\n' "$plist"; return 1; }
   ug_stop_service "$domain/$label" || return 1
+  launchctl enable "$domain/$label" >/dev/null 2>&1 || true
   for (( i = 0; i < 5; i++ )); do
     err=$(launchctl bootstrap "$domain" "$plist" 2>&1) && break
     sleep 1

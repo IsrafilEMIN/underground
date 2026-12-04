@@ -15,6 +15,8 @@ source "$src/host/lib/downloads.bash"
 source "$src/host/lib/services.bash"
 # shellcheck source=host/lib/github.bash disable=SC1091
 source "$src/host/lib/github.bash"
+# shellcheck source=host/lib/tern.bash disable=SC1091
+source "$src/host/lib/tern.bash"
 
 ug_as() {
   local login=$1
@@ -65,6 +67,22 @@ ug_ensure_owner_mode() {
   [[ $(stat -f '%Su:%Sg %Mp%Lp' "$file") == "$owner $mode" ]]
 }
 
+ug_lock_bin() {
+  local bin=$1
+  ug_ensure_owner_mode "$bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $bin root:wheel 0555; the agent could change it"
+}
+
+ug_prune() {
+  local dir=$1 old keep
+  shift
+  for old in "$dir"/*; do
+    for keep in "$@"; do
+      [[ $old != "$keep" ]] || continue 2
+    done
+    rm -rf "$old"
+  done
+}
+
 trap 'ug_stopped $? $LINENO "$BASH_COMMAND" ug-agent-setup host/bin/ug-agent-setup ", so the agent user may be set up only in part" ", which repeats every step"' ERR
 
 [[ $(id -u) -eq 0 ]] || ug_die ug-agent-setup "run it as root: sudo host/bin/ug-agent-setup"
@@ -79,8 +97,10 @@ ug_check_checkout "$src" ug-agent-setup || exit 1
 root=$(ug_fact root)
 code=$root/code
 data=$owner_home/$(ug_fact owner_data)
+[[ -d $data ]] || ug_die ug-agent-setup "$data is missing; run host/bin/ug-setup first"
 agent_user=$(ug_fact agent_user)
 agent_home=$(ug_fact agent_home)
+tern=$(ug_tern_flag) || ug_die ug-agent-setup "host/facts needs tern=on or tern=off"
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -160,9 +180,7 @@ omp_bin=$omp_dir/omp
 install -d -m 755 -o root -g wheel "$root" "$root/omp" "$omp_dir"
 ug_fetch_pinned "$omp_release/v$omp_pin/omp-darwin-arm64" "$omp_sha" "$omp_bin" ug-agent-setup || exit 1
 ug_ensure_owner_mode "$omp_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $omp_bin root:wheel 0555; the agent could change it"
-for old in "$root"/omp/*; do
-  [[ $old == "$omp_dir" ]] || rm -rf "$old"
-done
+ug_prune "$root/omp" "$omp_dir"
 ug_say ok "omp" "$omp_pin installed, old versions removed"
 
 node_dir=$root/node/$node_pin
@@ -180,9 +198,7 @@ if [[ ! -x $node_bin || $("$node_bin" --version 2>/dev/null) != "v$node_pin" ]];
   rm -rf "$node_dir"
   mv "$node_stage" "$node_dir"
 fi
-for old in "$root"/node/*; do
-  [[ $old == "$node_dir" || $old == "$node_archive" ]] || rm -rf "$old"
-done
+ug_prune "$root/node" "$node_dir" "$node_archive"
 chmod -R a-w,a+rX "$node_dir" || ug_die ug-agent-setup "cannot make $node_dir readable by $agent_user"
 ug_say ok "node" "$node_pin installed, old versions removed"
 
@@ -207,9 +223,7 @@ if [[ ! -x $pi_bin || $(PATH=$node_dir/bin:$PATH "$pi_bin" --version 2>/dev/null
   rm -rf "$pi_dir"
   mv "$pi_stage" "$pi_dir"
 fi
-for old in "$root"/pi/*; do
-  [[ $old == "$pi_dir" || $old == "$pi_pkg" || $old == "$pi_lock" ]] || rm -rf "$old"
-done
+ug_prune "$root/pi" "$pi_dir" "$pi_pkg" "$pi_lock"
 chmod -R a-w,a+rX "$pi_dir" || ug_die ug-agent-setup "cannot make $pi_dir readable by $agent_user"
 ug_say ok "pi" "$pi_pin installed, old versions removed"
 
@@ -224,9 +238,7 @@ unzip -p "$gh_zip" "gh_${gh_pin}_macOS_arm64/bin/gh" >"$gh_tmp" || ug_die ug-age
 chown root:wheel "$gh_tmp"
 chmod 555 "$gh_tmp"
 mv -f "$gh_tmp" "$gh_bin"
-for old in "$root"/gh/*; do
-  [[ $old == "$gh_dir" ]] || rm -rf "$old"
-done
+ug_prune "$root/gh" "$gh_dir"
 ug_say ok "gh" "$gh_pin installed, old versions removed"
 
 herdr_core_dir=$root/herdr-core/$herdr_core_pin
@@ -242,10 +254,8 @@ if [[ ! -x $herdr_core_bin || $("$herdr_core_bin" --version 2>/dev/null) != "hc 
   chmod 555 "$herdr_core_tmp"
   mv -f "$herdr_core_tmp" "$herdr_core_bin"
 fi
-ug_ensure_owner_mode "$herdr_core_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $herdr_core_bin root:wheel 0555; the agent could change it"
-for old in "$root"/herdr-core/*; do
-  [[ $old == "$herdr_core_dir" || $old == "$herdr_core_tgz" ]] || rm -rf "$old"
-done
+ug_lock_bin "$herdr_core_bin"
+ug_prune "$root/herdr-core" "$herdr_core_dir" "$herdr_core_tgz"
 ug_say ok "herdr-core" "$herdr_core_pin installed, old versions removed"
 
 agy_dir=$root/agy/$agy_pin
@@ -264,10 +274,8 @@ if [[ ! -x $agy_bin ]] || ! codesign --verify --strict -R="$agy_req" "$agy_bin" 
   chmod 555 "$agy_tmp/antigravity"
   mv -f "$agy_tmp/antigravity" "$agy_bin"
 fi
-ug_ensure_owner_mode "$agy_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $agy_bin root:wheel 0555; the agent could change it"
-for old in "$root"/agy/*; do
-  [[ $old == "$agy_dir" ]] || rm -rf "$old"
-done
+ug_lock_bin "$agy_bin"
+ug_prune "$root/agy" "$agy_dir"
 ug_say ok "agy" "$agy_pin installed, old versions removed"
 
 opencode_dir=$root/opencode/$opencode_pin
@@ -283,10 +291,8 @@ if [[ ! -x $opencode_bin || $("$opencode_bin" --version 2>/dev/null) != "opencod
   chmod 555 "$opencode_tmp"
   mv -f "$opencode_tmp" "$opencode_bin"
 fi
-ug_ensure_owner_mode "$opencode_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $opencode_bin root:wheel 0555; the agent could change it"
-for old in "$root"/opencode/*; do
-  [[ $old == "$opencode_dir" || $old == "$opencode_zip" ]] || rm -rf "$old"
-done
+ug_lock_bin "$opencode_bin"
+ug_prune "$root/opencode" "$opencode_dir" "$opencode_zip"
 ug_say ok "opencode" "$opencode_pin installed, old versions removed"
 
 claude_dir=$root/claude/$claude_pin
@@ -302,10 +308,8 @@ if [[ ! -x $claude_bin || $("$claude_bin" --version 2>/dev/null) != "$claude_pin
   chmod 555 "$claude_tmp"
   mv -f "$claude_tmp" "$claude_bin"
 fi
-ug_ensure_owner_mode "$claude_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $claude_bin root:wheel 0555; the agent could change it"
-for old in "$root"/claude/*; do
-  [[ $old == "$claude_dir" || $old == "$claude_dl" ]] || rm -rf "$old"
-done
+ug_lock_bin "$claude_bin"
+ug_prune "$root/claude" "$claude_dir" "$claude_dl"
 ug_say ok "claude" "$claude_pin installed, old versions removed"
 
 browse_dir=$root/browse/$browse_pin
@@ -321,10 +325,8 @@ if [[ ! -x $browse_bin || $("$browse_bin" --version 2>/dev/null) != "$browse_pin
   chmod 555 "$browse_tmp"
   mv -f "$browse_tmp" "$browse_bin"
 fi
-ug_ensure_owner_mode "$browse_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $browse_bin root:wheel 0555; the agent could change it"
-for old in "$root"/browse/*; do
-  [[ $old == "$browse_dir" || $old == "$browse_tgz" ]] || rm -rf "$old"
-done
+ug_lock_bin "$browse_bin"
+ug_prune "$root/browse" "$browse_dir" "$browse_tgz"
 ug_say ok "browse" "$browse_pin installed, old versions removed"
 
 rendered_dir=$(mktemp -d)
@@ -364,37 +366,31 @@ ug_ensure_owner_mode "$root/status" "$owner:staff" 0755 ||
   ug_die ug-agent-setup "cannot make $root/status $owner mode 0755"
 
 deny=/etc/ssh/sshd_config.d/010-underground-deny-ugagent.conf
-had_deny=0
-[[ ! -f $deny ]] || had_deny=1
 rm -f "$deny"
 keys_conf=/etc/ssh/sshd_config.d/020-underground-agent-keys.conf
 keys_dir=$(mktemp -d)
 cleanup+=("$keys_dir")
-printf 'Match User %s\n    AuthorizedKeysFile %s\n    SetEnv ZDOTDIR=%s\nMatch all\n' "$agent_user" "$code/authorized_keys/$agent_user" "$code/zsh" >"$keys_dir/agent-keys"
-keys_changed=0
-cmp -s "$keys_dir/agent-keys" "$keys_conf" || keys_changed=1
-install -m 444 -o root -g wheel "$keys_dir/agent-keys" "$keys_conf"
-printf 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512\n' >"$keys_dir/pqc-server"
-printf 'KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512\n' >"$keys_dir/pqc-client"
-cmp -s "$keys_dir/pqc-server" /etc/ssh/sshd_config.d/000-pqc.conf || keys_changed=1
-install -m 444 -o root -g wheel "$keys_dir/pqc-server" /etc/ssh/sshd_config.d/000-pqc.conf
-install -m 444 -o root -g wheel "$keys_dir/pqc-client" /etc/ssh/ssh_config.d/000-pqc.conf
+render "host/agent/ssh/sshd-000-pqc.conf"
+render "host/agent/ssh/sshd-000-no-password.conf"
+render "host/agent/ssh/sshd-020-agent-keys.conf"
+render "host/agent/ssh/ssh-000-pqc.conf"
+install -m 444 -o root -g wheel "$rendered_dir/sshd-000-pqc.conf" /etc/ssh/sshd_config.d/000-pqc.conf
+install -m 444 -o root -g wheel "$rendered_dir/sshd-000-no-password.conf" /etc/ssh/sshd_config.d/000-no-password.conf
+install -m 444 -o root -g wheel "$rendered_dir/sshd-020-agent-keys.conf" "$keys_conf"
+install -m 444 -o root -g wheel "$rendered_dir/ssh-000-pqc.conf" /etc/ssh/ssh_config.d/000-pqc.conf
 ssh-keygen -q -t ed25519 -N '' -f "$keys_dir/host_key"
 ug_sshd_allows_agent /etc/ssh/sshd_config "$keys_dir/host_key" "$code/authorized_keys/$agent_user" "$code/zsh" ||
-  ug_die ug-agent-setup "system sshd does not accept the keys in $code/authorized_keys/$agent_user for $agent_user; fix $keys_conf"
+  ug_die ug-agent-setup "system sshd does not accept $agent_user with the configured keys, PQ key exchange and no password auth; fix $keys_conf"
 ug_say ok "system sshd" "accepts $agent_user with the keys in $code/authorized_keys/$agent_user"
-ug_say ok "ssh key exchange" "sshd accepts only ML-KEM or sntrup761 hybrid key exchange; ssh tries them first"
+ug_say ok "ssh key exchange" "sshd accepts only ML-KEM or sntrup761 hybrid key exchange and no password"
 if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-  dseditgroup -o checkmember -m "$agent_user" com.apple.access_ssh >/dev/null 2>&1 ||
-    dseditgroup -o edit -a "$agent_user" -t user com.apple.access_ssh ||
+  ug_access_ssh_add "$agent_user" ||
     ug_die ug-agent-setup "cannot add $agent_user to the Remote Login allow-list com.apple.access_ssh"
   ug_say ok "remote login" "allow-list com.apple.access_ssh includes $agent_user"
 fi
 case $(/usr/sbin/systemsetup -getremotelogin 2>/dev/null) in
   *On)
-    ug_say ok "remote login" "on"
-    ((!had_deny && !keys_changed)) ||
-      ug_say warn "system sshd" "the sshd drop-in changed; turn Remote Login off and on, or restart the mac, so a running sshd reads it"
+    ug_say ok "remote login" "on; the drop-ins apply to the next connection"
     ;;
   *Off*)
     ug_say warn "remote login" "Remote Login is off, so herdr-core clients cannot reach $agent_user over ssh; turn it on in System Settings > General > Sharing > Remote Login, then run host/bin/ug-setup again"
@@ -405,6 +401,10 @@ case $(/usr/sbin/systemsetup -getremotelogin 2>/dev/null) in
 esac
 
 [[ -d $data ]] || ug_die ug-agent-setup "$data is missing; run host/bin/ug-setup first"
+
+if [[ ! -x /opt/homebrew/opt/curl/bin/curl || ! -x /opt/homebrew/bin/openssl ]]; then
+  ug_say warn "agent TLS" "Homebrew curl or openssl is missing, so the agent's HTTPS calls use the system TLS, which is not post-quantum; install curl and openssl with Homebrew, then run setup again"
+fi
 
 ug_step "engine key"
 if [[ -f $data/engine-key ]]; then
@@ -420,12 +420,16 @@ for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agen
   render "host/agent/$name"
 done
 render "host/agent/agent-herdr" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
+render "host/agent/herdr-core" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
 render "host/agent/zsh/zshenv"
+render "host/agent/zsh/zshenv-home"
+render "host/agent/zsh/zprofile"
 render "host/agent/zsh/zshrc"
 render "host/agent/gh-app-token"
 render "host/agent/gh" -e "s|@GH@|$gh_bin|g"
 render "host/agent/pi-launcher" -e "s|@NODE_PIN@|$node_pin|g" -e "s|@PI_PIN@|$pi_pin|g"
 render "host/agent/agy-plugin/hooks/guard.sh"
+ug_tern_pf >>"$rendered_dir/agent-pf.conf" || ug_die ug-agent-setup "cannot add the Tern block to host/agent/agent-pf.conf"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
 install -d -m 755 -o root -g wheel "$pi_dir/bin"
 install -m 555 -o root -g wheel "$rendered_dir/pi-launcher" "$pi_dir/bin/pi"
@@ -437,14 +441,14 @@ ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$opencode_bin" "$code.new/bin/opencode"
 ln -s "$claude_bin" "$code.new/bin/claude"
 ln -s "$browse_bin" "$code.new/bin/browse"
-ln -s "$herdr_core_bin" "$code.new/bin/herdr-core"
+install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
 ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/pi"
 ln -s "$code/agent-start" "$code.new/session-bin/agy"
 ln -s "$code/agent-start" "$code.new/session-bin/claude"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
-install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$code.new/bin/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-tern-guard" "$code.new/bin/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.mjs" "$code.new/bin/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$code.new/agy-plugins/underground/"
 install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
@@ -457,29 +461,45 @@ install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf
 install -m 555 -o root -g wheel "$rendered_dir/agent-pf-load" "$code.new/pf-load"
 install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-opencode" "$rendered_dir/agent-herdr" "$code.new/"
 install -m 444 -o root -g wheel "$rendered_dir/zshenv" "$code.new/zsh/.zshenv"
-install -m 444 -o root -g wheel "$src/host/agent/zsh/zprofile" "$code.new/zsh/.zprofile"
+install -m 444 -o root -g wheel "$rendered_dir/zprofile" "$code.new/zsh/.zprofile"
 install -m 444 -o root -g wheel "$rendered_dir/zshrc" "$code.new/zsh/.zshrc"
 agent_keys=$code.new/authorized_keys/$agent_user
 : >"$agent_keys"
-for pub in "$owner_home"/.ssh/id_*.pub "$src/host/agent-keys"; do
+owner_key_count=0
+for pub in "$owner_home"/.ssh/id_*.pub; do
   [[ -f $pub && ! -L $pub ]] || continue
-  awk '$1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$pub" >>"$agent_keys"
+  ssh-keygen -l -f "$pub" >/dev/null 2>&1 || {
+    ug_say warn "agent keys" "$pub is not a valid ssh public key; skipped"
+    continue
+  }
+  read -r type key rest <"$pub" || continue
+  printf '%s %s\n' "$type" "$key" >>"$agent_keys"
+  owner_key_count=$((owner_key_count + 1))
+done
+for pub in "$src/host/agent-keys"; do
+  [[ -f $pub && ! -L $pub ]] || continue
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^(ssh-[A-Za-z0-9.-]+|[A-Za-z0-9]+@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+ ]] || continue
+    printf '%s\n' "$line" >>"$agent_keys"
+  done <"$pub"
 done
 chown -hR root:wheel "$code.new"
 chmod 444 "$agent_keys"
-agent_key_count=$(wc -l <"$agent_keys" | tr -d ' ')
 [[ ! -e $code ]] || mv "$code" "$code.old"
 mv "$code.new" "$code"
 rm -rf "$code.old"
+install -m 444 -o "$agent_user" -g staff "$rendered_dir/zshenv-home" "$agent_home/.zshenv"
 install -d -m 755 -o "$agent_user" -g staff "$agent_home/.local/bin"
+chflags -h nouchg "$agent_home/.local/bin/herdr-core" 2>/dev/null || true
 ln -sfn "$code/bin/herdr-core" "$agent_home/.local/bin/herdr-core"
-ln -sfn "$code/bin/hc" "$agent_home/.local/bin/hc"
-[[ ! -L $agent_home/.local/bin/herdr || $(readlink "$agent_home/.local/bin/herdr") != "$code/bin/herdr" ]] || rm -f "$agent_home/.local/bin/herdr"
+chflags -h uchg "$agent_home/.local/bin/herdr-core" 2>/dev/null ||
+  ug_say warn "herdr-core" "cannot lock $agent_home/.local/bin/herdr-core against replacement; an app update may shadow the pinned core"
+rm -f "$agent_home/.local/bin/hc" "$agent_home/.local/bin/tern"
 ug_say ok "agent code" "rebuilt in $code"
-if [[ $agent_key_count -eq 0 ]]; then
-  ug_say warn "agent keys" "no ed25519, ecdsa or rsa key in $owner_home/.ssh/id_*.pub, so herdr-core clients cannot log in as $agent_user; run: ssh-keygen -t ed25519, then host/bin/ug-setup"
+if [[ $owner_key_count -eq 0 ]]; then
+  ug_say warn "agent keys" "you have no ssh key in $owner_home/.ssh/id_*.pub, so only the bundled herdr-mobile key can log in as $agent_user; run: ssh-keygen -t ed25519, then host/bin/ug-setup"
 else
-  ug_say ok "agent keys" "$agent_key_count keys from $owner_home/.ssh and host/agent-keys in $code/authorized_keys/$agent_user"
+  ug_say ok "agent keys" "$owner_key_count of your keys and host/agent-keys in $code/authorized_keys/$agent_user"
 fi
 
 sudoers_tmp=$(mktemp) || ug_die ug-agent-setup "cannot make a temp file for the sudoers rules"
@@ -502,6 +522,22 @@ else
   ug_say warn "app repos" "cannot list them (no app key, or GitHub does not answer); kept $app_repos"
 fi
 
+ug_step "tern"
+if [[ $tern == on ]]; then
+  ug_say ok tern "allowed by host/facts; no Tern block is installed"
+else
+  if tern_out=$("$code/bin/agent-tern-guard" --check --all-users 2>&1); then
+    if [[ -z $tern_out ]]; then
+      ug_say ok tern "unsupported by host/facts; ports 8376 and 18376 are blocked"
+    else
+      while IFS= read -r tern_line; do
+        [[ -z $tern_line ]] || ug_say warn tern "$tern_line"
+      done <<<"$tern_out"
+    fi
+  else
+    ug_say warn tern "cannot check for Tern: ${tern_out//$'\n'/ }"
+  fi
+fi
 ug_step "herdr-core"
 herdr_core_ver=$( (cd / && ug_as "$agent_user" "$code/bin/herdr-core" --version) 2>/dev/null ) || herdr_core_ver=""
 [[ $herdr_core_ver == "hc $herdr_core_pin" ]] ||
@@ -510,24 +546,41 @@ herdr_core_ver=$( (cd / && ug_as "$agent_user" "$code/bin/herdr-core" --version)
   ug_die ug-agent-setup "$agent_home/.local/bin/herdr-core does not point at $code/bin/herdr-core; remote clients cannot find herdr-core on PATH"
 ug_say ok "herdr-core" "hc $herdr_core_pin answers --version; $agent_home/.local/bin/herdr-core finds it"
 "$code/pf-load" || ug_die ug-agent-setup "$code/pf-load failed, so ssh is not closed to the tailnet"
-if pfctl -a com.apple/underground -sr 2>/dev/null | grep -qx 'block return in quick proto tcp from any to any port = 22'; then
-  ug_say ok "pf" "ssh on port 22 is open to loopback and the tailnet only"
-else
-  ug_say warn "pf" "cannot read the block rule for port 22; check sudo pfctl -a com.apple/underground -sr"
+pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' ||
+  ug_die ug-agent-setup "pf is not enabled after $code/pf-load, so ssh on port 22 is open on every interface"
+for rule in \
+  'block return in quick proto tcp from any to any port = 22' \
+  'from 100.64.0.0/10 to 100.64.0.0/10 port = 22' \
+  'from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port = 22'; do
+  pfctl -a com.apple/underground -sr 2>/dev/null | grep -qF "$rule" ||
+    ug_die ug-agent-setup "the pf anchor does not hold '$rule'; ssh is not limited to loopback and the tailnet"
+done
+if [[ $tern == off ]]; then
+  if pfctl -a com.apple/underground -sr 2>/dev/null | grep -q '8376' &&
+    pfctl -a com.apple/underground -sr 2>/dev/null | grep -q '18376'; then
+    ug_say ok "pf tern" "Tern ports 8376 and 18376 are blocked"
+  else
+    ug_say warn "pf tern" "cannot read the Tern block; check sudo pfctl -a com.apple/underground -sr"
+  fi
 fi
+ug_say ok "pf" "enabled; ssh on port 22 is open to loopback and the tailnet only"
 
 ug_step "daemons"
 
 # shellcheck disable=SC2154
 start_services() {
-  local label name scope user template health log watch rendered out file want key logline kind
+  local label name scope user template health log watch rendered out file want group key logline kind
   while IFS='|' read -r label name scope user template health log watch; do
     render "$template" -e "s|@OMP@|$omp_bin|g" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
     rendered=$rendered_dir/${template##*/}
     want=$(ug_service_login "$user") || ug_die ug-agent-setup "service table gives $label user $user, not root or a key of host/facts"
+    group=staff
+    [[ $want != root ]] || group=wheel
     for key in StandardOutPath StandardErrorPath; do
       file=$(plutil -extract "$key" raw -o - "$rendered" 2>/dev/null) || continue
-      [[ -e $file ]] || install -m 600 -o "$want" /dev/null "$file"
+      [[ -e $file ]] || install -m 600 -o "$want" -g "$group" /dev/null "$file"
+      ug_ensure_owner_mode "$file" "$want:$group" 0600 ||
+        ug_die ug-agent-setup "cannot make the log $file $want:$group mode 0600"
     done
     ug_service_probe daemon "$label" "$health" || ug_die ug-agent-setup "cannot check $label; nothing changed for it"
     logline=""
@@ -557,20 +610,34 @@ retire_daemons() {
 
 walls=$(ug_user_walls "$owner_home") || ug_die ug-agent-setup "a wall between users is open: ${walls//$'\n'/; }; no service loaded"
 ug_say ok "walls" "$agent_user cannot read your home"
+
 retire_daemons
 start_services
+
+ug_step "herdr-core serving"
+herdr_job_pid=$(launchctl print system/com.underground.agent-herdr 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9]*\)$/\1/p' | head -1) || herdr_job_pid=
+[[ -n $herdr_job_pid ]] ||
+  ug_die ug-agent-setup "the com.underground.agent-herdr launchd job has no pid; the owner runs: sudo launchctl kickstart -k system/com.underground.agent-herdr"
+herdr_serving=$( (cd / && ug_as "$agent_user" "$code/bin/hc" server status) 2>/dev/null ) || herdr_serving=
+herdr_serving_pid=$(/usr/bin/jq -r '.pid // empty' <<<"$herdr_serving" 2>/dev/null) || herdr_serving_pid=
+herdr_serving_ver=$(/usr/bin/jq -r '.version // empty' <<<"$herdr_serving" 2>/dev/null) || herdr_serving_ver=
+[[ $herdr_serving_pid == "$herdr_job_pid" ]] ||
+  ug_die ug-agent-setup "the core that answers is pid [${herdr_serving_pid:-none}], but launchd owns pid $herdr_job_pid; stop the stray core, then run host/bin/ug-agent-setup again"
+[[ $herdr_serving_ver == "$herdr_core_pin" ]] ||
+  ug_die ug-agent-setup "the serving core answers [${herdr_serving_ver:-nothing}], not $herdr_core_pin; bump VERSIONS and run host/bin/ug-agent-setup again"
+ug_say ok "herdr-core serving" "pid $herdr_serving_pid, hc $herdr_serving_ver, is the launchd job"
 
 ug_step "leftovers"
 for item in "$root"/* "$root"/.[!.]*; do
   [[ -e $item || -L $item ]] || continue
-  case ${item##*/} in
-    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | code | github-app | logs | engine-key | status) ;;
-    *)
-      rm -rf "$item"
-      ug_say changed "${item##*/}" "deleted from $root; no longer used"
-      ;;
-  esac
+  ug_leftover_kept "${item##*/}" && continue
+  rm -rf "$item"
+  ug_say changed "${item##*/}" "deleted from $root; no longer used"
 done
+if [[ -e $data/tern-host ]]; then
+  rm -f "$data/tern-host"
+  ug_say changed "tern-host" "deleted from $data; Tern is retired"
+fi
 
 ug_step "checks"
 pi_ver=$( (cd / && ug_as "$agent_user" "$code/bin/pi" --version) 2>/dev/null ) || pi_ver=""

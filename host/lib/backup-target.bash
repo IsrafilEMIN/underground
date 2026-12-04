@@ -23,6 +23,14 @@ backup_target_read() {
 
 backup_target_up() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" true >/dev/null 2>&1; }
 
+ug_backup_password_prepare() {
+  local backup=$1
+  [[ ! -s $backup/password ]] || return 0
+  [[ ! -s $backup/config ]] || return 12
+  (umask 077 && openssl rand -base64 32 >"$backup/password") || return 1
+  return 2
+}
+
 backup_target_wake() {
   local tries=30 pause=10 i
   backup_target_up && return 0

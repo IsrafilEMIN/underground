@@ -1,0 +1,126 @@
+#!/bin/bash
+set -euo pipefail
+
+self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+root=$(cd "$self_dir/.." && pwd -P)
+facts=$root/facts
+flag=off
+if [[ -r $facts ]]; then
+  flag=$(sed -n 's/^tern=//p' "$facts" | head -1) || flag=off
+fi
+mode=enforce
+all_users=0
+while (($#)); do
+  case $1 in
+    --check) mode=check ;;
+    --all-users) all_users=1 ;;
+    *)
+      printf 'usage: agent-tern-guard [--check] [--all-users]\n' >&2
+      exit 64
+      ;;
+  esac
+  shift
+done
+case $flag in
+  on) exit 0 ;;
+  off) ;;
+  *)
+    printf 'agent-tern-guard: %s gives tern=%s; use on or off\n' "$facts" "$flag" >&2
+    exit 1
+    ;;
+esac
+if ((UID == 0)); then
+  all_users=1
+fi
+
+domains=(system)
+add_domain() {
+  local want=$1 have
+  for have in "${domains[@]}"; do
+    [[ $have != "$want" ]] || return 0
+  done
+  domains+=("$want")
+}
+if launchctl print "gui/$UID" >/dev/null 2>&1; then
+  add_domain "gui/$UID"
+fi
+if ((all_users)); then
+  while read -r user uid; do
+    [[ $uid =~ ^[0-9]+$ ]] || continue
+    ((uid >= 500)) || continue
+    launchctl print "gui/$uid" >/dev/null 2>&1 && add_domain "gui/$uid"
+  done < <(dscl . -list /Users UniqueID 2>/dev/null || true)
+fi
+
+tern_jobs() {
+  local domain
+  for domain in "${domains[@]}"; do
+    { launchctl print "$domain" 2>/dev/null || true; } |
+      awk -v domain="$domain" '$3 ~ /^so\.stencil\./ || $3 == "com.underground.agent-tern" { print domain "|" $3 }'
+  done | sort -u
+}
+
+tern_processes() {
+  local pid user cmd exe one two rest
+  { ps -axo pid=,user=,command= 2>/dev/null || true; } |
+    while IFS= read -r line; do
+      [[ $line =~ ^[[:space:]]*([0-9]+)[[:space:]]+([^[:space:]]+)[[:space:]]+(.*)$ ]] || continue
+      pid=${BASH_REMATCH[1]}
+      user=${BASH_REMATCH[2]}
+      cmd=${BASH_REMATCH[3]}
+      read -r exe one two rest <<<"$cmd"
+      if [[ $exe == *"/Tern.app/Contents/MacOS/"* || ( ${exe##*/} == tern && $one == remote && $two == serve ) ]]; then
+        printf '%s|%s|%s\n' "$pid" "$user" "$cmd"
+      fi
+    done
+}
+
+tern_listeners() {
+  local lsof_bin
+  lsof_bin=$(command -v lsof 2>/dev/null) || return 0
+  [[ -n $lsof_bin ]] || return 0
+  {
+    "$lsof_bin" -nP -iUDP 2>/dev/null || true
+    "$lsof_bin" -nP -iTCP -sTCP:LISTEN 2>/dev/null || true
+  } | awk 'NR > 1 && $1 != "COMMAND" {
+      if ($NF ~ /:(8376|18376)$/ || tolower($1) == "tern") print $2 "|" $1 "|" $NF
+    }' | sort -u
+}
+
+report() {
+  local a b c advice
+  advice='set tern=on in host/facts and run setup if you mean to use Tern again'
+  while IFS='|' read -r a b; do
+    [[ -n $a ]] || continue
+    printf 'Tern is off in %s, but launchd job %s/%s is loaded; boot it out and remove its plist, or %s\n' "$facts" "$a" "$b" "$advice"
+  done < <(tern_jobs)
+  while IFS='|' read -r a b c; do
+    [[ -n $a ]] || continue
+    printf 'Tern is off in %s, but a Tern process is running as %s (pid %s): %s; stop it, or %s\n' "$facts" "$b" "$a" "$c" "$advice"
+  done < <(tern_processes)
+  while IFS='|' read -r a b c; do
+    [[ -n $a ]] || continue
+    printf 'Tern is off in %s, but a listener on %s (pid %s, %s) is open; stop it, or %s\n' "$facts" "$c" "$a" "$b" "$advice"
+  done < <(tern_listeners)
+}
+
+enforce() {
+  local domain label pid user cmd
+  while IFS='|' read -r domain label; do
+    [[ -n $domain ]] || continue
+    launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
+    printf 'Tern is off; booted out %s/%s\n' "$domain" "$label"
+  done < <(tern_jobs)
+  while IFS='|' read -r pid user cmd; do
+    [[ -n $pid ]] || continue
+    if kill -TERM "$pid" 2>/dev/null; then
+      printf 'Tern is off; stopped Tern process %s (%s)\n' "$pid" "$user"
+    fi
+  done < <(tern_processes)
+}
+
+if [[ $mode == check ]]; then
+  report
+else
+  enforce
+fi
