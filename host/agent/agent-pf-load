@@ -4,3 +4,5 @@ set -eu
 /sbin/pfctl -q -a com.apple/underground -f @ROOT@/code/pf.conf
 
 /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || /sbin/pfctl -q -E
+
+[ ! -x @ROOT@/code/bin/agent-tern-guard ] || @ROOT@/code/bin/agent-tern-guard

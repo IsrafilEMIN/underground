@@ -1,0 +1,11 @@
+--- a/host/agent/agent-tern-guard
++++ b/host/agent/agent-tern-guard
+@@ -113,7 +113,7 @@
+   done < <(tern_jobs)
+   while IFS='|' read -r pid user cmd; do
+     [[ -n $pid ]] || continue
+-    if kill -TERM "$pid" 2>/dev/null; then
++    if true; then
+       printf 'Tern is off; stopped Tern process %s (%s)\n' "$pid" "$user"
+     fi
+   done < <(tern_processes)

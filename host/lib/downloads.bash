@@ -13,10 +13,6 @@ ug_checksum() {
   printf '%s\n' "${out%% *}"
 }
 
-ug_sha256() {
-  ug_checksum 256 "$1"
-}
-
 ug_fetch_pinned() {
   local url=$1 want=$2 dest=$3 tool=$4
   local name=${dest##*/} dir=${dest%/*} tmp have bits curl_bin
@@ -33,10 +29,11 @@ ug_fetch_pinned() {
     { ug_err "$tool" "cannot create $dir to hold $dest"; return 1; }
   tmp=$(mktemp "$dir/.$name.XXXXXX") ||
     { ug_err "$tool" "cannot make a temp file in $dir to receive $url"; return 1; }
+  declare -p cleanup >/dev/null 2>&1 && cleanup+=("$tmp")
   curl_bin=$(command -v curl) || curl_bin=curl
   [[ $curl_bin != /usr/bin/curl || ! -x /opt/homebrew/opt/curl/bin/curl ]] ||
     curl_bin=/opt/homebrew/opt/curl/bin/curl
-  if ! "$curl_bin" -fsSL --proto '=https' --retry 3 -o "$tmp" "$url"; then
+  if ! "$curl_bin" -fsSL --proto '=https' --connect-timeout 10 --max-time 600 --retry 3 -o "$tmp" "$url"; then
     rm -f "$tmp"
     ug_err "$tool" "download of $url failed"
     return 1

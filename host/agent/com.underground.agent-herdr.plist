@@ -15,10 +15,20 @@
   </array>
   <key>WorkingDirectory</key>
   <string>@AGENT_HOME@</string>
-  <key>RunAtLoad</key>
-  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+    <key>PathState</key>
+    <dict>
+      <key>@AGENT_HOME@/.local/state/herdr-core/default/restart-env.json</key>
+      <true/>
+    </dict>
+  </dict>
   <key>StandardOutPath</key>
   <string>@ROOT@/logs/agent-herdr.log</string>
   <key>StandardErrorPath</key>

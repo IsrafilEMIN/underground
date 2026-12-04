@@ -1,2 +1,11 @@
 # zsh reads this from ZDOTDIR in place of the agent's own ~/.zprofile.
+# /etc/zprofile runs path_helper after .zshenv and reorders PATH, so load agent-env again here.
 [[ ! -r $HOME/.zprofile ]] || source "$HOME/.zprofile"
+saved_path=$PATH
+if source @ROOT@/code/agent-env && ug_agent_env herdr-profile; then
+  PATH=$PATH:$saved_path
+else
+  PATH=$saved_path
+fi
+unset saved_path
+typeset -U path

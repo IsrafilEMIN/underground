@@ -118,18 +118,26 @@ ug_sync_one() {
   fi
 }
 
-ug_target_present() {
-  local want=$1 target
-  for target in "${targets[@]}"; do
-    [[ $target == "$want" ]] && return 0
+ug_target_add() {
+  local want=$1 path=$2 n prev
+  for ((n = 0; n < ${#targets[@]}; n++)); do
+    prev=${targets[n]}
+    [[ $want != "$prev" ]] || return 0
+    case $want in
+      "$prev"/*) return 0 ;;
+    esac
+    case $prev in
+      "$want"/*) return 0 ;;
+    esac
   done
-  return 1
+  paths+=("$path")
+  targets+=("$want")
 }
 
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0
+  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0 claude_source=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
@@ -140,13 +148,13 @@ ug_sync_sources() {
     [[ $target != .pi/agent ]] || has_pi_cfg=1
   done <<<"$pairs"
   if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
-    paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
+    ug_target_add .gemini/config/plugins/agent-config "$omp_cfg_path"
   fi
   if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
-    paths+=("$omp_cfg_path") targets+=(.config/opencode)
+    ug_target_add .config/opencode "$omp_cfg_path"
   fi
   if [[ -n $omp_cfg_path && $has_pi_cfg -eq 0 && -f $omp_cfg_path/pi-settings.json ]]; then
-    paths+=("$omp_cfg_path") targets+=(.pi/agent)
+    ug_target_add .pi/agent "$omp_cfg_path"
   fi
   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
     while IFS= read -r repo || [[ -n $repo ]]; do
@@ -155,16 +163,20 @@ ug_sync_sources() {
       [[ $repo == /* && -d $repo ]] || continue
       name=${repo##*/}
       [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != underground ]] || continue
-      if ! ug_target_present ".agents/$name"; then
-        paths+=("$repo") targets+=(".agents/$name")
-      fi
-      if ! ug_target_present ".gemini/config/plugins/$name"; then
-        paths+=("$repo") targets+=(".gemini/config/plugins/$name")
-      fi
+      ug_target_add ".agents/$name" "$repo"
+      ug_target_add ".gemini/config/plugins/$name" "$repo"
     done <"$omp_cfg_path/skill-repos"
   fi
-  if [[ -n $omp_cfg_path ]] && ! ug_target_present .claude; then
-    paths+=("$omp_cfg_path") targets+=(.claude)
+  if [[ -n $omp_cfg_path ]]; then
+    for target in AGENTS.md RULES.md WATCHDOG.md settings.json; do
+      [[ ! -f $omp_cfg_path/$target ]] || claude_source=1
+    done
+    for target in skills agents commands harnesses/claude; do
+      [[ ! -d $omp_cfg_path/$target ]] || claude_source=1
+    done
+  fi
+  if [[ $claude_source -eq 1 ]]; then
+    ug_target_add .claude "$omp_cfg_path"
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &

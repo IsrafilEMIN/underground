@@ -1,0 +1,5 @@
+--- a/host/agent/ssh/sshd-000-pqc.conf
++++ b/host/agent/ssh/sshd-000-pqc.conf
+@@ -1 +1 @@
+-KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
++KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512

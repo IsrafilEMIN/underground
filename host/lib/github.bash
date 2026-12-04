@@ -21,7 +21,7 @@ ug_pull_main() {
   [[ $branch == main ]] || { printf '%s: the checkout is on %s, not main; check out main, then run setup again. Nothing changed.\n' "$tool" "${branch:-a detached HEAD}" >&2; return 1; }
   before=$("${g[@]}" rev-parse HEAD)
   ug_check_main_rule "$src" "$tool" || return 1
-  "${g[@]}" fetch --quiet origin main || { printf '%s: cannot fetch main from origin; check the network and your GitHub login, then run setup again. Nothing changed.\n' "$tool" >&2; return 1; }
+  GIT_TERMINAL_PROMPT=0 "${g[@]}" fetch --quiet origin main || { printf '%s: cannot fetch main from origin; check the network and your GitHub login, then run setup again. Nothing changed.\n' "$tool" >&2; return 1; }
   "${g[@]}" merge --quiet --ff-only origin/main || { printf '%s: main cannot fast-forward to origin/main; setup does not merge or rebase. Nothing changed.\n' "$tool" >&2; return 1; }
   after=$("${g[@]}" rev-parse HEAD)
   if [[ $before == "$after" ]]; then
@@ -74,7 +74,7 @@ ug_check_rulesets() {
 
 ug_check_main_rule() {
   local src=$1 tool=$2 repo login name file=""
-  local open="$tool: a wall is open, so setup pulled nothing and changed nothing: "
+  local open="$tool: cannot check the rule on main, so setup pulled nothing and changed nothing: "
   repo=$(ug_repo_slug "$src") || { printf '%sthe origin of %s is not a GitHub repo, so setup cannot check the rule on main\n' "$open" "$src" >&2; return 1; }
   for name in gh jq; do
     command -v "$name" >/dev/null || { printf '%ssetup needs %s to check the rule on main of %s\n' "$open" "$name" "$repo" >&2; return 1; }
@@ -110,13 +110,25 @@ ug_check_required_tests() {
 }
 
 ug_check_repo_rule() {
-  local repo=$1 login=$2 name text="" where=""
+  local repo=$1 login=$2 name text="" where="" errfile err
+  errfile=$(mktemp) || return 1
   for name in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
-    if text=$(gh api "repos/$repo/contents/$name" --jq .content 2>/dev/null | base64 -d 2>/dev/null); then
+    if text=$(gh api "repos/$repo/contents/$name" --jq .content 2>"$errfile"); then
+      text=$(printf '%s' "$text" | base64 -d 2>/dev/null) || { rm -f "$errfile"; printf 'cannot decode the CODEOWNERS of %s from GitHub\n' "$repo" >&2; return 1; }
       where="the CODEOWNERS of $repo"
       break
     fi
+    err=$(cat "$errfile")
+    case $err in
+      *404* | *'Not Found'*) ;;
+      *)
+        rm -f "$errfile"
+        printf 'cannot read the CODEOWNERS of %s from GitHub: %s\n' "$repo" "${err:-gh api failed}" >&2
+        return 1
+        ;;
+    esac
   done
+  rm -f "$errfile"
   [[ -n $where ]] || { printf '%s has no CODEOWNERS file, so no file needs your approval\n' "$repo" >&2; return 1; }
   ug_check_codeowners "$text" "$login" "$where" || return 1
   ug_check_rulesets "$repo"

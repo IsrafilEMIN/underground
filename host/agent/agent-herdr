@@ -10,5 +10,13 @@ ug_agent_env agent-herdr || exit 1
 export SHELL=/bin/zsh ZDOTDIR=$code/zsh
 # Keep the launchd job as the core's parent instead of letting hc detach into a one-shot job of its own.
 export HC_LAUNCHD_DIRECT=$PPID
+# The core logs little, but a crash loop must not grow the log forever; keep the last quarter of a megabyte at each start.
+log=$root/logs/agent-herdr.log
+if [[ -f $log ]] && (($(stat -f %z "$log") > 1048576)); then
+  if cap=$(mktemp "${TMPDIR:-/tmp}/agent-herdr-log.XXXXXX"); then
+    tail -c 262144 "$log" >"$cap" && cat "$cap" >"$log"
+    rm -f "$cap"
+  fi
+fi
 # It serves a unix socket in the agent home; remote clients reach it through sshd, and code/pf.conf lets ssh in only from loopback and the tailnet.
 exec "@HERDR_CORE@" serve

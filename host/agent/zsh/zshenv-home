@@ -1,0 +1,5 @@
+# zsh reads this before it knows ZDOTDIR, so herdr-core's login shell and every pane still read code/zsh.
+export ZDOTDIR=@ROOT@/code/zsh
+if [[ -r @ROOT@/code/agent-env ]]; then
+  source @ROOT@/code/agent-env && ug_agent_env herdr-zshenv
+fi

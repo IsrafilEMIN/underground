@@ -12,5 +12,9 @@
   <integer>30</integer>
   <key>RunAtLoad</key>
   <true/>
+  <key>StandardOutPath</key>
+  <string>@ROOT@/logs/agent-pf.log</string>
+  <key>StandardErrorPath</key>
+  <string>@ROOT@/logs/agent-pf.log</string>
 </dict>
 </plist>

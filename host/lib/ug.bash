@@ -66,6 +66,23 @@ ug_tailscale_ip() {
   /sbin/ifconfig | awk '$1 == "inet" && $2 ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./ && !n++ { print $2 }'
 }
 
+ug_owner_key_count() {
+  local home=$1 pub n=0
+  for pub in "$home"/.ssh/id_*.pub; do
+    [[ -f $pub && ! -L $pub ]] || continue
+    ssh-keygen -l -f "$pub" >/dev/null 2>&1 || continue
+    n=$((n + 1))
+  done
+  printf '%s\n' "$n"
+}
+
+ug_leftover_kept() {
+  case $1 in
+    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | code | github-app | logs | engine-key | status) return 0 ;;
+  esac
+  return 1
+}
+
 ug_err() {
   local tool=$1
   shift

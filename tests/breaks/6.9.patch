@@ -1,13 +1,12 @@
-diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -122,9 +122,6 @@
+@@ -158,9 +158,6 @@
    if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
-     paths+=("$omp_cfg_path") targets+=(.gemini/config/plugins/agent-config)
+     ug_target_add .gemini/config/plugins/agent-config "$omp_cfg_path"
    fi
 -  if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
--    paths+=("$omp_cfg_path") targets+=(.config/opencode)
+-    ug_target_add .config/opencode "$omp_cfg_path"
 -  fi
    if [[ -n $omp_cfg_path && $has_pi_cfg -eq 0 && -f $omp_cfg_path/pi-settings.json ]]; then
-     paths+=("$omp_cfg_path") targets+=(.pi/agent)
+     ug_target_add .pi/agent "$omp_cfg_path"
    fi

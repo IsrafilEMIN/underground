@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 
-t_12_1() {
+t_12_3() {
   ug_mktemp_dir
   local stubs=$UG_TMPDIR/stubs payload=$UG_TMPDIR/payload dest256=$UG_TMPDIR/out256 dest512=$UG_TMPDIR/out512
   local sha256 sha512 rc

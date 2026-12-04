@@ -8,6 +8,8 @@ json=$root/github-app/github-app.json
 api=https://api.github.com
 cache_dir=$HOME/.cache/underground
 cache=$cache_dir/gh-token
+curl=/usr/bin/curl
+[[ ! -x /opt/homebrew/opt/curl/bin/curl ]] || curl=/opt/homebrew/opt/curl/bin/curl
 
 fail() {
   printf 'gh-app-token: %s\n' "$*" >&2
@@ -38,7 +40,7 @@ jwt=$header.$payload.$signature
 
 reply=
 call() {
-  reply=$(/usr/bin/curl -sS --max-time 20 -X "$1" \
+  reply=$("$curl" -sS --max-time 20 -X "$1" \
     -H "Accept: application/vnd.github+json" \
     -H "Authorization: Bearer $jwt" \
     -H "User-Agent: underground-gh-app-token" \
