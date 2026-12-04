@@ -1,5 +1,5 @@
 # zsh reads this from ZDOTDIR in place of the agent's own ~/.zshenv.
-# herdr-core starts its terminals as login zsh with ZDOTDIR, so the agent's environment is set here; the PATH herdr-core starts the shell with stays behind it.
+# When a shell starts without ZDOTDIR, ~/.zshenv sets it and loads agent-env itself, so this file is skipped.
 base_path=$PATH
 if source @ROOT@/code/agent-env && ug_agent_env herdr-shell; then
   PATH=$PATH:$base_path
