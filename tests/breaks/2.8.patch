@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-unpack b/host/agent/agent-unpack
+index 20a4bb4..18e9d4c 100755
+--- a/host/agent/agent-unpack
++++ b/host/agent/agent-unpack
+@@ -53,7 +53,6 @@ place() {
+     dir=$home/${rel%/*}
+     [[ $rel == */* ]] || dir=$home
+     mkdir -p "$dir"
+-    chmod 444 "$tmp/$rel"
+     mv -f -- "$tmp/$rel" "$home/$rel"
+   done
+ 

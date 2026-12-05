@@ -1,0 +1,13 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+index c559c83..4d7e4af 100644
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -65,7 +65,7 @@ ug_sync_one() {
+     ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
+       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --harness omp &&
+-      rm -rf "$tmp/harnesses" "$tmp/home" &&
++      rm -rf "$tmp/harnesses" &&
+       ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
+     rm -rf -- "$tmp"
+     return "$rc"

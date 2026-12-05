@@ -31,7 +31,11 @@ exec "\$@"
 EOF
   cat >"$US_ROOT/code/bin/agent-unpack" <<EOF
 #!/bin/sh
-mkdir -p "$US_AGENT/\$1" && tar -xf - -C "$US_AGENT/\$1"
+if [ "\$1" = --place ]; then
+  mkdir -p "$US_AGENT" && tar -xf - -C "$US_AGENT"
+else
+  mkdir -p "$US_AGENT/\$1" && tar -xf - -C "$US_AGENT/\$1"
+fi
 EOF
   chmod +x "$US_STUBS/sudo" "$US_ROOT/code/bin/agent-unpack"
 }
@@ -301,8 +305,8 @@ EOF
   us_run
   assert_eq 0 "$us_rc" "explicit agy plugin target overrides auto-derivation ($us_err)"
   assert_contains 'explicit agy override' "$(cat "$out/rules/AGENTS.md")" 'explicit target wins over auto-derived .omp/agent'
-  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the explicit agy target is not synced twice, next to .omp/agent and the auto-added .claude'
+  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'the explicit agy target is not synced twice, next to .omp/agent, the auto-added .claude and the home files'
 }
 
 t_6_9() {
@@ -455,7 +459,7 @@ JSON
     "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" 'opencode runs the pinned browse binary'
   assert_eq 'https://example.com/mcp' "$(jq -r '.mcp.servers.existing.url' "$oc")" \
     'opencode keeps the MCP servers the template already has'
-  assert_eq 'CONTRIBUTING.md ~/.omp/agent/AGENTS.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
+  assert_eq 'CONTRIBUTING.md ~/.agents/AGENTS.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
     'opencode loads the shared AGENTS.md after the template instructions'
 }
 
@@ -475,7 +479,7 @@ JSON
   assert_eq dark-poimandres "$(jq -r '.theme' "$oc")" 'the template-only config keeps the template theme'
   assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.model' "$oc")" 'the template-only config keeps the template model'
   assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config gets the browse MCP server'
-  assert_eq '~/.omp/agent/AGENTS.md' "$(jq -r '.instructions[0]' "$oc")" \
+  assert_eq '~/.agents/AGENTS.md' "$(jq -r '.instructions[0]' "$oc")" \
     'the template-only config loads the shared AGENTS.md'
 }
 
@@ -527,8 +531,8 @@ t_6_15() {
   assert_contains 'run tests' "$(cat "$claude/CLAUDE.md")" 'the auto-derived .claude target folds AGENTS.md'
   [[ $(cat "$claude/CLAUDE.md") != *'## WATCHDOG.md'* ]] || fail 'a missing WATCHDOG.md must not get a heading'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
-  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the omp config is unpacked once each for .omp/agent, the agy plugin and the auto-derived .claude'
+  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'the omp config is unpacked once each for .omp/agent, the agy plugin, the auto-derived .claude and the home files'
 
   rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
   cat >"$US_SOURCES" <<'EOF'
@@ -537,5 +541,39 @@ t_6_15() {
 EOF
   us_run
   assert_eq 0 "$us_rc" "an explicit claude target is accepted next to .omp/agent ($us_err)"
-  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
+  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
+}
+
+us_config_with_home() {
+  local cfg=$US_HOME/repos/agent-config
+  mkdir -p "$cfg/home/personal-agent/personal-finance" || fail 'cannot make the agent-config fixture'
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf '# index\n' >"$cfg/home/personal-agent/AGENTS.md"
+  printf '# receipts\n' >"$cfg/home/personal-agent/personal-finance/AGENTS.md"
+  [[ -z ${1:-} ]] || { mkdir -p "$cfg/home/${1%/*}" && printf 'x\n' >"$cfg/home/$1"; } || fail "cannot write home/$1"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the agent-config fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+}
+
+t_6_16() {
+  us_fixture
+  us_config_with_home
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync places the home files ($us_err)"
+  assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'the root AGENTS.md is placed at .agents/AGENTS.md'
+  assert_eq '# index' "$(cat "$US_AGENT/personal-agent/AGENTS.md" 2>/dev/null)" 'home/personal-agent/AGENTS.md is placed'
+  assert_eq '# receipts' "$(cat "$US_AGENT/personal-agent/personal-finance/AGENTS.md" 2>/dev/null)" \
+    'a nested home file is placed'
+  assert_eq no "$([[ -e $US_AGENT/.omp/agent/home ]] && echo yes || echo no)" 'the omp copy has no home folder'
+  assert_contains 'ug-sync: synced ugagent:home files' "$us_err" 'the log names the placement'
+}
+
+t_6_17() {
+  us_fixture
+  us_config_with_home .claude/CLAUDE.md
+  us_run
+  assert_eq 1 "$us_rc" 'a home file inside a sync target fails'
+  assert_contains 'home file .claude/CLAUDE.md lies inside the sync target .claude' "$us_err" 'the log names the clash'
+  assert_eq no "$([[ -e $US_AGENT/personal-agent ]] && echo yes || echo no)" 'nothing is placed'
 }
