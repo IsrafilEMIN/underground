@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-unpack b/host/agent/agent-unpack
+index 20a4bb4..cbb2f2b 100755
+--- a/host/agent/agent-unpack
++++ b/host/agent/agent-unpack
+@@ -40,7 +40,6 @@ place() {
+     if [[ $rel == */* ]]; then
+       for name in "${parts[@]}"; do
+         prefix=$prefix/$name
+-        [[ ! -L $prefix ]] || die "refused $rel: $prefix is a symlink, so nothing changed"
+         [[ ! -e $prefix || -d $prefix ]] || die "refused $rel: $prefix is not a folder, so nothing changed"
+       done
+     fi

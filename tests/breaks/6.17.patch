@@ -1,0 +1,12 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+index c559c83..bf39fd5 100644
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -133,7 +133,6 @@ ug_place_home() {
+   for file in ${files[@]+"${files[@]}"}; do
+     for target in "$@"; do
+       case $file in
+-        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; return 1 ;;
+       esac
+     done
+   done
