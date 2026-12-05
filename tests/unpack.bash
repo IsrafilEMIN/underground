@@ -163,3 +163,61 @@ t_2_7() {
   assert_eq 0 "$up_rc" "the good target apps/alpha is unpacked ($up_err)"
   assert_eq 'a one' "$(cat "$UP_HOME/apps/alpha/a.txt")" 'the good target gets the committed file'
 }
+
+place() {
+  up_rc=0
+  "$UG_TMPDIR/agent-unpack" --place <"$1" 2>"$UG_TMPDIR/err" || up_rc=$?
+  up_err=$(cat "$UG_TMPDIR/err")
+}
+
+t_2_8() {
+  local data
+  up_setup
+  data=$UP_HOME/personal-agent/personal-finance
+  mkdir -p "$data/receipts" || fail 'cannot seed the agent data'
+  printf 'receipt\n' >"$data/receipts/a.jpg"
+  printf 'local notes\n' >"$UP_HOME/personal-agent/notes.md"
+  up_put .agents/AGENTS.md 'global rules'
+  up_put personal-agent/AGENTS.md 'index one'
+  up_put personal-agent/personal-finance/AGENTS.md 'receipts one'
+  up_commit first
+  place "$UG_TMPDIR/first.tar"
+  assert_eq 0 "$up_rc" "the first placement exits 0 ($up_err)"
+  assert_eq 'global rules' "$(cat "$UP_HOME/.agents/AGENTS.md")" '.agents/AGENTS.md is placed'
+  assert_eq 'receipts one' "$(cat "$data/AGENTS.md")" 'a nested AGENTS.md is placed'
+  assert_eq 'receipt' "$(cat "$data/receipts/a.jpg")" 'agent data next to a placed file stays'
+  assert_eq 'local notes' "$(cat "$UP_HOME/personal-agent/notes.md")" 'agent files next to a placed file stay'
+  assert_eq no "$([[ -w $data/AGENTS.md ]] && echo yes || echo no)" 'a placed file is read-only'
+  up_git rm -q personal-agent/personal-finance/AGENTS.md || fail 'cannot remove the nested AGENTS.md'
+  up_put personal-agent/AGENTS.md 'index two'
+  up_commit second
+  place "$UG_TMPDIR/second.tar"
+  assert_eq 0 "$up_rc" "the second placement exits 0 ($up_err)"
+  assert_eq 'index two' "$(cat "$UP_HOME/personal-agent/AGENTS.md")" 'a read-only placed file gets the new content'
+  assert_eq no "$([[ -e $data/AGENTS.md ]] && echo yes || echo no)" 'a file removed from the commit is removed'
+  assert_eq 'receipt' "$(cat "$data/receipts/a.jpg")" 'the agent data folder survives the removal'
+  assert_eq "$(up_lines .agents/AGENTS.md personal-agent/AGENTS.md)" "$(cat "$UP_HOME/.ug-placed")" \
+    'the manifest lists the placed files'
+}
+
+t_2_9() {
+  local before
+  up_setup
+  mkdir -p "$UP_HOME/outside" "$UP_HOME/work/AGENTS.md" || fail 'cannot seed the home'
+  ln -s "$UP_HOME/outside" "$UP_HOME/linked" || fail 'cannot make the symlink'
+  up_put linked/AGENTS.md 'through a symlink'
+  up_put good/AGENTS.md 'good'
+  up_commit symlinked
+  up_git rm -q -r linked || fail 'cannot remove linked'
+  up_put work/AGENTS.md 'onto a folder'
+  up_commit folder
+  : >"$UP_HOME/.ug-place.lock"
+  before=$(tree_digest "$UG_TMPDIR/box")
+  place "$UG_TMPDIR/symlinked.tar"
+  assert_eq 1 "$up_rc" 'a path through a symlink is refused'
+  assert_contains 'is a symlink, so nothing changed' "$up_err" 'stderr names the symlink'
+  place "$UG_TMPDIR/folder.tar"
+  assert_eq 1 "$up_rc" 'a file onto a folder is refused'
+  assert_contains 'the destination is a folder or a symlink' "$up_err" 'stderr names the folder'
+  assert_eq "$before" "$(tree_digest "$UG_TMPDIR/box")" 'a refused placement changes nothing'
+}

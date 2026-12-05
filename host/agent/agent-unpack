@@ -10,10 +10,78 @@ die() {
 }
 
 if [[ $# -ne 1 ]]; then
-  printf 'usage: agent-unpack <target>\n' >&2
+  printf 'usage: agent-unpack <target> | agent-unpack --place\n' >&2
   exit 64
 fi
 target=$1
+
+placed_path_ok() {
+  local rel=$1 part
+  [[ $rel =~ $target_re ]] || return 1
+  IFS=/ read -r -a parts <<<"$rel"
+  for part in "${parts[@]}"; do
+    [[ $part != . && $part != .. && $part != .git && $part != .ug-* ]] || return 1
+  done
+}
+
+place() {
+  local manifest=$home/.ug-placed rel dir prefix name keep fresh
+  local -a files=() old=()
+  tmp=$(mktemp -d "$home/.ug-place.XXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+  /usr/bin/tar -x -C "$tmp"
+
+  while IFS= read -r -d '' rel; do
+    rel=${rel#./}
+    [[ -f $tmp/$rel && ! -L $tmp/$rel ]] || die "refused $rel: only regular files can be placed, so nothing changed"
+    placed_path_ok "$rel" || die "refused $rel: not a plain relative path, so nothing changed"
+    prefix=$home
+    IFS=/ read -r -a parts <<<"${rel%/*}"
+    if [[ $rel == */* ]]; then
+      for name in "${parts[@]}"; do
+        prefix=$prefix/$name
+        [[ ! -L $prefix ]] || die "refused $rel: $prefix is a symlink, so nothing changed"
+        [[ ! -e $prefix || -d $prefix ]] || die "refused $rel: $prefix is not a folder, so nothing changed"
+      done
+    fi
+    [[ ! -L $home/$rel && ! -d $home/$rel ]] ||
+      die "refused $rel: the destination is a folder or a symlink, so nothing changed"
+    files+=("$rel")
+  done < <(cd "$tmp" && find . ! -type d -print0)
+
+  for rel in ${files[@]+"${files[@]}"}; do
+    dir=$home/${rel%/*}
+    [[ $rel == */* ]] || dir=$home
+    mkdir -p "$dir"
+    chmod 444 "$tmp/$rel"
+    mv -f -- "$tmp/$rel" "$home/$rel"
+  done
+
+  if [[ -f $manifest ]]; then
+    while IFS= read -r rel || [[ -n $rel ]]; do
+      if [[ -n $rel ]]; then old+=("$rel"); fi
+    done <"$manifest"
+  fi
+  for rel in ${old[@]+"${old[@]}"}; do
+    keep=0
+    for fresh in ${files[@]+"${files[@]}"}; do
+      if [[ $fresh == "$rel" ]]; then keep=1; break; fi
+    done
+    if (( ! keep )) && placed_path_ok "$rel" && [[ -f $home/$rel && ! -L $home/$rel ]]; then
+      rm -f -- "$home/$rel"
+    fi
+  done
+  printf '%s\n' ${files[@]+"${files[@]}"} >"$manifest"
+}
+
+if [[ $target == --place ]]; then
+  if [[ -z ${UG_UNPACK_LOCKED:-} ]]; then
+    export UG_UNPACK_LOCKED=1
+    exec /usr/bin/lockf -k -t 30 "$home/.ug-place.lock" "$0" --place
+  fi
+  place
+  exit 0
+fi
 
 [[ $target =~ $target_re ]] ||
   die "refused target $target: expected a relative path of letters, digits, dots, dashes and underscores"

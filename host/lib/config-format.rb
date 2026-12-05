@@ -21,7 +21,7 @@ VALID_COMPAT = %w[
 
 HARNESSES = %w[omp pi opencode claude].freeze
 BROWSE_COMMAND = ['/Library/Underground/code/bin/browse', 'mcp'].freeze
-AGENTS_INSTRUCTION = '~/.omp/agent/AGENTS.md'.freeze
+AGENTS_INSTRUCTION = '~/.agents/AGENTS.md'.freeze
 
 def fail!(message)
   warn "config-format: #{message}"
@@ -221,7 +221,7 @@ def opencode_models(provider, gateway, token)
   out
 end
 
-# Underground installs browse and syncs the shared AGENTS.md into .omp/agent, so every OpenCode config points at both.
+# Underground installs browse and places the shared AGENTS.md at ~/.agents/AGENTS.md, so every OpenCode config points at both.
 def add_opencode_defaults(out)
   mcp = out['mcp'].is_a?(Hash) ? out['mcp'] : {}
   servers = mcp['servers'].is_a?(Hash) ? mcp['servers'] : {}
