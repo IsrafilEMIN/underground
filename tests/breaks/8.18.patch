@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -153,7 +153,7 @@
+     exit 0
+   fi
+   if ((count == 0)); then
+-    printf 'the nightly dream automation is missing; run host/bin/ug-agent-setup\n'
++    :
+   elif ((count > 1)); then
+     printf 'there are %s nightly dream automations; run host/bin/ug-agent-setup\n' "$count"
+   else

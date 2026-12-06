@@ -1,0 +1,11 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -185,6 +185,7 @@
+ 
+ keep_id=$(/usr/bin/jq -r --arg directory "$agent_home" --arg session "$session" --arg cron "$cron" --arg tz "$tz" --arg command "$command" \
+   "${match_program}"'[.[] | select(matches)] | .[0].id // ""' <<<"$matches")
++keep_id=
+ keep_status=$(/usr/bin/jq -r --arg directory "$agent_home" --arg session "$session" --arg cron "$cron" --arg tz "$tz" --arg command "$command" \
+   "${match_program}"'[.[] | select(matches)] | .[0].status // ""' <<<"$matches")
+ others=$(/usr/bin/jq -r --arg keep "$keep_id" '.[] | select(.id != $keep) | .id' <<<"$matches")

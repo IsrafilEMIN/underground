@@ -101,7 +101,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh nc restic omp pi agy herdr-core gh gh-app-token; do
+  for f in sudo launchctl ssh nc restic omp pi agy herdr-core opencode gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
 
@@ -125,12 +125,14 @@ cmd_up() {
   ln -s "$base/stubs/pi" "$code/bin/pi"
   ln -s "$base/stubs/agy" "$code/bin/agy"
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
+  ln -s "$base/stubs/opencode" "$code/bin/opencode"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
   ln -s "$code/agent-start" "$code/session-bin/pi"
   ln -s "$code/agent-start" "$code/session-bin/agy"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
+  install -m 555 "$base/src/host/agent/agent-dream-automation" "$code/"
   install -m 444 "$base/src/host/agent/agy-omp-ext-hook.mjs" "$code/bin/"
   install -m 444 "$base/src/host/agent/agy-plugin/plugin.json" "$base/src/host/agent/agy-plugin/hooks.json" "$code/agy-plugins/underground/"
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
@@ -178,6 +180,7 @@ cmd_up() {
   ln -s "$code/agy-plugins/underground" "$home/.gemini/config/plugins/underground"
   printf '[{"name":"underground","enabled":true,"version":"1.0.0","skills":[]},{"name":"agent-config","enabled":true,"version":"1.0.0","skills":[]}]\n' >"$base/fixtures/agy-plugins.json"
   printf '{"npm":[],"marketplace":[]}\n' >"$base/fixtures/omp-plugins.json"
+  printf '{"data":[]}\n' >"$base/fixtures/automations.json"
   {
     printf '{'
     sep=
@@ -214,19 +217,21 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/bin/pi" 2>/dev/null) == "$base/stubs/pi" ]] || problems+=("code/bin/pi is not the pi stub")
   [[ $(readlink "$base/root/code/bin/agy" 2>/dev/null) == "$base/stubs/agy" ]] || problems+=("code/bin/agy is not the agy stub")
   [[ $(readlink "$base/root/code/bin/herdr-core" 2>/dev/null) == "$base/stubs/herdr-core" ]] || problems+=("code/bin/herdr-core is not the herdr-core stub")
+  [[ $(readlink "$base/root/code/bin/opencode" 2>/dev/null) == "$base/stubs/opencode" ]] || problems+=("code/bin/opencode is not the opencode stub")
   [[ $(readlink "$base/root/code/bin/hc" 2>/dev/null) == herdr-core ]] || problems+=("code/bin/hc does not point at herdr-core")
   [[ $(readlink "$base/root/code/session-bin/omp" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/omp does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/pi" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/pi does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/agy" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/agy does not point at code/agent-start")
   [[ -f $base/root/code/agent-herdr ]] || problems+=("code/agent-herdr is missing")
   [[ -x $base/root/code/bin/agent-tern-guard ]] || problems+=("code/bin/agent-tern-guard is missing")
+  [[ -x $base/root/code/agent-dream-automation ]] || problems+=("code/agent-dream-automation is missing")
   [[ -f $base/agent-home/.zshenv ]] || problems+=("agent-home/.zshenv is missing")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/agy-plugins/underground/plugin.json ]] || problems+=("code/agy-plugins/underground/plugin.json is missing")
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh nc restic omp pi agy herdr-core gh; do
+  for f in sudo launchctl ssh nc restic omp pi agy herdr-core opencode gh; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   [[ -n $(find "$base/owner-home" -maxdepth 0 -perm 700 2>/dev/null) ]] || problems+=("owner-home is not mode 700")

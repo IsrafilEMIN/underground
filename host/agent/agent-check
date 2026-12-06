@@ -494,6 +494,13 @@ check_pi_settings() {
   done <<<"$actual"
 }
 
+check_dream_automation() {
+  local check=$self_dir/../agent-dream-automation out
+  [[ -x $check ]] || return 0
+  out=$("$check" check 2>&1) || true
+  [[ -z $out ]] || printf '%s\n' "$out"
+}
+
 check_tern() {
   local check=$self_dir/agent-tern-guard out
   if [[ ! -x $check ]]; then
@@ -515,5 +522,6 @@ check_agy_auth
 check_agy_pin
 check_pi_skills
 check_pi_settings
+check_dream_automation
 check_tern
 exit 0

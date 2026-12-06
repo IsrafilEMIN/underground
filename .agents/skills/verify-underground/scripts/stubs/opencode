@@ -1,0 +1,65 @@
+# opencode: `api` reads and writes $base/fixtures/automations.json like the automation API
+# (fault: opencode). Everything else is refused.
+fault opencode
+if [[ ${1:-} != api ]]; then
+  log_note "refused: only opencode api runs in the stand-in"
+  exit 1
+fi
+shift
+method=${1:-}
+path=${2:-}
+shift 2 || true
+store=$base/fixtures/automations.json
+session=$base/fixtures/session.json
+[[ -f $store ]] || printf '{"data":[]}\n' >"$store"
+case "$method $path" in
+  'get /api/experimental/automation')
+    cat "$store"
+    ;;
+  'post /api/session')
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    printf '%s\n' "$data" >"$session"
+    ;;
+  'get /api/session/'*)
+    [[ -f $session ]] || exit 1
+    cat "$session"
+    ;;
+  'post /api/experimental/automation')
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [[ -n $data ]] || { log_note 'refused: post without --data'; exit 1; }
+    id="aut_ugv_$RANDOM$RANDOM"
+    dir=
+    [[ ! -f $session ]] || dir=$(/usr/bin/jq -r '.location.directory // ""' "$session")
+    /usr/bin/jq --argjson entry "$data" --arg id "$id" --arg dir "$dir" --argjson now "$(date +%s)" \
+      '.data += [$entry + {id: $id, projectID: "ugv", directory: $dir, tz: ($entry.trigger.tz // "UTC"), status: "active", runCount: 0, time: {created: $now, updated: $now}}]' \
+      "$store" >"$store.new" && mv "$store.new" "$store"
+    printf '{"data":{"id":"%s"}}\n' "$id"
+    ;;
+  'delete /api/experimental/automation/'*)
+    id=${path##*/}
+    /usr/bin/jq --arg id "$id" '.data |= map(select(.id != $id))' "$store" >"$store.new" &&
+      mv "$store.new" "$store"
+    ;;
+  'post /api/experimental/automation/'*'/resume')
+    id=${path#/api/experimental/automation/}
+    id=${id%/resume}
+    /usr/bin/jq --arg id "$id" '.data |= map(if .id == $id then .status = "active" else . end)' "$store" >"$store.new" &&
+      mv "$store.new" "$store"
+    ;;
+  *)
+    log_note "refused: $method $path"
+    exit 1
+    ;;
+esac

@@ -1,0 +1,11 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -88,7 +88,6 @@
+     .directory == $directory
+     and .sessionID == $session
+     and .trigger.type == "cron"
+-    and .trigger.cron == $cron
+     and (($tz == "") or ((.trigger.tz // "") == $tz))
+     and .action.type == "shell"
+     and .action.command == $command;

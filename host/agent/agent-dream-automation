@@ -1,0 +1,224 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  printf 'usage: agent-dream-automation ensure|check\n' >&2
+  exit 64
+}
+
+(($# == 1)) || usage
+action=$1
+[[ $action == ensure || $action == check ]] || usage
+
+code=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+facts=$code/facts
+name='underground nightly dream'
+cron='0 4 * * *'
+session='ses_underground_dream'
+
+fact() {
+  sed -n "s/^$1=//p" "$facts" 2>/dev/null | head -n 1
+}
+
+dream=$(fact dream)
+dream=${dream:-launchd}
+if [[ $dream != launchd && $dream != opencode ]]; then
+  printf 'agent-dream-automation: %s needs dream=launchd or dream=opencode, not dream=%s\n' "$facts" "$dream" >&2
+  exit 1
+fi
+if [[ $action == check && $dream != opencode ]]; then
+  exit 0
+fi
+
+root=$(fact root)
+agent_home=$(fact agent_home)
+if [[ -z $root || -z $agent_home ]]; then
+  printf 'agent-dream-automation: %s needs root and agent_home\n' "$facts" >&2
+  exit 1
+fi
+
+opencode=$code/bin/opencode
+log=$root/logs/agent-dream.log
+command="/bin/bash $code/agent-dream >>$log 2>&1"
+session_payload=$(/usr/bin/jq -c -n --arg session "$session" --arg title "$name" --arg directory "$agent_home" \
+  '{id: $session, title: $title, location: {directory: $directory}}')
+
+tz=
+if link=$(readlink /etc/localtime 2>/dev/null); then
+  case $link in
+    */zoneinfo/*) tz=${link##*/zoneinfo/} ;;
+  esac
+fi
+
+api_error=
+api() {
+  local out
+  out=$(cd / && "$opencode" api "$@" 2>&1) || {
+    api_error=${out%%$'\n'*}
+    return 1
+  }
+  printf '%s\n' "$out"
+}
+
+automations=
+read_automations() {
+  local out
+  [[ -x $opencode ]] || {
+    api_error="$opencode is missing"
+    return 1
+  }
+  out=$(api get /api/experimental/automation) || return 1
+  if ! /usr/bin/jq -e 'has("data") and (.data | type == "array")' >/dev/null 2>&1 <<<"$out"; then
+    api_error='opencode printed automations that are not json'
+    return 1
+  fi
+  automations=$out
+}
+
+matches=
+select_matches() {
+  matches=$(/usr/bin/jq -c --arg name "$name" '[.data[] | select(.name == $name)]' <<<"$automations") || {
+    api_error='opencode printed automations that are not json'
+    return 1
+  }
+}
+
+match_program='
+  def matches:
+    .directory == $directory
+    and .sessionID == $session
+    and .trigger.type == "cron"
+    and .trigger.cron == $cron
+    and (($tz == "") or ((.trigger.tz // "") == $tz))
+    and .action.type == "shell"
+    and .action.command == $command;
+'
+
+payload=$(/usr/bin/jq -c -n \
+  --arg name "$name" \
+  --arg session "$session" \
+  --arg command "$command" \
+  --arg cron "$cron" \
+  --arg tz "$tz" '
+  {
+    sessionID: $session,
+    name: $name,
+    trigger: ({type: "cron", cron: $cron} + (if $tz == "" then {} else {tz: $tz} end)),
+    action: {type: "shell", command: $command}
+  }')
+
+delete_automation() {
+  api delete "/api/experimental/automation/$1" >/dev/null || {
+    printf 'agent-dream-automation: cannot delete %s (%s)\n' "$1" "$api_error" >&2
+    return 1
+  }
+}
+
+resume_automation() {
+  api post "/api/experimental/automation/$1/resume" >/dev/null || {
+    printf 'agent-dream-automation: cannot resume %s (%s)\n' "$1" "$api_error" >&2
+    return 1
+  }
+}
+
+create_automation() {
+  api post /api/experimental/automation --data "$payload" >/dev/null || {
+    printf 'agent-dream-automation: cannot create the automation (%s)\n' "$api_error" >&2
+    return 1
+  }
+}
+
+if ! read_automations; then
+  if [[ $action == check ]]; then
+    printf 'agent-check cannot read the opencode automations (%s), so the nightly dream automation is not checked\n' "${api_error:-opencode api failed}"
+    exit 0
+  fi
+  if [[ $dream == launchd ]]; then
+    printf 'cannot read the opencode automations (%s); launchd still runs the nightly dream\n' "${api_error:-opencode api failed}" >&2
+    exit 3
+  fi
+  printf 'cannot read the opencode automations (%s); the nightly dream has no trigger\n' "${api_error:-opencode api failed}" >&2
+  exit 1
+fi
+select_matches || {
+  printf 'agent-dream-automation: %s\n' "$api_error" >&2
+  exit 1
+}
+
+count=$(/usr/bin/jq 'length' <<<"$matches")
+
+if [[ $action == check ]]; then
+  if ! api get "/api/session/$session" >/dev/null; then
+    printf 'the nightly dream session is missing; run host/bin/ug-agent-setup\n'
+    exit 0
+  fi
+  if ((count == 0)); then
+    printf 'the nightly dream automation is missing; run host/bin/ug-agent-setup\n'
+  elif ((count > 1)); then
+    printf 'there are %s nightly dream automations; run host/bin/ug-agent-setup\n' "$count"
+  else
+    exact=$(/usr/bin/jq -r --arg directory "$agent_home" --arg session "$session" --arg cron "$cron" --arg tz "$tz" --arg command "$command" \
+      "${match_program}"'[.[] | select(matches)] | length' <<<"$matches")
+    if ((exact == 0)); then
+      actual=$(/usr/bin/jq -r '.[0] | "cron \(.trigger.cron // "none"), directory \(.directory // "none"), \(if .action.type == "shell" then .action.command else .action.type end)"' <<<"$matches")
+      printf 'the nightly dream automation differs (%s); run host/bin/ug-agent-setup\n' "$actual"
+    else
+      status=$(/usr/bin/jq -r '.[0].status // "unknown"' <<<"$matches")
+      [[ $status == active ]] || printf 'the nightly dream automation is %s; run host/bin/ug-agent-setup\n' "$status"
+    fi
+  fi
+  exit 0
+fi
+
+if [[ $dream == launchd ]]; then
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    delete_automation "$id" || exit 1
+  done < <(/usr/bin/jq -r '.[].id' <<<"$matches")
+  if ((count == 0)); then
+    printf 'launchd runs the nightly dream; no opencode automation\n'
+  else
+    printf 'removed the opencode automation; launchd runs the nightly dream\n'
+  fi
+  exit 0
+fi
+
+keep_id=$(/usr/bin/jq -r --arg directory "$agent_home" --arg session "$session" --arg cron "$cron" --arg tz "$tz" --arg command "$command" \
+  "${match_program}"'[.[] | select(matches)] | .[0].id // ""' <<<"$matches")
+keep_status=$(/usr/bin/jq -r --arg directory "$agent_home" --arg session "$session" --arg cron "$cron" --arg tz "$tz" --arg command "$command" \
+  "${match_program}"'[.[] | select(matches)] | .[0].status // ""' <<<"$matches")
+others=$(/usr/bin/jq -r --arg keep "$keep_id" '.[] | select(.id != $keep) | .id' <<<"$matches")
+
+session_created=0
+if ! api get "/api/session/$session" >/dev/null; then
+  api post /api/session --data "$session_payload" >/dev/null || {
+    printf 'agent-dream-automation: cannot create the session (%s)\n' "$api_error" >&2
+    exit 1
+  }
+  session_created=1
+fi
+
+changed=0
+while IFS= read -r id; do
+  [[ -n $id ]] || continue
+  delete_automation "$id" || exit 1
+  changed=1
+done <<<"$others"
+
+if [[ -z $keep_id ]]; then
+  create_automation || exit 1
+  if ((count == 0)); then
+    printf 'created the opencode automation for 04:00 daily\n'
+  else
+    printf 'replaced the opencode automation so it runs 04:00 daily\n'
+  fi
+elif [[ $keep_status != active ]]; then
+  resume_automation "$keep_id" || exit 1
+  printf 'resumed the opencode automation for 04:00 daily\n'
+elif ((changed)); then
+  printf 'removed %s duplicate opencode automation(s)\n' "$(wc -l <<<"$others" | tr -d ' ')"
+elif ((session_created)); then
+  printf 'recreated the nightly dream session; no change to the opencode automation\n'
+else
+  printf 'no change: the opencode automation runs the dream at 04:00 daily\n'
+fi

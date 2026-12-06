@@ -245,3 +245,20 @@ t_12_7() {
   assert_eq 12 "$rc" 'setup refuses to make a new password when config names a repo'
   [[ ! -e $backup/password ]] || fail 'setup wrote a password that cannot open the existing repo'
 }
+
+t_12_8() {
+  (
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/services.bash"
+    local launchd opencode
+    launchd=$(ug_services_for_dream launchd daemon)
+    opencode=$(ug_services_for_dream opencode daemon)
+    assert_contains 'com.underground.agent-dream|' "$launchd" 'launchd mode keeps the dream job'
+    [[ $opencode != *'com.underground.agent-dream|'* ]] || fail 'opencode mode must retire the dream job'
+    assert_contains 'com.underground.agent-opencode|' "$opencode" 'opencode mode keeps the other daemons'
+    assert_eq 4 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all four daemons'
+    assert_eq 3 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists three daemons'
+  ) || exit $?
+}

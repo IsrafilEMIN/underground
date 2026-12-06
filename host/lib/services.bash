@@ -154,3 +154,12 @@ ug_ensure_service() {
   ug_wait 60 "$@" || { printf '%s does not answer 30 s after it loaded\n' "$label"; return 1; }
   printf 'restarted, healthy\n'
 }
+
+ug_services_for_dream() {
+  local dream=$1 row
+  shift
+  while IFS= read -r row; do
+    [[ $dream == opencode && ${row%%|*} == com.underground.agent-dream ]] && continue
+    printf '%s\n' "$row"
+  done < <(ug_services "$@")
+}
