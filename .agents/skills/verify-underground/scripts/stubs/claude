@@ -1,0 +1,7 @@
+# claude: `--version` prints the pin from VERSIONS; every other call is accepted and logged
+# (fault: claude).
+fault claude
+if [[ ${1:-} == --version || ${1:-} == -v ]]; then
+  printf '%s (Claude Code)\n' "$(sed -n 's/^claude=//p' "$base/src/VERSIONS")"
+fi
+exit 0

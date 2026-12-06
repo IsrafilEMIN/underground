@@ -1,0 +1,12 @@
+diff --git a/.agents/skills/verify-underground/scripts/ugv b/.agents/skills/verify-underground/scripts/ugv
+index 62a4d83..35181e7 100755
+--- a/.agents/skills/verify-underground/scripts/ugv
++++ b/.agents/skills/verify-underground/scripts/ugv
+@@ -127,7 +127,6 @@ cmd_up() {
+   ln -s "$base/stubs/agy" "$code/bin/agy"
+   ln -s "$base/stubs/opencode" "$code/bin/opencode"
+   ln -s "$base/stubs/claude" "$code/bin/claude"
+-  ln -s "$base/stubs/browse" "$code/bin/browse"
+   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
+   ln -s herdr-core "$code/bin/hc"
+   ln -s "$code/agent-start" "$code/session-bin/omp"

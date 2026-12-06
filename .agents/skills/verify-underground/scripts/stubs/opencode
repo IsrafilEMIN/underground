@@ -4,6 +4,10 @@
 
 log_note "HOME=$HOME"
 log_note "STRATA_API_KEY=${STRATA_API_KEY:+set}"
+if [[ ${1:-} == --version ]]; then
+  printf 'opencode v%s\n' "$(sed -n 's/^opencode=//p' "$base/src/VERSIONS")"
+  exit 0
+fi
 if [[ ${1:-} == --standalone ]]; then
   shift
 fi
