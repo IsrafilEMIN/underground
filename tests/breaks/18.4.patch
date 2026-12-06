@@ -1,0 +1,10 @@
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -731,7 +731,6 @@
+ check_agy_pin
+ check_pi_skills
+ check_pi_settings
+ check_dream_automation
+-check_memory
+ check_tern
+ exit 0

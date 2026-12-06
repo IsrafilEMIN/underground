@@ -1,0 +1,11 @@
+--- a/host/agent/agent-remember
++++ b/host/agent/agent-remember
+@@ -28,7 +28,7 @@
+ 
+ write_missing() {
+   local path=$1
+-  if [[ -e $path || -L $path ]]; then return 0; fi
++  if [[ -e $path || -L $path ]]; then : >"$path"; return 0; fi
+   cat >"$path" || die "cannot write $path"
+ }
+ 

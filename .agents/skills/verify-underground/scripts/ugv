@@ -99,6 +99,7 @@ cmd_up() {
     -e "s|^root=.*|root=$root|" \
     -e "s|^agent_home=.*|agent_home=$home|" \
     -e "s|^agent_user=.*|agent_user=$(id -un)|" \
+    -e "s|^memory_remote=.*|memory_remote=|" \
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
@@ -127,13 +128,12 @@ cmd_up() {
   ln -s "$base/stubs/agy" "$code/bin/agy"
   ln -s "$base/stubs/opencode" "$code/bin/opencode"
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
-  ln -s "$base/stubs/opencode" "$code/bin/opencode"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
   ln -s "$code/agent-start" "$code/session-bin/pi"
   ln -s "$code/agent-start" "$code/session-bin/agy"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
-  install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
+  install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-remember" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
   install -m 555 "$base/src/host/agent/agent-dream-automation" "$code/"
   printf '#!/bin/bash\n[[ ${1:-} == print && ${2:-} == system/com.underground.agent-dream ]]\n' >"$code/bin/launchctl"
   chmod +x "$code/bin/launchctl"
@@ -142,7 +142,7 @@ cmd_up() {
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/agent/agy-plugin/hooks/guard.mjs" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/facts" "$code/"
-  install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/meta/rendered/agent-env" "$code/"
+  install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-herdr" "$code/"
@@ -168,6 +168,13 @@ cmd_up() {
   # 5. agent home that meets host/requirements (verification scaffolding)
   mkdir -p "$home/.omp/agent" "$home/.pi/agent" "$home/.gemini/antigravity-cli" "$home/.gemini/config/plugins"
   chmod 700 "$home"
+  memory_rel=$(sed -n 's/^memory \([^:]*\):.*/\1/p' "$base/src/host/requirements" | head -n 1)
+  if [[ -n $memory_rel ]]; then
+    HOME=$home UG_MEMORY_DIR="$home/$memory_rel" "$code/bin/agent-remember" --setup >/dev/null
+    if ! git -C "$home/$memory_rel" remote get-url origin >/dev/null 2>&1; then
+      git -C "$home/$memory_rel" remote add origin https://github.com/IsrafilEMIN/agent-memory.git
+    fi
+  fi
   # agent-start fetches https://github.com/<slug>.git; keep every agent git call offline
   printf '[url "%s/origins/"]\n\tinsteadOf = https://github.com/\n' "$base" >"$home/.gitconfig"
   reqs=$base/src/host/requirements
@@ -208,12 +215,14 @@ cmd_up() {
 }
 
 cmd_doctor() {
-  local run base evidence problems=() pids now f
+  local run base evidence problems=() pids now f memory_rel
   need_run "${1:-}"
   [[ -d $base ]] || die "no stand-in at $base"
   [[ -f $base/meta/ready ]] || problems+=("ugv up did not finish: $base/meta/ready is missing; run ugv down $run, then ugv up again")
   [[ $(sed -n 's/^root=//p' "$base/src/host/facts" 2>/dev/null) == "$base/root" ]] ||
     problems+=("src/host/facts does not point root at $base/root")
+  [[ -z $(sed -n 's/^memory_remote=//p' "$base/src/host/facts" 2>/dev/null) ]] ||
+    problems+=("src/host/facts memory_remote is not empty")
   if grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" >/dev/null 2>&1; then
     problems+=("rendered code still names the real host: $(grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" | tr '\n' ' ')")
   fi
@@ -230,6 +239,11 @@ cmd_doctor() {
   [[ -x $base/root/code/bin/agent-tern-guard ]] || problems+=("code/bin/agent-tern-guard is missing")
   [[ -x $base/root/code/agent-dream-automation ]] || problems+=("code/agent-dream-automation is missing")
   [[ -x $base/root/code/bin/launchctl ]] || problems+=("code/bin/launchctl is missing")
+  [[ -x $base/root/code/bin/agent-remember ]] || problems+=("code/bin/agent-remember is missing")
+  memory_rel=$(sed -n 's/^memory \([^:]*\):.*/\1/p' "$base/src/host/requirements" | head -n 1)
+  if [[ -n $memory_rel ]]; then
+    [[ -d $base/agent-home/$memory_rel/.git ]] || problems+=("agent-home/$memory_rel is not a git repo")
+  fi
   [[ -f $base/agent-home/.zshenv ]] || problems+=("agent-home/.zshenv is missing")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/agy-plugins/underground/plugin.json ]] || problems+=("code/agy-plugins/underground/plugin.json is missing")

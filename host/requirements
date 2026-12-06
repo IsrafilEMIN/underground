@@ -15,3 +15,5 @@ agy setting toolPermission!=always-proceed: always-proceed bypasses approval pro
 agy setting allowNonWorkspaceAccess!=true: non-workspace access lets agy read and edit files outside the active repo
 agy auth: agy needs a Google OAuth login or GEMINI_API_KEY configuration
 agy pin: unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary
+
+memory agent-memory: the agent keeps durable notes in a private git repo

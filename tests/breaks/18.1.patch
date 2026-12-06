@@ -1,0 +1,11 @@
+--- a/host/agent/agent-remember
++++ b/host/agent/agent-remember
+@@ -213,7 +213,7 @@
+ [[ -f $memory_dir/inbox.md ]] || die "$memory_dir/inbox.md is missing; the owner runs host/bin/ug-agent-setup"
+ 
+ read -r harness session <<<"$(detect)"
+-line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$harness $session] $text"
++line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$session] $text"
+ 
+ printf '%s\n' "$line" | /usr/bin/lockf -k -t 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
+   die "cannot append to $memory_dir/inbox.md"

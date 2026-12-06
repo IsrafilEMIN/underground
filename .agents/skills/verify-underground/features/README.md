@@ -7,7 +7,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Work from the repo root of the worktree under test. Set `U=.agents/skills/verify-underground/scripts/ugv`.
 - Build a fresh stand-in per run: `RUN=$(date +%Y%m%d-%H%M%S)-<feature>` and `$U up "$RUN"`. Base is `/private/tmp/ugv-$RUN`; this map writes it as `B=/private/tmp/ugv-$RUN`.
 - `$U doctor "$RUN"` ends with `doctor: ok` before the first drive.
-- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp, pi and agy setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
+- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp, pi and agy setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, `agent-home/agent-memory` is a git repo with an origin and no commits, `memory_remote` is empty, no omp plugin is installed, no dream has run, no faults are set.
 - Never drive the real install (`/Library/Underground`, real `HOME`, real `sudo`). Never drive a stand-in that another run created.
 
 ## Driving conventions
@@ -46,9 +46,10 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Nightly dream](./dream.md) covers `agent-dream`: skip, the read-only OpenCode review, the visible dated session, sources from omp, pi, agy, Claude Code and OpenCode, failures, host health, and the lock.
 - [Nightly dream trigger](./dream-trigger.md) covers the `dream` switch in `host/facts`: the launchd job, the OpenCode automation that `agent-dream-automation` creates, verifies, replaces (delete and recreate) and removes, and the warning `agent-check` prints when it is missing or differs.
 - [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp, pi and agy settings, agent-config files and skills.
+- [Agent memory](./agent-memory.md) covers `agent-remember`, the inbox lock and cap, the memory repo setup and switch, and the `agent-check` memory warnings.
 
 ## Not drivable in the stand-in
 
-- `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`).
+- `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`). The `agent memory` step is driven as `agent-remember --setup` instead.
 - The herdr-core daemon (`com.underground.agent-herdr`, `code/agent-herdr`) and its key login over ssh; `ugv up` renders `code/agent-herdr` but never runs it.
 - The LaunchAgents (`com.underground.backup`, `com.underground.sources`) and their schedules; drive `host/bin/ug-backup` and `host/bin/ug-sync` by hand instead.
