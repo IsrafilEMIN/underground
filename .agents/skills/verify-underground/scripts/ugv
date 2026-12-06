@@ -2,9 +2,10 @@
 # ugv: build, drive and tear down a stand-in Underground host for verification.
 # It copies this worktree into /tmp/ugv-<run>, renders host/agent/* into a
 # scratch root exactly as host/bin/ug-agent-setup lays it out, and puts stubs
-# for the production boundaries (sudo, launchctl, the backup host's ssh, nc,
-# restic, omp, gh) first on PATH. The real /Library/Underground, real launchd,
-# herdr-core and the real users are never touched. Run `ugv help` for usage.
+# for the production boundaries (sudo, launchctl, the backup host's ssh,
+# restic, omp, pi, agy, opencode, claude, browse, herdr-core, gh) first on
+# PATH. The real /Library/Underground, real launchd, herdr-core and the real
+# users are never touched. Run `ugv help` for usage.
 set -euo pipefail
 
 self=${BASH_SOURCE[0]}
@@ -101,7 +102,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh nc restic omp pi agy herdr-core gh gh-app-token; do
+  for f in sudo launchctl ssh restic omp pi agy opencode claude browse herdr-core gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
 
@@ -114,7 +115,7 @@ cmd_up() {
     # shellcheck source=/dev/null
     source "$base/src/host/lib/services.bash"
     source "$base/src/host/lib/tern.bash"
-    for f in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc agy-plugin/hooks/guard.sh; do
+    for f in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc agy-plugin/hooks/guard.sh; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
     ug_tern_pf >>"$base/meta/rendered/agent-pf.conf" || { printf 'cannot append the Tern pf block\n' >&2; exit 1; }
@@ -124,11 +125,15 @@ cmd_up() {
   ln -s "$base/stubs/omp" "$code/bin/omp"
   ln -s "$base/stubs/pi" "$code/bin/pi"
   ln -s "$base/stubs/agy" "$code/bin/agy"
+  ln -s "$base/stubs/opencode" "$code/bin/opencode"
+  ln -s "$base/stubs/claude" "$code/bin/claude"
+  ln -s "$base/stubs/browse" "$code/bin/browse"
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
   ln -s "$code/agent-start" "$code/session-bin/pi"
   ln -s "$code/agent-start" "$code/session-bin/agy"
+  ln -s "$code/agent-start" "$code/session-bin/claude"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
   install -m 444 "$base/src/host/agent/agy-omp-ext-hook.mjs" "$code/bin/"
@@ -139,7 +144,7 @@ cmd_up() {
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
-  install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-herdr" "$code/"
+  install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-opencode" "$base/meta/rendered/agent-herdr" "$code/"
   install -m 444 "$base/meta/rendered/zshenv" "$code/zsh/.zshenv"
   install -m 444 "$base/meta/rendered/zprofile" "$code/zsh/.zprofile"
   install -m 444 "$base/meta/rendered/zshrc" "$code/zsh/.zshrc"
@@ -213,12 +218,18 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
   [[ $(readlink "$base/root/code/bin/pi" 2>/dev/null) == "$base/stubs/pi" ]] || problems+=("code/bin/pi is not the pi stub")
   [[ $(readlink "$base/root/code/bin/agy" 2>/dev/null) == "$base/stubs/agy" ]] || problems+=("code/bin/agy is not the agy stub")
+  [[ $(readlink "$base/root/code/bin/opencode" 2>/dev/null) == "$base/stubs/opencode" ]] || problems+=("code/bin/opencode is not the opencode stub")
+  [[ $(readlink "$base/root/code/bin/claude" 2>/dev/null) == "$base/stubs/claude" ]] || problems+=("code/bin/claude is not the claude stub")
+  [[ $(readlink "$base/root/code/bin/browse" 2>/dev/null) == "$base/stubs/browse" ]] || problems+=("code/bin/browse is not the browse stub")
   [[ $(readlink "$base/root/code/bin/herdr-core" 2>/dev/null) == "$base/stubs/herdr-core" ]] || problems+=("code/bin/herdr-core is not the herdr-core stub")
   [[ $(readlink "$base/root/code/bin/hc" 2>/dev/null) == herdr-core ]] || problems+=("code/bin/hc does not point at herdr-core")
+  [[ -x $base/root/code/bin/gh-app-token ]] || problems+=("code/bin/gh-app-token is missing")
   [[ $(readlink "$base/root/code/session-bin/omp" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/omp does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/pi" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/pi does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/agy" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/agy does not point at code/agent-start")
+  [[ $(readlink "$base/root/code/session-bin/claude" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/claude does not point at code/agent-start")
   [[ -f $base/root/code/agent-herdr ]] || problems+=("code/agent-herdr is missing")
+  [[ -x $base/root/code/agent-opencode ]] || problems+=("code/agent-opencode is missing")
   [[ -x $base/root/code/bin/agent-tern-guard ]] || problems+=("code/bin/agent-tern-guard is missing")
   [[ -f $base/agent-home/.zshenv ]] || problems+=("agent-home/.zshenv is missing")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
@@ -226,11 +237,11 @@ cmd_doctor() {
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh nc restic omp pi agy herdr-core gh; do
+  for f in sudo launchctl ssh restic omp pi agy opencode claude browse herdr-core gh gh-app-token; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   [[ -n $(find "$base/owner-home" -maxdepth 0 -perm 700 2>/dev/null) ]] || problems+=("owner-home is not mode 700")
-  for f in /usr/bin/lockf /usr/bin/jq /usr/bin/sqlite3 /usr/bin/tar /usr/bin/git /usr/bin/nc; do
+  for f in /usr/bin/lockf /usr/bin/jq /usr/bin/sqlite3 /usr/bin/tar /usr/bin/git; do
     [[ -x $f ]] || problems+=("$f is missing")
   done
   now=$(src_state)

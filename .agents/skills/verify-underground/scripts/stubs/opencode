@@ -1,0 +1,7 @@
+# opencode: `--version` prints the pin from VERSIONS; every other call is accepted and logged
+# (fault: opencode).
+fault opencode
+if [[ ${1:-} == --version ]]; then
+  printf 'opencode v%s\n' "$(sed -n 's/^opencode=//p' "$base/src/VERSIONS")"
+fi
+exit 0
