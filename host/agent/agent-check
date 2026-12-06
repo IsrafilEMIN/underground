@@ -7,6 +7,7 @@ skill_re='^(omp |agy |pi )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
 auth_re='^agy auth: (.+)$'
 pin_re='^agy pin: (.+)$'
+memory_re='^memory ([^[:space:]:]+): (.+)$'
 
 die() {
   printf 'agent-check: %s\n' "$*" >&2
@@ -90,6 +91,9 @@ pi_reasons=()
 pi_skills=()
 pi_skill_reasons=()
 
+memory_dirs=()
+memory_reasons=()
+
 while IFS= read -r line || [[ -n $line ]]; do
   if [[ -z ${line//[[:space:]]/} ]]; then
     continue
@@ -152,6 +156,9 @@ while IFS= read -r line || [[ -n $line ]]; do
   elif [[ $line =~ $pin_re ]]; then
     want_harness agy || continue
     agy_pin_reasons+=("${BASH_REMATCH[1]}")
+  elif [[ $line =~ $memory_re ]]; then
+    memory_dirs+=("${BASH_REMATCH[1]}")
+    memory_reasons+=("${BASH_REMATCH[2]}")
   else
     printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
   fi
@@ -494,6 +501,47 @@ check_pi_settings() {
   done <<<"$actual"
 }
 
+check_memory() {
+  local i dir label reason remote count ts now age
+  ((${#memory_dirs[@]})) || return 0
+  if ! command -v git >/dev/null 2>&1; then
+    printf 'agent-check cannot read the agent memory (git is not on PATH), so %s memory repos that underground needs are not checked\n' "${#memory_dirs[@]}"
+    return 0
+  fi
+  now=$(date +%s)
+  for i in "${!memory_dirs[@]}"; do
+    dir=$HOME/${memory_dirs[i]}
+    [[ -z ${UG_MEMORY_DIR:-} ]] || dir=$UG_MEMORY_DIR
+    label=$dir
+    [[ $dir != "$HOME" ]] && label="~${dir#"$HOME"}"
+    reason=${memory_reasons[i]}
+    if [[ ! -d $dir ]]; then
+      printf '%s is missing; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$label" "$reason"
+      continue
+    fi
+    if ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+      printf '%s is not a git repo; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$label" "$reason"
+      continue
+    fi
+    remote=$(git -C "$dir" remote 2>/dev/null) || remote=
+    if [[ -z $remote ]]; then
+      printf '%s has no remote; underground needs it: %s. the owner adds memory_remote to host/facts and runs host/bin/ug-agent-setup\n' "$label" "$reason"
+      continue
+    fi
+    count=$(git -C "$dir" rev-list --count HEAD --not --remotes 2>/dev/null) || continue
+    if [[ ! $count =~ ^[0-9]+$ ]] || ((count == 0)); then continue; fi
+    ts=$(git -C "$dir" log --format=%ct HEAD --not --remotes 2>/dev/null | sort -n | awk 'NR == 1 { print }') || ts=
+    [[ $ts =~ ^[0-9]+$ ]] || continue
+    ((now - ts > 86400)) || continue
+    age=$(((now - ts) / 86400))
+    if ((count == 1)); then
+      printf '%s has 1 unpushed commit, %s days old; underground needs it: %s. the agent pushes it\n' "$label" "$age" "$reason"
+    else
+      printf '%s has %s unpushed commits, the oldest %s days old; underground needs it: %s. the agent pushes them\n' "$label" "$count" "$age" "$reason"
+    fi
+  done
+}
+
 check_tern() {
   local check=$self_dir/agent-tern-guard out
   if [[ ! -x $check ]]; then
@@ -515,5 +563,6 @@ check_agy_auth
 check_agy_pin
 check_pi_skills
 check_pi_settings
+check_memory
 check_tern
 exit 0

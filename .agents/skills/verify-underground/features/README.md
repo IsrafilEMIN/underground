@@ -45,9 +45,10 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents, retries, check failure, and the `backup/last` and `root/status/backup-last` records.
 - [Nightly dream](./dream.md) covers `agent-dream`: skip, success report from omp, pi and agy sessions, failures, and the lock.
 - [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp, pi and agy settings, agent-config files and skills.
+- [Agent memory](./agent-memory.md) covers `agent-remember`, the memory repo setup, the `agent-check` memory warnings and the backup include.
 
 ## Not drivable in the stand-in
 
-- `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`).
+- `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`). The `agent memory` step is driven as `agent-remember --setup` instead.
 - The herdr-core daemon (`com.underground.agent-herdr`, `code/agent-herdr`) and its key login over ssh; `ugv up` renders `code/agent-herdr` but never runs it.
 - The LaunchAgents (`com.underground.backup`, `com.underground.sources`) and their schedules; drive `host/bin/ug-backup` and `host/bin/ug-sync` by hand instead.

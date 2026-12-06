@@ -1,0 +1,8 @@
+--- a/host/agent/agent-remember
++++ b/host/agent/agent-remember
+@@ -161,4 +161,4 @@
+ read -r harness session <<<"$(detect)"
+ line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$harness $session] $text"
+ 
+-printf '%s\n' "$line" >>"$memory_dir/inbox.md"
++printf '%s\n' "$line" >"$memory_dir/inbox.md"

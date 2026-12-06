@@ -9,6 +9,7 @@ include .pi/agent
 include .gemini/config
 include .gemini/antigravity-cli
 include scratch
+include agent-memory
 include .claude
 include personal-agent
 
