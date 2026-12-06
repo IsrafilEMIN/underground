@@ -82,6 +82,13 @@ else
       log "checking the repo $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
     else
       log "checked data subset $subset/100 of $repo"
+      retention=0
+      err=$("$restic_bin" -r "$repo" forget --tag ug-agent --host "$(/bin/hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
+      if [[ $retention -ne 0 ]]; then
+        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
+      else
+        log "forgot old snapshots in $repo"
+      fi
       now=$(date +%s)
       tmp=$(mktemp "$backup/.last.XXXXXX") || tmp=
       if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then

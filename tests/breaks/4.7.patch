@@ -1,0 +1,11 @@
+diff --git a/host/bin/ug-backup b/host/bin/ug-backup
+--- a/host/bin/ug-backup
++++ b/host/bin/ug-backup
+@@ -86,6 +86,7 @@
+       err=$("$restic_bin" -r "$repo" forget --tag ug-agent --host "$(/bin/hostname)" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
+       if [[ $retention -ne 0 ]]; then
+         log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
++        status=1
+       else
+         log "forgot old snapshots in $repo"
+       fi

@@ -8,4 +8,4 @@ diff --git a/host/bin/ug-backup b/host/bin/ug-backup
 +      date +%s >"$backup/last"
      else
        log "checked data subset $subset/100 of $repo"
-       now=$(date +%s)
+       retention=0

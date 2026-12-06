@@ -46,7 +46,7 @@ Stubs replace only production boundaries. Everything between them is the real co
 | `herdr-core` (`root/code/bin/herdr-core`) | `--version` prints the pin from `VERSIONS`; it proves that a terminal resolves the agent's herdr-core binary |
 | `gh` | `pr list` prints `fixtures/gh-pr-list`; everything else is refused |
 
-Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `pi`, `pi-update` (`pi update ...`), `agy`, `agy-plugins` (`agy plugin ...`), `herdr-core`, `gh`.
+Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `restic-forget`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `pi`, `pi-update` (`pi update ...`), `agy`, `agy-plugins` (`agy plugin ...`), `herdr-core`, `gh`.
 
 ## Launch
 
