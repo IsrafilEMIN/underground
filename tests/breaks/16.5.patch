@@ -1,0 +1,11 @@
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -448,7 +448,7 @@
+ ln -s "$code/agent-start" "$code.new/session-bin/agy"
+ ln -s "$code/agent-start" "$code.new/session-bin/claude"
+ install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
+-install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$src/host/agent/agent-tern-guard" "$code.new/bin/"
++install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-tern-guard" "$code.new/bin/"
+ install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.mjs" "$code.new/bin/"
+ install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$code.new/agy-plugins/underground/"
+ install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
