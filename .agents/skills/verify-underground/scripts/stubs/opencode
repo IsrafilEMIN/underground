@@ -1,0 +1,95 @@
+# opencode: `api` reads and writes $base/fixtures/automations.json and the fixed session in
+# $base/fixtures/session.json like the automation API (faults: opencode, opencode-session,
+# opencode-move, opencode-create). Everything else is refused.
+fault opencode
+if [[ ${1:-} != api ]]; then
+  log_note "refused: only opencode api runs in the stand-in"
+  exit 1
+fi
+shift
+method=${1:-}
+path=${2:-}
+shift 2 || true
+store=$base/fixtures/automations.json
+session=$base/fixtures/session.json
+[[ -f $store ]] || printf '{"data":[]}\n' >"$store"
+now=$(date +%s)
+case "$method $path" in
+  'get /api/experimental/automation')
+    cat "$store"
+    ;;
+  'post /api/experimental/automation')
+    fault opencode-create
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [[ -n $data ]] || { log_note 'refused: post without --data'; exit 1; }
+    id="aut_ugv_$RANDOM$RANDOM"
+    dir=
+    [[ ! -f $session ]] || dir=$(/usr/bin/jq -r '.data.location.directory // ""' "$session")
+    /usr/bin/jq --argjson entry "$data" --arg id "$id" --arg dir "$dir" --argjson now "$now" \
+      '.data += [$entry + {id: $id, projectID: "ugv", directory: $dir, tz: ($entry.trigger.tz // "UTC"), status: "active", runCount: 0, time: {created: $now, updated: $now}}]' \
+      "$store" >"$store.new" && mv "$store.new" "$store"
+    printf '{"data":{"id":"%s"}}\n' "$id"
+    ;;
+  'get /api/session/'*)
+    fault opencode-session
+    [[ -f $session ]] || exit 1
+    cat "$session"
+    ;;
+  'post /api/session')
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    /usr/bin/jq -n --argjson data "$data" --argjson now "$now" \
+      '{data: ($data + {time: {created: $now, updated: $now}})}' >"$session"
+    ;;
+  'post /api/session/'*'/move')
+    fault opencode-move
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    /usr/bin/jq --argjson data "$data" --argjson now "$now" \
+      '.data.location.directory = $data.directory | .data.time.updated = $now' "$session" >"$session.new" &&
+      mv "$session.new" "$session"
+    ;;
+  'patch /api/session/'*)
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    /usr/bin/jq --argjson data "$data" --argjson now "$now" \
+      'if $data.archived then .data.time.archived = $now else del(.data.time.archived) end | .data.time.updated = $now' \
+      "$session" >"$session.new" && mv "$session.new" "$session"
+    ;;
+  'delete /api/experimental/automation/'*)
+    id=${path##*/}
+    /usr/bin/jq --arg id "$id" '.data |= map(select(.id != $id))' "$store" >"$store.new" &&
+      mv "$store.new" "$store"
+    ;;
+  'post /api/experimental/automation/'*'/resume')
+    id=${path#/api/experimental/automation/}
+    id=${id%/resume}
+    /usr/bin/jq --arg id "$id" '.data |= map(if .id == $id then .status = "active" else . end)' "$store" >"$store.new" &&
+      mv "$store.new" "$store"
+    ;;
+  *)
+    log_note "refused: $method $path"
+    exit 1
+    ;;
+esac

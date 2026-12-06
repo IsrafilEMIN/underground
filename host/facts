@@ -3,3 +3,4 @@ owner_data=.local/share/underground
 agent_user=ugagent
 agent_home=/Users/ugagent
 tern=off
+dream=launchd

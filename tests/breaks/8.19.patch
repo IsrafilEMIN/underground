@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -282,7 +282,7 @@
+     fi
+     count=$(/usr/bin/jq 'length' <<<"$matches")
+     if ((count > 0)); then
+-      printf 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup\n'
++      :
+     fi
+     exit 0
+   fi

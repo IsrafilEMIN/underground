@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -384,7 +384,7 @@
+   ((removed == 0)) || resumed+="; removed $removed duplicate(s)"
+   report "$resumed"
+ else
+-  create_and_verify || exit 1
++  create_and_verify || true
+   delete_others "$new_id" >/dev/null || exit 1
+   verify_final || exit 1
+   if ((count == 0)); then

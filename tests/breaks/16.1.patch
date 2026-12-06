@@ -1,0 +1,7 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -369,2 +369,3 @@
+ keep_id=$(/usr/bin/jq -r "${field_args[@]}" "${fields_program}"' [.[] | select(fields and .status == "active")] | .[0].id // ""' <<<"$matches")
++keep_id=
+ exact_id=$(/usr/bin/jq -r "${field_args[@]}" "${fields_program}"' [.[] | select(fields)] | .[0].id // ""' <<<"$matches")

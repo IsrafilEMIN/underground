@@ -21,7 +21,15 @@ ac_setup() {
 ac_check_tree() {
   local code=$1
   cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
-  cp "$UG_REPO_ROOT/host/facts" "$code/facts" || fail 'cannot copy the facts'
+  cp "$UG_REPO_ROOT/host/agent/agent-dream-automation" "$code/agent-dream-automation" || fail 'cannot copy the dream automation check'
+  chmod +x "$code/agent-dream-automation"
+  sed "s|^agent_user=.*|agent_user=$(id -un)|" "$UG_REPO_ROOT/host/facts" >"$code/facts" || fail 'cannot copy the facts'
+  cat >"$code/bin/opencode" <<'STUB'
+#!/bin/bash
+[[ $1 == api && $2 == get && $3 == /api/experimental/automation ]] || exit 2
+printf '{"data":[]}\n'
+STUB
+  chmod +x "$code/bin/opencode"
 }
 
 ac_stub() {
@@ -448,4 +456,92 @@ t_8_17() {
   ac_out=$(cat "$UG_TMPDIR/out")
   assert_eq 0 "$ac_rc" 'agent-check --harness omp exits 0'
   assert_eq '' "$ac_out" 'agy pin check does not run under --harness omp'
+}
+
+t_8_18() {
+  ac_setup
+  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json tz cmd
+  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  : >"$AC_REQ"
+  sed -i '' 's/^dream=launchd$/dream=opencode/' "$code/facts"
+  printf '{"data":[]}\n' >"$store"
+  cat >"$code/bin/opencode" <<EOF
+#!/bin/bash
+[[ \$1 == api && \$2 == get ]] || exit 2
+case \$3 in
+  /api/experimental/automation) cat '$store' ;;
+  /api/session/*) [[ -f '$code/session-present' ]] || exit 1; printf '{"data":{"id":"ses_underground_dream","location":{"directory":"/Users/ugagent"},"time":{"archived":1}}}\n' ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$code/bin/opencode"
+  : >"$code/session-present"
+  tz=$(readlink /etc/localtime 2>/dev/null) || tz=
+  case $tz in
+    */zoneinfo/*) tz=${tz##*/zoneinfo/} ;;
+    *) tz= ;;
+  esac
+  cmd="/bin/bash $code/agent-dream >>/Library/Underground/logs/agent-dream.log 2>&1"
+
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without the automation ($ac_err)"
+  assert_eq 'the nightly dream automation is missing; run host/bin/ug-agent-setup' "$ac_out" \
+    'agent-check warns when the opencode dream automation is missing'
+
+  /usr/bin/jq -n --arg directory /Users/ugagent --arg command "$cmd" --arg tz "$tz" '
+    {data: [{id: "aut_check", name: "underground nightly dream", directory: $directory,
+      sessionID: "ses_underground_dream",
+      trigger: ({type: "cron", cron: "0 4 * * *"} + (if $tz == "" then {} else {tz: $tz} end)),
+      action: {type: "shell", command: $command}, status: "active"}]}' >"$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a matching automation ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check prints nothing when the dream automation matches'
+
+  /usr/bin/jq '.data[0].trigger.cron = "0 3 * * *"' "$store" >"$store.new" && mv "$store.new" "$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a different automation ($ac_err)"
+  assert_contains 'the nightly dream automation differs (name underground nightly dream, cron 0 3 * * *, ' "$ac_out" \
+    'agent-check warns when the dream automation differs'
+
+  /usr/bin/jq '.data += [.data[0] + {id: "aut_two"}]' "$store" >"$store.new" && mv "$store.new" "$store"
+  ac_run "$AC_REQ"
+  assert_eq 'there are 2 nightly dream automations; run host/bin/ug-agent-setup' "$ac_out" \
+    'agent-check warns when the dream automation is duplicated'
+
+  /usr/bin/jq '.data = [.data[0]]' "$store" >"$store.new" && mv "$store.new" "$store"
+  mv "$code/session-present" "$code/session-present.away"
+  ac_run "$AC_REQ"
+  assert_eq 'the nightly dream session is missing; run host/bin/ug-agent-setup' "$ac_out" \
+    'agent-check warns when the dedicated session is missing'
+  mv "$code/session-present.away" "$code/session-present"
+}
+
+t_8_19() {
+  ac_setup
+  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json
+  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  : >"$AC_REQ"
+  printf '{"data":[]}\n' >"$store"
+  cat >"$code/bin/opencode" <<EOF
+#!/bin/bash
+[[ \$1 == api && \$2 == get && \$3 == /api/experimental/automation ]] || exit 2
+cat '$store'
+EOF
+  chmod +x "$code/bin/opencode"
+
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without an opencode trigger in launchd mode ($ac_err)"
+  assert_eq '' "$ac_out" 'launchd mode prints nothing when no opencode automation exists'
+
+  /usr/bin/jq -n '{data: [{id: "aut_old", name: "old dream name", projectID: "p", directory: "/Users/ugagent",
+    sessionID: "ses_underground_dream", trigger: {type: "cron", cron: "0 4 * * *"},
+    action: {type: "shell", command: "/bin/true"}, status: "active"}]}' >"$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover in the dream session ($ac_err)"
+  assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation in the dedicated session'
+
+  /usr/bin/jq '.data[0].sessionID = "ses_other" | .data[0].name = "underground nightly dream"' "$store" >"$store.new" && mv "$store.new" "$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover under the reserved name ($ac_err)"
+  assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation under the reserved name'
 }
