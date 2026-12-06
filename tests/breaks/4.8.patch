@@ -1,0 +1,12 @@
+diff --git a/host/launchd/com.underground.backup.plist b/host/launchd/com.underground.backup.plist
+--- a/host/launchd/com.underground.backup.plist
++++ b/host/launchd/com.underground.backup.plist
+@@ -12,7 +12,7 @@
+   <key>StartCalendarInterval</key>
+   <dict>
+     <key>Hour</key>
+-    <integer>20</integer>
++    <integer>19</integer>
+     <key>Minute</key>
+     <integer>0</integer>
+   </dict>

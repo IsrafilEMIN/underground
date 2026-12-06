@@ -150,3 +150,19 @@ t_4_6() {
   assert_contains "cannot record the run in $UB_ROOT/status/backup-last" "$ub_err" 'the log names the status file it cannot write'
   assert_eq "$UB_NEW_LAST" "$ub_last" 'backup/last is still recorded'
 }
+
+t_4_8() {
+  ug_mktemp_dir
+  local plist=$UG_TMPDIR/com.underground.backup.plist out
+  out=$(render "$UG_REPO_ROOT/host/launchd/com.underground.backup.plist" "$plist" DATA=/Library/Underground) ||
+    fail "the backup plist does not render: $out"
+  plutil -lint -s "$plist" || fail 'the rendered backup plist is not a valid plist'
+  get() { plutil -extract "$1" raw -o - "$plist"; }
+  assert_eq com.underground.backup "$(get Label)" 'the backup plist keeps its label'
+  assert_eq /bin/bash "$(get ProgramArguments.0)" 'launchd runs the backup with bash'
+  assert_eq /Library/Underground/services/host/bin/ug-backup "$(get ProgramArguments.1)" 'launchd runs the installed backup script'
+  assert_eq 20 "$(get StartCalendarInterval.Hour)" 'the backup runs at 20:00'
+  assert_eq 0 "$(get StartCalendarInterval.Minute)" 'the backup runs at 20:00'
+  assert_eq /Library/Underground/backup/backup.log "$(get StandardOutPath)" 'the backup log path is the owner backup dir'
+  assert_eq /Library/Underground/backup/backup.log "$(get StandardErrorPath)" 'errors go to the same backup log'
+}

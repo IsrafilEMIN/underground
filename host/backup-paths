@@ -10,15 +10,22 @@ include .gemini/config
 include .gemini/antigravity-cli
 include scratch
 include .claude
+include .claude.json
 include personal-agent
+include agent-memory
 
-sqlite .omp/stats.db
+sqlite .local/share/opencode/opencode.db
 
 exclude .omp/agent/cache
+exclude .omp/agent/terminal-sessions
+exclude .omp/agent/predict
 exclude .pi/agent/install
 exclude .pi/agent/npm
 exclude .pi/agent/tmp
 exclude .pi/agent/bin
+exclude .pi/agent/auth.json
+exclude .pi/agent/antigravity-accounts.json
+exclude .pi/agent/models-store.json
 exclude .gemini/config/plugins/underground
 exclude .gemini/antigravity-cli/antigravity-oauth-token
 exclude .gemini/antigravity-cli/cache
@@ -32,8 +39,16 @@ exclude .gemini/antigravity-cli/presence
 exclude .gemini/antigravity-cli/updater
 exclude .gemini/antigravity-cli/cli.log
 exclude .gemini/antigravity-cli/last_check.timestamp
+exclude .claude/cache
 exclude .claude/downloads
 exclude .claude/statsig
+exclude .claude/shell-snapshots
+exclude .claude/sessions
+exclude .claude/session-env
+exclude .claude/backups
+exclude .claude/.credentials.json
+exclude .claude/plugins/cache
+exclude .claude/plugins/plugin-directory-cache-v2.json
 exclude personal-agent/personal-finance/.venv
 exclude personal-agent/personal-finance/reports
 exclude models.db*

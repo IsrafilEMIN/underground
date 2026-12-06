@@ -1,9 +1,10 @@
+diff --git a/host/backup-paths b/host/backup-paths
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -34,7 +34,6 @@
- exclude .gemini/antigravity-cli/last_check.timestamp
- exclude .claude/downloads
- exclude .claude/statsig
+@@ -48,7 +48,6 @@
+ exclude .claude/.credentials.json
+ exclude .claude/plugins/cache
+ exclude .claude/plugins/plugin-directory-cache-v2.json
 -exclude personal-agent/personal-finance/.venv
  exclude personal-agent/personal-finance/reports
  exclude models.db*
