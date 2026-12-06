@@ -66,8 +66,9 @@ else
   else
     log "clearing stale locks in $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }; going on"
   fi
+  restic_host=$(/bin/hostname)
   for attempt in 1 2; do
-    "$restic_bin" -r "$repo" backup --quiet --tag ug-agent --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u "$agent_user" "$agent_tar"
+    "$restic_bin" -r "$repo" backup --quiet --tag ug-agent --host "$restic_host" --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u "$agent_user" "$agent_tar"
     status=$?
     [[ $status -ne 0 ]] || break
     log "attempt $attempt: the agent home was not saved (restic exit $status$(restic_hint "$status")); a failed read stores no snapshot"
@@ -99,6 +100,13 @@ else
         [[ -z $tmp ]] || rm -f "$tmp"
         log "cannot record the run in $status_dir/backup-last; the agent sees no backup age; run host/bin/ug-setup"
         status=1
+      fi
+      retention=0
+      err=$("$restic_bin" -r "$repo" forget --tag ug-agent --host "$restic_host" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
+      if [[ $retention -ne 0 ]]; then
+        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
+      else
+        log "forgot old snapshots in $repo"
       fi
     fi
   fi

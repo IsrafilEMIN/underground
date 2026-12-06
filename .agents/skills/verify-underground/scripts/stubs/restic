@@ -1,6 +1,6 @@
 # restic: a local repo in $base/backup-repo stands in for the sftp backup host. `backup
 # --stdin-from-command -- CMD` really runs CMD and stores its stdout as snapshots/NNN.tar.
-# Faults: restic (every call), restic-cat, restic-init, restic-unlock, restic-backup, restic-check.
+# Faults: restic (every call), restic-cat, restic-init, restic-unlock, restic-backup, restic-check, restic-forget.
 fault restic
 repo=
 sub=
@@ -58,6 +58,7 @@ case $sub in
     log_note "snapshot $out ($(wc -c <"$out" | tr -d ' ') bytes)"
     ;;
   check) log_note "check ${rest[*]-}" ;;
+  forget) log_note "forget ${rest[*]-}" ;;
   *)
     log_note "unknown subcommand $sub"
     exit 1
