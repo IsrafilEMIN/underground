@@ -770,8 +770,8 @@ dream_apply_blocks() {
     mkdir -p "$patch_dir"
     printf '%s' "$diff" >"$patch_file"
     chmod 644 "$patch_file"
-    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config || exit 1\np=%s\ngit pull --ff-only || exit 1\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\nsudo -u ugagent cat "$p" | git apply --check || exit 1\nsudo -u ugagent cat "$p" | git apply || exit 1\ngit --no-pager diff --stat || exit 1\ngit add -- '"'"'%s'"'"' || exit 1\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' || exit 1\ngit push || exit 1\n```\n' \
-      "$patch_file" "$target" "$target" "$report_date" "$num" "$target"
+    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
+      "$target" "$patch_file" "$patch_file" "$target" "$report_date" "$num" "$target"
   done
 }
 

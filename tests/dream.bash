@@ -368,8 +368,8 @@ t_9_5() {
   assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
   assert_contains 'git apply --check' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block applies the diff'
   assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block uses git --no-pager'
-  assert_contains 'sudo -u ugagent cat "$p" | git apply --check' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block reads the patch as ugagent'
-  assert_contains "p=$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block names the patch file'
+  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
+  [[ $(jq -r '.messages[0].text' <<<"$body") != *'p='* ]] || fail 'the apply block still binds a p variable'
   [[ $(jq -r '.messages[0].text' <<<"$body") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
   [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch ]] || fail 'the proposal patch file is missing'
   assert_contains 'git push' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block pushes'
@@ -932,7 +932,7 @@ EOF
   assert_eq 0 "$dr_rc" "agent-dream handles a mixed proposal set ($dr_out)"
   body=$(jq -r '.messages[0].text' "$dr_calls/import.json")
   assert_contains 'The proposal for `AGENTS.md` is malformed' "$body" 'a multi-file diff is refused'
-  assert_contains "p=$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch" "$body" 'the valid new-file proposal names its patch file'
+  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch' | git apply --check" "$body" 'the valid new-file proposal names its patch file'
   [[ $body != *'proposal-1.patch'* ]] || fail 'the malformed proposal got an apply block'
   [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch ]] || fail 'the valid proposal patch file is missing'
   text=$(printf '%s' "$body" | grep -c 'git apply --check')
@@ -1052,8 +1052,13 @@ EOF
 }
 
 t_9_26() {
-  local repo bare text block n=0
+  local repo bare text block n=0 short
   dream_fixture
+  short=$(mktemp -d /tmp/ug-dream.XXXXXX) || fail 'cannot make the short home'
+  rmdir "$short" || fail 'cannot clear the short home'
+  ln -s "$dr_home" "$short" || fail 'cannot link the short home'
+  UG_TMPDIRS+=("$short")
+  render "$UG_REPO_ROOT/host/agent/agent-env" "$dr_root/code/agent-env" AGENT_HOME="$short" ROOT="$dr_root"
   repo=$UG_TMPDIR/agent-config
   bare=$UG_TMPDIR/agent-config.git
   dr_session s1
@@ -1125,12 +1130,17 @@ EOF
       [[ $line != *'<<'* ]] || fail "block $bn holds a heredoc: $line"
       [[ $line != *'set -e'* ]] || fail "block $bn enables set -e: $line"
       [[ $line != *'base64'* ]] || fail "block $bn embeds base64: $line"
+      [[ $line != *'exit'* ]] || fail "block $bn can exit the shell: $line"
+      [[ $line != p=* ]] || fail "block $bn binds a p variable: $line"
       if grep -Eq '<[^>]+>' <<<"$line"; then fail "block $bn holds a placeholder: $line"; fi
     done <"$block"
     assert_contains 'git --no-pager' "$(cat "$block")" "block $bn uses git --no-pager"
-    patch_path=$(sed -n 's/^p=//p' "$block")
-    assert_eq "$dr_home/.omp/agent/dreams/$(date +%F)/proposal-$bn.patch" "$patch_path" "block $bn names its patch file"
+    assert_eq 'git push' "$(tail -n 1 "$block")" "block $bn ends with git push"
+    assert_eq "$(($(wc -l <"$block") - 1))" "$(grep -c ' &&$' "$block")" "block $bn chains every command with &&"
+    patch_path=$(sed -n "s/^sudo -u ugagent cat '\(.*\)' | git apply --check &&$/\1/p" "$block")
+    assert_eq "$short/.omp/agent/dreams/$(date +%F)/proposal-$bn.patch" "$patch_path" "block $bn names its patch file"
     [[ -f $patch_path ]] || fail "block $bn names a missing patch: $patch_path"
+    assert_eq 2 "$(grep -Fc "sudo -u ugagent cat '$patch_path' | git" "$block")" "block $bn reads the real patch path twice"
     if [[ $bn == 1 ]]; then
       assert_eq $'--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new' "$(cat "$patch_path")" 'proposal 1 patch content'
     else
