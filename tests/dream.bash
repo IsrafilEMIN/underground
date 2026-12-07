@@ -130,6 +130,20 @@ None.
 "
 }
 
+dr_memory() {
+  dr_memory_dir=$dr_home/agent-memory
+  dr_memory_line='- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first'
+  mkdir -p "$dr_memory_dir/topics" || fail 'cannot make the memory repo'
+  git -C "$dr_memory_dir" init -q || fail 'cannot init the memory repo'
+  git -C "$dr_memory_dir" config user.name test || fail 'cannot set the memory user name'
+  git -C "$dr_memory_dir" config user.email test@example.invalid || fail 'cannot set the memory user email'
+  printf '# Agent memory\n\n- topics/build.md\n' >"$dr_memory_dir/README.md"
+  printf '# Build\n- old note\n' >"$dr_memory_dir/topics/build.md"
+  printf '%s\n' "$dr_memory_line" >"$dr_memory_dir/inbox.md"
+  git -C "$dr_memory_dir" add -A || fail 'cannot add the memory baseline'
+  git -C "$dr_memory_dir" commit -qm init || fail 'cannot commit the memory baseline'
+}
+
 dr_session() {
   local id=$1 items=${2:-1} size=${3:-20} dir=${4:-$dr_sessions}
   jq -nc --arg id "$id" --arg at "$(dr_iso "$(date +%s)")" --argjson items "$items" --argjson size "$size" '
@@ -246,7 +260,7 @@ t_9_3() {
   dr_summary ok
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with an empty window exits 0 ($dr_out)"
-  assert_contains 'skipped: no sessions and no new memory rows' "$dr_out" 'the log says the window was empty'
+  assert_contains 'skipped: no sessions, no new memory rows and no inbox lines' "$dr_out" 'the log says the window was empty'
   [[ ! -e $dr_calls/import.json ]] || fail 'the dream made a visible session for an empty window'
   assert_eq '' "$(dr_reports)" 'no report is written for an empty window'
   assert_eq "$state" "$(dr_state)" 'the state stays as it was for an empty window'
@@ -621,3 +635,81 @@ t_9_16() {
   assert_contains "$dr_home/.omp/agent/AGENTS.md" "$(cat "$report")" 'the report names the changed file'
 }
 
+
+t_9_17() {
+  local report body commit
+  dream_fixture
+  dr_memory
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream curates the memory repo ($dr_out)"
+  commit=$(git -C "$dr_home/agent-memory" log -1 --format=%s)
+  assert_eq "dream: $(date +%F) memory pass" "$commit" 'the memory pass is committed'
+  assert_contains 'widget builds need make deps first' "$(cat "$dr_home/agent-memory/topics/build.md")" 'the topic file is written'
+  assert_eq '' "$(cat "$dr_home/agent-memory/inbox.md")" 'the processed inbox is emptied'
+  assert_contains 'widget builds need make deps first' "$(cat "$dr_dreams"/run/*/inbox.md)" 'the run dir keeps the inbox snapshot'
+  report=$(dr_reports | head -n 1)
+  [[ $(cat "$report") != *'## Memory files'* ]] || fail 'the report still holds the machine block'
+  body=$(cat "$dr_calls/import.json")
+  assert_contains '## Memory' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows memory changes'
+  assert_contains 'Commit: `' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session names the memory commit'
+  assert_contains 'Inbox:' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows inbox outcomes'
+}
+
+t_9_18() {
+  local report
+  dream_fixture
+  dr_memory
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: a leaked token (s1)
+
+## Inbox
+- promoted: a leaked token -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- token sk-abcdefghijklmnopqrstuvwx\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 1 "$dr_rc" 'agent-dream refuses a memory change with a secret'
+  assert_eq '<none>' "$(dr_state)" 'a refused memory change leaves no state'
+  report=$(dr_reports | head -n 1)
+  assert_contains 'Failure: the memory change holds a secret' "$(cat "$report")" 'the report records the secret refusal'
+  assert_eq '# Build
+- old note' "$(cat "$dr_home/agent-memory/topics/build.md")" 'the refused file is restored'
+}

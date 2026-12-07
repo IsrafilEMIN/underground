@@ -1,9 +1,9 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -568,7 +568,7 @@
-   done
+@@ -699,7 +699,7 @@
+   fi
+   dream_memory_strip_block "$run/answer.md" >"$report"
  fi
- cp "$run/answer.md" "$report"
 -dream_readonly_check
 +
  
