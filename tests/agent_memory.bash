@@ -368,3 +368,44 @@ t_18_8() {
   assert_eq 1 "$AM_RC" 'a diverged clone is refused'
   assert_contains 'diverged' "$AM_ERR" 'the refusal names the divergence'
 }
+
+t_18_9() {
+  local origin seed fakebin real_git helper cred_out cred_pw
+  am_setup
+  origin=$UG_TMPDIR/origin.git
+  seed=$UG_TMPDIR/seed
+  am_git init -q --bare "$origin"
+  am_git -C "$origin" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$seed"
+  am_git -C "$seed" init -q
+  printf 'seeded\n' >"$seed/README.md"
+  am_git -C "$seed" add README.md
+  am_git -C "$seed" commit -qm seed
+  am_git -C "$seed" push -q "$origin" HEAD:main
+
+  printf '#!/bin/bash\nprintf "%%s\\n" ghs_testtoken\n' >"$UG_TMPDIR/gh-app-token" ||
+    fail 'cannot write the token stub'
+  chmod +x "$UG_TMPDIR/gh-app-token" || fail 'cannot make the token stub executable'
+  fakebin=$UG_TMPDIR/fakebin
+  mkdir -p "$fakebin" || fail 'cannot make the fake bin'
+  real_git=$(command -v git) || fail 'git is not on PATH'
+  {
+    printf '#!/bin/bash\n'
+    printf 'if [[ -n ${GIT_CONFIG_VALUE_1:-} ]]; then printf "%%s\\n" "$GIT_CONFIG_VALUE_1" >%q; fi\n' "$UG_TMPDIR/helper"
+    printf 'exec %q "$@"\n' "$real_git"
+  } >"$fakebin/git" || fail 'cannot write the git stub'
+  chmod +x "$fakebin/git" || fail 'cannot make the git stub executable'
+
+  AM_ENVV=(PATH="$fakebin:/usr/bin:/bin")
+  am_run --setup "$origin"
+  assert_eq 0 "$AM_RC" "the setup with a token helper exits 0 ($AM_ERR)"
+  helper=$(cat "$UG_TMPDIR/helper") || fail 'the setup did not pass the credential helper to git'
+  cred_out=$(printf 'protocol=https\nhost=github.com\n\n' |
+    env -i HOME="$AM_HOME" PATH=/usr/bin:/bin \
+      GIT_CONFIG_COUNT=2 \
+      GIT_CONFIG_KEY_0='credential.https://github.com.helper' GIT_CONFIG_VALUE_0= \
+      GIT_CONFIG_KEY_1='credential.https://github.com.helper' GIT_CONFIG_VALUE_1="$helper" \
+      "$real_git" credential fill) || fail 'git cannot fill the setup credentials'
+  cred_pw=$(printf '%s\n' "$cred_out" | sed -n 's/^password=//p')
+  assert_eq ghs_testtoken "$cred_pw" 'the setup helper runs gh-app-token instead of naming its path'
+}

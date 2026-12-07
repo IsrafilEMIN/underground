@@ -40,7 +40,7 @@ setup_memory() {
       export GIT_CONFIG_COUNT=2
       export GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0=
       export GIT_CONFIG_KEY_1=credential.https://github.com.helper
-      export GIT_CONFIG_VALUE_1="!f() { t=$self/gh-app-token || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
+      export GIT_CONFIG_VALUE_1="!f() { t=\$(\"$self/gh-app-token\") || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
     fi
   fi
 
