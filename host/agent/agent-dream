@@ -16,10 +16,10 @@ dream_oc_server=
 dream_oc_ready=
 session_cap=20000
 item_cap=4000
-total_cap=200000
+total_cap=3200000
 memory_cap=100000
 report_cap=20000
-digest_cap=220000
+digest_cap=3500000
 keep_runs=7
 dream_memory_secret_re=$(<"$code/secret-pattern")
 [[ -n $dream_memory_secret_re ]] || { printf 'agent-dream: cannot read %s/secret-pattern\n' "$code" >&2; exit 1; }
@@ -49,7 +49,7 @@ die() {
 trap 'rc=$?; dream_oc_stop; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
 
 report_date=$(date +%F)
-dream_model=${UG_DREAM_MODEL:-opencode-go/deepseek-v4.1-flash#max}
+dream_model=${UG_DREAM_MODEL:-claude-agent/opus#medium}
 session_dir=${UG_DREAM_SESSION_DIR:-$HOME}
 session_agent=${UG_DREAM_SESSION_AGENT:-main}
 dream_oc_start() {
@@ -732,7 +732,7 @@ dream_diff_ok() {
 }
 
 dream_apply_blocks() {
-  local title target diff num valid b64
+  local title target diff num valid patch_dir patch_file
   awk '
     /^## Proposals$/ { inprop = 1; next }
     inprop && /^## / { inprop = 0 }
@@ -765,9 +765,13 @@ dream_apply_blocks() {
       printf 'The proposal for `%s` is malformed; apply it by hand:\n\n```diff\n%s```\n' "$target" "$diff"
       continue
     fi
-    b64=$(printf '%s' "$diff" | base64 | tr -d '\n')
-    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\nstatus=$(git status --porcelain -uall -- '"'"'%s'"'"')\n[ "$status" = '"'"' M %s'"'"' ] || [ "$status" = '"'"'?? %s'"'"' ] || { echo '"'"'unexpected working tree changes'"'"' >&2; exit 1; }\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
-      "$target" "$b64" "$target" "$target" "$target" "$target" "$report_date" "$num" "$target"
+    patch_dir=$dreams/$report_date
+    patch_file=$patch_dir/proposal-$num.patch
+    mkdir -p "$patch_dir"
+    printf '%s' "$diff" >"$patch_file"
+    chmod 644 "$patch_file"
+    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config || exit 1\np=%s\ngit pull --ff-only || exit 1\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\nsudo -u ugagent cat "$p" | git apply --check || exit 1\nsudo -u ugagent cat "$p" | git apply || exit 1\ngit --no-pager diff --stat || exit 1\ngit add -- '"'"'%s'"'"' || exit 1\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' || exit 1\ngit push || exit 1\n```\n' \
+      "$patch_file" "$target" "$target" "$report_date" "$num" "$target"
   done
 }
 
