@@ -287,19 +287,19 @@ t_9_4() {
   for i in 1 2 3; do
     printf '# Dream\n\nSummary: old report %s\n%s\n' "$i" "$(head -c 20000 /dev/zero | tr '\0' 'r')" >"$dr_dreams/2026-01-0$i.md"
   done
-  for ((i = 10; i < 27; i++)); do
+  for ((i = 10; i < 180; i++)); do
     dr_session "s$i" 8 3000
   done
   dr_summary ok
   run_dream
-  assert_eq 0 "$dr_rc" "agent-dream with 17 large sessions exits 0 ($dr_out)"
+  assert_eq 0 "$dr_rc" "agent-dream with 170 large sessions exits 0 ($dr_out)"
   digest=$(dr_digest)
   assert_contains '[truncated: this session kept 20000 of ' "$digest" 'a session over 20000 characters is cut and says so'
-  assert_contains '[truncated: the digest reached its total cap of 200000 characters inside this session]' "$digest" 'the session that hits the total cap says so'
-  assert_contains 'more sessions left out by the total cap of 200000 characters: ' "$digest" 'sessions past the total cap are listed as left out'
-  assert_contains '[truncated: the whole digest kept 220000 of ' "$digest" 'the whole digest is capped'
+  assert_contains '[truncated: the digest reached its total cap of 3200000 characters inside this session]' "$digest" 'the session that hits the total cap says so'
+  assert_contains 'more sessions left out by the total cap of 3200000 characters: ' "$digest" 'sessions past the total cap are listed as left out'
+  [[ $digest != *'the whole digest kept'* ]] || fail 'the whole digest cap was hit before the session caps'
   size=$(printf '%s' "$digest" | jq -Rs length)
-  ((size < 222000)) || fail "the digest holds $size characters, over the whole cap"
+  ((size < 3520000)) || fail "the digest holds $size characters, over the whole cap"
 }
 
 t_9_5() {
@@ -340,7 +340,7 @@ t_9_5() {
   assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the opencode answer'
 
   assert_contains 'run --standalone --archived --agent dream --format json' "$(cat "$dr_calls/opencode")" 'opencode runs the dream agent headless and archived'
-  assert_contains '--model opencode-go/deepseek-v4.1-flash#max' "$(cat "$dr_calls/opencode")" 'opencode uses the configured dream model'
+  assert_contains '--model claude-agent/opus#medium' "$(cat "$dr_calls/opencode")" 'opencode uses the configured dream model'
   assert_contains '--title Dream review' "$(cat "$dr_calls/opencode")" 'the review session is titled'
   run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
   assert_eq "$run_dir" "$(cat "$dr_calls/opencode.cwd")" 'opencode runs in the agent run dir'
@@ -367,8 +367,11 @@ t_9_5() {
   assert_contains '## Apply proposals' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows apply blocks'
   assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
   assert_contains 'git apply --check' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block applies the diff'
-  assert_contains 'set -euo pipefail' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block is strict'
-  assert_contains 'base64 -D' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block embeds the patch as base64'
+  assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block uses git --no-pager'
+  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
+  [[ $(jq -r '.messages[0].text' <<<"$body") != *'p='* ]] || fail 'the apply block still binds a p variable'
+  [[ $(jq -r '.messages[0].text' <<<"$body") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
+  [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch ]] || fail 'the proposal patch file is missing'
   assert_contains 'git push' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block pushes'
   [[ $(jq -r '.messages[0].text' <<<"$body") != *'ug-sync'* ]] || fail 'the session still claims ug-sync delivers the proposal'
   assert_contains '## Host health' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows host health'
@@ -929,7 +932,9 @@ EOF
   assert_eq 0 "$dr_rc" "agent-dream handles a mixed proposal set ($dr_out)"
   body=$(jq -r '.messages[0].text' "$dr_calls/import.json")
   assert_contains 'The proposal for `AGENTS.md` is malformed' "$body" 'a multi-file diff is refused'
-  assert_contains "base64 -D" "$body" 'the valid new-file proposal is embedded'
+  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch' | git apply --check" "$body" 'the valid new-file proposal names its patch file'
+  [[ $body != *'proposal-1.patch'* ]] || fail 'the malformed proposal got an apply block'
+  [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch ]] || fail 'the valid proposal patch file is missing'
   text=$(printf '%s' "$body" | grep -c 'git apply --check')
   assert_eq 1 "$text" 'only the valid proposal gets an apply block'
 }
@@ -1047,8 +1052,13 @@ EOF
 }
 
 t_9_26() {
-  local repo bare text block n=0
+  local repo bare text block n=0 short
   dream_fixture
+  short=$(mktemp -d /tmp/ug-dream.XXXXXX) || fail 'cannot make the short home'
+  rmdir "$short" || fail 'cannot clear the short home'
+  ln -s "$dr_home" "$short" || fail 'cannot link the short home'
+  UG_TMPDIRS+=("$short")
+  render "$UG_REPO_ROOT/host/agent/agent-env" "$dr_root/code/agent-env" AGENT_HOME="$short" ROOT="$dr_root"
   repo=$UG_TMPDIR/agent-config
   bare=$UG_TMPDIR/agent-config.git
   dr_session s1
@@ -1107,10 +1117,37 @@ EOF
     /^```$/ { f = "" }
     f != "" { print > f }
   ' <<<"$text"
+  mkdir -p "$UG_TMPDIR/bin"
+  printf '#!/bin/bash\n[[ ${1:-} == -u ]] && shift 2\nexec "$@"\n' >"$UG_TMPDIR/bin/sudo"
+  chmod +x "$UG_TMPDIR/bin/sudo"
   for block in "$UG_TMPDIR"/blocks/*.sh; do
     [[ -f $block ]] || continue
+    bn=${block##*/}
+    bn=${bn#block}
+    bn=${bn%.sh}
+    while IFS= read -r line; do
+      ((${#line} < 150)) || fail "block $bn has a ${#line}-character line: $line"
+      [[ $line != *'<<'* ]] || fail "block $bn holds a heredoc: $line"
+      [[ $line != *'set -e'* ]] || fail "block $bn enables set -e: $line"
+      [[ $line != *'base64'* ]] || fail "block $bn embeds base64: $line"
+      [[ $line != *'exit'* ]] || fail "block $bn can exit the shell: $line"
+      [[ $line != p=* ]] || fail "block $bn binds a p variable: $line"
+      if grep -Eq '<[^>]+>' <<<"$line"; then fail "block $bn holds a placeholder: $line"; fi
+    done <"$block"
+    assert_contains 'git --no-pager' "$(cat "$block")" "block $bn uses git --no-pager"
+    assert_eq 'git push' "$(tail -n 1 "$block")" "block $bn ends with git push"
+    assert_eq "$(($(wc -l <"$block") - 1))" "$(grep -c ' &&$' "$block")" "block $bn chains every command with &&"
+    patch_path=$(sed -n "s/^sudo -u ugagent cat '\(.*\)' | git apply --check &&$/\1/p" "$block")
+    assert_eq "$short/.omp/agent/dreams/$(date +%F)/proposal-$bn.patch" "$patch_path" "block $bn names its patch file"
+    [[ -f $patch_path ]] || fail "block $bn names a missing patch: $patch_path"
+    assert_eq 2 "$(grep -Fc "sudo -u ugagent cat '$patch_path' | git" "$block")" "block $bn reads the real patch path twice"
+    if [[ $bn == 1 ]]; then
+      assert_eq $'--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new' "$(cat "$patch_path")" 'proposal 1 patch content'
+    else
+      assert_eq $'--- /dev/null\n+++ b/skills/x/SKILL.md\n@@ -0,0 +1 @@\n+hi' "$(cat "$patch_path")" 'proposal 2 patch content'
+    fi
     /usr/bin/sed -i '' "s|/Users/kutluk/Developer/Projects/agent-config|$repo|" "$block"
-    /bin/bash "$block" || fail "the generated apply block failed: $block"
+    PATH="$UG_TMPDIR/bin:$PATH" /bin/bash "$block" || fail "the generated apply block failed: $block"
   done
   assert_eq new "$(cat "$repo/AGENTS.md")" 'the modified proposal was applied'
   assert_eq hi "$(cat "$repo/skills/x/SKILL.md")" 'the new skill was applied'
