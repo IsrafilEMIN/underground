@@ -262,3 +262,15 @@ t_12_8() {
     assert_eq 3 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists three daemons'
   ) || exit $?
 }
+
+t_12_9() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup ensure_line retire_line api_line retire_body
+  ensure_line=$(grep -n 'agent-dream-automation" ensure' "$script" | head -1 | cut -d: -f1)
+  retire_line=$(grep -n '^ *retire_dream_daemon$' "$script" | head -1 | cut -d: -f1)
+  api_line=$(grep -n 'api get /api/info' "$script" | head -1 | cut -d: -f1)
+  [[ -n $ensure_line && -n $retire_line && -n $api_line ]] || fail 'the dream switch calls are missing from ug-agent-setup'
+  ((api_line < ensure_line)) || fail 'setup must wait for a real opencode api answer before ensure'
+  ((ensure_line < retire_line)) || fail 'setup must verify the automation before it retires the launchd job'
+  retire_body=$(sed -n '/^retire_daemons()/,/^}/p' "$script")
+  assert_contains 'keep=$(ug_services daemon | cut' "$retire_body" 'retire_daemons keeps the dream job until the dream step'
+}

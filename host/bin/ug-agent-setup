@@ -604,7 +604,7 @@ start_services() {
 
 retire_daemons() {
   local plist label err keep
-  keep=$(ug_agent_daemons | cut -d '|' -f 1)
+  keep=$(ug_services daemon | cut -d '|' -f 1)
   for plist in /Library/LaunchDaemons/com.underground.*.plist; do
     [[ -e $plist || -L $plist ]] || continue
     label=${plist##*/}
@@ -614,6 +614,16 @@ retire_daemons() {
     rm -f "$plist"
     ug_say changed "service $label" "removed; no longer used"
   done
+}
+
+retire_dream_daemon() {
+  local plist=/Library/LaunchDaemons/com.underground.agent-dream.plist err
+  if launchctl print system/com.underground.agent-dream >/dev/null 2>&1; then
+    err=$(ug_stop_service system/com.underground.agent-dream) || ug_die ug-agent-setup "$err"
+  fi
+  if [[ -e $plist ]]; then
+    rm -f "$plist"
+  fi
 }
 
 walls=$(ug_user_walls "$owner_home") || ug_die ug-agent-setup "a wall between users is open: ${walls//$'\n'/; }; no service loaded"
@@ -688,12 +698,18 @@ else
   ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run opencode service start as $agent_user"
 fi
 
+opencode_api_answers() {
+  (cd / && ug_as "$agent_user" "$code/bin/opencode" api get /api/info) >/dev/null 2>&1
+}
+
 ug_step "agent dream"
 if [[ $dream == opencode ]]; then
   dream_log=$root/logs/agent-dream.log
   [[ -e $dream_log ]] || install -m 600 -o "$agent_user" -g staff /dev/null "$dream_log"
   ug_ensure_owner_mode "$dream_log" "$agent_user:staff" 0600 ||
     ug_die ug-agent-setup "cannot make $dream_log $agent_user:staff mode 0600"
+  ug_wait 60 opencode_api_answers ||
+    ug_die ug-agent-setup "$code/bin/opencode api did not answer /api/info 30 s after the service check; the nightly dream trigger was not switched"
 fi
 dream_rc=0
 dream_out=$( (cd / && ug_as "$agent_user" "$code/agent-dream-automation" ensure) 2>&1 ) || dream_rc=$?
@@ -705,6 +721,10 @@ case $dream_rc in
       *) dream_kind=changed ;;
     esac
     ug_say "$dream_kind" "agent dream" "$dream_out"
+    if [[ $dream == opencode ]]; then
+      retire_dream_daemon
+      ug_say changed "agent dream launchd" "retired; the opencode automation is verified"
+    fi
     ;;
   3)
     ug_say warn "agent dream" "$dream_out"

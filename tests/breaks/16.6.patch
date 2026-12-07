@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -142,7 +142,7 @@
+     }
+   fi
+   dir=$(/usr/bin/jq -r '.data.location.directory // ""' <<<"$session_json")
+-  if [[ $dir != "$agent_home" ]]; then
++  if false; then
+     api post "/api/session/$session/move" --data "$move_payload" >/dev/null || {
+       printf 'agent-dream-automation: cannot move session %s from %s to %s (%s); the automation was not touched\n' \
+         "$session" "${dir:-unknown}" "$agent_home" "${api_error:-opencode api failed}" >&2

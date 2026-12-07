@@ -1,12 +1,16 @@
 diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
 --- a/host/agent/agent-dream-automation
 +++ b/host/agent/agent-dream-automation
-@@ -173,7 +173,7 @@
- if [[ $dream == launchd ]]; then
+@@ -343,11 +343,7 @@
+     printf 'launchd runs the nightly dream; no opencode automation\n'
+     exit 0
+   fi
+-  if ! launchd_ok; then
+-    printf 'launchd does not run the nightly dream (%s is not loaded and %s is missing); kept the opencode automation\n' \
+-      "system/$label" "$plist" >&2
+-    exit 3
+-  fi
++  :
    while IFS= read -r id; do
      [[ -n $id ]] || continue
--    delete_automation "$id" || exit 1
-+    :
-   done < <(/usr/bin/jq -r '.[].id' <<<"$matches")
-   if ((count == 0)); then
-     printf 'launchd runs the nightly dream; no opencode automation\n'
+     delete_automation "$id" || exit 1

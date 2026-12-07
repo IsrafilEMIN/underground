@@ -1,9 +1,9 @@
 diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
 --- a/host/agent/agent-dream-automation
 +++ b/host/agent/agent-dream-automation
-@@ -153,7 +153,7 @@
-     exit 0
-   fi
+@@ -307,7 +307,7 @@
+   archived_at=$(/usr/bin/jq -r '.data.time.archived // ""' <<<"$session_json")
+   [[ -n $archived_at ]] || printf 'the nightly dream session is not archived; run host/bin/ug-agent-setup\n'
    if ((count == 0)); then
 -    printf 'the nightly dream automation is missing; run host/bin/ug-agent-setup\n'
 +    :
