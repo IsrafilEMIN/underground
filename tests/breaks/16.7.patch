@@ -1,0 +1,11 @@
+--- a/host/agent/agent-remember
++++ b/host/agent/agent-remember
+@@ -204,7 +204,7 @@
+ text=$(printf '%s' "$text" | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')
+ [[ -n $text ]] || die "empty text; write the fact you want to keep"
+ text_bytes=$(LC_ALL=C printf '%s' "$text" | wc -c | tr -d ' ')
+-((text_bytes <= 1500)) || die "text is longer than 1500 bytes; shorten it or split it"
++((text_bytes <= 1500)) || :
+ shopt -s nocasematch
+ [[ ! $text =~ $secret_re ]] ||
+   die "refusing text that looks like a secret; write what it is and where it is stored instead"

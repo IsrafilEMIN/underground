@@ -1,8 +1,9 @@
 --- a/host/agent/agent-remember
 +++ b/host/agent/agent-remember
-@@ -161,4 +161,4 @@
+@@ -215,5 +215,4 @@
  read -r harness session <<<"$(detect)"
  line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$harness $session] $text"
  
--printf '%s\n' "$line" >>"$memory_dir/inbox.md"
+-printf '%s\n' "$line" | /usr/bin/lockf -k -t 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
+-  die "cannot append to $memory_dir/inbox.md"
 +printf '%s\n' "$line" >"$memory_dir/inbox.md"
