@@ -28,7 +28,8 @@ bt_put() {
 }
 
 bt_live_db() {
-  BT_DB=$BT_HOME/.omp/agent/sessions.db
+  BT_DB=${1:-$BT_HOME/.omp/agent/sessions.db}
+  mkdir -p "${BT_DB%/*}"
   /usr/bin/sqlite3 "$BT_DB" 'pragma journal_mode=wal;' 'create table t(v text);' "insert into t values('old');" >/dev/null ||
     fail 'cannot create the fixture database'
   mkfifo "$UG_TMPDIR/hold.in"
@@ -245,16 +246,18 @@ t_3_10() {
   bt_put .config/opencode/cli.json
   bt_put .config/opencode/service.json
   bt_put .local/state/opencode/prompt-history.jsonl
+  bt_put .local/share/opencode/tool-output/tool_1
+  bt_put .local/share/opencode/log/app.log
   bt_put agent-memory/MEMORY.md
   bt_put scratch/notes.txt
-  mkdir -p "$BT_HOME/.local/share/opencode"
-  /usr/bin/sqlite3 "$BT_HOME/.local/share/opencode/opencode.db" 'create table t(v text);' "insert into t values('oc-row');" >/dev/null ||
-    fail 'cannot create the opencode sqlite fixture'
+  bt_live_db "$BT_HOME/.local/share/opencode/opencode.db"
   bt_run
+  bt_release_db
   assert_eq 0 "$bt_rc" "the run with opencode and claude data succeeds: $bt_err"
-  assert_eq './.claude.json ./.claude/ ./.claude/plugins/ ./.claude/plugins/installed_plugins.json ./.claude/projects/ ./.claude/projects/p/ ./.claude/projects/p/transcript.jsonl ./.claude/settings.json ./.local/share/opencode/opencode.db ./.omp/agent/ ./.omp/agent/config.yml ./.pi/agent/ ./.pi/agent/settings.json ./agent-memory/ ./agent-memory/MEMORY.md ./scratch/ ./scratch/notes.txt' \
-    "$(bt_members)" 'the archive holds the opencode db, agent-memory, .claude.json and claude transcripts, without token files, caches, runtime dirs, opencode config and the stale stats db'
+  assert_eq './.claude.json ./.claude/ ./.claude/plugins/ ./.claude/plugins/installed_plugins.json ./.claude/projects/ ./.claude/projects/p/ ./.claude/projects/p/transcript.jsonl ./.claude/settings.json ./.local/share/opencode/opencode.db ./.local/share/opencode/tool-output/ ./.local/share/opencode/tool-output/tool_1 ./.local/state/opencode/prompt-history.jsonl ./.omp/agent/ ./.omp/agent/config.yml ./.pi/agent/ ./.pi/agent/settings.json ./agent-memory/ ./agent-memory/MEMORY.md ./scratch/ ./scratch/notes.txt' \
+    "$(bt_members)" 'the archive holds the opencode db and its tool output with live rows, agent-memory, .claude.json and claude transcripts, without token files, caches, runtime dirs, opencode config, opencode logs and the stale stats db'
   mkdir "$UG_TMPDIR/x"
   /usr/bin/tar -xf "$UG_TMPDIR/out.tar" -C "$UG_TMPDIR/x" || fail 'the archive does not extract'
-  assert_eq 'oc-row' "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'select v from t;')" 'the archived opencode db has its row'
+  assert_eq 'newest old' "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'select v from t order by v;' | paste -sd ' ' -)" 'the archived opencode db has the row that was only in the -wal'
+  assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'pragma integrity_check;')" 'the archived opencode db passes integrity_check'
 }
