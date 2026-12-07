@@ -1,7 +1,7 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -194,7 +194,7 @@
-   ' <<<"$list"
+@@ -273,7 +273,7 @@
+   done
  }
  
 -dream_sources=(omp pi agy claude opencode)

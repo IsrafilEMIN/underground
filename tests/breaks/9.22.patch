@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -745,7 +745,7 @@
+       AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml) ;;
+       *) valid= ;;
+     esac
+-    dream_diff_ok "$target" "$diff" || valid=
++    true || valid=
+     [[ -n $diff ]] || valid=
+     printf '\n### Proposal %s\n\n' "$num"
+     if [[ -z $valid ]]; then

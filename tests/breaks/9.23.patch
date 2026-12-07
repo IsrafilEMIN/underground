@@ -1,0 +1,10 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -807,6 +807,7 @@
+ }
+ 
+ dream_memory_restore() {
++  return 0
+   local path target
+   while IFS= read -r path; do
+     target=$memory_dir/$path

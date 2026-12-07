@@ -1,10 +1,18 @@
 # opencode: `run` prints the review answer as JSONL events; `api` reads sessions and
-# writes automations in $base/fixtures like the real API (faults: opencode,
-# opencode-session, opencode-move, opencode-create). Everything else is refused.
+# writes automations in $base/fixtures; `serve` prints one local URL and password
+# (faults: opencode, opencode-session, opencode-move, opencode-create).
+
 log_note "HOME=$HOME"
 log_note "STRATA_API_KEY=${STRATA_API_KEY:+set}"
 if [[ ${1:-} == --standalone ]]; then
   shift
+fi
+if [[ ${1:-} == --server ]]; then
+  shift 2
+fi
+if [[ ${1:-} == serve ]]; then
+  printf 'server listening on http://127.0.0.1:1\nserver password stub\n'
+  exit 0
 fi
 fault opencode
 if [[ ${1:-} == run ]]; then
@@ -18,8 +26,8 @@ if [[ ${1:-} == run ]]; then
 fi
 fault opencode
 if [[ ${1:-} != api ]]; then
-  log_note "refused: only opencode api runs in the stand-in"
-  exit 1
+  log_note "accepted: $*"
+  exit 0
 fi
 shift
 method=${1:-}
@@ -30,11 +38,17 @@ session=$base/fixtures/session.json
 [[ -f $store ]] || printf '{"data":[]}\n' >"$store"
 now=$(date +%s)
 case "$method $path" in
+  'get /api/info')
+    printf '{"version":"stub"}\n'
+    ;;
+  'get /api/session?limit=100'*)
+    cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n'
+    ;;
   'get /api/session?limit=10000')
     cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[]}\n'
     ;;
   'get /api/agent')
-    printf '{"data":[{"name":"main","mode":"primary"},{"name":"build","mode":"primary"}]}\n'
+    printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n'
     ;;
   'get /api/session?search='*)
     printf '{"data":[]}\n'
