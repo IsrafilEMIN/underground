@@ -53,6 +53,7 @@ else
 fi
 
 run=$runs/$(date -u -r "$end_epoch" +%Y%m%dT%H%M%SZ)
+start_ms=$((start_epoch * 1000))
 mkdir -p "$run"
 cat >"$run/config.yml" <<'YAML'
 modelRoles:
@@ -120,6 +121,148 @@ def item:
   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
   + "\n\n"'
 
+dream_claude_jq='
+def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
+def text:
+  if (.message.content | type) == "string" then .message.content
+  else [.message.content[]? | select(.type == "text") | .text] | join("\n") end;
+[inputs | fromjson? | objects] as $all
+| [ $all[]
+    | select(.isSidechain != true and .isMeta != true)
+    | select(.type == "user" and ((.timestamp // "") > $start))
+    | . as $e
+    | (text) as $text
+    | select(($text | length) > 0)
+    | {t: $e.timestamp, k: "user", s: ($text | cut($item_cap))}
+  ]
+  + [ $all[]
+      | select(.isSidechain != true and .isMeta != true)
+      | select(.type == "user" and ((.timestamp // "") > $start))
+      | . as $e
+      | .message.content
+      | if type == "array" then .[]? else empty end
+      | select(.type == "tool_result" and .is_error == true)
+      | {t: $e.timestamp, k: "tool error",
+         s: ((if (.content | type) == "string" then .content else [.content[]? | select(.type == "text") | .text] | join("\n") end) | cut($item_cap))}
+    ]
+  + ([ $all[]
+       | select(.isSidechain != true and .isMeta != true)
+       | select(.type == "assistant" and (.message.stop_reason // "") != "tool_use")
+       | . as $e
+       | (text) as $text
+       | select(($text | length) > 0)
+       | {t: $e.timestamp, k: "assistant final answer", s: ($text | cut($item_cap))}
+     ] | last // empty | [.] )
+| sort_by(.t) as $items
+| select(($items | length) > 0)
+| ($items | map("### \(.k) \(.t)\n\(.s)") | join("\n\n")) as $body
+| "## Session \($fallback_id)\nharness: claude · file: \($file) · entries: \($items | length)\n\n"
+  + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
+  + "\n\n"'
+
+dream_files() {
+  local harness=$1 f t
+  shift
+  for f; do
+    [[ -f $f ]] || continue
+    t=$(stat -f %m "$f") || continue
+    if ((t > start_epoch)); then printf '%s\t%s\t%s\n' "$t" "$harness" "$f"; fi
+  done
+}
+
+dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
+dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
+dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
+dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
+
+dream_oc_api() {
+  local out
+  out=$(opencode api "$@" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+  opencode --standalone api "$@" 2>/dev/null
+}
+
+dream_source_opencode() {
+  command -v opencode >/dev/null 2>&1 || return 0
+  local list
+  list=$(dream_oc_api get '/api/session?limit=10000') || return 0
+  jq -r --argjson since "$start_ms" '
+    .data[]?
+    | select((.time.updated // 0) > $since)
+    | select((.agent // "") != "dream")
+    | select(((.title // "") | test("^Dream ") | not))
+    | "\((.time.updated // 0) / 1000 | floor)\topencode\t\(.id)"
+  ' <<<"$list"
+}
+
+dream_sources=(omp pi agy claude opencode)
+
+dream_render_jsonl() {
+  local harness=$1 f=$2 id=$3
+  jq -nrR --arg start "$start" --arg file "$f" --arg harness "$harness" --arg fallback_id "$id" \
+    --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$session_jq" <"$f"
+}
+
+dream_render_omp() { dream_render_jsonl omp "$1" "$2"; }
+dream_render_pi() { dream_render_jsonl pi "$1" "$2"; }
+
+dream_render_agy() {
+  local f=$1 parent id
+  parent=${f%/.system_generated/logs/transcript.jsonl}
+  id=${parent##*/}
+  jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" \
+    --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$agy_session_jq" <"$f"
+}
+
+dream_render_claude() {
+  local f=$1 id=$2
+  jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" \
+    --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$dream_claude_jq" <"$f"
+}
+
+dream_render_opencode() {
+  local id=$1 json
+  json=$(dream_oc_api get "/api/experimental/session/$id/export") || return 1
+  jq -r --argjson since "$start_ms" --arg fallback_id "$id" \
+    --argjson cap "$session_cap" --argjson item_cap "$item_cap" '
+    def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
+    def at: (. / 1000 | todateiso8601);
+    .data as $d
+    | ($d.messages // []) as $msgs
+    | ([ $msgs[] | select(.type == "assistant") | select(any(.content[]?; .type == "text" and ((.text // "") | length) > 0)) ] | last) as $final
+    | [ $msgs[]
+        | (.time.created // 0) as $t
+        | if $t <= $since then empty
+          elif .type == "user" then
+            ((.text // "") | cut($item_cap)) as $text
+            | if ($text | length) > 0 then "### user \($t | at)\n" + $text else empty end
+          elif .type == "assistant" then
+            ([ .content[]? | select(.type == "tool" and .state.status == "error")
+               | "### tool error \(.name) \($t | at)\n" + ((.state.error.message // "") | cut($item_cap)) ] | join("\n\n")) as $errs
+            | (if .id == $final.id then
+                 ([ .content[]? | select(.type == "text") | .text ] | join("\n") | cut($item_cap)) as $text
+                 | if ($text | length) > 0 then "### assistant final answer \($t | at)\n" + $text else "" end
+               else "" end) as $answer
+            | [ $errs, $answer ] | map(select(length > 0)) | join("\n\n")
+          else empty end
+      ] as $items
+    | ($items | map(select(length > 0))) as $kept
+    | select(($kept | length) > 0)
+    | ($kept | join("\n\n")) as $body
+    | "## Session \($fallback_id)\nharness: opencode · cwd: \($d.info.location.directory // "unknown") · parent: \($d.info.parentID // "none") · entries: \($kept | length)\n\n"
+      + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
+      + "\n\n"
+  ' <<<"$json"
+}
+
+dream_render() {
+  local h=$1 ref=$2 id=$3
+  case $h in
+    omp|pi|agy|claude) "dream_render_$h" "$ref" "$id" ;;
+    opencode) "dream_render_opencode" "$ref" ;;
+    *) return 1 ;;
+  esac
+}
+
 session_harnesses=()
 session_files=()
 while IFS=$'\t' read -r _ h f; do
@@ -129,21 +272,7 @@ while IFS=$'\t' read -r _ h f; do
   fi
 done < <(
   {
-    for f in "$HOME"/.omp/agent/sessions/*/*.jsonl; do
-      [[ -f $f ]] || continue
-      t=$(stat -f %m "$f") || continue
-      if ((t > start_epoch)); then printf '%s\tomp\t%s\n' "$t" "$f"; fi
-    done
-    for f in "$HOME"/.pi/agent/sessions/*/*.jsonl; do
-      [[ -f $f ]] || continue
-      t=$(stat -f %m "$f") || continue
-      if ((t > start_epoch)); then printf '%s\tpi\t%s\n' "$t" "$f"; fi
-    done
-    for f in "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; do
-      [[ -f $f ]] || continue
-      t=$(stat -f %m "$f") || continue
-      if ((t > start_epoch)); then printf '%s\tagy\t%s\n' "$t" "$f"; fi
-    done
+    for src in "${dream_sources[@]}"; do "dream_source_$src" || true; done
   } | sort -rn
 )
 
@@ -160,14 +289,14 @@ for idx in "${!session_files[@]}"; do
   if [[ $h == agy ]]; then
     parent=${f%/.system_generated/logs/transcript.jsonl}
     id=${parent##*/}
-    filter=$agy_session_jq
+  elif [[ $h == opencode ]]; then
+    id=$f
   else
     id=${f##*/}
     id=${id%.jsonl}
     id=${id##*_}
-    filter=$session_jq
   fi
-  if ! jq -nrR --arg start "$start" --arg file "$f" --arg harness "$h" --arg fallback_id "$id" --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$filter" <"$f" >"$section" 2>/dev/null; then
+  if ! dream_render "$h" "$f" "$id" >"$section" 2>/dev/null; then
     unreadable+=("$id")
     continue
   fi
@@ -192,7 +321,7 @@ rm -f "$section"
 ((${#left_out[@]} == 0)) ||
   printf '[truncated: %s more sessions left out by the total cap of %s characters: %s]\n\n' "${#left_out[@]}" "$total_cap" "${left_out[*]}" >>"$sessions_body"
 ((${#unreadable[@]} == 0)) ||
-  printf '[jq could not read these sessions: %s]\n\n' "${unreadable[*]}" >>"$sessions_body"
+  printf '[could not read these sessions: %s]\n\n' "${unreadable[*]}" >>"$sessions_body"
 
 db=$(omp config get mnemopi.dbPath 2>/dev/null) || db=
 db=${db%%$'\n'*}
@@ -256,7 +385,7 @@ message="$(<"$code/dream-prompt.md")
 - Date: $report_date
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new). Read all of it with the read tool, in ranges when it is long.
-- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml), $HOME/.pi/agent (AGENTS.md, skills/, settings.json, models.json) and $HOME/.gemini/config (plugins/, skills/)"
+- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml), $HOME/.pi/agent (AGENTS.md, skills/, settings.json, models.json), $HOME/.gemini/config (plugins/, skills/), $HOME/.config/opencode (opencode.jsonc, cli.json, agents/, skills/) and $HOME/.claude (CLAUDE.md, skills/)"
 
 omp_rc=0
 (cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \

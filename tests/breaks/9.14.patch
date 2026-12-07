@@ -1,0 +1,10 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -179,6 +179,6 @@
+ dream_oc_api() {
+   local out
+   out=$(opencode api "$@" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+-  opencode --standalone api "$@" 2>/dev/null
++  return 1
+ }
+ 

@@ -1,0 +1,17 @@
+if [[ ${1:-} == --standalone ]]; then
+  shift
+fi
+if [[ ${1:-} == api && ${2:-} == get ]]; then
+  case ${3:-} in
+    '/api/session?limit=10000') cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[]}\n' ;;
+    /api/experimental/session/*/export)
+      id=${3#/api/experimental/session/}
+      id=${id%/export}
+      cat "$base/fixtures/opencode/$id.json" 2>/dev/null || exit 1
+      ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+fault opencode
+exit 1
