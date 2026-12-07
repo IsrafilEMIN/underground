@@ -18,9 +18,10 @@ dream_fixture() {
   dr_dreams=$dr_home/.omp/agent/dreams
   dr_sessions=$dr_home/.omp/agent/sessions/-work-acme-widget
   dr_pi_sessions=$dr_home/.pi/agent/sessions/-work-acme-widget
+  dr_claude_sessions=$dr_home/.claude/projects/-work-acme
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
-  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" "$dr_calls" || fail 'cannot make the fixture dirs'
+  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" "$dr_claude_sessions" "$dr_calls" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
   printf 'engine-secret\n' >"$dr_root/engine-key"
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
@@ -45,6 +46,31 @@ exit \$(cat '$UG_TMPDIR/omp.rc' 2>/dev/null || echo 0)
 EOF
   chmod +x "$dr_root/code/omp-stub"
   ln -s "$dr_root/code/omp-stub" "$dr_root/code/bin/omp"
+  printf '{"data":[]}\n' >"$UG_TMPDIR/oc-list.json"
+  cat >"$dr_root/code/opencode-stub" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>'$dr_calls/opencode'
+if [[ \${1:-} == --standalone ]]; then
+  shift
+elif [[ -e '$UG_TMPDIR/oc-service-down' ]]; then
+  exit 1
+fi
+if [[ \${1:-} == api && \${2:-} == get ]]; then
+  case \${3:-} in
+    '/api/session?limit=10000') cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[]}\n' ;;
+    /api/experimental/session/*/export)
+      id=\${3#/api/experimental/session/}
+      id=\${id%/export}
+      cat '$UG_TMPDIR/oc/'\$id.json 2>/dev/null || exit 1
+      ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$dr_root/code/opencode-stub"
+  ln -s "$dr_root/code/opencode-stub" "$dr_root/code/bin/opencode"
   cat >"$dr_root/code/bin/sqlite3" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >>'$dr_calls/sqlite3'
@@ -397,3 +423,108 @@ t_9_11() {
   assert_contains 'prompt s-pi' "$digest" 'the pi session body is present'
   assert_contains "$dr_home/.pi/agent" "$(cat "$dr_calls/omp.args")" 'the dream prompt names the pi config folder'
 }
+
+dr_claude_session() {
+  local id=$1 at
+  at=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+  jq -nc --arg id "$id" --arg at "$at" '
+    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme", sessionId: $id,
+     message: {role: "user", content: "claude prompt \($id)"}},
+    {type: "assistant", isSidechain: false, timestamp: $at, cwd: "/work/acme",
+     message: {role: "assistant", stop_reason: "tool_use", content: [{type: "text", text: "claude intermediate \($id)"}]}},
+    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme",
+     message: {role: "user", content: [{type: "tool_result", is_error: false, tool_use_id: "t1", content: "fine"}]}},
+    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme",
+     message: {role: "user", content: [{type: "tool_result", is_error: true, tool_use_id: "t2", content: "claude tool broke \($id)"}]}},
+    {type: "user", isSidechain: true, timestamp: $at, cwd: "/work/acme",
+     message: {role: "user", content: "claude sidechain noise \($id)"}},
+    {type: "assistant", isSidechain: false, isMeta: true, timestamp: $at, cwd: "/work/acme",
+     message: {role: "assistant", stop_reason: "end_turn", content: [{type: "text", text: "claude meta noise \($id)"}]}},
+    {type: "assistant", isSidechain: false, timestamp: $at, cwd: "/work/acme",
+     message: {role: "assistant", stop_reason: "end_turn", content: [{type: "text", text: "claude final answer \($id)"}]}}
+  ' >"$dr_claude_sessions/$id.jsonl" || fail "cannot write the claude session $id"
+}
+
+dr_opencode_session() {
+  local id=$1 parent=${2:-} title=${3:-Session $1} agent=${4:-build} archived=${5:-} ms
+  ms=$(($(date +%s) * 1000))
+  jq -nc --arg id "$id" --arg parent "$parent" --arg title "$title" --arg agent "$agent" \
+    --arg archived "$archived" --argjson ms "$ms" '
+    {id: $id, agent: $agent, title: $title,
+     time: ({created: $ms, updated: $ms} + (if $archived == "" then {} else {archived: $ms} end)),
+     location: {directory: "/work/acme"}}
+    + (if $parent == "" then {} else {parentID: $parent} end)
+  ' >"$UG_TMPDIR/oc-meta.json" || fail "cannot write the opencode meta $id"
+  jq --slurpfile meta "$UG_TMPDIR/oc-meta.json" '.data += $meta' "$UG_TMPDIR/oc-list.json" >"$UG_TMPDIR/oc-list.new" ||
+    fail "cannot add the opencode session $id"
+  mv "$UG_TMPDIR/oc-list.new" "$UG_TMPDIR/oc-list.json"
+  jq -n --arg id "$id" --arg parent "$parent" --arg title "$title" --argjson ms "$ms" '
+    {data: {info: ({id: $id, title: $title, time: {created: $ms, updated: $ms}, location: {directory: "/work/acme"}}
+                   + (if $parent == "" then {} else {parentID: $parent} end)),
+            messages: [
+              {id: ("msg_u_" + $id), type: "user", time: {created: $ms}, text: "opencode prompt \($id)"},
+              {id: ("msg_m_" + $id), type: "assistant", time: {created: ($ms + 1)},
+               content: [{type: "text", text: "opencode intermediate \($id)"}]},
+              {id: ("msg_a_" + $id), type: "assistant", time: {created: ($ms + 2)},
+               content: [
+                 {type: "reasoning", text: "opencode thinking \($id)"},
+                 {type: "tool", name: "bash", state: {status: "error", error: {message: "opencode tool broke \($id)"}}},
+                 {type: "text", text: "opencode final answer \($id)"}
+               ]}
+            ]}}
+  ' >"$UG_TMPDIR/oc/$id.json" || fail "cannot write the opencode export $id"
+}
+
+t_9_12() {
+  local digest
+  dream_fixture
+  dr_claude_session c-claude-1
+  dr_answer $'# Dream\n\nSummary: claude sessions\n'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream reads claude sessions ($dr_out)"
+  digest=$(dr_digest)
+  assert_contains 'harness: claude' "$digest" 'the digest tags claude sessions'
+  assert_contains '## Session c-claude-1' "$digest" 'the digest names the claude session'
+  assert_contains 'claude prompt c-claude-1' "$digest" 'the digest keeps the claude user prompt'
+  assert_contains 'claude final answer c-claude-1' "$digest" 'the digest keeps the claude final answer'
+  assert_contains 'claude tool broke c-claude-1' "$digest" 'the digest keeps claude tool errors'
+  [[ $digest != *'claude intermediate c-claude-1'* ]] || fail 'the digest holds a tool-use assistant message'
+  [[ $digest != *'claude sidechain noise'* ]] || fail 'the digest holds a sidechain message'
+  [[ $digest != *'claude meta noise'* ]] || fail 'the digest holds a meta message'
+}
+
+t_9_13() {
+  local digest
+  dream_fixture
+  dr_opencode_session ses_oc1 '' 'Fix the widget' build
+  dr_opencode_session ses_oc2 ses_oc1 'Widget worker' worker
+  dr_opencode_session ses_oc3 '' 'Dream review 2026-12-06' dream
+  dr_opencode_session ses_oc4 '' 'Dream 2026-12-06' main
+  dr_answer $'# Dream\n\nSummary: opencode sessions\n'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream reads opencode sessions ($dr_out)"
+  digest=$(dr_digest)
+  assert_contains 'harness: opencode' "$digest" 'the digest tags opencode sessions'
+  assert_contains '## Session ses_oc1' "$digest" 'the digest names the opencode session'
+  assert_contains 'opencode prompt ses_oc1' "$digest" 'the digest keeps the opencode user prompt'
+  assert_contains 'opencode final answer ses_oc1' "$digest" 'the digest keeps the opencode final answer'
+  assert_contains 'opencode tool broke ses_oc1' "$digest" 'the digest keeps opencode tool errors'
+  assert_contains '## Session ses_oc2' "$digest" 'the digest keeps opencode child sessions'
+  assert_contains 'parent: ses_oc1' "$digest" 'the digest attributes a child to its parent'
+  [[ $digest != *'opencode intermediate'* ]] || fail 'the digest holds a non-final assistant message'
+  [[ $digest != *'ses_oc3' && $digest != *'ses_oc4' ]] || fail 'the digest holds a dream session'
+}
+
+t_9_14() {
+  local digest
+  dream_fixture
+  touch "$UG_TMPDIR/oc-service-down"
+  dr_opencode_session ses_oc5 '' 'Service down' build
+  dr_answer $'# Dream\n\nSummary: opencode fallback\n'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream falls back to a private opencode server ($dr_out)"
+  digest=$(dr_digest)
+  assert_contains '## Session ses_oc5' "$digest" 'the digest holds the session read through the fallback'
+  assert_contains '--standalone api get /api/session?limit=10000' "$(cat "$dr_calls/opencode")" 'the source retries through --standalone'
+}
+

@@ -1,6 +1,9 @@
 # opencode: `api` reads and writes $base/fixtures/automations.json and the fixed session in
 # $base/fixtures/session.json like the automation API (faults: opencode, opencode-session,
 # opencode-move, opencode-create). Everything else is refused.
+if [[ ${1:-} == --standalone ]]; then
+  shift
+fi
 fault opencode
 if [[ ${1:-} != api ]]; then
   log_note "refused: only opencode api runs in the stand-in"
@@ -15,6 +18,14 @@ session=$base/fixtures/session.json
 [[ -f $store ]] || printf '{"data":[]}\n' >"$store"
 now=$(date +%s)
 case "$method $path" in
+  'get /api/session?limit=10000')
+    cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[]}\n'
+    ;;
+  'get /api/experimental/session/'*'/export')
+    id=${path#/api/experimental/session/}
+    id=${id%/export}
+    cat "$base/fixtures/opencode/$id.json" 2>/dev/null || exit 1
+    ;;
   'get /api/experimental/automation')
     cat "$store"
     ;;
