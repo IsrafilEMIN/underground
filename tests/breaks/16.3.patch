@@ -1,11 +1,11 @@
 --- a/host/agent/agent-remember
 +++ b/host/agent/agent-remember
-@@ -48,7 +48,7 @@
-   fi
- 
-   if [[ ! -e $dir ]]; then
--    if [[ -n $remote ]]; then
-+    if false; then
-       git clone --quiet -- "$remote" "$dir" || die "cannot clone into $dir; check the configured remote and the GitHub App access"
-     else
-       mkdir -m 700 -- "$dir" || die "cannot make $dir"
+@@ -84,7 +84,7 @@
+             save=$(mktemp "${TMPDIR:-/tmp}/agent-memory-inbox.XXXXXX") || die "cannot save the local inbox of $dir"
+             cp "$dir/inbox.md" "$save" || die "cannot save the local inbox of $dir"
+           fi
+-          git -C "$dir" checkout -q -f -B "$branch" "origin/$branch" || die "cannot check out origin/$branch in $dir"
++          : || die "cannot check out origin/$branch in $dir"
+           if [[ -n $save ]]; then
+             /bin/cat "$save" >>"$dir/inbox.md" || die "cannot restore the local inbox of $dir"
+             /bin/rm -f "$save"

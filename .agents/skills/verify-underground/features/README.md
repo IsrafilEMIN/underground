@@ -7,7 +7,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Work from the repo root of the worktree under test. Set `U=.agents/skills/verify-underground/scripts/ugv`.
 - Build a fresh stand-in per run: `RUN=$(date +%Y%m%d-%H%M%S)-<feature>` and `$U up "$RUN"`. Base is `/private/tmp/ugv-$RUN`; this map writes it as `B=/private/tmp/ugv-$RUN`.
 - `$U doctor "$RUN"` ends with `doctor: ok` before the first drive.
-- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp, pi and agy setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, no omp plugin is installed, no dream has run, no faults are set.
+- The baseline from `ugv up`: no backup has run (`backup/last` and `root/status/backup-last` are missing), `sources` lists nothing, no repo exists, every omp, pi and agy setting in `host/requirements` is met, all files and skills in `host/requirements` exist in the agent home, `agent-home/agent-memory` is a git repo with an origin and no commits, `memory_remote` is empty, no omp plugin is installed, no dream has run, no faults are set.
 - Never drive the real install (`/Library/Underground`, real `HOME`, real `sudo`). Never drive a stand-in that another run created.
 
 ## Driving conventions
@@ -43,9 +43,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Start an agent session](./session-start.md) covers `omp`, `pi` and `agy` in a herdr-core terminal: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
 - [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes), including the pi formatter for `.pi/agent` targets and the agy plugin formatter.
 - [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents, retries, check failure, and the `backup/last` and `root/status/backup-last` records.
-- [Nightly dream](./dream.md) covers `agent-dream`: skip, the read-only OpenCode review, the visible dated session, sources from omp, pi, agy, Claude Code and OpenCode, failures, host health, and the lock.
+- [Nightly dream](./dream.md) covers `agent-dream`: skip, success report from omp, pi and agy sessions, failures, and the lock.
 - [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp, pi and agy settings, agent-config files and skills.
-- [Agent memory](./agent-memory.md) covers `agent-remember`, the memory repo setup, the `agent-check` memory warnings and the backup include.
+- [Agent memory](./agent-memory.md) covers `agent-remember`, the inbox lock and cap, the memory repo setup and switch, and the `agent-check` memory warnings.
 
 ## Not drivable in the stand-in
 

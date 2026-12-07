@@ -502,16 +502,22 @@ check_pi_settings() {
 }
 
 check_memory() {
-  local i dir label reason remote count ts now age
+  local i dir dir_real label reason remote configured_remote top count ts now age agetext facts
   ((${#memory_dirs[@]})) || return 0
   if ! command -v git >/dev/null 2>&1; then
     printf 'agent-check cannot read the agent memory (git is not on PATH), so %s memory repos that underground needs are not checked\n' "${#memory_dirs[@]}"
     return 0
   fi
+  facts=$self_dir/../facts
+  configured_remote=
+  if [[ -r $facts ]]; then
+    configured_remote=$(awk '/^memory_remote=/{ sub(/^memory_remote=/, ""); print; exit }' "$facts") || configured_remote=
+  fi
   now=$(date +%s)
   for i in "${!memory_dirs[@]}"; do
     dir=$HOME/${memory_dirs[i]}
     [[ -z ${UG_MEMORY_DIR:-} ]] || dir=$UG_MEMORY_DIR
+    [[ $dir == / ]] || dir=${dir%/}
     label=$dir
     [[ $dir != "$HOME" ]] && label="~${dir#"$HOME"}"
     reason=${memory_reasons[i]}
@@ -519,25 +525,30 @@ check_memory() {
       printf '%s is missing; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$label" "$reason"
       continue
     fi
-    if ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+    dir_real=$(cd -P "$dir" 2>/dev/null && pwd -P) || dir_real=$dir
+    top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || top=
+    if [[ $top != "$dir_real" ]]; then
       printf '%s is not a git repo; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$label" "$reason"
       continue
     fi
     remote=$(git -C "$dir" remote 2>/dev/null) || remote=
     if [[ -z $remote ]]; then
-      printf '%s has no remote; underground needs it: %s. the owner adds memory_remote to host/facts and runs host/bin/ug-agent-setup\n' "$label" "$reason"
+      if [[ -n $configured_remote ]]; then
+        printf '%s has no remote; underground needs it: %s. the owner runs host/bin/ug-agent-setup\n' "$label" "$reason"
+      fi
       continue
     fi
     count=$(git -C "$dir" rev-list --count HEAD --not --remotes 2>/dev/null) || continue
     if [[ ! $count =~ ^[0-9]+$ ]] || ((count == 0)); then continue; fi
     ts=$(git -C "$dir" log --format=%ct HEAD --not --remotes 2>/dev/null | sort -n | awk 'NR == 1 { print }') || ts=
     [[ $ts =~ ^[0-9]+$ ]] || continue
-    ((now - ts > 86400)) || continue
+    ((now - ts >= 86400)) || continue
     age=$(((now - ts) / 86400))
+    if ((age == 1)); then agetext="1 day"; else agetext="$age days"; fi
     if ((count == 1)); then
-      printf '%s has 1 unpushed commit, %s days old; underground needs it: %s. the agent pushes it\n' "$label" "$age" "$reason"
+      printf '%s has 1 unpushed commit, %s old; underground needs it: %s. the agent pushes it\n' "$label" "$agetext" "$reason"
     else
-      printf '%s has %s unpushed commits, the oldest %s days old; underground needs it: %s. the agent pushes them\n' "$label" "$count" "$age" "$reason"
+      printf '%s has %s unpushed commits, the oldest %s old; underground needs it: %s. the agent pushes them\n' "$label" "$count" "$agetext" "$reason"
     fi
   done
 }

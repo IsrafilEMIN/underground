@@ -498,8 +498,13 @@ rm -f "$agent_home/.local/bin/hc" "$agent_home/.local/bin/tern"
 ug_say ok "agent code" "rebuilt in $code"
 
 ug_step "agent memory"
-if out=$( (cd / && ug_as "$agent_user" /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$code/bin/agent-remember" --setup) 2>&1); then
-  ug_say ok "agent memory" "$out"
+memory_remote=$(sed -n 's/^memory_remote=//p' "$src/host/facts")
+if out=$( (cd / && ug_as "$agent_user" /usr/bin/env HOME="$agent_home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$code/bin/agent-remember" --setup) 2>&1); then
+  if [[ -z $memory_remote ]]; then
+    ug_say warn "agent memory" "$out; memory_remote is empty in host/facts, so no remote is configured yet"
+  else
+    ug_say ok "agent memory" "$out"
+  fi
 else
   ug_say warn "agent memory" "${out//$'\n'/ }; the agent keeps no notes until this works"
 fi

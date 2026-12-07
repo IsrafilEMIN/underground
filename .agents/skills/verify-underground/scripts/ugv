@@ -98,10 +98,11 @@ cmd_up() {
   sed -i '' \
     -e "s|^root=.*|root=$root|" \
     -e "s|^agent_home=.*|agent_home=$home|" \
+    -e "s|^memory_remote=.*|memory_remote=|" \
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh nc restic omp pi agy opencode herdr-core gh gh-app-token; do
+  for f in sudo launchctl ssh nc restic omp pi agy herdr-core gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
 
@@ -124,7 +125,6 @@ cmd_up() {
   ln -s "$base/stubs/omp" "$code/bin/omp"
   ln -s "$base/stubs/pi" "$code/bin/pi"
   ln -s "$base/stubs/agy" "$code/bin/agy"
-  ln -s "$base/stubs/opencode" "$code/bin/opencode"
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
@@ -166,7 +166,9 @@ cmd_up() {
   memory_rel=$(sed -n 's/^memory \([^:]*\):.*/\1/p' "$base/src/host/requirements" | head -n 1)
   if [[ -n $memory_rel ]]; then
     HOME=$home UG_MEMORY_DIR="$home/$memory_rel" "$code/bin/agent-remember" --setup >/dev/null
-    git -C "$home/$memory_rel" remote add origin https://github.com/IsrafilEMIN/agent-memory.git
+    if ! git -C "$home/$memory_rel" remote get-url origin >/dev/null 2>&1; then
+      git -C "$home/$memory_rel" remote add origin https://github.com/IsrafilEMIN/agent-memory.git
+    fi
   fi
   # agent-start fetches https://github.com/<slug>.git; keep every agent git call offline
   printf '[url "%s/origins/"]\n\tinsteadOf = https://github.com/\n' "$base" >"$home/.gitconfig"
@@ -213,6 +215,8 @@ cmd_doctor() {
   [[ -f $base/meta/ready ]] || problems+=("ugv up did not finish: $base/meta/ready is missing; run ugv down $run, then ugv up again")
   [[ $(sed -n 's/^root=//p' "$base/src/host/facts" 2>/dev/null) == "$base/root" ]] ||
     problems+=("src/host/facts does not point root at $base/root")
+  [[ -z $(sed -n 's/^memory_remote=//p' "$base/src/host/facts" 2>/dev/null) ]] ||
+    problems+=("src/host/facts memory_remote is not empty")
   if grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" >/dev/null 2>&1; then
     problems+=("rendered code still names the real host: $(grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" | tr '\n' ' ')")
   fi
