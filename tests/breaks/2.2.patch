@@ -1,8 +1,8 @@
 diff --git a/host/agent/agent-unpack b/host/agent/agent-unpack
-index 25d8ce3..7a62889 100755
+index 20a4bb4..0365d4d 100755
 --- a/host/agent/agent-unpack
 +++ b/host/agent/agent-unpack
-@@ -55,7 +55,7 @@ if (( ${#old[@]} )); then
+@@ -123,7 +123,7 @@ if (( ${#old[@]} )); then
      for fresh in "${new[@]}"; do
        if [[ $fresh == "$name" ]]; then keep=1; break; fi
      done

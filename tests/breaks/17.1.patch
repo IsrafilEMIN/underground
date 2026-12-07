@@ -1,0 +1,13 @@
+diff --git a/host/launchd/com.underground.sources.plist b/host/launchd/com.underground.sources.plist
+index 5179cf8..149d75c 100644
+--- a/host/launchd/com.underground.sources.plist
++++ b/host/launchd/com.underground.sources.plist
+@@ -12,7 +12,7 @@
+   <key>RunAtLoad</key>
+   <true/>
+   <key>StartInterval</key>
+-  <integer>300</integer>
++  <integer>301</integer>
+   <key>LowPriorityIO</key>
+   <true/>
+   <key>Nice</key>

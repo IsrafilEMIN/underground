@@ -1,0 +1,10 @@
+diff --git a/host/agent/agy-plugin/hooks/guard.sh b/host/agent/agy-plugin/hooks/guard.sh
+index ed503c0..4a6ca30 100755
+--- a/host/agent/agy-plugin/hooks/guard.sh
++++ b/host/agent/agy-plugin/hooks/guard.sh
+@@ -2,4 +2,4 @@
+ set -euo pipefail
+ 
+ root=@ROOT@
+-exec env BUN_BE_BUN=1 "$root/code/bin/omp" "$root/code/agy-plugins/underground/hooks/guard.mjs"
++exec env BUN_BE_BUN=1 "$root/code/bin/omp" "$root/code/agy-plugins/underground/hooks/guard.js"
