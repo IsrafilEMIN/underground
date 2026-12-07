@@ -1,10 +1,10 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -173,7 +173,6 @@
+@@ -212,7 +212,6 @@
  dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
  dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
  dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
 -dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
  
- dream_oc_api() {
-   local out
+ dream_oc_start() {
+   [[ -z ${dream_oc_ready:-} ]] || return 0

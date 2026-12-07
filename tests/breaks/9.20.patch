@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -729,7 +729,7 @@
+     path=$(jq -r '.path // empty' <<<"$f")
+     [[ $path =~ ^topics/[a-z0-9-]+\.md$ ]] || return 1
+     target=$memory_dir/$path
+-    [[ ! -L $target ]] || return 1
++    true || return 1
+     jq -j '.content // empty' <<<"$f" >"$stage/$path" || return 1
+     [[ -s $stage/$path ]] || printf '\n' >>"$stage/$path"
+     (( $(wc -c <"$stage/$path") <= 100000 )) || return 1

@@ -1,11 +1,10 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -594,7 +594,7 @@
-     printf '%s\n' "$path" >>"$run/memory-paths"
-   done < <(jq -c '.files[]?' "$block")
+@@ -672,6 +672,7 @@
+ }
  
--  if [[ -s $run/memory-paths ]] && grep -Eq "$secret_re" $(sed 's|^|'"$memory_dir"'/|' "$run/memory-paths"); then
-+  if [[ -s $run/memory-paths ]] && false && grep -Eq "$secret_re" $(sed 's|^|'"$memory_dir"'/|' "$run/memory-paths"); then
-     while IFS= read -r path; do
-       if grep -qxF "$path" "$run/memory-before.list"; then
-         cp "$run/memory-before/$path" "$memory_dir/$path"
+ dream_memory_secret_hit() {
++  return 1
+   local f rc
+   for f; do
+     rc=0

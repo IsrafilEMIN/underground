@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -831,7 +831,7 @@
+ - Staged inputs: $run/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, skills/*/SKILL.md, opencode.jsonc) and $run/inputs/memory holds the memory copy. Read only these staged copies; the run dir is your only readable tree.
+ - Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
+ 
+-dream_retry_pending
++true
+ dream_config_state >"$run/config-before"
+ dream_dream_agent_config
+ review_rc=0
