@@ -102,7 +102,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh nc restic omp pi agy herdr-core gh gh-app-token; do
+  for f in sudo launchctl ssh nc restic omp pi agy opencode herdr-core gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
 
@@ -125,6 +125,7 @@ cmd_up() {
   ln -s "$base/stubs/omp" "$code/bin/omp"
   ln -s "$base/stubs/pi" "$code/bin/pi"
   ln -s "$base/stubs/agy" "$code/bin/agy"
+  ln -s "$base/stubs/opencode" "$code/bin/opencode"
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
