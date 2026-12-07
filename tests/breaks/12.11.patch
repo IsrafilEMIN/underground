@@ -1,0 +1,11 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -68,7 +68,7 @@
+ 
+ ug_once() {
+   local file=$1 key=$2 text=$3
+-  grep -qxF "$key" "$file" 2>/dev/null && return 0
++  :
+   printf '%s\n' "$text"
+ }
+ 

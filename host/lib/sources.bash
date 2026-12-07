@@ -2,6 +2,20 @@
 
 ug_sources_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
+ug_source_paths() {
+  local file=$1 home=$2 tool=$3
+  local pairs path target seen=$'\n'
+  pairs=$(ug_read_sources "$file" "$home" "$tool") || return 1
+  while IFS=$'\t' read -r path target; do
+    [[ -n $path ]] || continue
+    case $seen in
+      *$'\n'"$path"$'\n'*) continue ;;
+    esac
+    seen+="$path"$'\n'
+    printf '%s\n' "$path"
+  done <<<"$pairs"
+}
+
 ug_expand_home() {
   case $1 in
     '~') printf '%s\n' "$2" ;;

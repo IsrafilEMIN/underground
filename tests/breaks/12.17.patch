@@ -1,0 +1,12 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -73,8 +73,7 @@
+ }
+ 
+ ug_record_shown() {
+-  local file=$1 key=$2 dir tmp
+-  dir=${file%/*}
++  local file=$1 key=$2 dir=${file%/*} tmp
+   grep -qxF "$key" "$file" 2>/dev/null && return 0
+   tmp=$(mktemp "$dir/.shown.XXXXXX") || return 1
+   (umask 077 && { cat "$file" 2>/dev/null || true; printf '%s\n' "$key"; } >"$tmp") ||

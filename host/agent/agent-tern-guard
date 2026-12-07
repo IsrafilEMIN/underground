@@ -1,13 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
-root=$(cd "$self_dir/.." && pwd -P)
-facts=$root/facts
-flag=off
-if [[ -r $facts ]]; then
-  flag=$(sed -n 's/^tern=//p' "$facts" | head -1) || flag=off
-fi
 mode=enforce
 all_users=0
 while (($#)); do
@@ -21,14 +14,6 @@ while (($#)); do
   esac
   shift
 done
-case $flag in
-  on) exit 0 ;;
-  off) ;;
-  *)
-    printf 'agent-tern-guard: %s gives tern=%s; use on or off\n' "$facts" "$flag" >&2
-    exit 1
-    ;;
-esac
 if ((UID == 0)); then
   all_users=1
 fi
@@ -88,19 +73,18 @@ tern_listeners() {
 }
 
 report() {
-  local a b c advice
-  advice='set tern=on in host/facts and run setup if you mean to use Tern again'
+  local a b c
   while IFS='|' read -r a b; do
     [[ -n $a ]] || continue
-    printf 'Tern is off in %s, but launchd job %s/%s is loaded; boot it out and remove its plist, or %s\n' "$facts" "$a" "$b" "$advice"
+    printf 'Tern is retired, but launchd job %s/%s is loaded; boot it out and remove its plist\n' "$a" "$b"
   done < <(tern_jobs)
   while IFS='|' read -r a b c; do
     [[ -n $a ]] || continue
-    printf 'Tern is off in %s, but a Tern process is running as %s (pid %s): %s; stop it, or %s\n' "$facts" "$b" "$a" "$c" "$advice"
+    printf 'Tern is retired, but a Tern process is running as %s (pid %s): %s; stop it\n' "$b" "$a" "$c"
   done < <(tern_processes)
   while IFS='|' read -r a b c; do
     [[ -n $a ]] || continue
-    printf 'Tern is off in %s, but a listener on %s (pid %s, %s) is open; stop it, or %s\n' "$facts" "$c" "$a" "$b" "$advice"
+    printf 'Tern is retired, but a listener on %s (pid %s, %s) is open; stop it\n' "$c" "$a" "$b"
   done < <(tern_listeners)
 }
 
@@ -109,12 +93,12 @@ enforce() {
   while IFS='|' read -r domain label; do
     [[ -n $domain ]] || continue
     launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
-    printf 'Tern is off; booted out %s/%s\n' "$domain" "$label"
+    printf 'Tern is retired; booted out %s/%s\n' "$domain" "$label"
   done < <(tern_jobs)
   while IFS='|' read -r pid user cmd; do
     [[ -n $pid ]] || continue
     if kill -TERM "$pid" 2>/dev/null; then
-      printf 'Tern is off; stopped Tern process %s (%s)\n' "$pid" "$user"
+      printf 'Tern is retired; stopped Tern process %s (%s)\n' "$pid" "$user"
     fi
   done < <(tern_processes)
 }

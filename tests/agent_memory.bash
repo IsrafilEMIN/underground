@@ -27,7 +27,7 @@ am_git() {
 
 am_facts() {
   mkdir -p "$UG_TMPDIR/code" || fail 'cannot make the code dir'
-  printf 'tern=off\nmemory_remote=%s\n' "${1:-}" >"$UG_TMPDIR/code/facts" || fail 'cannot write the facts'
+  printf 'memory_remote=%s\n' "${1:-}" >"$UG_TMPDIR/code/facts" || fail 'cannot write the facts'
 }
 
 am_check_setup() {
@@ -38,7 +38,7 @@ am_check_setup() {
   cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$UG_TMPDIR/code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
   printf 'memory agent-memory: the agent keeps durable notes in a private git repo\n' >"$AM_REQ" ||
     fail 'cannot write the requirements'
-  printf 'tern=off\nmemory_remote=\n' >"$UG_TMPDIR/code/facts" || fail 'cannot write the empty facts'
+  printf 'memory_remote=\n' >"$UG_TMPDIR/code/facts" || fail 'cannot write the empty facts'
 }
 
 am_check() {

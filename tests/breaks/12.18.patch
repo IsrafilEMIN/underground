@@ -1,0 +1,11 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -92,7 +92,7 @@
+       [[ $old != "$keep" ]] || continue 2
+     done
+     rm -rf "$old"
+-    removed+=("${old##*/}")
++    :
+   done
+   ((${#removed[@]})) || return 0
+   local IFS=,

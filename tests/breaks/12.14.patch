@@ -1,0 +1,10 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -86,7 +86,6 @@
+   local dir=$1 old keep removed=()
+   shift
+   for old in "$dir"/*; do
+-    [[ -e $old || -L $old ]] || continue
+     for keep in "$@"; do
+       [[ $old != "$keep" ]] || continue 2
+     done

@@ -19,8 +19,6 @@ source "$src/host/lib/github.bash"
 source "$src/host/lib/sources.bash"
 # shellcheck source=host/lib/backup-target.bash disable=SC1091
 source "$src/host/lib/backup-target.bash"
-# shellcheck source=host/lib/tern.bash disable=SC1091
-source "$src/host/lib/tern.bash"
 data="$HOME/$(ug_fact owner_data)"
 real=$(cd "$data" 2>/dev/null && pwd -P) || real=$data
 case $src/ in
@@ -36,6 +34,8 @@ agents_dir="$HOME/Library/LaunchAgents"
 trap 'ug_stopped $? $LINENO "$BASH_COMMAND" ug-setup host/bin/ug-setup' ERR
 
 later=()
+later_once_text=()
+later_once_keys=()
 
 if [[ ${UG_SETUP_PULLED:-} != 1 ]]; then
   ug_step checkout
@@ -164,7 +164,7 @@ check_source() {
 }
 
 setup_sources() {
-  local pairs path target
+  local paths path target
   if [[ ! -f $data/sources ]]; then
     if [[ -t 0 ]]; then
       read -r -p "  ? config repo to sync into the agent (empty for none): " path || path=''
@@ -183,14 +183,14 @@ setup_sources() {
       ug_say changed sources "wrote an empty $data/sources"
     fi
   fi
-  pairs=$(ug_read_sources "$data/sources" "$HOME" ug-setup) ||
+  paths=$(ug_source_paths "$data/sources" "$HOME" ug-setup) ||
     ug_die ug-setup "fix $data/sources and run host/bin/ug-setup again"
-  while IFS=$'\t' read -r path target; do
+  while IFS= read -r path; do
     [[ -n $path ]] || continue
     git -C "$path" rev-parse --git-dir >/dev/null 2>&1 ||
       { ug_say warn source "$path is not a git repository; not updated"; continue; }
     check_source "$path"
-  done <<<"$pairs"
+  done <<<"$paths"
   [[ -s $data/sources ]] ||
     later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example ~/Developer/Projects/agent-config .omp/agent; .pi/agent, .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
 }
@@ -267,72 +267,45 @@ sync_sources() {
 }
 
 setup_herdr_core() {
-  local root agent_user host ts_ip key_count owner_keys
+  local root agent_user host ts_ip
   root=$(ug_fact root)
   agent_user=$(ug_fact agent_user)
-  ug_step herdr-core
   ts_ip=$(ug_tailscale_ip) || ts_ip=
   host=${ts_ip:-127.0.0.1}
   if [[ -n $ts_ip ]]; then
-    ug_say ok herdr-core "herdr-core clients reach $agent_user@$host over ssh"
-    later+=("herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'")
+    ug_say ok "herdr-core clients" "clients reach $agent_user@$host over ssh"
+    to_do_once "$data/shown" "herdr-machine $host" "herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'"
   else
-    ug_say warn herdr-core "this mac has no Tailscale address, so herdr-core clients cannot reach it from the tailnet; turn on Tailscale, then run host/bin/ug-setup again"
+    ug_say warn "herdr-core clients" "this mac has no Tailscale address, so herdr-core clients cannot reach it from the tailnet; turn on Tailscale, then run host/bin/ug-setup again"
     later+=("herdr-core: turn on Tailscale on this mac, then run host/bin/ug-setup again so the client host is right")
-  fi
-  owner_keys=$(ug_owner_key_count "$HOME")
-  key_count=$(grep -c '^ssh-' "$root/code/authorized_keys/$agent_user" 2>/dev/null || true)
-  if [[ ${owner_keys:-0} -eq 0 ]]; then
-    ug_say warn "herdr-core keys" "you have no ssh key in $HOME/.ssh/id_*.pub; only the bundled herdr-mobile key can log in as $agent_user"
-    later+=("you have no ssh key in $HOME/.ssh, so herdr-core cannot log in with your key; run ssh-keygen -t ed25519, then host/bin/ug-setup again")
-  elif [[ ${key_count:-0} -eq 0 ]]; then
-    ug_say warn "herdr-core keys" "no ssh key is in $root/code/authorized_keys/$agent_user, so herdr-core cannot log in as $agent_user"
-    later+=("no ssh key is installed for $agent_user; run host/bin/ug-setup again")
-  else
-    ug_say ok "herdr-core keys" "$owner_keys of your keys and host/agent-keys in $root/code/authorized_keys/$agent_user"
-  fi
-}
-
-check_tern() {
-  local flag out line
-  flag=$(ug_tern_flag) || ug_die ug-setup "host/facts needs tern=on or tern=off"
-  ug_step tern
-  if [[ $flag == on ]]; then
-    ug_say ok tern "allowed by host/facts; no Tern block is installed"
-    return 0
-  fi
-  if out=$("$src/host/agent/agent-tern-guard" --check 2>&1); then
-    if [[ -z $out ]]; then
-      ug_say ok tern "unsupported by host/facts; no Tern job, process or listener found"
-      return 0
-    fi
-    while IFS= read -r line; do
-      [[ -z $line ]] || { ug_say warn tern "$line"; later+=("$line"); }
-    done <<<"$out"
-  else
-    ug_say warn tern "cannot check for Tern: ${out//$'\n'/ }"
   fi
 }
 
 check_app_repos() {
-  local slug repo private login out
+  local slug memory login out repos=0
   [[ -f $data/app-repos ]] || return 0
   ug_step "app repos"
   login=$(gh api user | jq -r '.login // empty') || login=""
   [[ -n $login ]] || { ug_say warn "app repos" "gh is not logged in, so setup cannot check main rules; run gh auth login, then setup again"; return 0; }
   slug=$(ug_repo_slug "$src") || slug=""
+  memory=$(ug_remote_slug "$(ug_fact memory_remote 2>/dev/null || true)") || memory=""
   while read -r repo private || [[ -n $repo ]]; do
-    [[ -n $repo && $repo != "$slug" ]] || continue
+    ug_app_repo_checked "$slug" "$memory" "$repo" || continue
     if [[ $private == true ]]; then
       later+=("$repo is private, so a free GitHub plan does not enforce its main rule and the agent could change main: make it public, upgrade the plan, or remove it from the app")
       continue
     fi
     if out=$(ug_check_repo_rule "$repo" "$login" 2>&1); then
-      ug_say same "main rule" "$repo needs @$login approval"
+      repos=$((repos + 1))
     else
       later+=("${out//$'\n'/ }")
     fi
   done <"$data/app-repos"
+  if ((repos == 1)); then
+    ug_say same "main rule" "1 app repo needs @$login approval"
+  elif ((repos > 1)); then
+    ug_say same "main rule" "$repos app repos need @$login approval"
+  fi
 }
 
 check_agent() {
@@ -353,21 +326,27 @@ check_agent() {
   done <<<"$out"
 }
 
+to_do_once() {
+  local file=$1 key=$2 text=$3 item
+  item=$(ug_once "$file" "$key" "$text")
+  [[ -z $item ]] || { later+=("$item"); later_once_text+=("$item"); later_once_keys+=("$key"); }
+}
+
 finish() {
-  local item n=0
+  local item n=0 i
   printf '\n%s%s✓ setup done%s\n' "$(ug_paint 1 bold)" "$(ug_paint 1 green)" "$(ug_paint 1 off)"
   [[ ${#later[@]} -gt 0 ]] || return 0
   printf '\n%s%sto do%s\n' "$(ug_paint 1 bold)" "$(ug_paint 1 yellow)" "$(ug_paint 1 off)"
   for item in "${later[@]}"; do
     n=$((n + 1))
-    printf '  %d. %s\n' "$n" "$(ug_short "$item")"
+    printf '  %d. %s\n' "$n" "$(ug_short "$item")" || continue
+    for i in "${!later_once_text[@]}"; do
+      [[ ${later_once_text[i]} != "$item" ]] || ug_record_shown "$data/shown" "${later_once_keys[i]}" || true
+    done
   done
 }
 
 install_restic
-retire_agents
-install_service_code
-check_tern
 
 ug_step backup
 setup_backup
@@ -375,18 +354,26 @@ setup_backup
 ug_step sources
 setup_sources
 
+ug_step "service code"
+install_service_code
+
 ug_step "agent user"
 ug_say ok sudo "running host/bin/ug-agent-setup; it may ask for your password"
 no_color=()
 [[ -z ${NO_COLOR:-} ]] || no_color=(env NO_COLOR=1)
 sudo ${no_color[@]+"${no_color[@]}"} "$src/host/bin/ug-agent-setup" || ug_die ug-setup "ug-agent-setup failed, so the agent user is not up to date; fix its error and run host/bin/ug-setup again"
+
+ug_step "agent sources"
 sync_sources
 
 check_app_repos
 
 ug_step services
+retire_agents
 start_services
 check_agent
+
+ug_step "herdr-core clients"
 setup_herdr_core
-later+=("OpenCode: the service check above is the server status; if the app is not paired, run 'opencode service status' in a herdr-core terminal, then 'opencode pair --url <that URL>'")
+to_do_once "$data/shown" opencode-pair "OpenCode: the service check above is the server status; if the app is not paired, run 'opencode service status' in a herdr-core terminal, then 'opencode pair --url <that URL>'"
 finish

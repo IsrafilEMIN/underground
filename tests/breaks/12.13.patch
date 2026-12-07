@@ -1,0 +1,11 @@
+--- a/host/lib/github.bash
++++ b/host/lib/github.bash
+@@ -120,7 +120,7 @@
+ 
+ ug_app_repo_checked() {
+   local self=$1 memory=$2 repo=$3
+-  [[ -n $repo && $repo != "$self" && $repo != "$memory" ]]
++  [[ -n $repo && $repo != "$self" ]]
+ }
+ 
+ ug_check_repo_rule() {

@@ -1,11 +1,10 @@
-diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
 --- a/host/bin/ug-agent-setup
 +++ b/host/bin/ug-agent-setup
-@@ -698,6 +698,7 @@
+@@ -701,6 +701,7 @@
    ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run opencode service start as $agent_user"
  fi
  
-+  retire_dream_daemon
++  dream_retired=$(retire_dream_daemon)
  opencode_api_answers() {
    (cd / && ug_as "$agent_user" "$code/bin/opencode" api get /api/info) >/dev/null 2>&1
  }

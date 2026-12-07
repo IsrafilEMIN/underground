@@ -66,21 +66,48 @@ ug_tailscale_ip() {
   /sbin/ifconfig | awk '$1 == "inet" && $2 ~ /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./ && !n++ { print $2 }'
 }
 
-ug_owner_key_count() {
-  local home=$1 pub n=0
-  for pub in "$home"/.ssh/id_*.pub; do
-    [[ -f $pub && ! -L $pub ]] || continue
-    ssh-keygen -l -f "$pub" >/dev/null 2>&1 || continue
-    n=$((n + 1))
-  done
-  printf '%s\n' "$n"
+ug_once() {
+  local file=$1 key=$2 text=$3
+  grep -qxF "$key" "$file" 2>/dev/null && return 0
+  printf '%s\n' "$text"
 }
 
-ug_leftover_kept() {
-  case $1 in
-    omp | node | pi | agy | opencode | claude | browse | gh | herdr-core | code | github-app | logs | engine-key | status) return 0 ;;
-  esac
-  return 1
+ug_record_shown() {
+  local file=$1 key=$2 dir tmp
+  dir=${file%/*}
+  grep -qxF "$key" "$file" 2>/dev/null && return 0
+  tmp=$(mktemp "$dir/.shown.XXXXXX") || return 1
+  (umask 077 && { cat "$file" 2>/dev/null || true; printf '%s\n' "$key"; } >"$tmp") ||
+    { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
+}
+
+ug_prune() {
+  local dir=$1 old keep removed=()
+  shift
+  for old in "$dir"/*; do
+    [[ -e $old || -L $old ]] || continue
+    for keep in "$@"; do
+      [[ $old != "$keep" ]] || continue 2
+    done
+    rm -rf "$old"
+    removed+=("${old##*/}")
+  done
+  ((${#removed[@]})) || return 0
+  local IFS=,
+  printf '%s\n' "${removed[*]}"
+}
+
+ug_pinned() {
+  local name=$1 pin=$2 dir=$3 removed
+  shift 3
+  removed=$(ug_prune "$dir" "$@")
+  if [[ -n $removed ]]; then
+    ug_say changed "$name" "$pin installed; removed $removed"
+  else
+    ug_say ok "$name" "$pin installed"
+  fi
 }
 
 ug_err() {
