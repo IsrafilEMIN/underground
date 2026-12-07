@@ -273,11 +273,11 @@ report() {
 if [[ $action == check ]]; then
   if [[ $dream == launchd ]]; then
     if ! read_automations; then
-      printf 'agent-check cannot read the opencode automations (%s), so launchd is not checked for a duplicate opencode trigger\n' "${api_error:-opencode api failed}"
+      printf 'could not check the opencode automations (%s), so launchd is not checked for a duplicate opencode trigger\n' "${api_error:-opencode api failed}"
       exit 0
     fi
     if ! select_matches; then
-      printf 'agent-check cannot read the opencode automations (%s), so launchd is not checked for a duplicate opencode trigger\n' "${api_error:-opencode api failed}"
+      printf 'could not check the opencode automations (%s), so launchd is not checked for a duplicate opencode trigger\n' "${api_error:-opencode api failed}"
       exit 0
     fi
     count=$(/usr/bin/jq 'length' <<<"$matches")
@@ -287,11 +287,11 @@ if [[ $action == check ]]; then
     exit 0
   fi
   if ! read_automations; then
-    printf 'agent-check cannot read the opencode automations (%s), so the nightly dream automation is not checked\n' "${api_error:-opencode api failed}"
+    printf 'could not check the opencode automations (%s), so the nightly dream automation is not checked\n' "${api_error:-opencode api failed}"
     exit 0
   fi
   if ! select_matches; then
-    printf 'agent-check cannot read the opencode automations (%s), so the nightly dream automation is not checked\n' "${api_error:-opencode api failed}"
+    printf 'could not check the opencode automations (%s), so the nightly dream automation is not checked\n' "${api_error:-opencode api failed}"
     exit 0
   fi
   count=$(/usr/bin/jq 'length' <<<"$matches")

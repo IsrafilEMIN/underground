@@ -213,8 +213,11 @@ text=$(printf '%s' "$text" | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' 
 text_bytes=$(LC_ALL=C printf '%s' "$text" | wc -c | tr -d ' ')
 ((text_bytes <= 1500)) || die "text is longer than 1500 bytes; shorten it or split it"
 shopt -s nocasematch
-[[ ! $text =~ $secret_re ]] ||
+if [[ $text =~ $secret_re ]]; then
+  shopt -u nocasematch
   die "refusing text that looks like a secret; write what it is and where it is stored instead"
+fi
+shopt -u nocasematch
 
 [[ -d $memory_dir ]] || die "$memory_dir is missing; the owner runs host/bin/ug-agent-setup"
 [[ -f $memory_dir/inbox.md ]] || die "$memory_dir/inbox.md is missing; the owner runs host/bin/ug-agent-setup"

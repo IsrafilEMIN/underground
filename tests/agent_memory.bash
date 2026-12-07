@@ -104,6 +104,8 @@ a whole command  '
     'password=hunter2' \
     'SECRET = abc' \
     'token=abc' \
+    'PASSWORD=abc' \
+    'TOKEN=abc' \
     'ASIAABCDEFGHIJKLMNOP' \
     'npm_abcdefghijklmnopqrstuvwxyz' \
     'glpat-abcdefghijklmnopqrstuvwxyz' \

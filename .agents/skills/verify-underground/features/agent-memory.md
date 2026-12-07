@@ -57,6 +57,8 @@ Preconditions:
 - The baseline memory repo has no commits, so `agent-check` cannot warn about unpushed work until you add one. A remote alone is enough to meet the remote check; with `memory_remote=` empty the missing-remote warning stays off.
 - The `ug-agent-setup` `agent memory` step itself is not drivable: it runs as `ugagent` through real `sudo`. Drive `agent-remember --setup` directly, and report the setup step as not verified.
 - `agent-remember --setup` reads `memory_remote` from the `facts` file next to the code, which is empty in the baseline. Pass a remote argument or write `root/code/facts` to drive the clone path.
+- An existing clone whose remote has new commits fast-forwards on `--setup`; a local commit that diverged stops with `its history and origin/main have diverged; reconcile them by hand`. The dream reports a push divergence the same way and never pulls or merges automatically.
+- The memory secret pattern is shared with `agent-dream` from `secret-pattern`, and both use a case-insensitive match; `PASSWORD=` and `TOKEN=` are refused.
 - The memory repo is a real git repo; no git stub exists. `ugv` writes `.gitconfig` only to keep GitHub URLs offline, so a local bare remote is the only clone path the stand-in drives.
 - The underground guard blocks commands that contain `rm`; move files away and let `$U down` remove the base.
 - The backup include for `agent-memory` is owned by the backup branch, not this one. This feature does not drive a backup.

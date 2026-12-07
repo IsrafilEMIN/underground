@@ -81,6 +81,7 @@ if [[ \${1:-} == api ]]; then
   method=\${2:-}
   path=\${3:-}
   case "\$method \$path" in
+    'get /api/session?limit=1') printf '{"data":[],"cursor":{"next":null}}\n' ;;
     'get /api/info') printf '{"version":"stub"}\n' ;;
     'get /api/session?limit=100'*) cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n' ;;
     'get /api/agent') printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n' ;;
@@ -751,7 +752,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- token sk-abcdefghijklmnopqrstuvwx\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- PASSWORD=supersecret\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -811,13 +812,18 @@ EOF
   assert_eq "$reports_before" "$(dr_reports | wc -l | tr -d ' ')" 'a failed retry writes no new report'
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed retry keeps the inbox'
 
+  local pending_end imports_after
+  pending_end=$(jq -r '.end' "$pending/meta.json")
   rm -f "$UG_TMPDIR/import.rc"
   run_dream
   assert_eq 0 "$dr_rc" "the next run retries the pending session ($dr_out)"
   [[ ! -e $pending ]] || fail 'the pending marker was not removed after the retry'
   assert_eq '' "$(cat "$dr_home/agent-memory/inbox.md")" 'the retried session clears the inbox lines'
   assert_contains 'retried the pending visible session' "$dr_out" 'the log says the pending session was retried'
-  [[ $(dr_state) =~ ^[0-9]{4}- ]] || fail 'the retried run did not advance the state'
+  assert_eq "$pending_end" "$(dr_state)" 'the retry advances the state to the failed window end'
+  assert_eq "$reports_before" "$(dr_reports | wc -l | tr -d ' ')" 'the retry writes no second report'
+  imports_after=$(grep -c 'session/import' "$dr_calls/opencode")
+  assert_eq 3 "$imports_after" 'the retry imports once and starts no second dream'
 }
 
 
@@ -1038,4 +1044,75 @@ EOF
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream clears only the lines it processed ($dr_out)"
   assert_eq "$second" "$(cat "$dr_home/agent-memory/inbox.md")" 'a line without an outcome is kept'
+}
+
+t_9_26() {
+  local repo bare text block n=0
+  dream_fixture
+  repo=$UG_TMPDIR/agent-config
+  bare=$UG_TMPDIR/agent-config.git
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 2 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory proposals
+None.
+
+## Proposals
+### 1. Change the rule
+Target: AGENTS.md
+Evidence: x
+Change:
+~~~diff
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1 +1 @@
+-old
++new
+~~~
+Status: pending
+### 2. Add a skill
+Target: skills/x/SKILL.md
+Evidence: y
+Change:
+~~~diff
+--- /dev/null
++++ b/skills/x/SKILL.md
+@@ -0,0 +1 @@
++hi
+~~~
+Status: pending
+
+## Notes
+None.
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream writes the apply blocks ($dr_out)"
+  mkdir -p "$repo" "$UG_TMPDIR/blocks"
+  git -C "$repo" init -q
+  git -C "$repo" config user.name test
+  git -C "$repo" config user.email test@example.invalid
+  printf 'old\n' >"$repo/AGENTS.md"
+  git -C "$repo" add AGENTS.md
+  git -C "$repo" commit -qm init
+  git -C "$repo" branch -M main
+  git init -q --bare "$bare"
+  git -C "$repo" remote add origin "$bare"
+  git -C "$repo" push -qu origin main
+  text=$(jq -r '.messages[0].text' "$dr_calls/import.json")
+  awk -v out="$UG_TMPDIR/blocks" '
+    /^```sh$/ { n++; f = out "/block" n ".sh"; next }
+    /^```$/ { f = "" }
+    f != "" { print > f }
+  ' <<<"$text"
+  for block in "$UG_TMPDIR"/blocks/*.sh; do
+    [[ -f $block ]] || continue
+    /usr/bin/sed -i '' "s|/Users/kutluk/Developer/Projects/agent-config|$repo|" "$block"
+    /bin/bash "$block" || fail "the generated apply block failed: $block"
+  done
+  assert_eq new "$(cat "$repo/AGENTS.md")" 'the modified proposal was applied'
+  assert_eq hi "$(cat "$repo/skills/x/SKILL.md")" 'the new skill was applied'
+  assert_eq 3 "$(git -C "$repo" rev-list --count HEAD)" 'each proposal made one commit'
 }

@@ -1,15 +1,15 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -484,7 +484,7 @@
- 
- source_failed=0
- if command -v opencode >/dev/null 2>&1; then
--  dream_oc_start || { printf 'the opencode service did not answer and the private server did not start\n' >"$run/oc-source.failed"; source_failed=1; }
-+  dream_oc_start || { printf 'the opencode service did not answer and the private server did not start\n' >"$run/oc-source.failed"; source_failed=0; }
+@@ -496,7 +496,7 @@
+   fi
+   if [[ -z $oc_ok ]]; then
+     printf 'the opencode service did not answer and the private server did not start\n' >"$run/oc-source.failed"
+-    source_failed=1
++    source_failed=0
+   fi
  fi
  session_harnesses=()
- session_files=()
-@@ -571,7 +571,7 @@
+@@ -584,7 +584,7 @@
  inbox_lines=0
  [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
  

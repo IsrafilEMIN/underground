@@ -88,3 +88,4 @@ Preconditions:
 - Fixture edits and `omp-config`/`omp-plugins` faults persist until `down`. Clear the fault before the next bullet; `fault omp-config` also makes `omp config get` fail, and `omp-plugins` affects only `omp plugin ...`.
 - The underground guard blocks commands that contain `rm`; move files away with `mv` and let `$U down` remove the base.
 - `host/bin/ug-setup` runs the check as the agent through `sudo`; the stand-in cannot run that path. Do not run `ug-setup` without arguments.
+- When OpenCode is down, the automation check says `could not check the opencode automations (...)`, so a stopped service is not reported as a duplicate trigger.

@@ -42,6 +42,9 @@ session=$base/fixtures/session.json
 [[ -f $store ]] || printf '{"data":[]}\n' >"$store"
 now=$(date +%s)
 case "$method $path" in
+  'get /api/session?limit=1')
+    printf '{"data":[],"cursor":{"next":null}}\n'
+    ;;
   'get /api/info')
     printf '{"version":"stub"}\n'
     ;;

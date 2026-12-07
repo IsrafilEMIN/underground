@@ -1,11 +1,11 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -213,7 +213,7 @@
+@@ -205,7 +205,7 @@
    return 1
  }
  
 -dream_retry_pending || die "cannot retry the pending visible session; the window stays"
 +true || die "cannot retry the pending visible session; the window stays"
  
- inbox_snapshot=
- if [[ -d $memory_dir && -f $memory_dir/inbox.md ]]; then
+ end_epoch=$(date +%s)
+ end=$(iso_at "$end_epoch")
