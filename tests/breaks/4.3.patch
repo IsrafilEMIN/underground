@@ -1,11 +1,11 @@
 diff --git a/host/bin/ug-backup b/host/bin/ug-backup
 --- a/host/bin/ug-backup
 +++ b/host/bin/ug-backup
-@@ -80,6 +80,7 @@
+@@ -81,6 +81,7 @@
      err=$("$restic_bin" -r "$repo" check --read-data-subset=$subset/100 2>&1 >/dev/null) || status=$?
      if [[ $status -ne 0 ]]; then
        log "checking the repo $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
 +      date +%s >"$backup/last"
      else
        log "checked data subset $subset/100 of $repo"
-       retention=0
+       now=$(date +%s)

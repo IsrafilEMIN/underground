@@ -1,8 +1,8 @@
 diff --git a/host/bin/ug-backup b/host/bin/ug-backup
 --- a/host/bin/ug-backup
 +++ b/host/bin/ug-backup
-@@ -91,7 +91,7 @@
-       fi
+@@ -85,7 +85,7 @@
+       log "checked data subset $subset/100 of $repo"
        now=$(date +%s)
        tmp=$(mktemp "$backup/.last.XXXXXX") || tmp=
 -      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then

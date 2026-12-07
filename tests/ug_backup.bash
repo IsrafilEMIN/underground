@@ -99,7 +99,7 @@ t_4_1() {
   ub_run
   assert_eq 0 "$ub_rc" "a run whose backup and check pass exits 0 ($ub_err)"
   assert_eq 'cat unlock backup check forget' "$(ub_subcommands)" 'a passing run checks the snapshot and then applies retention'
-  assert_contains "backup --quiet --tag ug-agent --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u ugagent $UB_ROOT/code/bin/agent-home-tar" "$(ub_backup_call)" 'the backup reads the agent home through sudo'
+  assert_contains "backup --quiet --tag ug-agent --host $(/bin/hostname) --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u ugagent $UB_ROOT/code/bin/agent-home-tar" "$(ub_backup_call)" 'the backup reads the agent home through sudo'
   assert_eq "forget --tag ug-agent --host $(/bin/hostname) --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune" "$(ub_forget_call)" 'retention is scoped to this host and the ug-agent tag'
   assert_eq "$UB_NEW_LAST" "$ub_last" 'backup/last holds the time of the passing run'
 }
