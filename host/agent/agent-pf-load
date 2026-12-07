@@ -1,7 +1,18 @@
 #!/bin/sh
 set -eu
 
-/sbin/pfctl -q -a com.apple/underground -f @ROOT@/code/pf.conf
+err=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/underground-pf.XXXXXX")
+trap 'rm -f "$err"' EXIT
+rc=0
+/sbin/pfctl -q -a com.apple/underground -f @ROOT@/code/pf.conf 2>"$err" || rc=$?
+LC_ALL=C /usr/bin/awk '
+  /^pfctl: Use of -f option, could result in flushing of rules$/ { warn = 1; next }
+  warn == 1 && /^present in the main ruleset added by the system at startup\.$/ { warn = 2; next }
+  warn == 2 && /^See \/etc\/pf\.conf for further details\.$/ { warn = 3; next }
+  warn == 3 && /^$/ { warn = 0; next }
+  { warn = 0; print }
+' "$err" >&2
+[ "$rc" -eq 0 ] || exit "$rc"
 
 /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || /sbin/pfctl -q -E
 

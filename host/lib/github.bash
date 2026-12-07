@@ -109,6 +109,20 @@ ug_check_required_tests() {
   return 1
 }
 
+ug_remote_slug() {
+  local url=$1 re='^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'
+  url=${url%/}
+  url=${url%.git}
+  url=${url%/}
+  [[ $url =~ $re ]] || return 1
+  printf '%s/%s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+}
+
+ug_app_repo_checked() {
+  local self=$1 memory=$2 repo=$3
+  [[ -n $repo && $repo != "$self" && $repo != "$memory" ]]
+}
+
 ug_check_repo_rule() {
   local repo=$1 login=$2 name text="" where="" errfile err
   errfile=$(mktemp) || return 1

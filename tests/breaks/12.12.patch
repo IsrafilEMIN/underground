@@ -1,0 +1,11 @@
+--- a/host/agent/agent-pf-load
++++ b/host/agent/agent-pf-load
+@@ -6,7 +6,7 @@
+ rc=0
+ /sbin/pfctl -q -a com.apple/underground -f @ROOT@/code/pf.conf 2>"$err" || rc=$?
+ LC_ALL=C /usr/bin/awk '
+-  /^pfctl: Use of -f option, could result in flushing of rules$/ { warn = 1; next }
++  /^pfctl: Use of -f option, could result in flushing of rules$/ { warn = 1; }
+   warn == 1 && /^present in the main ruleset added by the system at startup\.$/ { warn = 2; next }
+   warn == 2 && /^See \/etc\/pf\.conf for further details\.$/ { warn = 3; next }
+   warn == 3 && /^$/ { warn = 0; next }

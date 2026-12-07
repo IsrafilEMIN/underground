@@ -145,8 +145,12 @@ t_12_4() {
   assert_eq 'pass in quick on lo0 proto tcp from any to any port 22
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
-block return in quick proto tcp from any to any port 22' "$(cat "$out")" \
-    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet, then blocks the rest'
+block return in quick proto tcp from any to any port 22
+block return in quick proto udp from any to any port { 8376, 18376 }
+block return in quick proto tcp from any to any port { 8376, 18376 }
+block return out quick proto udp from any to any port { 8376, 18376 }
+block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$out")" \
+    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet, then blocks the rest and the retired Tern ports'
   script=$UG_TMPDIR/pf-load
   render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
   sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
@@ -210,18 +214,6 @@ Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDI
   [[ $(cat "$log") != *'-o edit'* ]] || fail 'setup does not edit an allow-list that already names the agent'
 }
 
-t_12_6() {
-  local kept gone
-  # shellcheck source=/dev/null
-  source "$UG_REPO_ROOT/host/lib/ug.bash"
-  for kept in omp node pi agy opencode claude browse gh herdr-core code github-app logs engine-key status; do
-    ug_leftover_kept "$kept" || fail "$kept is a kept top-level entry"
-  done
-  for gone in tern tern-remote addresses; do
-    if ug_leftover_kept "$gone"; then fail "$gone must be deleted from the root"; fi
-  done
-}
-
 t_12_7() {
   local backup rc
   ug_mktemp_dir
@@ -266,11 +258,152 @@ t_12_8() {
 t_12_9() {
   local script=$UG_REPO_ROOT/host/bin/ug-agent-setup ensure_line retire_line api_line retire_body
   ensure_line=$(grep -n 'agent-dream-automation" ensure' "$script" | head -1 | cut -d: -f1)
-  retire_line=$(grep -n '^ *retire_dream_daemon$' "$script" | head -1 | cut -d: -f1)
+  retire_line=$(grep -n 'retire_dream_daemon)' "$script" | head -1 | cut -d: -f1)
   api_line=$(grep -n 'api get /api/info' "$script" | head -1 | cut -d: -f1)
   [[ -n $ensure_line && -n $retire_line && -n $api_line ]] || fail 'the dream switch calls are missing from ug-agent-setup'
   ((api_line < ensure_line)) || fail 'setup must wait for a real opencode api answer before ensure'
   ((ensure_line < retire_line)) || fail 'setup must verify the automation before it retires the launchd job'
   retire_body=$(sed -n '/^retire_daemons()/,/^}/p' "$script")
   assert_contains 'keep=$(ug_services daemon | cut' "$retire_body" 'retire_daemons keeps the dream job until the dream step'
+}
+
+t_12_10() {
+  local file out
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/sources.bash"
+  file=$UG_TMPDIR/sources
+  printf '%s %s\n%s %s\n%s %s\n' \
+    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .pi/agent >"$file" ||
+    fail 'cannot write the sources file'
+  out=$(ug_source_paths "$file" "$UG_TMPDIR" setup) || fail 'ug_source_paths failed'
+  assert_eq "$UG_TMPDIR/repo
+$UG_TMPDIR/other" "$out" 'a repo listed for two targets is checked once'
+}
+
+t_12_11() {
+  local file
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  file=$UG_TMPDIR/shown
+  assert_eq 'first text' "$(ug_once "$file" key-a 'first text')" 'an unseen key is shown'
+  assert_eq 'first text' "$(ug_once "$file" key-a 'first text')" 'checking a key does not record it'
+  [[ ! -e $file ]] || fail 'ug_once must not create the shown file'
+  ug_record_shown "$file" key-a || fail 'ug_record_shown failed'
+  assert_eq '' "$(ug_once "$file" key-a 'first text')" 'a recorded key is not shown again'
+  assert_eq 'second text' "$(ug_once "$file" key-b 'second text')" 'another key is separate'
+  ug_record_shown "$file" key-b || fail 'ug_record_shown failed for the second key'
+  assert_eq 'key-a
+key-b' "$(cat "$file")" 'the state file lists each key once'
+  assert_eq 600 "$(stat -f '%Lp' "$file")" 'the state file is owner-only'
+  ug_record_shown "$file" key-a || fail 'ug_record_shown must accept a known key'
+  assert_eq 'key-a
+key-b' "$(cat "$file")" 'recording a key twice does not duplicate it'
+  ug_record_shown "$file" 'herdr-machine 100.64.0.1' || fail 'ug_record_shown failed for a host key'
+  assert_eq 'herdr to-do for the new host' \
+    "$(ug_once "$file" 'herdr-machine 100.64.0.2' 'herdr to-do for the new host')" \
+    'the herdr key includes the host it names'
+}
+
+t_12_12() {
+  local script stubs calls rc
+  ug_mktemp_dir
+  script=$UG_TMPDIR/pf-load
+  render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
+  sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
+  stubs=$UG_TMPDIR/stubs
+  calls=$UG_TMPDIR/pf.calls
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\ncase "$*" in\n  "-q -a com.apple/underground -f "*) printf "pfctl: Use of -f option, could result in flushing of rules\\npresent in the main ruleset added by the system at startup.\\nSee /etc/pf.conf for further details.\\n\\n" >&2\n    [ "${PF_EXTRA:-}" != 1 ] || { printf "pfctl: another problem\\n" >&2; exit "${PF_RC:-0}"; }\n    exit 0 ;;\n  "-s info") printf "Status: Enabled\\n" ;;\nesac\n' "$calls" >"$stubs/pfctl"
+  chmod +x "$stubs/pfctl"
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" PF_EXTRA=1 PF_RC=1 /bin/sh "$script" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 1 "$rc" 'pf-load keeps a failed pfctl exit status'
+  assert_contains 'pfctl: another problem' "$(cat "$UG_TMPDIR/err")" 'pf-load keeps other pfctl stderr lines'
+  [[ $(cat "$UG_TMPDIR/err") != *'Use of -f option'* ]] || fail 'pf-load must filter the -f option warning'
+  [[ $(cat "$UG_TMPDIR/err") != *'present in the main ruleset'* ]] || fail 'pf-load must filter the whole -f option warning'
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" /bin/sh "$script" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" 'pf-load succeeds when pfctl does'
+  assert_eq '' "$(cat "$UG_TMPDIR/err")" 'pf-load is silent when pfctl only prints the -f option warning'
+}
+
+t_12_13() {
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/github.bash"
+  assert_eq IsrafilEMIN/agent-memory "$(ug_remote_slug https://github.com/IsrafilEMIN/agent-memory.git)" \
+    'an https memory remote gives its slug'
+  assert_eq IsrafilEMIN/agent-memory "$(ug_remote_slug git@github.com:IsrafilEMIN/agent-memory.git)" \
+    'an ssh memory remote gives its slug'
+  assert_exit 1 'a non-GitHub memory remote has no slug' -- ug_remote_slug https://example.com/a/b.git
+  if ug_app_repo_checked IsrafilEMIN/underground IsrafilEMIN/agent-memory IsrafilEMIN/agent-memory; then
+    fail 'the memory repo must be skipped'
+  fi
+  if ug_app_repo_checked IsrafilEMIN/underground IsrafilEMIN/agent-memory IsrafilEMIN/underground; then
+    fail 'the setup repo itself must be skipped'
+  fi
+  ug_app_repo_checked IsrafilEMIN/underground IsrafilEMIN/agent-memory IsrafilEMIN/other ||
+    fail 'another app repo must be checked'
+}
+
+t_12_14() {
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  mkdir -p "$UG_TMPDIR/empty" || fail 'cannot make the empty pin dir'
+  assert_eq '' "$(ug_prune "$UG_TMPDIR/empty")" 'an empty pin dir removes and reports nothing'
+  [[ -d $UG_TMPDIR/empty ]] || fail 'prune must leave the empty dir in place'
+}
+
+t_12_17() {
+  local shown
+  ug_mktemp_dir
+  shown=$UG_TMPDIR/shown
+  (
+    set -Eeuo pipefail
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    ug_record_shown "$shown" key-a
+    ug_record_shown "$shown" 'herdr-machine 1.2.3.4'
+    grep -qxF key-a "$shown"
+    grep -qxF 'herdr-machine 1.2.3.4' "$shown"
+  ) || fail 'ug_record_shown must work under set -Eeuo pipefail without a pre-set file'
+  assert_eq 600 "$(stat -f '%Lp' "$shown")" 'the shown file is owner-only'
+}
+
+t_12_18() {
+  local dir out
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  dir=$UG_TMPDIR/pins
+  mkdir -p "$dir/1.0" "$dir/2.0" "$dir/old.tar" || fail 'cannot make the pin dir'
+  assert_eq '1.0,old.tar' "$(ug_prune "$dir" "$dir/2.0")" 'prune names each removed pin entry'
+  mkdir -p "$dir/1.0"
+  : >"$dir/old.tar"
+  out=$(ug_pinned test 2.0 "$dir" "$dir/2.0")
+  assert_contains '2.0 installed; removed 1.0,old.tar' "$out" 'a prune says what it removed'
+  out=$(ug_pinned test 2.0 "$dir" "$dir/2.0")
+  [[ $out != *removed* ]] || fail 'a clean pin tree says only that the pin is installed'
+  assert_contains '2.0 installed' "$out" 'a clean pin tree names the pin'
+}
+
+t_12_16() {
+  local script body printf_line record_line
+  script=$UG_REPO_ROOT/host/bin/ug-setup
+  body=$(cat "$script") || fail 'cannot read ug-setup'
+  assert_contains 'to_do_once "$data/shown" "herdr-machine $host"' "$body" \
+    'the herdr to-do key names the host it names in the text'
+  assert_contains 'to_do_once "$data/shown" opencode-pair' "$body" \
+    'the opencode to-do is shown once'
+  body=$(sed -n '/^finish()/,/^}/p' "$script") || fail 'cannot read finish'
+  printf_line=$(grep -n "printf '  %d" <<<"$body" | head -1 | cut -d: -f1)
+  record_line=$(grep -n 'ug_record_shown' <<<"$body" | head -1 | cut -d: -f1)
+  [[ -n $printf_line && -n $record_line ]] || fail 'finish must print the to-do and record the shown key'
+  ((printf_line < record_line)) || fail 'finish must print the to-do before it records the shown key'
 }

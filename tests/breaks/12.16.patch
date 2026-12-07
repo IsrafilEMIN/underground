@@ -1,0 +1,11 @@
+--- a/host/bin/ug-setup
++++ b/host/bin/ug-setup
+@@ -274,7 +274,7 @@
+   host=${ts_ip:-127.0.0.1}
+   if [[ -n $ts_ip ]]; then
+     ug_say ok "herdr-core clients" "clients reach $agent_user@$host over ssh"
+-    to_do_once "$data/shown" "herdr-machine $host" "herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'"
++    to_do_once "$data/shown" herdr-machine "herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'"
+   else
+     ug_say warn "herdr-core clients" "this mac has no Tailscale address, so herdr-core clients cannot reach it from the tailnet; turn on Tailscale, then run host/bin/ug-setup again"
+     later+=("herdr-core: turn on Tailscale on this mac, then run host/bin/ug-setup again so the client host is right")

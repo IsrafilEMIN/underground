@@ -9,7 +9,7 @@ tern_setup() {
   mkdir -p "$TG_CODE/bin" "$TG_STUBS" "$TG_HOME" || fail 'cannot make the Tern test tree'
   cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$TG_CODE/bin/" || fail 'cannot copy the Tern guard'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$TG_CODE/bin/" || fail 'cannot copy agent-check'
-  printf 'tern=off\n' >"$TG_CODE/facts" || fail 'cannot write the Tern facts'
+  sed "s|^agent_user=.*|agent_user=$(id -un)|" "$UG_REPO_ROOT/host/facts" >"$TG_CODE/facts" || fail 'cannot copy the facts'
   : >"$UG_TMPDIR/requirements" || fail 'cannot write the requirements'
 }
 
@@ -26,10 +26,6 @@ tern_run() {
   tg_err=$(cat "$UG_TMPDIR/err")
 }
 
-tern_flag() {
-  printf 'tern=%s\n' "$1" >"$TG_CODE/facts" || fail 'cannot write the Tern flag'
-}
-
 tern_jobs_stub() {
   tern_stub launchctl "case \$* in
   'print system') printf '\\t   123      - \\tso.stencil.tern.remote\\n\\t   124      - \\tcom.apple.foo\\n' ;;
@@ -44,24 +40,22 @@ tern_ps_stub() {
 }
 
 t_15_1() {
-  local pf
-  tern_setup
-  # shellcheck source=/dev/null
-  source "$UG_REPO_ROOT/host/lib/ug.bash"
-  # shellcheck source=/dev/null
-  source "$UG_REPO_ROOT/host/lib/tern.bash"
-  ug_facts_file=$UG_TMPDIR/facts
-  printf 'tern=off\n' >"$ug_facts_file" || fail 'cannot write the facts'
-  pf=$(ug_tern_pf) || fail 'ug_tern_pf failed with tern=off'
-  assert_contains 'block return in quick proto udp from any to any port { 8376, 18376 }' "$pf" \
-    'the Tern block drops UDP to the default and old agent ports'
-  assert_contains 'block return out quick proto tcp from any to any port { 8376, 18376 }' "$pf" \
-    'the Tern block also stops Tern clients leaving for those ports'
-  printf 'tern=on\n' >"$ug_facts_file" || fail 'cannot write the facts'
-  assert_eq '' "$(ug_tern_pf)" 'tern=on leaves the pf file without the block'
-  printf 'tern=maybe\n' >"$ug_facts_file" || fail 'cannot write the facts'
-  assert_exit 1 'an unknown tern flag fails' -- ug_tern_flag
-  grep -qx 'tern=off' "$UG_REPO_ROOT/host/facts" || fail 'host/facts must default tern=off'
+  local conf
+  ug_mktemp_dir
+  conf=$UG_TMPDIR/pf.conf
+  render "$UG_REPO_ROOT/host/agent/agent-pf.conf" "$conf" ROOT=/Library/Underground
+  assert_contains 'block return in quick proto udp from any to any port { 8376, 18376 }' "$(cat "$conf")" \
+    'the pf file always drops UDP to the retired Tern ports'
+  assert_contains 'block return in quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$conf")" \
+    'the pf file always drops TCP to the retired Tern ports'
+  assert_contains 'block return out quick proto udp from any to any port { 8376, 18376 }' "$(cat "$conf")" \
+    'the pf file always stops Tern clients leaving on UDP'
+  assert_contains 'block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$conf")" \
+    'the pf file always stops Tern clients leaving on TCP'
+  if grep -qx 'tern=.*' "$UG_REPO_ROOT/host/facts"; then fail 'host/facts must not carry a tern flag'; fi
+  if [[ -e $UG_REPO_ROOT/host/lib/tern.bash || -e $UG_REPO_ROOT/host/agent/agent-pf-tern.conf ]]; then
+    fail 'the Tern flag code must be gone'
+  fi
   assert_contains 'agent-tern-guard' "$(cat "$UG_REPO_ROOT/host/agent/agent-pf-load")" \
     'the root pf job enforces the Tern guard too'
   assert_eq 0 "$(grep -c '^com\.underground\.agent-tern-guard|' "$UG_REPO_ROOT/host/services")" \
@@ -100,16 +94,6 @@ t_15_3() {
   wait "$pid" 2>/dev/null || true
   assert_contains 'bootout system/so.stencil.tern.remote' "$(cat "$UG_TMPDIR/bootouts")" \
     'the Tern guard boots out a system Tern job'
-  tern_flag on
-  sleep 60 &
-  pid=$!
-  tern_ps_stub "$pid" '/Applications/Tern.app/Contents/MacOS/tern remote serve'
-  : >"$UG_TMPDIR/bootouts"
-  tern_run "$TG_CODE/bin/agent-tern-guard"
-  assert_eq 0 "$tg_rc" "the Tern guard exits 0 with tern=on ($tg_err)"
-  kill -0 "$pid" 2>/dev/null || fail 'tern=on must leave a Tern process alone'
-  assert_eq '' "$(cat "$UG_TMPDIR/bootouts")" 'tern=on must not boot out a Tern job'
-  kill "$pid" 2>/dev/null || true
 }
 
 t_15_4() {
@@ -120,8 +104,5 @@ t_15_4() {
   assert_eq 0 "$tg_rc" "agent-check exits 0 with Tern running ($tg_err)"
   assert_contains 'a Tern process is running as kutluk (pid 123)' "$tg_out" \
     'agent-check reports a running Tern process'
-  tern_flag on
-  tern_run "$TG_CODE/bin/agent-check" "$UG_TMPDIR/requirements"
-  assert_eq 0 "$tg_rc" "agent-check exits 0 with tern=on ($tg_err)"
-  assert_eq '' "$tg_out" 'agent-check reports nothing when tern=on'
+  if grep -q 'tern=' "$TG_CODE/facts"; then fail 'agent-check must not need a tern flag'; fi
 }

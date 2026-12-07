@@ -116,11 +116,9 @@ cmd_up() {
     source "$base/src/host/lib/ug.bash"
     # shellcheck source=/dev/null
     source "$base/src/host/lib/services.bash"
-    source "$base/src/host/lib/tern.bash"
     for f in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc agy-plugin/hooks/guard.sh; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
-    ug_tern_pf >>"$base/meta/rendered/agent-pf.conf" || { printf 'cannot append the Tern pf block\n' >&2; exit 1; }
     # agent-herdr is rendered to prove the template, never run: herdr-core is a stub.
     out=$(ug_render "$base/meta/rendered/agent-herdr" "$base/src/host/agent/agent-herdr" host/agent/agent-herdr -e "s|@HERDR_CORE@|$code/bin/herdr-core|g") || { printf '%s\n' "$out" >&2; exit 1; }
   ) || die 'rendering host/agent templates failed'

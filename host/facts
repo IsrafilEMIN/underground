@@ -3,5 +3,4 @@ owner_data=.local/share/underground
 agent_user=ugagent
 agent_home=/Users/ugagent
 memory_remote=https://github.com/IsrafilEMIN/agent-memory.git
-tern=off
 dream=launchd

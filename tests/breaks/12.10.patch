@@ -1,0 +1,12 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -8,9 +8,6 @@
+   pairs=$(ug_read_sources "$file" "$home" "$tool") || return 1
+   while IFS=$'\t' read -r path target; do
+     [[ -n $path ]] || continue
+-    case $seen in
+-      *$'\n'"$path"$'\n'*) continue ;;
+-    esac
+     seen+="$path"$'\n'
+     printf '%s\n' "$path"
+   done <<<"$pairs"
