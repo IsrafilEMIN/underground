@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -568,7 +568,7 @@
+   done
+ fi
+ cp "$run/answer.md" "$report"
+-dream_readonly_check
++
+ 
+ failure=
+ if ((review_rc != 0)); then

@@ -50,19 +50,46 @@ EOF
   cat >"$dr_root/code/opencode-stub" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >>'$dr_calls/opencode'
-if [[ \${1:-} == --standalone ]]; then
-  shift
-elif [[ -e '$UG_TMPDIR/oc-service-down' ]]; then
+standalone=
+for a in "\$@"; do
+  [[ \$a == --standalone ]] && standalone=1
+done
+if [[ -e '$UG_TMPDIR/oc-service-down' && -z \$standalone ]]; then
   exit 1
 fi
-if [[ \${1:-} == api && \${2:-} == get ]]; then
-  case \${3:-} in
-    '/api/session?limit=10000') cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[]}\n' ;;
-    /api/experimental/session/*/export)
-      id=\${3#/api/experimental/session/}
+if [[ \${1:-} == --standalone ]]; then
+  shift
+fi
+if [[ \${1:-} == run ]]; then
+  pwd >'$dr_calls/opencode.cwd'
+  [[ ! -e '$UG_TMPDIR/vandal' ]] || printf 'tampered\n' >>'$dr_home/.omp/agent/AGENTS.md'
+  env | grep -E '$dr_env_vars' | LC_ALL=C sort >'$dr_calls/opencode.env'
+  cat '$UG_TMPDIR/answer.jsonl' 2>/dev/null || :
+  exit \$(cat '$UG_TMPDIR/opencode.rc' 2>/dev/null || echo 0)
+fi
+if [[ \${1:-} == api ]]; then
+  method=\${2:-}
+  path=\${3:-}
+  case "\$method \$path" in
+    'get /api/session?limit=10000') cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[]}\n' ;;
+    'get /api/agent') printf '{"data":[{"name":"main","mode":"primary"},{"name":"build","mode":"primary"}]}\n' ;;
+    'get /api/session?search='*) printf '{"data":[]}\n' ;;
+    'get /api/experimental/session/'*'/export')
+      id=\${path#/api/experimental/session/}
       id=\${id%/export}
       cat '$UG_TMPDIR/oc/'\$id.json 2>/dev/null || exit 1
       ;;
+    'post /api/experimental/session/import')
+      data=
+      prev=
+      for a in "\$@"; do
+        [[ \$prev == --data ]] && data=\$a
+        prev=\$a
+      done
+      printf '%s' "\$data" >'$dr_calls/import.json'
+      printf '{"data":{"id":"ses_dream_stub"}}\n'
+      ;;
+    'patch /api/session/'*) printf '{"data":{}}\n' ;;
     *) exit 1 ;;
   esac
   exit 0
@@ -80,8 +107,27 @@ EOF
 }
 
 dr_answer() {
-  printf '%s' "$1" >"$UG_TMPDIR/answer.md"
-  printf '%s\n' "${2:-0}" >"$UG_TMPDIR/omp.rc"
+  local text=$1 rc=${2:-0}
+  printf '%s' "$text" >"$UG_TMPDIR/answer.md"
+  printf '%s\n' "$rc" >"$UG_TMPDIR/opencode.rc"
+  jq -nc --arg t "$text" '{type: "step_start", sessionID: "ses_review_stub"},
+    {type: "text", sessionID: "ses_review_stub", part: {type: "text", text: $t}},
+    {type: "step_finish", sessionID: "ses_review_stub"}' >"$UG_TMPDIR/answer.jsonl" || fail 'cannot write the opencode answer'
+}
+
+dr_summary() {
+  dr_answer "Summary: $1
+Window: 2026-12-06 to 2026-12-07, 1 sessions by harness: opencode 1
+
+## Memory proposals
+None.
+
+## Proposals
+None.
+
+## Notes
+None.
+"
 }
 
 dr_session() {
@@ -142,7 +188,7 @@ t_9_1() {
   start_env=$(cat "$dr_calls/omp.env")
   rm -f "$dr_calls/omp.env"
   dr_session s1
-  dr_answer $'# Dream\n\nSummary: ok\n'
+  dr_summary ok
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with one session exits 0 ($dr_out)"
   [[ ! -x /opt/homebrew/opt/curl/bin/curl ]] || path=/opt/homebrew/opt/curl/bin:$path
@@ -159,14 +205,14 @@ t_9_1() {
     } | LC_ALL=C sort
   )
   assert_eq "$want" "$start_env" 'agent-start gives omp the agent environment'
-  assert_eq "$want" "$(cat "$dr_calls/omp.env" 2>/dev/null)" 'agent-dream gives omp the same agent environment'
+  assert_eq "$want" "$(cat "$dr_calls/opencode.env" 2>/dev/null)" 'agent-dream gives opencode the same agent environment'
 }
 
 t_9_2() {
   local holder i
   dream_fixture
   dr_session s1
-  dr_answer $'# Dream\n\nSummary: ok\n'
+  dr_summary ok
   mkdir -p "$dr_dreams"
   /usr/bin/lockf -k "$dr_dreams/.lock" /bin/bash -c \
     ': >"$1"; for ((i = 0; i < 600; i++)); do [[ -e $2 ]] && exit 0; sleep 0.1; done' _ "$UG_TMPDIR/held" "$UG_TMPDIR/release" >/dev/null 2>&1 &
@@ -181,7 +227,7 @@ t_9_2() {
   wait "$holder"
   assert_eq 0 "$dr_rc" "agent-dream exits 0 while another dream holds the lock ($dr_out)"
   assert_contains 'skipped: another dream holds' "$dr_out" 'the log says the dream was skipped'
-  [[ ! -e $dr_calls/omp.args ]] || fail 'omp ran while another dream held the lock'
+  [[ ! -e $dr_calls/opencode ]] || fail 'opencode ran while another dream held the lock'
   assert_eq '' "$(dr_reports)" 'no report is written while the lock is held'
   assert_eq '<none>' "$(dr_state)" 'the state is not written while the lock is held'
 }
@@ -197,11 +243,11 @@ t_9_3() {
   dr_db
   dr_row working_memory w-open 'open fact' 2020-01-01T00:00:00.000Z
   dr_row episodic_memory e-old 'old episodic fact' 2020-01-01T00:00:00.000Z
-  dr_answer $'# Dream\n\nSummary: ok\n'
+  dr_summary ok
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with an empty window exits 0 ($dr_out)"
   assert_contains 'skipped: no sessions and no new memory rows' "$dr_out" 'the log says the window was empty'
-  [[ ! -e $dr_calls/omp.args ]] || fail 'omp ran for an empty window'
+  [[ ! -e $dr_calls/import.json ]] || fail 'the dream made a visible session for an empty window'
   assert_eq '' "$(dr_reports)" 'no report is written for an empty window'
   assert_eq "$state" "$(dr_state)" 'the state stays as it was for an empty window'
   assert_eq '' "$(find "$dr_dreams/run" -mindepth 1 2>/dev/null)" 'no run dir is left for an empty window'
@@ -213,7 +259,7 @@ t_9_4() {
   for ((i = 10; i < 27; i++)); do
     dr_session "s$i" 8 3000
   done
-  dr_answer $'# Dream\n\nSummary: ok\n'
+  dr_summary ok
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with 17 large sessions exits 0 ($dr_out)"
   digest=$(dr_digest)
@@ -225,7 +271,7 @@ t_9_4() {
 }
 
 t_9_5() {
-  local digest end args
+  local digest end args body
   dream_fixture
   dr_session s1
   dr_db
@@ -236,10 +282,10 @@ t_9_5() {
 
   dr_answer $'# Dream x\n\nSummary: half done\n' 1
   run_dream
-  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when omp fails'
-  assert_eq '<none>' "$(dr_state)" 'a failed omp run leaves no state'
-  assert_contains 'Failure: omp exited 1' "$(cat "$(dr_reports | head -n 1)")" 'the report records the omp failure'
-  assert_contains ' failed: omp exited 1' "$(tail -n 1 <<<"$dr_out")" 'the log ends with the failure'
+  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when opencode fails'
+  assert_eq '<none>' "$(dr_state)" 'a failed opencode run leaves no state'
+  assert_contains 'Failure: opencode exited 1' "$(cat "$(dr_reports | head -n 1)")" 'the report records the opencode failure'
+  assert_contains ' failed: opencode exited 1' "$(tail -n 1 <<<"$dr_out")" 'the log ends with the failure'
 
   dr_answer $'# Dream x\n\nno summary here\n'
   run_dream
@@ -247,28 +293,45 @@ t_9_5() {
   assert_eq '<none>' "$(dr_state)" 'an answer without a Summary line leaves no state'
 
   rm -rf "$dr_dreams"/run
-  dr_answer $'# Dream x\n\nSummary: 1 added, 0 invalidated, 0 proposals.\n'
+  dr_answer $'Summary: 1 memory proposal, 0 invalidations, 1 proposal.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: opencode 1\n\n## Memory proposals\nNone.\n\n## Proposals\n### 1. Tighten the dream rule\nTarget: AGENTS.md\nEvidence: a pattern, seen in 2 sessions (s1, s2)\nChange:\n```diff\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+new line\n```\nStatus: pending\n\n## Notes\nNone.\n'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream exits 0 on success ($dr_out)"
   end=$(dr_state)
   [[ $end =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.000Z$ ]] || fail "the state after success is [$end], not an ISO UTC time"
   assert_contains "ok: " "$dr_out" 'the log says the dream succeeded'
+  assert_contains 'session ses_dream_stub' "$dr_out" 'the log names the visible session'
   assert_eq 3 "$(dr_reports | wc -l | tr -d ' ')" 'each of the three runs wrote its own report'
   report=${dr_out##*ok: }
-  report=${report%%, window*}
-  assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the omp answer'
+  report=${report%, session*}
+  assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the opencode answer'
 
-  args=$(sed -n 1,4p "$dr_calls/omp.args")
-  assert_eq $'-p\n--no-session\n--model\nopencode-go/deepseek-v4.1-flash:max' "$args" 'omp runs headless with the OpenCode Go model'
-  assert_contains '--config' "$(cat "$dr_calls/omp.args")" 'omp loads the dream role overlay'
-  assert_contains '--tools' "$(cat "$dr_calls/omp.args")" 'omp gets the dream tool list'
-  assert_contains 'read,grep,glob,retain,memory_edit' "$(cat "$dr_calls/omp.args")" 'omp gets the dream tools'
-  assert_contains '--max-time' "$(cat "$dr_calls/omp.args")" 'omp gets the dream time limit'
-  assert_contains '30m' "$(cat "$dr_calls/omp.args")" 'omp gets the 30 minute limit'
-  dream_cfg=$(find "$dr_dreams/run" -name config.yml | head -n 1)
-  assert_contains 'memory: opencode-go/deepseek-v4.1-flash:max' "$(cat "$dream_cfg")" 'the dream overlay sends auxiliary roles to OpenCode Go'
-  assert_eq "$dr_dreams/run" "$(cat "$dr_calls/omp.cwd")" 'omp runs in the fixed run dir'
-  assert_contains "- Digest: $dr_dreams/run/" "$(cat "$dr_calls/omp.args")" 'the prompt names the digest path'
+  assert_contains 'run --standalone --archived --agent dream --format json' "$(cat "$dr_calls/opencode")" 'opencode runs the dream agent headless and archived'
+  assert_contains '--model opencode-go/deepseek-v4.1-flash#max' "$(cat "$dr_calls/opencode")" 'opencode uses the configured dream model'
+  assert_contains '--title Dream review' "$(cat "$dr_calls/opencode")" 'the review session is titled'
+  run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
+  assert_eq "$run_dir" "$(cat "$dr_calls/opencode.cwd")" 'opencode runs in the fixed run dir'
+  assert_contains "- Digest: $dr_dreams/run/" "$(cat "$dr_calls/opencode")" 'the prompt names the digest path'
+  dream_cfg=$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)
+  assert_contains '"effect": "deny"' "$(cat "$dream_cfg")" 'the dream agent denies every tool first'
+  assert_contains '"action": "read"' "$(cat "$dream_cfg")" 'the dream agent may read'
+  assert_contains '"action": "grep"' "$(cat "$dream_cfg")" 'the dream agent may grep'
+  assert_contains '"action": "glob"' "$(cat "$dream_cfg")" 'the dream agent may glob'
+  [[ $(jq -r '[.agents.dream.permissions[] | select(.effect == "allow") | .action] | unique | sort | join(",")' "$dream_cfg") == 'external_directory,glob,grep,read' ]] ||
+    fail 'the dream agent allows a tool other than read, grep, glob and external_directory'
+
+  body=$(cat "$dr_calls/import.json")
+  assert_eq "Dream $(date +%F)" "$(jq -r '.info.title' <<<"$body")" 'the visible session is titled with the dream date'
+  assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the visible session runs the owner default agent'
+  assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows the summary'
+  assert_contains 'Durable report: ' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session links the durable report'
+  assert_contains '## Apply proposals' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows apply blocks'
+  assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
+  assert_contains 'git apply' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block applies the diff'
+  assert_contains '## Host health' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows host health'
+  session_file=$(find "$dr_dreams/run" -name session-id | head -n 1)
+  [[ $session_file == "$dr_dreams"/run/*/session-id ]] || fail "the run dir does not record the session id: [$session_file]"
+  assert_eq ses_dream_stub "$(cat "$session_file")" 'the visible session id is recorded'
+
   digest=$(dr_digest)
   assert_contains 'prompt s1' "$digest" 'the digest holds the user prompt'
   assert_contains 'final answer s1' "$digest" 'the digest holds the final answer'
@@ -279,7 +342,7 @@ t_9_5() {
   assert_contains 'context ctx w-new' "$digest" 'the digest holds the row context'
   assert_contains 'episodic_memory id e-new · new' "$digest" 'the digest holds the new episodic row'
   [[ $digest != *'old episodic fact'* ]] || fail 'the digest holds an old episodic row'
-  assert_contains "Failure: omp exited 1" "$digest" 'the digest holds the earlier reports'
+  assert_contains "Failure: opencode exited 1" "$digest" 'the digest holds the earlier reports'
   [[ -f $dr_dreams/.mnemopi-before.db ]] || fail 'the db was not copied before the dream'
   assert_contains ".backup '$dr_dreams/.mnemopi-before.db'" "$(cat "$dr_calls/sqlite3")" 'the db copy uses sqlite3 .backup'
 }
@@ -292,7 +355,7 @@ dr_report() {
 }
 
 t_9_6() {
-  local hint=' say "review the dream" to review.'
+  local hint=' read the report or open the dated OpenCode dream session.'
   dream_fixture
   run_start
   assert_eq '' "$dr_notices" 'no dream report means no notice'
@@ -391,7 +454,7 @@ t_9_10() {
   dream_fixture
   dr_session omp1
   dr_agy_session agy-conv-1
-  dr_answer $'# Dream\n\nSummary: 1 added, 0 invalidated, 0 proposals.\n'
+  dr_summary '1 memory proposal, 0 invalidations, 0 proposals.'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with mixed omp and agy sessions exits 0 ($dr_out)"
   digest=$(dr_digest)
@@ -411,7 +474,7 @@ t_9_11() {
   dream_fixture
   dr_session s-omp 1 20 "$dr_sessions"
   dr_session s-pi 1 20 "$dr_pi_sessions"
-  dr_answer $'# Dream\n\nSummary: both harnesses\n'
+  dr_summary 'both harnesses'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream reads omp and pi sessions ($dr_out)"
   digest=$(dr_digest)
@@ -421,7 +484,7 @@ t_9_11() {
   assert_contains 'harness: pi' "$digest" 'the digest tags a pi session'
   assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
   assert_contains 'prompt s-pi' "$digest" 'the pi session body is present'
-  assert_contains "$dr_home/.pi/agent" "$(cat "$dr_calls/omp.args")" 'the dream prompt names the pi config folder'
+  assert_contains "$dr_home/.pi/agent" "$(cat "$dr_calls/opencode")" 'the dream prompt names the pi config folder'
 }
 
 dr_claude_session() {
@@ -479,7 +542,7 @@ t_9_12() {
   local digest
   dream_fixture
   dr_claude_session c-claude-1
-  dr_answer $'# Dream\n\nSummary: claude sessions\n'
+  dr_summary 'claude sessions'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream reads claude sessions ($dr_out)"
   digest=$(dr_digest)
@@ -500,7 +563,7 @@ t_9_13() {
   dr_opencode_session ses_oc2 ses_oc1 'Widget worker' worker
   dr_opencode_session ses_oc3 '' 'Dream review 2026-12-06' dream
   dr_opencode_session ses_oc4 '' 'Dream 2026-12-06' main
-  dr_answer $'# Dream\n\nSummary: opencode sessions\n'
+  dr_summary 'opencode sessions'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream reads opencode sessions ($dr_out)"
   digest=$(dr_digest)
@@ -520,11 +583,41 @@ t_9_14() {
   dream_fixture
   touch "$UG_TMPDIR/oc-service-down"
   dr_opencode_session ses_oc5 '' 'Service down' build
-  dr_answer $'# Dream\n\nSummary: opencode fallback\n'
+  dr_summary 'opencode fallback'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream falls back to a private opencode server ($dr_out)"
   digest=$(dr_digest)
   assert_contains '## Session ses_oc5' "$digest" 'the digest holds the session read through the fallback'
   assert_contains '--standalone api get /api/session?limit=10000' "$(cat "$dr_calls/opencode")" 'the source retries through --standalone'
+}
+
+t_9_15() {
+  local args
+  dream_fixture
+  dr_session s1
+  rm -f "$dr_root/code/bin/opencode"
+  dr_summary 'omp fallback'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream falls back to omp without opencode ($dr_out)"
+  args=$(sed -n 1,4p "$dr_calls/omp.args")
+  assert_eq $'-p\n--no-session\n--model\nopencode-go/deepseek-v4.1-flash:max' "$args" 'the fallback runs omp headless'
+  assert_contains 'read,grep,glob' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp only the read tools'
+  grep -qx 'read,grep,glob' "$dr_calls/omp.args" || fail 'the fallback tool list is not exactly read,grep,glob'
+  assert_contains '30m' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp the dream time limit'
+}
+
+t_9_16() {
+  local report
+  dream_fixture
+  dr_session s1
+  mkdir -p "$dr_home/.omp/agent"
+  printf 'original rule\n' >"$dr_home/.omp/agent/AGENTS.md"
+  touch "$UG_TMPDIR/vandal"
+  dr_summary 'read-only check'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream records a read-only violation without failing ($dr_out)"
+  report=$(dr_reports | head -n 1)
+  assert_contains 'Read-only check: these files changed during the dream:' "$(cat "$report")" 'the report records the changed file'
+  assert_contains "$dr_home/.omp/agent/AGENTS.md" "$(cat "$report")" 'the report names the changed file'
 }
 

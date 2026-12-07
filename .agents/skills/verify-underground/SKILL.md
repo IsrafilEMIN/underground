@@ -43,10 +43,11 @@ Stubs replace only production boundaries. Everything between them is the real co
 | `omp` (`root/code/bin/omp`) | `config list --json` → `fixtures/omp-config.json`; `config get` → `(not set)`; `plugin list --json` → `fixtures/omp-plugins.json`; a session prints `omp-stub: session started in <cwd>` and one `omp-stub: warning notice: <line>` per `UG_NOTICES` line, as `ug-notices.ts` would show them; `-p` prints `fixtures/omp-answer.md`; all record `HOME`, `UG_NOTICES`, `STRATA_API_KEY` presence |
 | `pi` (`root/code/bin/pi`) | `update` prints `Packages are already up to date` (fault `pi-update`); `--version` prints `1.7.0`; a session prints `pi-stub: session started in <cwd>` and one `pi-stub: warning notice: <line>` per `UG_NOTICES` line; `-p` prints `fixtures/pi-answer.md` (fault `pi`); all record `HOME`, `UG_NOTICES`, `STRATA_API_KEY` presence |
 | `agy` (`root/code/bin/agy`) | `plugin list --json` → `fixtures/agy-plugins.json`; a session prints `agy-stub: session started in <cwd>` and one `agy-stub: warning notice: <line>` per `UG_NOTICES` line; records `HOME`, `UG_NOTICES`, `AGY_CLI_DISABLE_AUTO_UPDATE` |
+| `opencode` (`root/code/bin/opencode`) | `api get /api/session?limit=10000` → `fixtures/opencode/sessions.json`, `api get /api/experimental/session/<id>/export` → `fixtures/opencode/<id>.json`, `api get /api/agent` → `main` and `build`; `run` prints `fixtures/opencode-answer.md` as JSONL events; `api post .../import` records the body in `calls/opencode-import.json` and returns `ses_dream_stub`; `api patch` succeeds |
 | `herdr-core` (`root/code/bin/herdr-core`) | `--version` prints the pin from `VERSIONS`; it proves that a terminal resolves the agent's herdr-core binary |
 | `gh` | `pr list` prints `fixtures/gh-pr-list`; everything else is refused |
 
-Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `pi`, `pi-update` (`pi update ...`), `agy`, `agy-plugins` (`agy plugin ...`), `herdr-core`, `gh`.
+Fault names for `ugv fault RUN NAME RC|clear`: `sudo`, `launchctl`, `launchctl-print`, `ssh`, `ssh-backup`, `nc`, `restic`, `restic-cat`, `restic-init`, `restic-unlock`, `restic-backup`, `restic-check`, `omp`, `omp-config` (`omp config ...`), `omp-plugins` (`omp plugin ...`), `pi`, `pi-update` (`pi update ...`), `agy`, `agy-plugins` (`agy plugin ...`), `opencode`, `herdr-core`, `gh`.
 
 ## Launch
 

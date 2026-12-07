@@ -377,6 +377,164 @@ fi
 rm -f "$sessions_body"
 
 report_date=$(date +%F)
+dream_model=${UG_DREAM_MODEL:-opencode-go/deepseek-v4.1-flash#max}
+session_dir=${UG_DREAM_SESSION_DIR:-$HOME}
+session_agent=${UG_DREAM_SESSION_AGENT:-main}
+
+dream_host_health() {
+  local last now age out line
+  last=$(head -n 1 "$root/status/backup-last" 2>/dev/null) || last=
+  if [[ ! $last =~ ^[0-9]+$ ]]; then
+    printf -- '- Backup: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account\n'
+  else
+    now=$(date +%s)
+    age=$((now - last))
+    if ((age > 172800)); then
+      printf -- '- Backup: the last good backup is %s days old\n' "$((age / 86400))"
+    else
+      printf -- '- Backup: the last good backup is %s hours old\n' "$((age / 3600))"
+    fi
+  fi
+  out=$("$code/bin/agent-check" "$code/requirements" 2>/dev/null) || true
+  if [[ -z $out ]]; then
+    printf -- '- agent-check: no warnings\n'
+  else
+    printf -- '- agent-check:\n'
+    while IFS= read -r line; do
+      [[ -z $line ]] || printf '  - %s\n' "$line"
+    done <<<"$out"
+  fi
+}
+
+dream_config_state() {
+  local p
+  for p in \
+    "$HOME/.omp/agent/AGENTS.md" "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md" \
+    "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills" "$HOME/.pi/agent/AGENTS.md" \
+    "$HOME/.pi/agent/settings.json" "$HOME/.pi/agent/models.json" "$HOME/.pi/agent/skills" \
+    "$HOME/.gemini/config" "$HOME/.config/opencode" "$HOME/.agents" \
+    "$HOME/.claude/CLAUDE.md" "$HOME/.claude/skills" "$HOME/.claude/agents" "$HOME/.claude/commands"; do
+    [[ -e $p ]] || continue
+    if [[ -d $p ]]; then
+      find "$p" -type f -print
+    else
+      printf '%s\n' "$p"
+    fi
+  done | LC_ALL=C sort | while IFS= read -r p; do
+    printf '%s %s\n' "$p" "$(shasum -a 256 "$p" | cut -d' ' -f1)"
+  done
+}
+
+dream_readonly_check() {
+  local changed
+  dream_config_state >"$run/config-after"
+  changed=$(diff "$run/config-before" "$run/config-after" | sed -n 's/^[<>] //p' | LC_ALL=C sort -u) || true
+  [[ -n $changed ]] || return 0
+  printf '\nRead-only check: these files changed during the dream:\n%s\n' "$changed" >>"$report"
+}
+
+dream_report_ok() {
+  local first second
+  first=$(head -n 1 "$1")
+  [[ $first == 'Summary: '* ]] || return 1
+  ((${#first} <= 168)) || return 1
+  second=$(sed -n 2p "$1")
+  [[ $second == 'Window: '* ]] || return 1
+}
+
+dream_dream_agent_config() {
+  local dirs=(
+    "$HOME/.omp/agent" "$HOME/.pi/agent" "$HOME/.gemini/config" "$HOME/.config/opencode"
+    "$HOME/.agents" "$HOME/.claude"
+  )
+  local reads=(
+    '*' "$HOME/.omp/agent/AGENTS.md" "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md"
+    "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills/*" "$HOME/.omp/agent/dreams/*"
+    "$HOME/.pi/agent/AGENTS.md" "$HOME/.pi/agent/settings.json" "$HOME/.pi/agent/models.json" "$HOME/.pi/agent/skills/*"
+    "$HOME/.gemini/config/*" "$HOME/.config/opencode/*" "$HOME/.agents/*"
+    "$HOME/.claude/CLAUDE.md" "$HOME/.claude/skills/*" "$HOME/.claude/agents/*" "$HOME/.claude/commands/*"
+  )
+  local rules='[{"action":"*","resource":"*","effect":"deny"}]' p
+  for p in "${reads[@]}"; do
+    rules=$(jq -c --arg r "$p" '. + [{action:"read", resource:$r, effect:"allow"}]' <<<"$rules")
+  done
+  rules=$(jq -c '. + [{action:"grep", resource:"*", effect:"allow"}, {action:"glob", resource:"*", effect:"allow"}]' <<<"$rules")
+  for p in "${dirs[@]}"; do
+    rules=$(jq -c --arg r "$p/*" '. + [{action:"external_directory", resource:$r, effect:"allow"}]' <<<"$rules")
+  done
+  jq -n --argjson rules "$rules" '{ "$schema": "https://opencode.ai/config.json", agents: { dream: { description: "Read-only nightly dream reviewer", mode: "primary", permissions: $rules } } }' >"$run/opencode.jsonc"
+}
+
+dream_session_agent() {
+  local agents
+  agents=$(dream_oc_api get /api/agent) || { printf '%s\n' "$session_agent"; return 0; }
+  if jq -e --arg a "$session_agent" '.data[]? | select(.name == $a)' <<<"$agents" >/dev/null; then
+    printf '%s\n' "$session_agent"
+  elif jq -e '.data[]? | select(.name == "build")' <<<"$agents" >/dev/null; then
+    printf 'build\n'
+  else
+    printf '%s\n' "$session_agent"
+  fi
+}
+
+dream_archive_same_title() {
+  local list
+  list=$(dream_oc_api get "/api/session?search=Dream%20$report_date&archived=false&limit=100") || return 0
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    dream_oc_api patch "/api/session/$id" --data '{"archived":true}' >/dev/null 2>&1 || true
+  done < <(jq -r --arg t "Dream $report_date" '.data[]? | select(.title == $t) | .id' <<<"$list")
+}
+
+dream_apply_blocks() {
+  local title target diff id valid
+  awk '
+    /^### [0-9]+\. / { if (title != "") printf "%s\037%s\037%s\n", title, target, diff; title = $0; target = ""; diff = ""; next }
+    /^Target: / { target = substr($0, 9); next }
+    /^(```|~~~)diff/ { indiff = 1; next }
+    indiff && /^(```|~~~)$/ { indiff = 0; next }
+    indiff { diff = diff $0 "\036" }
+    END { if (title != "") printf "%s\037%s\037%s\n", title, target, diff }
+  ' "$1" | while IFS=$'\x1f' read -r title target diff; do
+    title=${title#'### '}
+    target=$(printf '%s' "$target" | sed 's/[[:space:]]*$//')
+    diff=${diff//$'\x1e'/$'\n'}
+    valid=1
+    [[ $target =~ ^[A-Za-z0-9._/-]+$ ]] || valid=
+    [[ $target != /* && $target != *..* ]] || valid=
+    case $target in
+      AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml | pi-settings.json) ;;
+      *) valid= ;;
+    esac
+    [[ -n $diff ]] || valid=
+    printf '\n### %s\n\n' "$title"
+    if [[ -z $valid ]]; then
+      printf 'Target `%s` is not a valid agent-config path; apply this diff by hand:\n\n```diff\n%s```\n' "$target" "$diff"
+      continue
+    fi
+    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\ngit apply <<'"'"'PATCH'"'"'\n%s\nPATCH\ngit diff -- %s\ngit commit -am "dream %s: %s"\n```\n' \
+      "$diff" "$target" "$report_date" "$title"
+  done
+}
+
+dream_create_session() {
+  local text=$1 id ms agent body out
+  id="ses_dream$(date -u +%Y%m%dT%H%M%SZ)$$"
+  ms=$(($(date +%s) * 1000))
+  agent=$(dream_session_agent)
+  body=$(jq -n --arg id "$id" --arg msg "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$" \
+    --arg title "Dream $report_date" --arg agent "$agent" --arg dir "$session_dir" \
+    --argjson ms "$ms" --rawfile text "$text" '
+    { info: {id: $id, projectID: "", cost: 0,
+             tokens: {input: 0, output: 0, reasoning: 0, cache: {read: 0, write: 0}},
+             time: {created: $ms, updated: $ms}, title: $title, agent: $agent,
+             metadata: {underground: {dream: true}},
+             location: {directory: $dir}},
+      messages: [{id: $msg, type: "user", text: $text, time: {created: $ms}}],
+      location: {directory: $dir} }')
+  out=$(dream_oc_api post /api/experimental/session/import --data "$body") || return 1
+  jq -r '.data.id // empty' <<<"$out"
+}
 
 message="$(<"$code/dream-prompt.md")
 
@@ -385,11 +543,26 @@ message="$(<"$code/dream-prompt.md")
 - Date: $report_date
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new). Read all of it with the read tool, in ranges when it is long.
-- Agent config: $HOME/.omp/agent (AGENTS.md, skills/, config.yml), $HOME/.pi/agent (AGENTS.md, skills/, settings.json, models.json), $HOME/.gemini/config (plugins/, skills/), $HOME/.config/opencode (opencode.jsonc, cli.json, agents/, skills/) and $HOME/.claude (CLAUDE.md, skills/)"
+- Agent config: $HOME/.omp/agent (AGENTS.md, RULES.md, config.yml, skills/, dreams/), $HOME/.pi/agent (AGENTS.md, settings.json, models.json, skills/), $HOME/.gemini/config, $HOME/.config/opencode, $HOME/.agents and $HOME/.claude. Never edit them; proposals target the owner's agent-config repo.
+- Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
 
-omp_rc=0
-(cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob,retain,memory_edit --max-time 30m "$message") \
-  </dev/null >"$run/answer.md" 2>"$run/omp.err" || omp_rc=$?
+dream_config_state >"$run/config-before"
+dream_dream_agent_config
+review_rc=0
+if command -v opencode >/dev/null 2>&1; then
+  (cd "$run" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$message") \
+    </dev/null >"$run/opencode.jsonl" 2>"$run/opencode.err" || review_rc=$?
+  jq -rs '
+    ([ to_entries[] | select(.value.type == "step_start") | .key ] | last // -1) as $last
+    | [ to_entries[] | select(.key > $last and .value.type == "text") | .value.part.text ] | join("")
+  ' "$run/opencode.jsonl" >"$run/answer.md" 2>/dev/null || : >"$run/answer.md"
+  printf '\n' >>"$run/answer.md"
+  review_err=$run/opencode.err
+else
+  (cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob --max-time 30m "$message") \
+    </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
+  review_err=$run/omp.err
+fi
 report=$dreams/$report_date.md
 if [[ -e $report ]]; then
   base=$dreams/$report_date-$(date +%H%M)
@@ -401,18 +574,45 @@ if [[ -e $report ]]; then
   done
 fi
 cp "$run/answer.md" "$report"
+dream_readonly_check
 
 failure=
-if ((omp_rc != 0)); then
-  failure="omp exited $omp_rc; read $run/omp.err"
-elif ! grep -q '^Summary:' "$report"; then
-  failure="the answer has no Summary: line; read $run/omp.err"
+if ((review_rc != 0)); then
+  failure="opencode exited $review_rc; read $review_err"
+elif ! dream_report_ok "$report"; then
+  failure="the answer does not start with a Summary: line and a Window: line; read $review_err"
 fi
 if [[ -n $failure ]]; then
   printf '\nFailure: %s\n' "$failure" >>"$report"
   die "$failure; the window stays at $start"
 fi
 
+{
+  cat "$report"
+  printf '\nDurable report: %s\n' "$report"
+  printf '\n## Apply proposals\n\nRun these in the owner'"'"'s kutluk@ shell. Each block applies one proposal to the agent-config repo and commits it; ug-sync delivers it within 5 minutes.\n'
+  dream_apply_blocks "$report"
+  printf '\n## Host health\n\n'
+  dream_host_health
+} >"$run/session.md"
+
+session_id=
+if command -v opencode >/dev/null 2>&1; then
+  dream_archive_same_title
+  session_id=$(dream_create_session "$run/session.md") || {
+    printf '\nFailure: opencode could not create the visible dream session\n' >>"$report"
+    die "opencode could not create the visible dream session; the window stays at $start"
+  }
+  printf '%s\n' "$session_id" >"$run/session-id"
+else
+  printf 'no visible session: opencode is missing\n' >"$run/session-skipped"
+  say "warning: opencode is missing, so the visible dream session was skipped"
+fi
+
 printf '%s\n' "$end" >"$state_file.tmp"
 mv -f "$state_file.tmp" "$state_file"
-say "ok: $report, window $start to $end"
+if [[ -n $session_id ]]; then
+  say "ok: $report, session $session_id, window $start to $end"
+else
+  say "ok: $report, no opencode session, window $start to $end"
+fi

@@ -43,7 +43,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Start an agent session](./session-start.md) covers `omp`, `pi` and `agy` in a herdr-core terminal: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup.
 - [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every 5 minutes), including the pi formatter for `.pi/agent` targets and the agy plugin formatter.
 - [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents, retries, check failure, and the `backup/last` and `root/status/backup-last` records.
-- [Nightly dream](./dream.md) covers `agent-dream`: skip, success report from omp, pi, agy, Claude Code and OpenCode sessions, failures, and the lock.
+- [Nightly dream](./dream.md) covers `agent-dream`: skip, the read-only OpenCode review, the visible dated session, sources from omp, pi, agy, Claude Code and OpenCode, failures, host health, and the lock.
 - [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp, pi and agy settings, agent-config files and skills.
 
 ## Not drivable in the stand-in
