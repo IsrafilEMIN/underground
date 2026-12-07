@@ -21,7 +21,15 @@ ac_setup() {
 ac_check_tree() {
   local code=$1
   cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
-  cp "$UG_REPO_ROOT/host/facts" "$code/facts" || fail 'cannot copy the facts'
+  cp "$UG_REPO_ROOT/host/agent/agent-dream-automation" "$code/agent-dream-automation" || fail 'cannot copy the dream automation check'
+  chmod +x "$code/agent-dream-automation"
+  sed "s|^agent_user=.*|agent_user=$(id -un)|" "$UG_REPO_ROOT/host/facts" >"$code/facts" || fail 'cannot copy the facts'
+  cat >"$code/bin/opencode" <<'STUB'
+#!/bin/bash
+[[ $1 == api && $2 == get && $3 == /api/experimental/automation ]] || exit 2
+printf '{"data":[]}\n'
+STUB
+  chmod +x "$code/bin/opencode"
 }
 
 ac_stub() {
@@ -144,12 +152,14 @@ t_8_6() {
   mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$UG_TMPDIR/code/bin/agent-check" || fail 'cannot copy agent-check'
   ac_check_tree "$UG_TMPDIR/code"
-  printf '%s\n' 'file .omp/agent/marker: the default file is read' >"$UG_TMPDIR/code/bin/requirements" ||
+  printf '%s\n' 'file .omp/agent/bin-marker: the bin file must not be read' >"$UG_TMPDIR/code/bin/requirements" ||
+    fail 'cannot write the ignored requirements'
+  printf '%s\n' 'file .omp/agent/marker: the default file is read' >"$UG_TMPDIR/code/requirements" ||
     fail 'cannot write the default requirements'
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check ac_run
   assert_eq 0 "$ac_rc" "agent-check without an argument exits 0 ($ac_err)"
   assert_eq '~/.omp/agent/marker is missing; underground needs it: the default file is read. add it to your agent-config' \
-    "$ac_out" 'agent-check reads the requirements next to itself by default'
+    "$ac_out" 'agent-check reads the requirements next to its parent directory by default'
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check ac_run a b
   assert_eq 64 "$ac_rc" 'agent-check with two arguments is a usage error'
   ac_run "$UG_TMPDIR/none"
@@ -164,26 +174,40 @@ t_8_7() {
   assert_eq 0 "$ac_rc" "agent-check exits 0 on host/requirements ($ac_err)"
   [[ $ac_out != *'cannot read this line'* ]] || fail "host/requirements has a line that agent-check cannot read: $ac_out"
   [[ $ac_out != *autolearn* ]] || fail "host/requirements must not require autolearn, which lets the agent write unreviewed skills: $ac_out"
-  for want in memory.backend=mnemopi mnemopi.scoping=global mnemopi.autoRetain=false mnemopi.noEmbeddings=true; do
-    assert_contains "${want%%=*} is not a setting of this omp; underground needs ${want#*=}:" "$ac_out" \
-      "host/requirements needs $want"
-  done
-  assert_contains 'the dream-review skill is missing; underground needs it:' "$ac_out" 'host/requirements needs the dream-review skill'
+  [[ $ac_out != *dream-review* ]] || fail "host/requirements must not require the deleted dream-review skill: $ac_out"
   assert_contains '~/.omp/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .omp/agent/extensions/underground-guard.ts'
   assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
     'host/requirements needs pi setting enableSkillCommands=true'
-  assert_contains 'the pi dream-review skill is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the pi dream-review skill'
   assert_contains '~/.pi/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .pi/agent/extensions/underground-guard.ts'
   assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .pi/agent/models.json'
+  assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .claude/settings.json'
+  assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .config/opencode/opencode.jsonc'
+  assert_contains '~/.omp/agent/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .omp/agent/WATCHDOG.md'
+  assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .agents/arkan/skills'
   assert_contains 'agy is not signed in; underground needs it:' "$ac_out" 'host/requirements needs agy auth'
   ac_agy 'printf "[]\n"'
   ac_run --harness agy "$UG_REPO_ROOT/host/requirements"
   assert_contains 'the agy underground plugin is missing; underground needs it:' "$ac_out" 'host/requirements needs agy plugin underground'
   assert_contains 'the agy agent-config plugin is missing; underground needs it:' "$ac_out" 'host/requirements needs agy plugin agent-config'
+  ac_run --harness claude "$UG_REPO_ROOT/host/requirements"
+  assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
+    '--harness claude reads the claude file lines'
+  [[ $ac_out != *opencode* && $ac_out != *extensions* ]] || fail "--harness claude leaked other harness checks: $ac_out"
+  ac_run --harness opencode "$UG_REPO_ROOT/host/requirements"
+  assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
+    '--harness opencode reads the opencode file lines'
+  assert_contains '~/.omp/agent/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
+    '--harness opencode checks the instruction file'
+  assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
+    '--harness opencode checks the skills directory'
+  [[ $ac_out != *claude* && $ac_out != *extensions* ]] || fail "--harness opencode leaked other harness checks: $ac_out"
 }
 
 t_8_8() {
@@ -403,6 +427,100 @@ t_8_16() {
   assert_eq 64 "$ac_rc" 'an unknown --harness exits 64'
 }
 
+t_8_20() {
+  ac_setup
+  ac_requirements \
+    'claude setting enabledPlugins.arkan@arkan=true: the arkan plugin carries the skills' \
+    'claude file .claude/settings.json: underground places the Claude settings' \
+    'claude skill wt-playbook: the ship flow follows it' \
+    'setting memory.backend=mnemopi: omp only'
+  mkdir -p "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot make the claude skills dir'
+  : >"$AC_HOME/.claude/skills/wt-playbook/SKILL.md"
+  printf '{"enabledPlugins":{"arkan@arkan":true}}\n' >"$AC_HOME/.claude/settings.json"
+
+  ac_run --harness claude "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness claude exits 0 when the claude requirements are met ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check --harness claude accepts claude settings, files and skills and skips omp'
+  [[ ! -s $AC_CALLS ]] || fail "--harness claude must not call omp: $(cat "$AC_CALLS")"
+
+  printf '{"enabledPlugins":{"arkan@arkan":false}}\n' >"$AC_HOME/.claude/settings.json"
+  rm -rf "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot remove the claude skill'
+  ac_run --harness claude "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness claude exits 0 with unmet claude requirements ($ac_err)"
+  assert_eq 'claude setting enabledPlugins.arkan@arkan is false; underground needs true: the arkan plugin carries the skills. set it in your agent-config settings.json
+the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/' "$ac_out" \
+    'agent-check reports a wrong claude setting and a missing claude skill'
+
+  printf 'not json\n' >"$AC_HOME/.claude/settings.json"
+  ac_run --harness claude "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness claude exits 0 with corrupt claude settings ($ac_err)"
+  assert_eq 'agent-check cannot read the claude settings (~/.claude/settings.json is not valid json), so 1 claude settings that underground needs are not checked
+the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/' "$ac_out" \
+    'agent-check warns once when the claude settings are not valid json'
+
+  rm -f "$AC_HOME/.claude/settings.json"
+  mkdir -p "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot restore the claude skill'
+  : >"$AC_HOME/.claude/skills/wt-playbook/SKILL.md"
+  ac_run --harness claude "$AC_REQ"
+  assert_eq '~/.claude/settings.json is missing; underground needs it: underground places the Claude settings. add it to your agent-config
+claude setting enabledPlugins.arkan@arkan is unset; underground needs true: the arkan plugin carries the skills. set it in your agent-config settings.json' "$ac_out" \
+    'agent-check warns about a missing claude settings file and its unset setting'
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 with claude requirements ($ac_err)"
+  [[ $ac_out != *claude* ]] || fail "--harness omp leaked claude checks: $ac_out"
+}
+
+t_8_21() {
+  ac_setup
+  ac_requirements \
+    'opencode file .config/opencode/opencode.jsonc: underground places the OpenCode config' \
+    'opencode file .omp/agent/WATCHDOG.md: OpenCode loads it as an instruction file' \
+    'opencode file .agents/arkan/skills: OpenCode loads the skills in this directory' \
+    'opencode setting model=opencode/one: the main agent uses the pinned model' \
+    'opencode skill wt-playbook: the ship flow follows it' \
+    'claude file .claude/settings.json: claude only'
+  mkdir -p "$AC_HOME/.config/opencode" "$AC_HOME/.omp/agent" "$AC_HOME/.agents/arkan/skills/wt-playbook" ||
+    fail 'cannot make the opencode fixture dirs'
+  printf '{"model":"opencode/one","skills":["~/.agents/arkan/skills"]}\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
+  : >"$AC_HOME/.omp/agent/WATCHDOG.md"
+  : >"$AC_HOME/.agents/arkan/skills/wt-playbook/SKILL.md"
+
+  ac_run --harness opencode "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness opencode exits 0 when the opencode requirements are met ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check --harness opencode accepts the config, instruction, skills dir, setting and configured skill'
+
+  mkdir -p "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot make the claude compatibility skills dir'
+  : >"$AC_HOME/.claude/skills/wt-playbook/SKILL.md"
+  mv "$AC_HOME/.agents/arkan/skills/wt-playbook" "$UG_TMPDIR/skill.away" || fail 'cannot move the opencode skill'
+  ac_run --harness opencode "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check finds an opencode skill in the claude compatibility dir'
+
+  mv "$AC_HOME/.claude/skills/wt-playbook" "$UG_TMPDIR/claude-skill.away" || fail 'cannot move the claude skill'
+  printf '{"model":"other"}\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
+  ac_run --harness opencode "$AC_REQ"
+  assert_eq 'opencode setting model is other; underground needs opencode/one: the main agent uses the pinned model. set it in your agent-config harnesses/opencode/opencode.jsonc
+the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/ or the opencode.jsonc skills list' "$ac_out" \
+    'agent-check reports a wrong opencode setting and a missing skill'
+
+  printf 'not json\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
+  ac_run --harness opencode "$AC_REQ"
+  assert_eq 'agent-check cannot read the opencode settings (~/.config/opencode/opencode.jsonc is not valid json), so 1 opencode settings that underground needs are not checked
+the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/ or the opencode.jsonc skills list' "$ac_out" \
+    'agent-check warns once when the opencode config is not valid json'
+
+  rm -f "$AC_HOME/.config/opencode/opencode.jsonc"
+  ac_run --harness opencode "$AC_REQ"
+  assert_eq '~/.config/opencode/opencode.jsonc is missing; underground needs it: underground places the OpenCode config. add it to your agent-config
+opencode setting model is unset; underground needs opencode/one: the main agent uses the pinned model. set it in your agent-config harnesses/opencode/opencode.jsonc
+the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/ or the opencode.jsonc skills list' "$ac_out" \
+    'agent-check warns about a missing opencode config and its unset setting'
+
+  ac_run --harness claude "$AC_REQ"
+  assert_eq '~/.claude/settings.json is missing; underground needs it: claude only. add it to your agent-config' "$ac_out" \
+    'agent-check --harness claude reads only the claude line'
+}
+
 t_8_17() {
   ac_setup
   local code=$UG_TMPDIR/code rogue=$UG_TMPDIR/rogue
@@ -448,4 +566,92 @@ t_8_17() {
   ac_out=$(cat "$UG_TMPDIR/out")
   assert_eq 0 "$ac_rc" 'agent-check --harness omp exits 0'
   assert_eq '' "$ac_out" 'agy pin check does not run under --harness omp'
+}
+
+t_8_18() {
+  ac_setup
+  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json tz cmd
+  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  : >"$AC_REQ"
+  sed -i '' 's/^dream=launchd$/dream=opencode/' "$code/facts"
+  printf '{"data":[]}\n' >"$store"
+  cat >"$code/bin/opencode" <<EOF
+#!/bin/bash
+[[ \$1 == api && \$2 == get ]] || exit 2
+case \$3 in
+  /api/experimental/automation) cat '$store' ;;
+  /api/session/*) [[ -f '$code/session-present' ]] || exit 1; printf '{"data":{"id":"ses_underground_dream","location":{"directory":"/Users/ugagent"},"time":{"archived":1}}}\n' ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$code/bin/opencode"
+  : >"$code/session-present"
+  tz=$(readlink /etc/localtime 2>/dev/null) || tz=
+  case $tz in
+    */zoneinfo/*) tz=${tz##*/zoneinfo/} ;;
+    *) tz= ;;
+  esac
+  cmd="/bin/bash $code/agent-dream >>/Library/Underground/logs/agent-dream.log 2>&1"
+
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without the automation ($ac_err)"
+  assert_eq 'the nightly dream automation is missing; run host/bin/ug-agent-setup' "$ac_out" \
+    'agent-check warns when the opencode dream automation is missing'
+
+  /usr/bin/jq -n --arg directory /Users/ugagent --arg command "$cmd" --arg tz "$tz" '
+    {data: [{id: "aut_check", name: "underground nightly dream", directory: $directory,
+      sessionID: "ses_underground_dream",
+      trigger: ({type: "cron", cron: "0 4 * * *"} + (if $tz == "" then {} else {tz: $tz} end)),
+      action: {type: "shell", command: $command}, status: "active"}]}' >"$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a matching automation ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check prints nothing when the dream automation matches'
+
+  /usr/bin/jq '.data[0].trigger.cron = "0 3 * * *"' "$store" >"$store.new" && mv "$store.new" "$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a different automation ($ac_err)"
+  assert_contains 'the nightly dream automation differs (name underground nightly dream, cron 0 3 * * *, ' "$ac_out" \
+    'agent-check warns when the dream automation differs'
+
+  /usr/bin/jq '.data += [.data[0] + {id: "aut_two"}]' "$store" >"$store.new" && mv "$store.new" "$store"
+  ac_run "$AC_REQ"
+  assert_eq 'there are 2 nightly dream automations; run host/bin/ug-agent-setup' "$ac_out" \
+    'agent-check warns when the dream automation is duplicated'
+
+  /usr/bin/jq '.data = [.data[0]]' "$store" >"$store.new" && mv "$store.new" "$store"
+  mv "$code/session-present" "$code/session-present.away"
+  ac_run "$AC_REQ"
+  assert_eq 'the nightly dream session is missing; run host/bin/ug-agent-setup' "$ac_out" \
+    'agent-check warns when the dedicated session is missing'
+  mv "$code/session-present.away" "$code/session-present"
+}
+
+t_8_19() {
+  ac_setup
+  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json
+  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  : >"$AC_REQ"
+  printf '{"data":[]}\n' >"$store"
+  cat >"$code/bin/opencode" <<EOF
+#!/bin/bash
+[[ \$1 == api && \$2 == get && \$3 == /api/experimental/automation ]] || exit 2
+cat '$store'
+EOF
+  chmod +x "$code/bin/opencode"
+
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without an opencode trigger in launchd mode ($ac_err)"
+  assert_eq '' "$ac_out" 'launchd mode prints nothing when no opencode automation exists'
+
+  /usr/bin/jq -n '{data: [{id: "aut_old", name: "old dream name", projectID: "p", directory: "/Users/ugagent",
+    sessionID: "ses_underground_dream", trigger: {type: "cron", cron: "0 4 * * *"},
+    action: {type: "shell", command: "/bin/true"}, status: "active"}]}' >"$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover in the dream session ($ac_err)"
+  assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation in the dedicated session'
+
+  /usr/bin/jq '.data[0].sessionID = "ses_other" | .data[0].name = "underground nightly dream"' "$store" >"$store.new" && mv "$store.new" "$store"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover under the reserved name ($ac_err)"
+  assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation under the reserved name'
 }

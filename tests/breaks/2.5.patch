@@ -1,8 +1,8 @@
 diff --git a/host/agent/agent-unpack b/host/agent/agent-unpack
-index 25d8ce3..68db255 100755
+index 20a4bb4..12a94a2 100755
 --- a/host/agent/agent-unpack
 +++ b/host/agent/agent-unpack
-@@ -40,7 +40,6 @@ for p in "$tmp"/*; do
+@@ -108,7 +108,6 @@ for p in "$tmp"/*; do
    new+=("$name")
  done
  shopt -u nullglob dotglob

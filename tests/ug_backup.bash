@@ -48,8 +48,7 @@ case "\$*" in
 esac
 EOF
   printf '#!/bin/sh\nexit 0\n' >"$UB_STUBS/ssh"
-  printf '#!/bin/sh\nexit 1\n' >"$UB_STUBS/sudo"
-  chmod +x "$UB_RESTIC" "$UB_STUBS/date" "$UB_STUBS/ssh" "$UB_STUBS/sudo" "$UB_ROOT/code/bin/agent-home-tar"
+  chmod +x "$UB_RESTIC" "$UB_STUBS/date" "$UB_STUBS/ssh" "$UB_ROOT/code/bin/agent-home-tar"
   printf '001\n' >"$UB_STATE/day"
 }
 
@@ -81,10 +80,27 @@ ub_check_call() {
   done <"$UB_STATE/restic.calls"
 }
 
+ub_forget_call() {
+  local line
+  while IFS= read -r line; do
+    [[ $line == forget* ]] && printf '%s' "$line"
+  done <"$UB_STATE/restic.calls"
+}
+
+ub_backup_call() {
+  local line
+  while IFS= read -r line; do
+    [[ $line == backup* ]] && printf '%s' "$line"
+  done <"$UB_STATE/restic.calls"
+}
+
 t_4_1() {
   ub_fixture
   ub_run
   assert_eq 0 "$ub_rc" "a run whose backup and check pass exits 0 ($ub_err)"
+  assert_eq 'cat unlock backup check forget' "$(ub_subcommands)" 'a passing run checks the snapshot and then applies retention'
+  assert_contains "backup --quiet --tag ug-agent --host $(/bin/hostname) --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u ugagent $UB_ROOT/code/bin/agent-home-tar" "$(ub_backup_call)" 'the backup reads the agent home through sudo'
+  assert_eq "forget --tag ug-agent --host $(/bin/hostname) --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune" "$(ub_forget_call)" 'retention is scoped to this host and the ug-agent tag'
   assert_eq "$UB_NEW_LAST" "$ub_last" 'backup/last holds the time of the passing run'
 }
 
@@ -119,7 +135,7 @@ t_4_4() {
   ub_restic_fails cat 10
   ub_run
   assert_eq 0 "$ub_rc" "a run on a repo that does not exist yet exits 0 ($ub_err)"
-  assert_eq 'cat init unlock backup check' "$(ub_subcommands)" 'cat config exit 10 runs init once, before the backup'
+  assert_eq 'cat init unlock backup check forget' "$(ub_subcommands)" 'cat config exit 10 runs init once, before the backup'
   assert_contains 'made the repo sftp:ug@backup.local:/srv/ug' "$ub_err" 'the log says the repo was made'
 }
 
@@ -149,4 +165,34 @@ t_4_6() {
   assert_eq 1 "$ub_rc" 'a passing run that cannot write status/backup-last exits 1'
   assert_contains "cannot record the run in $UB_ROOT/status/backup-last" "$ub_err" 'the log names the status file it cannot write'
   assert_eq "$UB_NEW_LAST" "$ub_last" 'backup/last is still recorded'
+}
+
+t_4_7() {
+  ub_fixture
+  ub_restic_fails forget 1
+  ub_run
+  assert_eq 0 "$ub_rc" "a run whose retention fails still exits 0 ($ub_err)"
+  assert_eq 'cat unlock backup check forget' "$(ub_subcommands)" 'the failing forget runs after the passing check'
+  assert_contains "forgetting old snapshots in sftp:ug@backup.local:/srv/ug failed (restic exit 1): ; going on" "$ub_err" 'the log says retention failed and the run went on'
+  assert_eq "$UB_NEW_LAST" "$ub_last" 'backup/last still records the good backup'
+  ub_restic_fails forget 0
+  ub_run
+  assert_eq 0 "$ub_rc" "the same fixture with a passing forget exits 0 ($ub_err)"
+  assert_eq 'cat unlock backup check forget' "$(ub_subcommands)" 'a passing retention run makes the same calls'
+}
+
+t_4_8() {
+  ug_mktemp_dir
+  local plist=$UG_TMPDIR/com.underground.backup.plist out
+  out=$(render "$UG_REPO_ROOT/host/launchd/com.underground.backup.plist" "$plist" DATA=/Library/Underground) ||
+    fail "the backup plist does not render: $out"
+  plutil -lint -s "$plist" || fail 'the rendered backup plist is not a valid plist'
+  get() { plutil -extract "$1" raw -o - "$plist"; }
+  assert_eq com.underground.backup "$(get Label)" 'the backup plist keeps its label'
+  assert_eq /bin/bash "$(get ProgramArguments.0)" 'launchd runs the backup with bash'
+  assert_eq /Library/Underground/services/host/bin/ug-backup "$(get ProgramArguments.1)" 'launchd runs the installed backup script'
+  assert_eq 20 "$(get StartCalendarInterval.Hour)" 'the backup runs at 20:00'
+  assert_eq 0 "$(get StartCalendarInterval.Minute)" 'the backup runs at 20:00'
+  assert_eq /Library/Underground/backup/backup.log "$(get StandardOutPath)" 'the backup log path is the owner backup dir'
+  assert_eq /Library/Underground/backup/backup.log "$(get StandardErrorPath)" 'errors go to the same backup log'
 }

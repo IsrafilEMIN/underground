@@ -47,7 +47,7 @@ restic_pin=$(ug_pin_checked "$src/VERSIONS" restic '^[0-9A-Za-z.+-]+$' ug-setup)
 restic_bz2_sha=$(ug_pin_checked "$src/VERSIONS" restic_bz2_sha256 '^[0-9a-f]{64}$' ug-setup)
 restic_release=$(ug_pin_checked "$src/VERSIONS" restic_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-setup)
 
-[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || ug_die ug-setup "the omp pin names omp-darwin-arm64; this mac is $(uname -s) $(uname -m)"
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || ug_die ug-setup "the pins name darwin-arm64 binaries; this mac is $(uname -s) $(uname -m)"
 for f in omp; do
   [[ ! -e $bin_dir/$f || -L $bin_dir/$f ]] || ug_die ug-setup "$bin_dir/$f is a file, not setup's link; move it away, then run setup again"
 done
@@ -170,7 +170,7 @@ setup_sources() {
       read -r -p "  ? config repo to sync into the agent (empty for none): " path || path=''
       path=$(ug_expand_home "$path" "$HOME")
       if [[ -n $path ]]; then
-        read -r -p "  ? target in the agent home (.omp/agent or .pi/agent): " target || target=''
+        read -r -p "  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude): " target || target=''
         [[ -n $target ]] || target=.omp/agent
         printf '%s %s\n' "$path" "$target" >"$data/sources"
         ug_say changed sources "wrote $data/sources ($path $target)"
@@ -192,7 +192,7 @@ setup_sources() {
     check_source "$path"
   done <<<"$pairs"
   [[ -s $data/sources ]] ||
-    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example ~/Developer/Projects/agent-config .omp/agent and ~/Developer/Projects/agent-config .pi/agent; until then, nothing updates the agent's config")
+    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example ~/Developer/Projects/agent-config .omp/agent; .pi/agent, .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
 }
 
 put() {

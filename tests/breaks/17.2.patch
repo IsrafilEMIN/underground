@@ -1,0 +1,13 @@
+diff --git a/host/agent/com.underground.agent-pf.plist b/host/agent/com.underground.agent-pf.plist
+index 1957d55..7ca50d2 100644
+--- a/host/agent/com.underground.agent-pf.plist
++++ b/host/agent/com.underground.agent-pf.plist
+@@ -9,7 +9,7 @@
+     <string>@ROOT@/code/pf-load</string>
+   </array>
+   <key>StartInterval</key>
+-  <integer>30</integer>
++  <integer>31</integer>
+   <key>RunAtLoad</key>
+   <true/>
+   <key>StandardOutPath</key>

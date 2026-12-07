@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -766,7 +766,7 @@
+       continue
+     fi
+     b64=$(printf '%s' "$diff" | base64 | tr -d '\n')
+-    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\nstatus=$(git status --porcelain -uall -- '"'"'%s'"'"')\n[ "$status" = '"'"' M %s'"'"' ] || [ "$status" = '"'"'?? %s'"'"' ] || { echo '"'"'unexpected working tree changes'"'"' >&2; exit 1; }\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
++    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\nstatus=$(git status --porcelain .) # %s\n[ "$status" = '"'"' M %s'"'"' ] || [ "$status" = '"'"'?? %s'"'"' ] || { echo '"'"'unexpected working tree changes'"'"' >&2; exit 1; }\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
+       "$target" "$b64" "$target" "$target" "$target" "$target" "$report_date" "$num" "$target"
+   done
+ }

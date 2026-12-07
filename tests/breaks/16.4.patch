@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-dream-automation b/host/agent/agent-dream-automation
+--- a/host/agent/agent-dream-automation
++++ b/host/agent/agent-dream-automation
+@@ -84,7 +84,7 @@
+ matches=
+ select_matches() {
+   matches=$(/usr/bin/jq -c --arg session "$session" --arg name "$name" \
+-    '[.data[] | select(.sessionID == $session or .name == $name)]' <<<"$automations") || {
++    '[.data[] | select(.name == $name)]' <<<"$automations") || {
+     api_error='opencode printed automations that are not json'
+     return 1
+   }

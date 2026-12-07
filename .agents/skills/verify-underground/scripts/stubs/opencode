@@ -1,0 +1,153 @@
+# opencode: `run` prints the review answer as JSONL events; `api` reads sessions and
+# writes automations in $base/fixtures; `serve` prints one local URL and password
+# (faults: opencode, opencode-session, opencode-move, opencode-create).
+
+log_note "HOME=$HOME"
+log_note "STRATA_API_KEY=${STRATA_API_KEY:+set}"
+if [[ ${1:-} == --version ]]; then
+  printf 'opencode v%s\n' "$(sed -n 's/^opencode=//p' "$base/src/VERSIONS")"
+  exit 0
+fi
+if [[ ${1:-} == --standalone ]]; then
+  shift
+fi
+if [[ ${1:-} == --server ]]; then
+  shift 2
+fi
+if [[ ${1:-} == serve ]]; then
+  printf 'server listening on http://127.0.0.1:1\nserver password stub\n'
+  exit 0
+fi
+fault opencode
+if [[ ${1:-} == run ]]; then
+  log_note "cwd=$PWD"
+  if [[ -f $base/fixtures/opencode-answer.md ]]; then
+    /usr/bin/jq -nc --rawfile t "$base/fixtures/opencode-answer.md" '{type: "step_start", sessionID: "ses_review_stub"},
+      {type: "text", sessionID: "ses_review_stub", part: {type: "text", text: $t}},
+      {type: "step_finish", sessionID: "ses_review_stub"}'
+  fi
+  exit 0
+fi
+fault opencode
+if [[ ${1:-} != api ]]; then
+  log_note "accepted: $*"
+  exit 0
+fi
+shift
+method=${1:-}
+path=${2:-}
+shift 2 || true
+store=$base/fixtures/automations.json
+session=$base/fixtures/session.json
+[[ -f $store ]] || printf '{"data":[]}\n' >"$store"
+now=$(date +%s)
+case "$method $path" in
+  'get /api/session?limit=1')
+    printf '{"data":[],"cursor":{"next":null}}\n'
+    ;;
+  'get /api/info')
+    printf '{"version":"stub"}\n'
+    ;;
+  'get /api/session?limit=100'*)
+    cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n'
+    ;;
+  'get /api/session?limit=10000')
+    cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[]}\n'
+    ;;
+  'get /api/agent')
+    printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n'
+    ;;
+  'get /api/session?search='*)
+    printf '{"data":[]}\n'
+    ;;
+  'get /api/experimental/session/'*'/export')
+    id=${path#/api/experimental/session/}
+    id=${id%/export}
+    cat "$base/fixtures/opencode/$id.json" 2>/dev/null || exit 1
+    ;;
+  'post /api/experimental/session/import')
+    prev=
+    for a in "$@"; do
+      [[ $prev == --data ]] && printf '%s' "$a" >"$base/calls/opencode-import.json"
+      prev=$a
+    done
+    printf '{"data":{"id":"ses_dream_stub"}}\n'
+    ;;
+  'get /api/experimental/automation')
+    cat "$store"
+    ;;
+  'post /api/experimental/automation')
+    fault opencode-create
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [[ -n $data ]] || { log_note 'refused: post without --data'; exit 1; }
+    id="aut_ugv_$RANDOM$RANDOM"
+    dir=
+    [[ ! -f $session ]] || dir=$(/usr/bin/jq -r '.data.location.directory // ""' "$session")
+    /usr/bin/jq --argjson entry "$data" --arg id "$id" --arg dir "$dir" --argjson now "$now" \
+      '.data += [$entry + {id: $id, projectID: "ugv", directory: $dir, tz: ($entry.trigger.tz // "UTC"), status: "active", runCount: 0, time: {created: $now, updated: $now}}]' \
+      "$store" >"$store.new" && mv "$store.new" "$store"
+    printf '{"data":{"id":"%s"}}\n' "$id"
+    ;;
+  'get /api/session/'*)
+    fault opencode-session
+    [[ -f $session ]] || exit 1
+    cat "$session"
+    ;;
+  'post /api/session')
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    /usr/bin/jq -n --argjson data "$data" --argjson now "$now" \
+      '{data: ($data + {time: {created: $now, updated: $now}})}' >"$session"
+    ;;
+  'post /api/session/'*'/move')
+    fault opencode-move
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    /usr/bin/jq --argjson data "$data" --argjson now "$now" \
+      '.data.location.directory = $data.directory | .data.time.updated = $now' "$session" >"$session.new" &&
+      mv "$session.new" "$session"
+    ;;
+  'patch /api/session/'*)
+    data=
+    while (($#)); do
+      case $1 in
+        --data) data=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    /usr/bin/jq --argjson data "$data" --argjson now "$now" \
+      'if $data.archived then .data.time.archived = $now else del(.data.time.archived) end | .data.time.updated = $now' \
+      "$session" >"$session.new" && mv "$session.new" "$session"
+    ;;
+  'delete /api/experimental/automation/'*)
+    id=${path##*/}
+    /usr/bin/jq --arg id "$id" '.data |= map(select(.id != $id))' "$store" >"$store.new" &&
+      mv "$store.new" "$store"
+    ;;
+  'post /api/experimental/automation/'*'/resume')
+    id=${path#/api/experimental/automation/}
+    id=${id%/resume}
+    /usr/bin/jq --arg id "$id" '.data |= map(if .id == $id then .status = "active" else . end)' "$store" >"$store.new" &&
+      mv "$store.new" "$store"
+    ;;
+  *)
+    log_note "refused: $method $path"
+    exit 1
+    ;;
+esac

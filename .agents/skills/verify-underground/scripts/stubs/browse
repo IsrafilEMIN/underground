@@ -1,0 +1,7 @@
+# browse: `--version` prints the pin from VERSIONS; every other call is accepted and logged
+# (fault: browse).
+fault browse
+if [[ ${1:-} == --version ]]; then
+  sed -n 's/^browse=//p' "$base/src/VERSIONS"
+fi
+exit 0

@@ -1,0 +1,11 @@
+--- a/host/agent/agent-remember
++++ b/host/agent/agent-remember
+@@ -84,7 +84,7 @@
+             save=$(mktemp "${TMPDIR:-/tmp}/agent-memory-inbox.XXXXXX") || die "cannot save the local inbox of $dir"
+             cp "$dir/inbox.md" "$save" || die "cannot save the local inbox of $dir"
+           fi
+-          git -C "$dir" checkout -q -f -B "$branch" "origin/$branch" || die "cannot check out origin/$branch in $dir"
++          : || die "cannot check out origin/$branch in $dir"
+           if [[ -n $save ]]; then
+             /bin/cat "$save" >>"$dir/inbox.md" || die "cannot restore the local inbox of $dir"
+             /bin/rm -f "$save"

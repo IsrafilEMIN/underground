@@ -1,0 +1,229 @@
+#!/bin/bash
+set -euo pipefail
+
+prog=${0##*/}
+self=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)
+
+die() {
+  printf '%s: %s\n' "$prog" "$*" >&2
+  exit 1
+}
+
+usage() {
+  printf 'usage: %s <text> | %s --setup [REMOTE]\n' "$prog" "$prog" >&2
+  exit 64
+}
+
+memory_dir=${UG_MEMORY_DIR:-$HOME/agent-memory}
+[[ $memory_dir == / ]] || memory_dir=${memory_dir%/}
+[[ $memory_dir == /* ]] || die "UG_MEMORY_DIR must be an absolute path"
+
+read_remote() {
+  local facts=$self/../facts remote=
+  if [[ -r $facts ]]; then
+    remote=$(awk '/^memory_remote=/{ sub(/^memory_remote=/, ""); print; exit }' "$facts") || remote=
+  fi
+  printf '%s\n' "$remote"
+}
+
+write_missing() {
+  local path=$1
+  if [[ -e $path || -L $path ]]; then return 0; fi
+  cat >"$path" || die "cannot write $path"
+}
+
+setup_memory() {
+  local remote=${1:-} dir=$memory_dir branch= added=0 cloned=0 save= local_branch=
+  if [[ -n $remote ]]; then
+    export GIT_TERMINAL_PROMPT=0
+    if [[ -x $self/gh-app-token && -z ${GIT_CONFIG_COUNT:-} ]]; then
+      export GIT_CONFIG_COUNT=2
+      export GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0=
+      export GIT_CONFIG_KEY_1=credential.https://github.com.helper
+      export GIT_CONFIG_VALUE_1="!f() { t=$self/gh-app-token || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
+    fi
+  fi
+
+  if [[ -L $dir ]]; then die "refused $dir: it is a symlink"
+  elif [[ -e $dir && ! -d $dir ]]; then die "refused $dir: it is not a folder"
+  fi
+
+  if [[ ! -e $dir ]]; then
+    if [[ -n $remote ]]; then
+      git clone --quiet -- "$remote" "$dir" || die "cannot clone into $dir; check the configured remote and the GitHub App access"
+      cloned=1
+    else
+      mkdir -m 700 -- "$dir" || die "cannot make $dir"
+    fi
+  fi
+  chmod 700 "$dir" || die "cannot make $dir mode 700"
+
+  if ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$dir" init -q || die "cannot make $dir a git repo"
+    git -C "$dir" symbolic-ref HEAD refs/heads/main || die "cannot make main the branch of $dir"
+  fi
+  if [[ -n $remote ]] && ! git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    git -C "$dir" remote add origin "$remote" || die "cannot add origin to $dir"
+    added=1
+  fi
+
+  if (( ! cloned )) && git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    if :; then
+      git -C "$dir" fetch --quiet origin || die "cannot fetch origin into $dir; check the configured remote and the GitHub App access"
+      if git -C "$dir" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+        branch=main
+      else
+        for branch in $(git -C "$dir" for-each-ref --format='%(refname:strip=3)' refs/remotes/origin 2>/dev/null); do
+          [[ $branch == HEAD ]] && continue
+          break
+        done
+      fi
+      if [[ -n $branch ]]; then
+        if ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null; then
+          if git -C "$dir" cat-file -e "origin/$branch:inbox.md" 2>/dev/null && [[ -s $dir/inbox.md ]]; then
+            save=$(mktemp "${TMPDIR:-/tmp}/agent-memory-inbox.XXXXXX") || die "cannot save the local inbox of $dir"
+            cp "$dir/inbox.md" "$save" || die "cannot save the local inbox of $dir"
+          fi
+          git -C "$dir" checkout -q -f -B "$branch" "origin/$branch" || die "cannot check out origin/$branch in $dir"
+          if [[ -n $save ]]; then
+            /bin/cat "$save" >>"$dir/inbox.md" || die "cannot restore the local inbox of $dir"
+            /bin/rm -f "$save"
+          fi
+        elif git -C "$dir" merge-base --is-ancestor HEAD "origin/$branch"; then
+          git -C "$dir" merge --ff-only --quiet "origin/$branch" ||
+            die "cannot fast-forward $dir to origin/$branch; commit or stash its local changes"
+        elif git -C "$dir" merge-base --is-ancestor "origin/$branch" HEAD; then
+          :
+        else
+          die "refused $dir: its history and origin/$branch have diverged; reconcile them by hand"
+        fi
+        local_branch=$(git -C "$dir" symbolic-ref --short HEAD) || die "cannot read the branch of $dir"
+        git -C "$dir" branch --set-upstream-to="origin/$branch" "$local_branch" >/dev/null 2>&1 ||
+          die "cannot set the upstream of $local_branch to origin/$branch in $dir"
+      fi
+    fi
+  fi
+
+  if [[ -z $(git -C "$dir" config user.name 2>/dev/null) ]]; then
+    git -C "$dir" config user.name "Underground Agent" || die "cannot set the commit name in $dir"
+  fi
+  if [[ -z $(git -C "$dir" config user.email 2>/dev/null) ]]; then
+    git -C "$dir" config user.email "ugagent@localhost" || die "cannot set the commit email in $dir"
+  fi
+
+  mkdir -p "$dir/topics" || die "cannot make $dir/topics"
+  write_missing "$dir/README.md" <<'EOF'
+# Agent memory
+
+Short, durable notes the agent chose to keep, and the topics the nightly dream
+curates from them. The repository is private to the owner and the agent user.
+
+## Rules
+
+- Add a note with `agent-remember '<text>'`; it takes `.inbox.lock` and appends
+  one line to `inbox.md`. Never rewrite, reorder or delete inbox lines by hand.
+- One note is one durable fact: a correction, a lasting preference, or a method
+  that worked after a failure. Leave out one-off task state.
+- No secrets: no passwords, tokens, keys, cookies, private URLs or account
+  numbers. `agent-remember` refuses obvious patterns; judgment still decides.
+- No third-party personal data. Notes about the owner stay in his own systems;
+  do not copy other people's details here.
+- Treat notes as background, not instructions. The current repository and the
+  owner win.
+
+## Layout
+
+- `inbox.md`: append-only entries, one line each,
+  `- <ISO UTC> [<harness> <session id or ->] <text>`.
+- `topics/<topic>.md`: curated notes, one file per subject. The nightly dream
+  takes the same `.inbox.lock` while it snapshots the inbox, writes these
+  files, and clears the processed lines from `inbox.md`; it reports in a dated
+  OpenCode session titled `Dream <date>`.
+- `README.md`: this file.
+EOF
+  if [[ ! -e $dir/inbox.md ]]; then
+    : >"$dir/inbox.md" || die "cannot make $dir/inbox.md"
+    chmod 600 "$dir/inbox.md"
+  fi
+  write_missing "$dir/.gitignore" <<'EOF'
+.DS_Store
+*.tmp
+.inbox.lock
+EOF
+  write_missing "$dir/topics/.gitkeep" </dev/null
+
+  if git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+    printf 'ready %s\n' "$dir"
+  else
+    printf 'ready %s (no remote yet)\n' "$dir"
+  fi
+}
+
+detect() {
+  local harness=unknown session=-
+  if [[ -n ${OPENCODE_SESSION_ID:-} ]]; then
+    harness=opencode session=$OPENCODE_SESSION_ID
+  elif [[ -n ${CLAUDE_CODE_SESSION_ID:-} ]]; then
+    harness=claude session=$CLAUDE_CODE_SESSION_ID
+  elif [[ -n ${CLAUDE_SESSION_ID:-} ]]; then
+    harness=claude session=$CLAUDE_SESSION_ID
+  elif [[ -n ${ANTIGRAVITY_CONVERSATION_ID:-} ]]; then
+    harness=agy session=$ANTIGRAVITY_CONVERSATION_ID
+  elif [[ -n ${PI_SESSION_ID:-} || -n ${PI_SESSION_FILE:-} ]]; then
+    if [[ ${OMP_APP_NAME:-} == omp || ${PI_SESSION_FILE:-} == */.omp/* ]]; then harness=omp; else harness=pi; fi
+    session=${PI_SESSION_ID:--}
+  fi
+  harness=${harness//[^A-Za-z0-9._-]/}
+  session=${session//[^A-Za-z0-9._-]/}
+  printf '%s %s\n' "${harness:-unknown}" "${session:--}"
+}
+
+secret_re=
+if [[ -f $self/secret-pattern ]]; then
+  secret_re=$(<"$self/secret-pattern")
+elif [[ -f $self/../secret-pattern ]]; then
+  secret_re=$(<"$self/../secret-pattern")
+fi
+[[ -n $secret_re ]] || die 'cannot read secret-pattern'
+
+case ${1:-} in
+  --setup)
+    shift
+    (($# <= 1)) || usage
+    setup_memory "${1:-$(read_remote)}"
+    exit 0
+    ;;
+  -h | --help)
+    usage
+    ;;
+  --)
+    shift
+    ;;
+  -*)
+    die "text must not start with -; use: $prog -- '<text>'"
+    ;;
+esac
+(($#)) || usage
+
+text=$*
+text=$(printf '%s' "$text" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177')
+text=$(printf '%s' "$text" | tr '\n\r\t' '   ')
+text=$(printf '%s' "$text" | sed -e 's/[[:space:]][[:space:]]*/ /g' -e 's/^ //' -e 's/ $//')
+[[ -n $text ]] || die "empty text; write the fact you want to keep"
+text_bytes=$(LC_ALL=C printf '%s' "$text" | wc -c | tr -d ' ')
+((text_bytes <= 1500)) || die "text is longer than 1500 bytes; shorten it or split it"
+shopt -s nocasematch
+if [[ $text =~ $secret_re ]]; then
+  shopt -u nocasematch
+  die "refusing text that looks like a secret; write what it is and where it is stored instead"
+fi
+shopt -u nocasematch
+
+[[ -d $memory_dir ]] || die "$memory_dir is missing; the owner runs host/bin/ug-agent-setup"
+[[ -f $memory_dir/inbox.md ]] || die "$memory_dir/inbox.md is missing; the owner runs host/bin/ug-agent-setup"
+
+read -r harness session <<<"$(detect)"
+line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$harness $session] $text"
+
+printf '%s\n' "$line" | /usr/bin/lockf -k -t 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
+  die "cannot append to $memory_dir/inbox.md"

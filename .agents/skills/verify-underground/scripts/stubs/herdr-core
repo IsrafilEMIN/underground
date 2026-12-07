@@ -1,4 +1,12 @@
+# herdr-core: `--version` prints the pin from VERSIONS and `server status` answers with a pid
+# and that pin, as the launcher health probe expects (fault: herdr-core).
 fault herdr-core
-if [[ ${1:-} == --version ]]; then
-  sed -n 's/^herdr_core=/hc /p' "$base/src/VERSIONS"
-fi
+pin=$(sed -n 's/^herdr_core=//p' "$base/src/VERSIONS")
+case ${1:-} in
+  --version) printf 'hc %s\n' "$pin" ;;
+  server)
+    [[ ${2:-} == status ]] || exit 1
+    printf '{"pid":%s,"version":"%s"}\n' "$$" "$pin"
+    ;;
+  *) exit 1 ;;
+esac

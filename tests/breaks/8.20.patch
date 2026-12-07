@@ -1,0 +1,11 @@
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -569,7 +569,7 @@
+ 
+ check_claude_settings() {
+   local cfg=$HOME/.claude/settings.json actual i state key want reason
+-  ((${#claude_keys[@]})) || return 0
++  return 0
+   command -v jq >/dev/null 2>&1 || { claude_settings_unreadable 'jq is not on PATH'; return 0; }
+   if [[ ! -f $cfg ]]; then
+     for i in "${!claude_keys[@]}"; do

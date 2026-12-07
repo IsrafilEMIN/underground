@@ -1,0 +1,12 @@
+diff --git a/host/lib/services.bash b/host/lib/services.bash
+--- a/host/lib/services.bash
++++ b/host/lib/services.bash
+@@ -159,7 +159,7 @@
+   local dream=$1 row
+   shift
+   while IFS= read -r row; do
+-    [[ $dream == opencode && ${row%%|*} == com.underground.agent-dream ]] && continue
++    :
+     printf '%s\n' "$row"
+   done < <(ug_services "$@")
+ }

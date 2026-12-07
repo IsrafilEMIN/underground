@@ -1,8 +1,8 @@
 diff --git a/host/agent/agent-unpack b/host/agent/agent-unpack
-index 25d8ce3..a46d4a6 100755
+index 20a4bb4..8784e49 100755
 --- a/host/agent/agent-unpack
 +++ b/host/agent/agent-unpack
-@@ -30,7 +30,7 @@ fi
+@@ -98,7 +98,7 @@ fi
  mkdir -p "$dest"
  tmp=$(mktemp -d "$dest/.ug-unpack.XXXXXX")
  trap 'rm -rf -- "$tmp"' EXIT

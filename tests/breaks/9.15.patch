@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -969,7 +969,7 @@
+   printf '\n' >>"$run/answer.md"
+   review_err=$run/opencode.err
+ else
+-  (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
++  (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob,retain --max-time 30m "$message") \
+     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
+   review_err=$run/omp.err
+   printf 'omp fallback: the read boundary is the omp tool list, not the OpenCode permission layer.\n' >"$run/omp-fallback"

@@ -28,7 +28,8 @@ bt_put() {
 }
 
 bt_live_db() {
-  BT_DB=$BT_HOME/.omp/agent/sessions.db
+  BT_DB=${1:-$BT_HOME/.omp/agent/sessions.db}
+  mkdir -p "${BT_DB%/*}"
   /usr/bin/sqlite3 "$BT_DB" 'pragma journal_mode=wal;' 'create table t(v text);' "insert into t values('old');" >/dev/null ||
     fail 'cannot create the fixture database'
   mkfifo "$UG_TMPDIR/hold.in"
@@ -214,4 +215,49 @@ t_3_9() {
   assert_eq 0 "$bt_rc" "the run with personal-finance succeeds: $bt_err"
   assert_eq './.omp/agent/ ./.omp/agent/config.yml ./personal-agent/ ./personal-agent/personal-finance/ ./personal-agent/personal-finance/.git/ ./personal-agent/personal-finance/.git/HEAD ./personal-agent/personal-finance/.git/objects/ ./personal-agent/personal-finance/.git/objects/pack/ ./personal-agent/personal-finance/.git/objects/pack/pack-1.pack ./personal-agent/personal-finance/books/ ./personal-agent/personal-finance/books/main.beancount ./personal-agent/personal-finance/raw/ ./personal-agent/personal-finance/raw/2026/ ./personal-agent/personal-finance/raw/2026/receipt.jpg ./scratch/' \
     "$(bt_members)" 'the archive includes personal-finance with its .git and without .venv and reports'
+}
+
+t_3_10() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  bt_put .omp/agent/terminal-sessions/ttys000/screen
+  bt_put .omp/agent/predict/ngram/ngram.snapshot
+  /usr/bin/sqlite3 "$BT_HOME/.omp/stats.db" 'create table t(v text);' "insert into t values('stats');" >/dev/null ||
+    fail 'cannot create the stale stats fixture'
+  bt_put .pi/agent/settings.json
+  bt_put .pi/agent/auth.json
+  bt_put .pi/agent/antigravity-accounts.json
+  bt_put .pi/agent/models-store.json
+  bt_put .claude.json
+  bt_put .claude/settings.json
+  bt_put .claude/projects/p/transcript.jsonl
+  bt_put .claude/plugins/installed_plugins.json
+  bt_put .claude/.credentials.json
+  bt_put .claude/cache/blob
+  bt_put .claude/downloads/blob
+  bt_put .claude/statsig/event
+  bt_put .claude/shell-snapshots/snapshot
+  bt_put .claude/sessions/1.json
+  bt_put .claude/session-env/env
+  bt_put .claude/backups/.claude.json.backup.1
+  bt_put .claude/plugins/cache/plugin/index.js
+  bt_put .claude/plugins/plugin-directory-cache-v2.json
+  bt_put .config/opencode/opencode.jsonc
+  bt_put .config/opencode/cli.json
+  bt_put .config/opencode/service.json
+  bt_put .local/state/opencode/prompt-history.jsonl
+  bt_put .local/share/opencode/tool-output/tool_1
+  bt_put .local/share/opencode/log/app.log
+  bt_put agent-memory/MEMORY.md
+  bt_put scratch/notes.txt
+  bt_live_db "$BT_HOME/.local/share/opencode/opencode.db"
+  bt_run
+  bt_release_db
+  assert_eq 0 "$bt_rc" "the run with opencode and claude data succeeds: $bt_err"
+  assert_eq './.claude.json ./.claude/ ./.claude/plugins/ ./.claude/plugins/installed_plugins.json ./.claude/projects/ ./.claude/projects/p/ ./.claude/projects/p/transcript.jsonl ./.claude/settings.json ./.local/share/opencode/opencode.db ./.local/share/opencode/tool-output/ ./.local/share/opencode/tool-output/tool_1 ./.local/state/opencode/prompt-history.jsonl ./.omp/agent/ ./.omp/agent/config.yml ./.pi/agent/ ./.pi/agent/settings.json ./agent-memory/ ./agent-memory/MEMORY.md ./scratch/ ./scratch/notes.txt' \
+    "$(bt_members)" 'the archive holds the opencode db and its tool output with live rows, agent-memory, .claude.json and claude transcripts, without token files, caches, runtime dirs, opencode config, opencode logs and the stale stats db'
+  mkdir "$UG_TMPDIR/x"
+  /usr/bin/tar -xf "$UG_TMPDIR/out.tar" -C "$UG_TMPDIR/x" || fail 'the archive does not extract'
+  assert_eq 'newest old' "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'select v from t order by v;' | paste -sd ' ' -)" 'the archived opencode db has the row that was only in the -wal'
+  assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'pragma integrity_check;')" 'the archived opencode db passes integrity_check'
 }

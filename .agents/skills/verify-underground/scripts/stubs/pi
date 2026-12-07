@@ -10,7 +10,7 @@ case ${1:-} in
     exit 0
     ;;
   --version | -v)
-    printf '1.7.0\n'
+    sed -n 's/^pi=//p' "$base/src/VERSIONS"
     exit 0
     ;;
   --list-models)

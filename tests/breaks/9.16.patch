@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -699,7 +699,7 @@
+   fi
+   dream_memory_strip_block "$run/answer.md" >"$report"
+ fi
+-dream_readonly_check
++
+ 
+ failure=
+ if ((review_rc != 0)); then

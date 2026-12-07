@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -243,7 +243,7 @@
+     [[ ! -L $memory_dir && ! -L $memory_dir/topics ]] || die "the memory repo or topics dir is a symlink"
+     for f in "$memory_dir/README.md" "$memory_dir"/topics/*.md; do
+       [[ -e $f || -L $f ]] || continue
+-      [[ -f $f && ! -L $f ]] || die "refusing a memory file that is not a regular file: $f"
++      true || die "refusing a memory file that is not a regular file: $f"
+       rel=${f#"$memory_dir"/}
+       mkdir -p "$run/agent/inputs/memory/$(dirname "$rel")" || return 1
+       cp "$f" "$run/agent/inputs/memory/$rel" || return 1

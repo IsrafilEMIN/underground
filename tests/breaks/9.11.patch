@@ -1,14 +1,10 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -120,11 +120,6 @@
-       t=$(stat -f %m "$f") || continue
-       if ((t > start_epoch)); then printf '%s\tomp\t%s\n' "$t" "$f"; fi
-     done
--    for f in "$HOME"/.pi/agent/sessions/*/*.jsonl; do
--      [[ -f $f ]] || continue
--      t=$(stat -f %m "$f") || continue
--      if ((t > start_epoch)); then printf '%s\tpi\t%s\n' "$t" "$f"; fi
--    done
-     for f in "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; do
-       [[ -f $f ]] || continue
-       t=$(stat -f %m "$f") || continue
+@@ -171,7 +171,6 @@
+ }
+ 
+ dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
+-dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
+ dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
+ dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
+ 

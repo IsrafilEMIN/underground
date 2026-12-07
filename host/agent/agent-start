@@ -17,7 +17,7 @@ case $invoked in
   claude) harness=claude ;;
   omp | agent-start) harness=omp ;;
   pi) harness=pi ;;
-  *) die "unknown session command $invoked; expected omp, pi, agy or claude" ;;
+  *) die "unknown session command $invoked; expected omp, pi, agy or claude (OpenCode runs as a service, not through agent-start)" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
@@ -356,7 +356,7 @@ dream_report() {
   # A decided proposal means the owner reviewed the report, so only a pending one keeps the notice.
   if grep -q '^Status: pending' "$report" ||
     { (($(date +%s) - newest < 86400)) && ! grep -q '^Status:' "$report"; }; then
-    add_notice "dream: $summary say \"review the dream\" to review."
+    add_notice "dream: $summary read the report or open the dated OpenCode dream session."
   fi
 }
 
