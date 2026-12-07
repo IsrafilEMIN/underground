@@ -1,8 +1,20 @@
-# opencode: `api` reads and writes $base/fixtures/automations.json and the fixed session in
-# $base/fixtures/session.json like the automation API (faults: opencode, opencode-session,
-# opencode-move, opencode-create). Everything else is refused.
+# opencode: `run` prints the review answer as JSONL events; `api` reads sessions and
+# writes automations in $base/fixtures like the real API (faults: opencode,
+# opencode-session, opencode-move, opencode-create). Everything else is refused.
+log_note "HOME=$HOME"
+log_note "STRATA_API_KEY=${STRATA_API_KEY:+set}"
 if [[ ${1:-} == --standalone ]]; then
   shift
+fi
+fault opencode
+if [[ ${1:-} == run ]]; then
+  log_note "cwd=$PWD"
+  if [[ -f $base/fixtures/opencode-answer.md ]]; then
+    /usr/bin/jq -nc --rawfile t "$base/fixtures/opencode-answer.md" '{type: "step_start", sessionID: "ses_review_stub"},
+      {type: "text", sessionID: "ses_review_stub", part: {type: "text", text: $t}},
+      {type: "step_finish", sessionID: "ses_review_stub"}'
+  fi
+  exit 0
 fi
 fault opencode
 if [[ ${1:-} != api ]]; then
@@ -21,10 +33,24 @@ case "$method $path" in
   'get /api/session?limit=10000')
     cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[]}\n'
     ;;
+  'get /api/agent')
+    printf '{"data":[{"name":"main","mode":"primary"},{"name":"build","mode":"primary"}]}\n'
+    ;;
+  'get /api/session?search='*)
+    printf '{"data":[]}\n'
+    ;;
   'get /api/experimental/session/'*'/export')
     id=${path#/api/experimental/session/}
     id=${id%/export}
     cat "$base/fixtures/opencode/$id.json" 2>/dev/null || exit 1
+    ;;
+  'post /api/experimental/session/import')
+    prev=
+    for a in "$@"; do
+      [[ $prev == --data ]] && printf '%s' "$a" >"$base/calls/opencode-import.json"
+      prev=$a
+    done
+    printf '{"data":{"id":"ses_dream_stub"}}\n'
     ;;
   'get /api/experimental/automation')
     cat "$store"

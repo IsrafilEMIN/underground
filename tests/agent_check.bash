@@ -172,17 +172,11 @@ t_8_7() {
   assert_eq 0 "$ac_rc" "agent-check exits 0 on host/requirements ($ac_err)"
   [[ $ac_out != *'cannot read this line'* ]] || fail "host/requirements has a line that agent-check cannot read: $ac_out"
   [[ $ac_out != *autolearn* ]] || fail "host/requirements must not require autolearn, which lets the agent write unreviewed skills: $ac_out"
-  for want in memory.backend=mnemopi mnemopi.scoping=global mnemopi.autoRetain=false mnemopi.noEmbeddings=true; do
-    assert_contains "${want%%=*} is not a setting of this omp; underground needs ${want#*=}:" "$ac_out" \
-      "host/requirements needs $want"
-  done
-  assert_contains 'the dream-review skill is missing; underground needs it:' "$ac_out" 'host/requirements needs the dream-review skill'
+  [[ $ac_out != *dream-review* ]] || fail "host/requirements must not require the deleted dream-review skill: $ac_out"
   assert_contains '~/.omp/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .omp/agent/extensions/underground-guard.ts'
   assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
     'host/requirements needs pi setting enableSkillCommands=true'
-  assert_contains 'the pi dream-review skill is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the pi dream-review skill'
   assert_contains '~/.pi/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .pi/agent/extensions/underground-guard.ts'
   assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \

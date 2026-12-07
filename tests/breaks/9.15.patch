@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -553,7 +553,7 @@
+   printf '\n' >>"$run/answer.md"
+   review_err=$run/opencode.err
+ else
+-  (cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob --max-time 30m "$message") \
++  (cd "$runs" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob,retain --max-time 30m "$message") \
+     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
+   review_err=$run/omp.err
+ fi
