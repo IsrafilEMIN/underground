@@ -1,0 +1,11 @@
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -79,7 +79,7 @@
+       esac
+     done < <(jq -r 'if type == "object" then (.skills // [])[] | strings else empty end' "$cfg" 2>/dev/null || true)
+   fi
+-  for dir in "${dirs[@]}"; do
++  for dir in /nonexistent; do
+     [[ -e $dir/$name/SKILL.md || -e $dir/$name.md ]] && return 0
+   done
+   return 1

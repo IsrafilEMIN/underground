@@ -11,6 +11,12 @@ pi skill dream-review: the review flow loads this skill when the user says 'revi
 pi file .pi/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
 pi file .pi/agent/models.json: pi needs its provider model configuration
 
+claude file .claude/settings.json: underground places the Claude settings from agent-config
+
+opencode file .config/opencode/opencode.jsonc: underground places the OpenCode config from agent-config
+opencode file .omp/agent/WATCHDOG.md: the placed OpenCode config loads it as an instruction file
+opencode file .agents/arkan/skills: the placed OpenCode config loads the skills in this directory
+
 agy plugin underground: underground hooks show startup notices and block destructive commands in agy
 agy plugin agent-config: synced agent-config provides rules, skills and extensions for agy
 agy skill dream-review: the review flow loads this skill when the user says 'review the dream'

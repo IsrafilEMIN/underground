@@ -1,6 +1,6 @@
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -60,7 +60,7 @@
+@@ -64,7 +64,7 @@
  want_harness() {
    local scope=${1% }
    [[ -n $scope ]] || scope=omp
@@ -8,4 +8,4 @@
 +  return 0
  }
  
- omp_keys=()
+ opencode_skill_found() {
