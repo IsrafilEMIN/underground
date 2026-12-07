@@ -1,11 +1,11 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -831,7 +831,7 @@
- - Staged inputs: $run/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, skills/*/SKILL.md, opencode.jsonc) and $run/inputs/memory holds the memory copy. Read only these staged copies; the run dir is your only readable tree.
- - Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
+@@ -213,7 +213,7 @@
+   return 1
+ }
  
--dream_retry_pending
-+true
- dream_config_state >"$run/config-before"
- dream_dream_agent_config
- review_rc=0
+-dream_retry_pending || die "cannot retry the pending visible session; the window stays"
++true || die "cannot retry the pending visible session; the window stays"
+ 
+ inbox_snapshot=
+ if [[ -d $memory_dir && -f $memory_dir/inbox.md ]]; then

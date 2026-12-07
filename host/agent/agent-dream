@@ -19,8 +19,10 @@ item_cap=4000
 total_cap=200000
 memory_cap=100000
 report_cap=20000
+digest_cap=220000
 keep_runs=7
-dream_memory_secret_re='(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})'
+dream_memory_secret_re=$(<"$code/secret-pattern")
+[[ -n $dream_memory_secret_re ]] || { printf 'agent-dream: cannot read %s/secret-pattern\n' "$code" >&2; exit 1; }
 iso_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
 
 iso_at() { date -u -r "$1" +%Y-%m-%dT%H:%M:%S.000Z; }
@@ -59,41 +61,211 @@ fi
 
 run=$runs/$(date -u -r "$end_epoch" +%Y%m%dT%H%M%SZ)
 start_ms=$((start_epoch * 1000))
-mkdir -p "$run"
+mkdir -p "$run" "$run/agent"
+
+report_date=$(date +%F)
+dream_model=${UG_DREAM_MODEL:-opencode-go/deepseek-v4.1-flash#max}
+session_dir=${UG_DREAM_SESSION_DIR:-$HOME}
+session_agent=${UG_DREAM_SESSION_AGENT:-main}
+dream_oc_start() {
+  [[ -z ${dream_oc_ready:-} ]] || return 0
+  if opencode api get /api/info >/dev/null 2>&1; then
+    dream_oc_ready=1
+    return 0
+  fi
+  opencode serve --port 0 --hostname 127.0.0.1 >"$dreams/.oc-server.$$.out" 2>"$dreams/.oc-server.$$.err" &
+  chmod 600 "$dreams/.oc-server.$$.out" "$dreams/.oc-server.$$.err" 2>/dev/null || true
+  dream_oc_pid=$!
+  local i
+  for ((i = 0; i < 50; i++)); do
+    dream_oc_server=$(sed -n 's/^server listening on //p' "$dreams/.oc-server.$$.out" 2>/dev/null | head -n 1)
+    [[ -n $dream_oc_server ]] && break
+    sleep 0.1
+  done
+  if [[ -z ${dream_oc_server:-} ]]; then
+    kill "$dream_oc_pid" 2>/dev/null || true
+    dream_oc_pid=
+    return 1
+  fi
+  OPENCODE_PASSWORD=$(sed -n 's/^server password //p' "$dreams/.oc-server.$$.out" 2>/dev/null | head -n 1)
+  export OPENCODE_PASSWORD
+  dream_oc_ready=1
+}
+
+dream_oc_stop() {
+  [[ -z ${dream_oc_pid:-} ]] || kill "$dream_oc_pid" 2>/dev/null || true
+  rm -f "$dreams/.oc-server.$$.out" "$dreams/.oc-server.$$.err"
+  dream_oc_pid=
+  dream_oc_ready=
+}
+
+dream_oc_api() {
+  if [[ -n ${dream_oc_server:-} ]]; then
+    opencode --server "$dream_oc_server" api "$@"
+  else
+    opencode api "$@"
+  fi
+}
+
+dream_session_agent() {
+  local agents
+  agents=$(dream_oc_api get /api/agent) || { printf '%s\n' "$session_agent"; return 0; }
+  if jq -e --arg a "$session_agent" '.data[]? | select(.id == $a)' <<<"$agents" >/dev/null; then
+    printf '%s\n' "$session_agent"
+  elif jq -e '.data[]? | select(.id == "build")' <<<"$agents" >/dev/null; then
+    printf 'build\n'
+  else
+    printf '%s\n' "$session_agent"
+  fi
+}
+
+dream_archive_same_title() {
+  local date=${1:-$report_date} list
+  list=$(dream_oc_api get "/api/session?search=Dream%20$date&archived=false&limit=100") || return 0
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    dream_oc_api patch "/api/session/$id" --data '{"archived":true}' >/dev/null 2>&1 || true
+  done < <(jq -r --arg t "Dream $date" --arg d "$date" '.data[]? | select(.title == $t or ((.metadata.underground.dream // false) and ((.title // "") | contains($d)))) | .id' <<<"$list")
+}
+
+dream_create_session() {
+  local text=$1 date=${2:-$report_date} id ms agent body out
+  id="ses_dream$(date -u +%Y%m%dT%H%M%SZ)$$"
+  ms=$(($(date +%s) * 1000))
+  agent=$(dream_session_agent)
+  body=$(jq -n --arg id "$id" --arg msg "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$" \
+    --arg title "Dream $date" --arg agent "$agent" --arg dir "$session_dir" \
+    --argjson ms "$ms" --rawfile text "$text" '
+    { info: {id: $id, projectID: "", cost: 0,
+             tokens: {input: 0, output: 0, reasoning: 0, cache: {read: 0, write: 0}},
+             time: {created: $ms, updated: $ms}, title: $title, agent: $agent,
+             metadata: {underground: {dream: true}},
+             location: {directory: $dir}},
+      messages: [{id: $msg, type: "user", text: $text, time: {created: $ms}}],
+      location: {directory: $dir} }')
+  out=$(dream_oc_api post /api/experimental/session/import --data "$body") || return 1
+  jq -r '.data.id // empty' <<<"$out"
+}
+
+dream_save_pending() {
+  local commit=${1:-} dir=$dreams/.pending-session
+  mkdir -p "$dir" || return 1
+  cp "$run/session.md" "$dir/session.md" || return 1
+  [[ -z $inbox_snapshot ]] || cp "$inbox_snapshot" "$dir/inbox.md" || return 1
+  [[ ! -f $run/memory.json ]] || jq '.inbox // []' "$run/memory.json" >"$dir/outcomes.json" || return 1
+  jq -n --arg date "$report_date" --arg commit "$commit" --argjson lines "$inbox_lines" \
+    '{date: $date, commit: $commit, inbox_lines: $lines, imported: ""}' >"$dir/meta.json"
+}
+
+dream_inbox_clear() {
+  local snapshot=$1 outcomes=${2:-}
+  [[ -f $snapshot ]] || return 0
+  [[ -f $outcomes ]] || return 0
+  /usr/bin/lockf "$memory_dir/.inbox.lock" /bin/bash -c '
+    set -e
+    f=$1; snap=$2; out=$3
+    n=$(wc -l <"$snap")
+    head -n "$n" "$f" | cmp -s - "$snap" || exit 3
+    jq -r "if type == \"array\" then .[]?.line else .inbox[]?.line end" "$out" >"$f.lines.$$"
+    head -n "$n" "$f" | awk -v list="$f.lines.$$" "NR==FNR { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
+    tail -n +$((n + 1)) "$f" >"$f.tail.$$"
+    cat "$f.head.$$" "$f.tail.$$" >"$f.new.$$"
+    mv "$f.new.$$" "$f"
+    rm -f "$f.lines.$$" "$f.head.$$" "$f.tail.$$"
+  ' _ "$memory_dir/inbox.md" "$snapshot" "$outcomes"
+}
+
+dream_retry_pending() {
+  local dir=$dreams/.pending-session date imported id rc
+  [[ -f $dir/meta.json ]] || return 0
+  command -v opencode >/dev/null 2>&1 || return 1
+  date=$(jq -r '.date // empty' "$dir/meta.json")
+  [[ -n $date ]] || return 1
+  dream_oc_start || return 1
+  imported=$(jq -r '.imported // empty' "$dir/meta.json")
+  if [[ -z $imported ]]; then
+    rc=0
+    dream_memory_secret_hit "$dir/session.md" || rc=$?
+    ((rc == 1)) || return 1
+    id=$(dream_create_session "$dir/session.md" "$date") || return 1
+    jq --arg id "$id" '.imported = $id' "$dir/meta.json" >"$dir/meta.json.new" || return 1
+    mv -f "$dir/meta.json.new" "$dir/meta.json"
+  fi
+  if [[ -f $dir/inbox.md ]]; then
+    dream_inbox_clear "$dir/inbox.md" "$dir/outcomes.json" || return 1
+  fi
+  rm -rf "$dir"
+  say "ok: retried the pending visible session Dream $date (${id:-$imported})"
+}
+
+
+dream_memory_secret_hit() {
+  local f rc
+  for f; do
+    rc=0
+    grep -Eq "$dream_memory_secret_re" "$f" || rc=$?
+    case $rc in
+      0) return 0 ;;
+      1) ;;
+      *) return 2 ;;
+    esac
+  done
+  return 1
+}
+
+dream_retry_pending || die "cannot retry the pending visible session; the window stays"
 
 inbox_snapshot=
 if [[ -d $memory_dir && -f $memory_dir/inbox.md ]]; then
+  [[ ! -L $memory_dir && ! -L $memory_dir/inbox.md ]] || die "the memory repo or inbox is a symlink"
   inbox_snapshot=$run/inbox.md
   /usr/bin/lockf "$memory_dir/.inbox.lock" /bin/bash -c 'set -e; cp "$1" "$2"; cmp -s "$1" "$2"' _ "$memory_dir/inbox.md" "$inbox_snapshot" ||
     die "cannot snapshot $memory_dir/inbox.md"
 fi
 
+dream_stage_file() {
+  local src=$1 rel=$2 rc=0
+  [[ -f $src && ! -L $src ]] || die "refusing a staged input that is not a regular file: $src"
+  dream_memory_secret_hit "$src" || rc=$?
+  case $rc in
+    1) ;;
+    0) printf '%s\n' "$rel" >>"$run/agent/inputs/skipped"; return 0 ;;
+    *) die "cannot scan $src for secrets" ;;
+  esac
+  mkdir -p "$run/agent/inputs/config/$(dirname "$rel")" || return 1
+  cp "$src" "$run/agent/inputs/config/$rel" || return 1
+}
+
 dream_stage_inputs() {
   local f rel
-  mkdir -p "$run/inputs/config" "$run/inputs/memory"
+  mkdir -p "$run/agent/inputs/config" "$run/agent/inputs/memory" || return 1
+  : >"$run/agent/inputs/skipped"
   if [[ -d $memory_dir ]]; then
+    [[ ! -L $memory_dir && ! -L $memory_dir/topics ]] || die "the memory repo or topics dir is a symlink"
     for f in "$memory_dir/README.md" "$memory_dir"/topics/*.md; do
-      [[ -f $f ]] || continue
+      [[ -e $f || -L $f ]] || continue
+      [[ -f $f && ! -L $f ]] || die "refusing a memory file that is not a regular file: $f"
       rel=${f#"$memory_dir"/}
-      mkdir -p "$run/inputs/memory/$(dirname "$rel")"
-      cp "$f" "$run/inputs/memory/$rel" || return 1
+      mkdir -p "$run/agent/inputs/memory/$(dirname "$rel")" || return 1
+      cp "$f" "$run/agent/inputs/memory/$rel" || return 1
     done
   fi
   for rel in \
-    .omp/agent/AGENTS.md .omp/agent/RULES.md .omp/agent/WATCHDOG.md \
-    .omp/agent/skills/*/SKILL.md .config/opencode/opencode.jsonc \
-    .pi/agent/AGENTS.md .gemini/config/plugins/agent-config/AGENTS.md; do
+    .omp/agent/AGENTS.md .omp/agent/RULES.md .omp/agent/WATCHDOG.md .omp/agent/config.yml \
+    .omp/agent/skills/*/SKILL.md .pi/agent/AGENTS.md .pi/agent/settings.json \
+    .pi/agent/skills/*/SKILL.md .claude/CLAUDE.md .claude/skills/*/SKILL.md \
+    .config/opencode/opencode.jsonc .gemini/config/plugins/agent-config/AGENTS.md; do
     for f in "$HOME"/$rel; do
-      [[ -f $f ]] || continue
+      [[ -e $f || -L $f ]] || continue
       rel=${f#"$HOME"/}
-      mkdir -p "$run/inputs/config/$(dirname "$rel")"
-      cp "$f" "$run/inputs/config/$rel" || return 1
+      dream_stage_file "$f" "$rel" || return 1
     done
   done
-  : >"$run/inputs/README"
+  : >"$run/agent/inputs/README"
 }
-dream_stage_inputs || die "cannot copy the staged inputs into $run/inputs"
-cat >"$run/config.yml" <<'YAML'
+
+dream_stage_inputs || die "cannot copy the staged inputs into $run/agent/inputs"
+cat >"$run/agent/config.yml" <<'YAML'
 modelRoles:
   default: opencode-go/deepseek-v4.1-flash:max
   slow: opencode-go/deepseek-v4.1-flash:max
@@ -111,7 +283,7 @@ old_runs=("$runs"/*/)
 for ((i = 0; i < ${#old_runs[@]} - keep_runs; i++)); do
   rm -rf "${old_runs[i]}"
 done
-digest=$run/digest.md
+digest=$run/agent/digest.md
 
 session_jq='
 def text: if (.content | type) == "string" then .content else ([.content[]? | select(.type == "text") | .text] | join("\n")) end;
@@ -214,50 +386,18 @@ dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
 dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
 dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
 
-dream_oc_start() {
-  [[ -z ${dream_oc_ready:-} ]] || return 0
-  if opencode api get /api/info >/dev/null 2>&1; then
-    dream_oc_ready=1
-    return 0
-  fi
-  opencode serve --port 0 --hostname 127.0.0.1 >"$run/oc-server.out" 2>"$run/oc-server.err" &
-  dream_oc_pid=$!
-  local i
-  for ((i = 0; i < 50; i++)); do
-    dream_oc_server=$(sed -n 's/^server listening on //p' "$run/oc-server.out" 2>/dev/null | head -n 1)
-    [[ -n $dream_oc_server ]] && break
-    sleep 0.1
-  done
-  if [[ -z ${dream_oc_server:-} ]]; then
-    kill "$dream_oc_pid" 2>/dev/null || true
-    dream_oc_pid=
-    return 1
-  fi
-  OPENCODE_PASSWORD=$(sed -n 's/^server password //p' "$run/oc-server.out" 2>/dev/null | head -n 1)
-  export OPENCODE_PASSWORD
-  dream_oc_ready=1
-}
 
-dream_oc_stop() {
-  [[ -z ${dream_oc_pid:-} ]] || kill "$dream_oc_pid" 2>/dev/null || true
-  dream_oc_pid=
-  dream_oc_ready=
-}
 
-dream_oc_api() {
-  if [[ -n ${dream_oc_server:-} ]]; then
-    opencode --server "$dream_oc_server" api "$@"
-  else
-    opencode api "$@"
-  fi
-}
 
 dream_source_opencode() {
   command -v opencode >/dev/null 2>&1 || return 0
   [[ -n ${dream_oc_ready:-} ]] || return 0
   local cursor= page oldest
   while :; do
-    page=$(dream_oc_api get "/api/session?limit=100${cursor:+&cursor=$cursor}") || return 0
+    page=$(dream_oc_api get "/api/session?limit=100${cursor:+&cursor=$cursor}") || {
+      dream_oc_start || { printf 'opencode session list failed after a retry\n' >"$run/oc-source.failed"; return 0; }
+      page=$(dream_oc_api get "/api/session?limit=100${cursor:+&cursor=$cursor}") || { printf 'opencode session list failed after a retry\n' >"$run/oc-source.failed"; return 0; }
+    }
     jq -r --argjson since "$start_ms" '
       .data[]?
       | select((.time.updated // 0) > $since)
@@ -342,8 +482,9 @@ dream_render() {
   esac
 }
 
+source_failed=0
 if command -v opencode >/dev/null 2>&1; then
-  dream_oc_start || true
+  dream_oc_start || { printf 'the opencode service did not answer and the private server did not start\n' >"$run/oc-source.failed"; source_failed=1; }
 fi
 session_harnesses=()
 session_files=()
@@ -430,7 +571,8 @@ all_rows=$(jq 'length' "$rows")
 inbox_lines=0
 [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
 
-if ((found == 0 && new_rows == 0 && inbox_lines == 0)); then
+[[ ! -f $run/oc-source.failed ]] || source_failed=1
+if ((found == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
   rm -rf "$run"
   say "skipped: no sessions, no new memory rows and no inbox lines since $start"
   exit 0
@@ -441,6 +583,11 @@ fi
     "$start" "$end" "$found" "$all_rows" "$new_rows" "$inbox_lines"
   printf '# Sessions\n\n'
   if [[ -s $sessions_body ]]; then cat "$sessions_body"; else printf 'None.\n\n'; fi
+  if ((source_failed)); then
+    printf '# Source failures\n\n'
+    cat "$run/oc-source.failed"
+    printf '\n\n'
+  fi
   printf '# Memory inbox\n\nLines appended with agent-remember since the last dream.\n\n'
   if [[ -n $inbox_snapshot && -s $inbox_snapshot ]]; then
     jq -Rrsj --argjson cap "$memory_cap" 'if length > $cap then .[0:$cap] + "\n[truncated: the inbox kept \($cap) of \(length) characters]\n" else . end' <"$inbox_snapshot"
@@ -464,13 +611,10 @@ fi
     jq -Rrsj --argjson cap "$report_cap" 'if length > $cap then .[0:$cap] + "\n[truncated: this report kept \($cap) characters]" else . end' <"$f"
     printf '\n\n'
   done <<<"$reports"
-} >"$digest"
+} >"$run/digest.full"
 rm -f "$sessions_body"
+jq -Rrsj --argjson cap "$digest_cap" 'if length > $cap then .[0:$cap] + "\n[truncated: the whole digest kept \($cap) of \(length) characters]\n" else . end' <"$run/digest.full" >"$digest"
 
-report_date=$(date +%F)
-dream_model=${UG_DREAM_MODEL:-opencode-go/deepseek-v4.1-flash#max}
-session_dir=${UG_DREAM_SESSION_DIR:-$HOME}
-session_agent=${UG_DREAM_SESSION_AGENT:-main}
 
 dream_host_health() {
   local last now age out line
@@ -535,28 +679,43 @@ dream_report_ok() {
 
 dream_dream_agent_config() {
   local rules='[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"}]'
-  jq -n --argjson rules "$rules" '{ "$schema": "https://opencode.ai/config.json", agents: { dream: { description: "Read-only nightly dream reviewer", mode: "primary", permissions: $rules } } }' >"$run/opencode.jsonc"
+  jq -n --argjson rules "$rules" '{ "$schema": "https://opencode.ai/config.json", agents: { dream: { description: "Read-only nightly dream reviewer", mode: "primary", permissions: $rules } } }' >"$run/agent/opencode.jsonc"
 }
 
-dream_session_agent() {
-  local agents
-  agents=$(dream_oc_api get /api/agent) || { printf '%s\n' "$session_agent"; return 0; }
-  if jq -e --arg a "$session_agent" '.data[]? | select(.id == $a)' <<<"$agents" >/dev/null; then
-    printf '%s\n' "$session_agent"
-  elif jq -e '.data[]? | select(.id == "build")' <<<"$agents" >/dev/null; then
-    printf 'build\n'
-  else
-    printf '%s\n' "$session_agent"
-  fi
-}
 
-dream_archive_same_title() {
-  local date=${1:-$report_date} list
-  list=$(dream_oc_api get "/api/session?search=Dream%20$date&archived=false&limit=100") || return 0
-  while IFS= read -r id; do
-    [[ -n $id ]] || continue
-    dream_oc_api patch "/api/session/$id" --data '{"archived":true}' >/dev/null 2>&1 || true
-  done < <(jq -r --arg t "Dream $date" '.data[]? | select(.title == $t or (.metadata.underground.dream // false)) | .id' <<<"$list")
+
+dream_diff_ok() {
+  local target=$1 diff=$2 line a b minus=0 plus=0 dg=0
+  while IFS= read -r line; do
+    case $line in
+      'diff --git '*)
+        ((dg++)) || true
+        ((dg <= 1)) || return 1
+        read -r _ a b <<<"$line"
+        [[ ${a#a/} == "$target" && ${b#b/} == "$target" ]] || return 1
+        ;;
+      'rename '*|'similarity '*|'old mode '*|'new mode '*|'deleted file mode '*|'GIT binary patch'*|'Binary files '*)
+        return 1
+        ;;
+      'new file mode 120000'*|'old mode 120000'*|'new mode 120000'*)
+        return 1
+        ;;
+      '--- '*)
+        ((minus++)) || true
+        ((minus == 1)) || return 1
+        a=${line#--- }
+        [[ $a == "$target" || $a == a/"$target" || $a == /dev/null ]] || return 1
+        ;;
+      '+++ '*)
+        ((plus++)) || true
+        ((plus == 1)) || return 1
+        b=${line#+++ }
+        [[ $b == b/"$target" ]] || return 1
+        ;;
+    esac
+  done <<<"$diff"
+  ((minus == 1 && plus == 1)) || return 1
+  return 0
 }
 
 dream_apply_blocks() {
@@ -583,10 +742,10 @@ dream_apply_blocks() {
     [[ $target != /* && $target != *..* ]] || valid=
     [[ $target != .git/* && $target != */.git/* ]] || valid=
     case $target in
-      AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml | pi-settings.json) ;;
+      AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml) ;;
       *) valid= ;;
     esac
-    [[ $diff == "--- a/$target"$'\n'"+++ b/$target"$'\n'* ]] || valid=
+    dream_diff_ok "$target" "$diff" || valid=
     [[ -n $diff ]] || valid=
     printf '\n### Proposal %s\n\n' "$num"
     if [[ -z $valid ]]; then
@@ -594,64 +753,14 @@ dream_apply_blocks() {
       continue
     fi
     b64=$(printf '%s' "$diff" | base64 | tr -d '\n')
-    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
-      "$target" "$b64" "$target" "$report_date" "$num" "$target"
+    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\n[ "$(git status --porcelain)" = '"'"' M %s'"'"' ] || [ "$(git status --porcelain)" = '"'"'?? %s'"'"' ] || { echo '"'"'unexpected working tree changes'"'"' >&2; exit 1; }\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
+      "$target" "$b64" "$target" "$target" "$target" "$report_date" "$num" "$target"
   done
 }
 
-dream_create_session() {
-  local text=$1 date=${2:-$report_date} id ms agent body out
-  id="ses_dream$(date -u +%Y%m%dT%H%M%SZ)$$"
-  ms=$(($(date +%s) * 1000))
-  agent=$(dream_session_agent)
-  body=$(jq -n --arg id "$id" --arg msg "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$" \
-    --arg title "Dream $date" --arg agent "$agent" --arg dir "$session_dir" \
-    --argjson ms "$ms" --rawfile text "$text" '
-    { info: {id: $id, projectID: "", cost: 0,
-             tokens: {input: 0, output: 0, reasoning: 0, cache: {read: 0, write: 0}},
-             time: {created: $ms, updated: $ms}, title: $title, agent: $agent,
-             metadata: {underground: {dream: true}},
-             location: {directory: $dir}},
-      messages: [{id: $msg, type: "user", text: $text, time: {created: $ms}}],
-      location: {directory: $dir} }')
-  out=$(dream_oc_api post /api/experimental/session/import --data "$body") || return 1
-  jq -r '.data.id // empty' <<<"$out"
-}
 
-dream_inbox_clear() {
-  local lines=$1 src=$2
-  /usr/bin/lockf "$memory_dir/.inbox.lock" /bin/bash -c 'set -e; n=$1; f=$2; s=$3; head -n "$n" "$f" | cmp -s - "$s" || exit 3; tail -n +$((n + 1)) "$f" >"$f.new.$$"; mv "$f.new.$$" "$f"' \
-    _ "$lines" "$memory_dir/inbox.md" "$src"
-}
 
-dream_save_pending() {
-  local commit=${1:-} dir=$dreams/.pending-session
-  mkdir -p "$dir" || return 1
-  cp "$run/session.md" "$dir/session.md" || return 1
-  [[ -z $inbox_snapshot ]] || cp "$inbox_snapshot" "$dir/inbox.md" || return 1
-  jq -n --arg date "$report_date" --arg commit "$commit" --argjson lines "$inbox_lines" \
-    '{date: $date, commit: $commit, inbox_lines: $lines}' >"$dir/meta.json"
-}
 
-dream_retry_pending() {
-  local dir=$dreams/.pending-session date lines id
-  [[ -f $dir/meta.json ]] || return 0
-  command -v opencode >/dev/null 2>&1 || return 0
-  date=$(jq -r '.date // empty' "$dir/meta.json")
-  [[ -n $date ]] || return 0
-  dream_oc_start || return 0
-  dream_archive_same_title "$date"
-  id=$(dream_create_session "$dir/session.md" "$date") || return 0
-  lines=$(jq -r '.inbox_lines // 0' "$dir/meta.json")
-  if ((lines > 0)) && [[ -f $dir/inbox.md ]]; then
-    dream_inbox_clear "$lines" "$dir/inbox.md" || say "warning: the pending inbox lines changed; left for the next dream"
-    if [[ -n $inbox_snapshot && -f $inbox_snapshot ]]; then
-      tail -n +$((lines + 1)) "$inbox_snapshot" >"$inbox_snapshot.new.$$" && mv -f "$inbox_snapshot.new.$$" "$inbox_snapshot" || true
-    fi
-  fi
-  rm -rf "$dir"
-  say "ok: retried the pending visible session Dream $date ($id)"
-}
 
 dream_memory_extract_block() {
   local answer=$1 out=$2
@@ -671,19 +780,6 @@ dream_memory_strip_block() {
   awk '/^## Memory files$/{exit} {print}' "$1"
 }
 
-dream_memory_secret_hit() {
-  local f rc
-  for f; do
-    rc=0
-    grep -Eq "$dream_memory_secret_re" "$f" || rc=$?
-    case $rc in
-      0) return 0 ;;
-      1) ;;
-      *) return 2 ;;
-    esac
-  done
-  return 1
-}
 
 dream_memory_readme() {
   local stage=$1 out=$2 list f rel title
@@ -710,6 +806,24 @@ dream_memory_readme() {
   } >"$out"
 }
 
+dream_memory_restore() {
+  local path target
+  while IFS= read -r path; do
+    target=$memory_dir/$path
+    if [[ -f $run/memory-before/$path ]]; then
+      cp "$run/memory-before/$path" "$target" || true
+    else
+      rm -f "$target" || true
+    fi
+  done <"$run/memory-stage/paths"
+  if [[ -f $run/memory-before/README.md ]]; then
+    cp "$run/memory-before/README.md" "$memory_dir/README.md" || true
+  elif [[ -f $run/memory-readme-new ]]; then
+    rm -f "$memory_dir/README.md" || true
+  fi
+  git -C "$memory_dir" reset -q 2>/dev/null || true
+}
+
 dream_memory_apply() {
   local block=$run/memory-block.json stage=$run/memory-stage files f path target tmp hash push=none readme=0 rc
   local memory_dir_abs
@@ -725,11 +839,18 @@ dream_memory_apply() {
   rm -rf "$stage"
   mkdir -p "$stage/topics" || return 1
   : >"$stage/paths"
+  rm -rf "$run/memory-before"
+  mkdir -p "$run/memory-before" || return 1
+  cp "$memory_dir/README.md" "$run/memory-before/README.md" || return 1
   while IFS= read -r f; do
     path=$(jq -r '.path // empty' <<<"$f")
     [[ $path =~ ^topics/[a-z0-9-]+\.md$ ]] || return 1
     target=$memory_dir/$path
     [[ ! -L $target ]] || return 1
+    if [[ -f $target ]]; then
+      mkdir -p "$run/memory-before/$(dirname "$path")" || return 1
+      cp "$target" "$run/memory-before/$path" || return 1
+    fi
     jq -j '.content // empty' <<<"$f" >"$stage/$path" || return 1
     [[ -s $stage/$path ]] || printf '\n' >>"$stage/$path"
     (( $(wc -c <"$stage/$path") <= 100000 )) || return 1
@@ -744,26 +865,27 @@ dream_memory_apply() {
     2) return 2 ;;
   esac
 
+  cp "$memory_dir/README.md" "$run/memory-before/README.md" || return 1
   while IFS= read -r path; do
     target=$memory_dir/$path
     mkdir -p "$(dirname "$target")" || return 1
     tmp=$target.dream.$$
-    cp "$stage/$path" "$tmp" || return 1
-    mv -f "$tmp" "$target" || return 1
+    cp "$stage/$path" "$tmp" || { dream_memory_restore; return 1; }
+    mv -f "$tmp" "$target" || { dream_memory_restore; return 1; }
   done <"$stage/paths"
   if ! cmp -s "$stage/README.md" "$memory_dir/README.md"; then
     tmp=$memory_dir/README.md.dream.$$
-    cp "$stage/README.md" "$tmp" || return 1
-    mv -f "$tmp" "$memory_dir/README.md" || return 1
+    cp "$stage/README.md" "$tmp" || { dream_memory_restore; return 1; }
+    mv -f "$tmp" "$memory_dir/README.md" || { dream_memory_restore; return 1; }
     readme=1
   fi
 
   if [[ -s $stage/paths ]] || ((readme)); then
-    git -C "$memory_dir" add -- $(cat "$stage/paths") README.md || return 1
+    git -C "$memory_dir" add -- $(cat "$stage/paths") README.md || { dream_memory_restore; return 1; }
     if git -C "$memory_dir" diff --cached --quiet; then
       hash=
     else
-      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" || return 1
+      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" || { dream_memory_restore; return 1; }
       hash=$(git -C "$memory_dir" rev-parse --short HEAD)
     fi
   else
@@ -807,9 +929,12 @@ dream_memory_report() {
       printf -- '- README.md index was regenerated by the script; review it.\n'
     fi
     printf -- '- Revert: `git -C %s revert %s`\n' "$memory_dir" "$commit"
-    printf '\n```diff\n'
-    git -C "$memory_dir" show --format= --patch "$commit" | jq -Rrs --argjson cap 8000 'if length > $cap then .[0:$cap] + "\n[truncated: the memory diff kept \($cap) of \(length) characters]" else . end'
-    printf '```\n'
+    local diff max fence n
+    diff=$(git -C "$memory_dir" show --format= --patch "$commit" | jq -Rrs --argjson cap 8000 'if length > $cap then .[0:$cap] + "\n[truncated: the memory diff kept \($cap) of \(length) characters]" else . end')
+    max=$(printf '%s' "$diff" | awk '{ n = gsub(/`/, ""); if (n > m) m = n } END { print m + 0 }')
+    n=$((max + 1)); ((n < 3)) && n=3
+    fence=$(printf '%*s' "$n" '' | tr ' ' '`')
+    printf '\n%sdiff\n%s\n%s\n' "$fence" "$diff" "$fence" 
   else
     printf -- '- No file change this run.\n'
   fi
@@ -828,15 +953,14 @@ message="$(<"$code/dream-prompt.md")
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
-- Staged inputs: $run/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, skills/*/SKILL.md, opencode.jsonc) and $run/inputs/memory holds the memory copy. Read only these staged copies; the run dir is your only readable tree.
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code CLAUDE.md/skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read only these staged copies; the agent dir is your only readable tree.
 - Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
 
-dream_retry_pending
 dream_config_state >"$run/config-before"
 dream_dream_agent_config
 review_rc=0
 if command -v opencode >/dev/null 2>&1; then
-  (cd "$run" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$message") \
+  (cd "$run/agent" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$message") \
     </dev/null >"$run/opencode.jsonl" 2>"$run/opencode.err" || review_rc=$?
   jq -rs '
     ([ to_entries[] | select(.value.type == "step_start") | .key ] | last // -1) as $last
@@ -845,7 +969,7 @@ if command -v opencode >/dev/null 2>&1; then
   printf '\n' >>"$run/answer.md"
   review_err=$run/opencode.err
 else
-  (cd "$run" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/config.yml" --tools read,grep,glob --max-time 30m "$message") \
+  (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
   review_err=$run/omp.err
   printf 'omp fallback: the read boundary is the omp tool list, not the OpenCode permission layer.\n' >"$run/omp-fallback"
@@ -880,6 +1004,9 @@ fi
 if [[ -n $failure ]]; then
   printf '\nFailure: %s\n' "$failure" >>"$report"
   die "$failure; the window stays at $start"
+fi
+if ((source_failed)); then
+  printf '\nSource failures: %s\n' "$(cat "$run/oc-source.failed")" >>"$report"
 fi
 
 scan_rc=0
@@ -946,19 +1073,20 @@ else
   say "warning: opencode is missing, so the visible dream session was skipped"
 fi
 
-if [[ -n $session_id && $inbox_lines -gt 0 ]]; then
-  clear_rc=0
-  dream_inbox_clear "$inbox_lines" "$inbox_snapshot" || clear_rc=$?
-  if ((clear_rc != 0)); then
-    printf '\nInbox: %s lines could not be cleared (they changed); left for the next dream\n' "$inbox_lines" >>"$report"
-    say "warning: the inbox changed during the run; left for the next dream"
-  fi
-fi
-
-printf '%s\n' "$end" >"$state_file.tmp"
-mv -f "$state_file.tmp" "$state_file"
 if [[ -n $session_id ]]; then
+  if ((inbox_lines > 0)); then
+    clear_rc=0
+    dream_inbox_clear "$inbox_snapshot" "$run/memory.json" || clear_rc=$?
+    if ((clear_rc != 0)); then
+      printf '\nInbox: the snapshot lines could not be cleared exactly; left for the next dream\n' >>"$report"
+      say "warning: the inbox changed during the run; left for the next dream"
+    fi
+  fi
+  printf '%s\n' "$end" >"$state_file.tmp"
+  mv -f "$state_file.tmp" "$state_file"
   say "ok: $report, session $session_id, window $start to $end"
 else
-  say "ok: $report, no opencode session, window $start to $end"
+  dream_save_pending "$memory_commit" || true
+  printf '\nFailure: opencode is missing, so no visible session exists; the window and the inbox stay\n' >>"$report"
+  die "opencode is missing, so no visible session exists; the window stays at $start"
 fi

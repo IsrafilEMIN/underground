@@ -1,0 +1,20 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -484,7 +484,7 @@
+ 
+ source_failed=0
+ if command -v opencode >/dev/null 2>&1; then
+-  dream_oc_start || { printf 'the opencode service did not answer and the private server did not start\n' >"$run/oc-source.failed"; source_failed=1; }
++  dream_oc_start || { printf 'the opencode service did not answer and the private server did not start\n' >"$run/oc-source.failed"; source_failed=0; }
+ fi
+ session_harnesses=()
+ session_files=()
+@@ -571,7 +571,7 @@
+ inbox_lines=0
+ [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
+ 
+-[[ ! -f $run/oc-source.failed ]] || source_failed=1
++:
+ if ((found == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
+   rm -rf "$run"
+   say "skipped: no sessions, no new memory rows and no inbox lines since $start"

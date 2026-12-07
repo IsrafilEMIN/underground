@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -167,7 +167,7 @@
+     n=$(wc -l <"$snap")
+     head -n "$n" "$f" | cmp -s - "$snap" || exit 3
+     jq -r "if type == \"array\" then .[]?.line else .inbox[]?.line end" "$out" >"$f.lines.$$"
+-    head -n "$n" "$f" | awk -v list="$f.lines.$$" "NR==FNR { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
++    : >"$f.head.$$"
+     tail -n +$((n + 1)) "$f" >"$f.tail.$$"
+     cat "$f.head.$$" "$f.tail.$$" >"$f.new.$$"
+     mv "$f.new.$$" "$f"
