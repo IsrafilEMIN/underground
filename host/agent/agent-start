@@ -17,7 +17,7 @@ case $invoked in
   claude) harness=claude ;;
   omp | agent-start) harness=omp ;;
   pi) harness=pi ;;
-  *) die "unknown session command $invoked; expected omp, pi, agy or claude" ;;
+  *) die "unknown session command $invoked; expected omp, pi, agy or claude (OpenCode runs as a service, not through agent-start)" ;;
 esac
 
 omp_agent=$HOME/.omp/agent

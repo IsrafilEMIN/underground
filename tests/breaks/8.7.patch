@@ -1,10 +1,7 @@
 --- a/host/requirements
 +++ b/host/requirements
-@@ -3,7 +3,6 @@
- 
+@@ -4,4 +4,3 @@
  pi setting enableSkillCommands=true: pi skill commands load when the user invokes one
  pi file .pi/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
 -pi file .pi/agent/models.json: pi needs its provider model configuration
  
- agy plugin underground: underground hooks show startup notices and block destructive commands in agy
- agy plugin agent-config: synced agent-config provides rules, skills and extensions for agy

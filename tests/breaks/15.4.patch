@@ -1,8 +1,7 @@
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -523,5 +523,4 @@
- check_pi_skills
- check_pi_settings
+@@ -734,4 +734,3 @@
  check_dream_automation
+ check_memory
 -check_tern
  exit 0

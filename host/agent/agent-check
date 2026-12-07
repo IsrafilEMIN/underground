@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-setting_re='^(omp |agy |pi )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
-file_re='^(omp |agy |pi )?file ([^[:space:]]+): (.+)$'
-skill_re='^(omp |agy |pi )?skill ([^[:space:]/]+): (.+)$'
+setting_re='^(omp |agy |pi |claude |opencode )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
+file_re='^(omp |agy |pi |claude |opencode )?file ([^[:space:]]+): (.+)$'
+skill_re='^(omp |agy |pi |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
 auth_re='^agy auth: (.+)$'
 pin_re='^agy pin: (.+)$'
@@ -15,7 +15,7 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|pi|agy|claude|all] [requirements-file]\n' >&2
+  printf 'usage: agent-check [--harness omp|pi|agy|claude|opencode|all] [requirements-file]\n' >&2
   exit 64
 }
 
@@ -27,7 +27,7 @@ while (($#)); do
     --harness)
       (($# >= 2)) || usage
       case $2 in
-        omp | pi | agy | claude | all) harness=$2 ;;
+        omp | pi | agy | claude | opencode | all) harness=$2 ;;
         *) usage ;;
       esac
       shift 2
@@ -35,7 +35,7 @@ while (($#)); do
     --harness=*)
       val=${1#*=}
       case $val in
-        omp | pi | agy | claude | all) harness=$val ;;
+        omp | pi | agy | claude | opencode | all) harness=$val ;;
         *) usage ;;
       esac
       shift
@@ -59,13 +59,31 @@ done
 
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 export PATH=$self_dir:$PATH
-requirements=${pos[0]:-$self_dir/requirements}
+requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
 want_harness() {
   local scope=${1% }
   [[ -n $scope ]] || scope=omp
   [[ $harness == all || $harness == "$scope" ]]
+}
+
+opencode_skill_found() {
+  local name=$1 cfg=$HOME/.config/opencode/opencode.jsonc dir entry
+  local -a dirs=("$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.agents/skills")
+  if [[ -f $cfg && -r $cfg ]] && command -v jq >/dev/null 2>&1; then
+    while IFS= read -r entry; do
+      case $entry in
+        '~') dirs+=("$HOME") ;;
+        '~/'*) dirs+=("$HOME/${entry#\~/}") ;;
+        /*) dirs+=("$entry") ;;
+      esac
+    done < <(jq -r 'if type == "object" then (.skills // [])[] | strings else empty end' "$cfg" 2>/dev/null || true)
+  fi
+  for dir in "${dirs[@]}"; do
+    [[ -e $dir/$name/SKILL.md || -e $dir/$name.md ]] && return 0
+  done
+  return 1
 }
 
 omp_keys=()
@@ -85,6 +103,18 @@ agy_skill_reasons=()
 agy_auth_reasons=()
 agy_pin_reasons=()
 
+claude_keys=()
+claude_expected=()
+claude_reasons=()
+claude_skills=()
+claude_skill_reasons=()
+
+opencode_keys=()
+opencode_expected=()
+opencode_reasons=()
+opencode_skills=()
+opencode_skill_reasons=()
+
 pi_keys=()
 pi_expected=()
 pi_reasons=()
@@ -101,7 +131,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
     op=${BASH_REMATCH[3]}
-    if [[ ( $scope == omp || $scope == pi ) && $op != '=' ]]; then
+    if [[ $scope != agy && $op != '=' ]]; then
       printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
       continue
     fi
@@ -115,6 +145,14 @@ while IFS= read -r line || [[ -n $line ]]; do
       pi_keys+=("${BASH_REMATCH[2]}")
       pi_expected+=("${BASH_REMATCH[4]}")
       pi_reasons+=("${BASH_REMATCH[5]}")
+    elif [[ $scope == claude ]]; then
+      claude_keys+=("${BASH_REMATCH[2]}")
+      claude_expected+=("${BASH_REMATCH[4]}")
+      claude_reasons+=("${BASH_REMATCH[5]}")
+    elif [[ $scope == opencode ]]; then
+      opencode_keys+=("${BASH_REMATCH[2]}")
+      opencode_expected+=("${BASH_REMATCH[4]}")
+      opencode_reasons+=("${BASH_REMATCH[5]}")
     else
       omp_keys+=("${BASH_REMATCH[2]}")
       omp_expected+=("${BASH_REMATCH[4]}")
@@ -140,6 +178,16 @@ while IFS= read -r line || [[ -n $line ]]; do
         pi_skills+=("${BASH_REMATCH[2]}")
         pi_skill_reasons+=("${BASH_REMATCH[3]}")
       fi
+    elif [[ $scope == claude ]]; then
+      [[ -e $HOME/.claude/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
+        claude_skills+=("${BASH_REMATCH[2]}")
+        claude_skill_reasons+=("${BASH_REMATCH[3]}")
+      }
+    elif [[ $scope == opencode ]]; then
+      opencode_skill_found "${BASH_REMATCH[2]}" || {
+        opencode_skills+=("${BASH_REMATCH[2]}")
+        opencode_skill_reasons+=("${BASH_REMATCH[3]}")
+      }
     else
       [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
         omp_skills+=("${BASH_REMATCH[2]}")
@@ -573,6 +621,108 @@ check_tern() {
   fi
 }
 
+check_claude_skills() {
+  local i
+  for i in "${!claude_skills[@]}"; do
+    [[ -e $HOME/.claude/skills/${claude_skills[i]}/SKILL.md ]] ||
+      printf 'the %s skill is missing; underground needs it: %s. add it to your agent-config skills/\n' "${claude_skills[i]}" "${claude_skill_reasons[i]}"
+  done
+}
+
+claude_settings_unreadable() {
+  printf 'agent-check cannot read the claude settings (%s), so %s claude settings that underground needs are not checked\n' "$1" "${#claude_keys[@]}"
+}
+
+check_claude_settings() {
+  local cfg=$HOME/.claude/settings.json actual i state key want reason
+  ((${#claude_keys[@]})) || return 0
+  command -v jq >/dev/null 2>&1 || { claude_settings_unreadable 'jq is not on PATH'; return 0; }
+  if [[ ! -f $cfg ]]; then
+    for i in "${!claude_keys[@]}"; do
+      printf 'claude setting %s is unset; underground needs %s: %s. set it in your agent-config settings.json\n' "${claude_keys[i]}" "${claude_expected[i]}" "${claude_reasons[i]}"
+    done
+    return 0
+  fi
+  actual=$(jq -r '
+    if type != "object" then error("not an object") else . end
+    | . as $all
+    | $ARGS.positional[] as $key
+    | ($key | split(".")) as $path
+    | (reduce $path[] as $p ({ok: true, cur: $all};
+        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
+        else {ok: false, cur: null} end)) as $res
+    | if $res.ok | not then "unset"
+      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
+      end
+  ' --args "${claude_keys[@]}" <"$cfg" 2>/dev/null) || { claude_settings_unreadable '~/.claude/settings.json is not valid json'; return 0; }
+
+  i=0
+  while IFS= read -r state; do
+    key=${claude_keys[i]} want=${claude_expected[i]} reason=${claude_reasons[i]}
+    i=$((i + 1))
+    case $state in
+      unset)
+        printf 'claude setting %s is unset; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "$want" "$reason" ;;
+      "value $want") ;;
+      *)
+        printf 'claude setting %s is %s; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "${state#value }" "$want" "$reason" ;;
+    esac
+  done <<<"$actual"
+}
+
+check_opencode_skills() {
+  local i
+  for i in "${!opencode_skills[@]}"; do
+    opencode_skill_found "${opencode_skills[i]}" ||
+      printf 'the %s skill is missing; underground needs it: %s. add it to your agent-config skills/ or the opencode.jsonc skills list\n' "${opencode_skills[i]}" "${opencode_skill_reasons[i]}"
+  done
+}
+
+opencode_settings_unreadable() {
+  printf 'agent-check cannot read the opencode settings (%s), so %s opencode settings that underground needs are not checked\n' "$1" "${#opencode_keys[@]}"
+}
+
+check_opencode_settings() {
+  local cfg=$HOME/.config/opencode/opencode.jsonc actual i state key want reason
+  ((${#opencode_keys[@]})) || return 0
+  command -v jq >/dev/null 2>&1 || { opencode_settings_unreadable 'jq is not on PATH'; return 0; }
+  if [[ ! -f $cfg ]]; then
+    for i in "${!opencode_keys[@]}"; do
+      printf 'opencode setting %s is unset; underground needs %s: %s. set it in your agent-config harnesses/opencode/opencode.jsonc\n' "${opencode_keys[i]}" "${opencode_expected[i]}" "${opencode_reasons[i]}"
+    done
+    return 0
+  fi
+  actual=$(jq -r '
+    if type != "object" then error("not an object") else . end
+    | . as $all
+    | $ARGS.positional[] as $key
+    | ($key | split(".")) as $path
+    | (reduce $path[] as $p ({ok: true, cur: $all};
+        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
+        else {ok: false, cur: null} end)) as $res
+    | if $res.ok | not then "unset"
+      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
+      end
+  ' --args "${opencode_keys[@]}" <"$cfg" 2>/dev/null) || { opencode_settings_unreadable '~/.config/opencode/opencode.jsonc is not valid json'; return 0; }
+
+  i=0
+  while IFS= read -r state; do
+    key=${opencode_keys[i]} want=${opencode_expected[i]} reason=${opencode_reasons[i]}
+    i=$((i + 1))
+    case $state in
+      unset)
+        printf 'opencode setting %s is unset; underground needs %s: %s. set it in your agent-config harnesses/opencode/opencode.jsonc\n' "$key" "$want" "$reason" ;;
+      "value $want") ;;
+      *)
+        printf 'opencode setting %s is %s; underground needs %s: %s. set it in your agent-config harnesses/opencode/opencode.jsonc\n' "$key" "${state#value }" "$want" "$reason" ;;
+    esac
+  done <<<"$actual"
+}
+
+check_claude_settings
+check_claude_skills
+check_opencode_settings
+check_opencode_skills
 check_omp_skills
 check_omp_settings
 check_agy_plugins_and_skills

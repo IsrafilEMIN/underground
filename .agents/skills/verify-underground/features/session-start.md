@@ -74,3 +74,4 @@ Preconditions:
 - `ss-check` uses `$B/fixtures/omp-config.json`. Restore it, or every later start carries setting notices.
 - `/bin/zsh -i` in a step has no terminal; it is only a proof that the zsh files resolve `omp`. The herdr-core daemon itself (`code/agent-herdr`, rendered but never run) is not in the stand-in.
 - Always wait for the background sync before a `look`, or the status file is missing or from the previous run. `ugv down` also waits up to 10 s for it.
+- `agent-start` exports `UG_NOTICES` for Claude, but the placed Claude settings come from agent-config and have no SessionStart hook that prints it, so Claude shows no startup notices until the owner adds one to agent-config.
