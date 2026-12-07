@@ -275,19 +275,32 @@ EOF
   chmod +x "$st_root/code/claude-stub"
   ln -s "$st_root/code/claude-stub" "$st_root/code/bin/claude"
   ln -s "$st_root/code/agent-start" "$st_root/code/session-bin/claude"
+  cp "$UG_REPO_ROOT/host/agent/agent-check" "$st_root/code/bin/agent-check-real" || fail 'cannot copy agent-check'
   cat >"$st_root/code/bin/agent-check" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >'$UG_TMPDIR/check.args'
-printf 'claude check line\n'
+exec '$st_root/code/bin/agent-check-real' "\$@"
 EOF
-  chmod +x "$st_root/code/bin/agent-check"
+  chmod +x "$st_root/code/bin/agent-check" "$st_root/code/bin/agent-check-real"
+  cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$st_root/code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
+  cp "$UG_REPO_ROOT/host/facts" "$st_root/code/facts" || fail 'cannot copy the facts'
+  chmod +x "$st_root/code/bin/agent-tern-guard"
+  printf '%s\n' 'claude file .claude/settings.json: underground places the Claude settings' >"$st_root/code/requirements" ||
+    fail 'cannot write the claude requirements'
+  st_claude_check='~/.claude/settings.json is missing; underground needs it: underground places the Claude settings. add it to your agent-config'
+  mkdir -p "$UG_TMPDIR/check-stubs" || fail 'cannot make the Tern stubs dir'
+  printf '#!/bin/sh\nexit 0\n' >"$UG_TMPDIR/check-stubs/launchctl" &&
+    printf '#!/bin/sh\nexit 0\n' >"$UG_TMPDIR/check-stubs/ps" &&
+    printf '#!/bin/sh\nexit 0\n' >"$UG_TMPDIR/check-stubs/lsof" &&
+    chmod +x "$UG_TMPDIR/check-stubs/launchctl" "$UG_TMPDIR/check-stubs/ps" "$UG_TMPDIR/check-stubs/lsof" ||
+    fail 'cannot write the Tern stubs'
   st_backup_age 3600
 }
 
 run_claude_start() {
   rm -f "$UG_TMPDIR/claude.args" "$UG_TMPDIR/claude.notices" "$UG_TMPDIR/check.args" \
     "$UG_TMPDIR/claude.installs" "$UG_TMPDIR/claude.plugin-calls"
-  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/claude" "$@") >"$UG_TMPDIR/claude.out" 2>&1 ||
+  (cd "$UG_TMPDIR" && env -i PATH="$UG_TMPDIR/check-stubs:/usr/bin:/bin" GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/claude" "$@") >"$UG_TMPDIR/claude.out" 2>&1 ||
     fail "session-bin/claude exited non-zero: $(cat "$UG_TMPDIR/claude.out")"
 }
 
@@ -295,11 +308,14 @@ t_5_9() {
   claude_start_fixture
   run_claude_start
   assert_eq '' "$(cat "$UG_TMPDIR/claude.args")" 'agent-start runs claude without the omp extension flag'
-  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'agent-start exports UG_NOTICES for claude'
+  assert_eq "$st_claude_check" "$(cat "$UG_TMPDIR/claude.notices")" 'agent-start passes the real agent-check line in UG_NOTICES'
   assert_eq 1 "$(cat "$UG_TMPDIR/claude.noupdate")" 'agent-env disables the claude auto-updater'
   assert_eq "$st_root/code/requirements --harness claude" "$(cat "$UG_TMPDIR/check.args")" \
-    'agent-start scopes agent-check to claude'
+    'agent-start scopes the real agent-check to claude'
   [[ -d $st_home/.claude ]] || fail 'session-bin/claude creates ~/.claude'
+  assert_eq "$st_claude_check" \
+    "$(cd "$UG_TMPDIR" && env -i HOME="$st_home" PATH="$UG_TMPDIR/check-stubs:/usr/bin:/bin" "$st_root/code/bin/agent-check" "$st_root/code/requirements" --harness claude)" \
+    'the real agent-check reports the claude requirement'
 
   run_claude_start --version
   assert_eq '--version' "$(cat "$UG_TMPDIR/claude.args")" 'agent-start passes claude --version through untouched'
@@ -307,7 +323,9 @@ t_5_9() {
   assert_eq no "$([[ -e $UG_TMPDIR/check.args ]] && echo yes || echo no)" 'claude passthrough subcommands skip agent-check'
 
   run_claude_start update
-  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'claude update is not passed through, so the startup path runs'
+  assert_eq "$st_claude_check" "$(cat "$UG_TMPDIR/claude.notices")" 'claude update runs the startup path and passes the check line'
+  assert_eq "$st_root/code/requirements --harness claude" "$(cat "$UG_TMPDIR/check.args")" \
+    'claude update still scopes agent-check to claude'
 }
 
 claude_plugin_fixture() {
@@ -326,12 +344,12 @@ t_5_10() {
     'agent-start installs arkan from the agent marketplace'
   assert_eq 'plugin list --json' "$(head -n 1 "$UG_TMPDIR/claude.plugin-calls" 2>/dev/null)" \
     'agent-start reads the installed plugins from the claude json output'
-  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'a good arkan install adds no notice'
+  assert_eq "$st_claude_check" "$(cat "$UG_TMPDIR/claude.notices")" 'the real check line is the only notice'
 
   printf '[{"name":"arkan","marketplace":"arkan","enabled":true}]\n' >"$UG_TMPDIR/claude.plugins.json"
   run_claude_start
   assert_eq '' "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" 'an installed arkan plugin is not installed again'
-  assert_eq 'claude check line' "$(cat "$UG_TMPDIR/claude.notices")" 'an installed arkan plugin prints nothing'
+  assert_eq "$st_claude_check" "$(cat "$UG_TMPDIR/claude.notices")" 'an installed arkan plugin adds no notice'
 
   printf '[{"name":"arkan","enabled":false}]\n' >"$UG_TMPDIR/claude.plugins.json"
   run_claude_start
@@ -340,8 +358,10 @@ t_5_10() {
   printf '[]\n' >"$UG_TMPDIR/claude.plugins.json"
   printf '1\n' >"$UG_TMPDIR/claude.install.rc"
   run_claude_start
-  assert_eq $'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane\nclaude check line' \
-    "$(cat "$UG_TMPDIR/claude.notices")" 'a failed arkan install becomes one notice and the session continues'
+  assert_eq "$install" "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" \
+    'a failed arkan install still starts claude'
+  assert_eq $'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane\n'"$st_claude_check" \
+    "$(cat "$UG_TMPDIR/claude.notices")" 'a failed arkan install is one notice before the check line'
   rm -f "$UG_TMPDIR/claude.install.rc"
 
   rm -rf "$st_home/.agents/arkan"
