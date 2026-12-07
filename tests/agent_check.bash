@@ -144,12 +144,14 @@ t_8_6() {
   mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$UG_TMPDIR/code/bin/agent-check" || fail 'cannot copy agent-check'
   ac_check_tree "$UG_TMPDIR/code"
-  printf '%s\n' 'file .omp/agent/marker: the default file is read' >"$UG_TMPDIR/code/bin/requirements" ||
+  printf '%s\n' 'file .omp/agent/bin-marker: the bin file must not be read' >"$UG_TMPDIR/code/bin/requirements" ||
+    fail 'cannot write the ignored requirements'
+  printf '%s\n' 'file .omp/agent/marker: the default file is read' >"$UG_TMPDIR/code/requirements" ||
     fail 'cannot write the default requirements'
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check ac_run
   assert_eq 0 "$ac_rc" "agent-check without an argument exits 0 ($ac_err)"
   assert_eq '~/.omp/agent/marker is missing; underground needs it: the default file is read. add it to your agent-config' \
-    "$ac_out" 'agent-check reads the requirements next to itself by default'
+    "$ac_out" 'agent-check reads the requirements next to its parent directory by default'
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check ac_run a b
   assert_eq 64 "$ac_rc" 'agent-check with two arguments is a usage error'
   ac_run "$UG_TMPDIR/none"

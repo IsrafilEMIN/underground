@@ -68,11 +68,14 @@ Preconditions:
 ## Gotchas
 
 - `$U agent` resolves only the command (`code/...`), not its arguments, and its cwd is `agent-home`. `code/bin/agent-check code/requirements` there exits `1` with `agent-check: cannot read the requirements file code/requirements`. Pass `"$B/root/code/requirements"` or add `--cwd root`.
-- With no argument, `agent-check` looks for `requirements` next to itself (`code/bin/requirements`), which the install does not have: exit `1`, `agent-check: cannot read the requirements file $B/root/code/bin/requirements`. Every caller passes `code/requirements`, so always pass it.
+- With no argument, `agent-check` reads `requirements` next to its parent directory, which is `code/requirements` in the install and `$B/root/code/requirements` in the stand-in. An old layout put it next to the binary (`code/bin/requirements`); that file is not read.
 - Warnings go to stdout with exit `0`; only usage (`64`) and an unreadable requirements file (`1`) fail. Judge a step by its stdout lines, not its exit code.
 - Only keys named in `requirements` are checked. Adding a made-up key to the fixture changes nothing; to get the `is not a setting of this omp` line, delete a required key (`skills.enabled`) from `fixtures/omp-config.json`.
 - `omp config list` failing or printing non-JSON skips all setting checks, but `file` and `skill` lines are still checked, so the missing-file and missing-skill lines still print.
 - `agent-check` calls `omp plugin list --json` only when a `skill` line is not met from `~/.omp/agent/skills/`. With the baseline scaffolding there is no plugin call; to drive the plugin path, move the user copy away first.
+- The Tern check calls `code/bin/agent-tern-guard --check` last. It runs `launchctl print` for the GUI and system domains and reads `ps` and `lsof`, so an agent step touches the real launchd and process table even when every other tool is a stub.
+- Every check that reads `host/requirements` also asks the agy stub for `plugin list --json`, because the file has agy plugin lines; the claude and opencode scopes skip it.
+- A `claude` or `opencode` line is skipped at an omp session start (the session start passes `--harness omp`); run `agent-check --harness claude` or `--harness opencode` to see those lines.
 - The plugin lookup reads `installPath` from `fixtures/omp-plugins.json` as an absolute path. Write the fake plugin under `$B` and put its full `/private/tmp/...` path in the fixture.
 - At session start the check's stderr and exit code are dropped. An unreadable requirements file gives no notice at all; prove that case with `$U agent ... code/bin/agent-check`, not with `omp`.
 - Prove the requirement lines in the session call's `UG_NOTICES` note in `calls/omp.log` and in the `omp-stub: warning notice:` lines; the same note also holds the backup notice.

@@ -58,7 +58,7 @@ done
 
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 export PATH=$self_dir:$PATH
-requirements=${pos[0]:-$self_dir/requirements}
+requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
 want_harness() {
