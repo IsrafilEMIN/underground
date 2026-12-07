@@ -8,6 +8,7 @@ am_setup() {
   AM_ENVV=()
   mkdir -p "$AM_HOME" || fail 'cannot make the scratch home'
   cp "$UG_REPO_ROOT/host/agent/agent-remember" "$AM_CMD" || fail 'cannot copy agent-remember'
+  cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$UG_TMPDIR/secret-pattern" || fail 'cannot copy the secret pattern'
   chmod +x "$AM_CMD" || fail 'cannot make agent-remember executable'
 }
 
@@ -204,6 +205,7 @@ t_16_3() {
   prod=$UG_TMPDIR/code/bin
   mkdir -p "$prod"
   cp "$UG_REPO_ROOT/host/agent/agent-remember" "$prod/agent-remember"
+  cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$prod/secret-pattern"
   chmod +x "$prod/agent-remember"
   am_facts "$origin"
   AM_CMD=$prod/agent-remember
@@ -333,4 +335,34 @@ t_16_7() {
     rest=${line##* long $i }
     [[ ${#rest} -eq 1400 && $rest != *[!x]* ]] || fail "the concurrent long note $i is interleaved"
   done
+}
+
+t_16_8() {
+  local origin seed
+  am_setup
+  origin=$UG_TMPDIR/origin.git
+  seed=$UG_TMPDIR/seed
+  mkdir -p "$seed"
+  am_git init -q --bare "$origin"
+  am_git -C "$seed" init -q
+  printf 'seeded\n' >"$seed/README.md"
+  am_git -C "$seed" add README.md
+  am_git -C "$seed" commit -qm seeded
+  am_git -C "$seed" push -q "$origin" HEAD:main
+  am_run --setup "$origin"
+  assert_eq 0 "$AM_RC" "the clone is ready ($AM_ERR)"
+  printf 'second\n' >>"$seed/README.md"
+  am_git -C "$seed" commit -qam second
+  am_git -C "$seed" push -q "$origin" HEAD:main
+  am_run --setup "$origin"
+  assert_eq 0 "$AM_RC" "a behind clone fast-forwards ($AM_ERR)"
+  assert_contains 'second' "$(cat "$AM_MEM/README.md")" 'the behind clone gets the new commit'
+
+  am_git -C "$AM_MEM" commit -q --allow-empty -m local
+  printf 'third\n' >>"$seed/README.md"
+  am_git -C "$seed" commit -qam third
+  am_git -C "$seed" push -q "$origin" HEAD:main
+  am_run --setup "$origin"
+  assert_eq 1 "$AM_RC" 'a diverged clone is refused'
+  assert_contains 'diverged' "$AM_ERR" 'the refusal names the divergence'
 }

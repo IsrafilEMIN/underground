@@ -138,7 +138,7 @@ cmd_up() {
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/agent/agy-plugin/hooks/guard.mjs" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/facts" "$code/"
-  install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/meta/rendered/agent-env" "$code/"
+  install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-herdr" "$code/"

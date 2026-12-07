@@ -454,7 +454,7 @@ install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/h
 install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$code.new/agy-plugins/underground/hooks/"
 install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
-install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$rendered_dir/agent-env" "$code.new/"
+install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$src/host/agent/secret-pattern" "$rendered_dir/agent-env" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements"
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"
 install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf"

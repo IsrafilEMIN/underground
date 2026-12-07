@@ -2,6 +2,14 @@ log_note "HOME=$HOME"
 log_note "STRATA_API_KEY=${STRATA_API_KEY:+set}"
 fault opencode
 [[ ${1:-} == --standalone ]] && shift
+if [[ ${1:-} == serve ]]; then
+  printf 'server listening on http://127.0.0.1:1\nserver password stub\n'
+  sleep 2
+  exit 0
+fi
+if [[ ${1:-} == --server ]]; then
+  shift 2
+fi
 if [[ ${1:-} == run ]]; then
   log_note "cwd=$PWD"
   if [[ -f $base/fixtures/opencode-answer.md ]]; then
@@ -15,8 +23,9 @@ if [[ ${1:-} == api ]]; then
   method=${2:-}
   path=${3:-}
   case "$method $path" in
-    'get /api/session?limit=10000') cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[]}\n' ;;
-    'get /api/agent') printf '{"data":[{"name":"main","mode":"primary"},{"name":"build","mode":"primary"}]}\n' ;;
+    'get /api/info') printf '{"version":"stub"}\n' ;;
+    'get /api/session?limit=100'*) cat "$base/fixtures/opencode/sessions.json" 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n' ;;
+    'get /api/agent') printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n' ;;
     'get /api/session?search='*) printf '{"data":[]}\n' ;;
     'get /api/experimental/session/'*'/export')
       id=${path#/api/experimental/session/}

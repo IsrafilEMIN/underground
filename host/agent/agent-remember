@@ -68,7 +68,7 @@ setup_memory() {
   fi
 
   if (( ! cloned )) && git -C "$dir" remote get-url origin >/dev/null 2>&1; then
-    if (( added )) || ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null; then
+    if :; then
       git -C "$dir" fetch --quiet origin || die "cannot fetch origin into $dir; check the configured remote and the GitHub App access"
       if git -C "$dir" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
         branch=main
@@ -90,7 +90,8 @@ setup_memory() {
             /bin/rm -f "$save"
           fi
         elif git -C "$dir" merge-base --is-ancestor HEAD "origin/$branch"; then
-          :
+          git -C "$dir" merge --ff-only --quiet "origin/$branch" ||
+            die "cannot fast-forward $dir to origin/$branch; commit or stash its local changes"
         elif git -C "$dir" merge-base --is-ancestor "origin/$branch" HEAD; then
           :
         else
@@ -177,7 +178,13 @@ detect() {
   printf '%s %s\n' "${harness:-unknown}" "${session:--}"
 }
 
-secret_re='(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|(password|passwd|secret|token)[[:space:]]*=[[:space:]]*[^[:space:]]+|-----BEGIN [A-Z ]*PRIVATE KEY-----|-----BEGIN PGP PRIVATE KEY BLOCK-----|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})'
+secret_re=
+if [[ -f $self/secret-pattern ]]; then
+  secret_re=$(<"$self/secret-pattern")
+elif [[ -f $self/../secret-pattern ]]; then
+  secret_re=$(<"$self/../secret-pattern")
+fi
+[[ -n $secret_re ]] || die 'cannot read secret-pattern'
 
 case ${1:-} in
   --setup)

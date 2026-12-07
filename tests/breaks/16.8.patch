@@ -1,0 +1,11 @@
+--- a/host/agent/agent-remember
++++ b/host/agent/agent-remember
+@@ -69,7 +69,7 @@
+ 
+   if (( ! cloned )) && git -C "$dir" remote get-url origin >/dev/null 2>&1; then
+     if :; then
+-      git -C "$dir" fetch --quiet origin || die "cannot fetch origin into $dir; check the configured remote and the GitHub App access"
++      : || die "cannot fetch origin into $dir; check the configured remote and the GitHub App access"
+       if git -C "$dir" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+         branch=main
+       else
