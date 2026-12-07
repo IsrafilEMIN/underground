@@ -1,9 +1,9 @@
 diff --git a/host/backup-paths b/host/backup-paths
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -14,7 +14,6 @@
- include personal-agent
- include agent-memory
+@@ -16,7 +16,6 @@
+ include .local/share/opencode/tool-output
+ include .local/state/opencode/prompt-history.jsonl
  
 -sqlite .local/share/opencode/opencode.db
  
