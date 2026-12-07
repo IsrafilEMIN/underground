@@ -594,8 +594,8 @@ dream_apply_blocks() {
       continue
     fi
     b64=$(printf '%s' "$diff" | base64 | tr -d '\n')
-    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
-      "$b64" "$target" "$report_date" "$num" "$target"
+    printf '```sh\nset -euo pipefail\ncd /Users/kutluk/Developer/Projects/agent-config\ngit pull --ff-only\n[ ! -L '"'"'%s'"'"' ] || { echo '"'"'refusing a symlink target'"'"' >&2; exit 1; }\npatch=$(mktemp)\ntrap '"'"'rm -f "$patch"'"'"' EXIT\nprintf %%s '"'"'%s'"'"' | base64 -D >"$patch"\ngit apply --check "$patch"\ngit apply "$patch"\ngit add -- '"'"'%s'"'"'\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"'\ngit push\n```\n' \
+      "$target" "$b64" "$target" "$report_date" "$num" "$target"
   done
 }
 
@@ -863,8 +863,9 @@ fi
 cp "$run/answer.md" "$report"
 if [[ -n $inbox_snapshot ]]; then
   if ! dream_memory_extract_block "$run/answer.md" "$run/memory-block.json"; then
-    printf '\nFailure: the answer has no ## Memory files json block; read %s\n' "$review_err" >>"$report"
-    die "the answer has no ## Memory files json block; the window stays at $start"
+    printf '\nParse: the answer must have exactly one json block under ## Memory files and no other json block\n' >>"$report"
+    printf '\nFailure: the answer has no single ## Memory files json block; read %s\n' "$review_err" >>"$report"
+    die "the answer has no single ## Memory files json block; the window stays at $start"
   fi
   dream_memory_strip_block "$run/answer.md" >"$report"
 fi
