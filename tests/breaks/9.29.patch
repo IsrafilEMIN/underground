@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -60,7 +60,7 @@
+       }
+     }
+     inprop && cur != "" && /^Status: / && (cur in want) {
+-      print "Status: " want[cur]
++      print "Status: pending"
+       done[cur] = 1
+       next
+     }

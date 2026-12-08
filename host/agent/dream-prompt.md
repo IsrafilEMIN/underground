@@ -8,7 +8,7 @@ The "This run" section at the end gives the date, the window, the digest path, t
   - `# Sessions`: one section per session with entries in the window, tagged `harness: opencode`, `claude`, `omp`, `pi` or `agy`; OpenCode child sessions name their parent. Each section keeps the user prompts, the final assistant answers, assistant errors and tool errors, with timestamps. Long items are cut, and the digest says where it truncated a session or left sessions out.
   - `# Memory rows`: mnemopi rows from `working_memory` and `episodic_memory`, with table, id, source, session, context and content. `new` rows were written in the window; `open` rows are neither consolidated nor invalidated.
   - `# Memory inbox`: lines the agent appended with `agent-remember` since the last dream, in `- <ISO UTC> [<harness> <session>] <text>` form. They leave the inbox when you process them.
-  - `# Earlier dream reports`: the last three reports. Each proposal in them has a `Status:` line set by the owner: `pending`, `accepted` or `rejected`.
+  - `# Earlier dream reports`: the last three reports. Each proposal in them has a `Status:` line set by the owner: `pending`, `accepted`, `rejected` or `applied`.
 - The memory repo holds `README.md`, `inbox.md` (now empty except concurrent appends) and `topics/*.md`; its copy for this run is under the run dir at `inputs/memory/`. Read that copy; do not edit it with tools.
 - The agent config copies for this run are under the run dir at `inputs/config/` (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, pi AGENTS/settings/models and skills, Claude Code CLAUDE.md and skills, opencode.jsonc). Read them there with `read`, `grep` and `glob` to check what a rule says now. Never edit them.
 - You have no other inputs. The run dir is your only readable tree; do not look for raw session files or other paths.
@@ -39,12 +39,12 @@ Threshold: act on a pattern only when it shows up in 2 or more sessions, or when
 - AGENTS.md, RULES.md, skills, config.yml, pi settings.json and models.json: propose only; never edit. Prefer the smallest edit: tighten a sentence, move a rule to where it loads, or delete a stale one. A rule needed only for some tasks belongs in a skill, not in AGENTS.md.
 - Every proposal targets one of the staged files in the owner's agent-config repo: `AGENTS.md`, `RULES.md`, `WATCHDOG.md`, `config.yml`, `skills/<name>/SKILL.md`, `harnesses/pi/AGENTS.md`, `harnesses/pi/skills/<name>/SKILL.md`, `harnesses/claude/CLAUDE.md`, `harnesses/claude/skills/<name>/SKILL.md` or `harnesses/opencode/opencode.jsonc`. The staged copies map to those paths: `inputs/config/.omp/agent/...` to the same path under the repo root, `inputs/config/.pi/agent/...` to `harnesses/pi/...`, `inputs/config/.claude/...` to `harnesses/claude/...`, `inputs/config/.config/opencode/opencode.jsonc` to `harnesses/opencode/opencode.jsonc`. Do not target a staged copy, a generated file or a path outside that repo.
 - Write the change as a minimal unified diff of the exact text, with `--- a/<target>`, `+++ b/<target>` and `@@` hunk headers. Never rewrite a whole file when a few lines change.
-- Do not repeat a proposal that an earlier report marks `rejected`, or one that is still `pending`, unless there is new evidence. If you repeat one, state what is new.
+- Do not repeat a proposal that an earlier report marks `rejected` or `applied`, or one that is still `pending`, unless there is new evidence. If you repeat one, state what is new.
 - Never store or quote secrets, tokens, passwords, private keys, third-party personal data, or email or message content beyond a short paraphrase. Never contact anyone or call tools that send, post or publish.
 
 ## 3. Report
 
-Your final answer is the report markdown, then exactly one fenced `json` block under `## Memory files`, with no other text. The report starts with `Summary:` on the first line:
+Your final answer is the report markdown, then exactly one fenced `json` block under `## Memory files`, with no other text. The report starts with `Summary:` on the first line; the first line is not blank. The next non-empty line is `Window:`; a blank line between them is allowed.
 
 ```markdown
 Summary: <one plain sentence under 160 characters, with counts: memories added, inbox entries processed, proposals pending>
