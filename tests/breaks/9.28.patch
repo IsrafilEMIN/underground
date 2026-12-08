@@ -1,0 +1,12 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -1118,8 +1118,7 @@
+ if ((review_rc != 0)); then
+   failure="opencode exited $review_rc; read $review_err"
+ elif ! dream_report_ok "$report"; then
+-  dream_check_failed summary-window "$report_problem"
+-  failure="the answer check failed: $report_problem; read $run/check.failed"
++  failure="the answer does not start with a Summary: line and a Window: line; read $review_err"
+ fi
+ if [[ -n $failure ]]; then
+   printf '\nFailure: %s\n' "$failure" >>"$report"

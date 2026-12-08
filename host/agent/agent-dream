@@ -12,6 +12,89 @@ state_file=$dreams/.state
 before_db=$dreams/.mnemopi-before.db
 memory_dir=${UG_MEMORY_DIR:-$HOME/agent-memory}
 dream_oc_pid=
+
+status_fail() {
+  printf 'agent-dream status: %s\n' "$*" >&2
+  exit 2
+}
+
+dream_status_check() {
+  local file=$1 num=$2
+  awk -v num="$num" '
+    /^## Proposals$/ { inprop = 1; next }
+    inprop && /^## / { if (found) exit; inprop = 0 }
+    inprop && $0 ~ "^### " num "\\." { if (found) bad = 1; found = 1; next }
+    inprop && found && /^### [0-9]+\./ { exit }
+    inprop && found && /^Status: / { status++ }
+    END { if (!found || status != 1 || bad) exit 1 }
+  ' "$file"
+}
+
+dream_status_write() {
+  local file=$1 map=$2
+  awk -v map="$map" '
+    BEGIN {
+      n = split(map, pairs, ";")
+      for (i = 1; i <= n; i++) {
+        split(pairs[i], pair, ":")
+        want[pair[1]] = pair[2]
+      }
+    }
+    /^## Proposals$/ { inprop = 1; cur = ""; print; next }
+    inprop && /^## / { inprop = 0; cur = "" }
+    inprop && /^### [0-9]+\./ {
+      line = $0
+      sub(/^### /, "", line)
+      sub(/\..*/, "", line)
+      cur = line
+    }
+    inprop && cur != "" && /^Status: / && (cur in want) {
+      print "Status: " want[cur]
+      done[cur] = 1
+      next
+    }
+    { print }
+    END {
+      for (k in want) if (!(k in done)) exit 1
+    }
+  ' "$file"
+}
+
+if [[ ${1:-} == status ]]; then
+  shift
+  (($# >= 3)) || { printf 'usage: agent-dream status <YYYY-MM-DD> <n> <pending|accepted|rejected|applied> [...]\n' >&2; exit 2; }
+  status_date=$1
+  shift
+  [[ $status_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || status_fail "invalid date [$status_date]; use YYYY-MM-DD"
+  (( $# >= 2 && $# % 2 == 0 )) || { printf 'usage: agent-dream status <YYYY-MM-DD> <n> <pending|accepted|rejected|applied> [...]\n' >&2; exit 2; }
+  status_file=$dreams/$status_date.md
+  [[ -f $status_file ]] || status_fail "no report at $status_file"
+  status_map=
+  status_out=
+  while (($#)); do
+    status_num=$1
+    status_value=$2
+    shift 2
+    [[ $status_num =~ ^[1-9][0-9]*$ ]] || status_fail "invalid proposal number [$status_num]"
+    case $status_value in
+      pending|accepted|rejected|applied) ;;
+      *) status_fail "invalid status [$status_value]; use pending, accepted, rejected or applied" ;;
+    esac
+    dream_status_check "$status_file" "$status_num" ||
+      status_fail "no proposal $status_num with one Status line under ## Proposals in $status_file"
+    status_map=${status_map:+$status_map;}$status_num:$status_value
+    status_out+="proposal $status_num $status_value"$'\n'
+  done
+  status_tmp=$status_file.status.$$
+  if ! dream_status_write "$status_file" "$status_map" >"$status_tmp"; then
+    rm -f "$status_tmp"
+    status_fail "cannot rewrite $status_file"
+  fi
+  mv -f "$status_tmp" "$status_file" || { rm -f "$status_tmp"; status_fail "cannot replace $status_file"; }
+  printf 'updated %s\n%s' "$status_file" "$status_out"
+  exit 0
+fi
+
 dream_oc_server=
 dream_oc_ready=
 session_cap=20000
@@ -681,13 +764,31 @@ dream_readonly_check() {
   printf '\nRead-only check: these files changed during the dream:\n%s\n' "$changed" >>"$report"
 }
 
+dream_check_failed() {
+  local check=$1 reason=$2
+  {
+    printf 'Check: %s\nReason: %s\nAnswer: %s\nFirst 5 lines of the answer:\n' "$check" "$reason" "$run/answer.md"
+    sed -n '1,5p' "$run/answer.md" | sed 's/^/  /'
+  } >"$run/check.failed"
+}
+
 dream_report_ok() {
   local first second
-  first=$(head -n 1 "$1")
-  [[ $first == 'Summary: '* ]] || return 1
-  ((${#first} <= 168)) || return 1
-  second=$(sed -n 2p "$1")
-  [[ $second == 'Window: '* ]] || return 1
+  first=$(awk 'NF { print; exit }' "$1")
+  if [[ $first != 'Summary: '* ]]; then
+    report_problem='the first non-empty line is not a Summary: line'
+    return 1
+  fi
+  if ((${#first} > 168)); then
+    report_problem="the Summary: line has ${#first} characters, over 168"
+    return 1
+  fi
+  second=$(awk 'seen && NF { print; exit } NF { seen = 1 }' "$1")
+  if [[ $second != 'Window: '* ]]; then
+    report_problem='the next non-empty line is not a Window: line'
+    return 1
+  fi
+  report_problem=
 }
 
 dream_dream_agent_config() {
@@ -1004,9 +1105,10 @@ fi
 cp "$run/answer.md" "$report"
 if [[ -n $inbox_snapshot ]]; then
   if ! dream_memory_extract_block "$run/answer.md" "$run/memory-block.json"; then
+    dream_check_failed memory-files 'the answer has no single ## Memory files json block'
     printf '\nParse: the answer must have exactly one json block under ## Memory files and no other json block\n' >>"$report"
-    printf '\nFailure: the answer has no single ## Memory files json block; read %s\n' "$review_err" >>"$report"
-    die "the answer has no single ## Memory files json block; the window stays at $start"
+    printf '\nFailure: the answer has no single ## Memory files json block; read %s\n' "$run/check.failed" >>"$report"
+    die "the answer has no single ## Memory files json block; read $run/check.failed; the window stays at $start"
   fi
   dream_memory_strip_block "$run/answer.md" >"$report"
 fi
@@ -1016,7 +1118,8 @@ failure=
 if ((review_rc != 0)); then
   failure="opencode exited $review_rc; read $review_err"
 elif ! dream_report_ok "$report"; then
-  failure="the answer does not start with a Summary: line and a Window: line; read $review_err"
+  dream_check_failed summary-window "$report_problem"
+  failure="the answer check failed: $report_problem; read $run/check.failed"
 fi
 if [[ -n $failure ]]; then
   printf '\nFailure: %s\n' "$failure" >>"$report"
@@ -1059,6 +1162,11 @@ fi
   else
     printf -- '- Memory repo missing; curation skipped. The owner runs host/bin/ug-agent-setup.\n'
   fi
+  printf '\n## Proposal replies\n\n'
+  printf 'When the owner replies with "1. rejected" or "1. rejected, 2. accepted", run:\n'
+  printf '`%s/code/agent-dream status %s <n> <pending|accepted|rejected|applied> ...`\n' "$root" "$report_date"
+  printf 'For example: `%s/code/agent-dream status %s 1 rejected 2 accepted`.\n' "$root" "$report_date"
+  printf 'For an accepted proposal, run its block in "## Apply proposals" to apply it.\n'
   printf '\n## Apply proposals\n\nRun these in the owner'"'"'s kutluk@ shell. Each block applies one proposal to the agent-config repo, commits it and pushes.\n'
   dream_apply_blocks "$report"
   if [[ -f $run/omp-fallback ]]; then

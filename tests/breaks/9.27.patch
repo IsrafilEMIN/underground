@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -783,7 +783,7 @@
+     report_problem="the Summary: line has ${#first} characters, over 168"
+     return 1
+   fi
+-  second=$(awk 'seen && NF { print; exit } NF { seen = 1 }' "$1")
++  second=$(sed -n 2p "$1")
+   if [[ $second != 'Window: '* ]]; then
+     report_problem='the next non-empty line is not a Window: line'
+     return 1

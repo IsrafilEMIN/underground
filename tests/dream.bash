@@ -1153,3 +1153,133 @@ EOF
   assert_eq hi "$(cat "$repo/skills/x/SKILL.md")" 'the new skill was applied'
   assert_eq 3 "$(git -C "$repo" rev-list --count HEAD)" 'each proposal made one commit'
 }
+
+dr_status() {
+  dr_status_rc=0
+  env -i PATH=/usr/bin:/bin /bin/bash "$dr_root/code/agent-dream" status "$@" >"$UG_TMPDIR/status.out" 2>"$UG_TMPDIR/status.err" || dr_status_rc=$?
+  dr_status_out=$(cat "$UG_TMPDIR/status.out")
+  dr_status_err=$(cat "$UG_TMPDIR/status.err")
+}
+
+t_9_27() {
+  local body report
+  dream_fixture
+  dr_memory
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 inbox entry, 0 proposals.
+
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream accepts a blank line between Summary and Window ($dr_out)"
+  assert_contains 'ok: ' "$dr_out" 'the blank-line report passes the review check'
+  assert_eq "dream: $(date +%F) memory pass" "$(git -C "$dr_home/agent-memory" log -1 --format=%s)" 'the memory pass is committed'
+  assert_contains 'widget builds need make deps first' "$(cat "$dr_home/agent-memory/topics/build.md")" 'the topic change is written'
+  report=$(dr_reports | head -n 1)
+  assert_eq 'Summary: 1 memory added, 1 inbox entry, 0 proposals.' "$(head -n 1 "$report")" 'the report keeps the Summary line first'
+  assert_eq '' "$(sed -n 2p "$report")" 'the report keeps the blank line second'
+  body=$(cat "$dr_calls/import.json")
+  assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the imported session runs the main agent'
+  assert_eq null "$(jq -r '.messages[0].agent' <<<"$body")" 'the imported message carries no dream agent override'
+  assert_contains "$dr_root/code/agent-dream status $(date +%F) 1 rejected 2 accepted" "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows the status command with the dream date'
+  assert_contains 'For an accepted proposal, run its block in "## Apply proposals"' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session points accepted proposals at the apply blocks'
+}
+
+t_9_28() {
+  local report run_dir
+  dream_fixture
+  dr_session s1
+  dr_answer $'No summary here.\n\n## Notes\nNone.\n'
+  run_dream
+  assert_eq 1 "$dr_rc" 'a report without a summary still fails'
+  run_dir=$(ls -td "$dr_dreams"/run/*/ | head -n 1)
+  run_dir=${run_dir%/}
+  [[ -f $run_dir/check.failed ]] || fail 'the failed check left no check.failed'
+  assert_contains 'Check: summary-window' "$(cat "$run_dir/check.failed")" 'check.failed names the check'
+  assert_contains 'the first non-empty line is not a Summary: line' "$(cat "$run_dir/check.failed")" 'check.failed gives the reason'
+  assert_contains 'No summary here.' "$(cat "$run_dir/check.failed")" 'check.failed holds the first answer lines'
+  assert_contains "read $run_dir/check.failed" "$dr_out" 'the log points at check.failed'
+  [[ $dr_out != *'opencode.err'* ]] || fail 'the log still points at the empty opencode error file'
+  report=$(dr_reports | head -n 1)
+  assert_contains "Failure: the answer check failed: the first non-empty line is not a Summary: line; read $run_dir/check.failed" "$(cat "$report")" 'the report points at check.failed'
+
+  dr_answer $'Summary: only a summary.\n\n## Notes\nNone.\n'
+  run_dream
+  assert_eq 1 "$dr_rc" 'a report without a Window line still fails'
+  run_dir=$(ls -td "$dr_dreams"/run/*/ | head -n 1)
+  run_dir=${run_dir%/}
+  assert_contains 'the next non-empty line is not a Window: line' "$(cat "$run_dir/check.failed")" 'check.failed names the missing Window line'
+}
+
+t_9_29() {
+  local file before
+  dream_fixture
+  mkdir -p "$dr_dreams"
+  file=$dr_dreams/2026-12-08.md
+  cat >"$file" <<'EOF'
+Summary: 2 proposals.
+
+Window: 2026-12-07 to 2026-12-08
+
+## Proposals
+### 1. First
+Target: AGENTS.md
+Status: pending
+### 2. Second
+Target: RULES.md
+Status: pending
+
+## Notes
+Status: pending
+EOF
+  rm -f "$dr_root/code/secret-pattern"
+  dr_status 2026-12-08 1 rejected 2 accepted
+  assert_eq 0 "$dr_status_rc" "agent-dream status exits 0 ($dr_status_err)"
+  assert_contains "updated $file" "$dr_status_out" 'status names the report it updated'
+  assert_contains 'proposal 1 rejected' "$dr_status_out" 'status reports the first change'
+  assert_contains 'proposal 2 accepted' "$dr_status_out" 'status reports the second change'
+  assert_eq 'Status: rejected' "$(sed -n '/^### 1\./,/^### 2\./p' "$file" | grep '^Status:')" 'the first proposal status changed'
+  assert_eq 'Status: accepted' "$(sed -n '/^### 2\./,/^## Notes/p' "$file" | grep '^Status:')" 'the second proposal status changed'
+  assert_eq 'Status: pending' "$(sed -n '/^## Notes/,$p' "$file" | grep '^Status:')" 'a Status line outside the proposals is unchanged'
+  [[ ! -e $dr_dreams/.lock ]] || fail 'status took the dream lock'
+  [[ ! -e $dr_dreams/run ]] || fail 'status created a run dir'
+  [[ ! -e $dr_calls/opencode ]] || fail 'status called opencode'
+
+  dr_status 2026-12-08 1 applied
+  assert_eq 0 "$dr_status_rc" "agent-dream status accepts applied ($dr_status_err)"
+  assert_eq 'Status: applied' "$(sed -n '/^### 1\./,/^### 2\./p' "$file" | grep '^Status:')" 'the applied status is written'
+
+  before=$(_ug_sha256 <"$file")
+  dr_status 2026-12-09 1 rejected
+  assert_eq 2 "$dr_status_rc" 'a missing report fails'
+  assert_contains 'no report at ' "$dr_status_err" 'the missing report error names the path'
+  dr_status 2026-12-08 9 rejected
+  assert_eq 2 "$dr_status_rc" 'a missing proposal fails'
+  assert_contains 'no proposal 9' "$dr_status_err" 'the missing proposal error names the number'
+  dr_status 2026-12-08 1 done
+  assert_eq 2 "$dr_status_rc" 'an invalid status fails'
+  assert_contains 'invalid status [done]' "$dr_status_err" 'the invalid status error names the value'
+  dr_status 2026-12-08 1
+  assert_eq 2 "$dr_status_rc" 'an incomplete status pair fails'
+  assert_contains 'usage: agent-dream status' "$dr_status_err" 'the incomplete pair prints usage'
+  assert_eq "$before" "$(_ug_sha256 <"$file")" 'a failed status call leaves the report unchanged'
+}
