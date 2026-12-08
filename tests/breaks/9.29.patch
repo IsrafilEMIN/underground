@@ -1,7 +1,7 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -49,7 +49,7 @@
-       cur = line
+@@ -60,7 +60,7 @@
+       }
      }
      inprop && cur != "" && /^Status: / && (cur in want) {
 -      print "Status: " want[cur]

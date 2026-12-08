@@ -44,7 +44,7 @@ Threshold: act on a pattern only when it shows up in 2 or more sessions, or when
 
 ## 3. Report
 
-Your final answer is the report markdown, then exactly one fenced `json` block under `## Memory files`, with no other text. The report starts with `Summary:` on the first line. The next non-empty line is `Window:`; a blank line between them is allowed.
+Your final answer is the report markdown, then exactly one fenced `json` block under `## Memory files`, with no other text. The report starts with `Summary:` on the first line; the first line is not blank. The next non-empty line is `Window:`; a blank line between them is allowed.
 
 ```markdown
 Summary: <one plain sentence under 160 characters, with counts: memories added, inbox entries processed, proposals pending>

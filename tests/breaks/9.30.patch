@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -76,7 +76,7 @@
+   (($# >= 3)) || { printf 'usage: agent-dream status <report> <n> <pending|accepted|rejected|applied> [...]\n' >&2; exit 2; }
+   status_name=$1
+   shift
+-  [[ $status_name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4}(-[0-9]+)?)?$ ]] ||
++  [[ $status_name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+     status_fail "invalid report [$status_name]; use <date>, <date>-<HHMM> or <date>-<HHMM>-<n>"
+   (( $# >= 2 && $# % 2 == 0 )) || { printf 'usage: agent-dream status <report> <n> <pending|accepted|rejected|applied> [...]\n' >&2; exit 2; }
+   status_file=$dreams/$status_name.md
