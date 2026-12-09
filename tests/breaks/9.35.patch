@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -377,7 +377,7 @@
+   [[ -n $date ]] || return 1
+   attempts=$(jq -r '.attempts // 0' "$dir/meta.json")
+   attempts=$((attempts + 1))
+-  if ((attempts > 3)); then
++  if ((attempts > 4)); then
+     rm -rf "$dir"
+     say "warning: dropped the pending visible session after 3 failed retries; the window stays at $(cat "$state_file" 2>/dev/null || printf unknown)"
+     return 0

@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -301,7 +301,7 @@
+   fi
+   jq -n --arg date "$report_date" --arg commit "$commit" --arg end "$end" --argjson lines "$inbox_lines" \
+     --arg report "${report_name:-$report_date}" --arg hold "${state_hold:-}" \
+-    '{date: $date, commit: $commit, end: $end, inbox_lines: $lines, imported: "", report: $report, hold: $hold, attempts: 0}' >"$dir/meta.json"
++    '{date: $date, commit: $commit, end: $end, inbox_lines: $lines, imported: "", report: $report, hold: "", attempts: 0}' >"$dir/meta.json"
+ }
+ 
+ dream_inbox_clear() {

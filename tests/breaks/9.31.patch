@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -243,7 +243,7 @@ dream_archive_same_title() {
+     while IFS= read -r id; do
+       [[ -n $id ]] || continue
+       dream_archive_session "$id" || true
+-    done < <(jq -r --arg t "Dream $date" --arg r "Dream review $date" --arg d "$date" --arg p "$pending" '.data[]? | select(.id != $p) | select(.title == $t or .title == $r or ((.metadata.underground.dream // false) and ((.title // "") | contains($d)))) | .id' <<<"$list")
++    done < <(jq -r --arg t "Dream $date" --arg r "Dream review $date" --arg d "$date" --arg p "$pending" '.data[]? | select(.id != $p) | select(((.title // "") | contains($t)) or ((.title // "") | contains($r)) or ((.metadata.underground.dream // false) and ((.title // "") | contains($d)))) | .id' <<<"$list")
+   done
+ }
+ 
