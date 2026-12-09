@@ -1,11 +1,11 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -770,7 +770,7 @@
-     mkdir -p "$patch_dir"
+@@ -1083,7 +1083,7 @@
+     fi
      printf '%s' "$diff" >"$patch_file"
      chmod 644 "$patch_file"
 -    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
 +    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --paginate diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
-       "$target" "$patch_file" "$patch_file" "$target" "$report_date" "$num" "$target"
+       "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
    done
  }

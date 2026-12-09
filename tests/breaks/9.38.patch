@@ -5,7 +5,7 @@
    esac
    rc=0
 -  dream_memory_private_hit "$stage/README.md" $(sed 's|^|'"$stage"'/|' "$stage/paths") || rc=$?
-+  :
++  rc=1
    case $rc in
      0 | 2) return 4 ;;
    esac
