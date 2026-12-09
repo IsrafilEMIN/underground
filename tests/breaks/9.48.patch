@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -696,7 +696,7 @@
+     ' <<<"$page"
+     next=$(jq -r '.cursor.next // empty' <<<"$page")
+     [[ -n $next ]] || break
+-    if [[ $next == "$cursor" ]]; then
++    if false; then
+       printf 'opencode session list returned the same cursor twice\n' >"$run/oc-source.failed"
+       return 0
+     fi

@@ -1,8 +1,8 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -813,7 +813,7 @@ state_hold=
- if ((${#unreadable[@]} > 0)); then
-   state_hold="${state_hold:+$state_hold; }could not read ${#unreadable[@]} session(s): ${unreadable[*]}"
+@@ -898,7 +898,7 @@
+     hold_skip="the window from $start to $end was skipped after $hold_next held run(s)"
+   fi
  fi
 -if ((found == 0 && ${#unreadable[@]} == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
 +if ((found == 0 && all_rows == 0)); then

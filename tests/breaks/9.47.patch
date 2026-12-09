@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -893,7 +893,7 @@
+ if [[ -n $state_hold ]]; then
+   hold_next=$((hold_runs + 1))
+   hold_age=$((end_epoch - start_epoch))
+-  if ((hold_next > state_hold_cap || hold_age >= state_hold_age)); then
++  if ((hold_next > state_hold_cap)); then
+     hold_force=1
+     hold_skip="the window from $start to $end was skipped after $hold_next held run(s)"
+   fi

@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -700,7 +700,7 @@
+       printf 'opencode session list returned the same cursor twice\n' >"$run/oc-source.failed"
+       return 0
+     fi
+-    if ((pages >= oc_page_cap)); then
++    if false; then
+       printf 'opencode session list stopped at the page cap of %s\n' "$oc_page_cap" >"$run/oc-source.failed"
+       return 0
+     fi

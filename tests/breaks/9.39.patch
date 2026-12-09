@@ -4,8 +4,8 @@
      printf 'agent-dream status: warning: opencode is missing; the visible session was not updated\n' >&2
      return 0
    fi
--  list=$(dream_oc_api get "/api/session?search=Dream%20$date&archived=false&limit=100") || {
-+  list=$(dream_oc_api get "/api/session?archived=false&limit=100") || {
+-  list=$(dream_oc_api get "/api/session?search=Dream%20$date&limit=100") || {
++  list=$(dream_oc_api get "/api/session?limit=100") || {
      printf 'agent-dream status: warning: cannot list sessions; the visible session was not updated\n' >&2
      return 0
    }

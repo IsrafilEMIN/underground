@@ -83,7 +83,16 @@ if [[ \${1:-} == api ]]; then
   case "\$method \$path" in
     'get /api/session?limit=1') printf '{"data":[],"cursor":{"next":null}}\n' ;;
     'get /api/info') printf '{"version":"stub"}\n' ;;
-    'get /api/session?limit=100'*) cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n' ;;
+    'get /api/session?limit=100'*)
+      if [[ -f '$UG_TMPDIR/oc-pages.json' ]]; then
+        page=\$(cat '$UG_TMPDIR/oc-page.next' 2>/dev/null || printf 0)
+        page=\$((page + 1))
+        printf '%s\n' "\$page" >'$UG_TMPDIR/oc-page.next'
+        /usr/bin/jq -c --argjson n "\$page" '.pages[\$n - 1] // {data:[],cursor:{next:null}}' '$UG_TMPDIR/oc-pages.json'
+      else
+        cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n'
+      fi
+      ;;
     'get /api/agent') printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n' ;;
     'get /api/session?search='*) cat '$UG_TMPDIR/oc-search.json' 2>/dev/null || printf '{"data":[]}\n' ;;
     'get /api/experimental/session/'*'/export')
@@ -1925,4 +1934,106 @@ EOF
   assert_contains 'the memory change holds a private URL' "$dr_out" 'the log names the private URL refusal'
   assert_eq "$before" "$(git -C "$dr_home/agent-memory" rev-parse HEAD)" 'the private address run commits nothing'
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'the private address run leaves the inbox'
+}
+
+t_9_46() {
+  local i report body
+  dream_fixture
+  dr_session s1
+  chmod 000 "$dr_sessions"/*.jsonl
+  dr_summary 'held window'
+  for i in 1 2 3; do
+    run_dream
+    assert_eq 0 "$dr_rc" "held run $i exits 0 ($dr_out)"
+    assert_eq '<none>' "$(dr_state)" "held run $i keeps the state"
+    [[ -f $dr_dreams/.state.hold ]] || fail "held run $i wrote no hold count"
+  done
+  run_dream
+  assert_eq 0 "$dr_rc" "the fourth held run exits 0 ($dr_out)"
+  [[ -n $(dr_state) ]] || fail 'the fourth held run did not advance the state'
+  assert_contains 'was skipped after 4 held run' "$dr_out" 'the log names the skipped window'
+  report=$(ls -t "$dr_dreams"/*.md | head -n 1)
+  assert_contains 'The skipped window is not reviewed' "$(cat "$report")" 'the report names the skipped window'
+  body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
+  assert_contains 'The skipped window is not reviewed' "$body" 'the visible session names the skipped window'
+  [[ ! -e $dr_dreams/.state.hold ]] || fail 'an advance resets the hold count'
+}
+
+t_9_47() {
+  local old report
+  dream_fixture
+  dr_session s1
+  chmod 000 "$dr_sessions"/*.jsonl
+  mkdir -p "$dr_dreams"
+  old=$(dr_iso $(($(date +%s) - 8 * 86400)))
+  printf '%s\n' "$old" >"$dr_dreams/.state"
+  dr_summary 'old held window'
+  run_dream
+  assert_eq 0 "$dr_rc" "an old held window exits 0 ($dr_out)"
+  [[ $(dr_state) != "$old" ]] || fail 'an old held window advances the state'
+  assert_contains 'was skipped after 1 held run' "$dr_out" 'the log names the old window'
+  report=$(ls -t "$dr_dreams"/*.md | head -n 1)
+  assert_contains 'advanced past' "$(cat "$report")" 'the report names the advanced window'
+}
+
+t_9_48() {
+  local digest report up
+  dream_fixture
+  dr_session s1
+  up=$(($(date +%s) * 1000))
+  jq -nc --argjson up "$up" '{data: [{id: "ses_loop", agent: "build", title: "Loop", time: {created: $up, updated: $up}}], cursor: {next: "same"}}' >"$UG_TMPDIR/oc-list.json"
+  dr_summary 'cursor loop'
+  run_dream
+  assert_eq 0 "$dr_rc" "a repeated cursor still finishes the run ($dr_out)"
+  assert_eq '<none>' "$(dr_state)" 'a repeated cursor holds the window'
+  digest=$(dr_digest)
+  assert_contains 'same cursor twice' "$digest" 'the digest names the repeated cursor'
+  report=$(dr_reports | head -n 1)
+  assert_contains 'Source failures' "$(cat "$report")" 'the report records the cursor failure'
+}
+
+t_9_49() {
+  local digest report up
+  dream_fixture
+  dr_session s1
+  up=$(($(date +%s) * 1000))
+  jq -nc --argjson up "$up" '{pages: [range(50) as $i | {data: [{id: ("ses_p" + ($i | tostring)), agent: "build", title: ("P" + ($i | tostring)), time: {created: $up, updated: $up}}], cursor: {next: ("p" + ($i | tostring))}}]}' >"$UG_TMPDIR/oc-pages.json"
+  dr_summary 'page cap'
+  run_dream
+  assert_eq 0 "$dr_rc" "the page cap still finishes the run ($dr_out)"
+  assert_eq '<none>' "$(dr_state)" 'the page cap holds the window'
+  digest=$(dr_digest)
+  assert_contains 'page cap of 50' "$digest" 'the digest names the page cap'
+  report=$(dr_reports | head -n 1)
+  assert_contains 'page cap of 50' "$(cat "$report")" 'the report records the page cap'
+}
+
+t_9_50() {
+  local list
+  dream_fixture
+  mkdir -p "$dr_dreams"
+  printf 'Summary: x\n\nWindow: 2026-12-07 to 2026-12-08\n\n## Proposals\n### 1. One\nTarget: AGENTS.md\nStatus: pending\n' >"$dr_dreams/2026-12-08.md"
+  jq -nc '{data: [{id: "ses_archived", title: "Dream 2026-12-08", time: {created: 1, updated: 2, archived: 3}, metadata: {underground: {report: "2026-12-08"}}}]}' >"$UG_TMPDIR/oc-search.json"
+  dr_status 2026-12-08 1 rejected
+  assert_eq 0 "$dr_status_rc" "status posts into an archived session ($dr_status_err)"
+  assert_eq '' "$dr_status_err" 'the archived post logs no warning'
+  list=$(cat "$dr_calls/opencode")
+  [[ $list != *'archived=false'* ]] || fail 'status excludes archived sessions'
+  assert_contains 'patch /api/session/ses_archived --data {"archived":false}' "$list" 'status unarchives before the post'
+  assert_contains 'post /api/session/ses_archived/synthetic' "$list" 'status posts into the archived session'
+  assert_contains 'patch /api/session/ses_archived --data {"archived":true}' "$list" 'status archives the session again'
+}
+
+t_9_51() {
+  local list
+  dream_fixture
+  mkdir -p "$dr_dreams"
+  printf 'Summary: x\n\nWindow: 2026-12-07 to 2026-12-08\n\n## Proposals\n### 1. One\nTarget: AGENTS.md\nStatus: pending\n' >"$dr_dreams/2026-12-08-0900.md"
+  jq -nc '{data: [{id: "ses_first", title: "Dream 2026-12-08", time: {created: 1, updated: 1}}, {id: "ses_second", title: "Dream 2026-12-08", time: {created: 2, updated: 2}}]}' >"$UG_TMPDIR/oc-search.json"
+  dr_status 2026-12-08-0900 1 rejected
+  assert_eq 0 "$dr_status_rc" "status finds a session without metadata by title ($dr_status_err)"
+  assert_eq '' "$dr_status_err" 'the title fallback logs no warning'
+  list=$(cat "$dr_calls/opencode")
+  assert_contains 'post /api/session/ses_second/synthetic' "$list" 'the suffix picks the second session of the day'
+  [[ $list != *'post /api/session/ses_first/synthetic'* ]] || fail 'the suffix picked the first session'
 }

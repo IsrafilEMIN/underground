@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -109,7 +109,7 @@
+     printf 'agent-dream status: warning: no visible session records %s; the report is updated\n' "$name" >&2
+     return 0
+   fi
+-  if [[ $archived == 1 ]]; then
++  if false; then
+     dream_oc_api patch "/api/session/$id" --data '{"archived":false}' >/dev/null 2>&1 || {
+       printf 'agent-dream status: warning: cannot unarchive %s; the report is updated\n' "$id" >&2
+       return 0
