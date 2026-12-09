@@ -1,9 +1,10 @@
 diff --git a/host/backup-paths b/host/backup-paths
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -16,7 +16,6 @@
+@@ -16,8 +16,7 @@
  include .local/share/opencode/tool-output
  include .local/state/opencode/prompt-history.jsonl
+ include .local/state/opencode/prompt-media
  
 -sqlite .local/share/opencode/opencode.db
  

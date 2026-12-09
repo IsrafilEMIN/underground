@@ -15,6 +15,7 @@ include personal-agent
 include agent-memory
 include .local/share/opencode/tool-output
 include .local/state/opencode/prompt-history.jsonl
+include .local/state/opencode/prompt-media
 
 sqlite .local/share/opencode/opencode.db
 
