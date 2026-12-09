@@ -142,6 +142,7 @@ if [[ -z ${UG_DREAM_LOCKED:-} ]]; then
 fi
 
 said_failure=
+state_hold=
 die() {
   said_failure=1
   say "failed: $*"
@@ -270,9 +271,16 @@ dream_save_pending() {
   mkdir -p "$dir" || return 1
   cp "$run/session.md" "$dir/session.md" || return 1
   [[ -z $inbox_snapshot ]] || cp "$inbox_snapshot" "$dir/inbox.md" || return 1
-  [[ ! -f $run/memory.json ]] || jq '.inbox // []' "$run/memory.json" >"$dir/outcomes.json" || return 1
+  if [[ -f $run/inbox-clear.json ]]; then
+    cp "$run/inbox-clear.json" "$dir/outcomes.json" || return 1
+  elif [[ ! -f $run/memory.json ]]; then
+    :
+  else
+    jq '.inbox // []' "$run/memory.json" >"$dir/outcomes.json" || return 1
+  fi
   jq -n --arg date "$report_date" --arg commit "$commit" --arg end "$end" --argjson lines "$inbox_lines" \
-    '{date: $date, commit: $commit, end: $end, inbox_lines: $lines, imported: ""}' >"$dir/meta.json"
+    --arg report "${report_name:-$report_date}" --arg hold "${state_hold:-}" \
+    '{date: $date, commit: $commit, end: $end, inbox_lines: $lines, imported: "", report: $report, hold: $hold, attempts: 0}' >"$dir/meta.json"
 }
 
 dream_inbox_clear() {
@@ -285,7 +293,8 @@ dream_inbox_clear() {
     n=$(wc -l <"$snap")
     head -n "$n" "$f" | cmp -s - "$snap" || exit 3
     jq -r "if type == \"array\" then .[]?.line else .inbox[]?.line end" "$out" >"$f.lines.$$"
-    head -n "$n" "$f" | awk -v list="$f.lines.$$" "NR==FNR { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
+    [[ -s "$f.lines.$$" ]] || { rm -f "$f.lines.$$"; exit 0; }
+    head -n "$n" "$f" | awk -v list="$f.lines.$$" "FILENAME == list { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
     tail -n +$((n + 1)) "$f" >"$f.tail.$$"
     cat "$f.head.$$" "$f.tail.$$" >"$f.new.$$"
     mv "$f.new.$$" "$f"
@@ -293,32 +302,92 @@ dream_inbox_clear() {
   ' _ "$memory_dir/inbox.md" "$snapshot" "$outcomes"
 }
 
+dream_inbox_check() {
+  local snapshot=$1 outcomes=$2 clear=$3 n line outcome where fact verified count=0 warning= bad=
+  [[ -f $snapshot && -f $outcomes ]] || return 1
+  n=$(wc -l <"$snapshot" | tr -d ' ')
+  head -n "$n" "$snapshot" >"$clear.head"
+  : >"$clear.lines"
+  : >"$clear.bad"
+  while IFS=$'\t' read -r line outcome where; do
+    [[ -n $line ]] || continue
+    grep -Fxq -- "$line" "$clear.head" || continue
+    count=$((count + 1))
+    verified=1
+    if [[ $outcome == promoted ]]; then
+      fact=${line#- }
+      fact=${fact#* }
+      case $fact in
+        \[*\]\ *) fact=${fact#*] } ;;
+        *) fact= ;;
+      esac
+      if [[ -z $fact || ! $where =~ ^topics/[a-z0-9-]+\.md$ || ! -f $memory_dir/$where ]] ||
+        ! grep -Fq -- "$fact" "$memory_dir/$where"; then
+        verified=
+        printf '%s\n' "$line" >>"$clear.bad"
+      fi
+    fi
+    [[ -z $verified ]] || printf '%s\n' "$line" >>"$clear.lines"
+  done < <(jq -r '(if type == "array" then . else .inbox // [] end)[]? | [.line // "", .outcome // "", .where // ""] | @tsv' "$outcomes")
+  jq -Rn '[inputs | select(length > 0) | {line: .}] | {inbox: .}' <"$clear.lines" >"$clear"
+  if (($(wc -l <"$clear.bad") > 0)); then
+    bad=$(sed -n 's/^- [^ ]* \[[^]]*\] //p' "$clear.bad" | cut -c 1-60 | tr '\n' ';' | sed 's/;$//; s/;/; /g')
+    jq --rawfile bad "$clear.bad" '
+      ($bad | split("\n") | map(select(length > 0))) as $kept
+      | .inbox = ((.inbox // []) | map(if (.line as $l | $kept | index($l)) then . + {verified: false} else . end))
+    ' "$outcomes" >"$outcomes.new" || return 1
+    mv -f "$outcomes.new" "$outcomes"
+  fi
+  ((count < n)) && warning="$((n - count)) of $n inbox lines have no outcome"
+  ((count > n)) && warning="${warning:+$warning; }$count outcomes for $n inbox lines"
+  [[ -z $bad ]] || warning="${warning:+$warning; }promoted but not in the topic: $bad"
+  rm -f "$clear.head" "$clear.lines" "$clear.bad"
+  printf '%s' "$warning"
+}
+
 dream_retry_pending() {
-  local dir=$dreams/.pending-session date imported id rc
+  local dir=$dreams/.pending-session date imported id rc end hold attempts report_name
   [[ -f $dir/meta.json ]] || return 0
   command -v opencode >/dev/null 2>&1 || return 1
   date=$(jq -r '.date // empty' "$dir/meta.json")
   [[ -n $date ]] || return 1
+  attempts=$(jq -r '.attempts // 0' "$dir/meta.json")
+  attempts=$((attempts + 1))
+  if ((attempts > 3)); then
+    rm -rf "$dir"
+    say "warning: dropped the pending visible session after 3 failed retries; the window stays at $(cat "$state_file" 2>/dev/null || printf unknown)"
+    return 0
+  fi
+  jq --argjson n "$attempts" '.attempts = $n' "$dir/meta.json" >"$dir/meta.json.new" || return 1
+  mv -f "$dir/meta.json.new" "$dir/meta.json" || return 1
   dream_oc_start || return 1
   imported=$(jq -r '.imported // empty' "$dir/meta.json")
+  report_name=$(jq -r '.report // empty' "$dir/meta.json")
   if [[ -z $imported ]]; then
     rc=0
     dream_memory_secret_hit "$dir/session.md" || rc=$?
     ((rc == 1)) || return 1
-    id=$(dream_create_session "$dir/session.md" "$date") || return 1
+    dream_archive_same_title "$date"
+    id=$(dream_create_session "$dir/session.md" "$date" "${report_name:-$date}") || return 1
     jq --arg id "$id" '.imported = $id' "$dir/meta.json" >"$dir/meta.json.new" || return 1
-    mv -f "$dir/meta.json.new" "$dir/meta.json"
+    mv -f "$dir/meta.json.new" "$dir/meta.json" || return 1
   fi
   if [[ -f $dir/inbox.md ]]; then
     dream_inbox_clear "$dir/inbox.md" "$dir/outcomes.json" || return 1
   fi
-  local end
   end=$(jq -r '.end // empty' "$dir/meta.json")
   [[ -n $end ]] || return 1
-  printf '%s\n' "$end" >"$state_file.tmp" || return 1
-  mv -f "$state_file.tmp" "$state_file" || return 1
+  hold=$(jq -r '.hold // empty' "$dir/meta.json")
+  if [[ -z $hold ]]; then
+    printf '%s\n' "$end" >"$state_file.tmp" || return 1
+    mv -f "$state_file.tmp" "$state_file" || return 1
+  fi
   rm -rf "$dir"
-  say "ok: retried the pending visible session Dream $date (${id:-$imported}); window advanced to $end"
+  if [[ -n $hold ]]; then
+    say "warning: retried the pending visible session Dream $date (${id:-$imported}), but $hold; the window stays at $(cat "$state_file" 2>/dev/null || printf unknown)"
+  else
+    say "ok: retried the pending visible session Dream $date (${id:-$imported}); window advanced to $end"
+  fi
   exit 0
 }
 
@@ -705,7 +774,7 @@ if [[ -f $db ]]; then
   sqlite3 "$before_db" 'PRAGMA journal_mode=DELETE' >/dev/null || die "sqlite3 cannot take $before_db out of wal mode"
   row_columns="id, content, source, session_id, CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '\$.context') END AS context, timestamp, timestamp > '$start' AS new"
   working_filter="timestamp > '$start' OR (consolidated_at IS NULL AND valid_until IS NULL)"
-  episodic_filter="timestamp > '$start'"
+  episodic_filter="timestamp > '$start' OR valid_until IS NULL"
   sqlite3 -readonly -json "$before_db" \
     "SELECT 'working_memory' AS tbl, $row_columns FROM working_memory WHERE $working_filter UNION ALL SELECT 'episodic_memory' AS tbl, $row_columns FROM episodic_memory WHERE $episodic_filter ORDER BY timestamp" >"$rows" ||
     die "sqlite3 cannot read the memory rows of $before_db"
@@ -717,7 +786,12 @@ inbox_lines=0
 [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
 
 [[ ! -f $run/oc-source.failed ]] || source_failed=1
-if ((found == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
+state_hold=
+((source_failed)) && state_hold="the opencode source failed"
+if ((${#unreadable[@]} > 0)); then
+  state_hold="${state_hold:+$state_hold; }could not read ${#unreadable[@]} session(s): ${unreadable[*]}"
+fi
+if ((found == 0 && ${#unreadable[@]} == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
   rm -rf "$run"
   say "skipped: no sessions, no new memory rows and no inbox lines since $start"
   exit 0
@@ -1105,7 +1179,7 @@ dream_memory_report() {
   else
     printf -- '- No file change this run.\n'
   fi
-  jq -r '.inbox[]? | if .outcome == "promoted" then "- Inbox: `" + .line + "` -> `" + (.where // "topic") + "`" else "- Inbox: `" + .line + "` dropped (" + (.reason // "no reason given") + ")" end' "$file"
+  jq -r '.inbox[]? | if .outcome == "promoted" then "- Inbox: `" + .line + "` -> `" + (.where // "topic") + "`" + (if .verified == false then " (not found in the topic; kept for the next dream)" else "" end) else "- Inbox: `" + .line + "` dropped (" + (.reason // "no reason given") + ")" end' "$file"
 }
 if [[ -n $inbox_snapshot ]]; then
   memory_note="on. Read the staged copy at inputs/memory/ (README.md and topics/*.md), and return every changed topic file in full plus the inbox outcomes in the ## Memory files block."
@@ -1208,6 +1282,18 @@ if [[ -n $inbox_snapshot ]]; then
   [[ ! -f $run/memory.json ]] || memory_commit=$(jq -r '.commit // empty' "$run/memory.json")
 fi
 
+inbox_warning=
+if ((inbox_lines > 0)); then
+  inbox_warning=$(dream_inbox_check "$inbox_snapshot" "$run/memory.json" "$run/inbox-clear.json") || inbox_warning="the inbox outcomes could not be checked"
+fi
+if [[ -n $inbox_warning ]]; then
+  printf '\nInbox: %s; those lines stay for the next dream\n' "$inbox_warning" >>"$report"
+  say "warning: $inbox_warning"
+fi
+if [[ -n $state_hold ]]; then
+  printf '\nWindow: not advanced; %s. The next dream reads this window again.\n' "$state_hold" >>"$report"
+fi
+
 {
   cat "$report"
   printf '\nDurable report: %s\n' "$report"
@@ -1256,14 +1342,20 @@ fi
 if [[ -n $session_id ]]; then
   if ((inbox_lines > 0)); then
     clear_rc=0
-    dream_inbox_clear "$inbox_snapshot" "$run/memory.json" || clear_rc=$?
+    clear_list=$run/memory.json
+    [[ ! -f $run/inbox-clear.json ]] || clear_list=$run/inbox-clear.json
+    dream_inbox_clear "$inbox_snapshot" "$clear_list" || clear_rc=$?
     if ((clear_rc != 0)); then
       printf '\nInbox: the snapshot lines could not be cleared exactly; left for the next dream\n' >>"$report"
       say "warning: the inbox changed during the run; left for the next dream"
     fi
   fi
-  printf '%s\n' "$end" >"$state_file.tmp"
-  mv -f "$state_file.tmp" "$state_file"
+  if [[ -n $state_hold ]]; then
+    say "warning: $state_hold; the window stays at $start"
+  else
+    printf '%s\n' "$end" >"$state_file.tmp"
+    mv -f "$state_file.tmp" "$state_file"
+  fi
   say "ok: $report, session $session_id, window $start to $end"
 else
   dream_save_pending "$memory_commit" || true
