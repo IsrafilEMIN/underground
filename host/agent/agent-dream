@@ -836,7 +836,7 @@ fi
     printf 'None.\n'
   fi
   printf '\n\n'
-  printf '# Memory rows\n\nRows written in the window (new) and rows neither consolidated nor invalidated (open).\n\n'
+  printf '# Memory rows\n\nRows written in the window (new) and rows still open (working rows not consolidated, episodic rows not invalidated).\n\n'
   jq -rj --argjson cap "$memory_cap" --argjson item_cap "$item_cap" '
     def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
     (map("- \(.tbl) id \(.id) · \(if .new == 1 then "new" else "open" end) · source \(.source // "none") · session \(.session_id // "none") · context \(.context // "none") · \(.timestamp)\n  \((.content // "") | cut($item_cap) | gsub("\n"; "\n  "))\n") | join("")) as $all
