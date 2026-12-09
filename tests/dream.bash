@@ -974,6 +974,8 @@ t_9_23() {
   dream_fixture
   dr_memory
   dr_session s1
+  printf 'keep me staged\n' >"$dr_home/agent-memory/notes.txt"
+  git -C "$dr_home/agent-memory" add notes.txt
   printf '#!/bin/sh\nexit 1\n' >"$dr_home/agent-memory/.git/hooks/pre-commit"
   chmod +x "$dr_home/agent-memory/.git/hooks/pre-commit"
   dr_answer "$(cat <<'EOF'
@@ -1006,7 +1008,8 @@ EOF
   assert_eq '# Agent memory
 
 - topics/build.md' "$(cat "$dr_home/agent-memory/README.md")" 'a failed commit restores the README'
-  assert_eq '' "$(git -C "$dr_home/agent-memory" status --porcelain)" 'a failed commit leaves no staged change'
+  assert_eq '' "$(git -C "$dr_home/agent-memory" status --porcelain | grep -v '^A  notes.txt$')" 'a failed commit leaves no staged change'
+  assert_contains 'notes.txt' "$(git -C "$dr_home/agent-memory" diff --cached --name-only)" 'a failed commit keeps an unrelated staged file'
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed commit leaves the inbox'
 }
 
@@ -1783,4 +1786,143 @@ EOF
   assert_contains 'README.md' "$head" 'the memory commit holds the README index'
   [[ $head != *'notes.txt'* ]] || fail 'the memory commit took an already-staged unrelated file'
   assert_contains 'notes.txt' "$(git -C "$dr_home/agent-memory" status --porcelain)" 'the unrelated staged file stays staged'
+}
+
+t_9_42() {
+  local report
+  dream_fixture
+  dr_memory
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 0 memories added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+None.
+
+## Inbox
+- promotd: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promotd", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream keeps a line with a misspelled outcome ($dr_out)"
+  assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a misspelled outcome keeps the line'
+  report=$(dr_reports | head -n 1)
+  assert_contains 'outcome is neither promoted nor dropped' "$(cat "$report")" 'the report warns about the unknown outcome'
+}
+
+t_9_43() {
+  local before
+  dream_fixture
+  dr_memory
+  dr_session s1
+  printf '# Agent memory\n\n## Topics\n\n- PASSWORD=supersecret\n' >"$dr_home/agent-memory/README.md"
+  git -C "$dr_home/agent-memory" add README.md
+  git -C "$dr_home/agent-memory" commit -qm old-readme
+  before=$(git -C "$dr_home/agent-memory" rev-parse HEAD)
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 1 "$dr_rc" 'a secret only the README change drops stops the run'
+  assert_contains 'would hold what looks like a secret' "$dr_out" 'the log names the session body secret'
+  assert_eq "$before" "$(git -C "$dr_home/agent-memory" rev-parse HEAD)" 'the README secret stops the run before the commit'
+  assert_eq '' "$(dr_reports)" 'the README secret writes no report'
+  assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'the README secret leaves the inbox'
+}
+
+t_9_44() {
+  dream_fixture
+  dr_memory
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n- tailnet 100.110.237.15\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream keeps a bare tailnet address ($dr_out)"
+  assert_contains '100.110.237.15' "$(cat "$dr_home/agent-memory/topics/build.md")" 'the bare tailnet address reaches the topic'
+}
+
+t_9_45() {
+  local before
+  dream_fixture
+  dr_memory
+  before=$(git -C "$dr_home/agent-memory" rev-parse HEAD)
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 0 memories added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+None.
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- dashboard 192.168.1.2:8080\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 1 "$dr_rc" 'a private address with a port and no scheme stops the run'
+  assert_contains 'the memory change holds a private URL' "$dr_out" 'the log names the private URL refusal'
+  assert_eq "$before" "$(git -C "$dr_home/agent-memory" rev-parse HEAD)" 'the private address run commits nothing'
+  assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'the private address run leaves the inbox'
 }

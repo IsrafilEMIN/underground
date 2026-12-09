@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -758,7 +758,7 @@
+     id=${id##*_}
+   fi
+   if ! dream_render "$h" "$f" "$id" >"$section" 2>/dev/null; then
+-    unreadable+=("$id")
++    :
+     continue
+   fi
+   [[ -s $section ]] || continue

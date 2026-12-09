@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -1478,7 +1478,7 @@
+ 
+ dream_session_body "$run/session.preview" preview
+ scan_rc=0
+-dream_memory_secret_hit "$run/session.preview" || scan_rc=$?
++scan_rc=1
+ ((scan_rc == 1)) ||
+   die "the visible session body would hold what looks like a secret; nothing was committed; the window stays at $start"
+ 

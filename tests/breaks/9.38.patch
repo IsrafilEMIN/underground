@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -1208,7 +1208,7 @@
+     0 | 2) return 2 ;;
+   esac
+   rc=0
+-  dream_memory_private_hit "$stage/README.md" $(sed 's|^|'"$stage"'/|' "$stage/paths") || rc=$?
++  :
+   case $rc in
+     0 | 2) return 4 ;;
+   esac

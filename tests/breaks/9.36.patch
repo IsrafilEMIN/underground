@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -391,7 +391,7 @@
+     rc=0
+     dream_memory_secret_hit "$dir/session.md" || rc=$?
+     ((rc == 1)) || return 1
+-    dream_archive_same_title "$date"
++    :
+     id=$(dream_create_session "$dir/session.md" "$date" "${report_name:-$date}") || return 1
+     jq --arg id "$id" '.imported = $id' "$dir/meta.json" >"$dir/meta.json.new" || return 1
+     mv -f "$dir/meta.json.new" "$dir/meta.json" || return 1

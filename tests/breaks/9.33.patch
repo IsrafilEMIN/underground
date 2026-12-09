@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -357,7 +357,7 @@
+     fi
+     [[ -z $verified ]] || printf '%s\n' "$line" >>"$clear.lines"
+   done < <(jq -r '(if type == "array" then . else .inbox // [] end)[]? | [.line // "", .outcome // "", .where // ""] | @tsv' "$outcomes")
+-  jq -Rn '[inputs | select(length > 0) | {line: .}] | {inbox: .}' <"$clear.lines" >"$clear"
++  jq -Rn '[inputs | select(length > 0) | {line: .}] | {inbox: .}' <"$clear.head" >"$clear"
+   if (($(wc -l <"$run/inbox-check.bad") > 0)); then
+     bad=$(sed -n 's/^- [^ ]* \[[^]]*\] //p' "$run/inbox-check.bad" | cut -c 1-60 | tr '\n' ';' | sed 's/;$//; s/;/; /g')
+   fi

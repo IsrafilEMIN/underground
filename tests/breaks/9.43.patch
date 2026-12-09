@@ -1,0 +1,12 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -1226,9 +1226,6 @@
+       diff -u /dev/null "$stage/$path" 2>/dev/null | sed -e "1s|^--- .*|--- /dev/null|" -e "2s|^+++ .*|+++ b/$path|" || true
+     fi
+   done <"$stage/paths"
+-  if ! cmp -s "$run/memory-before/README.md" "$stage/README.md"; then
+-    diff -u "$run/memory-before/README.md" "$stage/README.md" 2>/dev/null | sed -e "1s|^--- .*|--- a/README.md|" -e "2s|^+++ .*|+++ b/README.md|" || true
+-  fi
+ }
+ 
+ dream_diff_block() {
