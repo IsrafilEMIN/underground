@@ -90,12 +90,12 @@ dream_status_post() {
     printf 'agent-dream status: warning: cannot list sessions; the visible session was not updated\n' >&2
     return 0
   }
-  id=$(jq -r --arg n "$name" '.data[]? | select(.metadata.underground.report == $n) | .id' <<<"$list" | sed -n 1p)
+  id=$(jq -r --arg n "$name" '.data[]? | select(.metadata.underground.report == $n) | .id' <<<"$list" | sed -n 1p) || id=
   if [[ -z $id ]]; then
     printf 'agent-dream status: warning: no visible session records %s; the report is updated\n' "$name" >&2
     return 0
   fi
-  body=$(jq -n --arg text "$text" '{text: $text, description: "Proposal statuses", resume: false}')
+  body=$(jq -n --arg text "$text" '{text: $text, description: "Proposal statuses", resume: false}') || return 0
   dream_oc_api post "/api/session/$id/synthetic" --data "$body" >/dev/null 2>&1 ||
     printf 'agent-dream status: warning: cannot post the statuses to %s\n' "$id" >&2
 }
