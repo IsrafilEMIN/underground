@@ -269,7 +269,7 @@ dream_create_session() {
   ms=$(($(date +%s) * 1000))
   agent=$(dream_session_agent)
   model=$(dream_model_ref "$dream_model")
-  body=$(jq -n --arg id "$id" --arg user "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$-u" --arg reply "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$-a" \
+  body=$(jq -n --arg id "$id" --arg user "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$-$RANDOM-u" --arg reply "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$-$RANDOM-a" \
     --arg title "Dream $date" --arg agent "$agent" --arg dir "$session_dir" --arg name "$name" \
     --arg prompt "Nightly dream report for $date. Answer the proposals in this session." \
     --argjson ms "$ms" --argjson done "$((ms + 1))" --argjson model "$model" --rawfile text "$text" '

@@ -1726,3 +1726,23 @@ EOF
   [[ $(cat "$dr_calls/opencode") != *'ses_other/synthetic'* ]] || fail 'status posted to another report session'
   [[ $(cat "$dr_calls/opencode") != *'run --standalone'* ]] || fail 'status ran the review'
 }
+
+t_9_40() {
+  local pending
+  dream_fixture
+  pending=$dr_dreams/.pending-session
+  dr_session s1
+  chmod 000 "$dr_sessions"/*.jsonl
+  dr_summary 'unreadable session'
+  printf '1\n' >"$UG_TMPDIR/import.rc"
+  run_dream
+  assert_eq 1 "$dr_rc" 'the unreadable session run with a failed import exits 1'
+  [[ -f $pending/meta.json ]] || fail 'the held run left no pending marker'
+  assert_eq 'could not read 1 session(s): s1' "$(jq -r '.hold' "$pending/meta.json")" 'the pending marker records the held window'
+  rm -f "$UG_TMPDIR/import.rc"
+  run_dream
+  assert_eq 0 "$dr_rc" "the held pending session retries ($dr_out)"
+  assert_contains 'but could not read 1 session(s): s1; the window stays' "$dr_out" 'the retry leaves the window for the held reason'
+  assert_eq '<none>' "$(dr_state)" 'the held retry does not advance the state'
+  [[ ! -e $pending ]] || fail 'the held retry left the pending marker'
+}
