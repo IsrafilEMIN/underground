@@ -1,11 +1,11 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -885,7 +885,7 @@
+@@ -1259,7 +1259,7 @@ dream_memory_commit() {
      if git -C "$memory_dir" diff --cached --quiet; then
        hash=
      else
--      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" || { dream_memory_restore; return 1; }
-+      git -C "$memory_dir" commit -q -m "dream: $report_date memory" || { dream_memory_restore; return 1; }
+-      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" -- $(cat "$stage/paths") README.md ||
++      git -C "$memory_dir" commit -q -m "dream: $report_date memory" -- $(cat "$stage/paths") README.md ||
+         { dream_memory_restore; return 1; }
        hash=$(git -C "$memory_dir" rev-parse --short HEAD)
      fi
-   else

@@ -1,11 +1,11 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -745,7 +745,7 @@
+@@ -1046,7 +1046,7 @@ dream_apply_blocks() {
        AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml) ;;
        *) valid= ;;
      esac
 -    dream_diff_ok "$target" "$diff" || valid=
 +    true || valid=
      [[ -n $diff ]] || valid=
-     printf '\n### Proposal %s\n\n' "$num"
-     if [[ -z $valid ]]; then
+     if [[ -n $valid ]]; then
+       patch_dir=$dreams/$report_name

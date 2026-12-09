@@ -1,10 +1,10 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -572,7 +572,7 @@
- [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
- 
- [[ ! -f $run/oc-source.failed ]] || source_failed=1
--if ((found == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
+@@ -813,7 +813,7 @@ state_hold=
+ if ((${#unreadable[@]} > 0)); then
+   state_hold="${state_hold:+$state_hold; }could not read ${#unreadable[@]} session(s): ${unreadable[*]}"
+ fi
+-if ((found == 0 && ${#unreadable[@]} == 0 && new_rows == 0 && inbox_lines == 0 && source_failed == 0)); then
 +if ((found == 0 && all_rows == 0)); then
    rm -rf "$run"
    say "skipped: no sessions, no new memory rows and no inbox lines since $start"
