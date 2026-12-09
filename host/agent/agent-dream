@@ -296,10 +296,8 @@ dream_save_pending() {
   [[ -z $inbox_snapshot ]] || cp "$inbox_snapshot" "$dir/inbox.md" || return 1
   if [[ -f $run/inbox-clear.json ]]; then
     cp "$run/inbox-clear.json" "$dir/outcomes.json" || return 1
-  elif [[ ! -f $run/memory.json ]]; then
-    :
   else
-    jq '.inbox // []' "$run/memory.json" >"$dir/outcomes.json" || return 1
+    printf '{"inbox": []}\n' >"$dir/outcomes.json" || return 1
   fi
   jq -n --arg date "$report_date" --arg commit "$commit" --arg end "$end" --argjson lines "$inbox_lines" \
     --arg report "${report_name:-$report_date}" --arg hold "${state_hold:-}" \
@@ -326,7 +324,7 @@ dream_inbox_clear() {
 }
 
 dream_inbox_check() {
-  local snapshot=$1 outcomes=$2 clear=$3 n line outcome where fact verified target count=0 warning= bad=
+  local snapshot=$1 outcomes=$2 clear=$3 n line outcome where fact verified target count=0 warning= bad= unknown=
   [[ -f $snapshot && -f $outcomes ]] || return 1
   n=$(wc -l <"$snapshot" | tr -d ' ')
   head -n "$n" "$snapshot" >"$clear.head"
@@ -353,6 +351,9 @@ dream_inbox_check() {
         verified=
         printf '%s\n' "$line" >>"$run/inbox-check.bad"
       fi
+    elif [[ $outcome != dropped ]]; then
+      verified=
+      unknown="${unknown:+$unknown; }$(printf '%s' "$line" | cut -c 1-60)"
     fi
     [[ -z $verified ]] || printf '%s\n' "$line" >>"$clear.lines"
   done < <(jq -r '(if type == "array" then . else .inbox // [] end)[]? | [.line // "", .outcome // "", .where // ""] | @tsv' "$outcomes")
@@ -363,6 +364,7 @@ dream_inbox_check() {
   ((count < n)) && warning="$((n - count)) of $n inbox lines have no outcome"
   ((count > n)) && warning="${warning:+$warning; }$count outcomes for $n inbox lines"
   [[ -z $bad ]] || warning="${warning:+$warning; }promoted but not in the topic: $bad"
+  [[ -z $unknown ]] || warning="${warning:+$warning; }outcome is neither promoted nor dropped: $unknown"
   rm -f "$clear.head" "$clear.lines"
   printf '%s' "$warning"
 }
@@ -984,6 +986,8 @@ dream_target_path() {
     AGENTS.md | RULES.md | WATCHDOG.md | config.yml) printf '.omp/agent/%s\n' "$target" ;;
     skills/*) printf '.omp/agent/%s\n' "$target" ;;
     harnesses/pi/AGENTS.md) printf '.pi/agent/AGENTS.md\n' ;;
+    harnesses/pi/settings.json) printf '.pi/agent/settings.json\n' ;;
+    harnesses/pi/models.json) printf '.pi/agent/models.json\n' ;;
     harnesses/pi/skills/*) printf '.pi/agent/%s\n' "${target#harnesses/pi/}" ;;
     harnesses/claude/CLAUDE.md) printf '.claude/CLAUDE.md\n' ;;
     harnesses/claude/skills/*) printf '.claude/%s\n' "${target#harnesses/claude/}" ;;
@@ -1020,7 +1024,7 @@ dream_hunks_ok() {
 }
 
 dream_apply_blocks() {
-  local title target diff num valid patch_dir patch_file rel check_dir check_patch
+  local title target diff num valid patch_dir patch_file rel check_dir check_patch mode=${2:-final} apply_path
   awk '
     /^## Proposals$/ { inprop = 1; next }
     inprop && /^## / { inprop = 0 }
@@ -1070,11 +1074,17 @@ dream_apply_blocks() {
       printf 'The proposal for `%s` is malformed or does not apply; apply it by hand:\n\n```diff\n%s```\n' "$target" "$diff"
       continue
     fi
-    mkdir -p "$patch_dir"
+    apply_path=$patch_dir/proposal-$num.patch
+    if [[ $mode == preview ]]; then
+      patch_file=$run/proposal-$num.patch
+    else
+      patch_file=$apply_path
+      mkdir -p "$patch_dir"
+    fi
     printf '%s' "$diff" >"$patch_file"
     chmod 644 "$patch_file"
     printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
-      "$target" "$patch_file" "$patch_file" "$target" "$report_date" "$num" "$target"
+      "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
   done
 }
 
@@ -1141,12 +1151,12 @@ dream_memory_restore() {
   elif [[ -f $run/memory-readme-new ]]; then
     rm -f "$memory_dir/README.md" || true
   fi
-  git -C "$memory_dir" reset -q 2>/dev/null || true
+  git -C "$memory_dir" reset -q -- $(cat "$run/memory-stage/paths") README.md 2>/dev/null || true
 }
 
 dream_memory_private_hit() {
   local f rc
-  local re='(https?://)?(localhost|127\.0\.0\.1):[0-9]+|https?://(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.ts\.net([^A-Za-z0-9.-]|$)'
+  local re='(https?://)?(localhost|127\.0\.0\.1):[0-9]+|(^|[^A-Za-z0-9.-])(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}|169\.254(\.[0-9]{1,3}){2}):[0-9]+|https?://(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.ts\.net([^A-Za-z0-9.-]|$)'
   for f; do
     rc=0
     grep -Eqi "$re" "$f" || rc=$?
@@ -1216,6 +1226,9 @@ dream_memory_diff() {
       diff -u /dev/null "$stage/$path" 2>/dev/null | sed -e "1s|^--- .*|--- /dev/null|" -e "2s|^+++ .*|+++ b/$path|" || true
     fi
   done <"$stage/paths"
+  if ! cmp -s "$run/memory-before/README.md" "$stage/README.md"; then
+    diff -u "$run/memory-before/README.md" "$stage/README.md" 2>/dev/null | sed -e "1s|^--- .*|--- a/README.md|" -e "2s|^+++ .*|+++ b/README.md|" || true
+  fi
 }
 
 dream_diff_block() {
@@ -1256,7 +1269,7 @@ dream_memory_commit() {
 
   if [[ -s $stage/paths ]] || ((readme)); then
     git -C "$memory_dir" add -- $(cat "$stage/paths") README.md || { dream_memory_restore; return 1; }
-    if git -C "$memory_dir" diff --cached --quiet; then
+    if git -C "$memory_dir" diff --cached --quiet -- $(cat "$stage/paths") README.md; then
       hash=
     else
       git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" -- $(cat "$stage/paths") README.md ||
@@ -1278,7 +1291,7 @@ dream_memory_commit() {
     fi
   fi
   jq -n --arg commit "${hash:-}" --arg push "$push" --argjson readme "$readme" \
-    --slurpfile files <(jq '.files | map(.path)' "$run/memory-block.json") \
+    --slurpfile files <(jq '(.files // []) | map(.path)' "$run/memory-block.json") \
     --slurpfile inbox <(jq '.inbox // []' "$run/memory-block.json") \
     --rawfile bad "$run/inbox-check.bad" '
     ($bad | split("\n") | map(select(length > 0))) as $kept
@@ -1334,7 +1347,7 @@ dream_session_body() {
     printf 'For example: `%s/code/agent-dream status %s 1 rejected 2 accepted`.\n' "$root" "$report_name"
     printf 'For an accepted proposal, run its block in "## Apply proposals" to apply it. After the block succeeds, set that proposal to applied with the same status command.\n'
     printf '\n## Apply proposals\n\nRun these in the owner'"'"'s kutluk@ shell. Each block applies one proposal to the agent-config repo, commits it and pushes.\n'
-    dream_apply_blocks "$draft"
+    dream_apply_blocks "$draft" "$mode"
     if [[ -f $run/omp-fallback ]]; then
       printf '\n## Run boundary\n\n'
       cat "$run/omp-fallback"
@@ -1357,7 +1370,7 @@ message="$(<"$code/dream-prompt.md")
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
-- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code CLAUDE.md/skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read only these staged copies; the agent dir is your only readable tree.
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code CLAUDE.md/skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
 - Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
 
 dream_config_state >"$run/config-before"
@@ -1476,12 +1489,19 @@ if [[ -n $inbox_snapshot ]]; then
 fi
 rm -f "$run/session.preview"
 
-cp "$draft" "$report"
 dream_session_body "$run/session.md" final
 scan_rc=0
 dream_memory_secret_hit "$run/session.md" || scan_rc=$?
 ((scan_rc == 1)) ||
   die "the visible session body holds what looks like a secret; the memory commit is ${memory_commit:-none}; nothing was imported; the window stays at $start"
+
+patch_dir=$dreams/$report_name
+for f in "$run"/proposal-*.patch; do
+  [[ -e $f ]] || continue
+  mkdir -p "$patch_dir" || die "cannot write the proposal patches; the window stays at $start"
+  mv "$f" "$patch_dir/" || die "cannot write the proposal patches; the window stays at $start"
+done
+cp "$draft" "$report"
 
 session_id=
 if command -v opencode >/dev/null 2>&1; then
