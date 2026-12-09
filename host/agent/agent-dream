@@ -264,7 +264,7 @@ dream_model_ref() {
 }
 
 dream_create_session() {
-  local text=$1 date=${2:-$report_date} name=${3:-${report_name:-$report_date}} id ms created completed agent model body out
+  local text=$1 date=${2:-$report_date} name=${3:-${report_name:-$report_date}} id ms completed agent model body out
   id="ses_dream$(date -u +%Y%m%dT%H%M%SZ)$$"
   ms=$(($(date +%s) * 1000))
   agent=$(dream_session_agent)
@@ -344,10 +344,12 @@ dream_inbox_check() {
         \[*\]\ *) fact=${fact#*] } ;;
         *) fact= ;;
       esac
-      target=$memory_dir/$where
-      [[ ! -f $run/memory-stage/$where ]] || target=$run/memory-stage/$where
-      if [[ -z $fact || ! $where =~ ^topics/[a-z0-9-]+\.md$ || ! -f $target ]] ||
-        ! grep -Fq -- "$fact" "$target"; then
+      target=
+      if [[ $where =~ ^topics/[a-z0-9-]+\.md$ ]]; then
+        target=$memory_dir/$where
+        [[ ! -f $run/memory-stage/$where ]] || target=$run/memory-stage/$where
+      fi
+      if [[ -z $fact || -z $target || ! -f $target ]] || ! grep -Fq -- "$fact" "$target"; then
         verified=
         printf '%s\n' "$line" >>"$run/inbox-check.bad"
       fi
@@ -1456,6 +1458,10 @@ fi
 if [[ -n $state_hold ]]; then
   printf '\nWindow: not advanced; %s. The next dream reads this window again.\n' "$state_hold" >>"$draft"
 fi
+
+scan_rc=0
+dream_memory_secret_hit "$draft" || scan_rc=$?
+((scan_rc == 1)) || die "the report holds what looks like a secret; the window stays at $start"
 
 dream_session_body "$run/session.preview" preview
 scan_rc=0
