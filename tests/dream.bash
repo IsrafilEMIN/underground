@@ -1746,3 +1746,41 @@ t_9_40() {
   assert_eq '<none>' "$(dr_state)" 'the held retry does not advance the state'
   [[ ! -e $pending ]] || fail 'the held retry left the pending marker'
 }
+
+t_9_41() {
+  local head
+  dream_fixture
+  dr_memory
+  printf 'keep me staged\n' >"$dr_home/agent-memory/notes.txt"
+  git -C "$dr_home/agent-memory" add notes.txt
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 inbox entry, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream commits only the curated paths ($dr_out)"
+  head=$(git -C "$dr_home/agent-memory" show --name-only --format= HEAD)
+  assert_contains 'topics/build.md' "$head" 'the memory commit holds the topic'
+  assert_contains 'README.md' "$head" 'the memory commit holds the README index'
+  [[ $head != *'notes.txt'* ]] || fail 'the memory commit took an already-staged unrelated file'
+  assert_contains 'notes.txt' "$(git -C "$dr_home/agent-memory" status --porcelain)" 'the unrelated staged file stays staged'
+}
