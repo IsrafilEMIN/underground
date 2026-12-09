@@ -85,7 +85,7 @@ if [[ \${1:-} == api ]]; then
     'get /api/info') printf '{"version":"stub"}\n' ;;
     'get /api/session?limit=100'*) cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n' ;;
     'get /api/agent') printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n' ;;
-    'get /api/session?search='*) printf '{"data":[]}\n' ;;
+    'get /api/session?search='*) cat '$UG_TMPDIR/oc-search.json' 2>/dev/null || printf '{"data":[]}\n' ;;
     'get /api/experimental/session/'*'/export')
       id=\${path#/api/experimental/session/}
       id=\${id%/export}
@@ -342,6 +342,7 @@ t_9_5() {
   assert_contains 'run --standalone --archived --agent dream --format json' "$(cat "$dr_calls/opencode")" 'opencode runs the dream agent headless and archived'
   assert_contains '--model claude-agent/opus#medium' "$(cat "$dr_calls/opencode")" 'opencode uses the configured dream model'
   assert_contains '--title Dream review' "$(cat "$dr_calls/opencode")" 'the review session is titled'
+  assert_contains 'patch /api/session/ses_review_stub --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the review session is archived by id'
   run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
   assert_eq "$run_dir" "$(cat "$dr_calls/opencode.cwd")" 'opencode runs in the agent run dir'
   [[ -f $run_dir/digest.md && -d $run_dir/inputs && -f $run_dir/opencode.jsonc ]] || fail 'the agent dir lacks digest, inputs or opencode.jsonc'
@@ -362,19 +363,27 @@ t_9_5() {
   body=$(cat "$dr_calls/import.json")
   assert_eq "Dream $(date +%F)" "$(jq -r '.info.title' <<<"$body")" 'the visible session is titled with the dream date'
   assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the visible session runs the owner default agent'
-  assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows the summary'
-  assert_contains 'Durable report: ' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session links the durable report'
-  assert_contains '## Apply proposals' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows apply blocks'
-  assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
-  assert_contains 'git apply --check' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block applies the diff'
-  assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block uses git --no-pager'
-  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
-  [[ $(jq -r '.messages[0].text' <<<"$body") != *'p='* ]] || fail 'the apply block still binds a p variable'
-  [[ $(jq -r '.messages[0].text' <<<"$body") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
+  assert_eq user "$(jq -r '.messages[0].type' <<<"$body")" 'the visible session starts with a user prompt'
+  assert_eq assistant "$(jq -r '.messages[1].type' <<<"$body")" 'the visible session carries the report as an assistant message'
+  assert_contains 'Nightly dream report for '"$(date +%F)"'.' "$(jq -r '.messages[0].text' <<<"$body")" 'the user prompt stays short'
+  assert_eq main "$(jq -r '.messages[1].agent' <<<"$body")" 'the report message names the session agent'
+  assert_eq "claude-agent" "$(jq -r '.messages[1].model.providerID' <<<"$body")" 'the report message names the dream model'
+  assert_eq "opus" "$(jq -r '.messages[1].model.id' <<<"$body")" 'the report message names the dream model id'
+  [[ $(jq -r '.messages[1].time.completed' <<<"$body") != null ]] || fail 'the report message carries no completion time'
+  assert_eq "$(basename "$report" .md)" "$(jq -r '.info.metadata.underground.report' <<<"$body")" 'the visible session records its report name'
+  assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the summary'
+  assert_contains 'Durable report: ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session links the durable report'
+  assert_contains '## Apply proposals' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows apply blocks'
+  assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
+  assert_contains 'git apply --check' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block applies the diff'
+  assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block uses git --no-pager'
+  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
+  [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'p='* ]] || fail 'the apply block still binds a p variable'
+  [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
   [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch ]] || fail 'the proposal patch file is missing'
-  assert_contains 'git push' "$(jq -r '.messages[0].text' <<<"$body")" 'the apply block pushes'
-  [[ $(jq -r '.messages[0].text' <<<"$body") != *'ug-sync'* ]] || fail 'the session still claims ug-sync delivers the proposal'
-  assert_contains '## Host health' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows host health'
+  assert_contains 'git push' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block pushes'
+  [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'ug-sync'* ]] || fail 'the session still claims ug-sync delivers the proposal'
+  assert_contains '## Host health' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows host health'
   session_file=$(find "$dr_dreams/run" -name session-id | head -n 1)
   [[ $session_file == "$dr_dreams"/run/*/session-id ]] || fail "the run dir does not record the session id: [$session_file]"
   assert_eq ses_dream_stub "$(cat "$session_file")" 'the visible session id is recorded'
@@ -723,13 +732,13 @@ EOF
   report=$(dr_reports | head -n 1)
   [[ $(cat "$report") != *'## Memory files'* ]] || fail 'the report still holds the machine block'
   body=$(cat "$dr_calls/import.json")
-  assert_contains '## Memory' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows memory changes'
-  assert_contains 'Commit: `' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session names the memory commit'
-  assert_contains 'Inbox:' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows inbox outcomes'
-  assert_contains 'Revert: `git -C' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session gives the revert command'
-  assert_contains 'revert ' "$(jq -r '.messages[0].text' <<<"$body")" 'the revert command names the commit'
-  assert_contains 'diff --git' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session caps a diff of the memory change'
-  assert_contains 'README.md index was regenerated' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session flags the README change'
+  assert_contains '## Memory' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows memory changes'
+  assert_contains 'Commit: `' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the memory commit'
+  assert_contains 'Inbox:' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows inbox outcomes'
+  assert_contains 'Revert: `git -C' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session gives the revert command'
+  assert_contains 'revert ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the revert command names the commit'
+  assert_contains 'diff --git' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session caps a diff of the memory change'
+  assert_contains 'README.md index was regenerated' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session flags the README change'
 }
 
 t_9_18() {
@@ -930,7 +939,7 @@ EOF
 )"
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream handles a mixed proposal set ($dr_out)"
-  body=$(jq -r '.messages[0].text' "$dr_calls/import.json")
+  body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
   assert_contains 'The proposal for `AGENTS.md` is malformed' "$body" 'a multi-file diff is refused'
   assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch' | git apply --check" "$body" 'the valid new-file proposal names its patch file'
   [[ $body != *'proposal-1.patch'* ]] || fail 'the malformed proposal got an apply block'
@@ -1111,7 +1120,7 @@ EOF
   git init -q --bare "$bare"
   git -C "$repo" remote add origin "$bare"
   git -C "$repo" push -qu origin main
-  text=$(jq -r '.messages[0].text' "$dr_calls/import.json")
+  text=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
   awk -v out="$UG_TMPDIR/blocks" '
     /^```sh$/ { n++; f = out "/block" n ".sh"; next }
     /^```$/ { f = "" }
@@ -1200,8 +1209,8 @@ EOF
   body=$(cat "$dr_calls/import.json")
   assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the imported session runs the main agent'
   assert_eq null "$(jq -r '.messages[0].agent' <<<"$body")" 'the imported message carries no dream agent override'
-  assert_contains "$dr_root/code/agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session shows the status command with the report basename'
-  assert_contains 'After the block succeeds, set that proposal to applied with the same status command.' "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session tells main to set applied after an apply'
+  assert_contains "$dr_root/code/agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the status command with the report basename'
+  assert_contains 'After the block succeeds, set that proposal to applied with the same status command.' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session tells main to set applied after an apply'
 }
 
 t_9_28() {
@@ -1353,10 +1362,28 @@ t_9_30() {
   name=${second##*/}
   name=${name%.md}
   body=$(cat "$dr_calls/import.json")
-  assert_contains "$dr_root/code/agent-dream status $name 1 rejected 2 accepted" "$(jq -r '.messages[0].text' <<<"$body")" 'the visible session names the suffixed report'
+  assert_contains "$dr_root/code/agent-dream status $name 1 rejected 2 accepted" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the suffixed report'
 
   dr_status "$name" 1 rejected
   assert_eq 0 "$dr_status_rc" "agent-dream status accepts the suffixed report ($dr_status_err)"
   assert_eq 'Status: rejected' "$(sed -n '/^### 1\./,/^### 2\./p' "$second" | grep '^Status:')" 'the suffixed report status changed'
   assert_eq 'Status: pending' "$(sed -n '/^### 1\./,/^### 2\./p' "$first" | grep '^Status:')" 'the dated report status is unchanged'
+}
+
+t_9_31() {
+  local date
+  date=$(date +%F)
+  dream_fixture
+  dr_session s1
+  dr_summary 'archive same title'
+  jq -nc --arg d "$date" '{data: [
+    {id: "ses_old_dream", title: ("Dream " + $d), metadata: {underground: {dream: true}}},
+    {id: "ses_old_review", title: ("Dream review " + $d), metadata: {underground: {dream: true}}},
+    {id: "ses_other", title: ("Dream " + $d + " notes")}
+  ]}' >"$UG_TMPDIR/oc-search.json"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream archives the earlier dream and review sessions ($dr_out)"
+  assert_contains 'patch /api/session/ses_old_dream --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the earlier dream session is archived'
+  assert_contains 'patch /api/session/ses_old_review --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the earlier review session is archived'
+  [[ $(cat "$dr_calls/opencode") != *'patch /api/session/ses_other'* ]] || fail 'a session whose title only starts with the dream title is archived'
 }

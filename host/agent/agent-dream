@@ -205,33 +205,64 @@ dream_session_agent() {
   fi
 }
 
+dream_archive_session() {
+  local id=$1
+  [[ -n $id ]] || return 0
+  dream_oc_api patch "/api/session/$id" --data '{"archived":true}' >/dev/null 2>&1
+}
+
 dream_archive_same_title() {
-  local date=${1:-$report_date} list pending=
+  local date=${1:-$report_date} list pending= search id
   [[ ! -f $dreams/.pending-session/meta.json ]] || pending=$(jq -r '.imported // empty' "$dreams/.pending-session/meta.json" 2>/dev/null) || pending=
-  list=$(dream_oc_api get "/api/session?search=Dream%20$date&archived=false&limit=100") || return 0
-  while IFS= read -r id; do
-    [[ -n $id ]] || continue
-    dream_oc_api patch "/api/session/$id" --data '{"archived":true}' >/dev/null 2>&1 || true
-  done < <(jq -r --arg t "Dream $date" --arg d "$date" --arg p "$pending" '.data[]? | select(.id != $p) | select(.title == $t or ((.metadata.underground.dream // false) and ((.title // "") | contains($d)))) | .id' <<<"$list")
+  for search in "Dream%20$date" "Dream%20review%20$date"; do
+    list=$(dream_oc_api get "/api/session?search=$search&archived=false&limit=100") || continue
+    while IFS= read -r id; do
+      [[ -n $id ]] || continue
+      dream_archive_session "$id" || true
+    done < <(jq -r --arg t "Dream $date" --arg r "Dream review $date" --arg d "$date" --arg p "$pending" '.data[]? | select(.id != $p) | select(.title == $t or .title == $r or ((.metadata.underground.dream // false) and ((.title // "") | contains($d)))) | .id' <<<"$list")
+  done
+}
+
+dream_model_ref() {
+  local ref=$1 provider id variant=
+  provider=${ref%%/*}
+  if [[ $provider == "$ref" ]]; then
+    provider=opencode
+    id=$ref
+  else
+    id=${ref#*/}
+  fi
+  if [[ $id == *'#'* ]]; then
+    variant=${id##*#}
+    id=${id%%#*}
+  fi
+  jq -n --arg p "$provider" --arg i "$id" --arg v "$variant" '{providerID: $p, id: $i} + (if $v == "" then {} else {variant: $v} end)'
 }
 
 dream_create_session() {
-  local text=$1 date=${2:-$report_date} id ms agent body out
+  local text=$1 date=${2:-$report_date} name=${3:-${report_name:-$report_date}} id ms created completed agent model body out
   id="ses_dream$(date -u +%Y%m%dT%H%M%SZ)$$"
   ms=$(($(date +%s) * 1000))
   agent=$(dream_session_agent)
-  body=$(jq -n --arg id "$id" --arg msg "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$" \
-    --arg title "Dream $date" --arg agent "$agent" --arg dir "$session_dir" \
-    --argjson ms "$ms" --rawfile text "$text" '
+  model=$(dream_model_ref "$dream_model")
+  body=$(jq -n --arg id "$id" --arg user "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$-u" --arg reply "msg_dream$(date -u +%Y%m%dT%H%M%SZ)$$-a" \
+    --arg title "Dream $date" --arg agent "$agent" --arg dir "$session_dir" --arg name "$name" \
+    --arg prompt "Nightly dream report for $date. Answer the proposals in this session." \
+    --argjson ms "$ms" --argjson done "$((ms + 1))" --argjson model "$model" --rawfile text "$text" '
     { info: {id: $id, projectID: "", cost: 0,
              tokens: {input: 0, output: 0, reasoning: 0, cache: {read: 0, write: 0}},
              time: {created: $ms, updated: $ms}, title: $title, agent: $agent,
-             metadata: {underground: {dream: true}},
+             metadata: {underground: {dream: true, report: $name}},
              location: {directory: $dir}},
-      messages: [{id: $msg, type: "user", text: $text, time: {created: $ms}}],
+      messages: [{id: $user, type: "user", text: $prompt, time: {created: $ms}},
+                 {id: $reply, type: "assistant", agent: $agent, model: $model,
+                  content: [{type: "text", text: $text}],
+                  time: {created: $ms, completed: $done}}],
       location: {directory: $dir} }')
   out=$(dream_oc_api post /api/experimental/session/import --data "$body") || return 1
-  jq -r '.data.id // empty' <<<"$out"
+  id=$(jq -r '.data.id // empty' <<<"$out")
+  [[ -n $id ]] || return 1
+  printf '%s\n' "$id"
 }
 
 dream_save_pending() {
@@ -1104,6 +1135,10 @@ if command -v opencode >/dev/null 2>&1; then
   ' "$run/opencode.jsonl" >"$run/answer.md" 2>/dev/null || : >"$run/answer.md"
   printf '\n' >>"$run/answer.md"
   review_err=$run/opencode.err
+  review_session=$(jq -r 'select(.type == "step_start") | .sessionID // empty' "$run/opencode.jsonl" 2>/dev/null | sed -n 1p) || review_session=
+  if [[ -n $review_session ]]; then
+    dream_archive_session "$review_session" || say "warning: could not archive the review session $review_session"
+  fi
 else
   (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
