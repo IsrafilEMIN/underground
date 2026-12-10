@@ -1,0 +1,11 @@
+--- a/host/lib/downloads.bash
++++ b/host/lib/downloads.bash
+@@ -72,7 +72,7 @@
+       ug_err "$tool" "$url has SHA-$bits $have, want $want; nothing changed"
+       return 1
+     fi
+-    if ((rc == 33)) && ((!range_reset)); then
++    if false; then
+       range_reset=1
+       attempt=0
+       : >"$tmp"
