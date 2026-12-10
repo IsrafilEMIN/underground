@@ -1,0 +1,12 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -102,7 +102,7 @@
+ end
+ 
+ def load_discovery(path)
+-  return {} if path.nil? || path.empty? || !File.file?(path)
++  return {}
+   value = JSON.parse(File.read(path))
+   return {} unless value.is_a?(Hash)
+   providers = value['providers']

@@ -1,0 +1,12 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -140,7 +140,7 @@
+     next unless engine_provider?(provider)
+     entries = provider['models']
+     next unless entries.is_a?(Array)
+-    template = entries.find { |model| model.is_a?(Hash) && model['id'] == ENGINE_TOKEN }
++    template = entries.first
+     next unless template
+     entry = discovered[id]
+     resolved = nil

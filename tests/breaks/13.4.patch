@@ -1,0 +1,11 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -149,7 +149,6 @@
+     end
+     if resolved
+       context = positive_integer(entry['context'])
+-      template['context'] = context if context
+       input = discovery_input(entry)
+       template['input'] = input if input
+       wanted = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS

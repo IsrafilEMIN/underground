@@ -3,6 +3,7 @@
 mo_fixture() {
   ug_mktemp_dir
   MO_ROOT=$UG_TMPDIR/root
+  MO_DISCOVERED=
   mkdir -p "$MO_ROOT" || fail 'cannot make the renderer fixture'
   cat >"$MO_ROOT/models.yml" <<'YAML'
 providers:
@@ -30,9 +31,11 @@ YAML
 }
 
 mo_render() {
-  local harness=$1
+  local harness=$1 args=(--root "$MO_ROOT")
+  [[ -z ${MO_DISCOVERED:-} ]] || args+=(--discovered "$MO_DISCOVERED")
+  args+=(--harness "$harness")
   mo_rc=0
-  /usr/bin/ruby "$UG_REPO_ROOT/host/lib/config-format.rb" --root "$MO_ROOT" --harness "$harness" 2>"$UG_TMPDIR/err" ||
+  /usr/bin/ruby "$UG_REPO_ROOT/host/lib/config-format.rb" "${args[@]}" 2>"$UG_TMPDIR/err" ||
     mo_rc=$?
   mo_err=$(cat "$UG_TMPDIR/err")
 }
@@ -116,4 +119,240 @@ JSON
     'the opencode model maps context to limit.context'
   assert_eq strata/qwen3.8-flash-next-iq3_s "$(jq -r '.model' "$out")" \
     'the opencode config uses the canonical default'
+}
+
+mo_token_fixture() {
+  mo_fixture
+  cat >"$MO_ROOT/models.yml" <<'YAML'
+providers:
+  strata:
+    baseUrl: "http://100.112.254.92:8081/v1"
+    api: openai-completions
+    apiKey: STRATA_API_KEY
+    models:
+      - id: "@ENGINE_MODEL@"
+        fallback: qwen4-35b-a3b-ud-q8_k_xl
+        context: 262144
+        maxTokens: 16384
+        reasoning: true
+        thinking:
+          mode: effort
+          efforts: [low, medium, xhigh]
+          defaultLevel: xhigh
+          requiresEffort: false
+        compat:
+          thinkingFormat: qwen-chat-template
+          qwenTemplateReasoningEffort: true
+default: strata/@ENGINE_MODEL@:xhigh
+YAML
+}
+
+mo_roles() {
+  cat >"$MO_ROOT/config.yml" <<'YAML'
+modelRoles:
+  default: strata/@ENGINE_MODEL@:xhigh
+  slow: strata/@ENGINE_MODEL@
+  plan: "@slow"
+YAML
+}
+
+mo_overlay() {
+  cat >"$MO_ROOT/pi-settings.json" <<'JSON'
+{"defaultProvider":"strata","defaultModel":"@ENGINE_MODEL@","defaultThinkingLevel":"xhigh","enableSkillCommands":true}
+JSON
+}
+
+mo_opencode_token() {
+  mkdir -p "$MO_ROOT/harnesses/opencode" || fail 'cannot make the opencode harness dir'
+  cat >"$MO_ROOT/harnesses/opencode/opencode.jsonc" <<'JSON'
+{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"strata/@ENGINE_MODEL@","small_model":"strata/@ENGINE_MODEL@#xhigh","providers":{"strata":{"name":"Strata","package":"@opencode/ai/providers/openai-compatible","settings":{"baseURL":"http://100.112.254.92:8081/v1","apiKey":"{file:/Library/Underground/engine-key}"},"models":{"@ENGINE_MODEL@":{"name":"Strata","limit":{"context":262144}}}}},"agents":{"main":{"model":"strata/@ENGINE_MODEL@:low"}}}
+JSON
+}
+
+mo_discovery() {
+  local max_output=${1:-1048568}
+  MO_DISCOVERED=$UG_TMPDIR/discovered.json
+  cat >"$MO_DISCOVERED" <<JSON
+{"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl","context":1048576,"maxOutput":$max_output,"input":["text"]}}}
+JSON
+}
+
+mo_legacy_fixture() {
+  mo_fixture
+  cat >"$MO_ROOT/config.yml" <<'YAML'
+modelRoles:
+  default: strata/qwen3.8-flash-next-iq3_s
+  slow: strata/qwen3.8-flash-next-iq3_s
+YAML
+  cat >"$MO_ROOT/pi-settings.json" <<'JSON'
+{"defaultProvider":"strata","defaultModel":"qwen3.8-flash-next-iq3_s"}
+JSON
+  mkdir -p "$MO_ROOT/harnesses/opencode" || fail 'cannot make the opencode harness dir'
+  cat >"$MO_ROOT/harnesses/opencode/opencode.jsonc" <<'JSON'
+{"$schema":"https://opencode.ai/config.json","model":"strata/qwen3.8-flash-next-iq3_s","providers":{"strata":{"models":{"qwen3.8-flash-next-iq3_s":{"name":"Qwen3.8 Flash Next (IQ3_S)"}}}}}
+JSON
+  printf '# agent rules\n' >"$MO_ROOT/AGENTS.md"
+}
+
+t_13_4() {
+  local out
+  mo_token_fixture
+  mo_roles
+  mo_discovery
+  mo_render omp
+  assert_eq 0 "$mo_rc" "the token omp renderer exits 0 ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].id' <<<"$out")" \
+    'the omp model id comes from discovery'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].name' <<<"$out")" \
+    'the omp model name falls back to the resolved id'
+  assert_eq text "$(jq -r '.providers.strata.models[0].input[0]' <<<"$out")" \
+    'the omp model input comes from discovery'
+  assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'the omp model keeps the template maxTokens under the server cap'
+  assert_eq effort "$(jq -r '.providers.strata.models[0].thinking.mode' <<<"$out")" \
+    'the omp model keeps thinking hints'
+  assert_eq qwen-chat-template "$(jq -r '.providers.strata.models[0].compat.thinkingFormat' <<<"$out")" \
+    'the omp model keeps compat hints'
+  assert_eq null "$(jq -r '.providers.strata.models[0].fallback' <<<"$out")" \
+    'the omp model drops the fallback hint'
+  assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" \
+    'the omp model still drops context'
+  out=$(mo_yaml_json "$MO_ROOT/config.yml")
+  assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' "$(jq -r '.modelRoles.default' <<<"$out")" \
+    'the omp default role resolves and keeps its level'
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.modelRoles.slow' <<<"$out")" \
+    'the omp slow role resolves'
+  assert_eq '@slow' "$(jq -r '.modelRoles.plan' <<<"$out")" \
+    'the omp role aliases are untouched'
+
+  mo_token_fixture
+  mo_roles
+  mo_overlay
+  mo_discovery
+  mo_render pi
+  assert_eq 0 "$mo_rc" "the token pi renderer exits 0 ($mo_err)"
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].id' "$MO_ROOT/models.json")" \
+    'the pi model id comes from discovery'
+  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' "$MO_ROOT/models.json")" \
+    'the pi model context comes from discovery'
+  assert_eq text "$(jq -r '.providers.strata.models[0].input[0]' "$MO_ROOT/models.json")" \
+    'the pi model input comes from discovery'
+  assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' "$MO_ROOT/models.json")" \
+    'the pi model keeps the template maxTokens under the server cap'
+  assert_eq xhigh "$(jq -r '.providers.strata.models[0].thinkingLevelMap.xhigh' "$MO_ROOT/models.json")" \
+    'the pi model keeps the thinking map'
+  assert_eq qwen-chat-template "$(jq -r '.providers.strata.models[0].compat.thinkingFormat' "$MO_ROOT/models.json")" \
+    'the pi model keeps compat hints'
+  assert_eq strata "$(jq -r '.defaultProvider' "$MO_ROOT/settings.json")" \
+    'the pi default provider stays strata'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.defaultModel' "$MO_ROOT/settings.json")" \
+    'the pi overlay default model resolves'
+  assert_eq xhigh "$(jq -r '.defaultThinkingLevel' "$MO_ROOT/settings.json")" \
+    'the pi default thinking level stays'
+
+  mo_token_fixture
+  mo_opencode_token
+  mo_discovery
+  mo_render opencode
+  assert_eq 0 "$mo_rc" "the token opencode renderer exits 0 ($mo_err)"
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models | keys[0]' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode provider model key resolves'
+  assert_eq 1048576 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode model context comes from discovery'
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.model' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode default resolves and keeps its level'
+  assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl#xhigh' "$(jq -r '.small_model' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode small model resolves and keeps its variant'
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:low "$(jq -r '.agents.main.model' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode agent model resolves and keeps its level'
+  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$MO_ROOT/opencode.jsonc" && echo yes || echo no)" \
+    'the opencode config has no unresolved token'
+}
+
+t_13_5() {
+  local out
+  mo_token_fixture
+  mo_overlay
+  mo_render pi
+  assert_eq 0 "$mo_rc" "the fallback pi renderer exits 0 ($mo_err)"
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].id' "$MO_ROOT/models.json")" \
+    'the fallback fills the token'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].name' "$MO_ROOT/models.json")" \
+    'the fallback fills the derived name'
+  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' "$MO_ROOT/models.json")" \
+    'the fallback keeps the template context'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.defaultModel' "$MO_ROOT/settings.json")" \
+    'the fallback fills the pi default'
+
+  mo_token_fixture
+  mo_overlay
+  MO_DISCOVERED=$UG_TMPDIR/broken.json
+  printf 'not json\n' >"$MO_DISCOVERED"
+  mo_render pi
+  assert_eq 0 "$mo_rc" "an invalid discovery file still renders ($mo_err)"
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].id' "$MO_ROOT/models.json")" \
+    'an invalid discovery file uses the fallback'
+
+  mo_token_fixture
+  sed -i '' '/fallback:/d' "$MO_ROOT/models.yml"
+  mo_roles
+  mo_render omp
+  assert_eq 0 "$mo_rc" "a token without discovery or fallback still renders ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq '@ENGINE_MODEL@' "$(jq -r '.providers.strata.models[0].id' <<<"$out")" \
+    'an unresolved token is left in the model id'
+  out=$(mo_yaml_json "$MO_ROOT/config.yml")
+  assert_eq 'strata/@ENGINE_MODEL@:xhigh' "$(jq -r '.modelRoles.default' <<<"$out")" \
+    'an unresolved token is left in the role'
+
+  mo_token_fixture
+  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  mo_discovery 8192
+  mo_render pi
+  assert_eq 8192 "$(jq -r '.providers.strata.models[0].maxTokens' "$MO_ROOT/models.json")" \
+    'maxTokens without a template value is capped by the server output limit'
+  mo_token_fixture
+  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  mo_discovery 1048568
+  mo_render pi
+  assert_eq 32768 "$(jq -r '.providers.strata.models[0].maxTokens' "$MO_ROOT/models.json")" \
+    'maxTokens without a template value falls back to the safe default'
+}
+
+t_13_6() {
+  local harness plain seen f
+  for harness in omp pi opencode claude; do
+    mo_legacy_fixture
+    mo_discovery
+    plain=$UG_TMPDIR/plain
+    seen=$UG_TMPDIR/seen
+    rm -rf "$plain" "$seen"
+    cp -R "$MO_ROOT" "$plain"
+    cp -R "$MO_ROOT" "$seen"
+    /usr/bin/ruby "$UG_REPO_ROOT/host/lib/config-format.rb" --root "$plain" --harness "$harness" 2>/dev/null ||
+      fail "the legacy $harness renderer fails without discovery"
+    /usr/bin/ruby "$UG_REPO_ROOT/host/lib/config-format.rb" --root "$seen" --discovered "$MO_DISCOVERED" --harness "$harness" 2>/dev/null ||
+      fail "the legacy $harness renderer fails with discovery"
+    case $harness in
+      omp) f=(models.yml config.yml) ;;
+      pi) f=(models.json settings.json) ;;
+      opencode) f=(opencode.jsonc) ;;
+      claude) f=(CLAUDE.md) ;;
+    esac
+    local name
+    for name in "${f[@]}"; do
+      cmp -s "$plain/$name" "$seen/$name" ||
+        fail "discovery changes the legacy $harness/$name"
+    done
+  done
+  mo_legacy_fixture
+  mo_discovery
+  mo_render omp
+  assert_eq qwen3.8-flash-next-iq3_s \
+    "$(jq -r '.providers.strata.models[0].id' <<<"$(mo_yaml_json "$MO_ROOT/models.yml")")" \
+    'a stale literal id is not rewritten'
+  assert_eq strata/qwen3.8-flash-next-iq3_s \
+    "$(jq -r '.modelRoles.default' <<<"$(mo_yaml_json "$MO_ROOT/config.yml")")" \
+    'a stale literal role is not rewritten'
 }

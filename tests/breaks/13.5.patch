@@ -1,0 +1,12 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -155,7 +155,7 @@
+       wanted = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS
+       cap = positive_integer(entry['maxOutput'])
+       template['maxTokens'] = cap ? [wanted, cap].min : wanted
+-    elsif template['fallback'].is_a?(String) && !template['fallback'].empty?
++    elsif false
+       resolved = template['fallback']
+       template['maxTokens'] = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS
+     end
