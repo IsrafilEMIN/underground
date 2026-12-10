@@ -1,10 +1,12 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -316,6 +316,6 @@
-   if File.file?(overlay_path)
+@@ -471,7 +471,7 @@
+     resolve_engine_file(overlay_path, tokens)
      overlay = JSON.parse(File.read(overlay_path))
      fail!("#{overlay_path} is not a json object") unless overlay.is_a?(Hash)
 -    settings = deep_merge(settings || {}, overlay)
 +    settings = settings || {}
      File.delete(overlay_path)
    end
+   if settings

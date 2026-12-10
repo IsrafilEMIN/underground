@@ -1,6 +1,7 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -183,9 +183,6 @@
+@@ -332,9 +332,6 @@
        [[ ! -d $omp_cfg_path/$target ]] || claude_source=1
      done
    fi
@@ -8,5 +9,5 @@
 -    ug_target_add .claude "$omp_cfg_path"
 -  fi
    for (( n=0; n<${#paths[@]}; n++ )); do
-     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &
+     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" ) &
      pids+=($!)
