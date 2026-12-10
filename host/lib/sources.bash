@@ -71,14 +71,129 @@ ug_format_agy_plugin() {
   /usr/bin/python3 "$script" "$src" "$out" "$name" "$root"
 }
 
+ug_engine_providers() {
+  local path=$1 models
+  models=$(git -C "$path" show HEAD:models.yml 2>/dev/null) || return 1
+  /usr/bin/ruby -ryaml -rjson -e '
+    begin
+      config = YAML.safe_load(STDIN.read, [], [], false)
+    rescue Psych::Exception
+      exit 1
+    end
+    exit 1 unless config.is_a?(Hash)
+    providers = config["providers"]
+    exit 1 unless providers.is_a?(Hash)
+    list = providers.select do |_, provider|
+      provider.is_a?(Hash) && provider["apiKey"] == "STRATA_API_KEY" && provider["baseUrl"].is_a?(String)
+    end.map { |id, provider| { "id" => id, "baseUrl" => provider["baseUrl"] } }
+    puts JSON.generate(list)
+  ' <<<"$models"
+}
+
+ug_engine_get() {
+  local url=$1 key=$2 out=$3
+  url=${url//\\/\\\\}
+  url=${url//\"/\\\"}
+  key=${key//\\/\\\\}
+  key=${key//\"/\\\"}
+  printf 'url = "%s"\nconnect-timeout = 3\nmax-time = 8\nsilent\nshow-error\nfail\nheader = "Authorization: Bearer %s"\n' \
+    "$url" "$key" | curl --config - >"$out" 2>/dev/null
+}
+
+ug_engine_discover() {
+  local sources=$1 owner_home=$2 data=$3 tool=$4
+  local pairs path target omp_cfg= providers provider id base root key key_file
+  local tmp props_tmp entry model context max_output input n_ctx cache_json
+  local failed=0 found=0
+  pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 0
+  while IFS=$'\t' read -r path target; do
+    [[ $target != .omp/agent ]] || { omp_cfg=$path; break; }
+  done <<<"$pairs"
+  [[ -n $omp_cfg ]] || return 0
+  providers=$(ug_engine_providers "$omp_cfg") || return 0
+  [[ $(jq 'length' <<<"$providers" 2>/dev/null) != 0 ]] || return 0
+  key_file=$data/engine-key
+  if [[ ! -r $key_file ]]; then
+    ug_err "$tool" "engine discovery: no readable $key_file; keeping the cached engine models"
+    return 0
+  fi
+  key=$(tr -d '[:space:]' <"$key_file") || return 0
+  if [[ -z $key ]]; then
+    ug_err "$tool" "engine discovery: $key_file is empty; keeping the cached engine models"
+    return 0
+  fi
+  cache_json='{"version":1,"providers":{}}'
+  while IFS= read -r provider; do
+    [[ -n $provider ]] || continue
+    id=$(jq -r '.id' <<<"$provider")
+    base=$(jq -r '.baseUrl' <<<"$provider")
+    [[ -n $id && -n $base ]] || continue
+    found=1
+    base=${base%/}
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ug-engine-models.XXXXXX") || { failed=1; break; }
+    if ! ug_engine_get "$base/models" "$key" "$tmp"; then
+      ug_err "$tool" "engine discovery: cannot read $base/models; keeping the cached engine models"
+      rm -f "$tmp"
+      failed=1
+      break
+    fi
+    entry=$(jq -c '
+      [.data[]? | select((.status.value // "loaded") == "loaded")][0]
+      | select(. != null)
+      | {model: .id,
+         context: (.limit.context // .max_model_len // .context_length // .meta.n_ctx // null),
+         maxOutput: (.limit.output // .max_output_tokens // null),
+         input: (.architecture.input_modalities // .input_modalities // ["text"])}
+    ' "$tmp" 2>/dev/null) || entry=
+    rm -f "$tmp"
+    if [[ -z $entry || $entry == null ]]; then
+      ug_err "$tool" "engine discovery: $base/models has no loaded model; keeping the cached engine models"
+      failed=1
+      break
+    fi
+    model=$(jq -r '.model // empty' <<<"$entry")
+    context=$(jq -r '.context // empty' <<<"$entry")
+    max_output=$(jq -r '.maxOutput // empty' <<<"$entry")
+    input=$(jq -c '.input // ["text"]' <<<"$entry")
+    if [[ -z $model ]]; then
+      ug_err "$tool" "engine discovery: $base/models has no model id; keeping the cached engine models"
+      failed=1
+      break
+    fi
+    props_tmp=$(mktemp "${TMPDIR:-/tmp}/ug-engine-props.XXXXXX") || { failed=1; break; }
+    root=$base
+    [[ $root != */v1 ]] || root=${root%/v1}
+    if ug_engine_get "$root/props" "$key" "$props_tmp"; then
+      n_ctx=$(jq -r '.default_generation_settings.n_ctx // empty' "$props_tmp" 2>/dev/null) || n_ctx=
+      [[ -z $n_ctx ]] || context=$n_ctx
+    fi
+    rm -f "$props_tmp"
+    cache_json=$(jq -c --arg id "$id" --arg base "$base" --arg model "$model" \
+      --argjson context "${context:-null}" --argjson maxOutput "${max_output:-null}" --argjson input "$input" \
+      '.providers[$id] = {baseUrl: $base, model: $model, context: $context, maxOutput: $maxOutput, input: $input}' \
+      <<<"$cache_json") || { failed=1; break; }
+  done < <(jq -c '.[]' <<<"$providers")
+  (( failed || ! found )) && return 0
+  tmp=$(mktemp "$data/.engine-models.XXXXXX") || {
+    ug_err "$tool" "engine discovery: cannot write $data/engine-models.json; keeping the cached engine models"
+    return 0
+  }
+  if printf '%s\n' "$cache_json" >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$data/engine-models.json"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  ug_err "$tool" "engine discovery: cannot write $data/engine-models.json; keeping the cached engine models"
+  return 0
+}
+
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-}
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-}
   local plugin_name tmp rc=0
   if [[ $target == .omp/agent || $target == */.omp/agent ]]; then
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-omp.XXXXXX") || return 1
     ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --harness omp &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
       rm -rf "$tmp/harnesses" "$tmp/home" &&
       ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
     rm -rf -- "$tmp"
@@ -87,7 +202,7 @@ ug_sync_one() {
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-pi.XXXXXX") || return 1
     ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --harness pi &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness pi &&
       rm -rf "$tmp/harnesses" "$tmp/home" &&
       ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
     rm -rf -- "$tmp"
@@ -97,7 +212,7 @@ ug_sync_one() {
     mkdir -p "$tmp/src" "$tmp/out" &&
       ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --harness opencode &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness opencode &&
       [[ -f $tmp/src/opencode.jsonc ]] &&
       cp "$tmp/src/opencode.jsonc" "$tmp/out/opencode.jsonc" &&
       { [[ ! -f $tmp/src/harnesses/opencode/cli.json ]] || cp "$tmp/src/harnesses/opencode/cli.json" "$tmp/out/cli.json"; } &&
@@ -109,7 +224,7 @@ ug_sync_one() {
     mkdir -p "$tmp/src" "$tmp/out" &&
       ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --harness claude &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude &&
       { [[ ! -f $tmp/src/CLAUDE.md ]] || cp "$tmp/src/CLAUDE.md" "$tmp/out/CLAUDE.md"; } &&
       { [[ ! -f $tmp/src/settings.json ]] || cp "$tmp/src/settings.json" "$tmp/out/settings.json"; } &&
       { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
@@ -177,7 +292,7 @@ ug_target_add() {
 }
 
 ug_sync_sources() {
-  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-}
+  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-}
   local -a paths=() targets=() pids=()
   local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0 claude_source=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
@@ -221,7 +336,7 @@ ug_sync_sources() {
     ug_target_add .claude "$omp_cfg_path"
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
