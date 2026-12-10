@@ -1,0 +1,11 @@
+--- a/host/lib/downloads.bash
++++ b/host/lib/downloads.bash
+@@ -69,7 +69,7 @@
+         continue
+       fi
+       rm -f "$tmp"
+-      ug_err "$tool" "$url has SHA-$bits $have, want $want; nothing changed"
++      ug_err "$tool" "$url does not match its pin; nothing changed"
+       return 1
+     fi
+     if ((rc == 33)) && ((!range_reset)); then

@@ -48,3 +48,209 @@ EOF
   assert_contains 'has SHA-512' "$(cat "$UG_TMPDIR/err2")" 'stderr reports SHA-512 mismatch'
   assert_eq no "$([[ -e $UG_TMPDIR/bad ]] && echo yes || echo no)" 'mismatched SHA-512 download leaves no file'
 }
+
+t_12_19() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs dir=$UG_TMPDIR/dl payload=$UG_TMPDIR/payload
+  local sha rc calls
+  mkdir -p "$stubs" "$dir"
+  printf 'resume-this-download-in-two-parts\n' >"$payload"
+  sha=$(shasum -a 256 "$payload" | cut -d' ' -f1)
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>'$UG_TMPDIR/args'
+out=
+resume=0
+while [ \$# -gt 0 ]; do
+  case \$1 in
+    -o) out=\$2; shift 2 ;;
+    -C) resume=1; shift 2 ;;
+    *) shift ;;
+  esac
+done
+n=\$(cat '$UG_TMPDIR/count' 2>/dev/null || printf 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" >'$UG_TMPDIR/count'
+if [ -f "\$out" ]; then size=\$(wc -c <"\$out" | tr -d ' '); else size=0; fi
+printf '%s %s %s\n' "\$n" "\$resume" "\$size" >>'$UG_TMPDIR/calls'
+if [ "\$n" -eq 1 ]; then
+  head -c 5 '$payload' >"\$out"
+  exit 28
+fi
+if [ "\$resume" -eq 1 ]; then
+  dd if='$payload' bs=1 skip=5 2>/dev/null >>"\$out"
+else
+  cp '$payload' "\$out"
+fi
+EOF
+  chmod +x "$stubs/curl"
+
+  rc=0
+  (
+    PATH=$stubs:/usr/bin:/bin
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/downloads.bash"
+    ug_fetch_pinned https://example.invalid/resume "$sha" "$dir/opencode.zip" test-tool
+  ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" "ug_fetch_pinned resumes a stalled download ($(cat "$UG_TMPDIR/err"))"
+  assert_eq 'resume-this-download-in-two-parts' "$(cat "$dir/opencode.zip")" 'the resumed download is complete'
+  calls=$(cat "$UG_TMPDIR/calls")
+  assert_eq 2 "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')" 'a partial download retries exactly once'
+  assert_contains '2 1 5' "$calls" 'the retry asks curl to continue from the partial file'
+  args=$(cat "$UG_TMPDIR/args")
+  assert_contains '--speed-limit 1024 --speed-time 60' "$args" 'the download fails on a stall, not on elapsed time'
+  assert_eq no "$([[ $args == *--max-time* ]] && echo yes || echo no)" 'the download has no total time cap'
+  assert_eq opencode.zip "$(ls -A "$dir")" 'no temp file remains after a resumed download'
+}
+
+t_12_20() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs dir=$UG_TMPDIR/dl payload=$UG_TMPDIR/payload
+  local sha rc calls
+  mkdir -p "$stubs" "$dir"
+  printf 'stalling-payload\n' >"$payload"
+  sha=$(shasum -a 256 "$payload" | cut -d' ' -f1)
+  printf 'previous\n' >"$dir/opencode.zip"
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+out=
+while [ \$# -gt 0 ]; do
+  case \$1 in
+    -o) out=\$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+n=\$(cat '$UG_TMPDIR/count' 2>/dev/null || printf 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" >'$UG_TMPDIR/count'
+printf '%s\n' "\$n" >>'$UG_TMPDIR/calls'
+head -c 3 '$payload' >>"\$out"
+exit 28
+EOF
+  chmod +x "$stubs/curl"
+
+  rc=0
+  (
+    PATH=$stubs:/usr/bin:/bin
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/downloads.bash"
+    ug_fetch_pinned https://example.invalid/stall "$sha" "$dir/opencode.zip" test-tool
+  ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 1 "$rc" 'ug_fetch_pinned fails when every attempt stalls'
+  assert_eq 5 "$(wc -l <"$UG_TMPDIR/calls" | tr -d ' ')" 'stalls stop after the bounded number of attempts'
+  assert_contains 'stalled; resuming (2/5)' "$(cat "$UG_TMPDIR/err")" 'stderr reports the first stall and retry'
+  assert_contains 'download of https://example.invalid/stall failed' "$(cat "$UG_TMPDIR/err")" 'stderr reports the exhausted download'
+  assert_eq previous "$(cat "$dir/opencode.zip")" 'a failed download leaves the old destination untouched'
+  assert_eq opencode.zip "$(ls -A "$dir")" 'a failed download removes its temp file'
+}
+
+t_12_21() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs dir=$UG_TMPDIR/dl payload=$UG_TMPDIR/payload
+  local sha rc calls
+  mkdir -p "$stubs" "$dir"
+  printf 'no-range-support-payload\n' >"$payload"
+  sha=$(shasum -a 256 "$payload" | cut -d' ' -f1)
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+out=
+resume=0
+while [ \$# -gt 0 ]; do
+  case \$1 in
+    -o) out=\$2; shift 2 ;;
+    -C) resume=1; shift 2 ;;
+    *) shift ;;
+  esac
+done
+n=\$(cat '$UG_TMPDIR/count' 2>/dev/null || printf 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" >'$UG_TMPDIR/count'
+if [ -f "\$out" ]; then size=\$(wc -c <"\$out" | tr -d ' '); else size=0; fi
+printf '%s %s %s\n' "\$n" "\$resume" "\$size" >>'$UG_TMPDIR/calls'
+if [ "\$n" -eq 1 ]; then
+  head -c 5 '$payload' >"\$out"
+  exit 28
+fi
+if [ "\$n" -eq 2 ]; then
+  cat '$payload' >>"\$out"
+else
+  cp '$payload' "\$out"
+fi
+EOF
+  chmod +x "$stubs/curl"
+
+  rc=0
+  (
+    PATH=$stubs:/usr/bin:/bin
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/downloads.bash"
+    ug_fetch_pinned https://example.invalid/range "$sha" "$dir/opencode.zip" test-tool
+  ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" "ug_fetch_pinned refetches from zero when the server ignores Range ($(cat "$UG_TMPDIR/err"))"
+  assert_eq 'no-range-support-payload' "$(cat "$dir/opencode.zip")" 'the refetched download is complete'
+  calls=$(cat "$UG_TMPDIR/calls")
+  assert_eq 3 "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')" 'the pin mismatch after resume causes exactly one refetch'
+  assert_contains '2 1 5' "$calls" 'the corrupt retry was a resumed download'
+  assert_contains '3 0 0' "$calls" 'the refetch starts from zero without a Range request'
+  assert_contains 'fetching it from zero' "$(cat "$UG_TMPDIR/err")" 'stderr names the refetch from zero'
+  assert_eq opencode.zip "$(ls -A "$dir")" 'no temp file remains after the refetch'
+}
+
+t_12_22() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs dir=$UG_TMPDIR/dl payload=$UG_TMPDIR/payload
+  local sha rc calls
+  mkdir -p "$stubs" "$dir"
+  printf 'pinned-payload\n' >"$payload"
+  sha=$(shasum -a 256 "$payload" | cut -d' ' -f1)
+  printf 'previous\n' >"$dir/opencode.zip"
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+out=
+resume=0
+while [ \$# -gt 0 ]; do
+  case \$1 in
+    -o) out=\$2; shift 2 ;;
+    -C) resume=1; shift 2 ;;
+    *) shift ;;
+  esac
+done
+n=\$(cat '$UG_TMPDIR/count' 2>/dev/null || printf 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" >'$UG_TMPDIR/count'
+if [ -f "\$out" ]; then size=\$(wc -c <"\$out" | tr -d ' '); else size=0; fi
+printf '%s %s %s\n' "\$n" "\$resume" "\$size" >>'$UG_TMPDIR/calls'
+if [ "\$n" -eq 1 ]; then
+  head -c 5 '$payload' >"\$out"
+  exit 28
+fi
+if [ "\$n" -eq 2 ]; then
+  printf 'wrong-bytes\n' >>"\$out"
+else
+  printf 'wrong-bytes\n' >"\$out"
+fi
+EOF
+  chmod +x "$stubs/curl"
+
+  rc=0
+  (
+    PATH=$stubs:/usr/bin:/bin
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/downloads.bash"
+    ug_fetch_pinned https://example.invalid/wrong "$sha" "$dir/opencode.zip" test-tool
+  ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 1 "$rc" 'ug_fetch_pinned fails when the refetched download also mismatches'
+  assert_contains 'has SHA-256' "$(cat "$UG_TMPDIR/err")" 'stderr reports the second checksum mismatch'
+  assert_contains 'nothing changed' "$(cat "$UG_TMPDIR/err")" 'stderr says the destination is unchanged'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/calls" | tr -d ' ')" 'a persistent mismatch refetches exactly once'
+  assert_eq previous "$(cat "$dir/opencode.zip")" 'a persistent mismatch leaves the old destination untouched'
+  assert_eq opencode.zip "$(ls -A "$dir")" 'a persistent mismatch removes its temp file'
+}
