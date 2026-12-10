@@ -59,7 +59,9 @@ t_13_1() {
     'the omp models.yml keeps the bare engine key name'
   assert_eq null "$(jq -r '.default' <<<"$out")" 'the omp models.yml drops the canonical default'
   assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" \
-    'the omp models.yml drops context'
+    'the omp models.yml drops canonical context'
+  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'the omp models.yml maps context to contextWindow'
   assert_eq null "$(jq -r '.providers.strata.transport' <<<"$out")" \
     'the omp models.yml drops transport'
   assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
@@ -217,7 +219,9 @@ t_13_4() {
   assert_eq null "$(jq -r '.providers.strata.models[0].fallback' <<<"$out")" \
     'the omp model drops the fallback hint'
   assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" \
-    'the omp model still drops context'
+    'the omp model drops canonical context'
+  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'the omp model context comes from discovery'
   out=$(mo_yaml_json "$MO_ROOT/config.yml")
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' "$(jq -r '.modelRoles.default' <<<"$out")" \
     'the omp default role resolves and keeps its level'

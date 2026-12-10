@@ -288,7 +288,7 @@ def convert_omp(models, gateway, token)
     next unless provider['models'].is_a?(Array)
     provider['models'].each do |model|
       fail!('a model entry is not a mapping') unless model.is_a?(Hash)
-      model.delete('context')
+      model['contextWindow'] = model.delete('context') if model.key?('context')
       model.delete('transport')
     end
   end

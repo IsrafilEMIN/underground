@@ -1,11 +1,12 @@
 diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -158,7 +158,6 @@
+@@ -288,7 +288,7 @@
      next unless provider['models'].is_a?(Array)
      provider['models'].each do |model|
        fail!('a model entry is not a mapping') unless model.is_a?(Hash)
--      model.delete('context')
+-      model['contextWindow'] = model.delete('context') if model.key?('context')
++      model.delete('context')
        model.delete('transport')
      end
    end
