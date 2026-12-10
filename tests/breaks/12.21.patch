@@ -1,0 +1,11 @@
+--- a/host/lib/downloads.bash
++++ b/host/lib/downloads.bash
+@@ -61,7 +61,7 @@
+         ug_say changed "$name" "downloaded and checked"
+         return 0
+       fi
+-      if ((resumed)) && ((!restarted)); then
++      if false; then
+         restarted=1
+         attempt=0
+         : >"$tmp"

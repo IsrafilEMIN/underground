@@ -1,0 +1,11 @@
+--- a/host/lib/downloads.bash
++++ b/host/lib/downloads.bash
+@@ -40,7 +40,7 @@
+     resumed=0
+     if ((attempt > 1)) && [[ -s $tmp ]]; then
+       resumed=1
+-      "$curl_bin" -fsSL --proto '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 -C - -o "$tmp" "$url" ||
++      "$curl_bin" -fsSL --proto '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 -o "$tmp" "$url" ||
+         rc=$?
+     else
+       "$curl_bin" -fsSL --proto '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 -o "$tmp" "$url" ||

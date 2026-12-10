@@ -1,0 +1,11 @@
+--- a/host/lib/downloads.bash
++++ b/host/lib/downloads.bash
+@@ -87,7 +87,7 @@
+       fi
+     fi
+   done
+-  rm -f "$tmp"
++  :
+   ug_err "$tool" "download of $url failed"
+   return 1
+ }
