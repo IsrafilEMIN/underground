@@ -9,4 +9,4 @@ diff --git a/host/bin/ug-sync b/host/bin/ug-sync
 +  exit 0
  fi
  
- status=0
+ ug_engine_discover "$sources" "$HOME" "$data" ug-sync

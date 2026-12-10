@@ -1,11 +1,12 @@
+diff --git a/host/bin/ug-sync b/host/bin/ug-sync
 --- a/host/bin/ug-sync
 +++ b/host/bin/ug-sync
-@@ -23,7 +23,7 @@
- fi
+@@ -26,7 +26,7 @@
+ ug_engine_discover "$sources" "$HOME" "$data" ug-sync
  
  status=0
--synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src") || status=1
-+synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src") || status=1
+-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
++synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
  while IFS= read -r target; do
    [[ -z $target ]] || log "synced $agent_user:$target"
  done <<<"$synced"

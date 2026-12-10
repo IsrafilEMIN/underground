@@ -1,0 +1,12 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -171,7 +171,7 @@
+       '.providers[$id] = {baseUrl: $base, model: $model, context: $context, maxOutput: $maxOutput, input: $input}' \
+       <<<"$cache_json") || { failed=1; break; }
+   done < <(jq -c '.[]' <<<"$providers")
+-  (( failed || ! found )) && return 0
++  (( failed || ! found )) && { rm -f "$data/engine-models.json"; return 0; }
+   tmp=$(mktemp "$data/.engine-models.XXXXXX") || {
+     ug_err "$tool" "engine discovery: cannot write $data/engine-models.json; keeping the cached engine models"
+     return 0

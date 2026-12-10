@@ -22,6 +22,9 @@ VALID_COMPAT = %w[
 HARNESSES = %w[omp pi opencode claude].freeze
 BROWSE_COMMAND = ['/Library/Underground/code/bin/browse', 'mcp'].freeze
 AGENTS_INSTRUCTION = '~/.agents/AGENTS.md'.freeze
+ENGINE_KEY = 'STRATA_API_KEY'.freeze
+ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
+DEFAULT_MAX_TOKENS = 32_768
 
 def fail!(message)
   warn "config-format: #{message}"
@@ -29,7 +32,7 @@ def fail!(message)
 end
 
 def parse_args(argv)
-  opts = { root: nil, gateway: '', token: '', harness: 'pi' }
+  opts = { root: nil, gateway: '', token: '', harness: 'pi', discovered: nil }
   until argv.empty?
     arg = argv.shift
     case arg
@@ -37,6 +40,7 @@ def parse_args(argv)
     when '--gateway' then opts[:gateway] = argv.shift
     when '--token' then opts[:token] = argv.shift
     when '--harness' then opts[:harness] = argv.shift
+    when '--discovered' then opts[:discovered] = argv.shift
     else fail!("unknown argument #{arg}")
     end
   end
@@ -59,7 +63,7 @@ def expand(value, gateway, token)
   when String
     text = value.gsub('@GATEWAY@', gateway.to_s)
     text = text.gsub('@GATEWAY_TOKEN@', token.to_s.empty? ? '' : "$#{token}")
-    left = text[/@[A-Z_]+@/]
+    left = text.scan(/@[A-Z_]+@/).find { |placeholder| placeholder != ENGINE_TOKEN }
     fail!("unknown placeholder #{left} in #{value}") if left
     text
   when Array
@@ -95,6 +99,101 @@ def thinking_map(thinking)
     map[level] = efforts.include?(level) ? level : nil
   end
   map
+end
+
+def load_discovery(path)
+  return {} if path.nil? || path.empty? || !File.file?(path)
+  value = JSON.parse(File.read(path))
+  return {} unless value.is_a?(Hash)
+  providers = value['providers']
+  return {} unless providers.is_a?(Hash)
+  providers.each_with_object({}) do |(id, entry), out|
+    next unless entry.is_a?(Hash)
+    model = entry['model']
+    next unless model.is_a?(String) && !model.empty?
+    out[id] = entry
+  end
+rescue JSON::ParserError, SystemCallError
+  {}
+end
+
+def engine_provider?(provider)
+  provider.is_a?(Hash) && provider['apiKey'] == ENGINE_KEY
+end
+
+def discovery_input(entry)
+  input = entry['input']
+  return nil unless input.is_a?(Array)
+  kinds = input.map(&:to_s).select { |kind| %w[text image].include?(kind) }.uniq
+  kinds.empty? ? nil : kinds
+end
+
+def positive_integer(value)
+  value.is_a?(Integer) && value.positive? ? value : nil
+end
+
+def resolve_engine_models(models, discovered)
+  tokens = {}
+  providers = models['providers']
+  return tokens unless providers.is_a?(Hash)
+  providers.each do |id, provider|
+    next unless engine_provider?(provider)
+    entries = provider['models']
+    next unless entries.is_a?(Array)
+    template = entries.find { |model| model.is_a?(Hash) && model['id'] == ENGINE_TOKEN }
+    next unless template
+    entry = discovered[id]
+    resolved = nil
+    if entry
+      resolved = entry['model'] if entry['model'].is_a?(String) && !entry['model'].empty?
+    end
+    if resolved
+      context = positive_integer(entry['context'])
+      template['context'] = context if context
+      input = discovery_input(entry)
+      template['input'] = input if input
+      wanted = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS
+      cap = positive_integer(entry['maxOutput'])
+      template['maxTokens'] = cap ? [wanted, cap].min : wanted
+    elsif template['fallback'].is_a?(String) && !template['fallback'].empty?
+      resolved = template['fallback']
+      template['maxTokens'] = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS
+    end
+    next unless resolved
+    template['id'] = resolved
+    template.delete('fallback')
+    name = template['name']
+    template['name'] = resolved if !name.is_a?(String) || name.empty?
+    tokens[id] = resolved
+  end
+  tokens
+end
+
+def substitute_engine_token(text, tokens)
+  tokens.each do |provider, id|
+    text = text.gsub("#{provider}/#{ENGINE_TOKEN}", "#{provider}/#{id}")
+  end
+  tokens.size == 1 ? text.gsub(ENGINE_TOKEN, tokens.values.first) : text
+end
+
+def resolve_engine_refs(value, tokens)
+  return value if tokens.empty?
+  case value
+  when String then substitute_engine_token(value, tokens)
+  when Array then value.map { |item| resolve_engine_refs(item, tokens) }
+  when Hash
+    value.each_with_object({}) do |(key, item), out|
+      out[substitute_engine_token(key, tokens)] = resolve_engine_refs(item, tokens)
+    end
+  else value
+  end
+end
+
+def resolve_engine_file(path, tokens)
+  return if tokens.empty? || !File.file?(path)
+  text = File.read(path)
+  resolved = substitute_engine_token(text, tokens)
+  File.write(path, resolved) unless resolved == text
 end
 
 def convert_model(model, gateway, token)
@@ -329,20 +428,25 @@ harness = opts[:harness]
 models_path = File.join(root, 'models.yml')
 config_path = File.join(root, 'config.yml')
 overlay_path = File.join(root, 'pi-settings.json')
+discovered = load_discovery(opts[:discovered])
+models = File.file?(models_path) ? load_yaml(models_path) : nil
+tokens = models ? resolve_engine_models(models, discovered) : {}
+models = resolve_engine_refs(models, tokens) if models
 
 install_omp_harness(root) if harness == 'omp'
+resolve_engine_file(config_path, tokens) if %w[omp pi].include?(harness)
 
 if harness == 'opencode'
   template_path = File.join(root, 'harnesses/opencode/opencode.jsonc')
   template = File.file?(template_path) ? load_json(template_path) : {}
-  out = if File.file?(models_path)
-          convert_opencode(load_yaml(models_path), gateway, token, template)
+  template = resolve_engine_refs(template, tokens)
+  out = if models
+          convert_opencode(models, gateway, token, template)
         else
           add_opencode_defaults(template)
         end
   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
-elsif File.file?(models_path)
-  models = load_yaml(models_path)
+elsif models
   case harness
   when 'omp'
     File.write(models_path, YAML.dump(convert_omp(models, gateway, token)))
@@ -364,6 +468,7 @@ if harness == 'pi'
   settings = nil
   settings = convert_settings(load_yaml(config_path), {}) if File.file?(config_path)
   if File.file?(overlay_path)
+    resolve_engine_file(overlay_path, tokens)
     overlay = JSON.parse(File.read(overlay_path))
     fail!("#{overlay_path} is not a json object") unless overlay.is_a?(Hash)
     settings = deep_merge(settings || {}, overlay)

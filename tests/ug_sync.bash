@@ -577,3 +577,124 @@ t_6_17() {
   assert_contains 'home file .claude/CLAUDE.md lies inside the sync target .claude' "$us_err" 'the log names the clash'
   assert_eq no "$([[ -e $US_AGENT/personal-agent ]] && echo yes || echo no)" 'nothing is placed'
 }
+
+us_engine_repo() {
+  local repo=$US_HOME/repos/alpha
+  cat >"$repo/models.yml" <<'YAML'
+providers:
+  strata:
+    baseUrl: "http://100.112.254.92:8081/v1"
+    api: openai-completions
+    apiKey: STRATA_API_KEY
+    models:
+      - id: "@ENGINE_MODEL@"
+        fallback: qwen4-35b-a3b-ud-q8_k_xl
+        context: 262144
+        maxTokens: 16384
+        reasoning: true
+        thinking:
+          efforts: [low, medium, xhigh]
+        compat:
+          thinkingFormat: qwen-chat-template
+default: strata/@ENGINE_MODEL@:xhigh
+YAML
+  cat >"$repo/config.yml" <<'YAML'
+modelRoles:
+  default: strata/@ENGINE_MODEL@:xhigh
+  slow: strata/@ENGINE_MODEL@
+YAML
+  printf '%s\n' '{"defaultProvider":"strata","defaultModel":"@ENGINE_MODEL@"}' >"$repo/pi-settings.json"
+  mkdir -p "$repo/harnesses/opencode"
+  printf '%s\n' '{"$schema":"https://opencode.ai/config.json","model":"strata/@ENGINE_MODEL@"}' \
+    >"$repo/harnesses/opencode/opencode.jsonc"
+  us_git -C "$repo" add models.yml config.yml pi-settings.json harnesses/opencode/opencode.jsonc &&
+    us_git -C "$repo" commit -q -m engine || fail 'cannot commit the engine template'
+  mkdir -p "$US_HOME/.local/share/underground"
+  printf 'engine-secret\n' >"$US_HOME/.local/share/underground/engine-key"
+  chmod 600 "$US_HOME/.local/share/underground/engine-key"
+  printf '~/repos/alpha .omp/agent\n' >"$US_SOURCES"
+}
+
+us_curl_models() {
+  local body=$1
+  cat >"$US_STUBS/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$UG_TMPDIR/curl.argv"
+cat >"$UG_TMPDIR/curl.stdin"
+url=\$(sed -n 's/^url = "\(.*\)"\$/\1/p' "$UG_TMPDIR/curl.stdin")
+case \$url in
+  */models) printf '%s\n' '$body' ;;
+  */props) printf '%s\n' '{"default_generation_settings":{"n_ctx":1048576},"total_slots":4}' ;;
+  *) exit 7 ;;
+esac
+EOF
+  chmod +x "$US_STUBS/curl"
+}
+
+us_curl_down() {
+  cat >"$US_STUBS/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"$UG_TMPDIR/curl.argv"
+cat >"$UG_TMPDIR/curl.stdin"
+exit 7
+EOF
+  chmod +x "$US_STUBS/curl"
+}
+
+t_6_18() {
+  us_fixture
+  us_repo
+  us_engine_repo
+  us_curl_models '{"data":[{"id":"qwen4-35b-a3b-ud-q8_k_xl","status":{"value":"loaded"},"max_model_len":1048576,"limit":{"context":1048576,"output":1048568},"architecture":{"input_modalities":["text"]}}]}'
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync discovers the engine model and renders ($us_err)"
+  local cache=$US_HOME/.local/share/underground/engine-models.json
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.model' "$cache")" \
+    'the discovery cache holds the loaded model'
+  assert_eq 1048576 "$(jq -r '.providers.strata.context' "$cache")" 'the discovery cache holds the per-slot context'
+  assert_eq 600 "$(stat -f %Lp "$cache")" 'the discovery cache is private'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl \
+    "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the omp model id comes from discovery'
+  assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
+    "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
+    'the omp role resolves through discovery'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.defaultModel' "$US_AGENT/.pi/agent/settings.json")" \
+    'the pi default resolves through discovery'
+  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' "$US_AGENT/.pi/agent/models.json")" \
+    'the pi model context comes from discovery'
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl \
+    "$(jq -r '.providers.strata.models | keys[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
+    'the opencode provider key comes from discovery'
+  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" "$US_AGENT/.pi/agent/models.json" \
+    "$US_AGENT/.config/opencode/opencode.jsonc" && echo yes || echo no)" 'no rendered file keeps the token'
+  assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
+  assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
+    'the engine key never appears on the curl command line'
+}
+
+t_6_19() {
+  us_fixture
+  us_repo
+  us_engine_repo
+  local cache=$US_HOME/.local/share/underground/engine-models.json
+  mkdir -p "${cache%/*}"
+  printf '%s\n' '{"version":1,"providers":{"strata":{"model":"old-model","context":65536,"maxOutput":4096,"input":["text"]}}}' >"$cache"
+  us_curl_down
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync keeps going when the engine is down ($us_err)"
+  assert_eq old-model "$(jq -r '.providers.strata.model' "$cache")" 'a failed discovery keeps the old cache'
+  assert_eq 4096 "$(jq -r '.providers.strata.maxOutput' "$cache")" 'a failed discovery keeps the old cache limits'
+  assert_eq old-model \
+    "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the renderer uses the cached model when the engine is down'
+  assert_eq 4096 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the renderer caps maxTokens with the cached output limit'
+  assert_eq strata/old-model \
+    "$(jq -r '.modelRoles.slow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
+    'the cached model fills the roles'
+  assert_contains 'engine discovery: cannot read' "$us_err" 'the failure logs one discovery line'
+  assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the failure log never holds the engine key'
+  assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
+    'the failed attempt never puts the engine key on the command line'
+}
