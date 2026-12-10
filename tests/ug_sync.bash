@@ -346,7 +346,10 @@ YAML
   oc=$US_AGENT/.config/opencode
   out=$(us_yaml_json "$om/models.yml")
   assert_eq null "$(jq -r '.default' <<<"$out")" 'the omp target drops the canonical default'
-  assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" 'the omp target drops context'
+  assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" \
+    'the omp target drops canonical context'
+  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'the omp target maps context to contextWindow'
   assert_eq STRATA_API_KEY "$(jq -r '.providers.strata.apiKey' <<<"$out")" 'the omp target keeps the bare key'
   assert_eq $'memory:\n  backend: omp' "$(cat "$om/config.yml")" \
     'the omp target prefers harnesses/omp/config.yml'
