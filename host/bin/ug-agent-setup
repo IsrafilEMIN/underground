@@ -130,6 +130,9 @@ cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
 
 ug_step "agent users"
+other=$(ug_agent_other_owner "$root" /Library/LaunchDaemons "$agent_user")
+[[ -z $other ]] ||
+  ug_die ug-agent-setup "the agent account is still named $(tr '\n' ' ' <<<"$other"); run the one-time kit first: sudo /Library/Underground/migrate-kit/bin/ug-migrate --preflight, then --run"
 chmod 700 "$owner_home"
 [[ -n $(find "$owner_home" -maxdepth 0 -perm 700 2>/dev/null) ]] || ug_die ug-agent-setup "$owner_home does not stay mode 700; nothing else set up"
 ug_say ok "owner home" "mode 700"

@@ -129,6 +129,7 @@ t_18_2() {
   [[ -d $AM_MEM/.git ]] || fail 'the memory dir is a git repo'
   assert_eq main "$(git -C "$AM_MEM" symbolic-ref --short HEAD)" 'a new memory repo uses main'
   [[ -n $(git -C "$AM_MEM" config user.name) ]] || fail 'the memory repo has a commit name'
+  assert_eq "$(id -un)@localhost" "$(git -C "$AM_MEM" config user.email)" 'the memory repo email is the current user'
   for f in README.md inbox.md .gitignore topics/.gitkeep; do
     [[ -e $AM_MEM/$f ]] || fail "the setup made $f"
   done
@@ -280,6 +281,9 @@ t_18_5() {
   grep -F '"$src/host/agent/agent-remember"' \
     "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup installs agent-remember into code/bin'
+  grep -F '"$src/host/agent/agent-tern-guard"' \
+    "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
+    fail 'ug-agent-setup installs agent-tern-guard into code/bin'
   grep -F 'HOME="$agent_home"' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup gives the memory setup the agent home'
   grep -F 'agent-remember" --setup' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||

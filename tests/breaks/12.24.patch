@@ -1,0 +1,9 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -149,5 +149,6 @@
+     name=$(stat -f '%Su' "$file")
+     [[ $name != root && $name != "$user" ]] && other+=("$name")
+   done
++  return 0
+   [[ ${#other[@]} -eq 0 ]] || printf '%s\n' "${other[@]}" | LC_ALL=C sort -u
+ }

@@ -101,6 +101,10 @@ t_12_2() {
   if plutil -extract RunAtLoad raw -o - "$plist" >/dev/null 2>&1; then fail 'RunAtLoad is redundant under KeepAlive'; fi
   assert_eq /Library/Underground/logs/agent-herdr.log "$(plutil -extract StandardOutPath raw -o - "$plist")" \
     'herdr-core logs where the services row says'
+  render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
+    ROOT=/Library/Underground AGENT_USER=testagent AGENT_HOME=/Users/testagent
+  assert_eq testagent "$(plutil -extract UserName raw -o - "$plist")" 'a test facts name reaches the plist'
+  assert_eq /Users/testagent "$(plutil -extract WorkingDirectory raw -o - "$plist")" 'a test facts home reaches the plist'
 
   assert_contains '|hc @ROOT@/code/bin/hc|' "$(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services")" \
     'setup probes herdr-core through its server status'
@@ -193,6 +197,8 @@ KbdInteractiveAuthentication no' "$(cat "$conf")" 'sshd turns password and keybo
     AuthorizedKeysFile /Library/Underground/code/authorized_keys/$agent
     SetEnv ZDOTDIR=/Library/Underground/code/zsh
 Match all" "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDIR'
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-020-agent-keys.conf" "$keys" ROOT=/Library/Underground AGENT_USER=testagent
+  assert_contains 'Match User testagent' "$(cat "$keys")" 'a test facts name reaches the sshd Match block'
 
   stubs=$UG_TMPDIR/stubs
   log=$UG_TMPDIR/dseditgroup.calls
@@ -409,4 +415,25 @@ t_12_16() {
   record_line=$(grep -n 'ug_record_shown' <<<"$body" | head -1 | cut -d: -f1)
   [[ -n $printf_line && -n $record_line ]] || fail 'finish must print the to-do and record the shown key'
   ((printf_line < record_line)) || fail 'finish must print the to-do before it records the shown key'
+}
+
+t_12_24() {
+  local dir plist
+  ug_mktemp_dir
+  dir=$UG_TMPDIR
+  mkdir -p "$dir/root/logs" "$dir/launchd" || fail 'cannot make the owner guard fixture'
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  plist=$dir/launchd/com.underground.agent-herdr.plist
+  render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
+    ROOT=/Library/Underground AGENT_USER=leftoveragent AGENT_HOME=/Users/leftoveragent
+  assert_eq leftoveragent "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
+    'a pre-kit host names its old agent'
+  render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
+    ROOT=/Library/Underground AGENT_USER=testagent AGENT_HOME=/Users/testagent
+  assert_eq '' "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
+    'a post-kit host names only the facts user'
+  rm -f "$plist"
+  assert_eq '' "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
+    'a fresh host has no owner to find'
 }

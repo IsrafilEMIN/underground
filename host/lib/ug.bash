@@ -136,3 +136,18 @@ ug_repo_slug() {
   [[ $url =~ $re ]] || return 1
   echo "${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
 }
+
+ug_agent_other_owner() {
+  local root=$1 launchd=$2 user=$3 file name other=()
+  for file in "$launchd"/com.underground.agent-*.plist; do
+    [[ -f $file ]] || continue
+    name=$(plutil -extract UserName raw -o - "$file" 2>/dev/null) || continue
+    [[ -n $name && $name != root && $name != "$user" ]] && other+=("$name")
+  done
+  for file in "$root/engine-key" "$root/github-app" "$root/github-app/github-app.pem" "$root/logs/agent-herdr.log" "$root/logs/agent-opencode.log" "$root/logs/agent-dream.log"; do
+    [[ -e $file || -L $file ]] || continue
+    name=$(stat -f '%Su' "$file")
+    [[ $name != root && $name != "$user" ]] && other+=("$name")
+  done
+  [[ ${#other[@]} -eq 0 ]] || printf '%s\n' "${other[@]}" | LC_ALL=C sort -u
+}
