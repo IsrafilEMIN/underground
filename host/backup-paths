@@ -13,6 +13,7 @@ include .claude
 include .claude.json
 include personal-agent
 include agent-memory
+include backups
 include .local/share/opencode/tool-output
 include .local/state/opencode/prompt-history.jsonl
 include .local/state/opencode/prompt-media
