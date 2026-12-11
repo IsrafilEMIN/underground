@@ -187,8 +187,16 @@ t_8_7() {
     'host/requirements needs the file .claude/settings.json'
   assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .config/opencode/opencode.jsonc'
-  assert_contains '~/.omp/agent/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .omp/agent/WATCHDOG.md'
+  assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .agents/AGENTS.md'
+  assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .agents/RULES.md'
+  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
+    'host/requirements needs the file .agents/WATCHDOG.md'
+  assert_eq 1 "$(grep -c '~/.agents/AGENTS.md is missing; underground needs it:' <<<"$ac_out" || true)" \
+    'host/requirements warns once for the shared AGENTS.md'
+  assert_eq 1 "$(grep -c '~/.agents/RULES.md is missing; underground needs it:' <<<"$ac_out" || true)" \
+    'host/requirements warns once for the claude and opencode RULES.md'
   assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .agents/arkan/skills'
   assert_contains 'agy is not signed in; underground needs it:' "$ac_out" 'host/requirements needs agy auth'
@@ -199,15 +207,30 @@ t_8_7() {
   ac_run --harness claude "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
     '--harness claude reads the claude file lines'
+  assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
+    '--harness claude checks the claude and opencode rules'
+  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
+    '--harness claude checks the claude and opencode watchdog'
   [[ $ac_out != *opencode* && $ac_out != *extensions* ]] || fail "--harness claude leaked other harness checks: $ac_out"
   ac_run --harness opencode "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
     '--harness opencode reads the opencode file lines'
-  assert_contains '~/.omp/agent/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
-    '--harness opencode checks the instruction file'
+  assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
+    '--harness opencode checks the shared instruction files'
+  assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
+    '--harness opencode checks RULES.md'
+  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
+    '--harness opencode checks WATCHDOG.md'
   assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
     '--harness opencode checks the skills directory'
   [[ $ac_out != *claude* && $ac_out != *extensions* ]] || fail "--harness opencode leaked other harness checks: $ac_out"
+  ac_run --harness omp "$UG_REPO_ROOT/host/requirements"
+  assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
+    '--harness omp checks the shared AGENTS.md'
+  [[ $ac_out != *'~/.agents/RULES.md is missing'* && $ac_out != *'~/.agents/WATCHDOG.md is missing'* ]] ||
+    fail "--harness omp must not check the claude and opencode rules: $ac_out"
+  assert_eq 1 "$(grep -c '~/.agents/AGENTS.md is missing; underground needs it:' <<<"$ac_out" || true)" \
+    '--harness omp warns once for the shared AGENTS.md'
 }
 
 t_8_8() {
@@ -475,15 +498,19 @@ t_8_21() {
   ac_setup
   ac_requirements \
     'opencode file .config/opencode/opencode.jsonc: underground places the OpenCode config' \
-    'opencode file .omp/agent/WATCHDOG.md: OpenCode loads it as an instruction file' \
+    'shared file .agents/AGENTS.md: Claude, omp and OpenCode load it as an instruction file' \
+    'claude-opencode file .agents/RULES.md: Claude and OpenCode load it as an instruction file' \
+    'claude-opencode file .agents/WATCHDOG.md: Claude and OpenCode load it as an instruction file' \
     'opencode file .agents/arkan/skills: OpenCode loads the skills in this directory' \
     'opencode setting model=opencode/one: the main agent uses the pinned model' \
     'opencode skill wt-playbook: the ship flow follows it' \
     'claude file .claude/settings.json: claude only'
-  mkdir -p "$AC_HOME/.config/opencode" "$AC_HOME/.omp/agent" "$AC_HOME/.agents/arkan/skills/wt-playbook" ||
+  mkdir -p "$AC_HOME/.config/opencode" "$AC_HOME/.agents/arkan/skills/wt-playbook" ||
     fail 'cannot make the opencode fixture dirs'
   printf '{"model":"opencode/one","skills":["~/.agents/arkan/skills"]}\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
-  : >"$AC_HOME/.omp/agent/WATCHDOG.md"
+  : >"$AC_HOME/.agents/AGENTS.md"
+  : >"$AC_HOME/.agents/RULES.md"
+  : >"$AC_HOME/.agents/WATCHDOG.md"
   : >"$AC_HOME/.agents/arkan/skills/wt-playbook/SKILL.md"
 
   ac_run --harness opencode "$AC_REQ"
@@ -519,6 +546,9 @@ the wt-playbook skill is missing; underground needs it: the ship flow follows it
   ac_run --harness claude "$AC_REQ"
   assert_eq '~/.claude/settings.json is missing; underground needs it: claude only. add it to your agent-config' "$ac_out" \
     'agent-check --harness claude reads only the claude line'
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check --harness omp accepts the shared instruction files'
 }
 
 t_8_17() {

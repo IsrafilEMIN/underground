@@ -2,7 +2,7 @@
 set -euo pipefail
 
 setting_re='^(omp |agy |pi |claude |opencode )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
-file_re='^(omp |agy |pi |claude |opencode )?file ([^[:space:]]+): (.+)$'
+file_re='^(omp |agy |pi |claude-opencode |claude |opencode |shared )?file ([^[:space:]]+): (.+)$'
 skill_re='^(omp |agy |pi |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
 auth_re='^agy auth: (.+)$'
@@ -65,7 +65,11 @@ requirements=${pos[0]:-$self_dir/../requirements}
 want_harness() {
   local scope=${1% }
   [[ -n $scope ]] || scope=omp
-  [[ $harness == all || $harness == "$scope" ]]
+  case $scope in
+    shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode ]] ;;
+    claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
+    *) [[ $harness == all || $harness == "$scope" ]] ;;
+  esac
 }
 
 opencode_skill_found() {

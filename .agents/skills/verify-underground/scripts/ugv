@@ -191,7 +191,9 @@ cmd_up() {
     -e 's|^pi skill \([^:/]*\):.*|.pi/agent/skills/\1/SKILL.md|p' \
     -e 's|^agy skill \([^:/]*\):.*|.gemini/config/skills/\1/SKILL.md|p' \
     -e 's/^claude file \([^:]*\):.*/\1/p' \
-    -e 's/^opencode file \([^:]*\):.*/\1/p' "$reqs")
+    -e 's/^opencode file \([^:]*\):.*/\1/p' \
+    -e 's/^shared file \([^:]*\):.*/\1/p' \
+    -e 's/^claude-opencode file \([^:]*\):.*/\1/p' "$reqs")
   printf 'verify-agy-oauth-token\n' >"$home/.gemini/antigravity-cli/antigravity-oauth-token"
   ln -s "$code/agy-plugins/underground" "$home/.gemini/config/plugins/underground"
   printf '[{"name":"underground","enabled":true,"version":"1.0.0","skills":[]},{"name":"agent-config","enabled":true,"version":"1.0.0","skills":[]}]\n' >"$base/fixtures/agy-plugins.json"
