@@ -541,9 +541,9 @@ dream_stage_inputs() {
     done
   fi
   for rel in \
-    .omp/agent/AGENTS.md .omp/agent/RULES.md .omp/agent/WATCHDOG.md .omp/agent/config.yml \
+    .agents/AGENTS.md .agents/RULES.md .agents/WATCHDOG.md .omp/agent/config.yml \
     .omp/agent/skills/*/SKILL.md .pi/agent/AGENTS.md .pi/agent/settings.json .pi/agent/models.json \
-    .pi/agent/skills/*/SKILL.md .claude/CLAUDE.md .claude/skills/*/SKILL.md \
+    .pi/agent/skills/*/SKILL.md .claude/skills/*/SKILL.md \
     .config/opencode/opencode.jsonc .gemini/config/plugins/agent-config/AGENTS.md; do
     for f in "$HOME"/$rel; do
       [[ -e $f || -L $f ]] || continue
@@ -970,7 +970,7 @@ dream_host_health() {
 dream_config_state() {
   local p
   for p in \
-    "$HOME/.omp/agent/AGENTS.md" "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md" \
+    "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md" \
     "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills" "$HOME/.pi/agent/AGENTS.md" \
     "$HOME/.pi/agent/settings.json" "$HOME/.pi/agent/models.json" "$HOME/.pi/agent/skills" \
     "$HOME/.gemini/config" "$HOME/.config/opencode" "$HOME/.agents" \
@@ -1066,13 +1066,13 @@ dream_diff_ok() {
 dream_target_path() {
   local target=$1
   case $target in
-    AGENTS.md | RULES.md | WATCHDOG.md | config.yml) printf '.omp/agent/%s\n' "$target" ;;
+    AGENTS.md | RULES.md | WATCHDOG.md) printf '.agents/%s\n' "$target" ;;
+    config.yml) printf '.omp/agent/%s\n' "$target" ;;
     skills/*) printf '.omp/agent/%s\n' "$target" ;;
     harnesses/pi/AGENTS.md) printf '.pi/agent/AGENTS.md\n' ;;
     harnesses/pi/settings.json) printf '.pi/agent/settings.json\n' ;;
     harnesses/pi/models.json) printf '.pi/agent/models.json\n' ;;
     harnesses/pi/skills/*) printf '.pi/agent/%s\n' "${target#harnesses/pi/}" ;;
-    harnesses/claude/CLAUDE.md) printf '.claude/CLAUDE.md\n' ;;
     harnesses/claude/skills/*) printf '.claude/%s\n' "${target#harnesses/claude/}" ;;
     harnesses/opencode/opencode.jsonc) printf '.config/opencode/opencode.jsonc\n' ;;
     *) return 1 ;;
@@ -1453,7 +1453,7 @@ message="$(<"$code/dream-prompt.md")
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
-- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code CLAUDE.md/skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
 - Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
 
 dream_config_state >"$run/config-before"
