@@ -73,7 +73,7 @@ if [[ \${1:-} == --server ]]; then
 fi
 if [[ \${1:-} == run ]]; then
   pwd >'$dr_calls/opencode.cwd'
-  [[ ! -e '$UG_TMPDIR/vandal' ]] || printf 'tampered\n' >>'$dr_home/.omp/agent/AGENTS.md'
+  [[ ! -e '$UG_TMPDIR/vandal' ]] || printf 'tampered\n' >>'$dr_home/.agents/AGENTS.md'
   env | grep -E '$dr_env_vars' | LC_ALL=C sort >'$dr_calls/opencode.env'
   cat '$UG_TMPDIR/answer.jsonl' 2>/dev/null || :
   exit \$(cat '$UG_TMPDIR/opencode.rc' 2>/dev/null || echo 0)
@@ -316,8 +316,8 @@ t_9_4() {
 t_9_5() {
   local digest end args body
   dream_fixture
-  mkdir -p "$dr_home/.omp/agent"
-  printf 'old line\n' >"$dr_home/.omp/agent/AGENTS.md"
+  mkdir -p "$dr_home/.agents"
+  printf 'old line\n' >"$dr_home/.agents/AGENTS.md"
   dr_session s1
   dr_db
   dr_row working_memory w-new 'new fact' "$(dr_iso "$(date +%s)")"
@@ -358,7 +358,7 @@ t_9_5() {
   assert_eq "$run_dir" "$(cat "$dr_calls/opencode.cwd")" 'opencode runs in the agent run dir'
   [[ -f $run_dir/digest.md && -d $run_dir/inputs && -f $run_dir/opencode.jsonc ]] || fail 'the agent dir lacks digest, inputs or opencode.jsonc'
   assert_eq $'config.yml\ndigest.md\ninputs\nopencode.jsonc' "$(ls -A "$run_dir")" 'the agent dir holds only the staged inputs'
-  assert_contains "old line" "$(cat "$run_dir/inputs/config/.omp/agent/AGENTS.md")" 'the agent dir stages the placed agent config'
+  assert_contains "old line" "$(cat "$run_dir/inputs/config/.agents/AGENTS.md")" 'the agent dir stages the placed agent config'
   assert_contains 'inputs/memory' "$(cat "$dr_calls/opencode")" 'the prompt points at the staged memory copies'
   assert_contains "- Digest: $dr_dreams/run/" "$(cat "$dr_calls/opencode")" 'the prompt names the digest path'
   dream_cfg=$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)
@@ -694,15 +694,15 @@ t_9_16() {
   local report
   dream_fixture
   dr_session s1
-  mkdir -p "$dr_home/.omp/agent"
-  printf 'original rule\n' >"$dr_home/.omp/agent/AGENTS.md"
+  mkdir -p "$dr_home/.agents"
+  printf 'original rule\n' >"$dr_home/.agents/AGENTS.md"
   touch "$UG_TMPDIR/vandal"
   dr_summary 'read-only check'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream records a read-only violation without failing ($dr_out)"
   report=$(dr_reports | head -n 1)
   assert_contains 'Read-only check: these files changed during the dream:' "$(cat "$report")" 'the report records the changed file'
-  assert_contains "$dr_home/.omp/agent/AGENTS.md" "$(cat "$report")" 'the report names the changed file'
+  assert_contains "$dr_home/.agents/AGENTS.md" "$(cat "$report")" 'the report names the changed file'
 }
 
 
@@ -909,8 +909,8 @@ t_9_21() {
 t_9_22() {
   local body text
   dream_fixture
-  mkdir -p "$dr_home/.omp/agent"
-  printf 'a\n' >"$dr_home/.omp/agent/RULES.md"
+  mkdir -p "$dr_home/.agents"
+  printf 'a\n' >"$dr_home/.agents/RULES.md"
   dr_session s1
   dr_answer "$(cat <<'EOF'
 Summary: 3 proposals.
@@ -1105,8 +1105,8 @@ t_9_26() {
   render "$UG_REPO_ROOT/host/agent/agent-env" "$dr_root/code/agent-env" AGENT_HOME="$short" ROOT="$dr_root"
   repo=$UG_TMPDIR/agent-config
   bare=$UG_TMPDIR/agent-config.git
-  mkdir -p "$dr_home/.omp/agent"
-  printf 'old\n' >"$dr_home/.omp/agent/AGENTS.md"
+  mkdir -p "$dr_home/.agents"
+  printf 'old\n' >"$dr_home/.agents/AGENTS.md"
   dr_session s1
   dr_answer "$(cat <<'EOF'
 Summary: 2 proposals.
@@ -1397,8 +1397,8 @@ EOF
 t_9_30() {
   local first second name body
   dream_fixture
-  mkdir -p "$dr_home/.omp/agent"
-  printf 'old\n' >"$dr_home/.omp/agent/AGENTS.md"
+  mkdir -p "$dr_home/.agents"
+  printf 'old\n' >"$dr_home/.agents/AGENTS.md"
   dr_session s1
   dr_proposal_answer
   run_dream
