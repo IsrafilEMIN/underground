@@ -31,7 +31,7 @@ def fail!(message)
 end
 
 def parse_args(argv)
-  opts = { root: nil, gateway: '', token: '', harness: 'pi', discovered: nil }
+  opts = { root: nil, gateway: '', token: '', harness: 'pi', discovered: nil, claude_inline: false }
   until argv.empty?
     arg = argv.shift
     case arg
@@ -40,6 +40,7 @@ def parse_args(argv)
     when '--token' then opts[:token] = argv.shift
     when '--harness' then opts[:harness] = argv.shift
     when '--discovered' then opts[:discovered] = argv.shift
+    when '--claude-inline' then opts[:claude_inline] = true
     else fail!("unknown argument #{arg}")
     end
   end
@@ -257,12 +258,17 @@ def install_omp_harness(root)
   end
 end
 
-def write_claude_md(root)
+def write_claude_md(root, inline)
   path = File.join(root, 'CLAUDE.md')
   File.delete(path) if File.file?(path)
   names = %w[AGENTS.md RULES.md WATCHDOG.md].select { |name| File.file?(File.join(root, name)) }
-  lines = names.map { |name| "@~/.agents/#{name}" }
-  File.write(path, "#{lines.join("\n")}\n") unless lines.empty?
+  if inline
+    sections = names.map { |name| "## #{name}\n\n#{File.read(File.join(root, name)).strip}\n" }
+    File.write(path, sections.join("\n")) unless sections.empty?
+  else
+    lines = names.map { |name| "@~/.agents/#{name}" }
+    File.write(path, "#{lines.join("\n")}\n") unless lines.empty?
+  end
 end
 
 def install_claude_harness(root)
@@ -456,7 +462,7 @@ end
 if harness == 'claude'
   FileUtils.rm_rf(File.join(root, 'rules'))
   install_claude_harness(root)
-  write_claude_md(root)
+  write_claude_md(root, opts[:claude_inline])
   FileUtils.rm_rf(File.join(root, 'harnesses'))
 end
 
