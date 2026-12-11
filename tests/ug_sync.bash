@@ -552,6 +552,8 @@ us_config_with_home() {
   local cfg=$US_HOME/repos/agent-config
   mkdir -p "$cfg/home/personal-agent/personal-finance" || fail 'cannot make the agent-config fixture'
   printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf 'reply in lowercase\n' >"$cfg/RULES.md"
+  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
   printf '# index\n' >"$cfg/home/personal-agent/AGENTS.md"
   printf '# receipts\n' >"$cfg/home/personal-agent/personal-finance/AGENTS.md"
   [[ -z ${1:-} ]] || { mkdir -p "$cfg/home/${1%/*}" && printf 'x\n' >"$cfg/home/$1"; } || fail "cannot write home/$1"
@@ -566,6 +568,9 @@ t_6_16() {
   us_run
   assert_eq 0 "$us_rc" "ug-sync places the home files ($us_err)"
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'the root AGENTS.md is placed at .agents/AGENTS.md'
+  assert_eq 'reply in lowercase' "$(cat "$US_AGENT/.agents/RULES.md" 2>/dev/null)" 'the root RULES.md is placed at .agents/RULES.md'
+  assert_eq $'# Watchdog notes\nwatch comments' "$(cat "$US_AGENT/.agents/WATCHDOG.md" 2>/dev/null)" \
+    'the root WATCHDOG.md is placed at .agents/WATCHDOG.md'
   assert_eq '# index' "$(cat "$US_AGENT/personal-agent/AGENTS.md" 2>/dev/null)" 'home/personal-agent/AGENTS.md is placed'
   assert_eq '# receipts' "$(cat "$US_AGENT/personal-agent/personal-finance/AGENTS.md" 2>/dev/null)" \
     'a nested home file is placed'
