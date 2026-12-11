@@ -186,6 +186,11 @@ ug_engine_discover() {
   return 0
 }
 
+ug_canon_path() {
+  local path=$1
+  ( cd -P -- "$path" 2>/dev/null && pwd -P ) || printf '%s\n' "$path"
+}
+
 ug_sync_one() {
   local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-}
   local plugin_name tmp rc=0 inline=
@@ -221,7 +226,7 @@ ug_sync_one() {
     return "$rc"
   elif [[ $target == .claude ]]; then
     inline=
-    [[ $path == "$omp" ]] || inline=--claude-inline
+    [[ $(ug_canon_path "$path") == "$(ug_canon_path "$omp")" ]] || inline=--claude-inline
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-claude.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
       ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&

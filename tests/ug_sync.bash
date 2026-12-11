@@ -530,6 +530,8 @@ t_6_15() {
   local cfg=$US_HOME/repos/agent-config claude
   mkdir -p "$cfg" || fail 'cannot make the agent-config fixture'
   printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
+  printf 'reply in lowercase\n' >"$cfg/RULES.md"
+  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
   printf '{}\n' >"$cfg/config.yml"
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the agent-config fixture'
@@ -538,7 +540,7 @@ t_6_15() {
   assert_eq 0 "$us_rc" "ug-sync auto-derives the claude target ($us_err)"
   claude=$US_AGENT/.claude
   assert_eq yes "$([[ -f $claude/CLAUDE.md ]] && echo yes || echo no)" 'the .omp/agent source also fills .claude'
-  assert_eq $'@~/.agents/AGENTS.md' "$(cat "$claude/CLAUDE.md")" \
+  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$claude/CLAUDE.md")" \
     'the auto-derived .claude target imports only the shared rule files that exist'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
   assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
@@ -555,16 +557,18 @@ t_6_15() {
   assert_eq 0 "$us_rc" "a sync over the old placement exits 0 ($us_err)"
   assert_eq no "$([[ -e $US_AGENT/.omp/agent/AGENTS.md ]] && echo yes || echo no)" \
     'the next sync removes the old placed .omp/agent/AGENTS.md'
-  assert_eq $'@~/.agents/AGENTS.md' "$(cat "$claude/CLAUDE.md")" \
+  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$claude/CLAUDE.md")" \
     'the old concatenated CLAUDE.md becomes the stub'
 
   rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
   cat >"$US_SOURCES" <<'EOF'
 ~/repos/agent-config .omp/agent
-~/repos/agent-config .claude
+~/repos/agent-config/ .claude
 EOF
   us_run
   assert_eq 0 "$us_rc" "an explicit claude target is accepted next to .omp/agent ($us_err)"
+  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$US_AGENT/.claude/CLAUDE.md")" \
+    'a trailing slash names the same repo, so the claude target imports the placed rules'
   assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
 }
 
