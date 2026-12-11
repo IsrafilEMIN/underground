@@ -660,6 +660,19 @@ else
   ug_say warn "browse" "the extension is not connected; in a herdr-core terminal run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
 fi
 
+ensure_opencode_service_env() {
+  local value
+  value=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service get env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT) 2>/dev/null ) || value=
+  if [[ $value == 1 ]]; then
+    ug_say ok "opencode env" "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1"
+    return 0
+  fi
+  (cd / && ug_as "$agent_user" "$code/bin/opencode" service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1 >/dev/null) ||
+    ug_die ug-agent-setup "cannot set OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1 in the OpenCode service env; a restart from a plain shell would load the placed CLAUDE.md prompt"
+  ug_say changed "opencode env" "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1; the service applies it when it starts"
+}
+
+ensure_opencode_service_env
 opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
 if [[ $opencode_url != http://* ]]; then
   (cd / && ug_as "$agent_user" "$code/bin/opencode" service start >/dev/null 2>&1) || true

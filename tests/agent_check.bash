@@ -685,3 +685,39 @@ EOF
   assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover under the reserved name ($ac_err)"
   assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation under the reserved name'
 }
+
+t_8_22() {
+  ac_setup
+  ac_requirements \
+    'opencode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1: the service otherwise loads the placed CLAUDE.md prompt'
+  cat >"$UG_TMPDIR/code/bin/opencode" <<STUB
+#!/bin/bash
+[[ \$1 == api && \$2 == get && \$3 == /api/experimental/automation ]] && { printf '{"data":[]}\n'; exit 0; }
+[[ \$1 == service && \$2 == get && \$3 == env && \$4 == OPENCODE_DISABLE_CLAUDE_CODE_PROMPT ]] || exit 2
+if [[ -f '$UG_TMPDIR/service-env' ]]; then cat '$UG_TMPDIR/service-env'; fi
+STUB
+  chmod +x "$UG_TMPDIR/code/bin/opencode" || fail 'cannot write the opencode stub'
+
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 when the service env is unset ($ac_err)"
+  assert_eq 'the OpenCode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is unset; underground needs 1: the service otherwise loads the placed CLAUDE.md prompt. run host/bin/ug-agent-setup as the owner' \
+    "$ac_out" 'agent-check warns when the service env is unset'
+
+  printf '1\n' >"$UG_TMPDIR/service-env"
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 when the service env is 1 ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check accepts OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1'
+
+  printf '0\n' >"$UG_TMPDIR/service-env"
+  ac_run "$AC_REQ"
+  assert_eq 'the OpenCode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is 0; underground needs 1: the service otherwise loads the placed CLAUDE.md prompt. run host/bin/ug-agent-setup as the owner' \
+    "$ac_out" 'agent-check warns when the service env is not 1'
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check skips the OpenCode service env under another harness'
+
+  rm -f "$UG_TMPDIR/code/bin/opencode" || fail 'cannot remove the opencode stub'
+  ac_run "$AC_REQ"
+  assert_contains 'agent-check cannot read the OpenCode service env (opencode is not on PATH), so 1 service env values that underground needs are not checked' \
+    "$ac_out" 'agent-check warns once when opencode is not on PATH'
+}
