@@ -187,8 +187,8 @@ ug_engine_discover() {
 }
 
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-}
-  local plugin_name tmp rc=0
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-}
+  local plugin_name tmp rc=0 inline=
   if [[ $target == .omp/agent || $target == */.omp/agent ]]; then
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-omp.XXXXXX") || return 1
     ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
@@ -220,11 +220,13 @@ ug_sync_one() {
     rm -rf -- "$tmp"
     return "$rc"
   elif [[ $target == .claude ]]; then
+    inline=
+    [[ $path == "$omp" ]] || inline=--claude-inline
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-claude.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
       ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude ${inline:+"$inline"} &&
       { [[ ! -f $tmp/src/CLAUDE.md ]] || cp "$tmp/src/CLAUDE.md" "$tmp/out/CLAUDE.md"; } &&
       { [[ ! -f $tmp/src/settings.json ]] || cp "$tmp/src/settings.json" "$tmp/out/settings.json"; } &&
       { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
@@ -357,7 +359,7 @@ ug_sync_sources() {
     fi
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" "$omp_cfg_path" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
