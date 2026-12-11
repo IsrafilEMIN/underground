@@ -20,7 +20,7 @@ The owner lists git repos in `~/.local/share/underground/sources`, one `<repo pa
 ## How to get to it (user POV)
 
 - The owner edits `~/.local/share/underground/sources` (created empty by `host/bin/ug-setup`). The LaunchAgent picks it up within 5 minutes; the owner can run `host/bin/ug-sync` (or the installed copy) by hand for an immediate sync and reads `sources.log` for the launchd runs.
-- The owner commits files under `home/` (for example `home/personal-agent/AGENTS.md`) or the root `AGENTS.md` in the repo listed for `.omp/agent`; the next `ug-sync` places them.
+- The owner commits files under `home/` (for example `home/personal-agent/AGENTS.md`) or the root `AGENTS.md`, `RULES.md` and `WATCHDOG.md` in the repo listed for `.omp/agent`; the next `ug-sync` places them.
 - The agent (or the owner through `sudo -u <agent_user>`) runs `<root>/code/bin/agent-unpack <target>` with a tar stream on stdin; this is the helper that `ug-sync` calls.
 
 ## Driving it with ugv
