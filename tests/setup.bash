@@ -418,6 +418,29 @@ t_12_16() {
 }
 
 t_12_24() {
+  local script
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  assert_contains 'other=$(ug_agent_other_owner "$root" /Library/LaunchDaemons "$agent_user")' "$(cat "$script")" \
+    'setup calls the pre-kit owner guard'
+  assert_contains 'the one-time kit first' "$(cat "$script")" 'the refusal names the one-time kit'
+}
+
+t_12_25() {
+  local dir
+  ug_mktemp_dir
+  dir=$UG_TMPDIR
+  mkdir -p "$dir/root/logs" "$dir/launchd" || fail 'cannot make the owner guard fixture'
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  : >"$dir/root/engine-key"
+  chown "$(id -un)" "$dir/root/engine-key"
+  assert_eq "$(id -un)" "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
+    'a root-side file owned by another account names that account'
+  assert_eq '' "$(ug_agent_other_owner "$dir/root" "$dir/launchd" "$(id -un)")" \
+    'a root-side file owned by the facts user is accepted'
+}
+
+t_12_26() {
   local dir plist
   ug_mktemp_dir
   dir=$UG_TMPDIR
@@ -428,12 +451,9 @@ t_12_24() {
   render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
     ROOT=/Library/Underground AGENT_USER=leftoveragent AGENT_HOME=/Users/leftoveragent
   assert_eq leftoveragent "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
-    'a pre-kit host names its old agent'
+    'an installed agent plist names its old user'
   render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
     ROOT=/Library/Underground AGENT_USER=testagent AGENT_HOME=/Users/testagent
   assert_eq '' "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
-    'a post-kit host names only the facts user'
-  rm -f "$plist"
-  assert_eq '' "$(ug_agent_other_owner "$dir/root" "$dir/launchd" testagent)" \
-    'a fresh host has no owner to find'
+    'a post-kit plist names only the facts user'
 }

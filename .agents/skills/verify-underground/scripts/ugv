@@ -228,7 +228,6 @@ cmd_doctor() {
     problems+=("src/host/facts does not point root at $base/root")
   [[ -z $(sed -n 's/^memory_remote=//p' "$base/src/host/facts" 2>/dev/null) ]] ||
     problems+=("src/host/facts memory_remote is not empty")
-  local real_home
   real_home=$(sed -n 's/^agent_home=//p' "$repo/host/facts")
   if grep -rlF -e '/Library/Underground' -e "$real_home" "$base/root/code" >/dev/null 2>&1; then
     problems+=("rendered code still names the real host: $(grep -rlF -e '/Library/Underground' -e "$real_home" "$base/root/code" | tr '\n' ' ')")
@@ -339,7 +338,7 @@ run_captured() {
 }
 
 cmd_as() {
-  local who=$1 run base evidence label= cwd= envs=() cmd step
+  local who=$1 run base evidence label= cwd= envs=() cmd step agent_user
   shift
   need_run "${1:-}"
   shift
