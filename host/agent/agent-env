@@ -11,6 +11,7 @@ ug_agent_env() {
   export HOME=@AGENT_HOME@ TMPDIR PATH=@ROOT@/code/session-bin:@ROOT@/code/bin:$bin_path
   export AGY_CLI_DISABLE_AUTO_UPDATE=true
   export DISABLE_AUTOUPDATER=1
+  export OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1
   export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0= GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!f() { t=$("@ROOT@/code/bin/gh-app-token") || exit 1; echo username=x-access-token; echo "password=$t"; }; f'
   if [[ -r $root/engine-key ]]; then
     key=$(tr -d '[:space:]' <"$root/engine-key")
