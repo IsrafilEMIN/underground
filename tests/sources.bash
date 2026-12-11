@@ -33,16 +33,16 @@ t_1_1() {
 # sources of the underground host
 
 ~/repos/alpha apps/alpha
-/Users/ugagent/repos/beta apps/beta
+/Users/other/repos/beta apps/beta
 EOF
   read_sources "$UG_TMPDIR/sources" "$UG_HOME"
   assert_eq 0 "$rs_rc" 'a good list is accepted'
-  assert_eq "$(src_lines "$UG_HOME/repos/alpha" apps/alpha /Users/ugagent/repos/beta apps/beta)" \
+  assert_eq "$(src_lines "$UG_HOME/repos/alpha" apps/alpha /Users/other/repos/beta apps/beta)" \
     "$rs_out" 'a ~ path and an absolute path print path<TAB>target, comments and blank lines print nothing'
 }
 
 t_1_2() {
-  local bad=/Users/ugagent/repos/beta
+  local bad=/Users/other/repos/beta
   src_home
   cat >"$UG_TMPDIR/sources" <<EOF
 # sources of the underground host
@@ -63,7 +63,7 @@ EOF
 }
 
 t_1_3() {
-  local bad='/Users/ugagent/repos/beta apps/beta third-field'
+  local bad='/Users/other/repos/beta apps/beta third-field'
   src_home
   cat >"$UG_TMPDIR/sources" <<EOF
 # sources of the underground host

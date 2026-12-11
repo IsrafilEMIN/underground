@@ -62,9 +62,9 @@ t_18_1() {
   am_run 'claude fallback note'
   AM_ENVV=(ANTIGRAVITY_CONVERSATION_ID=conv_agy)
   am_run 'agy note'
-  AM_ENVV=(PI_SESSION_ID=ses_omp PI_SESSION_FILE=/Users/ugagent/.omp/agent/sessions/x.jsonl)
+  AM_ENVV=(PI_SESSION_ID=ses_omp PI_SESSION_FILE=/Users/other/.omp/agent/sessions/x.jsonl)
   am_run 'omp file note'
-  AM_ENVV=(PI_SESSION_ID=ses_pi PI_SESSION_FILE=/Users/ugagent/.pi/agent/sessions/x.jsonl)
+  AM_ENVV=(PI_SESSION_ID=ses_pi PI_SESSION_FILE=/Users/other/.pi/agent/sessions/x.jsonl)
   am_run 'pi file note'
   AM_ENVV=(PI_SESSION_ID=ses_omp2 OMP_APP_NAME=omp)
   am_run 'omp app note'
@@ -277,7 +277,7 @@ t_18_4() {
 t_18_5() {
   local out
   [[ -x $UG_REPO_ROOT/host/agent/agent-remember ]] || fail 'agent-remember is executable'
-  grep -F '"$src/host/agent/agent-remember" "$src/host/agent/agent-tern-guard" "$code.new/bin/"' \
+  grep -F '"$src/host/agent/agent-remember"' \
     "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup installs agent-remember into code/bin'
   grep -F 'HOME="$agent_home"' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||

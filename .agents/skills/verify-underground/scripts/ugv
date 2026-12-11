@@ -81,7 +81,7 @@ write_stub() {
 }
 
 cmd_up() {
-  local run base evidence data root code home key pin f key_name want reqs
+  local run base evidence data root code home key pin f key_name want reqs agent_user
   need_run "${1:-$(date +%Y%m%d-%H%M%S)-$$}"
   [[ ! -e $base ]] || die "$base exists; pick another RUN or run: ugv down $run"
   [[ $(uname -s) == Darwin ]] || die 'the stand-in needs macOS (lockf, stat -f, plutil)'
@@ -92,6 +92,7 @@ cmd_up() {
   code=$root/code
   home=$base/agent-home
   data=$base/owner-home/.local/share/underground
+  agent_user=$(id -un)
 
   # 1. the code under test: this worktree, including uncommitted edits
   /usr/bin/rsync -a --exclude .git --exclude .omp --exclude .agents --exclude .DS_Store "$repo/" "$base/src/"
@@ -99,7 +100,7 @@ cmd_up() {
   sed -i '' \
     -e "s|^root=.*|root=$root|" \
     -e "s|^agent_home=.*|agent_home=$home|" \
-    -e "s|^agent_user=.*|agent_user=$(id -un)|" \
+    -e "s|^agent_user=.*|agent_user=$agent_user|" \
     -e "s|^memory_remote=.*|memory_remote=|" \
     "$base/src/host/facts"
 
@@ -159,7 +160,7 @@ cmd_up() {
   chmod 700 "$base/owner-home" "$base/owner-home/.ssh"
   key=$base/owner-home/.ssh/id_ed25519
   ssh-keygen -q -t ed25519 -N '' -C ugv-verify -f "$key"
-  awk '$1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$key.pub" "$base/src/host/agent-keys" >"$code/authorized_keys/ugagent"
+  awk '$1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$key.pub" "$base/src/host/agent-keys" >"$code/authorized_keys/$agent_user"
   printf '# repo-path target (written by ugv up; empty means no sources)\n' >"$data/sources"
   openssl rand -hex 16 >"$data/backup/password"
   printf 'repo=sftp:verify@backup.invalid:/ugv-%s\n' "$run" >"$data/backup/config"
@@ -219,7 +220,7 @@ cmd_up() {
 }
 
 cmd_doctor() {
-  local run base evidence problems=() pids now f memory_rel
+  local run base evidence problems=() pids now f memory_rel real_home
   need_run "${1:-}"
   [[ -d $base ]] || die "no stand-in at $base"
   [[ -f $base/meta/ready ]] || problems+=("ugv up did not finish: $base/meta/ready is missing; run ugv down $run, then ugv up again")
@@ -227,8 +228,10 @@ cmd_doctor() {
     problems+=("src/host/facts does not point root at $base/root")
   [[ -z $(sed -n 's/^memory_remote=//p' "$base/src/host/facts" 2>/dev/null) ]] ||
     problems+=("src/host/facts memory_remote is not empty")
-  if grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" >/dev/null 2>&1; then
-    problems+=("rendered code still names the real host: $(grep -rl '/Library/Underground\|/Users/ugagent' "$base/root/code" | tr '\n' ' ')")
+  local real_home
+  real_home=$(sed -n 's/^agent_home=//p' "$repo/host/facts")
+  if grep -rlF -e '/Library/Underground' -e "$real_home" "$base/root/code" >/dev/null 2>&1; then
+    problems+=("rendered code still names the real host: $(grep -rlF -e '/Library/Underground' -e "$real_home" "$base/root/code" | tr '\n' ' ')")
   fi
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
   [[ $(readlink "$base/root/code/bin/pi" 2>/dev/null) == "$base/stubs/pi" ]] || problems+=("code/bin/pi is not the pi stub")
@@ -366,7 +369,8 @@ cmd_as() {
       ${envs[@]+"${envs[@]}"} /bin/bash -c 'cd "$1" && shift && exec "$@"' _ "$cwd" "$cmd" "$@"
   else
     cwd=$base/${cwd:-agent-home}
-    run_captured env -i HOME="$base/agent-home" USER=ugagent LOGNAME=ugagent SHELL=/bin/bash \
+    agent_user=$(sed -n 's/^agent_user=//p' "$base/src/host/facts")
+    run_captured env -i HOME="$base/agent-home" USER="$agent_user" LOGNAME="$agent_user" SHELL=/bin/bash \
       PATH=/usr/bin:/bin:/usr/sbin:/sbin TERM=dumb \
       ${envs[@]+"${envs[@]}"} /bin/bash -c 'cd "$1" && shift && exec "$@"' _ "$cwd" "$cmd" "$@"
   fi

@@ -21,6 +21,7 @@ us_fixture() {
     [[ $line == root=* ]] && line="root=$US_ROOT"
     printf '%s\n' "$line"
   done <"$UG_REPO_ROOT/host/facts" >"$US_SRC/host/facts" || fail 'cannot write the scratch facts'
+  US_USER=$(sed -n 's/^agent_user=//p' "$US_SRC/host/facts")
   # sudo -n -u <agent> <unpack> <target>: record the user, run the helper as this user.
   cat >"$US_STUBS/sudo" <<EOF
 #!/bin/sh
@@ -68,8 +69,8 @@ EOF
   us_run
   assert_eq 0 "$us_rc" "ug-sync with one good source exits 0 ($us_err)"
   assert_eq committed "$(cat "$US_AGENT/apps/alpha/a.txt" 2>/dev/null)" 'the agent target holds the committed file, not the working copy'
-  assert_eq ugagent "$(cat "$UG_TMPDIR/sudo.users")" 'the unpack helper runs once, as the agent user'
-  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'the log names the synced target'
+  assert_eq "$US_USER" "$(cat "$UG_TMPDIR/sudo.users")" 'the unpack helper runs once, as the agent user'
+  assert_contains "ug-sync: synced $US_USER:apps/alpha" "$us_err" 'the log names the synced target'
 }
 
 t_6_2() {
@@ -294,8 +295,8 @@ EOF
   assert_contains 'run tests' "$(cat "$out/rules/AGENTS.md")" 'auto-derived agy plugin includes AGENTS.md'
   assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'auto-derived agy plugin includes skills'
   assert_eq no "$([[ -e $out/config.yml ]] && echo yes || echo no)" 'auto-derived agy plugin strips omp-only yaml'
-  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'log reports .omp/agent sync'
-  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/agent-config' "$us_err" 'log reports auto-derived agy plugin sync'
+  assert_contains "ug-sync: synced $US_USER:.omp/agent" "$us_err" 'log reports .omp/agent sync'
+  assert_contains "ug-sync: synced $US_USER:.gemini/config/plugins/agent-config" "$us_err" 'log reports auto-derived agy plugin sync'
 
   rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
   cat >"$US_SOURCES" <<'EOF'
@@ -362,7 +363,7 @@ YAML
     'the opencode target points at the engine key file'
   assert_eq yes "$([[ -f $oc/cli.json ]] && echo yes || echo no)" 'the opencode target carries cli.json'
   assert_eq no "$([[ -e $oc/service.json ]] && echo yes || echo no)" 'the opencode target does not overwrite service.json'
-  assert_contains 'ug-sync: synced ugagent:.config/opencode' "$us_err" 'the log names the opencode target'
+  assert_contains "ug-sync: synced $US_USER:.config/opencode" "$us_err" 'the log names the opencode target'
 }
 
 t_6_10() {
@@ -427,9 +428,9 @@ YAML
   assert_eq yes "$([[ -f $pi/models.json ]] && echo yes || echo no)" 'the pi model config is rendered'
   assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'the skill repo is installed under .agents'
   assert_eq arkan "$(jq -r '.name' "$US_AGENT/.gemini/config/plugins/arkan/plugin.json")" 'the skill repo is converted for agy'
-  assert_contains 'ug-sync: synced ugagent:.pi/agent' "$us_err" 'the log names the pi target'
-  assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
-  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/arkan' "$us_err" 'the log names the agy skill plugin'
+  assert_contains "ug-sync: synced $US_USER:.pi/agent" "$us_err" 'the log names the pi target'
+  assert_contains "ug-sync: synced $US_USER:.agents/arkan" "$us_err" 'the log names the agents target'
+  assert_contains "ug-sync: synced $US_USER:.gemini/config/plugins/arkan" "$us_err" 'the log names the agy skill plugin'
 }
 
 t_6_12() {
@@ -516,7 +517,7 @@ t_6_14() {
   assert_eq no "$([[ -e $out/harnesses ]] && echo yes || echo no)" 'the repository harness layout is not synced to claude'
   assert_eq no "$([[ -e $out/models.yml || -e $out/models.json ]] && echo yes || echo no)" \
     'claude gets no model catalog'
-  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the claude target'
+  assert_contains "ug-sync: synced $US_USER:.claude" "$us_err" 'the log names the claude target'
 }
 
 t_6_15() {
@@ -533,7 +534,7 @@ t_6_15() {
   assert_eq yes "$([[ -f $claude/CLAUDE.md ]] && echo yes || echo no)" 'the .omp/agent source also fills .claude'
   assert_contains 'run tests' "$(cat "$claude/CLAUDE.md")" 'the auto-derived .claude target folds AGENTS.md'
   [[ $(cat "$claude/CLAUDE.md") != *'## WATCHDOG.md'* ]] || fail 'a missing WATCHDOG.md must not get a heading'
-  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
+  assert_contains "ug-sync: synced $US_USER:.claude" "$us_err" 'the log names the auto-derived claude target'
   assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
     'the omp config is unpacked once each for .omp/agent, the agy plugin, the auto-derived .claude and the home files'
 
@@ -569,7 +570,7 @@ t_6_16() {
   assert_eq '# receipts' "$(cat "$US_AGENT/personal-agent/personal-finance/AGENTS.md" 2>/dev/null)" \
     'a nested home file is placed'
   assert_eq no "$([[ -e $US_AGENT/.omp/agent/home ]] && echo yes || echo no)" 'the omp copy has no home folder'
-  assert_contains 'ug-sync: synced ugagent:home files' "$us_err" 'the log names the placement'
+  assert_contains "ug-sync: synced $US_USER:home files" "$us_err" 'the log names the placement'
 }
 
 t_6_17() {

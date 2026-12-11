@@ -47,10 +47,11 @@ oo_carly_argv() {
 }
 
 t_11_2() {
-  local argv=() line want
+  local argv=() line want agent
   oo_fixture
+  agent=$(sed -n 's/^agent_user=//p' "$OO_SRC/host/facts")
   while IFS= read -r line; do argv+=("$line"); done < <(oo_carly_argv)
-  want=$(printf '%s\n' / -n -u ugagent "$OO_ROOT/code/bin/carly-omp" --system-prompt "$(cat "$OO_PROMPT")" --tools read,grep,bash,write)
+  want=$(printf '%s\n' / -n -u "$agent" "$OO_ROOT/code/bin/carly-omp" --system-prompt "$(cat "$OO_PROMPT")" --tools read,grep,bash,write)
   oo_run "${argv[@]}"
   assert_eq 0 "$oo_rc" "Carly's fresh chat exits 0 ($oo_err)"
   assert_eq "$want" "$oo_sudo" "Carly's fresh chat runs carly-omp as the agent from / with the prompt text and tools"
@@ -61,13 +62,14 @@ t_11_2() {
 }
 
 t_11_3() {
-  local args
+  local args agent
   oo_fixture
+  agent=$(sed -n 's/^agent_user=//p' "$OO_SRC/host/facts")
   for args in '' '--version' '-p hi' '--mode json' 'config list'; do
     # shellcheck disable=SC2086
     oo_run $args
     [[ $oo_rc -ne 0 ]] || fail "omp $args exits 0"
-    assert_contains "run the agent in the herdr-core session on ugagent@" "$oo_err" "omp $args points at the agent's herdr-core session"
+    assert_contains "run the agent in the herdr-core session on $agent@" "$oo_err" "omp $args points at the agent's herdr-core session"
     assert_contains 'over ssh' "$oo_err" "omp $args names the agent's ssh host"
     assert_eq '<none>' "$oo_sudo" "omp $args does not call sudo"
     assert_eq '<none>' "$oo_omp" "omp $args does not run the pinned omp"

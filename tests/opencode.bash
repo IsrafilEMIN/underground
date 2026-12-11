@@ -11,7 +11,7 @@ t_14_1() {
     row=$(ug_services daemon | grep "^$label|") || fail 'the services table has no daemon row for opencode'
     IFS='|' read -r _ _ scope user template health log watch <<<"$row"
     assert_eq daemon "$scope" 'opencode is a system LaunchDaemon'
-    assert_eq ugagent "$(ug_fact "$user")" 'opencode runs as the agent user'
+    assert_eq "$(ug_fact "$user")" "$(ug_fact agent_user)" 'opencode runs as the agent user'
     assert_eq launchd "$health" 'setup checks opencode as a loaded launchd job'
 
     plist=$UG_TMPDIR/$label.plist
@@ -19,7 +19,7 @@ t_14_1() {
     plutil -lint -s "$plist" || fail 'the rendered opencode plist is not a valid plist'
     get() { plutil -extract "$1" raw -o - "$plist"; }
     assert_eq "$label" "$(get Label)" 'the plist label matches the services row'
-    assert_eq ugagent "$(get UserName)" 'launchd runs opencode as the agent user'
+    assert_eq "$(ug_fact agent_user)" "$(get UserName)" 'launchd runs opencode as the agent user'
     assert_eq true "$(get RunAtLoad)" 'opencode starts when the job loads'
     assert_eq true "$(get KeepAlive)" 'launchd keeps the opencode supervisor alive'
     assert_eq /Library/Underground/code/agent-opencode "$(get ProgramArguments.1)" \

@@ -377,14 +377,14 @@ t_5_11() {
   render "$UG_REPO_ROOT/host/agent/zsh/zshrc" "$st_root/code/zsh/.zshrc" ROOT="$st_root"
   st_backup_age 3600
   local err=$UG_TMPDIR/zsh.err out
-  out=$(cd "$UG_TMPDIR" && env -i HOME="$st_home" USER=ugagent ZDOTDIR="$st_root/code/zsh" \
+  out=$(cd "$UG_TMPDIR" && env -i HOME="$st_home" USER=agentuser ZDOTDIR="$st_root/code/zsh" \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -i -c 'print -r -- "$TMPDIR"; command -v omp' 2>"$err") ||
     fail "zsh start failed: $(cat "$err")"
   assert_eq '' "$(cat "$err")" 'zsh startup prints no command-not-found'
   assert_eq yes "$([[ -d ${out%%$'\n'*} ]] && echo yes || echo no)" 'agent-env gives zsh a usable TMPDIR'
   assert_eq "$st_root/code/session-bin/omp" "${out#*$'\n'}" 'session-bin/omp wins on PATH'
   render "$UG_REPO_ROOT/host/agent/zsh/zshenv-home" "$st_home/.zshenv" ROOT="$st_root"
-  out=$(cd "$UG_TMPDIR" && env -i HOME="$st_home" USER=ugagent PATH=/usr/bin:/bin /bin/zsh -c 'print -r -- "$TMPDIR"; command -v omp' 2>"$err") ||
+  out=$(cd "$UG_TMPDIR" && env -i HOME="$st_home" USER=agentuser PATH=/usr/bin:/bin /bin/zsh -c 'print -r -- "$TMPDIR"; command -v omp' 2>"$err") ||
     fail "non-interactive zsh failed: $(cat "$err")"
   assert_eq yes "$([[ -d ${out%%$'\n'*} ]] && echo yes || echo no)" 'the agent home .zshenv gives a non-interactive ssh shell TMPDIR'
   assert_eq "$st_root/code/session-bin/omp" "${out#*$'\n'}" 'the agent home .zshenv puts session-bin first for a non-interactive ssh shell'

@@ -570,8 +570,9 @@ t_8_17() {
 
 t_8_18() {
   ac_setup
-  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json tz cmd
+  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json tz cmd dream_home
   code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  dream_home=$(sed -n 's/^agent_home=//p' "$code/facts")
   : >"$AC_REQ"
   sed -i '' 's/^dream=launchd$/dream=opencode/' "$code/facts"
   printf '{"data":[]}\n' >"$store"
@@ -580,7 +581,7 @@ t_8_18() {
 [[ \$1 == api && \$2 == get ]] || exit 2
 case \$3 in
   /api/experimental/automation) cat '$store' ;;
-  /api/session/*) [[ -f '$code/session-present' ]] || exit 1; printf '{"data":{"id":"ses_underground_dream","location":{"directory":"/Users/ugagent"},"time":{"archived":1}}}\n' ;;
+  /api/session/*) [[ -f '$code/session-present' ]] || exit 1; printf '{"data":{"id":"ses_underground_dream","location":{"directory":"%s"},"time":{"archived":1}}}\n' "$dream_home" ;;
   *) exit 2 ;;
 esac
 EOF
@@ -598,7 +599,7 @@ EOF
   assert_eq 'the nightly dream automation is missing; run host/bin/ug-agent-setup' "$ac_out" \
     'agent-check warns when the opencode dream automation is missing'
 
-  /usr/bin/jq -n --arg directory /Users/ugagent --arg command "$cmd" --arg tz "$tz" '
+  /usr/bin/jq -n --arg directory "$dream_home" --arg command "$cmd" --arg tz "$tz" '
     {data: [{id: "aut_check", name: "underground nightly dream", directory: $directory,
       sessionID: "ses_underground_dream",
       trigger: ({type: "cron", cron: "0 4 * * *"} + (if $tz == "" then {} else {tz: $tz} end)),
@@ -643,7 +644,7 @@ EOF
   assert_eq 0 "$ac_rc" "agent-check exits 0 without an opencode trigger in launchd mode ($ac_err)"
   assert_eq '' "$ac_out" 'launchd mode prints nothing when no opencode automation exists'
 
-  /usr/bin/jq -n '{data: [{id: "aut_old", name: "old dream name", projectID: "p", directory: "/Users/ugagent",
+  /usr/bin/jq -n '{data: [{id: "aut_old", name: "old dream name", projectID: "p", directory: "/Users/agent",
     sessionID: "ses_underground_dream", trigger: {type: "cron", cron: "0 4 * * *"},
     action: {type: "shell", command: "/bin/true"}, status: "active"}]}' >"$store"
   ac_run "$AC_REQ"

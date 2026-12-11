@@ -108,7 +108,7 @@ setup_memory() {
     git -C "$dir" config user.name "Underground Agent" || die "cannot set the commit name in $dir"
   fi
   if [[ -z $(git -C "$dir" config user.email 2>/dev/null) ]]; then
-    git -C "$dir" config user.email "ugagent@localhost" || die "cannot set the commit email in $dir"
+    git -C "$dir" config user.email "$(id -un)@localhost" || die "cannot set the commit email in $dir"
   fi
 
   mkdir -p "$dir/topics" || die "cannot make $dir/topics"

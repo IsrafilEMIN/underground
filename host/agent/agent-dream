@@ -1166,7 +1166,7 @@ dream_apply_blocks() {
     fi
     printf '%s' "$diff" >"$patch_file"
     chmod 644 "$patch_file"
-    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
+    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u @AGENT_USER@ cat '"'"'%s'"'"' | git apply --check &&\nsudo -u @AGENT_USER@ cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
       "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
   done
 }
@@ -1425,7 +1425,7 @@ dream_session_body() {
       dream_memory_report
     fi
     printf '\n## Proposal replies\n\n'
-    printf 'Run these in your ugagent@ shell (the prompt shows ugagent@):\n'
+    printf 'Run these in your @AGENT_USER@@ shell (the prompt shows @AGENT_USER@@):\n'
     printf '`%s/code/agent-dream status %s <n> <pending|accepted|rejected|applied> ...`\n' "$root" "$report_name"
     printf 'For example: `%s/code/agent-dream status %s 1 rejected 2 accepted`.\n' "$root" "$report_name"
     printf 'For an accepted proposal, run its block in "## Apply proposals" to apply it. After the block succeeds, set that proposal to applied with the same status command.\n'

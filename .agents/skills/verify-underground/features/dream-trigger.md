@@ -21,7 +21,7 @@
 
 - The owner sets `dream=opencode` or `dream=launchd` in `host/facts` in the underground checkout and runs `host/bin/ug-agent-setup`; setup installs the fact as `/Library/Underground/code/facts`. `host/bin/ug-setup` runs the agent setup too.
 - The owner runs the helper as the agent:
-  `sudo -n -u ugagent -H /Library/Underground/code/agent-dream-automation ensure`
+  `sudo -n -u <agent_user> -H /Library/Underground/code/agent-dream-automation ensure`
 - `code/bin/agent-check code/requirements` runs at every session start, and `host/bin/ug-setup` runs it in its `agent check` step.
 - The OpenCode TUI does not list the archived `ses_underground_dream` session.
 

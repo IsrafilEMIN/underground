@@ -15,8 +15,8 @@ The agent keeps durable notes in a private git repo at `~/agent-memory`. `agent-
 
 ## How to get to it (user POV)
 
-- In any harness shell (OpenCode, Claude Code, omp, pi, agy) as `ugagent`, run `agent-remember '<text>'`. `code/bin` is on PATH through `code/agent-env`, which every entry point loads.
-- The owner runs `sudo host/bin/ug-setup`; it pulls main and runs `host/bin/ug-agent-setup`, whose `agent memory` step runs `agent-remember --setup` as `ugagent`.
+- In any harness shell (OpenCode, Claude Code, omp, pi, agy) as the agent user, run `agent-remember '<text>'`. `code/bin` is on PATH through `code/agent-env`, which every entry point loads.
+- The owner runs `sudo host/bin/ug-setup`; it pulls main and runs `host/bin/ug-agent-setup`, whose `agent memory` step runs `agent-remember --setup` as the agent user.
 - The owner sets `memory_remote` in `host/facts` to the clone URL (empty until the GitHub repo exists) and runs setup again. An empty value warns at setup, not at every session start.
 - `code/bin/agent-check code/requirements` prints the memory warnings; the session start passes them to the harness as notices.
 
@@ -55,7 +55,7 @@ Preconditions:
 
 - `agent-remember` defaults to `$HOME/agent-memory`; use `UG_MEMORY_DIR` for a scratch repo in the stand-in. The live `~/agent-memory` must never be created by a verification.
 - The baseline memory repo has no commits, so `agent-check` cannot warn about unpushed work until you add one. A remote alone is enough to meet the remote check; with `memory_remote=` empty the missing-remote warning stays off.
-- The `ug-agent-setup` `agent memory` step itself is not drivable: it runs as `ugagent` through real `sudo`. Drive `agent-remember --setup` directly, and report the setup step as not verified.
+- The `ug-agent-setup` `agent memory` step itself is not drivable: it runs as the agent user through real `sudo`. Drive `agent-remember --setup` directly, and report the setup step as not verified.
 - `agent-remember --setup` reads `memory_remote` from the `facts` file next to the code, which is empty in the baseline. Pass a remote argument or write `root/code/facts` to drive the clone path.
 - An existing clone whose remote has new commits fast-forwards on `--setup`; a local commit that diverged stops with `its history and origin/main have diverged; reconcile them by hand`. The dream reports a push divergence the same way and never pulls or merges automatically.
 - The memory secret pattern is shared with `agent-dream` from `secret-pattern`, and both use a case-insensitive match; `PASSWORD=` and `TOKEN=` are refused.

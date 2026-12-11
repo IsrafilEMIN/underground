@@ -68,12 +68,14 @@ EOF
 }
 
 t_12_2() {
-  local out plist wrap stubs real rc
+  local out plist wrap stubs real rc agent home
   setup_pins
+  agent=$(sed -n 's/^agent_user=//p' "$UG_REPO_ROOT/host/facts")
+  home=$(sed -n 's/^agent_home=//p' "$UG_REPO_ROOT/host/facts")
   ug_mktemp_dir
   out=$UG_TMPDIR/agent-herdr
   render "$UG_REPO_ROOT/host/agent/agent-herdr" "$out" \
-    ROOT=/Library/Underground AGENT_HOME=/Users/ugagent HERDR_CORE=/Library/Underground/herdr-core/$su_herdr_core/herdr-core
+    ROOT=/Library/Underground AGENT_HOME="$home" HERDR_CORE=/Library/Underground/herdr-core/$su_herdr_core/herdr-core
   assert_contains "exec \"/Library/Underground/herdr-core/$su_herdr_core/herdr-core\" serve" "$(cat "$out")" \
     'agent-herdr runs the pinned herdr-core server'
   assert_contains 'export HC_LAUNCHD_DIRECT=$PPID' "$(cat "$out")" \
@@ -83,18 +85,18 @@ t_12_2() {
 
   plist=$UG_TMPDIR/com.underground.agent-herdr.plist
   render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
-    ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
+    ROOT=/Library/Underground AGENT_USER="$agent" AGENT_HOME="$home"
   plutil -lint -s "$plist" || fail 'the rendered herdr plist is not a valid plist'
   assert_eq com.underground.agent-herdr "$(plutil -extract Label raw -o - "$plist")" 'the herdr plist keeps its label'
-  assert_eq ugagent "$(plutil -extract UserName raw -o - "$plist")" 'launchd runs herdr-core as the agent user'
+  assert_eq "$agent" "$(plutil -extract UserName raw -o - "$plist")" 'launchd runs herdr-core as the agent user'
   assert_eq /Library/Underground/code/agent-herdr "$(plutil -extract ProgramArguments.1 raw -o - "$plist")" \
     'launchd runs the installed agent-herdr wrapper'
-  assert_eq /Users/ugagent "$(plutil -extract WorkingDirectory raw -o - "$plist")" 'herdr-core runs in the agent home'
+  assert_eq "$home" "$(plutil -extract WorkingDirectory raw -o - "$plist")" 'herdr-core runs in the agent home'
   assert_eq Interactive "$(plutil -extract ProcessType raw -o - "$plist")" 'herdr-core is not throttled as a light job'
   assert_eq 30 "$(plutil -extract ThrottleInterval raw -o - "$plist")" 'a crash loop is throttled'
   assert_eq false "$(plutil -extract KeepAlive.SuccessfulExit raw -o - "$plist")" \
     'KeepAlive restarts herdr-core only after a crash'
-  assert_eq true "$(plutil -convert json -o - "$plist" | jq -r '.KeepAlive.PathState["/Users/ugagent/.local/state/herdr-core/default/restart-env.json"]')" \
+  assert_eq true "$(plutil -convert json -o - "$plist" | jq -r --arg p "$home/.local/state/herdr-core/default/restart-env.json" '.KeepAlive.PathState[$p]')" \
     'KeepAlive restarts a core that asked for a planned restart'
   if plutil -extract RunAtLoad raw -o - "$plist" >/dev/null 2>&1; then fail 'RunAtLoad is redundant under KeepAlive'; fi
   assert_eq /Library/Underground/logs/agent-herdr.log "$(plutil -extract StandardOutPath raw -o - "$plist")" \
@@ -171,8 +173,9 @@ block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$
 }
 
 t_12_5() {
-  local conf keys stubs log rc
+  local conf keys stubs log rc agent
   ug_mktemp_dir
+  agent=$(sed -n 's/^agent_user=//p' "$UG_REPO_ROOT/host/facts")
   conf=$UG_TMPDIR/sshd-pqc.conf
   render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf"
   assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" \
@@ -185,11 +188,11 @@ t_12_5() {
   assert_eq 'PasswordAuthentication no
 KbdInteractiveAuthentication no' "$(cat "$conf")" 'sshd turns password and keyboard-interactive auth off for every user'
   keys=$UG_TMPDIR/agent-keys.conf
-  render "$UG_REPO_ROOT/host/agent/ssh/sshd-020-agent-keys.conf" "$keys" ROOT=/Library/Underground AGENT_USER=ugagent
-  assert_eq 'Match User ugagent
-    AuthorizedKeysFile /Library/Underground/code/authorized_keys/ugagent
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-020-agent-keys.conf" "$keys" ROOT=/Library/Underground AGENT_USER="$agent"
+  assert_eq "Match User $agent
+    AuthorizedKeysFile /Library/Underground/code/authorized_keys/$agent
     SetEnv ZDOTDIR=/Library/Underground/code/zsh
-Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDIR'
+Match all" "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDIR'
 
   stubs=$UG_TMPDIR/stubs
   log=$UG_TMPDIR/dseditgroup.calls
@@ -202,14 +205,14 @@ Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDI
   # shellcheck source=/dev/null
   source "$UG_REPO_ROOT/host/lib/services.bash"
   rc=0
-  env -i PATH="$stubs:/usr/bin:/bin" DSEDIT_MEMBER=1 /bin/bash -c 'source "$1"; source "$2"; ug_facts_file=$3; ug_access_ssh_add ugagent' _ \
-    "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" || rc=$?
+  env -i PATH="$stubs:/usr/bin:/bin" DSEDIT_MEMBER=1 /bin/bash -c 'source "$1"; source "$2"; ug_facts_file=$3; ug_access_ssh_add "$4"' _ \
+    "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" "$agent" || rc=$?
   assert_eq 0 "$rc" 'an agent outside the Remote Login allow-list is added'
-  assert_contains '-o edit -a ugagent -t user com.apple.access_ssh' "$(cat "$log")" \
+  assert_contains "-o edit -a $agent -t user com.apple.access_ssh" "$(cat "$log")" \
     'setup adds the agent to com.apple.access_ssh'
   : >"$log"
-  env -i PATH="$stubs:/usr/bin:/bin" DSEDIT_MEMBER=0 /bin/bash -c 'source "$1"; source "$2"; ug_facts_file=$3; ug_access_ssh_add ugagent' _ \
-    "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" || rc=$?
+  env -i PATH="$stubs:/usr/bin:/bin" DSEDIT_MEMBER=0 /bin/bash -c 'source "$1"; source "$2"; ug_facts_file=$3; ug_access_ssh_add "$4"' _ \
+    "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" "$agent" || rc=$?
   assert_eq 0 "$rc" 'an agent already in the allow-list is left alone'
   [[ $(cat "$log") != *'-o edit'* ]] || fail 'setup does not edit an allow-list that already names the agent'
 }
@@ -397,7 +400,7 @@ t_12_16() {
   local script body printf_line record_line
   script=$UG_REPO_ROOT/host/bin/ug-setup
   body=$(cat "$script") || fail 'cannot read ug-setup'
-  assert_contains 'to_do_once "$data/shown" "herdr-machine $host"' "$body" \
+  assert_contains 'to_do_once "$data/shown" "herdr-machine $agent_user@$host"' "$body" \
     'the herdr to-do key names the host it names in the text'
   assert_contains 'to_do_once "$data/shown" opencode-pair' "$body" \
     'the opencode to-do is shown once'

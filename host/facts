@@ -1,6 +1,6 @@
 root=/Library/Underground
 owner_data=.local/share/underground
-agent_user=ugagent
-agent_home=/Users/ugagent
+agent_user=underground
+agent_home=/Users/underground
 memory_remote=https://github.com/IsrafilEMIN/agent-memory.git
 dream=launchd

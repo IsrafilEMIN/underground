@@ -65,7 +65,7 @@ t_15_1() {
 t_15_2() {
   tern_setup
   tern_jobs_stub
-  tern_stub dscl "printf 'kutluk 501\\nugagent 502\\n'"
+  tern_stub dscl "printf 'kutluk 501\\nagentuser 502\\n'"
   tern_ps_stub 123 '/Applications/Tern.app/Contents/MacOS/tern remote serve --listen 0.0.0.0:9999'
   tern_stub lsof "printf 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\\ntern 123 kutluk 3u IPv4 0x1 0t0 UDP *:8376\\nssh 999 kutluk 4u IPv4 0x2 0t0 TCP *:22 (LISTEN)\\n'"
   tern_run "$TG_CODE/bin/agent-tern-guard" --check --all-users

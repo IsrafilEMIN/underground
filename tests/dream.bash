@@ -14,6 +14,7 @@ dream_fixture() {
   local name
   ug_mktemp_dir
   dr_home=$UG_TMPDIR/home
+  dr_user=$(id -un)
   dr_root=$UG_TMPDIR/root
   dr_dreams=$dr_home/.omp/agent/dreams
   dr_sessions=$dr_home/.omp/agent/sessions/-work-acme-widget
@@ -30,7 +31,7 @@ dream_fixture() {
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
   for name in agent-env agent-start agent-dream; do
     render "$UG_REPO_ROOT/host/agent/$name" "$dr_root/code/$name" \
-      AGENT_HOME="$dr_home" ROOT="$dr_root"
+      AGENT_HOME="$dr_home" AGENT_USER="$dr_user" ROOT="$dr_root"
   done
   cat >"$dr_root/code/omp-stub" <<EOF
 #!/bin/bash
@@ -387,7 +388,7 @@ t_9_5() {
   assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
   assert_contains 'git apply --check' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block applies the diff'
   assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block uses git --no-pager'
-  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
+  assert_contains "sudo -u $dr_user cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block reads the real patch path as the agent user'
   [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'p='* ]] || fail 'the apply block still binds a p variable'
   [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
   [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch ]] || fail 'the proposal patch file is missing'
@@ -480,7 +481,7 @@ t_9_9() {
     row=$(ug_services daemon | grep "^$label|") || fail 'the services table has no daemon row for the dream'
     IFS='|' read -r _ _ scope user template health log watch <<<"$row"
     assert_eq daemon "$scope" 'the dream is a system LaunchDaemon'
-    assert_eq ugagent "$(ug_fact "$user")" 'the dream runs as the agent user'
+    assert_eq "$(ug_fact agent_user)" "$(ug_fact "$user")" 'the dream runs as the agent user'
     ug_service_probe daemon "$label" "$health" || fail 'the dream row has no usable health'
     assert_eq "launchctl print system/$label" "${ug_probe[*]}" 'setup probes the dream as a loaded system job'
     plist=$UG_TMPDIR/$label.plist
@@ -488,7 +489,7 @@ t_9_9() {
     plutil -lint -s "$plist" || fail 'the rendered dream plist is not a valid plist'
     get() { plutil -extract "$1" raw -o - "$plist"; }
     assert_eq "$label" "$(get Label)" 'the plist label matches the services row'
-    assert_eq ugagent "$(get UserName)" 'launchd runs the dream as the agent user'
+    assert_eq "$(ug_fact agent_user)" "$(get UserName)" 'launchd runs the dream as the agent user'
     assert_eq 4 "$(get StartCalendarInterval.Hour)" 'the dream starts at 04'
     assert_eq 0 "$(get StartCalendarInterval.Minute)" 'the dream starts on the hour'
     assert_eq /Library/Underground/code/agent-dream "$(get ProgramArguments.1)" 'launchd runs the installed agent-dream'
@@ -969,7 +970,7 @@ EOF
   assert_eq 0 "$dr_rc" "agent-dream handles a mixed proposal set ($dr_out)"
   body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
   assert_contains 'The proposal for `AGENTS.md` is malformed' "$body" 'a multi-file diff is refused'
-  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch' | git apply --check" "$body" 'the valid new-file proposal names its patch file'
+  assert_contains "sudo -u $dr_user cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch' | git apply --check" "$body" 'the valid new-file proposal names its patch file'
   [[ $body != *'proposal-1.patch'* ]] || fail 'the malformed proposal got an apply block'
   [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch ]] || fail 'the valid proposal patch file is missing'
   assert_contains 'The proposal for `RULES.md` is malformed or does not apply' "$body" 'a bad hunk is refused'
@@ -1195,10 +1196,10 @@ EOF
     assert_contains 'git --no-pager' "$(cat "$block")" "block $bn uses git --no-pager"
     assert_eq 'git push' "$(tail -n 1 "$block")" "block $bn ends with git push"
     assert_eq "$(($(wc -l <"$block") - 1))" "$(grep -c ' &&$' "$block")" "block $bn chains every command with &&"
-    patch_path=$(sed -n "s/^sudo -u ugagent cat '\(.*\)' | git apply --check &&$/\1/p" "$block")
+    patch_path=$(sed -n "s/^sudo -u $dr_user cat '\(.*\)' | git apply --check &&$/\1/p" "$block")
     assert_eq "$short/.omp/agent/dreams/$(date +%F)/proposal-$bn.patch" "$patch_path" "block $bn names its patch file"
     [[ -f $patch_path ]] || fail "block $bn names a missing patch: $patch_path"
-    assert_eq 2 "$(grep -Fc "sudo -u ugagent cat '$patch_path' | git" "$block")" "block $bn reads the real patch path twice"
+    assert_eq 2 "$(grep -Fc "sudo -u $dr_user cat '$patch_path' | git" "$block")" "block $bn reads the real patch path twice"
     if [[ $bn == 1 ]]; then
       assert_eq $'--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old\n+new' "$(cat "$patch_path")" 'proposal 1 patch content'
     else
@@ -1258,7 +1259,7 @@ EOF
   body=$(cat "$dr_calls/import.json")
   assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the imported session runs the main agent'
   assert_eq null "$(jq -r '.messages[0].agent' <<<"$body")" 'the imported message carries no dream agent override'
-  assert_contains 'Run these in your ugagent@ shell' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the ugagent shell'
+  assert_contains "Run these in your $dr_user@ shell" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the agent shell'
   assert_contains "$dr_root/code/agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the status command with the report basename'
   assert_contains 'After the block succeeds, set that proposal to applied with the same status command.' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session tells main to set applied after an apply'
 }
