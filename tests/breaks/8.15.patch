@@ -1,11 +1,13 @@
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -64,7 +64,7 @@
+@@ -65,9 +65,10 @@
  want_harness() {
    local scope=${1% }
    [[ -n $scope ]] || scope=omp
--  [[ $harness == all || $harness == "$scope" ]]
 +  return 0
+   case $scope in
+     shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode ]] ;;
+     claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
+     *) [[ $harness == all || $harness == "$scope" ]] ;;
+   esac
  }
- 
- opencode_skill_found() {

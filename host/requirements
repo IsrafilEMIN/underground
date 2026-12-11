@@ -12,7 +12,9 @@ pi file .pi/agent/models.json: pi needs its provider model configuration
 claude file .claude/settings.json: underground places the Claude settings from agent-config
 
 opencode file .config/opencode/opencode.jsonc: underground places the OpenCode config from agent-config
-opencode file .omp/agent/WATCHDOG.md: the placed OpenCode config loads it as an instruction file
+shared file .agents/AGENTS.md: Claude, omp and OpenCode load it as an instruction file
+claude-opencode file .agents/RULES.md: Claude and OpenCode load it as an instruction file
+claude-opencode file .agents/WATCHDOG.md: Claude and OpenCode load it as an instruction file
 opencode file .agents/arkan/skills: the placed OpenCode config loads the skills in this directory
 
 agy plugin underground: underground hooks show startup notices and block destructive commands in agy

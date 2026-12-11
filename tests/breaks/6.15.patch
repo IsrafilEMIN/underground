@@ -1,13 +1,13 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -332,9 +332,6 @@
+@@ -344,8 +344,5 @@
+     for target in skills agents commands harnesses/claude; do
        [[ ! -d $omp_cfg_path/$target ]] || claude_source=1
      done
    fi
 -  if [[ $claude_source -eq 1 ]]; then
 -    ug_target_add .claude "$omp_cfg_path"
 -  fi
-   for (( n=0; n<${#paths[@]}; n++ )); do
-     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" ) &
-     pids+=($!)
+   if [[ -n $omp_cfg_path ]]; then
+     if ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then

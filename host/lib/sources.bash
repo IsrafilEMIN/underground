@@ -186,9 +186,14 @@ ug_engine_discover() {
   return 0
 }
 
+ug_canon_path() {
+  local path=$1
+  ( cd -P -- "$path" 2>/dev/null && pwd -P ) || printf '%s\n' "$path"
+}
+
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-}
-  local plugin_name tmp rc=0
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-}
+  local plugin_name tmp rc=0 inline=
   if [[ $target == .omp/agent || $target == */.omp/agent ]]; then
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-omp.XXXXXX") || return 1
     ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
@@ -220,11 +225,13 @@ ug_sync_one() {
     rm -rf -- "$tmp"
     return "$rc"
   elif [[ $target == .claude ]]; then
+    inline=
+    [[ $(ug_canon_path "$path") == "$(ug_canon_path "$omp")" ]] || inline=--claude-inline
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-claude.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
       ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude ${inline:+"$inline"} &&
       { [[ ! -f $tmp/src/CLAUDE.md ]] || cp "$tmp/src/CLAUDE.md" "$tmp/out/CLAUDE.md"; } &&
       { [[ ! -f $tmp/src/settings.json ]] || cp "$tmp/src/settings.json" "$tmp/out/settings.json"; } &&
       { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
@@ -247,18 +254,31 @@ ug_sync_one() {
   fi
 }
 
+ug_place_shared_files() {
+  local path=$1 out=$2 name rc=0
+  mkdir -p "$out" || return 1
+  for name in AGENTS.md RULES.md WATCHDOG.md; do
+    git -C "$path" cat-file -e "HEAD:$name" 2>/dev/null || continue
+    git -C "$path" show "HEAD:$name" >"$out/$name" || rc=1
+  done
+  return "$rc"
+}
+
 ug_place_home() {
-  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_agents=0 rc=0
+  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0 name
   local -a files=()
   shift 4
   ! git -C "$path" cat-file -e HEAD:home 2>/dev/null || has_home=1
-  ! git -C "$path" cat-file -e HEAD:AGENTS.md 2>/dev/null || has_agents=1
+  for name in AGENTS.md RULES.md WATCHDOG.md; do
+    git -C "$path" cat-file -e "HEAD:$name" 2>/dev/null || continue
+    files+=(".agents/$name")
+    has_shared=1
+  done
   if (( has_home )); then
     while IFS= read -r file; do
       files+=("$file")
     done < <(git -C "$path" ls-tree -r --name-only HEAD:home)
   fi
-  (( ! has_agents )) || files+=(.agents/AGENTS.md)
   for file in ${files[@]+"${files[@]}"}; do
     for target in "$@"; do
       case $file in
@@ -269,7 +289,7 @@ ug_place_home() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
   mkdir -p "$tmp/out" &&
     { (( ! has_home )) || ( cd / && git -C "$path" archive --format=tar HEAD:home ) | /usr/bin/tar -xf - -C "$tmp/out"; } &&
-    { (( ! has_agents )) || { mkdir -p "$tmp/out/.agents" && git -C "$path" show HEAD:AGENTS.md >"$tmp/out/.agents/AGENTS.md"; }; } &&
+    { (( ! has_shared )) || ug_place_shared_files "$path" "$tmp/out/.agents"; } &&
     ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" --place ) || rc=$?
   rm -rf -- "$tmp"
   return "$rc"
@@ -335,8 +355,16 @@ ug_sync_sources() {
   if [[ $claude_source -eq 1 ]]; then
     ug_target_add .claude "$omp_cfg_path"
   fi
+  if [[ -n $omp_cfg_path ]]; then
+    if ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
+      printf '%s\n' 'home files'
+    else
+      ug_err "$tool" "cannot place the home/ files and AGENTS.md, RULES.md and WATCHDOG.md of $omp_cfg_path"
+      failed=1
+    fi
+  fi
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" "$omp_cfg_path" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
@@ -347,13 +375,5 @@ ug_sync_sources() {
       failed=1
     fi
   done
-  if [[ -n $omp_cfg_path ]]; then
-    if ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
-      printf '%s\n' 'home files'
-    else
-      ug_err "$tool" "cannot place the home/ files and AGENTS.md of $omp_cfg_path"
-      failed=1
-    fi
-  fi
   return $failed
 }
