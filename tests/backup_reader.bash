@@ -262,3 +262,14 @@ t_3_10() {
   assert_eq 'newest old' "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'select v from t order by v;' | paste -sd ' ' -)" 'the archived opencode db has the row that was only in the -wal'
   assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'pragma integrity_check;')" 'the archived opencode db passes integrity_check'
 }
+
+t_3_11() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  bt_put backups/host-agents-2026-12-10/MANIFEST.txt
+  bt_put backups/developer-archives-2026-12-11/codex.tar.zst
+  bt_run
+  assert_eq 0 "$bt_rc" "the run with backups succeeds: $bt_err"
+  assert_eq './.omp/agent/ ./.omp/agent/config.yml ./backups/ ./backups/developer-archives-2026-12-11/ ./backups/developer-archives-2026-12-11/codex.tar.zst ./backups/host-agents-2026-12-10/ ./backups/host-agents-2026-12-10/MANIFEST.txt ./scratch/' \
+    "$(bt_members)" 'the archive includes backups with its archive files'
+}

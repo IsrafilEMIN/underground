@@ -1,0 +1,11 @@
+diff --git a/host/backup-paths b/host/backup-paths
+--- a/host/backup-paths
++++ b/host/backup-paths
+@@ -13,7 +13,6 @@
+ include .claude.json
+ include personal-agent
+ include agent-memory
+-include backups
+ include .local/share/opencode/tool-output
+ include .local/state/opencode/prompt-history.jsonl
+ include .local/state/opencode/prompt-media
