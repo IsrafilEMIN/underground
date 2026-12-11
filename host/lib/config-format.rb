@@ -21,7 +21,6 @@ VALID_COMPAT = %w[
 
 HARNESSES = %w[omp pi opencode claude].freeze
 BROWSE_COMMAND = ['/Library/Underground/code/bin/browse', 'mcp'].freeze
-AGENTS_INSTRUCTION = '~/.agents/AGENTS.md'.freeze
 ENGINE_KEY = 'STRATA_API_KEY'.freeze
 ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
 DEFAULT_MAX_TOKENS = 32_768
@@ -259,13 +258,11 @@ def install_omp_harness(root)
 end
 
 def write_claude_md(root)
-  sections = []
-  %w[AGENTS.md RULES.md WATCHDOG.md].each do |name|
-    path = File.join(root, name)
-    next unless File.file?(path)
-    sections << "## #{name}\n\n#{File.read(path).strip}\n"
-  end
-  File.write(File.join(root, 'CLAUDE.md'), sections.join("\n")) unless sections.empty?
+  path = File.join(root, 'CLAUDE.md')
+  File.delete(path) if File.file?(path)
+  names = %w[AGENTS.md RULES.md WATCHDOG.md].select { |name| File.file?(File.join(root, name)) }
+  lines = names.map { |name| "@~/.agents/#{name}" }
+  File.write(path, "#{lines.join("\n")}\n") unless lines.empty?
 end
 
 def install_claude_harness(root)
@@ -320,16 +317,12 @@ def opencode_models(provider, gateway, token)
   out
 end
 
-# Underground installs browse and places the shared AGENTS.md at ~/.agents/AGENTS.md, so every OpenCode config points at both.
 def add_opencode_defaults(out)
   mcp = out['mcp'].is_a?(Hash) ? out['mcp'] : {}
   servers = mcp['servers'].is_a?(Hash) ? mcp['servers'] : {}
   servers['browse'] = { 'type' => 'local', 'command' => BROWSE_COMMAND.dup }
   mcp['servers'] = servers
   out['mcp'] = mcp
-  instructions = out['instructions'].is_a?(Array) ? out['instructions'] : []
-  instructions << AGENTS_INSTRUCTION unless instructions.include?(AGENTS_INSTRUCTION)
-  out['instructions'] = instructions
   out
 end
 
@@ -433,7 +426,10 @@ models = File.file?(models_path) ? load_yaml(models_path) : nil
 tokens = models ? resolve_engine_models(models, discovered) : {}
 models = resolve_engine_refs(models, tokens) if models
 
-install_omp_harness(root) if harness == 'omp'
+if harness == 'omp'
+  install_omp_harness(root)
+  File.delete(File.join(root, 'AGENTS.md')) if File.file?(File.join(root, 'AGENTS.md'))
+end
 resolve_engine_file(config_path, tokens) if %w[omp pi].include?(harness)
 
 if harness == 'opencode'
@@ -458,9 +454,9 @@ elsif models
 end
 
 if harness == 'claude'
-  write_claude_md(root)
   FileUtils.rm_rf(File.join(root, 'rules'))
   install_claude_harness(root)
+  write_claude_md(root)
   FileUtils.rm_rf(File.join(root, 'harnesses'))
 end
 

@@ -355,6 +355,9 @@ YAML
     'the omp target prefers harnesses/omp/config.yml'
   assert_eq no "$([[ -e $om/harnesses ]] && echo yes || echo no)" \
     'the omp target does not install the repository harness layout'
+  assert_eq no "$([[ -e $om/AGENTS.md ]] && echo yes || echo no)" \
+    'the omp target leaves AGENTS.md to the shared .agents copy'
+  assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md")" 'the shared AGENTS.md is placed at .agents'
   assert_eq strata/qwen3.8-flash-next-iq3_s "$(jq -r '.model' "$oc/opencode.jsonc")" \
     'the auto-added opencode target names the default model'
   assert_eq '{file:/Library/Underground/engine-key}' \
@@ -462,8 +465,8 @@ JSON
     "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" 'opencode runs the pinned browse binary'
   assert_eq 'https://example.com/mcp' "$(jq -r '.mcp.servers.existing.url' "$oc")" \
     'opencode keeps the MCP servers the template already has'
-  assert_eq 'CONTRIBUTING.md ~/.agents/AGENTS.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
-    'opencode loads the shared AGENTS.md after the template instructions'
+  assert_eq 'CONTRIBUTING.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
+    'opencode keeps the template instructions'
 }
 
 t_6_13() {
@@ -482,8 +485,8 @@ JSON
   assert_eq dark-poimandres "$(jq -r '.theme' "$oc")" 'the template-only config keeps the template theme'
   assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.model' "$oc")" 'the template-only config keeps the template model'
   assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config gets the browse MCP server'
-  assert_eq '~/.agents/AGENTS.md' "$(jq -r '.instructions[0]' "$oc")" \
-    'the template-only config loads the shared AGENTS.md'
+  assert_eq null "$(jq -r '.instructions' "$oc")" \
+    'the template-only config adds no instructions'
 }
 
 t_6_14() {
@@ -499,20 +502,21 @@ t_6_14() {
   printf -- '---\nname: reviewer\ndescription: review\n---\n# Reviewer\n' >"$cfg/agents/reviewer.md"
   printf '/review: review the change\n' >"$cfg/commands/review.md"
   printf '{"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$cfg/harnesses/claude/settings.json"
+  printf 'custom claude file\n' >"$cfg/harnesses/claude/CLAUDE.md"
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the claude fixture'
   printf '~/repos/agent-config .claude\n' >"$US_SOURCES"
   us_run
   assert_eq 0 "$us_rc" "ug-sync formats the claude target ($us_err)"
   out=$US_AGENT/.claude
-  assert_eq $'## AGENTS.md\n\n# shared rules\n- run tests\n\n## RULES.md\n\nreply in lowercase\n\n## WATCHDOG.md\n\n# Watchdog notes\nwatch comments' \
-    "$(cat "$out/CLAUDE.md")" 'CLAUDE.md folds AGENTS.md, RULES.md and WATCHDOG.md under their headings'
+  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' \
+    "$(cat "$out/CLAUDE.md")" 'CLAUDE.md imports the shared rule files'
   assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$out/settings.json")" \
     'the claude harness ships settings.json'
   assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are synced to claude'
   assert_eq yes "$([[ -f $out/agents/reviewer.md ]] && echo yes || echo no)" 'agents are synced to claude'
   assert_eq yes "$([[ -f $out/commands/review.md ]] && echo yes || echo no)" 'commands are synced to claude'
-  assert_eq no "$([[ -e $out/rules ]] && echo yes || echo no)" 'rules/ is folded into CLAUDE.md instead of copied'
+  assert_eq no "$([[ -e $out/rules ]] && echo yes || echo no)" 'rules/ is not copied to claude'
   assert_eq no "$([[ -e $out/harnesses ]] && echo yes || echo no)" 'the repository harness layout is not synced to claude'
   assert_eq no "$([[ -e $out/models.yml || -e $out/models.json ]] && echo yes || echo no)" \
     'claude gets no model catalog'
@@ -531,8 +535,8 @@ t_6_15() {
   assert_eq 0 "$us_rc" "ug-sync auto-derives the claude target ($us_err)"
   claude=$US_AGENT/.claude
   assert_eq yes "$([[ -f $claude/CLAUDE.md ]] && echo yes || echo no)" 'the .omp/agent source also fills .claude'
-  assert_contains 'run tests' "$(cat "$claude/CLAUDE.md")" 'the auto-derived .claude target folds AGENTS.md'
-  [[ $(cat "$claude/CLAUDE.md") != *'## WATCHDOG.md'* ]] || fail 'a missing WATCHDOG.md must not get a heading'
+  assert_eq $'@~/.agents/AGENTS.md' "$(cat "$claude/CLAUDE.md")" \
+    'the auto-derived .claude target imports only the shared rule files that exist'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
   assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
     'the omp config is unpacked once each for .omp/agent, the agy plugin, the auto-derived .claude and the home files'
@@ -705,4 +709,35 @@ t_6_19() {
   assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the failure log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
     'the failed attempt never puts the engine key on the command line'
+}
+
+t_6_20() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config
+  mkdir -p "$cfg" || fail 'cannot make the partial agent-config fixture'
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the partial agent-config fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync renders a partial rule set ($us_err)"
+  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/WATCHDOG.md' "$(cat "$US_AGENT/.claude/CLAUDE.md")" \
+    'CLAUDE.md imports only the root rule files that exist'
+  assert_eq no "$([[ -e $US_AGENT/.agents/RULES.md ]] && echo yes || echo no)" \
+    'a missing RULES.md is not placed at .agents'
+
+  rm -f "$cfg/AGENTS.md" "$cfg/WATCHDOG.md"
+  mkdir -p "$cfg/harnesses/claude"
+  printf 'custom claude file\n' >"$cfg/harnesses/claude/CLAUDE.md"
+  printf '{"permissions":{"allow":[]}}\n' >"$cfg/harnesses/claude/settings.json"
+  us_git -C "$cfg" add -A && us_git -C "$cfg" commit -q -m custom ||
+    fail 'cannot commit the harness-only claude fixture'
+  rm -rf "$US_AGENT" && mkdir -p "$US_AGENT"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync renders a harness-only claude target ($us_err)"
+  assert_eq yes "$([[ -e $US_AGENT/.claude/settings.json ]] && echo yes || echo no)" \
+    'the harness-only claude target still ships settings.json'
+  assert_eq no "$([[ -e $US_AGENT/.claude/CLAUDE.md ]] && echo yes || echo no)" \
+    'a copied harness CLAUDE.md does not survive without root rule files'
 }
