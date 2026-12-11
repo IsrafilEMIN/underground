@@ -1,0 +1,11 @@
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -260,7 +260,7 @@
+ def write_claude_md(root)
+   path = File.join(root, 'CLAUDE.md')
+   File.delete(path) if File.file?(path)
+-  names = %w[AGENTS.md RULES.md WATCHDOG.md].select { |name| File.file?(File.join(root, name)) }
++  names = %w[AGENTS.md RULES.md WATCHDOG.md]
+   lines = names.map { |name| "@~/.agents/#{name}" }
+   File.write(path, "#{lines.join("\n")}\n") unless lines.empty?
+ end
