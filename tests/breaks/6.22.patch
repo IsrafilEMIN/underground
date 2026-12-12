@@ -1,0 +1,11 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -269,7 +269,7 @@
+   local -a files=() shared=()
+   shift 4
+   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
+-  if ! git -C "$path" ls-tree -r -z --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
++  if ! git -C "$path" ls-tree -r --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
+     ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
+     rm -rf -- "$tmp"
+     return 1

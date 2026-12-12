@@ -265,27 +265,28 @@ ug_place_shared_files() {
 }
 
 ug_place_home() {
-  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0 listing
+  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0
   local -a files=() shared=()
   shift 4
-  if ! listing=$(git -C "$path" ls-tree -r --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md 2>/dev/null); then
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
+  if ! git -C "$path" ls-tree -r -z --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
     ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
+    rm -rf -- "$tmp"
     return 1
   fi
-  while IFS= read -r file; do
+  while IFS= read -r -d '' file; do
     case $file in
       home/*) files+=("${file#home/}"); has_home=1 ;;
       AGENTS.md|RULES.md|WATCHDOG.md) files+=(".agents/$file"); shared+=("$file"); has_shared=1 ;;
     esac
-  done <<<"$listing"
+  done <"$tmp/list"
   for file in ${files[@]+"${files[@]}"}; do
     for target in "$@"; do
       case $file in
-        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; return 1 ;;
+        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; rm -rf -- "$tmp"; return 1 ;;
       esac
     done
   done
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
   mkdir -p "$tmp/out" &&
     { (( ! has_home )) || ( cd / && git -C "$path" archive --format=tar HEAD:home ) | /usr/bin/tar -xf - -C "$tmp/out"; } &&
     { (( ! has_shared )) || ug_place_shared_files "$path" "$tmp/out/.agents" "${shared[@]}"; } &&

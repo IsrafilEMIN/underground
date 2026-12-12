@@ -840,3 +840,18 @@ EOF
     assert_eq called "$(cat "$marker" 2>/dev/null)" 'an empty source tells the unpack helper to clear its old files'
   ) || exit $?
 }
+
+t_6_22() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config
+  mkdir -p "$cfg/home" || fail 'cannot make the non-ascii home fixture'
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf 'memory:\n  backend: omp\n' >"$cfg/config.yml"
+  printf 'cafe\n' >"$cfg/home/café.md"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the non-ascii home fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync places a home file with a non-ascii name ($us_err)"
+  assert_eq 'cafe' "$(cat "$US_AGENT/café.md" 2>/dev/null)" 'a C-quoted home path is listed and placed'
+}
