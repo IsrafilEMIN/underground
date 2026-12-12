@@ -271,6 +271,7 @@ dream_oc_start() {
   for ((i = 0; i < 50; i++)); do
     dream_oc_server=$(sed -n 's/^server listening on //p' "$dreams/.oc-server.$$.out" 2>/dev/null | head -n 1)
     [[ -n $dream_oc_server ]] && break
+    kill -0 "$dream_oc_pid" 2>/dev/null || break
     sleep 0.1
   done
   if [[ -z ${dream_oc_server:-} ]]; then
