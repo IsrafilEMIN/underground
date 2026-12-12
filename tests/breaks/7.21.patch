@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -309,7 +309,7 @@
+     puts display(keys[index][1])
+     exit
+   end
+-  child = keys.bsearch_index { |(candidate, _)| candidate >= key + "/" }
++  child = index
+   if child && keys[child][0].start_with?(key + "/")
+     puts display(keys[child][1])
+     exit

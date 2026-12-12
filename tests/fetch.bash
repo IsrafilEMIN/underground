@@ -330,3 +330,243 @@ t_7_13() {
   assert_eq "$fx_new" "$(fx_head)" 'the same checkout on the default branch moves'
   assert_eq "$fx_new" "$(fx_git -C "$fx_clone" rev-parse refs/heads/main)" 'the default branch moves with it'
 }
+
+t_7_14() {
+  local local_head notices
+  fetch_fixture
+  fx_git -C "$fx_clone" checkout -q -B main "$fx_old" || fail 'cannot put main at the first commit'
+  printf 'diverged\n' >"$fx_clone/local" || fail 'cannot write the diverged file'
+  fx_git -C "$fx_clone" add local || fail 'cannot stage the diverged commit'
+  fx_git -C "$fx_clone" commit -q -m local || fail 'cannot make the diverged commit'
+  local_head=$(fx_head)
+  fx_start
+  assert_eq "$local_head" "$(fx_head)" 'a main checkout with a commit that origin/main does not hold stays'
+  assert_eq diverged "$(cat "$fx_clone/local")" 'the file of the local commit stays'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo has commits that origin/main does not hold, so it did not move to origin/main" "$notices" \
+    'the next start says the checkout has commits that origin does not hold'
+
+  fx_git -C "$fx_clone" reset -q --hard "$fx_new" || fail 'cannot put main at origin/main'
+  printf 'ahead\n' >"$fx_clone/local" || fail 'cannot write the ahead file'
+  fx_git -C "$fx_clone" add local || fail 'cannot stage the ahead commit'
+  fx_git -C "$fx_clone" commit -q -m ahead || fail 'cannot make the ahead commit'
+  local_head=$(fx_head)
+  fx_start
+  assert_eq "$local_head" "$(fx_head)" 'a main checkout ahead of origin/main stays'
+  assert_eq ahead "$(cat "$fx_clone/local")" 'the file of the ahead commit stays'
+}
+
+t_7_15() {
+  local notices
+  fetch_fixture
+  mkdir -p "$UG_TMPDIR/seed/cache" || fail 'cannot make the cache dir in the seed'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/cache/hit" || fail 'cannot write the tracked cache file'
+  fx_git -C "$UG_TMPDIR/seed" add cache/hit || fail 'cannot stage the tracked cache file'
+  fx_new=$(fx_commit 'add the tracked cache file')
+  printf 'cache/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the cache dir'
+  mkdir -p "$fx_clone/cache" || fail 'cannot make the cache dir'
+  printf 'ignored\n' >"$fx_clone/cache/hit" || fail 'cannot write the ignored file'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with an ignored file that origin/main would overwrite stays'
+  assert_eq ignored "$(cat "$fx_clone/cache/hit")" 'the ignored file keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo has an untracked file that origin/main would overwrite, so it did not move to origin/main: cache/hit" "$notices" \
+    'the next start says the ignored file is in the way'
+}
+
+t_7_16() {
+  local notices
+  fetch_fixture
+  mkdir -p "$UG_TMPDIR/seed/nested" || fail 'cannot make the nested dir in the seed'
+  printf 'inside\n' >"$UG_TMPDIR/seed/nested/inner" || fail 'cannot write the nested file'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/leaf" || fail 'cannot write the leaf file'
+  fx_git -C "$UG_TMPDIR/seed" add nested/inner leaf || fail 'cannot stage the file and folder'
+  fx_new=$(fx_commit 'add a folder and a file')
+  printf 'mine\n' >"$fx_clone/nested" || fail 'cannot write the untracked file'
+  mkdir -p "$fx_clone/leaf" || fail 'cannot make the untracked dir'
+  printf 'mine\n' >"$fx_clone/leaf/inner" || fail 'cannot write the untracked nested file'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a file and folder collision stays'
+  [[ -f $fx_clone/nested ]] || fail 'the untracked file was replaced'
+  assert_eq mine "$(cat "$fx_clone/nested")" 'the untracked file keeps its content'
+  assert_eq mine "$(cat "$fx_clone/leaf/inner")" 'the untracked file in the folder keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
+    'the next start says an untracked file is in the way'
+}
+
+t_7_17() {
+  local notices
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/README.MD" || fail 'cannot write the uppercase file'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/nested" || fail 'cannot write the lowercase file'
+  fx_git -C "$UG_TMPDIR/seed" add README.MD nested || fail 'cannot stage the case aliases'
+  fx_new=$(fx_commit 'add case aliases')
+  printf 'mine\n' >"$fx_clone/Readme.md" || fail 'cannot write the case alias'
+  mkdir -p "$fx_clone/Nested" || fail 'cannot make the case-aliased folder'
+  printf 'mine\n' >"$fx_clone/Nested/inner" || fail 'cannot write inside the case-aliased folder'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with case-alias collisions stays'
+  assert_eq mine "$(cat "$fx_clone/Readme.md")" 'the case alias keeps its content'
+  assert_eq mine "$(cat "$fx_clone/Nested/inner")" 'the case-aliased folder keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
+    'the next start says a case alias is in the way'
+}
+
+t_7_18() {
+  local nfc nfd notices
+  nfc=$(printf 'caf\303\251.txt')
+  nfd=$(printf 'cafe\314\201.txt')
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/$nfc" || fail 'cannot write the precomposed name'
+  fx_git -C "$UG_TMPDIR/seed" add "$nfc" || fail 'cannot stage the precomposed name'
+  fx_new=$(fx_commit 'add the precomposed name')
+  printf 'mine\n' >"$fx_clone/$nfd" || fail 'cannot write the decomposed name'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a Unicode-equivalent collision stays'
+  assert_eq mine "$(cat "$fx_clone/$nfd")" 'the decomposed name keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
+    'the next start says a Unicode-equivalent file is in the way'
+}
+
+t_7_19() {
+  local notices
+  fetch_fixture
+  printf 'upstream\n' >"$UG_TMPDIR/seed/up" || fail 'cannot write the upstream file'
+  fx_git -C "$UG_TMPDIR/seed" add up || fail 'cannot stage the upstream file'
+  fx_new=$(fx_commit 'add the upstream file')
+  fx_git -C "$fx_clone" symbolic-ref HEAD refs/heads/main || fail 'cannot point HEAD at main'
+  fx_git -C "$fx_clone" update-ref -d refs/heads/main || fail 'cannot make main unborn'
+  fx_git -C "$fx_clone" read-tree --empty || fail 'cannot clear the index'
+  printf 'mine\n' >"$fx_clone/up" || fail 'cannot write the untracked file'
+  fx_start
+  assert_eq '' "$(fx_git -C "$fx_clone" rev-parse --verify --quiet HEAD)" 'an unborn checkout stays unborn'
+  assert_eq mine "$(cat "$fx_clone/up")" 'the untracked file stays'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo has an untracked file that origin/main would overwrite, so it did not move to origin/main: up" "$notices" \
+    'the next start says the untracked file blocks the unborn checkout'
+}
+
+t_7_20() {
+  local notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf '#!/bin/bash\nfor arg in "$@"; do\n  [[ $arg == diff ]] && exit 1\ndone\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout whose changed paths cannot be read stays'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo could not check its untracked files, so it did not move to origin/main" "$notices" \
+    'the next start says the untracked check failed'
+}
+
+t_7_21() {
+  local notices
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/build" || fail 'cannot write the build file'
+  fx_git -C "$UG_TMPDIR/seed" add build || fail 'cannot stage the build file'
+  fx_new=$(fx_commit 'add the build file')
+  printf 'log\n' >"$fx_clone/build.log" || fail 'cannot write the log file'
+  printf 'build/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the build folder'
+  mkdir -p "$fx_clone/build" || fail 'cannot make the build folder'
+  printf 'artifact\n' >"$fx_clone/build/artifact" || fail 'cannot write the ignored artifact'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a sorted neighbor does not hide a folder collision'
+  assert_eq log "$(cat "$fx_clone/build.log")" 'the log file keeps its content'
+  assert_eq artifact "$(cat "$fx_clone/build/artifact")" 'the ignored artifact keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: build/artifact' "$notices" \
+    'the next start names the ignored artifact in the way'
+}
+
+t_7_22() {
+  local name notices
+  name=$(printf 'bad\nname')
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/$name" || fail 'cannot write the newline name'
+  fx_git -C "$UG_TMPDIR/seed" add "$name" || fail 'cannot stage the newline name'
+  fx_new=$(fx_commit 'add the newline name')
+  printf 'mine\n' >"$fx_clone/$name" || fail 'cannot write the colliding newline name'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a newline-name collision stays'
+  assert_eq mine "$(cat "$fx_clone/$name")" 'the newline name keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains ': bad\nname' "$notices" 'the next start escapes the newline in the path'
+}
+
+t_7_23() {
+  local mid
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/Readme" || fail 'cannot write the old name'
+  fx_git -C "$UG_TMPDIR/seed" add Readme || fail 'cannot stage the old name'
+  mid=$(fx_commit 'add the old name')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the old name'
+  fx_git -C "$fx_clone" checkout -q --detach "$mid" || fail 'cannot detach at the old name'
+  printf 'cache/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the cache folder'
+  mkdir -p "$fx_clone/cache" || fail 'cannot make the cache folder'
+  printf 'keep\n' >"$fx_clone/cache/keep" || fail 'cannot write the ignored file'
+  printf 'notes\n' >"$fx_clone/notes.log" || fail 'cannot write the untracked file'
+  fx_git -C "$UG_TMPDIR/seed" mv Readme README || fail 'cannot rename the tracked file'
+  fx_new=$(fx_commit 'rename the tracked file')
+  fx_start
+  assert_eq "$fx_new" "$(fx_head)" 'a tracked rename with unrelated untracked files moves'
+  assert_eq tracked "$(cat "$fx_clone/README")" 'the renamed file holds its content'
+  assert_eq notes "$(cat "$fx_clone/notes.log")" 'the untracked file keeps its content'
+  assert_eq keep "$(cat "$fx_clone/cache/keep")" 'the ignored file keeps its content'
+  assert_eq '' "$(fx_git -C "$fx_clone" status --porcelain --untracked-files=no)" 'the index and tracked files match the new HEAD'
+}
+
+t_7_24() {
+  local notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/late" || fail 'cannot write the late file'
+  fx_git -C "$UG_TMPDIR/seed" add late || fail 'cannot stage the late file'
+  fx_new=$(fx_commit 'add the late file')
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "* ]]; then\n  %q "$@"\n  printf "mine\\n" >late\n  exit\nfi\nexec %q "$@"\n' "$real_git" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a new untracked file stays'
+  assert_eq mine "$(cat "$fx_clone/late")" 'the new untracked file keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
+    'the next start says the checkout changed during the check'
+}
+
+t_7_25() {
+  local mid notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/tracked" || fail 'cannot write the tracked file'
+  fx_git -C "$UG_TMPDIR/seed" add tracked || fail 'cannot stage the tracked file'
+  mid=$(fx_commit 'add the tracked file')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the tracked file'
+  fx_git -C "$fx_clone" checkout -q --detach "$mid" || fail 'cannot detach at the tracked file'
+  printf 'other\n' >"$UG_TMPDIR/seed/other" || fail 'cannot write the other file'
+  fx_git -C "$UG_TMPDIR/seed" add other || fail 'cannot stage the other file'
+  fx_new=$(fx_commit 'add the other file')
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "* ]]; then\n  %q "$@"\n  printf "late\\n" >tracked\n  exit\nfi\nexec %q "$@"\n' "$real_git" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$mid" "$(fx_head)" 'a checkout with a tracked edit during the check stays'
+  assert_eq late "$(cat "$fx_clone/tracked")" 'the tracked edit keeps its content'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
+    'the next start says the tracked edit changed during the check'
+}
