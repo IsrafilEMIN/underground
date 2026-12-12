@@ -256,23 +256,138 @@ sweep_repo() {
   [[ -s .git/ug-clean.summary ]] || rm -f .git/ug-clean.summary
 }
 
+untracked_collision() {
+  local base=$1 tip=$2 paths=.git/ug-reset.paths untracked=.git/ug-reset.untracked found
+  if [[ -n $tip ]]; then
+    if ! git diff --no-renames --name-only -z "$tip" "$base" >"$paths"; then
+      rm -f "$paths" "$untracked"
+      return 2
+    fi
+  elif ! git ls-tree -r --name-only -z "$base" >"$paths"; then
+    rm -f "$paths" "$untracked"
+    return 2
+  fi
+  if [[ ! -s $paths ]]; then
+    rm -f "$paths" "$untracked"
+    return 3
+  fi
+  if ! git ls-files -o -z >"$untracked"; then
+    rm -f "$paths" "$untracked"
+    return 2
+  fi
+  if [[ ! -s $untracked ]]; then
+    rm -f "$paths"
+    return 1
+  fi
+  found=$(/usr/bin/ruby - "$paths" "$untracked" <<'RUBY'
+targets = File.binread(ARGV[0]).split("\0")
+untracked = File.binread(ARGV[1]).split("\0").map { |path| path.sub(%r{/+\z}, "") }.reject(&:empty?)
+
+def fold(path)
+  text = path.dup.force_encoding(Encoding::UTF_8)
+  return text.unicode_normalize(:nfd).downcase(:fold).unicode_normalize(:nfd) if text.valid_encoding?
+  path.downcase
+end
+
+def display(path)
+  path.gsub(/[\x00-\x1f\x7f\\]/) do |char|
+    case char
+    when "\n" then "\\n"
+    when "\t" then "\\t"
+    when "\r" then "\\r"
+    when "\\" then "\\\\"
+    else format("\\x%02X", char.ord)
+    end
+  end
+end
+
+keys = untracked.map { |path| [fold(path), path] }.sort_by(&:first)
+targets.each do |path|
+  key = fold(path)
+  index = keys.bsearch_index { |(candidate, _)| candidate >= key }
+  if index && keys[index][0] == key
+    puts display(keys[index][1])
+    exit
+  end
+  child = keys.bsearch_index { |(candidate, _)| candidate >= key + "/" }
+  if child && keys[child][0].start_with?(key + "/")
+    puts display(keys[child][1])
+    exit
+  end
+  parts = key.split("/")
+  (1...parts.length).each do |count|
+    prefix = parts[0, count].join("/")
+    at = keys.bsearch_index { |(candidate, _)| candidate >= prefix }
+    if at && keys[at][0] == prefix
+      puts display(keys[at][1])
+      exit
+    end
+  end
+end
+RUBY
+  ) || {
+    rm -f "$paths" "$untracked"
+    return 2
+  }
+  rm -f "$paths"
+  [[ -n $found ]] || return 1
+  rm -f "$untracked"
+  printf '%s' "$found"
+}
+
 sync_repo() {
   local clone=$1 repo=$2
   cd "$clone" || return 0
   printf '%s %s\n' "$$" "$(date +%s)" >.git/ug-fetch.pid
-  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo)"'
+  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision)"'
     git fetch --quiet --no-tags --prune origin || exit 1
     base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || exit 1
-    # The owner works in the main checkout too, so it moves only when it is detached or on the default branch with no changes.
+    base_tip=$(git rev-parse --verify --quiet "$base") || exit 1
+    # The owner works in the main checkout too, so it moves only when that loses no commits and overwrites no untracked files.
     branch=$(git symbolic-ref --quiet --short HEAD) || branch=
     changes=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no) || exit 1
+    tip=$(git rev-parse --verify --quiet HEAD) || tip=
     if [[ -n $branch && $branch != "${base#origin/}" ]]; then
       printf "the main checkout of %s is on the branch %s, so it did not move to %s\n" "$1" "$branch" "$base" >.git/ug-reset.summary
     elif [[ -n $changes ]]; then
       printf "the main checkout of %s has uncommitted changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
+    elif [[ -n $tip ]] && ! git merge-base --is-ancestor "$tip" "$base_tip"; then
+      printf "the main checkout of %s has commits that %s does not hold, so it did not move to %s\n" "$1" "$base" "$base" >.git/ug-reset.summary
     else
-      rm -f .git/ug-reset.summary
-      git reset -q --hard "$base" || exit 1
+      in_the_way=$(untracked_collision "$base_tip" "$tip")
+      check=$?
+      if ((check == 0)); then
+        printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
+      elif ((check != 1 && check != 3)); then
+        printf "the main checkout of %s could not check its untracked files, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
+      else
+        blocked=
+        if [[ -e .git/index.lock ]]; then
+          blocked=locked
+        elif ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
+          blocked=status
+        else
+          now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+          now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+          now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+          if [[ $now != "$changes" || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$base_tip" ]]; then
+            blocked=changed
+          elif ((check == 1)); then
+            if ! git ls-files -o -z >.git/ug-reset.untracked.now; then
+              blocked=status
+            elif ! cmp -s .git/ug-reset.untracked .git/ug-reset.untracked.now; then
+              blocked=changed
+            fi
+          fi
+        fi
+        rm -f .git/ug-reset.untracked .git/ug-reset.untracked.now
+        case $blocked in
+          locked) printf "the main checkout of %s is locked by another git command, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+          status) printf "the main checkout of %s could not check its changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+          changed) printf "the main checkout of %s changed while it was checked, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
+        esac
+      fi
     fi
     sweep_repo "$1" "$base"
     exit 0
@@ -431,5 +546,5 @@ origin=$(git -C "$clone" config --get remote.origin.url) || origin=
 git -C "$clone" config remote.origin.followRemoteHEAD always
 sync_report "$clone"
 clean_report "$clone"
-GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
+GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
 start_harness "$@"
