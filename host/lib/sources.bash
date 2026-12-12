@@ -256,40 +256,40 @@ ug_sync_one() {
 
 ug_place_shared_files() {
   local path=$1 out=$2 name rc=0
+  shift 2
   mkdir -p "$out" || return 1
-  for name in AGENTS.md RULES.md WATCHDOG.md; do
-    git -C "$path" cat-file -e "HEAD:$name" 2>/dev/null || continue
+  for name in "$@"; do
     git -C "$path" show "HEAD:$name" >"$out/$name" || rc=1
   done
   return "$rc"
 }
 
 ug_place_home() {
-  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0 name
-  local -a files=()
+  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0
+  local -a files=() shared=()
   shift 4
-  ! git -C "$path" cat-file -e HEAD:home 2>/dev/null || has_home=1
-  for name in AGENTS.md RULES.md WATCHDOG.md; do
-    git -C "$path" cat-file -e "HEAD:$name" 2>/dev/null || continue
-    files+=(".agents/$name")
-    has_shared=1
-  done
-  if (( has_home )); then
-    while IFS= read -r file; do
-      files+=("$file")
-    done < <(git -C "$path" ls-tree -r --name-only HEAD:home)
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
+  if ! git -C "$path" ls-tree -r -z --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
+    ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
+    rm -rf -- "$tmp"
+    return 1
   fi
+  while IFS= read -r -d '' file; do
+    case $file in
+      home/*) files+=("${file#home/}"); has_home=1 ;;
+      AGENTS.md|RULES.md|WATCHDOG.md) files+=(".agents/$file"); shared+=("$file"); has_shared=1 ;;
+    esac
+  done <"$tmp/list"
   for file in ${files[@]+"${files[@]}"}; do
     for target in "$@"; do
       case $file in
-        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; return 1 ;;
+        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; rm -rf -- "$tmp"; return 1 ;;
       esac
     done
   done
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
   mkdir -p "$tmp/out" &&
     { (( ! has_home )) || ( cd / && git -C "$path" archive --format=tar HEAD:home ) | /usr/bin/tar -xf - -C "$tmp/out"; } &&
-    { (( ! has_shared )) || ug_place_shared_files "$path" "$tmp/out/.agents"; } &&
+    { (( ! has_shared )) || ug_place_shared_files "$path" "$tmp/out/.agents" "${shared[@]}"; } &&
     ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" --place ) || rc=$?
   rm -rf -- "$tmp"
   return "$rc"
