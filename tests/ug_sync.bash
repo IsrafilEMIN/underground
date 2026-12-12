@@ -452,7 +452,7 @@ providers:
 default: strata/qwen3.8-flash-next-iq3_s
 YAML
   cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"existing":{"type":"remote","url":"https://example.com/mcp"}}},"instructions":["CONTRIBUTING.md"]}
+{"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"existing":{"type":"remote","url":"https://example.com/mcp"},"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}},"instructions":["CONTRIBUTING.md"]}
 JSON
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the opencode defaults fixture'
@@ -461,12 +461,14 @@ JSON
   assert_eq 0 "$us_rc" "ug-sync renders the opencode defaults ($us_err)"
   oc=$US_AGENT/.config/opencode/opencode.jsonc
   assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'opencode configures browse as a local MCP server'
-  assert_eq '/Library/Underground/code/bin/browse mcp' \
+  assert_eq "$US_ROOT/code/bin/browse mcp" \
     "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" 'opencode runs the pinned browse binary'
   assert_eq 'https://example.com/mcp' "$(jq -r '.mcp.servers.existing.url' "$oc")" \
     'opencode keeps the MCP servers the template already has'
   assert_eq 'CONTRIBUTING.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
     'opencode keeps the template instructions'
+  assert_eq no "$(grep -q '@UG_ROOT@' "$oc" && echo yes || echo no)" \
+    'the opencode template root placeholder resolves'
 }
 
 t_6_13() {
@@ -474,7 +476,7 @@ t_6_13() {
   local cfg=$US_HOME/repos/agent-config oc
   mkdir -p "$cfg/harnesses/opencode"
   cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash"}
+{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash","mcp":{"servers":{"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}}}
 JSON
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the template-only fixture'
@@ -484,7 +486,10 @@ JSON
   oc=$US_AGENT/.config/opencode/opencode.jsonc
   assert_eq dark-poimandres "$(jq -r '.theme' "$oc")" 'the template-only config keeps the template theme'
   assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.model' "$oc")" 'the template-only config keeps the template model'
-  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config gets the browse MCP server'
+  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config keeps its browse MCP server'
+  assert_eq "$US_ROOT/code/bin/browse mcp" \
+    "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" \
+    'the template-only config expands the browse command'
   assert_eq null "$(jq -r '.instructions' "$oc")" \
     'the template-only config adds no instructions'
 }
