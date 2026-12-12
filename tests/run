@@ -101,7 +101,7 @@ run_one() {
     trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do rm -rf "$d"; done' EXIT
     "t_${id//./_}"
   ) || rc=$?
-  printf '%s\n' "$out" >"$run_dir/out/$id"
+  printf '%s\n' "$out" >"$run_dir/out/$id" || rc=2
   printf '%s\n' "$rc" >"$run_dir/rc/$id"
   rm -rf "$dir"
 }
