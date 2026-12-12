@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -184,7 +184,6 @@ sweep_worktree() {
+   if ! ignored=$(git -C "$wt" ls-files -o -i --exclude-standard --directory); then
+-    problems+=("cannot list the ignored files in the worktree $wt")
+-    return 0
++    :
+   fi
+   if [[ -n $ignored ]]; then
+     problems+=("kept the worktree $wt, which holds ignored files")
+     return 0

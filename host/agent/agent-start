@@ -177,10 +177,18 @@ sweep_files_safe() {
 }
 
 sweep_worktree() {
-  local wt=$1 head=$2 branch=$3 gitdir
+  local wt=$1 head=$2 branch=$3 gitdir ignored
   [[ -z $branch || ( $branch != "$default" && $sweep_open_branches != *$'\n'"$branch"$'\n'* ) ]] || return 0
   gitdir=$(git -C "$wt" rev-parse --absolute-git-dir) || return 0
   sweep_idle "$head" "$gitdir/HEAD" "$gitdir/index" "$gitdir/logs/HEAD" ${branch:+".git/logs/refs/heads/$branch"} || return 0
+  if ! ignored=$(git -C "$wt" ls-files -o -i --exclude-standard --directory); then
+    problems+=("cannot list the ignored files in the worktree $wt")
+    return 0
+  fi
+  if [[ -n $ignored ]]; then
+    problems+=("kept the worktree $wt, which holds ignored files")
+    return 0
+  fi
   if ! sweep_commits_safe "$head" "$base" || ! sweep_files_safe "$wt" "$base"; then
     kept+=("$wt")
     return 0

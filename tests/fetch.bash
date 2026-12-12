@@ -230,6 +230,39 @@ t_7_7() {
   assert_eq yes "$([[ -f $UG_TMPDIR/near/g ]] && echo yes || echo no)" 'a worktree with an untracked file that differs from origin/main stays'
 }
 
+t_7_28() {
+  local notices real_git base
+  fetch_fixture
+  printf 'cache/\n' >"$UG_TMPDIR/seed/.gitignore" || fail 'cannot write the ignore file'
+  fx_git -C "$UG_TMPDIR/seed" add .gitignore || fail 'cannot stage the ignore file'
+  base=$(fx_commit 'add the ignore file')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the ignore commit'
+  fx_worktree ignored "$base"
+  mkdir -p "$UG_TMPDIR/ignored/cache" || fail 'cannot make the cache folder in the worktree'
+  printf 'secret\n' >"$UG_TMPDIR/ignored/cache/token" || fail 'cannot write the ignored file'
+  fx_age_worktree ignored
+  fx_start
+  assert_eq yes "$([[ -f $UG_TMPDIR/ignored/cache/token ]] && echo yes || echo no)" 'an idle worktree with an ignored file stays'
+  assert_eq secret "$(cat "$UG_TMPDIR/ignored/cache/token")" 'the ignored file keeps its content'
+  assert_eq yes "$(fx_has_ref "$fx_clone/.git" refs/heads/ignored && echo yes || echo no)" 'the branch of the kept worktree stays'
+  fx_start
+  assert_eq secret "$(cat "$UG_TMPDIR/ignored/cache/token")" 'the ignored file survives the next start'
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo: kept the worktree $UG_TMPDIR/ignored, which holds ignored files" "$notices" 'the next start names the ignored file worktree'
+  [[ $notices != *push* ]] || fail 'the notice tells the owner to push ignored files'
+
+  real_git=$(command -v git) || fail 'cannot find git'
+  fx_worktree unreadable "$base"
+  fx_age_worktree unreadable
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "*" -i "* ]]; then\n  exit 1\nfi\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git" || fail 'cannot write the git wrapper'
+  chmod +x "$fx_root/code/bin/git" || fail 'cannot make the git wrapper executable'
+  fx_start
+  assert_eq yes "$([[ -d $UG_TMPDIR/unreadable ]] && echo yes || echo no)" 'a worktree whose ignored file listing fails stays'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo: cannot list the ignored files in the worktree $UG_TMPDIR/unreadable" "$notices" 'the next start says the ignored listing failed'
+}
+
 t_7_8() {
   local closed early open_head
   fetch_fixture
