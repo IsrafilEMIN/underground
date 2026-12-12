@@ -398,3 +398,75 @@ t_7_16() {
   assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
     'the next start says an untracked file is in the way'
 }
+
+t_7_17() {
+  local notices
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/README.MD" || fail 'cannot write the uppercase file'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/nested" || fail 'cannot write the lowercase file'
+  fx_git -C "$UG_TMPDIR/seed" add README.MD nested || fail 'cannot stage the case aliases'
+  fx_new=$(fx_commit 'add case aliases')
+  printf 'mine\n' >"$fx_clone/Readme.md" || fail 'cannot write the case alias'
+  mkdir -p "$fx_clone/Nested" || fail 'cannot make the case-aliased folder'
+  printf 'mine\n' >"$fx_clone/Nested/inner" || fail 'cannot write inside the case-aliased folder'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with case-alias collisions stays'
+  assert_eq mine "$(cat "$fx_clone/Readme.md")" 'the case alias keeps its content'
+  assert_eq mine "$(cat "$fx_clone/Nested/inner")" 'the case-aliased folder keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
+    'the next start says a case alias is in the way'
+}
+
+t_7_18() {
+  local nfc nfd notices
+  nfc=$(printf 'caf\303\251.txt')
+  nfd=$(printf 'cafe\314\201.txt')
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/$nfc" || fail 'cannot write the precomposed name'
+  fx_git -C "$UG_TMPDIR/seed" add "$nfc" || fail 'cannot stage the precomposed name'
+  fx_new=$(fx_commit 'add the precomposed name')
+  printf 'mine\n' >"$fx_clone/$nfd" || fail 'cannot write the decomposed name'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a Unicode-equivalent collision stays'
+  assert_eq mine "$(cat "$fx_clone/$nfd")" 'the decomposed name keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
+    'the next start says a Unicode-equivalent file is in the way'
+}
+
+t_7_19() {
+  local notices
+  fetch_fixture
+  printf 'upstream\n' >"$UG_TMPDIR/seed/up" || fail 'cannot write the upstream file'
+  fx_git -C "$UG_TMPDIR/seed" add up || fail 'cannot stage the upstream file'
+  fx_new=$(fx_commit 'add the upstream file')
+  fx_git -C "$fx_clone" symbolic-ref HEAD refs/heads/main || fail 'cannot point HEAD at main'
+  fx_git -C "$fx_clone" update-ref -d refs/heads/main || fail 'cannot make main unborn'
+  fx_git -C "$fx_clone" read-tree --empty || fail 'cannot clear the index'
+  printf 'mine\n' >"$fx_clone/up" || fail 'cannot write the untracked file'
+  fx_start
+  assert_eq '' "$(fx_git -C "$fx_clone" rev-parse --verify --quiet HEAD)" 'an unborn checkout stays unborn'
+  assert_eq mine "$(cat "$fx_clone/up")" 'the untracked file stays'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo has an untracked file that origin/main would overwrite, so it did not move to origin/main: up" "$notices" \
+    'the next start says the untracked file blocks the unborn checkout'
+}
+
+t_7_20() {
+  local notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf '#!/bin/bash\nfor arg in "$@"; do\n  [[ $arg == diff ]] && exit 1\ndone\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout whose changed paths cannot be read stays'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo could not check its untracked files, so it did not move to origin/main" "$notices" \
+    'the next start says the untracked check failed'
+}

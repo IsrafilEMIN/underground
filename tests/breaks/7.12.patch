@@ -1,7 +1,7 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -286,7 +286,7 @@
+@@ -322,7 +322,7 @@
      base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || exit 1
      # The owner works in the main checkout too, so it moves only when that loses no commits and overwrites no untracked files.
      branch=$(git symbolic-ref --quiet --short HEAD) || branch=

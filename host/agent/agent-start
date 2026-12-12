@@ -257,24 +257,60 @@ sweep_repo() {
 }
 
 untracked_collision() {
-  local base=$1 tip=$2 f p
-  local paths=()
+  local base=$1 tip=$2 paths=.git/ug-reset.paths untracked=.git/ug-reset.untracked found
   if [[ -n $tip ]]; then
-    while IFS= read -r -d '' p; do paths+=("$p"); done < <(git diff --no-renames --name-only -z "$tip" "$base")
-  else
-    while IFS= read -r -d '' p; do paths+=("$p"); done < <(git ls-tree -r --name-only -z "$base")
+    if ! git diff --no-renames --name-only -z "$tip" "$base" >"$paths"; then
+      rm -f "$paths"
+      return 2
+    fi
+  elif ! git ls-tree -r --name-only -z "$base" >"$paths"; then
+    rm -f "$paths"
+    return 2
   fi
-  ((${#paths[@]})) || return 1
-  while IFS= read -r -d '' f; do
-    f=${f%/}
-    for p in "${paths[@]}"; do
-      if [[ $f == "$p" || $f == "$p"/* || $p == "$f"/* ]]; then
-        printf '%s' "$f"
-        return 0
-      fi
-    done
-  done < <(git ls-files -o -z)
-  return 1
+  if [[ ! -s $paths ]]; then
+    rm -f "$paths"
+    return 1
+  fi
+  if ! git ls-files -o -z >"$untracked"; then
+    rm -f "$paths" "$untracked"
+    return 2
+  fi
+  found=$(/usr/bin/ruby - "$paths" "$untracked" <<'RUBY'
+targets = File.binread(ARGV[0]).split("\0")
+untracked = File.binread(ARGV[1]).split("\0").map { |path| path.sub(%r{/+\z}, "") }.reject(&:empty?)
+
+def fold(path)
+  text = path.dup.force_encoding(Encoding::UTF_8)
+  return text.unicode_normalize(:nfd).downcase(:fold).unicode_normalize(:nfd) if text.valid_encoding?
+  path.downcase
+end
+
+keys = untracked.map { |path| [fold(path), path] }.sort_by(&:first)
+targets.each do |path|
+  key = fold(path)
+  index = keys.bsearch_index { |(candidate, _)| candidate >= key }
+  if index && (keys[index][0] == key || keys[index][0].start_with?(key + "/"))
+    puts keys[index][1]
+    exit
+  end
+  parts = key.split("/")
+  (1...parts.length).each do |count|
+    prefix = parts[0, count].join("/")
+    at = keys.bsearch_index { |(candidate, _)| candidate >= prefix }
+    if at && keys[at][0] == prefix
+      puts keys[at][1]
+      exit
+    end
+  end
+end
+RUBY
+  ) || {
+    rm -f "$paths" "$untracked"
+    return 2
+  }
+  rm -f "$paths" "$untracked"
+  [[ -n $found ]] || return 1
+  printf '%s' "$found"
 }
 
 sync_repo() {
@@ -294,11 +330,19 @@ sync_repo() {
       printf "the main checkout of %s has uncommitted changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
     elif [[ -n $tip ]] && ! git merge-base --is-ancestor "$tip" "$base"; then
       printf "the main checkout of %s has commits that %s does not hold, so it did not move to %s\n" "$1" "$base" "$base" >.git/ug-reset.summary
-    elif in_the_way=$(untracked_collision "$base" "$tip"); then
-      printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
     else
-      rm -f .git/ug-reset.summary
-      git reset -q --hard "$base" || exit 1
+      in_the_way=$(untracked_collision "$base" "$tip")
+      check=$?
+      if ((check == 2)); then
+        printf "the main checkout of %s could not check its untracked files, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
+      elif ((check == 0)); then
+        printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
+      elif ! git read-tree -n -m -u "$base" >/dev/null 2>&1; then
+        printf "the main checkout of %s did not move to %s: git found files in the way\n" "$1" "$base" >.git/ug-reset.summary
+      else
+        rm -f .git/ug-reset.summary
+        git reset -q --hard "$base" || exit 1
+      fi
     fi
     sweep_repo "$1" "$base"
     exit 0
