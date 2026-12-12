@@ -11,8 +11,6 @@ all_ids=$(ug_test_ids)
 
 has_id() { [[ $'\n'"$all_ids"$'\n' == *$'\n'"$1"$'\n'* ]]; }
 
-shard_ids=$(printf '%s\n' "$all_ids" | ug_shard_ids) || exit 1
-
 base=${TMPDIR:-/tmp}
 base=${base%/}
 run_dir=$(mktemp -d "$base/underground-breaks.XXXXXX") ||
@@ -51,9 +49,15 @@ while IFS= read -r id; do
   [[ -n $id ]] && ids+=("$id")
 done <<<"$all_ids"
 
+slow_ids=()
+other_ids=()
 for id in "${ids[@]}"; do
   [[ -f $BREAKS_DIR/$id.patch ]] ||
     { printf 'breaks: no break patch for %s\n' "$id" >&2; errors=$((errors + 1)); }
+  case $id in
+    15.3|7.10|9.4) slow_ids+=("$id") ;;
+    *) other_ids+=("$id") ;;
+  esac
 done
 for patch in "$BREAKS_DIR"/*.patch; do
   [[ -f $patch ]] || continue
@@ -62,6 +66,12 @@ for patch in "$BREAKS_DIR"/*.patch; do
   has_id "$id" ||
     { printf 'breaks: patch %s has no test\n' "$id" >&2; errors=$((errors + 1)); }
 done
+
+if [[ -z ${UG_SHARD:-} ]]; then
+  shard_ids=$all_ids
+else
+  shard_ids=$(printf '%s\n' "${slow_ids[@]}" "${other_ids[@]}" | ug_shard_ids) || exit 1
+fi
 
 fail_break() {
   printf 'breaks: %s\n%s\n' "$2" "$3" >"$results/$1.err" || return 1
