@@ -407,3 +407,64 @@ t_12_16() {
   [[ -n $printf_line && -n $record_line ]] || fail 'finish must print the to-do and record the shown key'
   ((printf_line < record_line)) || fail 'finish must print the to-do before it records the shown key'
 }
+
+t_12_24() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body stub calls state out call_line status_line
+  ug_mktemp_dir
+  body=$(sed -n '/^ensure_opencode_service_env()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ensure_opencode_service_env'
+  mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
+  stub=$UG_TMPDIR/code/bin/opencode
+  calls=$UG_TMPDIR/calls
+  state=$UG_TMPDIR/service-env
+  cat >"$stub" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >>"$OC_CALLS"
+case "$1 $2 $3" in
+  'service get env')
+    if [[ -f $OC_STATE ]]; then cat "$OC_STATE"; fi
+    ;;
+  'service set env')
+    [[ $4 == OPENCODE_DISABLE_CLAUDE_CODE_PROMPT && $5 == 1 ]] || exit 1
+    printf '1\n' >"$OC_STATE"
+    ;;
+  *) exit 2 ;;
+esac
+STUB
+  chmod +x "$stub" || fail 'cannot write the opencode stub'
+
+  run_env() {
+    (
+      export OC_CALLS=$calls OC_STATE=$state
+      ug_say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
+      ug_die() { printf 'die|%s\n' "$*"; exit 1; }
+      ug_as() { shift; "$@"; }
+      agent_user=agent
+      code=$UG_TMPDIR/code
+      eval "$body"
+      ensure_opencode_service_env
+    )
+  }
+
+  out=$(run_env)
+  assert_contains 'changed|opencode env|OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1' "$out" \
+    'setup stores the service env when it is unset'
+  assert_eq 'service get env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT
+service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1' "$(cat "$calls")" \
+    'setup reads the key before it sets it'
+
+  out=$(run_env)
+  assert_contains 'ok|opencode env|OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1' "$out" \
+    'setup reports the stored service env as ok'
+  assert_eq 1 "$(grep -c '^service set env' "$calls")" 'setup does not set the service env again'
+
+  printf '0\n' >"$state"
+  out=$(run_env)
+  assert_contains 'changed|opencode env|' "$out" 'setup replaces a service env value other than 1'
+  assert_eq 2 "$(grep -c '^service set env' "$calls")" 'setup sets the service env once more for a wrong value'
+
+  call_line=$(grep -n '^ensure_opencode_service_env$' "$script" | head -1 | cut -d: -f1)
+  status_line=$(grep -n 'service status 2>/dev/null' "$script" | head -1 | cut -d: -f1)
+  [[ -n $call_line && -n $status_line ]] || fail 'the service env and status calls are missing from ug-agent-setup'
+  ((call_line < status_line)) || fail 'setup must store the service env before it checks or starts the service'
+}
