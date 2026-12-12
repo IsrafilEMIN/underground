@@ -1,12 +1,12 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -165,7 +165,7 @@
-       printf "the main checkout of %s has uncommitted changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
-     else
-       rm -f .git/ug-reset.summary
--      git reset -q --hard "$base" || exit 1
-+      git update-ref --no-deref HEAD "$base" || exit 1
+@@ -385,7 +385,7 @@
+           locked) printf "the main checkout of %s is locked by another git command, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+           status) printf "the main checkout of %s could not check its changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+           changed) printf "the main checkout of %s changed while it was checked, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+-          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary; git update-ref --no-deref HEAD "$base_tip" || exit 1 ;;
+         esac
+       fi
      fi
-     sweep_repo "$1" "$base"
-     exit 0
