@@ -105,6 +105,12 @@ fx_start() {
   fail 'the background fetch did not finish within 30s'
 }
 
+fx_shorten_timeout() {
+  /usr/bin/sed -i '' 's/^    limit = 600$/    limit = 1/' "$UG_TMPDIR/agent-start" ||
+    fail 'cannot shorten the fetch timeout'
+  grep -q '^    limit = 1$' "$UG_TMPDIR/agent-start" || fail 'cannot shorten the fetch timeout'
+}
+
 t_7_1() {
   fetch_fixture
   assert_eq "$fx_old" "$(fx_head)" 'the clone starts at the first commit'
@@ -153,6 +159,86 @@ t_7_3() {
   assert_contains 'skipped: another fetch holds the lock' "$(cat "$fx_clone/.git/ug-fetch.log")" 'the log says the fetch was skipped'
   fx_start
   assert_eq "$fx_new" "$(fx_head)" 'the same clone without the lock held moves HEAD'
+}
+
+t_7_31() {
+  local real_git group i
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  fx_shorten_timeout
+  printf '#!/bin/bash\nif [[ " $* " == *" fetch "* && -e %q ]]; then\n  printf "%%s\\n" "$$" >%q\n  trap "" TERM\n  sleep 10\n  exit 1\nfi\nexec %q "$@"\n' \
+    "$UG_TMPDIR/hang" "$UG_TMPDIR/fetch.pid" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  : >"$UG_TMPDIR/hang"
+  fx_start
+  group=$(cat "$UG_TMPDIR/fetch.pid") || fail 'the fake fetch did not record its process group'
+  [[ $group =~ ^[0-9]+$ ]] || fail 'the fake fetch recorded no process group'
+  assert_eq failed "$(fx_status | cut -d' ' -f1)" 'a hung fetch marks the sync failed'
+  assert_contains 'did not finish within 1 seconds' "$(cat "$fx_clone/.git/ug-fetch.log")" 'the log says the fetch timed out'
+  for ((i = 0; i < 50; i++)); do
+    kill -0 -- "-$group" 2>/dev/null || break
+    sleep 0.05
+  done
+  if kill -0 -- "-$group" 2>/dev/null; then
+    kill -KILL -- "-$group" 2>/dev/null || true
+    fail 'the timeout left the fetch helper running'
+  fi
+  rm -f "$UG_TMPDIR/hang"
+  fx_start
+  assert_eq "$fx_new" "$(fx_head)" 'a fetch after a timed-out fetch moves HEAD'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'a fetch after a timed-out fetch is ok'
+}
+
+t_7_32() {
+  local pid old_at i
+  fetch_fixture
+  old_at=$(($(date +%s) - 1000))
+  printf '#!/bin/bash\ntrap %q TERM\n: >"$0.ready"\nfor ((i = 0; i < 100; i++)); do sleep 0.1; done\n' 'touch "$0.killed"; exit' >"$UG_TMPDIR/sleeper"
+  chmod +x "$UG_TMPDIR/sleeper"
+  printf 'failed %s\n' "$old_at" >"$fx_clone/.git/ug-fetch.status"
+  "$UG_TMPDIR/sleeper" >/dev/null 2>&1 &
+  pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e $UG_TMPDIR/sleeper.ready ]] && break
+    sleep 0.01
+  done
+  if [[ ! -e $UG_TMPDIR/sleeper.ready ]]; then
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail 'the sleeper did not start'
+  fi
+  printf '%s %s\n' "$pid" "$old_at" >"$fx_clone/.git/ug-fetch.pid"
+  fx_start
+  for ((i = 0; i < 10; i++)); do
+    [[ ! -e $UG_TMPDIR/sleeper.killed ]] || break
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [[ ! -e $UG_TMPDIR/sleeper.killed ]] || fail 'a stale pid file signaled an unrelated process'
+  assert_eq "$fx_new" "$(fx_head)" 'the fetch with a stale pid file moves HEAD'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch with a stale pid file is ok'
+}
+
+t_7_33() {
+  local real_git tree tip
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'shared\n' >"$UG_TMPDIR/seed/shared" || fail 'cannot write the shared file'
+  fx_git -C "$UG_TMPDIR/seed" add shared || fail 'cannot stage the shared file'
+  fx_new=$(fx_commit 'add the shared file')
+  tree=$(fx_git -C "$UG_TMPDIR/seed" rev-parse "$fx_new^{tree}") || fail 'cannot read the shared tree'
+  tip=$(fx_git -C "$UG_TMPDIR/seed" commit-tree -p "$fx_old" -m done "$tree") || fail 'cannot make the done commit'
+  fx_git -C "$UG_TMPDIR/seed" push -q origin "$tip:refs/heads/done" "$tip:refs/pull/9/head" ||
+    fail 'cannot push the done branch'
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the done branch'
+  fx_age "$fx_clone/.git/logs/refs/remotes/origin/done"
+  printf '#!/bin/bash\nif [[ " $* " == *"refs/pull/"* ]]; then\n  printf "pulls refused\\n" >&2\n  exit 1\nfi\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq yes "$(fx_has_ref "$fx_origin" refs/heads/done && echo yes || echo no)" 'a failed pull fetch leaves the idle branch on origin'
+  assert_eq failed "$(fx_status | cut -d' ' -f1)" 'a failed pull fetch marks the sync failed'
+  assert_contains 'pulls refused' "$(cat "$fx_clone/.git/ug-fetch.log")" 'the log shows the failed pull fetch'
 }
 
 t_7_4() {
