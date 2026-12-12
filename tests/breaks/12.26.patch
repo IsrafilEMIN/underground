@@ -1,0 +1,13 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+index b0ac3f2..56cac69 100755
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -676,7 +676,7 @@ opencode_service_url() {
+   local url
+   url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || url=
+   if [[ $url != http://* ]]; then
+-    (cd / && ug_as "$agent_user" /usr/bin/env -i "$code/agent-opencode" --once >/dev/null 2>&1) || true
++    (cd / && ug_as "$agent_user" "$code/bin/opencode" service start >/dev/null 2>&1) || true
+     url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || url=
+   fi
+   printf '%s\n' "$url"

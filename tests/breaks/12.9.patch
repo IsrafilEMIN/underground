@@ -1,7 +1,9 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+index b0ac3f2..763781c 100755
 --- a/host/bin/ug-agent-setup
 +++ b/host/bin/ug-agent-setup
-@@ -701,6 +701,7 @@
-   ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run opencode service start as $agent_user"
+@@ -690,6 +690,7 @@ else
+   ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run: sudo -u $agent_user -H /usr/bin/env -i $code/agent-opencode --once"
  fi
  
 +  dream_retired=$(retire_dream_daemon)

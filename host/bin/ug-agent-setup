@@ -672,16 +672,22 @@ ensure_opencode_service_env() {
   ug_say changed "opencode env" "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1; the service applies it when it starts"
 }
 
+opencode_service_url() {
+  local url
+  url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || url=
+  if [[ $url != http://* ]]; then
+    (cd / && ug_as "$agent_user" /usr/bin/env -i "$code/agent-opencode" --once >/dev/null 2>&1) || true
+    url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || url=
+  fi
+  printf '%s\n' "$url"
+}
+
 ensure_opencode_service_env
-opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
-if [[ $opencode_url != http://* ]]; then
-  (cd / && ug_as "$agent_user" "$code/bin/opencode" service start >/dev/null 2>&1) || true
-  opencode_url=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" service status 2>/dev/null) | head -n 1 ) || opencode_url=""
-fi
+opencode_url=$(opencode_service_url)
 if [[ $opencode_url == http://* ]]; then
   ug_say ok "opencode" "service at $opencode_url; launchd keeps it running, pairing is client-side"
 else
-  ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run opencode service start as $agent_user"
+  ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run: sudo -u $agent_user -H /usr/bin/env -i $code/agent-opencode --once"
 fi
 
 opencode_api_answers() {
