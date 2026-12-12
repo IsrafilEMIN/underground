@@ -733,7 +733,7 @@ check_opencode_settings() {
 }
 
 opencode_service_env_unreadable() {
-  printf 'agent-check cannot read the OpenCode service env (%s), so %s service env values that underground needs are not checked\n' "$1" "${#opencode_env_keys[@]}"
+  printf 'agent-check cannot read the OpenCode service env (%s), so the service env values that underground needs are not checked\n' "$1"
 }
 
 check_opencode_service_env() {

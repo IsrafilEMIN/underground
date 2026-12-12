@@ -718,6 +718,6 @@ STUB
 
   rm -f "$UG_TMPDIR/code/bin/opencode" || fail 'cannot remove the opencode stub'
   ac_run "$AC_REQ"
-  assert_contains 'agent-check cannot read the OpenCode service env (opencode is not on PATH), so 1 service env values that underground needs are not checked' \
+  assert_contains 'agent-check cannot read the OpenCode service env (opencode is not on PATH), so the service env values that underground needs are not checked' \
     "$ac_out" 'agent-check warns once when opencode is not on PATH'
 }
