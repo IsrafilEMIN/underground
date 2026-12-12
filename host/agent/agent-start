@@ -177,9 +177,10 @@ sweep_files_safe() {
 }
 
 sweep_worktree() {
-  local wt=$1 head=$2 branch=$3 gitdir ignored
+  local wt=$1 head=$2 branch=$3 gitdir ignored names now
   [[ -z $branch || ( $branch != "$default" && $sweep_open_branches != *$'\n'"$branch"$'\n'* ) ]] || return 0
   gitdir=$(git -C "$wt" rev-parse --absolute-git-dir) || return 0
+  [[ -n $UG_INVOKING_GITDIR && $gitdir != "$UG_INVOKING_GITDIR" ]] || return 0
   sweep_idle "$head" "$gitdir/HEAD" "$gitdir/index" "$gitdir/logs/HEAD" ${branch:+".git/logs/refs/heads/$branch"} || return 0
   if ! ignored=$(git -C "$wt" ls-files -o -i --exclude-standard --directory); then
     problems+=("cannot list the ignored files in the worktree $wt")
@@ -193,6 +194,14 @@ sweep_worktree() {
     kept+=("$wt")
     return 0
   fi
+  names=$(/usr/sbin/lsof -nP -u "$(id -u)" -Fpn 2>/dev/null) || return 0
+  names+=$'\n'
+  [[ $names == *n"$wt"$'\n'* || $names == *n"$wt"/* ]] && return 0
+  now=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  [[ $now == "$gitdir" && $now != "$UG_INVOKING_GITDIR" ]] || return 0
+  now=$(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null) || now=
+  [[ -n $now && $now == "$head" ]] || return 0
+  [[ ! -e $gitdir/index.lock && ! -e $gitdir/locked ]] || return 0
   if ! git worktree remove --force "$wt"; then
     problems+=("cannot remove the worktree $wt")
     return 0
@@ -689,9 +698,10 @@ repo=${repo%/.git}
 clone=$HOME/work/$repo
 origin=$(git -C "$clone" config --get remote.origin.url) || origin=
 [[ $origin == "https://github.com/$repo.git" || $origin == "https://github.com/$repo" ]] || start_harness "$@"
+invoking=$(git rev-parse --absolute-git-dir 2>/dev/null) || invoking=
 
 git -C "$clone" config remote.origin.followRemoteHEAD always
 sync_report "$clone"
 clean_report "$clone"
-GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
+GIT_TERMINAL_PROMPT=0 UG_INVOKING_GITDIR=$invoking /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
 start_harness "$@"

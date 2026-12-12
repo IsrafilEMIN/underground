@@ -309,6 +309,51 @@ t_7_10() {
   assert_eq "$fx_old" "$(fx_git -C "$UG_TMPDIR/feat" rev-parse HEAD)" 'the worktree itself does not move'
 }
 
+t_7_29() {
+  local real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  fx_worktree held "$fx_old"
+  fx_worktree gone "$fx_old"
+  mkdir -p "$UG_TMPDIR/held/sub" || fail 'cannot make a folder in the invoking worktree'
+  fx_age_worktree held
+  fx_age_worktree gone
+  ln -s "$UG_TMPDIR/held" "$UG_TMPDIR/link" || fail 'cannot link the invoking worktree'
+  printf '#!/bin/bash\n[[ " $* " == *" fetch "* ]] && sleep 1\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git" || fail 'cannot write the slow fetch wrapper'
+  chmod +x "$fx_root/code/bin/git"
+  fx_start "$UG_TMPDIR/link/sub"
+  assert_eq yes "$([[ -d $UG_TMPDIR/held/sub ]] && echo yes || echo no)" 'the idle worktree that holds the invoking session stays'
+  assert_eq yes "$(fx_has_ref "$fx_clone/.git" refs/heads/held && echo yes || echo no)" 'the branch of the invoking worktree stays'
+  assert_eq no "$([[ -e $UG_TMPDIR/gone ]] && echo yes || echo no)" 'an idle worktree with no session is still removed'
+  assert_eq "$UG_TMPDIR/held/sub" "$(cat "$UG_TMPDIR/omp.cwd")" 'omp starts in the folder where agent-start started'
+}
+
+t_7_30() {
+  local i pid= open_pid=
+  fetch_fixture
+  fx_worktree busy "$fx_old"
+  fx_worktree open "$fx_old"
+  fx_worktree idle "$fx_old"
+  fx_age_worktree busy
+  fx_age_worktree open
+  fx_age_worktree idle
+  (cd "$UG_TMPDIR/busy" && : >"$UG_TMPDIR/busy.ready" && exec /bin/sleep 60) </dev/null >/dev/null 2>&1 &
+  pid=$!
+  (exec 9<"$UG_TMPDIR/open/.git" && : >"$UG_TMPDIR/open.ready" && exec /bin/sleep 60) </dev/null >/dev/null 2>&1 &
+  open_pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e $UG_TMPDIR/busy.ready && -e $UG_TMPDIR/open.ready ]] && break
+    sleep 0.1
+  done
+  [[ -e $UG_TMPDIR/busy.ready && -e $UG_TMPDIR/open.ready ]] || fail 'the processes that use the worktrees did not start'
+  fx_start
+  kill "$pid" "$open_pid" 2>/dev/null || true
+  wait "$pid" "$open_pid" 2>/dev/null || true
+  assert_eq yes "$([[ -d $UG_TMPDIR/busy ]] && echo yes || echo no)" 'a worktree with a process in it stays'
+  assert_eq yes "$([[ -d $UG_TMPDIR/open ]] && echo yes || echo no)" 'a worktree with an open file stays'
+  assert_eq no "$([[ -e $UG_TMPDIR/idle ]] && echo yes || echo no)" 'an idle worktree with no process is still removed'
+}
+
 t_7_11() {
   fetch_fixture
   fx_git -C "$fx_clone" remote set-url origin "https://gitlab.com/$fx_repo.git" || fail 'cannot set the GitLab origin'
