@@ -91,7 +91,10 @@ ug_prune() {
     for keep in "$@"; do
       [[ $old != "$keep" ]] || continue 2
     done
-    rm -rf "$old"
+    if ! rm -rf "$old"; then
+      printf 'ug_prune: cannot remove %s\n' "$old" >&2
+      return 1
+    fi
     removed+=("${old##*/}")
   done
   ((${#removed[@]})) || return 0
@@ -99,15 +102,49 @@ ug_prune() {
   printf '%s\n' "${removed[*]}"
 }
 
+ug_pin_plan=()
+
 ug_pinned() {
-  local name=$1 pin=$2 dir=$3 removed
+  local name=$1 pin=$2 dir=$3 keep
   shift 3
-  removed=$(ug_prune "$dir" "$@")
-  if [[ -n $removed ]]; then
-    ug_say changed "$name" "$pin installed; removed $removed"
-  else
-    ug_say ok "$name" "$pin installed"
-  fi
+  [[ -d $dir ]] || { printf 'ug_pinned: %s has no pin directory %s\n' "$name" "$dir" >&2; return 1; }
+  (($#)) || { printf 'ug_pinned: %s has no keep paths\n' "$name" >&2; return 1; }
+  for keep in "$@"; do
+    [[ -n $keep ]] || { printf 'ug_pinned: %s has an empty keep path\n' "$name" >&2; return 1; }
+    [[ -e $keep || -L $keep ]] || { printf 'ug_pinned: %s keeps %s, which is missing\n' "$name" "$keep" >&2; return 1; }
+  done
+  ug_pin_plan+=("$name" "$pin" "$dir" "$#" "$@")
+  ug_say ok "$name" "$pin installed"
+}
+
+ug_prune_pins() {
+  local i=0 name pin dir count removed keep
+  local -a keeps
+  while ((i < ${#ug_pin_plan[@]})); do
+    name=${ug_pin_plan[i]}
+    pin=${ug_pin_plan[i+1]}
+    dir=${ug_pin_plan[i+2]}
+    count=${ug_pin_plan[i+3]}
+    i=$((i + 4))
+    keeps=()
+    while ((count > 0)); do
+      keeps+=("${ug_pin_plan[i]}")
+      i=$((i + 1))
+      count=$((count - 1))
+    done
+    [[ -d $dir ]] || { printf 'ug_prune_pins: %s has no pin directory %s\n' "$name" "$dir" >&2; return 1; }
+    ((${#keeps[@]})) || { printf 'ug_prune_pins: %s has no keep paths\n' "$name" >&2; return 1; }
+    for keep in "${keeps[@]}"; do
+      [[ -n $keep ]] || { printf 'ug_prune_pins: %s has an empty keep path\n' "$name" >&2; return 1; }
+      [[ -e $keep || -L $keep ]] || { printf 'ug_prune_pins: %s keeps %s, which is missing\n' "$name" "$keep" >&2; return 1; }
+    done
+    if ! removed=$(ug_prune "$dir" "${keeps[@]}"); then
+      printf 'ug_prune_pins: %s: cannot remove old pins from %s\n' "$name" "$dir" >&2
+      return 1
+    fi
+    [[ -z $removed ]] || ug_say changed "$name" "$pin: removed $removed"
+  done
+  ug_pin_plan=()
 }
 
 ug_err() {

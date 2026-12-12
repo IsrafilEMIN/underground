@@ -377,7 +377,7 @@ t_12_17() {
 }
 
 t_12_18() {
-  local dir out
+  local dir out rc
   ug_mktemp_dir
   # shellcheck source=/dev/null
   source "$UG_REPO_ROOT/host/lib/ug.bash"
@@ -386,11 +386,124 @@ t_12_18() {
   assert_eq '1.0,old.tar' "$(ug_prune "$dir" "$dir/2.0")" 'prune names each removed pin entry'
   mkdir -p "$dir/1.0"
   : >"$dir/old.tar"
-  out=$(ug_pinned test 2.0 "$dir" "$dir/2.0")
-  assert_contains '2.0 installed; removed 1.0,old.tar' "$out" 'a prune says what it removed'
-  out=$(ug_pinned test 2.0 "$dir" "$dir/2.0")
-  [[ $out != *removed* ]] || fail 'a clean pin tree says only that the pin is installed'
-  assert_contains '2.0 installed' "$out" 'a clean pin tree names the pin'
+  ug_pinned test 2.0 "$dir" "$dir/2.0" >"$UG_TMPDIR/pinned"
+  assert_contains '2.0 installed' "$(cat "$UG_TMPDIR/pinned")" 'a pin install names the pin'
+  [[ -e $dir/1.0 && -e $dir/old.tar ]] || fail 'a pin install must leave old pins for a later prune'
+  ug_prune_pins >"$UG_TMPDIR/pruned"
+  out=$(cat "$UG_TMPDIR/pruned")
+  assert_contains '2.0: removed 1.0,old.tar' "$out" 'the final prune says what it removed'
+  [[ ! -e $dir/1.0 && ! -e $dir/old.tar && -d $dir/2.0 ]] ||
+    fail 'the final prune removes only entries outside the keep list'
+  ug_prune_pins >"$UG_TMPDIR/pruned-again"
+  assert_eq '' "$(cat "$UG_TMPDIR/pruned-again")" 'a second prune has nothing to remove'
+
+  dir=$UG_TMPDIR/keeps
+  mkdir -p "$dir/a" "$dir/b" "$dir/keep1" "$dir/keep2" || fail 'cannot make the multi-keep pin dir'
+  ug_pinned multi 3.0 "$dir" "$dir/keep1" "$dir/keep2" >/dev/null
+  ug_prune_pins >"$UG_TMPDIR/pruned-keeps"
+  out=$(cat "$UG_TMPDIR/pruned-keeps")
+  assert_contains 'removed a,b' "$out" 'the final prune keeps every entry it is given'
+  [[ -d $dir/keep1 && -d $dir/keep2 && ! -e $dir/a && ! -e $dir/b ]] ||
+    fail 'the final prune keeps both pinned entries'
+
+  dir=$UG_TMPDIR/guards
+  mkdir -p "$dir/1.0" "$dir/2.0" || fail 'cannot make the guard pin dir'
+  rc=0
+  ug_pinned test 2.0 "$dir" >"$UG_TMPDIR/no-keep.out" 2>"$UG_TMPDIR/no-keep.err" || rc=$?
+  assert_eq 1 "$rc" 'a pin install without keep paths is rejected'
+  assert_contains 'ug_pinned: test has no keep paths' "$(cat "$UG_TMPDIR/no-keep.err")" \
+    'the rejection names the tool without keep paths'
+  rc=0
+  ug_pinned test 2.0 "$dir" '' >"$UG_TMPDIR/empty-keep.out" 2>"$UG_TMPDIR/empty-keep.err" || rc=$?
+  assert_eq 1 "$rc" 'a pin install with an empty keep path is rejected'
+  assert_contains 'ug_pinned: test has an empty keep path' "$(cat "$UG_TMPDIR/empty-keep.err")" \
+    'the rejection names the empty keep path'
+  rc=0
+  ug_pinned test 2.0 "$dir" "$dir/missing" >"$UG_TMPDIR/missing-keep.out" 2>"$UG_TMPDIR/missing-keep.err" || rc=$?
+  assert_eq 1 "$rc" 'a pin install with a missing keep path is rejected'
+  assert_contains "ug_pinned: test keeps $dir/missing, which is missing" "$(cat "$UG_TMPDIR/missing-keep.err")" \
+    'the rejection names the missing keep path'
+  [[ -d $dir/1.0 && -d $dir/2.0 ]] || fail 'a rejected pin install must leave the pin tree alone'
+  ug_prune_pins >"$UG_TMPDIR/no-plan.out"
+  assert_eq '' "$(cat "$UG_TMPDIR/no-plan.out")" 'a rejected pin install queues no prune'
+
+  ug_pinned test 2.0 "$dir" "$dir/2.0" >/dev/null
+  mv "$dir/2.0" "$UG_TMPDIR/moved-pin" || fail 'cannot hide the kept pin'
+  rc=0
+  ug_prune_pins >"$UG_TMPDIR/vanish.out" 2>"$UG_TMPDIR/vanish.err" || rc=$?
+  assert_eq 1 "$rc" 'a keep path that vanishes before pruning stops the prune'
+  assert_eq '' "$(cat "$UG_TMPDIR/vanish.out")" 'a refused prune reports no removal'
+  assert_contains "ug_prune_pins: test keeps $dir/2.0, which is missing" "$(cat "$UG_TMPDIR/vanish.err")" \
+    'the refused prune names the missing keep path'
+  [[ -d $dir/1.0 ]] || fail 'a refused prune leaves old pins in place'
+}
+
+t_12_27() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup prune_line swap_line check_line
+  prune_line=$(grep -n '^ug_prune_pins' "$script" | head -1 | cut -d: -f1)
+  swap_line=$(grep -n '^mv "\$code.new" "\$code"$' "$script" | cut -d: -f1)
+  check_line=$(grep -n '^agy_ver=.*session-bin/agy' "$script" | head -1 | cut -d: -f1)
+  [[ -n $prune_line && -n $swap_line && -n $check_line ]] || fail 'ug-agent-setup must swap the code, check the tools and prune old pins'
+  ((prune_line > swap_line)) || fail 'setup must swap the code before it prunes old pins'
+  ((prune_line > check_line)) || fail 'setup must finish its success checks before it prunes old pins'
+  assert_contains 'ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed' "$(cat "$script")" \
+    'setup reports a failed prune instead of a generic stop'
+}
+
+t_12_28() {
+  local row watch root before after changed
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/services.bash"
+  row=$(ug_services daemon | grep '^com.underground.agent-herdr|') || fail 'the services table has no herdr row'
+  watch=$(cut -d'|' -f8 <<<"$row")
+  root=$UG_TMPDIR/root
+  mkdir -p "$root/code/bin" "$root/code/zsh" "$root/herdr-core/1.0" "$root/herdr-core/2.0" ||
+    fail 'cannot make the watched tree'
+  printf '#!/bin/bash\n' >"$root/code/agent-herdr"
+  printf '#!/bin/bash\nreal=%s\n' "$root/herdr-core/2.0/herdr-core" >"$root/code/bin/herdr-core"
+  printf 'agent env\n' >"$root/code/agent-env"
+  printf 'zsh\n' >"$root/code/zsh/.zshenv"
+  printf 'old\n' >"$root/herdr-core/1.0/herdr-core"
+  printf 'new\n' >"$root/herdr-core/2.0/herdr-core"
+  printf 'root=%s\nowner_data=data\n' "$root" >"$UG_TMPDIR/facts"
+  ug_facts_file=$UG_TMPDIR/facts
+  watch=$(ug_service_expand "$watch") || fail 'cannot expand the herdr watch'
+  [[ " $watch " != *" $root/herdr-core "* ]] || fail 'the herdr watch must not cover every pin directory'
+  before=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch'
+  mv "$root/herdr-core/1.0" "$UG_TMPDIR/old-pin" || fail 'cannot drop the old pin'
+  after=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch after pruning'
+  assert_eq "$before" "$after" 'pruning an old herdr-core pin leaves the watch sum stable'
+  printf '#!/bin/bash\nreal=%s\n' "$root/herdr-core/1.0/herdr-core" >"$root/code/bin/herdr-core"
+  changed=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch after a pin change'
+  [[ $changed != "$after" ]] || fail 'a changed active herdr-core pin must change the watch sum'
+}
+
+t_12_29() {
+  local dir rc stubs old_path
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  dir=$UG_TMPDIR/pins
+  mkdir -p "$dir/1.0" "$dir/2.0" "$dir/keep" || fail 'cannot make the pin dir'
+  ug_pinned test 2.0 "$dir" "$dir/keep" "$dir/2.0" >/dev/null
+  stubs=$UG_TMPDIR/stubs
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\nprintf "rm: denied\\n" >&2\nexit 1\n' >"$stubs/rm"
+  chmod +x "$stubs/rm"
+  old_path=$PATH
+  PATH="$stubs:$PATH"
+  rc=0
+  ug_prune_pins >"$UG_TMPDIR/prune.out" 2>"$UG_TMPDIR/prune.err" || rc=$?
+  PATH=$old_path
+  assert_eq 1 "$rc" 'a failed pin removal fails the prune'
+  assert_eq '' "$(cat "$UG_TMPDIR/prune.out")" 'a failed pin removal is not reported as success'
+  assert_contains 'ug_prune: cannot remove' "$(cat "$UG_TMPDIR/prune.err")" 'the error names the failed removal'
+  assert_contains 'ug_prune_pins: test: cannot remove old pins from' "$(cat "$UG_TMPDIR/prune.err")" \
+    'the error names the tool whose pins failed'
+  [[ -d $dir/1.0 && -d $dir/2.0 ]] || fail 'a failed removal leaves the pin tree in place'
 }
 
 t_12_25() {

@@ -1,0 +1,6 @@
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -179,2 +179,3 @@
+ node_dir=$root/node/$node_pin
++ug_prune_pins
+ node_archive=$root/node/node-v$node_pin-darwin-arm64.tar.gz
