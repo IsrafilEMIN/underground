@@ -221,7 +221,7 @@ t_7_32() {
 }
 
 t_7_33() {
-  local real_git tree tip
+  local notices real_git tree tip
   real_git=$(command -v git) || fail 'cannot find git'
   fetch_fixture
   printf 'shared\n' >"$UG_TMPDIR/seed/shared" || fail 'cannot write the shared file'
@@ -239,6 +239,11 @@ t_7_33() {
   assert_eq yes "$(fx_has_ref "$fx_origin" refs/heads/done && echo yes || echo no)" 'a failed pull fetch leaves the idle branch on origin'
   assert_eq failed "$(fx_status | cut -d' ' -f1)" 'a failed pull fetch marks the sync failed'
   assert_contains 'pulls refused' "$(cat "$fx_clone/.git/ug-fetch.log")" 'the log shows the failed pull fetch'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo skipped: cannot fetch its pull requests" "$notices" 'the next start says the pull fetch stopped the cleanup'
+  assert_contains "the last background fetch of $fx_repo failed: pulls refused" "$notices" 'the next start names the pull fetch error, not later cleanup output'
+  [[ $notices != *push* ]] || fail 'the next start tells the owner to push or delete while the pull fetch failed'
 }
 
 t_7_4() {
@@ -252,6 +257,7 @@ t_7_4() {
   printf 'two\n' >"$UG_TMPDIR/seed/file"
   fx_git -C "$UG_TMPDIR/seed" add file || fail 'cannot stage the new file in the seed'
   fx_new=$(fx_commit 'change file')
+  fx_age "$fx_clone/file"
   fx_start
   assert_eq "$fx_new" "$(fx_head)" 'HEAD moves to the commit pushed to origin'
   assert_eq two "$(cat "$fx_clone/file")" 'the file holds its content at the new HEAD'
@@ -336,6 +342,20 @@ t_7_28() {
   notices=$(cat "$UG_TMPDIR/notices")
   assert_contains "cleanup of $fx_repo: kept the worktree $UG_TMPDIR/ignored, which holds ignored files" "$notices" 'the next start names the ignored file worktree'
   [[ $notices != *push* ]] || fail 'the notice tells the owner to push ignored files'
+
+  fx_worktree secret "$base"
+  mkdir -p "$UG_TMPDIR/secret/cache" || fail 'cannot make the cache folder in the secret worktree'
+  printf 'secret\n' >"$UG_TMPDIR/secret/cache/token" || fail 'cannot write the ignored file in the secret worktree'
+  printf 'only here\n' >"$UG_TMPDIR/secret/u" || fail 'cannot write the unique file'
+  fx_git -C "$UG_TMPDIR/secret" add u || fail 'cannot stage the unique file'
+  fx_git -C "$UG_TMPDIR/secret" commit -q -m unique || fail 'cannot commit the unique file'
+  fx_age_worktree secret
+  fx_start
+  assert_eq yes "$([[ -f $UG_TMPDIR/secret/u ]] && echo yes || echo no)" 'a worktree with ignored files and unique work stays'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo: kept the worktree $UG_TMPDIR/secret, which holds ignored files and work that GitHub does not hold" "$notices" 'the next start names both reasons'
+  [[ $notices != *push* ]] || fail 'the notice tells the owner to push an ignored worktree'
 
   real_git=$(command -v git) || fail 'cannot find git'
   fx_worktree unreadable "$base"

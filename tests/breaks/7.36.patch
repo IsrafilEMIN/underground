@@ -1,11 +1,12 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -342,6 +342,6 @@
-   local args problem=
-   if ! (set -C; : >"$index") 2>/dev/null; then
--    printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-+    rm -f "$index"; printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-     return 0
-   fi
-   owned=1
+@@ -430,7 +430,7 @@
+     trap cleanup EXIT
+     trap 'cleanup; exit 1' TERM INT HUP
+     if ! (set -C; : >"$index") 2>/dev/null; then
+-      printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
++      rm -f "$index"; printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+       exit 0
+     fi
+     owned=1

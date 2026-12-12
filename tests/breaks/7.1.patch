@@ -1,7 +1,7 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -523,7 +523,7 @@
+@@ -604,7 +604,7 @@
            locked) printf "the main checkout of %s is locked by another git command, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
            status) printf "the main checkout of %s could not check its changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
            changed) printf "the main checkout of %s changed while it was checked, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;

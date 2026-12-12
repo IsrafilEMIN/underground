@@ -149,7 +149,11 @@ fetch_with_timeout() {
           Process.kill("KILL", -pid)
         rescue Errno::ESRCH
         end
-        Process.waitpid2(pid)
+        grace = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+        until Process.waitpid2(pid, Process::WNOHANG)
+          break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= grace
+          sleep 0.05
+        end
         warn "the git fetch did not finish within #{limit} seconds; killed it"
         exit 1
       end
@@ -220,12 +224,16 @@ sweep_worktree() {
     problems+=("cannot list the ignored files in the worktree $wt")
     return 0
   fi
-  if [[ -n $ignored ]]; then
-    problems+=("kept the worktree $wt, which holds ignored files")
+  if ! sweep_commits_safe "$head" "$base" || ! sweep_files_safe "$wt" "$base"; then
+    if [[ -n $ignored ]]; then
+      problems+=("kept the worktree $wt, which holds ignored files and work that GitHub does not hold")
+    else
+      kept+=("$wt")
+    fi
     return 0
   fi
-  if ! sweep_commits_safe "$head" "$base" || ! sweep_files_safe "$wt" "$base"; then
-    kept+=("$wt")
+  if [[ -n $ignored ]]; then
+    problems+=("kept the worktree $wt, which holds ignored files")
     return 0
   fi
   names=$(/usr/sbin/lsof -nP -u "$(id -u)" -Fpn 2>/dev/null) || return 0
@@ -271,6 +279,7 @@ sweep_repo() {
         if [[ -z $main_checkout_seen ]]; then
           main_checkout_seen=1
         elif [[ -n $wt && -n $head && -z $locked ]]; then
+          [[ $sweep_pulls_state != bad ]] || break
           sweep_worktree "$wt" "$head" "$branch"
         fi
         wt=
@@ -280,6 +289,7 @@ sweep_repo() {
 
   while read -r b tip where; do
     [[ $b != "$default" && -z $where && $sweep_open_branches != *$'\n'"$b"$'\n'* ]] || continue
+    [[ $sweep_pulls_state != bad ]] || break
     sweep_idle "$tip" ".git/logs/refs/heads/$b" || continue
     if ! sweep_commits_safe "$tip" "$base"; then
       kept+=("$b")
@@ -290,6 +300,7 @@ sweep_repo() {
 
   while read -r b tip; do
     [[ $b != HEAD && $b != "$default" && $sweep_open_branches != *$'\n'"$b"$'\n'* ]] || continue
+    [[ $sweep_pulls_state != bad ]] || break
     sweep_idle "$tip" ".git/logs/refs/remotes/origin/$b" || continue
     if ! sweep_commits_safe "$tip" "$base"; then
       kept+=("origin/$b")
@@ -300,10 +311,14 @@ sweep_repo() {
     fi
   done < <(git for-each-ref --format='%(refname:lstrip=3) %(objectname)' refs/remotes/origin)
 
-  {
-    for p in ${problems[@]+"${problems[@]}"}; do printf 'cleanup of %s: %s\n' "$repo" "$p"; done
-    ((${#kept[@]} == 0)) || printf 'cleanup of %s kept %s items idle for 3 days with work that GitHub does not hold; push or delete them: %s\n' "$repo" "${#kept[@]}" "${kept[*]}"
-  } >.git/ug-clean.summary
+  if [[ $sweep_pulls_state == bad ]]; then
+    printf 'cleanup of %s skipped: cannot fetch its pull requests\n' "$repo" >.git/ug-clean.summary
+  else
+    {
+      for p in ${problems[@]+"${problems[@]}"}; do printf 'cleanup of %s: %s\n' "$repo" "$p"; done
+      ((${#kept[@]} == 0)) || printf 'cleanup of %s kept %s items idle for 3 days with work that GitHub does not hold; push or delete them: %s\n' "$repo" "${#kept[@]}" "${kept[*]}"
+    } >.git/ug-clean.summary
+  fi
   [[ -s .git/ug-clean.summary ]] || rm -f .git/ug-clean.summary
   [[ $sweep_pulls_state != bad ]]
 }
@@ -388,141 +403,155 @@ RUBY
 }
 
 advance_checkout() {
-  local repo=$1 base=$2 tip=$3 branch=$4 target=$5
-  local index=.git/index.lock fifo=.git/ug-advance.in reply=.git/ug-advance.out
-  local now now_tip now_branch now_base ref in_the_way check i txpid= txready= txrc= now_ref= temp= owned=
+  local repo=$1 base=$2 tip=$3 branch=$4 target=$5 index=.git/index.lock
+  local fifo=.git/ug-advance.in reply=.git/ug-advance.out
+  local now now_tip now_branch now_base ref in_the_way check i txpid= txready= txrc= now_ref= temp= owned= txopen= havefifo=
   local args problem=
-  if ! (set -C; : >"$index") 2>/dev/null; then
-    printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-    return 0
-  fi
-  owned=1
-  if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
-    problem=status
-  else
-    now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
-    now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
-    now_base=$(git rev-parse --verify --quiet "$base") || now_base=
-    if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
-      problem=changed
+  (
+    stop_tx() {
+      if [[ -n $txopen ]]; then
+        printf 'abort\n' >&9 2>/dev/null
+        exec 9>&-
+        txopen=
+      fi
+      if [[ -n $txpid ]]; then
+        wait "$txpid" 2>/dev/null
+        txpid=
+      fi
+    }
+    cleanup() {
+      trap - EXIT TERM INT HUP
+      stop_tx
+      [[ -z $temp ]] || rm -f "$temp" "$temp.lock"
+      [[ -z $havefifo ]] || rm -f "$fifo" "$reply"
+      [[ -z $owned ]] || rm -f "$index"
+      rm -f .git/ug-reset.untracked
+    }
+    trap cleanup EXIT
+    trap 'cleanup; exit 1' TERM INT HUP
+    if ! (set -C; : >"$index") 2>/dev/null; then
+      printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 0
     fi
-  fi
-  if [[ -z $problem && -n $tip && $tip == "$target" ]]; then
-    [[ -z $owned ]] || rm -f "$index"
-    return 0
-  fi
-  if [[ -n $problem ]]; then
-    case $problem in
-      status) printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
-      *) printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
-    esac
-    [[ -z $owned ]] || rm -f "$index"
-    return 0
-  fi
-  if [[ -n $branch ]]; then
-    ref=refs/heads/$branch
-  else
-    ref=HEAD
-  fi
-  rm -f "$fifo" "$reply"
-  if ! mkfifo "$fifo"; then
-    printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-    [[ -z $owned ]] || rm -f "$index"
-    return 0
-  fi
-  exec 9<>"$fifo"
-  ( exec 9>&-; exec git update-ref --stdin ) <"$fifo" >"$reply" &
-  txpid=$!
-  if [[ -n $branch && -z $tip ]]; then
-    printf 'start\ncreate %s %s\nprepare\n' "$ref" "$target" >&9
-  else
-    printf 'start\nupdate %s %s %s\nprepare\n' "$ref" "$target" "$tip" >&9
-  fi
-  for ((i = 0; i < 50; i++)); do
-    if grep -qx 'prepare: ok' "$reply" 2>/dev/null; then txready=yes; break; fi
-    sleep 0.1
-  done
-  if [[ -z $txready ]]; then
-    exec 9>&-
-    wait "$txpid" 2>/dev/null
+    owned=1
+    if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
+      problem=status
+    else
+      now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+      now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+      now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+      if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
+        problem=changed
+      fi
+    fi
+    if [[ -z $problem && -n $tip && $tip == "$target" ]]; then
+      exit 0
+    fi
+    if [[ -n $problem ]]; then
+      case $problem in
+        status) printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
+        *) printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
+      esac
+      exit 0
+    fi
+    if [[ -n $branch ]]; then
+      ref=refs/heads/$branch
+    else
+      ref=HEAD
+    fi
     rm -f "$fifo" "$reply"
-    printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-    [[ -z $owned ]] || rm -f "$index"
-    return 0
-  fi
-  if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
-    problem=status
-  else
-    now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
-    now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
-    now_base=$(git rev-parse --verify --quiet "$base") || now_base=
-    if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
-      problem=changed
+    if ! mkfifo "$fifo"; then
+      printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 0
     fi
-  fi
-  if [[ -z $problem ]]; then
-    in_the_way=$(untracked_collision "$target" "$tip")
-    check=$?
-    if ((check == 0)); then
-      problem=untracked
-    elif ((check != 1 && check != 3)); then
-      problem=untracked-status
+    havefifo=1
+    exec 9<>"$fifo"
+    txopen=1
+    ( exec 9>&-; exec git update-ref --stdin ) <"$fifo" >"$reply" &
+    txpid=$!
+    if [[ -n $branch && -z $tip ]]; then
+      printf 'start\ncreate %s %s\nprepare\n' "$ref" "$target" >&9
+    else
+      printf 'start\nupdate %s %s %s\nprepare\n' "$ref" "$target" "$tip" >&9
     fi
-  fi
-  if [[ -z $problem ]]; then
-    temp=$(/usr/bin/mktemp .git/ug-advance.XXXXXX) || problem=status
-  fi
-  if [[ -z $problem ]] && ! cp .git/index "$temp"; then
-    problem=status
-  fi
-  if [[ -z $problem ]]; then
+    for ((i = 0; i < 50; i++)); do
+      if grep -qx 'prepare: ok' "$reply" 2>/dev/null; then txready=yes; break; fi
+      sleep 0.1
+    done
+    if [[ -z $txready ]]; then
+      stop_tx
+      printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 0
+    fi
+    if ! temp=$(/usr/bin/mktemp .git/ug-advance.XXXXXX); then
+      stop_tx
+      printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 0
+    fi
+    if ! cp .git/index "$temp"; then
+      stop_tx
+      printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 0
+    fi
+    if ! now=$(GIT_OPTIONAL_LOCKS=1 GIT_INDEX_FILE=$temp git status --porcelain --untracked-files=no); then
+      problem=status
+    else
+      now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+      now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+      now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+      if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
+        problem=changed
+      fi
+    fi
+    if [[ -z $problem ]]; then
+      in_the_way=$(untracked_collision "$target" "$tip")
+      check=$?
+      if ((check == 0)); then
+        problem=untracked
+      elif ((check != 1 && check != 3)); then
+        problem=untracked-status
+      fi
+    fi
+    if [[ -n $problem ]]; then
+      stop_tx
+      case $problem in
+        untracked) printf 'the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n' "$repo" "$base" "$base" "$in_the_way" >.git/ug-reset.summary ;;
+        untracked-status) printf 'the main checkout of %s could not check its untracked files, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
+        status) printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
+        *) printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
+      esac
+      exit 0
+    fi
     rm -f .git/ug-reset.untracked
     args=(-u -m)
     [[ -z $tip ]] || args=(-u -m "$tip")
     args+=("$target")
     if ! GIT_INDEX_FILE=$temp git read-tree "${args[@]}"; then
-      problem=changed
+      stop_tx
+      printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 0
     fi
-  fi
-  if [[ -n $problem ]]; then
-    printf 'abort\n' >&9
+    printf 'commit\n' >&9
     exec 9>&-
-    wait "$txpid" 2>/dev/null
-    rm -f "$fifo" "$reply"
-    [[ -z $temp ]] || rm -f "$temp" "$temp.lock"
-    [[ -z $owned ]] || rm -f "$index"
-    rm -f .git/ug-reset.untracked
-    case $problem in
-      untracked) printf 'the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n' "$repo" "$base" "$base" "$in_the_way" >.git/ug-reset.summary ;;
-      untracked-status) printf 'the main checkout of %s could not check its untracked files, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
-      status) printf 'the main checkout of %s could not check its changes, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
-      *) printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary ;;
-    esac
-    return 0
-  fi
-  printf 'commit\n' >&9
-  exec 9>&-
-  wait "$txpid"
-  txrc=$?
-  rm -f "$fifo" "$reply"
-  if ((txrc != 0)); then
-    now_ref=$(git rev-parse --verify --quiet "$ref") || now_ref=
-    if [[ $now_ref != "$target" ]]; then
-      [[ -z $temp ]] || rm -f "$temp" "$temp.lock"
-      [[ -z $owned ]] || rm -f "$index"
-      printf 'the main checkout of %s has the new files but its ref did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-      return 1
+    txopen=
+    wait "$txpid"
+    txrc=$?
+    txpid=
+    if ((txrc != 0)); then
+      now_ref=$(git rev-parse --verify --quiet "$ref") || now_ref=
+      if [[ $now_ref != "$target" ]]; then
+        printf 'the main checkout of %s has the new files but its ref did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+        exit 1
+      fi
     fi
-  fi
-  if ! mv "$temp" .git/index; then
-    [[ -z $temp ]] || rm -f "$temp" "$temp.lock"
-    [[ -z $owned ]] || rm -f "$index"
-    printf 'the main checkout of %s has the new files and ref but its index did not install\n' "$repo" "$base" >.git/ug-reset.summary
-    return 1
-  fi
-  rm -f "$temp.lock"
-  [[ -z $owned ]] || rm -f "$index"
-  return 0
+    if ! mv "$temp" .git/index; then
+      printf 'the main checkout of %s has the new files and ref but its index did not install\n' "$repo" "$base" >.git/ug-reset.summary
+      exit 1
+    fi
+    rm -f "$temp.lock"
+    temp=
+    exit 0
+  )
 }
 
 sync_repo() {
@@ -530,7 +559,6 @@ sync_repo() {
   cd "$clone" || return 0
   printf '%s %s\n' "$$" "$(date +%s)" >.git/ug-fetch.pid
   /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
-    trap "rm -f .git/ug-advance.in .git/ug-advance.out" EXIT
     fetch_with_timeout git fetch --quiet --no-tags --prune origin || exit 1
     base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || exit 1
     base_tip=$(git rev-parse --verify --quiet "$base") || exit 1

@@ -1,13 +1,12 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -381,8 +381,8 @@
-   exec 9<>"$fifo"
-   ( exec 9>&-; exec git update-ref --stdin ) <"$fifo" >"$reply" &
-   txpid=$!
-   if [[ -n $branch && -z $tip ]]; then
--    printf 'start\ncreate %s %s\nprepare\n' "$ref" "$target" >&9
-+    printf 'start\ndelete %s\nprepare\n' "$ref" >&9
-   else
-     printf 'start\nupdate %s %s %s\nprepare\n' "$ref" "$target" "$tip" >&9
-   fi
+@@ -470,7 +470,7 @@
+     ( exec 9>&-; exec git update-ref --stdin ) <"$fifo" >"$reply" &
+     txpid=$!
+     if [[ -n $branch && -z $tip ]]; then
+-      printf 'start\ncreate %s %s\nprepare\n' "$ref" "$target" >&9
++      printf 'start\ndelete %s\nprepare\n' "$ref" >&9
+     else
+       printf 'start\nupdate %s %s %s\nprepare\n' "$ref" "$target" "$tip" >&9
+     fi

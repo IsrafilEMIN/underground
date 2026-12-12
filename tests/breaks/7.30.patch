@@ -1,12 +1,8 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -186,7 +186,7 @@
-     kept+=("$wt")
-     return 0
-   fi
+@@ -239,3 +239,3 @@
 -  names=$(/usr/sbin/lsof -nP -u "$(id -u)" -Fpn 2>/dev/null) || return 0
 +  names=
    names+=$'\n'
    [[ $names == *n"$wt"$'\n'* || $names == *n"$wt"/* ]] && return 0
-   now=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || return 0

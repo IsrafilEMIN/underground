@@ -1,9 +1,10 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -143,10 +143,10 @@
+@@ -143,9 +143,9 @@
          begin
-           Process.kill("TERM", -pid)
+-          Process.kill("TERM", -pid)
++          Process.kill("TERM", pid)
          rescue Errno::ESRCH
          end
          sleep 5
@@ -12,4 +13,3 @@ diff --git a/host/agent/agent-start b/host/agent/agent-start
 +          Process.kill("KILL", pid)
          rescue Errno::ESRCH
          end
-         Process.waitpid2(pid)

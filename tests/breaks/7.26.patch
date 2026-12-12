@@ -1,24 +1,12 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -382,7 +382,7 @@
-   ( exec 9>&-; exec git update-ref --stdin ) <"$fifo" >"$reply" &
-   txpid=$!
-   if [[ -n $branch && -z $tip ]]; then
-     printf 'start\ncreate %s %s\nprepare\n' "$ref" "$target" >&9
-   else
--    printf 'start\nupdate %s %s %s\nprepare\n' "$ref" "$target" "$tip" >&9
-+    printf 'start\nupdate %s %s\nprepare\n' "$ref" "$target" >&9
-   fi
-@@ -401,10 +401,10 @@
-   if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
-     problem=status
-   else
-     now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
-     now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
-     now_base=$(git rev-parse --verify --quiet "$base") || now_base=
--    if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
-+    if false; then
-       problem=changed
+@@ -604,7 +604,7 @@
+           locked) printf "the main checkout of %s is locked by another git command, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+           status) printf "the main checkout of %s could not check its changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+           changed) printf "the main checkout of %s changed while it was checked, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
+-          *) rm -f .git/ug-reset.summary; advance_checkout "$1" "$base" "$tip" "$branch" "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
+         esac
+       fi
      fi
-   fi
