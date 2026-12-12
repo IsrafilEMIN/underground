@@ -266,14 +266,27 @@ t_3_10() {
 t_3_11() {
   bt_home
   bt_put .omp/agent/config.yml
-  printf 'plain state, not sqlite\n' >"$BT_HOME/scratch/state.db"
+  printf 'SQLite format 3 notes, not a database\n' >"$BT_HOME/scratch/state.db"
   bt_live_db "$BT_HOME/.omp/agent/live.db"
   bt_run
   bt_release_db
-  assert_eq 0 "$bt_rc" "the run with a non-SQLite .db file succeeds: $bt_err"
+  assert_eq 0 "$bt_rc" "the run with a .db file that only starts like SQLite succeeds: $bt_err"
   assert_eq './.omp/agent/ ./.omp/agent/config.yml ./.omp/agent/live.db ./scratch/ ./scratch/state.db' "$(bt_members)" 'the archive holds the live database copy and the non-SQLite .db as itself'
   mkdir "$UG_TMPDIR/x"
   /usr/bin/tar -xf "$UG_TMPDIR/out.tar" -C "$UG_TMPDIR/x" || fail 'the archive does not extract'
-  assert_eq 'plain state, not sqlite' "$(cat "$UG_TMPDIR/x/scratch/state.db")" 'the archived non-SQLite .db keeps its plain content'
+  assert_eq 'SQLite format 3 notes, not a database' "$(cat "$UG_TMPDIR/x/scratch/state.db")" 'the archived non-SQLite .db keeps its plain content'
   assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.omp/agent/live.db" 'pragma integrity_check;')" 'the archived live database still passes integrity_check'
+}
+
+t_3_12() {
+  bt_home
+  bt_put .omp/agent/config.yml
+  bt_put scratch/locked.db
+  chmod 000 "$BT_HOME/scratch/locked.db"
+  bt_run
+  assert_eq 1 "$bt_rc" 'a .db file whose header cannot be read fails the run'
+  assert_contains 'agent-home-tar: cannot read the SQLite header of scratch/locked.db' "$bt_err" 'stderr names the unreadable database'
+  chmod 644 "$BT_HOME/scratch/locked.db"
+  bt_run
+  assert_eq 0 "$bt_rc" "the same home with the file readable succeeds: $bt_err"
 }

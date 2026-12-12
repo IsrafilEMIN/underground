@@ -1,13 +1,15 @@
 diff --git a/host/agent/agent-home-tar b/host/agent/agent-home-tar
 --- a/host/agent/agent-home-tar
 +++ b/host/agent/agent-home-tar
-@@ -93,9 +93,7 @@
+@@ -93,11 +93,7 @@
  done
  
  is_sqlite_db() {
--  local header
--  header=$(/usr/bin/head -c 15 "$1" 2>/dev/null) || return 1
--  [[ $header == 'SQLite format 3' ]]
+-  local db=$1 rel magic
+-  rel=${db#"$home/"}
+-  magic=$(/usr/bin/head -c 16 "$db" 2>/dev/null | /usr/bin/od -A n -t x1 -v | /usr/bin/tr -d '[:space:]') ||
+-    die "cannot read the SQLite header of $rel"
+-  [[ $magic == 53514c69746520666f726d6174203300 ]]
 +  return 0
  }
  

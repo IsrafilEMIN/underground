@@ -93,9 +93,11 @@ for p in ${excl_names[@]+"${excl_names[@]}"}; do
 done
 
 is_sqlite_db() {
-  local header
-  header=$(/usr/bin/head -c 15 "$1" 2>/dev/null) || return 1
-  [[ $header == 'SQLite format 3' ]]
+  local db=$1 rel magic
+  rel=${db#"$home/"}
+  magic=$(/usr/bin/head -c 16 "$db" 2>/dev/null | /usr/bin/od -A n -t x1 -v | /usr/bin/tr -d '[:space:]') ||
+    die "cannot read the SQLite header of $rel"
+  [[ $magic == 53514c69746520666f726d6174203300 ]]
 }
 
 db_files=()
