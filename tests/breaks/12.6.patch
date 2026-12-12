@@ -1,0 +1,9 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -88,4 +88,3 @@
+     if [[ -e .local ]]; then
+-      [[ $(stat -f '%Su' .local) == "$user" ]] ||
+-        ug_die ug-agent-setup "$local_dir is owned by $(stat -f '%Su' .local), not $user; change its owner to $user, then run host/bin/ug-setup"
++      chmod 755 .
+     else
