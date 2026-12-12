@@ -192,7 +192,7 @@ setup_sources() {
     check_source "$path"
   done <<<"$paths"
   [[ -s $data/sources ]] ||
-    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example ~/Developer/Projects/agent-config .omp/agent; .pi/agent, .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
+    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .pi/agent, .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
 }
 
 put() {

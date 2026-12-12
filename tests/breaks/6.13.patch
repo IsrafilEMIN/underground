@@ -1,12 +1,10 @@
-diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -443,7 +443,7 @@
+@@ -452,6 +452,6 @@
+   template = File.file?(template_path) ? resolve_engine_refs(load_json(template_path), tokens) : {}
    out = if models
-           convert_opencode(models, gateway, token, template)
+           convert_opencode(models, gateway, token, expand(template, gateway, token))
          else
--          add_opencode_defaults(template)
+-          expand(template, gateway, token)
 +          template
          end
-   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
- elsif models

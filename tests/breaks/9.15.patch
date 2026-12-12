@@ -1,11 +1,8 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1377,7 +1377,7 @@ if command -v opencode >/dev/null 2>&1; then
-     dream_archive_session "$review_session" || say "warning: could not archive the review session $review_session"
-   fi
- else
--  (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
-+  (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob,retain --max-time 30m "$message") \
+@@ -1511,4 +1511,4 @@
+-  (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
++  (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob,retain --max-time 30m "$message") \
      </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
    review_err=$run/omp.err
    printf 'omp fallback: the read boundary is the omp tool list, not the OpenCode permission layer.\n' >"$run/omp-fallback"

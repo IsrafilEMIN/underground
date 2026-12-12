@@ -40,28 +40,56 @@ ensure_agy_plugin() {
 
 claude_plugin_listed() {
   /usr/bin/ruby -rjson -e '
+    name = ARGV[0]
     found = false
     walk = lambda do |value|
       case value
       when Array then value.each { |item| walk.call(item) }
       when Hash
         names = value.values_at("name", "id", "plugin").grep(String)
-        found = true if value["enabled"] != false && names.any? { |name| name == "arkan" || name.start_with?("arkan@") }
+        found = true if value["enabled"] != false && names.any? { |n| n == name || n.start_with?("#{name}@") }
         value.each_value { |item| walk.call(item) }
       end
     end
     walk.call(JSON.parse(STDIN.read))
     exit(found ? 0 : 1)
-  '
+  ' "$1"
+}
+
+claude_marketplaces() {
+  local settings=$HOME/.claude/settings.json
+  [[ -f $settings ]] || return 1
+  /usr/bin/ruby -rjson -e '
+    begin
+      settings = JSON.parse(File.read(ARGV[0]))
+    rescue JSON::ParserError
+      exit 1
+    end
+    markets = settings["extraKnownMarketplaces"]
+    exit 1 unless markets.is_a?(Hash)
+    markets.each do |name, entry|
+      next unless name.is_a?(String) && name =~ /\A[A-Za-z0-9._-]+\z/
+      source = entry.is_a?(Hash) ? entry["source"] : nil
+      next unless source.is_a?(Hash) && source["source"] == "directory"
+      path = source["path"]
+      next unless path.is_a?(String) && path.start_with?("/")
+      next unless File.directory?(path) && File.file?(File.join(path, ".claude-plugin", "marketplace.json"))
+      puts [name, path].join("\t")
+    end
+  ' "$settings"
 }
 
 ensure_claude_plugin() {
-  local market=$HOME/.agents/arkan/.claude-plugin/marketplace.json json
-  [[ -f $market && -x $code/bin/claude ]] || return 0
+  local pairs name path json
+  pairs=$(claude_marketplaces) || return 0
+  [[ -n $pairs && -x $code/bin/claude ]] || return 0
   json=$("$harness_bin" plugin list --json 2>/dev/null) || return 0
-  claude_plugin_listed <<<"$json" && return 0
-  "$harness_bin" plugin install arkan --marketplace "$HOME/.agents/arkan" --json -y -s user >/dev/null 2>&1 ||
-    add_notice 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane'
+  while IFS=$'\t' read -r name path; do
+    [[ -n $name ]] || continue
+    claude_plugin_listed "$name" <<<"$json" && continue
+    "$harness_bin" plugin install "$name" --marketplace "$path" --json -y -s user >/dev/null 2>&1 ||
+      add_notice "the $name claude plugin did not install; run claude plugin install $name --marketplace ${path/#$HOME/~} in a Herdr pane"
+  done <<<"$pairs"
 }
 
 if [[ $harness == agy ]]; then

@@ -21,13 +21,20 @@ dream_fixture() {
   dr_claude_sessions=$dr_home/.claude/projects/-work-acme
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
-  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" "$dr_claude_sessions" "$dr_calls" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
+  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" \
+    "$dr_claude_sessions" "$dr_calls" "$dr_home/.omp/agent" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
+  cat >"$dr_home/.omp/agent/config.yml" <<'YAML'
+modelRoles:
+  dream: "@slow"
+  slow: claude-agent/opus#medium
+YAML
   printf 'engine-secret\n' >"$dr_root/engine-key"
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
   : >"$dr_root/code/ug-notices.ts"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
+  cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'
   for name in agent-env agent-start agent-dream; do
     render "$UG_REPO_ROOT/host/agent/$name" "$dr_root/code/$name" \
       AGENT_HOME="$dr_home" ROOT="$dr_root"
@@ -384,7 +391,8 @@ t_9_5() {
   assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the summary'
   assert_contains 'Durable report: ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session links the durable report'
   assert_contains '## Apply proposals' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows apply blocks'
-  assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
+  assert_contains "cd '$(sed -n 's/^agent_config=//p' "$UG_REPO_ROOT/host/facts")'" \
+    "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
   assert_contains 'git apply --check' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block applies the diff'
   assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block uses git --no-pager'
   assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
@@ -683,10 +691,15 @@ t_9_15() {
   assert_contains 'opencode is missing, so no visible session exists' "$dr_out" 'the log says why the window stays'
   assert_eq '<none>' "$(dr_state)" 'the fallback leaves the state'
   args=$(sed -n 1,4p "$dr_calls/omp.args")
-  assert_eq $'-p\n--no-session\n--model\nopencode-go/deepseek-v4.1-flash:max' "$args" 'the fallback runs omp headless'
+  assert_eq $'-p\n--no-session\n--model\nclaude-agent/opus#medium' "$args" 'the fallback runs omp with the dream role model'
   assert_contains 'read,grep,glob' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp only the read tools'
   grep -qx 'read,grep,glob' "$dr_calls/omp.args" || fail 'the fallback tool list is not exactly read,grep,glob'
   assert_contains '30m' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp the dream time limit'
+
+  printf 'modelRoles:\n  slow: opencode-go/deepseek-v4.1-flash:max\n' >"$dr_home/.omp/agent/config.yml"
+  run_dream
+  assert_eq 1 "$dr_rc" 'agent-dream fails without a dream model role'
+  assert_contains 'no dream model role' "$dr_out" 'the log says the dream model role is missing'
 }
 
 t_9_16() {
@@ -1204,7 +1217,7 @@ EOF
     else
       assert_eq $'--- /dev/null\n+++ b/skills/x/SKILL.md\n@@ -0,0 +1 @@\n+hi' "$(cat "$patch_path")" 'proposal 2 patch content'
     fi
-    /usr/bin/sed -i '' "s|/Users/kutluk/Developer/Projects/agent-config|$repo|" "$block"
+    /usr/bin/sed -i '' "s|cd '$(sed -n 's/^agent_config=//p' "$UG_REPO_ROOT/host/facts")'|cd '$repo'|" "$block"
     PATH="$UG_TMPDIR/bin:$PATH" /bin/bash "$block" || fail "the generated apply block failed: $block"
   done
   assert_eq new "$(cat "$repo/AGENTS.md")" 'the modified proposal was applied'

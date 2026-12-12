@@ -1,11 +1,10 @@
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -242,7 +242,7 @@
-     model = "#{first_id}/#{first_model}" if first_id && first_model
-   end
-   out['model'] = model if model
--  add_opencode_defaults(out)
-+  out
- end
- 
- def model_ref(value, roles, seen)
+@@ -452,6 +452,6 @@
+   template = File.file?(template_path) ? resolve_engine_refs(load_json(template_path), tokens) : {}
+   out = if models
+-          convert_opencode(models, gateway, token, expand(template, gateway, token))
++          convert_opencode(models, gateway, token, template)
+         else
+           expand(template, gateway, token)
+         end

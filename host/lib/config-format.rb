@@ -20,7 +20,6 @@ VALID_COMPAT = %w[
 ].freeze
 
 HARNESSES = %w[omp pi opencode claude].freeze
-BROWSE_COMMAND = ['/Library/Underground/code/bin/browse', 'mcp'].freeze
 ENGINE_KEY = 'STRATA_API_KEY'.freeze
 ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
 DEFAULT_MAX_TOKENS = 32_768
@@ -29,6 +28,19 @@ def fail!(message)
   warn "config-format: #{message}"
   exit 1
 end
+
+FACTS_PATH = File.join(File.expand_path('../..', __dir__), 'host', 'facts').freeze
+
+def facts_value(name)
+  return nil unless File.file?(FACTS_PATH)
+  File.foreach(FACTS_PATH) do |line|
+    value = line[/\A#{Regexp.escape(name)}=(.*)/, 1]
+    return value if value
+  end
+  nil
+end
+
+UG_ROOT = (facts_value('root') || '').freeze
 
 def parse_args(argv)
   opts = { root: nil, gateway: '', token: '', harness: 'pi', discovered: nil, claude_inline: false }
@@ -61,8 +73,10 @@ end
 def expand(value, gateway, token)
   case value
   when String
+    fail!("@UG_ROOT@ needs a root fact in #{FACTS_PATH}") if value.include?('@UG_ROOT@') && UG_ROOT.empty?
     text = value.gsub('@GATEWAY@', gateway.to_s)
     text = text.gsub('@GATEWAY_TOKEN@', token.to_s.empty? ? '' : "$#{token}")
+    text = text.gsub('@UG_ROOT@', UG_ROOT)
     left = text.scan(/@[A-Z_]+@/).find { |placeholder| placeholder != ENGINE_TOKEN }
     fail!("unknown placeholder #{left} in #{value}") if left
     text
@@ -323,15 +337,6 @@ def opencode_models(provider, gateway, token)
   out
 end
 
-def add_opencode_defaults(out)
-  mcp = out['mcp'].is_a?(Hash) ? out['mcp'] : {}
-  servers = mcp['servers'].is_a?(Hash) ? mcp['servers'] : {}
-  servers['browse'] = { 'type' => 'local', 'command' => BROWSE_COMMAND.dup }
-  mcp['servers'] = servers
-  out['mcp'] = mcp
-  out
-end
-
 def convert_opencode(models, gateway, token, template)
   providers = models['providers']
   fail!('models.yml has no providers mapping') unless providers.is_a?(Hash)
@@ -351,6 +356,9 @@ def convert_opencode(models, gateway, token, template)
     }
   end
   out['providers'] = converted
+  if out.key?('model')
+    warn "config-format: the opencode template model #{out['model']} is replaced by the models.yml default"
+  end
   out.delete('model')
   default = models['default']
   model = default if default.is_a?(String) && !default.empty?
@@ -360,7 +368,7 @@ def convert_opencode(models, gateway, token, template)
     model = "#{first_id}/#{first_model}" if first_id && first_model
   end
   out['model'] = model if model
-  add_opencode_defaults(out)
+  out
 end
 
 def model_ref(value, roles, seen)
@@ -391,6 +399,9 @@ def deep_merge(base, overlay)
 end
 
 def convert_settings(config, overlay)
+  known = %w[modelRoles hideThinkingBlock doubleEscapeAction shellPath shellCommandPrefix terminal skills]
+  dropped = config.keys - known
+  warn "config-format: pi settings drop config.yml keys: #{dropped.sort.join(', ')}" unless dropped.empty?
   out = {}
   roles = config['modelRoles'].is_a?(Hash) ? config['modelRoles'] : {}
   ref = model_ref(roles['default'], roles, [])
@@ -440,12 +451,11 @@ resolve_engine_file(config_path, tokens) if %w[omp pi].include?(harness)
 
 if harness == 'opencode'
   template_path = File.join(root, 'harnesses/opencode/opencode.jsonc')
-  template = File.file?(template_path) ? load_json(template_path) : {}
-  template = resolve_engine_refs(template, tokens)
+  template = File.file?(template_path) ? resolve_engine_refs(load_json(template_path), tokens) : {}
   out = if models
-          convert_opencode(models, gateway, token, template)
+          convert_opencode(models, gateway, token, expand(template, gateway, token))
         else
-          add_opencode_defaults(template)
+          expand(template, gateway, token)
         end
   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
 elsif models
