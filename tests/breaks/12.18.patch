@@ -1,9 +1,9 @@
 --- a/host/lib/ug.bash
 +++ b/host/lib/ug.bash
-@@ -92,7 +92,7 @@
-       [[ $old != "$keep" ]] || continue 2
-     done
-     rm -rf "$old"
+@@ -95,7 +95,7 @@
+       printf 'ug_prune: cannot remove %s\n' "$old" >&2
+       return 1
+     fi
 -    removed+=("${old##*/}")
 +    :
    done

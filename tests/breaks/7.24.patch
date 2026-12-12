@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -375,7 +375,7 @@
+           elif ((check == 1)); then
+             if ! git ls-files -o -z >.git/ug-reset.untracked.now; then
+               blocked=status
+-            elif ! cmp -s .git/ug-reset.untracked .git/ug-reset.untracked.now; then
++            elif false; then
+               blocked=changed
+             fi
+           fi

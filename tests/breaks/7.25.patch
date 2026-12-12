@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -370,7 +370,7 @@
+           now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+           now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+           now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+-          if [[ $now != "$changes" || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$base_tip" ]]; then
++          if false; then
+             blocked=changed
+           elif ((check == 1)); then
+             if ! git ls-files -o -z >.git/ug-reset.untracked.now; then
