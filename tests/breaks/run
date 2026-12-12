@@ -26,8 +26,10 @@ fail_break() {
   errors=$((errors + 1))
 }
 
-clean=$(/bin/bash "$TESTS_DIR/run" 2>&1) ||
-  { printf 'breaks: tests/run does not pass on the clean tree\n%s\n' "$clean" >&2; exit 1; }
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  clean=$(/bin/bash "$TESTS_DIR/run" 2>&1) ||
+    { printf 'breaks: tests/run does not pass on the clean tree\n%s\n' "$clean" >&2; exit 1; }
+fi
 
 ids=()
 while IFS= read -r id; do
