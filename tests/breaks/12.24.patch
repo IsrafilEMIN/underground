@@ -1,0 +1,13 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+index ab01a63..9c5bfc0 100755
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -667,7 +667,6 @@ ensure_opencode_service_env() {
+     ug_say ok "opencode env" "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1"
+     return 0
+   fi
+-  (cd / && ug_as "$agent_user" "$code/bin/opencode" service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1 >/dev/null) ||
+-    ug_die ug-agent-setup "cannot set OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1 in the OpenCode service env; a restart from a plain shell would load the placed CLAUDE.md prompt"
++  :
+   ug_say changed "opencode env" "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1; the service applies it when it starts"
+ }

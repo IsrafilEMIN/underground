@@ -16,6 +16,7 @@ shared file .agents/AGENTS.md: Claude, omp and OpenCode load it as an instructio
 claude-opencode file .agents/RULES.md: Claude and OpenCode load it as an instruction file
 claude-opencode file .agents/WATCHDOG.md: Claude and OpenCode load it as an instruction file
 opencode file .agents/arkan/skills: the placed OpenCode config loads the skills in this directory
+opencode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1: the service otherwise loads the placed CLAUDE.md prompt
 
 agy plugin underground: underground hooks show startup notices and block destructive commands in agy
 agy plugin agent-config: synced agent-config provides rules, skills and extensions for agy

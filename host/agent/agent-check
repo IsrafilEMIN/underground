@@ -3,6 +3,7 @@ set -euo pipefail
 
 setting_re='^(omp |agy |pi |claude |opencode )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
 file_re='^(omp |agy |pi |claude-opencode |claude |opencode |shared )?file ([^[:space:]]+): (.+)$'
+env_re='^opencode service env ([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]*): (.+)$'
 skill_re='^(omp |agy |pi |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
 auth_re='^agy auth: (.+)$'
@@ -118,6 +119,9 @@ opencode_expected=()
 opencode_reasons=()
 opencode_skills=()
 opencode_skill_reasons=()
+opencode_env_keys=()
+opencode_env_expected=()
+opencode_env_reasons=()
 
 pi_keys=()
 pi_expected=()
@@ -162,6 +166,11 @@ while IFS= read -r line || [[ -n $line ]]; do
       omp_expected+=("${BASH_REMATCH[4]}")
       omp_reasons+=("${BASH_REMATCH[5]}")
     fi
+  elif [[ $line =~ $env_re ]]; then
+    want_harness opencode || continue
+    opencode_env_keys+=("${BASH_REMATCH[1]}")
+    opencode_env_expected+=("${BASH_REMATCH[2]}")
+    opencode_env_reasons+=("${BASH_REMATCH[3]}")
   elif [[ $line =~ $file_re ]]; then
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
@@ -723,9 +732,29 @@ check_opencode_settings() {
   done <<<"$actual"
 }
 
+opencode_service_env_unreadable() {
+  printf 'agent-check cannot read the OpenCode service env (%s), so the service env values that underground needs are not checked\n' "$1"
+}
+
+check_opencode_service_env() {
+  local actual i key want reason
+  ((${#opencode_env_keys[@]})) || return 0
+  command -v opencode >/dev/null 2>&1 || { opencode_service_env_unreadable 'opencode is not on PATH'; return 0; }
+  for i in "${!opencode_env_keys[@]}"; do
+    key=${opencode_env_keys[i]} want=${opencode_env_expected[i]} reason=${opencode_env_reasons[i]}
+    actual=$(opencode service get env "$key" 2>/dev/null) || { opencode_service_env_unreadable 'opencode service get failed'; return 0; }
+    if [[ -z $actual ]]; then
+      printf 'the OpenCode service env %s is unset; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "$want" "$reason"
+    elif [[ $actual != "$want" ]]; then
+      printf 'the OpenCode service env %s is %s; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "$actual" "$want" "$reason"
+    fi
+  done
+}
+
 check_claude_settings
 check_claude_skills
 check_opencode_settings
+check_opencode_service_env
 check_opencode_skills
 check_omp_skills
 check_omp_settings
