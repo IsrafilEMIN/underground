@@ -93,14 +93,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 run_one() {
-  local id=$1 dir=$run_dir/tmp/$1 rc=0
-  (
+  local id=$1 dir=$run_dir/tmp/$1 rc=0 out
+  out=$(
     TMPDIR=$dir
     UG_TEST_ID=$id
     UG_TMPDIRS=()
     trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do rm -rf "$d"; done' EXIT
     "t_${id//./_}"
-  ) >"$run_dir/out/$id" || rc=$?
+  ) || rc=$?
+  printf '%s\n' "$out" >"$run_dir/out/$id"
   printf '%s\n' "$rc" >"$run_dir/rc/$id"
   rm -rf "$dir"
 }
