@@ -1,0 +1,14 @@
+--- a/host/lib/ug.bash
++++ b/host/lib/ug.bash
+@@ -91,10 +91,7 @@
+     for keep in "$@"; do
+       [[ $old != "$keep" ]] || continue 2
+     done
+-    if ! rm -rf "$old"; then
+-      printf 'ug_prune: cannot remove %s\n' "$old" >&2
+-      return 1
+-    fi
++    rm -rf "$old"
+     removed+=("${old##*/}")
+   done
+   ((${#removed[@]})) || return 0
