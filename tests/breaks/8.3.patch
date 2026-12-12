@@ -1,12 +1,12 @@
 diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -107,7 +107,7 @@
+@@ -199,7 +199,7 @@
      scope=${BASH_REMATCH[1]% }
      [[ -n $scope ]] || scope=omp
      want_harness "$scope" || continue
 -    [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
 +    [[ -e $HOME/.omp ]] ||
        printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-   elif [[ $line =~ $skill_re ]]; then
-     scope=${BASH_REMATCH[1]% }
+   elif [[ $line =~ $guard_re ]]; then
+     want_guard || continue
