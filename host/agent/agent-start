@@ -351,7 +351,7 @@ sync_repo() {
       printf "the main checkout of %s is on the branch %s, so it did not move to %s\n" "$1" "$branch" "$base" >.git/ug-reset.summary
     elif [[ -n $changes ]]; then
       printf "the main checkout of %s has uncommitted changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
-    elif [[ -n $tip ]] && ! git merge-base --is-ancestor "$tip" "$base"; then
+    elif [[ -n $tip ]] && ! git merge-base --is-ancestor "$tip" "$base_tip"; then
       printf "the main checkout of %s has commits that %s does not hold, so it did not move to %s\n" "$1" "$base" "$base" >.git/ug-reset.summary
     else
       in_the_way=$(untracked_collision "$base_tip" "$tip")
@@ -385,7 +385,7 @@ sync_repo() {
           locked) printf "the main checkout of %s is locked by another git command, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
           status) printf "the main checkout of %s could not check its changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
           changed) printf "the main checkout of %s changed while it was checked, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary ;;
-          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base" || exit 1 ;;
+          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
         esac
       fi
     fi
