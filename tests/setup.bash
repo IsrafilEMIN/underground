@@ -478,7 +478,54 @@ service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1' "$(cat "$calls")" \
   assert_eq 2 "$(grep -c '^service set env' "$calls")" 'setup sets the service env once more for a wrong value'
 
   call_line=$(grep -n '^ensure_opencode_service_env$' "$script" | head -1 | cut -d: -f1)
-  status_line=$(grep -n 'service status 2>/dev/null' "$script" | head -1 | cut -d: -f1)
+  status_line=$(grep -n '^opencode_url=$(opencode_service_url)$' "$script" | head -1 | cut -d: -f1)
   [[ -n $call_line && -n $status_line ]] || fail 'the service env and status calls are missing from ug-agent-setup'
   ((call_line < status_line)) || fail 'setup must store the service env before it checks or starts the service'
+}
+
+t_12_26() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body calls
+  ug_mktemp_dir
+  body=$(sed -n '/^opencode_service_url()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define opencode_service_url'
+  mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
+  calls=$UG_TMPDIR/calls
+  cat >"$UG_TMPDIR/code/bin/opencode" <<EOF
+#!/bin/bash
+printf 'opencode %s\n' "\$*" >>'$calls'
+case "\$1 \$2" in
+  'service status')
+    if [[ -f '$UG_TMPDIR/up' ]]; then printf 'http://127.0.0.1:49375\n'; else printf 'stopped\n'; fi
+    ;;
+esac
+EOF
+  cat >"$UG_TMPDIR/code/agent-opencode" <<EOF
+#!/bin/bash
+printf 'agent-opencode %s leak=%s\n' "\$*" "\${LEAK:-none}" >>'$calls'
+: >'$UG_TMPDIR/up'
+EOF
+  chmod +x "$UG_TMPDIR/code/bin/opencode" "$UG_TMPDIR/code/agent-opencode" || fail 'cannot write the opencode stubs'
+
+  run_env() {
+    (
+      ug_as() { shift; "$@"; }
+      agent_user=agent
+      code=$UG_TMPDIR/code
+      LEAK=1
+      eval "$body"
+      opencode_service_url
+    )
+  }
+
+  assert_eq 'http://127.0.0.1:49375' "$(run_env)" 'setup returns the service URL after the start'
+  assert_eq 'opencode service status
+agent-opencode --once leak=none
+opencode service status' "$(cat "$calls")" \
+    'setup starts the service through agent-opencode in a clean environment'
+
+  : >"$calls"
+  assert_eq 'http://127.0.0.1:49375' "$(run_env)" 'setup returns the URL of a running service'
+  assert_eq 'opencode service status' "$(cat "$calls")" 'setup leaves a running service alone'
+  [[ $(grep -c 'service start' "$script") == 0 ]] ||
+    fail 'ug-agent-setup must not start the service with the caller environment'
 }

@@ -1,0 +1,13 @@
+diff --git a/host/agent/agent-opencode b/host/agent/agent-opencode
+index ccccfcc..59039cd 100644
+--- a/host/agent/agent-opencode
++++ b/host/agent/agent-opencode
+@@ -2,7 +2,7 @@
+ set -eo pipefail
+ 
+ if [[ ${UG_OPENCODE_CLEAN:-} != 1 ]]; then
+-  exec /usr/bin/env -i UG_OPENCODE_CLEAN=1 "$0" "$@"
++  exec /usr/bin/env UG_OPENCODE_CLEAN=1 "$0" "$@"
+ fi
+ unset UG_OPENCODE_CLEAN
+ 
