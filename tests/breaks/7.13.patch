@@ -1,10 +1,10 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -159,7 +159,7 @@
-     # The owner works in the main checkout too, so it moves only when it is detached or on the default branch with no changes.
+@@ -288,7 +288,7 @@
      branch=$(git symbolic-ref --quiet --short HEAD) || branch=
      changes=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no) || exit 1
+     tip=$(git rev-parse --verify --quiet HEAD) || tip=
 -    if [[ -n $branch && $branch != "${base#origin/}" ]]; then
 +    if [[ -n $branch && $branch != "$base" ]]; then
        printf "the main checkout of %s is on the branch %s, so it did not move to %s\n" "$1" "$branch" "$base" >.git/ug-reset.summary
