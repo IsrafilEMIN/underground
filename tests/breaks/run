@@ -118,10 +118,7 @@ mkfifo "$run_dir/done" ||
 exec 3<>"$run_dir/done"
 
 slot() {
-  local start
-  start=$(ug_now_ms)
   run_break "$1"
-  ug_time break "$1" "$start"
   printf '%s\n' "$1" >&3
 }
 
@@ -173,8 +170,7 @@ done
 set +m
 exec 3>&-
 
-while IFS= read -r id; do
-  [[ -n $id && -f $BREAKS_DIR/$id.patch ]] || continue
+for id in "${work_ids[@]}"; do
   if [[ ! -f "$results/$id.rc" ]]; then
     printf 'breaks: no result for %s\n' "$id" >&2
     errors=$((errors + 1))
@@ -183,7 +179,7 @@ while IFS= read -r id; do
   [[ $(cat "$results/$id.rc") == 0 ]] || errors=$((errors + 1))
   [[ ! -f "$results/$id.out" ]] || cat "$results/$id.out"
   [[ ! -f "$results/$id.err" ]] || cat "$results/$id.err" >&2
-done <<<"$shard_ids"
+done
 
 ((errors)) && exit 1
 exit 0

@@ -102,14 +102,12 @@ ug_test_ids() {
 }
 
 ug_shard_ids() {
-  local spec=${UG_SHARD:-} index total position=0 id
-  [[ -n $spec ]] || { cat; return 0; }
-  if [[ ! $spec =~ ^([0-9]+)/([0-9]+)$ ]]; then
-    printf 'UG_SHARD must be i/N with 1 <= i <= N: [%s]\n' "$spec" >&2
-    return 2
+  local spec=${UG_SHARD:-} index=0 total=0 position=0 id
+  [[ -n $spec ]] || { cat; return; }
+  if [[ $spec =~ ^([0-9]+)/([0-9]+)$ ]]; then
+    index=$((10#${BASH_REMATCH[1]}))
+    total=$((10#${BASH_REMATCH[2]}))
   fi
-  index=$((10#${BASH_REMATCH[1]}))
-  total=$((10#${BASH_REMATCH[2]}))
   if ((index < 1 || total < index)); then
     printf 'UG_SHARD must be i/N with 1 <= i <= N: [%s]\n' "$spec" >&2
     return 2
@@ -121,19 +119,4 @@ ug_shard_ids() {
     fi
     position=$((position + 1))
   done
-}
-
-ug_now_ms() {
-  [[ -n ${UG_SHARD:-} ]] || return 0
-  perl -MTime::HiRes=time -e 'printf "%d", time * 1000' 2>/dev/null ||
-    printf '%s000' "$(date +%s)"
-}
-
-ug_time() {
-  local runner=$1 id=$2 start=$3 end elapsed
-  [[ -n ${UG_SHARD:-} && -n $start ]] || return 0
-  end=$(ug_now_ms)
-  [[ -n $end ]] || return 0
-  elapsed=$((end - start))
-  printf 'ug-time %s %s %d.%03d\n' "$runner" "$id" "$((elapsed / 1000))" "$((elapsed % 1000))" >&2
 }

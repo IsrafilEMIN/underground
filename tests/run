@@ -50,7 +50,6 @@ report() {
 
 if ((${#ids[@]} == 1)); then
   id=${ids[0]}
-  start=$(ug_now_ms)
   out=$(
     UG_TEST_ID=$id
     UG_TMPDIRS=()
@@ -58,7 +57,6 @@ if ((${#ids[@]} == 1)); then
     "t_${id//./_}"
   )
   rc=$?
-  ug_time seam "$id" "$start"
   report "$id" "$out" "$rc"
   ((errored)) && exit 2
   ((failed)) && exit 1
@@ -95,8 +93,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 run_one() {
-  local id=$1 dir=$run_dir/tmp/$1 rc=0 out start
-  start=$(ug_now_ms)
+  local id=$1 dir=$run_dir/tmp/$1 rc=0 out
   out=$(
     exec 3>&-
     TMPDIR=$dir
@@ -108,7 +105,6 @@ run_one() {
   printf '%s\n' "$out" >"$run_dir/out/$id" || rc=2
   printf '%s\n' "$rc" >"$run_dir/rc/$id"
   rm -rf "$dir"
-  ug_time seam "$id" "$start"
 }
 
 slot() {
