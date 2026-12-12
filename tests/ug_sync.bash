@@ -767,3 +767,76 @@ t_6_20() {
   assert_eq no "$([[ -e $US_AGENT/.claude/CLAUDE.md ]] && echo yes || echo no)" \
     'a copied harness CLAUDE.md does not survive without root rule files'
 }
+
+t_6_21() {
+  us_fixture
+  us_config_with_home
+  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT"
+  chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
+  us_run
+  assert_eq 0 "$us_rc" "the first sync places the home files ($us_err)"
+  local cfg=$US_HOME/repos/agent-config stubs=$UG_TMPDIR/stubs marker=$UG_TMPDIR/placed before
+  before=$(tree_digest "$US_AGENT")
+  mv "$cfg/.git" "$cfg/.git.off" || fail 'cannot hide the source git directory'
+  us_run
+  assert_eq 1 "$us_rc" 'ug-sync fails when the configured source cannot be read'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'an unreadable source leaves the placed files alone'
+  assert_contains "cannot read $cfg; is it a git repository with a HEAD commit?" "$us_err" \
+    'the log names the source it cannot read'
+
+  mkdir -p "$stubs" || fail 'cannot make the fake command directory'
+  cat >"$stubs/git" <<'EOF'
+#!/bin/sh
+case " $* " in
+  *" ls-tree "*) printf 'home/partial.md\n'; exit 1 ;;
+esac
+exit 0
+EOF
+  cat >"$stubs/sudo" <<'EOF'
+#!/bin/sh
+[ "$1" = -n ] && [ "$2" = -u ] || exit 1
+shift 3
+exec "$@"
+EOF
+  cat >"$UG_TMPDIR/unpack" <<EOF
+#!/bin/sh
+cat >/dev/null
+printf 'called\n' >>"$marker"
+EOF
+  chmod +x "$stubs/git" "$stubs/sudo" "$UG_TMPDIR/unpack" ||
+    fail 'cannot make the fake commands executable'
+  (
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/sources.bash"
+    PATH=$stubs:/usr/bin:/bin
+    export PATH
+    ug_rc=0
+    ug_place_home "$UG_TMPDIR/source" ugagent "$UG_TMPDIR/unpack" testtool .omp/agent \
+      >"$UG_TMPDIR/place.out" 2>"$UG_TMPDIR/place.err" || ug_rc=$?
+    assert_eq 1 "$ug_rc" 'a partial home listing fails placement'
+    assert_eq no "$([[ -e $marker ]] && echo yes || echo no)" 'a partial home listing places nothing'
+    assert_contains "cannot read $UG_TMPDIR/source" "$(cat "$UG_TMPDIR/place.err")" \
+      'the log names the source with the partial listing'
+  ) || exit $?
+
+  cat >"$stubs/git" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  chmod +x "$stubs/git" || fail 'cannot make the empty git executable'
+  (
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/sources.bash"
+    PATH=$stubs:/usr/bin:/bin
+    export PATH
+    ug_rc=0
+    ug_place_home "$UG_TMPDIR/source" ugagent "$UG_TMPDIR/unpack" testtool .omp/agent \
+      >"$UG_TMPDIR/place.out" 2>"$UG_TMPDIR/place.err" || ug_rc=$?
+    assert_eq 0 "$ug_rc" "an empty source still places an empty set ($(cat "$UG_TMPDIR/place.err"))"
+    assert_eq called "$(cat "$marker" 2>/dev/null)" 'an empty source tells the unpack helper to clear its old files'
+  ) || exit $?
+}

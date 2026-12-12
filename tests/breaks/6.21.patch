@@ -1,0 +1,14 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -268,10 +268,7 @@
+   local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0 listing
+   local -a files=() shared=()
+   shift 4
+-  if ! listing=$(git -C "$path" ls-tree -r --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md 2>/dev/null); then
+-    ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
+-    return 1
+-  fi
++  listing=$(git -C "$path" ls-tree -r --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md 2>/dev/null)
+   while IFS= read -r file; do
+     case $file in
+       home/*) files+=("${file#home/}"); has_home=1 ;;
