@@ -1,0 +1,14 @@
+diff --git a/host/agent/agent-home-tar b/host/agent/agent-home-tar
+--- a/host/agent/agent-home-tar
++++ b/host/agent/agent-home-tar
+@@ -93,9 +93,7 @@
+ done
+ 
+ is_sqlite_db() {
+-  local header
+-  header=$(/usr/bin/head -c 15 "$1" 2>/dev/null) || return 1
+-  [[ $header == 'SQLite format 3' ]]
++  return 0
+ }
+ 
+ db_files=()

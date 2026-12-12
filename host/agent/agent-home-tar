@@ -92,6 +92,12 @@ for p in ${excl_names[@]+"${excl_names[@]}"}; do
   prune_expr+=(-name "$p")
 done
 
+is_sqlite_db() {
+  local header
+  header=$(/usr/bin/head -c 15 "$1" 2>/dev/null) || return 1
+  [[ $header == 'SQLite format 3' ]]
+}
+
 db_files=()
 add_db() {
   local candidate=$1 existing
@@ -109,10 +115,12 @@ for rel in ${includes[@]+"${includes[@]}"}; do
   if [[ -d $home/$rel ]]; then
     if ((${#prune_expr[@]})); then
       while IFS= read -r -d '' db; do
+        is_sqlite_db "$db" || continue
         add_db "$db"
       done < <(find "$home/$rel" \( "${prune_expr[@]}" \) -prune -o -type f -name '*.db' -print0)
     else
       while IFS= read -r -d '' db; do
+        is_sqlite_db "$db" || continue
         add_db "$db"
       done < <(find "$home/$rel" -type f -name '*.db' -print0)
     fi
