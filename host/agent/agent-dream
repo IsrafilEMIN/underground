@@ -210,8 +210,45 @@ die() {
 }
 trap 'rc=$?; dream_oc_stop; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
 
+dream_config_model() {
+  local config=$HOME/.omp/agent/config.yml
+  [[ -f $config ]] || return 1
+  /usr/bin/ruby -ryaml -e '
+    begin
+      data = YAML.safe_load(File.read(ARGV[0]), [], [], false)
+    rescue Psych::Exception
+      exit 1
+    end
+    exit 1 unless data.is_a?(Hash)
+    roles = data["modelRoles"]
+    exit 1 unless roles.is_a?(Hash)
+    seen = []
+    value = roles["dream"]
+    while value.is_a?(String) && value.start_with?("@")
+      role = value[1..-1]
+      exit 1 if role.empty? || seen.include?(role)
+      seen << role
+      value = roles[role]
+    end
+    exit 1 unless value.is_a?(String) && !value.empty?
+    token = "@ENGINE" + "_MODEL@"
+    if value.include?(token)
+      models_path = File.join(File.dirname(ARGV[0]), "models.yml")
+      models = File.file?(models_path) ? YAML.safe_load(File.read(models_path), [], [], false) : nil
+      providers = models.is_a?(Hash) ? models["providers"] : nil
+      engine = providers.is_a?(Hash) ? providers.select { |_, provider| provider.is_a?(Hash) && provider["apiKey"] == "STRATA_API_KEY" } : {}
+      exit 1 unless engine.size == 1
+      entries = engine.values.first["models"]
+      id = entries.is_a?(Array) && entries.first.is_a?(Hash) ? entries.first["id"] : nil
+      exit 1 unless id.is_a?(String) && !id.empty? && !id.include?("@")
+      value = value.gsub(token, id)
+    end
+    exit 1 if value.include?("@")
+    puts value
+  ' "$config" 2>/dev/null
+}
+
 report_date=$(date +%F)
-dream_model=${UG_DREAM_MODEL:-claude-agent/opus#medium}
 session_dir=${UG_DREAM_SESSION_DIR:-$HOME}
 session_agent=${UG_DREAM_SESSION_AGENT:-main}
 dream_oc_start() {
@@ -245,6 +282,12 @@ dream_oc_stop() {
   dream_oc_pid=
   dream_oc_ready=
 }
+
+dream_model=${UG_DREAM_MODEL:-}
+if [[ -z $dream_model ]]; then
+  dream_model=$(dream_config_model) ||
+    die "no dream model role: set modelRoles.dream in $HOME/.omp/agent/config.yml from the owner's agent-config, or set UG_DREAM_MODEL"
+fi
 
 dream_session_agent() {
   local agents
@@ -555,20 +598,7 @@ dream_stage_inputs() {
 }
 
 dream_stage_inputs || die "cannot copy the staged inputs into $run/agent/inputs"
-cat >"$run/agent/config.yml" <<'YAML'
-modelRoles:
-  default: opencode-go/deepseek-v4.1-flash:max
-  slow: opencode-go/deepseek-v4.1-flash:max
-  advisor: opencode-go/deepseek-v4.1-flash:max
-  plan: opencode-go/deepseek-v4.1-flash:max
-  task: opencode-go/deepseek-v4.1-flash:max
-  smol: opencode-go/deepseek-v4.1-flash:max
-  commit: opencode-go/deepseek-v4.1-flash:max
-  tiny: opencode-go/deepseek-v4.1-flash:max
-  memory: opencode-go/deepseek-v4.1-flash:max
-  vision: opencode-go/deepseek-v4.1-flash:max
-  web: opencode-go/deepseek-v4.1-flash:max
-YAML
+cp "$HOME/.omp/agent/config.yml" "$run/agent/config.yml" || die "cannot copy $HOME/.omp/agent/config.yml into $run/agent"
 old_runs=("$runs"/*/)
 for ((i = 0; i < ${#old_runs[@]} - keep_runs; i++)); do
   rm -rf "${old_runs[i]}"
@@ -1473,7 +1503,7 @@ if command -v opencode >/dev/null 2>&1; then
     dream_archive_session "$review_session" || say "warning: could not archive the review session $review_session"
   fi
 else
-  (cd "$run/agent" && omp -p --no-session --model opencode-go/deepseek-v4.1-flash:max --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
+  (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
   review_err=$run/omp.err
   printf 'omp fallback: the read boundary is the omp tool list, not the OpenCode permission layer.\n' >"$run/omp-fallback"

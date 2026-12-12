@@ -155,6 +155,7 @@ modelRoles:
   default: strata/@ENGINE_MODEL@:xhigh
   slow: strata/@ENGINE_MODEL@
   plan: "@slow"
+  dream: claude-agent/opus#medium
 YAML
 }
 
@@ -229,6 +230,8 @@ t_13_4() {
     'the omp slow role resolves'
   assert_eq '@slow' "$(jq -r '.modelRoles.plan' <<<"$out")" \
     'the omp role aliases are untouched'
+  assert_eq claude-agent/opus#medium "$(jq -r '.modelRoles.dream' <<<"$out")" \
+    'the omp config keeps the dream model role'
 
   mo_token_fixture
   mo_roles
