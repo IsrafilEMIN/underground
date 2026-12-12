@@ -100,3 +100,23 @@ ug_test_ids() {
     printf '%s\n' "${fn#t_}" | tr '_' '.'
   done
 }
+
+ug_shard_ids() {
+  local spec=${UG_SHARD:-} index=0 total=0 position=0 id
+  [[ -n $spec ]] || { cat; return; }
+  if [[ $spec =~ ^([0-9]+)/([0-9]+)$ ]]; then
+    index=$((10#${BASH_REMATCH[1]}))
+    total=$((10#${BASH_REMATCH[2]}))
+  fi
+  if ((index < 1 || total < index)); then
+    printf 'UG_SHARD must be i/N with 1 <= i <= N: [%s]\n' "$spec" >&2
+    return 2
+  fi
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    if (((position % total) == index - 1)); then
+      printf '%s\n' "$id"
+    fi
+    position=$((position + 1))
+  done
+}
