@@ -405,7 +405,7 @@ RUBY
 advance_checkout() {
   local repo=$1 base=$2 tip=$3 branch=$4 target=$5 index=.git/index.lock
   local fifo=.git/ug-advance.in reply=.git/ug-advance.out
-  local now now_tip now_branch now_base ref in_the_way check i txpid= txready= txrc= now_ref= temp= owned= txopen= havefifo=
+  local now now_tip now_branch now_base ref in_the_way check i txpid= txready= txrc= now_ref= temp= owned= txopen= havefifo= moved= summarized=
   local args problem=
   (
     stop_tx() {
@@ -426,6 +426,9 @@ advance_checkout() {
       [[ -z $havefifo ]] || rm -f "$fifo" "$reply"
       [[ -z $owned ]] || rm -f "$index"
       rm -f .git/ug-reset.untracked
+      if [[ -n $moved && -z $summarized ]]; then
+        printf 'the main checkout of %s was interrupted while it moved to %s, so its worktree, ref and index may disagree; inspect it\n' "$repo" "$base" >.git/ug-reset.summary
+      fi
     }
     trap cleanup EXIT
     trap 'cleanup; exit 1' TERM INT HUP
@@ -526,10 +529,12 @@ advance_checkout() {
     args=(-u -m)
     [[ -z $tip ]] || args=(-u -m "$tip")
     args+=("$target")
+    moved=1
     if ! GIT_INDEX_FILE=$temp git read-tree "${args[@]}"; then
+      printf 'the main checkout of %s may have partly moved to %s because its tree update failed, so inspect its worktree and index\n' "$repo" "$base" >.git/ug-reset.summary
+      summarized=1
       stop_tx
-      printf 'the main checkout of %s changed while it was checked, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
-      exit 0
+      exit 1
     fi
     printf 'commit\n' >&9
     exec 9>&-
@@ -541,13 +546,16 @@ advance_checkout() {
       now_ref=$(git rev-parse --verify --quiet "$ref") || now_ref=
       if [[ $now_ref != "$target" ]]; then
         printf 'the main checkout of %s has the new files but its ref did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+        summarized=1
         exit 1
       fi
     fi
     if ! mv "$temp" .git/index; then
       printf 'the main checkout of %s has the new files and ref but its index did not install\n' "$repo" "$base" >.git/ug-reset.summary
+      summarized=1
       exit 1
     fi
+    moved=
     rm -f "$temp.lock"
     temp=
     exit 0

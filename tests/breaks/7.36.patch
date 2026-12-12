@@ -1,7 +1,7 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -430,7 +430,7 @@
+@@ -433,7 +433,7 @@
      trap cleanup EXIT
      trap 'cleanup; exit 1' TERM INT HUP
      if ! (set -C; : >"$index") 2>/dev/null; then

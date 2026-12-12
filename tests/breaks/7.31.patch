@@ -1,15 +1,8 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -143,9 +143,9 @@
-         begin
--          Process.kill("TERM", -pid)
-+          Process.kill("TERM", pid)
-         rescue Errno::ESRCH
-         end
-         sleep 5
-         begin
--          Process.kill("KILL", -pid)
-+          Process.kill("KILL", pid)
-         rescue Errno::ESRCH
-         end
+@@ -136,3 +136,3 @@
+     limit = 600
+-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit
++    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 100
+     pid = Process.spawn(*ARGV, pgroup: true)
