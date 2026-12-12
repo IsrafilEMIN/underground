@@ -1,7 +1,33 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -370,7 +370,7 @@
+@@ -346,11 +346,11 @@
+   fi
+   owned=1
+   if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
+     problem=status
+   else
+     now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+     now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+     now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+-    if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
++    if false; then
+       problem=changed
+     fi
+@@ -401,10 +401,10 @@
+   if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
+     problem=status
+   else
+     now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+     now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+     now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+-    if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
++    if false; then
+       problem=changed
+     fi
+   fi
+@@ -507,8 +507,8 @@
+         else
            now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
            now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
            now_base=$(git rev-parse --verify --quiet "$base") || now_base=
