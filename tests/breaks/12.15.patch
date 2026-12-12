@@ -1,0 +1,8 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -130,4 +130,2 @@
+   local home=$1 user=$2 source=$3 dest=$home/.zshenv
+-  [[ ! -L $dest ]] ||
+-    ug_die ug-agent-setup "$dest is a symlink; replace it with a regular file as $user, then run host/bin/ug-setup"
+   [[ ! -e $dest || -f $dest ]] ||
