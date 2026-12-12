@@ -1,0 +1,14 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+index 1402c86..3e0f748 100755
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -812,9 +812,6 @@ check_opencode_service_process() {
+     fi
+     prompt=$(opencode_service_env_value "$line" OPENCODE_DISABLE_CLAUDE_CODE_PROMPT) || prompt=
+     [[ $prompt == 1 ]] || problems+=('OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is not 1')
+-    for key in SUDO_USER SUDO_UID SUDO_COMMAND MAIL SSH_AUTH_SOCK SSH_CONNECTION TERM; do
+-      opencode_service_env_has "$line" "$key" && problems+=("$key is set")
+-    done
+     ((${#problems[@]} == 0)) && continue
+     joined=
+     for item in "${problems[@]}"; do

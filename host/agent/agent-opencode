@@ -1,15 +1,25 @@
 #!/bin/bash
 set -eo pipefail
 
+if [[ ${UG_OPENCODE_CLEAN:-} != 1 ]]; then
+  exec /usr/bin/env -i UG_OPENCODE_CLEAN=1 "$0" "$@"
+fi
+unset UG_OPENCODE_CLEAN
+
 root=@ROOT@
 code=$root/code
-source "$code/agent-env" || { printf 'agent-opencode: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2; exit 1; }
+if [[ ! -r $code/agent-env ]]; then
+  printf 'agent-opencode: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2
+  exit 1
+fi
+source "$code/agent-env"
 ug_agent_env agent-opencode || exit 1
 
 case ${1:-} in
   '') ;;
   --once) once=1 ;;
-  *) printf 'usage: agent-opencode [--once]\n' >&2; exit 64 ;;
+  --restart) restart=1 ;;
+  *) printf 'usage: agent-opencode [--once|--restart]\n' >&2; exit 64 ;;
 esac
 
 opencode=$code/bin/opencode
@@ -17,6 +27,20 @@ interval=30
 
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 url() { "$opencode" service status 2>/dev/null | head -n 1; }
+
+if [[ -n ${restart:-} ]]; then
+  if out=$("$opencode" service restart 2>&1); then
+    current=$(url) || current=
+    if [[ $current == http://* ]]; then
+      say "restarted $current"
+      exit 0
+    fi
+    say "service restart did not make the service answer: ${current:-nothing}"
+  else
+    say "cannot restart the service: ${out%%$'\n'*}"
+  fi
+  exit 1
+fi
 
 # The service is a detached child, so launchd cannot restart it directly. This
 # loop keeps it up, including at boot, before the Tailscale address exists.

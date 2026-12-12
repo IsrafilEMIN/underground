@@ -781,3 +781,83 @@ STUB
   assert_contains 'agent-check cannot read the OpenCode service env (opencode is not on PATH), so the service env values that underground needs are not checked' \
     "$ac_out" 'agent-check warns once when opencode is not on PATH'
 }
+
+t_8_24() {
+  ac_setup
+  local code=$UG_TMPDIR/code self tmpdir table env_dir
+  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  self=$(id -un)
+  tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || fail 'cannot read the user temp dir'
+  table=$UG_TMPDIR/ps-table
+  env_dir=$UG_TMPDIR/ps-env
+  mkdir -p "$env_dir" || fail 'cannot make the process fixtures'
+  printf '#!/bin/sh\nexit 0\n' >"$code/bin/claude" && chmod +x "$code/bin/claude" ||
+    fail 'cannot write the claude marker'
+  cat >"$AC_STUBS/ps" <<EOF
+#!/bin/bash
+case "\$1" in
+  -axo) cat '$table' ;;
+  eww) cat "$env_dir/\${5}" 2>/dev/null ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$AC_STUBS/ps" || fail 'cannot write the ps stub'
+  : >"$AC_REQ"
+
+  ps_line() { printf '100 %s %s/opencode/2.5.1/opencode serve --service\n' "$1" "${code%/code}" >"$table"; }
+  ps_env() {
+    printf '%s/opencode/2.5.1/opencode serve --service PATH=%s HOME=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=%s%s\n' \
+      "${code%/code}" "$1" "$2" "$3" "$4" "${5:-}" >"$env_dir/100"
+  }
+
+  sed "s|^agent_home=.*|agent_home=$AC_HOME|" "$code/facts" >"$code/facts.new" && mv "$code/facts.new" "$code/facts" ||
+    fail 'cannot point the test facts at the scratch home'
+
+  ps_line "$self"
+  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 1
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with a service in the agent environment ($ac_err)"
+  assert_eq '' "$ac_out" 'no warning for a service in the agent environment'
+
+  ps_env "$AC_HOME/.local/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 1
+  ac_run "$AC_REQ"
+  assert_eq "the OpenCode service (pid 100) did not get the agent environment (PATH cannot find claude); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
+    "$ac_out" 'agent-check warns when the service PATH cannot find claude'
+
+  ps_env "$code/bin:/usr/bin:/bin" /Users/someone "$tmpdir" 1
+  ac_run "$AC_REQ"
+  assert_contains "HOME is /Users/someone, not $AC_HOME" "$ac_out" 'agent-check warns when the service HOME is another home'
+
+  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" /tmp 1
+  ac_run "$AC_REQ"
+  assert_contains 'TMPDIR is /tmp' "$ac_out" 'agent-check warns when the service TMPDIR is another one'
+
+  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 0
+  ac_run "$AC_REQ"
+  assert_contains 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is not 1' "$ac_out" \
+    'agent-check warns when the service lacks the prompt flag'
+
+  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 1 ' SUDO_USER=somecaller SUDO_UID=987654321'
+  ac_run "$AC_REQ"
+  assert_eq "the OpenCode service (pid 100) did not get the agent environment (SUDO_USER is set, SUDO_UID is set); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
+    "$ac_out" 'agent-check warns when the service carries caller-only variables'
+  [[ $ac_out != *somecaller* && $ac_out != *987654321* ]] ||
+    fail 'the warning must not print the caller variable values'
+
+  printf '%s/opencode/2.5.1/opencode serve --service PATH=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1\n' \
+    "${code%/code}" "$AC_HOME/.local/bin:/usr/bin:/bin" "$tmpdir" >"$env_dir/100"
+  ac_run "$AC_REQ"
+  assert_eq "the OpenCode service (pid 100) did not get the agent environment (HOME is unset, PATH cannot find claude); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
+    "$ac_out" 'agent-check reports a missing HOME and still checks PATH'
+
+  ps_line stranger
+  ac_run "$AC_REQ"
+  assert_eq "the OpenCode service (pid 100) runs as stranger, not $self, so it did not get the agent environment; the owner stops it with sudo kill 100 and starts it with sudo -u $self -H /usr/bin/env -i $code/agent-opencode --once" \
+    "$ac_out" 'agent-check warns when the service runs as another user and names the owner commands'
+
+  ps_line "$self"
+  rm -f "$env_dir/100" || fail 'cannot remove the process env'
+  ac_run "$AC_REQ"
+  assert_eq "agent-check cannot read the environment of the OpenCode service (pid 100), so its PATH is not checked" \
+    "$ac_out" 'agent-check warns when the service environment is unreadable'
+}
