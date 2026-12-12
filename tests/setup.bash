@@ -513,6 +513,8 @@ t_12_15() {
   mkdir "$sentinel" || fail 'cannot make the sentinel dir'
   run_install() {
     (
+      unset home
+      set -Eeuo pipefail
       ug_die() { printf '%s\n' "$*"; exit 1; }
       ug_as() {
         printf '%s %s\n' "$1" "$PWD" >>"$UG_TMPDIR/as.calls"

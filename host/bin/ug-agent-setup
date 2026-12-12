@@ -127,7 +127,8 @@ ug_link_herdr_core() {
 }
 
 ug_install_agent_zshenv() {
-  local home=$1 user=$2 source=$3 dest=$home/.zshenv
+  local home=$1 user=$2 source=$3
+  local dest=$home/.zshenv
   [[ ! -L $dest ]] ||
     ug_die ug-agent-setup "$dest is a symlink; replace it with a regular file as $user, then run host/bin/ug-setup"
   [[ ! -e $dest || -f $dest ]] ||
@@ -137,13 +138,14 @@ ug_install_agent_zshenv() {
   (cd / && ug_as "$user" /bin/sh -c '
     set -eu
     dest=$1
-    [[ ! -L "$dest" ]] || exit 1
-    [[ ! -d "$dest" ]] || exit 1
+    [ ! -L "$dest" ] || exit 1
+    [ ! -d "$dest" ] || exit 1
     tmp=$(/usr/bin/mktemp "$dest.XXXXXX") || exit 1
     if ! /bin/cat >"$tmp"; then /bin/rm -f "$tmp"; exit 1; fi
     if ! /bin/chmod 444 "$tmp"; then /bin/rm -f "$tmp"; exit 1; fi
     if ! /bin/mv -fh "$tmp" "$dest"; then /bin/rm -f "$tmp"; exit 1; fi
-    [[ -f "$dest" && ! -L "$dest" ]] || exit 1
+    [ -f "$dest" ] || exit 1
+    [ ! -L "$dest" ] || exit 1
   ' _ "$dest") < "$source" ||
     ug_die ug-agent-setup "cannot write $dest as $user; check the home folder, then run host/bin/ug-setup"
 }
