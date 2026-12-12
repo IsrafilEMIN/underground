@@ -214,6 +214,62 @@ Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDI
   [[ $(cat "$log") != *'-o edit'* ]] || fail 'setup does not edit an allow-list that already names the agent'
 }
 
+t_12_6() {
+  local script body home sentinel target owner
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  body=$(sed -n '/^ug_link_herdr_core()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_link_herdr_core'
+  ug_mktemp_dir
+  owner="$(id -un):$(id -gn)"
+  target=$UG_TMPDIR/code/bin/herdr-core
+  mkdir -p "${target%/*}" || fail 'cannot make the code dir'
+  : >"$target"
+  sentinel=$UG_TMPDIR/sentinel
+  mkdir "$sentinel" || fail 'cannot make the sentinel'
+  run_link() {
+    (
+      ug_say() { :; }
+      eval "$body"
+      ug_link_herdr_core "$@"
+    )
+  }
+
+  home=$UG_TMPDIR/home
+  mkdir "$home" || fail 'cannot make the home'
+  run_link "$home" "$owner" "$target" || fail 'a real home must get the herdr-core link'
+  [[ -d $home/.local && ! -L $home/.local ]] || fail '.local must become a real folder'
+  [[ -d $home/.local/bin && ! -L $home/.local/bin ]] || fail '.local/bin must become a real folder'
+  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'the link points at the pinned core'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local")" '.local is mode 755'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
+  : >"$home/.local/bin/keep"
+  run_link "$home" "$owner" "$target" || fail 'a second run must succeed'
+  [[ -f $home/.local/bin/keep ]] || fail 'setup must keep the other files in .local/bin'
+  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'a second run keeps the link'
+
+  home=$UG_TMPDIR/home-local-symlink
+  mkdir "$home" || fail 'cannot make the symlinked home'
+  ln -s "$sentinel" "$home/.local" || fail 'cannot plant the .local symlink'
+  if run_link "$home" "$owner" "$target"; then fail 'setup must refuse a .local symlink'; fi
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local symlink'
+
+  home=$UG_TMPDIR/home-bin-symlink
+  mkdir -p "$home/.local" || fail 'cannot make the bin-symlink home'
+  ln -s "$sentinel" "$home/.local/bin" || fail 'cannot plant the .local/bin symlink'
+  if run_link "$home" "$owner" "$target"; then fail 'setup must refuse a .local/bin symlink'; fi
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local/bin symlink'
+
+  home=$UG_TMPDIR/home-link-symlink
+  mkdir -p "$home/.local/bin" || fail 'cannot make the final-symlink home'
+  ln -s "$sentinel/herdr-core" "$home/.local/bin/herdr-core" || fail 'cannot plant the final symlink'
+  run_link "$home" "$owner" "$target" || fail 'setup must replace an existing final symlink'
+  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'setup replaces the final symlink'
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'replacing the final symlink must not write through it'
+
+  chflags -h nouchg "$UG_TMPDIR/home/.local/bin/herdr-core" 2>/dev/null || true
+  chflags -h nouchg "$UG_TMPDIR/home-link-symlink/.local/bin/herdr-core" 2>/dev/null || true
+}
+
 t_12_7() {
   local backup rc
   ug_mktemp_dir

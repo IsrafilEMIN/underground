@@ -70,6 +70,36 @@ ug_lock_bin() {
   ug_ensure_owner_mode "$bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $bin root:wheel 0555; the agent could change it"
 }
 
+ug_link_herdr_core() {
+  local home=$1 owner=$2 target=$3 real name
+  (
+    trap - ERR
+    unset CDPATH
+    real=$(cd "$home" 2>/dev/null && pwd -P) || exit 1
+    cd "$real" || exit 1
+    for name in .local bin; do
+      [[ ! -L $name ]] || exit 1
+      if [[ ! -e $name ]]; then
+        mkdir "$name" || exit 1
+      fi
+      [[ -d $name && ! -L $name ]] || exit 1
+      cd "$name" || exit 1
+      real=$real/$name
+      [[ $(pwd -P) == "$real" ]] || exit 1
+      if [[ $(stat -f '%Su:%Sg' .) != "$owner" ]]; then
+        chown "$owner" . || exit 1
+      fi
+      [[ $(stat -f '%Lp' .) == 755 ]] || chmod 755 . || exit 1
+    done
+    [[ ! -d herdr-core || -L herdr-core ]] || exit 1
+    chflags -h nouchg herdr-core 2>/dev/null || true
+    ln -sfn "$target" herdr-core || exit 1
+    [[ $(readlink herdr-core) == "$target" ]] || exit 1
+    chflags -h uchg herdr-core 2>/dev/null ||
+      ug_say warn "herdr-core" "cannot lock $home/.local/bin/herdr-core against replacement; an app update may shadow the pinned core"
+  )
+}
+
 ug_agent_daemons() {
   ug_services_for_dream "$dream" daemon
 }
@@ -469,11 +499,8 @@ chmod 444 "$agent_keys"
 mv "$code.new" "$code"
 rm -rf "$code.old"
 install -m 444 -o "$agent_user" -g staff "$rendered_dir/zshenv-home" "$agent_home/.zshenv"
-install -d -m 755 -o "$agent_user" -g staff "$agent_home/.local/bin"
-chflags -h nouchg "$agent_home/.local/bin/herdr-core" 2>/dev/null || true
-ln -sfn "$code/bin/herdr-core" "$agent_home/.local/bin/herdr-core"
-chflags -h uchg "$agent_home/.local/bin/herdr-core" 2>/dev/null ||
-  ug_say warn "herdr-core" "cannot lock $agent_home/.local/bin/herdr-core against replacement; an app update may shadow the pinned core"
+ug_link_herdr_core "$agent_home" "$agent_user:staff" "$code/bin/herdr-core" ||
+  ug_die ug-agent-setup "$agent_home/.local or $agent_home/.local/bin is not a real folder; remove the symlink or file, then run host/bin/ug-setup"
 ug_say ok "agent code" "rebuilt in $code"
 
 ug_step "agent memory"
