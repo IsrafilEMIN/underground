@@ -5,8 +5,9 @@ start_fixture() {
   st_home=$UG_TMPDIR/home
   st_root=$UG_TMPDIR/root
   st_log='read ~/.local/share/underground/backup/backup.log in the owner account'
-  mkdir -p "$st_home" "$st_root/code/bin" "$st_root/code/session-bin" "$st_root/status" || fail 'cannot make the fixture dirs'
+  mkdir -p "$st_home" "$st_root/code/bin" "$st_root/code/session-bin" "$st_root/status" "$st_root/code/agy-plugins/underground" || fail 'cannot make the fixture dirs'
   : >"$st_root/code/ug-notices.ts"
+  : >"$st_root/code/agy-plugins/underground/omp-guard.mjs"
   render "$UG_REPO_ROOT/host/agent/agent-start" "$st_root/code/agent-start" \
     AGENT_HOME="$st_home" ROOT="$st_root" OWNER_DATA=.local/share/underground
   chmod +x "$st_root/code/agent-start"
@@ -184,8 +185,8 @@ run_pi_start() {
 t_5_6() {
   pi_start_fixture
   run_pi_start --model anthropic/claude-opus-5-5
-  assert_eq "--extension $st_root/code/ug-notices.ts --model anthropic/claude-opus-5-5" "$(cat "$UG_TMPDIR/pi.args")" \
-    'session-bin/pi passes --extension ug-notices.ts and user args to pinned pi'
+  assert_eq "--extension $st_root/code/ug-notices.ts --extension $st_root/code/agy-plugins/underground/omp-guard.mjs --model anthropic/claude-opus-5-5" "$(cat "$UG_TMPDIR/pi.args")" \
+    'session-bin/pi passes the notices and guard extensions and user args to pinned pi'
   assert_eq '' "$(cat "$UG_TMPDIR/pi.notices")" 'session-bin/pi sets UG_NOTICES'
   [[ -d $st_home/.pi/agent ]] || fail 'session-bin/pi creates ~/.pi/agent'
 
@@ -381,6 +382,54 @@ t_5_10() {
   run_claude_start
   assert_eq no "$([[ -e $UG_TMPDIR/claude.plugin-calls ]] && echo yes || echo no)" \
     'without the marketplace directory claude is not asked about plugins'
+}
+
+t_5_12() {
+  ug_mktemp_dir
+  local ext=$UG_REPO_ROOT/host/agent/agy-plugin/omp-guard.mjs
+  local agy=$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs
+  local runner=$UG_TMPDIR/run-omp-guard.mjs out reason agy_reason
+  cat >"$runner" <<'EOF'
+import { pathToFileURL } from "node:url";
+const [ext, tool, input, cwd] = process.argv.slice(2);
+const mod = await import(pathToFileURL(ext).href);
+let handler;
+mod.default({ on: (name, fn) => { if (name === "tool_call") handler = fn; } });
+const result = handler({ toolName: tool, input: JSON.parse(input) }, { cwd: cwd || "/" });
+process.stdout.write(JSON.stringify(result ?? {}));
+EOF
+
+  out=$(st_js_run "$runner" "$ext" bash '{"command":"echo ok"}')
+  assert_eq '{}' "$out" 'omp-guard.mjs allows a safe bash command'
+
+  out=$(st_js_run "$runner" "$ext" bash '{"command":"rm -rf build"}')
+  assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the bash tool'
+  reason=$(jq -r '.reason' <<<"$out")
+
+  agy_reason=$(st_js_run "$agy" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
+  assert_eq "$agy_reason" "$reason" 'the agy hook and the omp extension report the same rule for the same command'
+
+  out=$(st_js_run "$runner" "$ext" run_command '{"CommandLine":"rm -rf build"}')
+  assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the agy run_command name'
+
+  out=$(st_js_run "$runner" "$ext" run_workflow '{"Script":"import shutil\nshutil.rmtree(\"build\")"}')
+  assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks a destructive run_workflow script'
+
+  out=$(st_js_run "$runner" "$ext" edit '{"input":"*** Delete File: a.ts"}')
+  assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks a file delete through the edit tool'
+
+  out=$(st_js_run "$runner" "$ext" edit '{"input":"@@ a.ts\n-old\n+new"}')
+  assert_eq '{}' "$out" 'omp-guard.mjs allows an edit that changes no whole file'
+
+  out=$(st_js_run "$runner" "$ext" eval '{"code":"import os\nos.remove(\"a\")"}')
+  assert_contains 'file delete API' "$out" 'omp-guard.mjs blocks a delete API in an eval cell'
+
+  out=$(st_js_run "$runner" "$ext" eval '{"code":"%load /nonexistent/guard.py"}' "$UG_TMPDIR")
+  assert_contains 'cannot read the %load file /nonexistent/guard.py' "$out" 'omp-guard.mjs refuses a %load it cannot read'
+
+  printf 'import os\nos.remove("secret.txt")\n' >"$UG_TMPDIR/bad.py"
+  out=$(st_js_run "$runner" "$ext" eval '{"code":"%load bad.py"}' "$UG_TMPDIR")
+  assert_contains 'file delete API' "$out" 'omp-guard.mjs scans the file a %load names'
 }
 
 t_5_11() {

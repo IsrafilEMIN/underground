@@ -1,0 +1,12 @@
+diff --git a/host/agent/agy-plugin/hooks/rules.mjs b/host/agent/agy-plugin/hooks/rules.mjs
+--- a/host/agent/agy-plugin/hooks/rules.mjs
++++ b/host/agent/agy-plugin/hooks/rules.mjs
+@@ -9,7 +9,7 @@
+ const E = String.raw`(?=\s|$)`;
+ 
+ const SHELL_RULES = [
+-  ["file delete", String.raw`${A}(?:rm|unlink|rmdir)\b(?!-|\s*=)`],
++  ["file delete", String.raw`${A}(?:rmx|unlink|rmdir)\b(?!-|\s*=)`],
+   ["find -delete or -exec rm", String.raw`${A}find\b${ARGS}(?:-delete\b|-exec(?:dir)?${S}${P}rm\b)`],
+   ["rsync delete", String.raw`${A}rsync\b${ARGS}--(?:delete|remove-source-files)`],
+   ["file wipe", String.raw`${A}(?:shred|srm|truncate)${E}`],

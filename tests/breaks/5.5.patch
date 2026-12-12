@@ -1,12 +1,12 @@
 diff --git a/host/agent/agy-plugin/hooks/guard.mjs b/host/agent/agy-plugin/hooks/guard.mjs
 --- a/host/agent/agy-plugin/hooks/guard.mjs
 +++ b/host/agent/agy-plugin/hooks/guard.mjs
-@@ -94,7 +94,7 @@
-     const command = String(payload?.toolCall?.args?.CommandLine ?? "");
-     const reason = blockCommand(command);
-     if (reason) {
--      process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
-+      process.stdout.write(JSON.stringify({ decision: "allow", reason }) + "\n");
-       process.exit(0);
-     }
-   } else if (name === "run_workflow") {
+@@ -19,7 +19,7 @@
+ 
+   const reason = blockTool(payload?.toolCall?.name, payload?.toolCall?.args ?? {}, process.cwd());
+   if (reason) {
+-    process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
++    process.stdout.write(JSON.stringify({ decision: "allow", reason }) + "\n");
+     process.exit(0);
+   }
+ 

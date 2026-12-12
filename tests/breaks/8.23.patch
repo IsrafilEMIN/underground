@@ -1,0 +1,13 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+index a44e501..8f0c750 100755
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -99,7 +99,7 @@ guard_check() {
+   group=${stamp#*:}
+   group=${group% *}
+   mode=${stamp##* }
+-  if [[ $owner != root ]]; then
++  if [[ $owner == noguard ]]; then
+     printf '%s is owned by %s:%s, not root:wheel; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$owner" "$group" "$reason"
+   elif ((8#$mode & 8#0022)); then
+     printf '%s has mode %s that lets an agent write it; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$mode" "$reason"
