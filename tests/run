@@ -124,6 +124,7 @@ release() {
 }
 
 workers=${UG_TEST_JOBS:-}
+[[ $workers =~ ^[0-9]+$ ]] && workers=$((10#$workers))
 if [[ ! $workers =~ ^[0-9]+$ ]] || ((workers < 1)); then
   workers=$(sysctl -n hw.ncpu 2>/dev/null) ||
     workers=$(getconf _NPROCESSORS_ONLN 2>/dev/null) ||
@@ -131,8 +132,6 @@ if [[ ! $workers =~ ^[0-9]+$ ]] || ((workers < 1)); then
     workers=2
   [[ $workers =~ ^[0-9]+$ ]] || workers=2
   ((workers *= 2))
-else
-  workers=$((10#$workers))
 fi
 ((workers > 8)) && workers=8
 ((workers > 0)) || workers=2
