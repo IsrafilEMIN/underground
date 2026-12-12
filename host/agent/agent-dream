@@ -210,6 +210,13 @@ die() {
 }
 trap 'rc=$?; dream_oc_stop; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
 
+facts=$code/facts
+fact() {
+  sed -n "s/^$1=//p" "$facts" 2>/dev/null | head -n 1
+}
+agent_config=$(fact agent_config)
+[[ -n $agent_config ]] || die "host/facts has no agent_config; the owner runs host/bin/ug-setup"
+
 dream_config_model() {
   local config=$HOME/.omp/agent/config.yml
   [[ -f $config ]] || return 1
@@ -1196,8 +1203,8 @@ dream_apply_blocks() {
     fi
     printf '%s' "$diff" >"$patch_file"
     chmod 644 "$patch_file"
-    printf '```sh\ncd /Users/kutluk/Developer/Projects/agent-config &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
-      "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
+    printf '```sh\ncd '"'"'%s'"'"' &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
+      "$agent_config" "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
   done
 }
 
@@ -1484,7 +1491,7 @@ message="$(<"$code/dream-prompt.md")
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
 - Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
-- Agent-config repo for proposals: /Users/kutluk/Developer/Projects/agent-config (the owner's kutluk@ shell)."
+- Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)."
 
 dream_config_state >"$run/config-before"
 dream_dream_agent_config

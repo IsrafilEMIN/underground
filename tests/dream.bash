@@ -34,6 +34,7 @@ YAML
   : >"$dr_root/code/ug-notices.ts"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
+  cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'
   for name in agent-env agent-start agent-dream; do
     render "$UG_REPO_ROOT/host/agent/$name" "$dr_root/code/$name" \
       AGENT_HOME="$dr_home" ROOT="$dr_root"
@@ -390,7 +391,8 @@ t_9_5() {
   assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the summary'
   assert_contains 'Durable report: ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session links the durable report'
   assert_contains '## Apply proposals' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows apply blocks'
-  assert_contains "cd /Users/kutluk/Developer/Projects/agent-config" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
+  assert_contains "cd '$(sed -n 's/^agent_config=//p' "$UG_REPO_ROOT/host/facts")'" \
+    "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
   assert_contains 'git apply --check' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block applies the diff'
   assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block uses git --no-pager'
   assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
@@ -1215,7 +1217,7 @@ EOF
     else
       assert_eq $'--- /dev/null\n+++ b/skills/x/SKILL.md\n@@ -0,0 +1 @@\n+hi' "$(cat "$patch_path")" 'proposal 2 patch content'
     fi
-    /usr/bin/sed -i '' "s|/Users/kutluk/Developer/Projects/agent-config|$repo|" "$block"
+    /usr/bin/sed -i '' "s|cd '$(sed -n 's/^agent_config=//p' "$UG_REPO_ROOT/host/facts")'|cd '$repo'|" "$block"
     PATH="$UG_TMPDIR/bin:$PATH" /bin/bash "$block" || fail "the generated apply block failed: $block"
   done
   assert_eq new "$(cat "$repo/AGENTS.md")" 'the modified proposal was applied'
