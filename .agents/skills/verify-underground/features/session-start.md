@@ -71,6 +71,7 @@ Preconditions:
 - The fetch-failure, reset and kept-items notices describe the previous background sync. The start that runs the sync shows nothing, and the first start after a fix still shows the old notice.
 - The failed-fetch notice quotes only the last line of `.git/ug-fetch.log`. For git errors that is `and the repository exists.`, which does not name the cause. Read the whole log.
 - The reset guard stops for tracked changes, commits that origin's default branch does not hold, and untracked paths that the move would overwrite. Untracked files that origin's new tree leaves alone do not stop the move; a collision matches case and Unicode normalization and includes ignored files.
+- Just before the move, the guard rechecks HEAD, the branch, origin's default branch, tracked status and the untracked listing. A change during the check stops the move and the next start shows `the main checkout of <repo> changed while it was checked, so it did not move to origin/main`; an `.git/index.lock` stops it with `locked by another git command`.
 - A dream report newer than 24 h with no `Status:` line shows its `Summary:`. Once every proposal has a status other than `pending`, it shows nothing. Age the file with `touch -t`, or mark a proposal decided, to test the reviewed case.
 - The newest report is chosen by file time, not by name. Park old reports with `mv`, or a stale `Failure:` report hides a newer one.
 - The backup age is whole days, rounded down, and the notice starts above 2 days (172800 s). Seed 3 days plus a margin, as above.

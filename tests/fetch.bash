@@ -528,3 +528,45 @@ t_7_23() {
   assert_eq keep "$(cat "$fx_clone/cache/keep")" 'the ignored file keeps its content'
   assert_eq '' "$(fx_git -C "$fx_clone" status --porcelain --untracked-files=no)" 'the index and tracked files match the new HEAD'
 }
+
+t_7_24() {
+  local notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/late" || fail 'cannot write the late file'
+  fx_git -C "$UG_TMPDIR/seed" add late || fail 'cannot stage the late file'
+  fx_new=$(fx_commit 'add the late file')
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "* ]]; then\n  %q "$@"\n  printf "mine\\n" >late\n  exit\nfi\nexec %q "$@"\n' "$real_git" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a new untracked file stays'
+  assert_eq mine "$(cat "$fx_clone/late")" 'the new untracked file keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
+    'the next start says the checkout changed during the check'
+}
+
+t_7_25() {
+  local mid notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/tracked" || fail 'cannot write the tracked file'
+  fx_git -C "$UG_TMPDIR/seed" add tracked || fail 'cannot stage the tracked file'
+  mid=$(fx_commit 'add the tracked file')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the tracked file'
+  fx_git -C "$fx_clone" checkout -q --detach "$mid" || fail 'cannot detach at the tracked file'
+  printf 'other\n' >"$UG_TMPDIR/seed/other" || fail 'cannot write the other file'
+  fx_git -C "$UG_TMPDIR/seed" add other || fail 'cannot stage the other file'
+  fx_new=$(fx_commit 'add the other file')
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "* ]]; then\n  %q "$@"\n  printf "late\\n" >tracked\n  exit\nfi\nexec %q "$@"\n' "$real_git" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$mid" "$(fx_head)" 'a checkout with a tracked edit during the check stays'
+  assert_eq late "$(cat "$fx_clone/tracked")" 'the tracked edit keeps its content'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
+    'the next start says the tracked edit changed during the check'
+}
