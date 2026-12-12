@@ -10,7 +10,7 @@ dups=$(grep -hoE '^t_[0-9_]+\(\)' "$TESTS_DIR"/*.bash | sort | uniq -d)
 
 ids=()
 if (($# == 0)); then
-  all=$(ug_test_ids)
+  all=$(ug_test_ids | ug_shard_ids) || exit 2
   while IFS= read -r id; do
     [[ -n $id ]] && ids+=("$id")
   done <<<"$all"
