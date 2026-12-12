@@ -515,10 +515,16 @@ t_7_23() {
   mid=$(fx_commit 'add the old name')
   fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the old name'
   fx_git -C "$fx_clone" checkout -q --detach "$mid" || fail 'cannot detach at the old name'
+  printf 'cache/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the cache folder'
+  mkdir -p "$fx_clone/cache" || fail 'cannot make the cache folder'
+  printf 'keep\n' >"$fx_clone/cache/keep" || fail 'cannot write the ignored file'
+  printf 'notes\n' >"$fx_clone/notes.log" || fail 'cannot write the untracked file'
   fx_git -C "$UG_TMPDIR/seed" mv Readme README || fail 'cannot rename the tracked file'
   fx_new=$(fx_commit 'rename the tracked file')
   fx_start
-  assert_eq "$fx_new" "$(fx_head)" 'a tracked rename with no untracked files moves'
+  assert_eq "$fx_new" "$(fx_head)" 'a tracked rename with unrelated untracked files moves'
   assert_eq tracked "$(cat "$fx_clone/README")" 'the renamed file holds its content'
-  assert_eq '' "$(fx_git -C "$fx_clone" status --porcelain)" 'the index and files match the new HEAD'
+  assert_eq notes "$(cat "$fx_clone/notes.log")" 'the untracked file keeps its content'
+  assert_eq keep "$(cat "$fx_clone/cache/keep")" 'the ignored file keeps its content'
+  assert_eq '' "$(fx_git -C "$fx_clone" status --porcelain --untracked-files=no)" 'the index and tracked files match the new HEAD'
 }

@@ -269,7 +269,7 @@ untracked_collision() {
   fi
   if [[ ! -s $paths ]]; then
     rm -f "$paths"
-    return 3
+    return 1
   fi
   if ! git ls-files -o -z >"$untracked"; then
     rm -f "$paths" "$untracked"
@@ -277,7 +277,7 @@ untracked_collision() {
   fi
   if [[ ! -s $untracked ]]; then
     rm -f "$paths" "$untracked"
-    return 3
+    return 1
   fi
   found=$(/usr/bin/ruby - "$paths" "$untracked" <<'RUBY'
 targets = File.binread(ARGV[0]).split("\0")
@@ -356,13 +356,8 @@ sync_repo() {
       check=$?
       if ((check == 0)); then
         printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
-      elif ((check == 3)); then
-        rm -f .git/ug-reset.summary
-        git reset -q --hard "$base" || exit 1
       elif ((check != 1)); then
         printf "the main checkout of %s could not check its untracked files, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
-      elif ! git read-tree -n -m -u "$base" >/dev/null 2>&1; then
-        printf "the main checkout of %s did not move to %s: git refused to update it\n" "$1" "$base" >.git/ug-reset.summary
       else
         rm -f .git/ug-reset.summary
         git reset -q --hard "$base" || exit 1
