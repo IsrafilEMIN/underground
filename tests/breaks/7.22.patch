@@ -1,0 +1,27 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -306,12 +306,12 @@
+   key = fold(path)
+   index = keys.bsearch_index { |(candidate, _)| candidate >= key }
+   if index && keys[index][0] == key
+-    puts display(keys[index][1])
++    puts keys[index][1]
+     exit
+   end
+   child = keys.bsearch_index { |(candidate, _)| candidate >= key + "/" }
+   if child && keys[child][0].start_with?(key + "/")
+-    puts display(keys[child][1])
++    puts keys[child][1]
+     exit
+   end
+   parts = key.split("/")
+@@ -319,7 +319,7 @@
+     prefix = parts[0, count].join("/")
+     at = keys.bsearch_index { |(candidate, _)| candidate >= prefix }
+     if at && keys[at][0] == prefix
+-      puts display(keys[at][1])
++      puts keys[at][1]
+       exit
+     end
+   end

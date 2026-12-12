@@ -6,7 +6,7 @@ index c559c83..bf39fd5 100644
    for file in ${files[@]+"${files[@]}"}; do
      for target in "$@"; do
        case $file in
--        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; return 1 ;;
+-        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; rm -rf -- "$tmp"; return 1 ;;
        esac
      done
    done
