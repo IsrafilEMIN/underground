@@ -491,6 +491,99 @@ t_12_14() {
   [[ -d $UG_TMPDIR/empty ]] || fail 'prune must leave the empty dir in place'
 }
 
+t_12_15() {
+  local script body home dest source sentinel outside msg rc user owner
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  body=$(sed -n '/^ug_install_agent_zshenv()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_install_agent_zshenv'
+  assert_eq 'ug_install_agent_zshenv "$agent_home" "$agent_user" "$rendered_dir/zshenv-home" || exit 1' \
+    "$(grep '^ug_install_agent_zshenv ' "$script")" 'setup installs .zshenv through the guarded helper'
+  [[ $(grep -c 'install -m 444 -o "$agent_user" -g staff "$rendered_dir/zshenv-home" "$agent_home/.zshenv"' "$script") == 0 ]] ||
+    fail 'setup must not install .zshenv directly'
+
+  ug_mktemp_dir
+  user=$(id -un)
+  owner="$(id -un):$(id -gn)"
+  source=$UG_TMPDIR/zshenv
+  printf 'export ZDOTDIR=/Library/Underground/code/zsh\n' >"$source" || fail 'cannot write the source'
+  outside=$UG_TMPDIR/outside
+  mkdir "$outside" || fail 'cannot make the outside dir'
+  printf 'outside\n' >"$outside/keep" || fail 'cannot write the outside file'
+  sentinel=$UG_TMPDIR/sentinel
+  mkdir "$sentinel" || fail 'cannot make the sentinel dir'
+  run_install() {
+    (
+      ug_die() { printf '%s\n' "$*"; exit 1; }
+      ug_as() {
+        printf '%s %s\n' "$1" "$PWD" >>"$UG_TMPDIR/as.calls"
+        local login=$1
+        shift
+        "$@"
+      }
+      eval "$body"
+      ug_install_agent_zshenv "$@"
+    )
+  }
+  install_msg() {
+    run_install "$@" 2>&1
+  }
+
+  home=$UG_TMPDIR/home
+  mkdir "$home" || fail 'cannot make the home'
+  run_install "$home" "$user" "$source" || fail 'a home must get .zshenv'
+  dest=$home/.zshenv
+  assert_eq "$(cat "$source")" "$(cat "$dest")" '.zshenv has the rendered content'
+  assert_eq 444 "$(stat -f '%Lp' "$dest")" '.zshenv is mode 444'
+  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$dest")" '.zshenv belongs to the agent'
+  assert_eq "$user /" "$(cat "$UG_TMPDIR/as.calls")" 'setup writes .zshenv as the agent from /'
+  [[ ! -L $dest && -f $dest ]] || fail '.zshenv must be a regular file'
+
+  chmod 644 "$dest"
+  printf 'old\n' >"$dest" || fail 'cannot replace .zshenv for the update test'
+  chmod 444 "$dest"
+  printf 'export ZDOTDIR=/new\n' >"$source" || fail 'cannot write the new source'
+  run_install "$home" "$user" "$source" || fail 'setup must update an existing .zshenv'
+  assert_eq 'export ZDOTDIR=/new' "$(cat "$dest")" 'setup replaces the old content'
+  assert_eq 444 "$(stat -f '%Lp' "$dest")" 'an update keeps mode 444'
+
+  home=$UG_TMPDIR/home-symlink-file
+  mkdir "$home" || fail 'cannot make the symlink home'
+  ln -s "$outside/keep" "$home/.zshenv" || fail 'cannot plant the file symlink'
+  rc=0
+  msg=$(install_msg "$home" "$user" "$source") || rc=$?
+  assert_eq 1 "$rc" 'a .zshenv symlink must fail'
+  assert_contains "$home/.zshenv is a symlink" "$msg" 'setup names the .zshenv symlink'
+  assert_eq outside "$(cat "$outside/keep")" 'setup must not write through a .zshenv symlink'
+  [[ -L $home/.zshenv ]] || fail 'setup must leave the .zshenv symlink'
+
+  home=$UG_TMPDIR/home-symlink-dir
+  mkdir "$home" || fail 'cannot make the symlink-dir home'
+  ln -s "$sentinel" "$home/.zshenv" || fail 'cannot plant the folder symlink'
+  rc=0
+  msg=$(install_msg "$home" "$user" "$source") || rc=$?
+  assert_eq 1 "$rc" 'a .zshenv symlink to a folder must fail'
+  assert_contains "$home/.zshenv is a symlink" "$msg" 'setup names the folder symlink'
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write into a symlinked folder'
+
+  home=$UG_TMPDIR/home-directory
+  mkdir -p "$home/.zshenv" || fail 'cannot make the destination folder'
+  rc=0
+  msg=$(install_msg "$home" "$user" "$source") || rc=$?
+  assert_eq 1 "$rc" 'a .zshenv folder must fail'
+  assert_contains "$home/.zshenv is not a regular file" "$msg" 'setup names the .zshenv folder'
+  [[ -d $home/.zshenv ]] || fail 'setup must leave the .zshenv folder'
+
+  home=$UG_TMPDIR/home-wrong-owner
+  mkdir "$home" || fail 'cannot make the wrong-owner home'
+  printf 'keep\n' >"$home/.zshenv" || fail 'cannot write the wrong-owner file'
+  chmod 444 "$home/.zshenv"
+  rc=0
+  msg=$(install_msg "$home" "nobody" "$source") || rc=$?
+  assert_eq 1 "$rc" 'a .zshenv owned by another user must fail'
+  assert_contains "$home/.zshenv is owned by $user, not nobody" "$msg" 'setup names the wrong owner'
+  assert_eq keep "$(cat "$home/.zshenv")" 'setup must not replace a file it does not own'
+}
+
 t_12_17() {
   local shown
   ug_mktemp_dir

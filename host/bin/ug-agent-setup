@@ -126,6 +126,28 @@ ug_link_herdr_core() {
   )
 }
 
+ug_install_agent_zshenv() {
+  local home=$1 user=$2 source=$3 dest=$home/.zshenv
+  [[ ! -L $dest ]] ||
+    ug_die ug-agent-setup "$dest is a symlink; replace it with a regular file as $user, then run host/bin/ug-setup"
+  [[ ! -e $dest || -f $dest ]] ||
+    ug_die ug-agent-setup "$dest is not a regular file; replace it with a regular file as $user, then run host/bin/ug-setup"
+  [[ ! -e $dest || $(stat -f '%Su' $dest) == "$user" ]] ||
+    ug_die ug-agent-setup "$dest is owned by $(stat -f '%Su' $dest), not $user; change its owner to $user, then run host/bin/ug-setup"
+  (cd / && ug_as "$user" /bin/sh -c '
+    set -eu
+    dest=$1
+    [[ ! -L "$dest" ]] || exit 1
+    [[ ! -d "$dest" ]] || exit 1
+    tmp=$(/usr/bin/mktemp "$dest.XXXXXX") || exit 1
+    if ! /bin/cat >"$tmp"; then /bin/rm -f "$tmp"; exit 1; fi
+    if ! /bin/chmod 444 "$tmp"; then /bin/rm -f "$tmp"; exit 1; fi
+    if ! /bin/mv -fh "$tmp" "$dest"; then /bin/rm -f "$tmp"; exit 1; fi
+    [[ -f "$dest" && ! -L "$dest" ]] || exit 1
+  ' _ "$dest") < "$source" ||
+    ug_die ug-agent-setup "cannot write $dest as $user; check the home folder, then run host/bin/ug-setup"
+}
+
 ug_agent_daemons() {
   ug_services_for_dream "$dream" daemon
 }
@@ -524,7 +546,7 @@ chmod 444 "$agent_keys"
 [[ ! -e $code ]] || mv "$code" "$code.old"
 mv "$code.new" "$code"
 rm -rf "$code.old"
-install -m 444 -o "$agent_user" -g staff "$rendered_dir/zshenv-home" "$agent_home/.zshenv"
+ug_install_agent_zshenv "$agent_home" "$agent_user" "$rendered_dir/zshenv-home" || exit 1
 ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1
 ug_say ok "agent code" "rebuilt in $code"
 
