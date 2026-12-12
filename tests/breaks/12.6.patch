@@ -1,19 +1,9 @@
 diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
 --- a/host/bin/ug-agent-setup
 +++ b/host/bin/ug-agent-setup
-@@ -78,14 +78,9 @@
-     real=$(cd "$home" 2>/dev/null && pwd -P) || exit 1
-     cd "$real" || exit 1
-     for name in .local bin; do
--      [[ ! -L $name ]] || exit 1
--      if [[ ! -e $name ]]; then
--        mkdir "$name" || exit 1
--      fi
--      [[ -d $name && ! -L $name ]] || exit 1
-+      mkdir -p "$name" || exit 1
-       cd "$name" || exit 1
-       real=$real/$name
--      [[ $(pwd -P) == "$real" ]] || exit 1
-       if [[ $(stat -f '%Su:%Sg' .) != "$owner" ]]; then
-         chown "$owner" . || exit 1
-       fi
+@@ -88,4 +88,3 @@
+     if [[ -e .local ]]; then
+-      [[ $(stat -f '%Su' .local) == "$user" ]] ||
+-        ug_die ug-agent-setup "$local_dir is owned by $(stat -f '%Su' .local), not $user; change its owner to $user, then run host/bin/ug-setup"
++      chmod 755 .
+     else

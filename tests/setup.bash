@@ -215,12 +215,18 @@ Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDI
 }
 
 t_12_6() {
-  local script body home sentinel target owner
+  local script body home sentinel target owner user msg calls rc
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
   body=$(sed -n '/^ug_link_herdr_core()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define ug_link_herdr_core'
+  assert_eq 'ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1' \
+    "$(grep '^ug_link_herdr_core ' "$script")" 'setup links herdr-core through the guarded helper'
+  [[ $(grep -c 'ln -sfn "$code/bin/herdr-core" "$agent_home/.local/bin/herdr-core"' "$script") == 0 ]] ||
+    fail 'setup must not link herdr-core directly'
+
   ug_mktemp_dir
   owner="$(id -un):$(id -gn)"
+  user=$(id -un)
   target=$UG_TMPDIR/code/bin/herdr-core
   mkdir -p "${target%/*}" || fail 'cannot make the code dir'
   : >"$target"
@@ -229,45 +235,114 @@ t_12_6() {
   run_link() {
     (
       ug_say() { :; }
+      ug_die() { printf '%s\n' "$*"; exit 1; }
+      if [[ -n ${AS_LOG:-} ]]; then
+        ug_as() { printf 'as %s\n' "$1" >>"$AS_LOG"; shift; "$@"; }
+      else
+        ug_as() { local login=$1; shift; "$@"; }
+      fi
       eval "$body"
       ug_link_herdr_core "$@"
     )
   }
+  link_msg() {
+    run_link "$@" 2>&1
+  }
 
   home=$UG_TMPDIR/home
   mkdir "$home" || fail 'cannot make the home'
-  run_link "$home" "$owner" "$target" || fail 'a real home must get the herdr-core link'
+  calls=$UG_TMPDIR/as.calls
+  AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a real home must get the herdr-core link'
   [[ -d $home/.local && ! -L $home/.local ]] || fail '.local must become a real folder'
   [[ -d $home/.local/bin && ! -L $home/.local/bin ]] || fail '.local/bin must become a real folder'
   assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'the link points at the pinned core'
+  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$home/.local")" '.local belongs to the agent'
+  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$home/.local/bin")" '.local/bin belongs to the agent'
   assert_eq 755 "$(stat -f '%Lp' "$home/.local")" '.local is mode 755'
   assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
+  assert_eq 4 "$(grep -c "^as $user$" "$calls")" 'new folders are made as the agent'
   : >"$home/.local/bin/keep"
-  run_link "$home" "$owner" "$target" || fail 'a second run must succeed'
+  run_link "$home" "$user" "$target" || fail 'a second run must succeed'
   [[ -f $home/.local/bin/keep ]] || fail 'setup must keep the other files in .local/bin'
   assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'a second run keeps the link'
+
+  home=$UG_TMPDIR/home-private
+  mkdir -p "$home/.local" || fail 'cannot make the private home'
+  chmod 700 "$home/.local"
+  run_link "$home" "$user" "$target" || fail 'a private .local must still get the link'
+  assert_eq 700 "$(stat -f '%Lp' "$home/.local")" 'setup must not widen a private .local'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
+
+  home=$UG_TMPDIR/home-bin-mode
+  mkdir -p "$home/.local/bin" || fail 'cannot make the bin-mode home'
+  chmod 711 "$home/.local/bin"
+  : >"$calls"
+  AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a wrong .local/bin mode must be corrected'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is made mode 755'
+  assert_eq 1 "$(grep -c "^as $user$" "$calls")" 'a wrong .local/bin mode is changed as the agent'
+
+  home=$UG_TMPDIR/home-wrong-owner
+  mkdir -p "$home/.local" || fail 'cannot make the wrong-owner home'
+  rc=0
+  msg=$(link_msg "$home" "nobody" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local owned by another user must fail'
+  assert_contains "$home/.local is owned by $user, not nobody" "$msg" 'setup names the wrong owner without changing it'
+  assert_eq "$user" "$(stat -f '%Su' "$home/.local")" 'setup must not chown an existing .local'
 
   home=$UG_TMPDIR/home-local-symlink
   mkdir "$home" || fail 'cannot make the symlinked home'
   ln -s "$sentinel" "$home/.local" || fail 'cannot plant the .local symlink'
-  if run_link "$home" "$owner" "$target"; then fail 'setup must refuse a .local symlink'; fi
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local symlink must fail'
+  assert_contains "$home/.local is a symlink" "$msg" 'setup names the .local symlink'
   [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local symlink'
+
+  home=$UG_TMPDIR/home-local-file
+  mkdir "$home" || fail 'cannot make the local-file home'
+  : >"$home/.local"
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local file must fail'
+  assert_contains "$home/.local is not a folder" "$msg" 'setup names the .local file'
 
   home=$UG_TMPDIR/home-bin-symlink
   mkdir -p "$home/.local" || fail 'cannot make the bin-symlink home'
   ln -s "$sentinel" "$home/.local/bin" || fail 'cannot plant the .local/bin symlink'
-  if run_link "$home" "$owner" "$target"; then fail 'setup must refuse a .local/bin symlink'; fi
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local/bin symlink must fail'
+  assert_contains "$home/.local/bin is a symlink" "$msg" 'setup names the .local/bin symlink'
   [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local/bin symlink'
+
+  home=$UG_TMPDIR/home-link-folder
+  mkdir -p "$home/.local/bin/herdr-core" || fail 'cannot make the link-folder home'
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a folder at herdr-core must fail'
+  assert_contains "$home/.local/bin/herdr-core is a folder" "$msg" 'setup names the herdr-core folder'
+  [[ -d $home/.local/bin/herdr-core ]] || fail 'setup must leave the herdr-core folder in place'
+
+  home=$UG_TMPDIR/home-readonly
+  mkdir -p "$home/.local" || fail 'cannot make the read-only home'
+  chmod 555 "$home/.local"
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a read-only .local must fail'
+  assert_contains "cannot prepare $home/.local/bin/herdr-core" "$msg" 'an operation failure names the link it could not prepare'
+  [[ $msg != *symlink* && $msg != *'not a folder'* && $msg != *'move that folder aside'* ]] ||
+    fail 'an operation failure must not ask to remove a path'
 
   home=$UG_TMPDIR/home-link-symlink
   mkdir -p "$home/.local/bin" || fail 'cannot make the final-symlink home'
   ln -s "$sentinel/herdr-core" "$home/.local/bin/herdr-core" || fail 'cannot plant the final symlink'
-  run_link "$home" "$owner" "$target" || fail 'setup must replace an existing final symlink'
+  run_link "$home" "$user" "$target" || fail 'setup must replace an existing final symlink'
   assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'setup replaces the final symlink'
   [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'replacing the final symlink must not write through it'
 
-  chflags -h nouchg "$UG_TMPDIR/home/.local/bin/herdr-core" 2>/dev/null || true
-  chflags -h nouchg "$UG_TMPDIR/home-link-symlink/.local/bin/herdr-core" 2>/dev/null || true
+  for home in "$UG_TMPDIR/home" "$UG_TMPDIR/home-private" "$UG_TMPDIR/home-bin-mode" "$UG_TMPDIR/home-link-symlink"; do
+    chflags -h nouchg "$home/.local/bin/herdr-core" 2>/dev/null || true
+  done
 }
 
 t_12_7() {

@@ -71,32 +71,58 @@ ug_lock_bin() {
 }
 
 ug_link_herdr_core() {
-  local home=$1 owner=$2 target=$3 real name
+  local home=$1 user=$2 target=$3
   (
     trap - ERR
     unset CDPATH
-    real=$(cd "$home" 2>/dev/null && pwd -P) || exit 1
-    cd "$real" || exit 1
-    for name in .local bin; do
-      [[ ! -L $name ]] || exit 1
-      if [[ ! -e $name ]]; then
-        mkdir "$name" || exit 1
-      fi
-      [[ -d $name && ! -L $name ]] || exit 1
-      cd "$name" || exit 1
-      real=$real/$name
-      [[ $(pwd -P) == "$real" ]] || exit 1
-      if [[ $(stat -f '%Su:%Sg' .) != "$owner" ]]; then
-        chown "$owner" . || exit 1
-      fi
-      [[ $(stat -f '%Lp' .) == 755 ]] || chmod 755 . || exit 1
-    done
-    [[ ! -d herdr-core || -L herdr-core ]] || exit 1
-    chflags -h nouchg herdr-core 2>/dev/null || true
-    ln -sfn "$target" herdr-core || exit 1
-    [[ $(readlink herdr-core) == "$target" ]] || exit 1
+    local local_dir=$home/.local bin_dir=$home/.local/bin link=$home/.local/bin/herdr-core real
+    local op="cannot prepare $link; check the folders as $user, then run host/bin/ug-setup"
+    local race="a folder under $home changed while setup was linking herdr-core; run host/bin/ug-setup again"
+    real=$(cd "$home" 2>/dev/null && pwd -P) || ug_die ug-agent-setup "$op"
+    cd "$real" || ug_die ug-agent-setup "$op"
+
+    [[ ! -L .local ]] ||
+      ug_die ug-agent-setup "$local_dir is a symlink; replace it with a real folder as $user, then run host/bin/ug-setup"
+    [[ ! -e .local || -d .local ]] ||
+      ug_die ug-agent-setup "$local_dir is not a folder; replace it with a real folder as $user, then run host/bin/ug-setup"
+    if [[ -e .local ]]; then
+      [[ $(stat -f '%Su' .local) == "$user" ]] ||
+        ug_die ug-agent-setup "$local_dir is owned by $(stat -f '%Su' .local), not $user; change its owner to $user, then run host/bin/ug-setup"
+    else
+      ug_as "$user" /bin/mkdir "$local_dir" || ug_die ug-agent-setup "$op"
+      ug_as "$user" /bin/chmod 755 "$local_dir" || ug_die ug-agent-setup "$op"
+    fi
+
+    [[ ! -L $bin_dir ]] ||
+      ug_die ug-agent-setup "$bin_dir is a symlink; replace it with a real folder as $user, then run host/bin/ug-setup"
+    [[ ! -e $bin_dir || -d $bin_dir ]] ||
+      ug_die ug-agent-setup "$bin_dir is not a folder; replace it with a real folder as $user, then run host/bin/ug-setup"
+    if [[ -e $bin_dir ]]; then
+      [[ $(stat -f '%Su' "$bin_dir") == "$user" ]] ||
+        ug_die ug-agent-setup "$bin_dir is owned by $(stat -f '%Su' "$bin_dir"), not $user; change its owner to $user, then run host/bin/ug-setup"
+      [[ $(stat -f '%Lp' "$bin_dir") == 755 ]] ||
+        ug_as "$user" /bin/chmod 755 "$bin_dir" || ug_die ug-agent-setup "$op"
+    else
+      ug_as "$user" /bin/mkdir "$bin_dir" || ug_die ug-agent-setup "$op"
+      ug_as "$user" /bin/chmod 755 "$bin_dir" || ug_die ug-agent-setup "$op"
+    fi
+
+    cd .local || ug_die ug-agent-setup "$race"
+    real=$real/.local
+    [[ $(pwd -P) == "$real" ]] || ug_die ug-agent-setup "$race"
+    cd bin || ug_die ug-agent-setup "$race"
+    real=$real/bin
+    [[ $(pwd -P) == "$real" ]] || ug_die ug-agent-setup "$race"
+
+    [[ ! -d herdr-core || -L herdr-core ]] ||
+      ug_die ug-agent-setup "$link is a folder; move that folder aside as $user, then run host/bin/ug-setup"
+    if [[ -L herdr-core ]]; then
+      chflags -h nouchg herdr-core 2>/dev/null || true
+    fi
+    ln -sfn "$target" herdr-core || ug_die ug-agent-setup "$op"
+    [[ $(readlink herdr-core) == "$target" ]] || ug_die ug-agent-setup "$op"
     chflags -h uchg herdr-core 2>/dev/null ||
-      ug_say warn "herdr-core" "cannot lock $home/.local/bin/herdr-core against replacement; an app update may shadow the pinned core"
+      ug_say warn "herdr-core" "cannot lock $link against replacement; an app update may shadow the pinned core"
   )
 }
 
@@ -499,8 +525,7 @@ chmod 444 "$agent_keys"
 mv "$code.new" "$code"
 rm -rf "$code.old"
 install -m 444 -o "$agent_user" -g staff "$rendered_dir/zshenv-home" "$agent_home/.zshenv"
-ug_link_herdr_core "$agent_home" "$agent_user:staff" "$code/bin/herdr-core" ||
-  ug_die ug-agent-setup "$agent_home/.local or $agent_home/.local/bin is not a real folder; remove the symlink or file, then run host/bin/ug-setup"
+ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1
 ug_say ok "agent code" "rebuilt in $code"
 
 ug_step "agent memory"
