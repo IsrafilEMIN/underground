@@ -4,9 +4,9 @@ diff --git a/host/agent/agent-start b/host/agent/agent-start
 @@ -261,7 +261,7 @@
    if [[ -n $tip ]]; then
      if ! git diff --no-renames --name-only -z "$tip" "$base" >"$paths"; then
-       rm -f "$paths"
+       rm -f "$paths" "$untracked"
 -      return 2
 +      return 1
      fi
    elif ! git ls-tree -r --name-only -z "$base" >"$paths"; then
-     rm -f "$paths"
+     rm -f "$paths" "$untracked"

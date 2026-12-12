@@ -470,3 +470,55 @@ t_7_20() {
   assert_eq "the main checkout of $fx_repo could not check its untracked files, so it did not move to origin/main" "$notices" \
     'the next start says the untracked check failed'
 }
+
+t_7_21() {
+  local notices
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/build" || fail 'cannot write the build file'
+  fx_git -C "$UG_TMPDIR/seed" add build || fail 'cannot stage the build file'
+  fx_new=$(fx_commit 'add the build file')
+  printf 'log\n' >"$fx_clone/build.log" || fail 'cannot write the log file'
+  printf 'build/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the build folder'
+  mkdir -p "$fx_clone/build" || fail 'cannot make the build folder'
+  printf 'artifact\n' >"$fx_clone/build/artifact" || fail 'cannot write the ignored artifact'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a sorted neighbor does not hide a folder collision'
+  assert_eq log "$(cat "$fx_clone/build.log")" 'the log file keeps its content'
+  assert_eq artifact "$(cat "$fx_clone/build/artifact")" 'the ignored artifact keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: build/artifact' "$notices" \
+    'the next start names the ignored artifact in the way'
+}
+
+t_7_22() {
+  local name notices
+  name=$(printf 'bad\nname')
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/$name" || fail 'cannot write the newline name'
+  fx_git -C "$UG_TMPDIR/seed" add "$name" || fail 'cannot stage the newline name'
+  fx_new=$(fx_commit 'add the newline name')
+  printf 'mine\n' >"$fx_clone/$name" || fail 'cannot write the colliding newline name'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a newline-name collision stays'
+  assert_eq mine "$(cat "$fx_clone/$name")" 'the newline name keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains ': bad\nname' "$notices" 'the next start escapes the newline in the path'
+}
+
+t_7_23() {
+  local mid
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/Readme" || fail 'cannot write the old name'
+  fx_git -C "$UG_TMPDIR/seed" add Readme || fail 'cannot stage the old name'
+  mid=$(fx_commit 'add the old name')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the old name'
+  fx_git -C "$fx_clone" checkout -q --detach "$mid" || fail 'cannot detach at the old name'
+  fx_git -C "$UG_TMPDIR/seed" mv Readme README || fail 'cannot rename the tracked file'
+  fx_new=$(fx_commit 'rename the tracked file')
+  fx_start
+  assert_eq "$fx_new" "$(fx_head)" 'a tracked rename with no untracked files moves'
+  assert_eq tracked "$(cat "$fx_clone/README")" 'the renamed file holds its content'
+  assert_eq '' "$(fx_git -C "$fx_clone" status --porcelain)" 'the index and files match the new HEAD'
+}

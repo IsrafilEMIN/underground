@@ -1,7 +1,7 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -328,7 +328,7 @@
+@@ -349,7 +349,7 @@
        printf "the main checkout of %s is on the branch %s, so it did not move to %s\n" "$1" "$branch" "$base" >.git/ug-reset.summary
      elif [[ -n $changes ]]; then
        printf "the main checkout of %s has uncommitted changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary

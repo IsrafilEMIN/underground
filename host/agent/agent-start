@@ -260,20 +260,24 @@ untracked_collision() {
   local base=$1 tip=$2 paths=.git/ug-reset.paths untracked=.git/ug-reset.untracked found
   if [[ -n $tip ]]; then
     if ! git diff --no-renames --name-only -z "$tip" "$base" >"$paths"; then
-      rm -f "$paths"
+      rm -f "$paths" "$untracked"
       return 2
     fi
   elif ! git ls-tree -r --name-only -z "$base" >"$paths"; then
-    rm -f "$paths"
+    rm -f "$paths" "$untracked"
     return 2
   fi
   if [[ ! -s $paths ]]; then
     rm -f "$paths"
-    return 1
+    return 3
   fi
   if ! git ls-files -o -z >"$untracked"; then
     rm -f "$paths" "$untracked"
     return 2
+  fi
+  if [[ ! -s $untracked ]]; then
+    rm -f "$paths" "$untracked"
+    return 3
   fi
   found=$(/usr/bin/ruby - "$paths" "$untracked" <<'RUBY'
 targets = File.binread(ARGV[0]).split("\0")
@@ -285,12 +289,29 @@ def fold(path)
   path.downcase
 end
 
+def display(path)
+  path.gsub(/[\x00-\x1f\x7f\\]/) do |char|
+    case char
+    when "\n" then "\\n"
+    when "\t" then "\\t"
+    when "\r" then "\\r"
+    when "\\" then "\\\\"
+    else format("\\x%02X", char.ord)
+    end
+  end
+end
+
 keys = untracked.map { |path| [fold(path), path] }.sort_by(&:first)
 targets.each do |path|
   key = fold(path)
   index = keys.bsearch_index { |(candidate, _)| candidate >= key }
-  if index && (keys[index][0] == key || keys[index][0].start_with?(key + "/"))
-    puts keys[index][1]
+  if index && keys[index][0] == key
+    puts display(keys[index][1])
+    exit
+  end
+  child = keys.bsearch_index { |(candidate, _)| candidate >= key + "/" }
+  if child && keys[child][0].start_with?(key + "/")
+    puts display(keys[child][1])
     exit
   end
   parts = key.split("/")
@@ -298,7 +319,7 @@ targets.each do |path|
     prefix = parts[0, count].join("/")
     at = keys.bsearch_index { |(candidate, _)| candidate >= prefix }
     if at && keys[at][0] == prefix
-      puts keys[at][1]
+      puts display(keys[at][1])
       exit
     end
   end
@@ -333,12 +354,15 @@ sync_repo() {
     else
       in_the_way=$(untracked_collision "$base" "$tip")
       check=$?
-      if ((check == 2)); then
-        printf "the main checkout of %s could not check its untracked files, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
-      elif ((check == 0)); then
+      if ((check == 0)); then
         printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
+      elif ((check == 3)); then
+        rm -f .git/ug-reset.summary
+        git reset -q --hard "$base" || exit 1
+      elif ((check != 1)); then
+        printf "the main checkout of %s could not check its untracked files, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
       elif ! git read-tree -n -m -u "$base" >/dev/null 2>&1; then
-        printf "the main checkout of %s did not move to %s: git found files in the way\n" "$1" "$base" >.git/ug-reset.summary
+        printf "the main checkout of %s did not move to %s: git refused to update it\n" "$1" "$base" >.git/ug-reset.summary
       else
         rm -f .git/ug-reset.summary
         git reset -q --hard "$base" || exit 1

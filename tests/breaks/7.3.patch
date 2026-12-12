@@ -1,7 +1,7 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -317,7 +317,7 @@
+@@ -338,7 +338,7 @@
    local clone=$1 repo=$2
    cd "$clone" || return 0
    printf '%s %s\n' "$$" "$(date +%s)" >.git/ug-fetch.pid
