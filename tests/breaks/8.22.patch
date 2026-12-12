@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+index 4484a0a..89a39d0 100755
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -754,7 +754,6 @@ check_opencode_service_env() {
+ check_claude_settings
+ check_claude_skills
+ check_opencode_settings
+-check_opencode_service_env
+ check_opencode_skills
+ check_omp_skills
+ check_omp_settings
