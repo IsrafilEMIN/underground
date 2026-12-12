@@ -67,7 +67,7 @@ base=${TMPDIR:-/tmp}
 base=${base%/}
 run_dir=$(mktemp -d "$base/underground-run.XXXXXX") ||
   { printf 'run: cannot make a run directory\n' >&2; exit 2; }
-mkdir "$run_dir/out" "$run_dir/rc" "$run_dir/tmp" ||
+mkdir "$run_dir/out" "$run_dir/rc" "$run_dir/tmp" "$run_dir/died" ||
   { printf 'run: cannot make a run directory\n' >&2; exit 2; }
 for id in "${ids[@]}"; do
   mkdir "$run_dir/tmp/$id" ||
@@ -169,18 +169,34 @@ while ((launched < total || live > 0)); do
     live=$((live + 1))
   done
   if ((live > 0)); then
-    if ! read -r -u 3 done_id; then
-      printf 'run: a worker did not report back\n' >&2
-      break
+    read_rc=0
+    read -r -t 5 -u 3 done_id || read_rc=$?
+    if ((read_rc == 0)); then
+      release "$done_id" || break
+      live=$((live - 1))
+    else
+      reaped=0
+      for i in "${!live_pids[@]}"; do
+        pid=${live_pids[i]}
+        kill -0 "$pid" 2>/dev/null && continue
+        wait "$pid" 2>/dev/null
+        kill -TERM -- "-$pid" 2>/dev/null
+        printf '%s\n' "${live_ids[i]}" >"$run_dir/died/${live_ids[i]}"
+        printf 'run: %s exited without reporting a result\n' "${live_ids[i]}" >&2
+        errored=1
+        unset "live_ids[$i]" "live_pids[$i]"
+        live=$((live - 1))
+        reaped=1
+      done
+      ((reaped)) || sleep 1
     fi
-    release "$done_id" || break
-    live=$((live - 1))
   fi
 done
 set +m
 exec 3>&-
 
 for id in "${ids[@]}"; do
+  [[ ! -f $run_dir/died/$id ]] || continue
   if [[ ! -f $run_dir/rc/$id ]]; then
     printf 'run: %s did not report a result\n' "$id" >&2
     errored=1
