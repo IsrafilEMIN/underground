@@ -1061,7 +1061,23 @@ dream_report_ok() {
 
 dream_dream_agent_config() {
   local rules='[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"}]'
-  jq -n --argjson rules "$rules" '{ "$schema": "https://opencode.ai/config.json", agents: { dream: { description: "Read-only nightly dream reviewer", mode: "primary", permissions: $rules } } }' >"$run/agent/opencode.jsonc"
+  local report_rules='[{"action":"*","resource":"*","effect":"deny"}]'
+  jq -n --argjson rules "$rules" --argjson report_rules "$report_rules" '
+    { "$schema": "https://opencode.ai/config.json",
+      agents: {
+        dream: {
+          description: "Read-only nightly dream reviewer",
+          mode: "primary",
+          permissions: $rules
+        },
+        "dream-report": {
+          description: "Report-only nightly dream writer with no tools",
+          mode: "primary",
+          permissions: $report_rules
+        }
+      }
+    }
+  ' >"$run/agent/opencode.jsonc"
 }
 
 
@@ -1493,23 +1509,69 @@ message="$(<"$code/dream-prompt.md")
 - Memory: $memory_note
 - Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
 - Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)."
+research_message="$message
+
+## Research only
+
+This turn is research only. Read the digest and the staged inputs, work out the memory changes, the inbox outcomes and the proposals, and stop. Do not write the report in this turn: no Summary: line, no report sections, no ## Memory files block. The next turn writes the report from this session."
+if [[ -n $inbox_snapshot ]]; then
+  report_memory='on. Include exactly one fenced json block under ## Memory files, with an outcome for every inbox line.'
+else
+  report_memory='off. Omit the ## Memory files block.'
+fi
+report_message="Write the final dream report now from the research in this session. Use no tools and no narration: your entire answer is the report, in exactly the format the dream instructions require, starting with Summary: on the first line and Window: on the next non-empty line. Memory is $report_memory"
 
 dream_config_state >"$run/config-before"
 dream_dream_agent_config
 review_rc=0
+review_err=
+review_session=
 if command -v opencode >/dev/null 2>&1; then
-  (cd "$run/agent" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$message") \
+  (cd "$run/agent" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$research_message") \
     </dev/null >"$run/opencode.jsonl" 2>"$run/opencode.err" || review_rc=$?
-  jq -rs '
-    ([ to_entries[] | select(.value.type == "step_start") | .key ] | last // -1) as $last
-    | [ to_entries[] | select(.key > $last and .value.type == "text") | .value.part.text ] | join("")
-  ' "$run/opencode.jsonl" >"$run/answer.md" 2>/dev/null || : >"$run/answer.md"
-  printf '\n' >>"$run/answer.md"
-  review_err=$run/opencode.err
-  review_session=$(jq -r 'select(.type == "step_start") | .sessionID // empty' "$run/opencode.jsonl" 2>/dev/null | sed -n 1p) || review_session=
-  if [[ -n $review_session ]]; then
-    dream_archive_session "$review_session" || say "warning: could not archive the review session $review_session"
+  review_session=$(jq -rs '
+    [ .[] | .sessionID? | select(type == "string") | select(startswith("ses_")) ] | .[0] // empty
+  ' "$run/opencode.jsonl" 2>/dev/null) || review_session=
+  research_problem=$(jq -rs --arg session "$review_session" '
+    ([ .[] | select(.type == "step_finish") | .part.reason? // "" ] | last // "") as $finish
+    | if $session == "" then "no review session"
+      elif ([ .[] | .sessionID? | select(type == "string") | select(startswith("ses_")) ] | unique) != [$session] then
+        "the research stream names more than one review session"
+      elif $finish != "stop" then "the research turn finished with [\($finish)], not stop"
+      elif ([ .[] | select(.type == "error") ] | length) > 0 then "the research stream holds an error event"
+      else "" end
+  ' "$run/opencode.jsonl" 2>/dev/null) || research_problem=
+  report_rc=0
+  if ((review_rc == 0)) && [[ -n $review_session && -z $research_problem ]]; then
+    (cd "$run/agent" && opencode run --standalone --session "$review_session" --agent dream-report --format json --model "$dream_model" "$report_message") \
+      </dev/null >"$run/opencode-final.jsonl" 2>"$run/opencode-final.err" || report_rc=$?
   fi
+  dream_archive_session "$review_session" || say "warning: could not archive the review session $review_session"
+  if ((review_rc != 0)); then
+    die "opencode exited $review_rc; read $run/opencode.err; the window stays at $start"
+  fi
+  if [[ -z $review_session ]]; then
+    die "the research stream has no review session; read $run/opencode.jsonl; the window stays at $start"
+  fi
+  if [[ -n $research_problem ]]; then
+    die "the research turn is not usable: $research_problem; read $run/opencode.jsonl; the window stays at $start"
+  fi
+  if ((report_rc != 0)); then
+    die "opencode exited $report_rc; read $run/opencode-final.err; the window stays at $start"
+  fi
+  jq -rs --arg session "$review_session" '
+    ([ .[] | select(.type == "step_finish") | .part.reason? // "" ] | last // "") as $finish
+    | select(all(.[]; (.sessionID? // "") == $session))
+    | select($finish == "stop")
+    | select(([ .[] | select(.type == "error") ] | length) == 0)
+    | select(([ .[] | select(.type == "step_start") ] | length) == 1)
+    | select(([ .[] | select(.type == "tool_use") ] | length) == 0)
+    | [ .[] | select(.type == "text" and (.sessionID? // "") == $session) | .part.text? // "" ] | join("")
+  ' "$run/opencode-final.jsonl" >"$run/answer.md" 2>/dev/null || : >"$run/answer.md"
+  [[ -s $run/answer.md ]] ||
+    die "the report turn has no answer; read $run/opencode-final.jsonl; the window stays at $start"
+  printf '\n' >>"$run/answer.md"
+  review_err=$run/opencode-final.err
 else
   (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
