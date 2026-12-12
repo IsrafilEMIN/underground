@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -223,7 +223,6 @@
+   if ! ignored=$(git -C "$wt" ls-files -o -i --exclude-standard --directory); then
+-    problems+=("cannot list the ignored files in the worktree $wt")
+-    return 0
++    :
+   fi
+   if ! sweep_commits_safe "$head" "$base" || ! sweep_files_safe "$wt" "$base"; then
+     if [[ -n $ignored ]]; then
+       problems+=("kept the worktree $wt, which holds ignored files and work that GitHub does not hold")

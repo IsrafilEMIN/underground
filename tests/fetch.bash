@@ -105,6 +105,12 @@ fx_start() {
   fail 'the background fetch did not finish within 30s'
 }
 
+fx_shorten_timeout() {
+  /usr/bin/sed -i '' 's/^    limit = 600$/    limit = 1/' "$UG_TMPDIR/agent-start" ||
+    fail 'cannot shorten the fetch timeout'
+  grep -q '^    limit = 1$' "$UG_TMPDIR/agent-start" || fail 'cannot shorten the fetch timeout'
+}
+
 t_7_1() {
   fetch_fixture
   assert_eq "$fx_old" "$(fx_head)" 'the clone starts at the first commit'
@@ -155,6 +161,91 @@ t_7_3() {
   assert_eq "$fx_new" "$(fx_head)" 'the same clone without the lock held moves HEAD'
 }
 
+t_7_31() {
+  local real_git group i
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  fx_shorten_timeout
+  printf '#!/bin/bash\nif [[ " $* " == *" fetch "* && -e %q ]]; then\n  printf "%%s\\n" "$$" >%q\n  trap "" TERM\n  sleep 10\n  exit 1\nfi\nexec %q "$@"\n' \
+    "$UG_TMPDIR/hang" "$UG_TMPDIR/fetch.pid" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  : >"$UG_TMPDIR/hang"
+  fx_start
+  group=$(cat "$UG_TMPDIR/fetch.pid") || fail 'the fake fetch did not record its process group'
+  [[ $group =~ ^[0-9]+$ ]] || fail 'the fake fetch recorded no process group'
+  assert_eq failed "$(fx_status | cut -d' ' -f1)" 'a hung fetch marks the sync failed'
+  assert_contains 'did not finish within 1 seconds' "$(cat "$fx_clone/.git/ug-fetch.log")" 'the log says the fetch timed out'
+  for ((i = 0; i < 50; i++)); do
+    kill -0 -- "-$group" 2>/dev/null || break
+    sleep 0.05
+  done
+  if kill -0 -- "-$group" 2>/dev/null; then
+    kill -KILL -- "-$group" 2>/dev/null || true
+    fail 'the timeout left the fetch helper running'
+  fi
+  rm -f "$UG_TMPDIR/hang"
+  fx_start
+  assert_eq "$fx_new" "$(fx_head)" 'a fetch after a timed-out fetch moves HEAD'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'a fetch after a timed-out fetch is ok'
+}
+
+t_7_32() {
+  local pid old_at i
+  fetch_fixture
+  old_at=$(($(date +%s) - 1000))
+  printf '#!/bin/bash\ntrap %q TERM\n: >"$0.ready"\nfor ((i = 0; i < 100; i++)); do sleep 0.1; done\n' 'touch "$0.killed"; exit' >"$UG_TMPDIR/sleeper"
+  chmod +x "$UG_TMPDIR/sleeper"
+  printf 'failed %s\n' "$old_at" >"$fx_clone/.git/ug-fetch.status"
+  "$UG_TMPDIR/sleeper" >/dev/null 2>&1 &
+  pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e $UG_TMPDIR/sleeper.ready ]] && break
+    sleep 0.01
+  done
+  if [[ ! -e $UG_TMPDIR/sleeper.ready ]]; then
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail 'the sleeper did not start'
+  fi
+  printf '%s %s\n' "$pid" "$old_at" >"$fx_clone/.git/ug-fetch.pid"
+  fx_start
+  for ((i = 0; i < 10; i++)); do
+    [[ ! -e $UG_TMPDIR/sleeper.killed ]] || break
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [[ ! -e $UG_TMPDIR/sleeper.killed ]] || fail 'a stale pid file signaled an unrelated process'
+  assert_eq "$fx_new" "$(fx_head)" 'the fetch with a stale pid file moves HEAD'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch with a stale pid file is ok'
+}
+
+t_7_33() {
+  local notices real_git tree tip
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'shared\n' >"$UG_TMPDIR/seed/shared" || fail 'cannot write the shared file'
+  fx_git -C "$UG_TMPDIR/seed" add shared || fail 'cannot stage the shared file'
+  fx_new=$(fx_commit 'add the shared file')
+  tree=$(fx_git -C "$UG_TMPDIR/seed" rev-parse "$fx_new^{tree}") || fail 'cannot read the shared tree'
+  tip=$(fx_git -C "$UG_TMPDIR/seed" commit-tree -p "$fx_old" -m done "$tree") || fail 'cannot make the done commit'
+  fx_git -C "$UG_TMPDIR/seed" push -q origin "$tip:refs/heads/done" "$tip:refs/pull/9/head" ||
+    fail 'cannot push the done branch'
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the done branch'
+  fx_age "$fx_clone/.git/logs/refs/remotes/origin/done"
+  printf '#!/bin/bash\nif [[ " $* " == *"refs/pull/"* ]]; then\n  printf "pulls refused\\n" >&2\n  exit 1\nfi\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq yes "$(fx_has_ref "$fx_origin" refs/heads/done && echo yes || echo no)" 'a failed pull fetch leaves the idle branch on origin'
+  assert_eq failed "$(fx_status | cut -d' ' -f1)" 'a failed pull fetch marks the sync failed'
+  assert_contains 'pulls refused' "$(cat "$fx_clone/.git/ug-fetch.log")" 'the log shows the failed pull fetch'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo skipped: cannot fetch its pull requests" "$notices" 'the next start says the pull fetch stopped the cleanup'
+  assert_contains "the last background fetch of $fx_repo failed: pulls refused" "$notices" 'the next start names the pull fetch error, not later cleanup output'
+  [[ $notices != *push* ]] || fail 'the next start tells the owner to push or delete while the pull fetch failed'
+}
+
 t_7_4() {
   local mid
   fetch_fixture
@@ -166,6 +257,7 @@ t_7_4() {
   printf 'two\n' >"$UG_TMPDIR/seed/file"
   fx_git -C "$UG_TMPDIR/seed" add file || fail 'cannot stage the new file in the seed'
   fx_new=$(fx_commit 'change file')
+  fx_age "$fx_clone/file"
   fx_start
   assert_eq "$fx_new" "$(fx_head)" 'HEAD moves to the commit pushed to origin'
   assert_eq two "$(cat "$fx_clone/file")" 'the file holds its content at the new HEAD'
@@ -230,6 +322,53 @@ t_7_7() {
   assert_eq yes "$([[ -f $UG_TMPDIR/near/g ]] && echo yes || echo no)" 'a worktree with an untracked file that differs from origin/main stays'
 }
 
+t_7_28() {
+  local notices real_git base
+  fetch_fixture
+  printf 'cache/\n' >"$UG_TMPDIR/seed/.gitignore" || fail 'cannot write the ignore file'
+  fx_git -C "$UG_TMPDIR/seed" add .gitignore || fail 'cannot stage the ignore file'
+  base=$(fx_commit 'add the ignore file')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the ignore commit'
+  fx_worktree ignored "$base"
+  mkdir -p "$UG_TMPDIR/ignored/cache" || fail 'cannot make the cache folder in the worktree'
+  printf 'secret\n' >"$UG_TMPDIR/ignored/cache/token" || fail 'cannot write the ignored file'
+  fx_age_worktree ignored
+  fx_start
+  assert_eq yes "$([[ -f $UG_TMPDIR/ignored/cache/token ]] && echo yes || echo no)" 'an idle worktree with an ignored file stays'
+  assert_eq secret "$(cat "$UG_TMPDIR/ignored/cache/token")" 'the ignored file keeps its content'
+  assert_eq yes "$(fx_has_ref "$fx_clone/.git" refs/heads/ignored && echo yes || echo no)" 'the branch of the kept worktree stays'
+  fx_start
+  assert_eq secret "$(cat "$UG_TMPDIR/ignored/cache/token")" 'the ignored file survives the next start'
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo: kept the worktree $UG_TMPDIR/ignored, which holds ignored files" "$notices" 'the next start names the ignored file worktree'
+  [[ $notices != *push* ]] || fail 'the notice tells the owner to push ignored files'
+
+  fx_worktree secret "$base"
+  mkdir -p "$UG_TMPDIR/secret/cache" || fail 'cannot make the cache folder in the secret worktree'
+  printf 'secret\n' >"$UG_TMPDIR/secret/cache/token" || fail 'cannot write the ignored file in the secret worktree'
+  printf 'only here\n' >"$UG_TMPDIR/secret/u" || fail 'cannot write the unique file'
+  fx_git -C "$UG_TMPDIR/secret" add u || fail 'cannot stage the unique file'
+  fx_git -C "$UG_TMPDIR/secret" commit -q -m unique || fail 'cannot commit the unique file'
+  fx_age_worktree secret
+  fx_start
+  assert_eq yes "$([[ -f $UG_TMPDIR/secret/u ]] && echo yes || echo no)" 'a worktree with ignored files and unique work stays'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo: kept the worktree $UG_TMPDIR/secret, which holds ignored files and work that GitHub does not hold" "$notices" 'the next start names both reasons'
+  [[ $notices != *push* ]] || fail 'the notice tells the owner to push an ignored worktree'
+
+  real_git=$(command -v git) || fail 'cannot find git'
+  fx_worktree unreadable "$base"
+  fx_age_worktree unreadable
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "*" -i "* ]]; then\n  exit 1\nfi\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git" || fail 'cannot write the git wrapper'
+  chmod +x "$fx_root/code/bin/git" || fail 'cannot make the git wrapper executable'
+  fx_start
+  assert_eq yes "$([[ -d $UG_TMPDIR/unreadable ]] && echo yes || echo no)" 'a worktree whose ignored file listing fails stays'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "cleanup of $fx_repo: cannot list the ignored files in the worktree $UG_TMPDIR/unreadable" "$notices" 'the next start says the ignored listing failed'
+}
+
 t_7_8() {
   local closed early open_head
   fetch_fixture
@@ -274,6 +413,51 @@ t_7_10() {
   assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status of the clone is ok'
   assert_eq "$UG_TMPDIR/feat/sub" "$(cat "$UG_TMPDIR/omp.cwd")" 'omp starts in the folder where agent-start started'
   assert_eq "$fx_old" "$(fx_git -C "$UG_TMPDIR/feat" rev-parse HEAD)" 'the worktree itself does not move'
+}
+
+t_7_29() {
+  local real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  fx_worktree held "$fx_old"
+  fx_worktree gone "$fx_old"
+  mkdir -p "$UG_TMPDIR/held/sub" || fail 'cannot make a folder in the invoking worktree'
+  fx_age_worktree held
+  fx_age_worktree gone
+  ln -s "$UG_TMPDIR/held" "$UG_TMPDIR/link" || fail 'cannot link the invoking worktree'
+  printf '#!/bin/bash\n[[ " $* " == *" fetch "* ]] && sleep 1\nexec %q "$@"\n' "$real_git" >"$fx_root/code/bin/git" || fail 'cannot write the slow fetch wrapper'
+  chmod +x "$fx_root/code/bin/git"
+  fx_start "$UG_TMPDIR/link/sub"
+  assert_eq yes "$([[ -d $UG_TMPDIR/held/sub ]] && echo yes || echo no)" 'the idle worktree that holds the invoking session stays'
+  assert_eq yes "$(fx_has_ref "$fx_clone/.git" refs/heads/held && echo yes || echo no)" 'the branch of the invoking worktree stays'
+  assert_eq no "$([[ -e $UG_TMPDIR/gone ]] && echo yes || echo no)" 'an idle worktree with no session is still removed'
+  assert_eq "$UG_TMPDIR/held/sub" "$(cat "$UG_TMPDIR/omp.cwd")" 'omp starts in the folder where agent-start started'
+}
+
+t_7_30() {
+  local i pid= open_pid=
+  fetch_fixture
+  fx_worktree busy "$fx_old"
+  fx_worktree open "$fx_old"
+  fx_worktree idle "$fx_old"
+  fx_age_worktree busy
+  fx_age_worktree open
+  fx_age_worktree idle
+  (cd "$UG_TMPDIR/busy" && : >"$UG_TMPDIR/busy.ready" && exec /bin/sleep 60) </dev/null >/dev/null 2>&1 &
+  pid=$!
+  (exec 9<"$UG_TMPDIR/open/.git" && : >"$UG_TMPDIR/open.ready" && exec /bin/sleep 60) </dev/null >/dev/null 2>&1 &
+  open_pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e $UG_TMPDIR/busy.ready && -e $UG_TMPDIR/open.ready ]] && break
+    sleep 0.1
+  done
+  [[ -e $UG_TMPDIR/busy.ready && -e $UG_TMPDIR/open.ready ]] || fail 'the processes that use the worktrees did not start'
+  fx_start
+  kill "$pid" "$open_pid" 2>/dev/null || true
+  wait "$pid" "$open_pid" 2>/dev/null || true
+  assert_eq yes "$([[ -d $UG_TMPDIR/busy ]] && echo yes || echo no)" 'a worktree with a process in it stays'
+  assert_eq yes "$([[ -d $UG_TMPDIR/open ]] && echo yes || echo no)" 'a worktree with an open file stays'
+  assert_eq no "$([[ -e $UG_TMPDIR/idle ]] && echo yes || echo no)" 'an idle worktree with no process is still removed'
 }
 
 t_7_11() {
@@ -569,4 +753,103 @@ t_7_25() {
   notices=$(cat "$UG_TMPDIR/notices")
   assert_eq "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
     'the next start says the tracked edit changed during the check'
+}
+
+t_7_26() {
+  local blob tree late notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  fx_git -C "$fx_clone" checkout -q -B main "$fx_old" || fail 'cannot put main at the first commit'
+  blob=$(printf 'mine\n' | fx_git -C "$fx_clone" hash-object -w --stdin) || fail 'cannot store the late blob'
+  tree=$(printf '100644 blob %s\tlate\n' "$blob" | fx_git -C "$fx_clone" mktree) || fail 'cannot make the late tree'
+  late=$(fx_git -C "$fx_clone" commit-tree -p "$fx_old" -m late "$tree") || fail 'cannot make the late commit'
+  printf '#!/bin/bash\nif [[ " $* " == *" update-ref "* || " $* " == *" reset "* ]]; then\n  if [[ ! -e %q ]]; then\n    : >%q\n    %q -C %q update-ref refs/heads/main %q %q\n  fi\nfi\nexec %q "$@"\n' \
+    "$UG_TMPDIR/raced" "$UG_TMPDIR/raced" "$real_git" "$fx_clone" "$late" "$fx_old" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$late" "$(fx_head)" 'a commit made after the last check stays'
+  assert_eq "$late" "$(fx_git -C "$fx_clone" rev-parse refs/heads/main)" 'main keeps the late commit'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
+    'the next start says the checkout changed during the advance'
+}
+
+t_7_27() {
+  local notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  mkdir -p "$UG_TMPDIR/seed/cache" || fail 'cannot make the cache dir in the seed'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/cache/hit" || fail 'cannot write the tracked cache file'
+  fx_git -C "$UG_TMPDIR/seed" add cache/hit || fail 'cannot stage the tracked cache file'
+  fx_new=$(fx_commit 'add the tracked cache file')
+  printf 'cache/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the cache dir'
+  printf '#!/bin/bash\nif [[ " $* " == *" update-ref "* || " $* " == *" reset "* ]]; then\n  if [[ ! -e %q ]]; then\n    : >%q\n    mkdir -p %q\n    printf "mine\\n" >%q\n  fi\nfi\nexec %q "$@"\n' \
+    "$UG_TMPDIR/raced" "$UG_TMPDIR/raced" "$fx_clone/cache" "$fx_clone/cache/hit" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout whose ignored file appears after the last check stays'
+  assert_eq mine "$(cat "$fx_clone/cache/hit")" 'the ignored file keeps its content'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "the main checkout of $fx_repo has an untracked file that origin/main would overwrite, so it did not move to origin/main: cache/hit" "$notices" \
+    'the next start says the ignored file is in the way'
+}
+
+t_7_34() {
+  local mid notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'old\n' >"$UG_TMPDIR/seed/tracked" || fail 'cannot write the tracked file'
+  fx_git -C "$UG_TMPDIR/seed" add tracked || fail 'cannot stage the tracked file'
+  mid=$(fx_commit 'add the tracked file')
+  fx_git -C "$fx_clone" fetch -q origin || fail 'cannot fetch the tracked file'
+  fx_git -C "$fx_clone" checkout -q -B main "$mid" || fail 'cannot put main at the tracked file'
+  printf 'new\n' >"$UG_TMPDIR/seed/tracked" || fail 'cannot change the tracked file'
+  fx_git -C "$UG_TMPDIR/seed" add tracked || fail 'cannot stage the changed tracked file'
+  fx_new=$(fx_commit 'change the tracked file')
+  printf '#!/bin/bash\nif [[ " $* " == *" update-ref "* || " $* " == *" reset "* ]]; then\n  if [[ ! -e %q ]]; then\n    : >%q\n    printf "late\\n" >%q\n  fi\nfi\nexec %q "$@"\n' \
+    "$UG_TMPDIR/raced" "$UG_TMPDIR/raced" "$fx_clone/tracked" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$mid" "$(fx_head)" 'a checkout whose tracked edit appears after the last check stays'
+  assert_eq late "$(cat "$fx_clone/tracked")" 'the tracked edit keeps its content'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains "the main checkout of $fx_repo changed while it was checked, so it did not move to origin/main" "$notices" \
+    'the next start says the checkout changed during the advance'
+}
+
+t_7_35() {
+  fetch_fixture
+  fx_git -C "$fx_clone" symbolic-ref HEAD refs/heads/main || fail 'cannot point HEAD at main'
+  fx_git -C "$fx_clone" update-ref -d refs/heads/main || fail 'cannot make main unborn'
+  fx_git -C "$fx_clone" read-tree --empty || fail 'cannot clear the index'
+  fx_start
+  assert_eq "$fx_new" "$(fx_head)" 'an unborn checkout moves to origin/main'
+  assert_eq "$fx_new" "$(fx_git -C "$fx_clone" rev-parse refs/heads/main)" 'the unborn branch is created at origin/main'
+  assert_eq '' "$(fx_git -C "$fx_clone" status --porcelain)" 'the index and files match the new HEAD'
+}
+
+t_7_36() {
+  local notices real_git
+  real_git=$(command -v git) || fail 'cannot find git'
+  fetch_fixture
+  printf 'tracked\n' >"$UG_TMPDIR/seed/late" || fail 'cannot write the late file'
+  fx_git -C "$UG_TMPDIR/seed" add late || fail 'cannot stage the late file'
+  fx_new=$(fx_commit 'add the late file')
+  printf '#!/bin/bash\nif [[ " $* " == *" ls-files "* ]]; then\n  %q "$@"; rc=$?\n  if [[ ! -e %q ]]; then\n    : >%q\n  elif [[ ! -e %q ]]; then\n    printf "other\\n" >%q\n  fi\n  exit $rc\nfi\nexec %q "$@"\n' \
+    "$real_git" "$UG_TMPDIR/seen" "$UG_TMPDIR/seen" "$fx_clone/.git/index.lock" "$fx_clone/.git/index.lock" "$real_git" >"$fx_root/code/bin/git"
+  chmod +x "$fx_root/code/bin/git"
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout whose index lock is taken after the last check stays'
+  assert_eq other "$(cat "$fx_clone/.git/index.lock")" 'the other git lock keeps its content'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo is locked by another git command, so it did not move to origin/main" "$notices" \
+    'the next start says the other git command holds the lock'
 }

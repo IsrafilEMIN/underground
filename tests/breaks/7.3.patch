@@ -1,12 +1,9 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -339,7 +339,7 @@
-   local clone=$1 repo=$2
-   cd "$clone" || return 0
+@@ -560,4 +560,4 @@
    printf '%s %s\n' "$$" "$(date +%s)" >.git/ug-fetch.pid
--  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision)"'
-+  /bin/bash -c "$(declare -f sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision)"'
-     git fetch --quiet --no-tags --prune origin || exit 1
+-  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
++  /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
+     fetch_with_timeout git fetch --quiet --no-tags --prune origin || exit 1
      base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || exit 1
-     base_tip=$(git rev-parse --verify --quiet "$base") || exit 1

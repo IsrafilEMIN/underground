@@ -1,12 +1,12 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
-index 079781a..e2e7646 100755
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -80,7 +80,6 @@ sweep_worktree() {
-   local wt=$1 head=$2 branch=$3 gitdir
+@@ -180,8 +180,7 @@ sweep_worktree() {
+   local wt=$1 head=$2 branch=$3 gitdir ignored names now
    [[ -z $branch || ( $branch != "$default" && $sweep_open_branches != *$'\n'"$branch"$'\n'* ) ]] || return 0
    gitdir=$(git -C "$wt" rev-parse --absolute-git-dir) || return 0
+   [[ -n $UG_INVOKING_GITDIR && $gitdir != "$UG_INVOKING_GITDIR" ]] || return 0
 -  sweep_idle "$head" "$gitdir/HEAD" "$gitdir/index" "$gitdir/logs/HEAD" ${branch:+".git/logs/refs/heads/$branch"} || return 0
-   if ! sweep_commits_safe "$head" "$base" || ! sweep_files_safe "$wt" "$base"; then
-     kept+=("$wt")
+   if ! ignored=$(git -C "$wt" ls-files -o -i --exclude-standard --directory); then
+     problems+=("cannot list the ignored files in the worktree $wt")
      return 0
