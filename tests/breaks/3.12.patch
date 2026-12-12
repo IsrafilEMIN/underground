@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-home-tar b/host/agent/agent-home-tar
+--- a/host/agent/agent-home-tar
++++ b/host/agent/agent-home-tar
+@@ -96,7 +96,7 @@
+   local db=$1 rel magic
+   rel=${db#"$home/"}
+   magic=$(/usr/bin/head -c 16 "$db" 2>/dev/null | /usr/bin/od -A n -t x1 -v | /usr/bin/tr -d '[:space:]') ||
+-    die "cannot read the SQLite header of $rel"
++    return 1
+   [[ $magic == 53514c69746520666f726d6174203300 ]]
+ }
+ 
