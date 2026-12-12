@@ -99,15 +99,33 @@ ug_prune() {
   printf '%s\n' "${removed[*]}"
 }
 
+ug_pin_queue=()
+
 ug_pinned() {
-  local name=$1 pin=$2 dir=$3 removed
+  local name=$1 pin=$2 dir=$3
   shift 3
-  removed=$(ug_prune "$dir" "$@")
-  if [[ -n $removed ]]; then
-    ug_say changed "$name" "$pin installed; removed $removed"
-  else
-    ug_say ok "$name" "$pin installed"
-  fi
+  local IFS=$'\t'
+  ug_pin_queue+=("$name"$'\t'"$pin"$'\t'"$dir"$'\t'"$*")
+  ug_say ok "$name" "$pin installed"
+}
+
+ug_prune_pins() {
+  local record name pin dir removed i
+  local -a fields keep
+  local IFS=$'\t'
+  for record in ${ug_pin_queue[@]+"${ug_pin_queue[@]}"}; do
+    read -r -a fields <<<"$record"
+    name=${fields[0]}
+    pin=${fields[1]}
+    dir=${fields[2]}
+    keep=()
+    for ((i = 3; i < ${#fields[@]}; i++)); do
+      keep+=("${fields[i]}")
+    done
+    removed=$(ug_prune "$dir" ${keep[@]+"${keep[@]}"})
+    [[ -z $removed ]] || ug_say changed "$name" "$pin: removed $removed"
+  done
+  ug_pin_queue=()
 }
 
 ug_err() {

@@ -386,11 +386,34 @@ t_12_18() {
   assert_eq '1.0,old.tar' "$(ug_prune "$dir" "$dir/2.0")" 'prune names each removed pin entry'
   mkdir -p "$dir/1.0"
   : >"$dir/old.tar"
-  out=$(ug_pinned test 2.0 "$dir" "$dir/2.0")
-  assert_contains '2.0 installed; removed 1.0,old.tar' "$out" 'a prune says what it removed'
-  out=$(ug_pinned test 2.0 "$dir" "$dir/2.0")
-  [[ $out != *removed* ]] || fail 'a clean pin tree says only that the pin is installed'
-  assert_contains '2.0 installed' "$out" 'a clean pin tree names the pin'
+  ug_pinned test 2.0 "$dir" "$dir/2.0" >"$UG_TMPDIR/pinned"
+  assert_contains '2.0 installed' "$(cat "$UG_TMPDIR/pinned")" 'a pin install names the pin'
+  [[ -e $dir/1.0 && -e $dir/old.tar ]] || fail 'a pin install must leave old pins for a later prune'
+  ug_prune_pins >"$UG_TMPDIR/pruned"
+  out=$(cat "$UG_TMPDIR/pruned")
+  assert_contains '2.0: removed 1.0,old.tar' "$out" 'the final prune says what it removed'
+  [[ ! -e $dir/1.0 && ! -e $dir/old.tar && -d $dir/2.0 ]] ||
+    fail 'the final prune removes only entries outside the keep list'
+  ug_prune_pins >"$UG_TMPDIR/pruned-again"
+  assert_eq '' "$(cat "$UG_TMPDIR/pruned-again")" 'a second prune has nothing to remove'
+
+  dir=$UG_TMPDIR/keeps
+  mkdir -p "$dir/a" "$dir/b" "$dir/keep1" "$dir/keep2" || fail 'cannot make the multi-keep pin dir'
+  ug_pinned multi 3.0 "$dir" "$dir/keep1" "$dir/keep2" >/dev/null
+  ug_prune_pins >"$UG_TMPDIR/pruned-keeps"
+  out=$(cat "$UG_TMPDIR/pruned-keeps")
+  assert_contains 'removed a,b' "$out" 'the final prune keeps every entry it is given'
+  [[ -d $dir/keep1 && -d $dir/keep2 && ! -e $dir/a && ! -e $dir/b ]] ||
+    fail 'the final prune keeps both pinned entries'
+}
+
+t_12_27() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup prune_line swap_line
+  prune_line=$(grep -n '^ug_prune_pins$' "$script" | cut -d: -f1)
+  swap_line=$(grep -n '^mv "\$code.new" "\$code"$' "$script" | cut -d: -f1)
+  [[ -n $prune_line && -n $swap_line ]] || fail 'ug-agent-setup must swap the code and prune old pins'
+  ((prune_line > swap_line)) || fail 'setup must swap the code before it prunes old pins'
+  assert_eq "$prune_line" "$(wc -l <"$script" | tr -d ' ')" 'setup must prune old pins only after the last check'
 }
 
 t_12_25() {

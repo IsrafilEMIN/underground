@@ -1,0 +1,15 @@
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -175,6 +175,7 @@
+ ug_fetch_pinned "$omp_release/v$omp_pin/omp-darwin-arm64" "$omp_sha" "$omp_bin" ug-agent-setup || exit 1
+ ug_ensure_owner_mode "$omp_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $omp_bin root:wheel 0555; the agent could change it"
+ ug_pinned omp "$omp_pin" "$root/omp" "$omp_dir"
++ug_prune_pins
+ 
+ node_dir=$root/node/$node_pin
+ node_archive=$root/node/node-v$node_pin-darwin-arm64.tar.gz
+@@ -739,4 +740,3 @@
+   ug_say warn "agy" "$code/session-bin/agy --version answered nothing; setup continues"
+ fi
+ 
+-ug_prune_pins

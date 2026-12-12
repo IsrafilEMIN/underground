@@ -738,3 +738,5 @@ if [[ -n $agy_ver ]]; then
 else
   ug_say warn "agy" "$code/session-bin/agy --version answered nothing; setup continues"
 fi
+
+ug_prune_pins
