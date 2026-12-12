@@ -330,9 +330,12 @@ t_5_9() {
 
 claude_plugin_fixture() {
   claude_start_fixture
-  mkdir -p "$st_home/.agents/arkan/.claude-plugin" || fail 'cannot make the arkan marketplace'
+  mkdir -p "$st_home/.agents/arkan/.claude-plugin" "$st_home/.claude" || fail 'cannot make the arkan marketplace'
   printf '{"name":"arkan"}\n' >"$st_home/.agents/arkan/.claude-plugin/marketplace.json"
+  printf '{"extraKnownMarketplaces":{"arkan":{"source":{"source":"directory","path":"%s"}}},"enabledPlugins":{"arkan@arkan":true}}\n' \
+    "$st_home/.agents/arkan" >"$st_home/.claude/settings.json"
   printf '[]\n' >"$UG_TMPDIR/claude.plugins.json"
+  st_claude_check=
 }
 
 t_5_10() {
@@ -344,7 +347,7 @@ t_5_10() {
     'agent-start installs arkan from the agent marketplace'
   assert_eq 'plugin list --json' "$(head -n 1 "$UG_TMPDIR/claude.plugin-calls" 2>/dev/null)" \
     'agent-start reads the installed plugins from the claude json output'
-  assert_eq "$st_claude_check" "$(cat "$UG_TMPDIR/claude.notices")" 'the real check line is the only notice'
+  assert_eq "$st_claude_check" "$(cat "$UG_TMPDIR/claude.notices")" 'the placed settings satisfy the check line'
 
   printf '[{"name":"arkan","marketplace":"arkan","enabled":true}]\n' >"$UG_TMPDIR/claude.plugins.json"
   run_claude_start
@@ -360,14 +363,24 @@ t_5_10() {
   run_claude_start
   assert_eq "$install" "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" \
     'a failed arkan install still starts claude'
-  assert_eq $'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane\n'"$st_claude_check" \
-    "$(cat "$UG_TMPDIR/claude.notices")" 'a failed arkan install is one notice before the check line'
+  assert_eq 'the arkan claude plugin did not install; run claude plugin install arkan --marketplace ~/.agents/arkan in a Herdr pane' \
+    "$(cat "$UG_TMPDIR/claude.notices")" 'a failed arkan install is one notice'
   rm -f "$UG_TMPDIR/claude.install.rc"
 
-  rm -rf "$st_home/.agents/arkan"
+  mkdir -p "$st_home/.agents/acme/.claude-plugin" || fail 'cannot make the second marketplace'
+  printf '{"name":"acme"}\n' >"$st_home/.agents/acme/.claude-plugin/marketplace.json"
+  printf '{"extraKnownMarketplaces":{"acme":{"source":{"source":"directory","path":"%s"}}}}\n' \
+    "$st_home/.agents/acme" >"$st_home/.claude/settings.json"
+  printf '[]\n' >"$UG_TMPDIR/claude.plugins.json"
+  run_claude_start
+  assert_eq "plugin install acme --marketplace $st_home/.agents/acme --json -y -s user" \
+    "$(cat "$UG_TMPDIR/claude.installs" 2>/dev/null)" \
+    'agent-start installs the marketplace named in the claude settings'
+
+  rm -rf "$st_home/.agents/acme"
   run_claude_start
   assert_eq no "$([[ -e $UG_TMPDIR/claude.plugin-calls ]] && echo yes || echo no)" \
-    'without ~/.agents/arkan/.claude-plugin/marketplace.json claude is not asked about plugins'
+    'without the marketplace directory claude is not asked about plugins'
 }
 
 t_5_11() {
