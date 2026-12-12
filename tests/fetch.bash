@@ -330,3 +330,71 @@ t_7_13() {
   assert_eq "$fx_new" "$(fx_head)" 'the same checkout on the default branch moves'
   assert_eq "$fx_new" "$(fx_git -C "$fx_clone" rev-parse refs/heads/main)" 'the default branch moves with it'
 }
+
+t_7_14() {
+  local local_head notices
+  fetch_fixture
+  fx_git -C "$fx_clone" checkout -q -B main "$fx_old" || fail 'cannot put main at the first commit'
+  printf 'diverged\n' >"$fx_clone/local" || fail 'cannot write the diverged file'
+  fx_git -C "$fx_clone" add local || fail 'cannot stage the diverged commit'
+  fx_git -C "$fx_clone" commit -q -m local || fail 'cannot make the diverged commit'
+  local_head=$(fx_head)
+  fx_start
+  assert_eq "$local_head" "$(fx_head)" 'a main checkout with a commit that origin/main does not hold stays'
+  assert_eq diverged "$(cat "$fx_clone/local")" 'the file of the local commit stays'
+  assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo has commits that origin/main does not hold, so it did not move to origin/main" "$notices" \
+    'the next start says the checkout has commits that origin does not hold'
+
+  fx_git -C "$fx_clone" reset -q --hard "$fx_new" || fail 'cannot put main at origin/main'
+  printf 'ahead\n' >"$fx_clone/local" || fail 'cannot write the ahead file'
+  fx_git -C "$fx_clone" add local || fail 'cannot stage the ahead commit'
+  fx_git -C "$fx_clone" commit -q -m ahead || fail 'cannot make the ahead commit'
+  local_head=$(fx_head)
+  fx_start
+  assert_eq "$local_head" "$(fx_head)" 'a main checkout ahead of origin/main stays'
+  assert_eq ahead "$(cat "$fx_clone/local")" 'the file of the ahead commit stays'
+}
+
+t_7_15() {
+  local notices
+  fetch_fixture
+  mkdir -p "$UG_TMPDIR/seed/cache" || fail 'cannot make the cache dir in the seed'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/cache/hit" || fail 'cannot write the tracked cache file'
+  fx_git -C "$UG_TMPDIR/seed" add cache/hit || fail 'cannot stage the tracked cache file'
+  fx_new=$(fx_commit 'add the tracked cache file')
+  printf 'cache/\n' >"$fx_clone/.git/info/exclude" || fail 'cannot ignore the cache dir'
+  mkdir -p "$fx_clone/cache" || fail 'cannot make the cache dir'
+  printf 'ignored\n' >"$fx_clone/cache/hit" || fail 'cannot write the ignored file'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with an ignored file that origin/main would overwrite stays'
+  assert_eq ignored "$(cat "$fx_clone/cache/hit")" 'the ignored file keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_eq "the main checkout of $fx_repo has an untracked file that origin/main would overwrite, so it did not move to origin/main: cache/hit" "$notices" \
+    'the next start says the ignored file is in the way'
+}
+
+t_7_16() {
+  local notices
+  fetch_fixture
+  mkdir -p "$UG_TMPDIR/seed/nested" || fail 'cannot make the nested dir in the seed'
+  printf 'inside\n' >"$UG_TMPDIR/seed/nested/inner" || fail 'cannot write the nested file'
+  printf 'tracked\n' >"$UG_TMPDIR/seed/leaf" || fail 'cannot write the leaf file'
+  fx_git -C "$UG_TMPDIR/seed" add nested/inner leaf || fail 'cannot stage the file and folder'
+  fx_new=$(fx_commit 'add a folder and a file')
+  printf 'mine\n' >"$fx_clone/nested" || fail 'cannot write the untracked file'
+  mkdir -p "$fx_clone/leaf" || fail 'cannot make the untracked dir'
+  printf 'mine\n' >"$fx_clone/leaf/inner" || fail 'cannot write the untracked nested file'
+  fx_start
+  assert_eq "$fx_old" "$(fx_head)" 'a checkout with a file and folder collision stays'
+  [[ -f $fx_clone/nested ]] || fail 'the untracked file was replaced'
+  assert_eq mine "$(cat "$fx_clone/nested")" 'the untracked file keeps its content'
+  assert_eq mine "$(cat "$fx_clone/leaf/inner")" 'the untracked file in the folder keeps its content'
+  fx_start
+  notices=$(cat "$UG_TMPDIR/notices")
+  assert_contains 'has an untracked file that origin/main would overwrite, so it did not move to origin/main: ' "$notices" \
+    'the next start says an untracked file is in the way'
+}

@@ -256,20 +256,46 @@ sweep_repo() {
   [[ -s .git/ug-clean.summary ]] || rm -f .git/ug-clean.summary
 }
 
+untracked_collision() {
+  local base=$1 tip=$2 f p
+  local paths=()
+  if [[ -n $tip ]]; then
+    while IFS= read -r -d '' p; do paths+=("$p"); done < <(git diff --no-renames --name-only -z "$tip" "$base")
+  else
+    while IFS= read -r -d '' p; do paths+=("$p"); done < <(git ls-tree -r --name-only -z "$base")
+  fi
+  ((${#paths[@]})) || return 1
+  while IFS= read -r -d '' f; do
+    f=${f%/}
+    for p in "${paths[@]}"; do
+      if [[ $f == "$p" || $f == "$p"/* || $p == "$f"/* ]]; then
+        printf '%s' "$f"
+        return 0
+      fi
+    done
+  done < <(git ls-files -o -z)
+  return 1
+}
+
 sync_repo() {
   local clone=$1 repo=$2
   cd "$clone" || return 0
   printf '%s %s\n' "$$" "$(date +%s)" >.git/ug-fetch.pid
-  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo)"'
+  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision)"'
     git fetch --quiet --no-tags --prune origin || exit 1
     base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || exit 1
-    # The owner works in the main checkout too, so it moves only when it is detached or on the default branch with no changes.
+    # The owner works in the main checkout too, so it moves only when that loses no commits and overwrites no untracked files.
     branch=$(git symbolic-ref --quiet --short HEAD) || branch=
     changes=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no) || exit 1
+    tip=$(git rev-parse --verify --quiet HEAD) || tip=
     if [[ -n $branch && $branch != "${base#origin/}" ]]; then
       printf "the main checkout of %s is on the branch %s, so it did not move to %s\n" "$1" "$branch" "$base" >.git/ug-reset.summary
     elif [[ -n $changes ]]; then
       printf "the main checkout of %s has uncommitted changes, so it did not move to %s\n" "$1" "$base" >.git/ug-reset.summary
+    elif [[ -n $tip ]] && ! git merge-base --is-ancestor "$tip" "$base"; then
+      printf "the main checkout of %s has commits that %s does not hold, so it did not move to %s\n" "$1" "$base" "$base" >.git/ug-reset.summary
+    elif in_the_way=$(untracked_collision "$base" "$tip"); then
+      printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
     else
       rm -f .git/ug-reset.summary
       git reset -q --hard "$base" || exit 1
@@ -431,5 +457,5 @@ origin=$(git -C "$clone" config --get remote.origin.url) || origin=
 git -C "$clone" config remote.origin.followRemoteHEAD always
 sync_report "$clone"
 clean_report "$clone"
-GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
+GIT_TERMINAL_PROMPT=0 /bin/bash -c "trap '' HUP; $(declare -f sync_repo sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision); sync_repo \"\$@\"" _ "$clone" "$repo" </dev/null >>"$clone/.git/ug-fetch.log" 2>&1 &
 start_harness "$@"
