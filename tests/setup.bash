@@ -393,6 +393,20 @@ t_12_18() {
   assert_contains '2.0 installed' "$out" 'a clean pin tree names the pin'
 }
 
+t_12_25() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start
+  body=$(cat "$script") || fail 'cannot read ug-agent-setup'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$src/host/agent/agy-plugin/omp-guard.mjs" "$code.new/agy-plugins/underground/"' "$body" \
+    'setup installs the omp and pi guard root-owned beside the agy plugin'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$src/host/agent/agy-plugin/hooks/rules.mjs" "$code.new/agy-plugins/underground/hooks/"' "$body" \
+    'setup installs the agy hook and the shared rules root-owned'
+  start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
+  assert_contains 'guard=$code/agy-plugins/underground/omp-guard.mjs' "$start" \
+    'agent-start loads the guard from the root-owned code tree'
+  assert_contains '--extension "$guard"' "$start" \
+    'agent-start passes the guard extension to omp and pi'
+}
+
 t_12_16() {
   local script body printf_line record_line
   script=$UG_REPO_ROOT/host/bin/ug-setup

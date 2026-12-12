@@ -1,7 +1,11 @@
+diff --git a/host/requirements b/host/requirements
 --- a/host/requirements
 +++ b/host/requirements
-@@ -4,4 +4,3 @@
+@@ -8,7 +8,6 @@
+ guard agy-plugins/underground/hooks/guard.mjs: agy runs this hook with the same guard rules
+ 
  pi setting enableSkillCommands=true: pi skill commands load when the user invokes one
- pi file .pi/agent/extensions/underground-guard.ts: this extension blocks destructive commands of the agent
 -pi file .pi/agent/models.json: pi needs its provider model configuration
+ 
+ claude file .claude/settings.json: underground places the Claude settings from agent-config
  

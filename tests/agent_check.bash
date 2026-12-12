@@ -175,12 +175,16 @@ t_8_7() {
   [[ $ac_out != *'cannot read this line'* ]] || fail "host/requirements has a line that agent-check cannot read: $ac_out"
   [[ $ac_out != *autolearn* ]] || fail "host/requirements must not require autolearn, which lets the agent write unreviewed skills: $ac_out"
   [[ $ac_out != *dream-review* ]] || fail "host/requirements must not require the deleted dream-review skill: $ac_out"
-  assert_contains '~/.omp/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .omp/agent/extensions/underground-guard.ts'
+  assert_contains "$UG_TMPDIR/code/agy-plugins/underground/omp-guard.mjs is missing; underground needs it:" "$ac_out" \
+    'host/requirements needs the root-owned omp and pi guard'
+  assert_contains "$UG_TMPDIR/code/agy-plugins/underground/hooks/rules.mjs is missing; underground needs it:" "$ac_out" \
+    'host/requirements needs the root-owned guard rules'
+  assert_contains "$UG_TMPDIR/code/agy-plugins/underground/hooks/guard.mjs is missing; underground needs it:" "$ac_out" \
+    'host/requirements needs the root-owned agy hook'
+  [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* && $ac_out != *'.pi/agent/extensions/underground-guard.ts'* ]] ||
+    fail "host/requirements must not need the user-writable guard copy: $ac_out"
   assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
     'host/requirements needs pi setting enableSkillCommands=true'
-  assert_contains '~/.pi/agent/extensions/underground-guard.ts is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .pi/agent/extensions/underground-guard.ts'
   assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .pi/agent/models.json'
   assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
@@ -549,6 +553,62 @@ the wt-playbook skill is missing; underground needs it: the ship flow follows it
 
   ac_run --harness omp "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check --harness omp accepts the shared instruction files'
+}
+
+ac_stat() {
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$1" >"$AC_STUBS/stat" || fail 'cannot write the stat stub'
+  chmod +x "$AC_STUBS/stat"
+}
+
+t_8_23() {
+  ac_setup
+  local guard=$UG_TMPDIR/code/agy-plugins/underground/omp-guard.mjs
+  local rules=$UG_TMPDIR/code/agy-plugins/underground/hooks/rules.mjs
+  ac_requirements \
+    'guard agy-plugins/underground/omp-guard.mjs: omp and pi load it' \
+    'guard agy-plugins/underground/hooks/rules.mjs: the rules are root-owned'
+
+  ac_stat 'root:wheel 0444'
+  ac_run "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without the guard ($ac_err)"
+  assert_contains "$guard is missing; underground needs it: omp and pi load it. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'agent-check reports the missing omp guard'
+  assert_contains "$rules is missing; underground needs it: the rules are root-owned. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'agent-check reports the missing guard rules'
+
+  mkdir -p "${guard%/*}" "${rules%/*}" || fail 'cannot make the code guard dirs'
+  : >"$guard"
+  : >"$rules"
+  ac_run "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check accepts a root-owned read-only guard'
+
+  ac_stat 'ugagent:staff 0644'
+  ac_run "$AC_REQ"
+  assert_contains "$guard is owned by ugagent:staff, not root:wheel; underground needs it: omp and pi load it." "$ac_out" \
+    'agent-check rejects an agent-owned omp guard'
+  assert_contains "$rules is owned by ugagent:staff, not root:wheel; underground needs it: the rules are root-owned." "$ac_out" \
+    'agent-check rejects agent-owned guard rules'
+
+  ac_stat 'root:wheel 0664'
+  ac_run "$AC_REQ"
+  assert_contains "$guard has mode 0664 that lets an agent write it; underground needs it: omp and pi load it." "$ac_out" \
+    'agent-check rejects a group-writable omp guard'
+  assert_contains "$rules has mode 0664 that lets an agent write it; underground needs it: the rules are root-owned." "$ac_out" \
+    'agent-check rejects group-writable guard rules'
+
+  ac_stat 'root:wheel 0444'
+  rm -f "$rules"
+  ln -s "$guard" "$rules"
+  ac_run "$AC_REQ"
+  assert_eq "$rules is a symlink; underground needs a root-owned file there: the rules are root-owned. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'agent-check rejects a guard file that is a symlink'
+
+  rm -f "$rules"
+  : >"$rules"
+  ac_run --harness claude "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check --harness claude skips the guard'
+  ac_run --harness agy "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check --harness agy checks the same root-owned guard'
 }
 
 t_8_17() {

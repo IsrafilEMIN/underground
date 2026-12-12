@@ -107,6 +107,8 @@ cmd_up() {
   for f in sudo launchctl ssh restic omp pi agy opencode claude browse herdr-core gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
+  install -d "$base/agent-stubs"
+  install -m 555 "$skill_dir/scripts/stubs/stat" "$base/agent-stubs/stat"
 
   # 3. agent root, laid out like host/bin/ug-agent-setup (agent code); herdr-core is a stub
   mkdir -p "$code/bin" "$code/session-bin" "$code/zsh" "$code/authorized_keys" "$code/agy-plugins/underground/hooks" "$root/logs" "$root/status" "$base/meta/rendered"
@@ -140,9 +142,9 @@ cmd_up() {
   printf '#!/bin/bash\n[[ ${1:-} == print && ${2:-} == system/com.underground.agent-dream ]]\n' >"$code/bin/launchctl"
   chmod +x "$code/bin/launchctl"
   install -m 444 "$base/src/host/agent/agy-omp-ext-hook.mjs" "$code/bin/"
-  install -m 444 "$base/src/host/agent/agy-plugin/plugin.json" "$base/src/host/agent/agy-plugin/hooks.json" "$code/agy-plugins/underground/"
+  install -m 444 "$base/src/host/agent/agy-plugin/plugin.json" "$base/src/host/agent/agy-plugin/hooks.json" "$base/src/host/agent/agy-plugin/omp-guard.mjs" "$code/agy-plugins/underground/"
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
-  install -m 444 "$base/src/host/agent/agy-plugin/hooks/guard.mjs" "$code/agy-plugins/underground/hooks/"
+  install -m 444 "$base/src/host/agent/agy-plugin/hooks/guard.mjs" "$base/src/host/agent/agy-plugin/hooks/rules.mjs" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/facts" "$code/"
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
@@ -258,12 +260,16 @@ cmd_doctor() {
   [[ -f $base/agent-home/.zshenv ]] || problems+=("agent-home/.zshenv is missing")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/agy-plugins/underground/plugin.json ]] || problems+=("code/agy-plugins/underground/plugin.json is missing")
+  for f in agy-plugins/underground/omp-guard.mjs agy-plugins/underground/hooks/rules.mjs agy-plugins/underground/hooks/guard.mjs; do
+    [[ -f $base/root/code/$f ]] || problems+=("code/$f is missing")
+  done
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
   for f in sudo launchctl ssh restic omp pi agy opencode claude browse herdr-core gh gh-app-token; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
+  [[ -x $base/agent-stubs/stat ]] || problems+=("agent-stubs/stat is missing")
   [[ -n $(find "$base/owner-home" -maxdepth 0 -perm 700 2>/dev/null) ]] || problems+=("owner-home is not mode 700")
   for f in /usr/bin/lockf /usr/bin/jq /usr/bin/sqlite3 /usr/bin/tar /usr/bin/git; do
     [[ -x $f ]] || problems+=("$f is missing")
@@ -369,7 +375,7 @@ cmd_as() {
   else
     cwd=$base/${cwd:-agent-home}
     run_captured env -i HOME="$base/agent-home" USER=ugagent LOGNAME=ugagent SHELL=/bin/bash \
-      PATH=/usr/bin:/bin:/usr/sbin:/sbin TERM=dumb \
+      PATH="$base/agent-stubs:/usr/bin:/bin:/usr/sbin:/sbin" TERM=dumb \
       ${envs[@]+"${envs[@]}"} /bin/bash -c 'cd "$1" && shift && exec "$@"' _ "$cwd" "$cmd" "$@"
   fi
 }

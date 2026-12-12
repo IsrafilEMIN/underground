@@ -32,6 +32,8 @@ YAML
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
   : >"$dr_root/code/ug-notices.ts"
+  mkdir -p "$dr_root/code/agy-plugins/underground" || fail 'cannot make the guard tree'
+  : >"$dr_root/code/agy-plugins/underground/omp-guard.mjs"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
   cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'

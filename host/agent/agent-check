@@ -4,6 +4,7 @@ set -euo pipefail
 setting_re='^(omp |agy |pi |claude |opencode )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
 file_re='^(omp |agy |pi |claude-opencode |claude |opencode |shared )?file ([^[:space:]]+): (.+)$'
 env_re='^opencode service env ([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]*): (.+)$'
+guard_re='^guard ([^[:space:]]+): (.+)$'
 skill_re='^(omp |agy |pi |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
 auth_re='^agy auth: (.+)$'
@@ -59,6 +60,7 @@ done
 ((${#pos[@]} <= 1)) || usage
 
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+code_dir=${self_dir%/*}
 export PATH=$self_dir:$PATH
 requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
@@ -71,6 +73,37 @@ want_harness() {
     claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
     *) [[ $harness == all || $harness == "$scope" ]] ;;
   esac
+}
+
+want_guard() {
+  [[ $harness == all || $harness == omp || $harness == pi || $harness == agy ]]
+}
+
+guard_check() {
+  local rel=$1 reason=$2 path stamp owner group mode
+  path=$code_dir/$rel
+  if [[ ! -e $path && ! -L $path ]]; then
+    printf '%s is missing; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
+    return 0
+  fi
+  if [[ -L $path ]]; then
+    printf '%s is a symlink; underground needs a root-owned file there: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
+    return 0
+  fi
+  stamp=$(stat -f '%Su:%Sg %Mp%Lp' "$path" 2>/dev/null) || stamp=
+  if [[ -z $stamp ]]; then
+    printf '%s has no readable owner and mode; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
+    return 0
+  fi
+  owner=${stamp%%:*}
+  group=${stamp#*:}
+  group=${group% *}
+  mode=${stamp##* }
+  if [[ $owner != root ]]; then
+    printf '%s is owned by %s:%s, not root:wheel; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$owner" "$group" "$reason"
+  elif ((8#$mode & 8#0022)); then
+    printf '%s has mode %s that lets an agent write it; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$mode" "$reason"
+  fi
 }
 
 opencode_skill_found() {
@@ -177,6 +210,9 @@ while IFS= read -r line || [[ -n $line ]]; do
     want_harness "$scope" || continue
     [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
       printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  elif [[ $line =~ $guard_re ]]; then
+    want_guard || continue
+    guard_check "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   elif [[ $line =~ $skill_re ]]; then
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
