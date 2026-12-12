@@ -83,7 +83,7 @@ run_break() {
     { fail_break "$id" "stale patch $id" "$stale"; return; }
   stale=$(cd "$work" && git apply "$patch" 2>&1) ||
     { fail_break "$id" "stale patch $id" "$stale"; return; }
-  out=$(cd "$work" && TMPDIR=$tmp /bin/bash tests/run "$id" 2>&1)
+  out=$(cd "$work" && TMPDIR=$tmp /bin/bash tests/run "$id" 2>&1 3>&-)
   rc=$?
   if ((rc == 1)) && [[ $out == *"ASSERT-FAILED $id"* ]]; then
     caught_break "$id"

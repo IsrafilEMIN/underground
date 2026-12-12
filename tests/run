@@ -95,6 +95,7 @@ trap 'exit 143' TERM
 run_one() {
   local id=$1 dir=$run_dir/tmp/$1 rc=0 out
   out=$(
+    exec 3>&-
     TMPDIR=$dir
     UG_TEST_ID=$id
     UG_TMPDIRS=()
