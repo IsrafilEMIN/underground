@@ -1,0 +1,10 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -262,7 +262,6 @@
+     agy) key=$(ug_sync_fingerprint agy "$rev" "$target" "$agy") ;;
+     *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
+   esac
+-  ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0
+   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-target.XXXXXX") || return 1
+   tar=$(mktemp "${TMPDIR:-/tmp}/ug-sync-tar.XXXXXX") || { rm -rf "$tmp"; return 1; }
+   if [[ $target == .omp/agent || $target == */.omp/agent ]]; then

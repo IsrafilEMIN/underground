@@ -9,11 +9,32 @@ die() {
   exit 1
 }
 
-if [[ $# -ne 1 ]]; then
-  printf 'usage: agent-unpack <target> | agent-unpack --place\n' >&2
+usage() {
+  printf 'usage: agent-unpack <target> [key] | agent-unpack --place [key] | agent-unpack --current <target|--place> key\n' >&2
   exit 64
-fi
-target=$1
+}
+
+key=
+current=0
+case $# in
+  1)
+    target=$1
+    ;;
+  2)
+    [[ $1 != --current ]] || usage
+    target=$1 key=$2
+    ;;
+  3)
+    [[ $1 == --current ]] || usage
+    target=$2 key=$3 current=1
+    ;;
+  *)
+    usage
+    ;;
+esac
+[[ $current == 0 || -n $key ]] || usage
+[[ -z $key ]] || [[ ${#key} == 64 && $key != *[!0-9a-f]* ]] ||
+  die "refused key $key: expected 64 lowercase hex digits"
 
 placed_path_ok() {
   local rel=$1 part
@@ -24,8 +45,57 @@ placed_path_ok() {
   done
 }
 
+write_manifest() {
+  local file=$1 tmpfile
+  shift
+  tmpfile=$(mktemp "$tmp/.ug-names.XXXXXX")
+  printf '%s\n' "$@" >"$tmpfile"
+  mv -f -- "$tmpfile" "$file"
+}
+
+key_stamp() {
+  local manifest=$1 helper digest
+  [[ -f $manifest && ! -L $manifest ]] || return 1
+  helper=$(/usr/bin/shasum -a 256 -- "$0") || return 1
+  digest=$(/usr/bin/shasum -a 256 -- "$manifest") || return 1
+  printf '%s\n%s\n%s\n' "$key" "${helper%% *}" "${digest%% *}" |
+    /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1
+}
+
+valid_name() {
+  local name=$1
+  [[ -n $name && $name != */* && $name != . && $name != .. && $name != .git* && $name != .ug-* ]]
+}
+
+current_dest() {
+  local manifest=$dest/.ug-names file=$dest/.ug-key name stored expected n=0
+  [[ -f $file && ! -L $file ]] || return 1
+  stored=$(<"$file") || return 1
+  expected=$(key_stamp "$manifest") || return 1
+  [[ $stored == "$expected" ]] || return 1
+  while IFS= read -r name || [[ -n $name ]]; do
+    valid_name "$name" || return 1
+    [[ -e $dest/$name || -L $dest/$name ]] || return 1
+    n=$((n + 1))
+  done <"$manifest"
+  (( n > 0 ))
+}
+
+current_place() {
+  local manifest=$home/.ug-placed file=$home/.ug-placed-key rel stored expected
+  [[ -f $file && ! -L $file ]] || return 1
+  stored=$(<"$file") || return 1
+  expected=$(key_stamp "$manifest") || return 1
+  [[ $stored == "$expected" ]] || return 1
+  while IFS= read -r rel || [[ -n $rel ]]; do
+    [[ -n $rel ]] || continue
+    placed_path_ok "$rel" || return 1
+    [[ -f $home/$rel && ! -L $home/$rel ]] || return 1
+  done <"$manifest"
+}
+
 place() {
-  local manifest=$home/.ug-placed rel dir prefix name keep fresh
+  local manifest=$home/.ug-placed rel dir prefix name keep fresh keytmp
   local -a files=() old=()
   tmp=$(mktemp -d "$home/.ug-place.XXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
@@ -49,6 +119,7 @@ place() {
     files+=("$rel")
   done < <(cd "$tmp" && find . ! -type d -print0)
 
+  rm -f -- "$home/.ug-placed-key"
   for rel in ${files[@]+"${files[@]}"}; do
     dir=$home/${rel%/*}
     [[ $rel == */* ]] || dir=$home
@@ -75,13 +146,24 @@ place() {
       rm -f -- "$home/$rel"
     fi
   done
-  printf '%s\n' ${files[@]+"${files[@]}"} >"$manifest"
+  write_manifest "$manifest" ${files[@]+"${files[@]}"}
+  if [[ -n $key ]]; then
+    keytmp=$(mktemp "$tmp/.ug-key.XXXXXX")
+    key_stamp "$manifest" >"$keytmp"
+    mv -f -- "$keytmp" "$home/.ug-placed-key"
+  fi
 }
 
 if [[ $target == --place ]]; then
+  if [[ $current == 1 ]]; then
+    if current_place; then exit 0; fi
+    exit 1
+  fi
   if [[ -z ${UG_UNPACK_LOCKED:-} ]]; then
     export UG_UNPACK_LOCKED=1
-    exec /usr/bin/lockf -k -t 30 "$home/.ug-place.lock" "$0" --place
+    args=("$0" --place)
+    [[ -z $key ]] || args+=("$key")
+    exec /usr/bin/lockf -k -t 30 "$home/.ug-place.lock" "${args[@]}"
   fi
   place
   exit 0
@@ -94,9 +176,16 @@ case /$target/ in
 esac
 dest=$home/$target
 
+if [[ $current == 1 ]]; then
+  if current_dest; then exit 0; fi
+  exit 1
+fi
+
 if [[ -z ${UG_UNPACK_LOCKED:-} ]]; then
   export UG_UNPACK_LOCKED=1
-  exec /usr/bin/lockf -k -t 30 "$home/.ug-unpack.${target//\//_}.lock" "$0" "$target"
+  args=("$0" "$target")
+  [[ -z $key ]] || args+=("$key")
+  exec /usr/bin/lockf -k -t 30 "$home/.ug-unpack.${target//\//_}.lock" "${args[@]}"
 fi
 
 mkdir -p "$dest"
@@ -121,6 +210,8 @@ if [[ -f $dest/.ug-names ]]; then
   done <"$dest/.ug-names"
 fi
 
+rm -f -- "$dest/.ug-key"
+
 if (( ${#old[@]} )); then
   for name in "${old[@]}"; do
     keep=0
@@ -135,4 +226,9 @@ for name in "${new[@]}"; do
   rm -rf -- "$dest/$name"
   mv -- "$tmp/$name" "$dest/$name"
 done
-printf '%s\n' "${new[@]}" >"$dest/.ug-names"
+write_manifest "$dest/.ug-names" "${new[@]}"
+if [[ -n $key ]]; then
+  keytmp=$(mktemp "$tmp/.ug-key.XXXXXX")
+  key_stamp "$dest/.ug-names" >"$keytmp"
+  mv -f -- "$keytmp" "$dest/.ug-key"
+fi

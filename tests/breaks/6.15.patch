@@ -10,4 +10,4 @@ diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 -    ug_target_add .claude "$omp_cfg_path"
 -  fi
    if [[ -n $omp_cfg_path ]]; then
-     if ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
+     if ! ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
