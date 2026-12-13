@@ -11,7 +11,7 @@ t_17_1() {
   assert_eq /Users/owner/.local/share/underground/services/host/bin/ug-sync "$(plutil -extract ProgramArguments.1 raw -o - "$out")" \
     'launchd runs the installed ug-sync'
   assert_eq true "$(plutil -extract RunAtLoad raw -o - "$out")" 'the sources sync runs at load'
-  assert_eq 300 "$(plutil -extract StartInterval raw -o - "$out")" 'the sources sync repeats every 300 s'
+  assert_eq 60 "$(plutil -extract StartInterval raw -o - "$out")" 'the sources sync repeats every 60 s'
   assert_eq true "$(plutil -extract LowPriorityIO raw -o - "$out")" 'the sources sync yields to interactive IO'
   assert_eq 10 "$(plutil -extract Nice raw -o - "$out")" 'the sources sync runs at nice 10'
   assert_eq /Users/owner/.local/share/underground/sources.log "$(plutil -extract StandardOutPath raw -o - "$out")" \
