@@ -594,6 +594,17 @@ us_config_with_home() {
 t_6_16() {
   us_fixture
   us_config_with_home
+  local cfg=$US_HOME/repos/agent-config tool
+  tool=$cfg/home/personal-agent/haircut/run.sh
+  mkdir -p "${tool%/*}" || fail 'cannot make the executable home folder'
+  printf '#!/bin/sh\necho haircut\n' >"$tool"
+  chmod 755 "$tool" || fail 'cannot make the home script executable'
+  us_git -C "$cfg" add -A && us_git -C "$cfg" commit -q -m executable ||
+    fail 'cannot commit the executable home file'
+  assert_eq 100755 "$(us_git -C "$cfg" ls-tree HEAD "${tool#"$cfg/"}" | awk '{print $1}')" \
+    'the commit records the home script executable'
+  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT"
+  chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
   us_run
   assert_eq 0 "$us_rc" "ug-sync places the home files ($us_err)"
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'the root AGENTS.md is placed at .agents/AGENTS.md'
@@ -603,6 +614,9 @@ t_6_16() {
   assert_eq '# index' "$(cat "$US_AGENT/personal-agent/AGENTS.md" 2>/dev/null)" 'home/personal-agent/AGENTS.md is placed'
   assert_eq '# receipts' "$(cat "$US_AGENT/personal-agent/personal-finance/AGENTS.md" 2>/dev/null)" \
     'a nested home file is placed'
+  assert_eq 555 "$(stat -f '%Lp' "$US_AGENT/personal-agent/haircut/run.sh")" \
+    'an executable home file is placed mode 555'
+  assert_eq 444 "$(stat -f '%Lp' "$US_AGENT/personal-agent/AGENTS.md")" 'an ordinary home file is placed mode 444'
   assert_eq no "$([[ -e $US_AGENT/.omp/agent/home ]] && echo yes || echo no)" 'the omp copy has no home folder'
   assert_contains 'ug-sync: synced ugagent:home files' "$us_err" 'the log names the placement'
 }

@@ -221,3 +221,33 @@ t_2_9() {
   assert_contains 'the destination is a folder or a symlink' "$up_err" 'stderr names the folder'
   assert_eq "$before" "$(tree_digest "$UG_TMPDIR/box")" 'a refused placement changes nothing'
 }
+
+t_2_10() {
+  local script
+  up_setup
+  script=$'#!/bin/sh\necho run'
+  up_put scripts/run.sh "$script"
+  chmod 755 "$UP_REPO/scripts/run.sh" || fail 'cannot make scripts/run.sh executable'
+  up_put scripts/other.sh 'echo other'
+  up_put scripts/lib.sh 'echo lib'
+  up_put README.md 'agent readme'
+  up_commit executable
+  assert_eq 100755 "$(up_git ls-tree HEAD scripts/run.sh | awk '{print $1}')" \
+    'the commit records scripts/run.sh executable'
+  place "$UG_TMPDIR/executable.tar"
+  assert_eq 0 "$up_rc" "the first placement exits 0 ($up_err)"
+  assert_eq 555 "$(stat -f '%Lp' "$UP_HOME/scripts/run.sh")" 'an executable file is placed mode 555'
+  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/other.sh")" 'a non-executable script is placed mode 444'
+  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/lib.sh")" 'an ordinary file is placed mode 444'
+  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/README.md")" 'a top-level ordinary file is placed mode 444'
+  assert_eq "$script" "$(cat "$UP_HOME/scripts/run.sh")" 'the executable file keeps its content'
+  chmod 644 "$UP_REPO/scripts/run.sh" || fail 'cannot clear the executable bit of scripts/run.sh'
+  chmod 755 "$UP_REPO/scripts/other.sh" || fail 'cannot make scripts/other.sh executable'
+  up_put scripts/lib.sh 'echo lib two'
+  up_commit modes
+  place "$UG_TMPDIR/modes.tar"
+  assert_eq 0 "$up_rc" "the second placement exits 0 ($up_err)"
+  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/run.sh")" 'a file that lost its executable bit is placed mode 444'
+  assert_eq 555 "$(stat -f '%Lp' "$UP_HOME/scripts/other.sh")" 'a file that gained its executable bit is placed mode 555'
+  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/lib.sh")" 'an updated ordinary file stays mode 444'
+}
