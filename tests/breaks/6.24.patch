@@ -1,0 +1,11 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -260,7 +260,7 @@
+   case $kind in
+     format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format" "${inline:-none}") ;;
+     agy) key=$(ug_sync_fingerprint agy "$rev" "$target" "$agy") ;;
+-    *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
++    *) key=$(ug_sync_fingerprint raw HEAD "$target" "$core") ;;
+   esac
+   ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0
+   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-target.XXXXXX") || return 1

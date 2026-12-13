@@ -8,4 +8,4 @@ index 20a4bb4..11946cd 100755
    rm -rf -- "$dest/$name"
 -  mv -- "$tmp/$name" "$dest/$name"
  done
- printf '%s\n' "${new[@]}" >"$dest/.ug-names"
+ write_manifest "$dest/.ug-names" "${new[@]}"

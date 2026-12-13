@@ -1,0 +1,10 @@
+--- a/host/agent/agent-unpack
++++ b/host/agent/agent-unpack
+@@ -70,6 +70,7 @@
+ current_dest() {
+   local manifest=$dest/.ug-names file=$dest/.ug-key name stored expected n=0
+   [[ -f $file && ! -L $file ]] || return 1
++  return 0
+   stored=$(<"$file") || return 1
+   expected=$(key_stamp "$manifest") || return 1
+   [[ $stored == "$expected" ]] || return 1

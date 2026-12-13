@@ -21,16 +21,17 @@ us_fixture() {
     [[ $line == root=* ]] && line="root=$US_ROOT"
     printf '%s\n' "$line"
   done <"$UG_REPO_ROOT/host/facts" >"$US_SRC/host/facts" || fail 'cannot write the scratch facts'
-  # sudo -n -u <agent> <unpack> <target>: record the user, run the helper as this user.
+  # sudo -n -u <agent> <unpack> <target> [<key>]: record a write, run the helper as this user.
   cat >"$US_STUBS/sudo" <<EOF
 #!/bin/sh
 [ "\$1" = -n ] && [ "\$2" = -u ] || exit 1
-printf '%s\n' "\$3" >>"$UG_TMPDIR/sudo.users"
+[ "\${5:-}" = --current ] || printf '%s\n' "\$3" >>"$UG_TMPDIR/sudo.users"
 shift 3
 exec "\$@"
 EOF
   cat >"$US_ROOT/code/bin/agent-unpack" <<EOF
 #!/bin/sh
+[ "\$#" = 3 ] && [ "\$1" = --current ] && exit 1
 if [ "\$1" = --place ]; then
   mkdir -p "$US_AGENT" && tar -xf - -C "$US_AGENT"
 else
@@ -53,6 +54,21 @@ us_run() {
   us_rc=0
   HOME=$US_HOME PATH=$US_STUBS:/usr/bin:/bin "$US_SRC/host/bin/ug-sync" 2>"$UG_TMPDIR/err" || us_rc=$?
   us_err=$(cat "$UG_TMPDIR/err")
+}
+
+us_unpack() {
+  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT" &&
+    chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
+}
+
+us_inodes() {
+  local dir=$1
+  (
+    cd "$dir" || exit 1
+    find . -print | LC_ALL=C sort | while IFS= read -r p; do
+      printf '%s %s\n' "$(stat -f '%i' "$p")" "$p"
+    done
+  )
 }
 
 us_yaml_json() {
@@ -267,7 +283,7 @@ t_6_7() {
   assert_contains 'config-format:' "$us_err" 'the log names the formatter error'
   assert_contains 'cannot sync' "$us_err" 'the log names the target that failed'
   assert_eq no "$([[ -e $US_AGENT/.pi/agent ]] && echo yes || echo no)" 'nothing is unpacked when the formatter fails'
-  assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'the unpack helper does not run when the formatter fails'
+  assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'the unpack helper does not write when the formatter fails'
 }
 
 t_6_8() {
@@ -814,6 +830,7 @@ exec "$@"
 EOF
   cat >"$UG_TMPDIR/unpack" <<EOF
 #!/bin/sh
+[ "\$#" = 3 ] && [ "\$1" = --current ] && exit 1
 cat >/dev/null
 printf 'called\n' >>"$marker"
 EOF
@@ -868,4 +885,150 @@ t_6_22() {
   us_run
   assert_eq 0 "$us_rc" "ug-sync places a home file with a non-ascii name ($us_err)"
   assert_eq 'cafe' "$(cat "$US_AGENT/café.md" 2>/dev/null)" 'a C-quoted home path is listed and placed'
+}
+
+t_6_23() {
+  us_fixture
+  us_repo
+  printf '~/repos/alpha apps/alpha\n' >"$US_SOURCES"
+  us_unpack
+  us_run
+  assert_eq 0 "$us_rc" "the first sync writes the target ($us_err)"
+  local target=$US_AGENT/apps/alpha key inodes
+  assert_eq committed "$(cat "$target/a.txt" 2>/dev/null)" 'the first sync writes the file'
+  key=$(cat "$target/.ug-key" 2>/dev/null)
+  [[ -n $key ]] || fail 'the first sync writes the content key'
+  inodes=$(us_inodes "$target")
+  us_run
+  assert_eq 0 "$us_rc" "a sync without a new commit exits 0 ($us_err)"
+  assert_eq "$key" "$(cat "$target/.ug-key" 2>/dev/null)" 'an unchanged sync keeps the content key'
+  assert_eq "$inodes" "$(us_inodes "$target")" 'an unchanged sync replaces nothing in the target'
+  assert_eq '' "$us_err" 'an unchanged sync logs nothing'
+}
+
+t_6_24() {
+  us_fixture
+  us_repo
+  printf '~/repos/alpha apps/alpha\n' >"$US_SOURCES"
+  us_unpack
+  us_run
+  local target=$US_AGENT/apps/alpha key
+  key=$(cat "$target/.ug-key" 2>/dev/null)
+  [[ -n $key ]] || fail 'the first sync writes the content key'
+  printf 'second\n' >"$US_HOME/repos/alpha/a.txt"
+  printf 'added\n' >"$US_HOME/repos/alpha/b.txt"
+  us_git -C "$US_HOME/repos/alpha" add a.txt b.txt &&
+    us_git -C "$US_HOME/repos/alpha" commit -q -m two ||
+    fail 'cannot commit the second revision'
+  us_run
+  assert_eq 0 "$us_rc" "a new commit syncs ($us_err)"
+  assert_eq second "$(cat "$target/a.txt" 2>/dev/null)" 'a new commit replaces the changed file'
+  assert_eq added "$(cat "$target/b.txt" 2>/dev/null)" 'a new commit adds the new file'
+  [[ $key != "$(cat "$target/.ug-key" 2>/dev/null)" ]] || fail 'a new commit changes the content key'
+  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a new commit logs the sync'
+}
+
+t_6_25() {
+  us_fixture
+  us_config_with_home
+  us_unpack
+  us_run
+  assert_eq 0 "$us_rc" "the first sync places the home files ($us_err)"
+  local key manifest inodes
+  assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'the first sync places the shared rules'
+  key=$(cat "$US_AGENT/.ug-placed-key" 2>/dev/null)
+  [[ -n $key ]] || fail 'the first sync writes the home key'
+  manifest=$(cat "$US_AGENT/.ug-placed" 2>/dev/null)
+  [[ -n $manifest ]] || fail 'the first sync writes the home manifest'
+  inodes=$(us_inodes "$US_AGENT")
+  us_run
+  assert_eq 0 "$us_rc" "a sync without a new commit exits 0 ($us_err)"
+  assert_eq "$key" "$(cat "$US_AGENT/.ug-placed-key" 2>/dev/null)" 'an unchanged placement keeps the home key'
+  assert_eq "$manifest" "$(cat "$US_AGENT/.ug-placed" 2>/dev/null)" 'an unchanged placement keeps the home manifest'
+  assert_eq "$inodes" "$(us_inodes "$US_AGENT")" 'an unchanged sync replaces nothing in the agent home'
+  assert_eq '' "$us_err" 'an unchanged sync logs nothing'
+
+  rm -f "$US_AGENT/.ug-placed"
+  us_run
+  assert_eq 0 "$us_rc" "a missing home manifest resyncs ($us_err)"
+  [[ -f $US_AGENT/.ug-placed ]] || fail 'a missing home manifest is restored'
+  assert_contains 'ug-sync: synced ugagent:home files' "$us_err" 'a missing home manifest logs the placement'
+
+  rm -f "$US_AGENT/.agents/AGENTS.md"
+  us_run
+  assert_eq 0 "$us_rc" "a missing placed file resyncs ($us_err)"
+  assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'a missing placed file is restored'
+  assert_contains 'ug-sync: synced ugagent:home files' "$us_err" 'a missing placed file logs the placement'
+}
+
+t_6_26() {
+  us_fixture
+  us_repo
+  us_engine_repo
+  us_unpack
+  local cache=$US_HOME/.local/share/underground/engine-models.json om=$US_AGENT/.omp/agent key
+  printf '%s\n' '{"version":1,"providers":{"strata":{"model":"first-model","context":65536,"maxOutput":4096,"input":["text"]}}}' >"$cache"
+  us_curl_down
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync renders the cached engine model ($us_err)"
+  assert_eq first-model "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$om/models.yml")")" \
+    'the first render uses the cached model'
+  key=$(cat "$om/.ug-key" 2>/dev/null)
+  [[ -n $key ]] || fail 'the first render writes the content key'
+  printf '%s\n' '{"version":1,"providers":{"strata":{"model":"second-model","context":131072,"maxOutput":8192,"input":["text"]}}}' >"$cache"
+  us_run
+  assert_eq 0 "$us_rc" "a changed engine cache syncs ($us_err)"
+  assert_eq second-model "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$om/models.yml")")" \
+    'a changed engine cache rerenders the formatted target'
+  assert_eq 131072 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$(us_yaml_json "$om/models.yml")")" \
+    'the rerender takes the new context'
+  [[ $key != "$(cat "$om/.ug-key" 2>/dev/null)" ]] || fail 'a changed engine cache changes the content key'
+  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'a changed engine cache logs the sync'
+}
+
+t_6_27() {
+  us_fixture
+  us_repo
+  printf '~/repos/alpha apps/alpha\n' >"$US_SOURCES"
+  us_unpack
+  us_run
+  assert_eq 0 "$us_rc" "the first sync writes the target ($us_err)"
+  local target=$US_AGENT/apps/alpha
+  rm -rf "$target"
+  us_run
+  assert_eq 0 "$us_rc" "a missing target resyncs ($us_err)"
+  assert_eq committed "$(cat "$target/a.txt" 2>/dev/null)" 'a missing target is restored'
+  assert_eq a.txt "$(cat "$target/.ug-names" 2>/dev/null)" 'a missing target gets its manifest back'
+  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a missing target logs the sync'
+
+  rm -f "$target/.ug-names"
+  us_run
+  assert_eq 0 "$us_rc" "a missing manifest resyncs ($us_err)"
+  assert_eq a.txt "$(cat "$target/.ug-names" 2>/dev/null)" 'a missing manifest is restored'
+  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a missing manifest logs the sync'
+
+  rm -f "$target/a.txt"
+  us_run
+  assert_eq 0 "$us_rc" "a missing entry resyncs ($us_err)"
+  assert_eq committed "$(cat "$target/a.txt" 2>/dev/null)" 'a missing entry is restored'
+  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a missing entry logs the sync'
+}
+
+t_6_28() {
+  us_fixture
+  us_config_with_home
+  us_unpack
+  us_run
+  assert_eq 0 "$us_rc" "the first sync renders the formatter targets ($us_err)"
+  local om=$US_AGENT/.omp/agent claude=$US_AGENT/.claude key claude_key
+  key=$(cat "$om/.ug-key" 2>/dev/null)
+  claude_key=$(cat "$claude/.ug-key" 2>/dev/null)
+  [[ -n $key && -n $claude_key ]] || fail 'the first sync writes the formatter keys'
+  printf '\n' >>"$US_SRC/host/lib/config-format.rb" || fail 'cannot change the formatter'
+  us_run
+  assert_eq 0 "$us_rc" "a formatter change syncs ($us_err)"
+  [[ $key != "$(cat "$om/.ug-key" 2>/dev/null)" ]] || fail 'a formatter change changes the .omp/agent key'
+  [[ $claude_key != "$(cat "$claude/.ug-key" 2>/dev/null)" ]] || fail 'a formatter change changes the .claude key'
+  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'a formatter change rerenders .omp/agent'
+  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'a formatter change rerenders .claude'
 }

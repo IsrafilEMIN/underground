@@ -191,45 +191,111 @@ ug_canon_path() {
   ( cd -P -- "$path" 2>/dev/null && pwd -P ) || printf '%s\n' "$path"
 }
 
+ug_sync_file_hash() {
+  local file=$1
+  if [[ -f $file && -r $file ]]; then
+    shasum -a 256 "$file" | cut -d' ' -f1
+  else
+    printf 'missing\n'
+  fi
+}
+
+ug_sync_core_inputs() {
+  local src=$1
+  printf 'ug-sync\t%s\nsources.bash\t%s\n' \
+    "$(ug_sync_file_hash "$src/host/bin/ug-sync")" \
+    "$(ug_sync_file_hash "$src/host/lib/sources.bash")"
+}
+
+ug_sync_fingerprint() {
+  local kind=$1 head=$2 target=$3 inputs=$4 extra=${5:-}
+  printf '%s\nhead=%s\ntarget=%s\n%s\nextra=%s\n' "$kind" "$head" "$target" "$inputs" "$extra" |
+    shasum -a 256 | cut -d' ' -f1
+}
+
+ug_sync_kind() {
+  case $1 in
+    .omp/agent|*/.omp/agent|.pi/agent|*/.pi/agent|.config/opencode|.claude) printf 'format\n' ;;
+    .gemini/config/plugins/*)
+      if [[ ${1#.gemini/config/plugins/} == */* ]]; then
+        printf 'raw\n'
+      else
+        printf 'agy\n'
+      fi
+      ;;
+    *) printf 'raw\n' ;;
+  esac
+}
+
+ug_sync_current() {
+  local agent=$1 unpack=$2 target=$3 key=$4
+  [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
+  sudo -n -u "$agent" "$unpack" --current "$target" "$key" </dev/null >/dev/null 2>&1
+}
+
+ug_sync_export() {
+  local path=$1 rev=$2 out=$3
+  ( cd / && git -C "$path" archive --format=tar "$rev" ) >"$out"
+}
+
+ug_sync_pack() {
+  local dir=$1 out=$2
+  /usr/bin/tar -C "$dir" -cf "$out" .
+}
+
+ug_sync_deliver() {
+  local agent=$1 unpack=$2 target=$3 key=$4 out=$5
+  sudo -n -u "$agent" "$unpack" "$target" "$key" <"$out"
+}
+
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-}
-  local plugin_name tmp rc=0 inline=
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-} core=${8:-} format=${9:-} agy=${10:-}
+  local plugin_name tmp tar rc=0 inline= rev key kind
+  rev=$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
+  [[ -n $rev ]] || return 1
+  kind=$(ug_sync_kind "$target")
+  if [[ $target == .claude ]]; then
+    [[ $(ug_canon_path "$path") == "$(ug_canon_path "$omp")" ]] || inline=--claude-inline
+  fi
+  case $kind in
+    format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format" "${inline:-none}") ;;
+    agy) key=$(ug_sync_fingerprint agy "$rev" "$target" "$agy") ;;
+    *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
+  esac
+  ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-target.XXXXXX") || return 1
+  tar=$(mktemp "${TMPDIR:-/tmp}/ug-sync-tar.XXXXXX") || { rm -rf "$tmp"; return 1; }
   if [[ $target == .omp/agent || $target == */.omp/agent ]]; then
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-omp.XXXXXX") || return 1
-    ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
+    ug_sync_export "$path" "$rev" "$tar" &&
+      /usr/bin/tar -xf "$tar" -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
       rm -rf "$tmp/harnesses" "$tmp/home" &&
-      ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
-    rm -rf -- "$tmp"
-    return "$rc"
+      ug_sync_pack "$tmp" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   elif [[ $target == .pi/agent || $target == */.pi/agent ]]; then
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-pi.XXXXXX") || return 1
-    ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp" &&
+    ug_sync_export "$path" "$rev" "$tar" &&
+      /usr/bin/tar -xf "$tar" -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness pi &&
       rm -rf "$tmp/harnesses" "$tmp/home" &&
-      ( cd / && /usr/bin/tar -C "$tmp" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
-    rm -rf -- "$tmp"
-    return "$rc"
+      ug_sync_pack "$tmp" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   elif [[ $target == .config/opencode ]]; then
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-opencode.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
-      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      ug_sync_export "$path" "$rev" "$tar" &&
+      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness opencode &&
       [[ -f $tmp/src/opencode.jsonc ]] &&
       cp "$tmp/src/opencode.jsonc" "$tmp/out/opencode.jsonc" &&
       { [[ ! -f $tmp/src/harnesses/opencode/cli.json ]] || cp "$tmp/src/harnesses/opencode/cli.json" "$tmp/out/cli.json"; } &&
-      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
-    rm -rf -- "$tmp"
-    return "$rc"
+      ug_sync_pack "$tmp/out" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   elif [[ $target == .claude ]]; then
-    inline=
-    [[ $(ug_canon_path "$path") == "$(ug_canon_path "$omp")" ]] || inline=--claude-inline
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-claude.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
-      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      ug_sync_export "$path" "$rev" "$tar" &&
+      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude ${inline:+"$inline"} &&
       { [[ ! -f $tmp/src/CLAUDE.md ]] || cp "$tmp/src/CLAUDE.md" "$tmp/out/CLAUDE.md"; } &&
@@ -237,41 +303,55 @@ ug_sync_one() {
       { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
       { [[ ! -d $tmp/src/agents ]] || cp -R "$tmp/src/agents" "$tmp/out/agents"; } &&
       { [[ ! -d $tmp/src/commands ]] || cp -R "$tmp/src/commands" "$tmp/out/commands"; } &&
-      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
-    rm -rf -- "$tmp"
-    return "$rc"
+      ug_sync_pack "$tmp/out" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
     plugin_name=${target#.gemini/config/plugins/}
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-agy.XXXXXX") || return 1
     mkdir -p "$tmp/src" "$tmp/out" &&
-      ( cd / && git -C "$path" archive --format=tar HEAD ) | /usr/bin/tar -xf - -C "$tmp/src" &&
+      ug_sync_export "$path" "$rev" "$tar" &&
+      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
       ug_format_agy_plugin "$tmp/src" "$tmp/out" "$plugin_name" "$unpack" &&
-      ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" "$target" ) || rc=$?
-    rm -rf -- "$tmp"
-    return "$rc"
+      ug_sync_pack "$tmp/out" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   else
-    ( cd / && git -C "$path" archive --format=tar HEAD | sudo -n -u "$agent" "$unpack" "$target" )
+    ug_sync_export "$path" "$rev" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   fi
+  rm -rf -- "$tmp"
+  rm -f -- "$tar"
+  (( rc == 0 )) || return "$rc"
+  printf '%s\n' "$target"
 }
 
 ug_place_shared_files() {
-  local path=$1 out=$2 name rc=0
-  shift 2
+  local path=$1 rev=$2 out=$3 name rc=0
+  shift 3
   mkdir -p "$out" || return 1
   for name in "$@"; do
-    git -C "$path" show "HEAD:$name" >"$out/$name" || rc=1
+    git -C "$path" show "$rev:$name" >"$out/$name" || rc=1
   done
   return "$rc"
 }
 
 ug_place_home() {
-  local path=$1 agent=$2 unpack=$3 tool=$4 tmp file target has_home=0 has_shared=0 rc=0
+  local path=$1 agent=$2 unpack=$3 tool=$4 tmp tar file target has_home=0 has_shared=0 rc=0
   local -a files=() shared=()
+  local rev key src
   shift 4
+  src=$(cd "$ug_sources_dir/../.." && pwd -P) || return 1
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-place.XXXXXX") || return 1
-  if ! git -C "$path" ls-tree -r -z --name-only HEAD -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
+  tar=$(mktemp "${TMPDIR:-/tmp}/ug-sync-tar.XXXXXX") || { rm -rf "$tmp"; return 1; }
+  rev=$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null) || {
     ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
     rm -rf -- "$tmp"
+    rm -f -- "$tar"
+    return 1
+  }
+  [[ -n $rev ]] || rev=HEAD
+  if ! git -C "$path" ls-tree -r -z --name-only "$rev" -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
+    ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
+    rm -rf -- "$tmp"
+    rm -f -- "$tar"
     return 1
   fi
   while IFS= read -r -d '' file; do
@@ -283,16 +363,25 @@ ug_place_home() {
   for file in ${files[@]+"${files[@]}"}; do
     for target in "$@"; do
       case $file in
-        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; rm -rf -- "$tmp"; return 1 ;;
+        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; rm -rf -- "$tmp"; rm -f -- "$tar"; return 1 ;;
       esac
     done
   done
+  key=$(ug_sync_fingerprint place "$rev" --place "$(ug_sync_core_inputs "$src")")
+  if ug_sync_current "$agent" "$unpack" --place "$key"; then
+    rm -rf -- "$tmp"
+    rm -f -- "$tar"
+    return 0
+  fi
   mkdir -p "$tmp/out" &&
-    { (( ! has_home )) || ( cd / && git -C "$path" archive --format=tar HEAD:home ) | /usr/bin/tar -xf - -C "$tmp/out"; } &&
-    { (( ! has_shared )) || ug_place_shared_files "$path" "$tmp/out/.agents" "${shared[@]}"; } &&
-    ( cd / && /usr/bin/tar -C "$tmp/out" -cf - . | sudo -n -u "$agent" "$unpack" --place ) || rc=$?
+    { (( ! has_home )) || { ug_sync_export "$path" "$rev:home" "$tar" && /usr/bin/tar -xf "$tar" -C "$tmp/out"; }; } &&
+    { (( ! has_shared )) || ug_place_shared_files "$path" "$rev" "$tmp/out/.agents" "${shared[@]}"; } &&
+    ug_sync_pack "$tmp/out" "$tar" &&
+    ug_sync_deliver "$agent" "$unpack" --place "$key" "$tar" || rc=$?
   rm -rf -- "$tmp"
-  return "$rc"
+  rm -f -- "$tar"
+  (( rc == 0 )) || return "$rc"
+  printf '%s\n' 'home files'
 }
 
 ug_target_add() {
@@ -315,7 +404,38 @@ ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-}
   local -a paths=() targets=() pids=()
   local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0 claude_source=0
+  local snapshot core format agy agy_root root
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
+  snapshot=$(mktemp "${TMPDIR:-/tmp}/ug-sync-engine.XXXXXX") || {
+    ug_err "$tool" "cannot snapshot $discovered"
+    return 1
+  }
+  if [[ -n $discovered && -e $discovered ]]; then
+    if ! { [[ -r $discovered ]] && cat -- "$discovered" >"$snapshot"; }; then
+      ug_err "$tool" "cannot read $discovered; not rendering an empty engine cache"
+      rm -f "$snapshot"
+      return 1
+    fi
+  elif ! : >"$snapshot"; then
+    ug_err "$tool" "cannot write $snapshot; not rendering an empty engine cache"
+    rm -f "$snapshot"
+    return 1
+  fi
+  root=$(ug_fact root 2>/dev/null) || root=
+  core=$(ug_sync_core_inputs "$src")
+  format=$(printf '%s\nconfig-format.rb\t%s\nfacts\t%s\nroot\t%s\nengine-models.json\t%s\n' \
+    "$core" \
+    "$(ug_sync_file_hash "$src/host/lib/config-format.rb")" \
+    "$(ug_sync_file_hash "$src/host/facts")" \
+    "$root" \
+    "$(ug_sync_file_hash "$snapshot")")
+  agy_root=${unpack%/code/bin/*}
+  [[ $agy_root != "$unpack" ]] || agy_root=/Library/Underground
+  agy=$(printf '%s\nformat-agy-plugin.py\t%s\nroot\t%s\nformatter-root\t%s\n' \
+    "$format" \
+    "$(ug_sync_file_hash "$src/host/lib/format-agy-plugin.py")" \
+    "$root" \
+    "$agy_root")
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
     paths+=("$path") targets+=("$target")
@@ -356,24 +476,21 @@ ug_sync_sources() {
     ug_target_add .claude "$omp_cfg_path"
   fi
   if [[ -n $omp_cfg_path ]]; then
-    if ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
-      printf '%s\n' 'home files'
-    else
+    if ! ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
       ug_err "$tool" "cannot place the home/ files and AGENTS.md, RULES.md and WATCHDOG.md of $omp_cfg_path"
       failed=1
     fi
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$discovered" "$omp_cfg_path" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$snapshot" "$omp_cfg_path" "$core" "$format" "$agy" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
-    if wait "${pids[n]}"; then
-      printf '%s\n' "${targets[n]}"
-    else
+    if ! wait "${pids[n]}"; then
       ug_err "$tool" "cannot sync ${paths[n]} to $agent:${targets[n]}; is it a git repository with a HEAD commit, and did host/bin/ug-setup grant the unpack helper?"
       failed=1
     fi
   done
+  rm -f "$snapshot"
   return $failed
 }

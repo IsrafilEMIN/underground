@@ -1,0 +1,11 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -425,7 +425,7 @@
+   core=$(ug_sync_core_inputs "$src")
+   format=$(printf '%s\nconfig-format.rb\t%s\nfacts\t%s\nroot\t%s\nengine-models.json\t%s\n' \
+     "$core" \
+-    "$(ug_sync_file_hash "$src/host/lib/config-format.rb")" \
++    constant \
+     "$(ug_sync_file_hash "$src/host/facts")" \
+     "$root" \
+     "$(ug_sync_file_hash "$snapshot")")
