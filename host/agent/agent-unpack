@@ -53,7 +53,11 @@ place() {
     dir=$home/${rel%/*}
     [[ $rel == */* ]] || dir=$home
     mkdir -p "$dir"
-    chmod 444 "$tmp/$rel"
+    if [[ -x $tmp/$rel ]]; then
+      chmod 555 "$tmp/$rel"
+    else
+      chmod 444 "$tmp/$rel"
+    fi
     mv -f -- "$tmp/$rel" "$home/$rel"
   done
 

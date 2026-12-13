@@ -14,7 +14,7 @@ The owner lists git repos in `~/.local/share/underground/sources`, one `<repo pa
 - `usage` refuses arguments with exit 64.
 - `unpack-refuse` makes `agent-unpack` refuse `.`/`..` and absolute targets, a missing argument and an empty archive.
 - `unpack-direct` makes `agent-unpack <target>` with a tar on stdin fill the target and write `.ug-names`.
-- `place-home` places each file of the `.omp/agent` source's `home/` folder at the same path in the agent home, and its root `AGENTS.md`, `RULES.md` and `WATCHDOG.md` at `.agents/`, as read-only files listed in `.ug-placed`. Other files next to them stay, and a placed file that a new commit deleted is removed.
+- `place-home` places each file of the `.omp/agent` source's `home/` folder at the same path in the agent home, and its root `AGENTS.md`, `RULES.md` and `WATCHDOG.md` at `.agents/`, as read-only files listed in `.ug-placed`: mode 555 when the committed file is executable and 444 otherwise. Other files next to them stay, and a placed file that a new commit deleted is removed.
 - `place-refuse` stops the placement when a `home/` file lies inside a sync target, and makes `agent-unpack --place` refuse a path through a symlink or onto a folder; nothing changes.
 
 ## How to get to it (user POV)
@@ -76,5 +76,5 @@ Preconditions:
 - `.ug-names` lists only the top-level names from the repo. Agent files in the target are kept because they are not in it; an agent file with the same name as a repo entry is replaced at the next sync (not driven).
 - `ug-sync` reads `sources` relative to the owner `HOME`. A `~/...` path expands to the owner home; `~user` and relative paths are refused.
 - `nogrant` is proven only against the `sudo` stub; the real sudoers grant from `ug-setup` is not verified in the stand-in. The LaunchAgent schedule and `sources.log` are not driven either.
-- Placed files are read-only; `ug-sync` replaces them anyway. Do not read a missing `w` bit as a failed sync.
+- Placed files are read-only, mode 555 when the committed file is executable and 444 otherwise; `ug-sync` replaces them anyway. Do not read a missing `w` bit as a failed sync.
 - `look` runs with your own environment; use it only for seeding and reading. Paths in `look` are relative to `$B`, in `agent` steps relative to `agent-home`.
