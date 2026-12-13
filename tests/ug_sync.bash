@@ -594,7 +594,8 @@ us_config_with_home() {
 t_6_16() {
   us_fixture
   us_config_with_home
-  local cfg=$US_HOME/repos/agent-config tool=$cfg/home/personal-agent/haircut/run.sh
+  local cfg=$US_HOME/repos/agent-config tool
+  tool=$cfg/home/personal-agent/haircut/run.sh
   mkdir -p "${tool%/*}" || fail 'cannot make the executable home folder'
   printf '#!/bin/sh\necho haircut\n' >"$tool"
   chmod 755 "$tool" || fail 'cannot make the home script executable'
