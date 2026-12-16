@@ -181,7 +181,7 @@ set -euo pipefail
 blocked=
 for arg in "\$@"; do
   case \$arg in
-    --) break ;;
+    --) continue ;;
     --*)
       name=\${arg%%=*}
       if ((\${#name} > 2)); then
@@ -536,7 +536,7 @@ if ((hermes_stale)); then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "the hermes $hermes_pin environment is not a plain directory; hermes is not installed"
   fi
-  if ! chmod -N "$hermes_venv" "$hermes_venv/bin" ||
+  if ! chmod -R -P -N "$hermes_dir" ||
      ! chmod 755 "$hermes_venv" "$hermes_venv/bin"; then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "cannot lock the hermes $hermes_pin environment; hermes is not installed"

@@ -111,7 +111,7 @@ require_hermes_guard() {
 reject_hermes_flags() {
   local arg name
   for arg in "$@"; do
-    [[ $arg == -- ]] && return 0
+    [[ $arg == -- ]] && continue
     [[ $arg == --* ]] || continue
     name=${arg%%=*}
     [[ $name == -- ]] && continue

@@ -556,12 +556,15 @@ hermes check line two"
   assert_eq "$st_home/.omp/agent/skills" "$(readlink "$st_home/.hermes/skills/agent-config")" \
     'agent-start links the shared agent-config skills into ~/.hermes/skills'
 
-  local flag rc
-  for flag in --safe --safe-mode --ignore-user-conf --ignore-user-config; do
+  local flag rc spec
+  local -a hermes_args
+  for spec in '--safe-mode' '--ignore-user-config' '-- chat --safe' '-- chat --ignore-user-conf'; do
+    read -r -a hermes_args <<<"$spec"
+    flag=${hermes_args[${#hermes_args[@]}-1]}
     rm -f "$UG_TMPDIR/hermes.args"
     rc=0
-    (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "$flag") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" || rc=$?
-    assert_eq 1 "$rc" "session-bin/hermes rejects $flag"
+    (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "${hermes_args[@]}") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" || rc=$?
+    assert_eq 1 "$rc" "session-bin/hermes rejects $spec"
     assert_eq "agent-start: hermes does not allow $flag" "$(cat "$UG_TMPDIR/hermes.err")" "agent-start names the rejected $flag flag"
     assert_eq no "$([[ -e $UG_TMPDIR/hermes.args ]] && echo yes || echo no)" "rejecting $flag does not start hermes"
   done
