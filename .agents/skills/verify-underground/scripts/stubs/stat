@@ -2,6 +2,8 @@
 for a in "$@"; do
   case $a in
     */code/agy-plugins/underground/*) printf 'root:wheel 0444\n'; exit 0 ;;
+    */code/hermes/*.py) printf 'root:wheel 0555\n'; exit 0 ;;
+    */code/hermes/*) printf 'root:wheel 0444\n'; exit 0 ;;
   esac
 done
 exec /usr/bin/stat "$@"

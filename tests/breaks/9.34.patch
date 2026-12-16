@@ -1,11 +1,10 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -758,7 +758,7 @@
+@@ -1004,6 +1004,6 @@
      id=${id##*_}
    fi
-   if ! dream_render "$h" "$f" "$id" >"$section" 2>/dev/null; then
+   if ! dream_render "$h" "$f" "$id" "${session_dbs[idx]:-}" >"$section" 2>/dev/null; then
 -    unreadable+=("$id")
 +    :
      continue
    fi
-   [[ -s $section ]] || continue

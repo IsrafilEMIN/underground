@@ -15,9 +15,10 @@ invoked=${0##*/}
 case $invoked in
   agy) harness=agy ;;
   claude) harness=claude ;;
+  hermes) harness=hermes ;;
   omp | agent-start) harness=omp ;;
   pi) harness=pi ;;
-  *) die "unknown session command $invoked; expected omp, pi, agy or claude (OpenCode runs as a service, not through agent-start)" ;;
+  *) die "unknown session command $invoked; expected omp, pi, agy, hermes or claude (OpenCode runs as a service, not through agent-start)" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
@@ -92,10 +93,45 @@ ensure_claude_plugin() {
   done <<<"$pairs"
 }
 
+ensure_hermes() {
+  local link=$HOME/.hermes/skills/arkan
+  mkdir -p "$HOME/.hermes" "$HOME/.hermes/cron" "$HOME/.hermes/sessions" "$HOME/.hermes/logs" "$HOME/.hermes/memories" "$HOME/.hermes/skills"
+  if [[ ! -e $link && ! -L $link ]]; then
+    ln -s "$HOME/.agents/arkan/skills" "$link" 2>/dev/null || true
+  fi
+}
+
+require_hermes_guard() {
+  [[ -f $code/hermes/config.yaml ]] || die "no $code/hermes/config.yaml, so $harness cannot load its guard; the owner runs host/bin/ug-agent-setup"
+  [[ -x $code/hermes/guard.py ]] || die "no executable $code/hermes/guard.py, so $harness cannot block destructive commands; the owner runs host/bin/ug-agent-setup"
+}
+
+reject_hermes_flags() {
+  local arg
+  for arg in "$@"; do
+    case $arg in
+      --safe-mode | --ignore-user-config)
+        die "$harness does not allow $arg"
+        ;;
+    esac
+  done
+}
+
 if [[ $harness == agy ]]; then
   ensure_agy_plugin
   case ${1:-} in
     acp | agent | agents | changelog | conversations | help | install | mcp | mic-serve | models | plugin | plugins | remote-control | update | --help | -h | --version | -v)
+      exec "$harness_bin" "$@"
+      ;;
+  esac
+fi
+
+if [[ $harness == hermes ]]; then
+  reject_hermes_flags "$@"
+  require_hermes_guard
+  ensure_hermes
+  case ${1:-} in
+    acp | approvals | auth | backup | browser | bundles | checkpoints | clipboard | cloud | codex-runtime | completion | computer-use | config | connectors | console | cron | curator | dashboard | debug | desktop | doctor | dump | egress | fallback | gateway | gui | help | hooks | import | insights | journey | kanban | learning | login | logout | logs | lsp | machines | mcp | memory | memory-graph | migrate | moa | model | monitoring | pairing | pause | peer | pets | plugin | plugins | portal | profile | project | prompt-size | proxy | resume | secrets | security | send | serve | sessions | setup | skin | skills | slack | status | tools | uninstall | update | usage | vault | verify | webapp | webhook | whatsapp | whatsapp-cloud | worktree | --help | -h | --version | -V)
       exec "$harness_bin" "$@"
       ;;
   esac
@@ -121,6 +157,12 @@ fi
 # The herdr-core service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
+  if [[ $harness == hermes ]]; then
+    if [[ -n $UG_NOTICES ]]; then
+      printf '%s\n' "$UG_NOTICES" >&2
+    fi
+    exec "$harness_bin" "$@"
+  fi
   if [[ $harness == agy || $harness == claude ]]; then
     exec "$harness_bin" "$@"
   fi
@@ -733,19 +775,21 @@ agent_check_report() {
   done <<<"$out"
 }
 
-if [[ $harness == agy ]]; then
-  dirs=("$HOME/.gemini" "$HOME/.gemini/config" "$HOME/.gemini/config/plugins")
-elif [[ $harness == claude ]]; then
-  dirs=("$HOME/.claude")
-elif [[ $harness == pi ]]; then
-  dirs=("$HOME/.pi" "$pi_agent")
-else
-  dirs=("$HOME/.omp" "$omp_agent")
+if [[ $harness != hermes ]]; then
+  if [[ $harness == agy ]]; then
+    dirs=("$HOME/.gemini" "$HOME/.gemini/config" "$HOME/.gemini/config/plugins")
+  elif [[ $harness == claude ]]; then
+    dirs=("$HOME/.claude")
+  elif [[ $harness == pi ]]; then
+    dirs=("$HOME/.pi" "$pi_agent")
+  else
+    dirs=("$HOME/.omp" "$omp_agent")
+  fi
+  for dir in "${dirs[@]}"; do
+    if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -f "$dir"; fi
+    mkdir -p "$dir"
+  done
 fi
-for dir in "${dirs[@]}"; do
-  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -f "$dir"; fi
-  mkdir -p "$dir"
-done
 backup_report
 dream_report
 agent_check_report

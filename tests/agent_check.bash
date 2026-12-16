@@ -181,6 +181,14 @@ t_8_7() {
     'host/requirements needs the root-owned guard rules'
   assert_contains "$UG_TMPDIR/code/agy-plugins/underground/hooks/guard.mjs is missing; underground needs it:" "$ac_out" \
     'host/requirements needs the root-owned agy hook'
+  assert_contains "$UG_TMPDIR/code/hermes/config.yaml is missing; underground needs it: Hermes reads this root-owned managed config layer, so the agent cannot weaken it. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'host/requirements needs the root-owned hermes managed config'
+  assert_contains "$UG_TMPDIR/code/hermes/guard.py is missing; underground needs it: Hermes runs this root-owned executable hook to block destructive commands. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'host/requirements needs the root-owned executable hermes guard'
+  assert_contains 'hermes setting hooks_auto_accept is unset; underground needs true: the managed shell hook loads without an interactive prompt. run host/bin/ug-agent-setup as the owner' "$ac_out" \
+    'host/requirements needs the hermes managed config setting'
+  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. run hermes setup' "$ac_out" \
+    'host/requirements needs a Hermes model provider'
   [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* && $ac_out != *'.pi/agent/extensions/underground-guard.ts'* ]] ||
     fail "host/requirements must not need the user-writable guard copy: $ac_out"
   assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
@@ -228,6 +236,25 @@ t_8_7() {
   assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
     '--harness opencode checks the skills directory'
   [[ $ac_out != *claude* && $ac_out != *extensions* ]] || fail "--harness opencode leaked other harness checks: $ac_out"
+  ac_run --harness hermes "$UG_REPO_ROOT/host/requirements"
+  assert_contains '~/.agents/AGENTS.md is missing; underground needs it: Claude, omp, OpenCode and Hermes load it as an instruction file. add it to your agent-config' "$ac_out" \
+    '--harness hermes checks the shared AGENTS.md'
+  assert_contains '~/.agents/RULES.md is missing; underground needs it: Claude, OpenCode and Hermes load it as an instruction file. add it to your agent-config' "$ac_out" \
+    '--harness hermes checks the shared RULES.md'
+  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it: Claude, OpenCode and Hermes load it as an instruction file. add it to your agent-config' "$ac_out" \
+    '--harness hermes checks the shared WATCHDOG.md'
+  assert_contains '~/.agents/arkan/skills is missing; underground needs it: OpenCode and Hermes load the skills in this directory. add it to your agent-config' "$ac_out" \
+    '--harness hermes checks the shared skills directory'
+  assert_contains "$UG_TMPDIR/code/hermes/config.yaml is missing; underground needs it:" "$ac_out" \
+    '--harness hermes checks the managed hermes config'
+  assert_contains "$UG_TMPDIR/code/hermes/guard.py is missing; underground needs it:" "$ac_out" \
+    '--harness hermes checks the hermes guard'
+  assert_contains 'hermes setting hooks_auto_accept is unset; underground needs true:' "$ac_out" \
+    '--harness hermes checks the hermes setting'
+  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. run hermes setup' "$ac_out" \
+    '--harness hermes checks for a Hermes model provider'
+  [[ $ac_out != *'.claude/settings.json'* && $ac_out != *opencode.jsonc* && $ac_out != *'pi setting'* && $ac_out != *'memory.backend'* ]] ||
+    fail "--harness hermes leaked other harness checks: $ac_out"
   ac_run --harness omp "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
     '--harness omp checks the shared AGENTS.md'
@@ -860,4 +887,83 @@ EOF
   ac_run "$AC_REQ"
   assert_eq "agent-check cannot read the environment of the OpenCode service (pid 100), so its PATH is not checked" \
     "$ac_out" 'agent-check warns when the service environment is unreadable'
+}
+
+t_8_25() {
+  local code
+  ac_setup
+  code=$UG_TMPDIR/code
+  ac_requirements \
+    'hermes setting hooks_auto_accept=true: the managed shell hook loads without an interactive prompt' \
+    'guard hermes/config.yaml: the managed hermes config' \
+    'guard hermes/guard.py: the hermes guard executable' \
+    'hermes skill helper: the helper skill' \
+    'hermes auth: the hermes model' \
+    'hermes pin: the pinned hermes binary'
+  ac_stat 'root:wheel 0555'
+  printf 'engine-key\n' >"$UG_TMPDIR/engine-key" || fail 'cannot write the engine key'
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 with hermes requirements ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check --harness omp skips hermes settings, guards, auth and pin'
+
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 on unmet hermes requirements ($ac_err)"
+  assert_eq "$code/hermes/config.yaml is missing; underground needs it: the managed hermes config. run host/bin/ug-agent-setup as the owner
+$code/hermes/guard.py is missing; underground needs it: the hermes guard executable. run host/bin/ug-agent-setup as the owner
+hermes setting hooks_auto_accept is unset; underground needs true: the managed shell hook loads without an interactive prompt. run host/bin/ug-agent-setup as the owner
+the hermes helper skill is missing; underground needs it: the helper skill. add it to your agent-config skills/ or install it in Hermes
+~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. run hermes setup" "$ac_out" \
+    'agent-check reports missing hermes guards, setting, skill and auth'
+
+  mkdir -p "$code/hermes" "$AC_HOME/.hermes/skills/helper" "$AC_HOME/.local/bin" "$code/session-bin" ||
+    fail 'cannot make the hermes check fixture dirs'
+  printf 'hooks_auto_accept: true\n' >"$code/hermes/config.yaml" || fail 'cannot write the managed hermes config'
+  printf '#!/usr/bin/env python3\n' >"$code/hermes/guard.py" || fail 'cannot write the hermes guard'
+  printf 'model:\n  default: openrouter/test\nhooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config'
+  : >"$AC_HOME/.hermes/skills/helper/SKILL.md" || fail 'cannot write the hermes skill'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with met hermes requirements ($ac_err)"
+  assert_eq '' "$ac_out" 'managed hermes config overrides the user config and met checks print nothing'
+
+  printf 'model:\n  default: [\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the invalid user hermes config'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with invalid user yaml ($ac_err)"
+  assert_eq 'agent-check cannot read the hermes settings (~/.hermes/config.yaml is not valid yaml), so 1 hermes settings that underground needs are not checked
+~/.hermes/config.yaml is not valid yaml, so hermes has no model.default; underground needs it: the hermes model. run hermes setup' \
+    "$ac_out" 'agent-check reports an invalid user hermes config'
+  printf 'hooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config without a model'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. run hermes setup' \
+    "$ac_out" 'agent-check requires a model.default in the user hermes config'
+  printf 'model: openrouter/test\nhooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write a string model in the user hermes config'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check accepts a non-empty string model in the user hermes config'
+  printf 'model:\n  default: openrouter/test\nhooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot restore the user hermes config'
+
+  ac_stat 'root:wheel 0444'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with a non-executable guard ($ac_err)"
+  assert_eq "$code/hermes/guard.py has mode 0444 that is not executable by others; underground needs it: the hermes guard executable. run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check requires the hermes guard to be executable by others'
+  ac_stat 'root:wheel 0555'
+
+  printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/hermes" && chmod +x "$AC_STUBS/hermes" || fail 'cannot write the rogue hermes stub'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with a rogue PATH hermes ($ac_err)"
+  assert_contains 'hermes on PATH resolves to ' "$ac_out" 'agent-check warns when a PATH entry shadows hermes'
+  assert_contains 'instead of ' "$ac_out" 'agent-check names the pinned hermes session-bin path'
+  rm -f "$AC_STUBS/hermes" || fail 'cannot remove the rogue hermes stub'
+
+  printf '#!/bin/sh\nexit 0\n' >"$AC_HOME/.local/bin/hermes" && chmod +x "$AC_HOME/.local/bin/hermes" ||
+    fail 'cannot write the local hermes file'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '~/.local/bin/hermes exists; the pinned hermes binary. remove it with trash ~/.local/bin/hermes' \
+    "$ac_out" 'agent-check warns about unmanaged ~/.local/bin/hermes'
+  rm -f "$AC_HOME/.local/bin/hermes" || fail 'cannot remove the local hermes file'
+  printf '#!/bin/sh\nexit 0\n' >"$code/session-bin/hermes" && chmod +x "$code/session-bin/hermes" ||
+    fail 'cannot write the pinned hermes file'
+  ln -s "$code/session-bin/hermes" "$AC_HOME/.local/bin/hermes" || fail 'cannot link local hermes into code/'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check accepts ~/.local/bin/hermes symlinked into code/'
 }

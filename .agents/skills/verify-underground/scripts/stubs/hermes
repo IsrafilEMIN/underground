@@ -1,0 +1,16 @@
+fault hermes
+case ${1:-} in
+  --version | -V)
+    printf 'Hermes Agent v%s\n' "$(sed -n 's/^hermes=//p' "$base/src/VERSIONS")"
+    exit 0
+    ;;
+  acp | approvals | auth | backup | browser | bundles | checkpoints | clipboard | cloud | codex-runtime | completion | computer-use | config | connectors | console | cron | curator | dashboard | debug | desktop | doctor | dump | egress | fallback | gateway | gui | help | hooks | import | insights | journey | kanban | learning | login | logout | logs | lsp | machines | mcp | memory | memory-graph | migrate | moa | model | monitoring | pairing | pause | peer | pets | plugin | plugins | portal | profile | project | prompt-size | proxy | resume | secrets | security | send | serve | sessions | setup | skin | skills | slack | status | tools | uninstall | update | usage | vault | verify | webapp | webhook | whatsapp | whatsapp-cloud | worktree | --help | -h)
+    exit 0
+    ;;
+esac
+log_note "HOME=$HOME"
+log_note "UG_NOTICES=$(printf '%q' "${UG_NOTICES-}")"
+log_note "HERMES_HOME=${HERMES_HOME-<unset>}"
+log_note "HERMES_MANAGED_DIR=${HERMES_MANAGED_DIR-<unset>}"
+printf 'hermes-stub: session started in %s\n' "$PWD"
+exit 0

@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-setting_re='^(omp |agy |pi |claude |opencode )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
-file_re='^(omp |agy |pi |claude-opencode |claude |opencode |shared )?file ([^[:space:]]+): (.+)$'
+setting_re='^(omp |agy |pi |claude |opencode |hermes )?setting ([^=!:[:space:]]+)(=|!=)([^[:space:]]*): (.+)$'
+file_re='^(omp |agy |pi |claude-opencode |claude |opencode-hermes |opencode |shared |hermes )?file ([^[:space:]]+): (.+)$'
 env_re='^opencode service env ([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]*): (.+)$'
 guard_re='^guard ([^[:space:]]+): (.+)$'
-skill_re='^(omp |agy |pi |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
+skill_re='^(omp |agy |pi |claude |opencode |hermes )?skill ([^[:space:]/]+): (.+)$'
 plugin_re='^agy plugin ([^[:space:]/]+): (.+)$'
-auth_re='^agy auth: (.+)$'
-pin_re='^agy pin: (.+)$'
+auth_re='^(agy|hermes) auth: (.+)$'
+pin_re='^(agy|hermes) pin: (.+)$'
 memory_re='^memory ([^[:space:]:]+): (.+)$'
 
 die() {
@@ -17,7 +17,7 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|pi|agy|claude|opencode|all] [requirements-file]\n' >&2
+  printf 'usage: agent-check [--harness omp|pi|agy|claude|opencode|hermes|all] [requirements-file]\n' >&2
   exit 64
 }
 
@@ -29,7 +29,7 @@ while (($#)); do
     --harness)
       (($# >= 2)) || usage
       case $2 in
-        omp | pi | agy | claude | opencode | all) harness=$2 ;;
+        omp | pi | agy | claude | opencode | hermes | all) harness=$2 ;;
         *) usage ;;
       esac
       shift 2
@@ -37,7 +37,7 @@ while (($#)); do
     --harness=*)
       val=${1#*=}
       case $val in
-        omp | pi | agy | claude | opencode | all) harness=$val ;;
+        omp | pi | agy | claude | opencode | hermes | all) harness=$val ;;
         *) usage ;;
       esac
       shift
@@ -69,8 +69,9 @@ want_harness() {
   local scope=${1% }
   [[ -n $scope ]] || scope=omp
   case $scope in
-    shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode ]] ;;
-    claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
+    shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode || $harness == hermes ]] ;;
+    claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode || $harness == hermes ]] ;;
+    opencode-hermes) [[ $harness == all || $harness == opencode || $harness == hermes ]] ;;
     *) [[ $harness == all || $harness == "$scope" ]] ;;
   esac
 }
@@ -80,7 +81,7 @@ want_guard() {
 }
 
 guard_check() {
-  local rel=$1 reason=$2 path stamp owner group mode
+  local rel=$1 reason=$2 need_exec=${3:-0} path stamp owner group mode
   path=$code_dir/$rel
   if [[ ! -e $path && ! -L $path ]]; then
     printf '%s is missing; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
@@ -103,6 +104,8 @@ guard_check() {
     printf '%s is owned by %s:%s, not root:wheel; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$owner" "$group" "$reason"
   elif ((8#$mode & 8#0022)); then
     printf '%s has mode %s that lets an agent write it; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$mode" "$reason"
+  elif ((need_exec)) && (( (8#$mode & 8#0001) == 0 )); then
+    printf '%s has mode %s that is not executable by others; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$mode" "$reason"
   fi
 }
 
@@ -162,6 +165,14 @@ pi_reasons=()
 pi_skills=()
 pi_skill_reasons=()
 
+hermes_keys=()
+hermes_expected=()
+hermes_reasons=()
+hermes_skills=()
+hermes_skill_reasons=()
+hermes_auth_reasons=()
+hermes_pin_reasons=()
+
 memory_dirs=()
 memory_reasons=()
 
@@ -194,6 +205,10 @@ while IFS= read -r line || [[ -n $line ]]; do
       opencode_keys+=("${BASH_REMATCH[2]}")
       opencode_expected+=("${BASH_REMATCH[4]}")
       opencode_reasons+=("${BASH_REMATCH[5]}")
+    elif [[ $scope == hermes ]]; then
+      hermes_keys+=("${BASH_REMATCH[2]}")
+      hermes_expected+=("${BASH_REMATCH[4]}")
+      hermes_reasons+=("${BASH_REMATCH[5]}")
     else
       omp_keys+=("${BASH_REMATCH[2]}")
       omp_expected+=("${BASH_REMATCH[4]}")
@@ -211,8 +226,18 @@ while IFS= read -r line || [[ -n $line ]]; do
     [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
       printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   elif [[ $line =~ $guard_re ]]; then
-    want_guard || continue
-    guard_check "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    rel=${BASH_REMATCH[1]}
+    if [[ $rel == hermes/* ]]; then
+      want_harness hermes || continue
+      if [[ $rel == *.py ]]; then
+        guard_check "$rel" "${BASH_REMATCH[2]}" 1
+      else
+        guard_check "$rel" "${BASH_REMATCH[2]}"
+      fi
+    else
+      want_guard || continue
+      guard_check "$rel" "${BASH_REMATCH[2]}"
+    fi
   elif [[ $line =~ $skill_re ]]; then
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
@@ -237,6 +262,9 @@ while IFS= read -r line || [[ -n $line ]]; do
         opencode_skills+=("${BASH_REMATCH[2]}")
         opencode_skill_reasons+=("${BASH_REMATCH[3]}")
       }
+    elif [[ $scope == hermes ]]; then
+      hermes_skills+=("${BASH_REMATCH[2]}")
+      hermes_skill_reasons+=("${BASH_REMATCH[3]}")
     else
       [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
         omp_skills+=("${BASH_REMATCH[2]}")
@@ -248,11 +276,21 @@ while IFS= read -r line || [[ -n $line ]]; do
     agy_plugins+=("${BASH_REMATCH[1]}")
     agy_plugin_reasons+=("${BASH_REMATCH[2]}")
   elif [[ $line =~ $auth_re ]]; then
-    want_harness agy || continue
-    agy_auth_reasons+=("${BASH_REMATCH[1]}")
+    scope=${BASH_REMATCH[1]}
+    want_harness "$scope" || continue
+    if [[ $scope == agy ]]; then
+      agy_auth_reasons+=("${BASH_REMATCH[2]}")
+    else
+      hermes_auth_reasons+=("${BASH_REMATCH[2]}")
+    fi
   elif [[ $line =~ $pin_re ]]; then
-    want_harness agy || continue
-    agy_pin_reasons+=("${BASH_REMATCH[1]}")
+    scope=${BASH_REMATCH[1]}
+    want_harness "$scope" || continue
+    if [[ $scope == agy ]]; then
+      agy_pin_reasons+=("${BASH_REMATCH[2]}")
+    else
+      hermes_pin_reasons+=("${BASH_REMATCH[2]}")
+    fi
   elif [[ $line =~ $memory_re ]]; then
     memory_dirs+=("${BASH_REMATCH[1]}")
     memory_reasons+=("${BASH_REMATCH[2]}")
@@ -463,37 +501,45 @@ resolve_link_target() {
   printf '%s/%s\n' "$dir" "$(basename "$p")"
 }
 
-check_agy_pin() {
-  local local_agy=$HOME/.local/bin/agy code_dir= resolved= caller_agy= caller_dir= local_dir= warned_local=0 i
-  ((${#agy_pin_reasons[@]})) || return 0
+check_pin() {
+  local name=$1
+  shift
+  local -a reasons=("$@")
+  local local_bin=$HOME/.local/bin/$name code_dir= resolved= caller_bin= caller_dir= local_dir= warned_local=0 i
+  ((${#reasons[@]})) || return 0
   if [[ $self_dir == */code/bin ]]; then
     code_dir=$(cd -P "${self_dir%/bin}" 2>/dev/null && pwd -P) || code_dir=
   fi
-  if [[ -e $local_agy || -L $local_agy ]]; then
-    resolved=$(resolve_link_target "$local_agy" 2>/dev/null || true)
-    if [[ -z $code_dir || ! -L $local_agy || ! -e $local_agy || $resolved != "$code_dir/"* ]]; then
+  if [[ -e $local_bin || -L $local_bin ]]; then
+    resolved=$(resolve_link_target "$local_bin" 2>/dev/null || true)
+    if [[ -z $code_dir || ! -L $local_bin || ! -e $local_bin || $resolved != "$code_dir/"* ]]; then
       warned_local=1
-      for i in "${!agy_pin_reasons[@]}"; do
-        printf '~/.local/bin/agy exists; %s. remove it with trash ~/.local/bin/agy\n' "${agy_pin_reasons[i]}"
+      for i in "${!reasons[@]}"; do
+        printf '~/.local/bin/%s exists; %s. remove it with trash ~/.local/bin/%s\n' "$name" "${reasons[i]}" "$name"
       done
     fi
   fi
   if [[ -n $code_dir ]]; then
-    caller_agy=$(PATH=$caller_path command -v agy 2>/dev/null || true)
-    if [[ -n $caller_agy ]]; then
-      caller_dir=$(cd -P "$(dirname "$caller_agy")" 2>/dev/null && pwd -P) || caller_dir=
+    caller_bin=$(PATH=$caller_path command -v "$name" 2>/dev/null || true)
+    if [[ -n $caller_bin ]]; then
+      caller_dir=$(cd -P "$(dirname "$caller_bin")" 2>/dev/null && pwd -P) || caller_dir=
       local_dir=$(cd -P "$HOME/.local/bin" 2>/dev/null && pwd -P) || local_dir=
-      if [[ $warned_local -eq 1 && -n $local_dir && $caller_dir == "$local_dir" && ${caller_agy##*/} == agy ]]; then
+      if [[ $warned_local -eq 1 && -n $local_dir && $caller_dir == "$local_dir" && ${caller_bin##*/} == "$name" ]]; then
         return 0
       fi
-      resolved=$(resolve_link_target "$caller_agy" 2>/dev/null || true)
+      resolved=$(resolve_link_target "$caller_bin" 2>/dev/null || true)
       if [[ $caller_dir != "$code_dir/bin" && $caller_dir != "$code_dir/session-bin" && $resolved != "$code_dir/"* ]]; then
-        for i in "${!agy_pin_reasons[@]}"; do
-          printf 'agy on PATH resolves to %s instead of %s/session-bin/agy; %s. remove the shadowed binary or fix ~/.zshrc\n' "$caller_agy" "$code_dir" "${agy_pin_reasons[i]}"
+        for i in "${!reasons[@]}"; do
+          printf '%s on PATH resolves to %s instead of %s/session-bin/%s; %s. remove the shadowed binary or fix ~/.zshrc\n' "$name" "$caller_bin" "$code_dir" "$name" "${reasons[i]}"
         done
       fi
     fi
   fi
+}
+
+check_agy_pin() {
+  ((${#agy_pin_reasons[@]})) || return 0
+  check_pin agy "${agy_pin_reasons[@]}"
 }
 
 resolve_pi_path() {
@@ -596,6 +642,142 @@ check_pi_settings() {
         printf 'pi setting %s is %s; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "${state#value }" "$want" "$reason" ;;
     esac
   done <<<"$actual"
+}
+
+hermes_config_json() {
+  local mode=$1 managed=$code_dir/hermes/config.yaml user=$HOME/.hermes/config.yaml
+  [[ -x /usr/bin/ruby ]] || { printf '/usr/bin/ruby is missing\n'; return 1; }
+  /usr/bin/ruby -ryaml -rjson -e '
+    def ug_read(path, label, required)
+      if !File.file?(path)
+        abort "#{label} is missing" if required
+        return {}
+      end
+      begin
+        data = YAML.safe_load(File.read(path), [], [], false)
+      rescue StandardError
+        abort "#{label} is not valid yaml"
+      end
+      return {} if data.nil?
+      abort "#{label} is not valid yaml" unless data.is_a?(Hash)
+      data
+    end
+    def ug_merge(a, b)
+      out = a.dup
+      b.each do |k, v|
+        out[k] = out.key?(k) && out[k].is_a?(Hash) && v.is_a?(Hash) ? ug_merge(out[k], v) : v
+      end
+      out
+    end
+    user = ug_read(ARGV[2], ARGV[3], ARGV[4] == "user")
+    if ARGV[4] == "user"
+      puts JSON.generate(user)
+    else
+      managed = ug_read(ARGV[0], ARGV[1], false)
+      puts JSON.generate(ug_merge(user, managed))
+    end
+  ' "$managed" 'code/hermes/config.yaml' "$user" '~/.hermes/config.yaml' "$mode" 2>&1
+}
+
+hermes_settings_unreadable() {
+  printf 'agent-check cannot read the hermes settings (%s), so %s hermes settings that underground needs are not checked\n' "$1" "${#hermes_keys[@]}"
+}
+
+check_hermes_settings() {
+  local config actual i state key want reason
+  ((${#hermes_keys[@]})) || return 0
+  if ! config=$(hermes_config_json merged); then
+    hermes_settings_unreadable "${config:-the hermes config is not valid yaml}"
+    return 0
+  fi
+  command -v jq >/dev/null 2>&1 || { hermes_settings_unreadable 'jq is not on PATH'; return 0; }
+  actual=$(jq -r '
+    if type != "object" then error("not an object") else . end
+    | . as $all
+    | $ARGS.positional[] as $key
+    | ($key | split(".")) as $path
+    | (reduce $path[] as $p ({ok: true, cur: $all};
+        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
+        else {ok: false, cur: null} end)) as $res
+    | if $res.ok | not then "unset"
+      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
+      end
+  ' --args "${hermes_keys[@]}" <<<"$config" 2>/dev/null) || { hermes_settings_unreadable 'the hermes config is not valid yaml'; return 0; }
+  i=0
+  while IFS= read -r state; do
+    key=${hermes_keys[i]} want=${hermes_expected[i]} reason=${hermes_reasons[i]}
+    i=$((i + 1))
+    case $state in
+      unset)
+        printf 'hermes setting %s is unset; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "$want" "$reason" ;;
+      "value $want") ;;
+      *)
+        printf 'hermes setting %s is %s; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "${state#value }" "$want" "$reason" ;;
+    esac
+  done <<<"$actual"
+}
+
+hermes_skill_found() {
+  local name=$1 dir=$HOME/.hermes/skills
+  [[ -d $dir ]] || return 1
+  [[ -e $dir/$name/SKILL.md ]] && return 0
+  [[ -n $(find -L "$dir" -maxdepth 4 -type f -path "*/$name/SKILL.md" -print -quit 2>/dev/null) ]] && return 0
+  return 1
+}
+
+check_hermes_skills() {
+  local i
+  for i in "${!hermes_skills[@]}"; do
+    hermes_skill_found "${hermes_skills[i]}" ||
+      printf 'the hermes %s skill is missing; underground needs it: %s. add it to your agent-config skills/ or install it in Hermes\n' "${hermes_skills[i]}" "${hermes_skill_reasons[i]}"
+  done
+}
+
+check_hermes_arkan() {
+  [[ $harness == all || $harness == hermes ]] || return 0
+  local link=$HOME/.hermes/skills/arkan want=$HOME/.agents/arkan/skills target= resolved= want_real=
+  [[ -e $link || -L $link ]] || return 0
+  if [[ -L $link ]]; then
+    target=$(readlink "$link" 2>/dev/null || true)
+    [[ $target == */ ]] && target=${target%/}
+    resolved=$(resolve_link_target "$link" 2>/dev/null || true)
+    want_real=$(resolve_link_target "$want" 2>/dev/null || true)
+    [[ $resolved == "$want" || ( -n $want_real && $resolved == "$want_real" ) ]] && return 0
+    [[ $target == "$want" || ( -n $want_real && $target == "$want_real" ) ]] && return 0
+    printf '~/.hermes/skills/arkan links to %s instead of ~/.agents/arkan/skills; replace it so a hermes session start can link the shared arkan skills\n' "${target:-it}"
+    return 0
+  fi
+  if [[ -d $link ]]; then
+    printf '~/.hermes/skills/arkan is a directory occupying the link to ~/.agents/arkan/skills; move it aside so a hermes session start can link the shared arkan skills\n'
+  else
+    printf '~/.hermes/skills/arkan is a file occupying the link to ~/.agents/arkan/skills; move it aside so a hermes session start can link the shared arkan skills\n'
+  fi
+}
+
+check_hermes_auth() {
+  local config i
+  ((${#hermes_auth_reasons[@]})) || return 0
+  if ! config=$(hermes_config_json user); then
+    for i in "${!hermes_auth_reasons[@]}"; do
+      printf '%s, so hermes has no model.default; underground needs it: %s. run hermes setup\n' "$config" "${hermes_auth_reasons[i]}"
+    done
+    return 0
+  fi
+  command -v jq >/dev/null 2>&1 || return 0
+  if ! jq -e '
+    if (.model | type) == "string" then (.model | length) > 0
+    elif (.model | type) == "object" then ((.model.default // "") | (type == "string" and length > 0))
+    else false end
+  ' <<<"$config" >/dev/null 2>&1; then
+    for i in "${!hermes_auth_reasons[@]}"; do
+      printf '~/.hermes/config.yaml has no model.default; underground needs it: %s. run hermes setup\n' "${hermes_auth_reasons[i]}"
+    done
+  fi
+}
+
+check_hermes_pin() {
+  ((${#hermes_pin_reasons[@]})) || return 0
+  check_pin hermes "${hermes_pin_reasons[@]}"
 }
 
 check_dream_automation() {
@@ -875,6 +1057,11 @@ check_agy_auth
 check_agy_pin
 check_pi_skills
 check_pi_settings
+check_hermes_settings
+check_hermes_skills
+check_hermes_arkan
+check_hermes_auth
+check_hermes_pin
 check_dream_automation
 check_memory
 check_tern

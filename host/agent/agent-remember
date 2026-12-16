@@ -172,6 +172,8 @@ detect() {
   elif [[ -n ${PI_SESSION_ID:-} || -n ${PI_SESSION_FILE:-} ]]; then
     if [[ ${OMP_APP_NAME:-} == omp || ${PI_SESSION_FILE:-} == */.omp/* ]]; then harness=omp; else harness=pi; fi
     session=${PI_SESSION_ID:--}
+  elif [[ -n ${HERMES_SESSION_ID:-} ]]; then
+    harness=hermes session=$HERMES_SESSION_ID
   fi
   harness=${harness//[^A-Za-z0-9._-]/}
   session=${session//[^A-Za-z0-9._-]/}

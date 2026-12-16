@@ -1,13 +1,15 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -65,9 +65,10 @@
+@@ -68,10 +68,11 @@
  want_harness() {
    local scope=${1% }
    [[ -n $scope ]] || scope=omp
 +  return 0
    case $scope in
-     shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode ]] ;;
-     claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
+     shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode || $harness == hermes ]] ;;
+     claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode || $harness == hermes ]] ;;
+     opencode-hermes) [[ $harness == all || $harness == opencode || $harness == hermes ]] ;;
      *) [[ $harness == all || $harness == "$scope" ]] ;;
    esac
  }

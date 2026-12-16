@@ -3,7 +3,7 @@
 # It copies this worktree into /tmp/ugv-<run>, renders host/agent/* into a
 # scratch root exactly as host/bin/ug-agent-setup lays it out, and puts stubs
 # for the production boundaries (sudo, launchctl, the backup host's ssh,
-# restic, omp, pi, agy, opencode, claude, browse, herdr-core, gh) first on
+# restic, omp, pi, agy, hermes, opencode, claude, browse, herdr-core, gh) first on
 # PATH. The real /Library/Underground, real launchd, herdr-core and the real
 # users are never touched. Run `ugv help` for usage.
 set -euo pipefail
@@ -104,21 +104,21 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh restic omp pi agy opencode claude browse herdr-core gh gh-app-token; do
+  for f in sudo launchctl ssh restic omp pi agy hermes opencode claude browse herdr-core gh gh-app-token; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
   install -d "$base/agent-stubs"
   install -m 555 "$skill_dir/scripts/stubs/stat" "$base/agent-stubs/stat"
 
   # 3. agent root, laid out like host/bin/ug-agent-setup (agent code); herdr-core is a stub
-  mkdir -p "$code/bin" "$code/session-bin" "$code/zsh" "$code/authorized_keys" "$code/agy-plugins/underground/hooks" "$root/logs" "$root/status" "$base/meta/rendered"
+  mkdir -p "$code/bin" "$code/session-bin" "$code/zsh" "$code/authorized_keys" "$code/agy-plugins/underground/hooks" "$code/hermes" "$root/logs" "$root/status" "$base/meta/rendered"
   printf 'verify-engine-key\n' >"$root/engine-key"
   (
     # shellcheck source=/dev/null
     source "$base/src/host/lib/ug.bash"
     # shellcheck source=/dev/null
     source "$base/src/host/lib/services.bash"
-    for f in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc agy-plugin/hooks/guard.sh; do
+    for f in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc agy-plugin/hooks/guard.sh hermes/config.yaml hermes/guard.py; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
     # agent-herdr is rendered to prove the template, never run: herdr-core is a stub.
@@ -136,6 +136,8 @@ cmd_up() {
   ln -s "$code/agent-start" "$code/session-bin/pi"
   ln -s "$code/agent-start" "$code/session-bin/agy"
   ln -s "$code/agent-start" "$code/session-bin/claude"
+  ln -s "$base/stubs/hermes" "$code/bin/hermes"
+  ln -s "$code/agent-start" "$code/session-bin/hermes"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-remember" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
   install -m 555 "$base/src/host/agent/agent-dream-automation" "$code/"
@@ -145,6 +147,10 @@ cmd_up() {
   install -m 444 "$base/src/host/agent/agy-plugin/plugin.json" "$base/src/host/agent/agy-plugin/hooks.json" "$base/src/host/agent/agy-plugin/omp-guard.mjs" "$code/agy-plugins/underground/"
   install -m 555 "$base/src/host/agent/agy-plugin/hooks/notices.sh" "$base/meta/rendered/guard.sh" "$code/agy-plugins/underground/hooks/"
   install -m 444 "$base/src/host/agent/agy-plugin/hooks/guard.mjs" "$base/src/host/agent/agy-plugin/hooks/rules.mjs" "$code/agy-plugins/underground/hooks/"
+  install -m 444 "$base/meta/rendered/config.yaml" "$code/hermes/"
+  install -m 555 "$base/meta/rendered/guard.py" "$code/hermes/"
+  printf 'HERMES_SAFE_MODE=0\nHERMES_IGNORE_USER_CONFIG=0\n' >"$base/meta/rendered/hermes-env"
+  install -m 444 "$base/meta/rendered/hermes-env" "$code/hermes/.env"
   install -m 444 "$base/src/host/facts" "$code/"
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
@@ -187,14 +193,12 @@ cmd_up() {
     printf '# ugv scaffolding: stands in for the agent-config file %s\n' "$f" >"$home/$f"
   done < <(sed -n \
     -e 's/^file \([^:]*\):.*/\1/p' \
+    -e 's/^[a-z-]* file \([^:]*\):.*/\1/p' \
     -e 's|^skill \([^:/]*\):.*|.omp/agent/skills/\1/SKILL.md|p' \
-    -e 's/^pi file \([^:]*\):.*/\1/p' \
     -e 's|^pi skill \([^:/]*\):.*|.pi/agent/skills/\1/SKILL.md|p' \
-    -e 's|^agy skill \([^:/]*\):.*|.gemini/config/skills/\1/SKILL.md|p' \
-    -e 's/^claude file \([^:]*\):.*/\1/p' \
-    -e 's/^opencode file \([^:]*\):.*/\1/p' \
-    -e 's/^shared file \([^:]*\):.*/\1/p' \
-    -e 's/^claude-opencode file \([^:]*\):.*/\1/p' "$reqs")
+    -e 's|^agy skill \([^:/]*\):.*|.gemini/config/skills/\1/SKILL.md|p' "$reqs")
+  mkdir -p "$home/.hermes"
+  printf 'model:\n  default: opencode-go/deepseek-v4.1-flash\n' >"$home/.hermes/config.yaml"
   printf 'verify-agy-oauth-token\n' >"$home/.gemini/antigravity-cli/antigravity-oauth-token"
   ln -s "$code/agy-plugins/underground" "$home/.gemini/config/plugins/underground"
   printf '[{"name":"underground","enabled":true,"version":"1.0.0","skills":[]},{"name":"agent-config","enabled":true,"version":"1.0.0","skills":[]}]\n' >"$base/fixtures/agy-plugins.json"
@@ -237,6 +241,7 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
   [[ $(readlink "$base/root/code/bin/pi" 2>/dev/null) == "$base/stubs/pi" ]] || problems+=("code/bin/pi is not the pi stub")
   [[ $(readlink "$base/root/code/bin/agy" 2>/dev/null) == "$base/stubs/agy" ]] || problems+=("code/bin/agy is not the agy stub")
+  [[ $(readlink "$base/root/code/bin/hermes" 2>/dev/null) == "$base/stubs/hermes" ]] || problems+=("code/bin/hermes is not the hermes stub")
   [[ $(readlink "$base/root/code/bin/opencode" 2>/dev/null) == "$base/stubs/opencode" ]] || problems+=("code/bin/opencode is not the opencode stub")
   [[ $(readlink "$base/root/code/bin/claude" 2>/dev/null) == "$base/stubs/claude" ]] || problems+=("code/bin/claude is not the claude stub")
   [[ $(readlink "$base/root/code/bin/browse" 2>/dev/null) == "$base/stubs/browse" ]] || problems+=("code/bin/browse is not the browse stub")
@@ -246,6 +251,7 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/session-bin/omp" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/omp does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/pi" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/pi does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/agy" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/agy does not point at code/agent-start")
+  [[ $(readlink "$base/root/code/session-bin/hermes" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/hermes does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/claude" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/claude does not point at code/agent-start")
   [[ -f $base/root/code/agent-herdr ]] || problems+=("code/agent-herdr is missing")
   [[ -x $base/root/code/agent-opencode ]] || problems+=("code/agent-opencode is missing")
@@ -263,10 +269,16 @@ cmd_doctor() {
   for f in agy-plugins/underground/omp-guard.mjs agy-plugins/underground/hooks/rules.mjs agy-plugins/underground/hooks/guard.mjs; do
     [[ -f $base/root/code/$f ]] || problems+=("code/$f is missing")
   done
+  [[ -f $base/root/code/hermes/config.yaml ]] || problems+=("code/hermes/config.yaml is missing")
+  [[ -x $base/root/code/hermes/guard.py ]] || problems+=("code/hermes/guard.py is missing or not executable")
+  [[ -f $base/root/code/hermes/.env ]] || problems+=("code/hermes/.env is missing")
+  [[ $(stat -f %Lp "$base/root/code/hermes/.env" 2>/dev/null) == 444 ]] || problems+=("code/hermes/.env is not mode 444")
+  { grep -qx 'HERMES_SAFE_MODE=0' "$base/root/code/hermes/.env" 2>/dev/null && grep -qx 'HERMES_IGNORE_USER_CONFIG=0' "$base/root/code/hermes/.env" 2>/dev/null; } || problems+=("code/hermes/.env does not set HERMES_SAFE_MODE=0 and HERMES_IGNORE_USER_CONFIG=0 on separate lines")
+  [[ -f $base/agent-home/.hermes/config.yaml ]] || problems+=("agent-home/.hermes/config.yaml is missing")
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh restic omp pi agy opencode claude browse herdr-core gh gh-app-token; do
+  for f in sudo launchctl ssh restic omp pi agy hermes opencode claude browse herdr-core gh gh-app-token; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   [[ -x $base/agent-stubs/stat ]] || problems+=("agent-stubs/stat is missing")
