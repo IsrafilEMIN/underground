@@ -1,6 +1,6 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1409,8 +1409,7 @@ failure=
+@@ -1750,7 +1750,6 @@
  if ((review_rc != 0)); then
    failure="opencode exited $review_rc; read $review_err"
  elif ! dream_report_ok "$draft"; then
@@ -9,4 +9,3 @@
 +  failure="the answer does not start with a Summary: line and a Window: line; read $review_err"
  fi
  [[ -z $failure ]] || die "$failure; the window stays at $start"
- ((source_failed == 0)) || printf '\nSource failures: %s\n' "$(cat "$run/oc-source.failed")" >>"$draft"

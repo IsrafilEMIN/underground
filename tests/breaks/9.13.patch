@@ -1,11 +1,10 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -273,7 +273,7 @@
+@@ -868,6 +868,6 @@ dream_oc_api() {
    done
  }
  
--dream_sources=(omp pi agy claude opencode)
-+dream_sources=(omp pi agy claude)
+-dream_sources=(omp pi agy claude opencode hermes)
++dream_sources=(omp pi agy claude hermes)
  
  dream_render_jsonl() {
-   local harness=$1 f=$2 id=$3

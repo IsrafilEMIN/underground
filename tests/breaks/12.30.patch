@@ -1,0 +1,10 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -164,5 +164,5 @@ ug_hermes_version() {
+   out=$( (cd / && ug_as "$agent_user" /usr/bin/env -i HOME="$home" HERMES_HOME="$home" \
+-    HERMES_DISABLE_LAZY_INSTALLS=1 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
++    HERMES_DISABLE_LAZY_INSTALLS=0 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+     "$bin" --version) 2>/dev/null ) || out=
+   rm -rf "$home"
+   printf '%s\n' "$out"

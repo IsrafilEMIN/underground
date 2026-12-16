@@ -1,0 +1,10 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -674,5 +674,5 @@ hermes_config_json() {
+       puts JSON.generate(user)
+     else
+       managed = ug_read(ARGV[0], ARGV[1], false)
+-      puts JSON.generate(ug_merge(user, managed))
++      puts JSON.generate(ug_merge(managed, user))
+     end

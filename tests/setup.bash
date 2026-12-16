@@ -19,6 +19,16 @@ setup_pins() {
   su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
   su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
   su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
+  su_hermes=$(sed -n 's/^hermes=//p' "$file")
+  su_hermes_sha=$(sed -n 's/^hermes_sha256=//p' "$file")
+  su_hermes_commit=$(sed -n 's/^hermes_commit=//p' "$file")
+  su_hermes_release=$(sed -n 's/^hermes_release=//p' "$file")
+  su_hermes_uv=$(sed -n 's/^hermes_uv=//p' "$file")
+  su_hermes_uv_sha=$(sed -n 's/^hermes_uv_sha256=//p' "$file")
+  su_hermes_uv_release=$(sed -n 's/^hermes_uv_release=//p' "$file")
+  su_hermes_python=$(sed -n 's/^hermes_python=//p' "$file")
+  su_hermes_python_sha=$(sed -n 's/^hermes_python_sha256=//p' "$file")
+  su_hermes_python_release=$(sed -n 's/^hermes_python_release=//p' "$file")
 }
 
 t_12_1() {
@@ -45,6 +55,19 @@ t_12_1() {
   [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
   [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
     fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
+  [[ $su_hermes =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no hermes pin: [$su_hermes]"
+  [[ $su_hermes_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes sha256: [$su_hermes_sha]"
+  [[ $su_hermes_commit =~ ^[0-9a-f]{40}$ ]] || fail "VERSIONS has no hermes commit: [$su_hermes_commit]"
+  [[ $su_hermes_release =~ ^https://codeload\.github\.com/NousResearch/hermes-agent/tar\.gz/refs/tags$ ]] ||
+    fail "VERSIONS has no hermes release: [$su_hermes_release]"
+  [[ $su_hermes_uv =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no hermes uv pin: [$su_hermes_uv]"
+  [[ $su_hermes_uv_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes uv sha256: [$su_hermes_uv_sha]"
+  [[ $su_hermes_uv_release =~ ^https://github\.com/astral-sh/uv/releases/download$ ]] ||
+    fail "VERSIONS has no hermes uv release: [$su_hermes_uv_release]"
+  [[ $su_hermes_python =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no hermes python pin: [$su_hermes_python]"
+  [[ $su_hermes_python_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes python sha256: [$su_hermes_python_sha]"
+  [[ $su_hermes_python_release =~ ^https://github\.com/astral-sh/python-build-standalone/releases/download/[0-9]{8}$ ]] ||
+    fail "VERSIONS has no hermes python release: [$su_hermes_python_release]"
 
   ug_mktemp_dir
   dir=$UG_TMPDIR/root
@@ -733,17 +756,65 @@ t_12_29() {
 }
 
 t_12_25() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start hermes_cfg hermes_guard launcher flag rc out spec
+  local -a launcher_args
+  ug_mktemp_dir
   body=$(cat "$script") || fail 'cannot read ug-agent-setup'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$src/host/agent/agy-plugin/omp-guard.mjs" "$code.new/agy-plugins/underground/"' "$body" \
     'setup installs the omp and pi guard root-owned beside the agy plugin'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$src/host/agent/agy-plugin/hooks/rules.mjs" "$code.new/agy-plugins/underground/hooks/"' "$body" \
     'setup installs the agy hook and the shared rules root-owned'
+  assert_contains 'render "host/agent/hermes/config.yaml"' "$body" \
+    'setup renders the hermes managed config template'
+  assert_contains 'render "host/agent/hermes/guard.py"' "$body" \
+    'setup renders the hermes guard template'
+  assert_contains 'ln -s "$hermes_bin" "$code.new/bin/hermes"' "$body" \
+    'setup links the pinned hermes CLI into code/bin'
+  assert_contains 'ln -s "$code/agent-start" "$code.new/session-bin/hermes"' "$body" \
+    'setup links session-bin/hermes at agent-start'
+  assert_contains 'install -m 444 -o root -g wheel "$rendered_dir/config.yaml" "$code.new/hermes/config.yaml"' "$body" \
+    'setup installs the root-owned hermes managed config'
+  assert_contains 'install -m 555 -o root -g wheel "$rendered_dir/guard.py" "$code.new/hermes/guard.py"' "$body" \
+    'setup installs the root-owned executable hermes guard'
+  assert_contains 'ug_pinned hermes "$hermes_pin" "$hermes_root" "$hermes_dir" "$hermes_tgz" "$hermes_uv_tgz" "$hermes_python_tgz"' "$body" \
+    'setup prunes old hermes pins and their archives'
+  hermes_cfg=$UG_TMPDIR/hermes-config.yaml
+  hermes_guard=$UG_TMPDIR/hermes-guard.py
+  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$hermes_cfg" ROOT=/Library/Underground ||
+    fail 'the hermes managed config does not render'
+  assert_contains 'command: "/Library/Underground/code/hermes/guard.py"' "$(cat "$hermes_cfg")" \
+    'the hermes managed config runs the installed guard alongside the shared rules'
+  assert_contains 'fail_closed: true' "$(cat "$hermes_cfg")" \
+    'the hermes pre_tool_call guard fails closed'
+  assert_contains 'pre_llm_call:' "$(cat "$hermes_cfg")" \
+    'the hermes managed config injects the underground instructions'
+  render "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ROOT=/Library/Underground ||
+    fail 'the hermes guard does not render'
+  cmp -s "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ||
+    fail 'the rendered hermes guard must match its source'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
   assert_contains 'guard=$code/agy-plugins/underground/omp-guard.mjs' "$start" \
     'agent-start loads the guard from the root-owned code tree'
   assert_contains '--extension "$guard"' "$start" \
     'agent-start passes the guard extension to omp and pi'
+  body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
+  launcher=$UG_TMPDIR/hermes-launcher
+  (
+    root=$UG_TMPDIR/root
+    eval "$body"
+    ug_hermes_launcher /usr/bin/python3 "$root"
+  ) >"$launcher" || fail 'cannot render the hermes launcher'
+  chmod +x "$launcher" || fail 'cannot make the hermes launcher executable'
+  for spec in '--safe-mode' '--ignore-user-config' '-- chat --safe' '-- chat --ignore-user-conf'; do
+    read -r -a launcher_args <<<"$spec"
+    flag=${launcher_args[${#launcher_args[@]}-1]}
+    rc=0
+    out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" "${launcher_args[@]}" 2>&1) || rc=$?
+    assert_eq 2 "$rc" "the hermes launcher rejects $spec"
+    assert_eq "hermes: $flag is disabled by underground; the managed config and scope always apply" "$out" \
+      "the hermes launcher names the rejected $flag flag"
+  done
 }
 
 t_12_16() {
@@ -867,4 +938,43 @@ opencode service status' "$(cat "$calls")" \
   assert_eq 'opencode service status' "$(cat "$calls")" 'setup leaves a running service alone'
   [[ $(grep -c 'service start' "$script") == 0 ]] ||
     fail 'ug-agent-setup must not start the service with the caller environment'
+}
+
+t_12_30() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body root bin calls out
+  body=$(sed -n '/^ug_hermes_version()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_version'
+  ug_mktemp_dir
+  root=$UG_TMPDIR/root
+  bin=$UG_TMPDIR/hermes
+  calls=$UG_TMPDIR/hermes.calls
+  mkdir -p "$root" || fail 'cannot make the hermes check root'
+  printf '#!/bin/sh\nprintf "HOME=%%s\\nHERMES_HOME=%%s\\nDISABLE=%%s\\nPATH=%%s\\nARGS=%%s\\n" "$HOME" "$HERMES_HOME" "${HERMES_DISABLE_LAZY_INSTALLS-}" "$PATH" "$*" >%q\nprintf "Hermes Agent v1.0.5\\n"\n' "$calls" >"$bin" ||
+    fail 'cannot write the fake hermes executable'
+  chmod +x "$bin" || fail 'cannot make the fake hermes executable'
+
+  run_ver() {
+    (
+      root=$root
+      agent_user=$(id -un)
+      chown() { :; }
+      chmod() { :; }
+      ug_as() { shift; "$@"; }
+      eval "$body"
+      ug_hermes_version "$@"
+    )
+  }
+
+  out=$(run_ver "$bin") || fail 'ug_hermes_version failed'
+  assert_eq 'Hermes Agent v1.0.5' "$out" 'ug_hermes_version prints the hermes --version output'
+  assert_eq "$(sed -n 's/^HOME=//p' "$calls")" "$(sed -n 's/^HERMES_HOME=//p' "$calls")" \
+    'ug_hermes_version points HERMES_HOME at its temporary home'
+  assert_contains "$root/.hermes-check." "$(sed -n 's/^HOME=//p' "$calls")" \
+    'ug_hermes_version runs hermes from a temporary home under root'
+  assert_eq 1 "$(sed -n 's/^DISABLE=//p' "$calls")" 'ug_hermes_version disables hermes lazy installs'
+  assert_eq '/usr/bin:/bin:/usr/sbin:/sbin' "$(sed -n 's/^PATH=//p' "$calls")" \
+    'ug_hermes_version runs hermes with a fixed PATH'
+  assert_eq '--version' "$(sed -n 's/^ARGS=//p' "$calls")" 'ug_hermes_version asks hermes for --version'
+  [[ -z $(find "$root" -mindepth 1 -maxdepth 1 -name '.hermes-check.*' -print -quit) ]] ||
+    fail 'ug_hermes_version leaves its temporary home behind'
 }

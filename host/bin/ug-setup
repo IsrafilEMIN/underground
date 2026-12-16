@@ -170,7 +170,7 @@ setup_sources() {
       read -r -p "  ? config repo to sync into the agent (empty for none): " path || path=''
       path=$(ug_expand_home "$path" "$HOME")
       if [[ -n $path ]]; then
-        read -r -p "  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude): " target || target=''
+        read -r -p "  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; Hermes uses the shared agent-config skills, no .hermes target): " target || target=''
         [[ -n $target ]] || target=.omp/agent
         printf '%s %s\n' "$path" "$target" >"$data/sources"
         ug_say changed sources "wrote $data/sources ($path $target)"
@@ -193,6 +193,7 @@ setup_sources() {
   done <<<"$paths"
   [[ -s $data/sources ]] ||
     later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .pi/agent, .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
+  ug_say ok "hermes" "uses the shared agent-config skills and needs no separate .hermes sources target; run 'hermes setup' as $(ug_fact agent_user) to choose its model"
 }
 
 put() {

@@ -1,7 +1,8 @@
 diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -199,7 +199,7 @@
+@@ -222,7 +222,7 @@ while IFS= read -r line || [[ -n $line ]]; do
+   elif [[ $line =~ $file_re ]]; then
      scope=${BASH_REMATCH[1]% }
      [[ -n $scope ]] || scope=omp
      want_harness "$scope" || continue
@@ -9,4 +10,3 @@ diff --git a/host/agent/agent-check b/host/agent/agent-check
 +    [[ -e $HOME/.omp ]] ||
        printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
    elif [[ $line =~ $guard_re ]]; then
-     want_guard || continue

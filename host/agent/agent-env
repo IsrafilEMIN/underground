@@ -5,10 +5,15 @@ ug_agent_env() {
   # Older installs exported these. Clear them so a long-lived agent shell does
   # not keep sending omp to the removed usage broker.
   unset OMP_AUTH_BROKER_URL OMP_AUTH_BROKER_TOKEN
+  unset HERMES_MANAGED
   [[ ! -x /opt/homebrew/opt/curl/bin/curl ]] || bin_path=/opt/homebrew/opt/curl/bin:$bin_path
   [[ ! -x /opt/homebrew/bin/openssl ]] || bin_path=/opt/homebrew/bin:$bin_path
   TMPDIR=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
   export HOME=@AGENT_HOME@ TMPDIR PATH=@ROOT@/code/session-bin:@ROOT@/code/bin:$bin_path
+  export HERMES_HOME=$HOME/.hermes
+  export HERMES_MANAGED_DIR=$root/code/hermes
+  export HERMES_SAFE_MODE=0
+  export HERMES_IGNORE_USER_CONFIG=0
   export AGY_CLI_DISABLE_AUTO_UPDATE=true
   export DISABLE_AUTOUPDATER=1
   export OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1

@@ -5,7 +5,7 @@ The agent keeps durable notes in a private git repo at `~/agent-memory`. `agent-
 ## Sub-features
 
 - `remember-append` appends exactly one line per call, including concurrent and long notes, under `.inbox.lock`; it never rewrites the inbox.
-- `remember-format` writes `- <ISO UTC> [<harness> <session id or ->] <text>`, detects OpenCode, Claude Code, agy, omp and pi from their session variables, normalizes whitespace and strips control characters in the C locale.
+- `remember-format` writes `- <ISO UTC> [<harness> <session id or ->] <text>`, detects OpenCode, Claude Code, agy, omp, pi and Hermes from their session variables (`HERMES_SESSION_ID` for Hermes), normalizes whitespace and strips control characters in the C locale.
 - `remember-refuse` refuses empty text, text over 1500 bytes, and obvious secrets (tokens, keys, JWTs, private keys, assignment patterns) without echoing them.
 - `setup-layout` makes `~/agent-memory` mode 700 with `README.md`, `inbox.md`, `.gitignore`, `topics/` and a git repo on `main`; it never overwrites existing content.
 - `setup-clone` clones the configured `memory_remote` when the dir is absent.
@@ -15,7 +15,7 @@ The agent keeps durable notes in a private git repo at `~/agent-memory`. `agent-
 
 ## How to get to it (user POV)
 
-- In any harness shell (OpenCode, Claude Code, omp, pi, agy) as `ugagent`, run `agent-remember '<text>'`. `code/bin` is on PATH through `code/agent-env`, which every entry point loads.
+- In any harness shell (OpenCode, Claude Code, omp, pi, agy, Hermes) as `ugagent`, run `agent-remember '<text>'`. `code/bin` is on PATH through `code/agent-env`, which every entry point loads.
 - The owner runs `sudo host/bin/ug-setup`; it pulls main and runs `host/bin/ug-agent-setup`, whose `agent memory` step runs `agent-remember --setup` as `ugagent`.
 - The owner sets `memory_remote` in `host/facts` to the clone URL (empty until the GitHub repo exists) and runs setup again. An empty value warns at setup, not at every session start.
 - `code/bin/agent-check code/requirements` prints the memory warnings; the session start passes them to the harness as notices.
@@ -31,6 +31,7 @@ Preconditions:
 - **Second append (`remember-append`).** Run `$U agent "$RUN" --label remember-second -- code/bin/agent-remember 'a second note'`, then `$U look "$RUN" remember-second-state -- wc -l agent-home/agent-memory/inbox.md`. Prints `2`; the first line is unchanged.
 - **Normalize (`remember-format`).** Run `$U agent "$RUN" --label remember-normalize -- code/bin/agent-remember '  spaced   text  '`, then `$U look "$RUN" remember-normalize-state -- tail -n 1 agent-home/agent-memory/inbox.md`. The text is `spaced text` with `[unknown -]`; no double spaces and no leading or trailing space.
 - **Control characters (`remember-format`).** Run `$U agent "$RUN" --label remember-control -- code/bin/agent-remember $'note\001with\177control'`, then `$U look "$RUN" remember-control-state -- tail -n 1 agent-home/agent-memory/inbox.md`. The text is `notewithcontrol`.
+- **Hermes (`remember-format`).** Run `$U agent "$RUN" --label remember-hermes --env HERMES_SESSION_ID=hermes_ugv -- code/bin/agent-remember 'a note from hermes'`, then `$U look "$RUN" remember-hermes-state -- tail -n 1 agent-home/agent-memory/inbox.md`. The line is `- <ISO UTC> [hermes hermes_ugv] a note from hermes`.
 - **Refuse a secret (`remember-refuse`).** Run `$U agent "$RUN" --label remember-secret -- code/bin/agent-remember 'token ghp_abcdefghijklmnopqrstuvwx'`. Exit `1`, stderr `agent-remember: refusing text that looks like a secret; write what it is and where it is stored instead`, no new inbox line. A note like `the task-management flow keeps tokens` is accepted. An empty argument exits `1` with `empty text`.
 - **Long note (`remember-refuse`).** Run `$U agent "$RUN" --label remember-long -- code/bin/agent-remember "$(/usr/bin/printf '%*s' 1501 '' | tr ' ' y)"`. Exit `1`, stderr `agent-remember: text is longer than 1500 bytes; shorten it or split it`, no new line.
 - **Shared lock (`remember-append`).** After an append, `$U look "$RUN" remember-lock -- /bin/sh -c 'ls -l agent-home/agent-memory/.inbox.lock; git -C agent-home/agent-memory check-ignore .inbox.lock'` shows the lock file and its ignored path.

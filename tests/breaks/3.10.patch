@@ -1,12 +1,10 @@
 diff --git a/host/backup-paths b/host/backup-paths
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -16,8 +16,7 @@
- include .local/share/opencode/tool-output
- include .local/state/opencode/prompt-history.jsonl
- include .local/state/opencode/prompt-media
+@@ -25,6 +25,5 @@
+ include .hermes/sessions
  
 -sqlite .local/share/opencode/opencode.db
+ sqlite .hermes/state.db
  
  exclude .omp/agent/cache
- exclude .omp/agent/terminal-sessions

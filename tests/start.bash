@@ -94,23 +94,29 @@ EOF
   assert_eq no "$([[ -e $UG_TMPDIR/check.args ]] && echo yes || echo no)" 'passthrough subcommands skip agent-check'
 }
 
-st_js_run() {
+st_js_bin() {
   local node_bin
   if [[ -x /Library/Underground/code/bin/omp ]]; then
-    BUN_BE_BUN=1 /Library/Underground/code/bin/omp "$@"
+    printf '%s\n' /Library/Underground/code/bin/omp
   elif command -v omp >/dev/null 2>&1; then
-    BUN_BE_BUN=1 "$(command -v omp)" "$@"
+    command -v omp
   elif command -v bun >/dev/null 2>&1; then
-    bun "$@"
+    command -v bun
   else
     node_bin=$(command -v node 2>/dev/null || true)
     [[ -n $node_bin ]] || for node_bin in /opt/homebrew/bin/node /usr/local/bin/node; do
       [[ -x $node_bin ]] && break
       node_bin=
     done
-    [[ -n $node_bin ]] || fail 'no omp, bun, or node runtime available to execute hook tests'
-    "$node_bin" "$@"
+    [[ -n $node_bin ]] || return 1
+    printf '%s\n' "$node_bin"
   fi
+}
+
+st_js_run() {
+  local js
+  js=$(st_js_bin) || fail 'no omp, bun, or node runtime available to execute hook tests'
+  BUN_BE_BUN=1 "$js" "$@"
 }
 
 t_5_5() {
@@ -152,6 +158,63 @@ EOF
 
   out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"edit_file","args":{"Path":"a.ts","Target":"x","Replacement":"ok"}},"cwd":"/tmp"}')
   assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.mjs returns allow when extension permits edit_file'
+
+  local hroot=$UG_TMPDIR/hermes-root hhome=$UG_TMPDIR/hermes-home hguard hjs out
+  mkdir -p "$hroot/code/hermes" "$hroot/code/bin" "$hroot/code/agy-plugins/underground/hooks" "$hhome/.agents" ||
+    fail 'cannot make the hermes guard fixture'
+  cp "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hroot/code/hermes/guard.py" || fail 'cannot copy the hermes guard'
+  cp "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/rules.mjs" \
+    "$hroot/code/agy-plugins/underground/hooks/" || fail 'cannot copy the shared guard rules'
+  hjs=$(st_js_bin) || fail 'no omp, bun, or node runtime available to execute hook tests'
+  printf '#!/bin/bash\nexport BUN_BE_BUN=1\nexec %q "$@"\n' "$hjs" >"$hroot/code/bin/omp" || fail 'cannot write the hermes omp wrapper'
+  chmod +x "$hroot/code/bin/omp" "$hroot/code/hermes/guard.py" || fail 'cannot make the hermes guard fixture executable'
+  hguard=$hroot/code/hermes/guard.py
+  hermes_guard() {
+    if (($#)); then
+      env -i HOME="$hhome" PATH=/usr/bin:/bin UG_NOTICES="$1" /usr/bin/python3 "$hguard"
+    else
+      env -i HOME="$hhome" PATH=/usr/bin:/bin /usr/bin/python3 "$hguard"
+    fi
+  }
+
+  out=$(hermes_guard <<<'{"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"echo ok"}}')
+  assert_eq '{}' "$out" 'hermes guard.py allows a safe terminal command'
+
+  out=$(hermes_guard <<<'{"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf build"}}')
+  assert_eq 'block' "$(jq -r '.decision' <<<"$out")" 'hermes guard.py blocks rm through the terminal tool'
+  assert_eq 'block' "$(jq -r '.action' <<<"$out")" 'hermes guard.py returns the canonical block action'
+  assert_eq "$(jq -r '.reason' <<<"$out")" "$(jq -r '.message' <<<"$out")" 'hermes guard.py uses the same block reason and message'
+  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'hermes guard.py includes the trash hint for file delete'
+  local agy_reason
+  agy_reason=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
+  out=$(hermes_guard <<<'{"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf build"}}')
+  assert_eq "$agy_reason" "$(jq -r '.reason' <<<"$out")" \
+    'hermes guard.py reports the same reason as the agy hook'
+
+  out=$(printf 'not json' | hermes_guard)
+  assert_eq 'block' "$(jq -r '.decision' <<<"$out")" 'hermes guard.py blocks an unreadable hook payload'
+  assert_contains 'unreadable hook payload' "$(jq -r '.reason' <<<"$out")" 'hermes guard.py names the unreadable hook payload'
+
+  out=$(printf '%s' '{"hook_event_name":"pre_llm_call"}' | hermes_guard)
+  assert_eq '{}' "$out" 'hermes guard.py returns no prompt context without instruction files'
+  out=$(hermes_guard 'a notice' <<<'{"hook_event_name":"pre_llm_call"}')
+  assert_eq '{}' "$out" 'hermes guard.py does not inject UG_NOTICES into LLM context'
+
+  printf 'shared instruction\n' >"$hhome/.agents/AGENTS.md" || fail 'cannot write the hermes AGENTS fixture'
+  printf 'shared rules\n' >"$hhome/.agents/RULES.md" || fail 'cannot write the hermes RULES fixture'
+  printf 'shared watchdog\n' >"$hhome/.agents/WATCHDOG.md" || fail 'cannot write the hermes WATCHDOG fixture'
+  out=$(hermes_guard $'first warning\nsecond warning' <<<'{"hook_event_name":"pre_llm_call"}')
+  assert_eq '# Underground instructions' "$(jq -r '.context' <<<"$out" | head -n 1)" 'hermes guard.py injects an underground instructions context'
+  assert_contains 'shared instruction' "$(jq -r '.context' <<<"$out")" 'hermes guard.py injects AGENTS.md'
+  assert_contains 'shared rules' "$(jq -r '.context' <<<"$out")" 'hermes guard.py injects RULES.md'
+  assert_contains 'shared watchdog' "$(jq -r '.context' <<<"$out")" 'hermes guard.py injects WATCHDOG.md'
+  [[ $(jq -r '.context' <<<"$out") != *'first warning'* && $(jq -r '.context' <<<"$out") != *'second warning'* ]] ||
+    fail 'hermes guard.py must not inject UG_NOTICES into the prompt context'
+
+  mv "$hroot/code/agy-plugins/underground/hooks/guard.mjs" "$UG_TMPDIR/guard.mjs.away" || fail 'cannot hide the shared guard rules'
+  out=$(hermes_guard <<<'{"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"echo ok"}}')
+  assert_eq 'block' "$(jq -r '.decision' <<<"$out")" 'hermes guard.py fails closed when the shared rules are missing'
+  assert_contains 'underground guard:' "$(jq -r '.reason' <<<"$out")" 'hermes guard.py names the underground guard failure'
 }
 
 pi_start_fixture() {
@@ -430,6 +493,99 @@ EOF
   printf 'import os\nos.remove("secret.txt")\n' >"$UG_TMPDIR/bad.py"
   out=$(st_js_run "$runner" "$ext" eval '{"code":"%load bad.py"}' "$UG_TMPDIR")
   assert_contains 'file delete API' "$out" 'omp-guard.mjs scans the file a %load names'
+}
+
+hermes_start_fixture() {
+  start_fixture
+  mkdir -p "$st_root/code/hermes" || fail 'cannot make the hermes code dir'
+  printf 'hooks_auto_accept: true\n' >"$st_root/code/hermes/config.yaml" || fail 'cannot write the hermes config'
+  printf '#!/bin/sh\nexit 0\n' >"$st_root/code/hermes/guard.py" || fail 'cannot write the hermes guard'
+  chmod +x "$st_root/code/hermes/guard.py" || fail 'cannot make the hermes guard executable'
+  cat >"$st_root/code/hermes-stub" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >'$UG_TMPDIR/hermes.args'
+printf '%s' "\${UG_NOTICES-<unset>}" >'$UG_TMPDIR/hermes.notices'
+printf '%s\n' "\${HERMES_HOME-<unset>}" >'$UG_TMPDIR/hermes.home'
+printf '%s\n' "\${HERMES_MANAGED-<unset>}" >'$UG_TMPDIR/hermes.managed'
+printf '%s\n' "\${HERMES_MANAGED_DIR-<unset>}" >'$UG_TMPDIR/hermes.managed_dir'
+printf 'hermes-stub: session started in %s\n' "\$PWD"
+EOF
+  chmod +x "$st_root/code/hermes-stub" || fail 'cannot write the hermes stub'
+  ln -s "$st_root/code/hermes-stub" "$st_root/code/bin/hermes"
+  ln -s "$st_root/code/agent-start" "$st_root/code/session-bin/hermes"
+  cat >"$st_root/code/bin/agent-check" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >'$UG_TMPDIR/check.args'
+printf 'hermes check line one\nhermes check line two\n'
+EOF
+  chmod +x "$st_root/code/bin/agent-check" || fail 'cannot write the hermes agent-check stub'
+  st_backup_age 3600
+}
+
+run_hermes_start() {
+  rm -f "$UG_TMPDIR/hermes.args" "$UG_TMPDIR/hermes.notices" "$UG_TMPDIR/check.args"
+  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin HERMES_MANAGED=underground GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "$@") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" ||
+    fail "session-bin/hermes exited non-zero: $(cat "$UG_TMPDIR/hermes.out") $(cat "$UG_TMPDIR/hermes.err")"
+}
+
+t_5_13() {
+  local log want
+  hermes_start_fixture
+  log=$UG_TMPDIR/hermes.notices
+  st_backup_age $((3 * 86400 + 60))
+  run_hermes_start --model anthropic/claude-opus-5-5
+  want="the last good backup is 3 days old; $st_log
+hermes check line one
+hermes check line two"
+  assert_contains 'hermes-stub: session started in ' "$(cat "$UG_TMPDIR/hermes.out")" \
+    'session-bin/hermes starts the hermes session in the typed folder'
+  assert_eq "$want" "$(cat "$UG_TMPDIR/hermes.err")" 'agent-start prints the hermes notices to stderr before exec'
+  assert_eq "$want" "$(cat "$log")" 'session-bin/hermes passes the notices in UG_NOTICES'
+  assert_eq '--model anthropic/claude-opus-5-5' "$(cat "$UG_TMPDIR/hermes.args")" \
+    'session-bin/hermes forwards session arguments to hermes'
+  assert_eq "$st_home/.hermes" "$(cat "$UG_TMPDIR/hermes.home")" 'session-bin/hermes sets HERMES_HOME to ~/.hermes'
+  assert_eq '<unset>' "$(cat "$UG_TMPDIR/hermes.managed")" 'agent-env unsets HERMES_MANAGED for hermes'
+  assert_eq "$st_root/code/hermes" "$(cat "$UG_TMPDIR/hermes.managed_dir")" 'session-bin/hermes sets HERMES_MANAGED_DIR to code/hermes'
+  assert_eq "$st_root/code/requirements --harness hermes" "$(cat "$UG_TMPDIR/check.args")" \
+    'agent-start scopes agent-check to hermes'
+  for d in .hermes .hermes/cron .hermes/sessions .hermes/logs .hermes/memories .hermes/skills; do
+    [[ -d $st_home/$d ]] || fail "agent-start did not create $d"
+  done
+  assert_eq "$st_home/.agents/arkan/skills" "$(readlink "$st_home/.hermes/skills/arkan")" \
+    'agent-start links the shared arkan skills into ~/.hermes/skills'
+  assert_eq "$st_home/.omp/agent/skills" "$(readlink "$st_home/.hermes/skills/agent-config")" \
+    'agent-start links the shared agent-config skills into ~/.hermes/skills'
+
+  local flag rc spec
+  local -a hermes_args
+  for spec in '--safe-mode' '--ignore-user-config' '-- chat --safe' '-- chat --ignore-user-conf'; do
+    read -r -a hermes_args <<<"$spec"
+    flag=${hermes_args[${#hermes_args[@]}-1]}
+    rm -f "$UG_TMPDIR/hermes.args"
+    rc=0
+    (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "${hermes_args[@]}") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" || rc=$?
+    assert_eq 1 "$rc" "session-bin/hermes rejects $spec"
+    assert_eq "agent-start: hermes does not allow $flag" "$(cat "$UG_TMPDIR/hermes.err")" "agent-start names the rejected $flag flag"
+    assert_eq no "$([[ -e $UG_TMPDIR/hermes.args ]] && echo yes || echo no)" "rejecting $flag does not start hermes"
+  done
+
+  rm -f "$UG_TMPDIR/hermes.args" "$UG_TMPDIR/hermes.notices" "$UG_TMPDIR/check.args"
+  run_hermes_start doctor
+  assert_eq 'doctor' "$(cat "$UG_TMPDIR/hermes.args")" 'session-bin/hermes passes a management subcommand to hermes'
+  assert_eq '' "$(cat "$UG_TMPDIR/hermes.err")" 'a hermes management subcommand skips startup notices'
+  assert_eq '' "$(cat "$UG_TMPDIR/hermes.notices")" 'a hermes management subcommand sets no UG_NOTICES'
+  assert_eq no "$([[ -e $UG_TMPDIR/check.args ]] && echo yes || echo no)" 'a hermes management subcommand skips agent-check'
+
+  rm -f "$UG_TMPDIR/hermes.args" "$UG_TMPDIR/hermes.notices" "$UG_TMPDIR/check.args"
+  run_hermes_start --version
+  assert_eq '--version' "$(cat "$UG_TMPDIR/hermes.args")" 'session-bin/hermes passes --version through untouched'
+  assert_eq '' "$(cat "$UG_TMPDIR/hermes.err")" 'hermes --version skips startup notices'
+
+  mv "$st_root/code/hermes/guard.py" "$st_root/code/hermes/guard.py.away"
+  local rc=0
+  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" || rc=$?
+  assert_eq 1 "$rc" 'session-bin/hermes fails without the managed guard'
+  assert_contains 'no executable ' "$(cat "$UG_TMPDIR/hermes.err")" 'agent-start names the missing hermes guard'
 }
 
 t_5_11() {

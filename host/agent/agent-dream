@@ -208,7 +208,7 @@ die() {
   say "failed: $*"
   exit 1
 }
-trap 'rc=$?; dream_oc_stop; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
+trap 'rc=$?; dream_oc_stop; [[ -z ${run:-} ]] || rm -f "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.sessions.json; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
 
 facts=$code/facts
 fact() {
@@ -699,6 +699,108 @@ def text:
   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
   + "\n\n"'
 
+dream_hermes_jq='
+def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
+def ts_epoch:
+  if type == "number" then (if . > 1000000000000 then . / 1000 else . end)
+  elif type == "string" then
+    if test("^[0-9]+(\\.[0-9]+)?$") then tonumber
+    elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}") then
+      (try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | if test("Z$") then . else . + "Z" end | fromdateiso8601) catch null)
+    else null end
+  else null end;
+def iso_at:
+  if type == "number" then
+    (ts_epoch) as $t | if $t == null then "" else ($t | floor | todateiso8601) end
+  elif type == "string" then .
+  else "" end;
+def content_text:
+  if type == "string" then
+    if startswith("\u0000json:") then
+      (try (.[6:] | fromjson) catch null) as $v
+      | if ($v | type) == "array" then
+          [$v[]? | select(type == "object")
+           | select(((.type // "") == "text") or ((.type // "") == "input_text") or ((.type // "") == "output_text"))
+           | .text // empty | select(type == "string")] | join("\n")
+        elif ($v | type) == "string" then $v
+        elif ($v | type) == "object" then (.text // empty | if type == "string" then . else "" end)
+        else "" end
+    else . end
+  elif type == "array" then
+    [.[]? | select(type == "object")
+     | select(((.type // "") == "text") or ((.type // "") == "input_text") or ((.type // "") == "output_text"))
+     | .text // empty | select(type == "string")] | join("\n")
+  elif type == "object" then (.text // empty | if type == "string" then . else "" end)
+  else "" end;
+def has_calls:
+  (.tool_calls // null) as $tc
+  | if $tc == null then false
+    elif ($tc | type) == "array" then ($tc | length) > 0
+    elif ($tc | type) == "string" then
+      ($tc | gsub("^\\s+|\\s+$"; "")) as $s
+      | ($s != "" and $s != "[]" and $s != "null")
+    else true end;
+def failed_notice:
+  . == "Your request was not processed. Send it again if you still want me to carry it out."
+  or . == "This turn did not complete. Some actions may already have run; verify their effects before resending it."
+  or . == "An automated delivery was interrupted and was not run again. Some actions may already have run; verify their effects.";
+def strip_untrusted:
+  gsub("^\\s*<untrusted_tool_result[^>]*>\\s*"; "")
+  | gsub("\\s*</untrusted_tool_result>\\s*$"; "");
+def failed_obj:
+  ((.error // null) != null and ((.error | tostring) | length) > 0)
+  or (.success == false)
+  or ((.exit_code // null) != null and .exit_code != 0)
+  or ((((.status // "") | tostring | ascii_downcase) as $s | ($s == "error" or $s == "failed" or $s == "failure" or $s == "timeout")))
+  or ((.user_summary // null) != null and ((.user_summary | tostring) | length) > 0);
+def failed_text($t):
+  ($t | gsub("^\\s+"; "")) as $c
+  | ($c | split("\n")[0] // "" | ascii_downcase) as $first
+  | ($first | startswith("error:")) or ($first | startswith("failed:"))
+    or ($first | startswith("traceback ")) or ($first | startswith("exception:"))
+    or ($first | startswith("[tool_error]")) or ($first | startswith("error"))
+    or ($c[0:1000] | test("Command exited with code [1-9][0-9]*"))
+    or ($c[0:1000] | test("\"(error|failed)\"\\s*:\\s*(\"[^\"]+\"|true|[1-9][0-9]*)"; "i"))
+    or ($c[0:1000] | test("\"success\"\\s*:\\s*false"; "i"))
+    or ($c[0:1000] | test("\"exit_code\"\\s*:\\s*-?[1-9][0-9]*"; "i"));
+def tool_failed($text):
+  ($text | strip_untrusted) as $body
+  | (try ($body | fromjson) catch null) as $j
+  | if ($j | type) == "object" then ($j | failed_obj)
+    elif ($j | type) == "string" then
+      (try ($j | fromjson) catch null) as $nested
+      | if ($nested | type) == "object" then ($nested | failed_obj)
+        else (failed_text($j) or failed_text($body)) end
+    else failed_text($body) end;
+[ .[]? | select(type == "object")
+  | select((.active // 1) == 1)
+  | select((._compressed_summary // 0) == 0)
+  | select((.display_kind // "") != "hidden")
+  | . as $row
+  | (($row.timestamp | ts_epoch) // -1) as $ts
+  | select($ts > $start_epoch)
+  | ($row.content | content_text) as $text
+  | select(($text | length) > 0)
+  | if $row.role == "user" then
+      {t: $ts, at: ($row.timestamp | iso_at), k: "user", s: ($text | cut($item_cap))}
+    elif $row.role == "assistant" then
+      if (($row.display_kind // "") == "failed_turn") or (($row.finish_reason // "") == "error") or (($row.finish_reason // "") == "failed") or ($text | failed_notice) then
+        {t: $ts, at: ($row.timestamp | iso_at), k: "assistant error", s: ($text | cut($item_cap))}
+      elif ($row | has_calls) or (($row.finish_reason // "") == "tool_calls") or (($row.finish_reason // "") == "tool_use") then empty
+      else {t: $ts, at: ($row.timestamp | iso_at), k: "assistant final answer", s: ($text | cut($item_cap))} end
+    elif $row.role == "tool" and tool_failed($text) then
+      {t: $ts, at: ($row.timestamp | iso_at), k: ("tool error " + (($row.tool_name // $row.name // "unknown") | tostring)), s: ($text | cut($item_cap))}
+    else empty end
+] as $items
+| select(($items | length) > 0)
+| ($items | sort_by(.t)) as $sorted
+| ($sorted | map("### \(.k) \(.at)\n\(.s)") | join("\n\n")) as $body
+| (if $parent != "" then " · parent: \($parent)" else "" end) as $par
+| "## Session \($fallback_id)\nharness: hermes · cwd: \($cwd)\($par) · file: \($file) · entries: \($sorted | length)\n\n"
+  + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
+  + "\n\n"
+'
+
 dream_files() {
   local harness=$1 f t
   shift
@@ -714,8 +816,40 @@ dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
 dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
 dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
 
-
-
+dream_source_hermes() {
+  local n=0 db snap rows
+  for db in "$HOME/.hermes/state.db" "$HOME"/.hermes/profiles/*/state.db; do
+    [[ -f $db && -s $db && ! -L $db ]] || continue
+    snap=$run/hermes-$n.db
+    rows=$run/hermes-$n.sessions.json
+    rm -f "$snap" "$snap-wal" "$snap-shm" "$rows"
+    if ! sqlite3 "$db" ".timeout 5000" ".backup '$snap'"; then
+      printf 'hermes: cannot back up %s\n' "$db" >>"$run/hermes-source.failed"
+      n=$((n + 1))
+      continue
+    fi
+    chmod 600 "$snap" 2>/dev/null || true
+    if ! sqlite3 "$snap" 'PRAGMA journal_mode=DELETE' >/dev/null 2>&1; then
+      printf 'hermes: cannot prepare a read-only copy of %s\n' "$db" >>"$run/hermes-source.failed"
+      n=$((n + 1))
+      continue
+    fi
+    if ! sqlite3 -readonly -json "$snap" \
+      "SELECT session_id AS id, CAST(MAX(timestamp) AS INTEGER) AS mtime FROM messages WHERE timestamp > $start_epoch GROUP BY session_id ORDER BY MIN(rowid)" >"$rows"; then
+      printf 'hermes: cannot read sessions from %s\n' "$db" >>"$run/hermes-source.failed"
+      n=$((n + 1))
+      continue
+    fi
+    if ! jq -r --arg snap "$snap" --arg db "$db" \
+      '.[]? | select((.id // "") != "") | "\(.mtime // 0)\thermes\t\($snap)\t\(.id)\t\($db)"' <"$rows"; then
+      printf 'hermes: cannot list sessions from %s\n' "$db" >>"$run/hermes-source.failed"
+      n=$((n + 1))
+      continue
+    fi
+    n=$((n + 1))
+  done
+  return 0
+}
 
 dream_source_opencode() {
   command -v opencode >/dev/null 2>&1 || return 0
@@ -748,7 +882,7 @@ dream_source_opencode() {
   done
 }
 
-dream_sources=(omp pi agy claude opencode)
+dream_sources=(omp pi agy claude opencode hermes)
 
 dream_render_jsonl() {
   local harness=$1 f=$2 id=$3
@@ -771,6 +905,21 @@ dream_render_claude() {
   local f=$1 id=$2
   jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" \
     --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$dream_claude_jq" <"$f"
+}
+
+dream_render_hermes() {
+  local snap=$1 id=$2 db=$3 sid_sql meta cwd=unknown parent=
+  sid_sql=${id//\'/\'\'}
+  meta=$(sqlite3 -readonly -json "$snap" "SELECT * FROM sessions WHERE id = '$sid_sql' LIMIT 1") || return 1
+  [[ -n $meta ]] || meta='[]'
+  cwd=$(jq -r '.[0].cwd // empty' <<<"$meta") || return 1
+  parent=$(jq -r '.[0].parent_session_id // empty' <<<"$meta") || return 1
+  [[ -n $cwd ]] || cwd=unknown
+  sqlite3 -readonly -json "$snap" \
+    "SELECT * FROM messages WHERE session_id = '$sid_sql' AND timestamp > $start_epoch ORDER BY rowid" |
+    jq -r --arg start "$start" --argjson start_epoch "$start_epoch" --arg file "$db" --arg fallback_id "$id" \
+      --arg cwd "$cwd" --arg parent "$parent" \
+      --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$dream_hermes_jq"
 }
 
 dream_render_opencode() {
@@ -809,10 +958,11 @@ dream_render_opencode() {
 }
 
 dream_render() {
-  local h=$1 ref=$2 id=$3
+  local h=$1 ref=$2 id=$3 db=$4
   case $h in
     omp|pi|agy|claude) "dream_render_$h" "$ref" "$id" ;;
     opencode) "dream_render_opencode" "$ref" ;;
+    hermes) "dream_render_hermes" "$ref" "$id" "$db" ;;
     *) return 1 ;;
   esac
 }
@@ -832,10 +982,14 @@ if command -v opencode >/dev/null 2>&1; then
 fi
 session_harnesses=()
 session_files=()
-while IFS=$'\t' read -r _ h f; do
+session_ids=()
+session_dbs=()
+while IFS=$'\t' read -r _ h f sid dbpath; do
   if [[ -n $f ]]; then
     session_harnesses+=("$h")
     session_files+=("$f")
+    session_ids+=("$sid")
+    session_dbs+=("$dbpath")
   fi
 done < <(
   {
@@ -853,7 +1007,9 @@ section=$run/section.md
 for idx in "${!session_files[@]}"; do
   h=${session_harnesses[idx]}
   f=${session_files[idx]}
-  if [[ $h == agy ]]; then
+  if [[ $h == hermes ]]; then
+    id=${session_ids[idx]}
+  elif [[ $h == agy ]]; then
     parent=${f%/.system_generated/logs/transcript.jsonl}
     id=${parent##*/}
   elif [[ $h == opencode ]]; then
@@ -863,7 +1019,7 @@ for idx in "${!session_files[@]}"; do
     id=${id%.jsonl}
     id=${id##*_}
   fi
-  if ! dream_render "$h" "$f" "$id" >"$section" 2>/dev/null; then
+  if ! dream_render "$h" "$f" "$id" "${session_dbs[idx]:-}" >"$section" 2>/dev/null; then
     unreadable+=("$id")
     continue
   fi
@@ -884,7 +1040,7 @@ for idx in "${!session_files[@]}"; do
     used=$((used + n))
   fi
 done
-rm -f "$section"
+rm -f "$section" "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.sessions.json
 ((${#left_out[@]} == 0)) ||
   printf '[truncated: %s more sessions left out by the total cap of %s characters: %s]\n\n' "${#left_out[@]}" "$total_cap" "${left_out[*]}" >>"$sessions_body"
 ((${#unreadable[@]} == 0)) ||
@@ -916,8 +1072,12 @@ inbox_lines=0
 [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
 
 [[ ! -f $run/oc-source.failed ]] || source_failed=1
+[[ ! -f $run/hermes-source.failed ]] || source_failed=1
 state_hold=
-((source_failed)) && state_hold="the opencode source failed"
+[[ ! -f $run/oc-source.failed ]] || state_hold="the opencode source failed"
+if [[ -f $run/hermes-source.failed ]]; then
+  state_hold="${state_hold:+$state_hold; }the hermes source failed"
+fi
 if ((${#unreadable[@]} > 0)); then
   state_hold="${state_hold:+$state_hold; }could not read ${#unreadable[@]} session(s): ${unreadable[*]}"
 fi
@@ -949,7 +1109,8 @@ fi
   if [[ -s $sessions_body ]]; then cat "$sessions_body"; else printf 'None.\n\n'; fi
   if ((source_failed)); then
     printf '# Source failures\n\n'
-    cat "$run/oc-source.failed"
+    [[ ! -f $run/oc-source.failed ]] || cat "$run/oc-source.failed"
+    [[ ! -f $run/hermes-source.failed ]] || cat "$run/hermes-source.failed"
     printf '\n\n'
   fi
   printf '# Memory inbox\n\nLines appended with agent-remember since the last dream.\n\n'
@@ -1609,7 +1770,14 @@ elif ! dream_report_ok "$draft"; then
   failure="the answer check failed: $report_problem; read $run/check.failed"
 fi
 [[ -z $failure ]] || die "$failure; the window stays at $start"
-((source_failed == 0)) || printf '\nSource failures: %s\n' "$(cat "$run/oc-source.failed")" >>"$draft"
+if ((source_failed)); then
+  printf '\nSource failures:' >>"$draft"
+  for f in "$run/oc-source.failed" "$run/hermes-source.failed"; do
+    [[ -f $f ]] || continue
+    printf ' %s' "$(cat "$f")" >>"$draft"
+  done
+  printf '\n' >>"$draft"
+fi
 
 scan_rc=0
 dream_memory_secret_hit "$draft" || scan_rc=$?

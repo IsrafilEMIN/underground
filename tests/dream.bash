@@ -211,6 +211,26 @@ dr_session() {
   ' >"$dir/2026-11-21T00-00-00-000Z_$id.jsonl" || fail "cannot write the session $id"
 }
 
+dr_hermes_db() {
+  dr_hermes_db_file=$dr_home/.hermes/state.db
+  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
+  /usr/bin/sqlite3 "$dr_hermes_db_file" '
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, parent_session_id TEXT);
+    CREATE TABLE messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT,
+      timestamp INTEGER,
+      role TEXT,
+      content TEXT,
+      tool_calls TEXT,
+      finish_reason TEXT,
+      display_kind TEXT,
+      active INTEGER,
+      _compressed_summary INTEGER,
+      tool_name TEXT
+    );' || fail 'cannot make the hermes state database'
+}
+
 dr_db() {
   dr_db_file=$UG_TMPDIR/mnemopi.db
   local cols='id TEXT PRIMARY KEY, content TEXT, source TEXT, timestamp TEXT, session_id TEXT, metadata_json TEXT, valid_until TEXT, scope TEXT'
@@ -607,13 +627,33 @@ dr_agy_session() {
 }
 
 t_9_10() {
-  local digest
+  local digest at
   dream_fixture
   dr_session omp1
   dr_agy_session agy-conv-1
+  dr_hermes_db
+  at=$(date +%s)
+  /usr/bin/sqlite3 "$dr_hermes_db_file" <<SQL
+    INSERT INTO sessions (id, cwd, parent_session_id) VALUES
+      ('hermes-1', '/work/hermes', ''),
+      ('hermes-child', '/work/hermes', 'hermes-1');
+    INSERT INTO messages (session_id, timestamp, role, content, tool_calls, finish_reason, display_kind, active, _compressed_summary, tool_name) VALUES
+      ('hermes-1', $at, 'user', 'hermes prompt hermes-1', NULL, '', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes intermediate hermes-1', '["terminal"]', 'tool_calls', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes failed turn hermes-1', NULL, 'error', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes hidden hermes-1', NULL, 'stop', 'hidden', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes inactive hermes-1', NULL, 'stop', '', 0, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes compressed hermes-1', NULL, 'stop', '', 1, 1, ''),
+      ('hermes-1', $at, 'tool', 'error: hermes tool broke hermes-1', NULL, '', '', 1, 0, 'terminal'),
+      ('hermes-1', $at, 'tool', 'hermes tool ok hermes-1', NULL, '', '', 1, 0, 'terminal'),
+      ('hermes-1', $at, 'assistant', 'hermes final answer hermes-1', NULL, 'stop', '', 1, 0, ''),
+      ('hermes-1', 1, 'user', 'hermes stale prompt hermes-1', NULL, '', '', 1, 0, ''),
+      ('hermes-child', $at, 'user', 'hermes prompt hermes-child', NULL, '', '', 1, 0, ''),
+      ('hermes-child', $at, 'assistant', 'hermes final answer hermes-child', NULL, 'stop', '', 1, 0, '');
+SQL
   dr_summary '1 memory proposal, 0 invalidations, 0 proposals.'
   run_dream
-  assert_eq 0 "$dr_rc" "agent-dream with mixed omp and agy sessions exits 0 ($dr_out)"
+  assert_eq 0 "$dr_rc" "agent-dream with mixed omp, agy and hermes sessions exits 0 ($dr_out)"
   digest=$(dr_digest)
   assert_contains 'harness: omp' "$digest" 'the digest tags omp sessions'
   assert_contains 'harness: agy' "$digest" 'the digest tags agy sessions'
@@ -624,6 +664,26 @@ t_9_10() {
   assert_contains 'permission error in agy-conv-1' "$digest" 'the digest keeps agy ERROR steps'
   assert_contains 'failed cmd in agy-conv-1' "$digest" 'the digest keeps agy non-zero command failures'
   assert_contains 'agy final answer agy-conv-1' "$digest" 'the digest keeps agy final assistant answers'
+  assert_contains 'hermes-0.db' "$(cat "$dr_calls/sqlite3")" 'the dream snapshots the hermes database'
+  assert_contains 'harness: hermes' "$digest" 'the digest tags hermes sessions'
+  assert_contains '## Session hermes-1' "$digest" 'the digest names the hermes session'
+  assert_contains 'cwd: /work/hermes' "$digest" 'the digest records the hermes session cwd'
+  assert_contains 'hermes prompt hermes-1' "$digest" 'the digest keeps the hermes user prompt'
+  assert_contains 'hermes final answer hermes-1' "$digest" 'the digest keeps the hermes final answer'
+  assert_contains 'hermes failed turn hermes-1' "$digest" 'the digest keeps a failed hermes turn'
+  assert_contains 'hermes tool broke hermes-1' "$digest" 'the digest keeps hermes tool errors'
+  [[ $digest != *'hermes intermediate hermes-1'* ]] || fail 'the digest holds a hermes tool-call assistant message'
+  [[ $digest != *'hermes hidden hermes-1'* ]] || fail 'the digest holds a hidden hermes message'
+  [[ $digest != *'hermes inactive hermes-1'* ]] || fail 'the digest holds an inactive hermes message'
+  [[ $digest != *'hermes compressed hermes-1'* ]] || fail 'the digest holds a compressed hermes summary'
+  [[ $digest != *'hermes tool ok hermes-1'* ]] || fail 'the digest holds a successful hermes tool result'
+  [[ $digest != *'hermes stale prompt hermes-1'* ]] || fail 'the digest holds a hermes message before the window'
+  assert_contains '## Session hermes-child' "$digest" 'the digest keeps a hermes child session'
+  assert_contains 'parent: hermes-1' "$digest" 'the digest attributes a hermes child to its parent'
+  assert_contains 'hermes prompt hermes-child' "$digest" 'the digest keeps the hermes child prompt'
+  assert_contains 'hermes final answer hermes-child' "$digest" 'the digest keeps the hermes child final answer'
+  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
+    fail 'the hermes run leaves temporary snapshot files in the run dir'
 }
 
 t_9_11() {
@@ -2033,7 +2093,7 @@ EOF
 }
 
 t_9_46() {
-  local i report body
+  local i report body digest
   dream_fixture
   dr_session s1
   chmod 000 "$dr_sessions"/*.jsonl
@@ -2053,6 +2113,25 @@ t_9_46() {
   body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
   assert_contains 'The skipped window is not reviewed' "$body" 'the visible session names the skipped window'
   [[ ! -e $dr_dreams/.state.hold ]] || fail 'an advance resets the hold count'
+
+  dream_fixture
+  dr_summary 'hermes source failure'
+  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
+  printf 'not a database\n' >"$dr_home/.hermes/state.db" || fail 'cannot write the bad hermes database'
+  run_dream
+  assert_eq 0 "$dr_rc" "a failed hermes source still finishes the run ($dr_out)"
+  assert_eq '<none>' "$(dr_state)" 'a failed hermes source leaves the state'
+  assert_eq 1 "$(cat "$dr_dreams/.state.hold")" 'a failed hermes source writes the hold count'
+  assert_contains 'warning: the hermes source failed; the window stays at ' "$dr_out" 'the log says the hermes source failed and the window stays'
+  assert_contains 'ok: ' "$dr_out" 'the failed hermes source run still logs ok'
+  digest=$(dr_digest)
+  assert_contains '# Source failures' "$digest" 'the digest records the hermes source failure'
+  assert_contains "hermes: cannot back up $dr_home/.hermes/state.db" "$digest" 'the digest names the failed hermes backup'
+  report=$(dr_reports | head -n 1)
+  assert_contains 'Source failures:' "$(cat "$report")" 'the report records the hermes source failure'
+  assert_contains 'Window: not advanced; the hermes source failed.' "$(cat "$report")" 'the report says the window was held for the hermes source'
+  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
+    fail 'the failed hermes source run leaves hermes snapshot files'
 }
 
 t_9_47() {
