@@ -1,9 +1,18 @@
 #!/bin/bash
-for a in "$@"; do
-  case $a in
-    */code/agy-plugins/underground/*) printf 'root:wheel 0444\n'; exit 0 ;;
-    */code/hermes/*.py) printf 'root:wheel 0555\n'; exit 0 ;;
-    */code/hermes/*) printf 'root:wheel 0444\n'; exit 0 ;;
-  esac
+args=("$@")
+format=
+OPTIND=1
+while getopts ':FLnqrsxf:t:' opt; do
+  [[ $opt == f ]] && format=$OPTARG
 done
-exec /usr/bin/stat "$@"
+shift $((OPTIND - 1))
+if [[ $format == '%Su:%Sg %Mp%Lp' ]]; then
+  for p in "$@"; do
+    case $p in
+      */code/agy-plugins/underground/*) printf 'root:wheel 0444\n'; exit 0 ;;
+      */code/hermes/config.yaml) printf 'root:wheel 0444\n'; exit 0 ;;
+      */code/hermes/guard.py) printf 'root:wheel 0555\n'; exit 0 ;;
+    esac
+  done
+fi
+exec /usr/bin/stat "${args[@]}"

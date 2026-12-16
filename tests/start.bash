@@ -553,6 +553,18 @@ hermes check line two"
   done
   assert_eq "$st_home/.agents/arkan/skills" "$(readlink "$st_home/.hermes/skills/arkan")" \
     'agent-start links the shared arkan skills into ~/.hermes/skills'
+  assert_eq "$st_home/.omp/agent/skills" "$(readlink "$st_home/.hermes/skills/agent-config")" \
+    'agent-start links the shared agent-config skills into ~/.hermes/skills'
+
+  local flag rc
+  for flag in --safe --safe-mode --ignore-user-conf --ignore-user-config; do
+    rm -f "$UG_TMPDIR/hermes.args"
+    rc=0
+    (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "$flag") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" || rc=$?
+    assert_eq 1 "$rc" "session-bin/hermes rejects $flag"
+    assert_eq "agent-start: hermes does not allow $flag" "$(cat "$UG_TMPDIR/hermes.err")" "agent-start names the rejected $flag flag"
+    assert_eq no "$([[ -e $UG_TMPDIR/hermes.args ]] && echo yes || echo no)" "rejecting $flag does not start hermes"
+  done
 
   rm -f "$UG_TMPDIR/hermes.args" "$UG_TMPDIR/hermes.notices" "$UG_TMPDIR/check.args"
   run_hermes_start doctor

@@ -138,6 +138,7 @@ cmd_up() {
   ln -s "$code/agent-start" "$code/session-bin/claude"
   ln -s "$base/stubs/hermes" "$code/bin/hermes"
   ln -s "$code/agent-start" "$code/session-bin/hermes"
+  ln -s "$base/agent-stubs/stat" "$code/bin/stat"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-remember" "$base/src/host/agent/agent-tern-guard" "$code/bin/"
   install -m 555 "$base/src/host/agent/agent-dream-automation" "$code/"
@@ -247,6 +248,7 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/bin/browse" 2>/dev/null) == "$base/stubs/browse" ]] || problems+=("code/bin/browse is not the browse stub")
   [[ $(readlink "$base/root/code/bin/herdr-core" 2>/dev/null) == "$base/stubs/herdr-core" ]] || problems+=("code/bin/herdr-core is not the herdr-core stub")
   [[ $(readlink "$base/root/code/bin/hc" 2>/dev/null) == herdr-core ]] || problems+=("code/bin/hc does not point at herdr-core")
+  [[ $(readlink "$base/root/code/bin/stat" 2>/dev/null) == "$base/agent-stubs/stat" ]] || problems+=("code/bin/stat is not the stat stub")
   [[ -x $base/root/code/bin/gh-app-token ]] || problems+=("code/bin/gh-app-token is missing")
   [[ $(readlink "$base/root/code/session-bin/omp" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/omp does not point at code/agent-start")
   [[ $(readlink "$base/root/code/session-bin/pi" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/pi does not point at code/agent-start")

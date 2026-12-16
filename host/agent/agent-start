@@ -94,10 +94,12 @@ ensure_claude_plugin() {
 }
 
 ensure_hermes() {
-  local link=$HOME/.hermes/skills/arkan
   mkdir -p "$HOME/.hermes" "$HOME/.hermes/cron" "$HOME/.hermes/sessions" "$HOME/.hermes/logs" "$HOME/.hermes/memories" "$HOME/.hermes/skills"
-  if [[ ! -e $link && ! -L $link ]]; then
-    ln -s "$HOME/.agents/arkan/skills" "$link" 2>/dev/null || true
+  if [[ ! -e $HOME/.hermes/skills/arkan && ! -L $HOME/.hermes/skills/arkan ]]; then
+    ln -s "$HOME/.agents/arkan/skills" "$HOME/.hermes/skills/arkan" 2>/dev/null || true
+  fi
+  if [[ ! -e $HOME/.hermes/skills/agent-config && ! -L $HOME/.hermes/skills/agent-config ]]; then
+    ln -s "$HOME/.omp/agent/skills" "$HOME/.hermes/skills/agent-config" 2>/dev/null || true
   fi
 }
 
@@ -107,13 +109,15 @@ require_hermes_guard() {
 }
 
 reject_hermes_flags() {
-  local arg
+  local arg name
   for arg in "$@"; do
-    case $arg in
-      --safe-mode | --ignore-user-config)
-        die "$harness does not allow $arg"
-        ;;
-    esac
+    [[ $arg == -- ]] && return 0
+    [[ $arg == --* ]] || continue
+    name=${arg%%=*}
+    [[ $name == -- ]] && continue
+    if [[ --safe-mode == "$name"* || --ignore-user-config == "$name"* ]]; then
+      die "$harness does not allow $arg"
+    fi
   done
 }
 

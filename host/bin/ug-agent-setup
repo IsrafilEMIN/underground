@@ -178,14 +178,23 @@ ug_hermes_launcher() {
   cat <<EOF
 #!/bin/bash
 set -euo pipefail
+blocked=
 for arg in "\$@"; do
   case \$arg in
-    --safe-mode | --safe-mode=* | --ignore-user-config | --ignore-user-config=*)
-      printf 'hermes: %s is disabled by underground; the managed config and scope always apply\n' "\${arg%%=*}" >&2
-      exit 2
+    --) break ;;
+    --*)
+      name=\${arg%%=*}
+      if ((\${#name} > 2)); then
+        case --safe-mode in "\$name"*) blocked=\$arg ;; esac
+        case --ignore-user-config in "\$name"*) blocked=\$arg ;; esac
+      fi
       ;;
   esac
 done
+if [[ -n \$blocked ]]; then
+  printf 'hermes: %s is disabled by underground; the managed config and scope always apply\n' "\${blocked%%=*}" >&2
+  exit 2
+fi
 export HERMES_MANAGED_DIR="$root/code/hermes"
 export HERMES_SAFE_MODE=0
 export HERMES_IGNORE_USER_CONFIG=0
@@ -526,6 +535,11 @@ if ((hermes_stale)); then
   if [[ ! -d $hermes_venv || -L $hermes_venv || ! -d $hermes_venv/bin || -L $hermes_venv/bin ]]; then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "the hermes $hermes_pin environment is not a plain directory; hermes is not installed"
+  fi
+  if ! chmod -N "$hermes_venv" "$hermes_venv/bin" ||
+     ! chmod 755 "$hermes_venv" "$hermes_venv/bin"; then
+    rm -rf "$hermes_dir"
+    ug_die ug-agent-setup "cannot lock the hermes $hermes_pin environment; hermes is not installed"
   fi
   rm -f "$hermes_venv/bin/hermes"
   if ! ug_hermes_launcher "$hermes_venv/bin/python" "$root" >"$hermes_venv/bin/hermes" ||

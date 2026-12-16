@@ -756,7 +756,7 @@ t_12_29() {
 }
 
 t_12_25() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start hermes_cfg hermes_guard
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start hermes_cfg hermes_guard launcher flag rc out
   ug_mktemp_dir
   body=$(cat "$script") || fail 'cannot read ug-agent-setup'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$src/host/agent/agy-plugin/omp-guard.mjs" "$code.new/agy-plugins/underground/"' "$body" \
@@ -796,6 +796,22 @@ t_12_25() {
     'agent-start loads the guard from the root-owned code tree'
   assert_contains '--extension "$guard"' "$start" \
     'agent-start passes the guard extension to omp and pi'
+  body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
+  launcher=$UG_TMPDIR/hermes-launcher
+  (
+    root=$UG_TMPDIR/root
+    eval "$body"
+    ug_hermes_launcher /usr/bin/python3 "$root"
+  ) >"$launcher" || fail 'cannot render the hermes launcher'
+  chmod +x "$launcher" || fail 'cannot make the hermes launcher executable'
+  for flag in --safe --safe-mode --ignore-user-conf --ignore-user-config; do
+    rc=0
+    out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" "$flag" 2>&1) || rc=$?
+    assert_eq 2 "$rc" "the hermes launcher rejects $flag"
+    assert_eq "hermes: $flag is disabled by underground; the managed config and scope always apply" "$out" \
+      "the hermes launcher names the rejected $flag flag"
+  done
 }
 
 t_12_16() {

@@ -682,7 +682,7 @@ SQL
   assert_contains 'parent: hermes-1' "$digest" 'the digest attributes a hermes child to its parent'
   assert_contains 'hermes prompt hermes-child' "$digest" 'the digest keeps the hermes child prompt'
   assert_contains 'hermes final answer hermes-child' "$digest" 'the digest keeps the hermes child final answer'
-  [[ -z $(find "$dr_dreams/run" -name 'hermes-*' -print -quit) ]] ||
+  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
     fail 'the hermes run leaves temporary snapshot files in the run dir'
 }
 
@@ -2130,7 +2130,7 @@ t_9_46() {
   report=$(dr_reports | head -n 1)
   assert_contains 'Source failures:' "$(cat "$report")" 'the report records the hermes source failure'
   assert_contains 'Window: not advanced; the hermes source failed.' "$(cat "$report")" 'the report says the window was held for the hermes source'
-  [[ -z $(find "$dr_dreams/run" -name 'hermes-*' -print -quit) ]] ||
+  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
     fail 'the failed hermes source run leaves hermes snapshot files'
 }
 

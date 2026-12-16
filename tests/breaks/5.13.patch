@@ -1,7 +1,7 @@
 diff --git a/host/agent/agent-start b/host/agent/agent-start
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -159,7 +159,7 @@
+@@ -163,7 +163,7 @@
  start_harness() {
    if [[ $harness == hermes ]]; then
 -    if [[ -n $UG_NOTICES ]]; then

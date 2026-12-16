@@ -83,3 +83,4 @@ Preconditions:
 - `/bin/zsh -i` in a step has no terminal; it is only a proof that the zsh files resolve `omp`. The herdr-core daemon itself (`code/agent-herdr`, rendered but never run) is not in the stand-in.
 - Always wait for the background sync before a `look`, or the status file is missing or from the previous run. `ugv down` also waits up to 10 s for it.
 - `agent-start` exports `UG_NOTICES` for Claude, but the placed Claude settings come from agent-config and have no SessionStart hook that prints it, so Claude shows no startup notices until the owner adds one to agent-config.
+- `code/agent-env` resets `PATH` to `code/session-bin:code/bin:/usr/bin:/bin:/usr/sbin:/sbin`; `code/bin/stat` links to `agent-stubs/stat`, so `agent-check` still reads the guard files as `root:wheel` without false ownership warnings after a session start loads the agent environment.

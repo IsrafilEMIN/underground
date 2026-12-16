@@ -1,7 +1,7 @@
 diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
 --- a/host/bin/ug-agent-setup
 +++ b/host/bin/ug-agent-setup
-@@ -671,6 +671,6 @@
+@@ -684,6 +684,6 @@
  install -m 444 -o root -g wheel "$rendered_dir/config.yaml" "$code.new/hermes/config.yaml"
  install -m 444 -o root -g wheel "$rendered_dir/hermes.env" "$code.new/hermes/.env"
  install -m 555 -o root -g wheel "$rendered_dir/guard.py" "$code.new/hermes/guard.py"
