@@ -611,8 +611,11 @@ STUB
 
 t_8_24() {
   ac_setup
-  local code=$UG_TMPDIR/code self tmpdir table env_dir
+  local code=$UG_TMPDIR/code self tmpdir table env_dir pin oc_bin
   code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
+  pin=$(sed -n 's/^opencode=//p' "$UG_REPO_ROOT/VERSIONS") || pin=
+  [[ -n $pin ]] || fail 'VERSIONS has no opencode pin'
+  oc_bin=${code%/code}/opencode/$pin/opencode
   self=$(id -un)
   tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || fail 'cannot read the user temp dir'
   table=$UG_TMPDIR/ps-table
@@ -631,10 +634,10 @@ EOF
   chmod +x "$AC_STUBS/ps" || fail 'cannot write the ps stub'
   : >"$AC_REQ"
 
-  ps_line() { printf '100 %s %s/opencode/2.5.1/opencode serve --service\n' "$1" "${code%/code}" >"$table"; }
+  ps_line() { printf '100 %s %s serve --service\n' "$1" "$oc_bin" >"$table"; }
   ps_env() {
-    printf '%s/opencode/2.5.1/opencode serve --service PATH=%s HOME=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=%s%s\n' \
-      "${code%/code}" "$1" "$2" "$3" "$4" "${5:-}" >"$env_dir/100"
+    printf '%s serve --service PATH=%s HOME=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=%s%s\n' \
+      "$oc_bin" "$1" "$2" "$3" "$4" "${5:-}" >"$env_dir/100"
   }
 
   sed "s|^agent_home=.*|agent_home=$AC_HOME|" "$code/facts" >"$code/facts.new" && mv "$code/facts.new" "$code/facts" ||
@@ -671,8 +674,8 @@ EOF
   [[ $ac_out != *somecaller* && $ac_out != *987654321* ]] ||
     fail 'the warning must not print the caller variable values'
 
-  printf '%s/opencode/2.5.1/opencode serve --service PATH=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1\n' \
-    "${code%/code}" "$AC_HOME/.local/bin:/usr/bin:/bin" "$tmpdir" >"$env_dir/100"
+  printf '%s serve --service PATH=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1\n' \
+    "$oc_bin" "$AC_HOME/.local/bin:/usr/bin:/bin" "$tmpdir" >"$env_dir/100"
   ac_run "$AC_REQ"
   assert_eq "the OpenCode service (pid 100) did not get the agent environment (HOME is unset, PATH cannot find claude); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
     "$ac_out" 'agent-check reports a missing HOME and still checks PATH'

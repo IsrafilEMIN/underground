@@ -375,5 +375,5 @@ check_agent
 
 ug_step "herdr-core clients"
 setup_herdr_core
-to_do_once "$data/shown" opencode-pair "OpenCode: the service check above is the server status; if the app is not paired, run 'opencode service status' in a herdr-core terminal, then 'opencode pair --url <that URL>'"
+to_do_once "$data/shown" opencode-pair-devices "OpenCode: in a herdr-core terminal as $(ug_fact agent_user) (not your owner login), run 'opencode service status', then 'opencode pair --url <reachable server URL>' separately for Rune desktop and iOS, one pair per device (never a loopback URL on the phone); --url does not expose the server; existing browser cookie sessions must re-pair."
 finish

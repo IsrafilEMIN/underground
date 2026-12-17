@@ -363,12 +363,12 @@ t_12_8() {
 }
 
 t_12_9() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup ensure_line retire_line api_line retire_body
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup ensure_line retire_line wait_line retire_body
   ensure_line=$(grep -n 'agent-dream-automation" ensure' "$script" | head -1 | cut -d: -f1)
   retire_line=$(grep -n 'retire_dream_daemon)' "$script" | head -1 | cut -d: -f1)
-  api_line=$(grep -n 'api get /api/info' "$script" | head -1 | cut -d: -f1)
-  [[ -n $ensure_line && -n $retire_line && -n $api_line ]] || fail 'the dream switch calls are missing from ug-agent-setup'
-  ((api_line < ensure_line)) || fail 'setup must wait for a real opencode api answer before ensure'
+  wait_line=$(grep -n 'ug_wait 60 opencode_api_answers' "$script" | head -1 | cut -d: -f1)
+  [[ -n $ensure_line && -n $retire_line && -n $wait_line ]] || fail 'the dream switch calls are missing from ug-agent-setup'
+  ((wait_line < ensure_line)) || fail 'setup must wait for a real opencode api answer before ensure'
   ((ensure_line < retire_line)) || fail 'setup must verify the automation before it retires the launchd job'
   retire_body=$(sed -n '/^retire_daemons()/,/^}/p' "$script")
   assert_contains 'keep=$(ug_services daemon | cut' "$retire_body" 'retire_daemons keeps the dream job until the dream step'
@@ -727,13 +727,22 @@ t_12_25() {
 }
 
 t_12_16() {
-  local script body printf_line record_line
+  local script body printf_line record_line todo
   script=$UG_REPO_ROOT/host/bin/ug-setup
   body=$(cat "$script") || fail 'cannot read ug-setup'
   assert_contains 'to_do_once "$data/shown" "herdr-machine $host"' "$body" \
     'the herdr to-do key names the host it names in the text'
-  assert_contains 'to_do_once "$data/shown" opencode-pair' "$body" \
-    'the opencode to-do is shown once'
+  todo=$(grep '^to_do_once .*opencode-pair' "$script") || fail 'ug-setup has no opencode pairing reminder'
+  assert_contains 'to_do_once "$data/shown" opencode-pair-devices ' "$todo" \
+    'the opencode pairing reminder uses a new key'
+  assert_contains "in a herdr-core terminal as \$(ug_fact agent_user) (not your owner login), run 'opencode service status'" "$todo" \
+    'the reminder runs service status in a herdr-core terminal as the agent'
+  assert_contains "'opencode pair --url <reachable server URL>' separately for Rune desktop and iOS, one pair per device" "$todo" \
+    'the reminder pairs Rune desktop and iOS separately with a reachable URL'
+  assert_contains 'never a loopback URL on the phone' "$todo" 'the reminder warns against phone loopback'
+  assert_contains '--url does not expose the server' "$todo" 'the reminder says --url does not expose the server'
+  assert_contains 'existing browser cookie sessions must re-pair' "$todo" \
+    'the reminder says existing browser cookie sessions must re-pair'
   body=$(sed -n '/^finish()/,/^}/p' "$script") || fail 'cannot read finish'
   printf_line=$(grep -n "printf '  %d" <<<"$body" | head -1 | cut -d: -f1)
   record_line=$(grep -n 'ug_record_shown' <<<"$body" | head -1 | cut -d: -f1)
@@ -803,7 +812,7 @@ service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1' "$(cat "$calls")" \
 }
 
 t_12_26() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body calls
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body calls version_body report_body info out
   ug_mktemp_dir
   body=$(sed -n '/^opencode_service_url()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define opencode_service_url'
@@ -815,6 +824,10 @@ printf 'opencode %s\n' "\$*" >>'$calls'
 case "\$1 \$2" in
   'service status')
     if [[ -f '$UG_TMPDIR/up' ]]; then printf 'http://127.0.0.1:49375\n'; else printf 'stopped\n'; fi
+    ;;
+  'api get')
+    [[ \$3 == /api/info ]] || exit 2
+    cat '$UG_TMPDIR/info' 2>/dev/null || exit 1
     ;;
 esac
 EOF
@@ -847,6 +860,53 @@ opencode service status' "$(cat "$calls")" \
   assert_eq 'opencode service status' "$(cat "$calls")" 'setup leaves a running service alone'
   [[ $(grep -c 'service start' "$script") == 0 ]] ||
     fail 'ug-agent-setup must not start the service with the caller environment'
+
+  version_body=$(sed -n '/^opencode_server_version()/,/^}/p' "$script")
+  [[ -n $version_body ]] || fail 'ug-agent-setup must define opencode_server_version'
+  report_body=$(sed -n '/^if \[\[ \$opencode_url == http:\/\/\* \]\]; then$/,/^fi$/p' "$script")
+  [[ -n $report_body ]] || fail 'ug-agent-setup must report the opencode service version'
+  run_report() {
+    (
+      ug_as() { shift; "$@"; }
+      ug_say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
+      agent_user=agent
+      code=$UG_TMPDIR/code
+      root=$UG_TMPDIR/root
+      opencode_pin=1.1.0
+      opencode_url=$1
+      eval "$version_body"
+      eval "$report_body"
+    )
+  }
+
+  printf '{"version":"1.1.0","extra":true}\n' >"$UG_TMPDIR/info" ||
+    fail 'cannot write the raw /api/info JSON fixture'
+  : >"$calls"
+  out=$(run_report http://127.0.0.1:49375)
+  assert_eq 'opencode api get /api/info' "$(cat "$calls")" \
+    'setup verifies the server version through opencode api get /api/info'
+  [[ $out == 'ok|opencode|'* ]] || fail "a matching server version must be healthy: $out"
+  assert_contains 'opencode 1.1.0' "$out" 'healthy setup names the matching server version'
+
+  printf '{"version":"1.0.0"}\n' >"$UG_TMPDIR/info" ||
+    fail 'cannot write the stale /api/info JSON fixture'
+  out=$(run_report http://127.0.0.1:49375)
+  [[ $out == 'warn|opencode|'* ]] || fail "a stale server version must warn: $out"
+  assert_contains '1.0.0' "$out" 'the mismatch warning names the running server version'
+  assert_contains 'not 1.1.0' "$out" 'the mismatch warning names the wanted version'
+  assert_contains "sudo -u agent -H /usr/bin/env -i $UG_TMPDIR/code/agent-opencode --restart" "$out" \
+    'the mismatch warning gives the clean restart remedy'
+
+  for info in '' 'not json' '{}' '{"version":""}' '{"version":null}' '{"version":251}'; do
+    printf '%s\n' "$info" >"$UG_TMPDIR/info" || fail 'cannot write an unreadable /api/info fixture'
+    out=$(run_report http://127.0.0.1:49375)
+    [[ $out == 'warn|opencode|'* ]] || fail "an unreadable server version must warn: [$info] $out"
+    assert_contains 'unreadable' "$out" "an unreadable server version must warn as unreadable: [$info]"
+  done
+
+  out=$(run_report stopped)
+  assert_contains 'warn|opencode|' "$out" 'a stopped service is still warned about'
+  assert_contains 'agent-opencode --once' "$out" 'the stopped warning keeps its start remedy'
 }
 
 t_12_30() {
