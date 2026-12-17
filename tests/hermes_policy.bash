@@ -298,7 +298,9 @@ t_21_2() {
   mkdir -p "$HP_HERMES/plugins/model-providers/other" || fail 'cannot make the model-provider override fixture'
   hp_run check
   assert_eq 1 "$HP_RC" 'check_policy rejects any user model-provider under plugins/model-providers'
-  assert_contains 'model-provider override' "$HP_ERR" 'the model-provider error names the override'
+  assert_contains 'model-provider plugin' "$HP_ERR" 'the model-provider error names the override'
+  assert_contains 'model-providers/other' "$HP_ERR" 'the model-provider error names the offending plugin'
+  [[ $HP_ERR != *claude-subscription-directsdk* ]] || fail 'the model-provider error always names Nous'
   rm -rf "$HP_HERMES/plugins"
 
   mkdir -p "$HP_HERMES/plugins/custom" || fail 'cannot make the flat model-provider fixture'
@@ -306,7 +308,34 @@ t_21_2() {
     fail 'cannot write the flat model-provider manifest'
   hp_run check
   assert_eq 1 "$HP_RC" 'check_policy rejects a flat kind:model-provider manifest'
-  assert_contains 'model-provider override' "$HP_ERR" 'the flat manifest error names the override'
+  assert_contains 'model-provider plugin' "$HP_ERR" 'the flat manifest error names the override'
+  assert_contains 'plugins/custom' "$HP_ERR" 'the flat manifest error names the offending plugin'
+  [[ $HP_ERR != *claude-subscription-directsdk* ]] || fail 'the flat manifest error always names Nous'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/ymloverride" || fail 'cannot make the flat yml model-provider fixture'
+  printf 'kind: model-provider\n' >"$HP_HERMES/plugins/ymloverride/plugin.yml" ||
+    fail 'cannot write the flat plugin.yml manifest'
+  hp_run check
+  assert_eq 1 "$HP_RC" 'check_policy rejects a flat kind:model-provider plugin.yml manifest'
+  assert_contains 'plugins/ymloverride' "$HP_ERR" 'the plugin.yml manifest error names the offending plugin'
+  [[ $HP_ERR != *claude-subscription-directsdk* ]] || fail 'the plugin.yml manifest error always names Nous'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/model-providers/_ignored" "$HP_HERMES/plugins/model-providers/.hidden" "$HP_HERMES/plugins/_flatignored" "$HP_HERMES/plugins/.flathidden" ||
+    fail 'cannot make the ignored plugin fixtures'
+  printf 'kind: model-provider\n' >"$HP_HERMES/plugins/model-providers/_ignored/plugin.yaml" ||
+    fail 'cannot write the ignored model-provider manifest'
+  printf 'kind: model-provider\n' >"$HP_HERMES/plugins/model-providers/.hidden/plugin.yaml" ||
+    fail 'cannot write the hidden model-provider manifest'
+  printf 'kind: model-provider\n' >"$HP_HERMES/plugins/_flatignored/plugin.yaml" ||
+    fail 'cannot write the ignored flat manifest'
+  printf 'kind: model-provider\n' >"$HP_HERMES/plugins/.flathidden/plugin.yaml" ||
+    fail 'cannot write the hidden flat manifest'
+  printf '' >"$HP_HERMES/plugins/model-providers/README" || fail 'cannot write the non-directory model-provider entry'
+  printf '' >"$HP_HERMES/plugins/not-a-dir" || fail 'cannot write the non-directory plugin entry'
+  hp_run check
+  assert_eq 0 "$HP_RC" 'check_policy ignores hidden, underscore, and non-directory plugin entries'
   rm -rf "$HP_HERMES/plugins"
 
   mkdir -p "$HP_HERMES/plugins/demo" || fail 'cannot make the unrelated plugin fixture'

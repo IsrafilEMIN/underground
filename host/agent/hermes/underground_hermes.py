@@ -187,6 +187,31 @@ def _check_oauth_file(path, problems):
     problems.append(f"Hermes OAuth credential file {path} exists; remove it")
 
 
+def _manifest_kind(plugin_dir):
+    for filename in ("plugin.yaml", "plugin.yml"):
+        manifest = plugin_dir / filename
+        if not manifest.is_file():
+            continue
+        try:
+            data = _load_config(manifest)
+            value = data.get("kind") if isinstance(data, dict) else None
+            return _norm_name(value) if value is not None else ""
+        except RuntimeError:
+            try:
+                text = manifest.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return ""
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#") or ":" not in stripped:
+                    continue
+                key, _, value = stripped.partition(":")
+                if key.strip() == "kind":
+                    return _norm_name(value.strip().strip("\"'"))
+            return ""
+    return ""
+
+
 def _check_plugins(home, problems):
     plugins = home / "plugins"
     try:
@@ -195,10 +220,6 @@ def _check_plugins(home, problems):
         return
     except OSError:
         raise RuntimeError(f"Hermes plugins directory {plugins} cannot be read") from None
-    override = (
-        f"Hermes has a user model-provider override installed in {plugins}; "
-        "remove the Nous claude-subscription-directsdk plugin and keep only bundled claude-agent"
-    )
     for entry in entries:
         if entry.name == "model-providers":
             try:
@@ -207,16 +228,14 @@ def _check_plugins(home, problems):
                 continue
             except OSError:
                 raise RuntimeError(f"Hermes model-providers directory {entry} cannot be read") from None
-            if children:
-                problems.append(override)
+            for child in sorted(children):
+                if child.is_dir() and not child.name.startswith(("_", ".")):
+                    problems.append(f"Hermes has a user model-provider plugin installed at {child}; remove it and keep only the bundled claude-agent provider")
             continue
-        if "claude-subscription-directsdk" in entry.name.lower():
-            problems.append(override)
+        if not entry.is_dir() or entry.name.startswith(("_", ".")):
             continue
-        if entry.is_dir():
-            manifest = entry / "plugin.yaml"
-            if _config_exists(manifest) and _norm_name(_load_config(manifest).get("kind")) == "model_provider":
-                problems.append(override)
+        if _manifest_kind(entry) == "model_provider":
+            problems.append(f"Hermes has a user model-provider plugin installed at {entry}; remove it and keep only the bundled claude-agent provider")
 
 
 def _walk(value, parts=()):
