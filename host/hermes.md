@@ -1,40 +1,68 @@
 # Hermes Mobile Gateway
 
-The Hermes Mobile Gateway is the Hermes gateway mobile API served by the `com.underground.agent-hermes` LaunchDaemon through `code/agent-hermes`. It serves HTTP on the machine's tailnet IPv4 address at port 9120, signs in with the gateway username and password, and is reachable only from loopback and the tailnet. It serves the mobile API only; no browser HTML bundle is built or served.
+The Hermes Mobile Gateway is the Hermes gateway mobile API served by the `com.underground.agent-hermes` LaunchDaemon through `code/agent-hermes` on the machine's tailnet IPv4 address at port 9120. It signs in with the gateway username and password, is reachable only from loopback and the tailnet, and serves the mobile API only with no browser HTML bundle. Hermes runs on pinned Hermes Agent 1.0.5 with the root-owned `claude-agent` model provider.
 
 ## Setup
 
 1. Turn on Tailscale so the machine has a tailnet IPv4 address on a `utun` interface in `100.64.0.0/10`. `agent-hermes` starts the gateway only when it can read that address; without one it logs `no Tailscale IPv4 address on a utun interface; waiting`.
-2. Run `host/bin/ug-setup` as the owner, or `host/bin/ug-agent-setup` to repair an existing install. Setup installs the pinned Hermes Agent with the pinned uv and Python and `uv sync --frozen --extra anthropic --extra web --extra mcp --extra acp` (replacing `--extra all`; `cron` and `pty` are core dependencies in Hermes 1.0.5), the root-owned managed config and guard, the `agent-hermes` supervisor and the `com.underground.agent-hermes` launchd job, and loads `code/pf.conf` with port 9120 open only on loopback and the tailnet IPv4 and IPv6 ranges. This changes no SSH or network access.
-
-   The managed `code/hermes/config.yaml` sets `security.allow_lazy_installs: false`, so Hermes does not install missing packages at runtime. `code/bin/hermes --ug-check-extras` checks `anthropic`, `fastapi`, `uvicorn`, `starlette`, `python_multipart`, `mcp`, `httpx2`, `acp`, `ptyprocess` and `croniter` with `importlib.util.find_spec`, prints the names of missing modules to stdout and exits nonzero, or prints nothing and exits 0 when all are present; `agent-check` warns once when it finds missing ones (for example `the installed hermes is missing modules: anthropic; run host/bin/ug-agent-setup as the owner`). To recover, rerun `host/bin/ug-agent-setup` as the owner to reinstall the pinned Hermes; do not enable lazy installs.
-3. Keep the Hermes config in agent-config at `harnesses/hermes/config.yaml`. `ug-sync` follows the `.omp/agent` source, validates the template as a YAML mapping without `dashboard.basic_auth`, and places it at `~/.hermes/config.yaml` with no variable expansion or model transforms; the template bytes are copied when no local auth exists, while if `~/.hermes/config.yaml` has a local `dashboard.basic_auth` block, sync merges that block and writes the merged document with YAML serialization as mode 0600 (not byte-preserved). Put `model.default` and the Hermes settings there, not `dashboard.basic_auth`. Run `hermes auth` as `ugagent` for model credentials; `~/.hermes/.env` and `~/.hermes/auth.json` stay local and are not synced.
+2. Run `host/bin/ug-setup` as the owner, or `host/bin/ug-agent-setup` to repair an existing install. Setup installs root-owned managed `code/hermes/config.yaml` (literal `auth.adopt_external_logins: false`, `security.allow_lazy_installs: false`, `hooks_auto_accept: true` guard hooks, webapp block) before its final policy check, plus pinned Hermes Agent 1.0.5 with pinned uv/Python and `--extra anthropic --extra web --extra mcp --extra acp`, root-owned `code/claude_model.py` and `code/hermes/underground_hermes.py`, the bundled `claude-agent` provider in pinned `plugins/model-providers/claude-agent`, the `agent-hermes` supervisor/launchd job, and `code/pf.conf` (9120 on loopback and tailnet only). Setup ends by running `code/bin/hermes --ug-check-policy` as `ugagent` with its real `HOME`, `HERMES_HOME` and `HERMES_MANAGED_DIR`; violations print and stop setup with `ug-agent-setup: hermes policy check failed` until fixed and rerun. `code/bin/hermes --ug-check-extras` prints missing pinned-module names and exits nonzero, or is silent; do not enable lazy installs.
+3. Keep other Hermes settings in agent-config `harnesses/hermes/config.yaml`; the shared `models.yml` has `default: claude-agent/opus#medium`. `ug-sync` validates the template as a mapping without `dashboard.basic_auth` and renders that default as `model.provider: claude-agent`, `model.default: opus` and `agent.reasoning_effort: medium` (only `claude-agent/<model>` defaults with optional `#effort`, `off` maps to `none`; bad defaults fail sync; without a default the template is copied). Local `dashboard.basic_auth` merges into YAML mode 0600. Keep credentials, base URLs, relay settings and the Nous `claude-subscription-directsdk` plugin out; `.env` and `auth.json` stay local.
 4. Set or change the gateway password as `ugagent` in a herdr-core terminal:
 
    ```sh
    hermes webapp password
    ```
 
-   To pass it without the hidden prompt, use `hermes webapp password --password-stdin < file`. The command writes `dashboard.basic_auth` in `~/.hermes/config.yaml` with the username (default `admin`), an scrypt `password_hash`, an empty plaintext `password` and a signing `secret`; it never stores the plaintext password. A later `ug-sync` keeps that block.
-5. Confirm the password is set and read the address:
+   `hermes webapp password --password-stdin < file` skips the hidden prompt. It writes `dashboard.basic_auth` with username (default `admin`), scrypt `password_hash`, empty `password` and signing `secret`; plaintext is never stored and `ug-sync` keeps the block. On `Hermes policy check failed`, clean credentials under Migration first; `hermes auth list anthropic` and `hermes auth remove anthropic` run while the policy fails.
+5. Confirm password, address and health:
 
    ```sh
    sudo -u ugagent -H /Library/Underground/code/agent-hermes --password-set
    sudo -u ugagent -H /Library/Underground/code/agent-hermes --address
+   sudo -u ugagent -H /Library/Underground/code/agent-hermes --healthy
    ```
 
-   `--password-set` exits 0 when `dashboard.basic_auth` has a non-empty `username` and `password_hash` and `plugins.disabled` does not list the basic provider; a missing hash, only a plaintext `password` or a disabled basic provider exits 1, and it prints nothing either way. `--address` prints the tailnet IPv4 address, or exits 1 with `agent-hermes: no Tailscale IPv4 address on a utun interface`.
-6. After setting the first password, the supervisor starts the gateway on its next check (within 30 seconds); no kickstart is needed. To apply a changed password, restart the job:
+   `--password-set` exits 0 silently with non-empty `dashboard.basic_auth` `username` and `password_hash` and basic provider enabled, otherwise 1. `--address` prints the tailnet IPv4 address or exits 1 with `agent-hermes: no Tailscale IPv4 address on a utun interface`. `--healthy` silently exits 0 when `http://<address>:9120/api/health` answers, else 1.
+6. First password starts the gateway on the next 30-second check. Restart it to apply a changed password or recover a stopped or hung gateway:
 
    ```sh
    sudo launchctl kickstart -k system/com.underground.agent-hermes
    ```
 
-   `agent-check` reports the service missing or stopped, a missing password, a gateway process outside the agent environment or the wrong Hermes binary, or a missing listener on the tailnet address; `sudo launchctl print system/com.underground.agent-hermes` shows the job. The log is `/Library/Underground/logs/agent-hermes.log`.
+   The supervisor restarts a gateway hung 120 seconds after start when health fails (logging `gateway is not answering http://<address>:9120/api/health; restarting`) and on tailnet address change; exit 78 logs `gateway exited with status 78` and `gateway exited with a fatal configuration error; stopping` and stops cleanly. Launchd uses `KeepAlive` `SuccessfulExit: false` and `ThrottleInterval` 10; the supervisor trims `/Library/Underground/logs/agent-hermes.log` to its last 256 KiB whenever it exceeds 1 MiB. `sudo launchctl print system/com.underground.agent-hermes` shows the job.
+
+## Model provider and policy
+
+Hermes uses only the root-owned Underground `claude-agent` provider, installed root-owned (`root:wheel`, mode 0444) as a bundled model-provider plugin. It needs no `hermes auth` credential, drives pinned unmodified `code/bin/claude` (Claude Code 2.1.332) through root-owned `code/claude_model.py` using the existing `~/.claude` login, defaults to `opus` with effort `medium` (matching `claude-agent/opus#medium`), disables model listing and streaming, and uses `opus` for auxiliary and fallback calls.
+
+`code/claude_model.py` runs `code/bin/claude` non-interactively in one-turn print mode with clean stream-json input/output, `--tools ""`, `--strict-mcp-config`, `--no-session-persistence` (no persistence), `--permission-mode dontAsk`, temporary system prompt and empty settings, and `--effort` when set. A clean environment allowlist drops `ANTHROPIC_*`, `CLAUDE_CODE_OAUTH_TOKEN`, base URLs, relay tokens and proxies; flags disable retries, nonessential traffic, auto-update and implicit reads (auto memory, `CLAUDE.md`, file mentions). With tools, only an inert MCP server `ug` is registered under strict config: it lists the Hermes tool manifest and returns `isError: true` with `Denied: tools are inert; the caller runs them.` for every `tools/call`; Hermes executes returned calls under the guard and approval policy. With no tools MCP is empty. There is no HTTP relay, no Nous `claude-subscription-directsdk` plugin and never `ANTHROPIC_BASE_URL`.
+
+`code/bin/hermes --ug-check-policy` runs `underground_hermes.check_policy()` in pinned Hermes Python: silent exit 0 on pass, or nonzero with `Hermes policy check failed:` and each violation on stderr. It rejects Anthropic/Claude Code OAuth credentials in `~/.hermes/auth.json` pools or `providers` blocks, OAuth or Anthropic token environment/`.env` entries, base URL or relay overrides, config OAuth tokens, Nous or relay plugin references, a provider other than `claude-agent`, and a missing literal `auth.adopt_external_logins: false` in managed config. The launcher checks before Hermes main and refuses normal commands while violations remain; cleanup mode allows only `hermes auth list anthropic` and `hermes auth remove anthropic <row>` (`--version` and `-V` skip the check). `agent-check` relays policy errors; without the launcher it prints `the hermes policy check is unavailable (<code>/bin/hermes is missing); run host/bin/ug-agent-setup as the owner` and, via jq, `~/.hermes/auth.json has Anthropic credential entries; inspect them manually`.
+
+## Migration and credential cleanup
+
+Update Underground first, agent-config second:
+
+1. Update the repo and run `host/bin/ug-setup` as the owner, or `host/bin/ug-agent-setup` to repair. Setup installs managed config with literal `auth.adopt_external_logins: false` first; its final policy check lists remaining violations. Fix and rerun setup if it stopped with `hermes policy check failed`.
+2. Clean credentials as `ugagent` in a herdr-core terminal:
+
+   ```sh
+   hermes auth list anthropic
+   ```
+
+   Because managed config sets `auth.adopt_external_logins: false`, `hermes auth list anthropic` prunes the auto-adopted `claude_code` row automatically. Only if a row is still listed, remove it with its current number:
+
+   ```sh
+   hermes auth remove anthropic <row>
+   ```
+
+   Use the current `#` shown by that `hermes auth list anthropic` run; rerun the list after each removal and never reuse an old number. Remove any `.env` token lines, base URL/relay overrides, plugin references or `providers` block entries the policy names. Do not delete `~/.claude` or its Claude Code login; `claude-agent` needs it.
+3. Update agent-config second: keep shared `models.yml` default `claude-agent/opus#medium` and remove old `model.provider: anthropic`, `model.base_url`, relay or Nous plugin entries from `harnesses/hermes/config.yaml`; keep local `dashboard.basic_auth`. Run `ug-sync` so `~/.hermes/config.yaml` gets `model.provider: claude-agent`, `model.default: opus` and `agent.reasoning_effort: medium`.
+4. Run `code/bin/hermes --ug-check-policy` as `ugagent`; it exits 0 silently. Rerun `host/bin/ug-agent-setup` as the owner if setup stopped for policy; otherwise restart the gateway with `sudo launchctl kickstart -k system/com.underground.agent-hermes`.
 
 ## Use
 
-- **Address:** in the Hermes mobile app (or another client speaking the Hermes Mobile Gateway API), enter `http://<address>:9120` as the server address on a device connected to the same tailnet, where `<address>` is the value printed by `code/agent-hermes --address` (for example `http://100.101.102.103:9120`). The gateway serves the mobile API only, with no browser HTML bundle. The supervisor runs `hermes gateway run --listen <address>:9120 --external-supervisor` with `HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1`; the managed `code/hermes/config.yaml` sets the literal `webapp.host: 127.0.0.1`, `webapp.port: 9120`, `webapp.enabled: true` and an empty `webapp.public_url`, while the listen address binds the tailnet endpoint.
-- **Password:** sign in with the password set by `hermes webapp password` (username `admin` unless `--username` was given). The password is checked locally by Hermes against `dashboard.basic_auth`; sign-ins are signed with its `secret` and end when the password changes or the gateway restarts with a new credential.
-- **Tailnet only:** `code/pf.conf` passes TCP port 9120 only on `lo0` and from/to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, then blocks all other inbound port 9120 traffic. Devices outside the tailnet cannot reach the gateway. If the tailnet address changes, the supervisor stops the old gateway and restarts it on the new address; read the new address with `--address`.
-- **Troubleshooting:** check `/Library/Underground/logs/agent-hermes.log` for `no Tailscale IPv4 address on a utun interface; waiting` or `webapp password is not set; run hermes webapp password as the agent user`. If the mobile API does not answer, check `--password-set`, `--address`, the launchd job and the `agent-check` warning; restart with `sudo launchctl kickstart -k system/com.underground.agent-hermes`.
+- **Address:** enter `http://<address>:9120` in the Hermes mobile app or another Hermes Mobile Gateway client on the same tailnet; `<address>` is printed by `code/agent-hermes --address`. The supervisor runs `hermes gateway run --listen <address>:9120 --external-supervisor` with `HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1`.
+- **Password:** sign in with the password from `hermes webapp password` (username `admin` unless `--username` was given); sign-ins end when the password changes or the gateway restarts with a new credential.
+- **Tailnet only:** `code/pf.conf` passes TCP port 9120 only on `lo0` and from/to `100.64.0.0/10` and `fd7a:115c:a1e0::/48`, then blocks other inbound port 9120 traffic.
+- **Health and troubleshooting:** `code/agent-hermes --healthy` is silent and exits 0 when the health URL answers, else 1. `agent-check` reports service, password, process, listener, health, policy or missing-launcher credential problems. Read `/Library/Underground/logs/agent-hermes.log` for waiting, missing-password, status 78 or health-restart lines; the log keeps its last 256 KiB past 1 MiB. Restart with `sudo launchctl kickstart -k system/com.underground.agent-hermes`, inspect with `sudo launchctl print system/com.underground.agent-hermes`, and fix policy violations as printed.
