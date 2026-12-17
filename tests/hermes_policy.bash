@@ -131,6 +131,11 @@ t_21_1() {
   assert_eq 1 "$HP_RC" 'check_policy rejects a managed config missing auth.adopt_external_logins false'
   assert_contains 'auth.adopt_external_logins: false' "$HP_ERR" 'missing managed setting names the required setting'
 
+  hp_write_managed_config $'auth:\n  adopt_external_logins: false'
+  hp_run check
+  assert_eq 1 "$HP_RC" 'check_policy rejects a managed config missing model.provider claude-agent'
+  assert_contains 'model.provider: claude-agent' "$HP_ERR" 'missing managed provider pin names claude-agent'
+
   hp_write_managed_config $'model:\n  provider: claude-agent\nauth:\n  adopt_external_logins: false'
   hp_write_user_config $'model:\n  provider: claude-agent\nauth:\n  adopt_external_logins: true'
   hp_run check
@@ -288,6 +293,27 @@ t_21_2() {
   assert_eq 1 "$HP_RC" 'check_policy rejects an installed Nous plugin'
   assert_contains 'installed' "$HP_ERR" 'the installed plugin error names the installation'
   assert_contains 'claude-subscription-directsdk' "$HP_ERR" 'the installed plugin error names the plugin'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/model-providers/other" || fail 'cannot make the model-provider override fixture'
+  hp_run check
+  assert_eq 1 "$HP_RC" 'check_policy rejects any user model-provider under plugins/model-providers'
+  assert_contains 'model-provider override' "$HP_ERR" 'the model-provider error names the override'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/custom" || fail 'cannot make the flat model-provider fixture'
+  printf 'name: custom\nkind: model-provider\n' >"$HP_HERMES/plugins/custom/plugin.yaml" ||
+    fail 'cannot write the flat model-provider manifest'
+  hp_run check
+  assert_eq 1 "$HP_RC" 'check_policy rejects a flat kind:model-provider manifest'
+  assert_contains 'model-provider override' "$HP_ERR" 'the flat manifest error names the override'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/demo" || fail 'cannot make the unrelated plugin fixture'
+  printf 'name: demo\nkind: standalone\n' >"$HP_HERMES/plugins/demo/plugin.yaml" ||
+    fail 'cannot write the unrelated plugin manifest'
+  hp_run check
+  assert_eq 0 "$HP_RC" 'check_policy accepts a normal unrelated installed plugin'
   rm -rf "$HP_HERMES/plugins"
 }
 
@@ -458,6 +484,42 @@ t_21_4() {
   assert_eq 1 "$HP_RC" 'configure enforces policy on normal runs'
   assert_contains 'hermes auth list anthropic' "$HP_ERR" 'normal configure reports the safe listing command'
   [[ $HP_ERR != *'hermes auth remove anthropic 1'* ]] || fail 'normal configure recommended removal by raw index'
+
+  rm -f "$HP_MANAGED/config.yaml"
+  hp_run configure auth list anthropic
+  assert_eq 1 "$HP_RC" 'cleanup still enforces the managed config existence requirement'
+  assert_contains 'managed config' "$HP_ERR" 'cleanup names the missing managed config'
+  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$HP_MANAGED/config.yaml" ROOT=/Library/Underground ||
+    fail 'cannot restore the managed hermes config'
+
+  hp_write_managed_config $'model:\n  provider: anthropic\nauth:\n  adopt_external_logins: false'
+  hp_run configure auth list anthropic
+  assert_eq 1 "$HP_RC" 'cleanup still enforces the managed provider pin'
+  assert_contains 'model.provider: claude-agent' "$HP_ERR" 'cleanup names the managed provider pin'
+  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$HP_MANAGED/config.yaml" ROOT=/Library/Underground ||
+    fail 'cannot restore the managed hermes config'
+
+  hp_write_managed_config $'model:\n  provider: claude-agent'
+  hp_run configure auth list anthropic
+  assert_eq 1 "$HP_RC" 'cleanup still enforces managed auth.adopt_external_logins false'
+  assert_contains 'auth.adopt_external_logins: false' "$HP_ERR" 'cleanup names the managed discovery pin'
+  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$HP_MANAGED/config.yaml" ROOT=/Library/Underground ||
+    fail 'cannot restore the managed hermes config'
+
+  HP_ENV='ANTHROPIC_TOKEN=cleanup-env-secret' hp_run configure auth list anthropic
+  assert_eq 1 "$HP_RC" 'cleanup still enforces environment policy'
+  assert_contains 'ANTHROPIC_TOKEN' "$HP_ERR" 'cleanup names the environment token violation'
+  [[ $HP_ERR != *cleanup-env-secret* ]] || fail 'cleanup leaked the environment token value'
+
+  hp_write_user_config $'model:\n  provider: anthropic'
+  hp_run configure auth list anthropic
+  assert_eq 0 "$HP_RC" 'cleanup allows an old user provider during migration'
+  hp_run configure auth remove anthropic 1
+  assert_eq 0 "$HP_RC" 'cleanup allows credential removal with an old user provider during migration'
+  hp_run configure chat
+  assert_eq 1 "$HP_RC" 'normal configure still rejects the old user provider'
+  assert_contains 'claude-agent' "$HP_ERR" 'normal configure names claude-agent for the old user provider'
+  rm -f "$HP_HERMES/config.yaml"
 
   hp_run configure auth list
   assert_eq 0 "$HP_RC" 'configure allows exact hermes auth list for cleanup'

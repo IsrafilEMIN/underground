@@ -1,6 +1,6 @@
 --- a/host/agent/hermes/underground_hermes.py
 +++ b/host/agent/hermes/underground_hermes.py
-@@ -259,3 +259,4 @@
+@@ -278,3 +278,4 @@
  def _scan_env(entries, source, problems):
 +    return
      for name, raw in entries.items():

@@ -189,15 +189,34 @@ def _check_oauth_file(path, problems):
 
 def _check_plugins(home, problems):
     plugins = home / "plugins"
-    for folder in (plugins, plugins / "model-providers"):
-        try:
-            entries = list(folder.iterdir())
-        except FileNotFoundError:
+    try:
+        entries = list(plugins.iterdir())
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise RuntimeError(f"Hermes plugins directory {plugins} cannot be read") from None
+    override = (
+        f"Hermes has a user model-provider override installed in {plugins}; "
+        "remove the Nous claude-subscription-directsdk plugin and keep only bundled claude-agent"
+    )
+    for entry in entries:
+        if entry.name == "model-providers":
+            try:
+                children = list(entry.iterdir())
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise RuntimeError(f"Hermes model-providers directory {entry} cannot be read") from None
+            if children:
+                problems.append(override)
             continue
-        except OSError:
-            raise RuntimeError(f"Hermes plugins directory {folder} cannot be read") from None
-        if any("claude-subscription-directsdk" in entry.name.lower() for entry in entries):
-            problems.append(f"Hermes has the forbidden Nous claude-subscription-directsdk plugin installed in {folder}; remove it")
+        if "claude-subscription-directsdk" in entry.name.lower():
+            problems.append(override)
+            continue
+        if entry.is_dir():
+            manifest = entry / "plugin.yaml"
+            if _config_exists(manifest) and _norm_name(_load_config(manifest).get("kind")) == "model_provider":
+                problems.append(override)
 
 
 def _walk(value, parts=()):
@@ -210,17 +229,17 @@ def _walk(value, parts=()):
             yield from _walk(child, parts + (index,))
 
 
-def _scan_config(path, data, problems):
+def _scan_config(path, data, problems, check_providers=True):
     provider_problem = f"Hermes config {path} uses a provider other than claude-agent; use model.provider: claude-agent"
     model = data.get("model")
-    if isinstance(model, str) and "/" in model and _norm_name(model.split("/", 1)[0]) != "claude_agent":
+    if check_providers and isinstance(model, str) and "/" in model and _norm_name(model.split("/", 1)[0]) != "claude_agent":
         problems.append(provider_problem)
-    if isinstance(model, dict):
+    if check_providers and isinstance(model, dict):
         default = model.get("default")
         if isinstance(default, str) and "/" in default and _norm_name(default.split("/", 1)[0]) != "claude_agent":
             problems.append(provider_problem)
     providers = data.get("providers")
-    if isinstance(providers, dict) and any(_norm_name(name) != "claude_agent" for name in providers):
+    if check_providers and isinstance(providers, dict) and any(_norm_name(name) != "claude_agent" for name in providers):
         problems.append(provider_problem)
     auth = data.get("auth")
     if isinstance(auth, dict) and "adopt_external_logins" in auth and auth.get("adopt_external_logins") is not False:
@@ -232,10 +251,10 @@ def _scan_config(path, data, problems):
         norm_parts = [_norm_key(part) for part in parts]
         context = [_norm_key(part) for part in parts[:-1] if not isinstance(part, int)]
         truthy = bool(value.strip()) if isinstance(value, str) else bool(value)
-        if key == "provider" and any(section in _PROVIDER_SECTIONS for section in context):
+        if check_providers and key == "provider" and any(section in _PROVIDER_SECTIONS for section in context):
             if not isinstance(value, str) or _norm_name(value) != "claude_agent":
                 problems.append(provider_problem)
-        elif isinstance(value, str) and any(section in {"fallback", "fallbackmodel", "fallbackproviders"} for section in context) and "/" in value and _norm_name(value.split("/", 1)[0]) != "claude_agent":
+        elif check_providers and isinstance(value, str) and any(section in {"fallback", "fallbackmodel", "fallbackproviders"} for section in context) and "/" in value and _norm_name(value.split("/", 1)[0]) != "claude_agent":
             problems.append(provider_problem)
         elif key in _BASE_KEYS and truthy:
             problems.append(f"Hermes config {path} sets a base URL or relay override; remove the base URL override")
@@ -311,7 +330,7 @@ def _cleanup_command(args):
     return len(items) == 4 and items[:3] == ["auth", "remove", "anthropic"] and bool(items[3]) and not items[3].startswith("-")
 
 
-def check_policy():
+def check_policy(cleanup=False):
     problems = []
     home = _home()
     managed = _managed_dir()
@@ -319,14 +338,15 @@ def check_policy():
     managed_config = managed / "config.yaml"
     for profile_home in _profile_homes(home):
         _check_plugins(profile_home, problems)
-        _check_auth(profile_home / "auth.json", problems)
-        _check_oauth_file(profile_home / ".anthropic_oauth.json", problems)
+        if not cleanup:
+            _check_auth(profile_home / "auth.json", problems)
+            _check_oauth_file(profile_home / ".anthropic_oauth.json", problems)
         for env_name in (".env", ".op.env"):
             env_path = profile_home / env_name
             _scan_env(_dotenv(env_path), str(env_path), problems)
         config_path = profile_home / "config.yaml"
         if config_path != managed_config and _config_exists(config_path):
-            _scan_config(config_path, _load_config(config_path), problems)
+            _scan_config(config_path, _load_config(config_path), problems, check_providers=not cleanup)
     for env_name in (".env", ".op.env"):
         env_path = managed / env_name
         _scan_env(_dotenv(env_path), str(env_path), problems)
@@ -338,6 +358,9 @@ def check_policy():
         auth = managed_data.get("auth")
         if not (isinstance(auth, dict) and "adopt_external_logins" in auth):
             problems.append(f"Hermes managed config {managed_config} must set auth.adopt_external_logins: false; run host/bin/ug-agent-setup as the owner")
+        model = managed_data.get("model")
+        if not isinstance(model, dict) or model.get("provider") != "claude-agent":
+            problems.append(f"Hermes managed config {managed_config} must set model.provider: claude-agent; run host/bin/ug-agent-setup as the owner")
     problems = list(dict.fromkeys(problems))
     if problems:
         raise RuntimeError("Hermes policy check failed:\n" + "\n".join(f"- {problem}" for problem in problems))
@@ -354,5 +377,4 @@ def configure(argv=None):
     if any(items[index] == "auth" and items[index + 1] == "add" for index in range(len(items) - 1)):
         raise RuntimeError("Hermes policy forbids direct OAuth auth add; auth add is disabled because Hermes uses only the claude-agent provider, which needs no hermes auth credential")
     _check_argv(items)
-    if not _cleanup_command(items):
-        check_policy()
+    check_policy(cleanup=_cleanup_command(items))
