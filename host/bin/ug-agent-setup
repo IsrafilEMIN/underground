@@ -1108,10 +1108,25 @@ opencode_service_url() {
   printf '%s\n' "$url"
 }
 
+opencode_server_version() {
+  local info version
+  info=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" api get /api/info) 2>/dev/null ) || return 1
+  [[ -n $info ]] || return 1
+  version=$(/usr/bin/jq -er '.version | strings' <<<"$info" 2>/dev/null) || return 1
+  [[ -n $version ]] || return 1
+  printf '%s\n' "$version"
+}
+
 ensure_opencode_service_env
 opencode_url=$(opencode_service_url)
 if [[ $opencode_url == http://* ]]; then
-  ug_say ok "opencode" "service at $opencode_url; launchd keeps it running, pairing is client-side"
+  if ! opencode_server_ver=$(opencode_server_version); then
+    ug_say warn "opencode" "service at $opencode_url; server version is unreadable from opencode api get /api/info, so setup cannot verify opencode $opencode_pin; read $root/logs/agent-opencode.log"
+  elif [[ $opencode_server_ver == "$opencode_pin" ]]; then
+    ug_say ok "opencode" "service at $opencode_url is opencode $opencode_server_ver (matches $opencode_pin); launchd keeps it running, pairing is client-side"
+  else
+    ug_say warn "opencode" "service at $opencode_url reports opencode $opencode_server_ver, not $opencode_pin; finish active sessions, then when idle restart with: sudo -u $agent_user -H /usr/bin/env -i $code/agent-opencode --restart"
+  fi
 else
   ug_say warn "opencode" "service is not running; read $root/logs/agent-opencode.log, or run: sudo -u $agent_user -H /usr/bin/env -i $code/agent-opencode --once"
 fi
