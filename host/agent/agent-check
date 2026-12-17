@@ -347,19 +347,6 @@ check_memory() {
   done
 }
 
-check_tern() {
-  local check=$self_dir/agent-tern-guard out
-  if [[ ! -x $check ]]; then
-    printf 'agent-check cannot read the Tern check (%s is missing), so Tern is not checked\n' "$check"
-    return 0
-  fi
-  if out=$("$check" --check 2>&1); then
-    [[ -z $out ]] || printf '%s\n' "$out"
-  else
-    printf 'agent-check cannot read the Tern check (%s)\n' "${out:-$check failed}"
-  fi
-}
-
 check_claude_skills() {
   local i
   for i in "${!claude_skills[@]}"; do
@@ -561,6 +548,5 @@ check_omp_skills
 check_omp_settings
 check_dream_automation
 check_memory
-check_tern
 check_config_state
 exit 0

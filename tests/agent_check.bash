@@ -9,10 +9,6 @@ ac_setup() {
   mkdir -p "$AC_HOME" "$AC_STUBS" "$UG_TMPDIR/code/bin" || fail 'cannot make the scratch home and stubs'
   printf '%s\n' '{"npm":[],"marketplace":[]}' >"$UG_TMPDIR/plugins.json" || fail 'cannot write the stub plugins'
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$UG_TMPDIR/code/bin/agent-check" || fail 'cannot copy agent-check'
-  printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/launchctl" &&
-    printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/ps" &&
-    printf '#!/bin/sh\nexit 0\n' >"$AC_STUBS/lsof" &&
-    chmod +x "$AC_STUBS/launchctl" "$AC_STUBS/ps" "$AC_STUBS/lsof" || fail 'cannot write the Tern stubs'
   ac_check_tree "$UG_TMPDIR/code"
   AC_CHECK=$UG_TMPDIR/code/bin/agent-check
   ac_settings '{}'
@@ -20,7 +16,6 @@ ac_setup() {
 
 ac_check_tree() {
   local code=$1
-  cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
   cp "$UG_REPO_ROOT/host/agent/agent-dream-automation" "$code/agent-dream-automation" || fail 'cannot copy the dream automation check'
   chmod +x "$code/agent-dream-automation"
   sed "s|^agent_user=.*|agent_user=$(id -un)|" "$UG_REPO_ROOT/host/facts" >"$code/facts" || fail 'cannot copy the facts'

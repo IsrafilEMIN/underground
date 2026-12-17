@@ -141,25 +141,17 @@ printf '%s\n' "\$*" >'$UG_TMPDIR/check.args'
 exec '$st_root/code/bin/agent-check-real' "\$@"
 EOF
   chmod +x "$st_root/code/bin/agent-check" "$st_root/code/bin/agent-check-real"
-  cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$st_root/code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
   cp "$UG_REPO_ROOT/host/facts" "$st_root/code/facts" || fail 'cannot copy the facts'
-  chmod +x "$st_root/code/bin/agent-tern-guard"
   printf '%s\n' 'claude file .claude/settings.json: underground places the Claude settings' >"$st_root/code/requirements" ||
     fail 'cannot write the claude requirements'
   st_claude_check='~/.claude/settings.json is missing; underground needs it: underground places the Claude settings. add it to your agent-config'
-  mkdir -p "$UG_TMPDIR/check-stubs" || fail 'cannot make the Tern stubs dir'
-  printf '#!/bin/sh\nexit 0\n' >"$UG_TMPDIR/check-stubs/launchctl" &&
-    printf '#!/bin/sh\nexit 0\n' >"$UG_TMPDIR/check-stubs/ps" &&
-    printf '#!/bin/sh\nexit 0\n' >"$UG_TMPDIR/check-stubs/lsof" &&
-    chmod +x "$UG_TMPDIR/check-stubs/launchctl" "$UG_TMPDIR/check-stubs/ps" "$UG_TMPDIR/check-stubs/lsof" ||
-    fail 'cannot write the Tern stubs'
   st_backup_age 3600
 }
 
 run_claude_start() {
   rm -f "$UG_TMPDIR/claude.args" "$UG_TMPDIR/claude.notices" "$UG_TMPDIR/check.args" \
     "$UG_TMPDIR/claude.installs" "$UG_TMPDIR/claude.plugin-calls"
-  (cd "$UG_TMPDIR" && env -i PATH="$UG_TMPDIR/check-stubs:/usr/bin:/bin" GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/claude" "$@") >"$UG_TMPDIR/claude.out" 2>&1 ||
+  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/claude" "$@") >"$UG_TMPDIR/claude.out" 2>&1 ||
     fail "session-bin/claude exited non-zero: $(cat "$UG_TMPDIR/claude.out")"
 }
 
@@ -173,7 +165,7 @@ t_5_9() {
     'agent-start scopes the real agent-check to claude'
   [[ -d $st_home/.claude ]] || fail 'session-bin/claude creates ~/.claude'
   assert_eq "$st_claude_check" \
-    "$(cd "$UG_TMPDIR" && env -i HOME="$st_home" PATH="$UG_TMPDIR/check-stubs:/usr/bin:/bin" "$st_root/code/bin/agent-check" "$st_root/code/requirements" --harness claude)" \
+    "$(cd "$UG_TMPDIR" && env -i HOME="$st_home" PATH=/usr/bin:/bin "$st_root/code/bin/agent-check" "$st_root/code/requirements" --harness claude)" \
     'the real agent-check reports the claude requirement'
 
   run_claude_start --version

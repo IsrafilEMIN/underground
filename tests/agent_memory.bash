@@ -35,7 +35,6 @@ am_check_setup() {
   AM_CHECK=$UG_TMPDIR/code/bin/agent-check
   AM_REQ=$UG_TMPDIR/requirements
   cp "$UG_REPO_ROOT/host/agent/agent-check" "$AM_CHECK" || fail 'cannot copy agent-check'
-  cp "$UG_REPO_ROOT/host/agent/agent-tern-guard" "$UG_TMPDIR/code/bin/agent-tern-guard" || fail 'cannot copy the Tern guard'
   printf 'memory agent-memory: the agent keeps durable notes in a private git repo\n' >"$AM_REQ" ||
     fail 'cannot write the requirements'
   printf 'memory_remote=\n' >"$UG_TMPDIR/code/facts" || fail 'cannot write the empty facts'
@@ -271,7 +270,7 @@ t_18_4() {
 t_18_5() {
   local out
   [[ -x $UG_REPO_ROOT/host/agent/agent-remember ]] || fail 'agent-remember is executable'
-  grep -F '"$src/host/agent/agent-remember" "$src/host/agent/agent-tern-guard" "$code.new/bin/"' \
+  grep -F '"$src/host/agent/agent-remember" "$code.new/bin/"' \
     "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup installs agent-remember into code/bin'
   grep -F 'HOME="$agent_home"' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||

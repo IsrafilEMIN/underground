@@ -427,7 +427,7 @@ ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 ln -s "$code/agent-start" "$code.new/session-bin/claude"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
-install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$src/host/agent/agent-tern-guard" "$code.new/bin/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$code.new/bin/"
 install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin/"
 install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
 install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"
@@ -538,23 +538,7 @@ grep -qF "block return in quick proto tcp from any to any port = 9120" <<<"$anch
 if grep -qE 'pass.*port = 9120' <<<"$anchor"; then
   ug_die ug-agent-setup "the pf anchor passes port 9120"
 fi
-for dir in in out; do
-  for proto in tcp udp; do
-    for port in 8376 18376; do
-      rule="block return $dir quick proto $proto from any to any port = $port"
-      grep -qF "$rule" <<<"$anchor" ||
-        ug_die ug-agent-setup "the pf anchor does not hold '$rule'; a retired Tern port is open"
-    done
-  done
-done
-if tern_out=$("$code/bin/agent-tern-guard" --check --all-users 2>&1); then
-  while IFS= read -r tern_line; do
-    [[ -z $tern_line ]] || ug_say warn pf "$tern_line"
-  done <<<"$tern_out"
-else
-  ug_say warn pf "cannot check for retired Tern: ${tern_out//$'\n'/ }"
-fi
-ug_say ok "pf" "enabled; ssh on port 22 is open to loopback and the tailnet only; port 9120 and Tern ports 8376 and 18376 are blocked"
+ug_say ok "pf" "enabled; ssh on port 22 is open to loopback and the tailnet only; port 9120 is blocked"
 
 ug_step "daemons"
 

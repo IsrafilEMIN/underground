@@ -115,12 +115,8 @@ t_12_4() {
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
 block return in quick proto tcp from any to any port 22
-block return in quick proto tcp from any to any port 9120
-block return in quick proto udp from any to any port { 8376, 18376 }
-block return in quick proto tcp from any to any port { 8376, 18376 }
-block return out quick proto udp from any to any port { 8376, 18376 }
-block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$out")" \
-    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet and blocks port 9120 and the Tern ports'
+block return in quick proto tcp from any to any port 9120' "$(cat "$out")" \
+    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet and blocks port 9120'
   [[ $(grep -c 'pass.*9120' "$out") == 0 ]] || fail 'pf must have no pass rule for port 9120'
   assert_contains 'for port in 22; do' "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
     'setup checks the pf anchor for port 22'
@@ -129,8 +125,8 @@ block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$
     'setup names port 22 when the pf anchor is wrong'
   assert_contains "block return in quick proto tcp from any to any port = 9120" \
     "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup checks the pf anchor blocks port 9120'
-  assert_contains 'ssh on port 22 is open to loopback and the tailnet only; port 9120 and Tern ports 8376 and 18376 are blocked' \
-    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup reports the port 9120 and Tern block rules'
+  assert_contains 'ssh on port 22 is open to loopback and the tailnet only; port 9120 is blocked' \
+    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup reports the port 9120 block rule'
   script=$UG_TMPDIR/pf-load
   render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
   sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
