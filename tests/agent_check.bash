@@ -1126,7 +1126,7 @@ EOF
 
   rm -f "$UG_TMPDIR/address"
   ac_run --harness hermes "$AC_REQ"
-  assert_eq "agent-check cannot read the Hermes gateway address ($code/agent-hermes --address failed), so its listener is not checked" \
+  assert_eq "agent-check cannot read the Hermes gateway address ($UG_TMPDIR/code/agent-hermes --address failed), so its listener is not checked" \
     "$ac_out" 'agent-check warns when the Hermes gateway address fails'
   printf '100.64.0.5\n' >"$UG_TMPDIR/address"
   : >"$UG_TMPDIR/lsof"
