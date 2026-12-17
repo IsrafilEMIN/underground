@@ -258,6 +258,18 @@ t_13_4() {
   assert_eq xhigh "$(jq -r '.defaultThinkingLevel' "$MO_ROOT/settings.json")" \
     'the pi default thinking level stays'
 
+  mo_fixture
+  cat >"$MO_ROOT/config.yml" <<'YAML'
+modelRoles:
+  default: strata/qwen3.8-flash-next-iq3_s#ultra
+YAML
+  mo_render pi
+  assert_eq 0 "$mo_rc" "the pi hash effort renderer exits 0 ($mo_err)"
+  assert_eq 'qwen3.8-flash-next-iq3_s#ultra' "$(jq -r '.defaultModel' "$MO_ROOT/settings.json")" \
+    'the pi default model keeps a hash suffix instead of parsing it'
+  assert_eq null "$(jq -r '.defaultThinkingLevel' "$MO_ROOT/settings.json")" \
+    'the pi default thinking level does not take the Hermes hash effort'
+
   mo_token_fixture
   mo_opencode_token
   mo_discovery
@@ -368,7 +380,11 @@ mo_hermes_template() {
   mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'
   cat >"$MO_ROOT/harnesses/hermes/config.yaml" <<'YAML'
 model:
-  default: "@ENGINE_MODEL@"
+  default: claude-opus-5-5
+  provider: anthropic
+agent:
+  reasoning_effort: high
+  max_turns: 150
 webapp:
   enabled: true
   port: 9120
@@ -377,21 +393,121 @@ hooks_auto_accept: true
 YAML
 }
 
+mo_hermes_export_template() {
+  mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'
+  cat >"$MO_ROOT/harnesses/hermes/config.yaml" <<'YAML'
+_config_version: 59
+agent:
+  max_turns: 150
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+    offer_version: 2
+YAML
+}
+
+mo_hermes_default() {
+  printf 'providers: {}\ndefault: %s\n' "$1" >"$MO_ROOT/models.yml"
+}
+
+mo_hermes_effort() {
+  local name=$1 expected=$2 out
+  mo_fixture
+  mo_hermes_export_template
+  mo_hermes_default "claude-agent/opus#$name"
+  mo_render hermes
+  assert_eq 0 "$mo_rc" "the hermes $name effort renders ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/config.yaml") || fail "the $name hermes config is not valid yaml"
+  assert_eq "$expected" "$(jq -r '.agent.reasoning_effort' <<<"$out")" \
+    "the hermes $name effort maps to $expected"
+}
+
 t_13_7() {
-  local template
+  local template out
+  mo_fixture
+  mo_hermes_template
+  mo_hermes_default 'claude-agent/opus#medium'
+  mo_render hermes
+  assert_eq 0 "$mo_rc" "the hermes renderer exits 0 ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/config.yaml") || fail 'the rendered hermes config is not valid yaml'
+  assert_eq claude-agent "$(jq -r '.model.provider' <<<"$out")" \
+    'the hermes model provider comes from the models.yml default'
+  assert_eq opus "$(jq -r '.model.default' <<<"$out")" \
+    'the hermes default model comes from the models.yml default'
+  assert_eq medium "$(jq -r '.agent.reasoning_effort' <<<"$out")" \
+    'the hermes reasoning effort comes from the models.yml default'
+  assert_eq 150 "$(jq -r '.agent.max_turns' <<<"$out")" \
+    'the hermes renderer keeps agent.max_turns from an old template'
+  assert_eq 9120 "$(jq -r '.webapp.port' <<<"$out")" \
+    'the hermes renderer keeps other old template settings'
+  assert_eq null "$(jq -r '.dashboard.basic_auth' <<<"$out")" \
+    'the rendered hermes config has no dashboard credentials'
+  assert_eq no "$(grep -Eq 'claude-opus-5-5|anthropic' "$MO_ROOT/config.yaml" && echo yes || echo no)" \
+    'the hermes renderer replaces the old template model'
+
+  mo_fixture
+  mo_hermes_export_template
+  mo_hermes_default 'claude-agent/opus#high'
+  mo_render hermes
+  assert_eq 0 "$mo_rc" "the exported hermes template renders ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/config.yaml") || fail 'the exported hermes config is not valid yaml'
+  assert_eq claude-agent "$(jq -r '.model.provider' <<<"$out")" \
+    'the exported hermes template gets the provider from models.yml'
+  assert_eq opus "$(jq -r '.model.default' <<<"$out")" \
+    'the exported hermes template gets the model from models.yml'
+  assert_eq high "$(jq -r '.agent.reasoning_effort' <<<"$out")" \
+    'the exported hermes template gets the reasoning effort from models.yml'
+  assert_eq 150 "$(jq -r '.agent.max_turns' <<<"$out")" 'the exported hermes template keeps max_turns'
+  assert_eq false "$(jq -r '.telemetry.shared_metrics.enabled' <<<"$out")" \
+    'the exported hermes template keeps its telemetry settings'
+
+  mo_hermes_effort none none
+  mo_hermes_effort minimal low
+  mo_hermes_effort ultra max
+
+  mo_fixture
+  mo_hermes_export_template
+  mo_hermes_default 'anthropic/claude-opus-5-5#medium'
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer rejects an anthropic default'
+  assert_contains 'unsupported Hermes model' "$mo_err" 'the hermes renderer names the unsupported default'
+  assert_contains 'claude-agent' "$mo_err" 'the hermes renderer says only claude-agent is supported'
+  [[ ! -e $MO_ROOT/config.yaml ]] || fail 'an anthropic default wrote config.yaml'
+
+  mo_fixture
+  mo_hermes_export_template
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer rejects the strata default'
+  assert_contains 'strata/qwen3.8-flash-next-iq3_s' "$mo_err" \
+    'the hermes renderer names the strata default'
+  [[ ! -e $MO_ROOT/config.yaml ]] || fail 'a strata default wrote config.yaml'
+
+  mo_fixture
+  mo_hermes_export_template
+  mo_hermes_default 'opus'
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer rejects a default without a provider'
+  assert_contains 'unsupported Hermes model' "$mo_err" 'the hermes renderer names a malformed default'
+  [[ ! -e $MO_ROOT/config.yaml ]] || fail 'a malformed hermes default wrote config.yaml'
+
   mo_fixture
   mo_hermes_template
   template=$MO_ROOT/harnesses/hermes/config.yaml
-  mo_render hermes
-  assert_eq 0 "$mo_rc" "the hermes renderer exits 0 ($mo_err)"
-  assert_eq "$(cat "$template")" "$(cat "$MO_ROOT/config.yaml")" \
-    'the hermes renderer copies harnesses/hermes/config.yaml unchanged'
-  mo_hermes_template
   rm -f "$MO_ROOT/models.yml" "$MO_ROOT/config.yaml"
   mo_render hermes
-  assert_eq 0 "$mo_rc" "the template-only hermes renderer exits 0 ($mo_err)"
+  assert_eq 0 "$mo_rc" "the legacy hermes renderer exits 0 ($mo_err)"
   assert_eq "$(cat "$template")" "$(cat "$MO_ROOT/config.yaml")" \
-    'the hermes template needs no models.yml'
+    'the hermes renderer copies a template unchanged without models.yml'
+
+  mo_fixture
+  mo_hermes_template
+  template=$MO_ROOT/harnesses/hermes/config.yaml
+  printf 'providers: {}\n' >"$MO_ROOT/models.yml"
+  mo_render hermes
+  assert_eq 0 "$mo_rc" "a hermes models.yml without a default renders ($mo_err)"
+  assert_eq "$(cat "$template")" "$(cat "$MO_ROOT/config.yaml")" \
+    'a models.yml without a default keeps the template'
 
   mo_fixture
   mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'

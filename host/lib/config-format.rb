@@ -383,7 +383,7 @@ def convert_opencode(models, gateway, token, template)
   out
 end
 
-def model_ref(value, roles, seen)
+def model_ref(value, roles, seen, hermes: false)
   return nil unless value.is_a?(String) && !value.empty?
   if value.start_with?('@')
     role = value[1..-1]
@@ -394,11 +394,44 @@ def model_ref(value, roles, seen)
   return nil if provider.nil? || provider.empty? || rest.nil? || rest.empty?
   model = rest
   level = nil
-  if rest =~ /\A(.+):(off|minimal|low|medium|high|xhigh|max)\z/
+  pattern = if hermes
+              /\A(.+)[:#](off|none|minimal|low|medium|high|xhigh|max|ultra)\z/
+            else
+              /\A(.+):(off|minimal|low|medium|high|xhigh|max)\z/
+            end
+  if rest =~ pattern
     model = Regexp.last_match(1)
     level = Regexp.last_match(2)
   end
   [provider, model, level]
+end
+
+def render_hermes(doc, text, models)
+  return text unless models.is_a?(Hash) && models.key?('default') && !models['default'].nil?
+  default = models['default']
+  ref = model_ref(default, {}, [], hermes: true)
+  fail!("unsupported Hermes model #{default.inspect}: expected claude-agent/model#effort") unless ref
+  provider, model, effort = ref
+  unless provider == 'claude-agent' && !model.empty? && model !~ /[[:space:]#:]/ && default !~ /@[A-Z_]+@/
+    fail!("unsupported Hermes model #{default.inspect}: only claude-agent/model#effort is supported")
+  end
+  effort = { 'off' => 'none', 'none' => 'none', 'minimal' => 'low', 'ultra' => 'max' }.fetch(effort, effort)
+  agent = doc['agent']
+  fail!('cannot render Hermes config: agent is not a mapping') if !agent.nil? && !agent.is_a?(Hash)
+  model_cfg = doc['model'].is_a?(Hash) ? doc['model'].dup : {}
+  model_cfg.delete('model')
+  model_cfg['default'] = model
+  model_cfg['provider'] = provider
+  out = doc.dup
+  out['model'] = model_cfg
+  agent = (agent || {}).dup
+  if effort
+    agent['reasoning_effort'] = effort
+  else
+    agent.delete('reasoning_effort')
+  end
+  agent.empty? ? out.delete('agent') : out['agent'] = agent
+  YAML.dump(out)
 end
 
 def deep_merge(base, overlay)
@@ -496,6 +529,7 @@ elsif harness == 'hermes'
   if dashboard.is_a?(Hash) && dashboard.key?('basic_auth')
     fail!("#{template_path} must not set dashboard.basic_auth; it is local to ~/.hermes/config.yaml")
   end
+  text = render_hermes(doc, text, models)
   output_path = File.join(root, 'config.yaml')
   fail!("refused #{output_path}: symlink") if File.symlink?(output_path)
   begin
