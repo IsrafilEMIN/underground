@@ -1044,7 +1044,7 @@ EOF
 #!/bin/bash
 case "\$1" in
   -axo) cat '$ps_table' 2>/dev/null ;;
-  eww) cat '$ps_env/\${5}' 2>/dev/null ;;
+  eww) cat "$ps_env/\${5}" 2>/dev/null ;;
   *) exit 1 ;;
 esac
 EOF

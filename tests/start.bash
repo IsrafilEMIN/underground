@@ -658,6 +658,9 @@ printf '%s\n' "\$*" >'$HG_CALLS/hermes.args'
   printf 'HERMES_SAFE_MODE=%s\n' "\${HERMES_SAFE_MODE-<unset>}"
   printf 'HERMES_IGNORE_USER_CONFIG=%s\n' "\${HERMES_IGNORE_USER_CONFIG-<unset>}"
   printf 'HOME=%s\n' "\${HOME-<unset>}"
+  printf 'SUDO_USER=%s\n' "\${SUDO_USER-<unset>}"
+  printf 'MAIL=%s\n' "\${MAIL-<unset>}"
+  printf 'UG_TEST_LEAK=%s\n' "\${UG_TEST_LEAK-<unset>}"
 } >'$HG_CALLS/hermes.env'
 exit \$(cat '$HG_CALLS/hermes.rc' 2>/dev/null || echo 0)
 EOF
@@ -669,7 +672,8 @@ EOF
 
 hg_run() {
   hg_rc=0
-  (cd / && env -i PATH=/usr/bin:/bin "$HG_ROOT/code/agent-hermes" "$@") >"$UG_TMPDIR/hg.out" 2>"$UG_TMPDIR/hg.err" || hg_rc=$?
+  (cd / && env -i PATH=/usr/bin:/bin SUDO_USER=owner MAIL=x UG_TEST_LEAK=1 "$HG_ROOT/code/agent-hermes" "$@") \
+    >"$UG_TMPDIR/hg.out" 2>"$UG_TMPDIR/hg.err" || hg_rc=$?
   hg_out=$(cat "$UG_TMPDIR/hg.out")
   hg_err=$(cat "$UG_TMPDIR/hg.err")
 }
@@ -726,6 +730,9 @@ EOF
   assert_contains 'HERMES_MANAGED=<unset>' "$env" 'agent-hermes keeps HERMES_MANAGED unset'
   assert_contains 'HERMES_SAFE_MODE=0' "$env" 'agent-hermes keeps safe mode off'
   assert_contains 'HERMES_IGNORE_USER_CONFIG=0' "$env" 'agent-hermes keeps the user config enabled'
+  assert_contains 'SUDO_USER=<unset>' "$env" 'agent-hermes clears caller SUDO_USER from the gateway'
+  assert_contains 'MAIL=<unset>' "$env" 'agent-hermes clears caller MAIL from the gateway'
+  assert_contains 'UG_TEST_LEAK=<unset>' "$env" 'agent-hermes clears any caller variable from the gateway'
 
   printf 'dashboard: {}\n' >"$HG_HOME/.hermes/config.yaml"
   rm -f "$HG_CALLS/hermes.args"
