@@ -195,8 +195,8 @@ def _manifest_kind(plugin_dir):
         try:
             data = _load_config(manifest)
             value = data.get("kind") if isinstance(data, dict) else None
-            return _norm_name(value) if value is not None else ""
-        except RuntimeError:
+            return str(value).strip() if value is not None else ""
+        except (RuntimeError, UnicodeError):
             try:
                 text = manifest.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -207,7 +207,7 @@ def _manifest_kind(plugin_dir):
                     continue
                 key, _, value = stripped.partition(":")
                 if key.strip() == "kind":
-                    return _norm_name(value.strip().strip("\"'"))
+                    return value.strip().strip("\"'")
             return ""
     return ""
 
@@ -234,7 +234,7 @@ def _check_plugins(home, problems):
             continue
         if not entry.is_dir() or entry.name.startswith(("_", ".")):
             continue
-        if _manifest_kind(entry) == "model_provider":
+        if _manifest_kind(entry) == "model-provider":
             problems.append(f"Hermes has a user model-provider plugin installed at {entry}; remove it and keep only the bundled claude-agent provider")
 
 

@@ -322,6 +322,29 @@ t_21_2() {
   [[ $HP_ERR != *claude-subscription-directsdk* ]] || fail 'the plugin.yml manifest error always names Nous'
   rm -rf "$HP_HERMES/plugins"
 
+  mkdir -p "$HP_HERMES/plugins/badmanifest" || fail 'cannot make the malformed manifest fixture'
+  printf '\377\nkind: model-provider\n' >"$HP_HERMES/plugins/badmanifest/plugin.yaml" ||
+    fail 'cannot write the non-UTF8 manifest'
+  hp_run check
+  assert_eq 1 "$HP_RC" 'check_policy rejects a model-provider manifest with invalid UTF-8'
+  assert_contains 'plugins/badmanifest' "$HP_ERR" 'the invalid UTF-8 manifest error names the offending plugin'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/badyaml" || fail 'cannot make the malformed YAML manifest fixture'
+  printf 'kind: model-provider\nbroken: [\n' >"$HP_HERMES/plugins/badyaml/plugin.yaml" ||
+    fail 'cannot write the malformed YAML manifest'
+  hp_run check
+  assert_eq 1 "$HP_RC" 'check_policy rejects a model-provider manifest with invalid YAML'
+  assert_contains 'plugins/badyaml' "$HP_ERR" 'the invalid YAML manifest error names the offending plugin'
+  rm -rf "$HP_HERMES/plugins"
+
+  mkdir -p "$HP_HERMES/plugins/not-a-model-provider" || fail 'cannot make the near-match plugin fixture'
+  printf 'kind: model_provider\n' >"$HP_HERMES/plugins/not-a-model-provider/plugin.yaml" ||
+    fail 'cannot write the near-match manifest'
+  hp_run check
+  assert_eq 0 "$HP_RC" 'check_policy accepts a non-literal model_provider kind'
+  rm -rf "$HP_HERMES/plugins"
+
   mkdir -p "$HP_HERMES/plugins/model-providers/_ignored" "$HP_HERMES/plugins/model-providers/.hidden" "$HP_HERMES/plugins/_flatignored" "$HP_HERMES/plugins/.flathidden" ||
     fail 'cannot make the ignored plugin fixtures'
   printf 'kind: model-provider\n' >"$HP_HERMES/plugins/model-providers/_ignored/plugin.yaml" ||
