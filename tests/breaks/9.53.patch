@@ -1,0 +1,9 @@
+diff --git a/host/agent/agent-dream b/host/agent/agent-dream
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -591,4 +591,4 @@ dream_stage_hermes_config() {
+     model = nil unless model.is_a?(String) || model.is_a?(Hash)
+     exit 3 if model.nil?
+-    puts YAML.dump("model" => model).sub(/\A---\n/, "")
++    puts YAML.dump(data).sub(/\A---\n/, "")
+   ' "$src" 2>/dev/null) || { printf '%s\n' "$rel" >>"$run/agent/inputs/skipped"; return 0; }

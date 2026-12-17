@@ -172,6 +172,8 @@ hermes_skills=()
 hermes_skill_reasons=()
 hermes_auth_reasons=()
 hermes_pin_reasons=()
+hermes_gateway_required=0
+hermes_gateway_pids=()
 
 memory_dirs=()
 memory_reasons=()
@@ -223,6 +225,9 @@ while IFS= read -r line || [[ -n $line ]]; do
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
     want_harness "$scope" || continue
+    if [[ $scope == hermes ]]; then
+      hermes_gateway_required=1
+    fi
     [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
       printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   elif [[ $line =~ $guard_re ]]; then
@@ -759,7 +764,7 @@ check_hermes_auth() {
   ((${#hermes_auth_reasons[@]})) || return 0
   if ! config=$(hermes_config_json user); then
     for i in "${!hermes_auth_reasons[@]}"; do
-      printf '%s, so hermes has no model.default; underground needs it: %s. run hermes setup\n' "$config" "${hermes_auth_reasons[i]}"
+      printf '%s, so hermes has no model.default; underground needs it: %s. set it in your agent-config harnesses/hermes/config.yaml\n' "$config" "${hermes_auth_reasons[i]}"
     done
     return 0
   fi
@@ -770,7 +775,7 @@ check_hermes_auth() {
     else false end
   ' <<<"$config" >/dev/null 2>&1; then
     for i in "${!hermes_auth_reasons[@]}"; do
-      printf '~/.hermes/config.yaml has no model.default; underground needs it: %s. run hermes setup\n' "${hermes_auth_reasons[i]}"
+      printf '~/.hermes/config.yaml has no model.default; underground needs it: %s. set it in your agent-config harnesses/hermes/config.yaml\n' "${hermes_auth_reasons[i]}"
     done
   fi
 }
@@ -778,6 +783,188 @@ check_hermes_auth() {
 check_hermes_pin() {
   ((${#hermes_pin_reasons[@]})) || return 0
   check_pin hermes "${hermes_pin_reasons[@]}"
+}
+
+hermes_gateway_enabled() {
+  [[ $harness == all || $harness == hermes ]] && [[ -x $code_dir/agent-hermes ]]
+}
+
+check_hermes_service() {
+  [[ $harness == all || $harness == hermes ]] || return 0
+  if [[ ! -x $code_dir/agent-hermes ]]; then
+    ((hermes_gateway_required)) &&
+      printf 'the Hermes supervisor %s/agent-hermes is missing; run host/bin/ug-agent-setup as the owner\n' "$code_dir"
+    return 0
+  fi
+  local label=com.underground.agent-hermes state pid
+  if ! state=$(launchctl print "system/$label" 2>/dev/null); then
+    printf 'the %s launchd service is missing; run host/bin/ug-agent-setup as the owner\n' "$label"
+    return 0
+  fi
+  pid=$(sed -n 's/^[[:space:]]*pid = \([0-9]*\)$/\1/p' <<<"$state" | head -1)
+  if [[ $pid =~ ^[0-9]+$ ]] && ((10#$pid > 0)); then
+    return 0
+  fi
+  [[ $state == *'state = running'* ]] && return 0
+  printf 'the %s launchd service is not running; the owner runs: sudo launchctl kickstart -k system/%s\n' "$label" "$label"
+}
+
+check_hermes_password() {
+  hermes_gateway_enabled || return 0
+  "$code_dir/agent-hermes" --password-set >/dev/null 2>&1 && return 0
+  printf 'the Hermes gateway password is missing; run hermes webapp password in a herdr-core terminal\n'
+}
+
+hermes_python() {
+  local name=${1##*/}
+  [[ $name == python || $name == python[0-9]* ]]
+}
+
+hermes_python_interpreter() {
+  hermes_python "$1" || [[ ${1##*/} == bash || ${1##*/} == sh ]]
+}
+
+hermes_hermes_binary() {
+  [[ $1 == hermes || $1 == */hermes ]]
+}
+
+hermes_gateway_command() {
+  local cmd=$1 first i n
+  local -a w=()
+  read -r -a w <<<"$cmd"
+  n=${#w[@]}
+  ((n >= 3)) || return 1
+  first=${w[0]}
+  if hermes_hermes_binary "$first"; then
+    [[ ${w[1]:-} == gateway && ${w[2]:-} == run ]]
+    return
+  fi
+  if hermes_python_interpreter "$first" && hermes_hermes_binary "${w[1]:-}"; then
+    ((n >= 4)) && [[ ${w[2]:-} == gateway && ${w[3]:-} == run ]]
+    return
+  fi
+  if hermes_python "$first" && [[ $first == */hermes/* ]]; then
+    for ((i = 0; i + 1 < n; i++)); do
+      if [[ ${w[i]} == gateway && ${w[i + 1]} == run ]]; then
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+check_hermes_process() {
+  hermes_gateway_enabled || return 0
+  local self agent_home facts code_dir root_dir expected_tmpdir pid user rest line path home tmpdir value key joined item exe
+  local -a problems
+  hermes_gateway_pids=()
+  facts=$self_dir/../facts
+  self=$(awk '/^agent_user=/{ sub(/^agent_user=/, ""); print; exit }' "$facts" 2>/dev/null) || self=
+  agent_home=$(awk '/^agent_home=/{ sub(/^agent_home=/, ""); print; exit }' "$facts" 2>/dev/null) || agent_home=
+  [[ -n $self ]] || self=$(id -un)
+  [[ -n $agent_home ]] || agent_home=$HOME
+  expected_tmpdir=
+  [[ $(id -un) != "$self" ]] || expected_tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || expected_tmpdir=
+  code_dir=$(cd -P "$self_dir/.." 2>/dev/null && pwd -P) || code_dir=$self_dir/..
+  root_dir=${code_dir%/*}
+  while read -r pid user rest; do
+    hermes_gateway_command "$rest" || continue
+    hermes_gateway_pids+=("$pid")
+    if [[ $rest != "$root_dir/hermes/"* && $rest != *" $root_dir/hermes/"* ]]; then
+      exe=${rest%% *}
+      if [[ $user != "$self" ]]; then
+        printf 'the Hermes gateway (pid %s) runs the wrong hermes binary %s outside %s/hermes as %s; the owner stops the manual gateway with sudo kill %s\n' \
+          "$pid" "$exe" "$root_dir" "$user" "$pid"
+      else
+        printf 'the Hermes gateway (pid %s) runs the wrong hermes binary %s outside %s/hermes; stop the manual gateway with kill %s\n' \
+          "$pid" "$exe" "$root_dir" "$pid"
+      fi
+      continue
+    fi
+    if [[ $user != "$self" ]]; then
+      printf 'the Hermes gateway (pid %s) runs as %s, not %s, so it did not get the agent environment; the owner stops the manual gateway with sudo kill %s and restarts the service: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' \
+        "$pid" "$user" "$self" "$pid"
+      continue
+    fi
+    line=$(ps eww -o command= -p "$pid" 2>/dev/null) || line=
+    if [[ -z $line ]]; then
+      printf 'agent-check cannot read the environment of the Hermes gateway (pid %s), so its environment is not checked\n' "$pid"
+      continue
+    fi
+    problems=()
+    if home=$(service_env_value "$line" HOME); then
+      [[ $home == "$agent_home" ]] || problems+=("HOME is $home, not $agent_home")
+    else
+      problems+=('HOME is unset')
+    fi
+    if tmpdir=$(service_env_value "$line" TMPDIR); then
+      if [[ -n $expected_tmpdir && $tmpdir != "$expected_tmpdir" ]]; then
+        problems+=("TMPDIR is $tmpdir")
+      fi
+    else
+      problems+=('TMPDIR is unset')
+    fi
+    if path=$(service_env_value "$line" PATH); then
+      PATH=$path command -v hermes >/dev/null 2>&1 || problems+=('PATH cannot find hermes')
+    else
+      problems+=('PATH is unset')
+    fi
+    if home=$(service_env_value "$line" HERMES_HOME); then
+      [[ $home == "$agent_home/.hermes" ]] || problems+=("HERMES_HOME is $home, not $agent_home/.hermes")
+    else
+      problems+=('HERMES_HOME is unset')
+    fi
+    if path=$(service_env_value "$line" HERMES_MANAGED_DIR); then
+      [[ $path == "$code_dir/hermes" ]] || problems+=("HERMES_MANAGED_DIR is $path, not $code_dir/hermes")
+    else
+      problems+=('HERMES_MANAGED_DIR is unset')
+    fi
+    for key in HERMES_SAFE_MODE HERMES_IGNORE_USER_CONFIG; do
+      if value=$(service_env_value "$line" "$key"); then
+        [[ $value == 0 ]] || problems+=("$key is $value, not 0")
+      else
+        problems+=("$key is unset")
+      fi
+    done
+    service_env_has "$line" HERMES_MANAGED && problems+=('HERMES_MANAGED is set')
+    for key in SUDO_USER SUDO_UID SUDO_COMMAND MAIL SSH_AUTH_SOCK SSH_CONNECTION TERM; do
+      service_env_has "$line" "$key" && problems+=("$key is set")
+    done
+    ((${#problems[@]} == 0)) && continue
+    joined=
+    for item in "${problems[@]}"; do
+      joined=${joined:+$joined, }$item
+    done
+    printf 'the Hermes gateway (pid %s) did not get the agent environment (%s); stop the manual gateway with kill %s and restart the service: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' \
+      "$pid" "$joined" "$pid"
+  done < <(ps -axo pid=,user=,command= 2>/dev/null)
+}
+
+check_hermes_listener() {
+  hermes_gateway_enabled || return 0
+  local helper=$code_dir/agent-hermes address table line lsof_pid pid found=0 port=9120
+  if ! address=$("$helper" --address 2>/dev/null) || [[ -z $address ]]; then
+    printf 'agent-check cannot read the Hermes gateway address (%s --address failed), so its listener is not checked\n' "$helper"
+    return 0
+  fi
+  if ! command -v lsof >/dev/null 2>&1; then
+    printf 'agent-check cannot read the Hermes gateway listener (lsof is not on PATH), so its listener is not checked\n'
+    return 0
+  fi
+  table=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null) || table=
+  while IFS= read -r line; do
+    [[ $line == COMMAND* ]] && continue
+    read -r _ lsof_pid _ <<<"$line" || continue
+    [[ $lsof_pid =~ ^[0-9]+$ ]] || continue
+    for pid in ${hermes_gateway_pids[@]+"${hermes_gateway_pids[@]}"}; do
+      [[ $lsof_pid == "$pid" ]] || continue
+      case " $line " in
+        *" $address:$port "* | *"[$address]:$port "*) found=1 ;;
+      esac
+    done
+    ((found)) && break
+  done <<<"$table"
+  ((found)) || printf 'the Hermes gateway is not listening on %s:%s; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' "$address" "$port"
 }
 
 check_dream_automation() {
@@ -969,12 +1156,12 @@ check_opencode_service_env() {
   done
 }
 
-opencode_service_env_has() {
+service_env_has() {
   local line=$1 key=$2
   [[ $line =~ (^|[[:space:]])$key= ]]
 }
 
-opencode_service_env_value() {
+service_env_value() {
   local line=$1 key=$2 value
   [[ $line =~ (^|[[:space:]])$key=([^[:space:]]*) ]] || return 1
   value=${BASH_REMATCH[2]}
@@ -1011,27 +1198,27 @@ check_opencode_service_process() {
       continue
     fi
     problems=()
-    if home=$(opencode_service_env_value "$line" HOME); then
+    if home=$(service_env_value "$line" HOME); then
       [[ $home == "$agent_home" ]] || problems+=("HOME is $home, not $agent_home")
     else
       problems+=('HOME is unset')
     fi
-    if tmpdir=$(opencode_service_env_value "$line" TMPDIR); then
+    if tmpdir=$(service_env_value "$line" TMPDIR); then
       if [[ -n $expected_tmpdir && $tmpdir != "$expected_tmpdir" ]]; then
         problems+=("TMPDIR is $tmpdir")
       fi
     else
       problems+=('TMPDIR is unset')
     fi
-    if path=$(opencode_service_env_value "$line" PATH); then
+    if path=$(service_env_value "$line" PATH); then
       PATH=$path command -v claude >/dev/null 2>&1 || problems+=('PATH cannot find claude')
     else
       problems+=('PATH is unset')
     fi
-    prompt=$(opencode_service_env_value "$line" OPENCODE_DISABLE_CLAUDE_CODE_PROMPT) || prompt=
+    prompt=$(service_env_value "$line" OPENCODE_DISABLE_CLAUDE_CODE_PROMPT) || prompt=
     [[ $prompt == 1 ]] || problems+=('OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is not 1')
     for key in SUDO_USER SUDO_UID SUDO_COMMAND MAIL SSH_AUTH_SOCK SSH_CONNECTION TERM; do
-      opencode_service_env_has "$line" "$key" && problems+=("$key is set")
+      service_env_has "$line" "$key" && problems+=("$key is set")
     done
     ((${#problems[@]} == 0)) && continue
     joined=
@@ -1062,6 +1249,10 @@ check_hermes_skills
 check_hermes_arkan
 check_hermes_auth
 check_hermes_pin
+check_hermes_service
+check_hermes_password
+check_hermes_process
+check_hermes_listener
 check_dream_automation
 check_memory
 check_tern

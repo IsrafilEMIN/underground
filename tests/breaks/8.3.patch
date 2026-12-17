@@ -1,11 +1,14 @@
 diff --git a/host/agent/agent-check b/host/agent/agent-check
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -222,7 +222,7 @@ while IFS= read -r line || [[ -n $line ]]; do
+@@ -224,10 +224,10 @@ while IFS= read -r line || [[ -n $line ]]; do
    elif [[ $line =~ $file_re ]]; then
      scope=${BASH_REMATCH[1]% }
      [[ -n $scope ]] || scope=omp
      want_harness "$scope" || continue
+     if [[ $scope == hermes ]]; then
+       hermes_gateway_required=1
+     fi
 -    [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
 +    [[ -e $HOME/.omp ]] ||
        printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"

@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -759,7 +759,7 @@ check_hermes_auth() {
+   ((${#hermes_auth_reasons[@]})) || return 0
+   if ! config=$(hermes_config_json user); then
+     for i in "${!hermes_auth_reasons[@]}"; do
+-      printf '%s, so hermes has no model.default; underground needs it: %s. set it in your agent-config harnesses/hermes/config.yaml\n' "$config" "${hermes_auth_reasons[i]}"
++      printf '%s, so hermes has no model.default; underground needs it: %s. run hermes setup\n' "$config" "${hermes_auth_reasons[i]}"
+     done
+     return 0
+   fi

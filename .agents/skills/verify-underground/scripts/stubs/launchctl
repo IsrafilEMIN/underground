@@ -2,6 +2,21 @@
 fault launchctl
 if [[ ${1:-} == print ]]; then
   fault launchctl-print
+  case ${2:-} in
+    system/com.underground.agent-dream)
+      log_note "loaded: $2"
+      exit 0
+      ;;
+    system/com.underground.agent-hermes)
+      log_note "loaded: $2"
+      if [[ -f $base/fixtures/hermes-launchd ]]; then
+        cat "$base/fixtures/hermes-launchd"
+        exit 0
+      fi
+      printf '\tpid = 4242\n'
+      exit 0
+      ;;
+  esac
   log_note "not loaded in the stand-in"
   exit 113
 fi

@@ -19,6 +19,7 @@ claude-opencode file .agents/WATCHDOG.md: Claude, OpenCode and Hermes load it as
 opencode-hermes file .agents/arkan/skills: OpenCode and Hermes load the skills in this directory
 opencode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1: the service otherwise loads the placed CLAUDE.md prompt
 
+hermes file .hermes/config.yaml: underground places the Hermes config from agent-config
 hermes setting hooks_auto_accept=true: the managed shell hook loads without an interactive prompt
 guard hermes/config.yaml: Hermes reads this root-owned managed config layer, so the agent cannot weaken it
 guard hermes/guard.py: Hermes runs this root-owned executable hook to block destructive commands

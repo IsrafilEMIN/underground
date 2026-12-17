@@ -1,6 +1,6 @@
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -161,7 +161,7 @@
+@@ -464,9 +464,9 @@ ug_sync_sources() {
    if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
      ug_target_add .config/opencode "$omp_cfg_path"
    fi
@@ -8,4 +8,6 @@
 +  if false; then
      ug_target_add .pi/agent "$omp_cfg_path"
    fi
-   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
+   if [[ -n $omp_cfg_path && $has_hermes_cfg -eq 0 && -f $omp_cfg_path/harnesses/hermes/config.yaml ]]; then
+     ug_target_add .hermes "$omp_cfg_path"
+   fi

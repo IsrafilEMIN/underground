@@ -1,0 +1,11 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -499,6 +499,6 @@
+   output_path = File.join(root, 'config.yaml')
+   fail!("refused #{output_path}: symlink") if File.symlink?(output_path)
+   begin
+     File.open(output_path, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+-      file.write(text)
++      file.write("# copied\n" + text)
+     end

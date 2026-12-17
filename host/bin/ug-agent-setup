@@ -645,7 +645,7 @@ fi
 
 
 ug_step "agent code"
-for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
+for name in agent-start agent-env agent-dream agent-opencode agent-hermes agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
 render "host/agent/agent-herdr" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
@@ -662,6 +662,8 @@ render "host/agent/hermes/config.yaml"
 render "host/agent/hermes/guard.py"
 printf 'HERMES_SAFE_MODE=0\nHERMES_IGNORE_USER_CONFIG=0\n' >"$rendered_dir/hermes.env" ||
   ug_die ug-agent-setup "cannot write the hermes environment file"
+printf '%s\n' "$hermes_identity" >"$rendered_dir/hermes-stamp" ||
+  ug_die ug-agent-setup "cannot write the hermes pin stamp"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
 install -d -m 755 -o root -g wheel "$pi_dir/bin"
 install -m 555 -o root -g wheel "$rendered_dir/pi-launcher" "$pi_dir/bin/pi"
@@ -684,6 +686,7 @@ ln -s "$code/agent-start" "$code.new/session-bin/claude"
 install -m 444 -o root -g wheel "$rendered_dir/config.yaml" "$code.new/hermes/config.yaml"
 install -m 444 -o root -g wheel "$rendered_dir/hermes.env" "$code.new/hermes/.env"
 install -m 555 -o root -g wheel "$rendered_dir/guard.py" "$code.new/hermes/guard.py"
+install -m 444 -o root -g wheel "$rendered_dir/hermes-stamp" "$code.new/hermes/stamp"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$src/host/agent/agent-tern-guard" "$code.new/bin/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.mjs" "$code.new/bin/"
@@ -696,7 +699,7 @@ install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"
 install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf"
 install -m 555 -o root -g wheel "$rendered_dir/agent-pf-load" "$code.new/pf-load"
-install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-opencode" "$rendered_dir/agent-herdr" "$src/host/agent/agent-dream-automation" "$code.new/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-opencode" "$rendered_dir/agent-hermes" "$rendered_dir/agent-herdr" "$src/host/agent/agent-dream-automation" "$code.new/"
 install -m 444 -o root -g wheel "$rendered_dir/zshenv" "$code.new/zsh/.zshenv"
 install -m 444 -o root -g wheel "$rendered_dir/zprofile" "$code.new/zsh/.zprofile"
 install -m 444 -o root -g wheel "$rendered_dir/zshrc" "$code.new/zsh/.zshrc"
@@ -778,17 +781,19 @@ herdr_core_ver=$( (cd / && ug_as "$agent_user" "$code/bin/herdr-core" --version)
 ug_say ok "herdr-core" "hc $herdr_core_pin answers --version; $agent_home/.local/bin/herdr-core finds it"
 
 ug_step pf
-"$code/pf-load" || ug_die ug-agent-setup "$code/pf-load failed, so ssh is not closed to the tailnet"
+"$code/pf-load" || ug_die ug-agent-setup "$code/pf-load failed, so ssh and the hermes webapp are not closed to the tailnet"
 pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' ||
-  ug_die ug-agent-setup "pf is not enabled after $code/pf-load, so ssh on port 22 is open on every interface"
+  ug_die ug-agent-setup "pf is not enabled after $code/pf-load, so ports 22 and 9120 are open on every interface"
 anchor=$(pfctl -a com.apple/underground -sr 2>/dev/null) ||
-  ug_die ug-agent-setup "cannot read the pf anchor, so ssh on port 22 may be open on every interface"
-for rule in \
-  'block return in quick proto tcp from any to any port = 22' \
-  'from 100.64.0.0/10 to 100.64.0.0/10 port = 22' \
-  'from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port = 22'; do
-  grep -qF "$rule" <<<"$anchor" ||
-    ug_die ug-agent-setup "the pf anchor does not hold '$rule'; ssh is not limited to loopback and the tailnet"
+  ug_die ug-agent-setup "cannot read the pf anchor, so ports 22 and 9120 may be open on every interface"
+for port in 22 9120; do
+  for rule in \
+    "block return in quick proto tcp from any to any port = $port" \
+    "from 100.64.0.0/10 to 100.64.0.0/10 port = $port" \
+    "from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port = $port"; do
+    grep -qF "$rule" <<<"$anchor" ||
+      ug_die ug-agent-setup "the pf anchor does not hold '$rule'; ports 22 and 9120 are not limited to loopback and the tailnet"
+  done
 done
 for dir in in out; do
   for proto in tcp udp; do
@@ -806,7 +811,7 @@ if tern_out=$("$code/bin/agent-tern-guard" --check --all-users 2>&1); then
 else
   ug_say warn pf "cannot check for retired Tern: ${tern_out//$'\n'/ }"
 fi
-ug_say ok "pf" "enabled; ssh on port 22 is open to loopback and the tailnet only; Tern ports 8376 and 18376 are blocked"
+ug_say ok "pf" "enabled; ssh on port 22 and the hermes webapp on port 9120 are open to loopback and the tailnet only; Tern ports 8376 and 18376 are blocked"
 
 ug_step "daemons"
 
@@ -908,6 +913,16 @@ hermes_ver=$(ug_hermes_version "$code/bin/hermes")
 ug_hermes_version_ok "$hermes_ver" ||
   ug_die ug-agent-setup "$code/bin/hermes answered [${hermes_ver%%$'\n'*}], not Hermes Agent v$hermes_pin; the agent cannot start hermes"
 ug_say ok "hermes" "Hermes Agent v$hermes_pin answers --version"
+
+hermes_password_set() {
+  (cd / && ug_as "$agent_user" /usr/bin/env -i "$code/agent-hermes" --password-set) >/dev/null 2>&1
+}
+
+if hermes_password_set; then
+  ug_say ok "hermes webapp" "password is set"
+else
+  ug_say warn "hermes webapp" "no password set; in a herdr-core terminal run hermes webapp password as $agent_user; read $root/logs/agent-hermes.log for failures"
+fi
 
 browse_status=$( (cd / && ug_as "$agent_user" "$code/bin/browse" status --json) 2>/dev/null ) || browse_status=""
 if [[ -z $browse_status ]]; then

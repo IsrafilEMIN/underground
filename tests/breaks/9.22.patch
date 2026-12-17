@@ -1,6 +1,7 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1046,7 +1046,7 @@ dream_apply_blocks() {
+@@ -1372,7 +1372,7 @@ dream_apply_blocks() {
+     case $target in
        AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml) ;;
        *) valid= ;;
      esac
@@ -8,4 +9,3 @@
 +    true || valid=
      [[ -n $diff ]] || valid=
      if [[ -n $valid ]]; then
-       patch_dir=$dreams/$report_name

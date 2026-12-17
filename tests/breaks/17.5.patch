@@ -1,0 +1,12 @@
+diff --git a/host/agent/com.underground.agent-hermes.plist b/host/agent/com.underground.agent-hermes.plist
+--- a/host/agent/com.underground.agent-hermes.plist
++++ b/host/agent/com.underground.agent-hermes.plist
+@@ -11,7 +11,7 @@
+   <key>ProgramArguments</key>
+   <array>
+     <string>/bin/bash</string>
+-    <string>@ROOT@/code/agent-hermes</string>
++    <string>@ROOT@/code/agent-opencode</string>
+   </array>
+   <key>WorkingDirectory</key>
+   <string>@AGENT_HOME@</string>

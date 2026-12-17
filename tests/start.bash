@@ -607,3 +607,177 @@ t_5_11() {
   assert_eq yes "$([[ -d ${out%%$'\n'*} ]] && echo yes || echo no)" 'the agent home .zshenv gives a non-interactive ssh shell TMPDIR'
   assert_eq "$st_root/code/session-bin/omp" "${out#*$'\n'}" 'the agent home .zshenv puts session-bin first for a non-interactive ssh shell'
 }
+
+hg_ifconfig_default() {
+  cat >"$HG_IFCONFIG" <<'EOF'
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+        inet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        inet 192.168.64.10 netmask 0xffffff00 broadcast 192.168.64.255
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+        inet 100.101.102.103 netmask 0xffffffff
+EOF
+}
+
+hg_password_config() {
+  cat >"$HG_HOME/.hermes/config.yaml" <<'YAML'
+dashboard:
+  basic_auth:
+    username: local-owner
+    password_hash: "scrypt:32768:8:1$salt$hash"
+    password: ""
+    secret: local-secret-value
+YAML
+}
+
+hermes_gateway_fixture() {
+  ug_mktemp_dir
+  HG_ROOT=$UG_TMPDIR/root
+  HG_HOME=$UG_TMPDIR/home
+  HG_CALLS=$UG_TMPDIR/calls
+  HG_IFCONFIG=$UG_TMPDIR/ifconfig.txt
+  mkdir -p "$HG_ROOT/code/bin" "$HG_ROOT/code/hermes" "$HG_HOME/.hermes" "$HG_CALLS" ||
+    fail 'cannot make the hermes gateway fixture dirs'
+  render "$UG_REPO_ROOT/host/agent/agent-env" "$HG_ROOT/code/agent-env" AGENT_HOME="$HG_HOME" ROOT="$HG_ROOT"
+  render "$UG_REPO_ROOT/host/agent/agent-hermes" "$HG_ROOT/code/agent-hermes" ROOT="$HG_ROOT"
+  chmod +x "$HG_ROOT/code/agent-hermes" || fail 'cannot make agent-hermes executable'
+  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$HG_ROOT/code/hermes/config.yaml" ROOT="$HG_ROOT"
+  cp "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$HG_ROOT/code/hermes/guard.py" ||
+    fail 'cannot copy the hermes guard'
+  chmod +x "$HG_ROOT/code/hermes/guard.py" || fail 'cannot make the hermes guard executable'
+  printf '#!/bin/bash\ncat %q\n' "$HG_IFCONFIG" >"$HG_ROOT/code/bin/ifconfig" ||
+    fail 'cannot write the ifconfig stub'
+  cat >"$HG_ROOT/code/bin/hermes" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >'$HG_CALLS/hermes.args'
+{
+  printf 'HERMES_GATEWAY_EXTERNAL_SUPERVISOR=%s\n' "\${HERMES_GATEWAY_EXTERNAL_SUPERVISOR-<unset>}"
+  printf 'HERMES_HOME=%s\n' "\${HERMES_HOME-<unset>}"
+  printf 'HERMES_MANAGED_DIR=%s\n' "\${HERMES_MANAGED_DIR-<unset>}"
+  printf 'HERMES_MANAGED=%s\n' "\${HERMES_MANAGED-<unset>}"
+  printf 'HERMES_SAFE_MODE=%s\n' "\${HERMES_SAFE_MODE-<unset>}"
+  printf 'HERMES_IGNORE_USER_CONFIG=%s\n' "\${HERMES_IGNORE_USER_CONFIG-<unset>}"
+  printf 'HOME=%s\n' "\${HOME-<unset>}"
+  printf 'SUDO_USER=%s\n' "\${SUDO_USER-<unset>}"
+  printf 'MAIL=%s\n' "\${MAIL-<unset>}"
+  printf 'UG_TEST_LEAK=%s\n' "\${UG_TEST_LEAK-<unset>}"
+} >'$HG_CALLS/hermes.env'
+exit \$(cat '$HG_CALLS/hermes.rc' 2>/dev/null || echo 0)
+EOF
+  chmod +x "$HG_ROOT/code/bin/ifconfig" "$HG_ROOT/code/bin/hermes" ||
+    fail 'cannot make the hermes gateway stubs executable'
+  hg_ifconfig_default
+  hg_password_config
+}
+
+hg_run() {
+  hg_rc=0
+  (cd / && env -i PATH=/usr/bin:/bin SUDO_USER=owner MAIL=x UG_TEST_LEAK=1 "$HG_ROOT/code/agent-hermes" "$@") \
+    >"$UG_TMPDIR/hg.out" 2>"$UG_TMPDIR/hg.err" || hg_rc=$?
+  hg_out=$(cat "$UG_TMPDIR/hg.out")
+  hg_err=$(cat "$UG_TMPDIR/hg.err")
+}
+
+t_5_14() {
+  local env
+  hermes_gateway_fixture
+  hg_run --address
+  assert_eq 0 "$hg_rc" "agent-hermes --address exits 0 on a tailnet utun ($hg_err)"
+  assert_eq 100.101.102.103 "$hg_out" 'agent-hermes --address prints the tailnet utun IPv4 address'
+  assert_eq '' "$hg_err" 'agent-hermes --address prints nothing to stderr on success'
+
+  cat >"$HG_IFCONFIG" <<'EOF'
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        inet 100.64.1.2 netmask 0xffffffff
+utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+        inet 100.63.1.2 netmask 0xffffffff
+EOF
+  hg_run --address
+  assert_eq 1 "$hg_rc" 'agent-hermes --address fails without a tailnet utun IPv4 address'
+  assert_eq '' "$hg_out" 'agent-hermes --address prints no address when none is valid'
+  assert_eq 'agent-hermes: no Tailscale IPv4 address on a utun interface' "$hg_err" \
+    'agent-hermes --address names the missing tailnet utun address'
+
+  hg_run --password-set
+  assert_eq 0 "$hg_rc" "agent-hermes --password-set exits 0 with dashboard basic_auth ($hg_err)"
+  assert_eq '' "$hg_out" 'agent-hermes --password-set prints nothing when set'
+  hg_password_config
+  sed -i '' '/password_hash:/d' "$HG_HOME/.hermes/config.yaml"
+  hg_run --password-set
+  assert_eq 1 "$hg_rc" 'agent-hermes --password-set exits 1 without a password hash'
+  printf 'dashboard:\n  basic_auth:\n    username: local-owner\n    password: plain\n' >"$HG_HOME/.hermes/config.yaml"
+  hg_run --password-set
+  assert_eq 1 "$hg_rc" 'agent-hermes --password-set exits 1 with only a plaintext password'
+
+  hg_password_config
+  hg_ifconfig_default
+  rm -f "$HG_CALLS/hermes.args" "$HG_CALLS/hermes.env"
+  hg_run --once
+  assert_eq 0 "$hg_rc" "agent-hermes --once exits 0 ($hg_err)"
+  assert_contains 'starting http://100.101.102.103:9120' "$hg_out" \
+    'agent-hermes --once logs the tailnet webapp URL'
+  assert_eq '' "$hg_err" 'agent-hermes --once prints no error when the gateway runs'
+  assert_eq 'gateway run --listen 100.101.102.103:9120 --external-supervisor' \
+    "$(cat "$HG_CALLS/hermes.args" 2>/dev/null)" \
+    'agent-hermes --once runs the pinned hermes gateway run on the tailnet address'
+  env=$(cat "$HG_CALLS/hermes.env" 2>/dev/null)
+  assert_contains 'HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1' "$env" \
+    'agent-hermes marks the gateway as externally supervised'
+  assert_contains "HOME=$HG_HOME" "$env" 'agent-hermes gives the gateway the agent home'
+  assert_contains "HERMES_HOME=$HG_HOME/.hermes" "$env" 'agent-hermes gives the gateway HERMES_HOME'
+  assert_contains "HERMES_MANAGED_DIR=$HG_ROOT/code/hermes" "$env" \
+    'agent-hermes gives the gateway HERMES_MANAGED_DIR'
+  assert_contains 'HERMES_MANAGED=<unset>' "$env" 'agent-hermes keeps HERMES_MANAGED unset'
+  assert_contains 'HERMES_SAFE_MODE=0' "$env" 'agent-hermes keeps safe mode off'
+  assert_contains 'HERMES_IGNORE_USER_CONFIG=0' "$env" 'agent-hermes keeps the user config enabled'
+  assert_contains 'SUDO_USER=<unset>' "$env" 'agent-hermes clears caller SUDO_USER from the gateway'
+  assert_contains 'MAIL=<unset>' "$env" 'agent-hermes clears caller MAIL from the gateway'
+  assert_contains 'UG_TEST_LEAK=<unset>' "$env" 'agent-hermes clears any caller variable from the gateway'
+
+  printf 'dashboard: {}\n' >"$HG_HOME/.hermes/config.yaml"
+  rm -f "$HG_CALLS/hermes.args"
+  hg_run --once
+  assert_eq 0 "$hg_rc" "agent-hermes --once exits 0 without a password ($hg_err)"
+  assert_contains 'webapp password is not set; run hermes webapp password as the agent user' "$hg_out" \
+    'agent-hermes --once says the webapp password is not set'
+  assert_eq no "$([[ -e $HG_CALLS/hermes.args ]] && echo yes || echo no)" \
+    'agent-hermes --once does not start the gateway without a password'
+
+  hg_password_config
+  cat >"$HG_IFCONFIG" <<'EOF'
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+        inet 192.168.64.10 netmask 0xffffff00 broadcast 192.168.64.255
+EOF
+  rm -f "$HG_CALLS/hermes.args"
+  hg_run --once
+  assert_eq 0 "$hg_rc" "agent-hermes --once exits 0 without a tailnet address ($hg_err)"
+  assert_contains 'no Tailscale IPv4 address on a utun interface; waiting' "$hg_out" \
+    'agent-hermes --once says it is waiting for a tailnet address'
+  assert_eq no "$([[ -e $HG_CALLS/hermes.args ]] && echo yes || echo no)" \
+    'agent-hermes --once does not start the gateway without a tailnet address'
+
+  hg_ifconfig_default
+  printf '3\n' >"$HG_CALLS/hermes.rc"
+  hg_run --once
+  assert_eq 0 "$hg_rc" "agent-hermes --once exits 0 when the gateway fails ($hg_err)"
+  assert_contains 'gateway exited with status 3' "$hg_out" \
+    'agent-hermes --once logs the gateway exit status'
+  rm -f "$HG_CALLS/hermes.rc"
+
+  hg_run --bad-flag
+  assert_eq 64 "$hg_rc" 'agent-hermes rejects an unknown flag with usage'
+  assert_contains 'usage: agent-hermes [--once|--address|--password-set]' "$hg_err" \
+    'agent-hermes usage names the supported flags'
+
+  mv "$HG_ROOT/code/hermes/guard.py" "$HG_ROOT/code/hermes/guard.py.away" || fail 'cannot hide the hermes guard'
+  hg_run --once
+  assert_eq 1 "$hg_rc" 'agent-hermes fails without the managed guard'
+  assert_contains "no executable $HG_ROOT/code/hermes/guard.py" "$hg_err" \
+    'agent-hermes names the missing hermes guard'
+  mv "$HG_ROOT/code/hermes/guard.py.away" "$HG_ROOT/code/hermes/guard.py" || fail 'cannot restore the hermes guard'
+  mv "$HG_ROOT/code/hermes/config.yaml" "$HG_ROOT/code/hermes/config.yaml.away" || fail 'cannot hide the managed config'
+  hg_run --once
+  assert_eq 1 "$hg_rc" 'agent-hermes fails without the managed config'
+  assert_contains "no $HG_ROOT/code/hermes/config.yaml" "$hg_err" \
+    'agent-hermes names the missing managed config'
+}

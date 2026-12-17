@@ -19,7 +19,7 @@ VALID_COMPAT = %w[
   imageInput sendImageOptInHeader
 ].freeze
 
-HARNESSES = %w[omp pi opencode claude].freeze
+HARNESSES = %w[omp pi opencode claude hermes].freeze
 ENGINE_KEY = 'STRATA_API_KEY'.freeze
 ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
 DEFAULT_MAX_TOKENS = 32_768
@@ -27,6 +27,18 @@ DEFAULT_MAX_TOKENS = 32_768
 def fail!(message)
   warn "config-format: #{message}"
   exit 1
+end
+
+def plain_directory?(path)
+  File.lstat(path).directory?
+rescue SystemCallError
+  false
+end
+
+def plain_file?(path)
+  File.lstat(path).file?
+rescue SystemCallError
+  false
 end
 
 FACTS_PATH = File.join(File.expand_path('../..', __dir__), 'host', 'facts').freeze
@@ -458,6 +470,43 @@ if harness == 'opencode'
           expand(template, gateway, token)
         end
   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
+elsif harness == 'hermes'
+  harness_dir = File.join(root, 'harnesses')
+  hermes_dir = File.join(harness_dir, 'hermes')
+  template_path = File.join(hermes_dir, 'config.yaml')
+  fail!("refused #{root}: not a plain folder") unless plain_directory?(root)
+  if File.symlink?(harness_dir) || (File.exist?(harness_dir) && !plain_directory?(harness_dir))
+    fail!("refused #{harness_dir}: not a plain folder")
+  end
+  if File.symlink?(hermes_dir) || (File.exist?(hermes_dir) && !plain_directory?(hermes_dir))
+    fail!("refused #{hermes_dir}: not a plain folder")
+  end
+  fail!("missing #{template_path}") unless File.exist?(template_path) || File.symlink?(template_path)
+  fail!("refused #{template_path}: symlink") if File.symlink?(template_path)
+  fail!("refused #{template_path}: not a regular file") unless plain_file?(template_path)
+  text = File.read(template_path)
+  begin
+    doc = YAML.safe_load(text, [], [], false)
+  rescue Psych::Exception
+    fail!("cannot read #{template_path}")
+  end
+  fail!("#{template_path} is not a mapping") unless doc.is_a?(Hash)
+  dashboard = doc['dashboard']
+  fail!("#{template_path} is not a mapping") if !dashboard.nil? && !dashboard.is_a?(Hash)
+  if dashboard.is_a?(Hash) && dashboard.key?('basic_auth')
+    fail!("#{template_path} must not set dashboard.basic_auth; it is local to ~/.hermes/config.yaml")
+  end
+  output_path = File.join(root, 'config.yaml')
+  fail!("refused #{output_path}: symlink") if File.symlink?(output_path)
+  begin
+    File.open(output_path, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+      file.write(text)
+    end
+  rescue Errno::EEXIST
+    fail!("refused #{output_path}: already exists")
+  rescue SystemCallError, IOError
+    fail!("cannot write #{output_path}")
+  end
 elsif models
   case harness
   when 'omp'

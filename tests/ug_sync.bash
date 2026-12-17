@@ -1032,3 +1032,138 @@ t_6_28() {
   assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'a formatter change rerenders .omp/agent'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'a formatter change rerenders .claude'
 }
+
+t_6_29() {
+  us_fixture
+  local cfg=$US_HOME/repos/agent-config out key live_before key_before rc
+  mkdir -p "$cfg/harnesses/hermes" "$cfg/skills/digest" || fail 'cannot make the hermes fixture dirs'
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
+  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
+  cat >"$cfg/harnesses/hermes/config.yaml" <<'YAML'
+model:
+  default: "@ENGINE_MODEL@"
+webapp:
+  enabled: true
+  port: 9120
+  host: 127.0.0.1
+hooks_auto_accept: true
+YAML
+  printf 'SECRET=from-source\n' >"$cfg/harnesses/hermes/.env"
+  printf '{"from_source":true}\n' >"$cfg/harnesses/hermes/auth.json"
+  printf 'not synced\n' >"$cfg/harnesses/hermes/SOUL.md"
+  printf 'other\n' >"$cfg/harnesses/hermes/other.yaml"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the hermes fixture'
+  us_unpack
+  mkdir -p "$US_AGENT/.hermes" || fail 'cannot make the agent hermes dir'
+  printf 'SECRET=keep\n' >"$US_AGENT/.hermes/.env"
+  printf '{"keep":true}\n' >"$US_AGENT/.hermes/auth.json"
+  cat >"$US_AGENT/.hermes/config.yaml" <<'YAML'
+model:
+  default: local-old
+webapp:
+  enabled: false
+  port: 1
+dashboard:
+  basic_auth:
+    username: local-owner
+    password_hash: "scrypt:32768:8:1$salt$hash"
+    password: ""
+    secret: local-secret-value
+YAML
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync derives .hermes from .omp/agent ($us_err)"
+  assert_contains 'ug-sync: synced ugagent:.hermes' "$us_err" 'the log names the derived hermes target'
+  out=$US_AGENT/.hermes/config.yaml
+  out=$(us_yaml_json "$out") || fail 'the synced hermes config is not valid yaml'
+  assert_eq 127.0.0.1 "$(jq -r '.webapp.host' <<<"$out")" \
+    'the synced hermes config copies the literal webapp host'
+  assert_eq '@ENGINE_MODEL@' "$(jq -r '.model.default' <<<"$out")" \
+    'the hermes config template is copied without engine transforms'
+  assert_eq 9120 "$(jq -r '.webapp.port' <<<"$out")" 'the synced hermes config takes the template port'
+  assert_eq true "$(jq -r '.hooks_auto_accept' <<<"$out")" 'the synced hermes config takes the template hook setting'
+  assert_eq local-owner "$(jq -r '.dashboard.basic_auth.username' <<<"$out")" \
+    'a resync keeps the local dashboard username'
+  assert_eq 'scrypt:32768:8:1$salt$hash' "$(jq -r '.dashboard.basic_auth.password_hash' <<<"$out")" \
+    'a resync keeps the local dashboard password hash'
+  assert_eq local-secret-value "$(jq -r '.dashboard.basic_auth.secret' <<<"$out")" \
+    'a resync keeps the local dashboard signing secret'
+  assert_eq '' "$(jq -r '.dashboard.basic_auth.password' <<<"$out")" \
+    'a resync keeps the dashboard plaintext password empty'
+  assert_eq 'SECRET=keep' "$(cat "$US_AGENT/.hermes/.env" 2>/dev/null)" 'a resync leaves ~/.hermes/.env alone'
+  assert_eq '{"keep":true}' "$(cat "$US_AGENT/.hermes/auth.json" 2>/dev/null)" 'a resync leaves ~/.hermes/auth.json alone'
+  assert_eq config.yaml "$(cat "$US_AGENT/.hermes/.ug-names" 2>/dev/null)" \
+    'the hermes manifest lists only config.yaml'
+  assert_eq no "$([[ -e $US_AGENT/.hermes/SOUL.md || -e $US_AGENT/.hermes/other.yaml ]] && echo yes || echo no)" \
+    'the hermes target does not copy other harness files'
+  assert_eq no "$(grep -q 'from-source' "$US_AGENT/.hermes/.env" && echo yes || echo no)" \
+    'the hermes target does not copy the source .env'
+  assert_eq no "$(grep -q 'from_source' "$US_AGENT/.hermes/auth.json" && echo yes || echo no)" \
+    'the hermes target does not copy the source auth.json'
+
+  key=$(cat "$US_AGENT/.hermes/.ug-key" 2>/dev/null)
+  [[ -n $key ]] || fail 'the hermes target gets a content key'
+  : >"$UG_TMPDIR/sudo.users"
+  us_run
+  assert_eq 0 "$us_rc" "an unchanged hermes target sync exits 0 ($us_err)"
+  assert_eq '' "$us_err" 'an unchanged hermes target sync logs nothing'
+  assert_eq "$key" "$(cat "$US_AGENT/.hermes/.ug-key" 2>/dev/null)" 'an unchanged sync keeps the hermes key'
+  [[ ! -s $UG_TMPDIR/sudo.users ]] || fail 'an unchanged sync does not unpack .hermes again'
+
+  live_before=$(cat "$US_AGENT/.hermes/config.yaml")
+  key_before=$(cat "$US_AGENT/.hermes/.ug-key")
+  printf '\ndashboard:\n  basic_auth:\n    username: source-owner\n    password_hash: source-hash\n' \
+    >>"$cfg/harnesses/hermes/config.yaml"
+  us_git -C "$cfg" add harnesses/hermes/config.yaml && us_git -C "$cfg" commit -q -m bad-hermes ||
+    fail 'cannot commit the bad hermes template'
+  us_run
+  assert_eq 1 "$us_rc" 'ug-sync refuses a hermes template that sets dashboard.basic_auth'
+  assert_contains 'must not set dashboard.basic_auth; it is local to ~/.hermes/config.yaml' "$us_err" \
+    'the log says dashboard.basic_auth is local'
+  assert_contains "cannot sync $cfg to ugagent:.hermes" "$us_err" \
+    'the log names the refused hermes target'
+  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
+    'a refused hermes template leaves the live config unchanged'
+  assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
+    'a refused hermes template leaves the live key unchanged'
+
+  mkdir -p "$UG_TMPDIR/hermes-extra" "$UG_TMPDIR/hermes-link" || fail 'cannot make the hermes archive dirs'
+  printf 'model:\n  default: from-archive\n' >"$UG_TMPDIR/hermes-extra/config.yaml"
+  printf 'extra\n' >"$UG_TMPDIR/hermes-extra/extra.txt"
+  tar -C "$UG_TMPDIR/hermes-extra" -cf "$UG_TMPDIR/hermes-extra.tar" .
+  rc=0
+  "$US_ROOT/code/bin/agent-unpack" .hermes <"$UG_TMPDIR/hermes-extra.tar" \
+    >"$UG_TMPDIR/hermes-extra.out" 2>"$UG_TMPDIR/hermes-extra.err" || rc=$?
+  assert_eq 1 "$rc" 'agent-unpack refuses extra archive entries for .hermes'
+  assert_contains 'only config.yaml may be placed in .hermes, so nothing changed' \
+    "$(cat "$UG_TMPDIR/hermes-extra.err")" 'the refusal names the extra hermes archive entry'
+  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
+    'an extra-entry refusal leaves the live hermes config unchanged'
+  ln -s /nonexistent/config.yaml "$UG_TMPDIR/hermes-link/config.yaml" ||
+    fail 'cannot make the hermes symlink fixture'
+  tar -C "$UG_TMPDIR/hermes-link" -cf "$UG_TMPDIR/hermes-link.tar" ./config.yaml
+  rc=0
+  "$US_ROOT/code/bin/agent-unpack" .hermes <"$UG_TMPDIR/hermes-link.tar" \
+    >"$UG_TMPDIR/hermes-link.out" 2>"$UG_TMPDIR/hermes-link.err" || rc=$?
+  assert_eq 1 "$rc" 'agent-unpack refuses a symlink config.yaml for .hermes'
+  assert_contains 'config.yaml is not a regular file, so nothing changed' \
+    "$(cat "$UG_TMPDIR/hermes-link.err")" 'the refusal names the symlinked hermes config'
+  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
+    'a symlink refusal leaves the live hermes config unchanged'
+
+  us_git -C "$cfg" rm -q harnesses/hermes/config.yaml && us_git -C "$cfg" commit -q -m drop-hermes ||
+    fail 'cannot drop the hermes config'
+  mv "$US_AGENT/.hermes" "$UG_TMPDIR/hermes.away" || fail 'cannot hide the hermes target'
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync without harnesses/hermes/config.yaml exits 0 ($us_err)"
+  [[ ! -e $US_AGENT/.hermes ]] || fail 'a source without harnesses/hermes/config.yaml created .hermes'
+  [[ $us_err != *'.hermes'* ]] || fail "a source without harnesses/hermes/config.yaml logged a .hermes target: $us_err"
+
+  printf '~/repos/agent-config .hermes/extra\n' >"$US_SOURCES"
+  us_run
+  assert_eq 1 "$us_rc" 'ug-sync refuses a target inside .hermes'
+  assert_contains "in $US_SOURCES: target .hermes/extra is inside .hermes, where underground places only config.yaml" \
+    "$us_err" 'the log explains that .hermes only takes config.yaml'
+}
