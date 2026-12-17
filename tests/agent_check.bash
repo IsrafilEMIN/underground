@@ -32,6 +32,7 @@ STUB
   cat >"$code/bin/hermes" <<'STUB'
 #!/bin/bash
 [[ ${1:-} == --ug-check-extras ]] && exit 0
+[[ ${1:-} == --ug-check-policy ]] && exit 0
 exit 2
 STUB
   chmod +x "$code/bin/opencode" "$code/bin/hermes"
@@ -194,7 +195,7 @@ t_8_7() {
     'host/requirements needs the hermes managed config setting'
   assert_contains '~/.hermes/config.yaml is missing; underground needs it: underground places the Hermes config from agent-config. add it to your agent-config' "$ac_out" \
     'host/requirements needs the Hermes config file from agent-config'
-  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. set it in your agent-config harnesses/hermes/config.yaml' "$ac_out" \
+  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. set it in your agent-config models.yml' "$ac_out" \
     'host/requirements needs a Hermes model provider'
   assert_contains "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'host/requirements checks for the missing hermes supervisor'
@@ -262,7 +263,7 @@ t_8_7() {
     '--harness hermes checks the hermes setting'
   assert_contains '~/.hermes/config.yaml is missing; underground needs it: underground places the Hermes config from agent-config. add it to your agent-config' "$ac_out" \
     '--harness hermes checks the Hermes config file from agent-config'
-  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. set it in your agent-config harnesses/hermes/config.yaml' "$ac_out" \
+  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. set it in your agent-config models.yml' "$ac_out" \
     '--harness hermes checks for a Hermes model provider'
   assert_contains "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
     '--harness hermes checks for the missing hermes supervisor'
@@ -926,7 +927,7 @@ t_8_25() {
 $code/hermes/guard.py is missing; underground needs it: the hermes guard executable. run host/bin/ug-agent-setup as the owner
 hermes setting hooks_auto_accept is unset; underground needs true: the managed shell hook loads without an interactive prompt. run host/bin/ug-agent-setup as the owner
 the hermes helper skill is missing; underground needs it: the helper skill. add it to your agent-config skills/ or install it in Hermes
-~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml" "$ac_out" \
+~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config models.yml" "$ac_out" \
     'agent-check reports missing hermes guards, setting, skill and auth'
 
   mkdir -p "$code/hermes" "$AC_HOME/.hermes/skills/helper" "$AC_HOME/.local/bin" "$code/session-bin" ||
@@ -943,11 +944,11 @@ the hermes helper skill is missing; underground needs it: the helper skill. add 
   ac_run --harness hermes "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with invalid user yaml ($ac_err)"
   assert_eq 'agent-check cannot read the hermes settings (~/.hermes/config.yaml is not valid yaml), so 1 hermes settings that underground needs are not checked
-~/.hermes/config.yaml is not valid yaml, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml' \
+~/.hermes/config.yaml is not valid yaml, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config models.yml' \
     "$ac_out" 'agent-check reports an invalid user hermes config'
   printf 'hooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config without a model'
   ac_run --harness hermes "$AC_REQ"
-  assert_eq '~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml' \
+  assert_eq '~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. set it in your agent-config models.yml' \
     "$ac_out" 'agent-check requires a model.default in the user hermes config'
   printf 'model: openrouter/test\nhooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write a string model in the user hermes config'
   ac_run --harness hermes "$AC_REQ"
@@ -989,21 +990,42 @@ t_8_26() {
   ac_run --harness hermes "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 on unmet hermes config requirements ($ac_err)"
   assert_eq "~/.hermes/config.yaml is missing; underground needs it: underground places the Hermes config from agent-config. add it to your agent-config
-~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml
+~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config models.yml
 the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'agent-check asks for ~/.hermes/config.yaml, points model.default at agent-config and warns about the missing supervisor'
 
   mkdir -p "$AC_HOME/.hermes" || fail 'cannot make the user hermes dir'
-  printf 'model:\n  default: openrouter/test\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config'
+  printf 'model:\n  provider: claude-agent\n  default: openrouter/test\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config'
   ac_run --harness hermes "$AC_REQ"
   assert_eq "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" \
-    "$ac_out" 'agent-check accepts the synced hermes config and its model.default but warns about the missing supervisor'
+    "$ac_out" 'agent-check accepts the synced hermes config, claude-agent provider and model.default but warns about the missing supervisor'
 
   printf 'hooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config without a model'
   ac_run --harness hermes "$AC_REQ"
-  assert_eq "~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml
+  assert_eq "~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. set it in your agent-config models.yml
 the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" \
-    "$ac_out" 'agent-check points a missing model.default at agent-config harnesses/hermes/config.yaml'
+    "$ac_out" 'agent-check points a missing model.default at agent-config models.yml'
+
+  printf 'model:\n  provider: anthropic\n  default: claude-opus-5-5\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the wrong-provider hermes config'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "~/.hermes/config.yaml has model.provider anthropic, not claude-agent; underground needs claude-agent: Hermes uses its own claude-agent provider. set the default to claude-agent/<model> in your agent-config models.yml
+the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check flags a wrong Hermes model provider and points at models.yml'
+
+  printf 'model:\n  provider: claude-agent\n  default: opus\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the claude-agent hermes config'
+  mkdir -p "$AC_HOME/.hermes/installs" || fail 'cannot make the empty hermes installs dir'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check accepts an empty ~/.hermes/installs directory'
+
+  mkdir -p "$AC_HOME/.hermes/installs/5a475636a610caa5" || fail 'cannot write a Hermes install state row'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner
+~/.hermes/installs is not empty; Hermes keeps installed packages and runtimes there outside the pinned setup. inspect it and remove unneeded entries with trash <path>" \
+    "$ac_out" 'agent-check warns when ~/.hermes/installs is not empty'
+  [[ -d $AC_HOME/.hermes/installs/5a475636a610caa5 ]] || fail 'agent-check must not delete ~/.hermes/installs state'
+  ac_run --harness omp "$AC_REQ"
+  [[ $ac_out != *'.hermes/installs'* ]] || fail "--harness omp must not check ~/.hermes/installs: $ac_out"
 }
 
 t_8_27() {
@@ -1031,6 +1053,12 @@ case \${1:-} in
   --address)
     [[ -f '$UG_TMPDIR/address' ]] || exit 1
     cat '$UG_TMPDIR/address'
+    ;;
+  --healthy)
+    if [[ -f '$UG_TMPDIR/healthy-rc' ]]; then
+      exit "\$(cat '$UG_TMPDIR/healthy-rc')"
+    fi
+    exit 0
     ;;
   *) exit 2 ;;
 esac
@@ -1073,6 +1101,12 @@ EOF
   ac_run --harness hermes "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with a healthy gateway ($ac_err)"
   assert_eq '' "$ac_out" 'a healthy Hermes gateway service, password, process and listener give no warning'
+
+  printf '1\n' >"$UG_TMPDIR/healthy-rc"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the Hermes gateway is not answering http://100.64.0.5:9120/api/health; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes' \
+    "$ac_out" 'agent-check warns when the Hermes gateway health probe fails'
+  rm -f "$UG_TMPDIR/healthy-rc"
 
   rm -f "$UG_TMPDIR/launchd"
   ac_run --harness hermes "$AC_REQ"
@@ -1154,7 +1188,7 @@ EOF
 }
 
 t_8_28() {
-  local code calls rogue_calls
+  local code calls rogue_calls auth missing_modules missing_policy missing_entries
   ac_setup
   code=$UG_TMPDIR/code
   calls=$UG_TMPDIR/hermes.calls
@@ -1164,7 +1198,11 @@ t_8_28() {
     cat >"$code/bin/hermes" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >>'$calls'
-$1
+case \${1:-} in
+  --ug-check-extras) $1 ;;
+  --ug-check-policy) ${2:-exit 0} ;;
+  *) exit 2 ;;
+esac
 EOF
     chmod +x "$code/bin/hermes" || fail 'cannot write the installed hermes launcher'
   }
@@ -1173,7 +1211,7 @@ EOF
   ac_run --harness hermes "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 when the installed hermes modules check passes ($ac_err)"
   assert_eq '' "$ac_out" 'agent-check prints nothing when the installed hermes has all modules'
-  assert_eq '--ug-check-extras' "$(cat "$calls")" 'agent-check calls the installed hermes launcher with --ug-check-extras'
+  assert_eq $'--ug-check-extras\n--ug-check-policy' "$(cat "$calls")" 'agent-check calls the installed hermes launcher with --ug-check-extras and --ug-check-policy'
 
   : >"$calls"
   ac_hermes_launcher 'printf "anthropic\nmcp\n"; exit 1'
@@ -1187,6 +1225,19 @@ EOF
   assert_eq 0 "$ac_rc" "agent-check exits 0 when the hermes modules check fails ($ac_err)"
   assert_eq "agent-check cannot read the installed hermes modules ($code/bin/hermes --ug-check-extras failed); run host/bin/ug-agent-setup as the owner" \
     "$ac_out" 'agent-check fails clearly when the hermes modules check fails without module names'
+
+  ac_hermes_launcher 'exit 0' 'printf "hermes policy: remove the Anthropic Claude Code OAuth credential from ~/.hermes/auth.json\n" >&2; exit 1'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 when the hermes policy check fails ($ac_err)"
+  assert_eq 'hermes policy: remove the Anthropic Claude Code OAuth credential from ~/.hermes/auth.json' "$ac_out" \
+    'agent-check prints the launcher policy error from stderr on stdout'
+  assert_eq '' "$ac_err" 'agent-check keeps the launcher policy error off its own stderr'
+
+  ac_hermes_launcher 'exit 0' 'exit 1'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 when the hermes policy check fails without an error ($ac_err)"
+  assert_eq "agent-check cannot read the hermes policy ($code/bin/hermes --ug-check-policy failed); run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check fails clearly when the hermes policy check fails without an error'
 
   ac_hermes_launcher 'printf "anthropic\n"; exit 1'
   : >"$calls"
@@ -1209,4 +1260,70 @@ EOF
   assert_eq 0 "$ac_rc" "agent-check exits 0 with another hermes on PATH ($ac_err)"
   assert_eq '' "$ac_out" 'agent-check ignores hermes on PATH and calls the installed launcher'
   assert_eq '' "$(cat "$rogue_calls" 2>/dev/null || true)" 'agent-check does not call the hermes found on PATH'
+
+  auth=$AC_HOME/.hermes/auth.json
+  mkdir -p "$AC_HOME/.hermes" || fail 'cannot make the hermes auth dir'
+  missing_modules="agent-check cannot read the installed hermes modules ($code/bin/hermes --ug-check-extras failed); run host/bin/ug-agent-setup as the owner"
+  missing_policy="the hermes policy check is unavailable ($code/bin/hermes is missing); run host/bin/ug-agent-setup as the owner"
+  missing_entries='~/.hermes/auth.json has Anthropic credential entries; inspect them manually'
+  printf '%s\n' '{"credential_pool":{"anthropic":[{"id":"a","label":"claude_code","auth_type":"oauth","source":"claude_code","access_token":"sk-ant-oat01-FAKE-TOKEN-MARKER","secret_fingerprint":"sha256:0123456789abcdef"}]}}' >"$auth" ||
+    fail 'cannot write the claude_code auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check leaves the hermes policy check to the installed launcher'
+
+  mv "$code/bin/hermes" "$UG_TMPDIR/hermes.launcher.away" || fail 'cannot move the installed hermes launcher'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 without the hermes launcher and with an Anthropic credential ($ac_err)"
+  assert_eq "$missing_modules
+$missing_policy
+$missing_entries" "$ac_out" 'agent-check warns the hermes policy is unavailable and flags Anthropic credential entries'
+  [[ $ac_out != *FAKE-TOKEN-MARKER* && $ac_out != *secret_fingerprint* && $ac_err != *FAKE-TOKEN-MARKER* ]] ||
+    fail 'agent-check printed an auth store secret'
+
+  rm -f "$auth" || fail 'cannot remove the hermes auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy" "$ac_out" 'agent-check warns the hermes policy is unavailable without an auth store'
+
+  printf '%s\n' '{"credential_pool":{"anthropic":[{"id":"b","label":"manual","auth_type":"oauth","source":"manual:hermes_pkce","access_token":"FAKE-MANUAL-MARKER"}]}}' >"$auth" ||
+    fail 'cannot write the manual OAuth auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy
+$missing_entries" "$ac_out" 'agent-check flags a manual OAuth Anthropic credential entry'
+  [[ $ac_out != *FAKE-MANUAL-MARKER* ]] || fail 'agent-check printed the manual OAuth secret'
+
+  printf '%s\n' '{"credential_pool":{"anthropic":[{"id":"c","auth_type":"api_key","source":"manual","access_token":"sk-ant-api03-FAKE-API-MARKER"}]}}' >"$auth" ||
+    fail 'cannot write the API key auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy
+$missing_entries" "$ac_out" 'agent-check flags any nonempty Anthropic credential entry'
+  [[ $ac_out != *FAKE-API-MARKER* ]] || fail 'agent-check printed the Anthropic API key'
+
+  printf '%s\n' '{"credential_pool":{"nous":[{"id":"d","auth_type":"oauth","source":"device_code","access_token":"FAKE-NOUS-MARKER"}]},"providers":{"openai-codex":{"tokens":{"access_token":"FAKE-CODEX-MARKER"}}}}' >"$auth" ||
+    fail 'cannot write the non-Anthropic auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy" "$ac_out" 'agent-check accepts non-Anthropic credential entries without the launcher'
+
+  printf '%s\n' '{"credential_pool":{"anthropic":[]},"providers":{"anthropic":{}}}' >"$auth" ||
+    fail 'cannot write the empty Anthropic auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy" "$ac_out" 'agent-check accepts empty Anthropic credential sections'
+
+  printf '%s\n' '{"providers":{"claude-code":{"id":"e","source":"manual"}}}' >"$auth" ||
+    fail 'cannot write the alias provider auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy
+$missing_entries" "$ac_out" 'agent-check flags a claude-code provider credential entry'
+
+  printf 'not json\n' >"$auth" || fail 'cannot write the invalid hermes auth store'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "$missing_modules
+$missing_policy
+agent-check cannot read the hermes auth file (~/.hermes/auth.json is not valid json), so Anthropic credential entries are not checked" "$ac_out" \
+    'agent-check reports an unreadable hermes auth store without printing it'
 }

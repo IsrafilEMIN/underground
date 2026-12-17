@@ -760,11 +760,11 @@ check_hermes_arkan() {
 }
 
 check_hermes_auth() {
-  local config i
+  local config i provider
   ((${#hermes_auth_reasons[@]})) || return 0
   if ! config=$(hermes_config_json user); then
     for i in "${!hermes_auth_reasons[@]}"; do
-      printf '%s, so hermes has no model.default; underground needs it: %s. set it in your agent-config harnesses/hermes/config.yaml\n' "$config" "${hermes_auth_reasons[i]}"
+      printf '%s, so hermes has no model.default; underground needs it: %s. set it in your agent-config models.yml\n' "$config" "${hermes_auth_reasons[i]}"
     done
     return 0
   fi
@@ -775,7 +775,16 @@ check_hermes_auth() {
     else false end
   ' <<<"$config" >/dev/null 2>&1; then
     for i in "${!hermes_auth_reasons[@]}"; do
-      printf '~/.hermes/config.yaml has no model.default; underground needs it: %s. set it in your agent-config harnesses/hermes/config.yaml\n' "${hermes_auth_reasons[i]}"
+      printf '~/.hermes/config.yaml has no model.default; underground needs it: %s. set it in your agent-config models.yml\n' "${hermes_auth_reasons[i]}"
+    done
+  fi
+  if provider=$(jq -r '
+    if (.model | type) == "object" and (.model | has("provider")) and .model.provider != null then
+      (.model.provider | if type == "string" then gsub("[\n\t]"; " ") else tojson end)
+    else empty end
+  ' <<<"$config" 2>/dev/null) && [[ -n $provider && $provider != claude-agent ]]; then
+    for i in "${!hermes_auth_reasons[@]}"; do
+      printf '~/.hermes/config.yaml has model.provider %s, not claude-agent; underground needs claude-agent: Hermes uses its own claude-agent provider. set the default to claude-agent/<model> in your agent-config models.yml\n' "$provider"
     done
   fi
 }
@@ -791,6 +800,54 @@ check_hermes_extras() {
     return 0
   fi
   printf 'agent-check cannot read the installed hermes modules (%s --ug-check-extras failed); run host/bin/ug-agent-setup as the owner\n' "$bin"
+}
+
+check_hermes_auth_entries() {
+  local file=$HOME/.hermes/auth.json entries
+  [[ -e $file ]] || return 0
+  if ! command -v jq >/dev/null 2>&1; then
+    printf 'agent-check cannot read the hermes auth file (jq is not on PATH), so Anthropic credential entries are not checked\n'
+    return 0
+  fi
+  if entries=$(jq -r '
+    def has_entry:
+      if type == "array" then any(.[]; (type == "object" and length > 0) or (type != "object" and . != null and . != ""))
+      elif type == "object" then length > 0
+      elif type == "string" then length > 0
+      else . != null end;
+    def anthropic_key:
+      (ascii_downcase | gsub("[-_ ]"; "")) as $key
+      | ($key == "anthropic" or $key == "claude" or $key == "claudecode");
+    if type != "object" then false else
+      (((.credential_pool // {}) | if type == "object" then [to_entries[] | select(.key | anthropic_key) | .value | has_entry] | any else false end)
+       or
+       ((.providers // {}) | if type == "object" then [to_entries[] | select(.key | anthropic_key) | .value | has_entry] | any else false end))
+    end
+  ' "$file" 2>/dev/null); then
+    if [[ $entries == true ]]; then
+      printf '~/.hermes/auth.json has Anthropic credential entries; inspect them manually\n'
+    fi
+    return 0
+  fi
+  printf 'agent-check cannot read the hermes auth file (~/.hermes/auth.json is not valid json), so Anthropic credential entries are not checked\n'
+}
+
+check_hermes_policy() {
+  ((${#hermes_pin_reasons[@]} + ${#hermes_auth_reasons[@]})) || return 0
+  local bin=$code_dir/bin/hermes out
+  if [[ ! -x $bin ]]; then
+    printf 'the hermes policy check is unavailable (%s is missing); run host/bin/ug-agent-setup as the owner\n' "$bin"
+    check_hermes_auth_entries
+    return 0
+  fi
+  if out=$("$bin" --ug-check-policy 2>&1 >/dev/null); then
+    return 0
+  fi
+  if [[ -n ${out//[[:space:]]/} ]]; then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  printf 'agent-check cannot read the hermes policy (%s --ug-check-policy failed); run host/bin/ug-agent-setup as the owner\n' "$bin"
 }
 
 check_hermes_pin() {
@@ -978,7 +1035,20 @@ check_hermes_listener() {
     done
     ((found)) && break
   done <<<"$table"
-  ((found)) || printf 'the Hermes gateway is not listening on %s:%s; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' "$address" "$port"
+  if ((!found)); then
+    printf 'the Hermes gateway is not listening on %s:%s; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' "$address" "$port"
+    return 0
+  fi
+  "$helper" --healthy >/dev/null 2>&1 ||
+    printf 'the Hermes gateway is not answering http://%s:%s/api/health; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' "$address" "$port"
+}
+
+check_hermes_installs() {
+  [[ $harness == all || $harness == hermes ]] || return 0
+  local dir=$HOME/.hermes/installs
+  [[ -d $dir ]] || return 0
+  [[ -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]] || return 0
+  printf '~/.hermes/installs is not empty; Hermes keeps installed packages and runtimes there outside the pinned setup. inspect it and remove unneeded entries with trash <path>\n'
 }
 
 check_dream_automation() {
@@ -1263,10 +1333,12 @@ check_hermes_skills
 check_hermes_arkan
 check_hermes_auth
 check_hermes_pin
+check_hermes_policy
 check_hermes_service
 check_hermes_password
 check_hermes_process
 check_hermes_listener
+check_hermes_installs
 check_dream_automation
 check_memory
 check_tern
