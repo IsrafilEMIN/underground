@@ -13,7 +13,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Driving conventions
 
 - Start every recipe from a fresh `ugv up` unless its preconditions say otherwise. Faults and seeded files stay until `down`.
-- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in a herdr-core terminal and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp`, `code/session-bin/pi`, `code/session-bin/agy`, `code/session-bin/hermes` and `code/session-bin/claude` are the session starts); observations through `$U look "$RUN" <label> -- <cmd>`.
+- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in a herdr-core terminal and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp`, `code/session-bin/hermes` and `code/session-bin/claude` are the session starts); observations through `$U look "$RUN" <label> -- <cmd>`.
 - Give every step a `--label` that names the sub-feature ID, so the evidence dir reads as the proof.
 - Treat commands as literal. Quoted strings and flags are exact.
 - Seed state with plain writes under `$B`; make the write a `look` step when the seeded value is part of the proof.
@@ -40,12 +40,12 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Start an agent session](./session-start.md) covers `omp`, `pi`, `agy`, `hermes` and `claude` in a herdr-core terminal: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup. OpenCode is a service, not a session start.
-- [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every minute), including the config formatters for `.omp/agent`, `.pi/agent`, `.config/opencode`, `.claude` and the derived `.hermes` target that renders `harnesses/hermes/config.yaml` from the shared `models.yml` default and places only `config.yaml`, and the agy plugin formatter.
-- [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents from omp, pi, agy, Claude Code, OpenCode and Hermes, retries, check failure, retention and pruning, and the `backup/last` and `root/status/backup-last` records.
-- [Nightly dream](./dream.md) covers `agent-dream`: skip, the read-only OpenCode review, the visible dated session, sources from omp, pi, agy, Claude Code, OpenCode and Hermes, failures, host health, and the lock.
+- [Start an agent session](./session-start.md) covers `omp`, `hermes` and `claude` in a herdr-core terminal: the zsh files, the folder cases (plain folder, main checkout, linked worktree, non-GitHub origin), the notices from the backup record, the dream, the requirements check and the last sync, and the background sync with its reset guard and cleanup. OpenCode is a service, not a session start.
+- [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every minute), including the config formatters for `.omp/agent`, `.config/opencode`, `.claude` and the derived `.hermes` target that renders `harnesses/hermes/config.yaml` from the shared `models.yml` default and places only `config.yaml`.
+- [Back up the agent home](./backup.md) covers the daily `ug-backup`: first-run repo creation, snapshot contents from omp, Claude Code, OpenCode and Hermes, retries, check failure, retention and pruning, and the `backup/last` and `root/status/backup-last` records.
+- [Nightly dream](./dream.md) covers `agent-dream`: skip, the read-only OpenCode review, the visible dated session, sources from omp, Claude Code, OpenCode and Hermes, failures, host health, and the lock.
 - [Nightly dream trigger](./dream-trigger.md) covers the `dream` switch in `host/facts`: the launchd job, the OpenCode automation that `agent-dream-automation` creates, verifies, replaces (delete and recreate) and removes, and the warning `agent-check` prints when it is missing or differs.
-- [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp, pi and agy settings, Hermes settings, synced config, auth, pin, missing modules, policy and Anthropic credential entries, guard files, the Hermes gateway service, password, process and listener, agent-config files and skills.
+- [Requirements check](./requirements-check.md) covers `agent-check` warnings for omp and Hermes settings, synced config, auth, pin, missing modules, policy and Anthropic credential entries, guard files, the Hermes gateway service, password, process and listener, agent-config files and skills.
 - [Agent memory](./agent-memory.md) covers `agent-remember`, the inbox lock and cap, the memory repo setup and switch, and the `agent-check` memory warnings.
 - [Hermes Mobile Gateway](./hermes-gateway.md) covers the `com.underground.agent-hermes` daemon and `code/agent-hermes`: `--address`, `--password-set`, `--healthy`, `--once`, the tailnet-only mobile API on port 9120, the managed loopback webapp settings, and the `agent-check` warnings.
 

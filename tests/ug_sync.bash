@@ -100,232 +100,6 @@ t_6_2() {
   assert_eq 0 "$us_rc" "the same fixture with an empty sources file exits 0 ($us_err)"
 }
 
-t_6_3() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config
-  mkdir -p "$cfg/skills/digest" "$cfg/extensions"
-  printf '# working rules\n- follow tests\n' >"$cfg/AGENTS.md"
-  printf 'reply in lowercase\n' >"$cfg/RULES.md"
-  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
-  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
-  printf 'providers: {}\n' >"$cfg/models.yml"
-  printf -- '---\nname: digest\ndescription: summarize articles\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
-  printf 'export default function (pi) { pi.on("tool_call", () => undefined); }\n' >"$cfg/extensions/no-comments.ts"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit agent-config fixture'
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .gemini/config/plugins/agent-config
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync formats agent-config for agy ($us_err)"
-  local out=$US_AGENT/.gemini/config/plugins/agent-config
-  assert_eq agent-config "$(jq -r '.name' "$out/plugin.json")" 'plugin.json names agent-config'
-  assert_contains 'follow tests' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes AGENTS.md'
-  assert_contains 'reply in lowercase' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes RULES.md'
-  assert_contains 'watch comments' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes WATCHDOG.md'
-  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are copied into the plugin'
-  assert_eq yes "$([[ -f $out/extensions/no-comments.ts && -x $out/hooks/run-extensions.sh && -f $out/hooks.json ]] && echo yes || echo no)" 'extensions are wired through hooks.json'
-  assert_contains "$US_ROOT/code/bin/agy-omp-ext-hook.mjs" "$(cat "$out/hooks/run-extensions.sh")" 'hook runner points at the root code dir'
-  assert_eq no "$([[ -e $out/config.yml || -e $out/models.yml ]] && echo yes || echo no)" 'omp-only yaml configs are stripped'
-}
-
-t_6_4() {
-  us_fixture
-  local arkan=$US_HOME/repos/arkan
-  mkdir -p "$arkan/.claude-plugin" "$arkan/skills/dream-review" "$arkan/agents"
-  printf '{"name":"arkan","description":"skills plugin","author":{"name":"IsrafilEMIN"}}\n' >"$arkan/.claude-plugin/plugin.json"
-  printf -- '---\nname: dream-review\ndescription: review dream proposals\n---\n# Dream review\n' >"$arkan/skills/dream-review/SKILL.md"
-  printf -- '---\nname: verify-reader\ndescription: read-only source reader\ntools: read, grep, glob\nthinking-level: high\n---\n# Reader\n' >"$arkan/agents/verify-reader.md"
-  us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
-    fail 'cannot commit arkan fixture'
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/arkan .gemini/config/plugins/arkan
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync converts Claude-plugin repo for agy ($us_err)"
-  local out=$US_AGENT/.gemini/config/plugins/arkan
-  assert_eq arkan "$(jq -r '.name' "$out/plugin.json")" 'converted plugin.json keeps plugin name'
-  assert_eq 1.0.0 "$(jq -r '.version' "$out/plugin.json")" 'converted plugin.json defaults missing version'
-  assert_eq yes "$([[ -f $out/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'converted plugin keeps skills'
-  assert_contains $'tools:\n  - read_file\n  - run_command' "$(cat "$out/agents/verify-reader.md")" 'agent tools string converts to agy YAML list'
-  assert_contains 'commandExecutionPolicy: sandbox' "$(cat "$out/agents/verify-reader.md")" 'read-only agent defaults to sandbox policy'
-  assert_contains 'model: pro' "$(cat "$out/agents/verify-reader.md")" 'high thinking-level maps to model pro'
-  [[ $(cat "$out/agents/verify-reader.md") != *'thinking-level:'* ]] || fail 'unknown thinking-level field should be removed'
-  assert_eq no "$([[ -e $out/.claude-plugin ]] && echo yes || echo no)" '.claude-plugin metadata dir is stripped'
-}
-
-us_pi_repo() {
-  local repo=$US_HOME/repos/alpha
-  us_repo
-  mkdir -p "$repo/skills/demo" "$repo/extensions" "$repo/harnesses/opencode"
-  printf '# agent rules\n' >"$repo/AGENTS.md"
-  printf '# demo skill\n' >"$repo/skills/demo/SKILL.md"
-  printf '// guard\n' >"$repo/extensions/guard.ts"
-  printf '{"$schema":"https://opencode.ai/config.json"}\n' >"$repo/harnesses/opencode/opencode.jsonc"
-  printf 'old rules\n' >"$repo/RULES.md"
-  printf 'old watchdog\n' >"$repo/WATCHDOG.md"
-  us_git -C "$repo" add -A && us_git -C "$repo" commit -q -m config ||
-    fail 'cannot commit the pi config files'
-}
-
-us_pi_models() {
-  cat >"$US_HOME/repos/alpha/models.yml" <<'YAML'
-providers:
-  strata:
-    baseUrl: "http://100.112.254.92:8081/v1"
-    apiKey: "STRATA_API_KEY"
-    api: openai-completions
-    models:
-      - id: qwen3.8-flash-next-iq3_s
-        name: qwen 3.8 flash next (iq3_s)
-        maxTokens: 16384
-        reasoning: true
-        thinking:
-          mode: effort
-          efforts: [low, medium, xhigh]
-          defaultLevel: xhigh
-          requiresEffort: false
-        compat:
-          thinkingFormat: qwen-chat-template
-          qwenTemplateReasoningEffort: true
-YAML
-  us_git -C "$US_HOME/repos/alpha" add models.yml &&
-    us_git -C "$US_HOME/repos/alpha" commit -q -m models ||
-    fail 'cannot commit models.yml'
-}
-
-us_pi_settings() {
-  cat >"$US_HOME/repos/alpha/config.yml" <<'YAML'
-modelRoles:
-  default: "@slow"
-  slow: opencode-go/deepseek-v4.1-flash:max
-hideThinkingBlock: true
-doubleEscapeAction: none
-terminal:
-  showProgress: false
-skills:
-  enabled: true
-shellPath: null
-shellCommandPrefix: "set -o pipefail"
-YAML
-  printf '%s\n' '{"theme":"dark-poimandres","defaultModel":"overlay-model","tuiMode":"regular"}' >"$US_HOME/repos/alpha/pi-settings.json"
-  us_git -C "$US_HOME/repos/alpha" add config.yml pi-settings.json &&
-    us_git -C "$US_HOME/repos/alpha" commit -q -m settings ||
-    fail 'cannot commit the pi settings files'
-}
-
-t_6_5() {
-  us_fixture
-  us_pi_repo
-  us_pi_models
-  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync formats a pi target ($us_err)"
-  assert_eq 'http://100.112.254.92:8081/v1' "$(jq -r '.providers.strata.baseUrl' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json keeps the direct engine base URL'
-  assert_eq '$STRATA_API_KEY' "$(jq -r '.providers.strata.apiKey' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json turns a bare env name into pi interpolation'
-  assert_eq true "$(jq -r '.providers.strata.authHeader' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json sends the engine bearer'
-  assert_eq openai-completions "$(jq -r '.providers.strata.api' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json keeps the direct OpenAI-compatible provider'
-  assert_eq null "$(jq -r '.providers.strata.models[0].compat.qwenTemplateReasoningEffort' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json drops an omp-only compat field'
-  assert_eq '{"minimal":null,"low":"low","medium":"medium","high":null,"xhigh":"xhigh","max":null}' \
-    "$(jq -c '.providers.strata.models[0].thinkingLevelMap' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json maps thinking efforts to pi levels'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/models.yml ]] && echo yes || echo no)" 'the omp models.yml is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/harnesses ]] && echo yes || echo no)" 'repository harness layout is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/RULES.md ]] && echo yes || echo no)" 'RULES.md is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/WATCHDOG.md ]] && echo yes || echo no)" 'WATCHDOG.md is not synced to pi'
-  assert_eq '# agent rules' "$(cat "$US_AGENT/.pi/agent/AGENTS.md")" 'AGENTS.md is synced to pi'
-  assert_eq '# demo skill' "$(cat "$US_AGENT/.pi/agent/skills/demo/SKILL.md")" 'skills are synced to pi'
-}
-
-t_6_6() {
-  us_fixture
-  us_pi_repo
-  us_pi_models
-  us_pi_settings
-  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync writes pi settings ($us_err)"
-  assert_eq opencode-go "$(jq -r '.defaultProvider' "$US_AGENT/.pi/agent/settings.json")" \
-    'settings.json resolves the default model role'
-  assert_eq overlay-model "$(jq -r '.defaultModel' "$US_AGENT/.pi/agent/settings.json")" \
-    'the pi-settings.json overlay wins over a translated key'
-  assert_eq max "$(jq -r '.defaultThinkingLevel' "$US_AGENT/.pi/agent/settings.json")" \
-    'settings.json keeps the thinking level of the default role'
-  assert_eq true "$(jq -r '.hideThinkingBlock' "$US_AGENT/.pi/agent/settings.json")" 'hideThinkingBlock is shared'
-  assert_eq none "$(jq -r '.doubleEscapeAction' "$US_AGENT/.pi/agent/settings.json")" 'doubleEscapeAction is shared'
-  assert_eq false "$(jq -r '.terminal.showTerminalProgress' "$US_AGENT/.pi/agent/settings.json")" \
-    'terminal.showProgress becomes pi terminal.showTerminalProgress'
-  assert_eq true "$(jq -r '.enableSkillCommands' "$US_AGENT/.pi/agent/settings.json")" \
-    'skills.enabled becomes enableSkillCommands'
-  assert_eq 'set -o pipefail' "$(jq -r '.shellCommandPrefix' "$US_AGENT/.pi/agent/settings.json")" \
-    'shellCommandPrefix is shared'
-  assert_eq null "$(jq -r '.shellPath' "$US_AGENT/.pi/agent/settings.json")" 'a null shellPath is omitted'
-  assert_eq dark-poimandres "$(jq -r '.theme' "$US_AGENT/.pi/agent/settings.json")" 'the overlay is merged'
-  assert_eq regular "$(jq -r '.tuiMode' "$US_AGENT/.pi/agent/settings.json")" 'the overlay keeps its own keys'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/config.yml ]] && echo yes || echo no)" 'the omp config.yml is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/pi-settings.json ]] && echo yes || echo no)" 'the overlay is not synced to pi'
-}
-
-t_6_7() {
-  us_fixture
-  us_pi_repo
-  printf 'providers: [\n' >"$US_HOME/repos/alpha/models.yml"
-  us_git -C "$US_HOME/repos/alpha" add models.yml &&
-    us_git -C "$US_HOME/repos/alpha" commit -q -m broken ||
-    fail 'cannot commit the broken models.yml'
-  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 1 "$us_rc" 'ug-sync fails when the pi models do not parse'
-  assert_contains 'config-format:' "$us_err" 'the log names the formatter error'
-  assert_contains 'cannot sync' "$us_err" 'the log names the target that failed'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent ]] && echo yes || echo no)" 'nothing is unpacked when the formatter fails'
-  assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'the unpack helper does not write when the formatter fails'
-}
-
-t_6_8() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config override=$US_HOME/repos/agy-override out
-  mkdir -p "$cfg/skills/digest" "$override"
-  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
-  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
-  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit agent-config fixture'
-  printf '# explicit agy override\n' >"$override/AGENTS.md"
-  us_git -C "$override" init -q -b main && us_git -C "$override" add . && us_git -C "$override" commit -q -m init ||
-    fail 'cannot commit override fixture'
-
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .omp/agent
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync auto-derives agy agent-config from .omp/agent ($us_err)"
-  assert_eq yes "$([[ -f $US_AGENT/.omp/agent/config.yml ]] && echo yes || echo no)" 'the .omp/agent target receives the raw config'
-  out=$US_AGENT/.gemini/config/plugins/agent-config
-  assert_eq agent-config "$(jq -r '.name' "$out/plugin.json")" 'auto-derived agy plugin has plugin.json'
-  assert_contains 'run tests' "$(cat "$out/rules/AGENTS.md")" 'auto-derived agy plugin includes AGENTS.md'
-  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'auto-derived agy plugin includes skills'
-  assert_eq no "$([[ -e $out/config.yml ]] && echo yes || echo no)" 'auto-derived agy plugin strips omp-only yaml'
-  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'log reports .omp/agent sync'
-  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/agent-config' "$us_err" 'log reports auto-derived agy plugin sync'
-
-  rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .omp/agent
-~/repos/agy-override .gemini/config/plugins/agent-config
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "explicit agy plugin target overrides auto-derivation ($us_err)"
-  assert_contains 'explicit agy override' "$(cat "$out/rules/AGENTS.md")" 'explicit target wins over auto-derived .omp/agent'
-  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the explicit agy target is not synced twice, next to .omp/agent, the auto-added .claude and the home files'
-}
-
 t_6_9() {
   us_fixture
   local cfg=$US_HOME/repos/agent-config om oc out
@@ -414,42 +188,21 @@ t_6_10() {
 
 t_6_11() {
   us_fixture
-  local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan pi
-  mkdir -p "$cfg" "$arkan/skills/dream-review" "$arkan/.claude-plugin"
+  local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan
+  mkdir -p "$cfg" "$arkan/skills/dream-review"
   printf '# shared rules\n' >"$cfg/AGENTS.md"
-  cat >"$cfg/models.yml" <<'YAML'
-providers:
-  strata:
-    baseUrl: "http://100.112.254.92:8081/v1"
-    api: openai-completions
-    apiKey: STRATA_API_KEY
-    models:
-      - id: qwen3.8-flash-next-iq3_s
-        name: Qwen3.8 Flash Next
-        maxTokens: 16384
-        reasoning: true
-YAML
-  printf '%s\n' '{"defaultProvider":"strata","defaultModel":"qwen3.8-flash-next-iq3_s","enableSkillCommands":true,"packages":["~/.agents/arkan"]}' >"$cfg/pi-settings.json"
   printf '~/repos/arkan\n' >"$cfg/skill-repos"
   printf -- '---\nname: dream-review\ndescription: review the dream\n---\n# Dream review\n' >"$arkan/skills/dream-review/SKILL.md"
-  printf '{"name":"arkan","description":"skills"}\n' >"$arkan/.claude-plugin/plugin.json"
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the pi/skill fixture'
+    fail 'cannot commit the skill fixture'
   us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
     fail 'cannot commit the arkan fixture'
   printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
   us_run
-  assert_eq 0 "$us_rc" "ug-sync auto-adds pi and skill-repos targets ($us_err)"
-  pi=$US_AGENT/.pi/agent
-  assert_eq strata "$(jq -r '.defaultProvider' "$pi/settings.json")" 'pi settings use the canonical default provider'
-  assert_eq qwen3.8-flash-next-iq3_s "$(jq -r '.defaultModel' "$pi/settings.json")" 'pi settings use the canonical default model'
-  assert_eq true "$(jq -r '.enableSkillCommands' "$pi/settings.json")" 'pi settings enable skill commands'
-  assert_eq yes "$([[ -f $pi/models.json ]] && echo yes || echo no)" 'the pi model config is rendered'
-  assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'the skill repo is installed under .agents'
-  assert_eq arkan "$(jq -r '.name' "$US_AGENT/.gemini/config/plugins/arkan/plugin.json")" 'the skill repo is converted for agy'
-  assert_contains 'ug-sync: synced ugagent:.pi/agent' "$us_err" 'the log names the pi target'
+  assert_eq 0 "$us_rc" "ug-sync auto-adds the skill-repos target ($us_err)"
+  assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" \
+    'the skill repo is installed under .agents'
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
-  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/arkan' "$us_err" 'the log names the agy skill plugin'
 }
 
 t_6_12() {
@@ -565,8 +318,8 @@ t_6_15() {
   assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$claude/CLAUDE.md")" \
     'the auto-derived .claude target imports only the shared rule files that exist'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
-  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the omp config is unpacked once each for .omp/agent, the agy plugin, the auto-derived .claude and the home files'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'the omp config is unpacked once each for .omp/agent, the auto-derived .claude and the home files'
 
   render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT"
   chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
@@ -591,7 +344,7 @@ EOF
   assert_eq 0 "$us_rc" "an explicit claude target is accepted next to .omp/agent ($us_err)"
   assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$US_AGENT/.claude/CLAUDE.md")" \
     'a trailing slash names the same repo, so the claude target imports the placed rules'
-  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
 }
 
 us_config_with_home() {
@@ -672,11 +425,10 @@ modelRoles:
   default: strata/@ENGINE_MODEL@:xhigh
   slow: strata/@ENGINE_MODEL@
 YAML
-  printf '%s\n' '{"defaultProvider":"strata","defaultModel":"@ENGINE_MODEL@"}' >"$repo/pi-settings.json"
   mkdir -p "$repo/harnesses/opencode"
   printf '%s\n' '{"$schema":"https://opencode.ai/config.json","model":"strata/@ENGINE_MODEL@"}' \
     >"$repo/harnesses/opencode/opencode.jsonc"
-  us_git -C "$repo" add models.yml config.yml pi-settings.json harnesses/opencode/opencode.jsonc &&
+  us_git -C "$repo" add models.yml config.yml harnesses/opencode/opencode.jsonc &&
     us_git -C "$repo" commit -q -m engine || fail 'cannot commit the engine template'
   mkdir -p "$US_HOME/.local/share/underground"
   printf 'engine-secret\n' >"$US_HOME/.local/share/underground/engine-key"
@@ -728,14 +480,10 @@ t_6_18() {
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the omp role resolves through discovery'
-  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.defaultModel' "$US_AGENT/.pi/agent/settings.json")" \
-    'the pi default resolves through discovery'
-  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' "$US_AGENT/.pi/agent/models.json")" \
-    'the pi model context comes from discovery'
   assert_eq qwen4-35b-a3b-ud-q8_k_xl \
     "$(jq -r '.providers.strata.models | keys[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
     'the opencode provider key comes from discovery'
-  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" "$US_AGENT/.pi/agent/models.json" \
+  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" \
     "$US_AGENT/.config/opencode/opencode.jsonc" && echo yes || echo no)" 'no rendered file keeps the token'
   assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \

@@ -1,10 +1,13 @@
+diff --git a/host/agent/agent-dream b/host/agent/agent-dream
+index fff3b4b..ead1574 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -868,6 +868,6 @@ dream_oc_api() {
+@@ -882,7 +882,7 @@ dream_source_opencode() {
    done
  }
- 
--dream_sources=(omp pi agy claude opencode hermes)
-+dream_sources=(omp pi agy claude hermes)
- 
+
+-dream_sources=(omp claude opencode hermes)
++dream_sources=(omp claude hermes)
+
  dream_render_jsonl() {
+   local harness=$1 f=$2 id=$3

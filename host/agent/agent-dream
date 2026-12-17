@@ -617,9 +617,8 @@ dream_stage_inputs() {
   fi
   for rel in \
     .agents/AGENTS.md .agents/RULES.md .agents/WATCHDOG.md .omp/agent/config.yml \
-    .omp/agent/skills/*/SKILL.md .pi/agent/AGENTS.md .pi/agent/settings.json .pi/agent/models.json \
-    .pi/agent/skills/*/SKILL.md .claude/skills/*/SKILL.md \
-    .config/opencode/opencode.jsonc .gemini/config/plugins/agent-config/AGENTS.md; do
+    .omp/agent/skills/*/SKILL.md .claude/skills/*/SKILL.md \
+    .config/opencode/opencode.jsonc; do
     for f in "$HOME"/$rel; do
       [[ -e $f || -L $f ]] || continue
       rel=${f#"$HOME"/}
@@ -654,32 +653,6 @@ reduce (inputs | fromjson? | objects) as $e ({id: null, cwd: null, items: []};
 | select(.items | length > 0)
 | (.items | join("\n\n")) as $body
 | "## Session \(.id // $fallback_id)\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
-  + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
-  + "\n\n"'
-
-agy_session_jq='
-def norm_ts: if (. // "") == "" then "" elif test("\\.[0-9]+Z$") then . else sub("Z$"; ".000Z") end;
-def clean_user:
-  sub("^\\s*<USER_REQUEST>\\r?\\n?"; "")
-  | sub("\\r?\\n?</USER_REQUEST>.*$"; ""; "m");
-def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
-def item:
-  ((.created_at // "") | norm_ts) as $at
-  | if $at > $start then
-      if .type == "USER_INPUT" and .source == "USER_EXPLICIT" and ((.content // "") | type == "string") and ((.content // "") | length) > 0 then
-        "### user \($at)\n" + (.content | clean_user | cut($item_cap))
-      elif .type == "PLANNER_RESPONSE" and .source == "MODEL" and ((.tool_calls // []) | length) == 0 and ((.content // "") | type == "string") and ((.content // "") | length) > 0 then
-        "### assistant final answer \($at)\n" + (.content | cut($item_cap))
-      elif .status == "ERROR" and ((.content // "") | type == "string") and ((.content // "") | length) > 0 then
-        "### tool error \($at)\n" + (.content | cut($item_cap))
-      elif .type == "GENERIC" and ((.content // "") | type == "string") and ((.content // "") | test("Command exited with code [1-9][0-9]*")) then
-        "### tool error \($at)\n" + (.content | cut($item_cap))
-      else empty end
-    else empty end;
-[inputs | fromjson? | objects | item] as $items
-| select(($items | length) > 0)
-| ($items | join("\n\n")) as $body
-| "## Session \($fallback_id)\nharness: agy · file: \($file) · entries: \($items | length)\n\n"
   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
   + "\n\n"'
 
@@ -841,8 +814,6 @@ dream_files() {
 }
 
 dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
-dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
-dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
 dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
 
 dream_source_hermes() {
@@ -911,7 +882,7 @@ dream_source_opencode() {
   done
 }
 
-dream_sources=(omp pi agy claude opencode hermes)
+dream_sources=(omp claude opencode hermes)
 
 dream_render_jsonl() {
   local harness=$1 f=$2 id=$3
@@ -920,15 +891,6 @@ dream_render_jsonl() {
 }
 
 dream_render_omp() { dream_render_jsonl omp "$1" "$2"; }
-dream_render_pi() { dream_render_jsonl pi "$1" "$2"; }
-
-dream_render_agy() {
-  local f=$1 parent id
-  parent=${f%/.system_generated/logs/transcript.jsonl}
-  id=${parent##*/}
-  jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" \
-    --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$agy_session_jq" <"$f"
-}
 
 dream_render_claude() {
   local f=$1 id=$2
@@ -989,7 +951,7 @@ dream_render_opencode() {
 dream_render() {
   local h=$1 ref=$2 id=$3 db=$4
   case $h in
-    omp|pi|agy|claude) "dream_render_$h" "$ref" "$id" ;;
+    omp|claude) "dream_render_$h" "$ref" "$id" ;;
     opencode) "dream_render_opencode" "$ref" ;;
     hermes) "dream_render_hermes" "$ref" "$id" "$db" ;;
     *) return 1 ;;
@@ -1038,9 +1000,6 @@ for idx in "${!session_files[@]}"; do
   f=${session_files[idx]}
   if [[ $h == hermes ]]; then
     id=${session_ids[idx]}
-  elif [[ $h == agy ]]; then
-    parent=${f%/.system_generated/logs/transcript.jsonl}
-    id=${parent##*/}
   elif [[ $h == opencode ]]; then
     id=$f
   else
@@ -1199,9 +1158,8 @@ dream_config_state() {
   local p
   for p in \
     "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md" \
-    "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills" "$HOME/.pi/agent/AGENTS.md" \
-    "$HOME/.pi/agent/settings.json" "$HOME/.pi/agent/models.json" "$HOME/.pi/agent/skills" \
-    "$HOME/.hermes/config.yaml" "$HOME/.gemini/config" "$HOME/.config/opencode" "$HOME/.agents" \
+    "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills" \
+    "$HOME/.hermes/config.yaml" "$HOME/.config/opencode" "$HOME/.agents" \
     "$HOME/.claude/CLAUDE.md" "$HOME/.claude/skills" "$HOME/.claude/agents" "$HOME/.claude/commands"; do
     [[ -e $p ]] || continue
     if [[ -d $p ]]; then
@@ -1313,10 +1271,6 @@ dream_target_path() {
     AGENTS.md | RULES.md | WATCHDOG.md) printf '.agents/%s\n' "$target" ;;
     config.yml) printf '.omp/agent/%s\n' "$target" ;;
     skills/*) printf '.omp/agent/%s\n' "$target" ;;
-    harnesses/pi/AGENTS.md) printf '.pi/agent/AGENTS.md\n' ;;
-    harnesses/pi/settings.json) printf '.pi/agent/settings.json\n' ;;
-    harnesses/pi/models.json) printf '.pi/agent/models.json\n' ;;
-    harnesses/pi/skills/*) printf '.pi/agent/%s\n' "${target#harnesses/pi/}" ;;
     harnesses/claude/skills/*) printf '.claude/%s\n' "${target#harnesses/claude/}" ;;
     harnesses/opencode/opencode.jsonc) printf '.config/opencode/opencode.jsonc\n' ;;
     harnesses/hermes/config.yaml) printf '.hermes/config.yaml\n' ;;
@@ -1698,7 +1652,7 @@ message="$(<"$code/dream-prompt.md")
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
-- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code skills, opencode.jsonc, Hermes config.yaml filtered to model.default and model.provider) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, Claude Code skills, opencode.jsonc, Hermes config.yaml filtered to model.default and model.provider) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
 - Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)."
 research_message="$message
 

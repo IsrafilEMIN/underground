@@ -15,7 +15,6 @@ ug_agent_env() {
   export HERMES_SAFE_MODE=0
   export HERMES_IGNORE_USER_CONFIG=0
   unset HERMES_ACCEPT_HOOKS HERMES_IGNORE_RULES HERMES_YOLO_MODE
-  export AGY_CLI_DISABLE_AUTO_UPDATE=true
   export DISABLE_AUTOUPDATER=1
   export OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1
   export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0= GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!f() { t=$("@ROOT@/code/bin/gh-app-token") || exit 1; echo username=x-access-token; echo "password=$t"; }; f'

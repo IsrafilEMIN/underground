@@ -1,12 +1,13 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+index 4b75ef3..5a50d92 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -29,7 +29,7 @@
+@@ -43,7 +43,7 @@ ug_read_sources() {
      [[ $target =~ $target_re ]] ||
        { ug_err "$tool" "in $file: target $target is not a plain relative path"; return 1; }
      case /$target/ in
 -      */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
 +      */../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
      esac
-     [[ $target != .gemini/config/plugins/underground ]] ||
-       { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
+     case $target in
+       .hermes/*) ug_err "$tool" "in $file: target $target is inside .hermes, where underground places only config.yaml"; return 1 ;;

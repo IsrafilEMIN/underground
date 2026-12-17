@@ -358,21 +358,12 @@ omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[
 node_pin=$(ug_pin_checked "$src/VERSIONS" node '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 node_sha=$(ug_pin_checked "$src/VERSIONS" node_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 node_release=$(ug_pin_checked "$src/VERSIONS" node_release '^https://nodejs\.org/dist$' ug-agent-setup)
-pi_pin=$(ug_pin_checked "$src/VERSIONS" pi '^[0-9A-Za-z.+-]+$' ug-agent-setup)
-pi_pkg_sha=$(ug_pin_checked "$src/VERSIONS" pi_pkg_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
-pi_lock_sha=$(ug_pin_checked "$src/VERSIONS" pi_lock_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
-pi_release=$(ug_pin_checked "$src/VERSIONS" pi_release '^https://pi\.dev/api/installer/releases$' ug-agent-setup)
 gh_pin=$(ug_pin_checked "$src/VERSIONS" gh '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 gh_zip_sha=$(ug_pin_checked "$src/VERSIONS" gh_zip_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
 herdr_core_pin=$(ug_pin_checked "$src/VERSIONS" herdr_core '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 herdr_core_sha=$(ug_pin_checked "$src/VERSIONS" herdr_core_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 herdr_core_release=$(ug_pin_checked "$src/VERSIONS" herdr_core_release '^https://releases\.herdr\.dev/core$' ug-agent-setup)
-agy_pin=$(ug_pin_checked "$src/VERSIONS" agy '^[0-9A-Za-z.+-]+$' ug-agent-setup)
-agy_build=$(ug_pin_checked "$src/VERSIONS" agy_build '^[0-9A-Za-z.+-]+$' ug-agent-setup)
-agy_tgz_sha=$(ug_pin_checked "$src/VERSIONS" agy_tgz_sha512 '^[0-9a-f]{128}$' ug-agent-setup)
-agy_release=$(ug_pin_checked "$src/VERSIONS" agy_release '^https://storage\.googleapis\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' ug-agent-setup)
-agy_team=$(ug_pin_checked "$src/VERSIONS" agy_team '^[A-Z0-9]{10}$' ug-agent-setup)
 opencode_pin=$(ug_pin_checked "$src/VERSIONS" opencode '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 opencode_sha=$(ug_pin_checked "$src/VERSIONS" opencode_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 opencode_release=$(ug_pin_checked "$src/VERSIONS" opencode_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -461,30 +452,6 @@ fi
 chmod -R a-w,a+rX "$node_dir" || ug_die ug-agent-setup "cannot make $node_dir readable by $agent_user"
 ug_pinned node "$node_pin" "$root/node" "$node_dir" "$node_archive"
 
-pi_dir=$root/pi/$pi_pin
-pi_bin=$pi_dir/node_modules/.bin/pi
-pi_pkg=$root/pi/pi-$pi_pin-package.json
-pi_lock=$root/pi/pi-$pi_pin-package-lock.json
-install -d -m 755 -o root -g wheel "$root/pi"
-ug_fetch_pinned "$pi_release/$pi_pin/package.json" "$pi_pkg_sha" "$pi_pkg" ug-agent-setup || exit 1
-ug_fetch_pinned "$pi_release/$pi_pin/package-lock.json" "$pi_lock_sha" "$pi_lock" ug-agent-setup || exit 1
-if [[ ! -x $pi_bin || $(PATH=$node_dir/bin:$PATH "$pi_bin" --version 2>/dev/null) != "$pi_pin" ]]; then
-  pi_stage=$(mktemp -d "$root/pi/.pi.XXXXXX")
-  cleanup+=("$pi_stage")
-  cp "$pi_pkg" "$pi_stage/package.json"
-  cp "$pi_lock" "$pi_stage/package-lock.json"
-  (cd "$pi_stage" && PATH=$node_dir/bin:$PATH npm ci --ignore-scripts --omit=dev --include=optional --no-fund --no-audit --loglevel=error --progress=false) ||
-    ug_die ug-agent-setup "npm ci for pi $pi_pin failed; nothing changed"
-  [[ $(PATH=$node_dir/bin:$PATH "$pi_stage/node_modules/.bin/pi" --version 2>/dev/null) == "$pi_pin" ]] ||
-    ug_die ug-agent-setup "the pi $pi_pin install does not answer $pi_pin; nothing changed"
-  chown -R root:wheel "$pi_stage"
-  chmod -R a-w,a+rX "$pi_stage"
-  rm -rf "$pi_dir"
-  mv "$pi_stage" "$pi_dir"
-fi
-chmod -R a-w,a+rX "$pi_dir" || ug_die ug-agent-setup "cannot make $pi_dir readable by $agent_user"
-ug_pinned pi "$pi_pin" "$root/pi" "$pi_dir" "$pi_pkg" "$pi_lock"
-
 gh_dir=$root/gh/$gh_pin
 gh_bin=$gh_dir/gh
 gh_zip=$gh_dir/gh.zip
@@ -513,25 +480,6 @@ if [[ ! -x $herdr_core_bin || $("$herdr_core_bin" --version 2>/dev/null) != "hc 
 fi
 ug_lock_bin "$herdr_core_bin"
 ug_pinned herdr-core "$herdr_core_pin" "$root/herdr-core" "$herdr_core_dir" "$herdr_core_tgz"
-
-agy_dir=$root/agy/$agy_pin
-agy_bin=$agy_dir/agy
-agy_tgz=$agy_dir/agy.tar.gz
-agy_req="anchor apple generic and certificate leaf[subject.OU] = \"$agy_team\""
-install -d -m 755 -o root -g wheel "$root/agy" "$agy_dir"
-ug_fetch_pinned "$agy_release/$agy_build/darwin-arm/cli_mac_arm64.tar.gz" "$agy_tgz_sha" "$agy_tgz" ug-agent-setup || exit 1
-if [[ ! -x $agy_bin ]] || ! codesign --verify --strict -R="$agy_req" "$agy_bin" 2>/dev/null; then
-  agy_tmp=$(mktemp -d "$agy_dir/.agy.XXXXXX")
-  cleanup+=("$agy_tmp")
-  tar -xzf "$agy_tgz" -C "$agy_tmp" antigravity || ug_die ug-agent-setup "cannot extract antigravity from $agy_tgz; nothing changed"
-  codesign --verify --strict -R="$agy_req" "$agy_tmp/antigravity" 2>/dev/null ||
-    ug_die ug-agent-setup "extracted agy from $agy_tgz does not carry a valid signature of team $agy_team; nothing changed"
-  chown root:wheel "$agy_tmp/antigravity"
-  chmod 555 "$agy_tmp/antigravity"
-  mv -f "$agy_tmp/antigravity" "$agy_bin"
-fi
-ug_lock_bin "$agy_bin"
-ug_pinned agy "$agy_pin" "$root/agy" "$agy_dir"
 
 opencode_dir=$root/opencode/$opencode_pin
 opencode_bin=$opencode_dir/opencode
@@ -796,8 +744,6 @@ render "host/agent/zsh/zprofile"
 render "host/agent/zsh/zshrc"
 render "host/agent/gh-app-token"
 render "host/agent/gh" -e "s|@GH@|$gh_bin|g"
-render "host/agent/pi-launcher" -e "s|@NODE_PIN@|$node_pin|g" -e "s|@PI_PIN@|$pi_pin|g"
-render "host/agent/agy-plugin/hooks/guard.sh"
 render "host/agent/hermes/config.yaml"
 render "host/agent/hermes/guard.py"
 printf 'HERMES_SAFE_MODE=0\nHERMES_IGNORE_USER_CONFIG=0\n' >"$rendered_dir/hermes.env" ||
@@ -807,13 +753,9 @@ hermes_code_digest=$(ug_hermes_code_digest "$src") ||
 printf '%s\nhermes_code_sha256=%s\n' "$hermes_identity" "$hermes_code_digest" >"$rendered_dir/hermes-stamp" ||
   ug_die ug-agent-setup "cannot write the hermes pin stamp"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
-install -d -m 755 -o root -g wheel "$pi_dir/bin"
-install -m 555 -o root -g wheel "$rendered_dir/pi-launcher" "$pi_dir/bin/pi"
 rm -rf "$code.new" "$code.old"
-install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/agy-plugins/underground/hooks" "$code.new/hermes"
+install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/guard/hooks" "$code.new/hermes"
 ln -s "$omp_bin" "$code.new/bin/omp"
-ln -s "$pi_dir/bin/pi" "$code.new/bin/pi"
-ln -s "$agy_bin" "$code.new/bin/agy"
 ln -s "$hermes_bin" "$code.new/bin/hermes"
 ln -s "$opencode_bin" "$code.new/bin/opencode"
 ln -s "$claude_bin" "$code.new/bin/claude"
@@ -821,8 +763,6 @@ ln -s "$browse_bin" "$code.new/bin/browse"
 install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
 ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
-ln -s "$code/agent-start" "$code.new/session-bin/pi"
-ln -s "$code/agent-start" "$code.new/session-bin/agy"
 ln -s "$code/agent-start" "$code.new/session-bin/hermes"
 ln -s "$code/agent-start" "$code.new/session-bin/claude"
 install -m 444 -o root -g wheel "$rendered_dir/config.yaml" "$code.new/hermes/config.yaml"
@@ -831,10 +771,9 @@ install -m 555 -o root -g wheel "$rendered_dir/guard.py" "$code.new/hermes/guard
 install -m 444 -o root -g wheel "$rendered_dir/hermes-stamp" "$code.new/hermes/stamp"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$src/host/agent/agent-tern-guard" "$code.new/bin/"
-install -m 444 -o root -g wheel "$src/host/agent/agy-omp-ext-hook.mjs" "$code.new/bin/"
-install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$src/host/agent/agy-plugin/omp-guard.mjs" "$code.new/agy-plugins/underground/"
-install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
-install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$src/host/agent/agy-plugin/hooks/rules.mjs" "$code.new/agy-plugins/underground/hooks/"
+install -m 444 -o root -g wheel "$src/host/agent/omp-ext-hook.mjs" "$code.new/bin/"
+install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
+install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"
 install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/agent/claude_model.py" "$code.new/claude_model.py"
 install -m 444 -o root -g wheel "$src/host/agent/hermes/underground_hermes.py" "$code.new/hermes/underground_hermes.py"
@@ -1033,11 +972,6 @@ herdr_serving_ver=$(/usr/bin/jq -r '.version // empty' <<<"$herdr_serving" 2>/de
 ug_say ok "herdr-core serving" "pid $herdr_serving_pid, hc $herdr_serving_ver, is the launchd job"
 
 ug_step "checks"
-pi_ver=$( (cd / && ug_as "$agent_user" "$code/bin/pi" --version) 2>/dev/null ) || pi_ver=""
-[[ $pi_ver == "$pi_pin" ]] ||
-  ug_die ug-agent-setup "$code/bin/pi answered [${pi_ver:-nothing}], not $pi_pin; the agent cannot start pi"
-ug_say ok "pi" "$pi_pin answers --version"
-
 opencode_ver=$( (cd / && ug_as "$agent_user" "$code/bin/opencode" --version) 2>/dev/null ) || opencode_ver=""
 [[ $opencode_ver == "opencode v$opencode_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/opencode answered [${opencode_ver:-nothing}], not opencode v$opencode_pin; the agent cannot start opencode"
@@ -1156,14 +1090,6 @@ omp_ver=$( (cd / && ug_as "$agent_user" "$code/bin/omp" --version) 2>/dev/null )
 [[ $omp_ver == "omp/$omp_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/omp answered [${omp_ver:-nothing}], not omp/$omp_pin; the agent cannot start omp"
 ug_say ok "omp" "omp/$omp_pin answers --version"
-
-agy_ver=$( (cd / && ug_as "$agent_user" "$code/session-bin/agy" --version) 2>/dev/null ) || agy_ver=""
-agy_ver=${agy_ver%%$'\n'*}
-if [[ -n $agy_ver ]]; then
-  ug_say ok "agy" "$agy_ver answers --version"
-else
-  ug_say warn "agy" "$code/session-bin/agy --version answered nothing; setup continues"
-fi
 
 ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed; the new tools are installed, but setup stops before reporting success. Fix the error above, then run host/bin/ug-setup again"
 policy_rc=0

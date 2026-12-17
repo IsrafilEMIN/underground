@@ -3,12 +3,9 @@ setting mnemopi.scoping=global: the dream reads one shared memory bank, not one 
 setting mnemopi.autoRetain=false: the agent retains memories on purpose, so the dream reviews those and not a copy of every turn
 setting mnemopi.noEmbeddings=true: underground runs mnemopi without an embedding model, so recall uses full-text search only
 setting skills.enabled=true: agent skills load when the user invokes one
-guard agy-plugins/underground/omp-guard.mjs: omp and pi load this extension to block destructive commands
-guard agy-plugins/underground/hooks/rules.mjs: the guard rules are root-owned, so the agent cannot weaken them
-guard agy-plugins/underground/hooks/guard.mjs: agy runs this hook with the same guard rules
-
-pi setting enableSkillCommands=true: pi skill commands load when the user invokes one
-pi file .pi/agent/models.json: pi needs its provider model configuration
+guard guard/omp-guard.mjs: omp loads this extension to block destructive commands
+guard guard/hooks/rules.mjs: the guard rules are root-owned, so the agent cannot weaken them
+guard guard/hooks/guard.mjs: Hermes runs this hook with the same guard rules
 
 claude file .claude/settings.json: underground places the Claude settings from agent-config
 
@@ -25,12 +22,5 @@ guard hermes/config.yaml: Hermes reads this root-owned managed config layer, so 
 guard hermes/guard.py: Hermes runs this root-owned executable hook to block destructive commands
 hermes auth: Hermes needs a model provider chosen by the owner
 hermes pin: unmanaged ~/.local/bin/hermes can shadow the pinned underground hermes binary
-
-agy plugin underground: underground hooks show startup notices and block destructive commands in agy
-agy plugin agent-config: synced agent-config provides rules, skills and extensions for agy
-agy setting toolPermission!=always-proceed: always-proceed bypasses approval prompts for commands outside the sandbox
-agy setting allowNonWorkspaceAccess!=true: non-workspace access lets agy read and edit files outside the active repo
-agy auth: agy needs a Google OAuth login or GEMINI_API_KEY configuration
-agy pin: unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary
 
 memory agent-memory: the agent keeps durable notes in a private git repo

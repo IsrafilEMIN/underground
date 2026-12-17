@@ -4,9 +4,6 @@ setup_pins() {
   local file=$UG_REPO_ROOT/VERSIONS
   su_node=$(sed -n 's/^node=//p' "$file")
   su_node_sha=$(sed -n 's/^node_sha256=//p' "$file")
-  su_pi=$(sed -n 's/^pi=//p' "$file")
-  su_pi_pkg_sha=$(sed -n 's/^pi_pkg_sha256=//p' "$file")
-  su_pi_lock_sha=$(sed -n 's/^pi_lock_sha256=//p' "$file")
   su_opencode=$(sed -n 's/^opencode=//p' "$file")
   su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
   su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
@@ -32,13 +29,9 @@ setup_pins() {
 }
 
 t_12_1() {
-  local dir
   setup_pins
   [[ $su_node =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no node pin: [$su_node]"
   [[ $su_node_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no node sha256: [$su_node_sha]"
-  [[ $su_pi =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no pi pin: [$su_pi]"
-  [[ $su_pi_pkg_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no pi package sha256: [$su_pi_pkg_sha]"
-  [[ $su_pi_lock_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no pi lock sha256: [$su_pi_lock_sha]"
   [[ $su_opencode =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no opencode pin: [$su_opencode]"
   [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
   [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||
@@ -68,26 +61,6 @@ t_12_1() {
   [[ $su_hermes_python_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes python sha256: [$su_hermes_python_sha]"
   [[ $su_hermes_python_release =~ ^https://github\.com/astral-sh/python-build-standalone/releases/download/[0-9]{8}$ ]] ||
     fail "VERSIONS has no hermes python release: [$su_hermes_python_release]"
-
-  ug_mktemp_dir
-  dir=$UG_TMPDIR/root
-  mkdir -p "$dir/node/$su_node/bin" "$dir/pi/$su_pi/node_modules/.bin" || fail 'cannot make the pinned tree'
-  cat >"$dir/pi/$su_pi/node_modules/.bin/pi" <<'EOF'
-#!/bin/bash
-printf 'path=%s\n' "$PATH"
-printf 'skip=%s\n' "${PI_SKIP_VERSION_CHECK-}"
-printf 'self=%s\n' "${PI_SELF_UPDATE_COMMAND-}"
-printf 'args=%s\n' "$*"
-EOF
-  chmod +x "$dir/pi/$su_pi/node_modules/.bin/pi"
-  render "$UG_REPO_ROOT/host/agent/pi-launcher" "$dir/launcher" \
-    ROOT="$dir" NODE_PIN="$su_node" PI_PIN="$su_pi"
-  chmod +x "$dir/launcher"
-  su_out=$(cd / && "$dir/launcher" --version 2>&1) || fail "the pi launcher failed: $su_out"
-  assert_contains "path=$dir/node/$su_node/bin:" "$su_out" 'the launcher puts the pinned node first on PATH'
-  assert_contains 'skip=1' "$su_out" 'the launcher skips the pi.dev version check'
-  assert_contains 'self=/usr/bin/false' "$su_out" 'the launcher blocks pi self-update'
-  assert_contains 'args=--version' "$su_out" 'the launcher passes arguments through'
 }
 
 t_12_2() {
@@ -443,7 +416,7 @@ t_12_10() {
   source "$UG_REPO_ROOT/host/lib/sources.bash"
   file=$UG_TMPDIR/sources
   printf '%s %s\n%s %s\n%s %s\n' \
-    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .pi/agent >"$file" ||
+    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .claude >"$file" ||
     fail 'cannot write the sources file'
   out=$(ug_source_paths "$file" "$UG_TMPDIR" setup) || fail 'ug_source_paths failed'
   assert_eq "$UG_TMPDIR/repo
@@ -704,7 +677,7 @@ t_12_27() {
   local script=$UG_REPO_ROOT/host/bin/ug-agent-setup prune_line swap_line check_line
   prune_line=$(grep -n '^ug_prune_pins' "$script" | head -1 | cut -d: -f1)
   swap_line=$(grep -n '^mv "\$code.new" "\$code"$' "$script" | cut -d: -f1)
-  check_line=$(grep -n '^agy_ver=.*session-bin/agy' "$script" | head -1 | cut -d: -f1)
+  check_line=$(grep -n '^omp_ver=' "$script" | head -1 | cut -d: -f1)
   [[ -n $prune_line && -n $swap_line && -n $check_line ]] || fail 'ug-agent-setup must swap the code, check the tools and prune old pins'
   ((prune_line > swap_line)) || fail 'setup must swap the code before it prunes old pins'
   ((prune_line > check_line)) || fail 'setup must finish its success checks before it prunes old pins'
@@ -773,10 +746,12 @@ t_12_25() {
   local -a launcher_args
   ug_mktemp_dir
   body=$(cat "$script") || fail 'cannot read ug-agent-setup'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$src/host/agent/agy-plugin/omp-guard.mjs" "$code.new/agy-plugins/underground/"' "$body" \
-    'setup installs the omp and pi guard root-owned beside the agy plugin'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$src/host/agent/agy-plugin/hooks/rules.mjs" "$code.new/agy-plugins/underground/hooks/"' "$body" \
-    'setup installs the agy hook and the shared rules root-owned'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"' "$body" \
+    'setup installs the omp guard root-owned in code/guard'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"' "$body" \
+    'setup installs the guard hook and shared rules root-owned in code/guard/hooks'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/omp-ext-hook.mjs" "$code.new/bin/"' "$body" \
+    'setup installs the extension hook bridge root-owned in code/bin'
   assert_contains 'render "host/agent/hermes/config.yaml"' "$body" \
     'setup renders the hermes managed config template'
   assert_contains 'render "host/agent/hermes/guard.py"' "$body" \
@@ -821,10 +796,10 @@ t_12_25() {
   cmp -s "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ||
     fail 'the rendered hermes guard must match its source'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
-  assert_contains 'guard=$code/agy-plugins/underground/omp-guard.mjs' "$start" \
+  assert_contains 'guard=$code/guard/omp-guard.mjs' "$start" \
     'agent-start loads the guard from the root-owned code tree'
   assert_contains '--extension "$guard"' "$start" \
-    'agent-start passes the guard extension to omp and pi'
+    'agent-start passes the guard extension to omp'
   body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
   launcher=$UG_TMPDIR/hermes-launcher
@@ -1011,10 +986,10 @@ t_12_31() {
   local script=$UG_REPO_ROOT/host/bin/ug-setup body
   body=$(sed -n '/^setup_sources()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-setup must define setup_sources'
-  assert_contains '  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; .hermes follows from .omp/agent like OpenCode, placing only harnesses/hermes/config.yaml): ' \
+  assert_contains '  ? target in the agent home (.omp/agent, .config/opencode or .claude; .hermes follows from .omp/agent like OpenCode, placing only harnesses/hermes/config.yaml): ' \
     "$body" 'the setup target prompt says .hermes follows from .omp/agent with only harnesses/hermes/config.yaml'
   [[ $body != *'no .hermes target'* ]] || fail 'the setup target prompt must not say .hermes has no target'
-  assert_contains '.pi/agent, .config/opencode, .claude and .hermes follow from it when the repo has the files they need' \
+  assert_contains '.config/opencode, .claude and .hermes follow from it when the repo has the files they need' \
     "$body" 'the setup sources reminder lists .hermes as a derived target'
   assert_contains "places only harnesses/hermes/config.yaml at ~/.hermes/config.yaml like OpenCode, so model.default needs no hermes setup; credentials are separate: run hermes auth as" \
     "$body" 'setup says Hermes config comes from agent-config and credentials need hermes auth'

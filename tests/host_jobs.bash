@@ -44,24 +44,6 @@ t_17_2() {
     'setup probes the pf job as a loaded launchd job'
 }
 
-t_17_3() {
-  local root script fake rc
-  ug_mktemp_dir
-  root=$UG_TMPDIR/root
-  script=$UG_TMPDIR/guard.sh
-  mkdir -p "$root/code/bin" "$root/code/agy-plugins/underground/hooks" || fail 'cannot make the guard tree'
-  render "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.sh" "$script" ROOT="$root"
-  fake=$root/code/bin/omp
-  printf '#!/bin/sh\nprintf "BUN=%%s\\nARGS=%%s\\n" "${BUN_BE_BUN-unset}" "$*" >%q\nexit 7\n' "$UG_TMPDIR/omp.calls" >"$fake"
-  chmod +x "$fake" || fail 'cannot make the fake omp executable'
-  rc=0
-  env -i PATH=/usr/bin:/bin /bin/bash "$script" 2>"$UG_TMPDIR/err" || rc=$?
-  assert_eq 7 "$rc" 'guard.sh propagates the guard exit code'
-  assert_eq 'BUN=1' "$(sed -n '1p' "$UG_TMPDIR/omp.calls")" 'guard.sh asks bun to run the hook'
-  assert_eq "ARGS=$root/code/agy-plugins/underground/hooks/guard.mjs" "$(sed -n '2p' "$UG_TMPDIR/omp.calls")" \
-    'guard.sh runs the installed guard.mjs through the pinned omp'
-}
-
 t_17_5() {
   local out row
   ug_mktemp_dir

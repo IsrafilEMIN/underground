@@ -17,11 +17,10 @@ dream_fixture() {
   dr_root=$UG_TMPDIR/root
   dr_dreams=$dr_home/.omp/agent/dreams
   dr_sessions=$dr_home/.omp/agent/sessions/-work-acme-widget
-  dr_pi_sessions=$dr_home/.pi/agent/sessions/-work-acme-widget
   dr_claude_sessions=$dr_home/.claude/projects/-work-acme
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
-  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" \
+  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" \
     "$dr_claude_sessions" "$dr_calls" "$dr_home/.omp/agent" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
   cat >"$dr_home/.omp/agent/config.yml" <<'YAML'
 modelRoles:
@@ -32,8 +31,8 @@ YAML
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
   : >"$dr_root/code/ug-notices.ts"
-  mkdir -p "$dr_root/code/agy-plugins/underground" || fail 'cannot make the guard tree'
-  : >"$dr_root/code/agy-plugins/underground/omp-guard.mjs"
+  mkdir -p "$dr_root/code/guard" || fail 'cannot make the guard tree'
+  : >"$dr_root/code/guard/omp-guard.mjs"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
   cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'
@@ -613,24 +612,10 @@ t_9_9() {
   ) || exit $?
 }
 
-dr_agy_session() {
-  local id=$1 dir=$dr_home/.gemini/antigravity-cli/brain/$1/.system_generated/logs at
-  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  mkdir -p "$dir" || fail "cannot make agy session dir $id"
-  jq -nc --arg id "$id" --arg at "$at" '
-    {type: "USER_INPUT", source: "USER_EXPLICIT", created_at: $at, status: "DONE", content: "<USER_REQUEST>\nfix build in \($id)\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"},
-    {type: "PLANNER_RESPONSE", source: "MODEL", created_at: $at, status: "DONE", content: "intermediate note \($id)", tool_calls: [{name: "run_command"}]},
-    {type: "GENERIC", source: "MODEL", created_at: $at, status: "ERROR", content: "permission error in \($id)"},
-    {type: "GENERIC", source: "MODEL", created_at: $at, status: "DONE", content: "Command exited with code 2.\nfailed cmd in \($id)"},
-    {type: "PLANNER_RESPONSE", source: "MODEL", created_at: $at, status: "DONE", content: "agy final answer \($id)"}
-  ' >"$dir/transcript.jsonl" || fail "cannot write agy transcript $id"
-}
-
 t_9_10() {
   local digest at at_iso
   dream_fixture
   dr_session omp1
-  dr_agy_session agy-conv-1
   dr_hermes_db
   at=$(date +%s)
   at_iso=$(date -u -r "$at" +%Y-%m-%dT%H:%M:%SZ)
@@ -658,17 +643,9 @@ t_9_10() {
 SQL
   dr_summary '1 memory proposal, 0 invalidations, 0 proposals.'
   run_dream
-  assert_eq 0 "$dr_rc" "agent-dream with mixed omp, agy and hermes sessions exits 0 ($dr_out)"
+  assert_eq 0 "$dr_rc" "agent-dream with mixed omp and hermes sessions exits 0 ($dr_out)"
   digest=$(dr_digest)
   assert_contains 'harness: omp' "$digest" 'the digest tags omp sessions'
-  assert_contains 'harness: agy' "$digest" 'the digest tags agy sessions'
-  assert_contains '## Session agy-conv-1' "$digest" 'the digest names the agy conversation id'
-  assert_contains 'fix build in agy-conv-1' "$digest" 'the digest keeps the agy user prompt'
-  [[ $digest != *'<USER_REQUEST>'* && $digest != *'<ADDITIONAL_METADATA>'* ]] || fail 'the digest must strip agy request wrapper tags'
-  [[ $digest != *'intermediate note agy-conv-1'* ]] || fail 'the digest must skip intermediate tool-call planner responses'
-  assert_contains 'permission error in agy-conv-1' "$digest" 'the digest keeps agy ERROR steps'
-  assert_contains 'failed cmd in agy-conv-1' "$digest" 'the digest keeps agy non-zero command failures'
-  assert_contains 'agy final answer agy-conv-1' "$digest" 'the digest keeps agy final assistant answers'
   assert_contains 'hermes-0.db' "$(cat "$dr_calls/sqlite3")" 'the dream snapshots the hermes database'
   assert_contains 'harness: hermes' "$digest" 'the digest tags hermes sessions'
   assert_contains '## Session hermes-1' "$digest" 'the digest names the hermes session'
@@ -697,22 +674,18 @@ SQL
 t_9_11() {
   local digest
   dream_fixture
-  mkdir -p "$dr_home/.pi/agent"
-  printf '# pi rules\n' >"$dr_home/.pi/agent/AGENTS.md"
+  mkdir -p "$dr_home/.claude/skills/demo"
+  printf 'demo skill\n' >"$dr_home/.claude/skills/demo/SKILL.md"
   dr_session s-omp 1 20 "$dr_sessions"
-  dr_session s-pi 1 20 "$dr_pi_sessions"
-  dr_summary 'both harnesses'
+  dr_summary 'omp session'
   run_dream
-  assert_eq 0 "$dr_rc" "agent-dream reads omp and pi sessions ($dr_out)"
+  assert_eq 0 "$dr_rc" "agent-dream reads omp sessions ($dr_out)"
   digest=$(dr_digest)
   assert_contains '## Session s-omp' "$digest" 'the digest names the omp session'
   assert_contains 'harness: omp' "$digest" 'the digest tags an omp session'
-  assert_contains '## Session s-pi' "$digest" 'the digest names the pi session'
-  assert_contains 'harness: pi' "$digest" 'the digest tags a pi session'
   assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
-  assert_contains 'prompt s-pi' "$digest" 'the pi session body is present'
   assert_contains 'inputs/config' "$(cat "$dr_calls/opencode")" 'the dream prompt names the staged config copies'
-  assert_contains '# pi rules' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.pi/agent/AGENTS.md)" 'the run dir stages the pi config'
+  assert_contains 'demo skill' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.claude/skills/demo/SKILL.md)" 'the run dir stages the Claude config'
 }
 
 dr_claude_session() {

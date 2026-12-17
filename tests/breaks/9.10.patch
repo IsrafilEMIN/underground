@@ -1,9 +1,13 @@
+diff --git a/host/agent/agent-dream b/host/agent/agent-dream
+index fff3b4b..01840ac 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -803,6 +803,5 @@
- dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
- dream_source_pi() { dream_files pi "$HOME"/.pi/agent/sessions/*/*.jsonl; }
--dream_source_agy() { dream_files agy "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl; }
- dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
- 
+@@ -818,7 +818,7 @@ dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
+
  dream_source_hermes() {
+   local n=0 db snap rows
+-  for db in "$HOME/.hermes/state.db" "$HOME"/.hermes/profiles/*/state.db; do
++  for db in "$HOME/.hermes/state-missing.db" "$HOME"/.hermes/profiles/*/state.db; do
+     [[ -f $db && -s $db && ! -L $db ]] || continue
+     snap=$run/hermes-$n.db
+     rows=$run/hermes-$n.sessions.json

@@ -79,7 +79,7 @@ async function main() {
     .sort();
 
   const handlers = [];
-  const pi = {
+  const api = {
     on(eventName, handler) {
       if (eventName === "tool_call" && typeof handler === "function") {
         handlers.push(handler);
@@ -90,7 +90,7 @@ async function main() {
   for (const file of files) {
     const mod = await import(pathToFileURL(join(extDir, file)).href);
     if (typeof mod?.default === "function") {
-      await mod.default(pi);
+      await mod.default(api);
     }
   }
 

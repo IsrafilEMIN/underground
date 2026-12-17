@@ -47,12 +47,12 @@ def map_tool(tool_name, args):
     return None
 
 
-def agy_reason(tool_name, args, cwd):
+def guard_reason(tool_name, args, cwd):
     code = Path(__file__).resolve().parents[1]
     omp = code / "bin/omp"
-    guard = code / "agy-plugins/underground/hooks/guard.mjs"
+    guard = code / "guard/hooks/guard.mjs"
     if not omp.exists() or not guard.exists():
-        return "underground guard: shared agy rules are missing; run host/bin/ug-agent-setup"
+        return "underground guard: shared guard rules are missing; run host/bin/ug-agent-setup"
     env = dict(os.environ)
     env["BUN_BE_BUN"] = "1"
     payload = json.dumps({"toolCall": {"name": tool_name, "args": args}}, ensure_ascii=False)
@@ -67,21 +67,21 @@ def agy_reason(tool_name, args, cwd):
             timeout=TIMEOUT_SECONDS,
         )
     except Exception as error:
-        return f"underground guard: cannot run shared agy rules: {error}"
+        return f"underground guard: cannot run shared guard rules: {error}"
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
-        return f"underground guard: shared agy rules failed: {detail or proc.returncode}"
+        return f"underground guard: shared guard rules failed: {detail or proc.returncode}"
     try:
         result = json.loads(proc.stdout)
     except Exception:
-        return "underground guard: shared agy rules returned unreadable output"
+        return "underground guard: shared guard rules returned unreadable output"
     if not isinstance(result, dict):
-        return "underground guard: shared agy rules returned an unexpected decision"
+        return "underground guard: shared guard rules returned an unexpected decision"
     if result.get("decision") == "allow":
         return None
     if result.get("decision") == "deny":
-        return str(result.get("reason") or "underground guard: blocked by shared agy rules")
-    return "underground guard: shared agy rules returned an unexpected decision"
+        return str(result.get("reason") or "underground guard: blocked by shared guard rules")
+    return "underground guard: shared guard rules returned an unexpected decision"
 
 
 def prompt_context():
@@ -127,7 +127,7 @@ def main():
         return
     cwd = payload.get("cwd")
     workdir = cwd if isinstance(cwd, str) and os.path.isdir(cwd) else None
-    reason = agy_reason(mapped[0], mapped[1], workdir)
+    reason = guard_reason(mapped[0], mapped[1], workdir)
     if reason:
         block(reason)
         return

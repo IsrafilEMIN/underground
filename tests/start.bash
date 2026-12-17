@@ -5,9 +5,9 @@ start_fixture() {
   st_home=$UG_TMPDIR/home
   st_root=$UG_TMPDIR/root
   st_log='read ~/.local/share/underground/backup/backup.log in the owner account'
-  mkdir -p "$st_home" "$st_root/code/bin" "$st_root/code/session-bin" "$st_root/status" "$st_root/code/agy-plugins/underground" || fail 'cannot make the fixture dirs'
+  mkdir -p "$st_home" "$st_root/code/bin" "$st_root/code/session-bin" "$st_root/status" "$st_root/code/guard" || fail 'cannot make the fixture dirs'
   : >"$st_root/code/ug-notices.ts"
-  : >"$st_root/code/agy-plugins/underground/omp-guard.mjs"
+  : >"$st_root/code/guard/omp-guard.mjs"
   render "$UG_REPO_ROOT/host/agent/agent-start" "$st_root/code/agent-start" \
     AGENT_HOME="$st_home" ROOT="$st_root" OWNER_DATA=.local/share/underground
   chmod +x "$st_root/code/agent-start"
@@ -56,44 +56,6 @@ t_5_3() {
   assert_eq '' "$st_notices" 'a status/backup-last just under 2 days old gives no notice'
 }
 
-t_5_4() {
-  start_fixture
-  mkdir -p "$st_root/code/agy-plugins/underground"
-  printf '{"name":"underground"}\n' >"$st_root/code/agy-plugins/underground/plugin.json"
-  cat >"$st_root/code/agy-stub" <<EOF
-#!/bin/bash
-printf '%s\n' "\$*" >'$UG_TMPDIR/agy.args'
-printf '%s' "\${UG_NOTICES-<unset>}" >'$UG_TMPDIR/agy.notices'
-printf '%s' "\${AGY_CLI_DISABLE_AUTO_UPDATE-<unset>}" >'$UG_TMPDIR/agy.noupdate'
-EOF
-  chmod +x "$st_root/code/agy-stub"
-  ln -s "$st_root/code/agy-stub" "$st_root/code/bin/agy"
-  ln -s "$st_root/code/agent-start" "$st_root/code/session-bin/agy"
-  cat >"$st_root/code/bin/agent-check" <<EOF
-#!/bin/bash
-printf '%s\n' "\$*" >'$UG_TMPDIR/check.args'
-printf 'agy check line\n'
-EOF
-  chmod +x "$st_root/code/bin/agent-check"
-
-  st_backup_age 3600
-  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/agy" --mode auto) >"$UG_TMPDIR/agy.out" 2>&1 ||
-    fail "session-bin/agy exited non-zero: $(cat "$UG_TMPDIR/agy.out")"
-  assert_eq "$st_root/code/agy-plugins/underground" "$(readlink "$st_home/.gemini/config/plugins/underground")" \
-    'agent-start links the root-owned underground plugin into ~/.gemini/config/plugins'
-  assert_eq '--mode auto' "$(cat "$UG_TMPDIR/agy.args")" 'agent-start forwards session flags directly to agy'
-  assert_eq 'agy check line' "$(cat "$UG_TMPDIR/agy.notices")" 'agent-start exports UG_NOTICES for agy'
-  assert_eq 'true' "$(cat "$UG_TMPDIR/agy.noupdate")" 'agent-env disables agy auto-update'
-  assert_eq "$st_root/code/requirements --harness agy" "$(cat "$UG_TMPDIR/check.args")" 'agent-start scopes agent-check to agy'
-
-  rm -f "$UG_TMPDIR/agy.args" "$UG_TMPDIR/agy.notices" "$UG_TMPDIR/check.args"
-  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/agy" plugin list --json) >"$UG_TMPDIR/agy.out" 2>&1 ||
-    fail "session-bin/agy plugin list exited non-zero: $(cat "$UG_TMPDIR/agy.out")"
-  assert_eq 'plugin list --json' "$(cat "$UG_TMPDIR/agy.args")" 'agent-start passes agy subcommands through untouched'
-  assert_eq '' "$(cat "$UG_TMPDIR/agy.notices")" 'passthrough subcommands skip startup notices'
-  assert_eq no "$([[ -e $UG_TMPDIR/check.args ]] && echo yes || echo no)" 'passthrough subcommands skip agent-check'
-}
-
 st_js_bin() {
   local node_bin
   if [[ -x /Library/Underground/code/bin/omp ]]; then
@@ -122,29 +84,21 @@ st_js_run() {
 t_5_5() {
   ug_mktemp_dir
   local out
-  out=$(UG_NOTICES="" /bin/bash "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/notices.sh" <<<'{}')
-  assert_eq '{}' "$out" 'notices.sh emits {} when UG_NOTICES is empty'
-
-  out=$(UG_NOTICES=$'first warning\n\nsecond warning' /bin/bash "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/notices.sh" <<<'{}')
-  assert_eq '' "$(jq -r '.injectSteps[0].systemMessage.systemMessage' <<<"$out")" 'notices.sh keeps model systemMessage empty'
-  assert_contains '> - first warning' "$(jq -r '.injectSteps[0].systemMessage.metadata.user_markdown' <<<"$out")" 'notices.sh formats first notice into user_markdown'
-  assert_contains '> - second warning' "$(jq -r '.injectSteps[0].systemMessage.metadata.user_markdown' <<<"$out")" 'notices.sh formats second notice into user_markdown'
-
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"echo ok"}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"echo ok"}}}')
   assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.mjs delegates safe commands with decision allow'
 
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}')
   assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies rm commands'
   assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.mjs includes trash hint for file delete'
 
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"python3 -c \"import os; os.remove(\x27a\x27)\""}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"python3 -c \"import os; os.remove(\x27a\x27)\""}}}')
   assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies inline delete APIs'
 
   local ext_dir=$UG_TMPDIR/exts
   mkdir -p "$ext_dir"
   cat >"$ext_dir/block-todo.mjs" <<'EOF'
-export default function (pi) {
-  pi.on("tool_call", (event) => {
+export default function (api) {
+  api.on("tool_call", (event) => {
     const body = event.input.content ?? event.input.new_string ?? "";
     if ((event.toolName === "write" || event.toolName === "edit") && body.includes("FORBIDDEN")) {
       return { block: true, reason: "blocked by ext" };
@@ -152,19 +106,19 @@ export default function (pi) {
   });
 }
 EOF
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"write_file","args":{"Path":"a.ts","Content":"FORBIDDEN"}},"cwd":"/tmp"}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.mjs denies write_file when extension blocks'
-  assert_eq 'blocked by ext' "$(jq -r '.reason' <<<"$out")" 'agy-omp-ext-hook.mjs forwards extension reason'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"write_file","args":{"Path":"a.ts","Content":"FORBIDDEN"}},"cwd":"/tmp"}')
+  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'omp-ext-hook.mjs denies write_file when extension blocks'
+  assert_eq 'blocked by ext' "$(jq -r '.reason' <<<"$out")" 'omp-ext-hook.mjs forwards extension reason'
 
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"edit_file","args":{"Path":"a.ts","Target":"x","Replacement":"ok"}},"cwd":"/tmp"}')
-  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'agy-omp-ext-hook.mjs returns allow when extension permits edit_file'
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/omp-ext-hook.mjs" "$ext_dir" <<<'{"toolCall":{"name":"edit_file","args":{"Path":"a.ts","Target":"x","Replacement":"ok"}},"cwd":"/tmp"}')
+  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'omp-ext-hook.mjs returns allow when extension permits edit_file'
 
   local hroot=$UG_TMPDIR/hermes-root hhome=$UG_TMPDIR/hermes-home hguard hjs out
-  mkdir -p "$hroot/code/hermes" "$hroot/code/bin" "$hroot/code/agy-plugins/underground/hooks" "$hhome/.agents" ||
+  mkdir -p "$hroot/code/hermes" "$hroot/code/bin" "$hroot/code/guard/hooks" "$hhome/.agents" ||
     fail 'cannot make the hermes guard fixture'
   cp "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hroot/code/hermes/guard.py" || fail 'cannot copy the hermes guard'
-  cp "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/rules.mjs" \
-    "$hroot/code/agy-plugins/underground/hooks/" || fail 'cannot copy the shared guard rules'
+  cp "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" "$UG_REPO_ROOT/host/agent/guard/hooks/rules.mjs" \
+    "$hroot/code/guard/hooks/" || fail 'cannot copy the shared guard rules'
   hjs=$(st_js_bin) || fail 'no omp, bun, or node runtime available to execute hook tests'
   printf '#!/bin/bash\nexport BUN_BE_BUN=1\nexec %q "$@"\n' "$hjs" >"$hroot/code/bin/omp" || fail 'cannot write the hermes omp wrapper'
   chmod +x "$hroot/code/bin/omp" "$hroot/code/hermes/guard.py" || fail 'cannot make the hermes guard fixture executable'
@@ -185,11 +139,11 @@ EOF
   assert_eq 'block' "$(jq -r '.action' <<<"$out")" 'hermes guard.py returns the canonical block action'
   assert_eq "$(jq -r '.reason' <<<"$out")" "$(jq -r '.message' <<<"$out")" 'hermes guard.py uses the same block reason and message'
   assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'hermes guard.py includes the trash hint for file delete'
-  local agy_reason
-  agy_reason=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
+  local hook_reason
+  hook_reason=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
   out=$(hermes_guard <<<'{"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf build"}}')
-  assert_eq "$agy_reason" "$(jq -r '.reason' <<<"$out")" \
-    'hermes guard.py reports the same reason as the agy hook'
+  assert_eq "$hook_reason" "$(jq -r '.reason' <<<"$out")" \
+    'hermes guard.py reports the same reason as the guard hook'
 
   out=$(printf 'not json' | hermes_guard)
   assert_eq 'block' "$(jq -r '.decision' <<<"$out")" 'hermes guard.py blocks an unreadable hook payload'
@@ -211,110 +165,27 @@ EOF
   [[ $(jq -r '.context' <<<"$out") != *'first warning'* && $(jq -r '.context' <<<"$out") != *'second warning'* ]] ||
     fail 'hermes guard.py must not inject UG_NOTICES into the prompt context'
 
-  mv "$hroot/code/agy-plugins/underground/hooks/guard.mjs" "$UG_TMPDIR/guard.mjs.away" || fail 'cannot hide the shared guard rules'
+  mv "$hroot/code/guard/hooks/guard.mjs" "$UG_TMPDIR/guard.mjs.away" || fail 'cannot hide the shared guard rules'
   out=$(hermes_guard <<<'{"hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"echo ok"}}')
   assert_eq 'block' "$(jq -r '.decision' <<<"$out")" 'hermes guard.py fails closed when the shared rules are missing'
   assert_contains 'underground guard:' "$(jq -r '.reason' <<<"$out")" 'hermes guard.py names the underground guard failure'
 }
 
-pi_start_fixture() {
-  start_fixture
-  chmod +x "$st_root/code/agent-start"
-  mkdir -p "$st_root/code/session-bin"
-  ln -s "$st_root/code/agent-start" "$st_root/code/session-bin/pi"
-  cat >"$st_root/code/pi-stub" <<EOF
-#!/bin/bash
-if [[ \$1 == update ]]; then
-  printf '%s\n' "\$*" >>'$UG_TMPDIR/pi-update.calls'
-  pwd >'$UG_TMPDIR/pi-update.cwd'
-  rc=\$(cat '$UG_TMPDIR/pi-update.rc' 2>/dev/null || echo 0)
-  if ((rc != 0)); then printf 'network down\n'; fi
-  exit "\$rc"
-fi
-printf '%s\n' "\$*" >'$UG_TMPDIR/pi.args'
-printf '%s' "\${UG_NOTICES-<unset>}" >'$UG_TMPDIR/pi.notices'
-EOF
-  chmod +x "$st_root/code/pi-stub"
-  ln -s "$st_root/code/pi-stub" "$st_root/code/bin/pi"
-  st_backup_age 3600
-}
-
-run_pi_start() {
-  rm -f "$UG_TMPDIR/pi.args" "$UG_TMPDIR/pi.notices"
-  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/pi" "$@") >"$UG_TMPDIR/pi.out" 2>&1 ||
-    fail "session-bin/pi exited non-zero: $(cat "$UG_TMPDIR/pi.out")"
-}
-
-t_5_6() {
-  pi_start_fixture
-  run_pi_start --model anthropic/claude-opus-5-5
-  assert_eq "--extension $st_root/code/ug-notices.ts --extension $st_root/code/agy-plugins/underground/omp-guard.mjs --model anthropic/claude-opus-5-5" "$(cat "$UG_TMPDIR/pi.args")" \
-    'session-bin/pi passes the notices and guard extensions and user args to pinned pi'
-  assert_eq '' "$(cat "$UG_TMPDIR/pi.notices")" 'session-bin/pi sets UG_NOTICES'
-  [[ -d $st_home/.pi/agent ]] || fail 'session-bin/pi creates ~/.pi/agent'
-
-  run_pi_start list
-  assert_eq 'list' "$(cat "$UG_TMPDIR/pi.args")" 'session-bin/pi passes subcommands through without --extension'
-  run_pi_start --version
-  assert_eq '--version' "$(cat "$UG_TMPDIR/pi.args")" 'session-bin/pi passes --version through without --extension'
-}
-
-t_5_7() {
-  local i
-  pi_start_fixture
-  mkdir -p "$st_home/.pi/agent"
-  printf '{"packages":["git:github.com/acme/arkan"]}\n' >"$st_home/.pi/agent/settings.json"
-
-  # -p must not trigger background package update.
-  run_pi_start -p 'Reply with: ok'
-  sleep 0.2
-  [[ ! -e $UG_TMPDIR/pi-update.calls ]] || fail 'pi -p must not trigger background package update'
-
-  # Interactive start triggers one async update from /.
-  run_pi_start
-  for ((i = 0; i < 60; i++)); do
-    [[ -f $st_home/.pi/agent/.ug-pkg-update.status ]] && break
-    sleep 0.05
-  done
-  assert_eq 'update --extensions --no-approve' "$(cat "$UG_TMPDIR/pi-update.calls" 2>/dev/null)" \
-    'session-bin/pi triggers pi update --extensions --no-approve asynchronously'
-  assert_eq '/' "$(cat "$UG_TMPDIR/pi-update.cwd" 2>/dev/null)" 'background package update runs from /'
-
-  # Second start within cooldown skips update.
-  rm -f "$UG_TMPDIR/pi-update.calls"
-  run_pi_start
-  sleep 0.2
-  [[ ! -e $UG_TMPDIR/pi-update.calls ]] || fail 'second pi start inside cooldown should not re-run update'
-
-  # Failed update surfaces as a startup notice on the next session.
-  printf '0\n' >"$st_home/.pi/agent/.ug-pkg-update.last"
-  rm -f "$st_home/.pi/agent/.ug-pkg-update.status"
-  printf '1\n' >"$UG_TMPDIR/pi-update.rc"
-  run_pi_start
-  for ((i = 0; i < 60; i++)); do
-    [[ -f $st_home/.pi/agent/.ug-pkg-update.status ]] && break
-    sleep 0.05
-  done
-  run_pi_start
-  assert_contains 'the last background pi package update failed: network down' "$(cat "$UG_TMPDIR/pi.notices")" \
-    'a failed background package update becomes a startup notice on the next session'
-}
-
 t_5_8() {
   ug_mktemp_dir
   local out wf=$UG_TMPDIR/bad_wf.py
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"print(1 + 1)"}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"print(1 + 1)"}}}')
   assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.mjs allows safe run_workflow scripts'
 
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"import shutil\nshutil.rmtree(\"build\")"}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"import shutil\nshutil.rmtree(\"build\")"}}}')
   assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies destructive inline run_workflow scripts'
   assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.mjs includes trash hint for run_workflow delete APIs'
 
   printf 'import os\nos.remove("secret.txt")\n' >"$wf"
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"'"$wf"'"}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"'"$wf"'"}}}')
   assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs inspects run_workflow ScriptPath files'
 
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"/nonexistent/wf.py"}}}')
+  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"/nonexistent/wf.py"}}}')
   assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs fails closed when run_workflow ScriptPath cannot be read'
 }
 
@@ -449,9 +320,9 @@ t_5_10() {
 
 t_5_12() {
   ug_mktemp_dir
-  local ext=$UG_REPO_ROOT/host/agent/agy-plugin/omp-guard.mjs
-  local agy=$UG_REPO_ROOT/host/agent/agy-plugin/hooks/guard.mjs
-  local runner=$UG_TMPDIR/run-omp-guard.mjs out reason agy_reason
+  local ext=$UG_REPO_ROOT/host/agent/guard/omp-guard.mjs
+  local hook=$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs
+  local runner=$UG_TMPDIR/run-omp-guard.mjs out reason hook_reason
   cat >"$runner" <<'EOF'
 import { pathToFileURL } from "node:url";
 const [ext, tool, input, cwd] = process.argv.slice(2);
@@ -469,11 +340,11 @@ EOF
   assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the bash tool'
   reason=$(jq -r '.reason' <<<"$out")
 
-  agy_reason=$(st_js_run "$agy" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
-  assert_eq "$agy_reason" "$reason" 'the agy hook and the omp extension report the same rule for the same command'
+  hook_reason=$(st_js_run "$hook" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
+  assert_eq "$hook_reason" "$reason" 'the guard hook and the omp extension report the same rule for the same command'
 
   out=$(st_js_run "$runner" "$ext" run_command '{"CommandLine":"rm -rf build"}')
-  assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the agy run_command name'
+  assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the run_command tool name'
 
   out=$(st_js_run "$runner" "$ext" run_workflow '{"Script":"import shutil\nshutil.rmtree(\"build\")"}')
   assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks a destructive run_workflow script'

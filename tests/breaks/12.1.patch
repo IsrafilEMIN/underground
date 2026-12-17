@@ -1,11 +1,13 @@
---- a/host/agent/pi-launcher
-+++ b/host/agent/pi-launcher
-@@ -2,7 +2,7 @@
- root=@ROOT@
- PATH=$root/node/@NODE_PIN@/bin:$PATH
- export PATH
--PI_SKIP_VERSION_CHECK=1
-+PI_SKIP_VERSION_CHECK=0
- PI_SELF_UPDATE_COMMAND=/usr/bin/false
- export PI_SKIP_VERSION_CHECK PI_SELF_UPDATE_COMMAND
- exec "$root/pi/@PI_PIN@/node_modules/.bin/pi" "$@"
+diff --git a/VERSIONS b/VERSIONS
+index 7345b74..e5dde91 100644
+--- a/VERSIONS
++++ b/VERSIONS
+@@ -24,7 +24,7 @@ browse_sha256=d63b30d9b89d05070a3310d2d80435e06ab9cc35216b801acc68f969e14202bf
+ browse_release=https://anoma.ly/release/browse
+ hermes=1.0.5
+ hermes_sha256=78d0b3ecbf9544f6f485beb9208b51224d8f3a97680c87d8245e4cc5baed1c96
+-hermes_commit=e84079c39520fd83a678a41cbeaab2c01dc4c114
++hermes_commit=main
+ hermes_release=https://codeload.github.com/NousResearch/hermes-agent/tar.gz/refs/tags
+ hermes_uv=0.13.5
+ hermes_uv_sha256=743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73

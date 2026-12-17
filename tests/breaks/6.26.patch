@@ -1,11 +1,13 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+index 4b75ef3..d598c17 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -428,7 +428,7 @@
+@@ -407,7 +407,7 @@ ug_sync_sources() {
      "$(ug_sync_file_hash "$src/host/lib/config-format.rb")" \
      "$(ug_sync_file_hash "$src/host/facts")" \
      "$root" \
 -    "$(ug_sync_file_hash "$snapshot")")
 +    constant)
-   agy_root=${unpack%/code/bin/*}
-   [[ $agy_root != "$unpack" ]] || agy_root=/Library/Underground
-   agy=$(printf '%s\nformat-agy-plugin.py\t%s\nroot\t%s\nformatter-root\t%s\n' \
+   while IFS=$'\t' read -r path target; do
+     [[ -n $path ]] || continue
+     paths+=("$path") targets+=("$target")

@@ -17,14 +17,26 @@ t_17_4() {
     UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || true
     fail "ugv doctor exited $rc"
   fi
-  for f in omp pi agy hermes opencode claude browse herdr-core hc gh gh-app-token; do
+  for f in omp hermes opencode claude browse herdr-core hc gh gh-app-token; do
     [[ -e $base/root/code/bin/$f ]] || fail "ugv did not install code/bin/$f"
   done
+  assert_eq 'agent-check agent-home-tar agent-remember agent-tern-guard agent-unpack browse carly-omp claude curl gh gh-app-token hc herdr-core hermes ifconfig launchctl lsof omp omp-ext-hook.mjs opencode ps stat' \
+    "$(ls -A "$base/root/code/bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    'code/bin holds only the supported stubs and helpers'
   [[ -x $base/root/code/agent-opencode ]] || fail 'ugv did not install code/agent-opencode'
-  for f in omp pi agy hermes claude; do
+  for f in omp hermes claude; do
     assert_eq "$base/root/code/agent-start" "$(readlink "$base/root/code/session-bin/$f")" \
       "code/session-bin/$f does not point at code/agent-start"
   done
+  assert_eq 'claude hermes omp' "$(ls -A "$base/root/code/session-bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    'code/session-bin holds only the supported session starts'
+  for f in guard/omp-guard.mjs guard/hooks/guard.mjs guard/hooks/rules.mjs ug-notices.ts bin/omp-ext-hook.mjs; do
+    [[ -f $base/root/code/$f ]] || fail "ugv did not install code/$f"
+  done
+  assert_eq 'hooks omp-guard.mjs' "$(ls -A "$base/root/code/guard" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    'code/guard holds only the shared guard files'
+  assert_eq 'guard.mjs rules.mjs' "$(ls -A "$base/root/code/guard/hooks" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    'code/guard/hooks holds only the hook and rules'
   [[ -f $base/root/code/hermes/config.yaml ]] || fail 'ugv did not install code/hermes/config.yaml'
   [[ -x $base/root/code/hermes/guard.py ]] || fail 'ugv did not install executable code/hermes/guard.py'
   assert_contains "$base/root/code/hermes/guard.py" "$(cat "$base/root/code/hermes/config.yaml")" \
@@ -298,4 +310,99 @@ t_17_6() {
   assert_contains 'code/hermes/config.yaml does not set security.allow_lazy_installs to false' "$out" \
     'ugv doctor names the missing managed hermes lazy install policy'
   UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down doctor-smoke >/dev/null 2>&1 || fail 'ugv down failed'
+}
+
+t_17_7() {
+  local u base rc out js label f guard hook rules notices ext victim stub
+  u=$UG_REPO_ROOT/.agents/skills/verify-underground/scripts/ugv
+  ug_mktemp_dir
+  base=$(cd "$UG_TMPDIR" && pwd -P)/ugv-guard-smoke
+  mkdir -p "$UG_TMPDIR/env-home" "$UG_TMPDIR/env-tmp" ||
+    fail 'cannot make the clean environment dirs'
+  ugv_clean() {
+    env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$UG_TMPDIR/env-home" TMPDIR="$UG_TMPDIR/env-tmp" \
+      UGV_TMP="$UG_TMPDIR" UGV_EVIDENCE="$UG_TMPDIR/evidence" "$u" "$@"
+  }
+  rc=0
+  ugv_clean up guard-smoke >/dev/null 2>&1 || rc=$?
+  if ((rc)); then
+    ugv_clean down guard-smoke >/dev/null 2>&1 || true
+    fail "ugv up exited $rc under env -i"
+  fi
+  rc=0
+  ugv_clean doctor guard-smoke >/dev/null 2>&1 || rc=$?
+  if ((rc)); then
+    ugv_clean down guard-smoke >/dev/null 2>&1 || true
+    fail "ugv doctor exited $rc under env -i"
+  fi
+  guard=$base/root/code/guard/omp-guard.mjs
+  hook=$base/root/code/guard/hooks/guard.mjs
+  rules=$base/root/code/guard/hooks/rules.mjs
+  notices=$base/root/code/ug-notices.ts
+  ext=$base/root/code/bin/omp-ext-hook.mjs
+  for f in "$guard" "$hook" "$rules" "$notices" "$ext"; do
+    [[ -f $f ]] || fail "ugv did not install ${f##*/} at its path"
+  done
+  ugv_guard_agent() {
+    local name=$1
+    shift
+    ugv_clean agent guard-smoke --label "$name" -- "$@" >/dev/null 2>&1 ||
+      fail "ugv agent $name exited non-zero"
+    T17_STEP=$(find "$UG_TMPDIR/evidence/guard-smoke/steps" -maxdepth 1 -type d -name "*-$name" | head -n 1)
+    [[ -n $T17_STEP ]] || fail "ugv did not capture the $name step"
+  }
+  for f in "$guard" "$hook" "$rules" "$notices" "$ext"; do
+    label=guard-stat-${f##*/}
+    ugv_guard_agent "$label" code/bin/stat -f '%Su:%Sg %Mp%Lp' "$f"
+    assert_eq 'root:wheel 0444' "$(cat "$T17_STEP/stdout.txt")" \
+      "${f##*/} is not reported root:wheel 0444 in the stand-in"
+  done
+  ugv_guard_agent omp-notice code/session-bin/omp
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'the omp session exits 0 in the stand-in'
+  assert_contains 'omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account' \
+    "$(cat "$T17_STEP/stdout.txt")" 'the omp session still shows its startup notice'
+  assert_contains "--extension $notices --extension $guard" "$(cat "$T17_STEP/calls/omp.log")" \
+    'agent-start passes the notices and guard extension to omp'
+  js=$(command -v node 2>/dev/null || true)
+  if [[ -z $js ]]; then
+    for js in /opt/homebrew/bin/node /usr/local/bin/node; do
+      [[ -x $js ]] && break
+      js=
+    done
+  fi
+  [[ -n $js ]] || fail 'no node runtime is available to load the omp guard extension'
+  victim=$base/agent-home/guard-target
+  printf 'keep\n' >"$victim" || fail 'cannot seed the guard target file'
+  stub=$UG_TMPDIR/stub-extension.mjs
+  cat >"$stub" <<'EOF'
+import { pathToFileURL } from "node:url";
+const [guard, command, cwd] = process.argv.slice(2);
+let handler;
+const api = {
+  on(event, fn) {
+    if (event === "tool_call") handler = fn;
+  },
+};
+const mod = await import(pathToFileURL(guard).href);
+await mod.default(api);
+const result = await handler({ toolName: "bash", input: { command } }, { cwd });
+process.stdout.write(JSON.stringify(result ?? {}));
+EOF
+  out=$(env -i PATH="${js%/*}:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$UG_TMPDIR/env-home" \
+    "$js" "$stub" "$guard" "rm -rf $victim" "$base") ||
+    fail 'the stub extension did not load the installed omp guard'
+  assert_eq true "$(jq -r '.block' <<<"$out")" \
+    'the installed omp guard did not block the destructive command in the stub extension'
+  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" \
+    'the installed omp guard block gives the trash hint'
+  out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf %s"}},"cwd":"%s"}\n' "$victim" "$base" |
+    env -i PATH="${js%/*}:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$UG_TMPDIR/env-home" \
+      "$js" "$ext" "$base/root/code/guard") ||
+    fail 'the installed extension hook did not run the installed omp guard'
+  assert_eq deny "$(jq -r '.decision' <<<"$out")" \
+    'the installed extension hook did not deny the destructive command with the installed omp guard'
+  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" \
+    'the installed extension hook rule reason gives the trash hint'
+  assert_eq keep "$(cat "$victim")" 'the destructive command reached the target file'
+  ugv_clean down guard-smoke >/dev/null 2>&1 || fail 'ugv down failed'
 }

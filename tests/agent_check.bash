@@ -181,12 +181,12 @@ t_8_7() {
   [[ $ac_out != *'cannot read this line'* ]] || fail "host/requirements has a line that agent-check cannot read: $ac_out"
   [[ $ac_out != *autolearn* ]] || fail "host/requirements must not require autolearn, which lets the agent write unreviewed skills: $ac_out"
   [[ $ac_out != *dream-review* ]] || fail "host/requirements must not require the deleted dream-review skill: $ac_out"
-  assert_contains "$UG_TMPDIR/code/agy-plugins/underground/omp-guard.mjs is missing; underground needs it:" "$ac_out" \
-    'host/requirements needs the root-owned omp and pi guard'
-  assert_contains "$UG_TMPDIR/code/agy-plugins/underground/hooks/rules.mjs is missing; underground needs it:" "$ac_out" \
+  assert_contains "$UG_TMPDIR/code/guard/omp-guard.mjs is missing; underground needs it:" "$ac_out" \
+    'host/requirements needs the root-owned omp guard'
+  assert_contains "$UG_TMPDIR/code/guard/hooks/rules.mjs is missing; underground needs it:" "$ac_out" \
     'host/requirements needs the root-owned guard rules'
-  assert_contains "$UG_TMPDIR/code/agy-plugins/underground/hooks/guard.mjs is missing; underground needs it:" "$ac_out" \
-    'host/requirements needs the root-owned agy hook'
+  assert_contains "$UG_TMPDIR/code/guard/hooks/guard.mjs is missing; underground needs it:" "$ac_out" \
+    'host/requirements needs the root-owned hermes guard hook'
   assert_contains "$UG_TMPDIR/code/hermes/config.yaml is missing; underground needs it: Hermes reads this root-owned managed config layer, so the agent cannot weaken it. run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'host/requirements needs the root-owned hermes managed config'
   assert_contains "$UG_TMPDIR/code/hermes/guard.py is missing; underground needs it: Hermes runs this root-owned executable hook to block destructive commands. run host/bin/ug-agent-setup as the owner" "$ac_out" \
@@ -199,12 +199,8 @@ t_8_7() {
     'host/requirements needs a Hermes model provider'
   assert_contains "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'host/requirements checks for the missing hermes supervisor'
-  [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* && $ac_out != *'.pi/agent/extensions/underground-guard.ts'* ]] ||
+  [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* ]] ||
     fail "host/requirements must not need the user-writable guard copy: $ac_out"
-  assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
-    'host/requirements needs pi setting enableSkillCommands=true'
-  assert_contains '~/.pi/agent/models.json is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .pi/agent/models.json'
   assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .claude/settings.json'
   assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
@@ -221,11 +217,6 @@ t_8_7() {
     'host/requirements warns once for the claude and opencode RULES.md'
   assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .agents/arkan/skills'
-  assert_contains 'agy is not signed in; underground needs it:' "$ac_out" 'host/requirements needs agy auth'
-  ac_agy 'printf "[]\n"'
-  ac_run --harness agy "$UG_REPO_ROOT/host/requirements"
-  assert_contains 'the agy underground plugin is missing; underground needs it:' "$ac_out" 'host/requirements needs agy plugin underground'
-  assert_contains 'the agy agent-config plugin is missing; underground needs it:' "$ac_out" 'host/requirements needs agy plugin agent-config'
   ac_run --harness claude "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
     '--harness claude reads the claude file lines'
@@ -233,7 +224,7 @@ t_8_7() {
     '--harness claude checks the claude and opencode rules'
   assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
     '--harness claude checks the claude and opencode watchdog'
-  [[ $ac_out != *opencode* && $ac_out != *extensions* ]] || fail "--harness claude leaked other harness checks: $ac_out"
+  [[ $ac_out != *opencode* && $ac_out != */code/guard/* ]] || fail "--harness claude leaked other harness checks: $ac_out"
   ac_run --harness opencode "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
     '--harness opencode reads the opencode file lines'
@@ -245,7 +236,7 @@ t_8_7() {
     '--harness opencode checks WATCHDOG.md'
   assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
     '--harness opencode checks the skills directory'
-  [[ $ac_out != *claude* && $ac_out != *extensions* ]] || fail "--harness opencode leaked other harness checks: $ac_out"
+  [[ $ac_out != *claude* && $ac_out != */code/guard/* ]] || fail "--harness opencode leaked other harness checks: $ac_out"
   ac_run --harness hermes "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.agents/AGENTS.md is missing; underground needs it: Claude, omp, OpenCode and Hermes load it as an instruction file. add it to your agent-config' "$ac_out" \
     '--harness hermes checks the shared AGENTS.md'
@@ -267,7 +258,7 @@ t_8_7() {
     '--harness hermes checks for a Hermes model provider'
   assert_contains "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
     '--harness hermes checks for the missing hermes supervisor'
-  [[ $ac_out != *'.claude/settings.json'* && $ac_out != *opencode.jsonc* && $ac_out != *'pi setting'* && $ac_out != *'memory.backend'* ]] ||
+  [[ $ac_out != *'.claude/settings.json'* && $ac_out != *opencode.jsonc* && $ac_out != *'memory.backend'* ]] ||
     fail "--harness hermes leaked other harness checks: $ac_out"
   ac_run --harness omp "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
@@ -369,130 +360,13 @@ agent-check cannot read the omp settings (omp printed settings that are not json
     "$ac_out" 'agent-check still warns about skills, before the settings, when it cannot read the settings'
 }
 
-ac_agy() {
-  printf '#!/bin/bash\nprintf '\''%%s\\n'\'' "$*" >>'\''%s'\''\n%s\n' "$UG_TMPDIR/agy.calls" "$1" >"$AC_STUBS/agy" &&
-    chmod +x "$AC_STUBS/agy" || fail 'cannot write the agy stub'
-}
-
-t_8_12() {
-  ac_setup
-  ac_requirements \
-    'setting memory.backend=mnemopi: the dream reads mnemopi' \
-    'agy plugin underground: underground hooks guard agy' \
-    'agy skill dream-review: the review flow loads it' \
-    'agy auth: agy needs a login'
-  ac_agy "cat '$UG_TMPDIR/agy-plugins.json'"
-  printf '[{"name":"underground","enabled":true,"skills":[]},{"name":"arkan","enabled":true,"skills":["dream-review"]}]\n' >"$UG_TMPDIR/agy-plugins.json"
-  mkdir -p "$AC_HOME/.gemini/antigravity-cli"
-  printf 'tok\n' >"$AC_HOME/.gemini/antigravity-cli/antigravity-oauth-token"
-  rm -f "$AC_STUBS/omp"
-
-  ac_run "$AC_REQ" --harness agy
-  assert_eq 0 "$ac_rc" "agent-check --harness agy exits 0 when agy requirements pass ($ac_err)"
-  assert_eq '' "$ac_out" 'agent-check --harness agy ignores omp requirements and accepts enabled agy plugin, skill and auth'
-  assert_eq 'plugin list --json' "$(cat "$UG_TMPDIR/agy.calls")" 'agent-check calls agy once for plugins and skills'
-
-  printf '[{"name":"underground","enabled":false,"skills":[]},{"name":"arkan","enabled":false,"skills":["dream-review"]}]\n' >"$UG_TMPDIR/agy-plugins.json"
-  rm -f "$AC_HOME/.gemini/antigravity-cli/antigravity-oauth-token"
-  ac_run --harness=agy "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness=agy exits 0 on unmet agy requirements ($ac_err)"
-  assert_contains 'the agy underground plugin is disabled; underground needs it: underground hooks guard agy.' "$ac_out" 'agent-check flags disabled agy plugin'
-  assert_contains 'the agy dream-review skill is missing; underground needs it: the review flow loads it.' "$ac_out" 'agent-check flags skill only in disabled agy plugin'
-  assert_contains 'agy is not signed in; underground needs it: agy needs a login.' "$ac_out" 'agent-check flags missing agy oauth token'
-}
-
-t_8_13() {
-  ac_setup
-  ac_requirements \
-    'agy setting toolPermission!=always-proceed: always-proceed bypasses prompts' \
-    'agy setting allowNonWorkspaceAccess!=true: stay inside workspace' \
-    'agy setting agentMode=auto: auto enables sandbox'
-  ac_run --harness agy "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 without settings.json ($ac_err)"
-  assert_eq 'agy setting agentMode is unset; underground needs auto: auto enables sandbox. set it in agy /config' \
-    "$ac_out" 'missing settings.json satisfies != checks and only warns on = checks'
-
-  mkdir -p "$AC_HOME/.gemini/antigravity-cli"
-  printf '{"toolPermission":"always-proceed","allowNonWorkspaceAccess":true,"agentMode":"auto"}\n' >"$AC_HOME/.gemini/antigravity-cli/settings.json"
-  ac_run --harness agy "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 with forbidden settings ($ac_err)"
-  assert_eq 'agy setting toolPermission is always-proceed; underground forbids always-proceed: always-proceed bypasses prompts. change it in agy /config
-agy setting allowNonWorkspaceAccess is true; underground forbids true: stay inside workspace. change it in agy /config' \
-    "$ac_out" 'agent-check flags forbidden sparse agy settings and accepts matching = setting'
-}
-
-t_8_14() {
-  ac_setup
-  ac_requirements \
-    'setting memory.backend=mnemopi: the dream reads mnemopi' \
-    'agy plugin underground: underground hooks guard agy'
-  ac_settings '{"memory.backend":{"value":"mnemopi","type":"enum"}}'
-  rm -f "$AC_STUBS/agy"
-
-  ac_run --harness omp "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 without agy ($ac_err)"
-  assert_eq '' "$ac_out" 'agent-check --harness omp skips agy checks'
-
-  ac_run --harness agy "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness agy exits 0 without agy ($ac_err)"
-  assert_eq 'agent-check cannot read the agy plugins (agy is not on PATH), so 1 agy plugins or skills that underground needs are not checked' \
-    "$ac_out" 'agent-check warns once when agy is not on PATH'
-}
-
-t_8_15() {
-  ac_setup
-  ac_requirements \
-    'setting memory.backend=mnemopi: omp only' \
-    'file .omp/agent/extensions/guard.ts: omp guard' \
-    'pi setting enableSkillCommands=true: pi skills on' \
-    'pi setting terminal.showTerminalProgress=false: nested key' \
-    'pi skill dream-review: pi dream review' \
-    'pi file .pi/agent/models.json: pi provider models'
-
-  ac_run --harness omp "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 ($ac_err)"
-  assert_contains 'memory.backend is not a setting of this omp' "$ac_out" '--harness omp checks omp settings'
-  assert_contains '~/.omp/agent/extensions/guard.ts is missing' "$ac_out" '--harness omp checks omp files'
-  [[ $ac_out != *'pi setting'* && $ac_out != *'.pi/agent'* ]] || fail "--harness omp leaked pi checks: $ac_out"
-
-  rm -f "$AC_STUBS/omp"
-  ac_run --harness pi "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 without omp ($ac_err)"
-  [[ $ac_out != *'omp'* ]] || fail "--harness pi leaked omp checks: $ac_out"
-  assert_contains '~/.pi/agent/models.json is missing' "$ac_out" '--harness pi checks pi files'
-  assert_contains 'the pi dream-review skill is missing' "$ac_out" '--harness pi checks pi skills'
-  assert_contains 'pi setting enableSkillCommands is unset' "$ac_out" '--harness pi checks missing settings.json'
-
-  mkdir -p "$AC_HOME/.pi/agent" "$AC_HOME/.agents/arkan/skills/dream-review" || fail 'cannot create pi fixtures'
-  : >"$AC_HOME/.pi/agent/models.json"
-  : >"$AC_HOME/.agents/arkan/skills/dream-review/SKILL.md"
-  printf '{"enableSkillCommands":true,"terminal":{"showTerminalProgress":false},"packages":["~/.agents/arkan"]}\n' >"$AC_HOME/.pi/agent/settings.json"
-  ac_run --harness pi "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 when met ($ac_err)"
-  assert_eq '' "$ac_out" '--harness pi prints nothing when settings, files and local package skills are met'
-}
-
 t_8_16() {
   ac_setup
-  ac_requirements \
-    'pi setting enableSkillCommands=true: pi skills on' \
-    'pi skill dream-review: pi dream review'
-  mkdir -p "$AC_HOME/.pi/agent/git/github.com/acme/arkan/skills/dream-review" || fail 'cannot create pi git package fixture'
-  : >"$AC_HOME/.pi/agent/git/github.com/acme/arkan/skills/dream-review/SKILL.md"
-  printf '{"enableSkillCommands":false}\n' >"$AC_HOME/.pi/agent/settings.json"
-  ac_run --harness pi "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 with wrong setting ($ac_err)"
-  assert_eq 'pi setting enableSkillCommands is false; underground needs true: pi skills on. set it in your agent-config settings.json' \
-    "$ac_out" 'agent-check finds skills in ~/.pi/agent/git packages and reports wrong pi settings'
-
-  printf 'not json\n' >"$AC_HOME/.pi/agent/settings.json"
-  ac_run --harness pi "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness pi exits 0 with corrupt settings.json ($ac_err)"
-  assert_eq 'agent-check cannot read the pi settings (~/.pi/agent/settings.json is not valid json), so 1 pi settings that underground needs are not checked' \
-    "$ac_out" 'agent-check warns once when ~/.pi/agent/settings.json is not valid json'
-
+  ac_requirements 'setting memory.backend=mnemopi: the dream reads mnemopi'
   ac_run --harness bad "$AC_REQ"
   assert_eq 64 "$ac_rc" 'an unknown --harness exits 64'
+  ac_run --harness=bad "$AC_REQ"
+  assert_eq 64 "$ac_rc" 'an unknown --harness= value exits 64'
 }
 
 t_8_20() {
@@ -603,36 +477,41 @@ ac_stat() {
 
 t_8_23() {
   ac_setup
-  local guard=$UG_TMPDIR/code/agy-plugins/underground/omp-guard.mjs
-  local rules=$UG_TMPDIR/code/agy-plugins/underground/hooks/rules.mjs
+  local guard=$UG_TMPDIR/code/guard/omp-guard.mjs
+  local rules=$UG_TMPDIR/code/guard/hooks/rules.mjs
+  local hook=$UG_TMPDIR/code/guard/hooks/guard.mjs
   ac_requirements \
-    'guard agy-plugins/underground/omp-guard.mjs: omp and pi load it' \
-    'guard agy-plugins/underground/hooks/rules.mjs: the rules are root-owned'
+    'guard guard/omp-guard.mjs: omp loads it' \
+    'guard guard/hooks/rules.mjs: the rules are root-owned' \
+    'guard guard/hooks/guard.mjs: Hermes runs this hook with the rules'
 
   ac_stat 'root:wheel 0444'
   ac_run "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check exits 0 without the guard ($ac_err)"
-  assert_contains "$guard is missing; underground needs it: omp and pi load it. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+  assert_contains "$guard is missing; underground needs it: omp loads it. run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'agent-check reports the missing omp guard'
   assert_contains "$rules is missing; underground needs it: the rules are root-owned. run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'agent-check reports the missing guard rules'
+  assert_contains "$hook is missing; underground needs it: Hermes runs this hook with the rules. run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'agent-check reports the missing Hermes guard hook'
 
   mkdir -p "${guard%/*}" "${rules%/*}" || fail 'cannot make the code guard dirs'
   : >"$guard"
   : >"$rules"
+  : >"$hook"
   ac_run "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check accepts a root-owned read-only guard'
 
   ac_stat 'ugagent:staff 0644'
   ac_run "$AC_REQ"
-  assert_contains "$guard is owned by ugagent:staff, not root:wheel; underground needs it: omp and pi load it." "$ac_out" \
+  assert_contains "$guard is owned by ugagent:staff, not root:wheel; underground needs it: omp loads it." "$ac_out" \
     'agent-check rejects an agent-owned omp guard'
   assert_contains "$rules is owned by ugagent:staff, not root:wheel; underground needs it: the rules are root-owned." "$ac_out" \
     'agent-check rejects agent-owned guard rules'
 
   ac_stat 'root:wheel 0664'
   ac_run "$AC_REQ"
-  assert_contains "$guard has mode 0664 that lets an agent write it; underground needs it: omp and pi load it." "$ac_out" \
+  assert_contains "$guard has mode 0664 that lets an agent write it; underground needs it: omp loads it." "$ac_out" \
     'agent-check rejects a group-writable omp guard'
   assert_contains "$rules has mode 0664 that lets an agent write it; underground needs it: the rules are root-owned." "$ac_out" \
     'agent-check rejects group-writable guard rules'
@@ -648,55 +527,10 @@ t_8_23() {
   : >"$rules"
   ac_run --harness claude "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check --harness claude skips the guard'
-  ac_run --harness agy "$AC_REQ"
-  assert_eq '' "$ac_out" 'agent-check --harness agy checks the same root-owned guard'
-}
-
-t_8_17() {
-  ac_setup
-  local code=$UG_TMPDIR/code rogue=$UG_TMPDIR/rogue
-  mkdir -p "$code/bin" "$code/session-bin" "$rogue" || fail 'cannot make code and rogue dirs'
-  cp "$UG_REPO_ROOT/host/agent/agent-check" "$code/bin/agent-check" || fail 'cannot copy agent-check'
-  ac_check_tree "$code"
-  printf '#!/bin/sh\nexit 0\n' >"$code/session-bin/agy" && chmod +x "$code/session-bin/agy"
-  printf '#!/bin/sh\nexit 0\n' >"$rogue/agy" && chmod +x "$rogue/agy"
-  ac_requirements 'agy pin: unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary'
-
-  ac_rc=0
-  env -i HOME="$AC_HOME" PATH="$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
-  ac_out=$(cat "$UG_TMPDIR/out")
-  assert_eq 0 "$ac_rc" 'agent-check exits 0 when agy resolves inside code/session-bin'
-  assert_eq '' "$ac_out" 'no warning when ~/.local/bin/agy is absent and PATH points at code/session-bin'
-
-  mkdir -p "$AC_HOME/.local/bin"
-  printf '#!/bin/sh\nexit 0\n' >"$AC_HOME/.local/bin/agy" && chmod +x "$AC_HOME/.local/bin/agy"
-  ac_rc=0
-  env -i HOME="$AC_HOME" PATH="$AC_HOME/.local/bin:$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
-  ac_out=$(cat "$UG_TMPDIR/out")
-  assert_eq 0 "$ac_rc" 'agent-check exits 0 when ~/.local/bin/agy exists'
-  assert_eq '~/.local/bin/agy exists; unmanaged ~/.local/bin/agy can shadow the pinned underground agy binary. remove it with trash ~/.local/bin/agy' \
-    "$ac_out" 'warns once for unmanaged ~/.local/bin/agy even when ~/.local/bin is first on PATH'
-
-  rm -f "$AC_HOME/.local/bin/agy"
-  ln -s "$code/session-bin/agy" "$AC_HOME/.local/bin/agy"
-  ac_rc=0
-  env -i HOME="$AC_HOME" PATH="$AC_HOME/.local/bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
-  ac_out=$(cat "$UG_TMPDIR/out")
-  assert_eq 0 "$ac_rc" 'agent-check exits 0 when ~/.local/bin/agy symlinks into code/'
-  assert_eq '' "$ac_out" 'accepts ~/.local/bin/agy symlink pointing inside underground code/'
-
-  rm -f "$AC_HOME/.local/bin/agy"
-  ac_rc=0
-  env -i HOME="$AC_HOME" PATH="$rogue:$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness agy "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
-  ac_out=$(cat "$UG_TMPDIR/out")
-  assert_eq 0 "$ac_rc" 'agent-check exits 0 when another PATH entry shadows agy'
-  assert_contains "agy on PATH resolves to $rogue/agy instead of " "$ac_out" 'warns when an unmanaged PATH entry shadows agy'
-
-  ac_rc=0
-  env -i HOME="$AC_HOME" PATH="$rogue:$code/session-bin:/usr/bin:/bin" "$code/bin/agent-check" --harness omp "$AC_REQ" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || ac_rc=$?
-  ac_out=$(cat "$UG_TMPDIR/out")
-  assert_eq 0 "$ac_rc" 'agent-check --harness omp exits 0'
-  assert_eq '' "$ac_out" 'agy pin check does not run under --harness omp'
+  ac_run --harness omp "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check --harness omp checks the same root-owned guard'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check --harness hermes checks the same root-owned guard'
 }
 
 t_8_18() {
