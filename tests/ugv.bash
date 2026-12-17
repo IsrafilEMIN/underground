@@ -31,6 +31,8 @@ t_17_4() {
     'ugv did not render the hermes guard path'
   assert_contains 'host: 127.0.0.1' "$(cat "$base/root/code/hermes/config.yaml")" \
     'ugv did not render the managed hermes webapp host'
+  assert_contains $'security:\n  allow_lazy_installs: false' "$(cat "$base/root/code/hermes/config.yaml")" \
+    'ugv did not render the managed hermes lazy install policy'
   [[ $(cat "$base/root/code/hermes/config.yaml") != *UG_HERMES_HOST* ]] ||
     fail 'ugv rendered a runtime webapp host placeholder'
   [[ -x $base/root/code/agent-hermes ]] || fail 'ugv did not install executable code/agent-hermes'
@@ -75,6 +77,11 @@ t_17_4() {
   assert_contains 'HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1' "$calls" \
     'the hermes gateway stub receives the external supervisor flag'
 
+  ugv_smoke_agent hermes-extras code/bin/hermes --ug-check-extras
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'code/bin/hermes --ug-check-extras exits 0 when the modules are present'
+  assert_eq '' "$(cat "$T17_STEP/stdout.txt")" 'code/bin/hermes --ug-check-extras is silent when the modules are present'
+  assert_eq '' "$(cat "$T17_STEP/stderr.txt")" 'code/bin/hermes --ug-check-extras prints no stderr when the modules are present'
+
   tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || fail 'cannot read the user temp dir'
   printf '4242 %s %s/root/hermes/1/venv/bin/hermes gateway run --listen 100.101.102.103:9120 --external-supervisor\n' \
     "$(id -un)" "$base" >"$base/fixtures/ps-axo"
@@ -84,6 +91,19 @@ t_17_4() {
   assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'agent-check --harness hermes exits 0 in the stand-in'
   assert_eq '' "$(cat "$T17_STEP/stdout.txt")" 'agent-check --harness hermes prints nothing when the stand-in gateway is healthy'
   assert_eq '' "$(cat "$T17_STEP/stderr.txt")" 'agent-check --harness hermes prints no stderr in the stand-in'
+
+  printf 'anthropic\n' >"$base/fixtures/hermes-missing-modules" || fail 'cannot seed the missing hermes module'
+  ugv_smoke_agent hermes-extras-missing code/bin/hermes --ug-check-extras
+  assert_eq 1 "$(cat "$T17_STEP/exit.txt")" 'code/bin/hermes --ug-check-extras exits nonzero when a module is missing'
+  assert_eq anthropic "$(cat "$T17_STEP/stdout.txt")" 'code/bin/hermes --ug-check-extras prints the missing module names to stdout'
+  assert_eq '' "$(cat "$T17_STEP/stderr.txt")" 'code/bin/hermes --ug-check-extras prints no stderr when a module is missing'
+  ugv_smoke_agent hermes-check-modules code/bin/agent-check "$base/root/code/requirements" --harness hermes
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'agent-check --harness hermes exits 0 with a missing hermes module'
+  assert_eq 'the installed hermes is missing modules: anthropic; run host/bin/ug-agent-setup as the owner' \
+    "$(cat "$T17_STEP/stdout.txt")" 'agent-check --harness hermes warns when the installed hermes misses anthropic'
+  assert_eq '' "$(cat "$T17_STEP/stderr.txt")" 'agent-check --harness hermes prints no stderr with a missing hermes module'
+  mv "$base/fixtures/hermes-missing-modules" "$base/fixtures/hermes-missing-modules.away" ||
+    fail 'cannot restore the hermes module fixture'
 
   cp "$base/agent-home/.hermes/config.yaml" "$UG_TMPDIR/hermes-config.keep" ||
     fail 'cannot keep the hermes config fixture'
@@ -97,4 +117,38 @@ t_17_4() {
     fail 'cannot restore the hermes config fixture'
 
   UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || fail 'ugv down failed'
+}
+
+t_17_6() {
+  local u base rc out cfg
+  u=$UG_REPO_ROOT/.agents/skills/verify-underground/scripts/ugv
+  ug_mktemp_dir
+  base=$(cd "$UG_TMPDIR" && pwd -P)/ugv-doctor-smoke
+  rc=0
+  UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" up doctor-smoke >/dev/null 2>&1 || rc=$?
+  if ((rc)); then
+    UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down doctor-smoke >/dev/null 2>&1 || true
+    fail "ugv up exited $rc"
+  fi
+  rc=0
+  UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" doctor doctor-smoke >/dev/null 2>&1 || rc=$?
+  if ((rc)); then
+    UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down doctor-smoke >/dev/null 2>&1 || true
+    fail "ugv doctor exited $rc"
+  fi
+  cfg=$base/root/code/hermes/config.yaml
+  grep -vx 'security:' "$cfg" | grep -vx '  allow_lazy_installs: false' >"$cfg.new" &&
+    mv "$cfg.new" "$cfg" || {
+    UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down doctor-smoke >/dev/null 2>&1 || true
+    fail 'cannot remove the managed hermes lazy install policy from the stand-in config'
+  }
+  rc=0
+  out=$(UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" doctor doctor-smoke 2>&1) || rc=$?
+  if ((rc == 0)); then
+    UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down doctor-smoke >/dev/null 2>&1 || true
+    fail 'ugv doctor did not fail without the managed hermes lazy install policy'
+  fi
+  assert_contains 'code/hermes/config.yaml does not set security.allow_lazy_installs to false' "$out" \
+    'ugv doctor names the missing managed hermes lazy install policy'
+  UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down doctor-smoke >/dev/null 2>&1 || fail 'ugv down failed'
 }

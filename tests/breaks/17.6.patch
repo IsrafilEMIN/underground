@@ -1,0 +1,10 @@
+diff --git a/.agents/skills/verify-underground/scripts/ugv b/.agents/skills/verify-underground/scripts/ugv
+--- a/.agents/skills/verify-underground/scripts/ugv
++++ b/.agents/skills/verify-underground/scripts/ugv
+@@ -286,5 +286,3 @@ cmd_doctor() {
+   [[ -f $base/root/code/hermes/config.yaml ]] || problems+=("code/hermes/config.yaml is missing")
+-  { grep -qx 'security:' "$base/root/code/hermes/config.yaml" 2>/dev/null && grep -qx '  allow_lazy_installs: false' "$base/root/code/hermes/config.yaml" 2>/dev/null; } ||
+-    problems+=("code/hermes/config.yaml does not set security.allow_lazy_installs to false")
+   [[ -x $base/root/code/hermes/guard.py ]] || problems+=("code/hermes/guard.py is missing or not executable")
+   [[ -f $base/root/code/hermes/.env ]] || problems+=("code/hermes/.env is missing")
+   [[ $(stat -f %Lp "$base/root/code/hermes/.env" 2>/dev/null) == 444 ]] || problems+=("code/hermes/.env is not mode 444")

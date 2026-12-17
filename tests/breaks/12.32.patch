@@ -1,0 +1,10 @@
+diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
+--- a/host/bin/ug-agent-setup
++++ b/host/bin/ug-agent-setup
+@@ -536,5 +536,5 @@
+     PATH=/usr/bin:/bin:/usr/sbin:/sbin UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never \
+     UV_PROJECT_ENVIRONMENT="$hermes_venv" UV_CACHE_DIR="$hermes_dir/build/cache" \
+-    "$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"); then
++    "$hermes_uv" sync --frozen --extra all --compile-bytecode --python "$hermes_python"); then
+     rm -rf "$hermes_dir"
+     ug_die ug-agent-setup "uv sync for hermes $hermes_pin failed; hermes is not installed"

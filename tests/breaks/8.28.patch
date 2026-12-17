@@ -1,0 +1,9 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+--- a/host/agent/agent-check
++++ b/host/agent/agent-check
+@@ -796,5 +796,4 @@
+ check_hermes_pin() {
+   ((${#hermes_pin_reasons[@]})) || return 0
+   check_pin hermes "${hermes_pin_reasons[@]}"
+-  check_hermes_extras
+ }

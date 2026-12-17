@@ -4,6 +4,15 @@ case ${1:-} in
     printf 'Hermes Agent v%s\n' "$(sed -n 's/^hermes=//p' "$base/src/VERSIONS")"
     exit 0
     ;;
+  --ug-check-extras)
+    if (($# == 1)); then
+      if [[ -f $base/fixtures/hermes-missing-modules ]]; then
+        cat "$base/fixtures/hermes-missing-modules"
+        exit 1
+      fi
+      exit 0
+    fi
+    ;;
   gateway)
     if [[ ${2:-} == run ]]; then
       listen=
