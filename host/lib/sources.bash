@@ -233,7 +233,7 @@ ug_sync_kind() {
 ug_sync_current() {
   local agent=$1 unpack=$2 target=$3 key=$4
   [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
-  sudo -n -u "$agent" "$unpack" --current "$target" "$key" </dev/null >/dev/null 2>&1
+  ( cd / && sudo -n -u "$agent" "$unpack" --current "$target" "$key" </dev/null >/dev/null 2>&1 )
 }
 
 ug_sync_export() {
@@ -248,7 +248,7 @@ ug_sync_pack() {
 
 ug_sync_deliver() {
   local agent=$1 unpack=$2 target=$3 key=$4 out=$5
-  sudo -n -u "$agent" "$unpack" "$target" "$key" <"$out"
+  ( cd / && sudo -n -u "$agent" "$unpack" "$target" "$key" <"$out" )
 }
 
 ug_sync_one() {

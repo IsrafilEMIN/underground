@@ -25,6 +25,7 @@ us_fixture() {
   cat >"$US_STUBS/sudo" <<EOF
 #!/bin/sh
 [ "\$1" = -n ] && [ "\$2" = -u ] || exit 1
+pwd >>"$UG_TMPDIR/sudo.pwd"
 [ "\${5:-}" = --current ] || printf '%s\n' "\$3" >>"$UG_TMPDIR/sudo.users"
 shift 3
 exec "\$@"
@@ -1076,6 +1077,8 @@ YAML
   us_run
   assert_eq 0 "$us_rc" "ug-sync derives .hermes from .omp/agent ($us_err)"
   assert_contains 'ug-sync: synced ugagent:.hermes' "$us_err" 'the log names the derived hermes target'
+  assert_eq / "$(tail -n 1 "$UG_TMPDIR/sudo.pwd" 2>/dev/null)" 'ug-sync runs the unpack helper from /'
+  assert_eq 600 "$(stat -f '%Lp' "$US_AGENT/.hermes/config.yaml")" 'a merged hermes config is private'
   out=$US_AGENT/.hermes/config.yaml
   out=$(us_yaml_json "$out") || fail 'the synced hermes config is not valid yaml'
   assert_eq 127.0.0.1 "$(jq -r '.webapp.host' <<<"$out")" \
@@ -1192,6 +1195,49 @@ YAML
     'an unknown helper exit leaves the live hermes config unchanged'
   assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
     'an unknown helper exit leaves the live hermes key unchanged'
+
+  mkdir -p "$UG_TMPDIR/hermes-empty" || fail 'cannot make the empty hermes archive dir'
+  : >"$UG_TMPDIR/hermes-empty/config.yaml"
+  tar -C "$UG_TMPDIR/hermes-empty" -cf "$UG_TMPDIR/hermes-empty.tar" ./config.yaml
+  rc=0
+  "$US_ROOT/code/bin/agent-unpack" .hermes <"$UG_TMPDIR/hermes-empty.tar" \
+    >"$UG_TMPDIR/hermes-empty.out" 2>"$UG_TMPDIR/hermes-empty.err" || rc=$?
+  assert_eq 1 "$rc" 'agent-unpack refuses an empty incoming hermes config'
+  assert_contains 'incoming config.yaml is not valid yaml or not a mapping' \
+    "$(cat "$UG_TMPDIR/hermes-empty.err")" 'the refusal names the empty hermes config'
+  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
+    'an empty hermes config leaves the live config unchanged'
+  assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
+    'an empty hermes config leaves the live key unchanged'
+
+  mkdir -p "$UG_TMPDIR/hermes-fresh-home" "$UG_TMPDIR/hermes-fresh-src" ||
+    fail 'cannot make the fresh hermes dirs'
+  printf 'model:\n  default: from-fresh\n' >"$UG_TMPDIR/hermes-fresh-src/config.yaml"
+  tar -C "$UG_TMPDIR/hermes-fresh-src" -cf "$UG_TMPDIR/hermes-fresh.tar" ./config.yaml
+  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$UG_TMPDIR/hermes-fresh-unpack" \
+    AGENT_HOME="$UG_TMPDIR/hermes-fresh-home"
+  chmod +x "$UG_TMPDIR/hermes-fresh-unpack" || fail 'cannot make the fresh unpack helper executable'
+  rc=0
+  "$UG_TMPDIR/hermes-fresh-unpack" .hermes <"$UG_TMPDIR/hermes-fresh.tar" \
+    >"$UG_TMPDIR/hermes-fresh.out" 2>"$UG_TMPDIR/hermes-fresh.err" || rc=$?
+  assert_eq 0 "$rc" "agent-unpack .hermes writes a fresh config ($(cat "$UG_TMPDIR/hermes-fresh.err"))"
+  assert_eq 700 "$(stat -f '%Lp' "$UG_TMPDIR/hermes-fresh-home/.hermes")" 'a fresh .hermes folder is private'
+  assert_eq 600 "$(stat -f '%Lp' "$UG_TMPDIR/hermes-fresh-home/.hermes/config.yaml")" \
+    'a fresh hermes config is private'
+
+  mv "$UG_TMPDIR/hermes-fresh-home/.hermes/config.yaml" "$UG_TMPDIR/hermes-fresh-target.yaml" ||
+    fail 'cannot move the fresh hermes config aside'
+  before=$(cat "$UG_TMPDIR/hermes-fresh-target.yaml")
+  ln -s "$UG_TMPDIR/hermes-fresh-target.yaml" "$UG_TMPDIR/hermes-fresh-home/.hermes/config.yaml" ||
+    fail 'cannot plant the local hermes config symlink'
+  rc=0
+  "$UG_TMPDIR/hermes-fresh-unpack" .hermes <"$UG_TMPDIR/hermes-fresh.tar" \
+    >"$UG_TMPDIR/hermes-fresh-link.out" 2>"$UG_TMPDIR/hermes-fresh-link.err" || rc=$?
+  assert_eq 1 "$rc" 'agent-unpack refuses a symlinked local hermes config'
+  assert_contains 'config.yaml is a folder or a symlink, so nothing changed' \
+    "$(cat "$UG_TMPDIR/hermes-fresh-link.err")" 'the refusal names the local hermes config symlink'
+  assert_eq "$before" "$(cat "$UG_TMPDIR/hermes-fresh-target.yaml")" \
+    'a symlinked local hermes config leaves its target unchanged'
 
   us_git -C "$cfg" rm -q harnesses/hermes/config.yaml && us_git -C "$cfg" commit -q -m drop-hermes ||
     fail 'cannot drop the hermes config'
