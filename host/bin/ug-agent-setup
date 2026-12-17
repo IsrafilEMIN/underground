@@ -173,6 +173,11 @@ ug_hermes_version_ok() {
   [[ $line == "Hermes Agent v$hermes_pin" || $line == "Hermes Agent v$hermes_pin "* ]]
 }
 
+ug_hermes_extras() {
+  (cd / && ug_as "$agent_user" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    HOME=/ HERMES_HOME=/ "$1" --ug-check-extras) 2>/dev/null
+}
+
 ug_hermes_launcher() {
   local python=$1 root=$2
   cat <<EOF
@@ -194,6 +199,29 @@ done
 if [[ -n \$blocked ]]; then
   printf 'hermes: %s is disabled by underground; the managed config and scope always apply\n' "\${blocked%%=*}" >&2
   exit 2
+fi
+if [[ \$# -eq 1 && \$1 == --ug-check-extras ]]; then
+  exec "$python" -I -c '
+import importlib.util
+import sys
+
+required = (
+    "anthropic",
+    "fastapi",
+    "uvicorn",
+    "starlette",
+    "python_multipart",
+    "mcp",
+    "httpx2",
+    "acp",
+    "ptyprocess",
+    "croniter",
+)
+missing = [name for name in required if importlib.util.find_spec(name) is None]
+for name in missing:
+    print(name)
+sys.exit(1 if missing else 0)
+'
 fi
 export HERMES_MANAGED_DIR="$root/code/hermes"
 export HERMES_SAFE_MODE=0
@@ -476,7 +504,7 @@ hermes_identity=$(printf '%s\n' \
   "hermes_python=$hermes_python_pin" \
   "hermes_python_sha256=$hermes_python_sha" \
   "hermes_python_release=$hermes_python_release" \
-  "hermes_launcher=1")
+  "hermes_launcher=2")
 install -d -m 755 -o root -g wheel "$hermes_root"
 ug_fetch_pinned "$hermes_release/v$hermes_pin" "$hermes_sha" "$hermes_tgz" ug-agent-setup || exit 1
 ug_fetch_pinned "$hermes_uv_release/$hermes_uv_pin/uv-aarch64-apple-darwin.tar.gz" "$hermes_uv_sha" "$hermes_uv_tgz" ug-agent-setup || exit 1
@@ -488,7 +516,9 @@ if [[ -d $hermes_dir && ! -L $hermes_dir && -x $hermes_bin &&
         $(stat -f '%Su:%Sg %Mp%Lp' "$hermes_marker") == 'root:wheel 0444' &&
         $(<"$hermes_marker") == "$hermes_identity" ]]; then
     if ug_hermes_version_ok "$(ug_hermes_version "$hermes_bin")"; then
-      hermes_stale=0
+      if hermes_extras=$(ug_hermes_extras "$hermes_bin") && [[ -z $hermes_extras ]]; then
+        hermes_stale=0
+      fi
     fi
   fi
 fi
@@ -508,7 +538,7 @@ if ((hermes_stale)); then
     HOME="$hermes_dir/build/home" TMPDIR="$hermes_dir/build/tmp" \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT="$hermes_venv" UV_CACHE_DIR="$hermes_dir/build/cache" \
-    "$hermes_uv" sync --frozen --extra all --compile-bytecode --python "$hermes_python"); then
+    "$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"); then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "uv sync for hermes $hermes_pin failed; hermes is not installed"
   fi
@@ -552,6 +582,11 @@ if ((hermes_stale)); then
   if ! ug_hermes_version_ok "$(ug_hermes_version "$hermes_bin")"; then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "hermes $hermes_pin does not answer Hermes Agent v$hermes_pin; the agent cannot start hermes"
+  fi
+  if ! hermes_extras=$(ug_hermes_extras "$hermes_bin") || [[ -n $hermes_extras ]]; then
+    hermes_extras=${hermes_extras//$'\n'/ }
+    rm -rf "$hermes_dir"
+    ug_die ug-agent-setup "hermes $hermes_pin failed the extras check${hermes_extras:+: $hermes_extras}; hermes is not installed"
   fi
   if ! printf '%s\n' "$hermes_identity" >"$hermes_marker" ||
      ! chown root:wheel "$hermes_marker" ||
@@ -912,7 +947,11 @@ ug_say ok "browse" "$browse_pin answers --version"
 hermes_ver=$(ug_hermes_version "$code/bin/hermes")
 ug_hermes_version_ok "$hermes_ver" ||
   ug_die ug-agent-setup "$code/bin/hermes answered [${hermes_ver%%$'\n'*}], not Hermes Agent v$hermes_pin; the agent cannot start hermes"
-ug_say ok "hermes" "Hermes Agent v$hermes_pin answers --version"
+if ! hermes_extras=$(ug_hermes_extras "$code/bin/hermes") || [[ -n $hermes_extras ]]; then
+  hermes_extras=${hermes_extras//$'\n'/ }
+  ug_die ug-agent-setup "$code/bin/hermes failed the extras check${hermes_extras:+: $hermes_extras}; the agent cannot start hermes"
+fi
+ug_say ok "hermes" "Hermes Agent v$hermes_pin answers --version; required imports are present"
 
 hermes_password_set() {
   (cd / && ug_as "$agent_user" /usr/bin/env -i "$code/agent-hermes" --password-set) >/dev/null 2>&1

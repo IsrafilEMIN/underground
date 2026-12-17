@@ -1021,3 +1021,85 @@ t_12_31() {
   [[ $body != *"run 'hermes setup'"* && $body != *'run hermes setup'* ]] ||
     fail 'setup must not tell the owner to run hermes setup for model.default'
 }
+
+t_12_32() {
+  local script body hermes_cfg stub launcher mods empty_mods module rc out
+  local -a modules=(anthropic fastapi uvicorn starlette python_multipart mcp httpx2 acp ptyprocess croniter)
+  ug_mktemp_dir
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  body=$(cat "$script") || fail 'cannot read ug-agent-setup'
+  assert_contains '"$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"' "$body" \
+    'setup syncs hermes with only the anthropic, web, mcp and acp extras'
+  [[ $body != *'--extra all'* ]] || fail 'setup must not sync the hermes all extra'
+  assert_contains 'hermes_launcher=2' "$body" 'setup bumps the hermes launcher identity so old installs rebuild'
+
+  hermes_cfg=$UG_TMPDIR/hermes-config.yaml
+  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$hermes_cfg" ROOT=/Library/Underground ||
+    fail 'the hermes managed config does not render'
+  assert_contains 'security:' "$(cat "$hermes_cfg")" 'the hermes managed config has a security block'
+  assert_contains 'allow_lazy_installs: false' "$(cat "$hermes_cfg")" \
+    'the hermes managed config disables lazy installs'
+
+  body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
+  stub=$UG_TMPDIR/hermes-python
+  cat >"$stub" <<'STUB'
+#!/usr/bin/python3
+import os
+import sys
+
+args = sys.argv[1:]
+if args[:2] != ["-I", "-c"] or len(args) < 3:
+    sys.stderr.write("unexpected python arguments\n")
+    raise SystemExit(64)
+code = args[2]
+if "hermes_cli.main" in code:
+    print("MAIN")
+    raise SystemExit(0)
+if len(args) != 3:
+    sys.stderr.write("unexpected extra python arguments\n")
+    raise SystemExit(64)
+fake = os.environ.get("UG_FAKE_MODULES", "")
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+stdlib = [
+    path for path in sys.path
+    if path and path != here
+    and "site-packages" not in path and "dist-packages" not in path
+]
+sys.path[:] = ([fake] if fake else []) + stdlib
+exec(compile(code, "<check-extras>", "exec"), {"__name__": "__main__"})
+STUB
+  chmod +x "$stub" || fail 'cannot make the hermes python stub'
+  launcher=$UG_TMPDIR/hermes-launcher
+  (
+    root=$UG_TMPDIR/root
+    eval "$body"
+    ug_hermes_launcher "$stub" "$root"
+  ) >"$launcher" || fail 'cannot render the hermes launcher'
+  chmod +x "$launcher" || fail 'cannot make the hermes launcher executable'
+
+  mods=$UG_TMPDIR/fake-modules
+  empty_mods=$UG_TMPDIR/empty-modules
+  mkdir -p "$mods" "$empty_mods" || fail 'cannot make the fake module directories'
+  for module in "${modules[@]}"; do
+    : >"$mods/$module.py" || fail "cannot write the fake $module module"
+  done
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$mods" "$launcher" --ug-check-extras 2>"$UG_TMPDIR/launcher.err") || rc=$?
+  assert_eq 0 "$rc" 'the launcher extras check exits 0 when the required imports exist'
+  assert_eq '' "$out" 'the launcher extras check is silent on success'
+  assert_eq '' "$(cat "$UG_TMPDIR/launcher.err")" 'the launcher extras check writes nothing on success'
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" --ug-check-extras 2>"$UG_TMPDIR/launcher.err") || rc=$?
+  assert_eq 1 "$rc" 'the launcher extras check exits nonzero when required imports are missing'
+  assert_eq "$(printf '%s\n' "${modules[@]}")" "$out" 'the launcher extras check prints missing module names'
+  assert_eq '' "$(cat "$UG_TMPDIR/launcher.err")" 'the launcher extras check writes missing names to stdout only'
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" chat --ug-check-extras 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the launcher passes --ug-check-extras after a prompt to hermes'
+  assert_eq 'MAIN' "$out" 'the launcher does not intercept --ug-check-extras with another argument'
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" --ug-check-extras chat 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the launcher passes --ug-check-extras before a trailing argument to hermes'
+  assert_eq 'MAIN' "$out" 'the launcher does not intercept --ug-check-extras with a trailing argument'
+}
