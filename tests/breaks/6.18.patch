@@ -1,12 +1,13 @@
 diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+index eeec936..348de26 100644
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -102,7 +102,7 @@
- end
- 
- def load_discovery(path)
--  return {} if path.nil? || path.empty? || !File.file?(path)
-+  return {}
-   value = JSON.parse(File.read(path))
-   return {} unless value.is_a?(Hash)
-   providers = value['providers']
+@@ -118,7 +118,7 @@ def resolve_engine_models(models, discovered)
+     entry = discovered[id]
+     resolved = nil
+     if entry
+-      resolved = entry['model'] if entry['model'].is_a?(String) && !entry['model'].empty?
++      resolved = 'wrong-model' if entry['model'].is_a?(String) && !entry['model'].empty?
+     end
+     if resolved
+       context = positive_integer(entry['context'])
