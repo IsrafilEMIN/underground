@@ -370,13 +370,13 @@ ug_hermes_cache_seal() {
   local work=$1 cache=$2 sha=$3 stage stage_sha digest
   [[ -d $work && ! -L $work ]] || return 1
   stage=$(mktemp "$hermes_root/.hermes-cache.XXXXXX") || return 1
-  if [[ ${cleanup+x} ]]; then cleanup+=("$stage"); else cleanup=("$stage"); fi
+  cleanup+=("$stage")
   if ! (cd / && ug_as "$agent_user" /usr/bin/tar --no-mac-metadata -cf - -C "$work" .) >"$stage"; then
     return 1
   fi
   digest=$(shasum -a 256 "$stage" | cut -d ' ' -f1) || return 1
   stage_sha=$(mktemp "$hermes_root/.hermes-cache-sha.XXXXXX") || return 1
-  if [[ ${cleanup+x} ]]; then cleanup+=("$stage_sha"); else cleanup=("$stage_sha"); fi
+  cleanup+=("$stage_sha")
   if ! printf '%s\n' "$digest" >"$stage_sha" ||
      ! chown root:wheel "$stage" "$stage_sha" ||
      ! chmod 400 "$stage" "$stage_sha"; then
@@ -753,8 +753,7 @@ if ((hermes_stale)); then
   install -d -m 755 -o root -g wheel "$hermes_dir" "$hermes_uv_dir" "$hermes_python_dir" "$hermes_source" "$hermes_venv"
   install -d -m 700 -o "$agent_user" -g staff "$hermes_dir/build" "$hermes_dir/build/home" "$hermes_dir/build/tmp" "$hermes_dir/build/cache"
   if ! ug_hermes_cache_restore "$hermes_cache" "$hermes_cache_sha" "$hermes_dir/build/cache"; then
-    if ! ug_hermes_cache_drop "$hermes_cache" "$hermes_cache_sha" ||
-       ! (cd / && ug_as "$agent_user" /bin/chmod -R -P u+w "$hermes_dir/build/cache") ||
+    if ! (cd / && ug_as "$agent_user" /bin/chmod -R -P u+w "$hermes_dir/build/cache") ||
        ! (cd / && ug_as "$agent_user" /bin/rm -rf "$hermes_dir/build/cache") ||
        ! (cd / && ug_as "$agent_user" /bin/mkdir -m 700 "$hermes_dir/build/cache"); then
       rm -rf "$hermes_dir"
