@@ -1024,6 +1024,8 @@ t_12_31() {
 
 t_12_32() {
   local script body hermes_cfg stub launcher mods empty_mods module rc out
+  local root order policy_body agent_body version_body pth_body provider_body policy_bin policy_log policy_fail real_launcher
+  local pth_venv pth_file provider_bin provider_home
   local -a modules=(anthropic fastapi uvicorn starlette python_multipart mcp httpx2 acp ptyprocess croniter)
   ug_mktemp_dir
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
@@ -1031,7 +1033,36 @@ t_12_32() {
   assert_contains '"$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"' "$body" \
     'setup syncs hermes with only the anthropic, web, mcp and acp extras'
   [[ $body != *'--extra all'* ]] || fail 'setup must not sync the hermes all extra'
-  assert_contains 'hermes_launcher=2' "$body" 'setup bumps the hermes launcher identity so old installs rebuild'
+  assert_contains 'hermes_launcher=3' "$body" 'setup bumps the hermes launcher identity so old installs rebuild'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/claude_model.py" "$code.new/claude_model.py"' "$body" \
+    'setup installs the claude_model library root-owned in code'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/hermes/underground_hermes.py" "$code.new/hermes/underground_hermes.py"' "$body" \
+    'setup installs the underground_hermes module root-owned in code/hermes'
+  assert_contains 'ug_hermes_claude_agent "$hermes_source"' "$body" \
+    'setup installs the claude-agent bundled model provider'
+  assert_contains 'model-providers/claude-agent' "$body" \
+    'setup places claude-agent in the bundled model-providers directory'
+  assert_contains '"$src/host/agent/hermes/claude-agent/__init__.py"' "$body" \
+    'setup installs the claude-agent provider module'
+  assert_contains '"$src/host/agent/hermes/claude-agent/plugin.yaml"' "$body" \
+    'setup installs the claude-agent provider manifest'
+  assert_contains 'ug_hermes_policy "$code/bin/hermes"' "$body" \
+    'setup runs the installed hermes launcher policy check'
+  assert_contains 'hermes policy check failed' "$body" \
+    'setup fails loudly when the hermes policy check fails'
+  assert_contains 'fix the policy violations above, then run host/bin/ug-agent-setup as the owner again' "$body" \
+    'setup prints recovery instructions for policy violations'
+  assert_contains 'ug_hermes_claude_model_path "$hermes_venv" "$code"' "$body" \
+    'setup adds code to the pinned Hermes Python path'
+  assert_contains 'underground_claude_model.pth' "$body" \
+    'setup installs a .pth linking code/claude_model.py into the Hermes venv'
+  assert_contains 'ug_hermes_provider "$hermes_venv/bin/python" "$code"' "$body" \
+    'setup checks the installed claude-agent provider registration'
+  assert_contains 'the pinned Hermes Python cannot register the claude-agent provider' "$body" \
+    'setup fails loudly when the provider cannot import'
+  agent_body=$(sed -n '/^ug_hermes_claude_agent()/,/^}/p' "$script")
+  [[ -n $agent_body ]] || fail 'ug-agent-setup must define ug_hermes_claude_agent'
+  [[ $agent_body != *'rm -rf'* ]] || fail 'ug_hermes_claude_agent must not remove the plugin with rm -rf'
 
   hermes_cfg=$UG_TMPDIR/hermes-config.yaml
   render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$hermes_cfg" ROOT=/Library/Underground ||
@@ -1039,6 +1070,16 @@ t_12_32() {
   assert_contains 'security:' "$(cat "$hermes_cfg")" 'the hermes managed config has a security block'
   assert_contains 'allow_lazy_installs: false' "$(cat "$hermes_cfg")" \
     'the hermes managed config disables lazy installs'
+  policy_body=$(sed -n '/^ug_hermes_policy()/,/^}/p' "$script")
+  [[ -n $policy_body ]] || fail 'ug-agent-setup must define ug_hermes_policy'
+  assert_contains 'HOME="$agent_home"' "$policy_body" \
+    'the hermes policy check runs with the real agent home'
+  assert_contains 'HERMES_HOME="$agent_home/.hermes"' "$policy_body" \
+    'the hermes policy check runs with the agent HERMES_HOME'
+  assert_contains 'HERMES_MANAGED_DIR="$root/code/hermes"' "$policy_body" \
+    'the hermes policy check runs with the managed hermes dir'
+  assert_contains '"$bin" --ug-check-policy' "$policy_body" \
+    'the hermes policy check runs the installed launcher with --ug-check-policy'
 
   body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
@@ -1055,6 +1096,9 @@ if args[:2] != ["-I", "-c"] or len(args) < 3:
 code = args[2]
 if "hermes_cli.main" in code:
     print("MAIN")
+    raise SystemExit(0)
+if "underground_hermes.check_policy" in code:
+    exec(compile(code, "<check-policy>", "exec"), {"__name__": "__main__"})
     raise SystemExit(0)
 if len(args) != 3:
     sys.stderr.write("unexpected extra python arguments\n")
@@ -1102,4 +1146,244 @@ STUB
   out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" --ug-check-extras chat 2>&1) || rc=$?
   assert_eq 0 "$rc" 'the launcher passes --ug-check-extras before a trailing argument to hermes'
   assert_eq 'MAIN' "$out" 'the launcher does not intercept --ug-check-extras with a trailing argument'
+
+  policy_bin=$UG_TMPDIR/policy-bin
+  policy_log=$UG_TMPDIR/policy.calls
+  policy_fail=$UG_TMPDIR/policy.fail
+  cat >"$policy_bin" <<EOF
+#!/bin/sh
+printf 'HOME=%s\nHERMES_HOME=%s\nHERMES_MANAGED_DIR=%s\nARGS=%s\n' "\$HOME" "\$HERMES_HOME" "\$HERMES_MANAGED_DIR" "\$*" >'$policy_log'
+if [ -e '$policy_fail' ]; then
+  printf 'policy violation: test\n' >&2
+  exit 1
+fi
+EOF
+  chmod +x "$policy_bin" || fail 'cannot make the policy probe executable'
+  rc=0
+  out=$(
+    root=$UG_TMPDIR/root
+    agent_home=$UG_TMPDIR/agent-home
+    agent_user=$(id -un)
+    ug_as() { shift; "$@"; }
+    eval "$policy_body"
+    ug_hermes_policy "$policy_bin"
+  ) || rc=$?
+  assert_eq 0 "$rc" 'ug_hermes_policy exits 0 when check_policy returns None'
+  assert_eq "HOME=$UG_TMPDIR/agent-home
+HERMES_HOME=$UG_TMPDIR/agent-home/.hermes
+HERMES_MANAGED_DIR=$UG_TMPDIR/root/code/hermes
+ARGS=--ug-check-policy" "$(cat "$policy_log")" \
+    'the policy check runs as the agent with its real home and managed dir'
+  : >"$policy_fail"
+  rc=0
+  out=$(
+    root=$UG_TMPDIR/root
+    agent_home=$UG_TMPDIR/agent-home
+    agent_user=$(id -un)
+    ug_as() { shift; "$@"; }
+    eval "$policy_body"
+    ug_hermes_policy "$policy_bin"
+  ) || rc=$?
+  assert_eq 1 "$rc" 'ug_hermes_policy reports a policy violation'
+  assert_contains 'policy violation: test' "$out" 'the policy check prints the violation'
+  rm -f "$policy_fail"
+
+  pth_venv=$UG_TMPDIR/pth-venv
+  mkdir -p "$pth_venv/lib/python3.14/site-packages" || fail 'cannot make the fake Hermes venv'
+  pth_body=$(sed -n '/^ug_hermes_claude_model_path()/,/^}/p' "$script")
+  [[ -n $pth_body ]] || fail 'ug-agent-setup must define ug_hermes_claude_model_path'
+  assert_contains 'underground_claude_model.pth' "$pth_body" \
+    'the pinned Python path helper writes the venv .pth file'
+  assert_contains 'chown root:wheel "$pth"' "$pth_body" \
+    'the Hermes venv .pth is owned by root'
+  assert_contains 'chmod 444 "$pth"' "$pth_body" \
+    'the Hermes venv .pth is read-only'
+  rc=0
+  out=$(
+    chown() { :; }
+    eval "$pth_body"
+    ug_hermes_claude_model_path "$pth_venv" "$UG_TMPDIR/root/code"
+  ) || rc=$?
+  assert_eq 0 "$rc" 'ug_hermes_claude_model_path installs the pinned Python path file'
+  pth_file=$pth_venv/lib/python3.14/site-packages/underground_claude_model.pth
+  assert_eq "$UG_TMPDIR/root/code" "$(cat "$pth_file")" \
+    'the Hermes venv .pth points at code/claude_model.py'
+  assert_eq 444 "$(stat -f '%Lp' "$pth_file")" 'the Hermes venv .pth is mode 444'
+
+  provider_body=$(sed -n '/^ug_hermes_provider()/,/^}/p' "$script")
+  [[ -n $provider_body ]] || fail 'ug-agent-setup must define ug_hermes_provider'
+  assert_contains 'HERMES_DISABLE_LAZY_INSTALLS=1' "$provider_body" \
+    'the provider check disables lazy installs'
+  assert_contains 'providers.get_provider_profile("claude-agent")' "$provider_body" \
+    'the provider check asks Hermes for the bundled claude-agent profile'
+  assert_contains 'providers.provider_source("claude-agent")' "$provider_body" \
+    'the provider check confirms claude-agent comes from the bundled install'
+  assert_contains 'claude_model.__file__' "$provider_body" \
+    'the provider check confirms the installed claude_model path'
+  mkdir -p "$UG_TMPDIR/root" || fail 'cannot make the fake root for the provider check'
+  provider_bin=$UG_TMPDIR/provider-bin
+  provider_log=$UG_TMPDIR/provider.calls
+  provider_fail=$UG_TMPDIR/provider.fail
+  cat >"$provider_bin" <<EOF
+#!/bin/sh
+printf 'HOME=%s\nHERMES_HOME=%s\nDISABLE=%s\nPATH=%s\nARGS=%s\n' "\$HOME" "\$HERMES_HOME" "\$HERMES_DISABLE_LAZY_INSTALLS" "\$PATH" "\$*" >'$provider_log'
+if [ -e '$provider_fail' ]; then
+  printf 'claude-agent provider import failed\n' >&2
+  exit 1
+fi
+EOF
+  chmod +x "$provider_bin" || fail 'cannot make the provider probe executable'
+  rc=0
+  out=$(
+    root=$UG_TMPDIR/root
+    agent_user=$(id -un)
+    ug_as() { shift; "$@"; }
+    chown() { :; }
+    chmod() { :; }
+    eval "$provider_body"
+    ug_hermes_provider "$provider_bin" "$UG_TMPDIR/root/code"
+  ) || rc=$?
+  assert_eq 0 "$rc" 'ug_hermes_provider exits 0 when the provider registers'
+  assert_eq '' "$out" 'ug_hermes_provider is silent on success'
+  provider_home=$(sed -n 's/^HOME=//p' "$provider_log")
+  assert_contains "$UG_TMPDIR/root/.hermes-provider." "$provider_home" \
+    'ug_hermes_provider uses a disposable home under root'
+  assert_eq "$provider_home" "$(sed -n 's/^HERMES_HOME=//p' "$provider_log")" \
+    'ug_hermes_provider points HERMES_HOME at the disposable home'
+  assert_eq 1 "$(sed -n 's/^DISABLE=//p' "$provider_log")" \
+    'ug_hermes_provider disables Hermes lazy installs'
+  assert_eq /usr/bin:/bin:/usr/sbin:/sbin "$(sed -n 's/^PATH=//p' "$provider_log")" \
+    'ug_hermes_provider runs the provider check with a fixed clean PATH'
+  assert_contains "ARGS=-I -c " "$(cat "$provider_log")" \
+    'ug_hermes_provider runs the pinned Python isolated'
+  assert_contains "$UG_TMPDIR/root/code/claude_model.py" "$(cat "$provider_log")" \
+    'ug_hermes_provider checks the installed claude_model location'
+  [[ ! -e $provider_home ]] || fail 'ug_hermes_provider leaves its disposable home behind'
+  : >"$provider_fail"
+  rc=0
+  out=$(
+    root=$UG_TMPDIR/root
+    agent_user=$(id -un)
+    ug_as() { shift; "$@"; }
+    chown() { :; }
+    chmod() { :; }
+    eval "$provider_body"
+    ug_hermes_provider "$provider_bin" "$UG_TMPDIR/root/code"
+  ) || rc=$?
+  assert_eq 1 "$rc" 'ug_hermes_provider fails when the provider cannot register'
+  assert_contains 'claude-agent provider import failed' "$out" \
+    'ug_hermes_provider prints the provider import failure'
+  rm -f "$provider_fail"
+
+  root=$UG_TMPDIR/root
+  order=$UG_TMPDIR/order
+  mkdir -p "$root/code/hermes/hermes_cli" || fail 'cannot make the launcher fake module tree'
+  printf 'MARK = "library"\n' >"$root/code/claude_model.py" || fail 'cannot write the fake claude_model library'
+  cat >"$root/code/hermes/underground_hermes.py" <<EOF
+import os
+import sys
+from pathlib import Path
+import claude_model
+
+ROOT = r"$root"
+ORDER = r"$order"
+
+
+def configure():
+    if Path(ROOT + "/code/hermes/configure-violation").exists():
+        raise RuntimeError("configure policy violation")
+    assert os.environ.get("HERMES_MANAGED_DIR") == ROOT + "/code/hermes"
+    assert ROOT + "/code/hermes" in sys.path
+    assert ROOT + "/code" in sys.path
+    assert claude_model.MARK == "library"
+    with open(ORDER, "a", encoding="utf-8") as handle:
+        handle.write("configure\n")
+
+
+def check_policy():
+    if Path(ROOT + "/code/hermes/policy-violation").exists():
+        raise RuntimeError("policy violation")
+EOF
+  : >"$root/code/hermes/hermes_cli/__init__.py" || fail 'cannot write the fake hermes_cli package'
+  cat >"$root/code/hermes/hermes_cli/main.py" <<EOF
+import sys
+
+
+def main():
+    if sys.argv[1:] in (["--version"], ["-V"]):
+        print("Hermes Agent v1.0.5")
+        return 0
+    with open(r"$order", "a", encoding="utf-8") as handle:
+        handle.write("main " + sys.argv[0] + "\n")
+    return 0
+EOF
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" --ug-check-policy 2>"$UG_TMPDIR/policy.err") || rc=$?
+  assert_eq 0 "$rc" 'the launcher policy check exits 0 when check_policy returns None'
+  assert_eq '' "$out" 'the launcher policy check is silent on success'
+  assert_eq '' "$(cat "$UG_TMPDIR/policy.err")" 'the launcher policy check writes nothing on success'
+  : >"$root/code/hermes/policy-violation"
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" --ug-check-policy 2>"$UG_TMPDIR/policy.err") || rc=$?
+  assert_eq 1 "$rc" 'the launcher policy check exits nonzero when check_policy raises'
+  assert_eq 'policy violation' "$(cat "$UG_TMPDIR/policy.err")" \
+    'the launcher policy check prints only the safe policy message without a traceback'
+  rm -f "$root/code/hermes/policy-violation"
+
+  real_launcher=$UG_TMPDIR/hermes-launcher-real
+  (
+    root=$root
+    eval "$body"
+    ug_hermes_launcher /usr/bin/python3 "$root"
+  ) >"$real_launcher" || fail 'cannot render the hermes launcher for the real python'
+  chmod +x "$real_launcher" || fail 'cannot make the real hermes launcher executable'
+  rm -f "$order"
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin "$real_launcher" chat 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the hermes launcher runs Hermes after configure'
+  assert_eq "configure
+main hermes" "$(cat "$order")" \
+    'the launcher calls underground_hermes.configure before importing Hermes with claude_model importable'
+  : >"$root/code/hermes/configure-violation"
+  rm -f "$order"
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin "$real_launcher" chat 2>"$UG_TMPDIR/configure.err") || rc=$?
+  assert_eq 1 "$rc" 'the launcher exits nonzero when configure raises a policy RuntimeError'
+  assert_eq '' "$out" 'the launcher configure policy failure prints nothing to stdout'
+  assert_eq 'configure policy violation' "$(cat "$UG_TMPDIR/configure.err")" \
+    'the launcher configure policy failure prints only the safe actionable message without a traceback'
+  [[ ! -e $order ]] || fail 'a configure policy failure stops before Hermes imports'
+  rm -f "$root/code/hermes/configure-violation"
+
+  version_body=$(sed -n '/^ug_hermes_version()/,/^}/p' "$script")
+  [[ -n $version_body ]] || fail 'ug-agent-setup must define ug_hermes_version'
+  run_version() {
+    (
+      root=$root
+      agent_user=$(id -un)
+      chown() { :; }
+      chmod() { :; }
+      ug_as() { shift; "$@"; }
+      eval "$version_body"
+      ug_hermes_version "$1"
+    )
+  }
+  mv "$root/code/hermes/underground_hermes.py" "$UG_TMPDIR/underground_hermes.away" ||
+    fail 'cannot hide the fake underground_hermes module'
+  rc=0
+  out=$(run_version "$real_launcher") || rc=$?
+  assert_eq 0 "$rc" 'the real version probe exits 0 before the policy module is installed'
+  assert_eq 'Hermes Agent v1.0.5' "$out" 'the real version probe answers before the policy module is installed'
+  printf 'raise RuntimeError("old policy")\n' >"$root/code/hermes/underground_hermes.py" ||
+    fail 'cannot write the pre-existing older policy module'
+  rc=0
+  out=$(run_version "$real_launcher") || rc=$?
+  assert_eq 0 "$rc" 'the real version probe exits 0 with pre-existing older policy code'
+  assert_eq 'Hermes Agent v1.0.5' "$out" 'the real version probe answers with pre-existing older policy code'
+  rc=0
+  out=$(cd / && env -i PATH=/usr/bin:/bin "$real_launcher" -V 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the launcher answers -V without loading old policy code'
+  assert_eq 'Hermes Agent v1.0.5' "$out" 'the launcher prints the Hermes version for -V without loading old policy code'
+  mv "$UG_TMPDIR/underground_hermes.away" "$root/code/hermes/underground_hermes.py" ||
+    fail 'cannot restore the fake underground_hermes module'
 }

@@ -178,6 +178,70 @@ ug_hermes_extras() {
     HOME=/ HERMES_HOME=/ "$1" --ug-check-extras) 2>/dev/null
 }
 
+ug_hermes_policy() {
+  local bin=$1
+  (cd / && ug_as "$agent_user" /usr/bin/env -i \
+    HOME="$agent_home" HERMES_HOME="$agent_home/.hermes" \
+    HERMES_MANAGED_DIR="$root/code/hermes" \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    "$bin" --ug-check-policy) 2>&1
+}
+
+ug_hermes_claude_agent() {
+  local source=$1 plugin=$1/plugins/model-providers/claude-agent
+  install -d -m 755 -o root -g wheel "$source/plugins" "$source/plugins/model-providers" "$plugin" || return 1
+  install -m 444 -o root -g wheel \
+    "$src/host/agent/hermes/claude-agent/__init__.py" \
+    "$src/host/agent/hermes/claude-agent/plugin.yaml" \
+    "$plugin/" || return 1
+  chown -hR root:wheel "$plugin" || return 1
+  chmod -R -P -N "$plugin" || return 1
+  chmod -R -P u-s,g-s,a-w,a+rX "$plugin"
+}
+
+ug_hermes_claude_model_path() {
+  local venv=$1 code=$2 site pth
+  site=
+  for site in "$venv"/lib/python*/site-packages; do
+    [[ -d $site ]] || continue
+    break
+  done
+  [[ -n $site && -d $site ]] || return 1
+  pth=$site/underground_claude_model.pth
+  printf '%s\n' "$code" >"$pth" || return 1
+  chown root:wheel "$pth" || return 1
+  chmod 444 "$pth"
+}
+
+ug_hermes_provider() {
+  local bin=$1 code=$2 home out rc=0
+  home=$(mktemp -d "$root/.hermes-provider.XXXXXX") || return 1
+  if ! chown "$agent_user":staff "$home" || ! chmod 700 "$home"; then
+    rm -rf "$home"
+    return 1
+  fi
+  out=$( (cd / && ug_as "$agent_user" /usr/bin/env -i HOME="$home" HERMES_HOME="$home" \
+    HERMES_DISABLE_LAZY_INSTALLS=1 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    "$bin" -I -c '
+import sys
+from pathlib import Path
+import claude_model
+import providers
+
+expected = Path(sys.argv[1]).resolve()
+if Path(claude_model.__file__).resolve() != expected:
+    raise SystemExit(f"claude_model resolved to {claude_model.__file__}, not {sys.argv[1]}")
+profile = providers.get_provider_profile("claude-agent")
+if profile is None or profile.name != "claude-agent":
+    raise SystemExit("claude-agent provider is not registered")
+if providers.provider_source("claude-agent") != "bundled":
+    raise SystemExit("claude-agent provider is not registered from the bundled install")
+' "$code/claude_model.py") 2>&1 ) || rc=$?
+  rm -rf "$home"
+  [[ -z $out ]] || printf '%s\n' "$out"
+  return "$rc"
+}
+
 ug_hermes_launcher() {
   local python=$1 root=$2
   cat <<EOF
@@ -200,6 +264,9 @@ if [[ -n \$blocked ]]; then
   printf 'hermes: %s is disabled by underground; the managed config and scope always apply\n' "\${blocked%%=*}" >&2
   exit 2
 fi
+export HERMES_MANAGED_DIR="$root/code/hermes"
+export HERMES_SAFE_MODE=0
+export HERMES_IGNORE_USER_CONFIG=0
 if [[ \$# -eq 1 && \$1 == --ug-check-extras ]]; then
   exec "$python" -I -c '
 import importlib.util
@@ -223,10 +290,31 @@ for name in missing:
 sys.exit(1 if missing else 0)
 '
 fi
-export HERMES_MANAGED_DIR="$root/code/hermes"
-export HERMES_SAFE_MODE=0
-export HERMES_IGNORE_USER_CONFIG=0
-exec "$python" -I -c 'import sys; from hermes_cli.main import main; sys.argv[0] = "hermes"; raise SystemExit(main())' "\$@"
+if [[ \$# -eq 1 && \$1 == --ug-check-policy ]]; then
+  exec "$python" -I -c 'import sys
+sys.path[:0] = ["$root/code/hermes", "$root/code"]
+try:
+    import underground_hermes
+    result = underground_hermes.check_policy()
+except RuntimeError as error:
+    sys.stderr.write(str(error) + "\n")
+    raise SystemExit(1)
+if result is not None:
+    sys.stderr.write(str(result) + "\n")
+    raise SystemExit(1)'
+fi
+exec "$python" -I -c 'import sys
+sys.path[:0] = ["$root/code/hermes", "$root/code"]
+if sys.argv[1:] not in (["--version"], ["-V"]):
+    try:
+        import underground_hermes
+        underground_hermes.configure()
+    except RuntimeError as error:
+        sys.stderr.write(str(error) + "\n")
+        raise SystemExit(1)
+from hermes_cli.main import main
+sys.argv[0] = "hermes"
+raise SystemExit(main())' "\$@"
 EOF
 }
 
@@ -504,7 +592,7 @@ hermes_identity=$(printf '%s\n' \
   "hermes_python=$hermes_python_pin" \
   "hermes_python_sha256=$hermes_python_sha" \
   "hermes_python_release=$hermes_python_release" \
-  "hermes_launcher=2")
+  "hermes_launcher=3")
 install -d -m 755 -o root -g wheel "$hermes_root"
 ug_fetch_pinned "$hermes_release/v$hermes_pin" "$hermes_sha" "$hermes_tgz" ug-agent-setup || exit 1
 ug_fetch_pinned "$hermes_uv_release/$hermes_uv_pin/uv-aarch64-apple-darwin.tar.gz" "$hermes_uv_sha" "$hermes_uv_tgz" ug-agent-setup || exit 1
@@ -596,6 +684,10 @@ if ((hermes_stale)); then
   fi
 fi
 ug_pinned hermes "$hermes_pin" "$hermes_root" "$hermes_dir" "$hermes_tgz" "$hermes_uv_tgz" "$hermes_python_tgz"
+ug_hermes_claude_agent "$hermes_source" ||
+  ug_die ug-agent-setup "cannot install the root-owned claude-agent model provider in $hermes_source/plugins/model-providers/claude-agent; check host/agent/hermes/claude-agent and run host/bin/ug-agent-setup again"
+ug_hermes_claude_model_path "$hermes_venv" "$code" ||
+  ug_die ug-agent-setup "cannot add $code to the pinned Hermes Python path under $hermes_venv/lib/python*/site-packages; check the Hermes venv and run host/bin/ug-agent-setup again"
 
 rendered_dir=$(mktemp -d)
 cleanup+=("$rendered_dir")
@@ -729,6 +821,8 @@ install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/h
 install -m 555 -o root -g wheel "$src/host/agent/agy-plugin/hooks/notices.sh" "$rendered_dir/guard.sh" "$code.new/agy-plugins/underground/hooks/"
 install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$src/host/agent/agy-plugin/hooks/rules.mjs" "$code.new/agy-plugins/underground/hooks/"
 install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
+install -m 444 -o root -g wheel "$src/host/agent/claude_model.py" "$code.new/claude_model.py"
+install -m 444 -o root -g wheel "$src/host/agent/hermes/underground_hermes.py" "$code.new/hermes/underground_hermes.py"
 install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$src/host/agent/secret-pattern" "$rendered_dir/agent-env" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements"
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"
@@ -952,6 +1046,11 @@ if ! hermes_extras=$(ug_hermes_extras "$code/bin/hermes") || [[ -n $hermes_extra
   ug_die ug-agent-setup "$code/bin/hermes failed the extras check${hermes_extras:+: $hermes_extras}; the agent cannot start hermes"
 fi
 ug_say ok "hermes" "Hermes Agent v$hermes_pin answers --version; required imports are present"
+if ! provider_out=$(ug_hermes_provider "$hermes_venv/bin/python" "$code"); then
+  [[ -z $provider_out ]] || printf '%s\n' "$provider_out" >&2
+  ug_die ug-agent-setup "the pinned Hermes Python cannot register the claude-agent provider; fix the error above, then run host/bin/ug-agent-setup as the owner"
+fi
+ug_say ok "claude-agent provider" "registers under the pinned Hermes Python"
 
 hermes_password_set() {
   (cd / && ug_as "$agent_user" /usr/bin/env -i "$code/agent-hermes" --password-set) >/dev/null 2>&1
@@ -1052,3 +1151,11 @@ else
 fi
 
 ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed; the new tools are installed, but setup stops before reporting success. Fix the error above, then run host/bin/ug-setup again"
+policy_rc=0
+policy_out=$(ug_hermes_policy "$code/bin/hermes") || policy_rc=$?
+if ((policy_rc != 0)); then
+  [[ -z $policy_out ]] || printf '%s\n' "$policy_out" >&2
+  printf 'fix the policy violations above, then run host/bin/ug-agent-setup as the owner again; the installed code and tools are repaired\n' >&2
+  ug_die ug-agent-setup "hermes policy check failed"
+fi
+ug_say ok "hermes policy" "underground_hermes.check_policy accepts the installed Hermes setup"
