@@ -1153,6 +1153,46 @@ YAML
   assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
     'a symlink refusal leaves the live hermes config unchanged'
 
+  mkdir -p "$UG_TMPDIR/hermes-cwd" "$UG_TMPDIR/hermes-blocked" ||
+    fail 'cannot make the hermes cwd fixture dirs'
+  printf 'model:\n  default: from-blocked-cwd\nwebapp:\n  port: 9999\n' >"$UG_TMPDIR/hermes-cwd/config.yaml"
+  tar -C "$UG_TMPDIR/hermes-cwd" -cf "$UG_TMPDIR/hermes-cwd.tar" ./config.yaml
+  rc=0
+  (
+    cd "$UG_TMPDIR/hermes-blocked" || exit 1
+    chmod 000 "$UG_TMPDIR/hermes-blocked" || exit 1
+    "$US_ROOT/code/bin/agent-unpack" .hermes "$key" <"$UG_TMPDIR/hermes-cwd.tar" \
+      >"$UG_TMPDIR/hermes-cwd.out" 2>"$UG_TMPDIR/hermes-cwd.err"
+    blocked_rc=$?
+    chmod 700 "$UG_TMPDIR/hermes-blocked"
+    exit "$blocked_rc"
+  ) || rc=$?
+  assert_eq 0 "$rc" "agent-unpack .hermes runs from an unreadable cwd ($(cat "$UG_TMPDIR/hermes-cwd.err" 2>/dev/null))"
+  out=$(us_yaml_json "$US_AGENT/.hermes/config.yaml") || fail 'the config from the unreadable cwd is not valid yaml'
+  assert_eq from-blocked-cwd "$(jq -r '.model.default' <<<"$out")" \
+    'the config from the unreadable cwd takes the incoming template'
+  assert_eq 9999 "$(jq -r '.webapp.port' <<<"$out")" \
+    'the config from the unreadable cwd takes the incoming port'
+  assert_eq local-owner "$(jq -r '.dashboard.basic_auth.username' <<<"$out")" \
+    'the config from the unreadable cwd keeps the local dashboard auth'
+  key_before=$(cat "$US_AGENT/.hermes/.ug-key" 2>/dev/null)
+  [[ -n $key_before ]] || fail 'the blocked-cwd unpack writes a content key'
+  [[ $key_before != "$key" ]] || fail 'the blocked-cwd unpack stamps the given key'
+
+  live_before=$(cat "$US_AGENT/.hermes/config.yaml")
+  rc=0
+  RUBYOPT="-r$UG_TMPDIR/no-such-ruby-file" "$US_ROOT/code/bin/agent-unpack" .hermes \
+    <"$UG_TMPDIR/hermes-cwd.tar" >"$UG_TMPDIR/hermes-helper.out" 2>"$UG_TMPDIR/hermes-helper.err" || rc=$?
+  assert_eq 1 "$rc" 'agent-unpack .hermes fails on an unknown yaml helper exit'
+  assert_contains 'the yaml helper failed with exit 1, so nothing changed' \
+    "$(cat "$UG_TMPDIR/hermes-helper.err")" 'the refusal reports the unknown helper exit code'
+  assert_eq no "$([[ $(cat "$UG_TMPDIR/hermes-helper.err") == *'cannot merge'* ]] && echo yes || echo no)" \
+    'an unknown helper exit does not claim the merge failed'
+  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
+    'an unknown helper exit leaves the live hermes config unchanged'
+  assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
+    'an unknown helper exit leaves the live hermes key unchanged'
+
   us_git -C "$cfg" rm -q harnesses/hermes/config.yaml && us_git -C "$cfg" commit -q -m drop-hermes ||
     fail 'cannot drop the hermes config'
   mv "$US_AGENT/.hermes" "$UG_TMPDIR/hermes.away" || fail 'cannot hide the hermes target'
