@@ -2,8 +2,6 @@
 
 setup_pins() {
   local file=$UG_REPO_ROOT/VERSIONS
-  su_node=$(sed -n 's/^node=//p' "$file")
-  su_node_sha=$(sed -n 's/^node_sha256=//p' "$file")
   su_opencode=$(sed -n 's/^opencode=//p' "$file")
   su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
   su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
@@ -30,8 +28,6 @@ setup_pins() {
 
 t_12_1() {
   setup_pins
-  [[ $su_node =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no node pin: [$su_node]"
-  [[ $su_node_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no node sha256: [$su_node_sha]"
   [[ $su_opencode =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no opencode pin: [$su_opencode]"
   [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
   [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||

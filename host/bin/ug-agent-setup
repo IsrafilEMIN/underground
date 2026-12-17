@@ -355,9 +355,6 @@ dream=${dream:-launchd}
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
-node_pin=$(ug_pin_checked "$src/VERSIONS" node '^[0-9A-Za-z.+-]+$' ug-agent-setup)
-node_sha=$(ug_pin_checked "$src/VERSIONS" node_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
-node_release=$(ug_pin_checked "$src/VERSIONS" node_release '^https://nodejs\.org/dist$' ug-agent-setup)
 gh_pin=$(ug_pin_checked "$src/VERSIONS" gh '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 gh_zip_sha=$(ug_pin_checked "$src/VERSIONS" gh_zip_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -433,24 +430,6 @@ install -d -m 755 -o root -g wheel "$root" "$root/omp" "$omp_dir"
 ug_fetch_pinned "$omp_release/v$omp_pin/omp-darwin-arm64" "$omp_sha" "$omp_bin" ug-agent-setup || exit 1
 ug_ensure_owner_mode "$omp_bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $omp_bin root:wheel 0555; the agent could change it"
 ug_pinned omp "$omp_pin" "$root/omp" "$omp_dir"
-
-node_dir=$root/node/$node_pin
-node_archive=$root/node/node-v$node_pin-darwin-arm64.tar.gz
-node_bin=$node_dir/bin/node
-install -d -m 755 -o root -g wheel "$root/node"
-ug_fetch_pinned "$node_release/v$node_pin/node-v$node_pin-darwin-arm64.tar.gz" "$node_sha" "$node_archive" ug-agent-setup || exit 1
-if [[ ! -x $node_bin || $("$node_bin" --version 2>/dev/null) != "v$node_pin" ]]; then
-  node_stage=$(mktemp -d "$root/node/.node.XXXXXX")
-  cleanup+=("$node_stage")
-  /usr/bin/tar -xzf "$node_archive" -C "$node_stage" --strip-components=1 ||
-    ug_die ug-agent-setup "cannot extract $node_archive; nothing changed"
-  chown -R root:wheel "$node_stage"
-  chmod -R a-w,a+rX "$node_stage"
-  rm -rf "$node_dir"
-  mv "$node_stage" "$node_dir"
-fi
-chmod -R a-w,a+rX "$node_dir" || ug_die ug-agent-setup "cannot make $node_dir readable by $agent_user"
-ug_pinned node "$node_pin" "$root/node" "$node_dir" "$node_archive"
 
 gh_dir=$root/gh/$gh_pin
 gh_bin=$gh_dir/gh
