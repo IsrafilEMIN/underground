@@ -331,6 +331,97 @@ raise SystemExit(main())' "\$@"
 EOF
 }
 
+ug_hermes_root_path_ok() {
+  local path=$1 meta mode
+  meta=$(stat -f '%Su:%Sg %Lp' "$path") || return 1
+  [[ ${meta%% *} == root:wheel ]] || return 1
+  mode=${meta##* }
+  [[ $mode =~ ^[0-7]+$ ]] || return 1
+  (( (8#$mode & 8#022) == 0 ))
+}
+
+ug_hermes_cache_drop() {
+  local path
+  for path in "$@"; do
+    [[ -e $path || -L $path ]] || continue
+    if [[ -L $path || ! -d $path ]]; then
+      rm -f "$path" || return 1
+    else
+      rm -rf "$path" || return 1
+    fi
+  done
+}
+
+ug_hermes_cache_restore() {
+  local cache=$1 sha=$2 work=$3 want got
+  [[ -f $cache && ! -L $cache && -f $sha && ! -L $sha ]] || return 1
+  [[ $(stat -f '%Su:%Sg %Mp%Lp' "$cache") == 'root:wheel 0400' ]] || return 1
+  [[ $(stat -f '%Su:%Sg %Mp%Lp' "$sha") == 'root:wheel 0400' ]] || return 1
+  [[ $(stat -f '%l' "$cache") == 1 && $(stat -f '%l' "$sha") == 1 ]] || return 1
+  want=$(<"$sha") || return 1
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || return 1
+  got=$(shasum -a 256 "$cache" | cut -d ' ' -f1) || return 1
+  [[ $got == "$want" ]] || return 1
+  [[ -d $work && ! -L $work ]] || return 1
+  (cd / && ug_as "$agent_user" /usr/bin/tar --no-mac-metadata -xf - -C "$work") <"$cache"
+}
+
+ug_hermes_cache_seal() {
+  local work=$1 cache=$2 sha=$3 stage stage_sha digest
+  [[ -d $work && ! -L $work ]] || return 1
+  stage=$(mktemp "$hermes_root/.hermes-cache.XXXXXX") || return 1
+  if [[ ${cleanup+x} ]]; then cleanup+=("$stage"); else cleanup=("$stage"); fi
+  if ! (cd / && ug_as "$agent_user" /usr/bin/tar --no-mac-metadata -cf - -C "$work" .) >"$stage"; then
+    return 1
+  fi
+  digest=$(shasum -a 256 "$stage" | cut -d ' ' -f1) || return 1
+  stage_sha=$(mktemp "$hermes_root/.hermes-cache-sha.XXXXXX") || return 1
+  if [[ ${cleanup+x} ]]; then cleanup+=("$stage_sha"); else cleanup=("$stage_sha"); fi
+  if ! printf '%s\n' "$digest" >"$stage_sha" ||
+     ! chown root:wheel "$stage" "$stage_sha" ||
+     ! chmod 400 "$stage" "$stage_sha"; then
+    return 1
+  fi
+  if ! ug_hermes_cache_drop "$cache" "$sha"; then
+    return 1
+  fi
+  if ! mv "$stage" "$cache" ||
+     ! mv "$stage_sha" "$sha"; then
+    return 1
+  fi
+}
+
+ug_hermes_write_marker() {
+  local dest=$1 content=$2
+  [[ ! -e $dest || -f $dest || -L $dest ]] || return 1
+  rm -f "$dest" || return 1
+  if ! printf '%s\n' "$content" >"$dest" ||
+     ! chown root:wheel "$dest" ||
+     ! chmod 444 "$dest"; then
+    rm -f "$dest"
+    return 1
+  fi
+  [[ -f $dest && ! -L $dest &&
+     $(stat -f '%Su:%Sg %Mp%Lp' "$dest") == 'root:wheel 0444' ]]
+}
+
+ug_hermes_install_launcher() {
+  local python=$1 rootdir=$2 dir=$3 venv=$3/venv bin=$3/venv/bin dest=$3/venv/bin/hermes
+  [[ -d $venv && ! -L $venv && -d $bin && ! -L $bin ]] || return 1
+  ug_hermes_root_path_ok "$venv" || return 1
+  ug_hermes_root_path_ok "$bin" || return 1
+  [[ ! -e $dest || -f $dest || -L $dest ]] || return 1
+  rm -f "$dest" || return 1
+  if ! ug_hermes_launcher "$python" "$rootdir" >"$dest" ||
+     ! chown root:wheel "$dest" ||
+     ! chmod 555 "$dest"; then
+    rm -f "$dest"
+    return 1
+  fi
+  [[ -f $dest && ! -L $dest &&
+     $(stat -f '%Su:%Sg %Mp%Lp' "$dest") == 'root:wheel 0555' ]]
+}
+
 trap 'ug_stopped $? $LINENO "$BASH_COMMAND" ug-agent-setup host/bin/ug-agent-setup ", so the agent user may be set up only in part" ", which repeats every step"' ERR
 
 [[ $(id -u) -eq 0 ]] || ug_die ug-agent-setup "run it as root: sudo host/bin/ug-agent-setup"
@@ -583,6 +674,8 @@ ug_pinned browse "$browse_pin" "$root/browse" "$browse_dir" "$browse_tgz"
 
 hermes_root=$root/hermes
 hermes_dir=$hermes_root/$hermes_pin
+hermes_cache=$hermes_root/cache-$hermes_pin
+hermes_cache_sha=${hermes_cache}.sha256
 hermes_tgz=$hermes_root/hermes-$hermes_pin.tar.gz
 hermes_uv_tgz=$hermes_root/hermes-uv-$hermes_uv_pin.tar.gz
 hermes_python_tgz=$hermes_root/hermes-python-$hermes_python_pin.tar.gz
@@ -594,6 +687,14 @@ hermes_source=$hermes_dir/source
 hermes_venv=$hermes_dir/venv
 hermes_bin=$hermes_venv/bin/hermes
 hermes_marker=$hermes_dir/.installed
+hermes_launcher_marker=$hermes_dir/.launcher
+hermes_launcher_identity=hermes_launcher=3
+hermes_extras=(anthropic web mcp acp)
+hermes_extra_args=()
+for hermes_extra in "${hermes_extras[@]}"; do
+  hermes_extra_args+=(--extra "$hermes_extra")
+done
+hermes_extras_csv=$(IFS=,; printf '%s' "${hermes_extras[*]}")
 hermes_identity=$(printf '%s\n' \
   "hermes=$hermes_pin" \
   "hermes_sha256=$hermes_sha" \
@@ -605,19 +706,43 @@ hermes_identity=$(printf '%s\n' \
   "hermes_python=$hermes_python_pin" \
   "hermes_python_sha256=$hermes_python_sha" \
   "hermes_python_release=$hermes_python_release" \
-  "hermes_launcher=3")
+  "hermes_extras=$hermes_extras_csv")
+[[ ! -L $hermes_root ]] ||
+  ug_die ug-agent-setup "$hermes_root is a symlink; replace it with a real folder, then run host/bin/ug-agent-setup"
 install -d -m 755 -o root -g wheel "$hermes_root"
 ug_fetch_pinned "$hermes_release/v$hermes_pin" "$hermes_sha" "$hermes_tgz" ug-agent-setup || exit 1
 ug_fetch_pinned "$hermes_uv_release/$hermes_uv_pin/uv-aarch64-apple-darwin.tar.gz" "$hermes_uv_sha" "$hermes_uv_tgz" ug-agent-setup || exit 1
 ug_fetch_pinned "$hermes_python_release/cpython-$hermes_python_pin-aarch64-apple-darwin-install_only.tar.gz" "$hermes_python_sha" "$hermes_python_tgz" ug-agent-setup || exit 1
 hermes_stale=1
-if [[ -d $hermes_dir && ! -L $hermes_dir && -x $hermes_bin &&
+if [[ -d $hermes_dir && ! -L $hermes_dir &&
+      -d $hermes_source && ! -L $hermes_source &&
+      -d $hermes_venv && ! -L $hermes_venv &&
+      -d $hermes_venv/bin && ! -L $hermes_venv/bin &&
       -f $hermes_marker && ! -L $hermes_marker ]]; then
-  if [[ $(stat -f '%Su:%Sg' "$hermes_dir") == root:wheel &&
+  if ug_hermes_root_path_ok "$hermes_dir" &&
+     [[ $(stat -f '%Su:%Sg' "$hermes_source") == root:wheel &&
         $(stat -f '%Su:%Sg %Mp%Lp' "$hermes_marker") == 'root:wheel 0444' &&
         $(<"$hermes_marker") == "$hermes_identity" ]]; then
-    if ug_hermes_version_ok "$(ug_hermes_version "$hermes_bin")"; then
-      if hermes_extras=$(ug_hermes_extras "$hermes_bin") && [[ -z $hermes_extras ]]; then
+    hermes_launcher_ready=0
+    hermes_launcher_rewrite=0
+    if [[ -f $hermes_launcher_marker && ! -L $hermes_launcher_marker &&
+          $(stat -f '%Su:%Sg %Mp%Lp' "$hermes_launcher_marker") == 'root:wheel 0444' &&
+          $(<"$hermes_launcher_marker") == "$hermes_launcher_identity" &&
+          -f $hermes_bin && ! -L $hermes_bin &&
+          $(stat -f '%Su:%Sg %Mp%Lp' "$hermes_bin") == 'root:wheel 0555' ]] &&
+       ug_hermes_root_path_ok "$hermes_venv" &&
+       ug_hermes_root_path_ok "$hermes_venv/bin"; then
+      hermes_launcher_ready=1
+    elif ug_hermes_install_launcher "$hermes_venv/bin/python" "$root" "$hermes_dir"; then
+      hermes_launcher_ready=1
+      hermes_launcher_rewrite=1
+    fi
+    if ((hermes_launcher_ready)) &&
+       ug_hermes_version_ok "$(ug_hermes_version "$hermes_bin")" &&
+       hermes_missing=$(ug_hermes_extras "$hermes_bin") &&
+       [[ -z $hermes_missing ]]; then
+      if (( ! hermes_launcher_rewrite )) ||
+         ug_hermes_write_marker "$hermes_launcher_marker" "$hermes_launcher_identity"; then
         hermes_stale=0
       fi
     fi
@@ -627,6 +752,15 @@ if ((hermes_stale)); then
   rm -rf "$hermes_dir"
   install -d -m 755 -o root -g wheel "$hermes_dir" "$hermes_uv_dir" "$hermes_python_dir" "$hermes_source" "$hermes_venv"
   install -d -m 700 -o "$agent_user" -g staff "$hermes_dir/build" "$hermes_dir/build/home" "$hermes_dir/build/tmp" "$hermes_dir/build/cache"
+  if ! ug_hermes_cache_restore "$hermes_cache" "$hermes_cache_sha" "$hermes_dir/build/cache"; then
+    if ! ug_hermes_cache_drop "$hermes_cache" "$hermes_cache_sha" ||
+       ! (cd / && ug_as "$agent_user" /bin/chmod -R -P u+w "$hermes_dir/build/cache") ||
+       ! (cd / && ug_as "$agent_user" /bin/rm -rf "$hermes_dir/build/cache") ||
+       ! (cd / && ug_as "$agent_user" /bin/mkdir -m 700 "$hermes_dir/build/cache"); then
+      rm -rf "$hermes_dir"
+      ug_die ug-agent-setup "cannot prepare the uv cache $hermes_cache for hermes $hermes_pin; hermes is not installed"
+    fi
+  fi
   tar -xzf "$hermes_uv_tgz" -C "$hermes_uv_dir" --strip-components=1 ||
     ug_die ug-agent-setup "cannot extract uv from $hermes_uv_tgz; hermes is not installed"
   tar -xzf "$hermes_python_tgz" -C "$hermes_python_dir" --strip-components=1 ||
@@ -639,7 +773,7 @@ if ((hermes_stale)); then
     HOME="$hermes_dir/build/home" TMPDIR="$hermes_dir/build/tmp" \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT="$hermes_venv" UV_CACHE_DIR="$hermes_dir/build/cache" \
-    "$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"); then
+    "$hermes_uv" sync --frozen "${hermes_extra_args[@]}" --compile-bytecode --python "$hermes_python"); then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "uv sync for hermes $hermes_pin failed; hermes is not installed"
   fi
@@ -647,7 +781,11 @@ if ((hermes_stale)); then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "the hermes $hermes_pin CLI did not install; hermes is not installed"
   fi
-  chmod -R -P u-s,g-s "$hermes_source" "$hermes_venv" "$hermes_dir/build"
+  if ! ug_hermes_cache_seal "$hermes_dir/build/cache" "$hermes_cache" "$hermes_cache_sha"; then
+    rm -rf "$hermes_dir"
+    ug_die ug-agent-setup "cannot seal the uv cache $hermes_cache for hermes $hermes_pin; hermes is not installed"
+  fi
+  chmod -R -P u-s,g-s "$hermes_source" "$hermes_venv"
   rm -rf "$hermes_source" "$hermes_dir/build"
   install -d -m 755 -o root -g wheel "$hermes_source"
   if ! tar -xzf "$hermes_tgz" -C "$hermes_source" --strip-components=1; then
@@ -668,35 +806,45 @@ if ((hermes_stale)); then
     ug_die ug-agent-setup "the hermes $hermes_pin environment is not a plain directory; hermes is not installed"
   fi
   if ! chmod -R -P -N "$hermes_dir" ||
-     ! chmod 755 "$hermes_venv" "$hermes_venv/bin"; then
+     ! chmod -R -P u-s,g-s,a-w,a+rX "$hermes_dir"; then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "cannot lock the hermes $hermes_pin environment; hermes is not installed"
   fi
-  rm -f "$hermes_venv/bin/hermes"
-  if ! ug_hermes_launcher "$hermes_venv/bin/python" "$root" >"$hermes_venv/bin/hermes" ||
-     ! chown root:wheel "$hermes_venv/bin/hermes" ||
-     ! chmod 555 "$hermes_venv/bin/hermes"; then
+  if ! ug_hermes_root_path_ok "$hermes_dir"; then
+    rm -rf "$hermes_dir"
+    ug_die ug-agent-setup "$hermes_dir is writable by others; hermes is not installed"
+  fi
+  if ! ug_hermes_install_launcher "$hermes_venv/bin/python" "$root" "$hermes_dir"; then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "cannot write the hermes $hermes_pin launcher; hermes is not installed"
   fi
-  chmod -R -P u-s,g-s,a-w,a+rX "$hermes_dir"
   if ! ug_hermes_version_ok "$(ug_hermes_version "$hermes_bin")"; then
     rm -rf "$hermes_dir"
+    ug_hermes_cache_drop "$hermes_cache" "$hermes_cache_sha" >/dev/null 2>&1 || true
     ug_die ug-agent-setup "hermes $hermes_pin does not answer Hermes Agent v$hermes_pin; the agent cannot start hermes"
   fi
-  if ! hermes_extras=$(ug_hermes_extras "$hermes_bin") || [[ -n $hermes_extras ]]; then
-    hermes_extras=${hermes_extras//$'\n'/ }
+  if ! hermes_missing=$(ug_hermes_extras "$hermes_bin") || [[ -n $hermes_missing ]]; then
+    hermes_missing=${hermes_missing//$'\n'/ }
     rm -rf "$hermes_dir"
-    ug_die ug-agent-setup "hermes $hermes_pin failed the extras check${hermes_extras:+: $hermes_extras}; hermes is not installed"
+    ug_hermes_cache_drop "$hermes_cache" "$hermes_cache_sha" >/dev/null 2>&1 || true
+    ug_die ug-agent-setup "hermes $hermes_pin failed the extras check${hermes_missing:+: $hermes_missing}; hermes is not installed"
   fi
-  if ! printf '%s\n' "$hermes_identity" >"$hermes_marker" ||
-     ! chown root:wheel "$hermes_marker" ||
-     ! chmod 444 "$hermes_marker"; then
+  if ! ug_hermes_write_marker "$hermes_launcher_marker" "$hermes_launcher_identity"; then
+    rm -rf "$hermes_dir"
+    ug_die ug-agent-setup "cannot write the hermes $hermes_pin launcher marker; hermes is not installed"
+  fi
+  if ! ug_hermes_write_marker "$hermes_marker" "$hermes_identity"; then
     rm -rf "$hermes_dir"
     ug_die ug-agent-setup "cannot write the hermes $hermes_pin completion marker; hermes is not installed"
   fi
 fi
-ug_pinned hermes "$hermes_pin" "$hermes_root" "$hermes_dir" "$hermes_tgz" "$hermes_uv_tgz" "$hermes_python_tgz"
+for hermes_cache_file in "$hermes_cache" "$hermes_cache_sha"; do
+  if [[ ! -e $hermes_cache_file && ! -L $hermes_cache_file ]]; then
+    install -m 400 -o root -g wheel /dev/null "$hermes_cache_file" ||
+      ug_die ug-agent-setup "cannot prepare the uv cache $hermes_cache_file for hermes $hermes_pin"
+  fi
+done
+ug_pinned hermes "$hermes_pin" "$hermes_root" "$hermes_dir" "$hermes_tgz" "$hermes_uv_tgz" "$hermes_python_tgz" "$hermes_cache" "$hermes_cache_sha"
 ug_hermes_claude_agent "$hermes_source" ||
   ug_die ug-agent-setup "cannot install the root-owned claude-agent model provider in $hermes_source/plugins/model-providers/claude-agent; check host/agent/hermes/claude-agent and run host/bin/ug-agent-setup again"
 ug_hermes_claude_model_path "$hermes_venv" "$code" ||
@@ -1056,9 +1204,9 @@ ug_say ok "browse" "$browse_pin answers --version"
 hermes_ver=$(ug_hermes_version "$code/bin/hermes")
 ug_hermes_version_ok "$hermes_ver" ||
   ug_die ug-agent-setup "$code/bin/hermes answered [${hermes_ver%%$'\n'*}], not Hermes Agent v$hermes_pin; the agent cannot start hermes"
-if ! hermes_extras=$(ug_hermes_extras "$code/bin/hermes") || [[ -n $hermes_extras ]]; then
-  hermes_extras=${hermes_extras//$'\n'/ }
-  ug_die ug-agent-setup "$code/bin/hermes failed the extras check${hermes_extras:+: $hermes_extras}; the agent cannot start hermes"
+if ! hermes_missing=$(ug_hermes_extras "$code/bin/hermes") || [[ -n $hermes_missing ]]; then
+  hermes_missing=${hermes_missing//$'\n'/ }
+  ug_die ug-agent-setup "$code/bin/hermes failed the extras check${hermes_missing:+: $hermes_missing}; the agent cannot start hermes"
 fi
 ug_say ok "hermes" "Hermes Agent v$hermes_pin answers --version; required imports are present"
 if ! provider_out=$(ug_hermes_provider "$hermes_venv/bin/python" "$code"); then

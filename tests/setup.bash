@@ -797,8 +797,11 @@ t_12_25() {
     'setup installs the root-owned hermes managed config'
   assert_contains 'install -m 555 -o root -g wheel "$rendered_dir/guard.py" "$code.new/hermes/guard.py"' "$body" \
     'setup installs the root-owned executable hermes guard'
-  assert_contains 'ug_pinned hermes "$hermes_pin" "$hermes_root" "$hermes_dir" "$hermes_tgz" "$hermes_uv_tgz" "$hermes_python_tgz"' "$body" \
-    'setup prunes old hermes pins and their archives'
+  pinned_line=$(grep '^ug_pinned hermes ' "$script")
+  [[ -n $pinned_line ]] || fail 'setup calls ug_pinned for hermes'
+  for token in '"$hermes_pin"' '"$hermes_root"' '"$hermes_dir"' '"$hermes_tgz"' '"$hermes_uv_tgz"' '"$hermes_python_tgz"' '"$hermes_cache"' '"$hermes_cache_sha"'; do
+    assert_contains "$token" "$pinned_line" 'setup prunes old hermes pins and their archives'
+  done
   hermes_cfg=$UG_TMPDIR/hermes-config.yaml
   hermes_guard=$UG_TMPDIR/hermes-guard.py
   render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$hermes_cfg" ROOT=/Library/Underground ||
@@ -1030,10 +1033,13 @@ t_12_32() {
   ug_mktemp_dir
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
   body=$(cat "$script") || fail 'cannot read ug-agent-setup'
-  assert_contains '"$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"' "$body" \
-    'setup syncs hermes with only the anthropic, web, mcp and acp extras'
+  assert_contains 'hermes_extras=(anthropic web mcp acp)' "$body" \
+    'setup derives the hermes extras from the anthropic, web, mcp and acp list'
+  assert_contains '"$hermes_uv" sync --frozen "${hermes_extra_args[@]}" --compile-bytecode --python "$hermes_python"' "$body" \
+    'setup syncs hermes with the extras array arguments'
   [[ $body != *'--extra all'* ]] || fail 'setup must not sync the hermes all extra'
-  assert_contains 'hermes_launcher=3' "$body" 'setup bumps the hermes launcher identity so old installs rebuild'
+  [[ $body =~ hermes_launcher=[0-9]+ ]] ||
+    fail 'setup keeps the hermes launcher identity so launcher changes are tracked'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/claude_model.py" "$code.new/claude_model.py"' "$body" \
     'setup installs the claude_model library root-owned in code'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/hermes/underground_hermes.py" "$code.new/hermes/underground_hermes.py"' "$body" \
@@ -1434,4 +1440,201 @@ main hermes" "$(cat "$order")" \
   assert_eq 'Hermes Agent v1.0.5' "$out" 'the launcher prints the Hermes version for -V without loading old policy code'
   mv "$UG_TMPDIR/underground_hermes.away" "$root/code/hermes/underground_hermes.py" ||
     fail 'cannot restore the fake underground_hermes module'
+}
+
+t_12_33() {
+  local script helpers block base root agent_user fixture_user fixture_group
+  local uvlog hermes_pin hermes_sha hermes_commit hermes_release hermes_uv_pin hermes_uv_sha hermes_uv_release
+  local hermes_python_pin hermes_python_sha hermes_python_release old_pin new_pin cache cache_sha launcher rc block_launcher block_extras
+  setup_pins
+  ug_mktemp_dir
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  helpers=$(sed -n '/^ug_hermes_version()/,/^trap /{ /^trap /d; p; }' "$script")
+  [[ -n $helpers ]] || fail 'ug-agent-setup must define the hermes helpers'
+  block=$(sed -n '/^hermes_root=\$root\/hermes$/,/^ug_hermes_claude_agent /{ /^ug_hermes_claude_agent /d; p; }' "$script")
+  [[ -n $block ]] || fail 'ug-agent-setup must contain the hermes setup block'
+  base=$UG_TMPDIR/hermes-setup
+  root=$base/root
+  agent_user=$(id -un)
+  fixture_user=$agent_user
+  fixture_group=$(id -gn)
+  uvlog=$root/uv.log
+  mkdir -p "$root/hermes" "$base/build/uv-archive" "$base/build/python-archive/bin" "$base/build/hermes-source" "$base/templates" ||
+    fail 'cannot make the hermes setup fixture'
+  : >"$uvlog"
+  cat >"$base/build/uv-archive/uv" <<'UV'
+#!/bin/bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+hermes_dir=${here%/uv}
+hermes_root=${hermes_dir%/*}
+root=${hermes_root%/*}
+pin=${hermes_dir##*/}
+printf 'args=%s\n' "$*" >>"$root/uv.log"
+mkdir -p "$UV_CACHE_DIR"
+if [[ -f $UV_CACHE_DIR/uv-cache-entry ]]; then
+  printf 'reused=1\n' >>"$root/uv.log"
+else
+  printf 'reused=0\n' >>"$root/uv.log"
+  printf 'cached-entry\n' >"$UV_CACHE_DIR/uv-cache-entry"
+fi
+mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+cat >"$UV_PROJECT_ENVIRONMENT/bin/python" <<PY
+#!/bin/sh
+for arg in "\$@"; do
+  if [ "\$arg" = --version ]; then
+    printf 'Hermes Agent v%s\n' "$pin"
+    exit 0
+  fi
+done
+exit 0
+PY
+chmod 755 "$UV_PROJECT_ENVIRONMENT/bin/python"
+printf '#!/bin/sh\nexit 1\n' >"$UV_PROJECT_ENVIRONMENT/bin/hermes"
+chmod 755 "$UV_PROJECT_ENVIRONMENT/bin/hermes"
+UV
+  chmod +x "$base/build/uv-archive/uv" || fail 'cannot make the uv stub executable'
+  : >"$base/build/python-archive/bin/python3" || fail 'cannot write the python fixture'
+  cat >"$base/build/hermes-source/pyproject.toml" <<'TOML'
+[project]
+name = "hermes"
+exclude-newer = "2020-01-01"
+TOML
+  tar -czf "$base/templates/uv.tgz" -C "$base/build" uv-archive || fail 'cannot build the uv archive'
+  tar -czf "$base/templates/python.tgz" -C "$base/build" python-archive || fail 'cannot build the python archive'
+  tar -czf "$base/templates/hermes.tgz" -C "$base/build" hermes-source || fail 'cannot build the hermes archive'
+  hermes_pin=$su_hermes
+  hermes_sha=$su_hermes_sha
+  hermes_commit=$su_hermes_commit
+  hermes_release=$su_hermes_release
+  hermes_uv_pin=$su_hermes_uv
+  hermes_uv_sha=$su_hermes_uv_sha
+  hermes_uv_release=$su_hermes_uv_release
+  hermes_python_pin=$su_hermes_python
+  hermes_python_sha=$su_hermes_python_sha
+  hermes_python_release=$su_hermes_python_release
+  make_archives() {
+    cp "$base/templates/uv.tgz" "$root/hermes/hermes-uv-$hermes_uv_pin.tar.gz" || fail 'cannot stage the uv archive'
+    cp "$base/templates/python.tgz" "$root/hermes/hermes-python-$hermes_python_pin.tar.gz" || fail 'cannot stage the python archive'
+    cp "$base/templates/hermes.tgz" "$root/hermes/hermes-$1.tar.gz" || fail 'cannot stage the hermes archive'
+  }
+  uv_count() { grep -c '^args=' "$uvlog" 2>/dev/null || true; }
+  uv_last() { sed -n "s/^$1=//p" "$uvlog" | tail -n 1; }
+  run_hermes() {
+    (
+      local body=$1
+      set -Eeuo pipefail
+      # shellcheck source=/dev/null
+      source "$UG_REPO_ROOT/host/lib/ug.bash"
+      ug_say() { :; }
+      ug_as() {
+        shift
+        "$@"
+      }
+      ug_fetch_pinned() { return 0; }
+      chown() { :; }
+      install() {
+        local -a args=()
+        while (($#)); do
+          case $1 in
+            -o|-g) shift 2 ;;
+            *) args+=("$1"); shift ;;
+          esac
+        done
+        /usr/bin/install "${args[@]}"
+      }
+      chmod() {
+        local -a args=()
+        local arg
+        for arg in "$@"; do
+          arg=${arg//a-w,a+rX/a+rX}
+          args+=("$arg")
+        done
+        /bin/chmod "${args[@]}"
+      }
+      stat() {
+        local out
+        out=$(/usr/bin/stat "$@") || return $?
+        out=${out//$fixture_user/root}
+        out=${out//$fixture_group/wheel}
+        printf '%s\n' "$out"
+      }
+      eval "$helpers" || exit 1
+      eval "$body"
+      ug_prune_pins
+    )
+  }
+  make_archives "$hermes_pin"
+  rc=0
+  run_hermes "$block" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "the first hermes setup installs ($(cat "$base/err"))"
+  assert_eq 1 "$(uv_count)" 'the first hermes setup runs uv sync once'
+  assert_eq 0 "$(uv_last reused)" 'the first hermes setup starts with an empty uv cache'
+  cache=$root/hermes/cache-$hermes_pin
+  cache_sha=${cache}.sha256
+  grep -q '^exclude-newer = ' "$root/hermes/$hermes_pin/source/pyproject.toml" ||
+    fail 'setup must keep exclude-newer in the re-extracted hermes source'
+  launcher=$root/hermes/$hermes_pin/venv/bin/hermes
+  rc=0
+  run_hermes "$block" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "a second hermes setup with no changes succeeds ($(cat "$base/err"))"
+  assert_eq 1 "$(uv_count)" 'a second hermes setup with no changes does not run uv sync'
+  block_launcher=$(printf '%s\n' "$block" | sed -E 's/hermes_launcher=[0-9A-Za-z.+-]+/hermes_launcher=testbump/g')
+  [[ $block_launcher != "$block" ]] || fail 'the hermes launcher identity must be separate from the install identity'
+  chmod u+w "$launcher" || fail 'cannot make the hermes launcher writable'
+  printf '# stale launcher before marker rewrite\n' >>"$launcher" || fail 'cannot mark the hermes launcher'
+  chmod 555 "$launcher" || fail 'cannot restore the hermes launcher mode'
+  rc=0
+  run_hermes "$block_launcher" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "a launcher marker change succeeds ($(cat "$base/err"))"
+  assert_eq 1 "$(uv_count)" 'a launcher-only change does not run uv sync'
+  if grep -q 'stale launcher before marker rewrite' "$launcher"; then
+    fail 'setup rewrites the launcher after a launcher marker change'
+  fi
+  rm -f "$root/hermes/$hermes_pin/.installed" || fail 'cannot force the hermes rebuild'
+  rc=0
+  run_hermes "$block" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "a forced hermes rebuild succeeds ($(cat "$base/err"))"
+  assert_eq 2 "$(uv_count)" 'a forced same-pin rebuild runs uv sync again'
+  assert_eq 1 "$(uv_last reused)" 'a forced same-pin rebuild restores the sealed uv cache'
+  [[ -f $cache && -f $cache_sha ]] || fail 'the forced rebuild seals the reused uv cache tar and digest'
+  mkdir -p "$base/bad-cache" || fail 'cannot make the corrupted hermes cache fixture'
+  printf 'corrupt-entry\n' >"$base/bad-cache/uv-cache-entry" || fail 'cannot write the corrupted hermes cache entry'
+  tar -cf "$base/bad-cache.tar" -C "$base/bad-cache" . || fail 'cannot build the corrupted hermes cache tar'
+  chmod u+w "$cache" || fail 'cannot make the sealed hermes cache writable'
+  cp "$base/bad-cache.tar" "$cache" || fail 'cannot corrupt the sealed hermes cache tar'
+  chmod 400 "$cache" || fail 'cannot restore the corrupted hermes cache mode'
+  rm -f "$root/hermes/$hermes_pin/.installed" || fail 'cannot force the corrupted hermes cache rebuild'
+  rc=0
+  run_hermes "$block" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "a corrupted hermes cache still rebuilds ($(cat "$base/err"))"
+  assert_eq 3 "$(uv_count)" 'a corrupted hermes cache rebuild runs uv sync'
+  assert_eq 0 "$(uv_last reused)" 'a corrupted hermes cache is not restored'
+  assert_eq "$(shasum -a 256 "$cache" | cut -d ' ' -f1)" "$(cat "$cache_sha")" \
+    'the corrupted hermes cache is resealed with a matching digest'
+  assert_eq cached-entry "$(tar -xOf "$cache" ./uv-cache-entry)" \
+    'the rebuild replaces the corrupted hermes cache with a fresh uv cache'
+  old_pin=$hermes_pin
+  new_pin=testpin-2
+  hermes_pin=$new_pin
+  hermes_sha=test-sha-next
+  hermes_commit=test-commit-next
+  cp "$base/templates/hermes.tgz" "$root/hermes/hermes-$new_pin.tar.gz" || fail 'cannot stage the next hermes archive'
+  rc=0
+  run_hermes "$block" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "a hermes pin change installs the new pin ($(cat "$base/err"))"
+  assert_eq 4 "$(uv_count)" 'a hermes pin change runs uv sync for the new pin'
+  [[ ! -e $cache && ! -e $cache_sha ]] || fail 'setup prunes the old pin hermes cache and digest'
+  [[ ! -e $root/hermes/$old_pin ]] || fail 'setup prunes the old hermes pin'
+  block_extras=$(printf '%s\n' "$block" | sed \
+    -e 's/hermes_extras=(anthropic web mcp acp)/hermes_extras=(anthropic web mcp acp test)/')
+  [[ $block_extras != "$block" ]] || fail 'the hermes extras must be part of the setup block'
+  rc=0
+  run_hermes "$block_extras" >"$base/out" 2>"$base/err" || rc=$?
+  assert_eq 0 "$rc" "a hermes extras change rebuilds the install ($(cat "$base/err"))"
+  assert_eq 5 "$(uv_count)" 'a hermes extras change runs uv sync again'
+  assert_eq 1 "$(uv_last reused)" 'a hermes extras change rebuild reuses the pin cache'
+  assert_contains '--extra test' "$(uv_last args)" 'the rebuild syncs the changed hermes extras'
+  assert_contains 'hermes_extras=anthropic,web,mcp,acp,test' "$(cat "$root/hermes/$new_pin/.installed")" \
+    'the hermes install marker records the extras identity'
 }
