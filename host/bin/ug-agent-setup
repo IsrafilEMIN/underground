@@ -187,6 +187,19 @@ ug_hermes_policy() {
     "$bin" --ug-check-policy) 2>&1
 }
 
+ug_hermes_code_digest() {
+  local src=$1
+  (
+    cd "$src" || exit 1
+    shasum -a 256 \
+      host/agent/claude_model.py \
+      host/agent/hermes/underground_hermes.py \
+      host/agent/hermes/claude-agent/__init__.py \
+      host/agent/hermes/claude-agent/plugin.yaml |
+      shasum -a 256 | cut -d ' ' -f1
+  )
+}
+
 ug_hermes_claude_agent() {
   local source=$1 plugin=$1/plugins/model-providers/claude-agent
   install -d -m 755 -o root -g wheel "$source/plugins" "$source/plugins/model-providers" "$plugin" || return 1
@@ -789,7 +802,9 @@ render "host/agent/hermes/config.yaml"
 render "host/agent/hermes/guard.py"
 printf 'HERMES_SAFE_MODE=0\nHERMES_IGNORE_USER_CONFIG=0\n' >"$rendered_dir/hermes.env" ||
   ug_die ug-agent-setup "cannot write the hermes environment file"
-printf '%s\n' "$hermes_identity" >"$rendered_dir/hermes-stamp" ||
+hermes_code_digest=$(ug_hermes_code_digest "$src") ||
+  ug_die ug-agent-setup "cannot compute the claude-agent code digest from $src"
+printf '%s\nhermes_code_sha256=%s\n' "$hermes_identity" "$hermes_code_digest" >"$rendered_dir/hermes-stamp" ||
   ug_die ug-agent-setup "cannot write the hermes pin stamp"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
 install -d -m 755 -o root -g wheel "$pi_dir/bin"

@@ -1025,7 +1025,7 @@ t_12_31() {
 t_12_32() {
   local script body hermes_cfg stub launcher mods empty_mods module rc out
   local root order policy_body agent_body version_body pth_body provider_body policy_bin policy_log policy_fail real_launcher
-  local pth_venv pth_file provider_bin provider_home
+  local pth_venv pth_file provider_bin provider_home digest_body digest_a digest_b baseline changed rel identity_block digest_root
   local -a modules=(anthropic fastapi uvicorn starlette python_multipart mcp httpx2 acp ptyprocess croniter)
   ug_mktemp_dir
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
@@ -1060,6 +1060,17 @@ t_12_32() {
     'setup checks the installed claude-agent provider registration'
   assert_contains 'the pinned Hermes Python cannot register the claude-agent provider' "$body" \
     'setup fails loudly when the provider cannot import'
+  assert_contains 'ug_hermes_code_digest "$src"' "$body" \
+    'setup computes the claude-agent code digest'
+  assert_contains 'hermes_code_sha256=' "$body" \
+    'setup includes the claude-agent code digest in the hermes stamp'
+  [[ $(grep -c 'hermes_code_sha256' "$script") == 1 ]] ||
+    fail 'the Hermes code digest must appear only in the rendered hermes stamp'
+  identity_block=$(sed -n '/^hermes_identity=/,/^install -d/p' "$script")
+  [[ $identity_block != *'hermes_code'* ]] ||
+    fail 'the Hermes venv identity must not include the provider code digest'
+  assert_contains '@ROOT@/code/hermes/stamp' "$(grep '^com\.underground\.agent-hermes|' "$UG_REPO_ROOT/host/services")" \
+    'host/services watches code/hermes/stamp for gateway reloads'
   agent_body=$(sed -n '/^ug_hermes_claude_agent()/,/^}/p' "$script")
   [[ -n $agent_body ]] || fail 'ug-agent-setup must define ug_hermes_claude_agent'
   [[ $agent_body != *'rm -rf'* ]] || fail 'ug_hermes_claude_agent must not remove the plugin with rm -rf'
@@ -1274,6 +1285,43 @@ EOF
   assert_contains 'claude-agent provider import failed' "$out" \
     'ug_hermes_provider prints the provider import failure'
   rm -f "$provider_fail"
+
+  digest_body=$(sed -n '/^ug_hermes_code_digest()/,/^}/p' "$script")
+  [[ -n $digest_body ]] || fail 'ug-agent-setup must define ug_hermes_code_digest'
+  assert_contains 'host/agent/claude_model.py' "$digest_body" \
+    'the Hermes code digest covers claude_model.py'
+  assert_contains 'host/agent/hermes/underground_hermes.py' "$digest_body" \
+    'the Hermes code digest covers underground_hermes.py'
+  assert_contains 'host/agent/hermes/claude-agent/__init__.py' "$digest_body" \
+    'the Hermes code digest covers the bundled provider module'
+  assert_contains 'host/agent/hermes/claude-agent/plugin.yaml' "$digest_body" \
+    'the Hermes code digest covers the bundled provider manifest'
+  digest_a=$UG_TMPDIR/digest-a
+  digest_b=$UG_TMPDIR/digest-b
+  mkdir -p "$digest_a/host/agent/hermes/claude-agent" "$digest_b/host/agent/hermes/claude-agent" ||
+    fail 'cannot make the Hermes digest fixture trees'
+  for digest_root in "$digest_a" "$digest_b"; do
+    printf 'claude model\n' >"$digest_root/host/agent/claude_model.py" || fail 'cannot write the digest fixture'
+    printf 'underground hermes\n' >"$digest_root/host/agent/hermes/underground_hermes.py" || fail 'cannot write the digest fixture'
+    printf 'provider module\n' >"$digest_root/host/agent/hermes/claude-agent/__init__.py" || fail 'cannot write the digest fixture'
+    printf 'name: claude-agent\n' >"$digest_root/host/agent/hermes/claude-agent/plugin.yaml" || fail 'cannot write the digest fixture'
+  done
+  run_digest() {
+    (
+      eval "$digest_body"
+      ug_hermes_code_digest "$1"
+    )
+  }
+  baseline=$(run_digest "$digest_a") || fail 'ug_hermes_code_digest failed'
+  [[ $baseline =~ ^[0-9a-f]{64}$ ]] || fail "ug_hermes_code_digest is not a sha256: [$baseline]"
+  assert_eq "$baseline" "$(run_digest "$digest_b")" \
+    'the Hermes code digest is stable across checkout paths'
+  for rel in host/agent/claude_model.py host/agent/hermes/underground_hermes.py host/agent/hermes/claude-agent/__init__.py host/agent/hermes/claude-agent/plugin.yaml; do
+    printf 'changed\n' >>"$digest_a/$rel" || fail "cannot change $rel in the digest fixture"
+    changed=$(run_digest "$digest_a") || fail "ug_hermes_code_digest failed after changing $rel"
+    [[ $changed != "$baseline" ]] || fail "the Hermes code digest ignores $rel"
+    cp "$digest_b/$rel" "$digest_a/$rel" || fail "cannot restore $rel in the digest fixture"
+  done
 
   root=$UG_TMPDIR/root
   order=$UG_TMPDIR/order
