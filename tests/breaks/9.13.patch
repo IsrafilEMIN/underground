@@ -1,13 +1,13 @@
 diff --git a/host/agent/agent-dream b/host/agent/agent-dream
-index fff3b4b..ead1574 100755
+index 33b36d7..f38d79d 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -882,7 +882,7 @@ dream_source_opencode() {
+@@ -716,7 +716,7 @@ dream_source_opencode() {
    done
  }
 
--dream_sources=(omp claude opencode hermes)
-+dream_sources=(omp claude hermes)
+-dream_sources=(omp claude opencode)
++dream_sources=(omp claude)
 
  dream_render_jsonl() {
    local harness=$1 f=$2 id=$3

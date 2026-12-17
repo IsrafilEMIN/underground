@@ -45,38 +45,14 @@ t_17_2() {
 }
 
 t_17_5() {
-  local out row
-  ug_mktemp_dir
-  out=$UG_TMPDIR/com.underground.agent-hermes.plist
-  render "$UG_REPO_ROOT/host/agent/com.underground.agent-hermes.plist" "$out" \
-    ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
-  plutil -lint -s "$out" || fail 'the rendered agent-hermes plist is not a valid plist'
-  assert_eq com.underground.agent-hermes "$(plutil -extract Label raw -o - "$out")" \
-    'the hermes plist keeps its label'
-  assert_eq ugagent "$(plutil -extract UserName raw -o - "$out")" 'launchd runs the hermes gateway as the agent user'
-  assert_eq staff "$(plutil -extract GroupName raw -o - "$out")" 'the hermes gateway runs in the staff group'
-  assert_eq /bin/bash "$(plutil -extract ProgramArguments.0 raw -o - "$out")" 'launchd runs the hermes gateway with bash'
-  assert_eq /Library/Underground/code/agent-hermes "$(plutil -extract ProgramArguments.1 raw -o - "$out")" \
-    'launchd runs the installed agent-hermes wrapper'
-  assert_eq /Users/ugagent "$(plutil -extract WorkingDirectory raw -o - "$out")" \
-    'the hermes gateway runs in the agent home'
-  assert_eq true "$(plutil -extract RunAtLoad raw -o - "$out")" 'the hermes gateway runs at load'
-  assert_eq false "$(plutil -extract KeepAlive.SuccessfulExit raw -o - "$out")" \
-    'launchd restarts the hermes gateway supervisor after a crash but not a clean stop'
-  assert_eq 10 "$(plutil -extract ThrottleInterval raw -o - "$out")" 'a crash loop is throttled'
-  assert_eq /Library/Underground/logs/agent-hermes.log "$(plutil -extract StandardOutPath raw -o - "$out")" \
-    'the hermes gateway logs where the services row says'
-  assert_eq "$(plutil -extract StandardOutPath raw -o - "$out")" "$(plutil -extract StandardErrorPath raw -o - "$out")" \
-    'stdout and stderr share the hermes gateway log'
-  assert_eq /Users/ugagent "$(plutil -extract EnvironmentVariables.HOME raw -o - "$out")" \
-    'the hermes gateway gets the agent home'
-  assert_eq /usr/bin:/bin "$(plutil -extract EnvironmentVariables.PATH raw -o - "$out")" \
-    'the hermes gateway gets a fixed PATH'
-  row=$(grep '^com\.underground\.agent-hermes|' "$UG_REPO_ROOT/host/services") || fail 'the services table has no hermes row'
-  assert_contains '|agent_user|host/agent/com.underground.agent-hermes.plist|launchd|@ROOT@/logs/agent-hermes.log|' "$row" \
-    'the services row names the plist, log and launchd health'
-  assert_contains '@ROOT@/code/agent-hermes' "$row" 'the services row watches the hermes wrapper'
-  assert_contains '@ROOT@/code/agent-env' "$row" 'the services row watches the agent environment'
-  assert_contains '@ROOT@/code/hermes/config.yaml' "$row" 'the services row watches the managed hermes config'
-  assert_contains '@ROOT@/code/hermes/guard.py' "$row" 'the services row watches the hermes guard'
+  local services=$UG_REPO_ROOT/host/services labels
+  assert_eq 6 "$(wc -l <"$services" | tr -d ' ')" 'the services table lists six jobs'
+  labels=$(cut -d '|' -f 1 "$services" | sort)
+  assert_eq "com.underground.agent-dream
+com.underground.agent-herdr
+com.underground.agent-opencode
+com.underground.agent-pf
+com.underground.backup
+com.underground.sources" "$labels" 'the services table lists only the installed jobs'
+  assert_eq 6 "$(grep -c '|host/.*\.plist|' "$services")" 'every service row names a plist template'
 }

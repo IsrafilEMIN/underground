@@ -14,9 +14,8 @@ die() {
 invoked=${0##*/}
 case $invoked in
   claude) harness=claude ;;
-  hermes) harness=hermes ;;
   omp | agent-start) harness=omp ;;
-  *) die "unknown session command $invoked; expected omp, hermes or claude (OpenCode runs as a service, not through agent-start)" ;;
+  *) die "unknown session command $invoked; expected omp or claude (OpenCode runs as a service, not through agent-start)" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
@@ -79,45 +78,6 @@ ensure_claude_plugin() {
   done <<<"$pairs"
 }
 
-ensure_hermes() {
-  mkdir -p "$HOME/.hermes" "$HOME/.hermes/cron" "$HOME/.hermes/sessions" "$HOME/.hermes/logs" "$HOME/.hermes/memories" "$HOME/.hermes/skills"
-  if [[ ! -e $HOME/.hermes/skills/arkan && ! -L $HOME/.hermes/skills/arkan ]]; then
-    ln -s "$HOME/.agents/arkan/skills" "$HOME/.hermes/skills/arkan" 2>/dev/null || true
-  fi
-  if [[ ! -e $HOME/.hermes/skills/agent-config && ! -L $HOME/.hermes/skills/agent-config ]]; then
-    ln -s "$HOME/.omp/agent/skills" "$HOME/.hermes/skills/agent-config" 2>/dev/null || true
-  fi
-}
-
-require_hermes_guard() {
-  [[ -f $code/hermes/config.yaml ]] || die "no $code/hermes/config.yaml, so $harness cannot load its guard; the owner runs host/bin/ug-agent-setup"
-  [[ -x $code/hermes/guard.py ]] || die "no executable $code/hermes/guard.py, so $harness cannot block destructive commands; the owner runs host/bin/ug-agent-setup"
-}
-
-reject_hermes_flags() {
-  local arg name
-  for arg in "$@"; do
-    [[ $arg == -- ]] && continue
-    [[ $arg == --* ]] || continue
-    name=${arg%%=*}
-    [[ $name == -- ]] && continue
-    if [[ --safe-mode == "$name"* || --ignore-user-config == "$name"* ]]; then
-      die "$harness does not allow $arg"
-    fi
-  done
-}
-
-if [[ $harness == hermes ]]; then
-  reject_hermes_flags "$@"
-  require_hermes_guard
-  ensure_hermes
-  case ${1:-} in
-    acp | approvals | auth | backup | browser | bundles | checkpoints | clipboard | cloud | codex-runtime | completion | computer-use | config | connectors | console | cron | curator | dashboard | debug | desktop | doctor | dump | egress | fallback | gateway | gui | help | hooks | import | insights | journey | kanban | learning | login | logout | logs | lsp | machines | mcp | memory | memory-graph | migrate | moa | model | monitoring | pairing | pause | peer | pets | plugin | plugins | portal | profile | project | prompt-size | proxy | resume | secrets | security | send | serve | sessions | setup | skin | skills | slack | status | tools | uninstall | update | usage | vault | verify | webapp | webhook | whatsapp | whatsapp-cloud | worktree | --help | -h | --version | -V)
-      exec "$harness_bin" "$@"
-      ;;
-  esac
-fi
-
 if [[ $harness == claude ]]; then
   ensure_claude_plugin
   case ${1:-} in
@@ -130,12 +90,6 @@ fi
 # The herdr-core service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
-  if [[ $harness == hermes ]]; then
-    if [[ -n $UG_NOTICES ]]; then
-      printf '%s\n' "$UG_NOTICES" >&2
-    fi
-    exec "$harness_bin" "$@"
-  fi
   if [[ $harness == claude ]]; then
     exec "$harness_bin" "$@"
   fi
@@ -709,17 +663,15 @@ agent_check_report() {
   done <<<"$out"
 }
 
-if [[ $harness != hermes ]]; then
-  if [[ $harness == claude ]]; then
-    dirs=("$HOME/.claude")
-  else
-    dirs=("$HOME/.omp" "$omp_agent")
-  fi
-  for dir in "${dirs[@]}"; do
-    if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -f "$dir"; fi
-    mkdir -p "$dir"
-  done
+if [[ $harness == claude ]]; then
+  dirs=("$HOME/.claude")
+else
+  dirs=("$HOME/.omp" "$omp_agent")
 fi
+for dir in "${dirs[@]}"; do
+  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -f "$dir"; fi
+  mkdir -p "$dir"
+done
 backup_report
 dream_report
 agent_check_report

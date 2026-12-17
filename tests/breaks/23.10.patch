@@ -1,0 +1,12 @@
+diff --git a/host/agent/config-state.rb b/host/agent/config-state.rb
+--- a/host/agent/config-state.rb
++++ b/host/agent/config-state.rb
+@@ -185,7 +185,7 @@ def classify(rel, desired, old, actual)
+   if old
+     if !actual[:exists]
+       [:conflict, 'missing from placed']
+-    elsif actual[:sha256] == old['sha256'] && actual[:mode] == old['mode']
++    elsif true
+       if actual[:sha256] == desired[:sha256] && actual[:mode] == desired[:mode]
+         [:unchanged, nil]
+       else

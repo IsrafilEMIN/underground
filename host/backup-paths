@@ -13,15 +13,8 @@ include agent-memory
 include .local/share/opencode/tool-output
 include .local/state/opencode/prompt-history.jsonl
 include .local/state/opencode/prompt-media
-include .hermes/SOUL.md
-include .hermes/memories
-include .hermes/skills
-include .hermes/cron
-include .hermes/scripts
-include .hermes/sessions
 
 sqlite .local/share/opencode/opencode.db
-sqlite .hermes/state.db
 
 exclude .omp/agent/cache
 exclude .omp/agent/terminal-sessions
@@ -36,11 +29,7 @@ exclude .claude/backups
 exclude .claude/.credentials.json
 exclude .claude/plugins/cache
 exclude .claude/plugins/plugin-directory-cache-v2.json
-exclude .hermes/skills/.hub
 exclude personal-agent/personal-finance/.venv
 exclude personal-agent/personal-finance/reports
 exclude models.db*
 exclude node_modules
-exclude .hermes/sessions/request_dump_*.json
-exclude .hermes/sessions/session_*.json
-exclude .hermes/cron/output

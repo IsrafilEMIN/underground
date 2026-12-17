@@ -1,13 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-setting_re='^(omp |claude |opencode |hermes )?setting ([^=!:[:space:]]+)=([^[:space:]]*): (.+)$'
-file_re='^(omp |claude-opencode |claude |opencode-hermes |opencode |shared |hermes )?file ([^[:space:]]+): (.+)$'
+setting_re='^(omp |claude |opencode )?setting ([^=!:[:space:]]+)=([^[:space:]]*): (.+)$'
+file_re='^(omp |claude-opencode |claude |opencode |shared )?file ([^[:space:]]+): (.+)$'
 env_re='^opencode service env ([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]*): (.+)$'
 guard_re='^guard ([^[:space:]]+): (.+)$'
-skill_re='^(omp |claude |opencode |hermes )?skill ([^[:space:]/]+): (.+)$'
-auth_re='^hermes auth: (.+)$'
-pin_re='^hermes pin: (.+)$'
+skill_re='^(omp |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
 memory_re='^memory ([^[:space:]:]+): (.+)$'
 
 die() {
@@ -16,19 +14,24 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|claude|opencode|hermes|all] [requirements-file]\n' >&2
+  printf 'usage: agent-check [--harness omp|claude|opencode|all] [requirements-file] | agent-check --check\n' >&2
   exit 64
 }
 
 caller_path=$PATH
 harness=all
+state_only=0
 pos=()
 while (($#)); do
   case $1 in
+    --check)
+      state_only=1
+      shift
+      ;;
     --harness)
       (($# >= 2)) || usage
       case $2 in
-        omp | claude | opencode | hermes | all) harness=$2 ;;
+        omp | claude | opencode | all) harness=$2 ;;
         *) usage ;;
       esac
       shift 2
@@ -36,7 +39,7 @@ while (($#)); do
     --harness=*)
       val=${1#*=}
       case $val in
-        omp | claude | opencode | hermes | all) harness=$val ;;
+        omp | claude | opencode | all) harness=$val ;;
         *) usage ;;
       esac
       shift
@@ -61,6 +64,23 @@ done
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 code_dir=${self_dir%/*}
 export PATH=$self_dir:$PATH
+
+check_config_state() {
+  local helper=$self_dir/config-state.rb manifest=$HOME/.ug-config-state.json out
+  [[ -e $manifest || -L $manifest ]] || return 0
+  if [[ ! -f $helper || -L $helper ]]; then
+    printf 'agent-check cannot read the config state (%s is missing), so placed config drift is not checked\n' "$helper"
+    return 0
+  fi
+  out=$(/usr/bin/ruby "$helper" --check "$HOME" 2>&1) || true
+  [[ -z $out ]] || printf '%s\n' "$out"
+}
+
+if ((state_only)); then
+  check_config_state
+  exit 0
+fi
+
 requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
@@ -68,19 +88,18 @@ want_harness() {
   local scope=${1% }
   [[ -n $scope ]] || scope=omp
   case $scope in
-    shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode || $harness == hermes ]] ;;
-    claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode || $harness == hermes ]] ;;
-    opencode-hermes) [[ $harness == all || $harness == opencode || $harness == hermes ]] ;;
+    shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode ]] ;;
+    claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
     *) [[ $harness == all || $harness == "$scope" ]] ;;
   esac
 }
 
 want_guard() {
-  [[ $harness == all || $harness == omp || $harness == hermes ]]
+  [[ $harness == all || $harness == omp ]]
 }
 
 guard_check() {
-  local rel=$1 reason=$2 need_exec=${3:-0} path stamp owner group mode
+  local rel=$1 reason=$2 path stamp owner group mode
   path=$code_dir/$rel
   if [[ ! -e $path && ! -L $path ]]; then
     printf '%s is missing; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
@@ -103,8 +122,6 @@ guard_check() {
     printf '%s is owned by %s:%s, not root:wheel; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$owner" "$group" "$reason"
   elif ((8#$mode & 8#0022)); then
     printf '%s has mode %s that lets an agent write it; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$mode" "$reason"
-  elif ((need_exec)) && (( (8#$mode & 8#0001) == 0 )); then
-    printf '%s has mode %s that is not executable by others; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$mode" "$reason"
   fi
 }
 
@@ -147,16 +164,6 @@ opencode_env_keys=()
 opencode_env_expected=()
 opencode_env_reasons=()
 
-hermes_keys=()
-hermes_expected=()
-hermes_reasons=()
-hermes_skills=()
-hermes_skill_reasons=()
-hermes_auth_reasons=()
-hermes_pin_reasons=()
-hermes_gateway_required=0
-hermes_gateway_pids=()
-
 memory_dirs=()
 memory_reasons=()
 
@@ -175,10 +182,6 @@ while IFS= read -r line || [[ -n $line ]]; do
       opencode_keys+=("${BASH_REMATCH[2]}")
       opencode_expected+=("${BASH_REMATCH[3]}")
       opencode_reasons+=("${BASH_REMATCH[4]}")
-    elif [[ $scope == hermes ]]; then
-      hermes_keys+=("${BASH_REMATCH[2]}")
-      hermes_expected+=("${BASH_REMATCH[3]}")
-      hermes_reasons+=("${BASH_REMATCH[4]}")
     else
       omp_keys+=("${BASH_REMATCH[2]}")
       omp_expected+=("${BASH_REMATCH[3]}")
@@ -193,24 +196,11 @@ while IFS= read -r line || [[ -n $line ]]; do
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
     want_harness "$scope" || continue
-    if [[ $scope == hermes ]]; then
-      hermes_gateway_required=1
-    fi
     [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
       printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   elif [[ $line =~ $guard_re ]]; then
-    rel=${BASH_REMATCH[1]}
-    if [[ $rel == hermes/* ]]; then
-      want_harness hermes || continue
-      if [[ $rel == *.py ]]; then
-        guard_check "$rel" "${BASH_REMATCH[2]}" 1
-      else
-        guard_check "$rel" "${BASH_REMATCH[2]}"
-      fi
-    else
-      want_guard || continue
-      guard_check "$rel" "${BASH_REMATCH[2]}"
-    fi
+    want_guard || continue
+    guard_check "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   elif [[ $line =~ $skill_re ]]; then
     scope=${BASH_REMATCH[1]% }
     [[ -n $scope ]] || scope=omp
@@ -225,21 +215,12 @@ while IFS= read -r line || [[ -n $line ]]; do
         opencode_skills+=("${BASH_REMATCH[2]}")
         opencode_skill_reasons+=("${BASH_REMATCH[3]}")
       }
-    elif [[ $scope == hermes ]]; then
-      hermes_skills+=("${BASH_REMATCH[2]}")
-      hermes_skill_reasons+=("${BASH_REMATCH[3]}")
     else
       [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
         omp_skills+=("${BASH_REMATCH[2]}")
         omp_skill_reasons+=("${BASH_REMATCH[3]}")
       }
     fi
-  elif [[ $line =~ $auth_re ]]; then
-    want_harness hermes || continue
-    hermes_auth_reasons+=("${BASH_REMATCH[1]}")
-  elif [[ $line =~ $pin_re ]]; then
-    want_harness hermes || continue
-    hermes_pin_reasons+=("${BASH_REMATCH[1]}")
   elif [[ $line =~ $memory_re ]]; then
     memory_dirs+=("${BASH_REMATCH[1]}")
     memory_reasons+=("${BASH_REMATCH[2]}")
@@ -305,456 +286,6 @@ check_omp_settings() {
         printf '%s is %s; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "${state#value }" "$want" "$reason" ;;
     esac
   done <<<"$actual"
-}
-
-resolve_link_target() {
-  local p=$1 dir base hops=0
-  while [[ -L $p ]]; do
-    ((++hops <= 40)) || return 1
-    dir=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
-    base=$(readlink "$p") || return 1
-    if [[ $base == /* ]]; then p=$base; else p=$dir/$base; fi
-  done
-  dir=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
-  printf '%s/%s\n' "$dir" "$(basename "$p")"
-}
-
-check_pin() {
-  local name=$1
-  shift
-  local -a reasons=("$@")
-  local local_bin=$HOME/.local/bin/$name code_dir= resolved= caller_bin= caller_dir= local_dir= warned_local=0 i
-  ((${#reasons[@]})) || return 0
-  if [[ $self_dir == */code/bin ]]; then
-    code_dir=$(cd -P "${self_dir%/bin}" 2>/dev/null && pwd -P) || code_dir=
-  fi
-  if [[ -e $local_bin || -L $local_bin ]]; then
-    resolved=$(resolve_link_target "$local_bin" 2>/dev/null || true)
-    if [[ -z $code_dir || ! -L $local_bin || ! -e $local_bin || $resolved != "$code_dir/"* ]]; then
-      warned_local=1
-      for i in "${!reasons[@]}"; do
-        printf '~/.local/bin/%s exists; %s. remove it with trash ~/.local/bin/%s\n' "$name" "${reasons[i]}" "$name"
-      done
-    fi
-  fi
-  if [[ -n $code_dir ]]; then
-    caller_bin=$(PATH=$caller_path command -v "$name" 2>/dev/null || true)
-    if [[ -n $caller_bin ]]; then
-      caller_dir=$(cd -P "$(dirname "$caller_bin")" 2>/dev/null && pwd -P) || caller_dir=
-      local_dir=$(cd -P "$HOME/.local/bin" 2>/dev/null && pwd -P) || local_dir=
-      if [[ $warned_local -eq 1 && -n $local_dir && $caller_dir == "$local_dir" && ${caller_bin##*/} == "$name" ]]; then
-        return 0
-      fi
-      resolved=$(resolve_link_target "$caller_bin" 2>/dev/null || true)
-      if [[ $caller_dir != "$code_dir/bin" && $caller_dir != "$code_dir/session-bin" && $resolved != "$code_dir/"* ]]; then
-        for i in "${!reasons[@]}"; do
-          printf '%s on PATH resolves to %s instead of %s/session-bin/%s; %s. remove the shadowed binary or fix ~/.zshrc\n' "$name" "$caller_bin" "$code_dir" "$name" "${reasons[i]}"
-        done
-      fi
-    fi
-  fi
-}
-
-hermes_config_json() {
-  local mode=$1 managed=$code_dir/hermes/config.yaml user=$HOME/.hermes/config.yaml
-  [[ -x /usr/bin/ruby ]] || { printf '/usr/bin/ruby is missing\n'; return 1; }
-  /usr/bin/ruby -ryaml -rjson -e '
-    def ug_read(path, label, required)
-      if !File.file?(path)
-        abort "#{label} is missing" if required
-        return {}
-      end
-      begin
-        data = YAML.safe_load(File.read(path), [], [], false)
-      rescue StandardError
-        abort "#{label} is not valid yaml"
-      end
-      return {} if data.nil?
-      abort "#{label} is not valid yaml" unless data.is_a?(Hash)
-      data
-    end
-    def ug_merge(a, b)
-      out = a.dup
-      b.each do |k, v|
-        out[k] = out.key?(k) && out[k].is_a?(Hash) && v.is_a?(Hash) ? ug_merge(out[k], v) : v
-      end
-      out
-    end
-    user = ug_read(ARGV[2], ARGV[3], ARGV[4] == "user")
-    if ARGV[4] == "user"
-      puts JSON.generate(user)
-    else
-      managed = ug_read(ARGV[0], ARGV[1], false)
-      puts JSON.generate(ug_merge(user, managed))
-    end
-  ' "$managed" 'code/hermes/config.yaml' "$user" '~/.hermes/config.yaml' "$mode" 2>&1
-}
-
-hermes_settings_unreadable() {
-  printf 'agent-check cannot read the hermes settings (%s), so %s hermes settings that underground needs are not checked\n' "$1" "${#hermes_keys[@]}"
-}
-
-check_hermes_settings() {
-  local config actual i state key want reason
-  ((${#hermes_keys[@]})) || return 0
-  if ! config=$(hermes_config_json merged); then
-    hermes_settings_unreadable "${config:-the hermes config is not valid yaml}"
-    return 0
-  fi
-  command -v jq >/dev/null 2>&1 || { hermes_settings_unreadable 'jq is not on PATH'; return 0; }
-  actual=$(jq -r '
-    if type != "object" then error("not an object") else . end
-    | . as $all
-    | $ARGS.positional[] as $key
-    | ($key | split(".")) as $path
-    | (reduce $path[] as $p ({ok: true, cur: $all};
-        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
-        else {ok: false, cur: null} end)) as $res
-    | if $res.ok | not then "unset"
-      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
-      end
-  ' --args "${hermes_keys[@]}" <<<"$config" 2>/dev/null) || { hermes_settings_unreadable 'the hermes config is not valid yaml'; return 0; }
-  i=0
-  while IFS= read -r state; do
-    key=${hermes_keys[i]} want=${hermes_expected[i]} reason=${hermes_reasons[i]}
-    i=$((i + 1))
-    case $state in
-      unset)
-        printf 'hermes setting %s is unset; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "$want" "$reason" ;;
-      "value $want") ;;
-      *)
-        printf 'hermes setting %s is %s; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "${state#value }" "$want" "$reason" ;;
-    esac
-  done <<<"$actual"
-}
-
-hermes_skill_found() {
-  local name=$1 dir=$HOME/.hermes/skills
-  [[ -d $dir ]] || return 1
-  [[ -e $dir/$name/SKILL.md ]] && return 0
-  [[ -n $(find -L "$dir" -maxdepth 4 -type f -path "*/$name/SKILL.md" -print -quit 2>/dev/null) ]] && return 0
-  return 1
-}
-
-check_hermes_skills() {
-  local i
-  for i in "${!hermes_skills[@]}"; do
-    hermes_skill_found "${hermes_skills[i]}" ||
-      printf 'the hermes %s skill is missing; underground needs it: %s. add it to your agent-config skills/ or install it in Hermes\n' "${hermes_skills[i]}" "${hermes_skill_reasons[i]}"
-  done
-}
-
-check_hermes_arkan() {
-  [[ $harness == all || $harness == hermes ]] || return 0
-  local link=$HOME/.hermes/skills/arkan want=$HOME/.agents/arkan/skills target= resolved= want_real=
-  [[ -e $link || -L $link ]] || return 0
-  if [[ -L $link ]]; then
-    target=$(readlink "$link" 2>/dev/null || true)
-    [[ $target == */ ]] && target=${target%/}
-    resolved=$(resolve_link_target "$link" 2>/dev/null || true)
-    want_real=$(resolve_link_target "$want" 2>/dev/null || true)
-    [[ $resolved == "$want" || ( -n $want_real && $resolved == "$want_real" ) ]] && return 0
-    [[ $target == "$want" || ( -n $want_real && $target == "$want_real" ) ]] && return 0
-    printf '~/.hermes/skills/arkan links to %s instead of ~/.agents/arkan/skills; replace it so a hermes session start can link the shared arkan skills\n' "${target:-it}"
-    return 0
-  fi
-  if [[ -d $link ]]; then
-    printf '~/.hermes/skills/arkan is a directory occupying the link to ~/.agents/arkan/skills; move it aside so a hermes session start can link the shared arkan skills\n'
-  else
-    printf '~/.hermes/skills/arkan is a file occupying the link to ~/.agents/arkan/skills; move it aside so a hermes session start can link the shared arkan skills\n'
-  fi
-}
-
-check_hermes_auth() {
-  local config i provider
-  ((${#hermes_auth_reasons[@]})) || return 0
-  if ! config=$(hermes_config_json user); then
-    for i in "${!hermes_auth_reasons[@]}"; do
-      printf '%s, so hermes has no model.default; underground needs it: %s. set it in your agent-config models.yml\n' "$config" "${hermes_auth_reasons[i]}"
-    done
-    return 0
-  fi
-  command -v jq >/dev/null 2>&1 || return 0
-  if ! jq -e '
-    if (.model | type) == "string" then (.model | length) > 0
-    elif (.model | type) == "object" then ((.model.default // "") | (type == "string" and length > 0))
-    else false end
-  ' <<<"$config" >/dev/null 2>&1; then
-    for i in "${!hermes_auth_reasons[@]}"; do
-      printf '~/.hermes/config.yaml has no model.default; underground needs it: %s. set it in your agent-config models.yml\n' "${hermes_auth_reasons[i]}"
-    done
-  fi
-  if provider=$(jq -r '
-    if (.model | type) == "object" and (.model | has("provider")) and .model.provider != null then
-      (.model.provider | if type == "string" then gsub("[\n\t]"; " ") else tojson end)
-    else empty end
-  ' <<<"$config" 2>/dev/null) && [[ -n $provider && $provider != claude-agent ]]; then
-    for i in "${!hermes_auth_reasons[@]}"; do
-      printf '~/.hermes/config.yaml has model.provider %s, not claude-agent; underground needs claude-agent: Hermes uses its own claude-agent provider. set the default to claude-agent/<model> in your agent-config models.yml\n' "$provider"
-    done
-  fi
-}
-
-check_hermes_extras() {
-  ((${#hermes_pin_reasons[@]})) || return 0
-  local bin=$code_dir/bin/hermes out
-  if out=$("$bin" --ug-check-extras 2>/dev/null); then
-    return 0
-  fi
-  if [[ -n ${out//[[:space:]]/} ]]; then
-    printf 'the installed hermes is missing modules: %s; run host/bin/ug-agent-setup as the owner\n' "${out//$'\n'/, }"
-    return 0
-  fi
-  printf 'agent-check cannot read the installed hermes modules (%s --ug-check-extras failed); run host/bin/ug-agent-setup as the owner\n' "$bin"
-}
-
-check_hermes_auth_entries() {
-  local file=$HOME/.hermes/auth.json entries
-  [[ -e $file ]] || return 0
-  if ! command -v jq >/dev/null 2>&1; then
-    printf 'agent-check cannot read the hermes auth file (jq is not on PATH), so Anthropic credential entries are not checked\n'
-    return 0
-  fi
-  if entries=$(jq -r '
-    def has_entry:
-      if type == "array" then any(.[]; (type == "object" and length > 0) or (type != "object" and . != null and . != ""))
-      elif type == "object" then length > 0
-      elif type == "string" then length > 0
-      else . != null end;
-    def anthropic_key:
-      (ascii_downcase | gsub("[-_ ]"; "")) as $key
-      | ($key == "anthropic" or $key == "claude" or $key == "claudecode");
-    if type != "object" then false else
-      (((.credential_pool // {}) | if type == "object" then [to_entries[] | select(.key | anthropic_key) | .value | has_entry] | any else false end)
-       or
-       ((.providers // {}) | if type == "object" then [to_entries[] | select(.key | anthropic_key) | .value | has_entry] | any else false end))
-    end
-  ' "$file" 2>/dev/null); then
-    if [[ $entries == true ]]; then
-      printf '~/.hermes/auth.json has Anthropic credential entries; inspect them manually\n'
-    fi
-    return 0
-  fi
-  printf 'agent-check cannot read the hermes auth file (~/.hermes/auth.json is not valid json), so Anthropic credential entries are not checked\n'
-}
-
-check_hermes_policy() {
-  ((${#hermes_pin_reasons[@]} + ${#hermes_auth_reasons[@]})) || return 0
-  local bin=$code_dir/bin/hermes out
-  if [[ ! -x $bin ]]; then
-    printf 'the hermes policy check is unavailable (%s is missing); run host/bin/ug-agent-setup as the owner\n' "$bin"
-    check_hermes_auth_entries
-    return 0
-  fi
-  if out=$("$bin" --ug-check-policy 2>&1 >/dev/null); then
-    return 0
-  fi
-  if [[ -n ${out//[[:space:]]/} ]]; then
-    printf '%s\n' "$out"
-    return 0
-  fi
-  printf 'agent-check cannot read the hermes policy (%s --ug-check-policy failed); run host/bin/ug-agent-setup as the owner\n' "$bin"
-}
-
-check_hermes_pin() {
-  ((${#hermes_pin_reasons[@]})) || return 0
-  check_pin hermes "${hermes_pin_reasons[@]}"
-  check_hermes_extras
-}
-
-hermes_gateway_enabled() {
-  [[ $harness == all || $harness == hermes ]] && [[ -x $code_dir/agent-hermes ]]
-}
-
-check_hermes_service() {
-  [[ $harness == all || $harness == hermes ]] || return 0
-  if [[ ! -x $code_dir/agent-hermes ]]; then
-    ((hermes_gateway_required)) &&
-      printf 'the Hermes supervisor %s/agent-hermes is missing; run host/bin/ug-agent-setup as the owner\n' "$code_dir"
-    return 0
-  fi
-  local label=com.underground.agent-hermes state pid
-  if ! state=$(launchctl print "system/$label" 2>/dev/null); then
-    printf 'the %s launchd service is missing; run host/bin/ug-agent-setup as the owner\n' "$label"
-    return 0
-  fi
-  pid=$(sed -n 's/^[[:space:]]*pid = \([0-9]*\)$/\1/p' <<<"$state" | head -1)
-  if [[ $pid =~ ^[0-9]+$ ]] && ((10#$pid > 0)); then
-    return 0
-  fi
-  [[ $state == *'state = running'* ]] && return 0
-  printf 'the %s launchd service is not running; the owner runs: sudo launchctl kickstart -k system/%s\n' "$label" "$label"
-}
-
-check_hermes_password() {
-  hermes_gateway_enabled || return 0
-  "$code_dir/agent-hermes" --password-set >/dev/null 2>&1 && return 0
-  printf 'the Hermes gateway password is missing; run hermes webapp password in a herdr-core terminal\n'
-}
-
-hermes_python() {
-  local name=${1##*/}
-  [[ $name == python || $name == python[0-9]* ]]
-}
-
-hermes_python_interpreter() {
-  hermes_python "$1" || [[ ${1##*/} == bash || ${1##*/} == sh ]]
-}
-
-hermes_hermes_binary() {
-  [[ $1 == hermes || $1 == */hermes ]]
-}
-
-hermes_gateway_command() {
-  local cmd=$1 first i n
-  local -a w=()
-  read -r -a w <<<"$cmd"
-  n=${#w[@]}
-  ((n >= 3)) || return 1
-  first=${w[0]}
-  if hermes_hermes_binary "$first"; then
-    [[ ${w[1]:-} == gateway && ${w[2]:-} == run ]]
-    return
-  fi
-  if hermes_python_interpreter "$first" && hermes_hermes_binary "${w[1]:-}"; then
-    ((n >= 4)) && [[ ${w[2]:-} == gateway && ${w[3]:-} == run ]]
-    return
-  fi
-  if hermes_python "$first" && [[ $first == */hermes/* ]]; then
-    for ((i = 0; i + 1 < n; i++)); do
-      if [[ ${w[i]} == gateway && ${w[i + 1]} == run ]]; then
-        return 0
-      fi
-    done
-  fi
-  return 1
-}
-
-check_hermes_process() {
-  hermes_gateway_enabled || return 0
-  local self agent_home facts code_dir root_dir expected_tmpdir pid user rest line path home tmpdir value key joined item exe
-  local -a problems
-  hermes_gateway_pids=()
-  facts=$self_dir/../facts
-  self=$(awk '/^agent_user=/{ sub(/^agent_user=/, ""); print; exit }' "$facts" 2>/dev/null) || self=
-  agent_home=$(awk '/^agent_home=/{ sub(/^agent_home=/, ""); print; exit }' "$facts" 2>/dev/null) || agent_home=
-  [[ -n $self ]] || self=$(id -un)
-  [[ -n $agent_home ]] || agent_home=$HOME
-  expected_tmpdir=
-  [[ $(id -un) != "$self" ]] || expected_tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || expected_tmpdir=
-  code_dir=$(cd -P "$self_dir/.." 2>/dev/null && pwd -P) || code_dir=$self_dir/..
-  root_dir=${code_dir%/*}
-  while read -r pid user rest; do
-    hermes_gateway_command "$rest" || continue
-    hermes_gateway_pids+=("$pid")
-    if [[ $rest != "$root_dir/hermes/"* && $rest != *" $root_dir/hermes/"* ]]; then
-      exe=${rest%% *}
-      if [[ $user != "$self" ]]; then
-        printf 'the Hermes gateway (pid %s) runs the wrong hermes binary %s outside %s/hermes as %s; the owner stops the manual gateway with sudo kill %s\n' \
-          "$pid" "$exe" "$root_dir" "$user" "$pid"
-      else
-        printf 'the Hermes gateway (pid %s) runs the wrong hermes binary %s outside %s/hermes; stop the manual gateway with kill %s\n' \
-          "$pid" "$exe" "$root_dir" "$pid"
-      fi
-      continue
-    fi
-    if [[ $user != "$self" ]]; then
-      printf 'the Hermes gateway (pid %s) runs as %s, not %s, so it did not get the agent environment; the owner stops the manual gateway with sudo kill %s and restarts the service: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' \
-        "$pid" "$user" "$self" "$pid"
-      continue
-    fi
-    line=$(ps eww -o command= -p "$pid" 2>/dev/null) || line=
-    if [[ -z $line ]]; then
-      printf 'agent-check cannot read the environment of the Hermes gateway (pid %s), so its environment is not checked\n' "$pid"
-      continue
-    fi
-    problems=()
-    if home=$(service_env_value "$line" HOME); then
-      [[ $home == "$agent_home" ]] || problems+=("HOME is $home, not $agent_home")
-    else
-      problems+=('HOME is unset')
-    fi
-    if tmpdir=$(service_env_value "$line" TMPDIR); then
-      if [[ -n $expected_tmpdir && $tmpdir != "$expected_tmpdir" ]]; then
-        problems+=("TMPDIR is $tmpdir")
-      fi
-    else
-      problems+=('TMPDIR is unset')
-    fi
-    if path=$(service_env_value "$line" PATH); then
-      PATH=$path command -v hermes >/dev/null 2>&1 || problems+=('PATH cannot find hermes')
-    else
-      problems+=('PATH is unset')
-    fi
-    if home=$(service_env_value "$line" HERMES_HOME); then
-      [[ $home == "$agent_home/.hermes" ]] || problems+=("HERMES_HOME is $home, not $agent_home/.hermes")
-    else
-      problems+=('HERMES_HOME is unset')
-    fi
-    if path=$(service_env_value "$line" HERMES_MANAGED_DIR); then
-      [[ $path == "$code_dir/hermes" ]] || problems+=("HERMES_MANAGED_DIR is $path, not $code_dir/hermes")
-    else
-      problems+=('HERMES_MANAGED_DIR is unset')
-    fi
-    for key in HERMES_SAFE_MODE HERMES_IGNORE_USER_CONFIG; do
-      if value=$(service_env_value "$line" "$key"); then
-        [[ $value == 0 ]] || problems+=("$key is $value, not 0")
-      else
-        problems+=("$key is unset")
-      fi
-    done
-    service_env_has "$line" HERMES_MANAGED && problems+=('HERMES_MANAGED is set')
-    for key in SUDO_USER SUDO_UID SUDO_COMMAND MAIL SSH_AUTH_SOCK SSH_CONNECTION TERM; do
-      service_env_has "$line" "$key" && problems+=("$key is set")
-    done
-    ((${#problems[@]} == 0)) && continue
-    joined=
-    for item in "${problems[@]}"; do
-      joined=${joined:+$joined, }$item
-    done
-    printf 'the Hermes gateway (pid %s) did not get the agent environment (%s); stop the manual gateway with kill %s and restart the service: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' \
-      "$pid" "$joined" "$pid"
-  done < <(ps -axo pid=,user=,command= 2>/dev/null)
-}
-
-check_hermes_listener() {
-  hermes_gateway_enabled || return 0
-  local helper=$code_dir/agent-hermes address table line lsof_pid pid found=0 port=9120
-  if ! address=$("$helper" --address 2>/dev/null) || [[ -z $address ]]; then
-    printf 'agent-check cannot read the Hermes gateway address (%s --address failed), so its listener is not checked\n' "$helper"
-    return 0
-  fi
-  if ! command -v lsof >/dev/null 2>&1; then
-    printf 'agent-check cannot read the Hermes gateway listener (lsof is not on PATH), so its listener is not checked\n'
-    return 0
-  fi
-  table=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null) || table=
-  while IFS= read -r line; do
-    [[ $line == COMMAND* ]] && continue
-    read -r _ lsof_pid _ <<<"$line" || continue
-    [[ $lsof_pid =~ ^[0-9]+$ ]] || continue
-    for pid in ${hermes_gateway_pids[@]+"${hermes_gateway_pids[@]}"}; do
-      [[ $lsof_pid == "$pid" ]] || continue
-      case " $line " in
-        *" $address:$port "* | *"[$address]:$port "*) found=1 ;;
-      esac
-    done
-    ((found)) && break
-  done <<<"$table"
-  if ((!found)); then
-    printf 'the Hermes gateway is not listening on %s:%s; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' "$address" "$port"
-    return 0
-  fi
-  "$helper" --healthy >/dev/null 2>&1 ||
-    printf 'the Hermes gateway is not answering http://%s:%s/api/health; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes\n' "$address" "$port"
-}
-
-check_hermes_installs() {
-  [[ $harness == all || $harness == hermes ]] || return 0
-  local dir=$HOME/.hermes/installs
-  [[ -d $dir ]] || return 0
-  [[ -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]] || return 0
-  printf '~/.hermes/installs is not empty; Hermes keeps installed packages and runtimes there outside the pinned setup. inspect it and remove unneeded entries with trash <path>\n'
 }
 
 check_dream_automation() {
@@ -1028,18 +559,8 @@ check_opencode_service_process
 check_opencode_skills
 check_omp_skills
 check_omp_settings
-check_hermes_settings
-check_hermes_skills
-check_hermes_arkan
-check_hermes_auth
-check_hermes_pin
-check_hermes_policy
-check_hermes_service
-check_hermes_password
-check_hermes_process
-check_hermes_listener
-check_hermes_installs
 check_dream_automation
 check_memory
 check_tern
+check_config_state
 exit 0

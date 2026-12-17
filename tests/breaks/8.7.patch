@@ -1,5 +1,5 @@
 diff --git a/host/requirements b/host/requirements
-index a15eb7d..4c28715 100644
+index 0c16749..b441ef7 100644
 --- a/host/requirements
 +++ b/host/requirements
 @@ -3,7 +3,7 @@ setting mnemopi.scoping=global: the dream reads one shared memory bank, not one
@@ -9,5 +9,5 @@ index a15eb7d..4c28715 100644
 -guard guard/omp-guard.mjs: omp loads this extension to block destructive commands
 +guard guard/omp-guard.js: omp loads this extension to block destructive commands
  guard guard/hooks/rules.mjs: the guard rules are root-owned, so the agent cannot weaken them
- guard guard/hooks/guard.mjs: Hermes runs this hook with the same guard rules
+ guard guard/hooks/guard.mjs: the shared guard hook uses the same root-owned rules
 

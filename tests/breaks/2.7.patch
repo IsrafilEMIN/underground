@@ -1,11 +1,12 @@
 diff --git a/host/agent/agent-unpack b/host/agent/agent-unpack
+index a8c2944..6b33b7b 100755
 --- a/host/agent/agent-unpack
 +++ b/host/agent/agent-unpack
-@@ -300,6 +300,6 @@ fi
+@@ -172,6 +172,6 @@ fi
  [[ $target =~ $target_re ]] ||
    die "refused target $target: expected a relative path of letters, digits, dots, dashes and underscores"
  case /$target/ in
 -  */./*|*/../*) die "refused target $target: it has a . or .. component" ;;
 +  */./*) die "refused target $target: it has a . or .. component" ;;
  esac
- case $target in
+ dest=$home/$target

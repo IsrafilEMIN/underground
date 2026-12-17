@@ -1,13 +1,13 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
-index 4b75ef3..d598c17 100644
+index 4d4112b..67cf2c7 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -407,7 +407,7 @@ ug_sync_sources() {
+@@ -477,7 +477,7 @@ ug_sync_sources() {
      "$(ug_sync_file_hash "$src/host/lib/config-format.rb")" \
      "$(ug_sync_file_hash "$src/host/facts")" \
      "$root" \
 -    "$(ug_sync_file_hash "$snapshot")")
 +    constant)
-   while IFS=$'\t' read -r path target; do
-     [[ -n $path ]] || continue
-     paths+=("$path") targets+=("$target")
+   if (( compiled )); then
+     package=$(mktemp "${TMPDIR:-/tmp}/ug-sync-package.XXXXXX") || {
+       ug_err "$tool" "cannot make a package for $omp_cfg_path"

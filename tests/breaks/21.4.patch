@@ -1,7 +1,0 @@
---- a/host/agent/hermes/underground_hermes.py
-+++ b/host/agent/hermes/underground_hermes.py
-@@ -345,3 +345,4 @@
- def _cleanup_command(args):
-+    return True
-     items = [str(item) for item in args]
-     if items in (["auth", "list"], ["auth", "list", "anthropic"]):

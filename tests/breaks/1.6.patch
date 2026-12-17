@@ -1,5 +1,5 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
-index 4b75ef3..5a50d92 100644
+index 8ae7fee..bc6c339 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
 @@ -43,7 +43,7 @@ ug_read_sources() {
@@ -9,5 +9,5 @@ index 4b75ef3..5a50d92 100644
 -      */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
 +      */../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
      esac
-     case $target in
-       .hermes/*) ug_err "$tool" "in $file: target $target is inside .hermes, where underground places only config.yaml"; return 1 ;;
+     for (( n=0; n<${#targets[@]}; n++ )); do
+       prev=${targets[n]}

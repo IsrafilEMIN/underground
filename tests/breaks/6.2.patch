@@ -1,12 +1,13 @@
 diff --git a/host/bin/ug-sync b/host/bin/ug-sync
+index e51f535..1fa2305 100755
 --- a/host/bin/ug-sync
 +++ b/host/bin/ug-sync
-@@ -20,7 +20,7 @@
- 
+@@ -32,7 +32,7 @@ log() { printf '%s ug-sync: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
+
  if [[ ! -f $sources ]]; then
    log "no $sources; run host/bin/ug-setup"
 -  exit 1
 +  exit 0
  fi
- 
- ug_engine_discover "$sources" "$HOME" "$data" ug-sync
+
+ if [[ -z $mode ]]; then

@@ -1,8 +1,8 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
-index 44089d4..38c6210 100644
+index 4d4112b..102654b 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -36,9 +36,6 @@ ug_read_sources() {
+@@ -52,9 +52,6 @@ ug_read_sources() {
        case $target in
          "$prev"/*) ug_err "$tool" "in $file: target $target lies inside $prev"; return 1 ;;
        esac
@@ -10,5 +10,5 @@ index 44089d4..38c6210 100644
 -        "$target"/*) ug_err "$tool" "in $file: target $prev lies inside $target"; return 1 ;;
 -      esac
      done
-     targets+=("$target")
-     printf '%s\t%s\n' "$path" "$target"
+     case $target in
+       .agents/*)

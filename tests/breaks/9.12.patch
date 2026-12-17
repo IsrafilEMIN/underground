@@ -1,12 +1,12 @@
 diff --git a/host/agent/agent-dream b/host/agent/agent-dream
-index fff3b4b..2b0d02f 100755
+index 33b36d7..b58dcfc 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -814,7 +814,6 @@ dream_files() {
+@@ -683,7 +683,6 @@ dream_files() {
  }
 
  dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
 -dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
 
- dream_source_hermes() {
-   local n=0 db snap rows
+ dream_source_opencode() {
+   command -v opencode >/dev/null 2>&1 || return 0

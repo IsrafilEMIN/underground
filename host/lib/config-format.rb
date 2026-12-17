@@ -3,7 +3,7 @@ require 'fileutils'
 require 'json'
 require 'yaml'
 
-HARNESSES = %w[omp opencode claude hermes].freeze
+HARNESSES = %w[omp opencode claude].freeze
 ENGINE_KEY = 'STRATA_API_KEY'.freeze
 ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
 DEFAULT_MAX_TOKENS = 32_768
@@ -11,18 +11,6 @@ DEFAULT_MAX_TOKENS = 32_768
 def fail!(message)
   warn "config-format: #{message}"
   exit 1
-end
-
-def plain_directory?(path)
-  File.lstat(path).directory?
-rescue SystemCallError
-  false
-end
-
-def plain_file?(path)
-  File.lstat(path).file?
-rescue SystemCallError
-  false
 end
 
 FACTS_PATH = File.join(File.expand_path('../..', __dir__), 'host', 'facts').freeze
@@ -289,52 +277,6 @@ def convert_opencode(models, gateway, token, template)
   out
 end
 
-def model_ref(value, roles, seen)
-  return nil unless value.is_a?(String) && !value.empty?
-  if value.start_with?('@')
-    role = value[1..-1]
-    return nil if role.empty? || seen.include?(role)
-    return model_ref(roles[role], roles, seen + [role])
-  end
-  provider, rest = value.split('/', 2)
-  return nil if provider.nil? || provider.empty? || rest.nil? || rest.empty?
-  model = rest
-  level = nil
-  if rest =~ /\A(.+)[:#](off|none|minimal|low|medium|high|xhigh|max|ultra)\z/
-    model = Regexp.last_match(1)
-    level = Regexp.last_match(2)
-  end
-  [provider, model, level]
-end
-
-def render_hermes(doc, text, models)
-  return text unless models.is_a?(Hash) && models.key?('default') && !models['default'].nil?
-  default = models['default']
-  ref = model_ref(default, {}, [])
-  fail!("unsupported Hermes model #{default.inspect}: expected claude-agent/model#effort") unless ref
-  provider, model, effort = ref
-  unless provider == 'claude-agent' && !model.empty? && model !~ /[[:space:]#:]/ && default !~ /@[A-Z_]+@/
-    fail!("unsupported Hermes model #{default.inspect}: only claude-agent/model#effort is supported")
-  end
-  effort = { 'off' => 'none', 'none' => 'none', 'minimal' => 'low', 'ultra' => 'max' }.fetch(effort, effort)
-  agent = doc['agent']
-  fail!('cannot render Hermes config: agent is not a mapping') if !agent.nil? && !agent.is_a?(Hash)
-  model_cfg = doc['model'].is_a?(Hash) ? doc['model'].dup : {}
-  model_cfg.delete('model')
-  model_cfg['default'] = model
-  model_cfg['provider'] = provider
-  out = doc.dup
-  out['model'] = model_cfg
-  agent = (agent || {}).dup
-  if effort
-    agent['reasoning_effort'] = effort
-  else
-    agent.delete('reasoning_effort')
-  end
-  agent.empty? ? out.delete('agent') : out['agent'] = agent
-  YAML.dump(out)
-end
-
 def load_json(path)
   value = JSON.parse(File.read(path))
   fail!("#{path} is not a json object") unless value.is_a?(Hash)
@@ -370,44 +312,6 @@ if harness == 'opencode'
           expand(template, gateway, token)
         end
   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
-elsif harness == 'hermes'
-  harness_dir = File.join(root, 'harnesses')
-  hermes_dir = File.join(harness_dir, 'hermes')
-  template_path = File.join(hermes_dir, 'config.yaml')
-  fail!("refused #{root}: not a plain folder") unless plain_directory?(root)
-  if File.symlink?(harness_dir) || (File.exist?(harness_dir) && !plain_directory?(harness_dir))
-    fail!("refused #{harness_dir}: not a plain folder")
-  end
-  if File.symlink?(hermes_dir) || (File.exist?(hermes_dir) && !plain_directory?(hermes_dir))
-    fail!("refused #{hermes_dir}: not a plain folder")
-  end
-  fail!("missing #{template_path}") unless File.exist?(template_path) || File.symlink?(template_path)
-  fail!("refused #{template_path}: symlink") if File.symlink?(template_path)
-  fail!("refused #{template_path}: not a regular file") unless plain_file?(template_path)
-  text = File.read(template_path)
-  begin
-    doc = YAML.safe_load(text, [], [], false)
-  rescue Psych::Exception
-    fail!("cannot read #{template_path}")
-  end
-  fail!("#{template_path} is not a mapping") unless doc.is_a?(Hash)
-  dashboard = doc['dashboard']
-  fail!("#{template_path} is not a mapping") if !dashboard.nil? && !dashboard.is_a?(Hash)
-  if dashboard.is_a?(Hash) && dashboard.key?('basic_auth')
-    fail!("#{template_path} must not set dashboard.basic_auth; it is local to ~/.hermes/config.yaml")
-  end
-  text = render_hermes(doc, text, models)
-  output_path = File.join(root, 'config.yaml')
-  fail!("refused #{output_path}: symlink") if File.symlink?(output_path)
-  begin
-    File.open(output_path, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
-      file.write(text)
-    end
-  rescue Errno::EEXIST
-    fail!("refused #{output_path}: already exists")
-  rescue SystemCallError, IOError
-    fail!("cannot write #{output_path}")
-  end
 elsif models && harness == 'omp'
   File.write(models_path, YAML.dump(convert_omp(models, gateway, token)))
 end

@@ -11,9 +11,6 @@ if [[ $format == '%Su:%Sg %Mp%Lp' ]]; then
     case $p in
       */code/guard/*) printf 'root:wheel 0444\n'; exit 0 ;;
       */code/ug-notices.ts) printf 'root:wheel 0444\n'; exit 0 ;;
-      */code/bin/omp-ext-hook.mjs) printf 'root:wheel 0444\n'; exit 0 ;;
-      */code/hermes/config.yaml) printf 'root:wheel 0444\n'; exit 0 ;;
-      */code/hermes/guard.py) printf 'root:wheel 0555\n'; exit 0 ;;
     esac
   done
 fi

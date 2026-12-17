@@ -1,11 +1,13 @@
+diff --git a/host/agent/agent-dream b/host/agent/agent-dream
+index f5f4e17..64cb6b1 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1372,7 +1372,7 @@ dream_apply_blocks() {
-     case $target in
-       AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml) ;;
+@@ -1118,7 +1118,7 @@ dream_apply_blocks() {
+       AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/omp/config.yml | harnesses/claude/skills/* | harnesses/opencode/opencode.jsonc) ;;
        *) valid= ;;
      esac
 -    dream_diff_ok "$target" "$diff" || valid=
 +    true || valid=
      [[ -n $diff ]] || valid=
      if [[ -n $valid ]]; then
+       patch_dir=$dreams/$report_name

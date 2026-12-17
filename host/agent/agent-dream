@@ -208,7 +208,7 @@ die() {
   say "failed: $*"
   exit 1
 }
-trap 'rc=$?; dream_oc_stop; [[ -z ${run:-} ]] || rm -f "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.db-journal "$run"/hermes-*.sessions.json; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
+trap 'rc=$?; dream_oc_stop; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
 
 facts=$code/facts
 fact() {
@@ -218,41 +218,21 @@ agent_config=$(fact agent_config)
 [[ -n $agent_config ]] || die "host/facts has no agent_config; the owner runs host/bin/ug-setup"
 
 dream_config_model() {
-  local config=$HOME/.omp/agent/config.yml
-  [[ -f $config ]] || return 1
-  /usr/bin/ruby -ryaml -e '
+  local file=$HOME/.config/opencode/dream-model
+  [[ -f $file && ! -L $file ]] || return 1
+  /usr/bin/ruby -e '
     begin
-      data = YAML.safe_load(File.read(ARGV[0]), [], [], false)
-    rescue Psych::Exception
+      st = File.lstat(ARGV[0])
+      exit 1 unless st.file? && !st.symlink?
+      data = File.binread(ARGV[0])
+    rescue StandardError
       exit 1
     end
-    exit 1 unless data.is_a?(Hash)
-    roles = data["modelRoles"]
-    exit 1 unless roles.is_a?(Hash)
-    seen = []
-    value = roles["dream"]
-    while value.is_a?(String) && value.start_with?("@")
-      role = value[1..-1]
-      exit 1 if role.empty? || seen.include?(role)
-      seen << role
-      value = roles[role]
-    end
-    exit 1 unless value.is_a?(String) && !value.empty?
-    token = "@ENGINE" + "_MODEL@"
-    if value.include?(token)
-      models_path = File.join(File.dirname(ARGV[0]), "models.yml")
-      models = File.file?(models_path) ? YAML.safe_load(File.read(models_path), [], [], false) : nil
-      providers = models.is_a?(Hash) ? models["providers"] : nil
-      engine = providers.is_a?(Hash) ? providers.select { |_, provider| provider.is_a?(Hash) && provider["apiKey"] == "STRATA_API_KEY" } : {}
-      exit 1 unless engine.size == 1
-      entries = engine.values.first["models"]
-      id = entries.is_a?(Array) && entries.first.is_a?(Hash) ? entries.first["id"] : nil
-      exit 1 unless id.is_a?(String) && !id.empty? && !id.include?("@")
-      value = value.gsub(token, id)
-    end
-    exit 1 if value.include?("@")
-    puts value
-  ' "$config" 2>/dev/null
+    data = data.sub(/\n\z/, "")
+    exit 1 if data.empty?
+    exit 1 if data.bytes.any? { |b| b <= 0x20 || b == 0x40 || b == 0x7f || b >= 0x80 }
+    puts data
+  ' "$file" 2>/dev/null
 }
 
 report_date=$(date +%F)
@@ -294,7 +274,7 @@ dream_oc_stop() {
 dream_model=${UG_DREAM_MODEL:-}
 if [[ -z $dream_model ]]; then
   dream_model=$(dream_config_model) ||
-    die "no dream model role: set modelRoles.dream in $HOME/.omp/agent/config.yml from the owner's agent-config, or set UG_DREAM_MODEL"
+    die "no dream model role: read $HOME/.config/opencode/dream-model from models.yml defaults.dream, or set UG_DREAM_MODEL"
 fi
 
 dream_session_agent() {
@@ -577,34 +557,10 @@ dream_stage_file() {
   cp "$src" "$run/agent/inputs/config/$rel" || return 1
 }
 
-dream_stage_hermes_config() {
-  local src=$HOME/.hermes/config.yaml rel=.hermes/config.yaml staged
-  [[ ! -L $HOME/.hermes ]] || die "refusing a staged input that is not a regular file: $src"
-  [[ -e $src || -L $src ]] || return 0
-  [[ -f $src && ! -L $src ]] || die "refusing a staged input that is not a regular file: $src"
-  staged=$(/usr/bin/ruby -ryaml -e '
-    data = YAML.safe_load(File.read(ARGV[0]), [], [], false)
-    exit 1 unless data.is_a?(Hash)
-    model = data["model"]
-    model = model.select { |key, value| %w[default provider].include?(key) && [String, Integer, Float, TrueClass, FalseClass].any? { |klass| value.is_a?(klass) } } if model.is_a?(Hash)
-    model = nil if model.is_a?(Hash) && model.empty?
-    model = nil unless model.is_a?(String) || model.is_a?(Hash)
-    exit 3 if model.nil?
-    puts YAML.dump("model" => model).sub(/\A---\n/, "")
-  ' "$src" 2>/dev/null) || { printf '%s\n' "$rel" >>"$run/agent/inputs/skipped"; return 0; }
-  if [[ -z $staged ]] || grep -Eqi "$dream_memory_secret_re" <<<"$staged"; then
-    printf '%s\n' "$rel" >>"$run/agent/inputs/skipped"
-    return 0
-  fi
-  mkdir -p "$run/agent/inputs/config/.hermes" || return 1
-  printf '%s\n' "$staged" >"$run/agent/inputs/config/$rel" || return 1
-}
-
 dream_stage_inputs() {
   local f rel
   mkdir -p "$run/agent/inputs/config" "$run/agent/inputs/memory" || return 1
   : >"$run/agent/inputs/skipped"
-  dream_stage_hermes_config || return 1
   if [[ -d $memory_dir ]]; then
     [[ ! -L $memory_dir && ! -L $memory_dir/topics ]] || die "the memory repo or topics dir is a symlink"
     for f in "$memory_dir/README.md" "$memory_dir"/topics/*.md; do
@@ -696,113 +652,6 @@ def text:
   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
   + "\n\n"'
 
-dream_hermes_jq='
-def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
-def ts_epoch:
-  if type == "number" then (if . > 1000000000000 then . / 1000 else . end)
-  elif type == "string" then
-    if test("^[0-9]+(\\.[0-9]+)?$") then tonumber
-    elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}") then
-      (try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | if test("Z$") then . else . + "Z" end | fromdateiso8601) catch null)
-    else null end
-  else null end;
-def iso_at:
-  if type == "number" then
-    (ts_epoch) as $t | if $t == null then "" else ($t | floor | todateiso8601) end
-  elif type == "string" then .
-  else "" end;
-def content_text:
-  if type == "string" then
-    if startswith("\u0000json:") then
-      (try (.[6:] | fromjson) catch null) as $v
-      | if ($v | type) == "array" then
-          [$v[]? | select(type == "object")
-           | select(((.type // "") == "text") or ((.type // "") == "input_text") or ((.type // "") == "output_text"))
-           | .text // empty | select(type == "string")] | join("\n")
-        elif ($v | type) == "string" then $v
-        elif ($v | type) == "object" then (.text // empty | if type == "string" then . else "" end)
-        else "" end
-    else . end
-  elif type == "array" then
-    [.[]? | select(type == "object")
-     | select(((.type // "") == "text") or ((.type // "") == "input_text") or ((.type // "") == "output_text"))
-     | .text // empty | select(type == "string")] | join("\n")
-  elif type == "object" then (.text // empty | if type == "string" then . else "" end)
-  else "" end;
-def has_calls:
-  (.tool_calls // null) as $tc
-  | if $tc == null then false
-    elif ($tc | type) == "array" then ($tc | length) > 0
-    elif ($tc | type) == "string" then
-      ($tc | gsub("^\\s+|\\s+$"; "")) as $s
-      | ($s != "" and $s != "[]" and $s != "null")
-    else true end;
-def failed_finish:
-  ((. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "")) as $s
-  | ($s == "error" or $s == "agent_error" or $s == "content_filter" or $s == "failed");
-def failed_notice:
-  (gsub("^\\s+|\\s+$"; "")) as $s
-  | $s == "Your request was not processed. Send it again if you still want me to carry it out."
-    or $s == "This turn did not complete. Some actions may already have run; verify their effects before resending it."
-    or $s == "This turn did not complete. Some actions may already have run; verify their effects before resending."
-    or $s == "An automated delivery was interrupted and was not run again. Some actions may already have run; verify their effects.";
-def strip_untrusted:
-  gsub("^\\s*<untrusted_tool_result[^>]*>\\s*"; "")
-  | gsub("\\s*</untrusted_tool_result>\\s*$"; "");
-def failed_obj:
-  ((.error // null) != null and ((.error | tostring) | length) > 0)
-  or (.success == false)
-  or ((.exit_code // null) != null and .exit_code != 0)
-  or ((((.status // "") | tostring | ascii_downcase) as $s | ($s == "error" or $s == "failed" or $s == "failure" or $s == "timeout")))
-  or ((.user_summary // null) != null and ((.user_summary | tostring) | length) > 0);
-def failed_text($t):
-  ($t | gsub("^\\s+"; "")) as $c
-  | ($c | split("\n")[0] // "" | ascii_downcase) as $first
-  | ($first | startswith("error:")) or ($first | startswith("failed:"))
-    or ($first | startswith("traceback ")) or ($first | startswith("exception:"))
-    or ($first | startswith("[tool_error]")) or ($first | startswith("error"))
-    or ($c[0:1000] | test("Command exited with code [1-9][0-9]*"))
-    or ($c[0:1000] | test("\"(error|failed)\"\\s*:\\s*(\"[^\"]+\"|true|[1-9][0-9]*)"; "i"))
-    or ($c[0:1000] | test("\"success\"\\s*:\\s*false"; "i"))
-    or ($c[0:1000] | test("\"exit_code\"\\s*:\\s*-?[1-9][0-9]*"; "i"));
-def tool_failed($text):
-  ($text | strip_untrusted) as $body
-  | (try ($body | fromjson) catch null) as $j
-  | if ($j | type) == "object" then ($j | failed_obj)
-    elif ($j | type) == "string" then
-      (try ($j | fromjson) catch null) as $nested
-      | if ($nested | type) == "object" then ($nested | failed_obj)
-        else (failed_text($j) or failed_text($body)) end
-    else failed_text($body) end;
-[ .[]? | select(type == "object")
-  | select((.active // 1) == 1)
-  | select((._compressed_summary // 0) == 0)
-  | select((.display_kind // "") != "hidden")
-  | . as $row
-  | (($row.timestamp | ts_epoch) // -1) as $ts
-  | select($ts > $start_epoch)
-  | ($row.content | content_text) as $text
-  | select(($text | length) > 0)
-  | if $row.role == "user" then
-      {t: $ts, at: ($row.timestamp | iso_at), k: "user", s: ($text | cut($item_cap))}
-    elif $row.role == "assistant" then
-      if ((($row.display_kind // "") | tostring | ascii_downcase) == "failed_turn") or ($row.finish_reason | failed_finish) or ($text | failed_notice) then
-        {t: $ts, at: ($row.timestamp | iso_at), k: "assistant error", s: ($text | cut($item_cap))}
-      elif ($row | has_calls) or (($row.finish_reason // "") == "tool_calls") or (($row.finish_reason // "") == "tool_use") then empty
-      else {t: $ts, at: ($row.timestamp | iso_at), k: "assistant final answer", s: ($text | cut($item_cap))} end
-    elif $row.role == "tool" and tool_failed($text) then
-      {t: $ts, at: ($row.timestamp | iso_at), k: ("tool error " + (($row.tool_name // $row.name // "unknown") | tostring)), s: ($text | cut($item_cap))}
-    else empty end
-] as $items
-| select(($items | length) > 0)
-| ($items | sort_by(.t)) as $sorted
-| ($sorted | map("### \(.k) \(.at)\n\(.s)") | join("\n\n")) as $body
-| (if $parent != "" then " · parent: \($parent)" else "" end) as $par
-| "## Session \($fallback_id)\nharness: hermes · cwd: \($cwd)\($par) · file: \($file) · entries: \($sorted | length)\n\n"
-  + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
-  + "\n\n"
-'
-
 dream_files() {
   local harness=$1 f t
   shift
@@ -815,41 +664,6 @@ dream_files() {
 
 dream_source_omp() { dream_files omp "$HOME"/.omp/agent/sessions/*/*.jsonl; }
 dream_source_claude() { dream_files claude "$HOME"/.claude/projects/*/*.jsonl; }
-
-dream_source_hermes() {
-  local n=0 db snap rows
-  for db in "$HOME/.hermes/state.db" "$HOME"/.hermes/profiles/*/state.db; do
-    [[ -f $db && -s $db && ! -L $db ]] || continue
-    snap=$run/hermes-$n.db
-    rows=$run/hermes-$n.sessions.json
-    rm -f "$snap" "$snap-wal" "$snap-shm" "$rows"
-    if ! sqlite3 "$db" ".timeout 5000" ".backup '$snap'"; then
-      printf 'hermes: cannot back up %s\n' "$db" >>"$run/hermes-source.failed"
-      n=$((n + 1))
-      continue
-    fi
-    chmod 600 "$snap" 2>/dev/null || true
-    if ! sqlite3 "$snap" 'PRAGMA journal_mode=DELETE' >/dev/null 2>&1; then
-      printf 'hermes: cannot prepare a read-only copy of %s\n' "$db" >>"$run/hermes-source.failed"
-      n=$((n + 1))
-      continue
-    fi
-    if ! sqlite3 -readonly -json "$snap" \
-      "SELECT session_id AS id, CAST(MAX(timestamp) AS INTEGER) AS mtime FROM messages WHERE timestamp > $start_epoch GROUP BY session_id ORDER BY MIN(rowid)" >"$rows"; then
-      printf 'hermes: cannot read sessions from %s\n' "$db" >>"$run/hermes-source.failed"
-      n=$((n + 1))
-      continue
-    fi
-    if ! jq -r --arg snap "$snap" --arg db "$db" \
-      '.[]? | select((.id // "") != "") | "\(.mtime // 0)\thermes\t\($snap)\t\(.id)\t\($db)"' <"$rows"; then
-      printf 'hermes: cannot list sessions from %s\n' "$db" >>"$run/hermes-source.failed"
-      n=$((n + 1))
-      continue
-    fi
-    n=$((n + 1))
-  done
-  return 0
-}
 
 dream_source_opencode() {
   command -v opencode >/dev/null 2>&1 || return 0
@@ -882,7 +696,7 @@ dream_source_opencode() {
   done
 }
 
-dream_sources=(omp claude opencode hermes)
+dream_sources=(omp claude opencode)
 
 dream_render_jsonl() {
   local harness=$1 f=$2 id=$3
@@ -896,21 +710,6 @@ dream_render_claude() {
   local f=$1 id=$2
   jq -nrR --arg start "$start" --arg file "$f" --arg fallback_id "$id" \
     --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$dream_claude_jq" <"$f"
-}
-
-dream_render_hermes() {
-  local snap=$1 id=$2 db=$3 sid_sql meta cwd=unknown parent=
-  sid_sql=${id//\'/\'\'}
-  meta=$(sqlite3 -readonly -json "$snap" "SELECT * FROM sessions WHERE id = '$sid_sql' LIMIT 1") || return 1
-  [[ -n $meta ]] || meta='[]'
-  cwd=$(jq -r '.[0].cwd // empty' <<<"$meta") || return 1
-  parent=$(jq -r '.[0].parent_session_id // empty' <<<"$meta") || return 1
-  [[ -n $cwd ]] || cwd=unknown
-  sqlite3 -readonly -json "$snap" \
-    "SELECT * FROM messages WHERE session_id = '$sid_sql' AND timestamp > $start_epoch ORDER BY rowid" |
-    jq -r --arg start "$start" --argjson start_epoch "$start_epoch" --arg file "$db" --arg fallback_id "$id" \
-      --arg cwd "$cwd" --arg parent "$parent" \
-      --argjson cap "$session_cap" --argjson item_cap "$item_cap" "$dream_hermes_jq"
 }
 
 dream_render_opencode() {
@@ -949,11 +748,10 @@ dream_render_opencode() {
 }
 
 dream_render() {
-  local h=$1 ref=$2 id=$3 db=$4
+  local h=$1 ref=$2 id=$3
   case $h in
     omp|claude) "dream_render_$h" "$ref" "$id" ;;
     opencode) "dream_render_opencode" "$ref" ;;
-    hermes) "dream_render_hermes" "$ref" "$id" "$db" ;;
     *) return 1 ;;
   esac
 }
@@ -973,14 +771,10 @@ if command -v opencode >/dev/null 2>&1; then
 fi
 session_harnesses=()
 session_files=()
-session_ids=()
-session_dbs=()
-while IFS=$'\t' read -r _ h f sid dbpath; do
+while IFS=$'\t' read -r _ h f; do
   if [[ -n $f ]]; then
     session_harnesses+=("$h")
     session_files+=("$f")
-    session_ids+=("$sid")
-    session_dbs+=("$dbpath")
   fi
 done < <(
   {
@@ -998,16 +792,14 @@ section=$run/section.md
 for idx in "${!session_files[@]}"; do
   h=${session_harnesses[idx]}
   f=${session_files[idx]}
-  if [[ $h == hermes ]]; then
-    id=${session_ids[idx]}
-  elif [[ $h == opencode ]]; then
+  if [[ $h == opencode ]]; then
     id=$f
   else
     id=${f##*/}
     id=${id%.jsonl}
     id=${id##*_}
   fi
-  if ! dream_render "$h" "$f" "$id" "${session_dbs[idx]:-}" >"$section" 2>/dev/null; then
+  if ! dream_render "$h" "$f" "$id" >"$section" 2>/dev/null; then
     unreadable+=("$id")
     continue
   fi
@@ -1028,7 +820,7 @@ for idx in "${!session_files[@]}"; do
     used=$((used + n))
   fi
 done
-rm -f "$section" "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.db-journal "$run"/hermes-*.sessions.json
+rm -f "$section"
 ((${#left_out[@]} == 0)) ||
   printf '[truncated: %s more sessions left out by the total cap of %s characters: %s]\n\n' "${#left_out[@]}" "$total_cap" "${left_out[*]}" >>"$sessions_body"
 ((${#unreadable[@]} == 0)) ||
@@ -1060,12 +852,8 @@ inbox_lines=0
 [[ -z $inbox_snapshot ]] || inbox_lines=$(wc -l <"$inbox_snapshot" | tr -d ' ')
 
 [[ ! -f $run/oc-source.failed ]] || source_failed=1
-[[ ! -f $run/hermes-source.failed ]] || source_failed=1
 state_hold=
 [[ ! -f $run/oc-source.failed ]] || state_hold="the opencode source failed"
-if [[ -f $run/hermes-source.failed ]]; then
-  state_hold="${state_hold:+$state_hold; }the hermes source failed"
-fi
 if ((${#unreadable[@]} > 0)); then
   state_hold="${state_hold:+$state_hold; }could not read ${#unreadable[@]} session(s): ${unreadable[*]}"
 fi
@@ -1098,7 +886,6 @@ fi
   if ((source_failed)); then
     printf '# Source failures\n\n'
     [[ ! -f $run/oc-source.failed ]] || cat "$run/oc-source.failed"
-    [[ ! -f $run/hermes-source.failed ]] || cat "$run/hermes-source.failed"
     printf '\n\n'
   fi
   printf '# Memory inbox\n\nLines appended with agent-remember since the last dream.\n\n'
@@ -1159,7 +946,7 @@ dream_config_state() {
   for p in \
     "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md" \
     "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills" \
-    "$HOME/.hermes/config.yaml" "$HOME/.config/opencode" "$HOME/.agents" \
+    "$HOME/.config/opencode" "$HOME/.agents" \
     "$HOME/.claude/CLAUDE.md" "$HOME/.claude/skills" "$HOME/.claude/agents" "$HOME/.claude/commands"; do
     [[ -e $p ]] || continue
     if [[ -d $p ]]; then
@@ -1269,11 +1056,10 @@ dream_target_path() {
   local target=$1
   case $target in
     AGENTS.md | RULES.md | WATCHDOG.md) printf '.agents/%s\n' "$target" ;;
-    config.yml) printf '.omp/agent/%s\n' "$target" ;;
+    harnesses/omp/config.yml) printf '.omp/agent/config.yml\n' ;;
     skills/*) printf '.omp/agent/%s\n' "$target" ;;
     harnesses/claude/skills/*) printf '.claude/%s\n' "${target#harnesses/claude/}" ;;
     harnesses/opencode/opencode.jsonc) printf '.config/opencode/opencode.jsonc\n' ;;
-    harnesses/hermes/config.yaml) printf '.hermes/config.yaml\n' ;;
     *) return 1 ;;
   esac
 }
@@ -1329,7 +1115,7 @@ dream_apply_blocks() {
     [[ $target != /* && $target != *..* ]] || valid=
     [[ $target != .git/* && $target != */.git/* ]] || valid=
     case $target in
-      AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/* | config.yml) ;;
+      AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/omp/config.yml | harnesses/claude/skills/* | harnesses/opencode/opencode.jsonc) ;;
       *) valid= ;;
     esac
     dream_diff_ok "$target" "$diff" || valid=
@@ -1652,7 +1438,7 @@ message="$(<"$code/dream-prompt.md")
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
-- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, Claude Code skills, opencode.jsonc, Hermes config.yaml filtered to model.default and model.provider) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, .omp/agent/config.yml, skills/*/SKILL.md, Claude Code skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
 - Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)."
 research_message="$message
 
@@ -1756,7 +1542,7 @@ fi
 [[ -z $failure ]] || die "$failure; the window stays at $start"
 if ((source_failed)); then
   printf '\nSource failures:' >>"$draft"
-  for f in "$run/oc-source.failed" "$run/hermes-source.failed"; do
+  for f in "$run/oc-source.failed"; do
     [[ -f $f ]] || continue
     printf ' %s' "$(cat "$f")" >>"$draft"
   done

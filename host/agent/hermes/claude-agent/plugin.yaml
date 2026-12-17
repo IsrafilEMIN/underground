@@ -1,5 +1,0 @@
-name: claude-agent
-kind: model-provider
-version: 1.0.0
-description: Claude Agent — Claude CLI through the pinned login
-author: Underground
