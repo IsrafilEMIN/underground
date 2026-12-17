@@ -1,0 +1,11 @@
+--- a/host/agent/hermes/claude-agent/__init__.py
++++ b/host/agent/hermes/claude-agent/__init__.py
+@@ -12,7 +12,7 @@
+ from providers.base import ProviderProfile
+ 
+ DEFAULT_MODEL = "opus"
+-DEFAULT_EFFORT = "medium"
++DEFAULT_EFFORT = "high"
+ EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+ EFFORT_ALIASES = {"minimal": "low", "ultra": "max"}
+ STOP_REASONS = {
