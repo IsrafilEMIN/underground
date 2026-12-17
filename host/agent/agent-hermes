@@ -8,6 +8,7 @@ unset UG_HERMES_CLEAN
 
 root=@ROOT@
 code=$root/code
+log=$root/logs/agent-hermes.log
 if [[ ! -r $code/agent-env ]]; then
   printf 'agent-hermes: cannot read %s/agent-env; the owner runs host/bin/ug-agent-setup\n' "$code" >&2
   exit 1
@@ -18,6 +19,21 @@ ug_agent_env agent-hermes || exit 1
 hermes_home=${HERMES_HOME:-$HOME/.hermes}
 export HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1
 interval=30
+port=9120
+probe_timeout=3
+startup_grace=120
+
+trim_log() {
+  local size cap
+  [[ -f $log && -w $log ]] || return 0
+  size=$(stat -f %z "$log" 2>/dev/null) || return 0
+  [[ $size =~ ^[0-9]+$ ]] || return 0
+  ((size > 1048576)) || return 0
+  cap=$(mktemp "${TMPDIR:-/tmp}/agent-hermes-log.XXXXXX" 2>/dev/null) || return 0
+  ( tail -c 262144 "$log" >"$cap" && cat "$cap" >"$log" ) 2>/dev/null || true
+  rm -f "$cap" 2>/dev/null || true
+  return 0
+}
 
 tailscale_address() {
   local out=
@@ -61,6 +77,13 @@ password_set() {
   ' "$hermes_home/config.yaml" 2>/dev/null
 }
 
+probe_health() {
+  local addr=$1
+  [[ -n $addr ]] || return 1
+  curl -q -fsS --max-time "$probe_timeout" --connect-timeout "$probe_timeout" \
+    "http://$addr:$port/api/health" >/dev/null 2>&1
+}
+
 say() { printf '%s %s\n' "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 last_note=
 note() {
@@ -89,6 +112,7 @@ stop_child() {
   [[ -n $pid ]] || return 0
   child=
   child_host=
+  child_started=0
   if alive "$pid"; then
     kill -TERM "$pid" 2>/dev/null || true
     for ((i = 0; i < 20; i++)); do
@@ -114,9 +138,18 @@ case ${1:-} in
     printf '%s\n' "$addr"
     exit 0
     ;;
+  --healthy)
+    addr=$(tailscale_address) || addr=
+    if [[ -n $addr ]] && probe_health "$addr"; then
+      exit 0
+    fi
+    exit 1
+    ;;
   --password-set) password_set && exit 0 || exit 1 ;;
-  *) printf 'usage: agent-hermes [--once|--address|--password-set]\n' >&2; exit 64 ;;
+  *) printf 'usage: agent-hermes [--once|--address|--password-set] [--healthy]\n' >&2; exit 64 ;;
 esac
+
+trim_log
 
 [[ -f $code/hermes/config.yaml ]] ||
   die "no $code/hermes/config.yaml, so the gateway cannot load its guard; the owner runs host/bin/ug-agent-setup"
@@ -132,6 +165,7 @@ fi
 
 child=
 child_host=
+child_started=0
 sleep_pid=
 cleanup() {
   trap - EXIT INT TERM HUP
@@ -148,12 +182,18 @@ trap 'exit 130' INT
 trap 'exit 129' HUP
 
 while :; do
+  trim_log
   if [[ -n $child ]] && ! alive "$child"; then
     rc=0
     wait "$child" 2>/dev/null || rc=$?
     say "gateway exited with status $rc"
     child=
     child_host=
+    child_started=0
+    if ((rc == 78)); then
+      say "gateway exited with a fatal configuration error; stopping"
+      exit 0
+    fi
   fi
 
   addr=$(tailscale_address) || addr=
@@ -176,17 +216,30 @@ while :; do
     stop_child
   fi
 
+  if [[ -n $child ]] && ((SECONDS - child_started >= startup_grace)); then
+    if ! probe_health "$addr"; then
+      if alive "$child"; then
+        say "gateway is not answering http://$addr:$port/api/health; restarting"
+        stop_child
+      else
+        continue
+      fi
+    fi
+  fi
+
   if [[ -z $child ]]; then
     last_note=
-    say "starting http://$addr:9120"
-    "$hermes_bin" gateway run --listen "$addr:9120" --external-supervisor &
+    say "starting http://$addr:$port"
+    "$hermes_bin" gateway run --listen "$addr:$port" --external-supervisor &
     child=$!
     child_host=$addr
+    child_started=$SECONDS
     if [[ -n ${once:-} ]]; then
       rc=0
       wait "$child" 2>/dev/null || rc=$?
       child=
       child_host=
+      child_started=0
       ((rc == 0)) || say "gateway exited with status $rc"
       exit 0
     fi

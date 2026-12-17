@@ -79,7 +79,8 @@ t_17_5() {
   assert_eq /Users/ugagent "$(plutil -extract WorkingDirectory raw -o - "$out")" \
     'the hermes gateway runs in the agent home'
   assert_eq true "$(plutil -extract RunAtLoad raw -o - "$out")" 'the hermes gateway runs at load'
-  assert_eq true "$(plutil -extract KeepAlive raw -o - "$out")" 'launchd keeps the hermes gateway running'
+  assert_eq false "$(plutil -extract KeepAlive.SuccessfulExit raw -o - "$out")" \
+    'launchd restarts the hermes gateway supervisor after a crash but not a clean stop'
   assert_eq 10 "$(plutil -extract ThrottleInterval raw -o - "$out")" 'a crash loop is throttled'
   assert_eq /Library/Underground/logs/agent-hermes.log "$(plutil -extract StandardOutPath raw -o - "$out")" \
     'the hermes gateway logs where the services row says'
