@@ -1,5 +1,11 @@
 hooks_auto_accept: true
 
+model:
+  provider: claude-agent
+
+auth:
+  adopt_external_logins: false
+
 security:
   allow_lazy_installs: false
 

@@ -64,3 +64,6 @@ exclude personal-agent/personal-finance/.venv
 exclude personal-agent/personal-finance/reports
 exclude models.db*
 exclude node_modules
+exclude .hermes/sessions/request_dump_*.json
+exclude .hermes/sessions/session_*.json
+exclude .hermes/cron/output

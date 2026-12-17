@@ -171,9 +171,12 @@ hermes_config_yaml() {
   local local_path=$1 incoming_path=${2:-} out_path=${3:-} rc=0
   [[ -x /usr/bin/ruby ]] || return 8
   ( cd / && /usr/bin/ruby -ryaml -e "
-def read_yaml(path)
+def read_yaml(path, allow_empty)
   value = YAML.safe_load(File.read(path), [], [], false)
-  return {} if value.nil?
+  if value.nil?
+    return {} if allow_empty
+    return nil
+  end
   return nil unless value.is_a?(Hash)
   value
 rescue StandardError
@@ -182,7 +185,7 @@ end
 local_path, incoming_path, out_path = ARGV
 local_doc = {}
 if File.exist?(local_path)
-  local_doc = read_yaml(local_path)
+  local_doc = read_yaml(local_path, true)
   exit 5 if local_doc.nil?
   dash = local_doc['dashboard']
   exit 6 if !dash.nil? && !dash.is_a?(Hash)
@@ -191,7 +194,7 @@ end
 if incoming_path.nil? || incoming_path.empty? || out_path.nil? || out_path.empty?
   exit 0
 end
-incoming_doc = read_yaml(incoming_path)
+incoming_doc = read_yaml(incoming_path, false)
 exit 3 if incoming_doc.nil?
 in_dash = incoming_doc['dashboard']
 exit 3 if !in_dash.nil? && !in_dash.is_a?(Hash)
@@ -205,10 +208,10 @@ begin
     new_dash['basic_auth'] = dash['basic_auth']
     merged['dashboard'] = new_dash
     File.write(out_path, YAML.dump(merged))
-    File.chmod(0o600, out_path)
   else
     File.write(out_path, File.read(incoming_path))
   end
+  File.chmod(0o600, out_path)
 rescue StandardError
   exit 7
 end
@@ -218,7 +221,7 @@ exit 0
 }
 
 hermes_unpack() {
-  local dest=$home/.hermes archive listing name found=0 keytmp rc=0
+  local dest=$home/.hermes archive listing name config_entry= found=0 keytmp rc=0
   [[ -d $home && ! -L $home ]] || die "refused $target: $home is not a plain folder, so nothing changed"
   [[ ! -L $dest ]] || die "refused $target: $dest is a symlink, so nothing changed"
   [[ ! -e $dest || -d $dest ]] || die "refused $target: $dest is not a folder, so nothing changed"
@@ -240,13 +243,13 @@ hermes_unpack() {
   while IFS= read -r name || [[ -n $name ]]; do
     case $name in
       ''|.|./) continue ;;
-      ./config.yaml|config.yaml) found=$((found + 1)) ;;
+      ./config.yaml|config.yaml) found=$((found + 1)) config_entry=$name ;;
       *) die "refused $target archive entry $name: only config.yaml may be placed in $target, so nothing changed" ;;
     esac
   done <<<"$listing"
   (( found == 1 )) || die "refused $target: the archive must hold config.yaml once, so nothing changed"
   mkdir -p -- "$tmp/extract" || die "cannot prepare $target"
-  /usr/bin/tar -xf "$archive" -C "$tmp/extract" || die "cannot unpack the archive for $target"
+  /usr/bin/tar -xf "$archive" -C "$tmp/extract" "$config_entry" || die "cannot unpack the archive for $target"
   [[ -f $tmp/extract/config.yaml && ! -L $tmp/extract/config.yaml ]] ||
     die "refused $target: config.yaml is not a regular file, so nothing changed"
   hermes_config_yaml "$dest/config.yaml" "$tmp/extract/config.yaml" "$tmp/config.yaml" || rc=$?
@@ -266,7 +269,7 @@ hermes_unpack() {
   if [[ -e $dest ]]; then
     [[ -d $dest ]] || die "refused $target: $dest is not a folder, so nothing changed"
   else
-    mkdir -p -- "$dest" || die "cannot make $dest"
+    ( umask 077 && mkdir -p -- "$dest" ) || die "cannot make $dest"
   fi
   if [[ -e $dest/config.yaml || -L $dest/config.yaml ]]; then
     [[ -f $dest/config.yaml && ! -L $dest/config.yaml ]] ||

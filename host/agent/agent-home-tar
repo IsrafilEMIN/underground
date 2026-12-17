@@ -155,6 +155,11 @@ for db in ${db_files[@]+"${db_files[@]}"}; do
   n=$((n + 1))
 done
 
+for db in ${db_files[@]+"${db_files[@]}"}; do
+  rel=${db#"$home/"}
+  args+=(--exclude "./$rel-journal")
+done
+
 ((${#members[@]} + ${#copies[@]} > 0)) || die "nothing to back up from $manifest"
 
 /usr/bin/tar -C "$home" -c "${args[@]}" ${members[@]+"${members[@]}"} ${copies[@]+"${copies[@]}"} ||

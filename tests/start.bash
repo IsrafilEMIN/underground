@@ -508,6 +508,9 @@ printf '%s' "\${UG_NOTICES-<unset>}" >'$UG_TMPDIR/hermes.notices'
 printf '%s\n' "\${HERMES_HOME-<unset>}" >'$UG_TMPDIR/hermes.home'
 printf '%s\n' "\${HERMES_MANAGED-<unset>}" >'$UG_TMPDIR/hermes.managed'
 printf '%s\n' "\${HERMES_MANAGED_DIR-<unset>}" >'$UG_TMPDIR/hermes.managed_dir'
+printf '%s\n' "\${HERMES_YOLO_MODE-<unset>}" >'$UG_TMPDIR/hermes.yolo'
+printf '%s\n' "\${HERMES_IGNORE_RULES-<unset>}" >'$UG_TMPDIR/hermes.ignore_rules'
+printf '%s\n' "\${HERMES_ACCEPT_HOOKS-<unset>}" >'$UG_TMPDIR/hermes.accept_hooks'
 printf 'hermes-stub: session started in %s\n' "\$PWD"
 EOF
   chmod +x "$st_root/code/hermes-stub" || fail 'cannot write the hermes stub'
@@ -524,7 +527,7 @@ EOF
 
 run_hermes_start() {
   rm -f "$UG_TMPDIR/hermes.args" "$UG_TMPDIR/hermes.notices" "$UG_TMPDIR/check.args"
-  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin HERMES_MANAGED=underground GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "$@") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" ||
+  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin HERMES_MANAGED=underground HERMES_YOLO_MODE=1 HERMES_IGNORE_RULES=1 HERMES_ACCEPT_HOOKS=1 GIT_CEILING_DIRECTORIES="$UG_TMPDIR" "$st_root/code/session-bin/hermes" "$@") >"$UG_TMPDIR/hermes.out" 2>"$UG_TMPDIR/hermes.err" ||
     fail "session-bin/hermes exited non-zero: $(cat "$UG_TMPDIR/hermes.out") $(cat "$UG_TMPDIR/hermes.err")"
 }
 
@@ -545,6 +548,9 @@ hermes check line two"
     'session-bin/hermes forwards session arguments to hermes'
   assert_eq "$st_home/.hermes" "$(cat "$UG_TMPDIR/hermes.home")" 'session-bin/hermes sets HERMES_HOME to ~/.hermes'
   assert_eq '<unset>' "$(cat "$UG_TMPDIR/hermes.managed")" 'agent-env unsets HERMES_MANAGED for hermes'
+  assert_eq '<unset>' "$(cat "$UG_TMPDIR/hermes.yolo")" 'agent-env unsets inherited HERMES_YOLO_MODE for hermes'
+  assert_eq '<unset>' "$(cat "$UG_TMPDIR/hermes.ignore_rules")" 'agent-env unsets inherited HERMES_IGNORE_RULES for hermes'
+  assert_eq '<unset>' "$(cat "$UG_TMPDIR/hermes.accept_hooks")" 'agent-env unsets inherited HERMES_ACCEPT_HOOKS for hermes'
   assert_eq "$st_root/code/hermes" "$(cat "$UG_TMPDIR/hermes.managed_dir")" 'session-bin/hermes sets HERMES_MANAGED_DIR to code/hermes'
   assert_eq "$st_root/code/requirements --harness hermes" "$(cat "$UG_TMPDIR/check.args")" \
     'agent-start scopes agent-check to hermes'

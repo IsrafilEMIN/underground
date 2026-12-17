@@ -208,7 +208,7 @@ die() {
   say "failed: $*"
   exit 1
 }
-trap 'rc=$?; dream_oc_stop; [[ -z ${run:-} ]] || rm -f "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.sessions.json; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
+trap 'rc=$?; dream_oc_stop; [[ -z ${run:-} ]] || rm -f "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.db-journal "$run"/hermes-*.sessions.json; ((rc == 0)) || [[ -n $said_failure ]] || say "failed: agent-dream stopped with exit $rc; read the lines above"' EXIT
 
 facts=$code/facts
 fact() {
@@ -764,10 +764,15 @@ def has_calls:
       ($tc | gsub("^\\s+|\\s+$"; "")) as $s
       | ($s != "" and $s != "[]" and $s != "null")
     else true end;
+def failed_finish:
+  ((. // "") | tostring | ascii_downcase | gsub("^\\s+|\\s+$"; "")) as $s
+  | ($s == "error" or $s == "agent_error" or $s == "content_filter" or $s == "failed");
 def failed_notice:
-  . == "Your request was not processed. Send it again if you still want me to carry it out."
-  or . == "This turn did not complete. Some actions may already have run; verify their effects before resending it."
-  or . == "An automated delivery was interrupted and was not run again. Some actions may already have run; verify their effects.";
+  (gsub("^\\s+|\\s+$"; "")) as $s
+  | $s == "Your request was not processed. Send it again if you still want me to carry it out."
+    or $s == "This turn did not complete. Some actions may already have run; verify their effects before resending it."
+    or $s == "This turn did not complete. Some actions may already have run; verify their effects before resending."
+    or $s == "An automated delivery was interrupted and was not run again. Some actions may already have run; verify their effects.";
 def strip_untrusted:
   gsub("^\\s*<untrusted_tool_result[^>]*>\\s*"; "")
   | gsub("\\s*</untrusted_tool_result>\\s*$"; "");
@@ -808,7 +813,7 @@ def tool_failed($text):
   | if $row.role == "user" then
       {t: $ts, at: ($row.timestamp | iso_at), k: "user", s: ($text | cut($item_cap))}
     elif $row.role == "assistant" then
-      if (($row.display_kind // "") == "failed_turn") or (($row.finish_reason // "") == "error") or (($row.finish_reason // "") == "failed") or ($text | failed_notice) then
+      if ((($row.display_kind // "") | tostring | ascii_downcase) == "failed_turn") or ($row.finish_reason | failed_finish) or ($text | failed_notice) then
         {t: $ts, at: ($row.timestamp | iso_at), k: "assistant error", s: ($text | cut($item_cap))}
       elif ($row | has_calls) or (($row.finish_reason // "") == "tool_calls") or (($row.finish_reason // "") == "tool_use") then empty
       else {t: $ts, at: ($row.timestamp | iso_at), k: "assistant final answer", s: ($text | cut($item_cap))} end
@@ -1064,7 +1069,7 @@ for idx in "${!session_files[@]}"; do
     used=$((used + n))
   fi
 done
-rm -f "$section" "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.sessions.json
+rm -f "$section" "$run"/hermes-*.db "$run"/hermes-*.db-wal "$run"/hermes-*.db-shm "$run"/hermes-*.db-journal "$run"/hermes-*.sessions.json
 ((${#left_out[@]} == 0)) ||
   printf '[truncated: %s more sessions left out by the total cap of %s characters: %s]\n\n' "${#left_out[@]}" "$total_cap" "${left_out[*]}" >>"$sessions_body"
 ((${#unreadable[@]} == 0)) ||

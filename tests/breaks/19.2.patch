@@ -1,0 +1,11 @@
+--- a/host/agent/claude_model.py
++++ b/host/agent/claude_model.py
+@@ -288,7 +288,7 @@
+             if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                 block["name"] = _host_name(block["name"], names, reverse)
+         usage = None
+-        for item in assistants + [final]:
++        for item in assistants[:1]:
+             candidate = item.get("usage")
+             if isinstance(candidate, dict) and all(type(candidate.get(key)) in (int, float) for key in ("input_tokens", "output_tokens")):
+                 usage = candidate
