@@ -174,6 +174,7 @@ t_3_7() {
   bt_put scratch/notes.txt
   /usr/bin/sqlite3 "$BT_HOME/.pi/agent/custom.db" 'pragma journal_mode=wal;' 'create table t(v text);' "insert into t values('pi-row');" >/dev/null ||
     fail 'cannot create pi sqlite fixture'
+  bt_put .pi/agent/custom.db-journal
   bt_run
   assert_eq 0 "$bt_rc" "the run with .pi/agent succeeds: $bt_err"
   assert_eq './.omp/agent/ ./.omp/agent/config.yml ./.pi/agent/ ./.pi/agent/custom.db ./.pi/agent/models.json ./.pi/agent/sessions/ ./.pi/agent/sessions/s1.jsonl ./.pi/agent/settings.json ./scratch/ ./scratch/notes.txt' \
@@ -301,6 +302,12 @@ t_3_13() {
   bt_put .hermes/cron/job.json
   bt_put .hermes/scripts/run.py
   bt_put .hermes/sessions/s.json
+  bt_put .hermes/sessions/s2.jsonl
+  bt_put .hermes/sessions/sessions.json
+  bt_put .hermes/sessions/saved/hermes_conversation_1.json
+  bt_put .hermes/sessions/request_dump_s.json
+  bt_put .hermes/sessions/session_s.json
+  bt_put .hermes/cron/output/job/run.md
   bt_put .hermes/.env
   bt_put .hermes/.op.env
   bt_put .hermes/auth.json
@@ -329,10 +336,10 @@ t_3_13() {
   local members
   members=$(bt_members)
   local p
-  for p in .hermes/SOUL.md .hermes/memories/MEMORY.md .hermes/skills/x/SKILL.md .hermes/cron/job.json .hermes/scripts/run.py .hermes/sessions/s.json .hermes/state.db; do
+  for p in .hermes/SOUL.md .hermes/memories/MEMORY.md .hermes/skills/x/SKILL.md .hermes/cron/job.json .hermes/scripts/run.py .hermes/sessions/s.json .hermes/sessions/s2.jsonl .hermes/sessions/sessions.json .hermes/sessions/saved/hermes_conversation_1.json .hermes/state.db; do
     assert_contains "./$p" "$members" "the archive includes $p"
   done
-  for p in .hermes/config.yaml .hermes/.env .hermes/.op.env .hermes/auth.json .hermes/vault .hermes/mcp-tokens .hermes/pairing .hermes/platforms .hermes/browser-profile .hermes/webapp .hermes/proxy_token .hermes/bws_cache.json .hermes/bws_cache.enc.json .hermes/op_cache.json .hermes/photon-sidecar.json .hermes/skills/.hub .hermes/cache .hermes/logs .hermes/backups .hermes/state-snapshots .hermes/checkpoints .hermes/profiles; do
+  for p in .hermes/config.yaml .hermes/.env .hermes/.op.env .hermes/auth.json .hermes/vault .hermes/mcp-tokens .hermes/pairing .hermes/platforms .hermes/browser-profile .hermes/webapp .hermes/proxy_token .hermes/bws_cache.json .hermes/bws_cache.enc.json .hermes/op_cache.json .hermes/photon-sidecar.json .hermes/skills/.hub .hermes/cache .hermes/logs .hermes/backups .hermes/state-snapshots .hermes/checkpoints .hermes/profiles .hermes/sessions/request_dump_s.json .hermes/sessions/session_s.json .hermes/cron/output; do
     [[ $members != *"$p"* ]] || fail "the archive must not include $p: $members"
   done
   [[ $members != *state.db-wal* && $members != *state.db-shm* ]] || fail "the archive holds hermes live -wal or -shm: $members"

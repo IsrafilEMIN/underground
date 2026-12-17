@@ -627,12 +627,13 @@ dr_agy_session() {
 }
 
 t_9_10() {
-  local digest at
+  local digest at at_iso
   dream_fixture
   dr_session omp1
   dr_agy_session agy-conv-1
   dr_hermes_db
   at=$(date +%s)
+  at_iso=$(date -u -r "$at" +%Y-%m-%dT%H:%M:%SZ)
   /usr/bin/sqlite3 "$dr_hermes_db_file" <<SQL
     INSERT INTO sessions (id, cwd, parent_session_id) VALUES
       ('hermes-1', '/work/hermes', ''),
@@ -641,6 +642,10 @@ t_9_10() {
       ('hermes-1', $at, 'user', 'hermes prompt hermes-1', NULL, '', '', 1, 0, ''),
       ('hermes-1', $at, 'assistant', 'hermes intermediate hermes-1', '["terminal"]', 'tool_calls', '', 1, 0, ''),
       ('hermes-1', $at, 'assistant', 'hermes failed turn hermes-1', NULL, 'error', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes agent error hermes-1', NULL, 'agent_error', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'hermes filtered error hermes-1', NULL, 'content_filter', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'This turn did not complete. Some actions may already have run; verify their effects before resending it.  ', NULL, 'stop', '', 1, 0, ''),
+      ('hermes-1', $at, 'assistant', 'This turn did not complete. Some actions may already have run; verify their effects before resending.  ', NULL, 'stop', '', 1, 0, ''),
       ('hermes-1', $at, 'assistant', 'hermes hidden hermes-1', NULL, 'stop', 'hidden', 1, 0, ''),
       ('hermes-1', $at, 'assistant', 'hermes inactive hermes-1', NULL, 'stop', '', 0, 0, ''),
       ('hermes-1', $at, 'assistant', 'hermes compressed hermes-1', NULL, 'stop', '', 1, 1, ''),
@@ -671,6 +676,9 @@ SQL
   assert_contains 'hermes prompt hermes-1' "$digest" 'the digest keeps the hermes user prompt'
   assert_contains 'hermes final answer hermes-1' "$digest" 'the digest keeps the hermes final answer'
   assert_contains 'hermes failed turn hermes-1' "$digest" 'the digest keeps a failed hermes turn'
+  for error in 'hermes agent error hermes-1' 'hermes filtered error hermes-1' 'This turn did not complete. Some actions may already have run; verify their effects before resending it.' 'This turn did not complete. Some actions may already have run; verify their effects before resending.'; do
+    assert_contains "### assistant error $at_iso"$'\n'"$error" "$digest" "the digest classifies the hermes error: $error"
+  done
   assert_contains 'hermes tool broke hermes-1' "$digest" 'the digest keeps hermes tool errors'
   [[ $digest != *'hermes intermediate hermes-1'* ]] || fail 'the digest holds a hermes tool-call assistant message'
   [[ $digest != *'hermes hidden hermes-1'* ]] || fail 'the digest holds a hidden hermes message'
@@ -682,7 +690,7 @@ SQL
   assert_contains 'parent: hermes-1' "$digest" 'the digest attributes a hermes child to its parent'
   assert_contains 'hermes prompt hermes-child' "$digest" 'the digest keeps the hermes child prompt'
   assert_contains 'hermes final answer hermes-child' "$digest" 'the digest keeps the hermes child final answer'
-  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
+  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.db-journal' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
     fail 'the hermes run leaves temporary snapshot files in the run dir'
 }
 
@@ -2130,7 +2138,7 @@ t_9_46() {
   report=$(dr_reports | head -n 1)
   assert_contains 'Source failures:' "$(cat "$report")" 'the report records the hermes source failure'
   assert_contains 'Window: not advanced; the hermes source failed.' "$(cat "$report")" 'the report says the window was held for the hermes source'
-  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
+  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.db-journal' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
     fail 'the failed hermes source run leaves hermes snapshot files'
 }
 
