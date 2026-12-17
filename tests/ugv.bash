@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 t_17_4() {
-  local u base rc
+  local u base rc calls tmpdir
   u=$UG_REPO_ROOT/.agents/skills/verify-underground/scripts/ugv
   ug_mktemp_dir
   base=$(cd "$UG_TMPDIR" && pwd -P)/ugv-smoke
@@ -29,6 +29,72 @@ t_17_4() {
   [[ -x $base/root/code/hermes/guard.py ]] || fail 'ugv did not install executable code/hermes/guard.py'
   assert_contains "$base/root/code/hermes/guard.py" "$(cat "$base/root/code/hermes/config.yaml")" \
     'ugv did not render the hermes guard path'
+  assert_contains 'host: 127.0.0.1' "$(cat "$base/root/code/hermes/config.yaml")" \
+    'ugv did not render the managed hermes webapp host'
+  [[ $(cat "$base/root/code/hermes/config.yaml") != *UG_HERMES_HOST* ]] ||
+    fail 'ugv rendered a runtime webapp host placeholder'
+  [[ -x $base/root/code/agent-hermes ]] || fail 'ugv did not install executable code/agent-hermes'
+  for f in ifconfig launchctl lsof ps; do
+    assert_eq "$base/agent-stubs/$f" "$(readlink "$base/root/code/bin/$f")" \
+      "code/bin/$f does not point at the agent stub"
+  done
   [[ -f $base/agent-home/.hermes/config.yaml ]] || fail 'ugv did not scaffold agent-home/.hermes/config.yaml'
+
+  ugv_smoke_agent() {
+    local label=$1
+    shift
+    UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" agent smoke --label "$label" -- "$@" >/dev/null 2>&1 ||
+      fail "ugv agent $label exited non-zero"
+    T17_STEP=$(find "$UG_TMPDIR/evidence/smoke/steps" -maxdepth 1 -type d -name "*-$label" | head -n 1)
+    [[ -n $T17_STEP ]] || fail "ugv did not capture the $label step"
+  }
+
+  ugv_smoke_agent hermes-address code/agent-hermes --address
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'code/agent-hermes --address exits 0 in the stand-in'
+  assert_eq 100.101.102.103 "$(cat "$T17_STEP/stdout.txt")" \
+    'code/agent-hermes --address prints the stand-in tailnet address'
+
+  ugv_smoke_agent hermes-password code/agent-hermes --password-set
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'code/agent-hermes --password-set exits 0 with the fixture sign-in'
+
+  ugv_smoke_agent hermes-gateway code/agent-hermes --once
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'code/agent-hermes --once exits 0 in the stand-in'
+  assert_contains 'starting http://100.101.102.103:9120' "$(cat "$T17_STEP/stdout.txt")" \
+    'code/agent-hermes --once starts the gateway on the stand-in tailnet address'
+  calls=$(UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" calls smoke hermes)
+  assert_contains 'argv=gateway run --listen 100.101.102.103:9120 --external-supervisor' "$calls" \
+    'code/agent-hermes --once runs the hermes gateway stub on the tailnet address'
+  assert_contains "HOME=$base/agent-home" "$calls" 'the hermes gateway stub receives the agent home'
+  assert_contains "HERMES_HOME=$base/agent-home/.hermes" "$calls" \
+    'the hermes gateway stub receives HERMES_HOME'
+  assert_contains "HERMES_MANAGED_DIR=$base/root/code/hermes" "$calls" \
+    'the hermes gateway stub receives HERMES_MANAGED_DIR'
+  assert_contains 'HERMES_SAFE_MODE=0' "$calls" 'the hermes gateway stub receives safe mode off'
+  assert_contains 'HERMES_IGNORE_USER_CONFIG=0' "$calls" \
+    'the hermes gateway stub receives the user config enabled'
+  assert_contains 'HERMES_GATEWAY_EXTERNAL_SUPERVISOR=1' "$calls" \
+    'the hermes gateway stub receives the external supervisor flag'
+
+  tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || fail 'cannot read the user temp dir'
+  printf '4242 %s %s/root/hermes/1/venv/bin/hermes gateway run --listen 100.101.102.103:9120 --external-supervisor\n' \
+    "$(id -un)" "$base" >"$base/fixtures/ps-axo"
+  printf '%s/root/hermes/1/venv/bin/hermes gateway run --listen 100.101.102.103:9120 --external-supervisor HOME=%s TMPDIR=%s PATH=%s/agent-stubs:%s/root/code/session-bin:%s/root/code/bin:/usr/bin:/bin HERMES_HOME=%s/agent-home/.hermes HERMES_MANAGED_DIR=%s/root/code/hermes HERMES_SAFE_MODE=0 HERMES_IGNORE_USER_CONFIG=0\n' \
+    "$base" "$base/agent-home" "$tmpdir" "$base" "$base" "$base" "$base" "$base" >"$base/fixtures/ps-eww"
+  ugv_smoke_agent hermes-check code/bin/agent-check "$base/root/code/requirements" --harness hermes
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'agent-check --harness hermes exits 0 in the stand-in'
+  assert_eq '' "$(cat "$T17_STEP/stdout.txt")" 'agent-check --harness hermes prints nothing when the stand-in gateway is healthy'
+  assert_eq '' "$(cat "$T17_STEP/stderr.txt")" 'agent-check --harness hermes prints no stderr in the stand-in'
+
+  cp "$base/agent-home/.hermes/config.yaml" "$UG_TMPDIR/hermes-config.keep" ||
+    fail 'cannot keep the hermes config fixture'
+  printf 'model:\n  default: opencode-go/deepseek-v4.1-flash\n' >"$base/agent-home/.hermes/config.yaml" ||
+    fail 'cannot remove the hermes dashboard fixture'
+  ugv_smoke_agent hermes-check-password code/bin/agent-check "$base/root/code/requirements" --harness hermes
+  assert_eq 0 "$(cat "$T17_STEP/exit.txt")" 'agent-check --harness hermes exits 0 with an unset gateway password'
+  assert_eq 'the Hermes gateway password is missing; run hermes webapp password in a herdr-core terminal' \
+    "$(cat "$T17_STEP/stdout.txt")" 'agent-check --harness hermes warns when the stand-in gateway password is missing'
+  mv "$UG_TMPDIR/hermes-config.keep" "$base/agent-home/.hermes/config.yaml" ||
+    fail 'cannot restore the hermes config fixture'
+
   UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || fail 'ugv down failed'
 }

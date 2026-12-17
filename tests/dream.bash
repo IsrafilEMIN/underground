@@ -2212,3 +2212,102 @@ t_9_51() {
   assert_contains 'post /api/session/ses_second/synthetic' "$list" 'the suffix picks the second session of the day'
   [[ $list != *'post /api/session/ses_first/synthetic'* ]] || fail 'the suffix picked the first session'
 }
+
+t_9_52() {
+  local body run_dir staged patch
+  dream_fixture
+  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
+  printf 'model:\n  default: old-model\n' >"$dr_home/.hermes/config.yaml" || fail 'cannot write the hermes config'
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: 1 proposal.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory proposals
+None.
+
+## Proposals
+### 1. Change the hermes model
+Target: harnesses/hermes/config.yaml
+Evidence: x
+Change:
+~~~diff
+--- a/harnesses/hermes/config.yaml
++++ b/harnesses/hermes/config.yaml
+@@ -1,2 +1,2 @@
+ model:
+-  default: old-model
++  default: new-model
+~~~
+Status: pending
+
+## Notes
+None.
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream maps a hermes proposal to the staged config ($dr_out)"
+  run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
+  staged=$run_dir/inputs/config/.hermes/config.yaml
+  assert_eq $'model:\n  default: old-model' "$(cat "$staged" 2>/dev/null)" \
+    'the dream stages ~/.hermes/config.yaml under inputs/config/.hermes'
+  assert_contains "$dr_home/.hermes/config.yaml " "$(cat "${run_dir%/agent}/config-before")" \
+    'the read-only check hashes ~/.hermes/config.yaml'
+  body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
+  assert_contains 'harnesses/hermes/config.yaml' "$body" 'the apply block targets harnesses/hermes/config.yaml'
+  [[ $body != *'The proposal for `harnesses/hermes/config.yaml` is malformed'* ]] ||
+    fail 'a valid hermes config proposal was refused'
+  patch=$dr_dreams/$(date +%F)/proposal-1.patch
+  [[ -f $patch ]] || fail "the hermes proposal patch is missing: $patch"
+  assert_eq $'--- a/harnesses/hermes/config.yaml\n+++ b/harnesses/hermes/config.yaml\n@@ -1,2 +1,2 @@\n model:\n-  default: old-model\n+  default: new-model' \
+    "$(cat "$patch")" 'the hermes proposal patch keeps its target path and diff'
+}
+
+t_9_53() {
+  local run_dir staged staged_json
+  dream_fixture
+  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
+  cat >"$dr_home/.hermes/config.yaml" <<'YAML'
+model:
+  default: old-model
+  provider: custom:strata
+  context_length: 999
+  api_key: local-model-secret
+webapp:
+  enabled: true
+  port: 9120
+  host: 127.0.0.1
+hooks_auto_accept: true
+dashboard:
+  basic_auth:
+    username: local-owner
+    password_hash: "scrypt:32768:8:1$salt$hash"
+    password: ""
+    secret: local-secret-value
+YAML
+  dr_session s1
+  dr_summary 'hermes dashboard filtered'
+  run_dream
+  assert_eq 0 "$dr_rc" "agent-dream stages a hermes config that has a local dashboard sign-in ($dr_out)"
+  run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
+  staged=$run_dir/inputs/config/.hermes/config.yaml
+  [[ -f $staged ]] || fail 'the dream did not stage the filtered .hermes/config.yaml'
+  staged_json=$(/usr/bin/ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))' "$staged") ||
+    fail 'the staged hermes config is not valid yaml'
+  assert_eq old-model "$(jq -r '.model.default' <<<"$staged_json")" \
+    'the staged hermes config keeps model.default'
+  assert_eq custom:strata "$(jq -r '.model.provider' <<<"$staged_json")" \
+    'the staged hermes config keeps model.provider'
+  assert_eq '' "$(jq -r '.model.context_length // empty' <<<"$staged_json")" \
+    'the staged hermes config omits model.context_length'
+  assert_eq '' "$(jq -r '.dashboard.basic_auth // empty' <<<"$staged_json")" \
+    'the staged hermes config omits the local dashboard sign-in'
+  [[ $(cat "$staged") != *local-owner* && $(cat "$staged") != *scrypt* && $(cat "$staged") != *local-secret-value* && $(cat "$staged") != *local-model-secret* ]] ||
+    fail 'the staged hermes config holds local dashboard sign-in fields'
+  assert_contains 'username: local-owner' "$(cat "$dr_home/.hermes/config.yaml")" \
+    'dreaming leaves the local hermes dashboard username in place'
+  assert_contains 'secret: local-secret-value' "$(cat "$dr_home/.hermes/config.yaml")" \
+    'dreaming leaves the local hermes dashboard secret in place'
+  assert_contains "$dr_home/.hermes/config.yaml " "$(cat "${run_dir%/agent}/config-before")" \
+    'the read-only check hashes the unstaged local hermes config'
+}

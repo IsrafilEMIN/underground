@@ -1,8 +1,10 @@
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -155,9 +155,6 @@
+@@ -456,11 +456,8 @@ ug_sync_sources() {
+     [[ $target != .gemini/config/plugins/agent-config ]] || has_agy_cfg=1
      [[ $target != .config/opencode ]] || has_opencode_cfg=1
      [[ $target != .pi/agent ]] || has_pi_cfg=1
+     [[ $target != .hermes ]] || has_hermes_cfg=1
    done <<<"$pairs"
 -  if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
 -    ug_target_add .gemini/config/plugins/agent-config "$omp_cfg_path"

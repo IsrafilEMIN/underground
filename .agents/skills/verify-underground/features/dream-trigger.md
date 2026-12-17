@@ -64,7 +64,7 @@ Preconditions:
 ## Gotchas
 
 - `agent-dream-automation` resolves its own directory with `pwd -P`, so on macOS a `$B` under `/var/folders` appears as `/private/var/folders` in the created command. Compare the `/private` path in the evidence.
-- The script defaults the launchd plist to `/Library/LaunchDaemons/com.underground.agent-dream.plist`; `UG_DREAM_LAUNCHD_PLIST` overrides it so a test can prove the missing job. The stand-in's `code/bin/launchctl` stub is only on PATH when a bullet passes `--env PATH=$B/root/code/bin:...`.
+- The script defaults the launchd plist to `/Library/LaunchDaemons/com.underground.agent-dream.plist`; `UG_DREAM_LAUNCHD_PLIST` overrides it so a test can prove the missing job. The stand-in's `launchctl` stub is installed in `agent-stubs/` (on the agent `PATH`) and linked at `root/code/bin/launchctl`, so it answers the dream label in agent steps; the missing-launchd bullet overwrites the symlink target with a failing script, and the `--env PATH=$B/root/code/bin:...` override still selects it.
 - The API refuses a shell action without a session. The fixed session ID makes the create safe to retry; do not replace it with a random session.
 - The session is archived after it is created or moved. The private server proves shell actions still run on an archived session; if a future pin changes that, the dream stops, and the feature's automation read-back fails.
 - The automation is identified by `ses_underground_dream` or the reserved name, never by the name alone. A renamed automation in the session and a reserved-name automation in another session are both replaced.

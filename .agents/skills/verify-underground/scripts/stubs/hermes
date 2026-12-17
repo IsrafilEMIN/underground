@@ -4,7 +4,27 @@ case ${1:-} in
     printf 'Hermes Agent v%s\n' "$(sed -n 's/^hermes=//p' "$base/src/VERSIONS")"
     exit 0
     ;;
-  acp | approvals | auth | backup | browser | bundles | checkpoints | clipboard | cloud | codex-runtime | completion | computer-use | config | connectors | console | cron | curator | dashboard | debug | desktop | doctor | dump | egress | fallback | gateway | gui | help | hooks | import | insights | journey | kanban | learning | login | logout | logs | lsp | machines | mcp | memory | memory-graph | migrate | moa | model | monitoring | pairing | pause | peer | pets | plugin | plugins | portal | profile | project | prompt-size | proxy | resume | secrets | security | send | serve | sessions | setup | skin | skills | slack | status | tools | uninstall | update | usage | vault | verify | webapp | webhook | whatsapp | whatsapp-cloud | worktree | --help | -h)
+  gateway)
+    if [[ ${2:-} == run ]]; then
+      listen=
+      prev=
+      for a in "$@"; do
+        [[ $prev == --listen ]] && listen=$a
+        prev=$a
+      done
+      log_note "HOME=$HOME"
+      log_note "HERMES_HOME=${HERMES_HOME-<unset>}"
+      log_note "HERMES_MANAGED_DIR=${HERMES_MANAGED_DIR-<unset>}"
+      log_note "HERMES_SAFE_MODE=${HERMES_SAFE_MODE-<unset>}"
+      log_note "HERMES_IGNORE_USER_CONFIG=${HERMES_IGNORE_USER_CONFIG-<unset>}"
+      log_note "HERMES_GATEWAY_EXTERNAL_SUPERVISOR=${HERMES_GATEWAY_EXTERNAL_SUPERVISOR-<unset>}"
+      fault hermes-gateway
+      printf 'hermes-stub: gateway started on %s\n' "${listen:-<unset>}"
+      exit 0
+    fi
+    exit 0
+    ;;
+  acp | approvals | auth | backup | browser | bundles | checkpoints | clipboard | cloud | codex-runtime | completion | computer-use | config | connectors | console | cron | curator | dashboard | debug | desktop | doctor | dump | egress | fallback | gui | help | hooks | import | insights | journey | kanban | learning | login | logout | logs | lsp | machines | mcp | memory | memory-graph | migrate | moa | model | monitoring | pairing | pause | peer | pets | plugin | plugins | portal | profile | project | prompt-size | proxy | resume | secrets | security | send | serve | sessions | setup | skin | skills | slack | status | tools | uninstall | update | usage | vault | verify | webapp | webhook | whatsapp | whatsapp-cloud | worktree | --help | -h)
     exit 0
     ;;
 esac

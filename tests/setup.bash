@@ -169,11 +169,22 @@ t_12_4() {
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
 block return in quick proto tcp from any to any port 22
+pass in quick on lo0 proto tcp from any to any port 9120
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 9120
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 9120
+block return in quick proto tcp from any to any port 9120
 block return in quick proto udp from any to any port { 8376, 18376 }
 block return in quick proto tcp from any to any port { 8376, 18376 }
 block return out quick proto udp from any to any port { 8376, 18376 }
 block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$out")" \
-    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet, then blocks the rest and the retired Tern ports'
+    'pf passes ssh and the hermes webapp only on loopback and the IPv4 and IPv6 tailnet, then blocks the rest and the retired Tern ports'
+  assert_contains 'for port in 22 9120; do' "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
+    'setup checks the pf anchor for both port 22 and port 9120'
+  assert_contains 'ports 22 and 9120 are not limited to loopback and the tailnet' \
+    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
+    'setup names both ports when the pf anchor is wrong'
+  assert_contains 'ssh on port 22 and the hermes webapp on port 9120 are open to loopback and the tailnet only' \
+    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup reports the port 9120 pf rule'
   script=$UG_TMPDIR/pf-load
   render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
   sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
@@ -404,8 +415,10 @@ t_12_8() {
     assert_contains 'com.underground.agent-dream|' "$launchd" 'launchd mode keeps the dream job'
     [[ $opencode != *'com.underground.agent-dream|'* ]] || fail 'opencode mode must retire the dream job'
     assert_contains 'com.underground.agent-opencode|' "$opencode" 'opencode mode keeps the other daemons'
-    assert_eq 4 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all four daemons'
-    assert_eq 3 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists three daemons'
+    assert_contains 'com.underground.agent-hermes|' "$launchd" 'launchd mode keeps the hermes daemon'
+    assert_contains 'com.underground.agent-hermes|' "$opencode" 'opencode mode keeps the hermes daemon'
+    assert_eq 5 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all five daemons'
+    assert_eq 4 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists four daemons'
   ) || exit $?
 }
 
@@ -768,6 +781,14 @@ t_12_25() {
     'setup renders the hermes managed config template'
   assert_contains 'render "host/agent/hermes/guard.py"' "$body" \
     'setup renders the hermes guard template'
+  assert_contains 'for name in agent-start agent-env agent-dream agent-opencode agent-hermes agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
+    'setup renders the agent-hermes supervisor template'
+  assert_contains '"$rendered_dir/agent-hermes"' "$body" \
+    'setup installs the agent-hermes supervisor'
+  assert_contains 'hermes_password_set()' "$body" \
+    'setup checks whether the hermes webapp password is set'
+  assert_contains "ug_say warn \"hermes webapp\" \"no password set; in a herdr-core terminal run hermes webapp password as \$agent_user; read \$root/logs/agent-hermes.log for failures\"" "$body" \
+    'setup warns how the agent sets the missing hermes webapp password'
   assert_contains 'ln -s "$hermes_bin" "$code.new/bin/hermes"' "$body" \
     'setup links the pinned hermes CLI into code/bin'
   assert_contains 'ln -s "$code/agent-start" "$code.new/session-bin/hermes"' "$body" \
@@ -788,6 +809,13 @@ t_12_25() {
     'the hermes pre_tool_call guard fails closed'
   assert_contains 'pre_llm_call:' "$(cat "$hermes_cfg")" \
     'the hermes managed config injects the underground instructions'
+  assert_contains 'webapp:' "$(cat "$hermes_cfg")" 'the hermes managed config has a webapp block'
+  assert_contains 'enabled: true' "$(cat "$hermes_cfg")" 'the hermes managed config enables the webapp'
+  assert_contains 'port: 9120' "$(cat "$hermes_cfg")" 'the hermes managed config serves the webapp on port 9120'
+  assert_contains 'host: 127.0.0.1' "$(cat "$hermes_cfg")" \
+    'the hermes managed config binds the webapp to loopback'
+  assert_contains 'public_url: ""' "$(cat "$hermes_cfg")" 'the hermes managed config leaves public_url empty'
+  [[ $(cat "$hermes_cfg") != *UG_HERMES_HOST* ]] || fail 'the hermes managed config still uses a runtime webapp host'
   render "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ROOT=/Library/Underground ||
     fail 'the hermes guard does not render'
   cmp -s "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ||
@@ -977,4 +1005,19 @@ t_12_30() {
   assert_eq '--version' "$(sed -n 's/^ARGS=//p' "$calls")" 'ug_hermes_version asks hermes for --version'
   [[ -z $(find "$root" -mindepth 1 -maxdepth 1 -name '.hermes-check.*' -print -quit) ]] ||
     fail 'ug_hermes_version leaves its temporary home behind'
+}
+
+t_12_31() {
+  local script=$UG_REPO_ROOT/host/bin/ug-setup body
+  body=$(sed -n '/^setup_sources()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-setup must define setup_sources'
+  assert_contains '  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; .hermes follows from .omp/agent like OpenCode, placing only harnesses/hermes/config.yaml): ' \
+    "$body" 'the setup target prompt says .hermes follows from .omp/agent with only harnesses/hermes/config.yaml'
+  [[ $body != *'no .hermes target'* ]] || fail 'the setup target prompt must not say .hermes has no target'
+  assert_contains '.pi/agent, .config/opencode, .claude and .hermes follow from it when the repo has the files they need' \
+    "$body" 'the setup sources reminder lists .hermes as a derived target'
+  assert_contains "places only harnesses/hermes/config.yaml at ~/.hermes/config.yaml like OpenCode, so model.default needs no hermes setup; credentials are separate: run hermes auth as" \
+    "$body" 'setup says Hermes config comes from agent-config and credentials need hermes auth'
+  [[ $body != *"run 'hermes setup'"* && $body != *'run hermes setup'* ]] ||
+    fail 'setup must not tell the owner to run hermes setup for model.default'
 }

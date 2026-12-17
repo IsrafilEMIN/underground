@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-dream b/host/agent/agent-dream
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -1291,7 +1291,7 @@ dream_target_path() {
+     harnesses/pi/skills/*) printf '.pi/agent/%s\n' "${target#harnesses/pi/}" ;;
+     harnesses/claude/skills/*) printf '.claude/%s\n' "${target#harnesses/claude/}" ;;
+     harnesses/opencode/opencode.jsonc) printf '.config/opencode/opencode.jsonc\n' ;;
+-    harnesses/hermes/config.yaml) printf '.hermes/config.yaml\n' ;;
++    harnesses/hermes/config.yaml) printf '.config/hermes/config.yaml\n' ;;
+     *) return 1 ;;
+   esac
+ }

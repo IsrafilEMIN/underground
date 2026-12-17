@@ -1,8 +1,6 @@
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -1069,6 +1069,5 @@
- check_hermes_auth
- check_hermes_pin
+@@ -1217,4 +1217,3 @@
  check_dream_automation
 -check_memory
  check_tern

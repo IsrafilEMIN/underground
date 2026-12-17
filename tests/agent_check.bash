@@ -187,8 +187,12 @@ t_8_7() {
     'host/requirements needs the root-owned executable hermes guard'
   assert_contains 'hermes setting hooks_auto_accept is unset; underground needs true: the managed shell hook loads without an interactive prompt. run host/bin/ug-agent-setup as the owner' "$ac_out" \
     'host/requirements needs the hermes managed config setting'
-  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. run hermes setup' "$ac_out" \
+  assert_contains '~/.hermes/config.yaml is missing; underground needs it: underground places the Hermes config from agent-config. add it to your agent-config' "$ac_out" \
+    'host/requirements needs the Hermes config file from agent-config'
+  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. set it in your agent-config harnesses/hermes/config.yaml' "$ac_out" \
     'host/requirements needs a Hermes model provider'
+  assert_contains "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'host/requirements checks for the missing hermes supervisor'
   [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* && $ac_out != *'.pi/agent/extensions/underground-guard.ts'* ]] ||
     fail "host/requirements must not need the user-writable guard copy: $ac_out"
   assert_contains 'pi setting enableSkillCommands is unset; underground needs true:' "$ac_out" \
@@ -251,8 +255,12 @@ t_8_7() {
     '--harness hermes checks the hermes guard'
   assert_contains 'hermes setting hooks_auto_accept is unset; underground needs true:' "$ac_out" \
     '--harness hermes checks the hermes setting'
-  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. run hermes setup' "$ac_out" \
+  assert_contains '~/.hermes/config.yaml is missing; underground needs it: underground places the Hermes config from agent-config. add it to your agent-config' "$ac_out" \
+    '--harness hermes checks the Hermes config file from agent-config'
+  assert_contains '~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: Hermes needs a model provider chosen by the owner. set it in your agent-config harnesses/hermes/config.yaml' "$ac_out" \
     '--harness hermes checks for a Hermes model provider'
+  assert_contains "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    '--harness hermes checks for the missing hermes supervisor'
   [[ $ac_out != *'.claude/settings.json'* && $ac_out != *opencode.jsonc* && $ac_out != *'pi setting'* && $ac_out != *'memory.backend'* ]] ||
     fail "--harness hermes leaked other harness checks: $ac_out"
   ac_run --harness omp "$UG_REPO_ROOT/host/requirements"
@@ -913,7 +921,7 @@ t_8_25() {
 $code/hermes/guard.py is missing; underground needs it: the hermes guard executable. run host/bin/ug-agent-setup as the owner
 hermes setting hooks_auto_accept is unset; underground needs true: the managed shell hook loads without an interactive prompt. run host/bin/ug-agent-setup as the owner
 the hermes helper skill is missing; underground needs it: the helper skill. add it to your agent-config skills/ or install it in Hermes
-~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. run hermes setup" "$ac_out" \
+~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml" "$ac_out" \
     'agent-check reports missing hermes guards, setting, skill and auth'
 
   mkdir -p "$code/hermes" "$AC_HOME/.hermes/skills/helper" "$AC_HOME/.local/bin" "$code/session-bin" ||
@@ -930,11 +938,11 @@ the hermes helper skill is missing; underground needs it: the helper skill. add 
   ac_run --harness hermes "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with invalid user yaml ($ac_err)"
   assert_eq 'agent-check cannot read the hermes settings (~/.hermes/config.yaml is not valid yaml), so 1 hermes settings that underground needs are not checked
-~/.hermes/config.yaml is not valid yaml, so hermes has no model.default; underground needs it: the hermes model. run hermes setup' \
+~/.hermes/config.yaml is not valid yaml, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml' \
     "$ac_out" 'agent-check reports an invalid user hermes config'
   printf 'hooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config without a model'
   ac_run --harness hermes "$AC_REQ"
-  assert_eq '~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. run hermes setup' \
+  assert_eq '~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml' \
     "$ac_out" 'agent-check requires a model.default in the user hermes config'
   printf 'model: openrouter/test\nhooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write a string model in the user hermes config'
   ac_run --harness hermes "$AC_REQ"
@@ -966,4 +974,176 @@ the hermes helper skill is missing; underground needs it: the helper skill. add 
   ln -s "$code/session-bin/hermes" "$AC_HOME/.local/bin/hermes" || fail 'cannot link local hermes into code/'
   ac_run --harness hermes "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check accepts ~/.local/bin/hermes symlinked into code/'
+}
+
+t_8_26() {
+  ac_setup
+  ac_requirements \
+    'hermes file .hermes/config.yaml: underground places the Hermes config from agent-config' \
+    'hermes auth: the hermes model'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 on unmet hermes config requirements ($ac_err)"
+  assert_eq "~/.hermes/config.yaml is missing; underground needs it: underground places the Hermes config from agent-config. add it to your agent-config
+~/.hermes/config.yaml is missing, so hermes has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml
+the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" "$ac_out" \
+    'agent-check asks for ~/.hermes/config.yaml, points model.default at agent-config and warns about the missing supervisor'
+
+  mkdir -p "$AC_HOME/.hermes" || fail 'cannot make the user hermes dir'
+  printf 'model:\n  default: openrouter/test\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check accepts the synced hermes config and its model.default but warns about the missing supervisor'
+
+  printf 'hooks_auto_accept: false\n' >"$AC_HOME/.hermes/config.yaml" || fail 'cannot write the user hermes config without a model'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "~/.hermes/config.yaml has no model.default; underground needs it: the hermes model. set it in your agent-config harnesses/hermes/config.yaml
+the Hermes supervisor $UG_TMPDIR/code/agent-hermes is missing; run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check points a missing model.default at agent-config harnesses/hermes/config.yaml'
+}
+
+t_8_27() {
+  local code root tmpdir ps_table ps_env gateway line
+  ac_setup
+  code=$(cd "$UG_TMPDIR/code" && pwd -P) || fail 'cannot resolve the code dir'
+  root=$(cd "$UG_TMPDIR" && pwd -P) || fail 'cannot resolve the scratch dir'
+  : >"$AC_REQ"
+  tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || fail 'cannot read the user temp dir'
+  ps_table=$UG_TMPDIR/ps-gateway
+  ps_env=$UG_TMPDIR/ps-gateway-env
+  gateway=$root/hermes/1/venv/bin/hermes
+  mkdir -p "$ps_env" "${gateway%/*}" || fail 'cannot make the gateway process fixture dirs'
+  printf '#!/bin/sh\nexit 0\n' >"$gateway" && chmod +x "$gateway" || fail 'cannot write the gateway binary marker'
+  cat >"$code/agent-hermes" <<EOF
+#!/bin/bash
+case \${1:-} in
+  --password-set)
+    if [[ -f '$UG_TMPDIR/password-rc' ]]; then
+      cat '$UG_TMPDIR/password-out' 2>/dev/null
+      exit "\$(cat '$UG_TMPDIR/password-rc')"
+    fi
+    exit 0
+    ;;
+  --address)
+    [[ -f '$UG_TMPDIR/address' ]] || exit 1
+    cat '$UG_TMPDIR/address'
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$code/agent-hermes" || fail 'cannot write the agent-hermes stub'
+  cat >"$AC_STUBS/launchctl" <<EOF
+#!/bin/bash
+if [[ \${1:-} == print && \${2:-} == system/com.underground.agent-hermes ]]; then
+  [[ -f '$UG_TMPDIR/launchd' ]] || exit 113
+  cat '$UG_TMPDIR/launchd'
+  exit 0
+fi
+exit 1
+EOF
+  cat >"$AC_STUBS/ps" <<EOF
+#!/bin/bash
+case "\$1" in
+  -axo) cat '$ps_table' 2>/dev/null ;;
+  eww) cat '$ps_env/\${5}' 2>/dev/null ;;
+  *) exit 1 ;;
+esac
+EOF
+  cat >"$AC_STUBS/lsof" <<EOF
+#!/bin/bash
+cat '$UG_TMPDIR/lsof' 2>/dev/null
+EOF
+  chmod +x "$AC_STUBS/launchctl" "$AC_STUBS/ps" "$AC_STUBS/lsof" ||
+    fail 'cannot write the gateway check stubs'
+  printf '100.64.0.5\n' >"$UG_TMPDIR/address"
+  printf '\tpid = 4242\n' >"$UG_TMPDIR/launchd"
+  printf 'Hermes  100 ugagent 20u IPv4 0x0 0t0 TCP 100.64.0.5:9120 (LISTEN)\n' >"$UG_TMPDIR/lsof"
+  line="$gateway gateway run HOME=$AC_HOME TMPDIR=$tmpdir PATH=${gateway%/*}:/usr/bin:/bin HERMES_HOME=$AC_HOME/.hermes HERMES_MANAGED_DIR=$code/hermes HERMES_SAFE_MODE=0 HERMES_IGNORE_USER_CONFIG=0"
+  printf '100 %s %s\n' "$(id -un)" "$line" >"$ps_table"
+  printf '%s\n' "$line" >"$ps_env/100"
+  sed "s|^agent_home=.*|agent_home=$AC_HOME|" "$code/facts" >"$code/facts.new" &&
+    mv "$code/facts.new" "$code/facts" || fail 'cannot point the gateway facts at the scratch home'
+
+  ac_run --harness omp "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check --harness omp skips the Hermes gateway checks'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 with a healthy gateway ($ac_err)"
+  assert_eq '' "$ac_out" 'a healthy Hermes gateway service, password, process and listener give no warning'
+
+  rm -f "$UG_TMPDIR/launchd"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the com.underground.agent-hermes launchd service is missing; run host/bin/ug-agent-setup as the owner' \
+    "$ac_out" 'agent-check warns when the Hermes gateway launchd service is missing'
+  printf 'state = waiting\n' >"$UG_TMPDIR/launchd"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the com.underground.agent-hermes launchd service is not running; the owner runs: sudo launchctl kickstart -k system/com.underground.agent-hermes' \
+    "$ac_out" 'agent-check warns when the Hermes gateway launchd service is not running'
+  printf 'state = running\n' >"$UG_TMPDIR/launchd"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check accepts a running Hermes gateway launchd service without a pid'
+  printf '\tpid = 4242\n' >"$UG_TMPDIR/launchd"
+
+  printf '1\n' >"$UG_TMPDIR/password-rc"
+  : >"$UG_TMPDIR/password-out"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the Hermes gateway password is missing; run hermes webapp password in a herdr-core terminal' \
+    "$ac_out" 'agent-check warns when the Hermes gateway password is missing'
+  rm -f "$UG_TMPDIR/password-rc" "$UG_TMPDIR/password-out"
+
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'a Hermes gateway process with the agent environment gives no warning'
+
+  printf '100 stranger %s\n' "$line" >"$ps_table"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "the Hermes gateway (pid 100) runs as stranger, not $(id -un), so it did not get the agent environment; the owner stops the manual gateway with sudo kill 100 and restarts the service: sudo launchctl kickstart -k system/com.underground.agent-hermes" \
+    "$ac_out" 'agent-check warns when the Hermes gateway runs as another user'
+  printf '100 %s %s\n' "$(id -un)" "$line" >"$ps_table"
+
+  rm -f "$ps_env/100"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'agent-check cannot read the environment of the Hermes gateway (pid 100), so its environment is not checked' \
+    "$ac_out" 'agent-check warns when the Hermes gateway environment is unreadable'
+  printf '%s\n' "$gateway gateway run HOME=$AC_HOME TMPDIR=/tmp PATH=$AC_HOME/.local/bin:/usr/bin:/bin HERMES_HOME=/wrong HERMES_MANAGED_DIR=/wrong HERMES_SAFE_MODE=1 HERMES_IGNORE_USER_CONFIG=1 SUDO_USER=caller" >"$ps_env/100"
+  ac_run --harness hermes "$AC_REQ"
+  assert_contains 'the Hermes gateway (pid 100) did not get the agent environment (' "$ac_out" \
+    'agent-check warns when the Hermes gateway environment differs'
+  assert_contains 'TMPDIR is /tmp' "$ac_out" 'agent-check names a wrong Hermes gateway TMPDIR'
+  assert_contains 'PATH cannot find hermes' "$ac_out" 'agent-check names a Hermes gateway PATH without hermes'
+  assert_contains 'HERMES_HOME is /wrong, not ' "$ac_out" 'agent-check names a wrong Hermes gateway HERMES_HOME'
+  assert_contains 'HERMES_MANAGED_DIR is /wrong, not ' "$ac_out" 'agent-check names a wrong Hermes gateway HERMES_MANAGED_DIR'
+  assert_contains 'HERMES_SAFE_MODE is 1, not 0' "$ac_out" 'agent-check names a wrong Hermes gateway safe mode'
+  assert_contains 'HERMES_IGNORE_USER_CONFIG is 1, not 0' "$ac_out" 'agent-check names a wrong Hermes gateway user config flag'
+  assert_contains 'SUDO_USER is set' "$ac_out" 'agent-check names a caller variable on the Hermes gateway'
+  assert_contains 'stop the manual gateway with kill 100 and restart the service: sudo launchctl kickstart -k system/com.underground.agent-hermes' "$ac_out" \
+    'agent-check names the Hermes gateway restart command'
+  printf '%s\n' "$line" >"$ps_env/100"
+  printf '100 %s %s\n' "$(id -un)" "$line" >"$ps_table"
+
+  printf 'Hermes  101 ugagent 20u IPv4 0x0 0t0 TCP 100.64.0.5:9120 (LISTEN)\n' >"$UG_TMPDIR/lsof"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the Hermes gateway is not listening on 100.64.0.5:9120; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes' \
+    "$ac_out" 'agent-check ignores a listener owned by another pid'
+  printf 'Hermes  100 ugagent 20u IPv4 0x0 0t0 TCP 100.64.0.5:9120 (LISTEN)\n' >"$UG_TMPDIR/lsof"
+
+  rm -f "$UG_TMPDIR/address"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq "agent-check cannot read the Hermes gateway address ($code/agent-hermes --address failed), so its listener is not checked" \
+    "$ac_out" 'agent-check warns when the Hermes gateway address fails'
+  printf '100.64.0.5\n' >"$UG_TMPDIR/address"
+  : >"$UG_TMPDIR/lsof"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the Hermes gateway is not listening on 100.64.0.5:9120; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes' \
+    "$ac_out" 'agent-check warns when nothing listens on the Hermes gateway tailnet address'
+  printf 'Hermes  100 ugagent 20u IPv4 0x0 0t0 TCP 100.64.0.9:9120 (LISTEN)\n' >"$UG_TMPDIR/lsof"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'the Hermes gateway is not listening on 100.64.0.5:9120; the owner restarts it: sudo launchctl kickstart -k system/com.underground.agent-hermes' \
+    "$ac_out" 'agent-check ignores a listener on another address'
+  printf 'Hermes  100 ugagent 20u IPv4 0x0 0t0 TCP [fd7a:115c:a1e0::1]:9120 (LISTEN)\n' >"$UG_TMPDIR/lsof"
+  printf 'fd7a:115c:a1e0::1\n' >"$UG_TMPDIR/address"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq '' "$ac_out" 'agent-check accepts an IPv6 tailnet Hermes gateway listener'
+  rm -f "$AC_STUBS/lsof"
+  printf '100.64.0.5\n' >"$UG_TMPDIR/address"
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 'agent-check cannot read the Hermes gateway listener (lsof is not on PATH), so its listener is not checked' \
+    "$ac_out" 'agent-check warns when lsof is missing'
 }

@@ -363,3 +363,66 @@ t_13_6() {
     "$(jq -r '.modelRoles.default' <<<"$(mo_yaml_json "$MO_ROOT/config.yml")")" \
     'a stale literal role is not rewritten'
 }
+
+mo_hermes_template() {
+  mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'
+  cat >"$MO_ROOT/harnesses/hermes/config.yaml" <<'YAML'
+model:
+  default: "@ENGINE_MODEL@"
+webapp:
+  enabled: true
+  port: 9120
+  host: 127.0.0.1
+hooks_auto_accept: true
+YAML
+}
+
+t_13_7() {
+  local template
+  mo_fixture
+  mo_hermes_template
+  template=$MO_ROOT/harnesses/hermes/config.yaml
+  mo_render hermes
+  assert_eq 0 "$mo_rc" "the hermes renderer exits 0 ($mo_err)"
+  assert_eq "$(cat "$template")" "$(cat "$MO_ROOT/config.yaml")" \
+    'the hermes renderer copies harnesses/hermes/config.yaml unchanged'
+  mo_hermes_template
+  rm -f "$MO_ROOT/models.yml" "$MO_ROOT/config.yaml"
+  mo_render hermes
+  assert_eq 0 "$mo_rc" "the template-only hermes renderer exits 0 ($mo_err)"
+  assert_eq "$(cat "$template")" "$(cat "$MO_ROOT/config.yaml")" \
+    'the hermes template needs no models.yml'
+
+  mo_fixture
+  mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'
+  cat >"$MO_ROOT/harnesses/hermes/config.yaml" <<'YAML'
+dashboard:
+  basic_auth:
+    username: local-owner
+    password_hash: hash
+YAML
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer rejects a template with dashboard.basic_auth'
+  assert_contains 'must not set dashboard.basic_auth; it is local to ~/.hermes/config.yaml' "$mo_err" \
+    'the hermes renderer says dashboard.basic_auth is local'
+  [[ ! -e $MO_ROOT/config.yaml ]] || fail 'a refused hermes template wrote config.yaml'
+
+  mo_fixture
+  mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'
+  printf 'model: [\n' >"$MO_ROOT/harnesses/hermes/config.yaml"
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer rejects invalid template yaml'
+  assert_contains 'cannot read' "$mo_err" 'the hermes renderer names the invalid yaml'
+
+  mo_fixture
+  mkdir -p "$MO_ROOT/harnesses/hermes" || fail 'cannot make the hermes harness dir'
+  printf -- '- not a mapping\n' >"$MO_ROOT/harnesses/hermes/config.yaml"
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer rejects a non-mapping template'
+  assert_contains 'is not a mapping' "$mo_err" 'the hermes renderer says the template is not a mapping'
+
+  mo_fixture
+  mo_render hermes
+  assert_eq 1 "$mo_rc" 'the hermes renderer without a template fails'
+  assert_contains 'missing' "$mo_err" 'the hermes renderer names the missing template'
+}

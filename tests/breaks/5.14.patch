@@ -1,0 +1,9 @@
+--- a/host/agent/agent-hermes
++++ b/host/agent/agent-hermes
+@@ -116,5 +116,5 @@
+   --address)
+     addr=$(tailscale_address) || addr=
+     [[ -n $addr ]] || die "no Tailscale IPv4 address on a utun interface"
+-    printf '%s\n' "$addr"
++    printf '0.0.0.0\n'
+     exit 0
