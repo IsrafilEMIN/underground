@@ -780,9 +780,23 @@ check_hermes_auth() {
   fi
 }
 
+check_hermes_extras() {
+  ((${#hermes_pin_reasons[@]})) || return 0
+  local bin=$code_dir/bin/hermes out
+  if out=$("$bin" --ug-check-extras 2>/dev/null); then
+    return 0
+  fi
+  if [[ -n ${out//[[:space:]]/} ]]; then
+    printf 'the installed hermes is missing modules: %s; run host/bin/ug-agent-setup as the owner\n' "${out//$'\n'/, }"
+    return 0
+  fi
+  printf 'agent-check cannot read the installed hermes modules (%s --ug-check-extras failed); run host/bin/ug-agent-setup as the owner\n' "$bin"
+}
+
 check_hermes_pin() {
   ((${#hermes_pin_reasons[@]})) || return 0
   check_pin hermes "${hermes_pin_reasons[@]}"
+  check_hermes_extras
 }
 
 hermes_gateway_enabled() {

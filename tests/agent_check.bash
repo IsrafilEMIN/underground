@@ -29,7 +29,12 @@ ac_check_tree() {
 [[ $1 == api && $2 == get && $3 == /api/experimental/automation ]] || exit 2
 printf '{"data":[]}\n'
 STUB
-  chmod +x "$code/bin/opencode"
+  cat >"$code/bin/hermes" <<'STUB'
+#!/bin/bash
+[[ ${1:-} == --ug-check-extras ]] && exit 0
+exit 2
+STUB
+  chmod +x "$code/bin/opencode" "$code/bin/hermes"
 }
 
 ac_stub() {
@@ -1146,4 +1151,62 @@ EOF
   ac_run --harness hermes "$AC_REQ"
   assert_eq 'agent-check cannot read the Hermes gateway listener (lsof is not on PATH), so its listener is not checked' \
     "$ac_out" 'agent-check warns when lsof is missing'
+}
+
+t_8_28() {
+  local code calls rogue_calls
+  ac_setup
+  code=$UG_TMPDIR/code
+  calls=$UG_TMPDIR/hermes.calls
+  rogue_calls=$UG_TMPDIR/rogue-hermes.calls
+  ac_requirements 'hermes pin: the pinned hermes binary'
+  ac_hermes_launcher() {
+    cat >"$code/bin/hermes" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>'$calls'
+$1
+EOF
+    chmod +x "$code/bin/hermes" || fail 'cannot write the installed hermes launcher'
+  }
+
+  ac_hermes_launcher 'exit 0'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness hermes exits 0 when the installed hermes modules check passes ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check prints nothing when the installed hermes has all modules'
+  assert_eq '--ug-check-extras' "$(cat "$calls")" 'agent-check calls the installed hermes launcher with --ug-check-extras'
+
+  : >"$calls"
+  ac_hermes_launcher 'printf "anthropic\nmcp\n"; exit 1'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 when hermes reports missing modules ($ac_err)"
+  assert_eq 'the installed hermes is missing modules: anthropic, mcp; run host/bin/ug-agent-setup as the owner' \
+    "$ac_out" 'agent-check reports every missing hermes module and points at setup'
+
+  ac_hermes_launcher 'exit 1'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 when the hermes modules check fails ($ac_err)"
+  assert_eq "agent-check cannot read the installed hermes modules ($code/bin/hermes --ug-check-extras failed); run host/bin/ug-agent-setup as the owner" \
+    "$ac_out" 'agent-check fails clearly when the hermes modules check fails without module names'
+
+  ac_hermes_launcher 'printf "anthropic\n"; exit 1'
+  : >"$calls"
+  ac_run --harness omp "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 with a failing hermes modules check ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check --harness omp skips the hermes modules check'
+  assert_eq '' "$(cat "$calls")" 'agent-check --harness omp does not call the hermes launcher'
+
+  mkdir -p "$code/session-bin" || fail 'cannot make the session-bin dir'
+  cat >"$code/session-bin/hermes" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>'$rogue_calls'
+printf 'rogue-module\n'
+exit 1
+EOF
+  chmod +x "$code/session-bin/hermes" || fail 'cannot write the session hermes launcher'
+  ln -s "$code/session-bin/hermes" "$AC_STUBS/hermes" || fail 'cannot link the path hermes launcher'
+  ac_hermes_launcher 'exit 0'
+  ac_run --harness hermes "$AC_REQ"
+  assert_eq 0 "$ac_rc" "agent-check exits 0 with another hermes on PATH ($ac_err)"
+  assert_eq '' "$ac_out" 'agent-check ignores hermes on PATH and calls the installed launcher'
+  assert_eq '' "$(cat "$rogue_calls" 2>/dev/null || true)" 'agent-check does not call the hermes found on PATH'
 }
