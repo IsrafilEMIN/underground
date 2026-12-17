@@ -13,6 +13,16 @@ case ${1:-} in
       exit 0
     fi
     ;;
+  --ug-check-policy)
+    if (($# == 1)); then
+      if [[ -f $base/fixtures/hermes-policy-error ]]; then
+        cat "$base/fixtures/hermes-policy-error" >&2
+        exit 1
+      fi
+      fault hermes-policy
+      exit 0
+    fi
+    ;;
   gateway)
     if [[ ${2:-} == run ]]; then
       listen=
