@@ -170,7 +170,7 @@ place() {
 hermes_config_yaml() {
   local local_path=$1 incoming_path=${2:-} out_path=${3:-} rc=0
   [[ -x /usr/bin/ruby ]] || return 8
-  /usr/bin/ruby -ryaml -e "
+  ( cd / && /usr/bin/ruby -ryaml -e "
 def read_yaml(path)
   value = YAML.safe_load(File.read(path), [], [], false)
   return {} if value.nil?
@@ -213,7 +213,7 @@ rescue StandardError
   exit 7
 end
 exit 0
-" "$local_path" "${incoming_path:-}" "${out_path:-}" >/dev/null 2>&1 || rc=$?
+" "$local_path" "${incoming_path:-}" "${out_path:-}" ) >/dev/null 2>&1 || rc=$?
   return "$rc"
 }
 
@@ -256,8 +256,9 @@ hermes_unpack() {
     4) die "refused $target: incoming config.yaml must not set dashboard.basic_auth, which is local to $dest/config.yaml, so nothing changed" ;;
     5) die "refused $target: $dest/config.yaml is not valid yaml or not a mapping, so nothing changed" ;;
     6) die "refused $target: $dest/config.yaml has a malformed dashboard.basic_auth, so nothing changed" ;;
+    7) die "refused $target: cannot write config.yaml, so nothing changed" ;;
     8) die "refused $target: /usr/bin/ruby is missing, so nothing changed" ;;
-    *) die "refused $target: cannot merge local dashboard.basic_auth into config.yaml, so nothing changed" ;;
+    *) die "refused $target: the yaml helper failed with exit $rc, so nothing changed" ;;
   esac
   [[ -f $tmp/config.yaml && ! -L $tmp/config.yaml ]] ||
     die "refused $target: cannot prepare config.yaml, so nothing changed"
