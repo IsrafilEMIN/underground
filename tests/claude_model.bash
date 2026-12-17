@@ -425,13 +425,13 @@ JSON
       /usr/bin/python3 "$CM_CODE/claude_model.py" --inert-mcp "$manifest"
   ) || fail 'the inert MCP helper exits nonzero'
   assert_eq 3 "$(jq -s length <<<"$out")" 'the inert helper answers only requests with ids'
-  assert_eq "2024-11-05" "$(jq -r '.[0].result.protocolVersion' <<<"$out")" 'the helper completes initialize'
-  assert_eq "probe" "$(jq -r '.[1].result.tools[0].name' <<<"$out")" 'the helper lists the manifest tools'
-  assert_eq "Probe it" "$(jq -r '.[1].result.tools[0].description' <<<"$out")" 'the helper lists descriptions'
-  assert_eq "string" "$(jq -r '.[1].result.tools[0].inputSchema.properties.value.type' <<<"$out")" \
+  assert_eq "2024-11-05" "$(jq -s -r '.[0].result.protocolVersion' <<<"$out")" 'the helper completes initialize'
+  assert_eq "probe" "$(jq -s -r '.[1].result.tools[0].name' <<<"$out")" 'the helper lists the manifest tools'
+  assert_eq "Probe it" "$(jq -s -r '.[1].result.tools[0].description' <<<"$out")" 'the helper lists descriptions'
+  assert_eq "string" "$(jq -s -r '.[1].result.tools[0].inputSchema.properties.value.type' <<<"$out")" \
     'the helper lists input schemas'
-  assert_eq true "$(jq -r '.[2].result.isError' <<<"$out")" 'the helper never executes a tool call'
-  assert_contains 'Denied' "$(jq -r '.[2].result.content[0].text' <<<"$out")" 'the helper denies tool calls'
+  assert_eq true "$(jq -s -r '.[2].result.isError' <<<"$out")" 'the helper never executes a tool call'
+  assert_contains 'Denied' "$(jq -s -r '.[2].result.content[0].text' <<<"$out")" 'the helper denies tool calls'
 }
 
 t_19_6() {
