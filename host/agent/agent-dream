@@ -577,10 +577,34 @@ dream_stage_file() {
   cp "$src" "$run/agent/inputs/config/$rel" || return 1
 }
 
+dream_stage_hermes_config() {
+  local src=$HOME/.hermes/config.yaml rel=.hermes/config.yaml staged
+  [[ ! -L $HOME/.hermes ]] || die "refusing a staged input that is not a regular file: $src"
+  [[ -e $src || -L $src ]] || return 0
+  [[ -f $src && ! -L $src ]] || die "refusing a staged input that is not a regular file: $src"
+  staged=$(/usr/bin/ruby -ryaml -e '
+    data = YAML.safe_load(File.read(ARGV[0]), [], [], false)
+    exit 1 unless data.is_a?(Hash)
+    model = data["model"]
+    model = model.select { |key, value| %w[default provider].include?(key) && [String, Integer, Float, TrueClass, FalseClass].any? { |klass| value.is_a?(klass) } } if model.is_a?(Hash)
+    model = nil if model.is_a?(Hash) && model.empty?
+    model = nil unless model.is_a?(String) || model.is_a?(Hash)
+    exit 3 if model.nil?
+    puts YAML.dump("model" => model).sub(/\A---\n/, "")
+  ' "$src" 2>/dev/null) || { printf '%s\n' "$rel" >>"$run/agent/inputs/skipped"; return 0; }
+  if [[ -z $staged ]] || grep -Eqi "$dream_memory_secret_re" <<<"$staged"; then
+    printf '%s\n' "$rel" >>"$run/agent/inputs/skipped"
+    return 0
+  fi
+  mkdir -p "$run/agent/inputs/config/.hermes" || return 1
+  printf '%s\n' "$staged" >"$run/agent/inputs/config/$rel" || return 1
+}
+
 dream_stage_inputs() {
   local f rel
   mkdir -p "$run/agent/inputs/config" "$run/agent/inputs/memory" || return 1
   : >"$run/agent/inputs/skipped"
+  dream_stage_hermes_config || return 1
   if [[ -d $memory_dir ]]; then
     [[ ! -L $memory_dir && ! -L $memory_dir/topics ]] || die "the memory repo or topics dir is a symlink"
     for f in "$memory_dir/README.md" "$memory_dir"/topics/*.md; do
@@ -1172,7 +1196,7 @@ dream_config_state() {
     "$HOME/.omp/agent/RULES.md" "$HOME/.omp/agent/WATCHDOG.md" \
     "$HOME/.omp/agent/config.yml" "$HOME/.omp/agent/skills" "$HOME/.pi/agent/AGENTS.md" \
     "$HOME/.pi/agent/settings.json" "$HOME/.pi/agent/models.json" "$HOME/.pi/agent/skills" \
-    "$HOME/.gemini/config" "$HOME/.config/opencode" "$HOME/.agents" \
+    "$HOME/.hermes/config.yaml" "$HOME/.gemini/config" "$HOME/.config/opencode" "$HOME/.agents" \
     "$HOME/.claude/CLAUDE.md" "$HOME/.claude/skills" "$HOME/.claude/agents" "$HOME/.claude/commands"; do
     [[ -e $p ]] || continue
     if [[ -d $p ]]; then
@@ -1290,6 +1314,7 @@ dream_target_path() {
     harnesses/pi/skills/*) printf '.pi/agent/%s\n' "${target#harnesses/pi/}" ;;
     harnesses/claude/skills/*) printf '.claude/%s\n' "${target#harnesses/claude/}" ;;
     harnesses/opencode/opencode.jsonc) printf '.config/opencode/opencode.jsonc\n' ;;
+    harnesses/hermes/config.yaml) printf '.hermes/config.yaml\n' ;;
     *) return 1 ;;
   esac
 }
@@ -1668,7 +1693,7 @@ message="$(<"$code/dream-prompt.md")
 - Window: $start to $end
 - Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
 - Memory: $memory_note
-- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code skills, opencode.jsonc) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, config.yml, skills/*/SKILL.md, pi settings/skills, Claude Code skills, opencode.jsonc, Hermes config.yaml filtered to model.default and model.provider) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
 - Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)."
 research_message="$message
 

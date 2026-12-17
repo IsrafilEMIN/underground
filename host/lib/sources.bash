@@ -47,6 +47,9 @@ ug_read_sources() {
     esac
     [[ $target != .gemini/config/plugins/underground ]] ||
       { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
+    case $target in
+      .hermes/*) ug_err "$tool" "in $file: target $target is inside .hermes, where underground places only config.yaml"; return 1 ;;
+    esac
     for (( n=0; n<${#targets[@]}; n++ )); do
       prev=${targets[n]}
       [[ $target != "$prev" ]] ||
@@ -215,7 +218,7 @@ ug_sync_fingerprint() {
 
 ug_sync_kind() {
   case $1 in
-    .omp/agent|*/.omp/agent|.pi/agent|*/.pi/agent|.config/opencode|.claude) printf 'format\n' ;;
+    .omp/agent|*/.omp/agent|.pi/agent|*/.pi/agent|.config/opencode|.claude|.hermes) printf 'format\n' ;;
     .gemini/config/plugins/*)
       if [[ ${1#.gemini/config/plugins/} == */* ]]; then
         printf 'raw\n'
@@ -303,6 +306,16 @@ ug_sync_one() {
       { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
       { [[ ! -d $tmp/src/agents ]] || cp -R "$tmp/src/agents" "$tmp/out/agents"; } &&
       { [[ ! -d $tmp/src/commands ]] || cp -R "$tmp/src/commands" "$tmp/out/commands"; } &&
+      ug_sync_pack "$tmp/out" "$tar" &&
+      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
+  elif [[ $target == .hermes ]]; then
+    mkdir -p "$tmp/src" "$tmp/out" &&
+      ug_sync_export "$path" "$rev" "$tar" &&
+      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
+      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
+      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness hermes &&
+      [[ -f $tmp/src/config.yaml && ! -L $tmp/src/config.yaml ]] &&
+      cp "$tmp/src/config.yaml" "$tmp/out/config.yaml" &&
       ug_sync_pack "$tmp/out" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
@@ -403,7 +416,7 @@ ug_target_add() {
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0 claude_source=0
+  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0 has_hermes_cfg=0 claude_source=0
   local snapshot core format agy agy_root root
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   snapshot=$(mktemp "${TMPDIR:-/tmp}/ug-sync-engine.XXXXXX") || {
@@ -443,6 +456,7 @@ ug_sync_sources() {
     [[ $target != .gemini/config/plugins/agent-config ]] || has_agy_cfg=1
     [[ $target != .config/opencode ]] || has_opencode_cfg=1
     [[ $target != .pi/agent ]] || has_pi_cfg=1
+    [[ $target != .hermes ]] || has_hermes_cfg=1
   done <<<"$pairs"
   if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
     ug_target_add .gemini/config/plugins/agent-config "$omp_cfg_path"
@@ -452,6 +466,9 @@ ug_sync_sources() {
   fi
   if [[ -n $omp_cfg_path && $has_pi_cfg -eq 0 && -f $omp_cfg_path/pi-settings.json ]]; then
     ug_target_add .pi/agent "$omp_cfg_path"
+  fi
+  if [[ -n $omp_cfg_path && $has_hermes_cfg -eq 0 && -f $omp_cfg_path/harnesses/hermes/config.yaml ]]; then
+    ug_target_add .hermes "$omp_cfg_path"
   fi
   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
     while IFS= read -r repo || [[ -n $repo ]]; do
