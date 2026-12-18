@@ -206,11 +206,12 @@ RUBY
 }
 
 t_23_7() {
-  local rel json notices digest_before digest_after
+  local rel json notices digest_before digest_after rc=0
   cc23_fixture
   cc23_driver_run '' "$cc23_compiled" "$cc23_meta" ||
     fail "the compiler library compile failed: $(cat "$cc23_driver_err")"
   for rel in .omp/agent/config.yml .omp/agent/models.yml .omp/agent/mcp.json \
+    .omp/agent/RULES.md .omp/agent/WATCHDOG.md \
     .omp/agent/keybindings.yml .omp/agent/themes/omp.yml \
     .omp/agent/extensions/no-comments.ts .omp/agent/skills/digest/SKILL.md \
     .omp/agent/skills/digest/agents/openai.yaml \
@@ -228,10 +229,22 @@ t_23_7() {
     'the compiler emits no double-prefixed or home-wrapped asset paths'
   assert_eq true "$(jq -r '.files | map(select(. == ".omp/agent/.secret" or . == ".config/opencode/service.json")) | length == 0' "$cc23_meta")" \
     'the compiler skips harness dotfiles and retired service assets'
+  assert_eq 'Reply in lowercase.' "$(cat "$cc23_compiled/.omp/agent/RULES.md")" \
+    'the compiler emits the shared root RULES.md natively for omp'
+  assert_eq $'# Watchdog\nwatch comments' "$(cat "$cc23_compiled/.omp/agent/WATCHDOG.md")" \
+    'the compiler emits the shared root WATCHDOG.md natively for omp'
+  assert_eq 'Reply in lowercase.' "$(cat "$cc23_compiled/.agents/RULES.md")" \
+    'the compiler keeps the shared .agents RULES.md copy'
+  assert_eq $'# Watchdog\nwatch comments' "$(cat "$cc23_compiled/.agents/WATCHDOG.md")" \
+    'the compiler keeps the shared .agents WATCHDOG.md copy'
+  assert_eq false "$(jq -r '.files | index(".omp/agent/AGENTS.md") != null' "$cc23_meta")" \
+    'the compiler does not duplicate AGENTS.md in the omp agent folder'
+  [[ ! -e "$cc23_compiled/.omp/agent/AGENTS.md" ]] ||
+    fail 'the compiler emitted duplicate .omp/agent/AGENTS.md'
   assert_eq true "$(jq -r '[.notices[] | type == "string"] | all' "$cc23_meta")" \
     'the compiler notices are strings'
-  assert_contains 'unsupported shared.instructions for omp' "$(jq -r '.notices[]' "$cc23_meta")" \
-    'the compiler reports omp shared instructions as unsupported'
+  assert_eq false "$(jq -r '.notices | index("unsupported shared.instructions for omp") != null' "$cc23_meta")" \
+    'the compiler accepts supported shared instruction paths for omp'
   [[ $(cat "$cc23_meta") != *omp-overlay-secret-value* && $(cat "$cc23_meta") != *claude-overlay-secret-value* ]] ||
     fail 'compile metadata holds a compiled secret value'
   if grep -R -q -E '@UG_ROOT@|@TAILSCALE_IP@|@ENGINE_MODEL@' "$cc23_compiled"; then
@@ -342,6 +355,10 @@ t_23_7() {
     fail 'cannot change the placed CLAUDE.md'
   printf 'wrong-model\n' >"$cc23_placed/.config/opencode/dream-model" ||
     fail 'cannot change the placed dream model'
+  printf 'local rules drift\n' >"$cc23_placed/.omp/agent/RULES.md" ||
+    fail 'cannot change the placed omp RULES.md'
+  printf 'local watchdog drift\n' >"$cc23_placed/.omp/agent/WATCHDOG.md" ||
+    fail 'cannot change the placed omp WATCHDOG.md'
   /usr/bin/ruby -ryaml -e '
     path = ARGV[0]
     doc = YAML.safe_load(File.read(path))
@@ -366,6 +383,10 @@ t_23_7() {
     "$notices" 'the placed diff names generated Claude imports and AGENTS.md'
   assert_contains '.config/opencode/dream-model: differs from placed (edit models.yml)' \
     "$notices" 'the placed diff names the dream model source'
+  assert_contains '.omp/agent/RULES.md: differs from placed (edit RULES.md)' \
+    "$notices" 'the placed diff attributes native omp RULES.md to the shared root file'
+  assert_contains '.omp/agent/WATCHDOG.md: differs from placed (edit WATCHDOG.md)' \
+    "$notices" 'the placed diff attributes native omp WATCHDOG.md to the shared root file'
   [[ $(cat "$cc23_meta_placed") != *claude-placed-secret-value* &&
     $(cat "$cc23_meta_placed") != *omp-overlay-secret-value* &&
     $(cat "$cc23_meta_placed") != *claude-overlay-secret-value* ]] ||
@@ -407,4 +428,26 @@ t_23_7() {
     'the compiler omits the dream model file without a dream default'
   [[ ! -e "$UG_TMPDIR/compiled-nodream/.config/opencode/dream-model" ]] ||
     fail 'the no-dream compile emitted a dream model file'
+
+  /usr/bin/ruby -ryaml -e '
+    path = ARGV[0]
+    doc = YAML.safe_load(File.read(path))
+    doc["instructions"] << "~/.agents/UNRECOGNIZED.md"
+    File.write(path, YAML.dump(doc))
+  ' "$cc23_root/shared.yml" || fail 'cannot add an unrecognized shared instruction'
+  cc23_driver_run '' "$UG_TMPDIR/compiled-unrecognized" "$UG_TMPDIR/meta-unrecognized.json" ||
+    fail "the unrecognized instruction compile failed: $(cat "$cc23_driver_err")"
+  assert_contains 'unsupported shared.instructions for omp' \
+    "$(jq -r '.notices[]' "$UG_TMPDIR/meta-unrecognized.json")" \
+    'the compiler preserves the omp unsupported notice for an unrecognized shared instruction path'
+
+  printf 'overlay rules\n' >"$cc23_root/harnesses/omp/RULES.md" ||
+    fail 'cannot write an omp overlay RULES.md'
+  rc=0
+  cc23_driver_run '' "$UG_TMPDIR/compiled-overlay-rules" "$UG_TMPDIR/meta-overlay-rules.json" || rc=$?
+  assert_eq 1 "$rc" 'the compiler refuses an omp overlay RULES.md that conflicts with root RULES.md'
+  assert_contains 'overlay ownership conflict' "$(cat "$cc23_driver_err")" \
+    'the omp rule overlay conflict reports an ownership conflict'
+  assert_contains 'RULES.md' "$(cat "$cc23_driver_err")" \
+    'the omp rule overlay conflict names the conflicting path'
 }

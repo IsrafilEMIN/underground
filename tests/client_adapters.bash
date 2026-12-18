@@ -132,6 +132,9 @@ models = FixtureModels.new
 omp = ClientAdapters.omp(omp_overlay, shared, models)
 claude = ClientAdapters.claude(claude_overlay, shared, models)
 models_notices = models.notices.dup
+unrecognized_models = FixtureModels.new
+ClientAdapters.omp({}, shared.merge('instructions' => shared['instructions'] + ['~/.agents/EXTRA.md']), unrecognized_models)
+unrecognized_omp_notices = unrecognized_models.notices.dup
 safe_env = {
   'HOME' => '/home/agent',
   'PATH' => '/usr/bin:/bin',
@@ -244,6 +247,7 @@ puts JSON.generate(
   'omp_models' => omp['models.yml'],
   'omp_mcp' => omp['mcp.json'],
   'models_notices' => models_notices,
+  'unrecognized_omp_notices' => unrecognized_omp_notices,
   'claude_settings' => claude,
   'safe_env_settings' => safe_env_settings,
   'blocked_env' => blocked_env,
@@ -335,8 +339,12 @@ RB
     'omp mcp.json maps the stdio server natively'
   assert_eq false "$(jq -r '.omp_mcp | has("mcp")' <<<"$out")" \
     'omp mcp.json does not keep the OpenCode mcp shape'
-  assert_eq true "$(jq -r '.models_notices | join(";") | contains("notice: fallback used") and contains("unsupported shared.instructions for omp") and contains("unsupported shared.instructions for claude") and contains("unsupported shared.skills for claude") and contains("unsupported shared.mcp for claude")' <<<"$out")" \
+  assert_eq true "$(jq -r '.models_notices | join(";") | contains("notice: fallback used") and contains("unsupported shared.instructions for claude") and contains("unsupported shared.skills for claude") and contains("unsupported shared.mcp for claude")' <<<"$out")" \
     'unsupported shared shapes append to models notices without clearing existing notices'
+  assert_eq false "$(jq -r '.models_notices | index("unsupported shared.instructions for omp") != null' <<<"$out")" \
+    'supported shared instruction paths add no omp unsupported notice'
+  assert_eq true "$(jq -r '.unrecognized_omp_notices | join(";") | contains("notice: fallback used") and contains("unsupported shared.instructions for omp")' <<<"$out")" \
+    'an unrecognized shared instruction path preserves the omp unsupported notice'
 
   assert_eq opus "$(jq -r '.claude_settings.model' <<<"$out")" \
     'claude settings maps main to the primary model'
@@ -455,6 +463,6 @@ RB
     'integration claude context stays owned by the native CLI'
   assert_eq null "$(jq -r '.integration.claude_resolution.max_output' <<<"$out")" \
     'integration claude max output stays owned by the native CLI'
-  assert_eq true "$(jq -r '.integration.notices | join(";") | contains("unsupported shared.instructions for omp") and contains("unsupported shared.instructions for claude") and contains("unsupported shared.skills for claude") and contains("unsupported shared.mcp for claude")' <<<"$out")" \
-    'integration appends unsupported shared notices to real model notices'
+  assert_eq true "$(jq -r '.integration.notices | join(";") | (contains("unsupported shared.instructions for omp") | not) and contains("unsupported shared.instructions for claude") and contains("unsupported shared.skills for claude") and contains("unsupported shared.mcp for claude")' <<<"$out")" \
+    'integration suppresses the omp notice for supported shared paths and keeps claude notices'
 }

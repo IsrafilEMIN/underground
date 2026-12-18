@@ -400,6 +400,7 @@ class ConfigCompiler
       next if bytes.nil?
       instructions[name] = bytes
       put(files, ".agents/#{name}", bytes)
+      put(files, ".omp/agent/#{name}", bytes) unless name == 'AGENTS.md'
     end
     walk(root, 'skills').each do |rel|
       bytes = read_file(root, "skills/#{rel}", true)
@@ -417,6 +418,9 @@ class ConfigCompiler
     end
     walk(root, 'harnesses/omp', skip_hidden: true).each do |rel|
       next if rel == 'config.yml'
+      if INSTRUCTIONS.include?(rel) && instructions.key?(rel)
+        raise Error, "overlay ownership conflict: omp overlay harnesses/omp/#{rel} conflicts with compiler-owned #{rel}"
+      end
       full = "harnesses/omp/#{rel}"
       bytes = read_file(root, full, true)
       validate_asset(full, bytes)
@@ -513,6 +517,9 @@ class ConfigCompiler
       'harnesses/omp/config.yml'
     when '.omp/agent/models.yml' then 'models.yml'
     when '.omp/agent/mcp.json' then 'shared.yml'
+    when '.omp/agent/AGENTS.md', '.omp/agent/RULES.md', '.omp/agent/WATCHDOG.md'
+      name = File.basename(rel)
+      root_file?(name) ? name : "harnesses/omp/#{name}"
     when '.config/opencode/opencode.jsonc'
       return 'shared.yml' if path =~ /\A(instructions|skills|mcp)(\.|\z)/
       return 'profiles.yml' if path =~ /\A(agents|default_agent)(\.|\z)/ && path !~ /\Aagents\.[^.]+\.model(\.|\z)/
