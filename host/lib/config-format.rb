@@ -2,6 +2,7 @@
 require 'fileutils'
 require 'json'
 require 'yaml'
+require_relative 'engine-binding'
 
 HARNESSES = %w[omp opencode claude].freeze
 ENGINE_KEY = 'STRATA_API_KEY'.freeze
@@ -10,6 +11,12 @@ ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
 def fail!(message)
   warn "config-format: #{message}"
   exit 1
+end
+
+def validate_engine_binding!(doc, harness)
+  EngineBinding.validate!(doc, harness)
+rescue StandardError => e
+  fail!(e.message)
 end
 
 FACTS_PATH = File.join(File.expand_path('../..', __dir__), 'host', 'facts').freeze
@@ -104,10 +111,49 @@ def positive_integer(value)
   value.is_a?(Integer) && value.positive? ? value : nil
 end
 
+def endpoint_key(value)
+  value.is_a?(String) ? value.sub(%r{/+\z}, '') : nil
+end
+
+def same_endpoint?(left, right)
+  left.is_a?(String) && right.is_a?(String) && endpoint_key(left) == endpoint_key(right)
+end
+
+def discovery_matches?(provider, entry)
+  return true unless entry.key?('baseUrl')
+  cached = endpoint_key(entry['baseUrl'])
+  return false if cached.nil? || cached.empty?
+  current = endpoint_key(provider['baseUrl'])
+  !current.nil? && !current.empty? && cached == current
+end
+
+def matched_discovery(providers, discovered)
+  return {} unless discovered.is_a?(Hash)
+  discovered.each_with_object({}) do |(id, entry), out|
+    provider = providers[id]
+    next unless provider.is_a?(Hash) && entry.is_a?(Hash)
+    out[id] = entry if discovery_matches?(provider, entry)
+  end
+end
+
+def safe_engine_model_id?(value)
+  value.is_a?(String) && value.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/)
+end
+
+def engine_token_provider_count(models)
+  providers = models['providers']
+  return 0 unless providers.is_a?(Hash)
+  providers.count do |_id, provider|
+    engine_provider?(provider) && provider['models'].is_a?(Array) &&
+      provider['models'].any? { |model| model.is_a?(Hash) && model['id'] == ENGINE_TOKEN }
+  end
+end
+
 def resolve_engine_models(models, discovered)
   tokens = {}
   providers = models['providers']
   return tokens unless providers.is_a?(Hash)
+  discovered = matched_discovery(providers, discovered)
   providers.each do |id, provider|
     next unless engine_provider?(provider)
     entries = provider['models']
@@ -136,6 +182,7 @@ def resolve_engine_models(models, discovered)
       resolved = template['fallback']
     end
     next unless resolved
+    fail!("engine model #{resolved.inspect} is not a safe model id") unless safe_engine_model_id?(resolved)
     template['id'] = resolved
     template.delete('fallback')
     name = template['name']
@@ -147,9 +194,12 @@ end
 
 def substitute_engine_token(text, tokens)
   tokens.each do |provider, id|
-    text = text.gsub("#{provider}/#{ENGINE_TOKEN}", "#{provider}/#{id}")
+    text = text.gsub("#{provider}/#{ENGINE_TOKEN}") { "#{provider}/#{id}" }
   end
-  tokens.size == 1 ? text.gsub(ENGINE_TOKEN, tokens.values.first) : text
+  if tokens.size == 1 && $engine_token_bare
+    text = text.gsub(/(?<!\/)#{Regexp.escape(ENGINE_TOKEN)}/) { tokens.values.first }
+  end
+  text
 end
 
 def resolve_engine_refs(value, tokens)
@@ -254,10 +304,76 @@ def opencode_models(provider, gateway, token)
   out
 end
 
+def engine_settings_conflict(template_settings, generated_settings)
+  return 'template settings is not a mapping' unless template_settings.is_a?(Hash)
+  extra = template_settings.keys - %w[baseURL apiKey]
+  return "unexpected template settings field #{extra.first}" unless extra.empty?
+  if template_settings.key?('baseURL') &&
+     !same_endpoint?(template_settings['baseURL'], generated_settings['baseURL'])
+    return 'provider endpoint differs'
+  end
+  if template_settings.key?('apiKey') && template_settings['apiKey'] != generated_settings['apiKey']
+    return 'provider auth differs'
+  end
+  nil
+end
+
+def engine_models_conflict(template_models, generated_models)
+  return 'template models is not a mapping' unless template_models.is_a?(Hash)
+  template_models.each do |id, entry|
+    return "unexpected template model #{id}" unless generated_models.key?(id)
+    return "template model #{id} is not a mapping" unless entry.is_a?(Hash)
+    extra = entry.keys - %w[name limit]
+    return "unexpected template model field #{extra.first}" unless extra.empty?
+    if entry.key?('name') && !entry['name'].is_a?(String)
+      return "template model #{id} name is not a string"
+    end
+    next unless entry.key?('limit')
+    limit = entry['limit']
+    return "template model #{id} limit is not a mapping" unless limit.is_a?(Hash)
+    extra = limit.keys - %w[context output]
+    return "unexpected template model limit field #{extra.first}" unless extra.empty?
+    generated_limit = generated_models[id]['limit']
+    limit.each do |key, value|
+      unless generated_limit.is_a?(Hash) && generated_limit.key?(key)
+        return "template model #{id} has no generated limit #{key}"
+      end
+      if value.is_a?(Hash) || value.is_a?(Array)
+        return "unexpected template model limit value #{id}.#{key}"
+      end
+    end
+  end
+  nil
+end
+
+def engine_stub_conflict(template_provider, generated_provider, model_provider)
+  return 'provider is not an engine provider' unless engine_provider?(model_provider)
+  return 'template provider is not a mapping' unless template_provider.is_a?(Hash)
+  extra = template_provider.keys - %w[name package settings models]
+  return "unexpected template provider field #{extra.first}" unless extra.empty?
+  if template_provider.key?('name') && !template_provider['name'].is_a?(String)
+    return 'template provider name is not a string'
+  end
+  if template_provider.key?('package') && template_provider['package'] != generated_provider['package']
+    return 'provider package differs'
+  end
+  if template_provider.key?('settings')
+    conflict = engine_settings_conflict(template_provider['settings'], generated_provider['settings'])
+    return conflict if conflict
+  end
+  if template_provider.key?('models')
+    conflict = engine_models_conflict(template_provider['models'], generated_provider['models'])
+    return conflict if conflict
+  end
+  nil
+end
+
 def convert_opencode(models, gateway, token, template)
   providers = models['providers']
   fail!('models.yml has no providers mapping') unless providers.is_a?(Hash)
   out = template.is_a?(Hash) ? template : {}
+  template_providers = out.key?('providers') ? out['providers'] : {}
+  fail!('opencode template providers is not a mapping') unless template_providers.is_a?(Hash)
   converted = {}
   providers.each do |id, provider|
     fail!('a provider entry is not a mapping') unless provider.is_a?(Hash)
@@ -272,7 +388,20 @@ def convert_opencode(models, gateway, token, template)
       'models' => opencode_models(provider, gateway, token)
     }
   end
-  out['providers'] = converted
+  merged = {}
+  template_providers.each do |id, native|
+    if converted.key?(id)
+      conflict = engine_stub_conflict(native, converted[id], providers[id])
+      fail!("opencode provider #{id} conflicts with the template: #{conflict}") if conflict
+      merged[id] = converted[id]
+    else
+      merged[id] = native
+    end
+  end
+  converted.each do |id, generated|
+    merged[id] = generated unless merged.key?(id)
+  end
+  out['providers'] = merged
   if out.key?('model')
     warn "config-format: the opencode template model #{out['model']} is replaced by the models.yml default"
   end
@@ -305,6 +434,7 @@ models_path = File.join(root, 'models.yml')
 config_path = File.join(root, 'config.yml')
 discovered = load_discovery(opts[:discovered])
 models = File.file?(models_path) ? load_yaml(models_path) : nil
+$engine_token_bare = models ? engine_token_provider_count(models) == 1 : false
 tokens = models ? resolve_engine_models(models, discovered) : {}
 models = resolve_engine_refs(models, tokens) if models
 
@@ -322,9 +452,14 @@ if harness == 'opencode'
         else
           expand(template, gateway, token)
         end
+  validate_engine_binding!(out, :opencode)
   File.write(File.join(root, 'opencode.jsonc'), JSON.pretty_generate(out) + "\n")
 elsif models && harness == 'omp'
-  File.write(models_path, YAML.dump(convert_omp(models, gateway, token)))
+  converted = convert_omp(models, gateway, token)
+  validate_engine_binding!(converted, :omp)
+  File.write(models_path, YAML.dump(converted))
+elsif harness == 'omp' && File.file?(models_path)
+  validate_engine_binding!(load_yaml(models_path), :omp)
 end
 
 if harness == 'claude'
