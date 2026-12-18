@@ -1,7 +1,7 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1529,3 +1529,3 @@
- if command -v opencode >/dev/null 2>&1; then
--  (cd "$run/agent" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$research_message") \
-+  (cd "$run/agent" && opencode run --standalone --archived --agent build --format json --model "$dream_model" --title "Dream review $report_date" "$research_message") \
-     </dev/null >"$run/opencode.jsonl" 2>"$run/opencode.err" || review_rc=$?
+@@ -1437,3 +1437,3 @@
+   die "cannot prepare the omp review session; the window stays at $start"
+-dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
++dream_omp --tools read,grep,glob,write "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
+   die "omp exited $? in the research turn; read $run/omp-research.err; the window stays at $start"
