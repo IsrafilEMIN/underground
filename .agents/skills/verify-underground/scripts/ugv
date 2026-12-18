@@ -173,6 +173,7 @@ cmd_up() {
 
   # 5. agent home that meets host/requirements (verification scaffolding)
   mkdir -p "$home/.omp/agent"
+  printf 'modelRoles:\n  dream: anthropic/claude-opus-5-5:medium\n' >"$home/.omp/agent/config.yml"
   chmod 700 "$home"
   memory_rel=$(sed -n 's/^memory \([^:]*\):.*/\1/p' "$base/src/host/requirements" | head -n 1)
   if [[ -n $memory_rel ]]; then
@@ -241,6 +242,7 @@ cmd_doctor() {
     [[ -d $base/agent-home/$memory_rel/.git ]] || problems+=("agent-home/$memory_rel is not a git repo")
   fi
   [[ -f $base/agent-home/.zshenv ]] || problems+=("agent-home/.zshenv is missing")
+  [[ -f $base/agent-home/.omp/agent/config.yml ]] || problems+=("agent-home/.omp/agent/config.yml is missing")
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/pf.conf ]] || problems+=("code/pf.conf is missing")
   [[ -x $base/root/code/pf-load ]] || problems+=("code/pf-load is missing")

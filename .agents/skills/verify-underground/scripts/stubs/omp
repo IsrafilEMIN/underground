@@ -1,7 +1,8 @@
 # omp: answers `config list --json` from $base/fixtures/omp-config.json and `config get` with
 # "(not set)" (fault: omp-config), and `plugin list --json` from $base/fixtures/omp-plugins.json
 # (fault: omp-plugins). A session or `-p` call records its environment, prints the notices the
-# ug-notices.ts extension would show, and for `-p` prints $base/fixtures/omp-answer.md (fault: omp).
+# ug-notices.ts extension would show, and every `-p` call prints $base/fixtures/omp-answer.md
+# (fault: omp; other flags are ignored).
 if [[ ${1:-} == --extension ]]; then
   shift 2
 fi
