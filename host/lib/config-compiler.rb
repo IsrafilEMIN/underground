@@ -35,6 +35,7 @@ class ConfigCompiler
   CLAUDE_DIRS = %w[skills agents commands].freeze
   OPENCODE_DIRS = %w[skills agents commands plugins].freeze
   MANAGED = %w[.omp/agent .config/opencode .claude .agents].freeze
+  MODEL_LIMIT_TARGETS = %w[.omp/agent/models.yml .config/opencode/opencode.jsonc].freeze
 
   attr_accessor :placed
 
@@ -78,7 +79,7 @@ class ConfigCompiler
     files.keys.sort.each { |key| ordered[key] = files[key] }
     notices = []
     Array(defaults.notices).each { |notice| notices << notice.to_s unless notices.include?(notice.to_s) }
-    diff_against_placed(ordered, @placed.nil? ? @placed_arg : @placed).each do |notice|
+    diff_against_placed(ordered, @placed.nil? ? @placed_arg : @placed, notices).each do |notice|
       notices << notice unless notices.include?(notice)
     end
     Result.new(ordered, notices)
@@ -400,6 +401,7 @@ class ConfigCompiler
       next if bytes.nil?
       instructions[name] = bytes
       put(files, ".agents/#{name}", bytes)
+      put(files, ".omp/agent/#{name}", bytes) unless name == 'AGENTS.md'
     end
     walk(root, 'skills').each do |rel|
       bytes = read_file(root, "skills/#{rel}", true)
@@ -417,6 +419,9 @@ class ConfigCompiler
     end
     walk(root, 'harnesses/omp', skip_hidden: true).each do |rel|
       next if rel == 'config.yml'
+      if INSTRUCTIONS.include?(rel) && instructions.key?(rel)
+        raise Error, "overlay ownership conflict: omp overlay harnesses/omp/#{rel} conflicts with compiler-owned #{rel}"
+      end
       full = "harnesses/omp/#{rel}"
       bytes = read_file(root, full, true)
       validate_asset(full, bytes)
@@ -455,10 +460,11 @@ class ConfigCompiler
     files
   end
 
-  def diff_against_placed(files, placed)
+  def diff_against_placed(files, placed, source_notices = [])
     return [] if placed.nil?
     base = validate_dir(placed.to_s, 'placed')
     notices = []
+    limit_entries = model_limit_entries(source_notices)
     files.keys.sort.each do |rel|
       desired_bytes = files[rel]
       placed_bytes = read_file(base, rel, false)
@@ -475,9 +481,68 @@ class ConfigCompiler
       placed_text = placed_bytes.dup.force_encoding(Encoding::UTF_8)
       desired = kind == :yaml ? parse_yaml(desired_text, rel) : parse_json(desired_text, rel)
       actual = kind == :yaml ? parse_yaml(placed_text, rel) : parse_json(placed_text, rel)
+      if MODEL_LIMIT_TARGETS.include?(rel) && !limit_entries.empty?
+        notices.concat(model_limit_diff_notices(rel, desired, actual, limit_entries))
+      end
       diff_values(desired, actual, rel, [], notices)
     end
     notices
+  end
+
+  def model_limit_entries(notices)
+    Array(notices).each_with_object([]) do |notice, entries|
+      match = notice.to_s.match(/\Amodel limit (strata\/\S+) (contextWindow|maxTokens)=([0-9]+|unset) \((models\.yml|engine)\)\z/)
+      next unless match
+      value = match[3] == 'unset' ? nil : match[3].to_i
+      entry = [match[1], match[2], value, match[4]]
+      entries << entry unless entries.include?(entry)
+    end
+  end
+
+  def model_limit_diff_notices(rel, desired, actual, entries)
+    return [] unless desired.is_a?(Hash) && actual.is_a?(Hash)
+    desired_limits = rel == '.omp/agent/models.yml' ? omp_model_limits(desired) : opencode_model_limits(desired)
+    actual_limits = rel == '.omp/agent/models.yml' ? omp_model_limits(actual) : opencode_model_limits(actual)
+    entries.each_with_object([]) do |(model, field, value, source), lines|
+      next unless desired_limits.key?(model)
+      old_value = actual_limits.fetch(model, {})[field]
+      next if old_value == value
+      old_text = old_value.nil? ? 'unset' : old_value.to_s
+      new_text = value.nil? ? 'unset' : value.to_s
+      line = "model limit #{rel} #{model} #{field}=#{old_text} -> #{new_text} (#{source})"
+      lines << line unless lines.include?(line)
+    end
+  end
+
+  def omp_model_limits(doc)
+    models = doc.dig('providers', 'strata', 'models')
+    return {} unless models.is_a?(Array)
+    models.each_with_object({}) do |entry, out|
+      next unless entry.is_a?(Hash)
+      id = entry['id']
+      next unless id.is_a?(String) && !id.empty?
+      out["strata/#{id}"] = {
+        'contextWindow' => positive_limit(entry['contextWindow']),
+        'maxTokens' => positive_limit(entry['maxTokens'])
+      }
+    end
+  end
+
+  def opencode_model_limits(doc)
+    models = doc.dig('providers', 'strata', 'models')
+    return {} unless models.is_a?(Hash)
+    models.each_with_object({}) do |(id, entry), out|
+      next unless id.is_a?(String) && !id.empty? && entry.is_a?(Hash)
+      limit = entry['limit'].is_a?(Hash) ? entry['limit'] : {}
+      out["strata/#{id}"] = {
+        'contextWindow' => positive_limit(limit['context']),
+        'maxTokens' => positive_limit(limit['output'])
+      }
+    end
+  end
+
+  def positive_limit(value)
+    value if value.is_a?(Integer) && value > 0
   end
 
   def diff_values(desired, actual, rel, path, notices)
@@ -513,6 +578,9 @@ class ConfigCompiler
       'harnesses/omp/config.yml'
     when '.omp/agent/models.yml' then 'models.yml'
     when '.omp/agent/mcp.json' then 'shared.yml'
+    when '.omp/agent/AGENTS.md', '.omp/agent/RULES.md', '.omp/agent/WATCHDOG.md'
+      name = File.basename(rel)
+      root_file?(name) ? name : "harnesses/omp/#{name}"
     when '.config/opencode/opencode.jsonc'
       return 'shared.yml' if path =~ /\A(instructions|skills|mcp)(\.|\z)/
       return 'profiles.yml' if path =~ /\A(agents|default_agent)(\.|\z)/ && path !~ /\Aagents\.[^.]+\.model(\.|\z)/

@@ -203,8 +203,10 @@ module OpenCodeAdapter
     key = api_key_reference(raw['apiKey'])
     settings['apiKey'] = key unless key.nil?
     entry = { 'name' => id }
-    context = local['context']
-    entry['limit'] = { 'context' => context } if positive_integer?(context)
+    limit = {}
+    limit['context'] = local['context'] if positive_integer?(local['context'])
+    limit['output'] = local['max_output'] if positive_integer?(local['max_output'])
+    entry['limit'] = limit unless limit.empty?
     {
       'strata' => {
         'name' => 'strata',

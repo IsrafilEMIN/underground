@@ -1,8 +1,8 @@
 diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
-index eeec936..348de26 100644
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -118,7 +118,7 @@ def resolve_engine_models(models, discovered)
+@@ -116,8 +116,8 @@
+     next unless template
      entry = discovered[id]
      resolved = nil
      if entry
@@ -10,4 +10,4 @@ index eeec936..348de26 100644
 +      resolved = 'wrong-model' if entry['model'].is_a?(String) && !entry['model'].empty?
      end
      if resolved
-       context = positive_integer(entry['context'])
+       if template['context'].nil? && template['contextWindow'].nil?

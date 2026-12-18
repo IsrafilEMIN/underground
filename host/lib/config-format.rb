@@ -6,7 +6,6 @@ require 'yaml'
 HARNESSES = %w[omp opencode claude].freeze
 ENGINE_KEY = 'STRATA_API_KEY'.freeze
 ENGINE_TOKEN = '@ENGINE_MODEL@'.freeze
-DEFAULT_MAX_TOKENS = 32_768
 
 def fail!(message)
   warn "config-format: #{message}"
@@ -121,16 +120,20 @@ def resolve_engine_models(models, discovered)
       resolved = entry['model'] if entry['model'].is_a?(String) && !entry['model'].empty?
     end
     if resolved
-      context = positive_integer(entry['context'])
-      template['context'] = context if context
-      input = discovery_input(entry)
-      template['input'] = input if input
-      wanted = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS
-      cap = positive_integer(entry['maxOutput'])
-      template['maxTokens'] = cap ? [wanted, cap].min : wanted
+      if template['context'].nil? && template['contextWindow'].nil?
+        context = positive_integer(entry['context'])
+        template['context'] = context if context
+      end
+      if template['input'].nil?
+        input = discovery_input(entry)
+        template['input'] = input if input
+      end
+      if template['maxTokens'].nil?
+        max_output = positive_integer(entry['maxOutput'])
+        template['maxTokens'] = max_output if max_output
+      end
     elsif template['fallback'].is_a?(String) && !template['fallback'].empty?
       resolved = template['fallback']
-      template['maxTokens'] = positive_integer(template['maxTokens']) || DEFAULT_MAX_TOKENS
     end
     next unless resolved
     template['id'] = resolved
@@ -236,8 +239,16 @@ def opencode_models(provider, gateway, token)
     id = model['id']
     fail!('a model entry has no id') unless id.is_a?(String) && !id.empty?
     entry = { 'name' => (model['name'] || id).to_s }
-    context = expand(model['context'], gateway, token) if model.key?('context')
-    entry['limit'] = { 'context' => context } unless context.nil?
+    context = if model.key?('context') && !model['context'].nil?
+                expand(model['context'], gateway, token)
+              elsif model.key?('contextWindow') && !model['contextWindow'].nil?
+                expand(model['contextWindow'], gateway, token)
+              end
+    max_tokens = expand(model['maxTokens'], gateway, token) if model.key?('maxTokens')
+    limit = {}
+    limit['context'] = context unless context.nil?
+    limit['output'] = max_tokens unless max_tokens.nil?
+    entry['limit'] = limit unless limit.empty?
     out[id] = entry
   end
   out

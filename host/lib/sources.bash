@@ -141,7 +141,7 @@ ug_engine_discover() {
       | {model: .id,
          context: (.limit.context // .max_model_len // .context_length // .meta.n_ctx // null),
          maxOutput: (.limit.output // .max_output_tokens // null),
-         input: (.architecture.input_modalities // .input_modalities // ["text"])}
+         input: (.architecture.input_modalities // .input_modalities // null)}
     ' "$tmp" 2>/dev/null) || entry=
     rm -f "$tmp"
     if [[ -z $entry || $entry == null ]]; then
@@ -152,7 +152,7 @@ ug_engine_discover() {
     model=$(jq -r '.model // empty' <<<"$entry")
     context=$(jq -r '.context // empty' <<<"$entry")
     max_output=$(jq -r '.maxOutput // empty' <<<"$entry")
-    input=$(jq -c '.input // ["text"]' <<<"$entry")
+    input=$(jq -c '.input // null' <<<"$entry")
     if [[ -z $model ]]; then
       ug_err "$tool" "engine discovery: $base/models has no model id; keeping the cached engine models"
       failed=1
@@ -168,7 +168,8 @@ ug_engine_discover() {
     rm -f "$props_tmp"
     cache_json=$(jq -c --arg id "$id" --arg base "$base" --arg model "$model" \
       --argjson context "${context:-null}" --argjson maxOutput "${max_output:-null}" --argjson input "$input" \
-      '.providers[$id] = {baseUrl: $base, model: $model, context: $context, maxOutput: $maxOutput, input: $input}' \
+      '.providers[$id] = ({baseUrl: $base, model: $model, context: $context, maxOutput: $maxOutput}
+        + (if $input == null then {} else {input: $input} end))' \
       <<<"$cache_json") || { failed=1; break; }
   done < <(jq -c '.[]' <<<"$providers")
   (( failed || ! found )) && return 0

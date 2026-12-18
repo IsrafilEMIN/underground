@@ -21,6 +21,7 @@ module ClientAdapters
   CLAUDE_ENV_BLOCKED_PARTS = %w[AUTH TOKEN SECRET PASSWORD PASSWD PASS CREDENTIAL CREDENTIALS KEY URL].freeze
   PRIMARY_SLOTS = %w[main agent default].freeze
   OMP_PROVIDERS = %w[strata claude-agent anthropic openai openai-codex opencode-go].freeze
+  OMP_SHARED_INSTRUCTIONS = %w[~/.agents/AGENTS.md ~/.agents/RULES.md ~/.agents/WATCHDOG.md].freeze
 
   def self.stringify(value)
     case value
@@ -361,7 +362,10 @@ module ClientAdapters
       raise Error, 'omp overlay skills must be a hash' unless existing_skills.is_a?(Hash)
       config['skills'] = stringify(existing_skills).merge('customDirectories' => skills.dup)
     end
-    append_notice(models, 'omp', 'shared.instructions') if shared['instructions'].is_a?(Array) && !shared['instructions'].empty?
+    instructions = shared['instructions']
+    if instructions.is_a?(Array) && instructions.any? { |path| !OMP_SHARED_INSTRUCTIONS.include?(path) }
+      append_notice(models, 'omp', 'shared.instructions')
+    end
     shared.each_key do |key|
       append_notice(models, 'omp', "shared.#{key}") unless %w[instructions skills mcp].include?(key)
     end

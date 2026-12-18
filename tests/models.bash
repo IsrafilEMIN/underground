@@ -99,6 +99,8 @@ JSON
     'the opencode model keeps its name'
   assert_eq 262144 "$(jq -r '.providers.strata.models["qwen3.8-flash-next-iq3_s"].limit.context' "$out")" \
     'the opencode model maps context to limit.context'
+  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen3.8-flash-next-iq3_s"].limit.output' "$out")" \
+    'the opencode model maps maxTokens to limit.output'
   assert_eq strata/qwen3.8-flash-next-iq3_s "$(jq -r '.model' "$out")" \
     'the opencode config uses the canonical default'
 }
@@ -127,6 +129,19 @@ providers:
           qwenTemplateReasoningEffort: true
 default: strata/@ENGINE_MODEL@:xhigh
 YAML
+}
+
+mo_explicit_token_fixture() {
+  mo_token_fixture
+  /usr/bin/ruby -ryaml -e '
+    path = ARGV[0]
+    doc = YAML.safe_load(File.read(path))
+    model = doc["providers"]["strata"]["models"][0]
+    model.delete("context")
+    model["contextWindow"] = 131072
+    model["input"] = %w[text image]
+    File.write(path, YAML.dump(doc))
+  ' "$MO_ROOT/models.yml"
 }
 
 mo_roles() {
@@ -183,7 +198,7 @@ t_13_4() {
   assert_eq text "$(jq -r '.providers.strata.models[0].input[0]' <<<"$out")" \
     'the omp model input comes from discovery'
   assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
-    'the omp model keeps the template maxTokens under the server cap'
+    'the omp model keeps the explicit template maxTokens over discovery'
   assert_eq effort "$(jq -r '.providers.strata.models[0].thinking.mode' <<<"$out")" \
     'the omp model keeps thinking hints'
   assert_eq qwen-chat-template "$(jq -r '.providers.strata.models[0].compat.thinkingFormat' <<<"$out")" \
@@ -192,8 +207,8 @@ t_13_4() {
     'the omp model drops the fallback hint'
   assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" \
     'the omp model drops canonical context'
-  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
-    'the omp model context comes from discovery'
+  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'the explicit template context wins over discovery'
   out=$(mo_yaml_json "$MO_ROOT/config.yml")
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' "$(jq -r '.modelRoles.default' <<<"$out")" \
     'the omp default role resolves and keeps its level'
@@ -211,8 +226,10 @@ t_13_4() {
   assert_eq 0 "$mo_rc" "the token opencode renderer exits 0 ($mo_err)"
   assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models | keys[0]' "$MO_ROOT/opencode.jsonc")" \
     'the opencode provider model key resolves'
-  assert_eq 1048576 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$MO_ROOT/opencode.jsonc")" \
-    'the opencode model context comes from discovery'
+  assert_eq 262144 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$MO_ROOT/opencode.jsonc")" \
+    'the explicit opencode model context wins over discovery'
+  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' "$MO_ROOT/opencode.jsonc")" \
+    'the explicit opencode model maxTokens maps to limit.output'
   assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.model' "$MO_ROOT/opencode.jsonc")" \
     'the opencode default resolves and keeps its level'
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl#xhigh' "$(jq -r '.small_model' "$MO_ROOT/opencode.jsonc")" \
@@ -221,6 +238,15 @@ t_13_4() {
     'the opencode agent model resolves and keeps its level'
   assert_eq no "$(grep -q '@ENGINE_MODEL@' "$MO_ROOT/opencode.jsonc" && echo yes || echo no)" \
     'the opencode config has no unresolved token'
+
+  mo_token_fixture
+  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  mo_discovery
+  mo_render omp
+  assert_eq 0 "$mo_rc" "the discovered-context omp renderer exits 0 ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'missing template context takes discovered context'
 }
 
 t_13_5() {
@@ -235,6 +261,10 @@ t_13_5() {
     'the fallback fills the derived name'
   assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
     'the fallback keeps the template context'
+  assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'the fallback keeps the template maxTokens'
+  assert_eq null "$(jq -r '.providers.strata.models[0].input' <<<"$out")" \
+    'the fallback invents no input'
 
   mo_token_fixture
   MO_DISCOVERED=$UG_TMPDIR/broken.json
@@ -261,19 +291,100 @@ t_13_5() {
   sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
   mo_discovery 8192
   mo_render omp
-  assert_eq 0 "$mo_rc" "the capped omp renderer exits 0 ($mo_err)"
+  assert_eq 0 "$mo_rc" "the missing-maxTokens omp renderer exits 0 ($mo_err)"
   out=$(mo_yaml_json "$MO_ROOT/models.yml")
   assert_eq 8192 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
-    'maxTokens without a template value is capped by the server output limit'
+    'maxTokens without a template value takes the discovered output limit'
 
   mo_token_fixture
   sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
   mo_discovery 1048568
   mo_render omp
-  assert_eq 0 "$mo_rc" "the defaulted omp renderer exits 0 ($mo_err)"
+  assert_eq 0 "$mo_rc" "the discovered-limit omp renderer exits 0 ($mo_err)"
   out=$(mo_yaml_json "$MO_ROOT/models.yml")
-  assert_eq 32768 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
-    'maxTokens without a template value falls back to the safe default'
+  assert_eq 1048568 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'maxTokens without a template value takes the full discovered output limit'
+
+  mo_token_fixture
+  mo_discovery 8192
+  mo_render omp
+  assert_eq 0 "$mo_rc" "the explicit-limit omp renderer exits 0 ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'explicit template maxTokens is not clamped by the discovered output limit'
+
+  mo_explicit_token_fixture
+  mo_discovery
+  mo_render omp
+  assert_eq 0 "$mo_rc" "the explicit-window omp renderer exits 0 ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq 131072 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'explicit template contextWindow wins over discovery'
+  assert_eq text,image "$(jq -r '.providers.strata.models[0].input | join(",")' <<<"$out")" \
+    'explicit template input wins over discovery'
+
+  mo_explicit_token_fixture
+  mo_opencode_token
+  mo_discovery
+  mo_render opencode
+  assert_eq 0 "$mo_rc" "the explicit-window opencode renderer exits 0 ($mo_err)"
+  assert_eq 131072 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode model maps explicit contextWindow to limit.context'
+  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode model maps explicit maxTokens to limit.output'
+
+  mo_token_fixture
+  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  mo_render omp
+  assert_eq 0 "$mo_rc" "the fallback without maxTokens exits 0 ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq null "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'the fallback invents no maxTokens default'
+
+  mo_token_fixture
+  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  MO_DISCOVERED=$UG_TMPDIR/missing.json
+  cat >"$MO_DISCOVERED" <<'JSON'
+{"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl"}}}
+JSON
+  mo_render omp
+  assert_eq 0 "$mo_rc" "missing discovery limits still render ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.models[0].id' <<<"$out")" \
+    'the model id still comes from discovery without limits'
+  assert_eq null "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'missing context invents no context'
+  assert_eq null "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'missing maxTokens invents no default'
+  assert_eq null "$(jq -r '.providers.strata.models[0].input' <<<"$out")" \
+    'missing input invents no input'
+
+  mo_token_fixture
+  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  mo_discovery
+  mo_render omp
+  assert_eq 0 "$mo_rc" "missing template fields take discovery values ($mo_err)"
+  out=$(mo_yaml_json "$MO_ROOT/models.yml")
+  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
+    'missing template context takes discovered context'
+  assert_eq 1048568 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$out")" \
+    'missing template maxTokens takes discovered output'
+  assert_eq text "$(jq -r '.providers.strata.models[0].input[0]' <<<"$out")" \
+    'missing template input takes discovered input'
+
+  mo_token_fixture
+  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  mo_opencode_token
+  mo_discovery
+  mo_render opencode
+  assert_eq 0 "$mo_rc" "missing template fields render opencode limits from discovery ($mo_err)"
+  assert_eq 1048576 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode model takes discovered context'
+  assert_eq 1048568 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' "$MO_ROOT/opencode.jsonc")" \
+    'the opencode model takes discovered maxTokens as limit.output'
 }
 
 t_13_6() {

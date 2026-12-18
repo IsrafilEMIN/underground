@@ -19,7 +19,7 @@ class ModelDefaults
     'claude' => %w[claude-agent].freeze
   }.freeze
   TOP_KEYS = %w[schema catalog providers defaults exceptions].freeze
-  CATALOG_KEYS = %w[efforts context manual].freeze
+  CATALOG_KEYS = %w[efforts context contextWindow input maxTokens manual].freeze
   PROVIDER_KEYS = %w[baseUrl apiKey api compat].freeze
   ROUTE_KEYS = %w[model effort fallback].freeze
   EXCEPTION_KEYS = %w[model effort fallback reason].freeze
@@ -125,14 +125,22 @@ class ModelDefaults
     unless catalog['efforts'].include?(effort)
       raise ArgumentError, "effort #{effort.inspect} is not supported by #{model}"
     end
-    case provider
-    when 'strata'
-      meta = strata_metadata
-      resolved_hash("strata/#{meta[:model]}", effort, meta[:context], meta[:max_output], meta[:input])
-    when 'claude-agent'
-      resolved_hash(model, effort, nil, nil, %w[text image])
+    if provider == 'strata'
+      meta = strata_metadata(catalog)
+      resolved_model = "strata/#{meta[:model]}"
+      add_limit_notice(resolved_model, 'contextWindow', meta[:context], meta[:context_source])
+      if meta[:max_output].nil?
+        add_limit_notice(resolved_model, 'maxTokens', 'unset', 'engine')
+      else
+        add_limit_notice(resolved_model, 'maxTokens', meta[:max_output], meta[:max_output_source])
+      end
+      resolved_hash(resolved_model, effort, meta[:context], meta[:max_output], meta[:input])
     else
-      resolved_hash(model, effort, catalog['context'], nil, nil)
+      context, context_source = catalog_context(catalog)
+      max_output = catalog['maxTokens'] if catalog.key?('maxTokens')
+      add_limit_notice(model, 'contextWindow', context, context_source) unless context.nil?
+      add_limit_notice(model, 'maxTokens', max_output, 'models.yml') unless max_output.nil?
+      resolved_hash(model, effort, context, max_output, catalog_input(catalog))
     end
   end
 
@@ -141,35 +149,74 @@ class ModelDefaults
     HARNESS_PROVIDERS.fetch(harness).include?(provider)
   end
 
-  def strata_metadata
-    providers = @engine['providers']
-    raise ArgumentError, 'engine discovery has no providers mapping' unless providers.is_a?(Hash)
-    entry = providers['strata']
-    raise ArgumentError, 'engine discovery has no strata metadata' unless entry.is_a?(Hash)
+  def strata_metadata(catalog)
+    entry = strata_engine_entry
     model = entry['model']
     unless model_segment?(model)
       raise ArgumentError, "engine model #{model.inspect} is not a plain model id"
     end
-    context = entry['context']
-    unless context.is_a?(Integer) && context.positive?
-      raise ArgumentError, 'engine context must be a positive integer'
+    context, context_source = catalog_context(catalog)
+    if context.nil?
+      context = entry['context']
+      unless context.is_a?(Integer) && context.positive?
+        raise ArgumentError, 'engine context must be a positive integer'
+      end
+      context_source = 'engine'
     end
-    max_output = entry['maxOutput']
-    unless max_output.nil? || (max_output.is_a?(Integer) && max_output.positive?)
-      raise ArgumentError, 'engine maxOutput must be a positive integer'
+    if catalog.key?('maxTokens')
+      max_output = catalog['maxTokens']
+      max_output_source = 'models.yml'
+    else
+      max_output = entry['maxOutput']
+      unless max_output.nil? || (max_output.is_a?(Integer) && max_output.positive?)
+        raise ArgumentError, 'engine maxOutput must be a positive integer'
+      end
+      max_output_source = 'engine'
     end
-    input = strata_input(entry)
-    { model: model, context: context, max_output: max_output, input: input }
+    input = catalog.key?('input') ? catalog['input'].dup : engine_input(entry)
+    {
+      model: model,
+      context: context,
+      context_source: context_source,
+      max_output: max_output,
+      max_output_source: max_output_source,
+      input: input
+    }
   end
 
-  def strata_input(entry)
+  def strata_engine_entry
+    providers = @engine['providers']
+    raise ArgumentError, 'engine discovery has no providers mapping' unless providers.is_a?(Hash)
+    entry = providers['strata']
+    raise ArgumentError, 'engine discovery has no strata metadata' unless entry.is_a?(Hash)
+    entry
+  end
+
+  def catalog_context(catalog)
+    return [catalog['contextWindow'], 'models.yml'] if catalog.key?('contextWindow')
+    return [catalog['context'], 'models.yml'] if catalog.key?('context')
+    [nil, nil]
+  end
+
+  def catalog_input(catalog)
+    catalog.key?('input') ? catalog['input'].dup : nil
+  end
+
+  def engine_input(entry)
     return nil unless entry.key?('input') && !entry['input'].nil?
-    input = entry['input']
+    validate_input!(entry['input'], 'engine input')
+  end
+
+  def validate_input!(input, what)
     unless input.is_a?(Array) && !input.empty? && input.uniq.size == input.size &&
            input.all? { |kind| kind.is_a?(String) && INPUTS.include?(kind) }
-      raise ArgumentError, 'engine input must be a non-empty array of text or image'
+      raise ArgumentError, "#{what} must be a non-empty array of text or image"
     end
     input.dup
+  end
+
+  def add_limit_notice(model, limit, value, source)
+    add_notice("model limit #{model} #{limit}=#{value} (#{source})")
   end
 
   def resolved_hash(model, effort, context, max_output, input)
@@ -205,7 +252,7 @@ class ModelDefaults
     raise ArgumentError, 'catalog must be a mapping' unless catalog.is_a?(Hash)
     catalog.each do |model, entry|
       provider = parse_model!(model)
-      validate_exact_keys(entry, %w[efforts], %w[context manual], "catalog #{model}")
+      validate_exact_keys(entry, %w[efforts], %w[context contextWindow input maxTokens manual], "catalog #{model}")
       efforts = entry['efforts']
       unless efforts.is_a?(Array) && !efforts.empty? &&
              efforts.all? { |effort| effort.is_a?(String) && EFFORTS.include?(effort) } &&
@@ -217,6 +264,9 @@ class ModelDefaults
       elsif entry.key?('manual')
         raise ArgumentError, "catalog #{model} cannot set manual"
       end
+      if entry.key?('context') && entry.key?('contextWindow')
+        raise ArgumentError, "catalog #{model} cannot set both context and contextWindow"
+      end
       if entry.key?('context')
         unless MANUAL_PROVIDERS.include?(provider)
           raise ArgumentError, "catalog #{model} cannot set context"
@@ -225,6 +275,21 @@ class ModelDefaults
         unless context.is_a?(Integer) && context.positive?
           raise ArgumentError, "catalog #{model} context must be a positive integer"
         end
+      end
+      if entry.key?('contextWindow')
+        context_window = entry['contextWindow']
+        unless context_window.is_a?(Integer) && context_window.positive?
+          raise ArgumentError, "catalog #{model} contextWindow must be a positive integer"
+        end
+      end
+      if entry.key?('maxTokens')
+        max_tokens = entry['maxTokens']
+        unless max_tokens.is_a?(Integer) && max_tokens.positive?
+          raise ArgumentError, "catalog #{model} maxTokens must be a positive integer"
+        end
+      end
+      if entry.key?('input')
+        validate_input!(entry['input'], "catalog #{model} input")
       end
     end
   end

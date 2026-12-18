@@ -2,6 +2,7 @@
 require 'base64'
 require 'digest'
 require 'json'
+require 'yaml'
 
 class StateError < StandardError; end
 class DuplicateKey < StateError; end
@@ -19,6 +20,10 @@ end
 
 MANIFEST = '.ug-config-state.json'.freeze
 TARGET_RE = %r{\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z}.freeze
+MODEL_LIMIT_TARGETS = {
+  '.omp/agent/models.yml' => :yaml,
+  '.config/opencode/opencode.jsonc' => :json
+}.freeze
 
 def fail!(message)
   raise StateError, message
@@ -59,6 +64,73 @@ end
 
 def valid_notice?(value)
   value.is_a?(String) && !value.match?(/[\x00-\x1f\x7f]/)
+end
+
+def positive_integer(value)
+  value if value.is_a?(Integer) && value.positive?
+end
+
+def parse_limits_doc(bytes, kind)
+  return nil unless bytes.is_a?(String)
+  text = bytes.dup.force_encoding(Encoding::UTF_8)
+  return nil unless text.valid_encoding?
+  value = kind == :yaml ? YAML.safe_load(text, [], [], false) : JSON.parse(text, object_class: StrictHash, create_additions: false)
+  value.is_a?(Hash) ? value : nil
+rescue Psych::Exception, JSON::ParserError, DuplicateKey, EncodingError, ArgumentError
+  nil
+end
+
+def strata_model_limits(doc, kind)
+  return {} unless doc.is_a?(Hash) && doc['providers'].is_a?(Hash)
+  strata = doc['providers']['strata']
+  models = strata.is_a?(Hash) ? strata['models'] : nil
+  limits = {}
+  if kind == :yaml && models.is_a?(Array)
+    models.each do |entry|
+      next unless entry.is_a?(Hash) && entry['id'].is_a?(String) && !entry['id'].empty?
+      limits["strata/#{entry['id']}"] = [positive_integer(entry['contextWindow']), positive_integer(entry['maxTokens'])]
+    end
+  elsif kind == :json && models.is_a?(Hash)
+    models.each do |id, entry|
+      next unless id.is_a?(String) && !id.empty?
+      limit = entry.is_a?(Hash) && entry['limit'].is_a?(Hash) ? entry['limit'] : {}
+      limits["strata/#{id}"] = [positive_integer(limit['context']), positive_integer(limit['output'])]
+    end
+  end
+  limits
+end
+
+def model_limit_notices(notices)
+  Array(notices).map do |notice|
+    next unless notice.is_a?(String)
+    match = notice.match(/\Amodel limit (strata\/\S+) (contextWindow|maxTokens)=([1-9][0-9]*|unset) \((models\.yml|engine)\)\z/)
+    next unless match
+    [match[1], match[2], match[3] == 'unset' ? nil : match[3].to_i, match[4]]
+  end.compact
+end
+
+def model_limit_lines(desired, actuals, notices)
+  entries = model_limit_notices(notices)
+  return [] if entries.empty?
+  lines = []
+  MODEL_LIMIT_TARGETS.each do |rel, kind|
+    file = desired[rel]
+    actual = actuals[rel]
+    next unless file.is_a?(Hash) && actual.is_a?(Hash) && actual[:exists] && actual[:bytes].is_a?(String)
+    desired_doc = parse_limits_doc(file[:bytes], kind)
+    actual_doc = parse_limits_doc(actual[:bytes], kind)
+    next if desired_doc.nil? || actual_doc.nil?
+    desired_limits = strata_model_limits(desired_doc, kind)
+    actual_limits = strata_model_limits(actual_doc, kind)
+    entries.each do |model, field, value, source|
+      next unless desired_limits.key?(model)
+      old = actual_limits.fetch(model, [nil, nil])[field == 'contextWindow' ? 0 : 1]
+      next if old == value
+      line = "model limit #{rel} #{model} #{field}=#{old || 'unset'} -> #{value || 'unset'} (#{source})"
+      lines << line unless lines.include?(line)
+    end
+  end
+  lines
 end
 
 def manifest_path(home)
@@ -135,12 +207,14 @@ def probe(home, rel)
   fail!("refused #{rel}: #{path} is a folder") if st.directory?
   fail!("refused #{rel}: #{path} is not a regular file") unless st.file?
   bytes = File.binread(path)
-  {
+  actual = {
     exists: true,
     path: path,
     sha256: Digest::SHA256.hexdigest(bytes),
     mode: format('%04o', st.mode & 0o777)
   }
+  actual[:bytes] = bytes if MODEL_LIMIT_TARGETS.key?(rel)
+  actual
 end
 
 def load_input(io)
@@ -267,10 +341,15 @@ def run_apply(home, input, old_files)
   desired = input[:files]
   actuals = {}
   (desired.keys + old_files.keys).uniq.each { |rel| actuals[rel] = probe(home, rel) }
+  rels = desired.keys.sort
+  actions = {}
+  rels.each { |rel| actions[rel] = classify(rel, desired[rel], old_files[rel], actuals[rel]) }
+  writes = desired.select { |rel, _| actions[rel][0] == :write }
+  model_limit_lines(writes, actuals, input[:notices]).each { |line| puts line }
   new_files = {}
   conflicts = []
-  desired.keys.sort.each do |rel|
-    action, reason = classify(rel, desired[rel], old_files[rel], actuals[rel])
+  rels.each do |rel|
+    action, reason = actions[rel]
     case action
     when :write
       expected = old_files[rel] ? old_files[rel] : :absent
@@ -331,6 +410,7 @@ def run_adopt_preview(home, input, old_files)
       lines << "keep #{rel}: content differs from manifest"
     end
   end
+  lines.concat(model_limit_lines(desired, actuals, input[:notices]))
   lines.each { |line| puts line }
   true
 end
