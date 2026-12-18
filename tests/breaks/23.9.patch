@@ -1,10 +1,12 @@
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -235,6 +235,6 @@ ug_sync_schema2() {
-       rescue Psych::Exception
+@@ -268,8 +268,8 @@ ug_sync_source_mode() {
+       elsif has_native_file
+         warn "partial native migration: harnesses/omp/models.yml exists without models.yml native: true"
          exit 1
+       elsif doc.is_a?(Hash) && doc["schema"] == 2
+-        puts "schema2"
++        puts "legacy"
+       else
+         puts "legacy"
        end
--      exit(doc.is_a?(Hash) && doc["schema"] == 2 ? 0 : 1)
-+      exit(1)
-     ' >/dev/null 2>&1
- }
