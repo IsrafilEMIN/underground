@@ -929,7 +929,7 @@ t_12_31() {
     'the setup target prompt names the supported agent home targets'
   assert_contains '.config/opencode and .claude follow from it when the repo has the files they need' \
     "$body" 'the setup sources reminder lists the derived targets'
-  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
     "$(cat "$script")" 'the service code copies the compiler libraries'
 }
 

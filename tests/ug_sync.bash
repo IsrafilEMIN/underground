@@ -62,6 +62,86 @@ us_unpack() {
     chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
 }
 
+us_compiled_unpack() {
+  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT" &&
+    cp "$UG_REPO_ROOT/host/agent/config-state.rb" "$US_ROOT/code/bin/config-state.rb" &&
+    chmod +x "$US_ROOT/code/bin/agent-unpack" ||
+    fail 'cannot make the compiled unpack helper'
+}
+
+us_native_files() {
+  local cfg=$1
+  mkdir -p "$cfg/harnesses/omp" "$cfg/harnesses/opencode/agents" \
+    "$cfg/home/.local/bin" || fail 'cannot make the native fixture dirs'
+  printf 'native: true\nengineFallback: qwen-native-fallback\n' >"$cfg/models.yml"
+  cat >"$cfg/harnesses/omp/config.yml" <<'YAML'
+permissions:
+  "*": deny
+  read: allow
+modelRoles:
+  default: strata/@ENGINE_MODEL@:xhigh
+  slow: "@default"
+  plan: strata/@ENGINE_MODEL@:high
+  worker: opencode-go/deepseek-v4.1-flash:max
+retry:
+  fallbackChains:
+    default:
+      - strata/@ENGINE_MODEL@:xhigh
+skills:
+  enabled: true
+  customDirectories:
+    - "@UG_ROOT@/custom/skills"
+memory:
+  backend: mnemopi
+YAML
+  cat >"$cfg/harnesses/omp/models.yml" <<'YAML'
+providers:
+  strata:
+    baseUrl: http://100.112.254.92:8081/v1
+    apiKey: STRATA_API_KEY
+    api: openai-completions
+    models:
+      - id: "@ENGINE_MODEL@"
+        contextWindow: 1048576
+        maxTokens: 16384
+  gateway:
+    baseUrl: https://gateway.example/v1
+    apiKey: GATEWAY_API_KEY
+    api: openai-completions
+    models:
+      - id: vendor/gateway-model
+YAML
+  cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "claude-agent/opus#medium",
+  "providers": {
+    "strata": {
+      "name": "strata",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {"baseURL": "http://100.112.254.92:8081/v1", "apiKey": "{file:/Library/Underground/engine-key}"},
+      "models": {"@ENGINE_MODEL@": {"name": "Strata", "limit": {"context": 1048576, "output": 16384}}}
+    },
+    "stencil": {
+      "name": "Stencil Pass",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {"baseURL": "https://cloud.stencil.so/v1"},
+      "models": {"openai/gpt-6.3-astra": {"package": "@opencode/ai/providers/openai-compatible/responses"}}
+    }
+  },
+  "agents": {
+    "main": {"mode": "primary", "model": "claude-agent/opus#medium", "permissions": [{"action": "subagent", "resource": "*", "effect": "deny"}]},
+    "worker": {"mode": "subagent", "model": "strata/@ENGINE_MODEL@#high", "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]}
+  },
+  "mcp": {"servers": {"browse": {"type": "local", "command": ["@UG_ROOT@/code/bin/browse", "mcp"]}}}
+}
+JSON
+  printf 'claude-agent/opus#medium\n' >"$cfg/harnesses/opencode/dream-model"
+  printf '# native reviewer\n' >"$cfg/harnesses/opencode/agents/native-reviewer.md"
+  printf '#!/bin/sh\nexit 0\n' >"$cfg/home/.local/bin/agent-answer"
+  chmod 755 "$cfg/home/.local/bin/agent-answer" || fail 'cannot make the native home script executable'
+}
+
 us_inodes() {
   local dir=$1
   (
@@ -259,7 +339,7 @@ t_6_13() {
   local cfg=$US_HOME/repos/agent-config oc
   mkdir -p "$cfg/harnesses/opencode"
   cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash","mcp":{"servers":{"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}}}
+{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash","providers":{"legacy":{"name":"Legacy Pass","settings":{"baseURL":"https://legacy.example/v1"},"models":{"vendor/legacy-model":{"name":"Legacy"}}}},"mcp":{"servers":{"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}}}
 JSON
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the template-only fixture'
@@ -273,6 +353,10 @@ JSON
   assert_eq "$US_ROOT/code/bin/browse mcp" \
     "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" \
     'the template-only config expands the browse command'
+  assert_eq 'Legacy Pass' "$(jq -r '.providers.legacy.name' "$oc")" \
+    'the template-only legacy provider survives'
+  assert_eq Legacy "$(jq -r '.providers.legacy.models["vendor/legacy-model"].name' "$oc")" \
+    'the template-only legacy slash model survives'
   assert_eq null "$(jq -r '.instructions' "$oc")" \
     'the template-only config adds no instructions'
 }
@@ -817,6 +901,83 @@ t_6_28() {
   [[ $claude_key != "$(cat "$claude/.ug-key" 2>/dev/null)" ]] || fail 'a formatter change changes the .claude key'
   assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'a formatter change rerenders .omp/agent'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'a formatter change rerenders .claude'
+
+  local native_cfg native_manifest native_out native_before
+  us_fixture
+  native_cfg=$US_HOME/repos/agent-config
+  native_manifest=$US_AGENT/.ug-config-state.json
+  us_native_files "$native_cfg"
+  us_git -C "$native_cfg" init -q -b main && us_git -C "$native_cfg" add . && us_git -C "$native_cfg" commit -q -m init ||
+    fail 'cannot commit the native fixture'
+  printf 'engine-secret\n' >"$US_HOME/.local/share/underground/engine-key"
+  chmod 600 "$US_HOME/.local/share/underground/engine-key" || fail 'cannot make the native engine key private'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  us_compiled_unpack
+  us_curl_down
+  us_run_env
+  assert_eq 0 "$us_rc" "the first native sync without an engine cache falls back ($us_err)"
+  native_out=$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")
+  assert_eq 'strata/qwen-native-fallback:xhigh' "$(jq -r '.modelRoles.default' <<<"$native_out")" \
+    'the native omp role uses engineFallback'
+  assert_eq deny "$(jq -r '.permissions["*"]' <<<"$native_out")" 'the native omp permissions survive'
+  native_out=$(cat "$US_AGENT/.config/opencode/opencode.jsonc")
+  assert_eq 'claude-agent/opus#medium' "$(jq -r '.model' <<<"$native_out")" \
+    'the native opencode default stays independent'
+  assert_eq 'strata/qwen-native-fallback#high' "$(jq -r '.agents.worker.model' <<<"$native_out")" \
+    'the native opencode worker resolves the fallback'
+  assert_eq 'Stencil Pass' "$(jq -r '.providers.stencil.name' <<<"$native_out")" \
+    'the native disjoint opencode provider survives'
+  assert_eq '@opencode/ai/providers/openai-compatible/responses' \
+    "$(jq -r '.providers.stencil.models["openai/gpt-6.3-astra"].package' <<<"$native_out")" \
+    'the native opencode slash model survives'
+  assert_eq '[{"action":"subagent","resource":"*","effect":"deny"}]' \
+    "$(jq -c '.agents.main.permissions' <<<"$native_out")" 'the native opencode permissions survive'
+  assert_eq "$US_ROOT/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$native_out")" \
+    'the native @UG_ROOT@ path resolves'
+  native_out=$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")
+  assert_eq vendor/gateway-model "$(jq -r '.providers.gateway.models[0].id' <<<"$native_out")" \
+    'the native disjoint omp gateway model survives'
+  assert_eq qwen-native-fallback "$(jq -r '.providers.strata.models[0].id' <<<"$native_out")" \
+    'the native omp model id uses engineFallback'
+  assert_eq 'claude-agent/opus#medium' "$(cat "$US_AGENT/.config/opencode/dream-model")" \
+    'the native dream model is delivered'
+  assert_eq 600 "$(stat -f '%Lp' "$US_AGENT/.omp/agent/config.yml")" 'the native config is mode 0600'
+  assert_eq 700 "$(stat -f '%Lp' "$US_AGENT/.local/bin/agent-answer")" 'the native compiled executable is mode 0700'
+  assert_eq "$(us_git -C "$native_cfg" rev-parse HEAD)" "$(jq -r '.commit' "$native_manifest")" \
+    'the native manifest records the commit'
+  assert_eq no "$([[ -e $US_AGENT/.claude ]] && echo yes || echo no)" 'the native sync emits no .claude output'
+  if grep -R -q -E '@UG_ROOT@|@ENGINE_MODEL@' "$US_AGENT"; then
+    fail 'the native sync leaks a placeholder token'
+  fi
+  [[ $us_err != *engine-secret* && $(cat "$UG_TMPDIR/curl.argv") != *engine-secret* &&
+    $(cat "$UG_TMPDIR/curl.stdin") != *engine-secret* ]] ||
+    fail 'the native curl invocation leaks the engine key'
+
+  cat >"$US_STUBS/curl" <<EOF
+#!/bin/sh
+cat >"$UG_TMPDIR/curl.stdin"
+headers=\$(sed -n 's/^dump-header = "\(.*\)"\$/\1/p' "$UG_TMPDIR/curl.stdin")
+[ -z "\$headers" ] || printf 'HTTP/1.1 302 Found\r\n\r\n' >"\$headers"
+printf '%s\n' '{"data":[{"id":"redirected-model","limit":{"context":4096,"output":1024}}]}'
+exit 0
+EOF
+  chmod +x "$US_STUBS/curl"
+  us_run_env
+  assert_eq 0 "$us_rc" "the native sync blocks an engine redirect through fallback ($us_err)"
+  assert_eq qwen-native-fallback \
+    "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the native sync renders the fallback instead of a redirected model'
+
+  native_before=$(tree_digest "$US_AGENT")
+  jq '.providers.strata.settings.baseURL = "http://198.51.100.1:8081/v1"' \
+    "$native_cfg/harnesses/opencode/opencode.jsonc" >"$UG_TMPDIR/opencode.tmp" &&
+    mv "$UG_TMPDIR/opencode.tmp" "$native_cfg/harnesses/opencode/opencode.jsonc" ||
+    fail 'cannot redirect the native opencode provider'
+  us_git -C "$native_cfg" add -A && us_git -C "$native_cfg" commit -q -m redirect ||
+    fail 'cannot commit the native redirect fixture'
+  us_run_env
+  assert_eq 1 "$us_rc" 'the native sync rejects a model provider redirect'
+  assert_eq "$native_before" "$(tree_digest "$US_AGENT")" 'the rejected redirect changes no placed file'
 }
 
 us_schema2_repo() {
@@ -908,7 +1069,7 @@ t_23_9() {
   us_schema2_repo
   us_curl_down
   local cfg=$US_HOME/repos/agent-config package=$UG_TMPDIR/compiled.package
-  local argv=$UG_TMPDIR/compiled.argv b64 original before
+  local argv=$UG_TMPDIR/compiled.argv b64 original before native_old_commit native_token native_token2
   render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack.real" AGENT_HOME="$US_AGENT"
   chmod +x "$US_ROOT/code/bin/agent-unpack.real" || fail 'cannot make the real unpack helper executable'
   cp "$UG_REPO_ROOT/host/agent/config-state.rb" "$US_ROOT/code/bin/config-state.rb" ||
@@ -1026,4 +1187,47 @@ YAML
   assert_eq 1 "$us_rc" 'a compiler conflict fails the sync'
   assert_contains 'conflict' "$us_err" 'the compiler conflict is named'
   assert_eq "$before" "$(tree_digest "$US_AGENT")" 'a compile error leaves every placed file unchanged'
+
+  native_old_commit=$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")
+  us_native_files "$cfg"
+  us_git -C "$cfg" add -A && us_git -C "$cfg" commit -q -m native ||
+    fail 'cannot commit the native migration fixture'
+  printf 'drifted\n' >"$US_AGENT/.omp/agent/config.yml" || fail 'cannot seed the native drift'
+  before=$(tree_digest "$US_AGENT")
+  us_run_env
+  assert_eq 1 "$us_rc" 'a native migration with drift fails preflight'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'the failed native preflight writes no partial update'
+  assert_eq no "$([[ -e $US_AGENT/.config/opencode/agents/native-reviewer.md ]] && echo yes || echo no)" \
+    'the failed native preflight creates no native output'
+  assert_eq "$native_old_commit" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
+    'the failed native preflight keeps the old manifest'
+
+  us_run_env --adopt
+  assert_eq 0 "$us_rc" "the native adopt preview exits 0 ($us_err)"
+  native_token=$(grep -oE 'native-[0-9a-f]{64}' <<<"$us_err" | tail -n 1)
+  assert_eq yes "$([[ $native_token =~ ^native-[0-9a-f]{64}$ ]] && echo yes || echo no)" \
+    'the native adopt preview prints a native-64hex token'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'the native adopt preview writes nothing'
+
+  printf 'drifted-again\n' >"$US_AGENT/.omp/agent/config.yml" || fail 'cannot stale the native drift'
+  before=$(tree_digest "$US_AGENT")
+  us_run_env --accept "$native_token"
+  assert_eq 1 "$us_rc" 'the stale native migration token is rejected'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'the stale token refusal writes no partial update'
+  assert_eq "$native_old_commit" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
+    'the stale token refusal keeps the old manifest'
+
+  us_run_env --adopt
+  assert_eq 0 "$us_rc" "the fresh native adopt preview exits 0 ($us_err)"
+  native_token2=$(grep -oE 'native-[0-9a-f]{64}' <<<"$us_err" | tail -n 1)
+  [[ $native_token2 != "$native_token" ]] || fail 'the native token ignores observed drift changes'
+  us_run_env --accept "$native_token2"
+  assert_eq 0 "$us_rc" "the fresh native migration token exits 0 ($us_err)"
+  assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
+    "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
+    'the accepted native migration writes the resolved omp config'
+  assert_eq '# native reviewer' "$(cat "$US_AGENT/.config/opencode/agents/native-reviewer.md")" \
+    'the accepted native migration creates the new native output'
+  assert_eq "$(us_git -C "$cfg" rev-parse HEAD)" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
+    'the accepted native migration records the native commit'
 }

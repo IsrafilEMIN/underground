@@ -178,8 +178,8 @@ t_8_7() {
     'host/requirements needs the root-owned guard hook'
   [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* ]] ||
     fail "host/requirements must not need the user-writable guard copy: $ac_out"
-  assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .claude/settings.json'
+  [[ $ac_out != *'.claude/settings.json'* ]] ||
+    fail "host/requirements must not require .claude/settings.json: $ac_out"
   assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .config/opencode/opencode.jsonc'
   assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
@@ -195,8 +195,8 @@ t_8_7() {
   assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .agents/arkan/skills'
   ac_run --harness claude "$UG_REPO_ROOT/host/requirements"
-  assert_contains '~/.claude/settings.json is missing; underground needs it:' "$ac_out" \
-    '--harness claude reads the claude file lines'
+  [[ $ac_out != *'.claude/settings.json'* ]] ||
+    fail "--harness claude must not require .claude/settings.json: $ac_out"
   assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
     '--harness claude checks the claude and opencode rules'
   assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \

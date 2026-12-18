@@ -5,6 +5,7 @@ require 'yaml'
 require_relative 'model-defaults'
 require_relative 'opencode-adapter'
 require_relative 'client-adapters'
+require_relative 'engine-binding'
 
 class ConfigCompiler
   class Error < StandardError; end
@@ -24,10 +25,15 @@ class ConfigCompiler
   class Result < Hash
     attr_reader :notices
 
-    def initialize(files, notices)
+    def initialize(files, notices, native = false)
       super()
       files.each { |key, value| self[key] = value }
       @notices = notices
+      @native = native ? true : false
+    end
+
+    def native?
+      @native
     end
   end
 
@@ -36,6 +42,7 @@ class ConfigCompiler
   OPENCODE_DIRS = %w[skills agents commands plugins].freeze
   MANAGED = %w[.omp/agent .config/opencode .claude .agents].freeze
   MODEL_LIMIT_TARGETS = %w[.omp/agent/models.yml .config/opencode/opencode.jsonc].freeze
+  ENGINE_MODEL_TOKEN = '@ENGINE_MODEL@'.freeze
 
   attr_accessor :placed
 
@@ -54,6 +61,8 @@ class ConfigCompiler
     engine = load_external_hash(@engine_arg, 'engine discovery')
 
     models = load_yaml(@root, 'models.yml', true)
+    return compile_native(ug_root, engine, models) if native_models?(models)
+    @native = false
     profiles = load_yaml(@root, 'profiles.yml', false) || {}
     shared = load_yaml(@root, 'shared.yml', false) || {}
     overlays = {
@@ -73,16 +82,12 @@ class ConfigCompiler
     claude_doc = ClientAdapters.claude(overlays[:claude], shared, defaults)
     opencode_doc = OpenCodeAdapter.render(overlays[:opencode], profiles, shared, defaults)
     raise Error, 'adapters must return mappings' unless [omp_docs, claude_doc, opencode_doc].all? { |v| v.is_a?(Hash) }
+    EngineBinding.validate!(omp_docs['config.yml'], :omp)
+    EngineBinding.validate!(omp_docs['models.yml'], :omp)
+    EngineBinding.validate!(opencode_doc, :opencode)
 
     files = build_files(@root, omp_docs, opencode_doc, claude_doc, shared, OpenCodeAdapter.dream_model_reference(defaults))
-    ordered = {}
-    files.keys.sort.each { |key| ordered[key] = files[key] }
-    notices = []
-    Array(defaults.notices).each { |notice| notices << notice.to_s unless notices.include?(notice.to_s) }
-    diff_against_placed(ordered, @placed.nil? ? @placed_arg : @placed, notices).each do |notice|
-      notices << notice unless notices.include?(notice)
-    end
-    Result.new(ordered, notices)
+    finish_compile(files, Array(defaults.notices), false)
   end
 
   def self.run(argv)
@@ -117,6 +122,113 @@ class ConfigCompiler
   private_class_method :value
 
   private
+
+  def finish_compile(files, source_notices, native)
+    ordered = {}
+    files.keys.sort.each { |key| ordered[key] = files[key] }
+    notices = []
+    source_notices.each { |notice| notices << notice.to_s unless notices.include?(notice.to_s) }
+    diff_against_placed(ordered, @placed.nil? ? @placed_arg : @placed, notices).each do |notice|
+      notices << notice unless notices.include?(notice)
+    end
+    Result.new(ordered, notices, native)
+  end
+
+  def native_models?(models)
+    models.is_a?(Hash) && models['native'].equal?(true)
+  end
+
+  def validate_native_models!(models)
+    unknown = models.keys - %w[native engineFallback]
+    raise Error, "native models.yml has unknown key #{unknown.first.inspect}" unless unknown.empty?
+    raise Error, 'native models.yml native must be true' unless models['native'].equal?(true)
+    return unless models.key?('engineFallback')
+    fallback = models['engineFallback']
+    raise Error, 'native models.yml engineFallback must be a safe model id' unless safe_model_id?(fallback)
+  end
+
+  def safe_model_id?(value)
+    value.is_a?(String) && value.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/)
+  end
+
+  def compile_native(ug_root, engine, models)
+    @native = true
+    validate_native_models!(models)
+    omp_config = load_mapping(@root, 'harnesses/omp/config.yml', :yaml, true)
+    omp_models = load_mapping(@root, 'harnesses/omp/models.yml', :yaml, true)
+    opencode_doc = load_mapping(@root, 'harnesses/opencode/opencode.jsonc', :json, true)
+    dream_selector = load_native_dream_selector(@root)
+    engine_model = native_engine_model(engine, models)
+    omp_config = resolve_native_value(omp_config, ug_root, 'harnesses/omp/config.yml', engine_model)
+    omp_models = resolve_native_value(omp_models, ug_root, 'harnesses/omp/models.yml', engine_model)
+    opencode_doc = resolve_native_value(opencode_doc, ug_root, 'harnesses/opencode/opencode.jsonc', engine_model)
+    unless dream_selector.nil?
+      dream_selector = resolve_native_value(dream_selector, ug_root, 'harnesses/opencode/dream-model', engine_model)
+      validate_dream_selector!(dream_selector, 'harnesses/opencode/dream-model')
+    end
+    EngineBinding.validate!(omp_config, :omp)
+    EngineBinding.validate!(omp_models, :omp)
+    EngineBinding.validate!(opencode_doc, :opencode)
+    omp_docs = { 'config.yml' => omp_config, 'models.yml' => omp_models }
+    files = build_files(@root, omp_docs, opencode_doc, nil, nil, dream_selector)
+    finish_compile(files, [], true)
+  end
+
+  def load_native_dream_selector(root)
+    bytes = read_file(root, 'harnesses/opencode/dream-model', false)
+    return nil if bytes.nil?
+    text = bytes.dup.force_encoding(Encoding::UTF_8)
+    raise Error, 'cannot read harnesses/opencode/dream-model: invalid encoding' unless text.valid_encoding?
+    text = text.sub(/\n\z/, '')
+    raise Error, 'harnesses/opencode/dream-model must be a plain selector' if text.empty?
+    text
+  end
+
+  def validate_dream_selector!(value, label)
+    unless value.is_a?(String) && value.match?(/\A[\x21-\x3f\x41-\x7e]+\z/)
+      raise Error, "#{label} must be a plain selector"
+    end
+  end
+
+  def native_engine_model(engine, models)
+    fallback = models['engineFallback'] if models.key?('engineFallback')
+    trusted = EngineBinding.url
+    if trusted.is_a?(String) && !trusted.empty?
+      trusted = trusted.sub(%r{/+\z}, '')
+      providers = engine.is_a?(Hash) ? engine['providers'] : nil
+      strata = providers.is_a?(Hash) ? providers['strata'] : nil
+      base_url = strata.is_a?(Hash) ? strata['baseUrl'] : nil
+      if base_url.is_a?(String) && base_url.sub(%r{/+\z}, '') == trusted &&
+         safe_model_id?(strata['model'])
+        return strata['model']
+      end
+    end
+    fallback
+  end
+
+  def resolve_native_value(value, ug_root, label, engine_model)
+    case value
+    when String
+      text = value
+      if text.include?(ENGINE_MODEL_TOKEN)
+        if engine_model.nil?
+          raise Error, "cannot resolve #{ENGINE_MODEL_TOKEN} in #{label}: engine discovery has no trusted strata model and models.yml has no engineFallback"
+        end
+        text = text.gsub(ENGINE_MODEL_TOKEN, engine_model)
+      end
+      resolve_paths(text, ug_root, label)
+    when Array
+      value.map { |item| resolve_native_value(item, ug_root, label, engine_model) }
+    when Hash
+      value.each_with_object({}) do |(key, item), out|
+        resolved_key = resolve_native_value(key, ug_root, label, engine_model)
+        raise Error, "duplicate key #{resolved_key.inspect} in #{label}" if out.key?(resolved_key)
+        out[resolved_key] = resolve_native_value(item, ug_root, label, engine_model)
+      end
+    else
+      value
+    end
+  end
 
   def validate_dir(path, label)
     raise Error, "missing --#{label}" if path.nil?
@@ -295,8 +407,8 @@ class ConfigCompiler
     parse_yaml(utf8, rel)
   end
 
-  def load_mapping(base, rel, kind)
-    bytes = read_file(base, rel, false)
+  def load_mapping(base, rel, kind, required = false)
+    bytes = read_file(base, rel, required)
     return {} if bytes.nil?
     text = bytes.dup.force_encoding(Encoding::UTF_8)
     raise Error, "cannot read #{rel}: invalid encoding" unless text.valid_encoding?
@@ -368,6 +480,14 @@ class ConfigCompiler
 
   def put(files, rel, bytes)
     safe_parts(rel)
+    if @native
+      conflict = if files.key?(rel)
+                   rel
+                 else
+                   files.keys.find { |key| key.start_with?("#{rel}/") || rel.start_with?("#{key}/") }
+                 end
+      raise Error, "duplicate output ownership: #{rel} conflicts with #{conflict}" if conflict
+    end
     files[rel] = bytes
   end
 
@@ -406,10 +526,12 @@ class ConfigCompiler
     walk(root, 'skills').each do |rel|
       bytes = read_file(root, "skills/#{rel}", true)
       put(files, ".omp/agent/skills/#{rel}", bytes)
-      put(files, ".claude/skills/#{rel}", bytes)
+      put(files, ".claude/skills/#{rel}", bytes) unless @native
     end
-    %w[agents commands].each do |dir|
-      walk(root, dir).each { |rel| put(files, ".claude/#{dir}/#{rel}", read_file(root, "#{dir}/#{rel}", true)) }
+    unless @native
+      %w[agents commands].each do |dir|
+        walk(root, dir).each { |rel| put(files, ".claude/#{dir}/#{rel}", read_file(root, "#{dir}/#{rel}", true)) }
+      end
     end
     walk(root, 'extensions', skip_hidden: true).each do |rel|
       full = "extensions/#{rel}"
@@ -418,7 +540,7 @@ class ConfigCompiler
       put(files, ".omp/agent/#{full}", bytes)
     end
     walk(root, 'harnesses/omp', skip_hidden: true).each do |rel|
-      next if rel == 'config.yml'
+      next if rel == 'config.yml' || (@native && rel == 'models.yml')
       if INSTRUCTIONS.include?(rel) && instructions.key?(rel)
         raise Error, "overlay ownership conflict: omp overlay harnesses/omp/#{rel} conflicts with compiler-owned #{rel}"
       end
@@ -434,13 +556,15 @@ class ConfigCompiler
       put(files, '.config/opencode/cli.json', cli)
     end
     OPENCODE_DIRS.each { |dir| add_tree(root, files, "harnesses/opencode/#{dir}", ".config/opencode/#{dir}", skip_hidden: true) }
-    claude_md = read_file(root, 'harnesses/claude/CLAUDE.md', false) || read_file(root, 'CLAUDE.md', false)
-    if claude_md.nil? && !instructions.empty?
-      lines = INSTRUCTIONS.select { |name| instructions.key?(name) }.map { |name| "@~/.agents/#{name}" }
-      claude_md = "#{lines.join("\n")}\n"
+    unless @native
+      claude_md = read_file(root, 'harnesses/claude/CLAUDE.md', false) || read_file(root, 'CLAUDE.md', false)
+      if claude_md.nil? && !instructions.empty?
+        lines = INSTRUCTIONS.select { |name| instructions.key?(name) }.map { |name| "@~/.agents/#{name}" }
+        claude_md = "#{lines.join("\n")}\n"
+      end
+      put(files, '.claude/CLAUDE.md', claude_md) if claude_md
+      CLAUDE_DIRS.each { |dir| add_tree(root, files, "harnesses/claude/#{dir}", ".claude/#{dir}", skip_hidden: true) }
     end
-    put(files, '.claude/CLAUDE.md', claude_md) if claude_md
-    CLAUDE_DIRS.each { |dir| add_tree(root, files, "harnesses/claude/#{dir}", ".claude/#{dir}", skip_hidden: true) }
 
     omp_docs.each do |name, doc|
       raise Error, 'ClientAdapters.omp must return filename keys' unless name.is_a?(String) && !name.empty?
@@ -456,7 +580,7 @@ class ConfigCompiler
     end
     put(files, '.config/opencode/opencode.jsonc', json_out(opencode_doc))
     put(files, '.config/opencode/dream-model', "#{dream_reference}\n") unless dream_reference.nil?
-    put(files, '.claude/settings.json', json_out(claude_doc))
+    put(files, '.claude/settings.json', json_out(claude_doc)) unless @native
     files
   end
 
@@ -515,7 +639,9 @@ class ConfigCompiler
   end
 
   def omp_model_limits(doc)
-    models = doc.dig('providers', 'strata', 'models')
+    return {} unless doc.is_a?(Hash) && doc['providers'].is_a?(Hash)
+    strata = doc['providers']['strata']
+    models = strata.is_a?(Hash) ? strata['models'] : nil
     return {} unless models.is_a?(Array)
     models.each_with_object({}) do |entry, out|
       next unless entry.is_a?(Hash)
@@ -529,7 +655,9 @@ class ConfigCompiler
   end
 
   def opencode_model_limits(doc)
-    models = doc.dig('providers', 'strata', 'models')
+    return {} unless doc.is_a?(Hash) && doc['providers'].is_a?(Hash)
+    strata = doc['providers']['strata']
+    models = strata.is_a?(Hash) ? strata['models'] : nil
     return {} unless models.is_a?(Hash)
     models.each_with_object({}) do |(id, entry), out|
       next unless id.is_a?(String) && !id.empty? && entry.is_a?(Hash)
@@ -573,20 +701,22 @@ class ConfigCompiler
     path = key.to_s
     case rel
     when '.omp/agent/config.yml'
+      return 'harnesses/omp/config.yml' if @native
       return 'models.yml' if path =~ /\A(modelRoles|retry\.fallbackChains)(\.|\z)/
       return 'shared.yml' if path =~ /\Askills\.customDirectories(\.|\z)/
       'harnesses/omp/config.yml'
-    when '.omp/agent/models.yml' then 'models.yml'
-    when '.omp/agent/mcp.json' then 'shared.yml'
+    when '.omp/agent/models.yml' then @native ? 'harnesses/omp/models.yml' : 'models.yml'
+    when '.omp/agent/mcp.json' then @native ? 'harnesses/omp/mcp.json' : 'shared.yml'
     when '.omp/agent/AGENTS.md', '.omp/agent/RULES.md', '.omp/agent/WATCHDOG.md'
       name = File.basename(rel)
       root_file?(name) ? name : "harnesses/omp/#{name}"
     when '.config/opencode/opencode.jsonc'
+      return 'harnesses/opencode/opencode.jsonc' if @native
       return 'shared.yml' if path =~ /\A(instructions|skills|mcp)(\.|\z)/
       return 'profiles.yml' if path =~ /\A(agents|default_agent)(\.|\z)/ && path !~ /\Aagents\.[^.]+\.model(\.|\z)/
       return 'models.yml' if path =~ /\A(model|providers)(\.|\z)/ || path =~ /\Aagents\.[^.]+\.model(\.|\z)/
       'harnesses/opencode/opencode.jsonc'
-    when '.config/opencode/dream-model' then 'models.yml'
+    when '.config/opencode/dream-model' then @native ? 'harnesses/opencode/dream-model' : 'models.yml'
     when '.claude/settings.json'
       return 'models.yml' if path =~ /\A(model|effortLevel)(\.|\z)/
       'harnesses/claude/settings.json'
