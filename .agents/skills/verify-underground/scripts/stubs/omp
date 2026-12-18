@@ -3,9 +3,9 @@
 # (fault: omp-plugins). A session or `-p` call records its environment, prints the notices the
 # ug-notices.ts extension would show, and every `-p` call prints $base/fixtures/omp-answer.md
 # (fault: omp; other flags are ignored).
-if [[ ${1:-} == --extension ]]; then
+while [[ ${1:-} == --extension && $# -ge 2 ]]; do
   shift 2
-fi
+done
 if [[ ${1:-} == config ]]; then
   fault omp-config
   case ${2:-} in
