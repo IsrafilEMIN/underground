@@ -259,3 +259,126 @@ echo c' "$(cat "$CS_HOME/bin/tool")" 'accept recreates the missing file'
   [[ ! -e $UG_TMPDIR/outside/escape.yml ]] || fail 'the symlink path wrote outside the home'
   assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the symlink refusal changes nothing'
 }
+
+t_23_11() {
+  local before notices
+
+  cs_fixture
+  mkdir -p "$CS_HOME/.omp/agent" "$CS_HOME/.config/opencode" ||
+    fail 'cannot make the placed config dirs'
+  printf '%s' $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: 262144\n        maxTokens: 8192\n      - id: removed-model\n        contextWindow: 65536\n        maxTokens: 1024\n' \
+    >"$CS_HOME/.omp/agent/models.yml" || fail 'cannot write the placed omp models'
+  printf '%s' $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":131072}}}}}}\n' \
+    >"$CS_HOME/.config/opencode/opencode.jsonc" || fail 'cannot write the placed opencode config'
+  cs_src .omp/agent/models.yml $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: 1048576\n        maxTokens: 16384\n'
+  cs_src .config/opencode/opencode.jsonc $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":1048576,"output":16384}}}}}}\n'
+  notices='["model limit strata/engine-model maxTokens=16384 (models.yml)","model limit strata/engine-model contextWindow=1048576 (engine)","model limit strata/removed-model maxTokens=2048 (models.yml)"]'
+  cs_payload "$UG_TMPDIR/limits.json" commit-limits "$notices" '[]' \
+    ".omp/agent/models.yml=$CS_SRC/.omp/agent/models.yml" \
+    ".config/opencode/opencode.jsonc=$CS_SRC/.config/opencode/opencode.jsonc"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/limits.json" --adopt
+  assert_eq 0 "$CS_RC" "the limit preview without a manifest exits 0 ($CS_ERR)"
+  assert_contains 'adopt .omp/agent/models.yml: existing file is not in manifest' "$CS_OUT" \
+    'the limit preview lists the placed omp models file'
+  assert_contains 'adopt .config/opencode/opencode.jsonc: existing file is not in manifest' "$CS_OUT" \
+    'the limit preview lists the placed opencode config'
+  assert_contains 'model limit .omp/agent/models.yml strata/engine-model contextWindow=262144 -> 1048576 (engine)' "$CS_OUT" \
+    'the preview reports the omp engine context change'
+  assert_contains 'model limit .omp/agent/models.yml strata/engine-model maxTokens=8192 -> 16384 (models.yml)' "$CS_OUT" \
+    'the preview reports the omp models.yml maxTokens change'
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/engine-model contextWindow=131072 -> 1048576 (engine)' "$CS_OUT" \
+    'the preview reports the opencode engine context change'
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/engine-model maxTokens=unset -> 16384 (models.yml)' "$CS_OUT" \
+    'the preview reports the opencode output limit change from unset'
+  [[ $CS_OUT != *removed-model* ]] || fail 'the preview reported a model the compiler does not render'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the limit preview writes nothing'
+  cs_run "$UG_TMPDIR/limits.json"
+  assert_eq 1 "$CS_RC" 'the normal limit sync conflicts with placed files'
+  [[ $CS_OUT != *'model limit'* ]] || fail 'the normal sync reported limits for preserved conflicts'
+  grep -q 'maxTokens: 8192' "$CS_HOME/.omp/agent/models.yml" ||
+    fail 'the conflict overwrote the placed omp models'
+  assert_eq 131072 "$(jq -r '.providers.strata.models["engine-model"].limit.context' "$CS_HOME/.config/opencode/opencode.jsonc")" \
+    'the conflict overwrote the placed opencode limits'
+
+  cs_fixture
+  cs_src .omp/agent/models.yml $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: 1048576\n        maxTokens: 16384\n'
+  cs_src .config/opencode/opencode.jsonc $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":1048576,"output":16384}}}}}}\n'
+  notices='["model limit strata/engine-model maxTokens=16384 (models.yml)","model limit strata/engine-model contextWindow=1048576 (engine)"]'
+  cs_payload "$UG_TMPDIR/limits-a.json" commit-a "$notices" '[]' \
+    ".omp/agent/models.yml=$CS_SRC/.omp/agent/models.yml" \
+    ".config/opencode/opencode.jsonc=$CS_SRC/.config/opencode/opencode.jsonc"
+  cs_run "$UG_TMPDIR/limits-a.json"
+  assert_eq 0 "$CS_RC" "a fresh limit sync exits 0 ($CS_ERR)"
+  [[ $CS_OUT != *'model limit'* ]] || fail 'a fresh sync reported model limits without placed files'
+  cs_src .omp/agent/models.yml $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: 1048576\n        maxTokens: 32768\n'
+  cs_src .config/opencode/opencode.jsonc $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":1048576,"output":32768}}}}}}\n'
+  notices='["model limit strata/engine-model maxTokens=32768 (models.yml)","model limit strata/engine-model contextWindow=1048576 (engine)"]'
+  cs_payload "$UG_TMPDIR/limits-b.json" commit-b "$notices" '[]' \
+    ".omp/agent/models.yml=$CS_SRC/.omp/agent/models.yml" \
+    ".config/opencode/opencode.jsonc=$CS_SRC/.config/opencode/opencode.jsonc"
+  cs_run "$UG_TMPDIR/limits-b.json"
+  assert_eq 0 "$CS_RC" "a normal limit update exits 0 ($CS_ERR)"
+  assert_contains 'model limit .omp/agent/models.yml strata/engine-model maxTokens=16384 -> 32768 (models.yml)' "$CS_OUT" \
+    'the normal sync reports the changed omp maxTokens before writing'
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/engine-model maxTokens=16384 -> 32768 (models.yml)' "$CS_OUT" \
+    'the normal sync reports the changed opencode maxTokens before writing'
+  [[ $CS_OUT != *contextWindow* ]] || fail 'the normal sync reported an unchanged contextWindow'
+  grep -q 'maxTokens: 32768' "$CS_HOME/.omp/agent/models.yml" ||
+    fail 'the normal sync did not write the new omp maxTokens'
+  assert_eq 32768 "$(jq -r '.providers.strata.models["engine-model"].limit.output' "$CS_HOME/.config/opencode/opencode.jsonc")" \
+    'the normal sync did not write the new opencode output limit'
+  cs_run "$UG_TMPDIR/limits-b.json"
+  assert_eq 0 "$CS_RC" "an unchanged limit sync exits 0 ($CS_ERR)"
+  assert_eq '' "$CS_OUT" 'an unchanged normal sync prints no model limit lines'
+
+  cs_fixture
+  mkdir -p "$CS_HOME/.omp/agent" "$CS_HOME/.config/opencode" ||
+    fail 'cannot make the no-strata placed dirs'
+  printf '%s' $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: 262144\n        maxTokens: 8192\n' \
+    >"$CS_HOME/.omp/agent/models.yml" || fail 'cannot write the no-strata placed omp models'
+  printf '%s' $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":131072,"output":16384}}}}}}\n' \
+    >"$CS_HOME/.config/opencode/opencode.jsonc" || fail 'cannot write the no-strata placed opencode config'
+  cs_src .omp/agent/models.yml $'providers: {}\n'
+  cs_src .config/opencode/opencode.jsonc $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":1048576}}}}}}\n'
+  notices='["model limit strata/engine-model maxTokens=unset (engine)","model limit strata/engine-model contextWindow=1048576 (engine)"]'
+  cs_payload "$UG_TMPDIR/limits-no-strata.json" commit-no-strata "$notices" '[]' \
+    ".omp/agent/models.yml=$CS_SRC/.omp/agent/models.yml" \
+    ".config/opencode/opencode.jsonc=$CS_SRC/.config/opencode/opencode.jsonc"
+  cs_run "$UG_TMPDIR/limits-no-strata.json" --adopt
+  assert_eq 0 "$CS_RC" "the no-strata preview exits 0 ($CS_ERR)"
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/engine-model contextWindow=131072 -> 1048576 (engine)' "$CS_OUT" \
+    'the preview reports the opencode limit when omp renders no strata model'
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/engine-model maxTokens=16384 -> unset (engine)' "$CS_OUT" \
+    'the preview reports the opencode output limit becoming unset with its engine source'
+  [[ $CS_OUT != *'.omp/agent/models.yml strata'* ]] ||
+    fail 'the preview reported an omp limit when omp renders no strata model'
+
+  cs_fixture
+  mkdir -p "$CS_HOME/.omp/agent" "$CS_HOME/.config/opencode" ||
+    fail 'cannot make the malformed placed dirs'
+  printf '%s' $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: [placed-secret]\n        maxTokens: placed-secret\n      - id: [1]\n      - bad-entry\n' \
+    >"$CS_HOME/.omp/agent/models.yml" || fail 'cannot write the malformed placed omp models'
+  printf '{"placed-secret":\n' >"$CS_HOME/.config/opencode/opencode.jsonc" ||
+    fail 'cannot write the malformed placed opencode config'
+  cs_src .omp/agent/models.yml $'providers:\n  strata:\n    models:\n      - id: engine-model\n        contextWindow: 1048576\n        maxTokens: 16384\n'
+  cs_src .config/opencode/opencode.jsonc $'{"providers":{"strata":{"models":{"engine-model":{"limit":{"context":1048576,"output":16384}}}}}}\n'
+  notices='["model limit strata/engine-model maxTokens=16384 (models.yml)","model limit strata/engine-model contextWindow=1048576 (engine)"]'
+  cs_payload "$UG_TMPDIR/limits-malformed.json" commit-malformed "$notices" '[]' \
+    ".omp/agent/models.yml=$CS_SRC/.omp/agent/models.yml" \
+    ".config/opencode/opencode.jsonc=$CS_SRC/.config/opencode/opencode.jsonc"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/limits-malformed.json" --adopt
+  assert_eq 0 "$CS_RC" "malformed placed model files do not break the preview ($CS_ERR)"
+  assert_contains 'adopt .omp/agent/models.yml: existing file is not in manifest' "$CS_OUT" \
+    'the preview still lists the malformed omp models file'
+  assert_contains 'adopt .config/opencode/opencode.jsonc: existing file is not in manifest' "$CS_OUT" \
+    'the preview still lists the malformed opencode config'
+  assert_contains 'model limit .omp/agent/models.yml strata/engine-model contextWindow=unset -> 1048576 (engine)' "$CS_OUT" \
+    'malformed placed fields are reported as unset'
+  [[ $CS_OUT != *'.config/opencode/opencode.jsonc strata'* ]] ||
+    fail 'the preview reported limits from a malformed opencode file'
+  [[ $CS_OUT != *placed-secret* && $CS_ERR != *placed-secret* ]] ||
+    fail 'the preview printed a value from a malformed placed field'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the malformed preview writes nothing'
+}
