@@ -152,6 +152,37 @@ engine = clone(base_engine)
 engine['providers']['strata']['input'] = %w[text image]
 out['resolve_image_input'] = ModelDefaults.new(base_doc, engine).resolve('opencode', 'local')
 
+catalog_explicit = clone(base_doc)
+catalog_explicit['catalog']['strata/current']['maxTokens'] = 2_000_000
+catalog_explicit['catalog']['strata/current']['contextWindow'] = 2_000_000
+md = ModelDefaults.new(catalog_explicit, base_engine)
+out['resolve_catalog_explicit'] = md.resolve('opencode', 'local')
+out['notices_catalog_explicit'] = md.notices
+catalog_max = clone(base_doc)
+catalog_max['catalog']['strata/current']['maxTokens'] = 16_384
+md = ModelDefaults.new(catalog_max, base_engine)
+out['resolve_catalog_max'] = md.resolve('opencode', 'local')
+out['notices_catalog_max'] = md.notices
+engine = clone(base_engine)
+engine['providers']['strata'].delete('maxOutput')
+out['resolve_no_engine_max'] = ModelDefaults.new(catalog_max, engine).resolve('opencode', 'local')
+engine = clone(base_engine)
+engine['providers']['strata'].delete('maxOutput')
+md = ModelDefaults.new(base_doc, engine)
+out['resolve_no_max'] = md.resolve('opencode', 'local')
+out['notices_no_max'] = md.notices
+engine = clone(base_engine)
+engine['providers']['strata'].delete('context')
+engine['providers']['strata']['maxOutput'] = 'bad'
+md = ModelDefaults.new(catalog_explicit, engine)
+out['resolve_engine_unneeded'] = md.resolve('opencode', 'local')
+out['notices_engine_unneeded'] = md.notices
+engine = clone(base_engine)
+engine['providers']['strata']['input'] = ['audio']
+catalog_input = clone(base_doc)
+catalog_input['catalog']['strata/current']['input'] = ['image']
+out['resolve_catalog_input'] = ModelDefaults.new(catalog_input, engine).resolve('opencode', 'local')
+
 manual = clone(base_doc)
 manual['catalog']['openai/gpt-5'].delete('context')
 manual['defaults']['plain'] = {
@@ -160,6 +191,28 @@ manual['defaults']['plain'] = {
   'fallback' => []
 }
 out['resolve_manual_plain'] = ModelDefaults.new(manual, base_engine).resolve('opencode', 'plain')
+
+manual_limits = clone(base_doc)
+manual_limits['catalog']['openai/gpt-5'].delete('context')
+manual_limits['catalog']['openai/gpt-5']['contextWindow'] = 500_000
+manual_limits['catalog']['openai/gpt-5']['maxTokens'] = 40_000
+manual_limits['catalog']['openai/gpt-5']['input'] = %w[text image]
+manual_limits['defaults']['plain'] = {
+  'model' => 'openai/gpt-5',
+  'effort' => 'medium',
+  'fallback' => []
+}
+md = ModelDefaults.new(manual_limits, base_engine)
+out['resolve_manual_limits'] = md.resolve('opencode', 'plain')
+out['notices_manual_limits'] = md.notices
+
+claude_limits = clone(base_doc)
+claude_limits['catalog']['claude-agent/opus']['contextWindow'] = 300_000
+claude_limits['catalog']['claude-agent/opus']['maxTokens'] = 32_000
+claude_limits['catalog']['claude-agent/opus']['input'] = ['text']
+md = ModelDefaults.new(claude_limits, base_engine)
+out['resolve_claude_limits'] = md.resolve('claude', 'main')
+out['notices_claude_limits'] = md.notices
 
 selected = clone(base_doc)
 selected['defaults']['main'] = {
@@ -183,7 +236,7 @@ export_doc = {
   'schema' => 2,
   'providers' => clone(base_doc['providers']),
   'catalog' => {
-    'strata/current' => { 'efforts' => %w[low medium xhigh] },
+    'strata/current' => { 'efforts' => %w[low medium xhigh], 'maxTokens' => 16_384 },
     'claude-agent/opus' => { 'efforts' => ['medium'] },
     'openai/gpt-6.3-astra' => { 'efforts' => ['medium'], 'manual' => true },
     'opencode-go/deepseek-v4.1-flash' => { 'efforts' => %w[high max], 'manual' => true }
@@ -276,6 +329,30 @@ doc = clone(base_doc)
 doc['catalog']['claude-agent/opus']['context'] = 262_144
 errors['context_claude'] = error_of { ModelDefaults.new(doc, base_engine) }
 doc = clone(base_doc)
+doc['catalog']['anthropic/claude-sonnet']['contextWindow'] = 300_000
+errors['both_contexts'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['strata/current']['contextWindow'] = 0
+errors['bad_context_window_zero'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['claude-agent/opus']['contextWindow'] = '300000'
+errors['bad_context_window_type'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['strata/current']['maxTokens'] = 0
+errors['bad_max_tokens_zero'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['claude-agent/opus']['maxTokens'] = '32000'
+errors['bad_max_tokens_type'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['strata/current']['input'] = ['audio']
+errors['bad_catalog_input'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['claude-agent/opus']['input'] = []
+errors['empty_catalog_input'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
+doc['catalog']['openai/gpt-5']['input'] = %w[text text]
+errors['duplicate_catalog_input'] = error_of { ModelDefaults.new(doc, base_engine) }
+doc = clone(base_doc)
 doc['catalog']['bedrock/model'] = { 'efforts' => ['high'] }
 errors['unknown_provider'] = error_of { ModelDefaults.new(doc, base_engine) }
 doc = clone(base_doc)
@@ -364,6 +441,12 @@ errors['engine_injected_colon'] = error_of { ModelDefaults.new(base_doc, engine)
 engine = clone(base_engine)
 engine['providers']['strata']['input'] = ['audio']
 errors['engine_bad_input'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
+engine = clone(base_engine)
+engine['providers']['strata'].delete('context')
+errors['engine_missing_context'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
+engine = clone(base_engine)
+engine['providers']['strata']['maxOutput'] = 0
+errors['engine_bad_max_output'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
 doc = clone(base_doc)
 doc['catalog']['claude-agent/opus']['efforts'] << 'none'
 doc['exceptions']['claude']['main']['effort'] = 'none'
@@ -387,7 +470,9 @@ errors['claude_default_none'] = error_of { ModelDefaults.new(doc, base_engine).r
 errors['three_arguments'] = error_of { ModelDefaults.new(base_doc, base_engine, {}) }
 out['errors'] = errors
 out['notices_type_ok'] = (out['seed_notices'] + out['notices_oc_main'] + out['notices_omp_main'] +
-  out['notices_claude_main'] + out['notices_selected']).all? { |notice| notice.is_a?(String) }
+  out['notices_claude_main'] + out['notices_selected'] + out['notices_catalog_explicit'] +
+  out['notices_catalog_max'] + out['notices_no_max'] + out['notices_engine_unneeded'] +
+  out['notices_manual_limits'] + out['notices_claude_limits']).all? { |notice| notice.is_a?(String) }
 puts JSON.generate(out)
 RUBY
   MD_RC=0
@@ -422,8 +507,8 @@ t_23_4() {
     'claude context stays owned by the native CLI'
   assert_eq null "$(jq -r '.resolve_oc_main.fallback[0].max_output' <<<"$MD_OUT")" \
     'claude output stays owned by the native CLI'
-  assert_eq text,image "$(jq -r '.resolve_oc_main.fallback[0].input | join(",")' <<<"$MD_OUT")" \
-    'claude input is text and image'
+  assert_eq null "$(jq -r '.resolve_oc_main.fallback[0].input' <<<"$MD_OUT")" \
+    'claude input is nil without catalog input metadata'
   assert_eq opencode-go/deepseek-v4.1-flash \
     "$(jq -r '.resolve_oc_main.fallback[1].model' <<<"$MD_OUT")" \
     'an opencode-native manual model keeps its reference'
@@ -455,13 +540,73 @@ t_23_4() {
     'notices list the no-runtime-fallback harnesses'
   assert_eq true "$(jq -r '.notices_oc_main | join(";") | contains("no native runtime fallback")' <<<"$MD_OUT")" \
     'opencode notices its missing native fallback chain'
+  assert_eq true "$(jq -r '.notices_oc_main | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)") != null' <<<"$MD_OUT")" \
+    'notices report the keyed Strata contextWindow from engine'
+  assert_eq true "$(jq -r '.notices_oc_main | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=1048568 (engine)") != null' <<<"$MD_OUT")" \
+    'notices report the keyed Strata maxTokens from engine'
+  assert_eq true "$(jq -r '.notices_oc_main | index("model limit opencode-go/deepseek-v4.1-flash contextWindow=128000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report legacy manual context as contextWindow from models.yml'
+  assert_eq 1 "$(jq -r '[.notices_oc_main[] | select(startswith("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens="))] | length' <<<"$MD_OUT")" \
+    'repeated Strata resolutions dedupe the maxTokens notice'
+  assert_eq 1 "$(jq -r '[.notices_oc_main[] | select(startswith("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow="))] | length' <<<"$MD_OUT")" \
+    'repeated Strata resolutions dedupe the contextWindow notice'
   assert_eq null "$(jq -r '.resolve_no_input.input' <<<"$MD_OUT")" 'absent strata input resolves to nil'
   assert_eq text,image "$(jq -r '.resolve_image_input.input | join(",")' <<<"$MD_OUT")" \
     'strata accepts strict text and image input'
+  assert_eq 2000000 "$(jq -r '.resolve_catalog_explicit.max_output' <<<"$MD_OUT")" \
+    'explicit catalog maxTokens wins even above engine maxOutput'
+  assert_eq 2000000 "$(jq -r '.resolve_catalog_explicit.context' <<<"$MD_OUT")" \
+    'explicit catalog contextWindow wins even above engine context'
+  assert_eq true "$(jq -r '.notices_catalog_explicit | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=2000000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report explicit Strata maxTokens from models.yml'
+  assert_eq true "$(jq -r '.notices_catalog_explicit | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=2000000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report explicit Strata contextWindow from models.yml'
+  assert_eq 16384 "$(jq -r '.resolve_catalog_max.max_output' <<<"$MD_OUT")" \
+    'catalog maxTokens sets strata max output'
+  assert_eq 1048576 "$(jq -r '.resolve_catalog_max.context' <<<"$MD_OUT")" \
+    'catalog maxTokens preserves engine context'
+  assert_eq true "$(jq -r '.notices_catalog_max | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=16384 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report catalog maxTokens with models.yml source'
+  assert_eq true "$(jq -r '.notices_catalog_max | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)") != null' <<<"$MD_OUT")" \
+    'notices report engine contextWindow when catalog omits it'
+  assert_eq 16384 "$(jq -r '.resolve_no_engine_max.max_output' <<<"$MD_OUT")" \
+    'catalog maxTokens resolves without engine maxOutput'
+  assert_eq null "$(jq -r '.resolve_no_max.max_output' <<<"$MD_OUT")" \
+    'absent catalog maxTokens and engine maxOutput resolve to nil'
+  assert_eq true "$(jq -r '.notices_no_max | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=unset (engine)") != null' <<<"$MD_OUT")" \
+    'absent Strata maxTokens emits an unset notice for removal'
+  assert_eq 2000000 "$(jq -r '.resolve_engine_unneeded.max_output' <<<"$MD_OUT")" \
+    'explicit catalog maxTokens does not validate engine maxOutput'
+  assert_eq 2000000 "$(jq -r '.resolve_engine_unneeded.context' <<<"$MD_OUT")" \
+    'explicit catalog contextWindow does not validate engine context'
+  assert_eq image "$(jq -r '.resolve_catalog_input.input | join(",")' <<<"$MD_OUT")" \
+    'catalog input overrides Strata discovery input'
   assert_eq null "$(jq -r '.resolve_manual_plain.context' <<<"$MD_OUT")" \
     'a manual entry may omit context'
+  assert_eq null "$(jq -r '.resolve_manual_plain.max_output' <<<"$MD_OUT")" \
+    'a manual entry may omit maxTokens'
   assert_eq null "$(jq -r '.resolve_manual_plain.input' <<<"$MD_OUT")" \
     'a manual entry has no input metadata'
+  assert_eq 500000 "$(jq -r '.resolve_manual_limits.context' <<<"$MD_OUT")" \
+    'manual contextWindow resolves from catalog'
+  assert_eq 40000 "$(jq -r '.resolve_manual_limits.max_output' <<<"$MD_OUT")" \
+    'manual maxTokens resolves from catalog'
+  assert_eq text,image "$(jq -r '.resolve_manual_limits.input | join(",")' <<<"$MD_OUT")" \
+    'manual input resolves from catalog'
+  assert_eq true "$(jq -r '.notices_manual_limits | index("model limit openai/gpt-5 contextWindow=500000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report manual contextWindow from models.yml'
+  assert_eq true "$(jq -r '.notices_manual_limits | index("model limit openai/gpt-5 maxTokens=40000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report manual maxTokens from models.yml'
+  assert_eq 300000 "$(jq -r '.resolve_claude_limits.context' <<<"$MD_OUT")" \
+    'claude-agent contextWindow resolves from catalog'
+  assert_eq 32000 "$(jq -r '.resolve_claude_limits.max_output' <<<"$MD_OUT")" \
+    'claude-agent maxTokens resolves from catalog'
+  assert_eq text "$(jq -r '.resolve_claude_limits.input | join(",")' <<<"$MD_OUT")" \
+    'claude-agent input resolves from catalog'
+  assert_eq true "$(jq -r '.notices_claude_limits | index("model limit claude-agent/opus contextWindow=300000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report claude-agent contextWindow from models.yml'
+  assert_eq true "$(jq -r '.notices_claude_limits | index("model limit claude-agent/opus maxTokens=32000 (models.yml)") != null' <<<"$MD_OUT")" \
+    'notices report claude-agent maxTokens from models.yml'
   assert_eq claude-agent/opus "$(jq -r '.resolve_selected.model' <<<"$MD_OUT")" \
     'an unsupported route selects its declared fallback'
   assert_eq medium "$(jq -r '.resolve_selected.effort' <<<"$MD_OUT")" \
@@ -486,6 +631,8 @@ t_23_4() {
     'the actual export opencode orchestrator resolves'
   assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.export_opencode_local.model' <<<"$MD_OUT")" \
     'the actual export opencode local resolves'
+  assert_eq 16384 "$(jq -r '.export_opencode_local.max_output' <<<"$MD_OUT")" \
+    'the migrated export pins strata maxTokens to the schema 1 default'
   assert_eq claude-agent/opus "$(jq -r '.export_omp_dream.model' <<<"$MD_OUT")" \
     'omp dream resolves the claude-agent literal selector'
   assert_eq medium "$(jq -r '.export_omp_dream.effort' <<<"$MD_OUT")" \

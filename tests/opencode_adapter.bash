@@ -101,6 +101,19 @@ class DreamModels
   end
 end
 
+class LocalVariantModels < FixtureModels
+  def initialize(local_fields)
+    super()
+    @local_fields = local_fields
+  end
+
+  def resolve(harness, slot)
+    resolved = super
+    return resolved unless slot == 'local'
+    resolved.merge(@local_fields)
+  end
+end
+
 overlay = JSON.parse('{"$schema":"https://opencode.ai/config.json","plugins":["opencode-mobile-notifications"],"experimental":{"subagent_depth":2}}')
 profiles = JSON.parse(<<~JSON)
 {"default":"main","agents":{"main":{"mode":"primary","permissions":[{"action":"subagent","resource":"*","effect":"deny"},{"action":"subagent","resource":"orchestrator","effect":"allow"},{"action":"subagent","resource":"explore","effect":"allow"}],"system":"MAIN_PROMPT_PLACEHOLDER"},"orchestrator":{"description":"runs a multi-step task with workers and reviewers and returns one final report","mode":"subagent","permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"},{"action":"subagent","resource":"worker","effect":"allow"},{"action":"subagent","resource":"reviewer","effect":"allow"},{"action":"subagent","resource":"explore","effect":"allow"}],"system":"ORCHESTRATOR_PROMPT_PLACEHOLDER"},"worker":{"description":"implements scoped coding tasks","mode":"subagent","permissions":[{"action":"subagent","resource":"*","effect":"deny"},{"action":"shell","resource":"tests/*","effect":"deny"},{"action":"shell","resource":"./tests/*","effect":"deny"},{"action":"shell","resource":"/*/tests/*","effect":"deny"},{"action":"shell","resource":"host/*","effect":"deny"},{"action":"shell","resource":"./host/*","effect":"deny"},{"action":"shell","resource":"/*/host/*","effect":"deny"},{"action":"shell","resource":"bash *","effect":"deny"},{"action":"shell","resource":"/bin/bash *","effect":"deny"},{"action":"shell","resource":"sh *","effect":"deny"},{"action":"shell","resource":"/bin/sh *","effect":"deny"},{"action":"shell","resource":"dash *","effect":"deny"},{"action":"shell","resource":"/bin/dash *","effect":"deny"},{"action":"shell","resource":"zsh *","effect":"deny"},{"action":"shell","resource":"/bin/zsh *","effect":"deny"}]},"reviewer":{"description":"reviews a worker's change for bugs and regressions; read only","mode":"subagent","permissions":[{"action":"edit","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"},{"action":"shell","resource":"tests/*","effect":"deny"},{"action":"shell","resource":"./tests/*","effect":"deny"},{"action":"shell","resource":"/*/tests/*","effect":"deny"},{"action":"shell","resource":"host/*","effect":"deny"},{"action":"shell","resource":"./host/*","effect":"deny"},{"action":"shell","resource":"/*/host/*","effect":"deny"},{"action":"shell","resource":"bash *","effect":"deny"},{"action":"shell","resource":"/bin/bash *","effect":"deny"},{"action":"shell","resource":"sh *","effect":"deny"},{"action":"shell","resource":"/bin/sh *","effect":"deny"},{"action":"shell","resource":"dash *","effect":"deny"},{"action":"shell","resource":"/bin/dash *","effect":"deny"},{"action":"shell","resource":"zsh *","effect":"deny"},{"action":"shell","resource":"/bin/zsh *","effect":"deny"}]},"general":{},"explore":{}}}
@@ -164,6 +177,16 @@ dream_default = OpenCodeAdapter.dream_model_reference(DreamModels.new(true, 'cla
 dream_no_effort = OpenCodeAdapter.dream_model_reference(DreamModels.new(true, 'claude-agent/opus', nil))
 dream_unsupported = error_of { OpenCodeAdapter.dream_model_reference(DreamModels.new(true, 'anthropic/opus', 'medium')) }
 
+local_provider_model = lambda do |local_fields|
+  variant = OpenCodeAdapter.render(overlay, profiles, shared, LocalVariantModels.new(local_fields))
+  variant.dig('providers', 'strata', 'models', 'qwen4-35b-a3b-ud-q8_k_xl') || {}
+end
+
+without_max_output_model = local_provider_model.call('max_output' => nil)
+without_context_model = local_provider_model.call('context' => nil)
+invalid_max_output_model = local_provider_model.call('max_output' => 0)
+without_limits_model = local_provider_model.call('context' => nil, 'max_output' => nil)
+
 stripped = config['agents'].each_with_object({}) do |(name, agent), out|
   out[name] = agent.reject { |key, _value| key == 'model' }
 end
@@ -208,6 +231,13 @@ puts JSON.generate(
     'context' => provider_model.dig('limit', 'context'),
     'max_output' => provider_model.dig('limit', 'output'),
     'input' => provider_model.dig('capabilities', 'input')
+  },
+  'provider_limits' => {
+    'without_max_output' => without_max_output_model['limit'],
+    'without_context' => without_context_model['limit'],
+    'invalid_max_output' => invalid_max_output_model['limit'],
+    'without_limits' => without_limits_model['limit'],
+    'without_limits_keys' => without_limits_model.keys.sort
   },
   'provider_has_compat' => !strata.key?('compat') && !strata['settings'].key?('compat'),
   'shared' => {
@@ -276,9 +306,19 @@ RUBY
   assert_eq '["limit","name"]' "$(jq -c '.provider.model_entry_keys' <<<"$out")" \
     'opencode matches config-format model metadata without extra native fields'
   assert_eq 1048576 "$(jq -r '.provider.context' <<<"$out")" \
-    'opencode matches the config-format provider model context'
-  assert_eq true "$(jq -r '.provider.max_output == null and .provider.input == null' <<<"$out")" \
-    'opencode omits non-parity provider output and input metadata'
+    'opencode keeps the config-format provider model context'
+  assert_eq 16384 "$(jq -r '.provider.max_output' <<<"$out")" \
+    'opencode maps the local resolved max output to limit.output'
+  assert_eq true "$(jq -r '.provider.input == null' <<<"$out")" \
+    'opencode omits non-parity provider input metadata'
+  assert_eq '{"context":1048576}' "$(jq -c '.provider_limits.without_max_output' <<<"$out")" \
+    'opencode keeps context without inventing an output limit'
+  assert_eq '{"output":16384}' "$(jq -c '.provider_limits.without_context' <<<"$out")" \
+    'opencode emits output without inventing a context limit'
+  assert_eq '{"context":1048576}' "$(jq -c '.provider_limits.invalid_max_output' <<<"$out")" \
+    'opencode ignores a non-positive max output'
+  assert_eq true "$(jq -r '.provider_limits.without_limits == null and (.provider_limits.without_limits_keys == ["name"])' <<<"$out")" \
+    'opencode omits limit when neither local limit is supplied'
   assert_eq true "$(jq -r '.provider_has_compat' <<<"$out")" \
     'opencode does not copy raw provider compat into the native provider'
   assert_eq '[]' "$(jq -c '.invented_aux' <<<"$out")" \

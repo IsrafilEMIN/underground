@@ -55,6 +55,7 @@ providers:
 catalog:
   strata/current:
     efforts: [low, medium, xhigh]
+    maxTokens: 16384
   claude-agent/opus:
     efforts: [medium]
   openai/gpt-6.3-astra:
@@ -103,7 +104,7 @@ exceptions:
       reason: omp task uses the local Strata engine
 YAML
   cat >"$cc23_discovered" <<'JSON'
-{"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl","context":1048576,"maxOutput":16384,"input":["text"]}}}
+{"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl","context":1048576,"maxOutput":1048568,"input":["text"]}}}
 JSON
   cat >"$cc23_root/profiles.yml" <<'YAML'
 default: main
@@ -243,6 +244,18 @@ t_23_7() {
     fail 'the compiler emitted duplicate .omp/agent/AGENTS.md'
   assert_eq true "$(jq -r '[.notices[] | type == "string"] | all' "$cc23_meta")" \
     'the compiler notices are strings'
+  assert_contains 'model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=16384 (models.yml)' \
+    "$(jq -r '.notices[]' "$cc23_meta")" \
+    'the compiler reports explicit strata maxTokens from models.yml'
+  assert_contains 'model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)' \
+    "$(jq -r '.notices[]' "$cc23_meta")" \
+    'the compiler reports strata contextWindow from engine discovery'
+  assert_eq 1 "$(jq -r '[.notices[] | select(. == "model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=16384 (models.yml)")] | length' "$cc23_meta")" \
+    'the compiler dedupes model limit notices across resolved slots'
+  assert_eq 1 "$(jq -r '[.notices[] | select(. == "model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)")] | length' "$cc23_meta")" \
+    'the compiler dedupes engine context limit notices across resolved slots'
+  assert_eq false "$(jq -r '[.notices[] | select(contains("maxTokens=1048568"))] | length > 0' "$cc23_meta")" \
+    'the compiler does not report the engine maxOutput when models.yml overrides maxTokens'
   assert_eq false "$(jq -r '.notices | index("unsupported shared.instructions for omp") != null' "$cc23_meta")" \
     'the compiler accepts supported shared instruction paths for omp'
   [[ $(cat "$cc23_meta") != *omp-overlay-secret-value* && $(cat "$cc23_meta") != *claude-overlay-secret-value* ]] ||
@@ -291,9 +304,9 @@ t_23_7() {
   assert_eq '{file:/Library/Underground/engine-key}' "$(jq -r '.providers.strata.settings.apiKey' <<<"$json")" \
     'the opencode config keeps the strata key reference'
   assert_eq 1048576 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' <<<"$json")" \
-    'the opencode model keeps only the engine context limit'
-  assert_eq null "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' <<<"$json")" \
-    'the opencode model omits the output limit'
+    'the opencode model keeps the engine context limit'
+  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' <<<"$json")" \
+    'the opencode model maps explicit strata maxTokens to limit.output'
   assert_eq null "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].capabilities.input[0]' <<<"$json")" \
     'the opencode model omits input capabilities'
 
@@ -320,7 +333,7 @@ t_23_7() {
     'the omp model catalog keeps the strata apiKey reference'
   assert_eq '1048576:16384:text' \
     "$(jq -r '.providers.strata.models[] | select(.id == "qwen4-35b-a3b-ud-q8_k_xl") | [.contextWindow, .maxTokens, .input[0]] | join(":")' <<<"$json")" \
-    'the omp model catalog uses the engine context, maxOutput and input'
+    'the omp model catalog uses the engine context and input with explicit models.yml maxTokens'
 
   json=$(cat "$cc23_compiled/.claude/settings.json")
   assert_eq opus "$(jq -r '.model' <<<"$json")" 'the claude settings resolve the main model'
@@ -336,6 +349,14 @@ t_23_7() {
     'the shadow CLI lists the compiled paths'
   assert_eq true "$(jq -r '.files | has(".config/opencode/dream-model")' "$cc23_cli_out")" \
     'the shadow CLI lists the opencode dream model file'
+  assert_contains 'config-compiler: model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=16384 (models.yml)' \
+    "$cc23_cli_errtext" 'the shadow CLI prints the explicit strata maxTokens provenance notice'
+  assert_contains 'config-compiler: model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)' \
+    "$cc23_cli_errtext" 'the shadow CLI prints the engine strata context provenance notice'
+  assert_eq 1 "$(grep -cF 'config-compiler: model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=16384 (models.yml)' "$cc23_cli_err" || true)" \
+    'the shadow CLI dedupes the explicit strata maxTokens notice'
+  assert_eq 1 "$(grep -cF 'config-compiler: model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)' "$cc23_cli_err" || true)" \
+    'the shadow CLI dedupes the engine strata context notice'
   [[ $(cat "$cc23_cli_out") != *omp-overlay-secret-value* &&
     $(cat "$cc23_cli_out") != *claude-overlay-secret-value* &&
     $cc23_cli_errtext != *omp-overlay-secret-value* &&
@@ -347,6 +368,11 @@ t_23_7() {
     >"$cc23_placed/.config/opencode/opencode.tmp" &&
     mv "$cc23_placed/.config/opencode/opencode.tmp" "$cc23_placed/.config/opencode/opencode.jsonc" ||
     fail 'cannot change the placed opencode theme'
+  jq '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit = {"context":262144,"output":8192}' \
+    "$cc23_placed/.config/opencode/opencode.jsonc" \
+    >"$cc23_placed/.config/opencode/opencode.tmp" &&
+    mv "$cc23_placed/.config/opencode/opencode.tmp" "$cc23_placed/.config/opencode/opencode.jsonc" ||
+    fail 'cannot change the placed opencode model limits'
   jq '.localOnly = {"token":"claude-placed-secret-value"}' "$cc23_placed/.claude/settings.json" \
     >"$cc23_placed/.claude/settings.tmp" &&
     mv "$cc23_placed/.claude/settings.tmp" "$cc23_placed/.claude/settings.json" ||
@@ -365,6 +391,14 @@ t_23_7() {
     doc["modelRoles"]["default"] = "strata/wrong:low"
     File.write(path, YAML.dump(doc))
   ' "$cc23_placed/.omp/agent/config.yml" || fail 'cannot change the placed omp config'
+  /usr/bin/ruby -ryaml -e '
+    path = ARGV[0]
+    doc = YAML.safe_load(File.read(path))
+    model = doc["providers"]["strata"]["models"].find { |entry| entry["id"] == "qwen4-35b-a3b-ud-q8_k_xl" }
+    model["contextWindow"] = 262144
+    model["maxTokens"] = 32768
+    File.write(path, YAML.dump(doc))
+  ' "$cc23_placed/.omp/agent/models.yml" || fail 'cannot change the placed omp model limits'
   digest_before=$(tree_digest "$cc23_root"; tree_digest "$cc23_placed")
   cc23_driver_run "$cc23_placed" "$cc23_compiled_placed" "$cc23_meta_placed" ||
     fail "the compiler placed diff failed: $(cat "$cc23_driver_err")"
@@ -387,6 +421,14 @@ t_23_7() {
     "$notices" 'the placed diff attributes native omp RULES.md to the shared root file'
   assert_contains '.omp/agent/WATCHDOG.md: differs from placed (edit WATCHDOG.md)' \
     "$notices" 'the placed diff attributes native omp WATCHDOG.md to the shared root file'
+  assert_contains 'model limit .omp/agent/models.yml strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=32768 -> 16384 (models.yml)' \
+    "$notices" 'the placed diff shows the omp maxTokens change with its models.yml source'
+  assert_contains 'model limit .omp/agent/models.yml strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=262144 -> 1048576 (engine)' \
+    "$notices" 'the placed diff shows the omp contextWindow change with its engine source'
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=8192 -> 16384 (models.yml)' \
+    "$notices" 'the placed diff shows the opencode output limit change with its models.yml source'
+  assert_contains 'model limit .config/opencode/opencode.jsonc strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=262144 -> 1048576 (engine)' \
+    "$notices" 'the placed diff shows the opencode context limit change with its engine source'
   [[ $(cat "$cc23_meta_placed") != *claude-placed-secret-value* &&
     $(cat "$cc23_meta_placed") != *omp-overlay-secret-value* &&
     $(cat "$cc23_meta_placed") != *claude-overlay-secret-value* ]] ||
@@ -405,6 +447,10 @@ t_23_7() {
     $cc23_cli_errtext != *claude-overlay-secret-value* ]] ||
     fail 'the placed shadow CLI prints a secret value'
   assert_contains 'config-compiler:' "$cc23_cli_errtext" 'the CLI prints notices with its prefix'
+  assert_contains 'config-compiler: model limit .omp/agent/models.yml strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=32768 -> 16384 (models.yml)' \
+    "$cc23_cli_errtext" 'the placed CLI prints the old -> new omp maxTokens diff with its source'
+  assert_contains 'config-compiler: model limit .config/opencode/opencode.jsonc strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=262144 -> 1048576 (engine)' \
+    "$cc23_cli_errtext" 'the placed CLI prints the old -> new opencode context diff with its source'
 
   printf '@~/.agents/AGENTS.md\n' >"$cc23_root/CLAUDE.md" ||
     fail 'cannot write the root CLAUDE.md'
