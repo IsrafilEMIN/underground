@@ -162,6 +162,8 @@ YAML
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md")" 'the shared AGENTS.md is placed at .agents'
   assert_eq strata/qwen3.8-flash-next-iq3_s "$(jq -r '.model' "$oc/opencode.jsonc")" \
     'the auto-added opencode target names the default model'
+  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen3.8-flash-next-iq3_s"].limit.output' "$oc/opencode.jsonc")" \
+    'the opencode target exposes maxTokens as limit.output'
   assert_eq '{file:/Library/Underground/engine-key}' \
     "$(jq -r '.providers.strata.settings.apiKey' "$oc/opencode.jsonc")" \
     'the opencode target points at the engine key file'
@@ -496,6 +498,26 @@ t_6_18() {
     'the opencode provider key comes from discovery'
   assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" \
     "$US_AGENT/.config/opencode/opencode.jsonc" && echo yes || echo no)" 'no rendered file keeps the token'
+  assert_eq 262144 \
+    "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the omp model keeps the explicit template context over discovery'
+  assert_eq 16384 \
+    "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the omp model keeps the explicit template maxTokens over discovery'
+  assert_eq 262144 \
+    "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$US_AGENT/.config/opencode/opencode.jsonc")" \
+    'the opencode model keeps the explicit template context over discovery'
+  assert_eq 16384 \
+    "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' "$US_AGENT/.config/opencode/opencode.jsonc")" \
+    'the opencode model keeps the explicit template maxTokens as limit.output'
+  us_curl_models '{"data":[{"id":"qwen4-35b-a3b-ud-q8_k_xl","status":{"value":"loaded"},"limit":{"context":1048576,"output":1048568}}]}'
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync discovers the engine model without input metadata ($us_err)"
+  assert_eq false "$(jq -r '.providers.strata | has("input")' "$cache")" \
+    'the discovery cache omits absent input metadata'
+  assert_eq null \
+    "$(jq -r '.providers.strata.models[0].input' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the renderer invents no input when discovery omits it'
   assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
     'the engine key never appears on the curl command line'
@@ -516,8 +538,10 @@ t_6_19() {
   assert_eq old-model \
     "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the renderer uses the cached model when the engine is down'
-  assert_eq 4096 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
-    'the renderer caps maxTokens with the cached output limit'
+  assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the renderer keeps explicit maxTokens over the cached output limit'
+  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the renderer keeps explicit context over the cached context'
   assert_eq strata/old-model \
     "$(jq -r '.modelRoles.slow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the cached model fills the roles'
@@ -740,8 +764,10 @@ t_6_26() {
   assert_eq 0 "$us_rc" "a changed engine cache syncs ($us_err)"
   assert_eq second-model "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$om/models.yml")")" \
     'a changed engine cache rerenders the formatted target'
-  assert_eq 131072 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$(us_yaml_json "$om/models.yml")")" \
-    'the rerender takes the new context'
+  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$(us_yaml_json "$om/models.yml")")" \
+    'an explicit template context survives a changed engine cache'
+  assert_eq 16384 "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$(us_yaml_json "$om/models.yml")")" \
+    'an explicit template maxTokens survives a changed engine cache'
   [[ $key != "$(cat "$om/.ug-key" 2>/dev/null)" ]] || fail 'a changed engine cache changes the content key'
   assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'a changed engine cache logs the sync'
 }
