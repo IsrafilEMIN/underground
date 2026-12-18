@@ -1,0 +1,10 @@
+--- a/host/lib/sources.bash
++++ b/host/lib/sources.bash
+@@ -235,6 +235,6 @@ ug_sync_schema2() {
+       rescue Psych::Exception
+         exit 1
+       end
+-      exit(doc.is_a?(Hash) && doc["schema"] == 2 ? 0 : 1)
++      exit(1)
+     ' >/dev/null 2>&1
+ }

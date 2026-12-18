@@ -17,23 +17,19 @@ dream_fixture() {
   dr_root=$UG_TMPDIR/root
   dr_dreams=$dr_home/.omp/agent/dreams
   dr_sessions=$dr_home/.omp/agent/sessions/-work-acme-widget
-  dr_pi_sessions=$dr_home/.pi/agent/sessions/-work-acme-widget
   dr_claude_sessions=$dr_home/.claude/projects/-work-acme
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
-  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" "$dr_pi_sessions" \
-    "$dr_claude_sessions" "$dr_calls" "$dr_home/.omp/agent" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
-  cat >"$dr_home/.omp/agent/config.yml" <<'YAML'
-modelRoles:
-  dream: "@slow"
-  slow: claude-agent/opus#medium
-YAML
+  mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" \
+    "$dr_claude_sessions" "$dr_calls" "$dr_home/.omp/agent" "$dr_home/.config/opencode" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
+  printf 'theme: dark\n' >"$dr_home/.omp/agent/config.yml" || fail 'cannot write the omp config fixture'
+  printf 'claude-agent/opus#medium\n' >"$dr_home/.config/opencode/dream-model" || fail 'cannot write the dream model'
   printf 'engine-secret\n' >"$dr_root/engine-key"
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
   : >"$dr_root/code/ug-notices.ts"
-  mkdir -p "$dr_root/code/agy-plugins/underground" || fail 'cannot make the guard tree'
-  : >"$dr_root/code/agy-plugins/underground/omp-guard.mjs"
+  mkdir -p "$dr_root/code/guard" || fail 'cannot make the guard tree'
+  : >"$dr_root/code/guard/omp-guard.mjs"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
   cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'
@@ -209,26 +205,6 @@ dr_session() {
     {type: "message", timestamp: $at, message: {role: "toolResult", isError: true, toolName: "bash", content: [{type: "text", text: "tool broke in \($id)"}]}},
     {type: "message", timestamp: $at, message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "final answer \($id)"}]}}
   ' >"$dir/2026-11-21T00-00-00-000Z_$id.jsonl" || fail "cannot write the session $id"
-}
-
-dr_hermes_db() {
-  dr_hermes_db_file=$dr_home/.hermes/state.db
-  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
-  /usr/bin/sqlite3 "$dr_hermes_db_file" '
-    CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, parent_session_id TEXT);
-    CREATE TABLE messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      session_id TEXT,
-      timestamp INTEGER,
-      role TEXT,
-      content TEXT,
-      tool_calls TEXT,
-      finish_reason TEXT,
-      display_kind TEXT,
-      active INTEGER,
-      _compressed_summary INTEGER,
-      tool_name TEXT
-    );' || fail 'cannot make the hermes state database'
 }
 
 dr_db() {
@@ -613,106 +589,21 @@ t_9_9() {
   ) || exit $?
 }
 
-dr_agy_session() {
-  local id=$1 dir=$dr_home/.gemini/antigravity-cli/brain/$1/.system_generated/logs at
-  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  mkdir -p "$dir" || fail "cannot make agy session dir $id"
-  jq -nc --arg id "$id" --arg at "$at" '
-    {type: "USER_INPUT", source: "USER_EXPLICIT", created_at: $at, status: "DONE", content: "<USER_REQUEST>\nfix build in \($id)\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"},
-    {type: "PLANNER_RESPONSE", source: "MODEL", created_at: $at, status: "DONE", content: "intermediate note \($id)", tool_calls: [{name: "run_command"}]},
-    {type: "GENERIC", source: "MODEL", created_at: $at, status: "ERROR", content: "permission error in \($id)"},
-    {type: "GENERIC", source: "MODEL", created_at: $at, status: "DONE", content: "Command exited with code 2.\nfailed cmd in \($id)"},
-    {type: "PLANNER_RESPONSE", source: "MODEL", created_at: $at, status: "DONE", content: "agy final answer \($id)"}
-  ' >"$dir/transcript.jsonl" || fail "cannot write agy transcript $id"
-}
-
-t_9_10() {
-  local digest at at_iso
-  dream_fixture
-  dr_session omp1
-  dr_agy_session agy-conv-1
-  dr_hermes_db
-  at=$(date +%s)
-  at_iso=$(date -u -r "$at" +%Y-%m-%dT%H:%M:%SZ)
-  /usr/bin/sqlite3 "$dr_hermes_db_file" <<SQL
-    INSERT INTO sessions (id, cwd, parent_session_id) VALUES
-      ('hermes-1', '/work/hermes', ''),
-      ('hermes-child', '/work/hermes', 'hermes-1');
-    INSERT INTO messages (session_id, timestamp, role, content, tool_calls, finish_reason, display_kind, active, _compressed_summary, tool_name) VALUES
-      ('hermes-1', $at, 'user', 'hermes prompt hermes-1', NULL, '', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes intermediate hermes-1', '["terminal"]', 'tool_calls', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes failed turn hermes-1', NULL, 'error', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes agent error hermes-1', NULL, 'agent_error', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes filtered error hermes-1', NULL, 'content_filter', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'This turn did not complete. Some actions may already have run; verify their effects before resending it.  ', NULL, 'stop', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'This turn did not complete. Some actions may already have run; verify their effects before resending.  ', NULL, 'stop', '', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes hidden hermes-1', NULL, 'stop', 'hidden', 1, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes inactive hermes-1', NULL, 'stop', '', 0, 0, ''),
-      ('hermes-1', $at, 'assistant', 'hermes compressed hermes-1', NULL, 'stop', '', 1, 1, ''),
-      ('hermes-1', $at, 'tool', 'error: hermes tool broke hermes-1', NULL, '', '', 1, 0, 'terminal'),
-      ('hermes-1', $at, 'tool', 'hermes tool ok hermes-1', NULL, '', '', 1, 0, 'terminal'),
-      ('hermes-1', $at, 'assistant', 'hermes final answer hermes-1', NULL, 'stop', '', 1, 0, ''),
-      ('hermes-1', 1, 'user', 'hermes stale prompt hermes-1', NULL, '', '', 1, 0, ''),
-      ('hermes-child', $at, 'user', 'hermes prompt hermes-child', NULL, '', '', 1, 0, ''),
-      ('hermes-child', $at, 'assistant', 'hermes final answer hermes-child', NULL, 'stop', '', 1, 0, '');
-SQL
-  dr_summary '1 memory proposal, 0 invalidations, 0 proposals.'
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream with mixed omp, agy and hermes sessions exits 0 ($dr_out)"
-  digest=$(dr_digest)
-  assert_contains 'harness: omp' "$digest" 'the digest tags omp sessions'
-  assert_contains 'harness: agy' "$digest" 'the digest tags agy sessions'
-  assert_contains '## Session agy-conv-1' "$digest" 'the digest names the agy conversation id'
-  assert_contains 'fix build in agy-conv-1' "$digest" 'the digest keeps the agy user prompt'
-  [[ $digest != *'<USER_REQUEST>'* && $digest != *'<ADDITIONAL_METADATA>'* ]] || fail 'the digest must strip agy request wrapper tags'
-  [[ $digest != *'intermediate note agy-conv-1'* ]] || fail 'the digest must skip intermediate tool-call planner responses'
-  assert_contains 'permission error in agy-conv-1' "$digest" 'the digest keeps agy ERROR steps'
-  assert_contains 'failed cmd in agy-conv-1' "$digest" 'the digest keeps agy non-zero command failures'
-  assert_contains 'agy final answer agy-conv-1' "$digest" 'the digest keeps agy final assistant answers'
-  assert_contains 'hermes-0.db' "$(cat "$dr_calls/sqlite3")" 'the dream snapshots the hermes database'
-  assert_contains 'harness: hermes' "$digest" 'the digest tags hermes sessions'
-  assert_contains '## Session hermes-1' "$digest" 'the digest names the hermes session'
-  assert_contains 'cwd: /work/hermes' "$digest" 'the digest records the hermes session cwd'
-  assert_contains 'hermes prompt hermes-1' "$digest" 'the digest keeps the hermes user prompt'
-  assert_contains 'hermes final answer hermes-1' "$digest" 'the digest keeps the hermes final answer'
-  assert_contains 'hermes failed turn hermes-1' "$digest" 'the digest keeps a failed hermes turn'
-  for error in 'hermes agent error hermes-1' 'hermes filtered error hermes-1' 'This turn did not complete. Some actions may already have run; verify their effects before resending it.' 'This turn did not complete. Some actions may already have run; verify their effects before resending.'; do
-    assert_contains "### assistant error $at_iso"$'\n'"$error" "$digest" "the digest classifies the hermes error: $error"
-  done
-  assert_contains 'hermes tool broke hermes-1' "$digest" 'the digest keeps hermes tool errors'
-  [[ $digest != *'hermes intermediate hermes-1'* ]] || fail 'the digest holds a hermes tool-call assistant message'
-  [[ $digest != *'hermes hidden hermes-1'* ]] || fail 'the digest holds a hidden hermes message'
-  [[ $digest != *'hermes inactive hermes-1'* ]] || fail 'the digest holds an inactive hermes message'
-  [[ $digest != *'hermes compressed hermes-1'* ]] || fail 'the digest holds a compressed hermes summary'
-  [[ $digest != *'hermes tool ok hermes-1'* ]] || fail 'the digest holds a successful hermes tool result'
-  [[ $digest != *'hermes stale prompt hermes-1'* ]] || fail 'the digest holds a hermes message before the window'
-  assert_contains '## Session hermes-child' "$digest" 'the digest keeps a hermes child session'
-  assert_contains 'parent: hermes-1' "$digest" 'the digest attributes a hermes child to its parent'
-  assert_contains 'hermes prompt hermes-child' "$digest" 'the digest keeps the hermes child prompt'
-  assert_contains 'hermes final answer hermes-child' "$digest" 'the digest keeps the hermes child final answer'
-  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.db-journal' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
-    fail 'the hermes run leaves temporary snapshot files in the run dir'
-}
-
 t_9_11() {
   local digest
   dream_fixture
-  mkdir -p "$dr_home/.pi/agent"
-  printf '# pi rules\n' >"$dr_home/.pi/agent/AGENTS.md"
+  mkdir -p "$dr_home/.claude/skills/demo"
+  printf 'demo skill\n' >"$dr_home/.claude/skills/demo/SKILL.md"
   dr_session s-omp 1 20 "$dr_sessions"
-  dr_session s-pi 1 20 "$dr_pi_sessions"
-  dr_summary 'both harnesses'
+  dr_summary 'omp session'
   run_dream
-  assert_eq 0 "$dr_rc" "agent-dream reads omp and pi sessions ($dr_out)"
+  assert_eq 0 "$dr_rc" "agent-dream reads omp sessions ($dr_out)"
   digest=$(dr_digest)
   assert_contains '## Session s-omp' "$digest" 'the digest names the omp session'
   assert_contains 'harness: omp' "$digest" 'the digest tags an omp session'
-  assert_contains '## Session s-pi' "$digest" 'the digest names the pi session'
-  assert_contains 'harness: pi' "$digest" 'the digest tags a pi session'
   assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
-  assert_contains 'prompt s-pi' "$digest" 'the pi session body is present'
   assert_contains 'inputs/config' "$(cat "$dr_calls/opencode")" 'the dream prompt names the staged config copies'
-  assert_contains '# pi rules' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.pi/agent/AGENTS.md)" 'the run dir stages the pi config'
+  assert_contains 'demo skill' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.claude/skills/demo/SKILL.md)" 'the run dir stages the Claude config'
 }
 
 dr_claude_session() {
@@ -847,10 +738,13 @@ t_9_15() {
   grep -qx 'read,grep,glob' "$dr_calls/omp.args" || fail 'the fallback tool list is not exactly read,grep,glob'
   assert_contains '30m' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp the dream time limit'
 
-  printf 'modelRoles:\n  slow: opencode-go/deepseek-v4.1-flash:max\n' >"$dr_home/.omp/agent/config.yml"
+  rm -f "$dr_home/.config/opencode/dream-model"
   run_dream
   assert_eq 1 "$dr_rc" 'agent-dream fails without a dream model role'
   assert_contains 'no dream model role' "$dr_out" 'the log says the dream model role is missing'
+  assert_contains '.config/opencode/dream-model' "$dr_out" 'the log names the dream model file'
+  assert_contains 'models.yml' "$dr_out" 'the log names models.yml'
+  assert_contains 'UG_DREAM_MODEL' "$dr_out" 'the log names the override'
 }
 
 t_9_16() {
@@ -2101,7 +1995,7 @@ EOF
 }
 
 t_9_46() {
-  local i report body digest
+  local i report body
   dream_fixture
   dr_session s1
   chmod 000 "$dr_sessions"/*.jsonl
@@ -2121,25 +2015,6 @@ t_9_46() {
   body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
   assert_contains 'The skipped window is not reviewed' "$body" 'the visible session names the skipped window'
   [[ ! -e $dr_dreams/.state.hold ]] || fail 'an advance resets the hold count'
-
-  dream_fixture
-  dr_summary 'hermes source failure'
-  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
-  printf 'not a database\n' >"$dr_home/.hermes/state.db" || fail 'cannot write the bad hermes database'
-  run_dream
-  assert_eq 0 "$dr_rc" "a failed hermes source still finishes the run ($dr_out)"
-  assert_eq '<none>' "$(dr_state)" 'a failed hermes source leaves the state'
-  assert_eq 1 "$(cat "$dr_dreams/.state.hold")" 'a failed hermes source writes the hold count'
-  assert_contains 'warning: the hermes source failed; the window stays at ' "$dr_out" 'the log says the hermes source failed and the window stays'
-  assert_contains 'ok: ' "$dr_out" 'the failed hermes source run still logs ok'
-  digest=$(dr_digest)
-  assert_contains '# Source failures' "$digest" 'the digest records the hermes source failure'
-  assert_contains "hermes: cannot back up $dr_home/.hermes/state.db" "$digest" 'the digest names the failed hermes backup'
-  report=$(dr_reports | head -n 1)
-  assert_contains 'Source failures:' "$(cat "$report")" 'the report records the hermes source failure'
-  assert_contains 'Window: not advanced; the hermes source failed.' "$(cat "$report")" 'the report says the window was held for the hermes source'
-  [[ -z $(find "$dr_dreams/run" \( -name 'hermes-*.db' -o -name 'hermes-*.db-wal' -o -name 'hermes-*.db-shm' -o -name 'hermes-*.db-journal' -o -name 'hermes-*.sessions.json' \) -print -quit) ]] ||
-    fail 'the failed hermes source run leaves hermes snapshot files'
 }
 
 t_9_47() {
@@ -2219,103 +2094,4 @@ t_9_51() {
   list=$(cat "$dr_calls/opencode")
   assert_contains 'post /api/session/ses_second/synthetic' "$list" 'the suffix picks the second session of the day'
   [[ $list != *'post /api/session/ses_first/synthetic'* ]] || fail 'the suffix picked the first session'
-}
-
-t_9_52() {
-  local body run_dir staged patch
-  dream_fixture
-  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
-  printf 'model:\n  default: old-model\n' >"$dr_home/.hermes/config.yaml" || fail 'cannot write the hermes config'
-  dr_session s1
-  dr_answer "$(cat <<'EOF'
-Summary: 1 proposal.
-Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
-
-## Memory proposals
-None.
-
-## Proposals
-### 1. Change the hermes model
-Target: harnesses/hermes/config.yaml
-Evidence: x
-Change:
-~~~diff
---- a/harnesses/hermes/config.yaml
-+++ b/harnesses/hermes/config.yaml
-@@ -1,2 +1,2 @@
- model:
--  default: old-model
-+  default: new-model
-~~~
-Status: pending
-
-## Notes
-None.
-EOF
-)"
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream maps a hermes proposal to the staged config ($dr_out)"
-  run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
-  staged=$run_dir/inputs/config/.hermes/config.yaml
-  assert_eq $'model:\n  default: old-model' "$(cat "$staged" 2>/dev/null)" \
-    'the dream stages ~/.hermes/config.yaml under inputs/config/.hermes'
-  assert_contains "$dr_home/.hermes/config.yaml " "$(cat "${run_dir%/agent}/config-before")" \
-    'the read-only check hashes ~/.hermes/config.yaml'
-  body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
-  assert_contains 'harnesses/hermes/config.yaml' "$body" 'the apply block targets harnesses/hermes/config.yaml'
-  [[ $body != *'The proposal for `harnesses/hermes/config.yaml` is malformed'* ]] ||
-    fail 'a valid hermes config proposal was refused'
-  patch=$dr_dreams/$(date +%F)/proposal-1.patch
-  [[ -f $patch ]] || fail "the hermes proposal patch is missing: $patch"
-  assert_eq $'--- a/harnesses/hermes/config.yaml\n+++ b/harnesses/hermes/config.yaml\n@@ -1,2 +1,2 @@\n model:\n-  default: old-model\n+  default: new-model' \
-    "$(cat "$patch")" 'the hermes proposal patch keeps its target path and diff'
-}
-
-t_9_53() {
-  local run_dir staged staged_json
-  dream_fixture
-  mkdir -p "$dr_home/.hermes" || fail 'cannot make the hermes home'
-  cat >"$dr_home/.hermes/config.yaml" <<'YAML'
-model:
-  default: old-model
-  provider: custom:strata
-  context_length: 999
-  api_key: local-model-secret
-webapp:
-  enabled: true
-  port: 9120
-  host: 127.0.0.1
-hooks_auto_accept: true
-dashboard:
-  basic_auth:
-    username: local-owner
-    password_hash: "scrypt:32768:8:1$salt$hash"
-    password: ""
-    secret: local-secret-value
-YAML
-  dr_session s1
-  dr_summary 'hermes dashboard filtered'
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream stages a hermes config that has a local dashboard sign-in ($dr_out)"
-  run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
-  staged=$run_dir/inputs/config/.hermes/config.yaml
-  [[ -f $staged ]] || fail 'the dream did not stage the filtered .hermes/config.yaml'
-  staged_json=$(/usr/bin/ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))' "$staged") ||
-    fail 'the staged hermes config is not valid yaml'
-  assert_eq old-model "$(jq -r '.model.default' <<<"$staged_json")" \
-    'the staged hermes config keeps model.default'
-  assert_eq custom:strata "$(jq -r '.model.provider' <<<"$staged_json")" \
-    'the staged hermes config keeps model.provider'
-  assert_eq '' "$(jq -r '.model.context_length // empty' <<<"$staged_json")" \
-    'the staged hermes config omits model.context_length'
-  assert_eq '' "$(jq -r '.dashboard.basic_auth // empty' <<<"$staged_json")" \
-    'the staged hermes config omits the local dashboard sign-in'
-  [[ $(cat "$staged") != *local-owner* && $(cat "$staged") != *scrypt* && $(cat "$staged") != *local-secret-value* && $(cat "$staged") != *local-model-secret* ]] ||
-    fail 'the staged hermes config holds local dashboard sign-in fields'
-  assert_contains 'username: local-owner' "$(cat "$dr_home/.hermes/config.yaml")" \
-    'dreaming leaves the local hermes dashboard username in place'
-  assert_contains 'secret: local-secret-value' "$(cat "$dr_home/.hermes/config.yaml")" \
-    'dreaming leaves the local hermes dashboard secret in place'
-  assert_contains "$dr_home/.hermes/config.yaml " "$(cat "${run_dir%/agent}/config-before")" \
-    'the read-only check hashes the unstaged local hermes config'
 }

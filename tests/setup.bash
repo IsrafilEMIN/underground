@@ -2,11 +2,6 @@
 
 setup_pins() {
   local file=$UG_REPO_ROOT/VERSIONS
-  su_node=$(sed -n 's/^node=//p' "$file")
-  su_node_sha=$(sed -n 's/^node_sha256=//p' "$file")
-  su_pi=$(sed -n 's/^pi=//p' "$file")
-  su_pi_pkg_sha=$(sed -n 's/^pi_pkg_sha256=//p' "$file")
-  su_pi_lock_sha=$(sed -n 's/^pi_lock_sha256=//p' "$file")
   su_opencode=$(sed -n 's/^opencode=//p' "$file")
   su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
   su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
@@ -19,26 +14,10 @@ setup_pins() {
   su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
   su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
   su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
-  su_hermes=$(sed -n 's/^hermes=//p' "$file")
-  su_hermes_sha=$(sed -n 's/^hermes_sha256=//p' "$file")
-  su_hermes_commit=$(sed -n 's/^hermes_commit=//p' "$file")
-  su_hermes_release=$(sed -n 's/^hermes_release=//p' "$file")
-  su_hermes_uv=$(sed -n 's/^hermes_uv=//p' "$file")
-  su_hermes_uv_sha=$(sed -n 's/^hermes_uv_sha256=//p' "$file")
-  su_hermes_uv_release=$(sed -n 's/^hermes_uv_release=//p' "$file")
-  su_hermes_python=$(sed -n 's/^hermes_python=//p' "$file")
-  su_hermes_python_sha=$(sed -n 's/^hermes_python_sha256=//p' "$file")
-  su_hermes_python_release=$(sed -n 's/^hermes_python_release=//p' "$file")
 }
 
 t_12_1() {
-  local dir
   setup_pins
-  [[ $su_node =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no node pin: [$su_node]"
-  [[ $su_node_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no node sha256: [$su_node_sha]"
-  [[ $su_pi =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no pi pin: [$su_pi]"
-  [[ $su_pi_pkg_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no pi package sha256: [$su_pi_pkg_sha]"
-  [[ $su_pi_lock_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no pi lock sha256: [$su_pi_lock_sha]"
   [[ $su_opencode =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no opencode pin: [$su_opencode]"
   [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
   [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||
@@ -55,39 +34,6 @@ t_12_1() {
   [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
   [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
     fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
-  [[ $su_hermes =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no hermes pin: [$su_hermes]"
-  [[ $su_hermes_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes sha256: [$su_hermes_sha]"
-  [[ $su_hermes_commit =~ ^[0-9a-f]{40}$ ]] || fail "VERSIONS has no hermes commit: [$su_hermes_commit]"
-  [[ $su_hermes_release =~ ^https://codeload\.github\.com/NousResearch/hermes-agent/tar\.gz/refs/tags$ ]] ||
-    fail "VERSIONS has no hermes release: [$su_hermes_release]"
-  [[ $su_hermes_uv =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no hermes uv pin: [$su_hermes_uv]"
-  [[ $su_hermes_uv_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes uv sha256: [$su_hermes_uv_sha]"
-  [[ $su_hermes_uv_release =~ ^https://github\.com/astral-sh/uv/releases/download$ ]] ||
-    fail "VERSIONS has no hermes uv release: [$su_hermes_uv_release]"
-  [[ $su_hermes_python =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no hermes python pin: [$su_hermes_python]"
-  [[ $su_hermes_python_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no hermes python sha256: [$su_hermes_python_sha]"
-  [[ $su_hermes_python_release =~ ^https://github\.com/astral-sh/python-build-standalone/releases/download/[0-9]{8}$ ]] ||
-    fail "VERSIONS has no hermes python release: [$su_hermes_python_release]"
-
-  ug_mktemp_dir
-  dir=$UG_TMPDIR/root
-  mkdir -p "$dir/node/$su_node/bin" "$dir/pi/$su_pi/node_modules/.bin" || fail 'cannot make the pinned tree'
-  cat >"$dir/pi/$su_pi/node_modules/.bin/pi" <<'EOF'
-#!/bin/bash
-printf 'path=%s\n' "$PATH"
-printf 'skip=%s\n' "${PI_SKIP_VERSION_CHECK-}"
-printf 'self=%s\n' "${PI_SELF_UPDATE_COMMAND-}"
-printf 'args=%s\n' "$*"
-EOF
-  chmod +x "$dir/pi/$su_pi/node_modules/.bin/pi"
-  render "$UG_REPO_ROOT/host/agent/pi-launcher" "$dir/launcher" \
-    ROOT="$dir" NODE_PIN="$su_node" PI_PIN="$su_pi"
-  chmod +x "$dir/launcher"
-  su_out=$(cd / && "$dir/launcher" --version 2>&1) || fail "the pi launcher failed: $su_out"
-  assert_contains "path=$dir/node/$su_node/bin:" "$su_out" 'the launcher puts the pinned node first on PATH'
-  assert_contains 'skip=1' "$su_out" 'the launcher skips the pi.dev version check'
-  assert_contains 'self=/usr/bin/false' "$su_out" 'the launcher blocks pi self-update'
-  assert_contains 'args=--version' "$su_out" 'the launcher passes arguments through'
 }
 
 t_12_2() {
@@ -169,22 +115,18 @@ t_12_4() {
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
 block return in quick proto tcp from any to any port 22
-pass in quick on lo0 proto tcp from any to any port 9120
-pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 9120
-pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 9120
-block return in quick proto tcp from any to any port 9120
-block return in quick proto udp from any to any port { 8376, 18376 }
-block return in quick proto tcp from any to any port { 8376, 18376 }
-block return out quick proto udp from any to any port { 8376, 18376 }
-block return out quick proto tcp from any to any port { 8376, 18376 }' "$(cat "$out")" \
-    'pf passes ssh and the hermes webapp only on loopback and the IPv4 and IPv6 tailnet, then blocks the rest and the retired Tern ports'
-  assert_contains 'for port in 22 9120; do' "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
-    'setup checks the pf anchor for both port 22 and port 9120'
-  assert_contains 'ports 22 and 9120 are not limited to loopback and the tailnet' \
+block return in quick proto tcp from any to any port 9120' "$(cat "$out")" \
+    'pf passes ssh only on loopback and the IPv4 and IPv6 tailnet and blocks port 9120'
+  [[ $(grep -c 'pass.*9120' "$out") == 0 ]] || fail 'pf must have no pass rule for port 9120'
+  assert_contains 'for port in 22; do' "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
+    'setup checks the pf anchor for port 22'
+  assert_contains 'port 22 is not limited to loopback and the tailnet' \
     "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
-    'setup names both ports when the pf anchor is wrong'
-  assert_contains 'ssh on port 22 and the hermes webapp on port 9120 are open to loopback and the tailnet only' \
-    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup reports the port 9120 pf rule'
+    'setup names port 22 when the pf anchor is wrong'
+  assert_contains "block return in quick proto tcp from any to any port = 9120" \
+    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup checks the pf anchor blocks port 9120'
+  assert_contains 'ssh on port 22 is open to loopback and the tailnet only; port 9120 is blocked' \
+    "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" 'setup reports the port 9120 block rule'
   script=$UG_TMPDIR/pf-load
   render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
   sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
@@ -415,10 +357,8 @@ t_12_8() {
     assert_contains 'com.underground.agent-dream|' "$launchd" 'launchd mode keeps the dream job'
     [[ $opencode != *'com.underground.agent-dream|'* ]] || fail 'opencode mode must retire the dream job'
     assert_contains 'com.underground.agent-opencode|' "$opencode" 'opencode mode keeps the other daemons'
-    assert_contains 'com.underground.agent-hermes|' "$launchd" 'launchd mode keeps the hermes daemon'
-    assert_contains 'com.underground.agent-hermes|' "$opencode" 'opencode mode keeps the hermes daemon'
-    assert_eq 5 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all five daemons'
-    assert_eq 4 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists four daemons'
+    assert_eq 4 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all four daemons'
+    assert_eq 3 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists three daemons'
   ) || exit $?
 }
 
@@ -443,7 +383,7 @@ t_12_10() {
   source "$UG_REPO_ROOT/host/lib/sources.bash"
   file=$UG_TMPDIR/sources
   printf '%s %s\n%s %s\n%s %s\n' \
-    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .pi/agent >"$file" ||
+    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .claude >"$file" ||
     fail 'cannot write the sources file'
   out=$(ug_source_paths "$file" "$UG_TMPDIR" setup) || fail 'ug_source_paths failed'
   assert_eq "$UG_TMPDIR/repo
@@ -704,7 +644,7 @@ t_12_27() {
   local script=$UG_REPO_ROOT/host/bin/ug-agent-setup prune_line swap_line check_line
   prune_line=$(grep -n '^ug_prune_pins' "$script" | head -1 | cut -d: -f1)
   swap_line=$(grep -n '^mv "\$code.new" "\$code"$' "$script" | cut -d: -f1)
-  check_line=$(grep -n '^agy_ver=.*session-bin/agy' "$script" | head -1 | cut -d: -f1)
+  check_line=$(grep -n '^omp_ver=' "$script" | head -1 | cut -d: -f1)
   [[ -n $prune_line && -n $swap_line && -n $check_line ]] || fail 'ug-agent-setup must swap the code, check the tools and prune old pins'
   ((prune_line > swap_line)) || fail 'setup must swap the code before it prunes old pins'
   ((prune_line > check_line)) || fail 'setup must finish its success checks before it prunes old pins'
@@ -769,80 +709,21 @@ t_12_29() {
 }
 
 t_12_25() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start hermes_cfg hermes_guard launcher flag rc out spec
-  local -a launcher_args
-  ug_mktemp_dir
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body start
   body=$(cat "$script") || fail 'cannot read ug-agent-setup'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/plugin.json" "$src/host/agent/agy-plugin/hooks.json" "$src/host/agent/agy-plugin/omp-guard.mjs" "$code.new/agy-plugins/underground/"' "$body" \
-    'setup installs the omp and pi guard root-owned beside the agy plugin'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/agy-plugin/hooks/guard.mjs" "$src/host/agent/agy-plugin/hooks/rules.mjs" "$code.new/agy-plugins/underground/hooks/"' "$body" \
-    'setup installs the agy hook and the shared rules root-owned'
-  assert_contains 'render "host/agent/hermes/config.yaml"' "$body" \
-    'setup renders the hermes managed config template'
-  assert_contains 'render "host/agent/hermes/guard.py"' "$body" \
-    'setup renders the hermes guard template'
-  assert_contains 'for name in agent-start agent-env agent-dream agent-opencode agent-hermes agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
-    'setup renders the agent-hermes supervisor template'
-  assert_contains '"$rendered_dir/agent-hermes"' "$body" \
-    'setup installs the agent-hermes supervisor'
-  assert_contains 'hermes_password_set()' "$body" \
-    'setup checks whether the hermes webapp password is set'
-  assert_contains "ug_say warn \"hermes webapp\" \"no password set; in a herdr-core terminal run hermes webapp password as \$agent_user; read \$root/logs/agent-hermes.log for failures\"" "$body" \
-    'setup warns how the agent sets the missing hermes webapp password'
-  assert_contains 'ln -s "$hermes_bin" "$code.new/bin/hermes"' "$body" \
-    'setup links the pinned hermes CLI into code/bin'
-  assert_contains 'ln -s "$code/agent-start" "$code.new/session-bin/hermes"' "$body" \
-    'setup links session-bin/hermes at agent-start'
-  assert_contains 'install -m 444 -o root -g wheel "$rendered_dir/config.yaml" "$code.new/hermes/config.yaml"' "$body" \
-    'setup installs the root-owned hermes managed config'
-  assert_contains 'install -m 555 -o root -g wheel "$rendered_dir/guard.py" "$code.new/hermes/guard.py"' "$body" \
-    'setup installs the root-owned executable hermes guard'
-  assert_contains 'ug_pinned hermes "$hermes_pin" "$hermes_root" "$hermes_dir" "$hermes_tgz" "$hermes_uv_tgz" "$hermes_python_tgz"' "$body" \
-    'setup prunes old hermes pins and their archives'
-  hermes_cfg=$UG_TMPDIR/hermes-config.yaml
-  hermes_guard=$UG_TMPDIR/hermes-guard.py
-  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$hermes_cfg" ROOT=/Library/Underground ||
-    fail 'the hermes managed config does not render'
-  assert_contains 'command: "/Library/Underground/code/hermes/guard.py"' "$(cat "$hermes_cfg")" \
-    'the hermes managed config runs the installed guard alongside the shared rules'
-  assert_contains 'fail_closed: true' "$(cat "$hermes_cfg")" \
-    'the hermes pre_tool_call guard fails closed'
-  assert_contains 'pre_llm_call:' "$(cat "$hermes_cfg")" \
-    'the hermes managed config injects the underground instructions'
-  assert_contains 'webapp:' "$(cat "$hermes_cfg")" 'the hermes managed config has a webapp block'
-  assert_contains 'enabled: true' "$(cat "$hermes_cfg")" 'the hermes managed config enables the webapp'
-  assert_contains 'port: 9120' "$(cat "$hermes_cfg")" 'the hermes managed config serves the webapp on port 9120'
-  assert_contains 'host: 127.0.0.1' "$(cat "$hermes_cfg")" \
-    'the hermes managed config binds the webapp to loopback'
-  assert_contains 'public_url: ""' "$(cat "$hermes_cfg")" 'the hermes managed config leaves public_url empty'
-  [[ $(cat "$hermes_cfg") != *UG_HERMES_HOST* ]] || fail 'the hermes managed config still uses a runtime webapp host'
-  render "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ROOT=/Library/Underground ||
-    fail 'the hermes guard does not render'
-  cmp -s "$UG_REPO_ROOT/host/agent/hermes/guard.py" "$hermes_guard" ||
-    fail 'the rendered hermes guard must match its source'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"' "$body" \
+    'setup installs the omp guard root-owned in code/guard'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"' "$body" \
+    'setup installs the guard hook and shared rules root-owned in code/guard/hooks'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin/"' "$body" \
+    'setup installs config-state.rb root-owned in code/bin'
+  assert_contains 'for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
+    'setup renders the installed agent wrappers'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
-  assert_contains 'guard=$code/agy-plugins/underground/omp-guard.mjs' "$start" \
+  assert_contains 'guard=$code/guard/omp-guard.mjs' "$start" \
     'agent-start loads the guard from the root-owned code tree'
   assert_contains '--extension "$guard"' "$start" \
-    'agent-start passes the guard extension to omp and pi'
-  body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
-  launcher=$UG_TMPDIR/hermes-launcher
-  (
-    root=$UG_TMPDIR/root
-    eval "$body"
-    ug_hermes_launcher /usr/bin/python3 "$root"
-  ) >"$launcher" || fail 'cannot render the hermes launcher'
-  chmod +x "$launcher" || fail 'cannot make the hermes launcher executable'
-  for spec in '--safe-mode' '--ignore-user-config' '-- chat --safe' '-- chat --ignore-user-conf'; do
-    read -r -a launcher_args <<<"$spec"
-    flag=${launcher_args[${#launcher_args[@]}-1]}
-    rc=0
-    out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" "${launcher_args[@]}" 2>&1) || rc=$?
-    assert_eq 2 "$rc" "the hermes launcher rejects $spec"
-    assert_eq "hermes: $flag is disabled by underground; the managed config and scope always apply" "$out" \
-      "the hermes launcher names the rejected $flag flag"
-  done
+    'agent-start passes the guard extension to omp'
 }
 
 t_12_16() {
@@ -1029,469 +910,32 @@ opencode service status' "$(cat "$calls")" \
 }
 
 t_12_30() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body root bin calls out
-  body=$(sed -n '/^ug_hermes_version()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_version'
-  ug_mktemp_dir
-  root=$UG_TMPDIR/root
-  bin=$UG_TMPDIR/hermes
-  calls=$UG_TMPDIR/hermes.calls
-  mkdir -p "$root" || fail 'cannot make the hermes check root'
-  printf '#!/bin/sh\nprintf "HOME=%%s\\nHERMES_HOME=%%s\\nDISABLE=%%s\\nPATH=%%s\\nARGS=%%s\\n" "$HOME" "$HERMES_HOME" "${HERMES_DISABLE_LAZY_INSTALLS-}" "$PATH" "$*" >%q\nprintf "Hermes Agent v1.0.5\\n"\n' "$calls" >"$bin" ||
-    fail 'cannot write the fake hermes executable'
-  chmod +x "$bin" || fail 'cannot make the fake hermes executable'
-
-  run_ver() {
-    (
-      root=$root
-      agent_user=$(id -un)
-      chown() { :; }
-      chmod() { :; }
-      ug_as() { shift; "$@"; }
-      eval "$body"
-      ug_hermes_version "$@"
-    )
-  }
-
-  out=$(run_ver "$bin") || fail 'ug_hermes_version failed'
-  assert_eq 'Hermes Agent v1.0.5' "$out" 'ug_hermes_version prints the hermes --version output'
-  assert_eq "$(sed -n 's/^HOME=//p' "$calls")" "$(sed -n 's/^HERMES_HOME=//p' "$calls")" \
-    'ug_hermes_version points HERMES_HOME at its temporary home'
-  assert_contains "$root/.hermes-check." "$(sed -n 's/^HOME=//p' "$calls")" \
-    'ug_hermes_version runs hermes from a temporary home under root'
-  assert_eq 1 "$(sed -n 's/^DISABLE=//p' "$calls")" 'ug_hermes_version disables hermes lazy installs'
-  assert_eq '/usr/bin:/bin:/usr/sbin:/sbin' "$(sed -n 's/^PATH=//p' "$calls")" \
-    'ug_hermes_version runs hermes with a fixed PATH'
-  assert_eq '--version' "$(sed -n 's/^ARGS=//p' "$calls")" 'ug_hermes_version asks hermes for --version'
-  [[ -z $(find "$root" -mindepth 1 -maxdepth 1 -name '.hermes-check.*' -print -quit) ]] ||
-    fail 'ug_hermes_version leaves its temporary home behind'
+  local services=$UG_REPO_ROOT/host/services label name scope user template health log watch
+  while IFS='|' read -r label name scope user template health log watch; do
+    [[ -n $label && -n $name && -n $scope && -n $user ]] || fail "services row $label has empty required fields"
+    [[ $scope == agent || $scope == daemon ]] || fail "services row $label has an invalid scope: [$scope]"
+    [[ -f $UG_REPO_ROOT/$template ]] || fail "services row $label names a missing plist template: [$template]"
+    [[ $health == launchd || $health == hc* ]] || fail "services row $label has an invalid health probe: [$health]"
+    [[ -z $log || $log == @ROOT@/logs/* || $log == @DATA@/* ]] || fail "services row $label has an invalid log path: [$log]"
+    [[ -z $watch || $watch == @ROOT@/code/* || $watch == @DATA@/* ]] || fail "services row $label has an invalid watch path: [$watch]"
+  done <"$services"
 }
 
 t_12_31() {
   local script=$UG_REPO_ROOT/host/bin/ug-setup body
   body=$(sed -n '/^setup_sources()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-setup must define setup_sources'
-  assert_contains '  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; .hermes follows from .omp/agent like OpenCode, placing only harnesses/hermes/config.yaml): ' \
-    "$body" 'the setup target prompt says .hermes follows from .omp/agent with only harnesses/hermes/config.yaml'
-  [[ $body != *'no .hermes target'* ]] || fail 'the setup target prompt must not say .hermes has no target'
-  assert_contains '.pi/agent, .config/opencode, .claude and .hermes follow from it when the repo has the files they need' \
-    "$body" 'the setup sources reminder lists .hermes as a derived target'
-  assert_contains "places only harnesses/hermes/config.yaml at ~/.hermes/config.yaml like OpenCode, so model.default needs no hermes setup; credentials are separate: run hermes auth as" \
-    "$body" 'setup says Hermes config comes from agent-config and credentials need hermes auth'
-  [[ $body != *"run 'hermes setup'"* && $body != *'run hermes setup'* ]] ||
-    fail 'setup must not tell the owner to run hermes setup for model.default'
+  assert_contains '  ? target in the agent home (.omp/agent, .config/opencode or .claude): ' "$body" \
+    'the setup target prompt names the supported agent home targets'
+  assert_contains '.config/opencode and .claude follow from it when the repo has the files they need' \
+    "$body" 'the setup sources reminder lists the derived targets'
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+    "$(cat "$script")" 'the service code copies the compiler libraries'
 }
 
 t_12_32() {
-  local script body hermes_cfg stub launcher mods empty_mods module rc out
-  local root order policy_body agent_body version_body pth_body provider_body policy_bin policy_log policy_fail real_launcher
-  local pth_venv pth_file provider_bin provider_home digest_body digest_a digest_b baseline changed rel identity_block digest_root
-  local -a modules=(anthropic fastapi uvicorn starlette python_multipart mcp httpx2 acp ptyprocess croniter)
-  ug_mktemp_dir
-  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
-  body=$(cat "$script") || fail 'cannot read ug-agent-setup'
-  assert_contains '"$hermes_uv" sync --frozen --extra anthropic --extra web --extra mcp --extra acp --compile-bytecode --python "$hermes_python"' "$body" \
-    'setup syncs hermes with only the anthropic, web, mcp and acp extras'
-  [[ $body != *'--extra all'* ]] || fail 'setup must not sync the hermes all extra'
-  assert_contains 'hermes_launcher=3' "$body" 'setup bumps the hermes launcher identity so old installs rebuild'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/claude_model.py" "$code.new/claude_model.py"' "$body" \
-    'setup installs the claude_model library root-owned in code'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/hermes/underground_hermes.py" "$code.new/hermes/underground_hermes.py"' "$body" \
-    'setup installs the underground_hermes module root-owned in code/hermes'
-  assert_contains 'ug_hermes_claude_agent "$hermes_source"' "$body" \
-    'setup installs the claude-agent bundled model provider'
-  assert_contains 'model-providers/claude-agent' "$body" \
-    'setup places claude-agent in the bundled model-providers directory'
-  assert_contains '"$src/host/agent/hermes/claude-agent/__init__.py"' "$body" \
-    'setup installs the claude-agent provider module'
-  assert_contains '"$src/host/agent/hermes/claude-agent/plugin.yaml"' "$body" \
-    'setup installs the claude-agent provider manifest'
-  assert_contains 'ug_hermes_policy "$code/bin/hermes"' "$body" \
-    'setup runs the installed hermes launcher policy check'
-  assert_contains 'hermes policy check failed' "$body" \
-    'setup fails loudly when the hermes policy check fails'
-  assert_contains 'fix the policy violations above, then run host/bin/ug-agent-setup as the owner again' "$body" \
-    'setup prints recovery instructions for policy violations'
-  assert_contains 'ug_hermes_claude_model_path "$hermes_venv" "$code"' "$body" \
-    'setup adds code to the pinned Hermes Python path'
-  assert_contains 'underground_claude_model.pth' "$body" \
-    'setup installs a .pth linking code/claude_model.py into the Hermes venv'
-  assert_contains 'ug_hermes_provider "$hermes_venv/bin/python" "$code"' "$body" \
-    'setup checks the installed claude-agent provider registration'
-  assert_contains 'the pinned Hermes Python cannot register the claude-agent provider' "$body" \
-    'setup fails loudly when the provider cannot import'
-  assert_contains 'ug_hermes_code_digest "$src"' "$body" \
-    'setup computes the claude-agent code digest'
-  assert_contains 'hermes_code_sha256=' "$body" \
-    'setup includes the claude-agent code digest in the hermes stamp'
-  [[ $(grep -c 'hermes_code_sha256' "$script") == 1 ]] ||
-    fail 'the Hermes code digest must appear only in the rendered hermes stamp'
-  identity_block=$(sed -n '/^hermes_identity=/,/^install -d/p' "$script")
-  [[ $identity_block != *'hermes_code'* ]] ||
-    fail 'the Hermes venv identity must not include the provider code digest'
-  assert_contains '@ROOT@/code/hermes/stamp' "$(grep '^com\.underground\.agent-hermes|' "$UG_REPO_ROOT/host/services")" \
-    'host/services watches code/hermes/stamp for gateway reloads'
-  agent_body=$(sed -n '/^ug_hermes_claude_agent()/,/^}/p' "$script")
-  [[ -n $agent_body ]] || fail 'ug-agent-setup must define ug_hermes_claude_agent'
-  [[ $agent_body != *'rm -rf'* ]] || fail 'ug_hermes_claude_agent must not remove the plugin with rm -rf'
-
-  hermes_cfg=$UG_TMPDIR/hermes-config.yaml
-  render "$UG_REPO_ROOT/host/agent/hermes/config.yaml" "$hermes_cfg" ROOT=/Library/Underground ||
-    fail 'the hermes managed config does not render'
-  assert_contains 'security:' "$(cat "$hermes_cfg")" 'the hermes managed config has a security block'
-  assert_contains 'allow_lazy_installs: false' "$(cat "$hermes_cfg")" \
-    'the hermes managed config disables lazy installs'
-  policy_body=$(sed -n '/^ug_hermes_policy()/,/^}/p' "$script")
-  [[ -n $policy_body ]] || fail 'ug-agent-setup must define ug_hermes_policy'
-  assert_contains 'HOME="$agent_home"' "$policy_body" \
-    'the hermes policy check runs with the real agent home'
-  assert_contains 'HERMES_HOME="$agent_home/.hermes"' "$policy_body" \
-    'the hermes policy check runs with the agent HERMES_HOME'
-  assert_contains 'HERMES_MANAGED_DIR="$root/code/hermes"' "$policy_body" \
-    'the hermes policy check runs with the managed hermes dir'
-  assert_contains '"$bin" --ug-check-policy' "$policy_body" \
-    'the hermes policy check runs the installed launcher with --ug-check-policy'
-
-  body=$(sed -n '/^ug_hermes_launcher()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hermes_launcher'
-  stub=$UG_TMPDIR/hermes-python
-  cat >"$stub" <<'STUB'
-#!/usr/bin/python3
-import os
-import sys
-
-args = sys.argv[1:]
-if args[:2] != ["-I", "-c"] or len(args) < 3:
-    sys.stderr.write("unexpected python arguments\n")
-    raise SystemExit(64)
-code = args[2]
-if "hermes_cli.main" in code:
-    print("MAIN")
-    raise SystemExit(0)
-if "underground_hermes.check_policy" in code:
-    exec(compile(code, "<check-policy>", "exec"), {"__name__": "__main__"})
-    raise SystemExit(0)
-if len(args) != 3:
-    sys.stderr.write("unexpected extra python arguments\n")
-    raise SystemExit(64)
-fake = os.environ.get("UG_FAKE_MODULES", "")
-here = os.path.dirname(os.path.abspath(sys.argv[0]))
-stdlib = [
-    path for path in sys.path
-    if path and path != here
-    and "site-packages" not in path and "dist-packages" not in path
-]
-sys.path[:] = ([fake] if fake else []) + stdlib
-exec(compile(code, "<check-extras>", "exec"), {"__name__": "__main__"})
-STUB
-  chmod +x "$stub" || fail 'cannot make the hermes python stub'
-  launcher=$UG_TMPDIR/hermes-launcher
-  (
-    root=$UG_TMPDIR/root
-    eval "$body"
-    ug_hermes_launcher "$stub" "$root"
-  ) >"$launcher" || fail 'cannot render the hermes launcher'
-  chmod +x "$launcher" || fail 'cannot make the hermes launcher executable'
-
-  mods=$UG_TMPDIR/fake-modules
-  empty_mods=$UG_TMPDIR/empty-modules
-  mkdir -p "$mods" "$empty_mods" || fail 'cannot make the fake module directories'
-  for module in "${modules[@]}"; do
-    : >"$mods/$module.py" || fail "cannot write the fake $module module"
-  done
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$mods" "$launcher" --ug-check-extras 2>"$UG_TMPDIR/launcher.err") || rc=$?
-  assert_eq 0 "$rc" 'the launcher extras check exits 0 when the required imports exist'
-  assert_eq '' "$out" 'the launcher extras check is silent on success'
-  assert_eq '' "$(cat "$UG_TMPDIR/launcher.err")" 'the launcher extras check writes nothing on success'
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" --ug-check-extras 2>"$UG_TMPDIR/launcher.err") || rc=$?
-  assert_eq 1 "$rc" 'the launcher extras check exits nonzero when required imports are missing'
-  assert_eq "$(printf '%s\n' "${modules[@]}")" "$out" 'the launcher extras check prints missing module names'
-  assert_eq '' "$(cat "$UG_TMPDIR/launcher.err")" 'the launcher extras check writes missing names to stdout only'
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" chat --ug-check-extras 2>&1) || rc=$?
-  assert_eq 0 "$rc" 'the launcher passes --ug-check-extras after a prompt to hermes'
-  assert_eq 'MAIN' "$out" 'the launcher does not intercept --ug-check-extras with another argument'
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin UG_FAKE_MODULES="$empty_mods" "$launcher" --ug-check-extras chat 2>&1) || rc=$?
-  assert_eq 0 "$rc" 'the launcher passes --ug-check-extras before a trailing argument to hermes'
-  assert_eq 'MAIN' "$out" 'the launcher does not intercept --ug-check-extras with a trailing argument'
-
-  policy_bin=$UG_TMPDIR/policy-bin
-  policy_log=$UG_TMPDIR/policy.calls
-  policy_fail=$UG_TMPDIR/policy.fail
-  cat >"$policy_bin" <<EOF
-#!/bin/sh
-printf 'HOME=%s\nHERMES_HOME=%s\nHERMES_MANAGED_DIR=%s\nARGS=%s\n' "\$HOME" "\$HERMES_HOME" "\$HERMES_MANAGED_DIR" "\$*" >'$policy_log'
-if [ -e '$policy_fail' ]; then
-  printf 'policy violation: test\n' >&2
-  exit 1
-fi
-EOF
-  chmod +x "$policy_bin" || fail 'cannot make the policy probe executable'
-  rc=0
-  out=$(
-    root=$UG_TMPDIR/root
-    agent_home=$UG_TMPDIR/agent-home
-    agent_user=$(id -un)
-    ug_as() { shift; "$@"; }
-    eval "$policy_body"
-    ug_hermes_policy "$policy_bin"
-  ) || rc=$?
-  assert_eq 0 "$rc" 'ug_hermes_policy exits 0 when check_policy returns None'
-  assert_eq "HOME=$UG_TMPDIR/agent-home
-HERMES_HOME=$UG_TMPDIR/agent-home/.hermes
-HERMES_MANAGED_DIR=$UG_TMPDIR/root/code/hermes
-ARGS=--ug-check-policy" "$(cat "$policy_log")" \
-    'the policy check runs as the agent with its real home and managed dir'
-  : >"$policy_fail"
-  rc=0
-  out=$(
-    root=$UG_TMPDIR/root
-    agent_home=$UG_TMPDIR/agent-home
-    agent_user=$(id -un)
-    ug_as() { shift; "$@"; }
-    eval "$policy_body"
-    ug_hermes_policy "$policy_bin"
-  ) || rc=$?
-  assert_eq 1 "$rc" 'ug_hermes_policy reports a policy violation'
-  assert_contains 'policy violation: test' "$out" 'the policy check prints the violation'
-  rm -f "$policy_fail"
-
-  pth_venv=$UG_TMPDIR/pth-venv
-  mkdir -p "$pth_venv/lib/python3.14/site-packages" || fail 'cannot make the fake Hermes venv'
-  pth_body=$(sed -n '/^ug_hermes_claude_model_path()/,/^}/p' "$script")
-  [[ -n $pth_body ]] || fail 'ug-agent-setup must define ug_hermes_claude_model_path'
-  assert_contains 'underground_claude_model.pth' "$pth_body" \
-    'the pinned Python path helper writes the venv .pth file'
-  assert_contains 'chown root:wheel "$pth"' "$pth_body" \
-    'the Hermes venv .pth is owned by root'
-  assert_contains 'chmod 444 "$pth"' "$pth_body" \
-    'the Hermes venv .pth is read-only'
-  rc=0
-  out=$(
-    chown() { :; }
-    eval "$pth_body"
-    ug_hermes_claude_model_path "$pth_venv" "$UG_TMPDIR/root/code"
-  ) || rc=$?
-  assert_eq 0 "$rc" 'ug_hermes_claude_model_path installs the pinned Python path file'
-  pth_file=$pth_venv/lib/python3.14/site-packages/underground_claude_model.pth
-  assert_eq "$UG_TMPDIR/root/code" "$(cat "$pth_file")" \
-    'the Hermes venv .pth points at code/claude_model.py'
-  assert_eq 444 "$(stat -f '%Lp' "$pth_file")" 'the Hermes venv .pth is mode 444'
-
-  provider_body=$(sed -n '/^ug_hermes_provider()/,/^}/p' "$script")
-  [[ -n $provider_body ]] || fail 'ug-agent-setup must define ug_hermes_provider'
-  assert_contains 'HERMES_DISABLE_LAZY_INSTALLS=1' "$provider_body" \
-    'the provider check disables lazy installs'
-  assert_contains 'providers.get_provider_profile("claude-agent")' "$provider_body" \
-    'the provider check asks Hermes for the bundled claude-agent profile'
-  assert_contains 'providers.provider_source("claude-agent")' "$provider_body" \
-    'the provider check confirms claude-agent comes from the bundled install'
-  assert_contains 'claude_model.__file__' "$provider_body" \
-    'the provider check confirms the installed claude_model path'
-  mkdir -p "$UG_TMPDIR/root" || fail 'cannot make the fake root for the provider check'
-  provider_bin=$UG_TMPDIR/provider-bin
-  provider_log=$UG_TMPDIR/provider.calls
-  provider_fail=$UG_TMPDIR/provider.fail
-  cat >"$provider_bin" <<EOF
-#!/bin/sh
-printf 'HOME=%s\nHERMES_HOME=%s\nDISABLE=%s\nPATH=%s\nARGS=%s\n' "\$HOME" "\$HERMES_HOME" "\$HERMES_DISABLE_LAZY_INSTALLS" "\$PATH" "\$*" >'$provider_log'
-if [ -e '$provider_fail' ]; then
-  printf 'claude-agent provider import failed\n' >&2
-  exit 1
-fi
-EOF
-  chmod +x "$provider_bin" || fail 'cannot make the provider probe executable'
-  rc=0
-  out=$(
-    root=$UG_TMPDIR/root
-    agent_user=$(id -un)
-    ug_as() { shift; "$@"; }
-    chown() { :; }
-    chmod() { :; }
-    eval "$provider_body"
-    ug_hermes_provider "$provider_bin" "$UG_TMPDIR/root/code"
-  ) || rc=$?
-  assert_eq 0 "$rc" 'ug_hermes_provider exits 0 when the provider registers'
-  assert_eq '' "$out" 'ug_hermes_provider is silent on success'
-  provider_home=$(sed -n 's/^HOME=//p' "$provider_log")
-  assert_contains "$UG_TMPDIR/root/.hermes-provider." "$provider_home" \
-    'ug_hermes_provider uses a disposable home under root'
-  assert_eq "$provider_home" "$(sed -n 's/^HERMES_HOME=//p' "$provider_log")" \
-    'ug_hermes_provider points HERMES_HOME at the disposable home'
-  assert_eq 1 "$(sed -n 's/^DISABLE=//p' "$provider_log")" \
-    'ug_hermes_provider disables Hermes lazy installs'
-  assert_eq /usr/bin:/bin:/usr/sbin:/sbin "$(sed -n 's/^PATH=//p' "$provider_log")" \
-    'ug_hermes_provider runs the provider check with a fixed clean PATH'
-  assert_contains "ARGS=-I -c " "$(cat "$provider_log")" \
-    'ug_hermes_provider runs the pinned Python isolated'
-  assert_contains "$UG_TMPDIR/root/code/claude_model.py" "$(cat "$provider_log")" \
-    'ug_hermes_provider checks the installed claude_model location'
-  [[ ! -e $provider_home ]] || fail 'ug_hermes_provider leaves its disposable home behind'
-  : >"$provider_fail"
-  rc=0
-  out=$(
-    root=$UG_TMPDIR/root
-    agent_user=$(id -un)
-    ug_as() { shift; "$@"; }
-    chown() { :; }
-    chmod() { :; }
-    eval "$provider_body"
-    ug_hermes_provider "$provider_bin" "$UG_TMPDIR/root/code"
-  ) || rc=$?
-  assert_eq 1 "$rc" 'ug_hermes_provider fails when the provider cannot register'
-  assert_contains 'claude-agent provider import failed' "$out" \
-    'ug_hermes_provider prints the provider import failure'
-  rm -f "$provider_fail"
-
-  digest_body=$(sed -n '/^ug_hermes_code_digest()/,/^}/p' "$script")
-  [[ -n $digest_body ]] || fail 'ug-agent-setup must define ug_hermes_code_digest'
-  assert_contains 'host/agent/claude_model.py' "$digest_body" \
-    'the Hermes code digest covers claude_model.py'
-  assert_contains 'host/agent/hermes/underground_hermes.py' "$digest_body" \
-    'the Hermes code digest covers underground_hermes.py'
-  assert_contains 'host/agent/hermes/claude-agent/__init__.py' "$digest_body" \
-    'the Hermes code digest covers the bundled provider module'
-  assert_contains 'host/agent/hermes/claude-agent/plugin.yaml' "$digest_body" \
-    'the Hermes code digest covers the bundled provider manifest'
-  digest_a=$UG_TMPDIR/digest-a
-  digest_b=$UG_TMPDIR/digest-b
-  mkdir -p "$digest_a/host/agent/hermes/claude-agent" "$digest_b/host/agent/hermes/claude-agent" ||
-    fail 'cannot make the Hermes digest fixture trees'
-  for digest_root in "$digest_a" "$digest_b"; do
-    printf 'claude model\n' >"$digest_root/host/agent/claude_model.py" || fail 'cannot write the digest fixture'
-    printf 'underground hermes\n' >"$digest_root/host/agent/hermes/underground_hermes.py" || fail 'cannot write the digest fixture'
-    printf 'provider module\n' >"$digest_root/host/agent/hermes/claude-agent/__init__.py" || fail 'cannot write the digest fixture'
-    printf 'name: claude-agent\n' >"$digest_root/host/agent/hermes/claude-agent/plugin.yaml" || fail 'cannot write the digest fixture'
-  done
-  run_digest() {
-    (
-      eval "$digest_body"
-      ug_hermes_code_digest "$1"
-    )
-  }
-  baseline=$(run_digest "$digest_a") || fail 'ug_hermes_code_digest failed'
-  [[ $baseline =~ ^[0-9a-f]{64}$ ]] || fail "ug_hermes_code_digest is not a sha256: [$baseline]"
-  assert_eq "$baseline" "$(run_digest "$digest_b")" \
-    'the Hermes code digest is stable across checkout paths'
-  for rel in host/agent/claude_model.py host/agent/hermes/underground_hermes.py host/agent/hermes/claude-agent/__init__.py host/agent/hermes/claude-agent/plugin.yaml; do
-    printf 'changed\n' >>"$digest_a/$rel" || fail "cannot change $rel in the digest fixture"
-    changed=$(run_digest "$digest_a") || fail "ug_hermes_code_digest failed after changing $rel"
-    [[ $changed != "$baseline" ]] || fail "the Hermes code digest ignores $rel"
-    cp "$digest_b/$rel" "$digest_a/$rel" || fail "cannot restore $rel in the digest fixture"
-  done
-
-  root=$UG_TMPDIR/root
-  order=$UG_TMPDIR/order
-  mkdir -p "$root/code/hermes/hermes_cli" || fail 'cannot make the launcher fake module tree'
-  printf 'MARK = "library"\n' >"$root/code/claude_model.py" || fail 'cannot write the fake claude_model library'
-  cat >"$root/code/hermes/underground_hermes.py" <<EOF
-import os
-import sys
-from pathlib import Path
-import claude_model
-
-ROOT = r"$root"
-ORDER = r"$order"
-
-
-def configure():
-    if Path(ROOT + "/code/hermes/configure-violation").exists():
-        raise RuntimeError("configure policy violation")
-    assert os.environ.get("HERMES_MANAGED_DIR") == ROOT + "/code/hermes"
-    assert ROOT + "/code/hermes" in sys.path
-    assert ROOT + "/code" in sys.path
-    assert claude_model.MARK == "library"
-    with open(ORDER, "a", encoding="utf-8") as handle:
-        handle.write("configure\n")
-
-
-def check_policy():
-    if Path(ROOT + "/code/hermes/policy-violation").exists():
-        raise RuntimeError("policy violation")
-EOF
-  : >"$root/code/hermes/hermes_cli/__init__.py" || fail 'cannot write the fake hermes_cli package'
-  cat >"$root/code/hermes/hermes_cli/main.py" <<EOF
-import sys
-
-
-def main():
-    if sys.argv[1:] in (["--version"], ["-V"]):
-        print("Hermes Agent v1.0.5")
-        return 0
-    with open(r"$order", "a", encoding="utf-8") as handle:
-        handle.write("main " + sys.argv[0] + "\n")
-    return 0
-EOF
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" --ug-check-policy 2>"$UG_TMPDIR/policy.err") || rc=$?
-  assert_eq 0 "$rc" 'the launcher policy check exits 0 when check_policy returns None'
-  assert_eq '' "$out" 'the launcher policy check is silent on success'
-  assert_eq '' "$(cat "$UG_TMPDIR/policy.err")" 'the launcher policy check writes nothing on success'
-  : >"$root/code/hermes/policy-violation"
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin "$launcher" --ug-check-policy 2>"$UG_TMPDIR/policy.err") || rc=$?
-  assert_eq 1 "$rc" 'the launcher policy check exits nonzero when check_policy raises'
-  assert_eq 'policy violation' "$(cat "$UG_TMPDIR/policy.err")" \
-    'the launcher policy check prints only the safe policy message without a traceback'
-  rm -f "$root/code/hermes/policy-violation"
-
-  real_launcher=$UG_TMPDIR/hermes-launcher-real
-  (
-    root=$root
-    eval "$body"
-    ug_hermes_launcher /usr/bin/python3 "$root"
-  ) >"$real_launcher" || fail 'cannot render the hermes launcher for the real python'
-  chmod +x "$real_launcher" || fail 'cannot make the real hermes launcher executable'
-  rm -f "$order"
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin "$real_launcher" chat 2>&1) || rc=$?
-  assert_eq 0 "$rc" 'the hermes launcher runs Hermes after configure'
-  assert_eq "configure
-main hermes" "$(cat "$order")" \
-    'the launcher calls underground_hermes.configure before importing Hermes with claude_model importable'
-  : >"$root/code/hermes/configure-violation"
-  rm -f "$order"
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin "$real_launcher" chat 2>"$UG_TMPDIR/configure.err") || rc=$?
-  assert_eq 1 "$rc" 'the launcher exits nonzero when configure raises a policy RuntimeError'
-  assert_eq '' "$out" 'the launcher configure policy failure prints nothing to stdout'
-  assert_eq 'configure policy violation' "$(cat "$UG_TMPDIR/configure.err")" \
-    'the launcher configure policy failure prints only the safe actionable message without a traceback'
-  [[ ! -e $order ]] || fail 'a configure policy failure stops before Hermes imports'
-  rm -f "$root/code/hermes/configure-violation"
-
-  version_body=$(sed -n '/^ug_hermes_version()/,/^}/p' "$script")
-  [[ -n $version_body ]] || fail 'ug-agent-setup must define ug_hermes_version'
-  run_version() {
-    (
-      root=$root
-      agent_user=$(id -un)
-      chown() { :; }
-      chmod() { :; }
-      ug_as() { shift; "$@"; }
-      eval "$version_body"
-      ug_hermes_version "$1"
-    )
-  }
-  mv "$root/code/hermes/underground_hermes.py" "$UG_TMPDIR/underground_hermes.away" ||
-    fail 'cannot hide the fake underground_hermes module'
-  rc=0
-  out=$(run_version "$real_launcher") || rc=$?
-  assert_eq 0 "$rc" 'the real version probe exits 0 before the policy module is installed'
-  assert_eq 'Hermes Agent v1.0.5' "$out" 'the real version probe answers before the policy module is installed'
-  printf 'raise RuntimeError("old policy")\n' >"$root/code/hermes/underground_hermes.py" ||
-    fail 'cannot write the pre-existing older policy module'
-  rc=0
-  out=$(run_version "$real_launcher") || rc=$?
-  assert_eq 0 "$rc" 'the real version probe exits 0 with pre-existing older policy code'
-  assert_eq 'Hermes Agent v1.0.5' "$out" 'the real version probe answers with pre-existing older policy code'
-  rc=0
-  out=$(cd / && env -i PATH=/usr/bin:/bin "$real_launcher" -V 2>&1) || rc=$?
-  assert_eq 0 "$rc" 'the launcher answers -V without loading old policy code'
-  assert_eq 'Hermes Agent v1.0.5' "$out" 'the launcher prints the Hermes version for -V without loading old policy code'
-  mv "$UG_TMPDIR/underground_hermes.away" "$root/code/hermes/underground_hermes.py" ||
-    fail 'cannot restore the fake underground_hermes module'
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup path
+  while IFS= read -r path; do
+    [[ -f $UG_REPO_ROOT/$path ]] || fail "ug-agent-setup references missing source $path"
+  done < <(grep -oE 'host/[A-Za-z0-9._$/-]+' "$script" | grep -vF '$' | sort -u)
 }

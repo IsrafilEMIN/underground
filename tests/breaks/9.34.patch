@@ -1,10 +1,13 @@
+diff --git a/host/agent/agent-dream b/host/agent/agent-dream
+index 33b36d7..18b92fb 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1004,6 +1004,6 @@
+@@ -820,7 +820,7 @@ for idx in "${!session_files[@]}"; do
      id=${id##*_}
    fi
-   if ! dream_render "$h" "$f" "$id" "${session_dbs[idx]:-}" >"$section" 2>/dev/null; then
+   if ! dream_render "$h" "$f" "$id" >"$section" 2>/dev/null; then
 -    unreadable+=("$id")
 +    :
      continue
    fi
+   [[ -s $section ]] || continue

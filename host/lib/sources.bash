@@ -34,7 +34,7 @@ ug_read_sources() {
     read -r path target extra <<<"$line"
     [[ -n $path ]] || continue
     [[ $path != plugin ]] ||
-      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, Claude plugins from the arkan marketplace, and agy plugins from a .gemini/config/plugins/<name> target"; return 1; }
+      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, and Claude plugins from the arkan marketplace"; return 1; }
     [[ -n $target && -z $extra ]] ||
       { ug_err "$tool" "in $file: \"$line\": a source is a repo path and a target, and nothing else"; return 1; }
     path=$(ug_expand_home "$path" "$home")
@@ -44,11 +44,6 @@ ug_read_sources() {
       { ug_err "$tool" "in $file: target $target is not a plain relative path"; return 1; }
     case /$target/ in
       */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
-    esac
-    [[ $target != .gemini/config/plugins/underground ]] ||
-      { ug_err "$tool" "in $file: target $target is reserved for the root-owned underground plugin"; return 1; }
-    case $target in
-      .hermes/*) ug_err "$tool" "in $file: target $target is inside .hermes, where underground places only config.yaml"; return 1 ;;
     esac
     for (( n=0; n<${#targets[@]}; n++ )); do
       prev=${targets[n]}
@@ -61,17 +56,17 @@ ug_read_sources() {
         "$target"/*) ug_err "$tool" "in $file: target $prev lies inside $target"; return 1 ;;
       esac
     done
+    case $target in
+      .agents/*)
+        [[ ${target#.agents/} =~ ^[A-Za-z0-9._-]+$ ]] ||
+          { ug_err "$tool" "in $file: target $target is not a supported sync target"; return 1; }
+        ;;
+      .omp/agent|*/.omp/agent|.config/opencode|.claude) ;;
+      *) ug_err "$tool" "in $file: target $target is not a supported sync target"; return 1 ;;
+    esac
     targets+=("$target")
     printf '%s\t%s\n' "$path" "$target"
   done <"$file"
-}
-
-ug_format_agy_plugin() {
-  local src=$1 out=$2 name=$3 unpack=$4
-  local script=$ug_sources_dir/format-agy-plugin.py root
-  root=${unpack%/code/bin/*}
-  [[ $root != "$unpack" ]] || root=/Library/Underground
-  /usr/bin/python3 "$script" "$src" "$out" "$name" "$root"
 }
 
 ug_engine_providers() {
@@ -218,14 +213,7 @@ ug_sync_fingerprint() {
 
 ug_sync_kind() {
   case $1 in
-    .omp/agent|*/.omp/agent|.pi/agent|*/.pi/agent|.config/opencode|.claude|.hermes) printf 'format\n' ;;
-    .gemini/config/plugins/*)
-      if [[ ${1#.gemini/config/plugins/} == */* ]]; then
-        printf 'raw\n'
-      else
-        printf 'agy\n'
-      fi
-      ;;
+    .omp/agent|*/.omp/agent|.config/opencode|.claude) printf 'format\n' ;;
     *) printf 'raw\n' ;;
   esac
 }
@@ -234,6 +222,75 @@ ug_sync_current() {
   local agent=$1 unpack=$2 target=$3 key=$4
   [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
   ( cd / && sudo -n -u "$agent" "$unpack" --current "$target" "$key" </dev/null >/dev/null 2>&1 )
+}
+
+ug_sync_schema2() {
+  local path=$1 rev=$2 models
+  [[ -x /usr/bin/ruby ]] || return 1
+  models=$(git -C "$path" show "$rev:models.yml" 2>/dev/null) || return 1
+  printf '%s\n' "$models" |
+    /usr/bin/ruby -ryaml -e '
+      begin
+        doc = YAML.safe_load(STDIN.read, [], [], false)
+      rescue Psych::Exception
+        exit 1
+      end
+      exit(doc.is_a?(Hash) && doc["schema"] == 2 ? 0 : 1)
+    ' >/dev/null 2>&1
+}
+
+ug_sync_compile() {
+  local path=$1 rev=$2 package=$3 src=$4 engine=$5 root=$6
+  local export tar rc=0
+  export=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-export.XXXXXX") || return 1
+  tar=$(mktemp "${TMPDIR:-/tmp}/ug-sync-export-tar.XXXXXX") || { rm -rf -- "$export"; return 1; }
+  ug_sync_export "$path" "$rev" "$tar" &&
+    /usr/bin/tar -xf "$tar" -C "$export" &&
+    /usr/bin/ruby -rjson -rbase64 -e '
+      begin
+        require ARGV.shift
+        export, engine, root, rev = ARGV
+        result = ConfigCompiler.new(export, engine, root).compile
+        executable = result.keys.select do |rel|
+          file = File.join(export, "home", rel)
+          File.file?(file) && (File.stat(file).mode & 0o111) != 0
+        end
+        files = {}
+        result.keys.each { |rel| files[rel] = Base64.strict_encode64(result[rel]) }
+        puts JSON.generate("commit" => rev, "files" => files, "notices" => Array(result.notices).map(&:to_s), "executable" => executable)
+      rescue StandardError, LoadError => e
+        warn "config-compiler: #{e.message}"
+        exit 1
+      end
+    ' "$src/host/lib/config-compiler.rb" "$export" "$engine" "$root" "$rev" >"$package" || rc=$?
+  rm -rf -- "$export"
+  rm -f -- "$tar"
+  return "$rc"
+}
+
+ug_sync_compiled_conflict() {
+  local package=$1 target=$2 file
+  [[ $target != .omp/agent ]] || return 1
+  while IFS= read -r file; do
+    [[ -n $file ]] || continue
+    case $file in
+      "$target"|"$target"/*) return 0 ;;
+    esac
+    case $target in
+      "$file"|"$file"/*) return 0 ;;
+    esac
+  done < <(jq -r '.files | keys[]' "$package")
+  return 1
+}
+
+ug_sync_compiled_deliver() {
+  local agent=$1 unpack=$2 package=$3 mode=${4:-} path=${5:-}
+  local -a args=(--compiled)
+  case $mode in
+    adopt) args+=(--adopt) ;;
+    accept) args+=(--accept "$path") ;;
+  esac
+  ( cd / && sudo -n -u "$agent" "$unpack" "${args[@]}" <"$package" >&2 )
 }
 
 ug_sync_export() {
@@ -252,8 +309,8 @@ ug_sync_deliver() {
 }
 
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-} core=${8:-} format=${9:-} agy=${10:-}
-  local plugin_name tmp tar rc=0 inline= rev key kind
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-} core=${8:-} format=${9:-}
+  local tmp tar rc=0 inline= rev key kind
   rev=$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
   [[ -n $rev ]] || return 1
   kind=$(ug_sync_kind "$target")
@@ -262,7 +319,6 @@ ug_sync_one() {
   fi
   case $kind in
     format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format" "${inline:-none}") ;;
-    agy) key=$(ug_sync_fingerprint agy "$rev" "$target" "$agy") ;;
     *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
   esac
   ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0
@@ -273,14 +329,6 @@ ug_sync_one() {
       /usr/bin/tar -xf "$tar" -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
-      rm -rf "$tmp/harnesses" "$tmp/home" &&
-      ug_sync_pack "$tmp" "$tar" &&
-      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
-  elif [[ $target == .pi/agent || $target == */.pi/agent ]]; then
-    ug_sync_export "$path" "$rev" "$tar" &&
-      /usr/bin/tar -xf "$tar" -C "$tmp" &&
-      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness pi &&
       rm -rf "$tmp/harnesses" "$tmp/home" &&
       ug_sync_pack "$tmp" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
@@ -306,24 +354,6 @@ ug_sync_one() {
       { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
       { [[ ! -d $tmp/src/agents ]] || cp -R "$tmp/src/agents" "$tmp/out/agents"; } &&
       { [[ ! -d $tmp/src/commands ]] || cp -R "$tmp/src/commands" "$tmp/out/commands"; } &&
-      ug_sync_pack "$tmp/out" "$tar" &&
-      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
-  elif [[ $target == .hermes ]]; then
-    mkdir -p "$tmp/src" "$tmp/out" &&
-      ug_sync_export "$path" "$rev" "$tar" &&
-      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
-      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness hermes &&
-      [[ -f $tmp/src/config.yaml && ! -L $tmp/src/config.yaml ]] &&
-      cp "$tmp/src/config.yaml" "$tmp/out/config.yaml" &&
-      ug_sync_pack "$tmp/out" "$tar" &&
-      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
-  elif [[ $target == .gemini/config/plugins/* && ${target#.gemini/config/plugins/} != */* ]]; then
-    plugin_name=${target#.gemini/config/plugins/}
-    mkdir -p "$tmp/src" "$tmp/out" &&
-      ug_sync_export "$path" "$rev" "$tar" &&
-      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
-      ug_format_agy_plugin "$tmp/src" "$tmp/out" "$plugin_name" "$unpack" &&
       ug_sync_pack "$tmp/out" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   else
@@ -414,11 +444,20 @@ ug_target_add() {
 }
 
 ug_sync_sources() {
-  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-}
+  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-} mode=${8:-} selected=${9:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0 omp_cfg_path= has_agy_cfg=0 has_opencode_cfg=0 has_pi_cfg=0 has_hermes_cfg=0 claude_source=0
-  local snapshot core format agy agy_root root
+  local pairs path target n failed=0 omp_cfg_path= has_opencode_cfg=0 claude_source=0
+  local snapshot core format root primary_rev= compiled=0 package= rc=0
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
+  while IFS=$'\t' read -r path target; do
+    [[ $target != .omp/agent ]] || omp_cfg_path=$path
+  done <<<"$pairs"
+  if [[ -n $omp_cfg_path ]]; then
+    primary_rev=$(git -C "$omp_cfg_path" rev-parse --verify --quiet HEAD 2>/dev/null) || primary_rev=
+    if [[ -n $primary_rev ]] && ug_sync_schema2 "$omp_cfg_path" "$primary_rev"; then
+      compiled=1
+    fi
+  fi
   snapshot=$(mktemp "${TMPDIR:-/tmp}/ug-sync-engine.XXXXXX") || {
     ug_err "$tool" "cannot snapshot $discovered"
     return 1
@@ -442,33 +481,44 @@ ug_sync_sources() {
     "$(ug_sync_file_hash "$src/host/facts")" \
     "$root" \
     "$(ug_sync_file_hash "$snapshot")")
-  agy_root=${unpack%/code/bin/*}
-  [[ $agy_root != "$unpack" ]] || agy_root=/Library/Underground
-  agy=$(printf '%s\nformat-agy-plugin.py\t%s\nroot\t%s\nformatter-root\t%s\n' \
-    "$format" \
-    "$(ug_sync_file_hash "$src/host/lib/format-agy-plugin.py")" \
-    "$root" \
-    "$agy_root")
+  if (( compiled )); then
+    package=$(mktemp "${TMPDIR:-/tmp}/ug-sync-package.XXXXXX") || {
+      ug_err "$tool" "cannot make a package for $omp_cfg_path"
+      rm -f "$snapshot"
+      return 1
+    }
+    if ! ug_sync_compile "$omp_cfg_path" "$primary_rev" "$package" "$src" "$snapshot" "$root"; then
+      ug_err "$tool" "cannot compile $omp_cfg_path; nothing changed"
+      rm -f "$snapshot" "$package"
+      return 1
+    fi
+  fi
+  if [[ -n $mode ]]; then
+    if (( ! compiled )); then
+      ug_err "$tool" "--$mode needs a schema 2 .omp/agent source"
+      rm -f "$snapshot"
+      return 1
+    fi
+    if [[ $mode == accept ]] && ! jq -e --arg p "$selected" '.files | has($p)' "$package" >/dev/null 2>&1; then
+      ug_err "$tool" "$selected is not a compiled output of $omp_cfg_path"
+      rm -f "$snapshot" "$package"
+      return 1
+    fi
+    rc=0
+    ug_sync_compiled_deliver "$agent" "$unpack" "$package" "$mode" "$selected" || rc=$?
+    rm -f "$snapshot" "$package"
+    return "$rc"
+  fi
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
+    if [[ $target == .omp/agent ]]; then
+      (( ! compiled )) || continue
+    fi
     paths+=("$path") targets+=("$target")
-    [[ $target != .omp/agent ]] || omp_cfg_path=$path
-    [[ $target != .gemini/config/plugins/agent-config ]] || has_agy_cfg=1
     [[ $target != .config/opencode ]] || has_opencode_cfg=1
-    [[ $target != .pi/agent ]] || has_pi_cfg=1
-    [[ $target != .hermes ]] || has_hermes_cfg=1
   done <<<"$pairs"
-  if [[ -n $omp_cfg_path && $has_agy_cfg -eq 0 ]]; then
-    ug_target_add .gemini/config/plugins/agent-config "$omp_cfg_path"
-  fi
-  if [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
+  if (( ! compiled )) && [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
     ug_target_add .config/opencode "$omp_cfg_path"
-  fi
-  if [[ -n $omp_cfg_path && $has_pi_cfg -eq 0 && -f $omp_cfg_path/pi-settings.json ]]; then
-    ug_target_add .pi/agent "$omp_cfg_path"
-  fi
-  if [[ -n $omp_cfg_path && $has_hermes_cfg -eq 0 && -f $omp_cfg_path/harnesses/hermes/config.yaml ]]; then
-    ug_target_add .hermes "$omp_cfg_path"
   fi
   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
     while IFS= read -r repo || [[ -n $repo ]]; do
@@ -478,10 +528,18 @@ ug_sync_sources() {
       name=${repo##*/}
       [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != underground ]] || continue
       ug_target_add ".agents/$name" "$repo"
-      ug_target_add ".gemini/config/plugins/$name" "$repo"
     done <"$omp_cfg_path/skill-repos"
   fi
-  if [[ -n $omp_cfg_path ]]; then
+  if (( compiled )); then
+    for target in ${targets[@]+"${targets[@]}"}; do
+      if ug_sync_compiled_conflict "$package" "$target"; then
+        ug_err "$tool" "target $target conflicts with compiled outputs of $omp_cfg_path"
+        rm -f "$snapshot" "$package"
+        return 1
+      fi
+    done
+  fi
+  if (( ! compiled )) && [[ -n $omp_cfg_path ]]; then
     for target in AGENTS.md RULES.md WATCHDOG.md settings.json; do
       [[ ! -f $omp_cfg_path/$target ]] || claude_source=1
     done
@@ -489,17 +547,25 @@ ug_sync_sources() {
       [[ ! -d $omp_cfg_path/$target ]] || claude_source=1
     done
   fi
-  if [[ $claude_source -eq 1 ]]; then
+  if (( ! compiled )) && [[ $claude_source -eq 1 ]]; then
     ug_target_add .claude "$omp_cfg_path"
   fi
-  if [[ -n $omp_cfg_path ]]; then
+  if (( ! compiled )) && [[ -n $omp_cfg_path ]]; then
     if ! ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
       ug_err "$tool" "cannot place the home/ files and AGENTS.md, RULES.md and WATCHDOG.md of $omp_cfg_path"
       failed=1
     fi
   fi
+  if (( compiled )); then
+    if ! ug_sync_compiled_deliver "$agent" "$unpack" "$package"; then
+      ug_err "$tool" "cannot sync compiled outputs of $omp_cfg_path as $agent; preview drift with --adopt and repair it with --accept PATH"
+      rm -f "$snapshot" "$package"
+      return 1
+    fi
+    printf '%s\n' .omp/agent
+  fi
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$snapshot" "$omp_cfg_path" "$core" "$format" "$agy" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$snapshot" "$omp_cfg_path" "$core" "$format" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do
@@ -509,5 +575,6 @@ ug_sync_sources() {
     fi
   done
   rm -f "$snapshot"
+  [[ -z $package ]] || rm -f "$package"
   return $failed
 }

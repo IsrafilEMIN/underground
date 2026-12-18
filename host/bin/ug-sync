@@ -1,9 +1,28 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-if [[ $# -ne 0 ]]; then
-  printf 'usage: ug-sync\n' >&2
-  exit 64
+mode=
+selected=
+if (( $# )); then
+  case $1 in
+    --adopt)
+      [[ $# -eq 1 ]] || { printf 'usage: ug-sync [--adopt | --accept <relative-path>]\n' >&2; exit 64; }
+      mode=adopt
+      ;;
+    --accept)
+      [[ $# -eq 2 ]] || { printf 'usage: ug-sync [--adopt | --accept <relative-path>]\n' >&2; exit 64; }
+      mode=accept
+      selected=$2
+      ;;
+    *) printf 'usage: ug-sync [--adopt | --accept <relative-path>]\n' >&2; exit 64 ;;
+  esac
+  if [[ $mode == accept ]]; then
+    [[ $selected =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] ||
+      { printf 'ug-sync: refused path %s: expected a plain relative path\n' "$selected" >&2; exit 64; }
+    case /$selected/ in
+      */./*|*/../*) printf 'ug-sync: refused path %s: it has a . or .. component\n' "$selected" >&2; exit 64 ;;
+    esac
+  fi
 fi
 
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -23,10 +42,12 @@ if [[ ! -f $sources ]]; then
   exit 1
 fi
 
-ug_engine_discover "$sources" "$HOME" "$data" ug-sync
+if [[ -z $mode ]]; then
+  ug_engine_discover "$sources" "$HOME" "$data" ug-sync
+fi
 
 status=0
-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
+synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json" "$mode" "$selected") || status=1
 while IFS= read -r target; do
   [[ -z $target ]] || log "synced $agent_user:$target"
 done <<<"$synced"

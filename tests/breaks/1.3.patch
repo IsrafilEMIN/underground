@@ -1,11 +1,11 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
-index 44089d4..63c3130 100644
+index 4b75ef3..41d8fc0 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -19,7 +19,7 @@ ug_read_sources() {
+@@ -35,7 +35,7 @@ ug_read_sources() {
      [[ -n $path ]] || continue
      [[ $path != plugin ]] ||
-       { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, Claude plugins from the arkan marketplace, and agy plugins from a .gemini/config/plugins/<name> target"; return 1; }
+       { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, and Claude plugins from the arkan marketplace"; return 1; }
 -    [[ -n $target && -z $extra ]] ||
 +    [[ -n $target ]] ||
        { ug_err "$tool" "in $file: \"$line\": a source is a repo path and a target, and nothing else"; return 1; }

@@ -170,7 +170,7 @@ setup_sources() {
       read -r -p "  ? config repo to sync into the agent (empty for none): " path || path=''
       path=$(ug_expand_home "$path" "$HOME")
       if [[ -n $path ]]; then
-        read -r -p "  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; .hermes follows from .omp/agent like OpenCode, placing only harnesses/hermes/config.yaml): " target || target=''
+        read -r -p "  ? target in the agent home (.omp/agent, .config/opencode or .claude): " target || target=''
         [[ -n $target ]] || target=.omp/agent
         printf '%s %s\n' "$path" "$target" >"$data/sources"
         ug_say changed sources "wrote $data/sources ($path $target)"
@@ -192,8 +192,7 @@ setup_sources() {
     check_source "$path"
   done <<<"$paths"
   [[ -s $data/sources ]] ||
-    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .pi/agent, .config/opencode, .claude and .hermes follow from it when the repo has the files they need; until then, nothing updates the agent's config")
-  ug_say ok "hermes" "places only harnesses/hermes/config.yaml at ~/.hermes/config.yaml like OpenCode, so model.default needs no hermes setup; credentials are separate: run hermes auth as $(ug_fact agent_user) for each source"
+    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
 }
 
 put() {
@@ -229,7 +228,7 @@ install_service_code() {
   local dir="$data/services" new="$data/services.new" old="$data/services.old" f
   rm -rf "$new" "$old"
   install -d -m 700 "$new" "$new/host/bin" "$new/host/lib"
-  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/config-format.rb host/lib/format-agy-plugin.py host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
+  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
     put "$src/$f" "$new/$f" 444
   done
   chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-sync"

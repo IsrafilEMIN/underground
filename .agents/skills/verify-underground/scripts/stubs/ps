@@ -1,19 +1,2 @@
 fault ps
-if [[ " $* " == *" -axo "* ]]; then
-  if [[ -f $base/fixtures/ps-axo ]]; then
-    cat "$base/fixtures/ps-axo"
-  else
-    printf '4242 %s %s/root/hermes/1/venv/bin/hermes gateway run --listen 100.101.102.103:9120 --external-supervisor\n' "$(id -un)" "$base"
-  fi
-  exit 0
-fi
-if [[ " $* " == *" eww "* ]]; then
-  if [[ -f $base/fixtures/ps-eww ]]; then
-    cat "$base/fixtures/ps-eww"
-  else
-    printf '%s/root/hermes/1/venv/bin/hermes gateway run --listen 100.101.102.103:9120 --external-supervisor HOME=%s/agent-home TMPDIR=%s PATH=%s/root/code/session-bin:%s/root/code/bin:/usr/bin:/bin HERMES_HOME=%s/agent-home/.hermes HERMES_MANAGED_DIR=%s/root/code/hermes HERMES_SAFE_MODE=0 HERMES_IGNORE_USER_CONFIG=0\n' \
-      "$base" "$base" "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" "$base" "$base" "$base" "$base"
-  fi
-  exit 0
-fi
 exit 0

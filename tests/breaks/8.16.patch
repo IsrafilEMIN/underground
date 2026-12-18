@@ -1,11 +1,13 @@
+diff --git a/host/agent/agent-check b/host/agent/agent-check
+index 1c7dc0b..75f9e45 100755
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -216,7 +216,7 @@
-         break
-       fi
-     done
--    if ((!found)) && [[ -d $HOME/.pi/agent/git ]]; then
-+    if ((!found)) && [[ -d $HOME/.pi/agent/git-missing ]]; then
-       while IFS= read -r -d '' git_dir; do
-         if [[ -e $git_dir ]]; then
-           found=1
+@@ -27,7 +27,7 @@ while (($#)); do
+       (($# >= 2)) || usage
+       case $2 in
+         omp | claude | opencode | all) harness=$2 ;;
+-        *) usage ;;
++        *) harness=all ;;
+       esac
+       shift 2
+       ;;

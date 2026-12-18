@@ -9,9 +9,8 @@ shift $((OPTIND - 1))
 if [[ $format == '%Su:%Sg %Mp%Lp' ]]; then
   for p in "$@"; do
     case $p in
-      */code/agy-plugins/underground/*) printf 'root:wheel 0444\n'; exit 0 ;;
-      */code/hermes/config.yaml) printf 'root:wheel 0444\n'; exit 0 ;;
-      */code/hermes/guard.py) printf 'root:wheel 0555\n'; exit 0 ;;
+      */code/guard/*) printf 'root:wheel 0444\n'; exit 0 ;;
+      */code/ug-notices.ts) printf 'root:wheel 0444\n'; exit 0 ;;
     esac
   done
 fi

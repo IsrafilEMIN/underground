@@ -1,7 +1,9 @@
+diff --git a/host/lib/sources.bash b/host/lib/sources.bash
+index 4b75ef3..847268e 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -262,7 +262,6 @@
-     agy) key=$(ug_sync_fingerprint agy "$rev" "$target" "$agy") ;;
+@@ -247,7 +247,6 @@ ug_sync_one() {
+     format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format" "${inline:-none}") ;;
      *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
    esac
 -  ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0

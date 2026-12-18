@@ -15,5 +15,3 @@ LC_ALL=C /usr/bin/awk '
 [ "$rc" -eq 0 ] || exit "$rc"
 
 /sbin/pfctl -s info 2>/dev/null | /usr/bin/grep -q '^Status: Enabled' || /sbin/pfctl -q -E
-
-[ ! -x @ROOT@/code/bin/agent-tern-guard ] || @ROOT@/code/bin/agent-tern-guard

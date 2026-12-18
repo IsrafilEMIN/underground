@@ -1,11 +1,13 @@
 diff --git a/host/requirements b/host/requirements
+index 0c16749..b441ef7 100644
 --- a/host/requirements
 +++ b/host/requirements
-@@ -8,7 +8,6 @@
- guard agy-plugins/underground/hooks/guard.mjs: agy runs this hook with the same guard rules
- 
- pi setting enableSkillCommands=true: pi skill commands load when the user invokes one
--pi file .pi/agent/models.json: pi needs its provider model configuration
- 
- claude file .claude/settings.json: underground places the Claude settings from agent-config
- 
+@@ -3,7 +3,7 @@ setting mnemopi.scoping=global: the dream reads one shared memory bank, not one
+ setting mnemopi.autoRetain=false: the agent retains memories on purpose, so the dream reviews those and not a copy of every turn
+ setting mnemopi.noEmbeddings=true: underground runs mnemopi without an embedding model, so recall uses full-text search only
+ setting skills.enabled=true: agent skills load when the user invokes one
+-guard guard/omp-guard.mjs: omp loads this extension to block destructive commands
++guard guard/omp-guard.js: omp loads this extension to block destructive commands
+ guard guard/hooks/rules.mjs: the guard rules are root-owned, so the agent cannot weaken them
+ guard guard/hooks/guard.mjs: the shared guard hook uses the same root-owned rules
+

@@ -1,10 +1,12 @@
 diff --git a/host/backup-paths b/host/backup-paths
+index 785a346..ef0fe99 100644
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -26,6 +26,5 @@
- 
+@@ -16,7 +16,6 @@ include .local/state/opencode/prompt-media
+
  sqlite .local/share/opencode/opencode.db
- sqlite .hermes/state.db
- 
+
 -exclude .omp/agent/cache
  exclude .omp/agent/terminal-sessions
+ exclude .omp/agent/predict
+ exclude .claude/cache

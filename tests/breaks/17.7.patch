@@ -1,0 +1,13 @@
+diff --git a/.agents/skills/verify-underground/scripts/stubs/stat b/.agents/skills/verify-underground/scripts/stubs/stat
+index 371ed4c..4c7f461 100755
+--- a/.agents/skills/verify-underground/scripts/stubs/stat
++++ b/.agents/skills/verify-underground/scripts/stubs/stat
+@@ -9,7 +9,7 @@ shift $((OPTIND - 1))
+ if [[ $format == '%Su:%Sg %Mp%Lp' ]]; then
+   for p in "$@"; do
+     case $p in
+-      */code/guard/*) printf 'root:wheel 0444\n'; exit 0 ;;
++      */code/guard/*) printf 'root:wheel 0664\n'; exit 0 ;;
+       */code/ug-notices.ts) printf 'root:wheel 0444\n'; exit 0 ;;
+     esac
+   done

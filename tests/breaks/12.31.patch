@@ -1,11 +1,13 @@
+diff --git a/host/bin/ug-setup b/host/bin/ug-setup
+index f31c37b..4991703 100755
 --- a/host/bin/ug-setup
 +++ b/host/bin/ug-setup
 @@ -170,7 +170,7 @@ setup_sources() {
        read -r -p "  ? config repo to sync into the agent (empty for none): " path || path=''
        path=$(ug_expand_home "$path" "$HOME")
        if [[ -n $path ]]; then
--        read -r -p "  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; .hermes follows from .omp/agent like OpenCode, placing only harnesses/hermes/config.yaml): " target || target=''
-+        read -r -p "  ? target in the agent home (.omp/agent, .pi/agent, .config/opencode or .claude; Hermes uses the shared agent-config skills, no .hermes target): " target || target=''
+-        read -r -p "  ? target in the agent home (.omp/agent, .config/opencode or .claude): " target || target=''
++        read -r -p "  ? target in the agent home (.omp/agent or .claude): " target || target=''
          [[ -n $target ]] || target=.omp/agent
          printf '%s %s\n' "$path" "$target" >"$data/sources"
          ug_say changed sources "wrote $data/sources ($path $target)"

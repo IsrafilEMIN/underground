@@ -72,6 +72,17 @@ us_inodes() {
   )
 }
 
+us_run_env() {
+  us_rc=0
+  env -i HOME="$US_HOME" PATH="$US_STUBS:/usr/bin:/bin" TMPDIR="$UG_TMPDIR" \
+    "$US_SRC/host/bin/ug-sync" "$@" 2>"$UG_TMPDIR/err" || us_rc=$?
+  us_err=$(cat "$UG_TMPDIR/err")
+}
+
+us_package_file() {
+  /usr/bin/ruby -rjson -rbase64 -e 'print Base64.strict_decode64(JSON.parse(File.read(ARGV[0]))["files"].fetch(ARGV[1]))' "$1" "$2"
+}
+
 us_yaml_json() {
   /usr/bin/ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))' "$1"
 }
@@ -80,13 +91,13 @@ t_6_1() {
   us_fixture
   us_repo
   cat >"$US_SOURCES" <<'EOF'
-~/repos/alpha apps/alpha
+~/repos/alpha .agents/alpha
 EOF
   us_run
   assert_eq 0 "$us_rc" "ug-sync with one good source exits 0 ($us_err)"
-  assert_eq committed "$(cat "$US_AGENT/apps/alpha/a.txt" 2>/dev/null)" 'the agent target holds the committed file, not the working copy'
+  assert_eq committed "$(cat "$US_AGENT/.agents/alpha/a.txt" 2>/dev/null)" 'the agent target holds the committed file, not the working copy'
   assert_eq ugagent "$(cat "$UG_TMPDIR/sudo.users")" 'the unpack helper runs once, as the agent user'
-  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'the log names the synced target'
+  assert_contains 'ug-sync: synced ugagent:.agents/alpha' "$us_err" 'the log names the synced target'
 }
 
 t_6_2() {
@@ -98,232 +109,6 @@ t_6_2() {
   : >"$US_SOURCES"
   us_run
   assert_eq 0 "$us_rc" "the same fixture with an empty sources file exits 0 ($us_err)"
-}
-
-t_6_3() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config
-  mkdir -p "$cfg/skills/digest" "$cfg/extensions"
-  printf '# working rules\n- follow tests\n' >"$cfg/AGENTS.md"
-  printf 'reply in lowercase\n' >"$cfg/RULES.md"
-  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
-  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
-  printf 'providers: {}\n' >"$cfg/models.yml"
-  printf -- '---\nname: digest\ndescription: summarize articles\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
-  printf 'export default function (pi) { pi.on("tool_call", () => undefined); }\n' >"$cfg/extensions/no-comments.ts"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit agent-config fixture'
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .gemini/config/plugins/agent-config
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync formats agent-config for agy ($us_err)"
-  local out=$US_AGENT/.gemini/config/plugins/agent-config
-  assert_eq agent-config "$(jq -r '.name' "$out/plugin.json")" 'plugin.json names agent-config'
-  assert_contains 'follow tests' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes AGENTS.md'
-  assert_contains 'reply in lowercase' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes RULES.md'
-  assert_contains 'watch comments' "$(cat "$out/rules/AGENTS.md")" 'rules/AGENTS.md includes WATCHDOG.md'
-  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are copied into the plugin'
-  assert_eq yes "$([[ -f $out/extensions/no-comments.ts && -x $out/hooks/run-extensions.sh && -f $out/hooks.json ]] && echo yes || echo no)" 'extensions are wired through hooks.json'
-  assert_contains "$US_ROOT/code/bin/agy-omp-ext-hook.mjs" "$(cat "$out/hooks/run-extensions.sh")" 'hook runner points at the root code dir'
-  assert_eq no "$([[ -e $out/config.yml || -e $out/models.yml ]] && echo yes || echo no)" 'omp-only yaml configs are stripped'
-}
-
-t_6_4() {
-  us_fixture
-  local arkan=$US_HOME/repos/arkan
-  mkdir -p "$arkan/.claude-plugin" "$arkan/skills/dream-review" "$arkan/agents"
-  printf '{"name":"arkan","description":"skills plugin","author":{"name":"IsrafilEMIN"}}\n' >"$arkan/.claude-plugin/plugin.json"
-  printf -- '---\nname: dream-review\ndescription: review dream proposals\n---\n# Dream review\n' >"$arkan/skills/dream-review/SKILL.md"
-  printf -- '---\nname: verify-reader\ndescription: read-only source reader\ntools: read, grep, glob\nthinking-level: high\n---\n# Reader\n' >"$arkan/agents/verify-reader.md"
-  us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
-    fail 'cannot commit arkan fixture'
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/arkan .gemini/config/plugins/arkan
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync converts Claude-plugin repo for agy ($us_err)"
-  local out=$US_AGENT/.gemini/config/plugins/arkan
-  assert_eq arkan "$(jq -r '.name' "$out/plugin.json")" 'converted plugin.json keeps plugin name'
-  assert_eq 1.0.0 "$(jq -r '.version' "$out/plugin.json")" 'converted plugin.json defaults missing version'
-  assert_eq yes "$([[ -f $out/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'converted plugin keeps skills'
-  assert_contains $'tools:\n  - read_file\n  - run_command' "$(cat "$out/agents/verify-reader.md")" 'agent tools string converts to agy YAML list'
-  assert_contains 'commandExecutionPolicy: sandbox' "$(cat "$out/agents/verify-reader.md")" 'read-only agent defaults to sandbox policy'
-  assert_contains 'model: pro' "$(cat "$out/agents/verify-reader.md")" 'high thinking-level maps to model pro'
-  [[ $(cat "$out/agents/verify-reader.md") != *'thinking-level:'* ]] || fail 'unknown thinking-level field should be removed'
-  assert_eq no "$([[ -e $out/.claude-plugin ]] && echo yes || echo no)" '.claude-plugin metadata dir is stripped'
-}
-
-us_pi_repo() {
-  local repo=$US_HOME/repos/alpha
-  us_repo
-  mkdir -p "$repo/skills/demo" "$repo/extensions" "$repo/harnesses/opencode"
-  printf '# agent rules\n' >"$repo/AGENTS.md"
-  printf '# demo skill\n' >"$repo/skills/demo/SKILL.md"
-  printf '// guard\n' >"$repo/extensions/guard.ts"
-  printf '{"$schema":"https://opencode.ai/config.json"}\n' >"$repo/harnesses/opencode/opencode.jsonc"
-  printf 'old rules\n' >"$repo/RULES.md"
-  printf 'old watchdog\n' >"$repo/WATCHDOG.md"
-  us_git -C "$repo" add -A && us_git -C "$repo" commit -q -m config ||
-    fail 'cannot commit the pi config files'
-}
-
-us_pi_models() {
-  cat >"$US_HOME/repos/alpha/models.yml" <<'YAML'
-providers:
-  strata:
-    baseUrl: "http://100.112.254.92:8081/v1"
-    apiKey: "STRATA_API_KEY"
-    api: openai-completions
-    models:
-      - id: qwen3.8-flash-next-iq3_s
-        name: qwen 3.8 flash next (iq3_s)
-        maxTokens: 16384
-        reasoning: true
-        thinking:
-          mode: effort
-          efforts: [low, medium, xhigh]
-          defaultLevel: xhigh
-          requiresEffort: false
-        compat:
-          thinkingFormat: qwen-chat-template
-          qwenTemplateReasoningEffort: true
-YAML
-  us_git -C "$US_HOME/repos/alpha" add models.yml &&
-    us_git -C "$US_HOME/repos/alpha" commit -q -m models ||
-    fail 'cannot commit models.yml'
-}
-
-us_pi_settings() {
-  cat >"$US_HOME/repos/alpha/config.yml" <<'YAML'
-modelRoles:
-  default: "@slow"
-  slow: opencode-go/deepseek-v4.1-flash:max
-hideThinkingBlock: true
-doubleEscapeAction: none
-terminal:
-  showProgress: false
-skills:
-  enabled: true
-shellPath: null
-shellCommandPrefix: "set -o pipefail"
-YAML
-  printf '%s\n' '{"theme":"dark-poimandres","defaultModel":"overlay-model","tuiMode":"regular"}' >"$US_HOME/repos/alpha/pi-settings.json"
-  us_git -C "$US_HOME/repos/alpha" add config.yml pi-settings.json &&
-    us_git -C "$US_HOME/repos/alpha" commit -q -m settings ||
-    fail 'cannot commit the pi settings files'
-}
-
-t_6_5() {
-  us_fixture
-  us_pi_repo
-  us_pi_models
-  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync formats a pi target ($us_err)"
-  assert_eq 'http://100.112.254.92:8081/v1' "$(jq -r '.providers.strata.baseUrl' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json keeps the direct engine base URL'
-  assert_eq '$STRATA_API_KEY' "$(jq -r '.providers.strata.apiKey' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json turns a bare env name into pi interpolation'
-  assert_eq true "$(jq -r '.providers.strata.authHeader' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json sends the engine bearer'
-  assert_eq openai-completions "$(jq -r '.providers.strata.api' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json keeps the direct OpenAI-compatible provider'
-  assert_eq null "$(jq -r '.providers.strata.models[0].compat.qwenTemplateReasoningEffort' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json drops an omp-only compat field'
-  assert_eq '{"minimal":null,"low":"low","medium":"medium","high":null,"xhigh":"xhigh","max":null}' \
-    "$(jq -c '.providers.strata.models[0].thinkingLevelMap' "$US_AGENT/.pi/agent/models.json")" \
-    'models.json maps thinking efforts to pi levels'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/models.yml ]] && echo yes || echo no)" 'the omp models.yml is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/harnesses ]] && echo yes || echo no)" 'repository harness layout is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/RULES.md ]] && echo yes || echo no)" 'RULES.md is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/WATCHDOG.md ]] && echo yes || echo no)" 'WATCHDOG.md is not synced to pi'
-  assert_eq '# agent rules' "$(cat "$US_AGENT/.pi/agent/AGENTS.md")" 'AGENTS.md is synced to pi'
-  assert_eq '# demo skill' "$(cat "$US_AGENT/.pi/agent/skills/demo/SKILL.md")" 'skills are synced to pi'
-}
-
-t_6_6() {
-  us_fixture
-  us_pi_repo
-  us_pi_models
-  us_pi_settings
-  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync writes pi settings ($us_err)"
-  assert_eq opencode-go "$(jq -r '.defaultProvider' "$US_AGENT/.pi/agent/settings.json")" \
-    'settings.json resolves the default model role'
-  assert_eq overlay-model "$(jq -r '.defaultModel' "$US_AGENT/.pi/agent/settings.json")" \
-    'the pi-settings.json overlay wins over a translated key'
-  assert_eq max "$(jq -r '.defaultThinkingLevel' "$US_AGENT/.pi/agent/settings.json")" \
-    'settings.json keeps the thinking level of the default role'
-  assert_eq true "$(jq -r '.hideThinkingBlock' "$US_AGENT/.pi/agent/settings.json")" 'hideThinkingBlock is shared'
-  assert_eq none "$(jq -r '.doubleEscapeAction' "$US_AGENT/.pi/agent/settings.json")" 'doubleEscapeAction is shared'
-  assert_eq false "$(jq -r '.terminal.showTerminalProgress' "$US_AGENT/.pi/agent/settings.json")" \
-    'terminal.showProgress becomes pi terminal.showTerminalProgress'
-  assert_eq true "$(jq -r '.enableSkillCommands' "$US_AGENT/.pi/agent/settings.json")" \
-    'skills.enabled becomes enableSkillCommands'
-  assert_eq 'set -o pipefail' "$(jq -r '.shellCommandPrefix' "$US_AGENT/.pi/agent/settings.json")" \
-    'shellCommandPrefix is shared'
-  assert_eq null "$(jq -r '.shellPath' "$US_AGENT/.pi/agent/settings.json")" 'a null shellPath is omitted'
-  assert_eq dark-poimandres "$(jq -r '.theme' "$US_AGENT/.pi/agent/settings.json")" 'the overlay is merged'
-  assert_eq regular "$(jq -r '.tuiMode' "$US_AGENT/.pi/agent/settings.json")" 'the overlay keeps its own keys'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/config.yml ]] && echo yes || echo no)" 'the omp config.yml is not synced to pi'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent/pi-settings.json ]] && echo yes || echo no)" 'the overlay is not synced to pi'
-}
-
-t_6_7() {
-  us_fixture
-  us_pi_repo
-  printf 'providers: [\n' >"$US_HOME/repos/alpha/models.yml"
-  us_git -C "$US_HOME/repos/alpha" add models.yml &&
-    us_git -C "$US_HOME/repos/alpha" commit -q -m broken ||
-    fail 'cannot commit the broken models.yml'
-  printf '~/repos/alpha .pi/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 1 "$us_rc" 'ug-sync fails when the pi models do not parse'
-  assert_contains 'config-format:' "$us_err" 'the log names the formatter error'
-  assert_contains 'cannot sync' "$us_err" 'the log names the target that failed'
-  assert_eq no "$([[ -e $US_AGENT/.pi/agent ]] && echo yes || echo no)" 'nothing is unpacked when the formatter fails'
-  assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'the unpack helper does not write when the formatter fails'
-}
-
-t_6_8() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config override=$US_HOME/repos/agy-override out
-  mkdir -p "$cfg/skills/digest" "$override"
-  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
-  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
-  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit agent-config fixture'
-  printf '# explicit agy override\n' >"$override/AGENTS.md"
-  us_git -C "$override" init -q -b main && us_git -C "$override" add . && us_git -C "$override" commit -q -m init ||
-    fail 'cannot commit override fixture'
-
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .omp/agent
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync auto-derives agy agent-config from .omp/agent ($us_err)"
-  assert_eq yes "$([[ -f $US_AGENT/.omp/agent/config.yml ]] && echo yes || echo no)" 'the .omp/agent target receives the raw config'
-  out=$US_AGENT/.gemini/config/plugins/agent-config
-  assert_eq agent-config "$(jq -r '.name' "$out/plugin.json")" 'auto-derived agy plugin has plugin.json'
-  assert_contains 'run tests' "$(cat "$out/rules/AGENTS.md")" 'auto-derived agy plugin includes AGENTS.md'
-  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'auto-derived agy plugin includes skills'
-  assert_eq no "$([[ -e $out/config.yml ]] && echo yes || echo no)" 'auto-derived agy plugin strips omp-only yaml'
-  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'log reports .omp/agent sync'
-  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/agent-config' "$us_err" 'log reports auto-derived agy plugin sync'
-
-  rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .omp/agent
-~/repos/agy-override .gemini/config/plugins/agent-config
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "explicit agy plugin target overrides auto-derivation ($us_err)"
-  assert_contains 'explicit agy override' "$(cat "$out/rules/AGENTS.md")" 'explicit target wins over auto-derived .omp/agent'
-  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the explicit agy target is not synced twice, next to .omp/agent, the auto-added .claude and the home files'
 }
 
 t_6_9() {
@@ -414,42 +199,21 @@ t_6_10() {
 
 t_6_11() {
   us_fixture
-  local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan pi
-  mkdir -p "$cfg" "$arkan/skills/dream-review" "$arkan/.claude-plugin"
+  local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan
+  mkdir -p "$cfg" "$arkan/skills/dream-review"
   printf '# shared rules\n' >"$cfg/AGENTS.md"
-  cat >"$cfg/models.yml" <<'YAML'
-providers:
-  strata:
-    baseUrl: "http://100.112.254.92:8081/v1"
-    api: openai-completions
-    apiKey: STRATA_API_KEY
-    models:
-      - id: qwen3.8-flash-next-iq3_s
-        name: Qwen3.8 Flash Next
-        maxTokens: 16384
-        reasoning: true
-YAML
-  printf '%s\n' '{"defaultProvider":"strata","defaultModel":"qwen3.8-flash-next-iq3_s","enableSkillCommands":true,"packages":["~/.agents/arkan"]}' >"$cfg/pi-settings.json"
   printf '~/repos/arkan\n' >"$cfg/skill-repos"
   printf -- '---\nname: dream-review\ndescription: review the dream\n---\n# Dream review\n' >"$arkan/skills/dream-review/SKILL.md"
-  printf '{"name":"arkan","description":"skills"}\n' >"$arkan/.claude-plugin/plugin.json"
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the pi/skill fixture'
+    fail 'cannot commit the skill fixture'
   us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
     fail 'cannot commit the arkan fixture'
   printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
   us_run
-  assert_eq 0 "$us_rc" "ug-sync auto-adds pi and skill-repos targets ($us_err)"
-  pi=$US_AGENT/.pi/agent
-  assert_eq strata "$(jq -r '.defaultProvider' "$pi/settings.json")" 'pi settings use the canonical default provider'
-  assert_eq qwen3.8-flash-next-iq3_s "$(jq -r '.defaultModel' "$pi/settings.json")" 'pi settings use the canonical default model'
-  assert_eq true "$(jq -r '.enableSkillCommands' "$pi/settings.json")" 'pi settings enable skill commands'
-  assert_eq yes "$([[ -f $pi/models.json ]] && echo yes || echo no)" 'the pi model config is rendered'
-  assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" 'the skill repo is installed under .agents'
-  assert_eq arkan "$(jq -r '.name' "$US_AGENT/.gemini/config/plugins/arkan/plugin.json")" 'the skill repo is converted for agy'
-  assert_contains 'ug-sync: synced ugagent:.pi/agent' "$us_err" 'the log names the pi target'
+  assert_eq 0 "$us_rc" "ug-sync auto-adds the skill-repos target ($us_err)"
+  assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" \
+    'the skill repo is installed under .agents'
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
-  assert_contains 'ug-sync: synced ugagent:.gemini/config/plugins/arkan' "$us_err" 'the log names the agy skill plugin'
 }
 
 t_6_12() {
@@ -565,8 +329,8 @@ t_6_15() {
   assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$claude/CLAUDE.md")" \
     'the auto-derived .claude target imports only the shared rule files that exist'
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
-  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the omp config is unpacked once each for .omp/agent, the agy plugin, the auto-derived .claude and the home files'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'the omp config is unpacked once each for .omp/agent, the auto-derived .claude and the home files'
 
   render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT"
   chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
@@ -591,7 +355,7 @@ EOF
   assert_eq 0 "$us_rc" "an explicit claude target is accepted next to .omp/agent ($us_err)"
   assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$US_AGENT/.claude/CLAUDE.md")" \
     'a trailing slash names the same repo, so the claude target imports the placed rules'
-  assert_eq 4 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
+  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
 }
 
 us_config_with_home() {
@@ -672,11 +436,10 @@ modelRoles:
   default: strata/@ENGINE_MODEL@:xhigh
   slow: strata/@ENGINE_MODEL@
 YAML
-  printf '%s\n' '{"defaultProvider":"strata","defaultModel":"@ENGINE_MODEL@"}' >"$repo/pi-settings.json"
   mkdir -p "$repo/harnesses/opencode"
   printf '%s\n' '{"$schema":"https://opencode.ai/config.json","model":"strata/@ENGINE_MODEL@"}' \
     >"$repo/harnesses/opencode/opencode.jsonc"
-  us_git -C "$repo" add models.yml config.yml pi-settings.json harnesses/opencode/opencode.jsonc &&
+  us_git -C "$repo" add models.yml config.yml harnesses/opencode/opencode.jsonc &&
     us_git -C "$repo" commit -q -m engine || fail 'cannot commit the engine template'
   mkdir -p "$US_HOME/.local/share/underground"
   printf 'engine-secret\n' >"$US_HOME/.local/share/underground/engine-key"
@@ -728,14 +491,10 @@ t_6_18() {
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the omp role resolves through discovery'
-  assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.defaultModel' "$US_AGENT/.pi/agent/settings.json")" \
-    'the pi default resolves through discovery'
-  assert_eq 1048576 "$(jq -r '.providers.strata.models[0].contextWindow' "$US_AGENT/.pi/agent/models.json")" \
-    'the pi model context comes from discovery'
   assert_eq qwen4-35b-a3b-ud-q8_k_xl \
     "$(jq -r '.providers.strata.models | keys[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
     'the opencode provider key comes from discovery'
-  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" "$US_AGENT/.pi/agent/models.json" \
+  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" \
     "$US_AGENT/.config/opencode/opencode.jsonc" && echo yes || echo no)" 'no rendered file keeps the token'
   assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
@@ -891,11 +650,11 @@ t_6_22() {
 t_6_23() {
   us_fixture
   us_repo
-  printf '~/repos/alpha apps/alpha\n' >"$US_SOURCES"
+  printf '~/repos/alpha .agents/alpha\n' >"$US_SOURCES"
   us_unpack
   us_run
   assert_eq 0 "$us_rc" "the first sync writes the target ($us_err)"
-  local target=$US_AGENT/apps/alpha key inodes
+  local target=$US_AGENT/.agents/alpha key inodes
   assert_eq committed "$(cat "$target/a.txt" 2>/dev/null)" 'the first sync writes the file'
   key=$(cat "$target/.ug-key" 2>/dev/null)
   [[ -n $key ]] || fail 'the first sync writes the content key'
@@ -910,10 +669,10 @@ t_6_23() {
 t_6_24() {
   us_fixture
   us_repo
-  printf '~/repos/alpha apps/alpha\n' >"$US_SOURCES"
+  printf '~/repos/alpha .agents/alpha\n' >"$US_SOURCES"
   us_unpack
   us_run
-  local target=$US_AGENT/apps/alpha key
+  local target=$US_AGENT/.agents/alpha key
   key=$(cat "$target/.ug-key" 2>/dev/null)
   [[ -n $key ]] || fail 'the first sync writes the content key'
   printf 'second\n' >"$US_HOME/repos/alpha/a.txt"
@@ -926,7 +685,7 @@ t_6_24() {
   assert_eq second "$(cat "$target/a.txt" 2>/dev/null)" 'a new commit replaces the changed file'
   assert_eq added "$(cat "$target/b.txt" 2>/dev/null)" 'a new commit adds the new file'
   [[ $key != "$(cat "$target/.ug-key" 2>/dev/null)" ]] || fail 'a new commit changes the content key'
-  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a new commit logs the sync'
+  assert_contains 'ug-sync: synced ugagent:.agents/alpha' "$us_err" 'a new commit logs the sync'
 }
 
 t_6_25() {
@@ -990,29 +749,29 @@ t_6_26() {
 t_6_27() {
   us_fixture
   us_repo
-  printf '~/repos/alpha apps/alpha\n' >"$US_SOURCES"
+  printf '~/repos/alpha .agents/alpha\n' >"$US_SOURCES"
   us_unpack
   us_run
   assert_eq 0 "$us_rc" "the first sync writes the target ($us_err)"
-  local target=$US_AGENT/apps/alpha
+  local target=$US_AGENT/.agents/alpha
   rm -rf "$target"
   us_run
   assert_eq 0 "$us_rc" "a missing target resyncs ($us_err)"
   assert_eq committed "$(cat "$target/a.txt" 2>/dev/null)" 'a missing target is restored'
   assert_eq a.txt "$(cat "$target/.ug-names" 2>/dev/null)" 'a missing target gets its manifest back'
-  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a missing target logs the sync'
+  assert_contains 'ug-sync: synced ugagent:.agents/alpha' "$us_err" 'a missing target logs the sync'
 
   rm -f "$target/.ug-names"
   us_run
   assert_eq 0 "$us_rc" "a missing manifest resyncs ($us_err)"
   assert_eq a.txt "$(cat "$target/.ug-names" 2>/dev/null)" 'a missing manifest is restored'
-  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a missing manifest logs the sync'
+  assert_contains 'ug-sync: synced ugagent:.agents/alpha' "$us_err" 'a missing manifest logs the sync'
 
   rm -f "$target/a.txt"
   us_run
   assert_eq 0 "$us_rc" "a missing entry resyncs ($us_err)"
   assert_eq committed "$(cat "$target/a.txt" 2>/dev/null)" 'a missing entry is restored'
-  assert_contains 'ug-sync: synced ugagent:apps/alpha' "$us_err" 'a missing entry logs the sync'
+  assert_contains 'ug-sync: synced ugagent:.agents/alpha' "$us_err" 'a missing entry logs the sync'
 }
 
 t_6_28() {
@@ -1034,222 +793,211 @@ t_6_28() {
   assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'a formatter change rerenders .claude'
 }
 
-t_6_29() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config out key live_before key_before rc
-  mkdir -p "$cfg/harnesses/hermes" "$cfg/skills/digest" || fail 'cannot make the hermes fixture dirs'
+us_schema2_repo() {
+  local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan
+  local engine=$US_HOME/.local/share/underground/engine-models.json
+  mkdir -p "$cfg/harnesses/omp/themes" "$cfg/harnesses/opencode" "$cfg/harnesses/claude" \
+    "$cfg/skills/digest" "$cfg/home/.local/bin" "$cfg/home/personal-agent" \
+    "$arkan/skills/dream-review" "${engine%/*}" ||
+    fail 'cannot make the schema 2 fixture'
+  cat >"$cfg/models.yml" <<'YAML'
+schema: 2
+providers:
+  strata:
+    baseUrl: http://100.112.254.92:8081/v1
+    apiKey: STRATA_API_KEY
+    api: openai-completions
+    compat:
+      thinkingFormat: qwen-chat-template
+      qwenTemplateReasoningEffort: true
+catalog:
+  strata/current:
+    efforts: [low, medium, xhigh]
+  claude-agent/opus:
+    efforts: [medium]
+defaults:
+  main:
+    model: claude-agent/opus
+    effort: medium
+    fallback: []
+  local:
+    model: strata/current
+    effort: xhigh
+    fallback: []
+exceptions:
+  omp:
+    main:
+      model: strata/current
+      effort: xhigh
+      fallback: []
+      reason: omp main uses the local engine
+YAML
+  printf '%s\n' '{"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl","context":1048576,"maxOutput":16384,"input":["text"]}}}' \
+    >"$engine"
+  cat >"$cfg/profiles.yml" <<'YAML'
+default: main
+agents:
+  main:
+    description: main session
+    mode: primary
+    system: You are the main session.
+YAML
+  cat >"$cfg/shared.yml" <<'YAML'
+instructions:
+  - "~/.agents/AGENTS.md"
+skills:
+  - "~/.agents/skills"
+mcp:
+  servers:
+    browse:
+      type: local
+      command:
+        - "@UG_ROOT@/code/bin/browse"
+        - mcp
+YAML
+  printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
+  printf 'theme: omp\n' >"$cfg/harnesses/omp/themes/omp.yml"
+  printf '{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres"}\n' \
+    >"$cfg/harnesses/opencode/opencode.jsonc"
+  printf '{"cli":true}\n' >"$cfg/harnesses/opencode/cli.json"
+  printf '{"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$cfg/harnesses/claude/settings.json"
   printf '# shared rules\n' >"$cfg/AGENTS.md"
-  printf 'memory:\n  backend: mnemopi\n' >"$cfg/config.yml"
+  printf 'reply in lowercase\n' >"$cfg/RULES.md"
+  printf '# Watchdog\nwatch comments\n' >"$cfg/WATCHDOG.md"
   printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
-  cat >"$cfg/harnesses/hermes/config.yaml" <<'YAML'
-model:
-  default: "@ENGINE_MODEL@"
-webapp:
-  enabled: true
-  port: 9120
-  host: 127.0.0.1
-hooks_auto_accept: true
-YAML
-  printf 'SECRET=from-source\n' >"$cfg/harnesses/hermes/.env"
-  printf '{"from_source":true}\n' >"$cfg/harnesses/hermes/auth.json"
-  printf 'not synced\n' >"$cfg/harnesses/hermes/SOUL.md"
-  printf 'other\n' >"$cfg/harnesses/hermes/other.yaml"
+  printf '#!/bin/sh\nexit 0\n' >"$cfg/home/.local/bin/agent-answer"
+  chmod 755 "$cfg/home/.local/bin/agent-answer" || fail 'cannot make the home script executable'
+  printf '# personal\n' >"$cfg/home/personal-agent/AGENTS.md"
+  printf '~/repos/arkan\n' >"$cfg/skill-repos"
+  printf -- '---\nname: dream-review\ndescription: review the dream\n---\n# Dream review\n' \
+    >"$arkan/skills/dream-review/SKILL.md"
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the hermes fixture'
-  us_unpack
-  mkdir -p "$US_AGENT/.hermes" || fail 'cannot make the agent hermes dir'
-  printf 'SECRET=keep\n' >"$US_AGENT/.hermes/.env"
-  printf '{"keep":true}\n' >"$US_AGENT/.hermes/auth.json"
-  cat >"$US_AGENT/.hermes/config.yaml" <<'YAML'
-model:
-  default: local-old
-webapp:
-  enabled: false
-  port: 1
-dashboard:
-  basic_auth:
-    username: local-owner
-    password_hash: "scrypt:32768:8:1$salt$hash"
-    password: ""
-    secret: local-secret-value
-YAML
+    fail 'cannot commit the schema 2 fixture'
+  us_git -C "$arkan" init -q -b main && us_git -C "$arkan" add . && us_git -C "$arkan" commit -q -m init ||
+    fail 'cannot commit the arkan fixture'
+}
+
+t_23_9() {
+  us_fixture
+  us_schema2_repo
+  us_curl_down
+  local cfg=$US_HOME/repos/agent-config package=$UG_TMPDIR/compiled.package
+  local argv=$UG_TMPDIR/compiled.argv b64 original before
+  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack.real" AGENT_HOME="$US_AGENT"
+  chmod +x "$US_ROOT/code/bin/agent-unpack.real" || fail 'cannot make the real unpack helper executable'
+  cp "$UG_REPO_ROOT/host/agent/config-state.rb" "$US_ROOT/code/bin/config-state.rb" ||
+    fail 'cannot copy config-state.rb'
+  cat >"$US_ROOT/code/bin/agent-unpack" <<EOF
+#!/bin/sh
+if [ "\$1" = --compiled ]; then
+  printf '%s\n' "\$*" >>"$argv"
+  { tee "$package" | "$US_ROOT/code/bin/agent-unpack.real" "\$@"; }
+  exit \$?
+fi
+exec "$US_ROOT/code/bin/agent-unpack.real" "\$@"
+EOF
+  chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the capture wrapper executable'
+  printf '~/repos/agent-config .omp/agent\n~/repos/arkan custom/target\n' >"$US_SOURCES"
+  before=$(tree_digest "$US_AGENT")
+  us_run_env
+  assert_eq 1 "$us_rc" 'env -i sync refuses an unknown source target'
+  assert_contains 'custom/target' "$us_err" 'the refusal names the unknown target'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'an unknown target writes nothing'
+  printf '~/repos/agent-config .omp/agent\n~/repos/arkan .agents/two/segments\n' >"$US_SOURCES"
+  us_run_env
+  assert_eq 1 "$us_rc" 'env -i sync refuses a multi-segment .agents target'
+  assert_contains '.agents/two/segments' "$us_err" 'the refusal names the multi-segment target'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'a refused .agents target writes nothing'
   printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync derives .hermes from .omp/agent ($us_err)"
-  assert_contains 'ug-sync: synced ugagent:.hermes' "$us_err" 'the log names the derived hermes target'
-  assert_eq / "$(tail -n 1 "$UG_TMPDIR/sudo.pwd" 2>/dev/null)" 'ug-sync runs the unpack helper from /'
-  assert_eq 600 "$(stat -f '%Lp' "$US_AGENT/.hermes/config.yaml")" 'a merged hermes config is private'
-  out=$US_AGENT/.hermes/config.yaml
-  out=$(us_yaml_json "$out") || fail 'the synced hermes config is not valid yaml'
-  assert_eq 127.0.0.1 "$(jq -r '.webapp.host' <<<"$out")" \
-    'the synced hermes config copies the literal webapp host'
-  assert_eq '@ENGINE_MODEL@' "$(jq -r '.model.default' <<<"$out")" \
-    'the hermes config template is copied without engine transforms'
-  assert_eq 9120 "$(jq -r '.webapp.port' <<<"$out")" 'the synced hermes config takes the template port'
-  assert_eq true "$(jq -r '.hooks_auto_accept' <<<"$out")" 'the synced hermes config takes the template hook setting'
-  assert_eq local-owner "$(jq -r '.dashboard.basic_auth.username' <<<"$out")" \
-    'a resync keeps the local dashboard username'
-  assert_eq 'scrypt:32768:8:1$salt$hash' "$(jq -r '.dashboard.basic_auth.password_hash' <<<"$out")" \
-    'a resync keeps the local dashboard password hash'
-  assert_eq local-secret-value "$(jq -r '.dashboard.basic_auth.secret' <<<"$out")" \
-    'a resync keeps the local dashboard signing secret'
-  assert_eq '' "$(jq -r '.dashboard.basic_auth.password' <<<"$out")" \
-    'a resync keeps the dashboard plaintext password empty'
-  assert_eq 'SECRET=keep' "$(cat "$US_AGENT/.hermes/.env" 2>/dev/null)" 'a resync leaves ~/.hermes/.env alone'
-  assert_eq '{"keep":true}' "$(cat "$US_AGENT/.hermes/auth.json" 2>/dev/null)" 'a resync leaves ~/.hermes/auth.json alone'
-  assert_eq config.yaml "$(cat "$US_AGENT/.hermes/.ug-names" 2>/dev/null)" \
-    'the hermes manifest lists only config.yaml'
-  assert_eq no "$([[ -e $US_AGENT/.hermes/SOUL.md || -e $US_AGENT/.hermes/other.yaml ]] && echo yes || echo no)" \
-    'the hermes target does not copy other harness files'
-  assert_eq no "$(grep -q 'from-source' "$US_AGENT/.hermes/.env" && echo yes || echo no)" \
-    'the hermes target does not copy the source .env'
-  assert_eq no "$(grep -q 'from_source' "$US_AGENT/.hermes/auth.json" && echo yes || echo no)" \
-    'the hermes target does not copy the source auth.json'
+  us_run_env
+  assert_eq 0 "$us_rc" "env -i sync compiles schema 2 config ($us_err)"
+  assert_eq "$(us_git -C "$cfg" rev-parse HEAD)" "$(jq -r '.commit' "$package")" \
+    'the compiled package names the committed revision'
+  b64=$(jq -r '.files[".omp/agent/config.yml"]' "$package")
+  assert_eq no "$([[ $b64 == *$'\n'* || $b64 == *' '* ]] && echo yes || echo no)" \
+    'compiled file bytes use strict base64'
+  assert_eq "$(cat "$US_AGENT/.omp/agent/config.yml")" "$(us_package_file "$package" .omp/agent/config.yml)" \
+    'the compiled package base64 decodes to the placed bytes'
+  assert_eq true "$(jq -r '[.notices[] | type == "string"] | all' "$package")" \
+    'the compiled package carries string notices'
+  assert_eq true "$(jq -r '.executable | index(".local/bin/agent-answer") != null' "$package")" \
+    'the compiled package marks the executable home script'
+  assert_eq true "$(jq -r '.executable | index("personal-agent/AGENTS.md") == null' "$package")" \
+    'the compiled package leaves ordinary home files non-executable'
+  assert_eq 700 "$(stat -f '%Lp' "$US_AGENT/.local/bin/agent-answer")" \
+    'the compiled home script is placed mode 0700'
+  assert_eq 600 "$(stat -f '%Lp' "$US_AGENT/.omp/agent/config.yml")" \
+    'a compiled config file is placed mode 0600'
+  assert_eq '# personal' "$(cat "$US_AGENT/personal-agent/AGENTS.md" 2>/dev/null)" \
+    'the compiled home file is placed'
+  assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
+    "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
+    'the compiled omp config uses the engine cache'
+  assert_eq "$US_ROOT/code/bin/browse" \
+    "$(jq -r '.mcp.servers.browse.command[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
+    'the compiled opencode config resolves the root path'
+  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$US_AGENT/.claude/settings.json")" \
+    'the compiled claude settings are placed'
+  assert_eq yes "$([[ -f $US_AGENT/.agents/AGENTS.md && -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" \
+    'compiled rules and the separate arkan target are both placed'
+  assert_eq no "$([[ -e $US_AGENT/.ug-placed || -e $US_AGENT/.ug-placed-key ]] && echo yes || echo no)" \
+    'a schema 2 sync bypasses --place'
+  assert_eq 2 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
+    'a schema 2 sync unpacks only compiled outputs and the separate arkan target'
+  assert_eq '--compiled' "$(head -n 1 "$argv")" 'the compiled helper receives the package flag'
+  assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'the log names the compiled primary'
+  assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the separate arkan target'
+  assert_eq no "$(grep -q 'synced ugagent:.claude' "$us_err" && echo yes || echo no)" \
+    'derived claude is not synced separately'
 
-  key=$(cat "$US_AGENT/.hermes/.ug-key" 2>/dev/null)
-  [[ -n $key ]] || fail 'the hermes target gets a content key'
-  : >"$UG_TMPDIR/sudo.users"
-  us_run
-  assert_eq 0 "$us_rc" "an unchanged hermes target sync exits 0 ($us_err)"
-  assert_eq '' "$us_err" 'an unchanged hermes target sync logs nothing'
-  assert_eq "$key" "$(cat "$US_AGENT/.hermes/.ug-key" 2>/dev/null)" 'an unchanged sync keeps the hermes key'
-  [[ ! -s $UG_TMPDIR/sudo.users ]] || fail 'an unchanged sync does not unpack .hermes again'
+  original=$(cat "$US_AGENT/.omp/agent/config.yml")
+  printf 'drifted\n' >"$US_AGENT/.omp/agent/config.yml"
+  printf '{"drift":true}\n' >"$US_AGENT/.claude/settings.json"
+  us_run_env --adopt
+  assert_eq 0 "$us_rc" "ug-sync --adopt previews drift ($us_err)"
+  assert_eq drifted "$(cat "$US_AGENT/.omp/agent/config.yml")" '--adopt leaves the drifted file unchanged'
+  assert_contains '.omp/agent/config.yml' "$us_err" 'the --adopt preview names the relative path'
+  assert_eq '--compiled --adopt' "$(tail -n 1 "$argv")" \
+    'ug-sync passes the adopt preview to the compiled helper'
+  before=$(tree_digest "$US_AGENT")
+  us_run_env
+  assert_eq 1 "$us_rc" 'normal ug-sync fails on compiled drift'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'a drift failure changes no placed file'
+  assert_contains '--accept' "$us_err" 'the drift failure points at repair'
+  us_run_env --accept .omp/agent/config.yml
+  assert_eq 0 "$us_rc" "ug-sync --accept repairs one drifted path ($us_err)"
+  assert_eq "$original" "$(cat "$US_AGENT/.omp/agent/config.yml")" '--accept restores the selected compiled file'
+  assert_eq '{"drift":true}' "$(cat "$US_AGENT/.claude/settings.json")" \
+    '--accept leaves another drifted path alone'
+  assert_eq '--compiled --accept .omp/agent/config.yml' "$(tail -n 1 "$argv")" \
+    'ug-sync passes the accept path to the compiled helper'
+  us_run_env --accept .claude/settings.json
+  assert_eq 0 "$us_rc" "ug-sync --accept repairs the second drifted path ($us_err)"
+  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$US_AGENT/.claude/settings.json")" \
+    'the second accepted file returns to the compiled bytes'
+  us_run_env
+  assert_eq 0 "$us_rc" "normal sync passes after drift repair ($us_err)"
+  us_run_env --accept .omp/agent/missing.yml
+  assert_eq 1 "$us_rc" '--accept refuses a path that is not a compiled output'
+  assert_contains 'not a compiled output' "$us_err" 'the refusal names the unknown compiled path'
 
-  live_before=$(cat "$US_AGENT/.hermes/config.yaml")
-  key_before=$(cat "$US_AGENT/.hermes/.ug-key")
-  printf '\ndashboard:\n  basic_auth:\n    username: source-owner\n    password_hash: source-hash\n' \
-    >>"$cfg/harnesses/hermes/config.yaml"
-  us_git -C "$cfg" add harnesses/hermes/config.yaml && us_git -C "$cfg" commit -q -m bad-hermes ||
-    fail 'cannot commit the bad hermes template'
-  us_run
-  assert_eq 1 "$us_rc" 'ug-sync refuses a hermes template that sets dashboard.basic_auth'
-  assert_contains 'must not set dashboard.basic_auth; it is local to ~/.hermes/config.yaml' "$us_err" \
-    'the log says dashboard.basic_auth is local'
-  assert_contains "cannot sync $cfg to ugagent:.hermes" "$us_err" \
-    'the log names the refused hermes target'
-  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
-    'a refused hermes template leaves the live config unchanged'
-  assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
-    'a refused hermes template leaves the live key unchanged'
+  printf '~/repos/agent-config .omp/agent\n~/repos/arkan .claude\n' >"$US_SOURCES"
+  before=$(tree_digest "$US_AGENT")
+  us_run_env
+  assert_eq 1 "$us_rc" 'an explicit target overlapping compiled outputs is rejected'
+  assert_contains 'conflicts with compiled outputs' "$us_err" 'the conflict names the compiled outputs'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'a target conflict changes no placed file'
 
-  mkdir -p "$UG_TMPDIR/hermes-extra" "$UG_TMPDIR/hermes-link" || fail 'cannot make the hermes archive dirs'
-  printf 'model:\n  default: from-archive\n' >"$UG_TMPDIR/hermes-extra/config.yaml"
-  printf 'extra\n' >"$UG_TMPDIR/hermes-extra/extra.txt"
-  tar -C "$UG_TMPDIR/hermes-extra" -cf "$UG_TMPDIR/hermes-extra.tar" .
-  rc=0
-  "$US_ROOT/code/bin/agent-unpack" .hermes <"$UG_TMPDIR/hermes-extra.tar" \
-    >"$UG_TMPDIR/hermes-extra.out" 2>"$UG_TMPDIR/hermes-extra.err" || rc=$?
-  assert_eq 1 "$rc" 'agent-unpack refuses extra archive entries for .hermes'
-  assert_contains 'only config.yaml may be placed in .hermes, so nothing changed' \
-    "$(cat "$UG_TMPDIR/hermes-extra.err")" 'the refusal names the extra hermes archive entry'
-  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
-    'an extra-entry refusal leaves the live hermes config unchanged'
-  ln -s /nonexistent/config.yaml "$UG_TMPDIR/hermes-link/config.yaml" ||
-    fail 'cannot make the hermes symlink fixture'
-  tar -C "$UG_TMPDIR/hermes-link" -cf "$UG_TMPDIR/hermes-link.tar" ./config.yaml
-  rc=0
-  "$US_ROOT/code/bin/agent-unpack" .hermes <"$UG_TMPDIR/hermes-link.tar" \
-    >"$UG_TMPDIR/hermes-link.out" 2>"$UG_TMPDIR/hermes-link.err" || rc=$?
-  assert_eq 1 "$rc" 'agent-unpack refuses a symlink config.yaml for .hermes'
-  assert_contains 'config.yaml is not a regular file, so nothing changed' \
-    "$(cat "$UG_TMPDIR/hermes-link.err")" 'the refusal names the symlinked hermes config'
-  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
-    'a symlink refusal leaves the live hermes config unchanged'
-
-  mkdir -p "$UG_TMPDIR/hermes-cwd" "$UG_TMPDIR/hermes-blocked" ||
-    fail 'cannot make the hermes cwd fixture dirs'
-  printf 'model:\n  default: from-blocked-cwd\nwebapp:\n  port: 9999\n' >"$UG_TMPDIR/hermes-cwd/config.yaml"
-  tar -C "$UG_TMPDIR/hermes-cwd" -cf "$UG_TMPDIR/hermes-cwd.tar" ./config.yaml
-  rc=0
-  (
-    cd "$UG_TMPDIR/hermes-blocked" || exit 1
-    chmod 000 "$UG_TMPDIR/hermes-blocked" || exit 1
-    "$US_ROOT/code/bin/agent-unpack" .hermes "$key" <"$UG_TMPDIR/hermes-cwd.tar" \
-      >"$UG_TMPDIR/hermes-cwd.out" 2>"$UG_TMPDIR/hermes-cwd.err"
-    blocked_rc=$?
-    chmod 700 "$UG_TMPDIR/hermes-blocked"
-    exit "$blocked_rc"
-  ) || rc=$?
-  assert_eq 0 "$rc" "agent-unpack .hermes runs from an unreadable cwd ($(cat "$UG_TMPDIR/hermes-cwd.err" 2>/dev/null))"
-  out=$(us_yaml_json "$US_AGENT/.hermes/config.yaml") || fail 'the config from the unreadable cwd is not valid yaml'
-  assert_eq from-blocked-cwd "$(jq -r '.model.default' <<<"$out")" \
-    'the config from the unreadable cwd takes the incoming template'
-  assert_eq 9999 "$(jq -r '.webapp.port' <<<"$out")" \
-    'the config from the unreadable cwd takes the incoming port'
-  assert_eq local-owner "$(jq -r '.dashboard.basic_auth.username' <<<"$out")" \
-    'the config from the unreadable cwd keeps the local dashboard auth'
-  key_before=$(cat "$US_AGENT/.hermes/.ug-key" 2>/dev/null)
-  [[ -n $key_before ]] || fail 'the blocked-cwd unpack writes a content key'
-  [[ $key_before != "$key" ]] || fail 'the blocked-cwd unpack stamps the given key'
-
-  live_before=$(cat "$US_AGENT/.hermes/config.yaml")
-  rc=0
-  RUBYOPT="-r$UG_TMPDIR/no-such-ruby-file" "$US_ROOT/code/bin/agent-unpack" .hermes \
-    <"$UG_TMPDIR/hermes-cwd.tar" >"$UG_TMPDIR/hermes-helper.out" 2>"$UG_TMPDIR/hermes-helper.err" || rc=$?
-  assert_eq 1 "$rc" 'agent-unpack .hermes fails on an unknown yaml helper exit'
-  assert_contains 'the yaml helper failed with exit 1, so nothing changed' \
-    "$(cat "$UG_TMPDIR/hermes-helper.err")" 'the refusal reports the unknown helper exit code'
-  assert_eq no "$([[ $(cat "$UG_TMPDIR/hermes-helper.err") == *'cannot merge'* ]] && echo yes || echo no)" \
-    'an unknown helper exit does not claim the merge failed'
-  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
-    'an unknown helper exit leaves the live hermes config unchanged'
-  assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
-    'an unknown helper exit leaves the live hermes key unchanged'
-
-  mkdir -p "$UG_TMPDIR/hermes-empty" || fail 'cannot make the empty hermes archive dir'
-  : >"$UG_TMPDIR/hermes-empty/config.yaml"
-  tar -C "$UG_TMPDIR/hermes-empty" -cf "$UG_TMPDIR/hermes-empty.tar" ./config.yaml
-  rc=0
-  "$US_ROOT/code/bin/agent-unpack" .hermes <"$UG_TMPDIR/hermes-empty.tar" \
-    >"$UG_TMPDIR/hermes-empty.out" 2>"$UG_TMPDIR/hermes-empty.err" || rc=$?
-  assert_eq 1 "$rc" 'agent-unpack refuses an empty incoming hermes config'
-  assert_contains 'incoming config.yaml is not valid yaml or not a mapping' \
-    "$(cat "$UG_TMPDIR/hermes-empty.err")" 'the refusal names the empty hermes config'
-  assert_eq "$live_before" "$(cat "$US_AGENT/.hermes/config.yaml")" \
-    'an empty hermes config leaves the live config unchanged'
-  assert_eq "$key_before" "$(cat "$US_AGENT/.hermes/.ug-key")" \
-    'an empty hermes config leaves the live key unchanged'
-
-  mkdir -p "$UG_TMPDIR/hermes-fresh-home" "$UG_TMPDIR/hermes-fresh-src" ||
-    fail 'cannot make the fresh hermes dirs'
-  printf 'model:\n  default: from-fresh\n' >"$UG_TMPDIR/hermes-fresh-src/config.yaml"
-  tar -C "$UG_TMPDIR/hermes-fresh-src" -cf "$UG_TMPDIR/hermes-fresh.tar" ./config.yaml
-  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$UG_TMPDIR/hermes-fresh-unpack" \
-    AGENT_HOME="$UG_TMPDIR/hermes-fresh-home"
-  chmod +x "$UG_TMPDIR/hermes-fresh-unpack" || fail 'cannot make the fresh unpack helper executable'
-  rc=0
-  "$UG_TMPDIR/hermes-fresh-unpack" .hermes <"$UG_TMPDIR/hermes-fresh.tar" \
-    >"$UG_TMPDIR/hermes-fresh.out" 2>"$UG_TMPDIR/hermes-fresh.err" || rc=$?
-  assert_eq 0 "$rc" "agent-unpack .hermes writes a fresh config ($(cat "$UG_TMPDIR/hermes-fresh.err"))"
-  assert_eq 700 "$(stat -f '%Lp' "$UG_TMPDIR/hermes-fresh-home/.hermes")" 'a fresh .hermes folder is private'
-  assert_eq 600 "$(stat -f '%Lp' "$UG_TMPDIR/hermes-fresh-home/.hermes/config.yaml")" \
-    'a fresh hermes config is private'
-
-  mv "$UG_TMPDIR/hermes-fresh-home/.hermes/config.yaml" "$UG_TMPDIR/hermes-fresh-target.yaml" ||
-    fail 'cannot move the fresh hermes config aside'
-  before=$(cat "$UG_TMPDIR/hermes-fresh-target.yaml")
-  ln -s "$UG_TMPDIR/hermes-fresh-target.yaml" "$UG_TMPDIR/hermes-fresh-home/.hermes/config.yaml" ||
-    fail 'cannot plant the local hermes config symlink'
-  rc=0
-  "$UG_TMPDIR/hermes-fresh-unpack" .hermes <"$UG_TMPDIR/hermes-fresh.tar" \
-    >"$UG_TMPDIR/hermes-fresh-link.out" 2>"$UG_TMPDIR/hermes-fresh-link.err" || rc=$?
-  assert_eq 1 "$rc" 'agent-unpack refuses a symlinked local hermes config'
-  assert_contains 'config.yaml is a folder or a symlink, so nothing changed' \
-    "$(cat "$UG_TMPDIR/hermes-fresh-link.err")" 'the refusal names the local hermes config symlink'
-  assert_eq "$before" "$(cat "$UG_TMPDIR/hermes-fresh-target.yaml")" \
-    'a symlinked local hermes config leaves its target unchanged'
-
-  us_git -C "$cfg" rm -q harnesses/hermes/config.yaml && us_git -C "$cfg" commit -q -m drop-hermes ||
-    fail 'cannot drop the hermes config'
-  mv "$US_AGENT/.hermes" "$UG_TMPDIR/hermes.away" || fail 'cannot hide the hermes target'
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync without harnesses/hermes/config.yaml exits 0 ($us_err)"
-  [[ ! -e $US_AGENT/.hermes ]] || fail 'a source without harnesses/hermes/config.yaml created .hermes'
-  [[ $us_err != *'.hermes'* ]] || fail "a source without harnesses/hermes/config.yaml logged a .hermes target: $us_err"
-
-  printf '~/repos/agent-config .hermes/extra\n' >"$US_SOURCES"
-  us_run
-  assert_eq 1 "$us_rc" 'ug-sync refuses a target inside .hermes'
-  assert_contains "in $US_SOURCES: target .hermes/extra is inside .hermes, where underground places only config.yaml" \
-    "$us_err" 'the log explains that .hermes only takes config.yaml'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  cat >"$cfg/harnesses/omp/config.yml" <<'YAML'
+modelRoles:
+  default: strata/current:high
+YAML
+  us_git -C "$cfg" add harnesses/omp/config.yml && us_git -C "$cfg" commit -q -m conflict ||
+    fail 'cannot commit the conflicting overlay'
+  before=$(tree_digest "$US_AGENT")
+  us_run_env
+  assert_eq 1 "$us_rc" 'a compiler conflict fails the sync'
+  assert_contains 'conflict' "$us_err" 'the compiler conflict is named'
+  assert_eq "$before" "$(tree_digest "$US_AGENT")" 'a compile error leaves every placed file unchanged'
 }

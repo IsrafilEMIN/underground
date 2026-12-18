@@ -1,0 +1,11 @@
+--- a/host/lib/client-adapters.rb
++++ b/host/lib/client-adapters.rb
+@@ -170,7 +170,7 @@
+   def self.model_selector(resolved)
+     text = resolved['model'].to_s
+     effort = native_effort(resolved['effort'])
+-    effort ? "#{text}:#{effort}" : text
++    text
+   end
+
+   def self.primary_slot(slots)

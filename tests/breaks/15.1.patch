@@ -1,7 +1,0 @@
---- a/host/agent/agent-pf.conf
-+++ b/host/agent/agent-pf.conf
-@@ -9,4 +9,3 @@
--block return in quick proto udp from any to any port { 8376, 18376 }
- block return in quick proto tcp from any to any port { 8376, 18376 }
- block return out quick proto udp from any to any port { 8376, 18376 }
- block return out quick proto tcp from any to any port { 8376, 18376 }

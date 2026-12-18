@@ -1,0 +1,616 @@
+#!/usr/bin/python3
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HARNESSES = ("omp", "claude", "opencode")
+REPOS = {
+    "omp": "can1357/oh-my-pi",
+    "claude": "anthropics/claude-code",
+    "opencode": "anomalyco/opencode",
+}
+SAMPLE_FILES = {
+    "models.yml": """schema: 2
+catalog:
+  strata/current:
+    efforts: [low, medium, high, xhigh]
+  claude-agent/opus:
+    efforts: [low, medium, high, xhigh, max]
+providers:
+  strata:
+    baseUrl: http://100.112.254.92:8081/v1
+    apiKey: STRATA_API_KEY
+    api: openai-completions
+    compat:
+      thinkingFormat: qwen-chat-template
+      qwenTemplateReasoningEffort: true
+defaults:
+  main:
+    model: claude-agent/opus
+    effort: medium
+    fallback: []
+  local:
+    model: strata/current
+    effort: medium
+    fallback: []
+exceptions:
+  omp:
+    main:
+      model: strata/current
+      effort: xhigh
+      fallback: []
+      reason: omp main uses the local engine
+""",
+    "profiles.yml": """default: main
+agents:
+  main:
+    description: main session
+    mode: primary
+    system: You are the main session.
+""",
+    "shared.yml": """instructions:
+  - ~/.agents/AGENTS.md
+skills:
+  - ~/.agents/skills
+mcp:
+  servers:
+    hark:
+      type: remote
+      url: https://sidetone.page/mcp
+""",
+    "harnesses/omp/config.yml": """theme:
+  dark: dark-poimandres
+memory:
+  backend: mnemopi
+mnemopi:
+  scoping: global
+  autoRetain: false
+  noEmbeddings: true
+skills:
+  enabled: true
+retry:
+  maxRetries: 2
+""",
+    "harnesses/opencode/opencode.jsonc": """{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","experimental":{"mode":"on"}}
+""",
+    "harnesses/claude/settings.json": """{"enabledPlugins":{"arkan@arkan":true},"permissions":{"allow":["Bash(ls:*)"],"deny":["Read(./.env)"],"ask":["Bash(git push:*)"]},"hooks":{"PreToolUse":[]},"sandbox":{"enabled":true}}
+""",
+}
+ENGINE = {
+    "version": 1,
+    "providers": {
+        "strata": {
+            "baseUrl": "http://100.112.254.92:8081/v1",
+            "model": "qwen4-35b-a3b-ud-q8_k_xl",
+            "context": 1048576,
+            "maxOutput": 16384,
+            "input": ["text"],
+        }
+    },
+}
+CONFIG_SUFFIXES = (".json", ".jsonc", ".yml", ".yaml")
+TS_META = {"description", "identifier", "annotate", "example", "examples", "deprecated", "message", "hint", "default", "values"}
+COMPILER_DRIVER = """require 'fileutils'
+require File.join(ARGV[0], 'host', 'lib', 'config-compiler.rb')
+result = ConfigCompiler.new(ARGV[1], ARGV[2], ARGV[3]).compile
+result.each do |rel, bytes|
+  path = File.join(ARGV[4], rel)
+  FileUtils.mkdir_p(File.dirname(path))
+  File.binwrite(path, bytes)
+end
+"""
+
+
+class CheckError(Exception):
+    pass
+
+
+def add_sig(out, key, sig):
+    if key:
+        out.setdefault(key, set()).add(sig)
+
+
+def read_versions_text(text):
+    values = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def read_versions_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return read_versions_text(handle.read())
+    except OSError as exc:
+        raise CheckError("cannot read versions file {}: {}".format(path, exc.strerror or exc))
+
+
+def git_versions(repo, ref):
+    result = subprocess.run(
+        ["git", "-C", repo, "show", "{}:VERSIONS".format(ref)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    return read_versions_text(result.stdout) if result.returncode == 0 else None
+
+
+def load_base_versions(spec, repo):
+    if spec is None:
+        for ref in ("origin/main", "main", "HEAD"):
+            values = git_versions(repo, ref)
+            if values:
+                return values, ref
+        raise CheckError("cannot read base VERSIONS from origin/main, main or HEAD; pass --base")
+    if os.path.isfile(spec):
+        return read_versions_file(spec), spec
+    values = git_versions(repo, spec)
+    if not values:
+        raise CheckError("cannot read base VERSIONS from path or git ref {}".format(spec))
+    return values, spec
+
+
+def require_pins(values, label):
+    missing = [name for name in HARNESSES if not values.get(name)]
+    if missing:
+        raise CheckError("{} VERSIONS has no pin for {}".format(label, ", ".join(missing)))
+    return {name: values[name] for name in HARNESSES}
+
+
+def pin_ref(version):
+    return version if version.startswith("v") else "v" + version
+
+
+def select_path(harness, path):
+    if harness == "omp":
+        return (
+            (path.startswith("packages/coding-agent/src/") and path.endswith("/settings.ts"))
+            or path == "packages/coding-agent/src/config/models-config-schema-bundle.ts"
+            or path == "packages/coding-agent/src/config/mcp-schema.json"
+        )
+    if harness == "claude":
+        return (path.startswith("examples/settings/") and path.endswith(".json")) or path == "examples/mdm/managed-settings.json"
+    if harness == "opencode":
+        return (
+            path == "packages/schema/script/config-v1.json"
+            or path == "packages/schema/src/config.ts"
+            or (path.startswith("packages/schema/src/config/") and path.endswith(".ts"))
+            or path in ("packages/schema/src/provider.ts", "packages/schema/src/model.ts")
+        )
+    return False
+
+
+def http_get(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "underground-check-adapter-pins"})
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            return response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        raise CheckError("GET {} failed with HTTP {}".format(url, exc.code))
+    except (urllib.error.URLError, OSError) as exc:
+        raise CheckError("GET {} failed: {}".format(url, exc))
+
+
+class Upstream:
+    def __init__(self, offline_dir):
+        self.offline_dir = offline_dir
+        self.trees = {}
+
+    def paths(self, harness, version):
+        if self.offline_dir:
+            root = os.path.join(self.offline_dir, harness, version)
+            if not os.path.isdir(root):
+                raise CheckError("no upstream fixture directory {}".format(root))
+            found = []
+            for directory, dirnames, filenames in os.walk(root):
+                dirnames.sort()
+                for filename in sorted(filenames):
+                    rel = os.path.relpath(os.path.join(directory, filename), root).replace(os.sep, "/")
+                    if select_path(harness, rel):
+                        found.append(rel)
+            if not found:
+                raise CheckError("no {} evidence files under {}".format(harness, root))
+            return sorted(found)
+        key = (harness, pin_ref(version))
+        if key not in self.trees:
+            ref = urllib.parse.quote(pin_ref(version), safe="")
+            url = "https://api.github.com/repos/{}/git/trees/{}?recursive=1".format(REPOS[harness], ref)
+            try:
+                tree = json.loads(http_get(url))
+            except ValueError as exc:
+                raise CheckError("cannot parse tree for {} {}: {}".format(harness, version, exc))
+            if tree.get("truncated"):
+                raise CheckError("tree for {} {} is truncated".format(harness, version))
+            self.trees[key] = [item["path"] for item in tree.get("tree", []) if item.get("type") == "blob"]
+        found = sorted(path for path in self.trees[key] if select_path(harness, path))
+        if not found:
+            raise CheckError("no {} evidence files at {}".format(harness, pin_ref(version)))
+        return found
+
+    def read(self, harness, version, rel):
+        if self.offline_dir:
+            path = os.path.join(self.offline_dir, harness, version, *rel.split("/"))
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    return handle.read()
+            except OSError as exc:
+                raise CheckError("cannot read {}: {}".format(path, exc.strerror or exc))
+        return http_get("https://raw.githubusercontent.com/{}/{}/{}".format(REPOS[harness], pin_ref(version), rel))
+
+
+def schema_sig(node, defs, seen):
+    if not isinstance(node, dict):
+        return json.dumps(node, sort_keys=True)
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        if not ref.startswith("#/$defs/"):
+            return "ref:" + ref
+        name = ref[len("#/$defs/") :]
+        if name in seen or not isinstance(defs.get(name), dict):
+            return "ref-cycle:" + name
+        return schema_sig(defs[name], defs, seen | {name})
+    parts = {key: node[key] for key in ("type", "enum", "const", "format", "pattern", "minimum", "maximum", "minLength", "maxLength", "nullable") if key in node}
+    if isinstance(node.get("required"), list):
+        parts["required"] = sorted(str(item) for item in node["required"])
+    if isinstance(node.get("additionalProperties"), bool):
+        parts["additionalProperties"] = node["additionalProperties"]
+    if "properties" in node and "type" not in parts:
+        parts["type"] = "object"
+    if "items" in node and "type" not in parts:
+        parts["type"] = "array"
+    if isinstance(node.get("items"), dict):
+        parts["items"] = schema_sig(node["items"], defs, seen)
+    for comb in ("anyOf", "oneOf", "allOf"):
+        if isinstance(node.get(comb), list):
+            parts[comb] = sorted(schema_sig(item, defs, seen) for item in node[comb])
+    return json.dumps(parts, sort_keys=True, separators=(",", ":")) if parts else "any"
+
+
+def schema_keys(text):
+    try:
+        document = json.loads(text)
+    except ValueError as exc:
+        raise CheckError("invalid JSON schema: {}".format(exc))
+    if not isinstance(document, dict):
+        raise CheckError("JSON schema is not an object")
+    defs = document.get("$defs") if isinstance(document.get("$defs"), dict) else {}
+    out = {}
+    stack = [(document, "", frozenset())]
+    while stack:
+        node, path, seen = stack.pop()
+        if not isinstance(node, dict) or len(seen) > 20:
+            continue
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            name = ref[len("#/$defs/") :] if ref.startswith("#/$defs/") else None
+            if name and name not in seen and isinstance(defs.get(name), dict):
+                stack.append((defs[name], path, seen | {name}))
+            else:
+                add_sig(out, path, "ref:" + (name or ref))
+            continue
+        if path:
+            add_sig(out, path, schema_sig(node, defs, seen))
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            for key, child in properties.items():
+                stack.append((child, "{}.{}".format(path, key) if path else key, seen))
+        for comb in ("anyOf", "oneOf", "allOf"):
+            if isinstance(node.get(comb), list):
+                for child in node[comb]:
+                    stack.append((child, path, seen))
+        if isinstance(node.get("items"), dict):
+            stack.append((node["items"], path + "[]", seen))
+        if isinstance(node.get("additionalProperties"), dict):
+            stack.append((node["additionalProperties"], path + ".*", seen))
+    return out
+
+
+def example_keys(text):
+    try:
+        document = json.loads(text)
+    except ValueError as exc:
+        raise CheckError("invalid JSON evidence: {}".format(exc))
+    out = {}
+
+    def walk(value, path):
+        if isinstance(value, dict):
+            if path:
+                add_sig(out, ".".join(path), "object")
+            for key, child in value.items():
+                walk(child, path + (str(key),))
+        elif isinstance(value, list):
+            if path:
+                add_sig(out, ".".join(path), "array")
+            for child in value:
+                if isinstance(child, (dict, list)):
+                    walk(child, path)
+        elif path:
+            add_sig(out, ".".join(path), type(value).__name__)
+
+    walk(document, ())
+    return out
+
+
+def omp_settings_keys(text):
+    out = {}
+    matches = list(re.finditer(r'\bid:\s*"([^"]+)"', text))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        chunk = text[match.end() : end]
+        parts = []
+        for field, pattern in (
+            ("type", r'\btype:\s*"([^"]+)"'),
+            ("values", r"\bvalues:\s*(\[[^\]]*\])"),
+            ("default", r"\bdefault:\s*([^,\n}]+)"),
+        ):
+            hit = re.search(pattern, chunk)
+            if hit:
+                parts.append("{}={}".format(field, re.sub(r"\s+", " ", hit.group(1)).strip()))
+        add_sig(out, match.group(1), ";".join(parts) or "setting")
+    return out
+
+
+def ts_keys(text):
+    out = {}
+    pattern = re.compile(
+        r'^\s*(?:"([A-Za-z_][A-Za-z0-9_]*)\??"|\'([A-Za-z_][A-Za-z0-9_]*)\??\'|([A-Za-z_][A-Za-z0-9_]*)\??)\s*:\s*(.+?)\s*,?\s*$'
+    )
+    rhs_pattern = re.compile(
+        r'^(?:"|\'|Schema\.|type\.|optional\(|PositiveInt|Timeout|Color|ID|Type|Family|Money|Provider\.|Model\.|Permission\.|AbsolutePath|Config|\{|\[|[A-Z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$)'
+    )
+    for raw in text.splitlines():
+        if raw.strip().startswith(("//", "/*", "*", "*/", "#")):
+            continue
+        match = pattern.match(raw)
+        if not match:
+            continue
+        key = match.group(1) or match.group(2) or match.group(3)
+        rhs = re.sub(r"\s*//.*$", "", match.group(4)).strip()
+        if key in TS_META or not rhs or not rhs_pattern.match(rhs):
+            continue
+        add_sig(out, key, re.sub(r"\s+", " ", rhs)[:140])
+    return out
+
+
+def parse_evidence(harness, rel, text):
+    if harness == "omp":
+        if rel.endswith("/settings.ts"):
+            return omp_settings_keys(text)
+        if rel.endswith("/models-config-schema-bundle.ts"):
+            return ts_keys(text)
+        if rel.endswith("/mcp-schema.json"):
+            return schema_keys(text)
+    if harness == "opencode":
+        return schema_keys(text) if rel.endswith("/config-v1.json") else ts_keys(text)
+    if harness == "claude" and rel.endswith(".json"):
+        return example_keys(text)
+    return {}
+
+
+def collect_evidence(upstream, harness, version):
+    paths = upstream.paths(harness, version)
+    texts = {}
+    if upstream.offline_dir:
+        for rel in paths:
+            texts[rel] = upstream.read(harness, version, rel)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {pool.submit(upstream.read, harness, version, rel): rel for rel in paths}
+            for future in concurrent.futures.as_completed(futures):
+                texts[futures[future]] = future.result()
+    combined = {}
+    for rel in sorted(texts):
+        try:
+            parsed = parse_evidence(harness, rel, texts[rel])
+        except Exception as exc:
+            raise CheckError("{} {} {}: {}".format(harness, version, rel, exc))
+        for key, signatures in parsed.items():
+            combined.setdefault(key, set()).update(signatures)
+    if not combined:
+        raise CheckError("no config keys extracted from {} {} evidence".format(harness, version))
+    return combined
+
+
+def yaml_json(text, label):
+    code = 'require "yaml"; require "json"; puts JSON.generate(YAML.safe_load(STDIN.read))'
+    result = subprocess.run(
+        ["/usr/bin/ruby", "-ryaml", "-rjson", "-e", code],
+        input=text,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    if result.returncode != 0:
+        raise CheckError("cannot read compiled yaml {}: {}".format(label, result.stderr.strip()))
+    try:
+        return json.loads(result.stdout)
+    except ValueError as exc:
+        raise CheckError("compiled yaml {} did not convert to json: {}".format(label, exc))
+
+
+def flatten_keys(value, prefix, out):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            path = prefix + (str(key),)
+            out.add(".".join(path))
+            flatten_keys(child, path, out)
+    elif isinstance(value, list):
+        for child in value:
+            if isinstance(child, (dict, list)):
+                flatten_keys(child, prefix, out)
+
+
+def write_sample(root, sample_dir):
+    for rel, content in SAMPLE_FILES.items():
+        target = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(content)
+    if not sample_dir:
+        return
+    if not os.path.isdir(sample_dir):
+        raise CheckError("sample overlay {} is not a directory".format(sample_dir))
+    for directory, dirnames, filenames in os.walk(sample_dir):
+        dirnames[:] = sorted(name for name in dirnames if name != ".git")
+        for filename in sorted(filenames):
+            full = os.path.join(directory, filename)
+            target = os.path.join(root, os.path.relpath(full, sample_dir))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(full, "r", encoding="utf-8") as source, open(target, "w", encoding="utf-8") as handle:
+                handle.write(source.read())
+
+
+def harness_for(rel):
+    if rel.startswith(".omp/agent/") and rel.endswith(CONFIG_SUFFIXES):
+        return "omp"
+    if rel.startswith(".config/opencode/") and rel.endswith(CONFIG_SUFFIXES):
+        return "opencode"
+    if rel == ".claude/settings.json":
+        return "claude"
+    return None
+
+
+def compiled_adapter_keys(repo, sample_dir):
+    compiler = os.path.join(repo, "host", "lib", "config-compiler.rb")
+    if not os.path.isfile(compiler) or not os.path.isfile("/usr/bin/ruby"):
+        raise CheckError("missing compiler or /usr/bin/ruby")
+    with tempfile.TemporaryDirectory(prefix="ug-pin-sample-") as tmp:
+        root = os.path.join(tmp, "agent-config")
+        outputs = os.path.join(tmp, "out")
+        os.makedirs(root)
+        os.makedirs(outputs)
+        write_sample(root, sample_dir)
+        engine = os.path.join(tmp, "engine.json")
+        with open(engine, "w", encoding="utf-8") as handle:
+            json.dump(ENGINE, handle)
+        result = subprocess.run(
+            ["/usr/bin/ruby", "-e", COMPILER_DRIVER, repo, root, engine, "/ug", outputs],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        if result.returncode != 0:
+            raise CheckError("cannot compile sample inputs: {}".format(result.stderr.strip()))
+        keys = {harness: set() for harness in HARNESSES}
+        for directory, dirnames, filenames in os.walk(outputs):
+            dirnames.sort()
+            for filename in sorted(filenames):
+                full = os.path.join(directory, filename)
+                rel = os.path.relpath(full, outputs).replace(os.sep, "/")
+                harness = harness_for(rel)
+                if not harness:
+                    continue
+                with open(full, "r", encoding="utf-8") as handle:
+                    text = handle.read()
+                if rel.endswith((".json", ".jsonc")):
+                    try:
+                        value = json.loads(text)
+                    except ValueError as exc:
+                        raise CheckError("cannot parse compiled {}: {}".format(rel, exc))
+                else:
+                    value = yaml_json(text, rel)
+                flatten_keys(value, (), keys[harness])
+        for harness in HARNESSES:
+            if not keys[harness]:
+                raise CheckError("compiled sample has no {} adapter keys".format(harness))
+        return keys
+
+
+def format_sigs(signatures):
+    rendered = " | ".join(sorted(signatures))
+    return rendered if len(rendered) <= 120 else rendered[:117] + "..."
+
+
+def describe_change(kind, old_sig, new_sig):
+    if kind == "added":
+        return "added ({})".format(new_sig)
+    if kind == "removed":
+        return "removed ({})".format(old_sig)
+    return "changed ({} -> {})".format(old_sig, new_sig)
+
+
+def diff_maps(old, new):
+    changed = []
+    for key in sorted(set(old) | set(new)):
+        if key not in old:
+            changed.append((key, "added", "", format_sigs(new[key])))
+        elif key not in new:
+            changed.append((key, "removed", format_sigs(old[key]), ""))
+        elif old[key] != new[key]:
+            changed.append((key, "changed", format_sigs(old[key]), format_sigs(new[key])))
+    return changed
+
+
+def is_used(changed_key, adapter_paths, segments):
+    if changed_key in adapter_paths or any(path.startswith(changed_key + ".") for path in adapter_paths):
+        return True
+    if "*" in changed_key or "[]" in changed_key:
+        pattern = re.escape(changed_key).replace(r"\*", "[^.]+").replace(r"\[\]", "(?:[^.]+)")
+        if any(re.match("^" + pattern + "$", path) for path in adapter_paths):
+            return True
+    return "." not in changed_key and changed_key in segments
+
+
+def check_harness(harness, old_version, new_version, upstream, adapter_keys):
+    if old_version == new_version:
+        print("unchanged {} {}".format(harness, new_version))
+        return False
+    changes = diff_maps(collect_evidence(upstream, harness, old_version), collect_evidence(upstream, harness, new_version))
+    segments = {part for path in adapter_keys for part in path.split(".") if part}
+    used = [entry for entry in changes if is_used(entry[0], adapter_keys, segments)]
+    unused = [entry for entry in changes if entry not in used]
+    prefix = "{} {} -> {}".format(harness, old_version, new_version)
+    if not changes:
+        print("ok {}: no upstream key changes".format(prefix))
+        return False
+    for key, kind, old_sig, new_sig in used:
+        print("FAIL {}: used key {} {}".format(prefix, key, describe_change(kind, old_sig, new_sig)))
+    for key, kind, old_sig, new_sig in unused:
+        print("warn {}: unused key {} {}".format(prefix, key, describe_change(kind, old_sig, new_sig)))
+    return bool(used)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="check-adapter-pins",
+        description="Check config schema or source key changes for exact VERSIONS pins against compiled adapter sample keys.",
+    )
+    parser.add_argument("--versions", help="new VERSIONS file (default: repo VERSIONS)")
+    parser.add_argument("--base", help="old VERSIONS file path or git ref (default: origin/main, then main, then HEAD)")
+    parser.add_argument("--upstream-dir", help="offline upstream evidence root laid out as HARNESS/VERSION/UPSTREAM_PATH")
+    parser.add_argument("--sample-dir", help="overlay files on the bundled agent-config sample input root")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    args = parse_args(argv)
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        new_values = require_pins(read_versions_file(args.versions or os.path.join(repo, "VERSIONS")), "new")
+        base_values, base_label = load_base_versions(args.base, repo)
+        old_values = require_pins(base_values, "base ({})".format(base_label))
+        upstream = Upstream(args.upstream_dir)
+        adapter_keys = compiled_adapter_keys(repo, args.sample_dir)
+        failed = False
+        for harness in HARNESSES:
+            if check_harness(harness, old_values[harness], new_values[harness], upstream, adapter_keys[harness]):
+                failed = True
+        return 1 if failed else 0
+    except CheckError as exc:
+        sys.stderr.write("check-adapter-pins: {}\n".format(exc))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

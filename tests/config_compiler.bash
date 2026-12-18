@@ -1,0 +1,410 @@
+# shellcheck shell=bash
+
+cc23_yaml_json() {
+  /usr/bin/ruby -rjson -ryaml -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))' "$1"
+}
+
+cc23_driver_run() {
+  local placed=$1 out=$2 meta=$3 rc=0
+  env -i HOME="$cc23_env_home" PATH=/usr/bin:/bin \
+    /usr/bin/ruby "$cc23_driver" "$UG_REPO_ROOT" "$cc23_root" "$cc23_discovered" \
+    "$placed" "$cc23_ug" "$out" "$meta" >/dev/null 2>"$cc23_driver_err" || rc=$?
+  return "$rc"
+}
+
+cc23_cli() {
+  cc23_cli_rc=0
+  env -i HOME="$cc23_env_home" PATH=/usr/bin:/bin \
+    /usr/bin/ruby "$UG_REPO_ROOT/host/lib/config-compiler.rb" "$@" \
+    >"$cc23_cli_out" 2>"$cc23_cli_err" || cc23_cli_rc=$?
+  cc23_cli_errtext=$(cat "$cc23_cli_err")
+}
+
+cc23_fixture() {
+  ug_mktemp_dir
+  cc23_root=$UG_TMPDIR/agent-config
+  cc23_placed=$UG_TMPDIR/placed
+  cc23_compiled=$UG_TMPDIR/compiled
+  cc23_compiled_placed=$UG_TMPDIR/compiled-placed
+  cc23_meta=$UG_TMPDIR/meta.json
+  cc23_meta_placed=$UG_TMPDIR/meta-placed.json
+  cc23_env_home=$UG_TMPDIR/env-home
+  cc23_cli_out=$UG_TMPDIR/cli-out.json
+  cc23_cli_err=$UG_TMPDIR/cli-err
+  cc23_driver_err=$UG_TMPDIR/driver-err
+  cc23_driver=$UG_TMPDIR/driver.rb
+  cc23_ug=$UG_TMPDIR/ug
+  cc23_discovered=$UG_TMPDIR/engine-models.json
+  mkdir -p "$cc23_root/harnesses/omp/themes" "$cc23_root/harnesses/opencode/agents" \
+    "$cc23_root/harnesses/claude/agents" "$cc23_root/harnesses/claude/commands" \
+    "$cc23_root/agents" "$cc23_root/commands" "$cc23_root/skills/digest/agents" \
+    "$cc23_root/home/.local/bin" "$cc23_root/home/personal-agent/personal-finance" \
+    "$cc23_root/extensions" "$cc23_placed" "$cc23_env_home" ||
+    fail 'cannot make the compiler fixture'
+
+  cat >"$cc23_root/models.yml" <<'YAML'
+schema: 2
+providers:
+  strata:
+    baseUrl: http://100.112.254.92:8081/v1
+    apiKey: STRATA_API_KEY
+    api: openai-completions
+    compat:
+      thinkingFormat: qwen-chat-template
+      qwenTemplateReasoningEffort: true
+catalog:
+  strata/current:
+    efforts: [low, medium, xhigh]
+  claude-agent/opus:
+    efforts: [medium]
+  openai/gpt-6.3-astra:
+    efforts: [medium]
+    manual: true
+  opencode-go/deepseek-v4.1-flash:
+    efforts: [high, max]
+    manual: true
+defaults:
+  main:
+    model: claude-agent/opus
+    effort: medium
+    fallback: []
+  worker:
+    model: opencode-go/deepseek-v4.1-flash
+    effort: max
+    fallback: []
+  general:
+    model: opencode-go/deepseek-v4.1-flash
+    effort: max
+    fallback: []
+  dream:
+    model: claude-agent/opus
+    effort: medium
+    fallback: []
+  local:
+    model: strata/current
+    effort: xhigh
+    fallback: []
+exceptions:
+  omp:
+    main:
+      model: strata/current
+      effort: xhigh
+      fallback: []
+      reason: omp main uses the local Strata engine
+    slow:
+      model: strata/current
+      effort: xhigh
+      fallback: []
+      reason: omp slow uses the local Strata engine
+    task:
+      model: strata/current
+      effort: xhigh
+      fallback: []
+      reason: omp task uses the local Strata engine
+YAML
+  cat >"$cc23_discovered" <<'JSON'
+{"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl","context":1048576,"maxOutput":16384,"input":["text"]}}}
+JSON
+  cat >"$cc23_root/profiles.yml" <<'YAML'
+default: main
+agents:
+  main:
+    mode: primary
+    system: You are the main session.
+    permissions:
+    - action: subagent
+      resource: "*"
+      effect: deny
+    - action: subagent
+      resource: orchestrator
+      effect: allow
+  worker:
+    description: implements scoped coding tasks
+    mode: subagent
+    permissions:
+    - action: edit
+      resource: "*"
+      effect: deny
+    system: Own the scoped task.
+  general: {}
+YAML
+  cat >"$cc23_root/shared.yml" <<'YAML'
+instructions:
+  - "~/.agents/AGENTS.md"
+  - "~/.agents/RULES.md"
+  - "~/.agents/WATCHDOG.md"
+skills:
+  - "~/.agents/arkan/skills"
+mcp:
+  servers:
+    hark:
+      type: remote
+      url: https://sidetone.page/mcp
+    browse:
+      type: local
+      command:
+        - "@UG_ROOT@/code/bin/browse"
+        - mcp
+YAML
+  cat >"$cc23_root/harnesses/omp/config.yml" <<'YAML'
+memory:
+  backend: mnemopi
+mnemopi:
+  scoping: global
+skills:
+  enabled: true
+  includeSkills: []
+theme:
+  dark: omp-overlay-secret-value
+YAML
+  printf 'app.stt.pushToTalk: []\n' >"$cc23_root/harnesses/omp/keybindings.yml"
+  printf 'theme: omp\n' >"$cc23_root/harnesses/omp/themes/omp.yml"
+  printf 'secret\n' >"$cc23_root/harnesses/omp/.secret"
+  cat >"$cc23_root/harnesses/opencode/opencode.jsonc" <<'JSON'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "dark-poimandres",
+  "plugins": ["opencode-mobile-notifications"],
+  "experimental": {"subagent_depth": 2}
+}
+JSON
+  printf '{"cli":true}\n' >"$cc23_root/harnesses/opencode/cli.json"
+  printf '{"hostname":"@TAILSCALE_IP@"}\n' >"$cc23_root/harnesses/opencode/service.json"
+  printf '# opencode harness\n' >"$cc23_root/harnesses/opencode/README.md"
+  printf '# reviewer\n' >"$cc23_root/harnesses/opencode/agents/reviewer.md"
+  printf '{"permissions":{"allow":["Bash(ls:*)"]},"custom":{"note":"claude-overlay-secret-value"}}\n' \
+    >"$cc23_root/harnesses/claude/settings.json"
+  printf '# claude reviewer\n' >"$cc23_root/harnesses/claude/agents/reviewer.md"
+  printf '/review: review the change\n' >"$cc23_root/harnesses/claude/commands/review.md"
+  printf '# root reviewer\n' >"$cc23_root/agents/root-reviewer.md"
+  printf '/root-review\n' >"$cc23_root/commands/root-review.md"
+  printf '# shared rules\n- run tests\n' >"$cc23_root/AGENTS.md"
+  printf 'Reply in lowercase.\n' >"$cc23_root/RULES.md"
+  printf '# Watchdog\nwatch comments\n' >"$cc23_root/WATCHDOG.md"
+  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cc23_root/skills/digest/SKILL.md"
+  printf 'name: digest\n' >"$cc23_root/skills/digest/agents/openai.yaml"
+  printf '#!/bin/sh\nexit 0\n' >"$cc23_root/home/.local/bin/agent-answer"
+  chmod 755 "$cc23_root/home/.local/bin/agent-answer"
+  printf '# personal\n' >"$cc23_root/home/personal-agent/AGENTS.md"
+  printf '# receipts\n' >"$cc23_root/home/personal-agent/personal-finance/AGENTS.md"
+  printf 'export default function gate() {}\n' >"$cc23_root/extensions/no-comments.ts"
+  cat >"$cc23_driver" <<'RUBY'
+require 'fileutils'
+require 'json'
+require File.join(ARGV[0], 'host', 'lib', 'config-compiler.rb')
+_, root, engine, placed, ug_root, out_dir, meta_path = ARGV
+compiler = ConfigCompiler.new(root, engine, ug_root, placed.empty? ? nil : placed)
+result = compiler.compile
+FileUtils.mkdir_p(out_dir)
+result.each do |rel, bytes|
+  path = File.join(out_dir, rel)
+  FileUtils.mkdir_p(File.dirname(path))
+  File.binwrite(path, bytes)
+end
+File.write(meta_path, JSON.generate('files' => result.keys.sort, 'notices' => result.notices))
+RUBY
+}
+
+t_23_7() {
+  local rel json notices digest_before digest_after
+  cc23_fixture
+  cc23_driver_run '' "$cc23_compiled" "$cc23_meta" ||
+    fail "the compiler library compile failed: $(cat "$cc23_driver_err")"
+  for rel in .omp/agent/config.yml .omp/agent/models.yml .omp/agent/mcp.json \
+    .omp/agent/keybindings.yml .omp/agent/themes/omp.yml \
+    .omp/agent/extensions/no-comments.ts .omp/agent/skills/digest/SKILL.md \
+    .omp/agent/skills/digest/agents/openai.yaml \
+    .agents/AGENTS.md .agents/RULES.md .agents/WATCHDOG.md \
+    .config/opencode/opencode.jsonc .config/opencode/dream-model .config/opencode/cli.json \
+    .config/opencode/agents/reviewer.md \
+    .claude/settings.json .claude/CLAUDE.md .claude/skills/digest/SKILL.md \
+    .claude/skills/digest/agents/openai.yaml .claude/agents/reviewer.md \
+    .claude/commands/review.md .claude/agents/root-reviewer.md .claude/commands/root-review.md \
+    .local/bin/agent-answer personal-agent/AGENTS.md personal-agent/personal-finance/AGENTS.md; do
+    assert_eq true "$(jq -r --arg p "$rel" '.files | index($p) != null' "$cc23_meta")" \
+      "the compiler emits $rel"
+  done
+  assert_eq true "$(jq -r '.files | map(select(startswith("home/") or contains("home/home") or contains("skills/skills"))) | length == 0' "$cc23_meta")" \
+    'the compiler emits no double-prefixed or home-wrapped asset paths'
+  assert_eq true "$(jq -r '.files | map(select(. == ".omp/agent/.secret" or . == ".config/opencode/service.json")) | length == 0' "$cc23_meta")" \
+    'the compiler skips harness dotfiles and retired service assets'
+  assert_eq true "$(jq -r '[.notices[] | type == "string"] | all' "$cc23_meta")" \
+    'the compiler notices are strings'
+  assert_contains 'unsupported shared.instructions for omp' "$(jq -r '.notices[]' "$cc23_meta")" \
+    'the compiler reports omp shared instructions as unsupported'
+  [[ $(cat "$cc23_meta") != *omp-overlay-secret-value* && $(cat "$cc23_meta") != *claude-overlay-secret-value* ]] ||
+    fail 'compile metadata holds a compiled secret value'
+  if grep -R -q -E '@UG_ROOT@|@TAILSCALE_IP@|@ENGINE_MODEL@' "$cc23_compiled"; then
+    fail 'the compiler output leaks a placeholder token'
+  fi
+  assert_eq 755 "$(stat -f '%Lp' "$cc23_root/home/.local/bin/agent-answer")" \
+    'the compiler leaves executable modes unchanged'
+  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' \
+    "$(cat "$cc23_compiled/.claude/CLAUDE.md")" 'the compiler preserves Claude rule imports'
+
+  json=$(cat "$cc23_compiled/.config/opencode/opencode.jsonc")
+  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$json")" \
+    'the compiler resolves @UG_ROOT@ paths in shared MCP'
+  assert_eq '["~/.agents/AGENTS.md","~/.agents/RULES.md","~/.agents/WATCHDOG.md"]' \
+    "$(jq -c '.instructions' <<<"$json")" 'the opencode config preserves shared instructions'
+  assert_eq '["~/.agents/arkan/skills"]' "$(jq -c '.skills' <<<"$json")" \
+    'the opencode config preserves shared arkan skills'
+  assert_eq 'claude-agent/opus#medium' "$(cat "$cc23_compiled/.config/opencode/dream-model")" \
+    'the opencode dream model follows the shared dream default'
+  assert_eq '["general","main","worker"]' "$(jq -c '.agents | keys' <<<"$json")" \
+    'the opencode config preserves the profile agents without inventing new ones'
+  assert_eq 'primary' "$(jq -r '.agents.main.mode' <<<"$json")" \
+    'the opencode config preserves the profile mode'
+  assert_eq 'You are the main session.' "$(jq -r '.agents.main.system' <<<"$json")" \
+    'the opencode config preserves the profile prompt'
+  assert_eq 'subagent' "$(jq -r '.agents.worker.mode' <<<"$json")" \
+    'the opencode config preserves the worker mode'
+  assert_eq '[{"action":"subagent","resource":"*","effect":"deny"},{"action":"subagent","resource":"orchestrator","effect":"allow"}]' \
+    "$(jq -c '.agents.main.permissions' <<<"$json")" 'the opencode config preserves profile permissions'
+  assert_eq '[{"action":"edit","resource":"*","effect":"deny"}]' \
+    "$(jq -c '.agents.worker.permissions' <<<"$json")" 'the opencode config preserves worker permissions'
+  assert_eq 'claude-agent/opus#medium' "$(jq -r '.model' <<<"$json")" \
+    'the opencode root model follows the default profile model with its effort'
+  assert_eq 'claude-agent/opus#medium' "$(jq -r '.agents.main.model' <<<"$json")" \
+    'the opencode main agent comes from the main default'
+  assert_eq 'opencode-go/deepseek-v4.1-flash#max' "$(jq -r '.agents.worker.model' <<<"$json")" \
+    'the opencode worker agent comes from the worker default'
+  assert_eq main "$(jq -r '.default_agent' <<<"$json")" \
+    'the opencode default agent comes from profiles'
+  assert_eq dark-poimandres "$(jq -r '.theme' <<<"$json")" \
+    'the opencode config keeps its overlay theme'
+  assert_eq 'http://100.112.254.92:8081/v1' "$(jq -r '.providers.strata.settings.baseURL' <<<"$json")" \
+    'the opencode config carries the strata provider'
+  assert_eq '{file:/Library/Underground/engine-key}' "$(jq -r '.providers.strata.settings.apiKey' <<<"$json")" \
+    'the opencode config keeps the strata key reference'
+  assert_eq 1048576 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' <<<"$json")" \
+    'the opencode model keeps only the engine context limit'
+  assert_eq null "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' <<<"$json")" \
+    'the opencode model omits the output limit'
+  assert_eq null "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].capabilities.input[0]' <<<"$json")" \
+    'the opencode model omits input capabilities'
+
+  json=$(cat "$cc23_compiled/.omp/agent/mcp.json")
+  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcpServers.browse.command' <<<"$json")" \
+    'the omp MCP file resolves the shared browse command'
+  json=$(cc23_yaml_json "$cc23_compiled/.omp/agent/config.yml")
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.modelRoles.default' <<<"$json")" \
+    'the omp config applies the omp.main exception model and effort'
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.modelRoles.slow' <<<"$json")" \
+    'the omp config applies the omp.slow exception'
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.modelRoles.task' <<<"$json")" \
+    'the omp config applies the omp.task exception'
+  assert_eq false "$(jq -r '.modelRoles | has("local")' <<<"$json")" \
+    'the omp config emits only native omp slots'
+  assert_eq false "$(jq -r '. | has("instructions")' <<<"$json")" \
+    'the omp config does not emit unsupported instructions'
+  assert_eq '~/.agents/arkan/skills' "$(jq -r '.skills.customDirectories[0]' <<<"$json")" \
+    'the omp config includes shared arkan skills'
+  assert_eq true "$(jq -r '.skills.enabled' <<<"$json")" \
+    'the omp config preserves overlay settings'
+  json=$(cc23_yaml_json "$cc23_compiled/.omp/agent/models.yml")
+  assert_eq STRATA_API_KEY "$(jq -r '.providers.strata.apiKey' <<<"$json")" \
+    'the omp model catalog keeps the strata apiKey reference'
+  assert_eq '1048576:16384:text' \
+    "$(jq -r '.providers.strata.models[] | select(.id == "qwen4-35b-a3b-ud-q8_k_xl") | [.contextWindow, .maxTokens, .input[0]] | join(":")' <<<"$json")" \
+    'the omp model catalog uses the engine context, maxOutput and input'
+
+  json=$(cat "$cc23_compiled/.claude/settings.json")
+  assert_eq opus "$(jq -r '.model' <<<"$json")" 'the claude settings resolve the main model'
+  assert_eq medium "$(jq -r '.effortLevel' <<<"$json")" 'the claude settings resolve the main effort'
+  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' <<<"$json")" \
+    'the claude settings keep the overlay permissions'
+
+  cc23_cli --root "$cc23_root" --discovered "$cc23_discovered" --ug-root "$cc23_ug"
+  assert_eq 0 "$cc23_cli_rc" "the compiler CLI exits 0 under env -i ($cc23_cli_errtext)"
+  assert_eq true "$(jq -r '.files[".omp/agent/config.yml"] | test("^[0-9a-f]{64}$")' "$cc23_cli_out")" \
+    'the shadow CLI prints file digests instead of contents'
+  assert_eq true "$(jq -r '.files | has(".claude/settings.json")' "$cc23_cli_out")" \
+    'the shadow CLI lists the compiled paths'
+  assert_eq true "$(jq -r '.files | has(".config/opencode/dream-model")' "$cc23_cli_out")" \
+    'the shadow CLI lists the opencode dream model file'
+  [[ $(cat "$cc23_cli_out") != *omp-overlay-secret-value* &&
+    $(cat "$cc23_cli_out") != *claude-overlay-secret-value* &&
+    $cc23_cli_errtext != *omp-overlay-secret-value* &&
+    $cc23_cli_errtext != *claude-overlay-secret-value* ]] ||
+    fail 'the shadow CLI prints a secret value'
+
+  cp -R "$cc23_compiled/." "$cc23_placed/"
+  jq '.theme = "light-poimandres"' "$cc23_placed/.config/opencode/opencode.jsonc" \
+    >"$cc23_placed/.config/opencode/opencode.tmp" &&
+    mv "$cc23_placed/.config/opencode/opencode.tmp" "$cc23_placed/.config/opencode/opencode.jsonc" ||
+    fail 'cannot change the placed opencode theme'
+  jq '.localOnly = {"token":"claude-placed-secret-value"}' "$cc23_placed/.claude/settings.json" \
+    >"$cc23_placed/.claude/settings.tmp" &&
+    mv "$cc23_placed/.claude/settings.tmp" "$cc23_placed/.claude/settings.json" ||
+    fail 'cannot change the placed claude settings'
+  printf '@~/.agents/changed\n' >"$cc23_placed/.claude/CLAUDE.md" ||
+    fail 'cannot change the placed CLAUDE.md'
+  printf 'wrong-model\n' >"$cc23_placed/.config/opencode/dream-model" ||
+    fail 'cannot change the placed dream model'
+  /usr/bin/ruby -ryaml -e '
+    path = ARGV[0]
+    doc = YAML.safe_load(File.read(path))
+    doc["modelRoles"]["default"] = "strata/wrong:low"
+    File.write(path, YAML.dump(doc))
+  ' "$cc23_placed/.omp/agent/config.yml" || fail 'cannot change the placed omp config'
+  digest_before=$(tree_digest "$cc23_root"; tree_digest "$cc23_placed")
+  cc23_driver_run "$cc23_placed" "$cc23_compiled_placed" "$cc23_meta_placed" ||
+    fail "the compiler placed diff failed: $(cat "$cc23_driver_err")"
+  digest_after=$(tree_digest "$cc23_root"; tree_digest "$cc23_placed")
+  assert_eq "$digest_before" "$digest_after" 'the compiler leaves the source and placed trees unchanged'
+  assert_eq 755 "$(stat -f '%Lp' "$cc23_root/home/.local/bin/agent-answer")" \
+    'the placed diff leaves executable modes unchanged'
+  notices=$(jq -r '.notices[]' "$cc23_meta_placed")
+  assert_contains '.config/opencode/opencode.jsonc: theme differs from placed (edit harnesses/opencode/opencode.jsonc)' \
+    "$notices" 'the placed diff names the opencode theme and its source'
+  assert_contains '.claude/settings.json: localOnly extra in placed (edit harnesses/claude/settings.json)' \
+    "$notices" 'the placed diff names the claude settings key and its source'
+  assert_contains '.omp/agent/config.yml: modelRoles.default differs from placed (edit models.yml)' \
+    "$notices" 'the placed diff names the omp model role and models.yml'
+  assert_contains '.claude/CLAUDE.md: differs from placed (edit AGENTS.md)' \
+    "$notices" 'the placed diff names generated Claude imports and AGENTS.md'
+  assert_contains '.config/opencode/dream-model: differs from placed (edit models.yml)' \
+    "$notices" 'the placed diff names the dream model source'
+  [[ $(cat "$cc23_meta_placed") != *claude-placed-secret-value* &&
+    $(cat "$cc23_meta_placed") != *omp-overlay-secret-value* &&
+    $(cat "$cc23_meta_placed") != *claude-overlay-secret-value* ]] ||
+    fail 'the placed diff leaks a value'
+
+  cc23_cli --root "$cc23_root" --discovered "$cc23_discovered" \
+    --placed "$cc23_placed" --ug-root "$cc23_ug"
+  assert_eq 0 "$cc23_cli_rc" "the placed shadow CLI exits 0 under env -i ($cc23_cli_errtext)"
+  assert_eq true "$(jq -r '.notices | length > 0' "$cc23_cli_out")" \
+    'the placed shadow CLI reports notices'
+  [[ $(cat "$cc23_cli_out") != *claude-placed-secret-value* &&
+    $(cat "$cc23_cli_out") != *omp-overlay-secret-value* &&
+    $(cat "$cc23_cli_out") != *claude-overlay-secret-value* &&
+    $cc23_cli_errtext != *claude-placed-secret-value* &&
+    $cc23_cli_errtext != *omp-overlay-secret-value* &&
+    $cc23_cli_errtext != *claude-overlay-secret-value* ]] ||
+    fail 'the placed shadow CLI prints a secret value'
+  assert_contains 'config-compiler:' "$cc23_cli_errtext" 'the CLI prints notices with its prefix'
+
+  printf '@~/.agents/AGENTS.md\n' >"$cc23_root/CLAUDE.md" ||
+    fail 'cannot write the root CLAUDE.md'
+  cc23_driver_run "$cc23_placed" "$UG_TMPDIR/compiled-root" "$UG_TMPDIR/meta-root.json" ||
+    fail "the root CLAUDE.md compile failed: $(cat "$cc23_driver_err")"
+  assert_eq '@~/.agents/AGENTS.md' "$(cat "$UG_TMPDIR/compiled-root/.claude/CLAUDE.md")" \
+    'a root CLAUDE.md overrides generated rule imports'
+  assert_contains '.claude/CLAUDE.md: differs from placed (edit CLAUDE.md)' \
+    "$(jq -r '.notices[]' "$UG_TMPDIR/meta-root.json")" \
+    'the placed diff names a root CLAUDE.md source'
+
+  /usr/bin/ruby -ryaml -e '
+    path = ARGV[0]
+    doc = YAML.safe_load(File.read(path))
+    doc["defaults"].delete("dream")
+    File.write(path, YAML.dump(doc))
+  ' "$cc23_root/models.yml" || fail 'cannot remove the dream default'
+  cc23_driver_run '' "$UG_TMPDIR/compiled-nodream" "$UG_TMPDIR/meta-nodream.json" ||
+    fail "the no-dream compile failed: $(cat "$cc23_driver_err")"
+  assert_eq false "$(jq -r '.files | index(".config/opencode/dream-model") != null' "$UG_TMPDIR/meta-nodream.json")" \
+    'the compiler omits the dream model file without a dream default'
+  [[ ! -e "$UG_TMPDIR/compiled-nodream/.config/opencode/dream-model" ]] ||
+    fail 'the no-dream compile emitted a dream model file'
+}

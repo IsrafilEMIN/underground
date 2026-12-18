@@ -167,13 +167,9 @@ detect() {
     harness=claude session=$CLAUDE_CODE_SESSION_ID
   elif [[ -n ${CLAUDE_SESSION_ID:-} ]]; then
     harness=claude session=$CLAUDE_SESSION_ID
-  elif [[ -n ${ANTIGRAVITY_CONVERSATION_ID:-} ]]; then
-    harness=agy session=$ANTIGRAVITY_CONVERSATION_ID
   elif [[ -n ${PI_SESSION_ID:-} || -n ${PI_SESSION_FILE:-} ]]; then
-    if [[ ${OMP_APP_NAME:-} == omp || ${PI_SESSION_FILE:-} == */.omp/* ]]; then harness=omp; else harness=pi; fi
+    harness=omp
     session=${PI_SESSION_ID:--}
-  elif [[ -n ${HERMES_SESSION_ID:-} ]]; then
-    harness=hermes session=$HERMES_SESSION_ID
   fi
   harness=${harness//[^A-Za-z0-9._-]/}
   session=${session//[^A-Za-z0-9._-]/}
