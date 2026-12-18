@@ -1,8 +1,7 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -1511,4 +1511,4 @@
--  (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
-+  (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob,retain --max-time 30m "$message") \
-     </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
-   review_err=$run/omp.err
-   printf 'omp fallback: the read boundary is the omp tool list, not the OpenCode permission layer.\n' >"$run/omp-fallback"
+@@ -231,3 +231,3 @@
+     exit 1 unless model.is_a?(String) && !model.empty?
+-    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x23 || b == 0x40 || b == 0x7f || b >= 0x80 }
++    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x40 || b == 0x7f || b >= 0x80 }
+     puts model

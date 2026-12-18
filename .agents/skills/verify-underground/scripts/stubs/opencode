@@ -1,5 +1,5 @@
-# opencode: `run` prints the review answer as JSONL events; `api` reads sessions and
-# writes automations in $base/fixtures; `serve` prints one local URL and password
+# opencode: `api` reads sessions and writes automations in $base/fixtures; `serve`
+# prints one local URL and password
 # (faults: opencode, opencode-session, opencode-move, opencode-create).
 
 log_note "HOME=$HOME"
@@ -16,16 +16,6 @@ if [[ ${1:-} == --server ]]; then
 fi
 if [[ ${1:-} == serve ]]; then
   printf 'server listening on http://127.0.0.1:1\nserver password stub\n'
-  exit 0
-fi
-fault opencode
-if [[ ${1:-} == run ]]; then
-  log_note "cwd=$PWD"
-  if [[ -f $base/fixtures/opencode-answer.md ]]; then
-    /usr/bin/jq -nc --rawfile t "$base/fixtures/opencode-answer.md" '{type: "step_start", sessionID: "ses_review_stub"},
-      {type: "text", sessionID: "ses_review_stub", part: {type: "text", text: $t}},
-      {type: "step_finish", sessionID: "ses_review_stub"}'
-  fi
   exit 0
 fi
 fault opencode

@@ -4,53 +4,27 @@ on:
   push:
     branches: [main]
 jobs:
-  shards:
-    name: shard ${{ matrix.shard }}/${{ strategy.job-total }}
+  tests:
+    name: tests
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    env:
-      UG_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: run the seam tests
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/results"
-          /bin/bash tests/run | tee "$RUNNER_TEMP/results/tests-${{ matrix.shard }}"
+          /bin/bash tests/run | tee "$RUNNER_TEMP/results/tests-all"
       - name: prove every break is caught
         shell: bash
-        run: /bin/bash tests/breaks/run | tee "$RUNNER_TEMP/results/breaks-${{ matrix.shard }}"
-      - name: upload shard results
+        run: /bin/bash tests/breaks/run | tee "$RUNNER_TEMP/results/breaks-all"
+      - name: verify every test and break ran once
+        shell: bash
+        run: /bin/bash tests/check-shards "$RUNNER_TEMP/results"
+      - name: upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: results-${{ matrix.shard }}
+          name: results
           path: ${{ runner.temp }}/results
-          overwrite: true
           if-no-files-found: error
-  tests:
-    name: tests
-    needs: shards
-    if: always()
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: collect shard results
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ runner.temp }}/results
-          pattern: results-*
-          merge-multiple: true
-      - name: verify every test and break ran once
-        run: /bin/bash tests/check-shards "$RUNNER_TEMP/results"
-      - name: require every shard to pass
-        env:
-          SHARDS: ${{ needs.shards.result }}
-        run: |
-          if [[ $SHARDS != success ]]; then
-            printf 'tests: shards: %s\n' "$SHARDS" >&2
-            exit 1
-          fi

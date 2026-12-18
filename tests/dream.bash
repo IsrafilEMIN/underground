@@ -22,8 +22,7 @@ dream_fixture() {
   dr_log=$dr_root/logs/agent-dream.log
   mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" \
     "$dr_claude_sessions" "$dr_calls" "$dr_home/.omp/agent" "$dr_home/.config/opencode" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
-  printf 'theme: dark\n' >"$dr_home/.omp/agent/config.yml" || fail 'cannot write the omp config fixture'
-  printf 'claude-agent/opus#medium\n' >"$dr_home/.config/opencode/dream-model" || fail 'cannot write the dream model'
+  printf 'theme: dark\nmodelRoles:\n  dream: anthropic/claude-opus-5-5:medium\n' >"$dr_home/.omp/agent/config.yml" || fail 'cannot write the omp config fixture'
   printf 'engine-secret\n' >"$dr_root/engine-key"
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
@@ -47,6 +46,18 @@ pwd >'$dr_calls/omp.cwd'
 printf '%s\n' "\$@" >'$dr_calls/omp.args'
 printf '%s' "\${UG_NOTICES-<unset>}" >'$dr_calls/omp.notices'
 env | grep -E '$dr_env_vars' | LC_ALL=C sort >'$dr_calls/omp.env'
+if [[ " \$* " == *' --agent-name dream '* ]]; then
+  printf '%s\n' "\${*//\$'\n'/ }" >>'$dr_calls/dream'
+  [[ ! -e '$UG_TMPDIR/vandal' ]] || printf 'tampered\n' >>'$dr_home/.agents/AGENTS.md'
+  if [[ " \$* " == *' --tools '* ]]; then
+    printf '%s\n' "\$@" >'$dr_calls/dream-research.args'
+    cat '$UG_TMPDIR/research.md' 2>/dev/null
+    exit \$(cat '$UG_TMPDIR/research.rc' 2>/dev/null || echo 0)
+  fi
+  printf '%s\n' "\$@" >'$dr_calls/dream-report.args'
+  cat '$UG_TMPDIR/answer.md' 2>/dev/null
+  exit \$(cat '$UG_TMPDIR/report.rc' 2>/dev/null || echo 0)
+fi
 cat '$UG_TMPDIR/answer.md' 2>/dev/null
 exit \$(cat '$UG_TMPDIR/omp.rc' 2>/dev/null || echo 0)
 EOF
@@ -56,15 +67,8 @@ EOF
   cat >"$dr_root/code/opencode-stub" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >>'$dr_calls/opencode'
-standalone=
-for a in "\$@"; do
-  [[ \$a == --standalone ]] && standalone=1
-done
-if [[ -e '$UG_TMPDIR/oc-service-down' && -z \$standalone && \${1:-} == api ]]; then
+if [[ -e '$UG_TMPDIR/oc-service-down' && \${1:-} == api ]]; then
   exit 1
-fi
-if [[ \${1:-} == --standalone ]]; then
-  shift
 fi
 if [[ \${1:-} == serve ]]; then
   [[ ! -e '$UG_TMPDIR/oc-serve-fail' ]] || exit 1
@@ -74,24 +78,6 @@ if [[ \${1:-} == serve ]]; then
 fi
 if [[ \${1:-} == --server ]]; then
   shift 2
-fi
-if [[ \${1:-} == run ]]; then
-  pwd >'$dr_calls/opencode.cwd'
-  [[ ! -e '$UG_TMPDIR/vandal' ]] || printf 'tampered\n' >>'$dr_home/.agents/AGENTS.md'
-  env | grep -E '$dr_env_vars' | LC_ALL=C sort >'$dr_calls/opencode.env'
-  case "\$*" in
-    *'--session ses_review_stub'*)
-      cat '$UG_TMPDIR/answer.jsonl' 2>/dev/null || :
-      exit \$(cat '$UG_TMPDIR/opencode.rc' 2>/dev/null || echo 0)
-      ;;
-    *'--session '*)
-      exit 1
-      ;;
-    *)
-      cat '$UG_TMPDIR/research.jsonl' 2>/dev/null || :
-      exit \$(cat '$UG_TMPDIR/research.rc' 2>/dev/null || echo 0)
-      ;;
-  esac
 fi
 if [[ \${1:-} == api ]]; then
   method=\${2:-}
@@ -147,24 +133,15 @@ EOF
 }
 
 dr_research() {
-  local sid=${1-ses_review_stub} text=${2-Researching the digest and the staged inputs.} finish=${3:-stop}
-  jq -nc --arg sid "$sid" --arg text "$text" --arg finish "$finish" '
-    def s: if $sid == "" then {} else {sessionID: $sid} end;
-    ({type: "step_start"} + s),
-    ({type: "text", part: ({type: "text", text: "Reading the digest."} + s)} + s),
-    ({type: "step_start"} + s),
-    ({type: "text", part: ({type: "text", text: $text} + s)} + s),
-    ({type: "step_finish", part: ({type: "step-finish", reason: $finish} + s)} + s)
-  ' >"$UG_TMPDIR/research.jsonl" || fail 'cannot write the opencode research'
+  local text=${1-Researching the digest and the staged inputs.} rc=${2:-0}
+  printf '%s\n' "$text" >"$UG_TMPDIR/research.md" || fail 'cannot write the research answer'
+  printf '%s\n' "$rc" >"$UG_TMPDIR/research.rc" || fail 'cannot write the research exit code'
 }
 
 dr_answer() {
   local text=$1 rc=${2:-0}
-  printf '%s' "$text" >"$UG_TMPDIR/answer.md"
-  printf '%s\n' "$rc" >"$UG_TMPDIR/opencode.rc"
-  jq -nc --arg t "$text" '{type: "step_start", sessionID: "ses_review_stub", part: {type: "step-start", sessionID: "ses_review_stub"}},
-    {type: "text", sessionID: "ses_review_stub", part: {type: "text", sessionID: "ses_review_stub", text: $t}},
-    {type: "step_finish", sessionID: "ses_review_stub", part: {type: "step-finish", sessionID: "ses_review_stub", reason: "stop"}}' >"$UG_TMPDIR/answer.jsonl" || fail 'cannot write the opencode answer'
+  printf '%s' "$text" >"$UG_TMPDIR/answer.md" || fail 'cannot write the report answer'
+  printf '%s\n' "$rc" >"$UG_TMPDIR/report.rc" || fail 'cannot write the report exit code'
 }
 
 dr_summary() {
@@ -271,7 +248,7 @@ t_9_1() {
     } | LC_ALL=C sort
   )
   assert_eq "$want" "$start_env" 'agent-start gives omp the agent environment'
-  assert_eq "$want" "$(cat "$dr_calls/opencode.env" 2>/dev/null)" 'agent-dream gives opencode the same agent environment'
+  assert_eq "$want" "$(cat "$dr_calls/omp.env" 2>/dev/null)" 'agent-dream gives the dream omp the same agent environment'
 }
 
 t_9_2() {
@@ -342,7 +319,7 @@ t_9_4() {
 }
 
 t_9_5() {
-  local digest end args body run_dir research report_turn
+  local digest end args body run_dir research report_turn sid
   dream_fixture
   mkdir -p "$dr_home/.agents"
   printf 'old line\n' >"$dr_home/.agents/AGENTS.md"
@@ -354,40 +331,28 @@ t_9_5() {
   dr_row episodic_memory e-new 'new episodic fact' "$(dr_iso "$(date +%s)")"
 
   dr_answer $'# Dream x\n\nSummary: half done\n' 1
-  : >"$dr_calls/opencode"
   run_dream
-  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when opencode fails'
-  assert_eq '<none>' "$(dr_state)" 'a failed opencode run leaves no state'
-  assert_eq '' "$(dr_reports)" 'a failed opencode run writes no report'
-  assert_contains ' failed: opencode exited 1' "$(tail -n 1 <<<"$dr_out")" 'the log ends with the failure'
+  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when the report turn fails'
+  assert_eq '<none>' "$(dr_state)" 'a failed report turn leaves no state'
+  assert_eq '' "$(dr_reports)" 'a failed report turn writes no report'
+  assert_contains ' failed: omp exited 1 in the report turn' "$(tail -n 1 <<<"$dr_out")" 'the log ends with the failure'
 
-  printf '1\n' >"$UG_TMPDIR/research.rc"
+  dr_research 'Researching.' 3
   dr_answer $'Summary: x\n\nWindow: y\n'
-  : >"$dr_calls/opencode"
+  rm -f "$dr_calls/dream"
   run_dream
-  printf '0\n' >"$UG_TMPDIR/research.rc"
+  dr_research
   assert_eq 1 "$dr_rc" 'agent-dream exits 1 when the research turn fails'
+  assert_contains ' failed: omp exited 3 in the research turn' "$(tail -n 1 <<<"$dr_out")" 'the log names the failed research turn'
   assert_eq '<none>' "$(dr_state)" 'a failed research turn leaves the state'
   assert_eq '' "$(dr_reports)" 'a failed research turn writes no report'
-  assert_eq 0 "$(grep -c '^run --standalone .*--session' "$dr_calls/opencode" || :)" 'a failed research turn starts no report turn'
+  assert_eq 1 "$(wc -l <"$dr_calls/dream" | tr -d ' ')" 'a failed research turn starts no report turn'
 
-  dr_research ''
-  : >"$dr_calls/opencode"
+  dr_answer ''
   run_dream
-  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when the research turn reports no session'
-  assert_eq '<none>' "$(dr_state)" 'a research turn without a session leaves the state'
-  assert_eq '' "$(dr_reports)" 'a research turn without a session writes no report'
-  assert_eq 0 "$(grep -c '^run --standalone .*--session' "$dr_calls/opencode" || :)" 'a research turn without a session starts no report turn'
-
-  dr_research ses_review_stub 'Researching the digest.' tool_use
-  : >"$dr_calls/opencode"
-  run_dream
-  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when the research turn does not stop'
-  assert_eq '<none>' "$(dr_state)" 'a research turn that does not stop leaves the state'
-  assert_eq '' "$(dr_reports)" 'a research turn that does not stop writes no report'
-  assert_eq 0 "$(grep -c '^run --standalone .*--session' "$dr_calls/opencode" || :)" 'a research turn that does not stop starts no report turn'
-  assert_contains 'patch /api/session/ses_review_stub --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'a research turn that does not stop archives the review session'
-  dr_research
+  assert_eq 1 "$dr_rc" 'agent-dream exits 1 when the report turn prints nothing'
+  assert_contains ' failed: the report turn has no answer' "$(tail -n 1 <<<"$dr_out")" 'the log says the report turn has no answer'
+  assert_eq '<none>' "$(dr_state)" 'an empty report turn leaves the state'
 
   dr_answer $'# Dream x\n\nno summary here\n'
   run_dream
@@ -403,17 +368,11 @@ t_9_5() {
   run_dir=${run_dir%/}
   assert_contains 'the first line is not a Summary: line' "$(cat "$run_dir/check.failed")" 'the narrated report turn fails the summary check'
 
-  dr_answer $'Summary: 0 memories added, 0 inbox entries, 0 proposals.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: opencode 0\n'
-  printf '%s\n' '{"type": "tool_use", "sessionID": "ses_review_stub", "part": {"type": "tool"}}' >>"$UG_TMPDIR/answer.jsonl"
-  run_dream
-  assert_eq 1 "$dr_rc" 'agent-dream rejects a report turn that used a tool'
-  assert_eq '<none>' "$(dr_state)" 'a report turn that used a tool leaves the state'
-  assert_eq '' "$(dr_reports)" 'a report turn that used a tool writes no report'
-
   rm -rf "$dr_dreams"/run
-  dr_research ses_review_stub $'Silent turn reminder: the research pass is done; the report follows in this turn.'
+  dr_research $'Silent turn reminder: the research pass is done; the report follows in this turn.'
   dr_answer $'Summary: 1 memory proposal, 0 invalidations, 1 proposal.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: opencode 1\n\n## Memory proposals\nNone.\n\n## Proposals\n### 1. Tighten the dream rule\nTarget: AGENTS.md\nEvidence: a pattern, seen in 2 sessions (s1, s2)\nChange:\n```diff\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+new line\n```\nStatus: pending\n\n## Notes\nNone.\n'
   : >"$dr_calls/opencode"
+  rm -f "$dr_calls/dream"
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream exits 0 on success ($dr_out)"
   end=$(dr_state)
@@ -426,35 +385,34 @@ t_9_5() {
   assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the report turn answer'
   [[ $(cat "$report") != *'Silent turn reminder'* ]] || fail 'the research narration reached the report'
 
-  research=$(grep '^run --standalone' "$dr_calls/opencode" | grep -v -- '--session')
-  report_turn=$(grep '^run --standalone' "$dr_calls/opencode" | grep -- '--session')
-  assert_eq 2 "$(grep -c '^run --standalone' "$dr_calls/opencode" || :)" 'the review runs two turns'
-  assert_contains 'run --standalone --archived --agent dream --format json' "$research" 'the research turn runs the dream agent headless and archived'
-  assert_contains '--model claude-agent/opus#medium' "$research" 'the research turn uses the configured dream model'
+  research=$(sed -n 1p "$dr_calls/dream")
+  report_turn=$(sed -n 2p "$dr_calls/dream")
+  assert_eq 2 "$(wc -l <"$dr_calls/dream" | tr -d ' ')" 'the review runs two omp turns'
+  assert_eq 0 "$(grep -c '^run ' "$dr_calls/opencode" || :)" 'the review runs no opencode turn'
+  args=$(sed -n 1,3p "$dr_calls/dream-research.args")
+  assert_eq $'-p\n--no-tools\n--no-title' "$args" 'the research turn runs omp headless with no default tools and no title'
+  assert_eq $'--tools\nread,grep,glob' "$(grep -x -A1 -- '--tools' "$dr_calls/dream-research.args")" 'the research turn gets only read, grep and glob'
+  [[ $(cat "$dr_calls/dream-report.args") != *'--tools'* ]] || fail 'the report turn gets a tool'
+  grep -qx -- '--no-tools' "$dr_calls/dream-report.args" || fail 'the report turn loads the default tools'
+  assert_contains '--agent-name dream --session-dir ' "$research" 'the research turn names the dream agent and keeps its session in the run'
+  sid=$(grep -x -A1 -- '--session-id' "$dr_calls/dream-research.args" | sed -n 2p)
+  [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "the review session id [$sid] is not a lowercase uuid"
+  assert_contains "--session-id $sid " "$report_turn" 'the report turn resumes the research session'
+  assert_contains '--model anthropic/claude-opus-5-5:medium' "$research" 'the research turn uses modelRoles.dream'
+  assert_contains '--model anthropic/claude-opus-5-5:medium' "$report_turn" 'the report turn uses modelRoles.dream'
+  assert_contains '--max-time 30m' "$report_turn" 'the report turn has the dream time limit'
   assert_contains 'You are the dreaming pass for this agent' "$research" 'the research turn carries the original dream prompt'
-  assert_contains 'Research only' "$(cat "$dr_calls/opencode")" 'the research turn carries research guidance'
-  assert_contains 'run --standalone --session ses_review_stub --agent dream-report --format json' "$report_turn" 'the report turn resumes the research session with the report agent'
-  assert_contains '--model claude-agent/opus#medium' "$report_turn" 'the report turn uses the configured dream model'
-  assert_contains '--title Dream review' "$research" 'the review session is titled'
-  assert_contains 'patch /api/session/ses_review_stub --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the review session is archived by id'
-  run_dir=$(dirname "$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)")
-  assert_eq "$run_dir" "$(cat "$dr_calls/opencode.cwd")" 'the opencode turns run in the agent run dir'
-  [[ -f $run_dir/digest.md && -d $run_dir/inputs && -f $run_dir/opencode.jsonc ]] || fail 'the agent dir lacks digest, inputs or opencode.jsonc'
-  assert_eq $'config.yml\ndigest.md\ninputs\nopencode.jsonc' "$(ls -A "$run_dir")" 'the agent dir holds only the staged inputs'
+  assert_contains 'Research only' "$research" 'the research turn carries research guidance'
+  assert_contains 'Write the final dream report now' "$report_turn" 'the report turn asks for the report'
+  run_dir=$(find "$dr_dreams/run" -name digest.md -path '*/agent/*' | head -n 1)
+  run_dir=${run_dir%/digest.md}
+  assert_eq "$run_dir" "$(cat "$dr_calls/omp.cwd")" 'the omp turns run in the agent run dir'
+  assert_contains "--config $run_dir/config.yml" "$research" 'the turns read the staged omp config'
+  assert_eq $'config.yml\ndigest.md\ninputs' "$(ls -A "$run_dir")" 'the agent dir holds only the staged inputs'
   assert_contains "old line" "$(cat "$run_dir/inputs/config/.agents/AGENTS.md")" 'the agent dir stages the placed agent config'
-  assert_contains 'inputs/memory' "$(cat "$dr_calls/opencode")" 'the prompt points at the staged memory copies'
-  assert_contains "- Digest: $dr_dreams/run/" "$(cat "$dr_calls/opencode")" 'the prompt names the digest path'
-  dream_cfg=$(find "$dr_dreams/run" -name opencode.jsonc | head -n 1)
-  assert_contains '"effect": "deny"' "$(cat "$dream_cfg")" 'the dream agent denies every tool first'
-  assert_contains '"action": "read"' "$(cat "$dream_cfg")" 'the dream agent may read'
-  assert_contains '"action": "grep"' "$(cat "$dream_cfg")" 'the dream agent may grep'
-  assert_contains '"action": "glob"' "$(cat "$dream_cfg")" 'the dream agent may glob'
-  [[ $(jq -r '[.agents.dream.permissions[] | select(.effect == "allow") | .action] | unique | sort | join(",")' "$dream_cfg") == 'glob,grep,read' ]] ||
-    fail 'the dream agent allows a tool other than read, grep and glob'
-  [[ $(jq -r '[.agents.dream.permissions[] | select(.action == "external_directory")] | length' "$dream_cfg") == 0 ]] ||
-    fail 'the dream agent may read outside the run dir'
-  assert_eq primary "$(jq -r '.agents["dream-report"].mode' "$dream_cfg")" 'the report agent is a primary'
-  assert_eq '[{"action":"*","resource":"*","effect":"deny"}]' "$(jq -c '.agents["dream-report"].permissions' "$dream_cfg")" 'the report agent denies every tool'
+  assert_contains 'inputs/memory' "$research" 'the prompt points at the staged memory copies'
+  assert_contains "- Digest: $dr_dreams/run/" "$research" 'the prompt names the digest path'
+  assert_contains 'Silent turn reminder' "$(cat "${run_dir%/agent}/omp-research.md")" 'the run keeps the research turn output'
 
   body=$(cat "$dr_calls/import.json")
   assert_eq "Dream $(date +%F)" "$(jq -r '.info.title' <<<"$body")" 'the visible session is titled with the dream date'
@@ -463,8 +421,9 @@ t_9_5() {
   assert_eq assistant "$(jq -r '.messages[1].type' <<<"$body")" 'the visible session carries the report as an assistant message'
   assert_contains 'Nightly dream report for '"$(date +%F)"'.' "$(jq -r '.messages[0].text' <<<"$body")" 'the user prompt stays short'
   assert_eq main "$(jq -r '.messages[1].agent' <<<"$body")" 'the report message names the session agent'
-  assert_eq "claude-agent" "$(jq -r '.messages[1].model.providerID' <<<"$body")" 'the report message names the dream model'
-  assert_eq "opus" "$(jq -r '.messages[1].model.id' <<<"$body")" 'the report message names the dream model id'
+  assert_eq anthropic "$(jq -r '.messages[1].model.providerID' <<<"$body")" 'the report message names the dream model'
+  assert_eq claude-opus-5-5 "$(jq -r '.messages[1].model.id' <<<"$body")" 'the report message names the dream model id'
+  assert_eq medium "$(jq -r '.messages[1].model.variant' <<<"$body")" 'the report message names the dream effort'
   [[ $(jq -r '.messages[1].time.completed' <<<"$body") != null ]] || fail 'the report message carries no completion time'
   assert_eq "$(basename "$report" .md)" "$(jq -r '.info.metadata.underground.report' <<<"$body")" 'the visible session records its report name'
   assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the summary'
@@ -602,7 +561,7 @@ t_9_11() {
   assert_contains '## Session s-omp' "$digest" 'the digest names the omp session'
   assert_contains 'harness: omp' "$digest" 'the digest tags an omp session'
   assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
-  assert_contains 'inputs/config' "$(cat "$dr_calls/opencode")" 'the dream prompt names the staged config copies'
+  assert_contains 'inputs/config' "$(cat "$dr_calls/dream")" 'the dream prompt names the staged config copies'
   assert_contains 'demo skill' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.claude/skills/demo/SKILL.md)" 'the run dir stages the Claude config'
 }
 
@@ -723,27 +682,29 @@ t_9_14() {
 }
 
 t_9_15() {
-  local args
   dream_fixture
   dr_session s1
   rm -f "$dr_root/code/bin/opencode"
-  dr_summary 'omp fallback'
+  dr_summary 'no opencode'
   run_dream
   assert_eq 1 "$dr_rc" "agent-dream fails without opencode so the window stays ($dr_out)"
   assert_contains 'opencode is missing, so no visible session exists' "$dr_out" 'the log says why the window stays'
-  assert_eq '<none>' "$(dr_state)" 'the fallback leaves the state'
-  args=$(sed -n 1,4p "$dr_calls/omp.args")
-  assert_eq $'-p\n--no-session\n--model\nclaude-agent/opus#medium' "$args" 'the fallback runs omp with the dream role model'
-  assert_contains 'read,grep,glob' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp only the read tools'
-  grep -qx 'read,grep,glob' "$dr_calls/omp.args" || fail 'the fallback tool list is not exactly read,grep,glob'
-  assert_contains '30m' "$(cat "$dr_calls/omp.args")" 'the fallback gives omp the dream time limit'
+  assert_eq '<none>' "$(dr_state)" 'a run without opencode leaves the state'
+  assert_eq 2 "$(wc -l <"$dr_calls/dream" | tr -d ' ')" 'the omp review runs without opencode'
 
-  rm -f "$dr_home/.config/opencode/dream-model"
+  printf 'theme: dark\nmodelRoles:\n  dream: claude-agent/opus#medium\n' >"$dr_home/.omp/agent/config.yml"
+  rm -f "$dr_calls/dream"
+  run_dream
+  assert_eq 1 "$dr_rc" 'agent-dream refuses an OpenCode variant selector'
+  assert_contains 'no dream model role' "$dr_out" 'the log says the dream model role is not usable'
+  [[ ! -e $dr_calls/dream ]] || fail 'a bad dream model still started omp'
+
+  printf 'theme: dark\n' >"$dr_home/.omp/agent/config.yml"
   run_dream
   assert_eq 1 "$dr_rc" 'agent-dream fails without a dream model role'
   assert_contains 'no dream model role' "$dr_out" 'the log says the dream model role is missing'
-  assert_contains '.config/opencode/dream-model' "$dr_out" 'the log names the dream model file'
-  assert_contains 'models.yml' "$dr_out" 'the log names models.yml'
+  assert_contains 'modelRoles.dream' "$dr_out" 'the log names the omp role'
+  assert_contains '.omp/agent/config.yml' "$dr_out" 'the log names the omp config'
   assert_contains 'UG_DREAM_MODEL' "$dr_out" 'the log names the override'
 }
 
@@ -1395,7 +1356,7 @@ EOF
   assert_eq 600 "$(stat -f %Lp "$file")" 'status keeps the report mode'
   [[ ! -e $dr_dreams/.lock ]] || fail 'status took the dream lock'
   [[ ! -e $dr_dreams/run ]] || fail 'status created a run dir'
-  [[ ! -f $dr_calls/opencode ]] || [[ $(cat "$dr_calls/opencode") != *'run --standalone'* ]] || fail 'status ran the review'
+  [[ ! -e $dr_calls/dream ]] || fail 'status ran the review'
   [[ ! -f $dr_calls/opencode ]] || [[ $(cat "$dr_calls/opencode") != *'serve --port'* ]] || fail 'status started a server'
   assert_contains 'no visible session records 2026-12-08' "$dr_status_err" 'status warns when no visible session records the report'
 
@@ -1794,7 +1755,7 @@ EOF
   assert_contains 'proposal 1 rejected' "$(cat "$dr_calls/opencode")" 'the status message names the first change'
   assert_contains 'proposal 2 accepted' "$(cat "$dr_calls/opencode")" 'the status message names the second change'
   [[ $(cat "$dr_calls/opencode") != *'ses_other/synthetic'* ]] || fail 'status posted to another report session'
-  [[ $(cat "$dr_calls/opencode") != *'run --standalone'* ]] || fail 'status ran the review'
+  [[ ! -e $dr_calls/dream ]] || fail 'status ran the review'
 }
 
 t_9_40() {

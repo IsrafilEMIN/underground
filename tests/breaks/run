@@ -55,7 +55,7 @@ for id in "${ids[@]}"; do
   [[ -f $BREAKS_DIR/$id.patch ]] ||
     { printf 'breaks: no break patch for %s\n' "$id" >&2; errors=$((errors + 1)); }
   case $id in
-    15.3|7.10|9.4) slow_ids+=("$id") ;;
+    7.10|9.4) slow_ids+=("$id") ;;
     *) other_ids+=("$id") ;;
   esac
 done
@@ -67,11 +67,7 @@ for patch in "$BREAKS_DIR"/*.patch; do
     { printf 'breaks: patch %s has no test\n' "$id" >&2; errors=$((errors + 1)); }
 done
 
-if [[ -z ${UG_SHARD:-} ]]; then
-  shard_ids=$all_ids
-else
-  shard_ids=$(printf '%s\n' "${slow_ids[@]}" "${other_ids[@]}" | ug_shard_ids) || exit 1
-fi
+shard_ids=$(printf '%s\n' "${slow_ids[@]}" "${other_ids[@]}" | ug_shard_ids) || exit 1
 
 fail_break() {
   printf 'breaks: %s\n%s\n' "$2" "$3" >"$results/$1.err" || return 1

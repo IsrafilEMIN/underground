@@ -218,20 +218,19 @@ agent_config=$(fact agent_config)
 [[ -n $agent_config ]] || die "host/facts has no agent_config; the owner runs host/bin/ug-setup"
 
 dream_config_model() {
-  local file=$HOME/.config/opencode/dream-model
+  local file=$HOME/.omp/agent/config.yml
   [[ -f $file && ! -L $file ]] || return 1
-  /usr/bin/ruby -e '
+  /usr/bin/ruby -ryaml -e '
     begin
-      st = File.lstat(ARGV[0])
-      exit 1 unless st.file? && !st.symlink?
-      data = File.binread(ARGV[0])
-    rescue StandardError
+      doc = YAML.safe_load(File.read(ARGV[0]), [], [], false)
+    rescue StandardError, Psych::Exception
       exit 1
     end
-    data = data.sub(/\n\z/, "")
-    exit 1 if data.empty?
-    exit 1 if data.bytes.any? { |b| b <= 0x20 || b == 0x40 || b == 0x7f || b >= 0x80 }
-    puts data
+    roles = doc.is_a?(Hash) ? doc["modelRoles"] : nil
+    model = roles.is_a?(Hash) ? roles["dream"] : nil
+    exit 1 unless model.is_a?(String) && !model.empty?
+    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x23 || b == 0x40 || b == 0x7f || b >= 0x80 }
+    puts model
   ' "$file" 2>/dev/null
 }
 
@@ -274,8 +273,15 @@ dream_oc_stop() {
 dream_model=${UG_DREAM_MODEL:-}
 if [[ -z $dream_model ]]; then
   dream_model=$(dream_config_model) ||
-    die "no dream model role: read $HOME/.config/opencode/dream-model from models.yml defaults.dream, or set UG_DREAM_MODEL"
+    die "no dream model role: set modelRoles.dream in $HOME/.omp/agent/config.yml to an omp selector such as anthropic/claude-opus-5-5:medium, or set UG_DREAM_MODEL"
 fi
+
+# Both turns run the pinned omp, not the session-bin wrapper: the wrapper adds extensions, which --no-tools refuses.
+dream_omp() {
+  (cd "$run/agent" && "$code/bin/omp" -p --no-tools --no-title --agent-name dream \
+    --session-dir "$run/omp-sessions" --session-id "$review_sid" \
+    --model "$dream_model" --config "$run/agent/config.yml" --max-time 30m "$@") </dev/null
+}
 
 dream_session_agent() {
   local agents
@@ -316,9 +322,10 @@ dream_model_ref() {
   else
     id=${ref#*/}
   fi
-  if [[ $id == *'#'* ]]; then
-    variant=${id##*#}
-    id=${id%%#*}
+  if [[ $id == *:* ]]; then
+    case ${id##*:} in
+      off|minimal|low|medium|high|xhigh|max) variant=${id##*:}; id=${id%:*} ;;
+    esac
   fi
   jq -n --arg p "$provider" --arg i "$id" --arg v "$variant" '{providerID: $p, id: $i} + (if $v == "" then {} else {variant: $v} end)'
 }
@@ -994,29 +1001,6 @@ dream_report_ok() {
   report_problem=
 }
 
-dream_dream_agent_config() {
-  local rules='[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"}]'
-  local report_rules='[{"action":"*","resource":"*","effect":"deny"}]'
-  jq -n --argjson rules "$rules" --argjson report_rules "$report_rules" '
-    { "$schema": "https://opencode.ai/config.json",
-      agents: {
-        dream: {
-          description: "Read-only nightly dream reviewer",
-          mode: "primary",
-          permissions: $rules
-        },
-        "dream-report": {
-          description: "Report-only nightly dream writer with no tools",
-          mode: "primary",
-          permissions: $report_rules
-        }
-      }
-    }
-  ' >"$run/agent/opencode.jsonc"
-}
-
-
-
 dream_diff_ok() {
   local target=$1 diff=$2 line a b minus=0 plus=0 dg=0
   while IFS= read -r line; do
@@ -1416,10 +1400,6 @@ dream_session_body() {
     printf 'For an accepted proposal, run its block in "## Apply proposals" to apply it. After the block succeeds, set that proposal to applied with the same status command.\n'
     printf '\n## Apply proposals\n\nRun these in the owner'"'"'s kutluk@ shell. Each block applies one proposal to the agent-config repo, commits it and pushes.\n'
     dream_apply_blocks "$draft" "$mode"
-    if [[ -f $run/omp-fallback ]]; then
-      printf '\n## Run boundary\n\n'
-      cat "$run/omp-fallback"
-    fi
     printf '\n## Host health\n\n'
     dream_host_health
   } >"$out"
@@ -1453,62 +1433,14 @@ fi
 report_message="Write the final dream report now from the research in this session. Use no tools and no narration: your entire answer is the report, in exactly the format the dream instructions require, starting with Summary: on the first line and Window: on the next non-empty line. Memory is $report_memory"
 
 dream_config_state >"$run/config-before"
-dream_dream_agent_config
-review_rc=0
-review_err=
-review_session=
-if command -v opencode >/dev/null 2>&1; then
-  (cd "$run/agent" && opencode run --standalone --archived --agent dream --format json --model "$dream_model" --title "Dream review $report_date" "$research_message") \
-    </dev/null >"$run/opencode.jsonl" 2>"$run/opencode.err" || review_rc=$?
-  review_session=$(jq -rs '
-    [ .[] | .sessionID? | select(type == "string") | select(startswith("ses_")) ] | .[0] // empty
-  ' "$run/opencode.jsonl" 2>/dev/null) || review_session=
-  research_problem=$(jq -rs --arg session "$review_session" '
-    ([ .[] | select(.type == "step_finish") | .part.reason? // "" ] | last // "") as $finish
-    | if $session == "" then "no review session"
-      elif ([ .[] | .sessionID? | select(type == "string") | select(startswith("ses_")) ] | unique) != [$session] then
-        "the research stream names more than one review session"
-      elif $finish != "stop" then "the research turn finished with [\($finish)], not stop"
-      elif ([ .[] | select(.type == "error") ] | length) > 0 then "the research stream holds an error event"
-      else "" end
-  ' "$run/opencode.jsonl" 2>/dev/null) || research_problem=
-  report_rc=0
-  if ((review_rc == 0)) && [[ -n $review_session && -z $research_problem ]]; then
-    (cd "$run/agent" && opencode run --standalone --session "$review_session" --agent dream-report --format json --model "$dream_model" "$report_message") \
-      </dev/null >"$run/opencode-final.jsonl" 2>"$run/opencode-final.err" || report_rc=$?
-  fi
-  dream_archive_session "$review_session" || say "warning: could not archive the review session $review_session"
-  if ((review_rc != 0)); then
-    die "opencode exited $review_rc; read $run/opencode.err; the window stays at $start"
-  fi
-  if [[ -z $review_session ]]; then
-    die "the research stream has no review session; read $run/opencode.jsonl; the window stays at $start"
-  fi
-  if [[ -n $research_problem ]]; then
-    die "the research turn is not usable: $research_problem; read $run/opencode.jsonl; the window stays at $start"
-  fi
-  if ((report_rc != 0)); then
-    die "opencode exited $report_rc; read $run/opencode-final.err; the window stays at $start"
-  fi
-  jq -rs --arg session "$review_session" '
-    ([ .[] | select(.type == "step_finish") | .part.reason? // "" ] | last // "") as $finish
-    | select(all(.[]; (.sessionID? // "") == $session))
-    | select($finish == "stop")
-    | select(([ .[] | select(.type == "error") ] | length) == 0)
-    | select(([ .[] | select(.type == "step_start") ] | length) == 1)
-    | select(([ .[] | select(.type == "tool_use") ] | length) == 0)
-    | [ .[] | select(.type == "text" and (.sessionID? // "") == $session) | .part.text? // "" ] | join("")
-  ' "$run/opencode-final.jsonl" >"$run/answer.md" 2>/dev/null || : >"$run/answer.md"
-  [[ -s $run/answer.md ]] ||
-    die "the report turn has no answer; read $run/opencode-final.jsonl; the window stays at $start"
-  printf '\n' >>"$run/answer.md"
-  review_err=$run/opencode-final.err
-else
-  (cd "$run/agent" && omp -p --no-session --model "$dream_model" --config "$run/agent/config.yml" --tools read,grep,glob --max-time 30m "$message") \
-    </dev/null >"$run/answer.md" 2>"$run/omp.err" || review_rc=$?
-  review_err=$run/omp.err
-  printf 'omp fallback: the read boundary is the omp tool list, not the OpenCode permission layer.\n' >"$run/omp-fallback"
-fi
+review_sid=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]') && mkdir -p "$run/omp-sessions" ||
+  die "cannot prepare the omp review session; the window stays at $start"
+dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
+  die "omp exited $? in the research turn; read $run/omp-research.err; the window stays at $start"
+dream_omp "$report_message" >"$run/answer.md" 2>"$run/omp-report.err" ||
+  die "omp exited $? in the report turn; read $run/omp-report.err; the window stays at $start"
+[[ -s $run/answer.md ]] ||
+  die "the report turn has no answer; read $run/omp-report.err; the window stays at $start"
 report=$dreams/$report_date.md
 if [[ -e $report ]]; then
   base=$dreams/$report_date-$(date +%H%M)
@@ -1533,9 +1465,7 @@ else
 fi
 
 failure=
-if ((review_rc != 0)); then
-  failure="opencode exited $review_rc; read $review_err"
-elif ! dream_report_ok "$draft"; then
+if ! dream_report_ok "$draft"; then
   dream_check_failed summary-window "$report_problem"
   failure="the answer check failed: $report_problem; read $run/check.failed"
 fi
