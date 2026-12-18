@@ -20,6 +20,7 @@ end
 
 MANIFEST = '.ug-config-state.json'.freeze
 TARGET_RE = %r{\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z}.freeze
+NATIVE_TOKEN_RE = /\Anative-[0-9a-f]{64}\z/.freeze
 MODEL_LIMIT_TARGETS = {
   '.omp/agent/models.yml' => :yaml,
   '.config/opencode/opencode.jsonc' => :json
@@ -144,7 +145,8 @@ def load_manifest(home)
   fail!("refused #{path}: symlink") if st.symlink?
   fail!("refused #{path}: not a regular file") unless st.file?
   doc = parse_json(File.binread(path), path)
-  fail!("refused #{path}: unknown keys") unless (doc.keys - %w[commit files notices]).empty?
+  fail!("refused #{path}: unknown keys") unless (doc.keys - %w[commit files notices native]).empty?
+  fail!("refused #{path}: native must be true") if doc.key?('native') && doc['native'] != true
   fail!("refused #{path}: commit is invalid") unless valid_commit?(doc['commit'])
   fail!("refused #{path}: files must be an object") unless doc['files'].is_a?(Hash)
   doc['files'].each do |rel, entry|
@@ -157,7 +159,7 @@ def load_manifest(home)
   doc
 end
 
-def write_manifest(home, commit, files, notices)
+def write_manifest(home, commit, files, notices, native = false)
   path = manifest_path(home)
   st = lstat_or_nil(path)
   fail!("refused #{path}: symlink") if st && st.symlink?
@@ -167,6 +169,7 @@ def write_manifest(home, commit, files, notices)
     'files' => files.keys.sort.each_with_object({}) { |rel, out| out[rel] = files[rel] },
     'notices' => notices
   }
+  doc['native'] = true if native
   tmp = nil
   loop do
     tmp = File.join(home, ".ug-config-state.#{Process.pid}.#{rand(1_000_000_000)}.tmp")
@@ -219,8 +222,10 @@ end
 
 def load_input(io)
   raw = parse_json(io.read, 'compiled input')
-  unknown = raw.keys - %w[commit files notices executable]
+  unknown = raw.keys - %w[commit files notices executable native]
   fail!("compiled input: unknown key #{unknown.first}") unless unknown.empty?
+  native = raw.key?('native') ? raw['native'] : false
+  fail!('compiled input: native must be true or false') unless native == true || native == false
   fail!('compiled input: commit must be a non-empty revision') unless valid_commit?(raw['commit'])
   fail!('compiled input: files must be an object') unless raw['files'].is_a?(Hash)
   notices = raw.key?('notices') ? raw['notices'] : []
@@ -252,7 +257,7 @@ def load_input(io)
   exec_set.each_key do |rel|
     fail!("compiled input: executable path #{rel} is not in files") unless files.key?(rel)
   end
-  { commit: raw['commit'], files: files, notices: notices }
+  { commit: raw['commit'], files: files, notices: notices, native: native }
 end
 
 def classify(rel, desired, old, actual)
@@ -278,18 +283,21 @@ def classify(rel, desired, old, actual)
   end
 end
 
-def write_file(home, rel, desired, expected = :any)
+def write_file(home, rel, desired, expected = :any, created_dirs = nil)
   parts = rel.split('/')
   current = home
   parts[0...-1].each do |part|
     current = File.join(current, part)
     st = lstat_or_nil(current)
     if st.nil?
+      made = false
       begin
         Dir.mkdir(current, 0o700)
+        made = true
       rescue Errno::EEXIST
         nil
       end
+      created_dirs << current if made && created_dirs
       st = lstat_or_nil(current)
       File.chmod(0o700, current) if st && st.directory? && !st.symlink?
     end
@@ -326,7 +334,7 @@ def write_file(home, rel, desired, expected = :any)
       fail!("conflict #{rel}: destination changed during update")
     end
   end
-  File.chmod(desired[:mode] == '0700' ? 0o700 : 0o600, tmp)
+  File.chmod(desired[:mode].to_i(8), tmp)
   File.rename(tmp, target)
   tmp = nil
 ensure
@@ -415,24 +423,179 @@ def run_adopt_preview(home, input, old_files)
   true
 end
 
+def native_preflight(home, desired, old_files)
+  actuals = {}
+  (desired.keys + old_files.keys).uniq.sort.each { |rel| actuals[rel] = probe(home, rel) }
+  actions = {}
+  desired.keys.sort.each do |rel|
+    old = old_files[rel]
+    actual = actuals[rel]
+    actions[rel] = if old
+      classify(rel, desired[rel], old, actual)
+    elsif !actual[:exists]
+      [:write, 'create']
+    elsif actual[:sha256] == desired[rel][:sha256] && actual[:mode] == desired[rel][:mode]
+      [:adopt, nil]
+    else
+      [:conflict, 'existing file is not in manifest']
+    end
+  end
+  orphans = (old_files.keys - desired.keys).sort.select { |rel| actuals[rel][:exists] }
+  { actuals: actuals, actions: actions, orphans: orphans }
+end
+
+def native_migration_token(home, input, actuals)
+  desired = input[:files]
+  files = desired.keys.sort.map do |rel|
+    { 'path' => rel, 'sha256' => desired[rel][:sha256], 'mode' => desired[rel][:mode] }
+  end
+  observed = actuals.keys.sort.map do |rel|
+    actual = actuals[rel]
+    if actual[:exists]
+      { 'path' => rel, 'exists' => true, 'sha256' => actual[:sha256], 'mode' => actual[:mode] }
+    else
+      { 'path' => rel, 'exists' => false }
+    end
+  end
+  path = manifest_path(home)
+  st = lstat_or_nil(path)
+  manifest = st ? { 'sha256' => Digest::SHA256.hexdigest(File.binread(path)), 'mode' => format('%04o', st.mode & 0o777) } : nil
+  doc = {
+    'version' => 1,
+    'desired' => { 'commit' => input[:commit], 'notices' => input[:notices], 'files' => files },
+    'observed' => observed,
+    'manifest' => manifest
+  }
+  "native-#{Digest::SHA256.hexdigest(JSON.generate(doc))}"
+end
+
+def rollback_native(home, applied, prior, desired, created_dirs)
+  failures = []
+  applied.reverse_each do |rel|
+    begin
+      if prior[rel]
+        write_file(home, rel, prior[rel], manifest_entry(desired[rel]), created_dirs)
+      else
+        actual = probe(home, rel)
+        fail!("#{rel} changed after write") unless actual[:exists] && actual[:sha256] == desired[rel][:sha256] && actual[:mode] == desired[rel][:mode]
+        File.unlink(actual[:path])
+      end
+    rescue StandardError => e
+      failures << "#{rel}: #{e.message}"
+    end
+  end
+  created_dirs.reverse_each do |dir|
+    begin
+      Dir.rmdir(dir)
+    rescue SystemCallError
+      nil
+    end
+  end
+  failures
+end
+
+def run_native(home, input, old_files, token)
+  if token && !token.match?(NATIVE_TOKEN_RE)
+    fail!("refused --accept #{token.inspect}: native packages accept only a single native-<64hex> migration token, not a per-path accept; preview with ug-sync --adopt and accept with ug-sync --accept native-<64hex>")
+  end
+  desired = input[:files]
+  plan = native_preflight(home, desired, old_files)
+  actuals = plan[:actuals]
+  actions = plan[:actions]
+  if token
+    expected = native_migration_token(home, input, actuals)
+    unless token == expected
+      fail!("refused --accept #{token}: stale or wrong native migration token; preview again with ug-sync --adopt and accept with ug-sync --accept native-<64hex>")
+    end
+  else
+    conflicts = desired.keys.sort.select { |rel| actions[rel][0] == :conflict }
+    unless conflicts.empty?
+      conflicts.each { |rel| $stderr.puts "agent-unpack: conflict #{rel}: #{actions[rel][1]}" }
+      $stderr.puts 'agent-unpack: preview the migration with ug-sync --adopt, then accept its native token with ug-sync --accept native-<64hex>'
+      return false
+    end
+  end
+  write_rels = desired.keys.sort.select { |rel| actions[rel][0] == :write || (token && actions[rel][0] == :conflict) }
+  prior = {}
+  created_dirs = []
+  applied = []
+  limit_lines = []
+  begin
+    expectations = {}
+    write_rels.each do |rel|
+      actual = actuals[rel]
+      expectations[rel] = actual[:exists] ? { 'sha256' => actual[:sha256], 'mode' => actual[:mode] } : :absent
+      prior[rel] = actual[:exists] ? { bytes: File.binread(actual[:path]), mode: actual[:mode] } : nil
+    end
+    writes = desired.select { |rel, _| write_rels.include?(rel) }
+    limit_lines = model_limit_lines(writes, actuals, input[:notices])
+    write_rels.each do |rel|
+      write_file(home, rel, desired[rel], expectations[rel], created_dirs)
+      applied << rel
+    end
+    new_files = {}
+    desired.keys.sort.each { |rel| new_files[rel] = manifest_entry(desired[rel]) }
+    write_manifest(home, input[:commit], new_files, input[:notices], true)
+  rescue StandardError => e
+    failures = rollback_native(home, applied, prior, desired, created_dirs)
+    message = e.is_a?(StateError) ? e.message : "native write failed (#{e.class}: #{e.message})"
+    if failures.empty?
+      message += applied.empty? ? '; no files changed' : '; earlier writes rolled back'
+    else
+      message += "; rollback incomplete: #{failures.join('; ')}"
+    end
+    raise StateError, message
+  end
+  limit_lines.each { |line| puts line }
+  plan[:orphans].each do |rel|
+    $stderr.puts "agent-unpack: orphaned former managed file #{rel}; left in place because native outputs are never deleted silently"
+  end
+  true
+end
+
+def run_native_adopt_preview(home, input, old_files)
+  desired = input[:files]
+  plan = native_preflight(home, desired, old_files)
+  actuals = plan[:actuals]
+  actions = plan[:actions]
+  lines = []
+  desired.keys.sort.each do |rel|
+    action, reason = actions[rel]
+    case action
+    when :write then lines << "#{reason} #{rel}"
+    when :adopt then lines << "adopt #{rel}: identical content and mode"
+    when :conflict then lines << "adopt #{rel}: #{reason}"
+    end
+  end
+  plan[:orphans].each do |rel|
+    lines << "orphan #{rel}: no longer in compiled output; left in place"
+  end
+  lines.concat(model_limit_lines(desired, actuals, input[:notices]))
+  lines << "accept #{native_migration_token(home, input, actuals)}"
+  lines.each { |line| puts line }
+  true
+end
+
 def run_check(home)
   path = manifest_path(home)
   st = lstat_or_nil(path)
   return true if st.nil?
   manifest = load_manifest(home)
+  native = manifest['native'] == true
+  hint = native ? 'preview drift with ug-sync --adopt and accept the migration with ug-sync --accept native-<64hex>' : nil
   lines = []
   manifest['files'].keys.sort.each do |rel|
     entry = manifest['files'][rel]
     begin
       actual = probe(home, rel)
       if !actual[:exists]
-        lines << "the compiled config #{rel} is missing (manifest commit #{manifest['commit']}); run ug-sync or accept it with agent-unpack --compiled --accept #{rel}"
+        lines << "the compiled config #{rel} is missing (manifest commit #{manifest['commit']}); #{hint || "run ug-sync or accept it with agent-unpack --compiled --accept #{rel}"}"
       elsif actual[:sha256] != entry['sha256'] && actual[:mode] != entry['mode']
-        lines << "the compiled config #{rel} differs from the manifest (commit #{manifest['commit']}) and has mode #{actual[:mode]}, not #{entry['mode']}; accept it with agent-unpack --compiled --accept #{rel}"
+        lines << "the compiled config #{rel} differs from the manifest (commit #{manifest['commit']}) and has mode #{actual[:mode]}, not #{entry['mode']}; #{hint || "accept it with agent-unpack --compiled --accept #{rel}"}"
       elsif actual[:sha256] != entry['sha256']
-        lines << "the compiled config #{rel} differs from the manifest (commit #{manifest['commit']}); accept it with agent-unpack --compiled --accept #{rel}"
+        lines << "the compiled config #{rel} differs from the manifest (commit #{manifest['commit']}); #{hint || "accept it with agent-unpack --compiled --accept #{rel}"}"
       elsif actual[:mode] != entry['mode']
-        lines << "the compiled config #{rel} has mode #{actual[:mode]}, not #{entry['mode']} (manifest commit #{manifest['commit']}); accept it with agent-unpack --compiled --accept #{rel}"
+        lines << "the compiled config #{rel} has mode #{actual[:mode]}, not #{entry['mode']} (manifest commit #{manifest['commit']}); #{hint || "accept it with agent-unpack --compiled --accept #{rel}"}"
       end
     rescue StateError => e
       lines << "the compiled config #{rel} cannot be checked: #{e.message}"
@@ -504,13 +667,24 @@ begin
   input[:accept_path] = accept_path
   manifest = load_manifest(home)
   old_files = manifest ? manifest['files'] : {}
-  ok = case mode
-       when :adopt
-         run_adopt_preview(home, input, old_files)
-       when :accept
-         run_accept(home, input, old_files)
+  ok = if input[:native]
+         case mode
+         when :adopt
+           run_native_adopt_preview(home, input, old_files)
+         when :accept
+           run_native(home, input, old_files, accept_path)
+         else
+           run_native(home, input, old_files, nil)
+         end
        else
-         run_apply(home, input, old_files)
+         case mode
+         when :adopt
+           run_adopt_preview(home, input, old_files)
+         when :accept
+           run_accept(home, input, old_files)
+         else
+           run_apply(home, input, old_files)
+         end
        end
   exit(ok ? 0 : 1)
 rescue StateError => e

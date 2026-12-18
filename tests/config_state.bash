@@ -25,21 +25,36 @@ cs_src() {
 
 cs_payload() {
   local out=$1 commit=$2 notices=$3 executable=$4
+  local native=${CS_PAYLOAD_NATIVE:-false}
   shift 4
   /usr/bin/ruby -rjson -rbase64 -e '
-    out, commit, notices, executable, *pairs = ARGV
+    out, commit, notices, executable, native, *pairs = ARGV
     files = {}
     pairs.each do |pair|
       rel, src = pair.split("=", 2)
       files[rel] = Base64.strict_encode64(File.binread(src))
     end
-    File.write(out, JSON.generate(
+    doc = {
       "commit" => commit,
       "files" => files,
       "notices" => JSON.parse(notices),
       "executable" => JSON.parse(executable)
-    ))
-  ' "$out" "$commit" "$notices" "$executable" "$@" || fail "cannot write payload $out"
+    }
+    doc["native"] = true if native == "true"
+    File.write(out, JSON.generate(doc))
+  ' "$out" "$commit" "$notices" "$executable" "$native" "$@" || fail "cannot write payload $out"
+}
+
+cs_native_payload() {
+  CS_PAYLOAD_NATIVE=true cs_payload "$@"
+}
+
+cs_token() {
+  /usr/bin/ruby -e '
+    tokens = ARGV[0].scan(/native-[0-9a-f]{64}/)
+    abort("no native token") if tokens.empty?
+    puts tokens.last
+  ' "$1"
 }
 
 cs_run() {
@@ -81,7 +96,7 @@ cs_fixture() {
 }
 
 t_23_10() {
-  local before rel
+  local before rel token token2 saved_manifest
   cs_fixture
 
   cs_src .omp/agent/config.yml $'modelRoles:\n  default: a\n'
@@ -106,6 +121,7 @@ t_23_10() {
   assert_eq 700 "$(cs_mode bin/tool)" 'a compiled executable is mode 0700'
   assert_eq 600 "$(cs_mode .ug-config-state.json)" 'the manifest is mode 0600'
   assert_eq commit-a "$(cs_manifest_get commit)" 'the manifest records the compiled commit'
+  assert_eq '' "$(cs_manifest_get native)" 'the schema 2 manifest has no native marker'
   assert_eq "$(_ug_sha256 <"$CS_HOME/.omp/agent/config.yml")" \
     "$(cs_manifest_entry .omp/agent/config.yml sha256)" 'the manifest records the file sha256'
   assert_eq 0600 "$(cs_manifest_entry .omp/agent/config.yml mode)" 'the manifest records the file mode'
@@ -144,6 +160,8 @@ t_23_10() {
   assert_contains 'the compiled config bin/tool is missing' "$CS_OUT" 'the check reports a missing file'
   assert_contains 'the compiled config .claude/CLAUDE.md has mode 0644, not 0600' "$CS_OUT" \
     'the check reports a mode drift'
+  assert_contains 'accept it with agent-unpack --compiled --accept .claude/settings.json' "$CS_OUT" \
+    'the schema 2 check keeps the per-path accept hint'
   [[ $CS_OUT != *local-secret-value* ]] || fail 'the drift check printed a local secret value'
 
   printf 'private: local\n' >"$CS_HOME/.omp/agent/private.yml"
@@ -258,6 +276,215 @@ echo c' "$(cat "$CS_HOME/bin/tool")" 'accept recreates the missing file'
   assert_contains 'symlink' "$CS_ERR" 'stderr names the symlink'
   [[ ! -e $UG_TMPDIR/outside/escape.yml ]] || fail 'the symlink path wrote outside the home'
   assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the symlink refusal changes nothing'
+
+  cs_fixture
+  cs_src .omp/agent/config.yml $'modelRoles:\n  default: native-a\n'
+  cs_src .agents/AGENTS.md $'rules native a\n'
+  cs_src bin/tool $'#!/bin/sh\necho native a\n'
+  printf 'rules native a\n' >"$CS_HOME/.agents/AGENTS.md" || fail 'cannot pre-place an identical native output'
+  chmod 600 "$CS_HOME/.agents/AGENTS.md"
+  cs_native_payload "$UG_TMPDIR/native-a.json" commit-native-a '[]' '["bin/tool"]' \
+    ".omp/agent/config.yml=$CS_SRC/.omp/agent/config.yml" \
+    ".agents/AGENTS.md=$CS_SRC/.agents/AGENTS.md" \
+    "bin/tool=$CS_SRC/bin/tool"
+  cs_run "$UG_TMPDIR/native-a.json"
+  assert_eq 0 "$CS_RC" "a native install with an identical untracked file exits 0 ($CS_ERR)"
+  assert_eq 700 "$(cs_mode bin/tool)" 'a native executable is mode 0700'
+  assert_eq true "$(cs_manifest_get native)" 'the native manifest carries the native marker'
+  assert_eq "$(_ug_sha256 <"$CS_HOME/.agents/AGENTS.md")" \
+    "$(cs_manifest_entry .agents/AGENTS.md sha256)" 'the native manifest adopts the identical untracked file'
+  assert_eq unmanaged "$(cat "$CS_HOME/notes/keep.txt")" 'the native install keeps unmanaged files'
+  cs_check
+  assert_eq 0 "$CS_RC" "agent-check --check exits 0 on a clean native install ($CS_ERR)"
+  assert_eq '' "$CS_OUT" 'agent-check --check is quiet on a clean native install'
+
+  printf 'modelRoles:\n  default: local-native\n' >"$CS_HOME/.omp/agent/config.yml"
+  mv "$CS_HOME/bin/tool" "$UG_TMPDIR/native-tool.away" || fail 'cannot move the native executable away'
+  mkdir -p "$CS_HOME/.claude" || fail 'cannot make the native conflict dirs'
+  printf '{"model":"local-native"}\n' >"$CS_HOME/.claude/settings.json"
+  printf 'same native\n' >"$CS_HOME/.claude/CLAUDE.md"
+  chmod 644 "$CS_HOME/.claude/CLAUDE.md"
+  cs_src .omp/agent/config.yml $'modelRoles:\n  default: native-b\n'
+  cs_src .claude/settings.json $'{"model":"compiled-native-b"}\n'
+  cs_src .claude/CLAUDE.md $'same native\n'
+  cs_src .agents/AGENTS.md $'rules native b\n'
+  cs_src a/new.yml $'new native\n'
+  cs_native_payload "$UG_TMPDIR/native-b.json" commit-native-b '[]' '["bin/tool"]' \
+    ".omp/agent/config.yml=$CS_SRC/.omp/agent/config.yml" \
+    ".claude/settings.json=$CS_SRC/.claude/settings.json" \
+    ".claude/CLAUDE.md=$CS_SRC/.claude/CLAUDE.md" \
+    ".agents/AGENTS.md=$CS_SRC/.agents/AGENTS.md" \
+    "a/new.yml=$CS_SRC/a/new.yml" \
+    "bin/tool=$CS_SRC/bin/tool"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-b.json"
+  assert_eq 1 "$CS_RC" 'a native update with conflicts exits nonzero'
+  assert_contains 'conflict .omp/agent/config.yml: content differs from manifest' "$CS_ERR" \
+    'the native conflict names the tracked drift'
+  assert_contains 'conflict .claude/settings.json: existing file is not in manifest' "$CS_ERR" \
+    'the native conflict names the untracked collision'
+  assert_contains 'conflict .claude/CLAUDE.md: existing file is not in manifest' "$CS_ERR" \
+    'the native conflict names the untracked mode mismatch'
+  assert_contains 'conflict bin/tool: missing from placed' "$CS_ERR" \
+    'the native conflict names the missing tracked file'
+  assert_contains 'ug-sync --adopt' "$CS_ERR" 'the native conflict points at ug-sync adopt'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'a native conflict changes no file or the manifest'
+  assert_eq '{"model":"local-native"}' "$(cat "$CS_HOME/.claude/settings.json")" 'a native conflict keeps local content'
+  [[ ! -e $CS_HOME/a/new.yml && ! -e $CS_HOME/bin/tool ]] || fail 'a native conflict wrote a clean output'
+  assert_eq 'rules native a' "$(cat "$CS_HOME/.agents/AGENTS.md")" 'a native conflict skipped a clean update'
+  cs_check
+  assert_eq 0 "$CS_RC" 'agent-check exits 0 with native drift warnings'
+  assert_contains 'the compiled config .omp/agent/config.yml differs from the manifest' "$CS_OUT" \
+    'agent-check reports native drift'
+  assert_contains 'preview drift with ug-sync --adopt and accept the migration with ug-sync --accept native-<64hex>' "$CS_OUT" \
+    'agent-check recommends the native migration flow'
+  [[ $CS_OUT != *'agent-unpack --compiled --accept'* ]] ||
+    fail 'agent-check recommended per-path accept for native drift'
+  cs_run "$UG_TMPDIR/native-b.json" --adopt
+  assert_eq 0 "$CS_RC" "the native adopt preview exits 0 ($CS_ERR)"
+  assert_contains 'adopt .omp/agent/config.yml: content differs from manifest' "$CS_OUT" \
+    'the native preview lists the tracked drift'
+  assert_contains 'update .agents/AGENTS.md' "$CS_OUT" 'the native preview lists the clean update'
+  assert_contains 'create a/new.yml' "$CS_OUT" 'the native preview lists the new file'
+  token=$(cs_token "$CS_OUT") || fail 'the native adopt preview printed no migration token'
+  assert_eq yes "$([[ $token =~ ^native-[0-9a-f]{64}$ ]] && echo yes || echo no)" \
+    'the native adopt token has the native-64hex shape'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the native adopt preview writes nothing'
+  cs_run "$UG_TMPDIR/native-b.json" --accept .omp/agent/config.yml
+  assert_eq 1 "$CS_RC" 'native accept refuses a per-path repair'
+  assert_contains 'per-path' "$CS_ERR" 'the native per-path refusal names per-path accept'
+  cs_run "$UG_TMPDIR/native-b.json" --accept native-abc
+  assert_eq 1 "$CS_RC" 'native accept refuses a malformed token'
+  cs_run "$UG_TMPDIR/native-b.json" --accept "native-$(printf '%064d' 0)"
+  assert_eq 1 "$CS_RC" 'native accept refuses a wrong token'
+  assert_contains 'stale or wrong' "$CS_ERR" 'the wrong token refusal names stale or wrong'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'rejected native tokens change nothing'
+  printf '{"model":"local-native-edited"}\n' >"$CS_HOME/.claude/settings.json"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-b.json" --accept "$token"
+  assert_eq 1 "$CS_RC" 'a stale native token is refused after an observed file changes'
+  assert_contains 'stale or wrong' "$CS_ERR" 'the stale token refusal names stale or wrong'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the stale token refusal changes nothing'
+  cs_run "$UG_TMPDIR/native-b.json" --adopt
+  assert_eq 0 "$CS_RC" "the second native adopt preview exits 0 ($CS_ERR)"
+  token2=$(cs_token "$CS_OUT") || fail 'the second native adopt preview printed no migration token'
+  [[ $token2 != "$token" ]] || fail 'the native token ignores observed state changes'
+  saved_manifest=$(cat "$CS_HOME/.ug-config-state.json")
+  /usr/bin/ruby -rjson -e '
+    path = ARGV[0]
+    doc = JSON.parse(File.read(path))
+    doc["commit"] = "manifest-tweak"
+    File.write(path, JSON.pretty_generate(doc) + "\n")
+  ' "$CS_HOME/.ug-config-state.json" || fail 'cannot tweak the native manifest fixture'
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-b.json" --accept "$token2"
+  assert_eq 1 "$CS_RC" 'a stale native token is refused after the manifest changes'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the manifest stale token refusal changes nothing'
+  printf '%s\n' "$saved_manifest" >"$CS_HOME/.ug-config-state.json" || fail 'cannot restore the native manifest fixture'
+  cs_run "$UG_TMPDIR/native-b.json" --accept "$token2"
+  assert_eq 0 "$CS_RC" "a valid native migration token applies all conflicts ($CS_ERR)"
+  assert_eq 'modelRoles:
+  default: native-b' "$(cat "$CS_HOME/.omp/agent/config.yml")" 'the native migration overwrites tracked drift'
+  assert_eq '{"model":"compiled-native-b"}' "$(cat "$CS_HOME/.claude/settings.json")" 'the native migration overwrites untracked content'
+  assert_eq 600 "$(cs_mode .claude/CLAUDE.md)" 'the native migration repairs untracked mode'
+  assert_eq 'rules native b' "$(cat "$CS_HOME/.agents/AGENTS.md")" 'the native migration applies the clean update'
+  assert_eq 'new native' "$(cat "$CS_HOME/a/new.yml")" 'the native migration creates the new file'
+  assert_eq '#!/bin/sh
+echo native a' "$(cat "$CS_HOME/bin/tool")" 'the native migration recreates the missing executable'
+  assert_eq 700 "$(cs_mode bin/tool)" 'the native migration recreates the executable mode'
+  assert_eq commit-native-b "$(cs_manifest_get commit)" 'the native migration records the commit'
+  assert_eq true "$(cs_manifest_get native)" 'the native migration manifest keeps the native marker'
+  cs_check
+  assert_eq 0 "$CS_RC" "agent-check --check exits 0 after the native migration ($CS_ERR)"
+  assert_eq '' "$CS_OUT" 'agent-check --check is quiet after the native migration'
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-b.json" --accept "$token2"
+  assert_eq 1 "$CS_RC" 'a reused native token is refused after migration'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the reused token refusal changes nothing'
+
+  cs_fixture
+  cs_src keep.yml $'keep a\n'
+  cs_src old.yml $'old a\n'
+  cs_native_payload "$UG_TMPDIR/native-orphan-a.json" commit-native-orphan-a '[]' '[]' \
+    "keep.yml=$CS_SRC/keep.yml" \
+    "old.yml=$CS_SRC/old.yml"
+  cs_run "$UG_TMPDIR/native-orphan-a.json"
+  assert_eq 0 "$CS_RC" "the native install before an orphan exits 0 ($CS_ERR)"
+  cs_src keep.yml $'keep b\n'
+  cs_native_payload "$UG_TMPDIR/native-orphan-b.json" commit-native-orphan-b '[]' '[]' \
+    "keep.yml=$CS_SRC/keep.yml"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-orphan-b.json" --adopt
+  assert_eq 0 "$CS_RC" "the native orphan preview exits 0 ($CS_ERR)"
+  assert_contains 'orphan old.yml: no longer in compiled output; left in place' "$CS_OUT" \
+    'the native preview lists the orphaned output'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the native orphan preview writes nothing'
+  cs_run "$UG_TMPDIR/native-orphan-b.json"
+  assert_eq 0 "$CS_RC" "the native update with an obsolete output exits 0 ($CS_ERR)"
+  assert_contains 'orphaned former managed file old.yml' "$CS_ERR" 'the native update alerts on the orphan'
+  assert_eq 'old a' "$(cat "$CS_HOME/old.yml")" 'the native update leaves the obsolete output in place'
+  assert_eq '' "$(cs_manifest_entry old.yml sha256)" 'the native update forgets the obsolete output'
+  cs_check
+  assert_eq 0 "$CS_RC" "agent-check --check exits 0 after the native orphan update ($CS_ERR)"
+  assert_eq '' "$CS_OUT" 'agent-check --check is quiet after the native orphan update'
+
+  cs_fixture
+  mkdir -p "$CS_HOME/z" || fail 'cannot make the native rollback dir'
+  cs_src a/deep/one.yml $'one a\n'
+  cs_src z/two.yml $'two a\n'
+  cs_native_payload "$UG_TMPDIR/native-rollback-a.json" commit-native-r1 '[]' '[]' \
+    "a/deep/one.yml=$CS_SRC/a/deep/one.yml" \
+    "z/two.yml=$CS_SRC/z/two.yml"
+  chmod 500 "$CS_HOME/z"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-rollback-a.json"
+  assert_eq 1 "$CS_RC" 'a native create write error exits nonzero'
+  assert_contains 'rolled back' "$CS_ERR" 'the native write error reports rollback'
+  [[ ! -e $CS_HOME/a ]] || fail 'a native create write error kept an earlier created directory'
+  [[ ! -e $CS_HOME/.ug-config-state.json ]] || fail 'a native create write error wrote a manifest'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'a native create write error restores the tree'
+  chmod 700 "$CS_HOME/z"
+  cs_run "$UG_TMPDIR/native-rollback-a.json"
+  assert_eq 0 "$CS_RC" "the native create retry exits 0 ($CS_ERR)"
+  assert_eq 'one a' "$(cat "$CS_HOME/a/deep/one.yml")" 'the native create retry writes one.yml'
+  assert_eq 'two a' "$(cat "$CS_HOME/z/two.yml")" 'the native create retry writes two.yml'
+  assert_eq commit-native-r1 "$(cs_manifest_get commit)" 'the native create retry records the commit'
+  cs_src a/deep/one.yml $'one b\n'
+  cs_src z/two.yml $'two b\n'
+  cs_native_payload "$UG_TMPDIR/native-rollback-b.json" commit-native-r2 '[]' '[]' \
+    "a/deep/one.yml=$CS_SRC/a/deep/one.yml" \
+    "z/two.yml=$CS_SRC/z/two.yml"
+  chmod 500 "$CS_HOME/z"
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-rollback-b.json"
+  assert_eq 1 "$CS_RC" 'a native update write error exits nonzero'
+  assert_contains 'rolled back' "$CS_ERR" 'the native update write error reports rollback'
+  assert_eq 'one a' "$(cat "$CS_HOME/a/deep/one.yml")" 'the native update rollback restores the earlier file'
+  assert_eq 600 "$(cs_mode a/deep/one.yml)" 'the native update rollback restores the earlier mode'
+  assert_eq commit-native-r1 "$(cs_manifest_get commit)" 'the native update rollback keeps the old manifest'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the native update rollback restores the tree'
+  chmod 700 "$CS_HOME/z"
+  cs_run "$UG_TMPDIR/native-rollback-b.json"
+  assert_eq 0 "$CS_RC" "the native update retry exits 0 ($CS_ERR)"
+  assert_eq 'one b' "$(cat "$CS_HOME/a/deep/one.yml")" 'the native update retry writes one.yml'
+  assert_eq 'two b' "$(cat "$CS_HOME/z/two.yml")" 'the native update retry writes two.yml'
+
+  cs_fixture
+  cs_src .omp/agent/config.yml $'modelRoles:\n  default: x\n'
+  cs_payload "$UG_TMPDIR/native-badbase.json" commit-native-bad '[]' '[]' \
+    ".omp/agent/config.yml=$CS_SRC/.omp/agent/config.yml"
+  jq '.native = "true"' "$UG_TMPDIR/native-badbase.json" >"$UG_TMPDIR/native-bad.json" ||
+    fail 'cannot write the non-boolean native payload'
+  before=$(tree_digest "$CS_HOME")
+  cs_run "$UG_TMPDIR/native-bad.json"
+  assert_eq 1 "$CS_RC" 'a non-boolean native flag is refused'
+  assert_contains 'native must be true or false' "$CS_ERR" 'the native flag refusal names the boolean'
+  cs_native_payload "$UG_TMPDIR/native-escape.json" commit-native-escape '[]' '[]' \
+    "../escape=$CS_SRC/.omp/agent/config.yml"
+  cs_run "$UG_TMPDIR/native-escape.json"
+  assert_eq 1 "$CS_RC" 'a native unsafe path is refused'
+  assert_contains 'unsafe path' "$CS_ERR" 'the native unsafe path refusal names the path'
+  assert_eq "$before" "$(tree_digest "$CS_HOME")" 'the native refusals change nothing'
 }
 
 t_23_11() {
