@@ -35,6 +35,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_list",
     label: "Automation List",
+    loadMode: "essential",
     description: "List all omp automations with their triggers, actions, status and next due time.",
     parameters: zod.object({}),
     async execute(_id, _params, _signal, _onUpdate, _ctx) {
@@ -45,6 +46,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_get",
     label: "Automation Get",
+    loadMode: "essential",
     description: "Show one omp automation by id.",
     parameters: zod.object({ id: zod.string() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
@@ -55,6 +57,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_create",
     label: "Automation Create",
+    loadMode: "essential",
     description: "Create an omp automation. trigger is a JSON string with type at, every or cron, for example {\"type\":\"cron\",\"cron\":\"0 9 * * 5\",\"tz\":\"America/Toronto\"} or {\"type\":\"every\",\"every\":\"2 minutes\"}. action is a JSON string with type shell (command), code (Python with tools, state and return state/send/output/done) or prompt (prompt text sent to an omp session). Optional session_id is a lowercase UUID; timeout_ms is the action timeout in milliseconds.",
     parameters: zod.object({
       name: zod.string(),
@@ -82,6 +85,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_update",
     label: "Automation Update",
+    loadMode: "essential",
     description: "Update an omp automation. patch is a JSON string with any of name, trigger, action, session_id, timeout_ms or status.",
     parameters: zod.object({ id: zod.string(), patch: zod.string() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
@@ -97,6 +101,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_pause",
     label: "Automation Pause",
+    loadMode: "essential",
     description: "Pause an omp automation so its schedule stops firing.",
     parameters: zod.object({ id: zod.string() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
@@ -107,6 +112,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_resume",
     label: "Automation Resume",
+    loadMode: "essential",
     description: "Resume a paused omp automation and compute its next due time.",
     parameters: zod.object({ id: zod.string() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
@@ -117,6 +123,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_delete",
     label: "Automation Delete",
+    loadMode: "essential",
     description: "Delete an omp automation and its run history.",
     parameters: zod.object({ id: zod.string() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
@@ -127,6 +134,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_run",
     label: "Automation Run",
+    loadMode: "essential",
     description: "Run an omp automation immediately, recording the result in its history.",
     parameters: zod.object({ id: zod.string() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
@@ -137,6 +145,7 @@ export default function (api) {
   api.registerTool({
     name: "automation_history",
     label: "Automation History",
+    loadMode: "essential",
     description: "Show recent runs for one omp automation, or all automations when id is omitted.",
     parameters: zod.object({ id: zod.string().optional(), limit: zod.number().optional() }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {

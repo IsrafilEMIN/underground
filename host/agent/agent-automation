@@ -411,8 +411,6 @@ def create_automation(con, spec):
     else:
         next_due = compute_next_due(trigger, trigger["tz"], created)
     initial_state = spec.get("state")
-    if initial_state is not None and not isinstance(initial_state, (dict, list)):
-        raise AutomationError("state must be a JSON object or array")
     aut_id = "aut_" + secrets.token_hex(12)
     con.execute(
         """INSERT INTO automations
@@ -438,7 +436,7 @@ def update_automation(con, aut_id, patch):
             raise AutomationError("name must be non-empty")
         fields["name"] = patch["name"].strip()
     if "trigger" in patch:
-        trigger = normalize_trigger(patch["trigger"])
+        trigger = normalize_trigger(patch["trigger"], row["tz"])
         fields["trigger"] = jdumps(trigger)
         fields["tz"] = trigger["tz"]
         fields["next_due_at"] = compute_next_due(trigger, trigger["tz"], now_ms())
@@ -462,6 +460,9 @@ def update_automation(con, aut_id, patch):
         if patch["status"] not in ("active", "paused", "done"):
             raise AutomationError("status must be active, paused or done")
         fields["status"] = patch["status"]
+        if patch["status"] == "active" and "trigger" not in patch and row["status"] != "active":
+            trigger = json.loads(row["trigger"])
+            fields["next_due_at"] = compute_next_due(trigger, row["tz"], now_ms())
     if not fields:
         raise AutomationError("no supported fields in patch")
     fields["updated_at"] = now_ms()
@@ -812,7 +813,8 @@ def oauth_access_token(server_url, force=False):
     try:
         try:
             rows = con.execute(
-                "SELECT id, provider, credential_type, data FROM auth_credentials WHERE credential_type='oauth'"
+                "SELECT id, provider, credential_type, data FROM auth_credentials "
+                "WHERE credential_type='oauth' AND disabled_cause IS NULL"
             ).fetchall()
         except Exception:
             return None
@@ -821,7 +823,9 @@ def oauth_access_token(server_url, force=False):
             provider = row["provider"] or ""
             if not provider.startswith("mcp_oauth"):
                 continue
-            if provider.endswith(":" + server_url) or provider == "mcp_oauth:" + server_url or server_url in provider:
+            if (provider == "mcp_oauth:" + server_url
+                    or provider == "mcp_oauth:profile:default:" + server_url
+                    or (provider.startswith("mcp_oauth:profile:") and provider.endswith(":" + server_url))):
                 match = row
                 break
         if match is None:
@@ -834,13 +838,15 @@ def oauth_access_token(server_url, force=False):
             return None
         expires = float(cred.get("expires") or 0)
         current = time.time() * 1000
+        if not cred.get("refresh"):
+            if not force and cred.get("access") and expires > current:
+                return cred["access"]
+            return None
         if not force and cred.get("access") and expires > current + 30000:
             return cred["access"]
-        if not cred.get("refresh"):
-            return cred.get("access")
         refreshed = refresh_oauth_credential(cred, server_url)
         if not refreshed:
-            return cred.get("access") if not force else None
+            return None
         con.execute("UPDATE auth_credentials SET data=?, updated_at=CAST(strftime('%s','now') AS INTEGER) WHERE id=?",
                     (jdumps(refreshed), match["id"]))
         con.commit()
@@ -927,10 +933,12 @@ class HttpMCP:
 
     def _request_headers(self, force_refresh):
         headers = dict(self.headers)
+        used_oauth = False
         if not self.has_explicit_auth:
             token = oauth_access_token(self.url, force=force_refresh)
             if token:
                 headers["Authorization"] = "Bearer " + token
+                used_oauth = True
         headers.setdefault("User-Agent", BROWSER_UA)
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json, text/event-stream"
@@ -938,10 +946,10 @@ class HttpMCP:
             headers["MCP-Protocol-Version"] = self.protocol_version
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
-        return headers
+        return headers, used_oauth
 
     def _post(self, payload, force_refresh=False):
-        headers = self._request_headers(force_refresh)
+        headers, used_oauth = self._request_headers(force_refresh)
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(self.url, data=data, method="POST", headers=headers)
         try:
@@ -953,7 +961,7 @@ class HttpMCP:
                 content_type = response.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")
-            if exc.code in (401, 403) and not force_refresh and not self.has_explicit_auth:
+            if exc.code in (401, 403) and not force_refresh and used_oauth:
                 retry = self._post(payload, force_refresh=True)
                 if retry is not None or payload.get("id") is None:
                     return retry
@@ -1200,48 +1208,7 @@ class ToolsProxy:
         return self._manager.call(server, tool, arguments or {})
 
 
-def execute_code(record, action, state):
-    timeout_ms = int(action.get("timeout_ms") or record["timeout_ms"] or default_timeout_ms({"type": "code"}))
-    seconds = timeout_ms / 1000.0
-    project = project_dir()
-    os.makedirs(project, mode=0o700, exist_ok=True)
-    code = action["code"]
-    manager = MCPManager(project)
-    tools = ToolsProxy(manager)
-    def alarm_handler(signum, frame):
-        raise TimeoutError("code action timed out")
-    old_handler = None
-    try:
-        old_handler = signal.signal(signal.SIGALRM, alarm_handler)
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-        lines = []
-        for line in code.splitlines():
-            lines.append(("    " + line) if line.strip() else "")
-        source = "def __automation_main(state, tools, json, re, time, datetime, os, math):\n"
-        source += ("\n".join(lines) if lines else "    pass") + "\n"
-        globals_dict = {
-            "__builtins__": __builtins__,
-            "json": json, "re": re, "time": time, "datetime": datetime, "os": os, "math": math,
-        }
-        exec(compile(source, "<automation-code>", "exec"), globals_dict)
-        result = globals_dict["__automation_main"](state if isinstance(state, dict) else {}, tools,
-                                                   json, re, time, datetime, os, math)
-        signal.setitimer(signal.ITIMER_REAL, 0)
-    except Exception as exc:
-        try:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-        except Exception:
-            pass
-        detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        return {"status": "error", "outcome": "failed", "output": "", "error": truncate_text(detail, 4000),
-                "summary": "Code action failed"}
-    finally:
-        if old_handler is not None:
-            try:
-                signal.signal(signal.SIGALRM, old_handler)
-            except Exception:
-                pass
-        manager.close()
+def interpret_code_result(result, state):
     new_state = state
     send_prompt = None
     done = False
@@ -1271,6 +1238,121 @@ def execute_code(record, action, state):
                     "summary": "Invalid code result"}
     else:
         output = str(result)
+    return {"status": "ok", "outcome": "ok", "output": truncate_text(output, 16000), "error": None,
+            "summary": "Code action ran", "state": new_state, "done": done, "send_prompt": send_prompt}
+
+
+def code_worker_execute(payload):
+    code = payload.get("code") or ""
+    state = payload.get("state")
+    project = payload.get("project") or project_dir()
+    manager = MCPManager(project)
+    tools = ToolsProxy(manager)
+    try:
+        lines = []
+        for line in code.splitlines():
+            lines.append(("    " + line) if line.strip() else "")
+        source = "def __automation_main(state, tools, json, re, time, datetime, os, math):\n"
+        source += ("\n".join(lines) if lines else "    pass") + "\n"
+        globals_dict = {
+            "__builtins__": __builtins__,
+            "json": json, "re": re, "time": time, "datetime": datetime, "os": os, "math": math,
+        }
+        exec(compile(source, "<automation-code>", "exec"), globals_dict)
+        result = globals_dict["__automation_main"](state if state is not None else {}, tools,
+                                                   json, re, time, datetime, os, math)
+    except Exception as exc:
+        detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        return {"status": "error", "outcome": "failed", "output": "", "error": truncate_text(detail, 4000),
+                "summary": "Code action failed"}
+    finally:
+        manager.close()
+    return interpret_code_result(result, state)
+
+
+def code_worker_main(args):
+    if len(args) != 1:
+        return 2
+    result_path = args[0]
+    try:
+        payload = json.loads(sys.stdin.read())
+        outcome = code_worker_execute(payload)
+    except Exception as exc:
+        detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        outcome = {"status": "error", "outcome": "failed", "output": "",
+                   "error": truncate_text(detail, 4000), "summary": "Code action failed"}
+    try:
+        text = jdumps(outcome)
+    except Exception as exc:
+        text = jdumps({"status": "error", "outcome": "failed", "output": "",
+                       "error": "code result is not JSON serializable: %s" % exc,
+                       "summary": "Code action failed"})
+    try:
+        with open(result_path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError:
+        return 1
+    return 0
+
+
+def execute_code(record, action, state):
+    timeout_ms = int(action.get("timeout_ms") or record["timeout_ms"] or default_timeout_ms({"type": "code"}))
+    seconds = max(0.001, timeout_ms / 1000.0)
+    project = project_dir()
+    os.makedirs(project, mode=0o700, exist_ok=True)
+    directory = data_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, result_path = tempfile.mkstemp(prefix=".code-", dir=directory)
+    os.close(fd)
+    payload = jdumps({"code": action["code"], "state": state, "project": project})
+    command = [sys.executable or "/usr/bin/python3", os.path.realpath(__file__), "_code_worker", result_path]
+    proc = subprocess.Popen(command, cwd=project, env=build_child_env(), stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        _, stderr = proc.communicate(payload, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        try:
+            os.unlink(result_path)
+        except OSError:
+            pass
+        return {"status": "error", "outcome": "timeout", "output": "",
+                "error": "code action timed out", "summary": "Code action timed out"}
+    try:
+        with open(result_path, "r", encoding="utf-8") as handle:
+            raw = handle.read()
+    except OSError:
+        raw = ""
+    finally:
+        try:
+            os.unlink(result_path)
+        except OSError:
+            pass
+    if not raw.strip():
+        detail = (stderr or "").strip() or "code worker exited with code %s" % proc.returncode
+        return {"status": "error", "outcome": "failed", "output": "",
+                "error": truncate_text(detail, 4000), "summary": "Code action failed"}
+    try:
+        outcome = json.loads(raw)
+    except Exception as exc:
+        return {"status": "error", "outcome": "failed", "output": "",
+                "error": "code worker returned invalid JSON: %s" % exc, "summary": "Code action failed"}
+    if not isinstance(outcome, dict):
+        return {"status": "error", "outcome": "failed", "output": "",
+                "error": "code worker returned a non-object result", "summary": "Code action failed"}
+    if outcome.get("status") != "ok":
+        return outcome
+    send_prompt = outcome.pop("send_prompt", None)
     if send_prompt:
         send_record = dict(record)
         send_outcome = execute_prompt(send_record, {"type": "prompt", "prompt": send_prompt},
@@ -1279,10 +1361,10 @@ def execute_code(record, action, state):
             return {"status": "error", "outcome": send_outcome.get("outcome", "failed"),
                     "output": send_outcome.get("output") or "", "error": send_outcome.get("error"),
                     "summary": send_outcome.get("summary")}
-        return {"status": "ok", "outcome": "sent", "output": send_outcome.get("output") or output,
-                "error": None, "summary": send_outcome.get("summary"), "state": new_state, "done": done}
-    return {"status": "ok", "outcome": "ok", "output": truncate_text(output, 16000), "error": None,
-            "summary": "Code action ran", "state": new_state, "done": done}
+        return {"status": "ok", "outcome": "sent", "output": send_outcome.get("output") or outcome.get("output") or "",
+                "error": None, "summary": send_outcome.get("summary"),
+                "state": outcome.get("state", state), "done": bool(outcome.get("done", False))}
+    return outcome
 
 
 def run_action(record, action, state):
@@ -1420,6 +1502,9 @@ def print_json(value):
 
 
 def main(argv=None):
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if raw_args and raw_args[0] == "_code_worker":
+        return code_worker_main(raw_args[1:])
     parser = argparse.ArgumentParser(prog="agent-automation")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("daemon")
@@ -1443,7 +1528,7 @@ def main(argv=None):
     p_mcp_call.add_argument("tool")
     p_mcp_call.add_argument("args", nargs="?")
     sub.add_parser("mcp-list")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_args)
     command = args.command or "daemon"
     try:
         if command == "daemon":
