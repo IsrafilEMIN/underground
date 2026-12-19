@@ -372,11 +372,13 @@ RUBY
 }
 
 advance_checkout() {
-  local repo=$1 base=$2 tip=$3 branch=$4 target=$5 index=.git/index.lock
-  local fifo=.git/ug-advance.in reply=.git/ug-advance.out
-  local now now_tip now_branch now_base ref in_the_way check i txpid= txready= txrc= now_ref= temp= owned= txopen= havefifo= moved= summarized=
+  local tip=$3 branch=$4 target=$5
+  local now now_tip now_branch now_base ref in_the_way check i txready= txrc= now_ref=
   local args problem=
   (
+    repo=$1 base=$2 index=.git/index.lock
+    fifo=.git/ug-advance.in reply=.git/ug-advance.out
+    txpid= temp= owned= txopen= havefifo= moved= summarized=
     stop_tx() {
       if [[ -n $txopen ]]; then
         printf 'abort\n' >&9 2>/dev/null

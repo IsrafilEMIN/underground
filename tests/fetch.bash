@@ -117,6 +117,12 @@ t_7_1() {
   fx_start
   assert_eq "$fx_new" "$(fx_head)" 'HEAD moves to the commit pushed to origin'
   assert_eq ok "$(fx_status | cut -d' ' -f1)" 'the fetch status is ok'
+  [[ ! -e $fx_clone/.git/index.lock ]] || fail 'the advance left the checkout locked'
+  fx_start
+  [[ ! -e $fx_clone/.git/index.lock ]] || fail 'the up-to-date check left the checkout locked'
+  fx_new=$(fx_commit 'another advance')
+  fx_start
+  assert_eq "$fx_new" "$(fx_head)" 'a later start can still advance the checkout'
 }
 
 t_7_2() {
