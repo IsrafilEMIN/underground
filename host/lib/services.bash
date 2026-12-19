@@ -87,7 +87,7 @@ ug_access_ssh_add() {
 }
 
 ug_sshd_allows_agent() {
-  local config=$1 hostkey=$2 keys=$3 zsh=$4 agent out allow groups group ok=1
+  local config=$1 hostkey=$2 keys=$3 zsh=$4 mode=${5:-staged} agent out allow groups group ok=1
   agent=$(ug_fact agent_user) || return 1
   out=$(/usr/sbin/sshd -T -f "$config" -o HostKey="$hostkey" -C "user=$agent,host=localhost,addr=127.0.0.1" 2>/dev/null) || return 1
   grep -qix "denyusers $agent" <<<"$out" && return 1
@@ -97,6 +97,10 @@ ug_sshd_allows_agent() {
   grep -qix "hostkey $hostkey" <<<"$out" || return 1
   grep -qi '^hostkeyalgorithms .*ssh-mldsa44-ed25519' <<<"$out" || return 1
   grep -qi '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519' <<<"$out" || return 1
+  if [[ $mode == hybrid ]]; then
+    grep -qix 'hostkeyalgorithms ssh-mldsa44-ed25519' <<<"$out" || return 1
+    grep -qix 'pubkeyacceptedalgorithms ssh-mldsa44-ed25519' <<<"$out" || return 1
+  fi
   grep -qix 'passwordauthentication no' <<<"$out" || return 1
   grep -qix 'kbdinteractiveauthentication no' <<<"$out" || return 1
   allow=$(sed -n 's/^[Aa]llow[Uu]sers //p' <<<"$out")
