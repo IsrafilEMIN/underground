@@ -27,6 +27,7 @@ dream_fixture() {
   # A fresh backup keeps the backup notice out of the dream notices.
   date +%s >"$dr_root/status/backup-last"
   : >"$dr_root/code/ug-notices.ts"
+  : >"$dr_root/code/automation-extension.ts"
   mkdir -p "$dr_root/code/guard" || fail 'cannot make the guard tree'
   : >"$dr_root/code/guard/omp-guard.mjs"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'

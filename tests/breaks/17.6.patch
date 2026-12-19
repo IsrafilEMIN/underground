@@ -1,0 +1,12 @@
+diff --git a/host/agent/automation-extension.ts b/host/agent/automation-extension.ts
+--- a/host/agent/automation-extension.ts
++++ b/host/agent/automation-extension.ts
+@@ -7,7 +7,7 @@
+ import { fileURLToPath } from "node:url";
+ import { DatabaseSync } from "node:sqlite";
+ 
+-const SCHEMA = 1;
++const SCHEMA = 2;
+ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+ const ROLE = process.env.UG_AUTOMATION_ROLE || "chat";
+ const MAX_ACTIVE_RUNS = 4;

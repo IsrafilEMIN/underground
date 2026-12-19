@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+code = os.path.dirname(os.path.realpath(__file__))
+home = os.environ.get("HOME") or os.path.expanduser("~")
+data_dir = os.environ.get("UG_AUTOMATION_DIR") or os.path.join(home, ".omp", "agent", "automations")
+session_dir = os.environ.get("UG_AUTOMATION_HOST_SESSIONS") or os.path.join(data_dir, "host-sessions")
+os.makedirs(session_dir, mode=0o700, exist_ok=True)
+try:
+    os.chmod(session_dir, 0o700)
+except OSError:
+    pass
+
+omp = os.environ.get("UG_OMP_BIN") or os.path.join(code, "bin", "omp")
+extension = os.path.join(code, "automation-extension.ts")
+env = os.environ.copy()
+env["UG_AUTOMATION_ROLE"] = "coordinator"
+env["UG_AUTOMATION_CODE_DIR"] = code
+env["UG_AUTOMATION_DIR"] = data_dir
+path_parts = [os.path.join(code, "bin"), os.path.join(code, "session-bin"), env.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")]
+env["PATH"] = ":".join(part for part in path_parts if part)
+
+args = [
+    omp,
+    "--mode",
+    "rpc",
+    "--no-ui",
+    "--no-extensions",
+    "--extension",
+    extension,
+    "--no-skills",
+    "--no-rules",
+    "--no-context-files",
+    "--no-title",
+    "--session-dir",
+    session_dir,
+    "--session-id",
+    str(uuid.uuid4()),
+]
+
+read_fd, write_fd = os.pipe()
+try:
+    proc = subprocess.Popen(
+        args,
+        cwd=home if os.path.isdir(home) else None,
+        env=env,
+        stdin=read_fd,
+        stdout=subprocess.PIPE,
+        stderr=None,
+        close_fds=True,
+    )
+except Exception as exc:
+    os.close(read_fd)
+    os.close(write_fd)
+    sys.stderr.write("agent-automation: cannot start omp: %s\n" % exc)
+    sys.exit(1)
+os.close(read_fd)
+
+
+def drain(stream):
+    try:
+        while stream.read(65536):
+            pass
+    except Exception:
+        pass
+
+
+threading.Thread(target=drain, args=(proc.stdout,), daemon=True).start()
+
+stopping = False
+
+
+def request_stop(signum, frame):
+    global stopping
+    stopping = True
+
+
+signal.signal(signal.SIGTERM, request_stop)
+signal.signal(signal.SIGINT, request_stop)
+
+while proc.poll() is None:
+    if stopping:
+        try:
+            os.close(write_fd)
+            write_fd = -1
+        except OSError:
+            pass
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            deadline = time.monotonic() + 2
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        break
+    time.sleep(0.2)
+
+code_exit = proc.poll()
+if code_exit is None:
+    try:
+        code_exit = proc.wait(timeout=5)
+    except Exception:
+        code_exit = 1
+if write_fd >= 0:
+    try:
+        os.close(write_fd)
+    except OSError:
+        pass
+sys.exit(code_exit if isinstance(code_exit, int) else 1)

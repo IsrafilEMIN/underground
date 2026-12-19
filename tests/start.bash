@@ -8,6 +8,7 @@ start_fixture() {
   mkdir -p "$st_home" "$st_root/code/bin" "$st_root/code/session-bin" "$st_root/status" "$st_root/code/guard" || fail 'cannot make the fixture dirs'
   : >"$st_root/code/ug-notices.ts"
   : >"$st_root/code/guard/omp-guard.mjs"
+  : >"$st_root/code/automation-extension.ts"
   render "$UG_REPO_ROOT/host/agent/agent-start" "$st_root/code/agent-start" \
     AGENT_HOME="$st_home" ROOT="$st_root" OWNER_DATA=.local/share/underground
   chmod +x "$st_root/code/agent-start"

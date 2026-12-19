@@ -376,8 +376,8 @@ t_12_8() {
     assert_contains 'com.underground.agent-dream|' "$launchd" 'launchd mode keeps the dream job'
     [[ $opencode != *'com.underground.agent-dream|'* ]] || fail 'opencode mode must retire the dream job'
     assert_contains 'com.underground.agent-opencode|' "$opencode" 'opencode mode keeps the other daemons'
-    assert_eq 4 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all four daemons'
-    assert_eq 3 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists three daemons'
+    assert_eq 5 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all five daemons'
+    assert_eq 4 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists four daemons'
   ) || exit $?
 }
 

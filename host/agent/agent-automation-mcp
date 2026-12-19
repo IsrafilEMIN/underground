@@ -1,0 +1,635 @@
+#!/usr/bin/python3
+import json
+import os
+import re
+import select
+import shlex
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+USAGE = "usage: agent-automation-mcp call <server> <tool>"
+
+
+class MCPError(Exception):
+    pass
+
+
+def data_dir():
+    value = os.environ.get("UG_AUTOMATION_DIR")
+    if value:
+        return os.path.abspath(os.path.expanduser(value))
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    return os.path.join(home, ".omp", "agent", "automations")
+
+
+def project_dir():
+    value = os.environ.get("UG_AUTOMATION_PROJECT")
+    if value:
+        return os.path.abspath(os.path.expanduser(value))
+    return os.path.join(data_dir(), "project")
+
+
+def jdumps(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def expand_vars(text):
+    if not isinstance(text, str):
+        return text
+
+    def replace(match):
+        name, default = match.group(1), match.group(2)
+        value = os.environ.get(name)
+        if value is not None and value != "":
+            return value
+        if default is not None:
+            return default
+        return match.group(0)
+
+    return ENV_RE.sub(replace, text)
+
+
+def resolve_dynamic(value, cwd):
+    if not isinstance(value, str):
+        return value
+    if value.startswith("!"):
+        try:
+            run_cwd = cwd if cwd and os.path.isdir(cwd) else None
+            proc = subprocess.run(["/bin/bash", "-c", value[1:]], cwd=run_cwd, capture_output=True,
+                                  text=True, timeout=10)
+            if proc.returncode == 0:
+                out = proc.stdout.strip()
+                if out:
+                    return expand_vars(out)
+        except Exception:
+            return None
+        return None
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", value):
+        env_value = os.environ.get(value)
+        if env_value:
+            return env_value
+    return expand_vars(value)
+
+
+def mcp_config_path():
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    explicit = os.environ.get("UG_AUTOMATION_MCP_JSON")
+    if explicit:
+        explicit_path = os.path.abspath(os.path.expanduser(explicit))
+        if os.path.isfile(explicit_path):
+            return explicit_path
+    automations = os.path.join(home, ".omp", "agent", "automations", "mcp.json")
+    if os.path.isfile(automations):
+        return automations
+    return os.path.join(home, ".omp", "agent", "mcp.json")
+
+
+def load_mcp_servers():
+    path = mcp_config_path()
+    if not os.path.isfile(path):
+        return {}, path
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception as exc:
+        raise MCPError("cannot read MCP config %s: %s" % (path, exc))
+    servers = None
+    if isinstance(data, dict):
+        servers = data.get("mcpServers")
+        if not isinstance(servers, dict):
+            mcp = data.get("mcp")
+            servers = mcp.get("servers") if isinstance(mcp, dict) else None
+    if not isinstance(servers, dict):
+        servers = {}
+    return servers, path
+
+
+def omp_agent_db_path():
+    return os.environ.get("UG_OMP_AGENT_DB") or os.path.join(
+        os.environ.get("HOME") or os.path.expanduser("~"), ".omp", "agent", "agent.db")
+
+
+def oauth_metadata_token_endpoint(server_url, cred):
+    candidates = []
+    auth_url = cred.get("authorizationUrl")
+    if auth_url:
+        parsed = urllib.parse.urlparse(auth_url)
+        candidates.append("%s://%s/.well-known/oauth-authorization-server" % (parsed.scheme, parsed.netloc))
+    parsed = urllib.parse.urlparse(server_url)
+    candidates.append("%s://%s/.well-known/oauth-authorization-server" % (parsed.scheme, parsed.netloc))
+    for candidate in candidates:
+        try:
+            req = urllib.request.Request(candidate, headers={"User-Agent": BROWSER_UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                meta = json.loads(response.read().decode("utf-8"))
+            token_endpoint = meta.get("token_endpoint")
+            if token_endpoint:
+                return token_endpoint
+        except Exception:
+            continue
+    return None
+
+
+def refresh_oauth_credential(cred, server_url):
+    token_url = cred.get("tokenUrl")
+    if not token_url:
+        token_url = oauth_metadata_token_endpoint(server_url, cred)
+        if token_url:
+            cred["tokenUrl"] = token_url
+    if not token_url or not cred.get("refresh"):
+        return None
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": cred["refresh"],
+    }
+    if cred.get("clientId"):
+        form["client_id"] = cred["clientId"]
+    if cred.get("clientSecret"):
+        form["client_secret"] = cred["clientSecret"]
+    if cred.get("resource"):
+        form["resource"] = cred["resource"]
+    if cred.get("scope"):
+        form["scope"] = cred["scope"]
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    req = urllib.request.Request(token_url, data=data, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "User-Agent": BROWSER_UA,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return None
+    access = payload.get("access_token")
+    if not access:
+        return None
+    cred["access"] = access
+    if payload.get("refresh_token"):
+        cred["refresh"] = payload["refresh_token"]
+    expires_in = payload.get("expires_in")
+    if isinstance(expires_in, (int, float)):
+        cred["expires"] = int(time.time() * 1000 + float(expires_in) * 1000)
+    else:
+        cred["expires"] = int(time.time() * 1000 + 3600 * 1000)
+    if payload.get("scope"):
+        cred["scope"] = payload["scope"]
+    return cred
+
+
+def oauth_access_token(server_url, force=False):
+    path = omp_agent_db_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        con = sqlite3.connect(path, timeout=10)
+        con.row_factory = sqlite3.Row
+    except Exception:
+        return None
+    try:
+        try:
+            rows = con.execute(
+                "SELECT id, provider, credential_type, data FROM auth_credentials "
+                "WHERE credential_type='oauth' AND disabled_cause IS NULL"
+            ).fetchall()
+        except Exception:
+            return None
+        match = None
+        for row in rows:
+            provider = row["provider"] or ""
+            if not provider.startswith("mcp_oauth"):
+                continue
+            if (provider == "mcp_oauth:" + server_url
+                    or provider == "mcp_oauth:profile:default:" + server_url
+                    or (provider.startswith("mcp_oauth:profile:") and provider.endswith(":" + server_url))):
+                match = row
+                break
+        if match is None:
+            return None
+        try:
+            cred = json.loads(match["data"])
+        except Exception:
+            return None
+        if not isinstance(cred, dict):
+            return None
+        expires = float(cred.get("expires") or 0)
+        current = time.time() * 1000
+        if not cred.get("refresh"):
+            if not force and cred.get("access") and expires > current:
+                return cred["access"]
+            return None
+        if not force and cred.get("access") and expires > current + 30000:
+            return cred["access"]
+        refreshed = refresh_oauth_credential(cred, server_url)
+        if not refreshed:
+            return None
+        con.execute("UPDATE auth_credentials SET data=?, updated_at=CAST(strftime('%s','now') AS INTEGER) WHERE id=?",
+                    (jdumps(refreshed), match["id"]))
+        con.commit()
+        return refreshed.get("access")
+    except Exception:
+        return None
+    finally:
+        con.close()
+
+
+def mcp_result_value(result):
+    if not isinstance(result, dict):
+        return result
+    if result.get("structuredContent") is not None:
+        if result.get("isError"):
+            raise MCPError(str(result.get("structuredContent")))
+        return result.get("structuredContent")
+    content = result.get("content")
+    if isinstance(content, list):
+        texts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                texts.append(str(item.get("text", "")))
+        if texts:
+            text = "\n".join(texts)
+            if result.get("isError"):
+                raise MCPError(text or "MCP tool returned an error")
+            return text
+    if result.get("isError"):
+        raise MCPError(str(result))
+    return result
+
+
+def parse_sse_message(body, wanted_id):
+    messages = []
+    buffer = []
+    for line in body.splitlines():
+        if line == "":
+            if buffer:
+                try:
+                    messages.append(json.loads("\n".join(buffer)))
+                except Exception:
+                    pass
+                buffer = []
+            continue
+        if line.startswith("data:"):
+            buffer.append(line[5:].lstrip())
+    if buffer:
+        try:
+            messages.append(json.loads("\n".join(buffer)))
+        except Exception:
+            pass
+    for message in messages:
+        if isinstance(message, dict) and message.get("id") == wanted_id:
+            return message
+    if messages:
+        return messages[-1]
+    return None
+
+
+def rpc_error_message(error):
+    if isinstance(error, dict):
+        return str(error.get("message") or error)
+    return str(error)
+
+
+class HttpMCP:
+    def __init__(self, config, project):
+        self.url = config.get("url")
+        if not self.url:
+            raise MCPError("http MCP server needs url")
+        self.config = config
+        self.project = project
+        timeout = config.get("timeout")
+        self.timeout = (float(timeout) / 1000.0) if timeout else 30.0
+        self.session_id = None
+        self.protocol_version = None
+        self.rpc_id = 0
+        raw_headers = config.get("headers") or {}
+        self.headers = {}
+        self.has_explicit_auth = False
+        if isinstance(raw_headers, dict):
+            for key, value in raw_headers.items():
+                resolved = resolve_dynamic(value, project)
+                if resolved is not None:
+                    self.headers[str(key)] = str(resolved)
+        for key in self.headers:
+            if key.lower() == "authorization":
+                self.has_explicit_auth = True
+
+    def _request_headers(self, force_refresh):
+        headers = dict(self.headers)
+        used_oauth = False
+        if not self.has_explicit_auth:
+            token = oauth_access_token(self.url, force=force_refresh)
+            if token:
+                headers["Authorization"] = "Bearer " + token
+                used_oauth = True
+        headers.setdefault("User-Agent", BROWSER_UA)
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json, text/event-stream"
+        if self.protocol_version:
+            headers["MCP-Protocol-Version"] = self.protocol_version
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        return headers, used_oauth
+
+    def _post(self, payload, force_refresh=False):
+        headers, used_oauth = self._request_headers(force_refresh)
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(self.url, data=data, method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+                session = response.headers.get("Mcp-Session-Id")
+                if session:
+                    self.session_id = session
+                body = response.read()
+                content_type = response.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            if exc.code in (401, 403) and not force_refresh and used_oauth:
+                retry = self._post(payload, force_refresh=True)
+                if retry is not None or payload.get("id") is None:
+                    return retry
+            hint = ""
+            if exc.code == 401:
+                hint = "; authorize the MCP server once in omp"
+            raise MCPError("MCP HTTP %s from %s: %s%s" % (exc.code, self.url, body[:300], hint))
+        except MCPError:
+            raise
+        except Exception as exc:
+            raise MCPError("MCP HTTP request to %s failed: %s" % (self.url, exc))
+        if not body:
+            return None
+        text = body.decode("utf-8", "replace")
+        if "text/event-stream" in content_type.lower():
+            message = parse_sse_message(text, payload.get("id"))
+        else:
+            try:
+                message = json.loads(text)
+            except Exception as exc:
+                raise MCPError("MCP server returned invalid JSON: %s" % exc)
+        if isinstance(message, dict) and message.get("error") is not None:
+            raise MCPError(rpc_error_message(message["error"]))
+        return message
+
+    def connect(self):
+        result = self._call("initialize", {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "underground-automation", "version": "1.0"},
+        })
+        if isinstance(result, dict):
+            self.protocol_version = result.get("protocolVersion") or "2025-06-18"
+        else:
+            self.protocol_version = "2025-06-18"
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+    def _call(self, method, params):
+        self.rpc_id += 1
+        request_id = self.rpc_id
+        message = self._post({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        if not isinstance(message, dict):
+            raise MCPError("MCP server returned no response to %s" % method)
+        if message.get("error") is not None:
+            raise MCPError(rpc_error_message(message["error"]))
+        return message.get("result")
+
+    def call_tool(self, name, arguments):
+        return self._call("tools/call", {"name": name, "arguments": arguments or {}})
+
+    def close(self):
+        pass
+
+
+class StdioMCP:
+    def __init__(self, config, project):
+        command = config.get("command")
+        if isinstance(command, list):
+            args = [str(item) for item in command]
+        elif isinstance(command, str) and command:
+            args = shlex.split(command)
+        else:
+            raise MCPError("stdio MCP server needs command")
+        raw_args = config.get("args") or []
+        if isinstance(raw_args, list):
+            args.extend(str(item) for item in raw_args)
+        elif raw_args:
+            args.append(str(raw_args))
+        if not args:
+            raise MCPError("stdio MCP server needs command")
+        env = dict(os.environ)
+        raw_env = config.get("env")
+        if not isinstance(raw_env, dict):
+            raw_env = config.get("environment") or {}
+        if isinstance(raw_env, dict):
+            for key, value in raw_env.items():
+                resolved = resolve_dynamic(value, project)
+                if resolved is None:
+                    env.pop(str(key), None)
+                else:
+                    env[str(key)] = str(resolved)
+        raw_cwd = config.get("cwd")
+        if raw_cwd:
+            cwd = os.path.abspath(os.path.expanduser(str(raw_cwd)))
+        elif project and os.path.isdir(project):
+            cwd = project
+        else:
+            cwd = None
+        timeout = config.get("timeout")
+        self.timeout = (float(timeout) / 1000.0) if timeout else 30.0
+        try:
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, cwd=cwd, env=env, bufsize=0)
+        except Exception as exc:
+            raise MCPError("cannot start stdio MCP server %s: %s" % (args[0], exc))
+        self.buffer = b""
+        self.rpc_id = 0
+
+    def _write(self, payload):
+        try:
+            self.proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+        except Exception as exc:
+            raise MCPError("cannot write to stdio MCP server: %s" % exc)
+
+    def _read_message(self):
+        deadline = time.monotonic() + self.timeout
+        while True:
+            if b"\n" in self.buffer:
+                line, self.buffer = self.buffer.split(b"\n", 1)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    return json.loads(line.decode("utf-8", "replace"))
+                except Exception:
+                    continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MCPError("stdio MCP server timed out")
+            ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
+            if not ready:
+                raise MCPError("stdio MCP server timed out")
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+            if not chunk:
+                leftover = self.buffer.strip()
+                if leftover:
+                    self.buffer = b""
+                    try:
+                        return json.loads(leftover.decode("utf-8", "replace"))
+                    except Exception:
+                        pass
+                raise MCPError("stdio MCP server closed (exit %s)" % self.proc.poll())
+            self.buffer += chunk
+
+    def _call(self, method, params):
+        self.rpc_id += 1
+        request_id = self.rpc_id
+        self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        while True:
+            message = self._read_message()
+            if not isinstance(message, dict) or message.get("id") != request_id:
+                continue
+            if message.get("error") is not None:
+                raise MCPError(rpc_error_message(message["error"]))
+            return message.get("result")
+
+    def connect(self):
+        self._call("initialize", {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "underground-automation", "version": "1.0"},
+        })
+        self._write({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+    def call_tool(self, name, arguments):
+        return self._call("tools/call", {"name": name, "arguments": arguments or {}})
+
+    def close(self):
+        proc = getattr(self, "proc", None)
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=1)
+        except Exception:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
+
+
+class MCPManager:
+    def __init__(self, project):
+        self.project = project
+        self.servers, self.config_path = load_mcp_servers()
+        self.connections = {}
+
+    def connection(self, name):
+        if name in self.connections:
+            return self.connections[name]
+        config = self.servers.get(name)
+        if not isinstance(config, dict):
+            raise MCPError("MCP server %r is not configured; add it to %s" % (name, self.config_path))
+        kind = config.get("type")
+        if kind is None:
+            kind = "stdio" if config.get("command") else ("http" if config.get("url") else "stdio")
+        kind = str(kind).lower()
+        if kind in ("stdio", "local"):
+            conn = StdioMCP(config, self.project)
+        elif kind in ("http", "remote", "sse", "streamable-http", "streamable_http"):
+            conn = HttpMCP(config, self.project)
+        else:
+            raise MCPError("unsupported MCP transport %r for server %s" % (kind, name))
+        try:
+            conn.connect()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
+        self.connections[name] = conn
+        return conn
+
+    def call(self, server, tool, arguments):
+        result = self.connection(server).call_tool(tool, arguments)
+        return mcp_result_value(result)
+
+    def close(self):
+        for conn in self.connections.values():
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self.connections = {}
+
+
+def read_arguments(text):
+    if text is None or not text.strip():
+        return {}
+    try:
+        value = json.loads(text)
+    except Exception as exc:
+        raise MCPError("tool arguments are not valid JSON: %s" % exc)
+    if not isinstance(value, dict):
+        raise MCPError("tool arguments must be a JSON object")
+    return value
+
+
+def parse_cli(argv):
+    if len(argv) == 1 and argv[0] in ("-h", "--help"):
+        return None
+    if len(argv) == 3 and argv[0] == "call" and argv[1] and argv[2]:
+        return argv[1], argv[2]
+    raise MCPError(USAGE)
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    try:
+        parsed = parse_cli(list(argv))
+        if parsed is None:
+            sys.stdout.write(USAGE + "\n")
+            return 0
+        server, tool = parsed
+        arguments = read_arguments(sys.stdin.read())
+        manager = MCPManager(project_dir())
+        try:
+            value = manager.call(server, tool, arguments)
+        finally:
+            manager.close()
+    except Exception as exc:
+        error = str(exc) or exc.__class__.__name__
+        sys.stdout.write(jdumps({"ok": False, "error": error}) + "\n")
+        sys.stdout.flush()
+        return 1
+    sys.stdout.write(jdumps({"ok": True, "value": value}) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
