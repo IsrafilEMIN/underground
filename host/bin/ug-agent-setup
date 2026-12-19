@@ -26,6 +26,38 @@ ug_as() {
   fi
 }
 
+ug_ensure_host_key() {
+  local dir=$1 key=$2 public=$2.pub type rest
+  [[ ! -L $dir ]] || { printf 'ug_ensure_host_key: %s is a symlink\n' "$dir" >&2; return 1; }
+  install -d -m 700 -o root -g wheel "$dir" || return 1
+  [[ -d $dir && ! -L $dir ]] || { printf 'ug_ensure_host_key: %s is not a directory\n' "$dir" >&2; return 1; }
+  if [[ ! -e $key && ! -L $key ]]; then
+    ssh-keygen -q -t ssh-mldsa44-ed25519 -N '' -C "underground ssh host" -f "$key" ||
+      { printf 'ug_ensure_host_key: ssh-keygen cannot create an ssh-mldsa44-ed25519 host key; OpenSSH 10.6 or newer is required\n' >&2; return 1; }
+  fi
+  [[ -f $key && ! -L $key ]] || { printf 'ug_ensure_host_key: %s is not a plain file\n' "$key" >&2; return 1; }
+  ssh-keygen -y -f "$key" >/dev/null 2>&1 ||
+    { printf 'ug_ensure_host_key: %s is not a readable ssh host key\n' "$key" >&2; return 1; }
+  if [[ ! -f $public || -L $public ]]; then
+    ssh-keygen -y -f "$key" >"$public" || return 1
+  fi
+  read -r type rest <"$public" || { printf 'ug_ensure_host_key: %s is empty\n' "$public" >&2; return 1; }
+  [[ $type == ssh-mldsa44-ed25519 ]] ||
+    { printf 'ug_ensure_host_key: %s is %s, not ssh-mldsa44-ed25519\n' "$key" "${type:-empty}" >&2; return 1; }
+  chown root:wheel "$key" "$public" || return 1
+  chmod 600 "$key" && chmod 644 "$public"
+}
+
+ug_hybrid_authorized_key_available() {
+  local pub
+  for pub in "$owner_home"/.ssh/id_*.pub "$src/host/agent-keys"; do
+    [[ -f $pub && ! -L $pub ]] || continue
+    awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
+    return 0
+  done
+  return 1
+}
+
 ug_user_walls() {
   local owner_home=$1 key keys login other target home open=0
   local -a targets
@@ -175,6 +207,10 @@ dream=$(ug_fact dream 2>/dev/null || true)
 dream=${dream:-launchd}
 [[ $dream == launchd || $dream == opencode ]] ||
   ug_die ug-agent-setup "host/facts needs dream=launchd or dream=opencode, not dream=$dream"
+ssh_mode=$(ug_fact ssh_mode 2>/dev/null || true)
+ssh_mode=${ssh_mode:-staged}
+[[ $ssh_mode == staged || $ssh_mode == hybrid ]] ||
+  ug_die ug-agent-setup "host/facts needs ssh_mode=staged or ssh_mode=hybrid, not ssh_mode=$ssh_mode"
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -358,21 +394,33 @@ ug_ensure_owner_mode "$root/status" "$owner:staff" 0755 ||
   ug_die ug-agent-setup "cannot make $root/status $owner mode 0755"
 
 keys_conf=/etc/ssh/sshd_config.d/020-underground-agent-keys.conf
-keys_dir=$(mktemp -d)
-cleanup+=("$keys_dir")
-render "host/agent/ssh/sshd-000-pqc.conf"
+host_key=$root/ssh/host_key_mldsa44_ed25519
+ug_ensure_host_key "$root/ssh" "$host_key" ||
+  ug_die ug-agent-setup "cannot prepare the hybrid ssh host key in $root/ssh; install OpenSSH 10.6 or newer"
+if [[ $ssh_mode == hybrid ]]; then
+  sshd_pqc=host/agent/ssh/sshd-000-pqc-hybrid.conf
+  ug_hybrid_authorized_key_available ||
+    ug_die ug-agent-setup "host/facts ssh_mode=hybrid needs an ssh-mldsa44-ed25519 public key in $owner_home/.ssh/id_*.pub or host/agent-keys; add one, then run host/bin/ug-setup again"
+else
+  sshd_pqc=host/agent/ssh/sshd-000-pqc.conf
+fi
+render "$sshd_pqc"
 render "host/agent/ssh/sshd-000-no-password.conf"
 render "host/agent/ssh/sshd-020-agent-keys.conf"
 render "host/agent/ssh/ssh-000-pqc.conf"
-install -m 444 -o root -g wheel "$rendered_dir/sshd-000-pqc.conf" /etc/ssh/sshd_config.d/000-pqc.conf
+install -m 444 -o root -g wheel "$rendered_dir/${sshd_pqc##*/}" /etc/ssh/sshd_config.d/000-pqc.conf
 install -m 444 -o root -g wheel "$rendered_dir/sshd-000-no-password.conf" /etc/ssh/sshd_config.d/000-no-password.conf
 install -m 444 -o root -g wheel "$rendered_dir/sshd-020-agent-keys.conf" "$keys_conf"
 install -m 444 -o root -g wheel "$rendered_dir/ssh-000-pqc.conf" /etc/ssh/ssh_config.d/000-pqc.conf
-ssh-keygen -q -t ed25519 -N '' -f "$keys_dir/host_key"
-ug_sshd_allows_agent /etc/ssh/sshd_config "$keys_dir/host_key" "$code/authorized_keys/$agent_user" "$code/zsh" ||
+ug_sshd_allows_agent /etc/ssh/sshd_config "$host_key" "$code/authorized_keys/$agent_user" "$code/zsh" "$ssh_mode" ||
   ug_die ug-agent-setup "system sshd does not accept $agent_user with the configured keys, PQ key exchange and no password auth; fix $keys_conf"
 ug_say ok "system sshd" "accepts $agent_user with the keys in $code/authorized_keys/$agent_user"
 ug_say ok "ssh key exchange" "sshd accepts only ML-KEM or sntrup761 hybrid key exchange and no password"
+if [[ $ssh_mode == hybrid ]]; then
+  ug_say ok "ssh hybrid only" "sshd accepts only ssh-mldsa44-ed25519 host and user keys"
+else
+  ug_say ok "ssh host key" "serves the ML-DSA-44/Ed25519 hybrid key beside the system host keys"
+fi
 if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
   ug_access_ssh_add "$agent_user" ||
     ug_die ug-agent-setup "cannot add $agent_user to the Remote Login allow-list com.apple.access_ssh"
@@ -486,7 +534,7 @@ fi
 
 ug_step "agent access"
 if [[ $owner_key_count -eq 0 ]]; then
-  ug_say warn "agent keys" "you have no ssh key in $owner_home/.ssh/id_*.pub, so only the bundled herdr-mobile key can log in as $agent_user; run: ssh-keygen -t ed25519, then host/bin/ug-setup"
+  ug_say warn "agent keys" "you have no ssh key in $owner_home/.ssh/id_*.pub, so only the bundled herdr-mobile key can log in as $agent_user; run: ssh-keygen -t ssh-mldsa44-ed25519, then host/bin/ug-setup"
 else
   ug_say ok "agent keys" "$owner_key_count of your keys and host/agent-keys in $code/authorized_keys/$agent_user"
 fi

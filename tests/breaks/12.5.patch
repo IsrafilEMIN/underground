@@ -1,5 +1,12 @@
+diff --git a/host/agent/ssh/sshd-000-pqc.conf b/host/agent/ssh/sshd-000-pqc.conf
 --- a/host/agent/ssh/sshd-000-pqc.conf
 +++ b/host/agent/ssh/sshd-000-pqc.conf
-@@ -1 +1 @@
+@@ -1,7 +1,7 @@
 -KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
 +KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+ HostKeyAlgorithms ^ssh-mldsa44-ed25519
+ PubkeyAcceptedAlgorithms ^ssh-mldsa44-ed25519
+ HostKey @ROOT@/ssh/host_key_mldsa44_ed25519
+ HostKey /etc/ssh/ssh_host_ed25519_key
+ HostKey /etc/ssh/ssh_host_ecdsa_key
+ HostKey /etc/ssh/ssh_host_rsa_key

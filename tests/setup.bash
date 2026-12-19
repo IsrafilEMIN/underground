@@ -147,15 +147,34 @@ block return in quick proto tcp from any to any port 9120' "$(cat "$out")" \
 }
 
 t_12_5() {
-  local conf keys stubs log rc
+  local conf keys stubs log rc script
   ug_mktemp_dir
   conf=$UG_TMPDIR/sshd-pqc.conf
-  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf"
-  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" \
-    'sshd offers only PQ key exchange, including the alias OpenSSH 9.0-9.8 knows'
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf" ROOT=/Library/Underground
+  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+HostKeyAlgorithms ^ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ^ssh-mldsa44-ed25519
+HostKey /Library/Underground/ssh/host_key_mldsa44_ed25519
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_ecdsa_key
+HostKey /etc/ssh/ssh_host_rsa_key' "$(cat "$conf")" \
+    'sshd offers only PQ key exchange and prefers the hybrid host and user key algorithms beside the classical host keys for staged rollout'
+  conf=$UG_TMPDIR/sshd-pqc-hybrid.conf
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc-hybrid.conf" "$conf" ROOT=/Library/Underground
+  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+HostKey /Library/Underground/ssh/host_key_mldsa44_ed25519
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519' "$(cat "$conf")" \
+    'ssh_mode=hybrid restricts sshd to the hybrid host and user key algorithms'
   conf=$UG_TMPDIR/ssh-pqc.conf
   render "$UG_REPO_ROOT/host/agent/ssh/ssh-000-pqc.conf" "$conf"
   assert_contains 'sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" 'the ssh client tries the PQ alias first'
+  assert_contains 'HostKeyAlgorithms ^ssh-mldsa44-ed25519' "$(cat "$conf")" 'the ssh client tries the hybrid host key first'
+  assert_contains 'PubkeyAcceptedAlgorithms ^ssh-mldsa44-ed25519' "$(cat "$conf")" 'the ssh client tries the hybrid user key first'
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  assert_contains 'ug_ensure_host_key "$root/ssh" "$host_key"' "$(cat "$script")" 'setup prepares the persistent hybrid ssh host key'
+  assert_contains 'ssh-keygen -q -t ssh-mldsa44-ed25519' "$(cat "$script")" 'setup generates the hybrid ssh host key with OpenSSH 10.6'
+  assert_contains 'sshd_pqc=host/agent/ssh/sshd-000-pqc-hybrid.conf' "$(cat "$script")" 'setup selects the strict hybrid sshd template only in ssh_mode=hybrid'
   conf=$UG_TMPDIR/sshd-no-password.conf
   render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-no-password.conf" "$conf"
   assert_eq 'PasswordAuthentication no
@@ -938,4 +957,33 @@ t_12_32() {
   while IFS= read -r path; do
     [[ -f $UG_REPO_ROOT/$path ]] || fail "ug-agent-setup references missing source $path"
   done < <(grep -oE 'host/[A-Za-z0-9._$/-]+' "$script" | grep -vF '$' | sort -u)
+}
+
+t_12_34() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home src_dir
+  ug_mktemp_dir
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  body=$(sed -n '/^ug_hybrid_authorized_key_available()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_hybrid_authorized_key_available'
+  home=$UG_TMPDIR/owner
+  src_dir=$UG_TMPDIR/src
+  mkdir -p "$home/.ssh" "$src_dir/host"
+  : >"$src_dir/host/agent-keys"
+  pub=$home/.ssh/id_ed25519.pub
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test\n' >"$pub"
+  run_check() {
+    (
+      owner_home=$home
+      src=$src_dir
+      eval "$body"
+      ug_hybrid_authorized_key_available
+    )
+  }
+  if run_check; then fail 'an ed25519-only owner key must not satisfy ssh_mode=hybrid'; fi
+  pub=$home/.ssh/id_mldsa44_ed25519.pub
+  printf 'ssh-mldsa44-ed25519 AAAAhybrid test\n' >"$pub"
+  run_check || fail 'a hybrid owner public key must satisfy ssh_mode=hybrid'
+  rm -f "$home"/.ssh/id_mldsa44_ed25519.pub
+  printf 'ssh-mldsa44-ed25519 AAAAhybrid herdr-mobile\n' >"$src_dir/host/agent-keys"
+  run_check || fail 'a hybrid key in host/agent-keys must satisfy ssh_mode=hybrid'
 }
