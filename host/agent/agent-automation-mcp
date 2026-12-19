@@ -355,8 +355,8 @@ class HttpMCP:
                 if retry is not None or payload.get("id") is None:
                     return retry
             hint = ""
-            if exc.code == 401 and "sidetone" in self.url:
-                hint = "; authorize it once in omp with /mcp reauth hark"
+            if exc.code == 401:
+                hint = "; authorize the MCP server once in omp"
             raise MCPError("MCP HTTP %s from %s: %s%s" % (exc.code, self.url, body[:300], hint))
         except MCPError:
             raise

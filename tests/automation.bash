@@ -13,7 +13,7 @@ EOF
     [[ -n $bin && -x $bin ]] || return 1
     BUN_BE_BUN=1 "$bin" $f "$UG_TMPDIR/extension-probe.mjs" "$ext" >/dev/null 2>&1
   }
-  local bin
+  local bin f
   for bin in "$(command -v bun 2>/dev/null || true)" "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /Library/Underground/code/bin/omp; do
     [[ -n $bin && -x $bin ]] || continue
     if [[ ${bin##*/} == node ]]; then
@@ -29,7 +29,6 @@ EOF
   [[ -n $js ]] || fail 'no bun or node runtime can import node:sqlite and the automation extension'
   cat >"$UG_TMPDIR/harness.mjs" <<'EOF'
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,20 +37,19 @@ import { DatabaseSync } from "node:sqlite";
 const [ext, codeDir, base] = process.argv.slice(2);
 const dataDir = path.join(base, "data");
 const stateDir = path.join(base, "state");
-const pfDir = path.join(base, "pf");
+const templatesDir = path.join(base, "templates");
 fs.mkdirSync(path.join(stateDir, "stubs"), { recursive: true });
-fs.mkdirSync(path.join(pfDir, "charges"), { recursive: true });
+fs.mkdirSync(templatesDir, { recursive: true });
 process.env.UG_AUTOMATION_DIR = dataDir;
 process.env.UG_AUTOMATION_CODE_DIR = codeDir;
-process.env.UG_AUTOMATION_TEMPLATES_DIR = codeDir;
+process.env.UG_AUTOMATION_TEMPLATES_DIR = templatesDir;
 process.env.UG_AUTOMATION_ROLE = "coordinator";
 process.env.UG_AUTOMATION_TICK_MS = "50";
 process.env.AUTO_STATE = stateDir;
-process.env.AUTO_PF = pfDir;
-process.env.UG_AUTOMATION_MCP_BIN = path.join(stateDir, "stubs", "hark-mcp");
+process.env.UG_AUTOMATION_MCP_BIN = path.join(stateDir, "stubs", "mcp-helper");
 process.env.PATH = path.join(stateDir, "stubs") + ":" + process.env.PATH;
 
-const hark = [
+const mcp = [
   "#!/usr/bin/python3",
   "import json, os, sys",
   "tool = sys.argv[3]",
@@ -59,37 +57,27 @@ const hark = [
   "args = json.loads(raw) if raw.strip() else {}",
   "state = os.environ['AUTO_STATE']",
   "with open(os.path.join(state, 'mcp.log'), 'a') as f:",
-  "    f.write(json.dumps({'tool': tool, 'args': args}) + '\\n')",
-  "if tool == 'events_list':",
-  "    print(json.dumps({'ok': True, 'value': {'events': [",
-  "        {'id': 'evt_1', 'serviceId': 'svc_test', 'createdAt': '2026-12-18T01:00:00Z', 'body': '$12.34 | Popeyes | Test Card'},",
-  "        {'id': 'evt_2', 'serviceId': 'svc_other', 'createdAt': '2026-12-18T01:00:00Z', 'body': 'other'}",
+  "    f.write(json.dumps({'server': sys.argv[2], 'tool': tool, 'args': args}) + '\\n')",
+  "if tool == 'items_list':",
+  "    print(json.dumps({'ok': True, 'value': {'items': [",
+  "        {'id': 'evt_1', 'tag': 'wanted'},",
+  "        {'id': 'evt_2', 'tag': 'other'}",
   "    ]}}))",
-  "elif tool == 'asks_list':",
-  "    asks = []",
-  "    dyn = os.path.join(state, 'open-asks.json')",
-  "    if os.path.exists(dyn):",
-  "        asks = json.load(open(dyn))",
-  "    print(json.dumps({'ok': True, 'value': {'asks': asks}}))",
-  "elif tool == 'asks_get':",
-  "    if args.get('id') == 'int_old_1':",
-  "        ask = json.load(open(os.path.join(state, 'pending-ask.json')))",
-  "    else:",
-  "        ask = json.load(open(os.path.join(state, 'ask.json')))",
-  "        ask['status'] = open(os.path.join(state, 'ask-status')).read().strip() if os.path.exists(os.path.join(state, 'ask-status')) else ask.get('status', 'open')",
-  "    print(json.dumps({'ok': True, 'value': {'ask': ask}}))",
+  "elif tool == 'record_create':",
+  "    record = {'id': 'int_RECORD_1', 'items': args.get('items', [])}",
+  "    print(json.dumps({'ok': True, 'value': {'record': record}}))",
   "elif tool == 'asks_create':",
   "    ask = dict(args)",
-  "    ask['id'] = 'int_RECEIPT_1' if args.get('kind') == 'choice' else 'int_APPROVAL_1'",
+  "    ask['id'] = 'int_APPROVAL_1'",
   "    ask['status'] = 'open'",
-  "    if args.get('kind') == 'choice':",
-  "        with open(os.path.join(state, 'created-ask.json'), 'w') as f:",
-  "            json.dump(ask, f)",
-  "    else:",
-  "        with open(os.path.join(state, 'ask.json'), 'w') as f:",
-  "            json.dump(ask, f)",
-  "        if not os.path.exists(os.path.join(state, 'ask-status')):",
-  "            open(os.path.join(state, 'ask-status'), 'w').write('open')",
+  "    with open(os.path.join(state, 'ask.json'), 'w') as f:",
+  "        json.dump(ask, f)",
+  "    if not os.path.exists(os.path.join(state, 'ask-status')):",
+  "        open(os.path.join(state, 'ask-status'), 'w').write('open')",
+  "    print(json.dumps({'ok': True, 'value': {'ask': ask}}))",
+  "elif tool == 'asks_get':",
+  "    ask = json.load(open(os.path.join(state, 'ask.json')))",
+  "    ask['status'] = open(os.path.join(state, 'ask-status')).read().strip()",
   "    print(json.dumps({'ok': True, 'value': {'ask': ask}}))",
   "elif tool == 'notify':",
   "    print(json.dumps({'ok': True, 'value': {'ok': True}}))",
@@ -97,53 +85,20 @@ const hark = [
   "    print(json.dumps({'ok': False, 'error': 'unknown tool'}))",
   "    sys.exit(1)",
 ].join("\n") + "\n";
-fs.writeFileSync(path.join(stateDir, "stubs", "hark-mcp"), hark, { mode: 0o755 });
+fs.writeFileSync(path.join(stateDir, "stubs", "mcp-helper"), mcp, { mode: 0o755 });
 
-const fin = [
-  "#!/usr/bin/python3",
-  "import json, os, sys",
-  "state = os.environ['AUTO_STATE']",
-  "pf = os.environ['AUTO_PF']",
-  "args = sys.argv[1:]",
-  "stdin = sys.stdin.read()",
-  "with open(os.path.join(state, 'fin.log'), 'a') as f:",
-  "    f.write(json.dumps({'args': args, 'stdin': stdin}) + '\\n')",
-  "if args[:2] == ['applepay', 'sync']:",
-  "    items = json.loads(stdin)",
-  "    assert isinstance(items, list) and items and items[0]['serviceId'] == 'svc_test'",
-  "    with open(os.path.join(pf, 'charges', 'applepay.csv'), 'a') as f:",
-  "        f.write('evt_1,2026-12-18,Test Card,12.34,Popeyes\\n')",
-  "    print(json.dumps({'added': 1, 'stored': 2}))",
-  "elif args[:2] == ['applepay', 'pending']:",
-  "    print(json.dumps('int_old_1'))",
-  "elif args[:2] == ['applepay', 'answer']:",
-  "    d = json.loads(stdin)",
-  "    assert d['ask']['id'] == 'int_old_1'",
-  "    print(json.dumps({'unhandled': []}))",
-  "elif args[:2] == ['applepay', 'match']:",
-  "    print(json.dumps([{'charge': 'evt_1', 'receipt': None}]))",
-  "elif args[:2] == ['applepay', 'nag']:",
-  "    print(json.dumps({'ask': {'project': 'Personal Agent', 'kind': 'choice', 'title': 'Receipts: missing receipts', 'prompt': 'Which charges have no receipt?', 'options': ['Sent', 'Later']}, 'ids': ['evt_1']}))",
-  "elif args[:2] == ['applepay', 'sent']:",
-  "    d = json.loads(stdin)",
-  "    assert d['id'] == 'int_RECEIPT_1' and d['ids'] == ['evt_1']",
-  "    with open(os.path.join(pf, 'charges', 'nag.json'), 'w') as f:",
-  "        json.dump({'pending': d['id'], 'ids': d['ids']}, f)",
-  "    print(json.dumps({'sent': True}))",
-  "else:",
-  "    raise SystemExit('bad fin args %r' % (args,))",
-].join("\n") + "\n";
-const finPath = path.join(stateDir, "fin");
-fs.writeFileSync(finPath, fin, { mode: 0o755 });
-
-fs.writeFileSync(path.join(stateDir, "pending-ask.json"), JSON.stringify({ id: "int_old_1", status: "open", title: "Receipts: previous", projectName: "Personal Agent" }));
-fs.writeFileSync(path.join(pfDir, "charges", "applepay.csv"), "id,date,card,amount,merchant\n");
-fs.writeFileSync(path.join(pfDir, "charges", "nag.json"), JSON.stringify({ pending: null, ids: [] }));
-execFileSync("git", ["-C", pfDir, "init", "-q", "-b", "main"]);
-execFileSync("git", ["-C", pfDir, "config", "user.email", "test@example.com"]);
-execFileSync("git", ["-C", pfDir, "config", "user.name", "Test"]);
-execFileSync("git", ["-C", pfDir, "add", "-A"]);
-execFileSync("git", ["-C", pfDir, "commit", "-qm", "init"]);
+const demoTemplate = {
+  schema: 1,
+  id: "demo-template",
+  version: 1,
+  name: "Demo template",
+  description: "Generic fixture template",
+  defaults: { message: "hello" },
+  required_config: ["tag"],
+  trigger: { type: "cron", cron: "0 9 * * 5", tz: "America/Toronto" },
+  steps: [{ id: "echo", type: "shell", command: "printf '%s' '{{config.message}}-{{config.tag}}'" }],
+};
+fs.writeFileSync(path.join(templatesDir, "demo.json"), JSON.stringify(demoTemplate, null, 2));
 
 const tools = {};
 const handlers = {};
@@ -199,23 +154,21 @@ const waitRun = async (id, done, limit = 80) => {
 };
 
 const templates = await call("automation_templates");
-assert.deepEqual(templates.templates.map((t) => t.name).sort(), ["fieldglass-weekly", "receipts-daily", "receipts-weekly"]);
-
-const fieldglass = await call("automation_install_template", { name: "fieldglass-weekly" });
-assert.equal(fieldglass.workflow.id, "fieldglass-weekly");
-assert.equal(fieldglass.runtime.paused, true);
-assert.deepEqual(fieldglass.workflow.steps.map((s) => s.id), ["fill", "notify_draft_count", "require_filled", "draft_digest", "ask_payload", "approval", "submit", "check_submit", "notify"]);
-assert.equal(fieldglass.workflow.steps.find((s) => s.id === "approval").binding, "{{steps.draft_digest.digest}}");
-assert.ok(fieldglass.workflow.steps.find((s) => s.id === "ask_payload").value.prompt.includes("{{steps.fill.total}}"));
-const daily = await call("automation_install_template", { name: "receipts-daily", config: JSON.stringify({ receipts_service_id: "svc_test" }) });
-assert.equal(daily.workflow.steps[1].env.RECEIPTS_SERVICE_ID, "svc_test");
+assert.deepEqual(templates.templates.map((t) => t.name), ["demo"]);
 let missingConfig = "";
 try {
-  await call("automation_install_template", { name: "receipts-weekly", config: "{}" });
+  await call("automation_install_template", { name: "demo", config: "{}" });
 } catch (error) {
   missingConfig = String(error.message);
 }
-assert.match(missingConfig, /requires config\.receipts_service_id/);
+assert.match(missingConfig, /requires config\.tag/);
+const installed = await call("automation_install_template", { name: "demo", config: JSON.stringify({ tag: "v1" }) });
+assert.equal(installed.workflow.id, "demo-template");
+assert.equal(installed.workflow.steps[0].command, "printf '%s' 'hello-v1'");
+assert.equal(installed.runtime.paused, true);
+await call("automation_delete", { id: "demo-template" });
+const reinstalled = await call("automation_install_template", { name: "demo", config: JSON.stringify({ tag: "v2" }) });
+assert.equal(reinstalled.workflow.steps[0].command, "printf '%s' 'hello-v2'");
 
 const approvalWorkflow = {
   schema: 1,
@@ -224,10 +177,20 @@ const approvalWorkflow = {
   name: "Approval smoke",
   trigger: { type: "at", at: "2099-01-01T00:00:00Z", tz: "UTC" },
   steps: [
-    { id: "snapshot", type: "shell", command: "printf '{\"id\":\"TS1\",\"week\":\"W1\",\"total\":\"7.50\",\"days\":[{\"date\":\"2026-12-14\",\"weekday\":\"Mon\",\"hours\":\"7.50\"}]}'" },
-    { id: "digest", type: "digest", from: "snapshot", fields: ["id", "week", "total", "days"] },
-    { id: "ask", type: "template", value: { project: "Personal Agent", kind: "yes_no", title: "Smoke approval", prompt: "Approve smoke?" } },
-    { id: "approval", type: "approval", request: "{{steps.ask}}", binding: "{{steps.digest.digest}}", poll_ms: 1000, expires_ms: 60000 },
+    { id: "snapshot", type: "shell", command: "printf '{\"id\":\"TS1\",\"total\":\"7.50\"}'" },
+    { id: "digest", type: "digest", from: "snapshot", fields: ["id", "total"] },
+    { id: "ask", type: "template", value: { project: "Test", kind: "yes_no", title: "Smoke approval", prompt: "Approve smoke?" } },
+    {
+      id: "approval",
+      type: "approval",
+      request: "{{steps.ask}}",
+      binding: "{{steps.digest.digest}}",
+      server: "fixture",
+      create_tool: "asks_create",
+      get_tool: "asks_get",
+      poll_ms: 1000,
+      expires_ms: 60000,
+    },
     { id: "submit", type: "shell", when: [{ path: "steps.approval.status", op: "eq", value: "approved" }], command: "printf 'submitted\\n' > \"$AUTO_STATE/submitted\"" },
   ],
 };
@@ -244,45 +207,43 @@ approvalHistory = await waitRun("approval-smoke", (run) => !["queued", "running"
 assert.equal(approvalHistory[0].status, "succeeded");
 assert.equal(fs.readFileSync(path.join(stateDir, "submitted"), "utf8").trim(), "submitted");
 
-const weekly = await call("automation_install_template", {
-  name: "receipts-weekly",
-  config: JSON.stringify({ receipts_service_id: "svc_test", personal_finance_dir: pfDir }),
-  start: true,
-});
-assert.equal(weekly.workflow.id, "receipts-weekly");
-const weeklyPath = path.join(dataDir, "workflows", "receipts-weekly.json");
-const weeklyDef = JSON.parse(fs.readFileSync(weeklyPath, "utf8"));
-for (const step of weeklyDef.steps) {
-  if (step.type === "shell" && step.command && step.command.includes(".local/bin/uv run")) {
-    step.command = step.command.replace(/\$HOME\/\.local\/bin\/uv run --directory [^ ]+ fin/g, finPath);
-  }
-}
-await call("automation_update", { id: "receipts-weekly", workflow: JSON.stringify(weeklyDef) });
-await call("automation_run", { id: "receipts-weekly" });
-let weeklyHistory = await waitRun("receipts-weekly", (run) => !["queued", "running", "waiting"].includes(run.status));
-assert.equal(weeklyHistory[0].status, "succeeded", JSON.stringify(weeklyHistory[0]));
-assert.deepEqual(weeklyHistory[0].steps.map((s) => s.status), Array(weeklyHistory[0].steps.length).fill("ok"));
+const recordPath = path.join(stateDir, "record.json");
+const genericFlow = {
+  schema: 1,
+  id: "generic-flow",
+  version: 1,
+  name: "Generic flow",
+  trigger: { type: "at", at: "2099-01-01T00:00:00Z", tz: "UTC" },
+  steps: [
+    { id: "events", type: "mcp", server: "fixture", tool: "items_list", args: { limit: 100 } },
+    {
+      id: "selected",
+      type: "shell",
+      command: "/usr/bin/jq -c --arg tag \"$TAG\" '[.items[] | select(.tag == $tag)]'",
+      env: { TAG: "wanted" },
+      stdin: "{{steps.events}}",
+    },
+    { id: "create", type: "mcp", server: "fixture", tool: "record_create", args: { items: "{{steps.selected}}" } },
+    { id: "record_id", type: "extract", from: "create", regex: "int_[A-Za-z0-9_-]+" },
+    {
+      id: "save",
+      type: "shell",
+      command: "tee \"$OUT\" >/dev/null",
+      env: { OUT: recordPath },
+      stdin: { id: "{{steps.record_id}}", items: "{{steps.selected}}" },
+    },
+    { id: "check", type: "assert", condition: { path: "steps.record_id", op: "startsWith", value: "int_" } },
+  ],
+};
+await call("automation_create", { workflow: JSON.stringify(genericFlow) });
+await call("automation_run", { id: "generic-flow" });
+const genericHistory = await waitRun("generic-flow", (run) => !["queued", "running", "waiting"].includes(run.status));
+assert.equal(genericHistory[0].status, "succeeded", JSON.stringify(genericHistory[0]));
+assert.deepEqual(genericHistory[0].steps.map((s) => s.status), ["ok", "ok", "ok", "ok", "ok", "ok"]);
+const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+assert.deepEqual(record, { id: "int_RECORD_1", items: [{ id: "evt_1", tag: "wanted" }] });
 const logLines = fs.readFileSync(path.join(stateDir, "mcp.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-const created = logLines.find((entry) => entry.tool === "asks_create" && entry.args.kind === "choice");
-assert.ok(created);
-assert.equal(created.args.project, "Personal Agent");
-assert.equal(created.args.title, "Receipts: missing receipts");
-assert.equal(JSON.stringify(created.args).includes("receipts/"), false);
-const finLog = fs.readFileSync(path.join(stateDir, "fin.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-const sent = finLog.find((entry) => entry.args.join(" ") === "applepay sent");
-assert.ok(sent);
-assert.deepEqual(JSON.parse(sent.stdin), { id: "int_RECEIPT_1", ids: ["evt_1"] });
-assert.ok(finLog.some((entry) => entry.args.join(" ") === "applepay answer"));
-assert.match(execFileSync("git", ["-C", pfDir, "log", "-1", "--format=%s"], { encoding: "utf8" }).trim(), /^applepay: /);
-assert.equal(execFileSync("git", ["-C", pfDir, "status", "--short"], { encoding: "utf8" }).trim(), "");
-
-fs.writeFileSync(path.join(stateDir, "open-asks.json"), JSON.stringify([{ id: "int_open", projectName: "Personal Agent", title: "Receipts: existing" }]));
-await call("automation_run", { id: "receipts-weekly" });
-weeklyHistory = await waitRun("receipts-weekly", (run) => run.status === "failed", 80);
-assert.equal(weeklyHistory[0].status, "failed");
-assert.match(weeklyHistory[0].error, /open receipt ask already exists/);
-const after = fs.readFileSync(path.join(stateDir, "mcp.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-assert.equal(after.filter((entry) => entry.tool === "asks_create" && entry.args.kind === "choice").length, 1);
+assert.deepEqual(logLines.map((line) => line.tool).filter((name) => name === "record_create"), ["record_create"]);
 
 for (const fn of handlers.session_shutdown || []) await fn();
 console.log("AUTOMATION-SMOKE-OK");
@@ -290,7 +251,7 @@ process.exit(0);
 EOF
   out=$(
     BUN_BE_BUN=1 "$js" $flag "$UG_TMPDIR/harness.mjs" \
-      "$root/host/agent/automation-extension.ts" "$root/host/agent" "$UG_TMPDIR" 2>&1
+      "$ext" "$root/host/agent" "$UG_TMPDIR" 2>&1
   ) || rc=$?
   ((rc == 0)) || fail "automation smoke failed (rc $rc): $out"
   assert_contains 'AUTOMATION-SMOKE-OK' "$out" 'the automation extension did not complete the smoke run'

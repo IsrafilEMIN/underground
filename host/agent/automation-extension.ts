@@ -46,7 +46,9 @@ function paths() {
     codeDir,
     workflowsDir: path.join(dataDir, "workflows"),
     sessionsDir: path.join(dataDir, "sessions"),
-    templatesDir: path.resolve(process.env.UG_AUTOMATION_TEMPLATES_DIR || codeDir),
+    templatesDir: path.resolve(
+      process.env.UG_AUTOMATION_TEMPLATES_DIR || path.join(home, ".config", "underground", "automations", "templates"),
+    ),
     dbPath: path.join(dataDir, "state.sqlite3"),
   };
 }
@@ -397,6 +399,9 @@ function validateWorkflow(input) {
     if (step.type === "approval") {
       if (step.request === undefined) throw new AutomationError(`step ${stepId} approval needs request`);
       if (typeof step.binding !== "string" || !step.binding.trim()) throw new AutomationError(`step ${stepId} approval needs binding`);
+      for (const field of ["server", "create_tool", "get_tool"]) {
+        if (typeof step[field] !== "string" || !step[field].trim()) throw new AutomationError(`step ${stepId} approval needs ${field}`);
+      }
       if (step.expires_ms !== undefined && (!Number.isFinite(step.expires_ms) || step.expires_ms <= 0)) throw new AutomationError(`step ${stepId} expires_ms must be positive`);
       if (step.poll_ms !== undefined && (!Number.isFinite(step.poll_ms) || step.poll_ms < 1000)) throw new AutomationError(`step ${stepId} poll_ms must be at least 1000`);
     }
@@ -1141,7 +1146,7 @@ async function executeRun(runId, epoch) {
           db.prepare("UPDATE runs SET updated_at=? WHERE id=? AND host_epoch=?").run(now, runId, epoch);
           let created;
           try {
-            created = await callMcpTool("hark", "asks_create", request, stepTimeoutMs(workflow, step, 60000));
+            created = await callMcpTool(step.server, step.create_tool, request, stepTimeoutMs(workflow, step, 60000));
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             db.prepare("UPDATE approvals SET status='failed', last_error=?, completed_at=? WHERE run_id=? AND step_id=?").run(message, nowMs(), runId, step.id);
@@ -1149,7 +1154,7 @@ async function executeRun(runId, epoch) {
           }
           const askId = extractAskId(created);
           if (!askId) {
-            const message = "Hark asks_create did not return an ask id";
+            const message = `${step.server} ${step.create_tool} did not return an ask id`;
             db.prepare("UPDATE approvals SET status='failed', last_error=?, completed_at=? WHERE run_id=? AND step_id=?").run(message, nowMs(), runId, step.id);
             throw new AutomationError(message);
           }
@@ -1559,9 +1564,17 @@ async function pollApproval(approval) {
   try {
     let ask;
     try {
-      const raw = await callMcpTool("hark", "asks_get", { id: approval.ask_id }, 60000);
+      const config = withDb((db) => {
+        const run = db.prepare("SELECT * FROM runs WHERE id=?").get(approval.run_id);
+        if (!run) throw new AutomationError("approval run is missing");
+        const workflow = workflowForRun(db, run);
+        const step = workflow.steps.find((item) => item.id === approval.step_id);
+        if (!step) throw new AutomationError("approval step is missing");
+        return { server: step.server, getTool: step.get_tool };
+      });
+      const raw = await callMcpTool(config.server, config.getTool, { id: approval.ask_id }, 60000);
       ask = extractAskObject(raw);
-      if (!ask) throw new AutomationError("Hark asks_get did not return an ask object");
+      if (!ask) throw new AutomationError(`${config.server} ${config.getTool} did not return an ask object`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       withDb((db) => {
@@ -1610,7 +1623,7 @@ async function pollApproval(approval) {
           const changed = db.prepare("UPDATE approvals SET status='expired', completed_at=? WHERE id=? AND status='waiting'").run(now, approval.id);
           if (Number(changed.changes) === 1) {
             db.prepare("UPDATE runs SET status='expired', error=?, updated_at=?, finished_at=? WHERE id=? AND status='waiting'").run(
-              "Hark ask expired",
+              "approval ask expired",
               now,
               now,
               approval.run_id,
@@ -1621,7 +1634,7 @@ async function pollApproval(approval) {
       return;
     }
     withDb((db) => {
-      db.prepare("UPDATE approvals SET last_error=? WHERE id=? AND status='waiting'").run(`Hark ask status ${status || "unknown"}`, approval.id);
+      db.prepare("UPDATE approvals SET last_error=? WHERE id=? AND status='waiting'").run(`approval status ${status || "unknown"}`, approval.id);
     });
   } finally {
     approvalPolling.delete(approval.id);
@@ -1897,10 +1910,10 @@ function listTemplates() {
   if (!fs.existsSync(p.templatesDir)) return [];
   return fs
     .readdirSync(p.templatesDir)
-    .filter((file) => file.startsWith("automation-template-") && file.endsWith(".json"))
+    .filter((file) => !file.startsWith(".") && file.endsWith(".json"))
     .sort()
     .map((file) => {
-      const name = file.slice("automation-template-".length, -5);
+      const name = file.slice(0, -5);
       try {
         const raw = JSON.parse(fs.readFileSync(path.join(p.templatesDir, file), "utf8"));
         return templateMetadata(name, raw);
@@ -1913,7 +1926,7 @@ function listTemplates() {
 function installTemplate(name, config, start) {
   if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) throw new AutomationError("invalid template name");
   const p = paths();
-  const file = path.join(p.templatesDir, `automation-template-${name}.json`);
+  const file = path.join(p.templatesDir, `${name}.json`);
   if (!fileExists(file)) throw new AutomationError(`no automation template named ${JSON.stringify(name)}`);
   const raw = JSON.parse(fs.readFileSync(file, "utf8"));
   const workflow = resolveTemplateConfig(raw, config || {});
@@ -2198,7 +2211,7 @@ function registerTools(api) {
   define(
     "automation_templates",
     "Automation Templates",
-    "List installed workflow templates (fieldglass week, receipts daily/weekly) and their config requirements.",
+    "List workflow templates available in the agent-config-placed template directory and their config requirements.",
     z.object({}),
     () => handleTool("automation_templates", {}),
   );
