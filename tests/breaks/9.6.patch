@@ -1,11 +1,11 @@
 --- a/host/agent/agent-start
 +++ b/host/agent/agent-start
-@@ -356,7 +356,7 @@
-   # A decided proposal means the owner reviewed the report, so only a pending one keeps the notice.
-   if grep -q '^Status: pending' "$report" ||
-     { (($(date +%s) - newest < 86400)) && ! grep -q '^Status:' "$report"; }; then
--    add_notice "dream: $summary read the report or open the dated OpenCode dream session."
-+    add_notice "dream: $summary"
-   fi
- }
- 
+@@ -655,7 +655,7 @@
+     sidecar=${report%.md}.omp-session
+     sid=$(head -n 1 "$sidecar" 2>/dev/null) || sid=
+     if [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+-      add_notice "dream: $summary review it with omp -r $sid"
++      add_notice "dream: $summary"
+     else
+       add_notice "dream: $summary read the report or open the dated OpenCode dream session."
+     fi

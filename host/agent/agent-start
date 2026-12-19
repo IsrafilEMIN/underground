@@ -630,7 +630,7 @@ backup_report() {
 }
 
 dream_report() {
-  local log=$root/logs/agent-dream.log line failed= report= newest=0 t f note summary
+  local log=$root/logs/agent-dream.log line failed= report= newest=0 t f note summary sidecar= sid=
   line=$(tail -n 1 "$log" 2>/dev/null) || line=
   [[ ! $line =~ ^[^\ ]+\ failed:\ (.*)$ ]] || failed=${BASH_REMATCH[1]}
   for f in "$omp_agent"/dreams/*.md; do
@@ -652,7 +652,13 @@ dream_report() {
   # A decided proposal means the owner reviewed the report, so only a pending one keeps the notice.
   if grep -q '^Status: pending' "$report" ||
     { (($(date +%s) - newest < 86400)) && ! grep -q '^Status:' "$report"; }; then
-    add_notice "dream: $summary read the report or open the dated OpenCode dream session."
+    sidecar=${report%.md}.omp-session
+    sid=$(head -n 1 "$sidecar" 2>/dev/null) || sid=
+    if [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+      add_notice "dream: $summary review it with omp -r $sid"
+    else
+      add_notice "dream: $summary read the report or open the dated OpenCode dream session."
+    fi
   fi
 }
 
