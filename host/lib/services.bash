@@ -94,6 +94,9 @@ ug_sshd_allows_agent() {
   grep -qix "authorizedkeysfile $keys" <<<"$out" || return 1
   grep -qix "setenv zdotdir=$zsh" <<<"$out" || return 1
   grep -qix "kexalgorithms $ug_sshd_kex" <<<"$out" || return 1
+  grep -qix "hostkey $hostkey" <<<"$out" || return 1
+  grep -qi '^hostkeyalgorithms .*ssh-mldsa44-ed25519' <<<"$out" || return 1
+  grep -qi '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519' <<<"$out" || return 1
   grep -qix 'passwordauthentication no' <<<"$out" || return 1
   grep -qix 'kbdinteractiveauthentication no' <<<"$out" || return 1
   allow=$(sed -n 's/^[Aa]llow[Uu]sers //p' <<<"$out")

@@ -147,15 +147,24 @@ block return in quick proto tcp from any to any port 9120' "$(cat "$out")" \
 }
 
 t_12_5() {
-  local conf keys stubs log rc
+  local conf keys stubs log rc script
   ug_mktemp_dir
   conf=$UG_TMPDIR/sshd-pqc.conf
-  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf"
-  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" \
-    'sshd offers only PQ key exchange, including the alias OpenSSH 9.0-9.8 knows'
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf" ROOT=/Library/Underground
+  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+HostKey /Library/Underground/ssh/host_key_mldsa44_ed25519
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_ecdsa_key
+HostKey /etc/ssh/ssh_host_rsa_key' "$(cat "$conf")" \
+    'sshd offers only PQ key exchange and serves the hybrid host key beside the classical host keys for staged rollout'
   conf=$UG_TMPDIR/ssh-pqc.conf
   render "$UG_REPO_ROOT/host/agent/ssh/ssh-000-pqc.conf" "$conf"
   assert_contains 'sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" 'the ssh client tries the PQ alias first'
+  assert_contains 'HostKeyAlgorithms ^ssh-mldsa44-ed25519' "$(cat "$conf")" 'the ssh client tries the hybrid host key first'
+  assert_contains 'PubkeyAcceptedAlgorithms ^ssh-mldsa44-ed25519' "$(cat "$conf")" 'the ssh client tries the hybrid user key first'
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  assert_contains 'ug_ensure_host_key "$root/ssh" "$host_key"' "$(cat "$script")" 'setup prepares the persistent hybrid ssh host key'
+  assert_contains 'ssh-keygen -q -t ssh-mldsa44-ed25519' "$(cat "$script")" 'setup generates the hybrid ssh host key with OpenSSH 10.6'
   conf=$UG_TMPDIR/sshd-no-password.conf
   render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-no-password.conf" "$conf"
   assert_eq 'PasswordAuthentication no
