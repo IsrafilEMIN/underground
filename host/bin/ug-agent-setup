@@ -26,21 +26,6 @@ ug_as() {
   fi
 }
 
-ug_runner_under_tern() {
-  local pid=${1:-$$} command parent
-  while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); do
-    command=$(ps -o command= -p "$pid" 2>/dev/null) || return 1
-    [[ -n $command ]] || return 1
-    case $command in
-      *"/Tern.app/Contents/MacOS/tern"*|*"tern remote serve"*|*"tern daemon"*) return 0 ;;
-    esac
-    parent=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]') || return 1
-    [[ $parent =~ ^[0-9]+$ && $parent != "$pid" ]] || return 1
-    pid=$parent
-  done
-  return 1
-}
-
 ug_ensure_host_key() {
   local dir=$1 key=$2 public=$2.pub type rest
   [[ ! -L $dir ]] || { printf 'ug_ensure_host_key: %s is a symlink\n' "$dir" >&2; return 1; }
@@ -212,8 +197,6 @@ dream=$(ug_fact dream 2>/dev/null || true)
 dream=${dream:-launchd}
 [[ $dream == launchd || $dream == opencode ]] ||
   ug_die ug-agent-setup "host/facts needs dream=launchd or dream=opencode, not dream=$dream"
-ug_runner_under_tern &&
-  ug_die ug-agent-setup "run host/bin/ug-setup from a non-Tern terminal: this setup retires the Tern remote service and would end this session"
 omp_pin=$(ug_pin_checked "$src/VERSIONS" omp '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 omp_sha=$(ug_pin_checked "$src/VERSIONS" omp_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
@@ -636,37 +619,6 @@ retire_dream_daemon() {
   [[ -z $removed ]] || printf 'retired; the opencode automation is verified\n'
 }
 
-retire_tern() {
-  local home=$1 user=$2 uid label plist pid command path removed=""
-  local -a paths
-  uid=$(id -u "$user") || return 1
-  for plist in "$home"/Library/LaunchAgents/so.stencil.tern.*.plist; do
-    [[ -e $plist || -L $plist ]] || continue
-    label=${plist##*/}
-    label=${label%.plist}
-    launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
-    ug_as "$user" /bin/rm -f "$plist" || return 1
-    removed=1
-  done
-  while IFS= read -r pid command; do
-    [[ $pid =~ ^[0-9]+$ ]] || continue
-    kill -TERM "$pid" 2>/dev/null || true
-    removed=1
-  done < <(ps -axo pid=,user=,command= 2>/dev/null | awk -v user="$user" '
-    $2 == user {
-      line=$0
-      sub(/^[[:space:]]*[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", line)
-      if (line ~ /\/Applications\/Tern\.app\/Contents\/MacOS\/tern( |$)/ || line ~ /(^|\/)tern remote serve( |$)/ || line ~ /(^|\/)tern daemon( |$)/) print $1 "\t" line
-    }')
-  paths=("$home/Library/Application Support/Tern" "$home/Library/Logs/Tern" "$home/Library/Logs/tern-remote.log")
-  for path in "${paths[@]}"; do
-    [[ -e $path || -L $path ]] || continue
-    ug_as "$user" /bin/rm -rf "$path" || return 1
-    removed=1
-  done
-  [[ -z $removed ]] || printf 'retired; removed the Tern remote service, processes and state\n'
-}
-
 walls=$(ug_user_walls "$owner_home") || ug_die ug-agent-setup "a wall between users is open: ${walls//$'\n'/; }; no service loaded"
 ug_say ok "walls" "$agent_user cannot read your home"
 
@@ -796,14 +748,5 @@ omp_ver=$( (cd / && ug_as "$agent_user" "$code/bin/omp" --version) 2>/dev/null )
 [[ $omp_ver == "omp/$omp_pin" ]] ||
   ug_die ug-agent-setup "$code/bin/omp answered [${omp_ver:-nothing}], not omp/$omp_pin; the agent cannot start omp"
 ug_say ok "omp" "omp/$omp_pin answers --version"
-
-ug_step "tern retired"
-tern_out=$(retire_tern "$agent_home" "$agent_user") ||
-  ug_die ug-agent-setup "cannot retire the Tern remote service for $agent_user"
-if [[ -n $tern_out ]]; then
-  ug_say changed "tern" "$tern_out"
-else
-  ug_say ok "tern" "no Tern remote service, process or state for $agent_user"
-fi
 
 ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed; the new tools are installed, but setup stops before reporting success. Fix the error above, then run host/bin/ug-setup again"
