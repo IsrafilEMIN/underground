@@ -190,9 +190,6 @@ opencode_release=$(ug_pin_checked "$src/VERSIONS" opencode_release '^https://git
 claude_pin=$(ug_pin_checked "$src/VERSIONS" claude '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 claude_sha=$(ug_pin_checked "$src/VERSIONS" claude_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 claude_release=$(ug_pin_checked "$src/VERSIONS" claude_release '^https://downloads\.claude\.ai/claude-code-releases$' ug-agent-setup)
-browse_pin=$(ug_pin_checked "$src/VERSIONS" browse '^[0-9A-Za-z.+-]+$' ug-agent-setup)
-browse_sha=$(ug_pin_checked "$src/VERSIONS" browse_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
-browse_release=$(ug_pin_checked "$src/VERSIONS" browse_release '^https://anoma\.ly/release/browse$' ug-agent-setup)
 
 cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
@@ -305,22 +302,6 @@ fi
 ug_lock_bin "$claude_bin"
 ug_pinned claude "$claude_pin" "$root/claude" "$claude_dir" "$claude_dl"
 
-browse_dir=$root/browse/$browse_pin
-browse_bin=$browse_dir/browse
-browse_tgz=$root/browse/browse-$browse_pin.tgz
-install -d -m 755 -o root -g wheel "$root/browse" "$browse_dir"
-ug_fetch_pinned "$browse_release/files/$browse_sha/opencode-browse-darwin-arm64-$browse_pin.tgz" "$browse_sha" "$browse_tgz" ug-agent-setup || exit 1
-if [[ ! -x $browse_bin || $("$browse_bin" --version 2>/dev/null) != "$browse_pin" ]]; then
-  browse_tmp=$(mktemp "$browse_dir/.browse.XXXXXX")
-  cleanup+=("$browse_tmp")
-  tar -xzf "$browse_tgz" -O package/bin/browse >"$browse_tmp" || ug_die ug-agent-setup "cannot extract package/bin/browse from $browse_tgz; nothing changed"
-  chown root:wheel "$browse_tmp"
-  chmod 555 "$browse_tmp"
-  mv -f "$browse_tmp" "$browse_bin"
-fi
-ug_lock_bin "$browse_bin"
-ug_pinned browse "$browse_pin" "$root/browse" "$browse_dir" "$browse_tgz"
-
 rendered_dir=$(mktemp -d)
 cleanup+=("$rendered_dir")
 
@@ -421,7 +402,6 @@ install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/sessio
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$opencode_bin" "$code.new/bin/opencode"
 ln -s "$claude_bin" "$code.new/bin/claude"
-ln -s "$browse_bin" "$code.new/bin/browse"
 install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
 ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
@@ -625,20 +605,6 @@ claude_ver=$( (cd / && ug_as "$agent_user" "$code/bin/claude" --version) 2>/dev/
 [[ $claude_ver == "$claude_pin (Claude Code)" ]] ||
   ug_die ug-agent-setup "$code/bin/claude answered [${claude_ver:-nothing}], not $claude_pin (Claude Code); the agent cannot start claude"
 ug_say ok "claude" "$claude_pin (Claude Code) answers --version"
-
-browse_ver=$( (cd / && ug_as "$agent_user" "$code/bin/browse" --version) 2>/dev/null ) || browse_ver=""
-[[ $browse_ver == "$browse_pin" ]] ||
-  ug_die ug-agent-setup "$code/bin/browse answered [${browse_ver:-nothing}], not $browse_pin; the agent cannot start browse"
-ug_say ok "browse" "$browse_pin answers --version"
-
-browse_status=$( (cd / && ug_as "$agent_user" "$code/bin/browse" status --json) 2>/dev/null ) || browse_status=""
-if [[ -z $browse_status ]]; then
-  ug_say warn "browse" "$code/bin/browse status did not answer; run it in a herdr-core terminal"
-elif /usr/bin/jq -e '.extension.connected == true' >/dev/null 2>&1 <<<"$browse_status"; then
-  ug_say ok "browse" "the extension is connected"
-else
-  ug_say warn "browse" "the extension is not connected; in a herdr-core terminal run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
-fi
 
 ensure_opencode_service_env() {
   local value

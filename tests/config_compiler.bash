@@ -141,10 +141,10 @@ mcp:
     hark:
       type: remote
       url: https://sidetone.page/mcp
-    browse:
+    sample:
       type: local
       command:
-        - "@UG_ROOT@/code/bin/browse"
+        - "@UG_ROOT@/code/bin/sample-mcp"
         - mcp
 YAML
   cat >"$cc23_root/harnesses/omp/config.yml" <<'YAML'
@@ -282,7 +282,7 @@ YAML
   },
   "mcp": {
     "servers": {
-      "browse": {"type": "local", "command": ["@UG_ROOT@/code/bin/browse", "mcp"]}
+      "sample": {"type": "local", "command": ["@UG_ROOT@/code/bin/sample-mcp", "mcp"]}
     }
   },
   "instructions": ["~/.agents/AGENTS.md", "~/.agents/RULES.md"],
@@ -372,7 +372,7 @@ t_23_7() {
     "$(cat "$cc23_compiled/.claude/CLAUDE.md")" 'the compiler preserves Claude rule imports'
 
   json=$(cat "$cc23_compiled/.config/opencode/opencode.jsonc")
-  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$json")" \
+  assert_eq "$cc23_ug/code/bin/sample-mcp" "$(jq -r '.mcp.servers.sample.command[0]' <<<"$json")" \
     'the compiler resolves @UG_ROOT@ paths in shared MCP'
   assert_eq '["~/.agents/AGENTS.md","~/.agents/RULES.md","~/.agents/WATCHDOG.md"]' \
     "$(jq -c '.instructions' <<<"$json")" 'the opencode config preserves shared instructions'
@@ -414,8 +414,8 @@ t_23_7() {
     'the opencode model omits input capabilities'
 
   json=$(cat "$cc23_compiled/.omp/agent/mcp.json")
-  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcpServers.browse.command' <<<"$json")" \
-    'the omp MCP file resolves the shared browse command'
+  assert_eq "$cc23_ug/code/bin/sample-mcp" "$(jq -r '.mcpServers.sample.command' <<<"$json")" \
+    'the omp MCP file resolves the shared sample command'
   json=$(cc23_yaml_json "$cc23_compiled/.omp/agent/config.yml")
   assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.modelRoles.default' <<<"$json")" \
     'the omp config applies the omp.main exception model and effort'
@@ -651,7 +651,7 @@ t_23_7() {
     "$(jq -c '.agents.main.permissions' <<<"$json")" 'native opencode preserves permissions'
   assert_eq '["~/.agents/AGENTS.md","~/.agents/RULES.md"]' "$(jq -c '.instructions' <<<"$json")" \
     'native opencode preserves instructions without shared overrides'
-  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$json")" \
+  assert_eq "$cc23_ug/code/bin/sample-mcp" "$(jq -r '.mcp.servers.sample.command[0]' <<<"$json")" \
     'native opencode resolves @UG_ROOT@ paths'
   assert_eq 'claude-agent/opus#medium' "$(cat "$cc23_compiled/.config/opencode/dream-model")" \
     'native opencode delivers the optional dream selector'

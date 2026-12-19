@@ -133,7 +133,7 @@ YAML
     "main": {"mode": "primary", "model": "claude-agent/opus#medium", "permissions": [{"action": "subagent", "resource": "*", "effect": "deny"}]},
     "worker": {"mode": "subagent", "model": "strata/@ENGINE_MODEL@#high", "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]}
   },
-  "mcp": {"servers": {"browse": {"type": "local", "command": ["@UG_ROOT@/code/bin/browse", "mcp"]}}}
+  "mcp": {"servers": {"sample": {"type": "local", "command": ["@UG_ROOT@/code/bin/sample-mcp", "mcp"]}}}
 }
 JSON
   printf 'claude-agent/opus#medium\n' >"$cfg/harnesses/opencode/dream-model"
@@ -315,7 +315,7 @@ providers:
 default: strata/qwen3.8-flash-next-iq3_s
 YAML
   cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"existing":{"type":"remote","url":"https://example.com/mcp"},"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}},"instructions":["CONTRIBUTING.md"]}
+{"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"existing":{"type":"remote","url":"https://example.com/mcp"},"sample":{"type":"local","command":["@UG_ROOT@/code/bin/sample-mcp","mcp"]}}},"instructions":["CONTRIBUTING.md"]}
 JSON
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the opencode defaults fixture'
@@ -323,9 +323,9 @@ JSON
   us_run
   assert_eq 0 "$us_rc" "ug-sync renders the opencode defaults ($us_err)"
   oc=$US_AGENT/.config/opencode/opencode.jsonc
-  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'opencode configures browse as a local MCP server'
-  assert_eq "$US_ROOT/code/bin/browse mcp" \
-    "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" 'opencode runs the pinned browse binary'
+  assert_eq local "$(jq -r '.mcp.servers.sample.type' "$oc")" 'opencode configures sample as a local MCP server'
+  assert_eq "$US_ROOT/code/bin/sample-mcp mcp" \
+    "$(jq -r '.mcp.servers.sample.command | join(" ")' "$oc")" 'opencode expands the template local MCP command'
   assert_eq 'https://example.com/mcp' "$(jq -r '.mcp.servers.existing.url' "$oc")" \
     'opencode keeps the MCP servers the template already has'
   assert_eq 'CONTRIBUTING.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
@@ -339,7 +339,7 @@ t_6_13() {
   local cfg=$US_HOME/repos/agent-config oc
   mkdir -p "$cfg/harnesses/opencode"
   cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash","providers":{"legacy":{"name":"Legacy Pass","settings":{"baseURL":"https://legacy.example/v1"},"models":{"vendor/legacy-model":{"name":"Legacy"}}}},"mcp":{"servers":{"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}}}
+{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash","providers":{"legacy":{"name":"Legacy Pass","settings":{"baseURL":"https://legacy.example/v1"},"models":{"vendor/legacy-model":{"name":"Legacy"}}}},"mcp":{"servers":{"sample":{"type":"local","command":["@UG_ROOT@/code/bin/sample-mcp","mcp"]}}}}
 JSON
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
     fail 'cannot commit the template-only fixture'
@@ -349,10 +349,10 @@ JSON
   oc=$US_AGENT/.config/opencode/opencode.jsonc
   assert_eq dark-poimandres "$(jq -r '.theme' "$oc")" 'the template-only config keeps the template theme'
   assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.model' "$oc")" 'the template-only config keeps the template model'
-  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config keeps its browse MCP server'
-  assert_eq "$US_ROOT/code/bin/browse mcp" \
-    "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" \
-    'the template-only config expands the browse command'
+  assert_eq local "$(jq -r '.mcp.servers.sample.type' "$oc")" 'the template-only config keeps its local MCP server'
+  assert_eq "$US_ROOT/code/bin/sample-mcp mcp" \
+    "$(jq -r '.mcp.servers.sample.command | join(" ")' "$oc")" \
+    'the template-only config expands the local MCP command'
   assert_eq 'Legacy Pass' "$(jq -r '.providers.legacy.name' "$oc")" \
     'the template-only legacy provider survives'
   assert_eq Legacy "$(jq -r '.providers.legacy.models["vendor/legacy-model"].name' "$oc")" \
@@ -932,7 +932,7 @@ t_6_28() {
     'the native opencode slash model survives'
   assert_eq '[{"action":"subagent","resource":"*","effect":"deny"}]' \
     "$(jq -c '.agents.main.permissions' <<<"$native_out")" 'the native opencode permissions survive'
-  assert_eq "$US_ROOT/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$native_out")" \
+  assert_eq "$US_ROOT/code/bin/sample-mcp" "$(jq -r '.mcp.servers.sample.command[0]' <<<"$native_out")" \
     'the native @UG_ROOT@ path resolves'
   native_out=$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")
   assert_eq vendor/gateway-model "$(jq -r '.providers.gateway.models[0].id' <<<"$native_out")" \
@@ -1036,10 +1036,10 @@ skills:
   - "~/.agents/skills"
 mcp:
   servers:
-    browse:
+    sample:
       type: local
       command:
-        - "@UG_ROOT@/code/bin/browse"
+        - "@UG_ROOT@/code/bin/sample-mcp"
         - mcp
 YAML
   printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
@@ -1120,8 +1120,8 @@ EOF
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the compiled omp config uses the engine cache'
-  assert_eq "$US_ROOT/code/bin/browse" \
-    "$(jq -r '.mcp.servers.browse.command[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
+  assert_eq "$US_ROOT/code/bin/sample-mcp" \
+    "$(jq -r '.mcp.servers.sample.command[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
     'the compiled opencode config resolves the root path'
   assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$US_AGENT/.claude/settings.json")" \
     'the compiled claude settings are placed'

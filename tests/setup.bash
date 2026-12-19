@@ -8,9 +8,6 @@ setup_pins() {
   su_claude=$(sed -n 's/^claude=//p' "$file")
   su_claude_sha=$(sed -n 's/^claude_sha256=//p' "$file")
   su_claude_release=$(sed -n 's/^claude_release=//p' "$file")
-  su_browse=$(sed -n 's/^browse=//p' "$file")
-  su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
-  su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
   su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
   su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
   su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
@@ -26,10 +23,6 @@ t_12_1() {
   [[ $su_claude_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no claude sha256: [$su_claude_sha]"
   [[ $su_claude_release =~ ^https://downloads\.claude\.ai/claude-code-releases$ ]] ||
     fail "VERSIONS has no claude release: [$su_claude_release]"
-  [[ $su_browse =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no browse pin: [$su_browse]"
-  [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
-  [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
-    fail "VERSIONS has no browse release: [$su_browse_release]"
   [[ $su_herdr_core =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no herdr-core pin: [$su_herdr_core]"
   [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
   [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||

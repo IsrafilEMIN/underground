@@ -16,6 +16,3 @@ opencode_release=https://github.com/anomalyco/opencode/releases/download
 claude=2.1.332
 claude_sha256=5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f
 claude_release=https://downloads.claude.ai/claude-code-releases
-browse=0.1.5
-browse_sha256=d63b30d9b89d05070a3310d2d80435e06ab9cc35216b801acc68f969e14202bf
-browse_release=https://anoma.ly/release/browse

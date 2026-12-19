@@ -117,7 +117,7 @@ shared = {
   'mcp' => {
     'servers' => {
       'hark' => { 'transport' => 'http', 'url' => 'https://sidetone.page/mcp' },
-      'browse' => { 'transport' => 'stdio', 'command' => 'browse', 'args' => ['mcp'] }
+      'sample' => { 'transport' => 'stdio', 'command' => 'sample-mcp', 'args' => ['mcp'] }
     }
   }
 }
@@ -232,7 +232,7 @@ int_shared = {
   'mcp' => {
     'servers' => {
       'hark' => { 'type' => 'remote', 'url' => 'https://sidetone.page/mcp' },
-      'browse' => { 'type' => 'local', 'command' => ['browse', 'mcp'] }
+      'sample' => { 'type' => 'local', 'command' => ['sample-mcp', 'mcp'] }
     }
   }
 }
@@ -334,8 +334,8 @@ RB
     'omp model roles use pinned colon selector syntax'
   assert_eq true "$(jq -r '.omp_mcp.mcpServers.hark.type == "http" and .omp_mcp.mcpServers.hark.url == "https://sidetone.page/mcp"' <<<"$out")" \
     'omp mcp.json maps the remote server natively'
-  assert_eq 'stdio:browse:mcp' \
-    "$(jq -r '.omp_mcp.mcpServers.browse | [.type, .command, .args[0]] | join(":")' <<<"$out")" \
+  assert_eq 'stdio:sample-mcp:mcp' \
+    "$(jq -r '.omp_mcp.mcpServers.sample | [.type, .command, .args[0]] | join(":")' <<<"$out")" \
     'omp mcp.json maps the stdio server natively'
   assert_eq false "$(jq -r '.omp_mcp | has("mcp")' <<<"$out")" \
     'omp mcp.json does not keep the OpenCode mcp shape'
@@ -449,8 +449,8 @@ RB
   assert_eq 'https://sidetone.page/mcp' \
     "$(jq -r '.integration.omp_mcp.mcpServers.hark.url' <<<"$out")" \
     'integration omp resolves OpenCode remote MCP shape'
-  assert_eq 'browse:mcp' \
-    "$(jq -r '.integration.omp_mcp.mcpServers.browse | [.command, .args[0]] | join(":")' <<<"$out")" \
+  assert_eq 'sample-mcp:mcp' \
+    "$(jq -r '.integration.omp_mcp.mcpServers.sample | [.command, .args[0]] | join(":")' <<<"$out")" \
     'integration omp resolves OpenCode local MCP shape'
   assert_eq opus "$(jq -r '.integration.claude_settings.model' <<<"$out")" \
     'integration claude uses the resolved primary model'

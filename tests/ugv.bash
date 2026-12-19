@@ -17,10 +17,10 @@ t_17_4() {
     UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || true
     fail "ugv doctor exited $rc"
   fi
-  for f in omp opencode claude browse herdr-core hc gh gh-app-token; do
+  for f in omp opencode claude herdr-core hc gh gh-app-token; do
     [[ -e $base/root/code/bin/$f ]] || fail "ugv did not install code/bin/$f"
   done
-  assert_eq 'agent-check agent-home-tar agent-remember agent-unpack browse carly-omp claude config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp opencode ps stat' \
+  assert_eq 'agent-check agent-home-tar agent-remember agent-unpack carly-omp claude config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp opencode ps stat' \
     "$(ls -A "$base/root/code/bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/bin holds only the supported stubs and helpers'
   [[ -x $base/root/code/agent-opencode ]] || fail 'ugv did not install code/agent-opencode'

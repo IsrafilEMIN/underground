@@ -3,7 +3,7 @@
 # It copies this worktree into /tmp/ugv-<run>, renders host/agent/* into a
 # scratch root exactly as host/bin/ug-agent-setup lays it out, and puts stubs
 # for the production boundaries (sudo, launchctl, the backup host's ssh,
-# restic, omp, opencode, claude, browse, herdr-core, gh) first on
+# restic, omp, opencode, claude, herdr-core, gh) first on
 # PATH. The real /Library/Underground, real launchd, herdr-core and the real
 # users are never touched. Run `ugv help` for usage.
 set -euo pipefail
@@ -104,7 +104,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh restic omp opencode claude browse herdr-core gh gh-app-token lsof ps; do
+  for f in sudo launchctl ssh restic omp opencode claude herdr-core gh gh-app-token lsof ps; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
   install -d "$base/agent-stubs"
@@ -130,7 +130,6 @@ cmd_up() {
   ln -s "$base/stubs/omp" "$code/bin/omp"
   ln -s "$base/stubs/opencode" "$code/bin/opencode"
   ln -s "$base/stubs/claude" "$code/bin/claude"
-  ln -s "$base/stubs/browse" "$code/bin/browse"
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
@@ -223,7 +222,6 @@ cmd_doctor() {
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
   [[ $(readlink "$base/root/code/bin/opencode" 2>/dev/null) == "$base/stubs/opencode" ]] || problems+=("code/bin/opencode is not the opencode stub")
   [[ $(readlink "$base/root/code/bin/claude" 2>/dev/null) == "$base/stubs/claude" ]] || problems+=("code/bin/claude is not the claude stub")
-  [[ $(readlink "$base/root/code/bin/browse" 2>/dev/null) == "$base/stubs/browse" ]] || problems+=("code/bin/browse is not the browse stub")
   [[ $(readlink "$base/root/code/bin/herdr-core" 2>/dev/null) == "$base/stubs/herdr-core" ]] || problems+=("code/bin/herdr-core is not the herdr-core stub")
   [[ $(readlink "$base/root/code/bin/hc" 2>/dev/null) == herdr-core ]] || problems+=("code/bin/hc does not point at herdr-core")
   [[ $(readlink "$base/root/code/bin/stat" 2>/dev/null) == "$base/agent-stubs/stat" ]] || problems+=("code/bin/stat is not the stat stub")
@@ -254,7 +252,7 @@ cmd_doctor() {
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh restic omp opencode claude browse herdr-core gh gh-app-token lsof ps; do
+  for f in sudo launchctl ssh restic omp opencode claude herdr-core gh gh-app-token lsof ps; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   for f in stat launchctl lsof ps; do
