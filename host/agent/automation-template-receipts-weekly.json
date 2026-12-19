@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "id": "receipts-weekly",
+  "version": 1,
+  "name": "Receipts weekly missing receipts",
+  "description": "Sync charges, record a previous receipt answer, match receipts, and send at most one validated Sidetone ask for unmatched charges.",
+  "defaults": {
+    "personal_finance_dir": "~/personal-agent/personal-finance"
+  },
+  "required_config": [
+    "receipts_service_id"
+  ],
+  "trigger": {
+    "type": "cron",
+    "cron": "0 18 * * 0",
+    "tz": "America/Toronto"
+  },
+  "steps": [
+    {
+      "id": "events",
+      "type": "mcp",
+      "server": "hark",
+      "tool": "events_list",
+      "args": {
+        "limit": 100
+      }
+    },
+    {
+      "id": "selected",
+      "type": "shell",
+      "command": "/usr/bin/jq -c --arg sid \"$RECEIPTS_SERVICE_ID\" '{cap_warning: (if (.events | length) == 100 then \"events_list returned 100 events (cap); older charges may be missing\" else null end), events: [.events[] | select(.serviceId == $sid) | {id: .id, serviceId: .serviceId, createdAt: .createdAt, body: .body}]}'",
+      "env": {
+        "RECEIPTS_SERVICE_ID": "{{config.receipts_service_id}}"
+      },
+      "stdin": "{{steps.events}}"
+    },
+    {
+      "id": "sync",
+      "type": "shell",
+      "command": "$HOME/.local/bin/uv run --directory {{config.personal_finance_dir}} fin applepay sync",
+      "stdin": "{{steps.selected.events}}",
+      "timeout_ms": 120000
+    },
+    {
+      "id": "pending",
+      "type": "shell",
+      "command": "$HOME/.local/bin/uv run --directory {{config.personal_finance_dir}} fin applepay pending"
+    },
+    {
+      "id": "pending_ask",
+      "type": "mcp",
+      "when": [
+        {
+          "path": "steps.pending",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "server": "hark",
+      "tool": "asks_get",
+      "args": {
+        "id": "{{steps.pending}}"
+      }
+    },
+    {
+      "id": "answer",
+      "type": "shell",
+      "when": [
+        {
+          "path": "steps.pending",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "command": "$HOME/.local/bin/uv run --directory {{config.personal_finance_dir}} fin applepay answer",
+      "stdin": {
+        "ask": "{{steps.pending_ask.ask}}"
+      }
+    },
+    {
+      "id": "match",
+      "type": "shell",
+      "command": "$HOME/.local/bin/uv run --directory {{config.personal_finance_dir}} fin applepay match",
+      "timeout_ms": 120000
+    },
+    {
+      "id": "nag",
+      "type": "shell",
+      "command": "$HOME/.local/bin/uv run --directory {{config.personal_finance_dir}} fin applepay nag",
+      "timeout_ms": 120000
+    },
+    {
+      "id": "validate_ask",
+      "type": "shell",
+      "when": [
+        {
+          "path": "steps.nag.ask",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "command": "/usr/bin/jq -e '.ask != null and (.ask.project == \"Personal Agent\") and ((.ask.title | type) == \"string\" and (.ask.title | startswith(\"Receipts: \")) and (.ask.title | length) <= 80) and ((.ask.prompt | type) == \"string\" and (.ask.prompt | length) >= 1 and (.ask.prompt | length) <= 500) and ((.ask.body == null) or (((.ask.body | type) == \"string\") and (.ask.body | length) <= 8000)) and (.ask.kind == \"choice\") and ((.ask.options | type) == \"array\" and (.ask.options | length) >= 2 and (.ask.options | length) <= 8) and ((.ids | type) == \"array\" and (.ids | length) > 0 and ([.ids[] | select((type == \"string\" and length > 0) | not)] | length) == 0) and ((.ask | tojson | contains(\"receipts/\")) | not)' >/dev/null",
+      "stdin": "{{steps.nag}}"
+    },
+    {
+      "id": "open_asks",
+      "type": "mcp",
+      "when": [
+        {
+          "path": "steps.nag.ask",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "server": "hark",
+      "tool": "asks_list",
+      "args": {
+        "status": "open"
+      }
+    },
+    {
+      "id": "duplicate_guard",
+      "type": "shell",
+      "when": [
+        {
+          "path": "steps.nag.ask",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "command": "/usr/bin/jq -e '[(.asks // [])[] | select(.projectName == \"Personal Agent\" and (((.title // \"\") | startswith(\"Receipts: \"))))] as $dups | if ($dups | length) == 0 then true else (\"open receipt ask already exists: \" + ($dups | map((.id // \"?\") + \" \" + (.title // \"?\")) | join(\"; \"))) | halt_error(1) end' >/dev/null",
+      "stdin": "{{steps.open_asks}}"
+    },
+    {
+      "id": "create",
+      "type": "mcp",
+      "when": [
+        {
+          "path": "steps.nag.ask",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "server": "hark",
+      "tool": "asks_create",
+      "args": "{{steps.nag.ask}}"
+    },
+    {
+      "id": "ask_id",
+      "type": "extract",
+      "when": [
+        {
+          "path": "steps.nag.ask",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "from": "create",
+      "regex": "(?:ask|int)_[A-Za-z0-9_-]+"
+    },
+    {
+      "id": "sent",
+      "type": "shell",
+      "when": [
+        {
+          "path": "steps.nag.ask",
+          "op": "ne",
+          "value": null
+        }
+      ],
+      "command": "$HOME/.local/bin/uv run --directory {{config.personal_finance_dir}} fin applepay sent",
+      "stdin": {
+        "id": "{{steps.ask_id}}",
+        "ids": "{{steps.nag.ids}}"
+      }
+    },
+    {
+      "id": "commit",
+      "type": "shell",
+      "command": "cd {{config.personal_finance_dir}} || exit 1; changed=0; for p in charges/applepay.csv charges/nag.json; do if [ -e \"$p\" ]; then if [ -n \"$(git status --porcelain -- \"$p\")\" ]; then git add -- \"$p\"; changed=1; fi; fi; done; if [ \"$changed\" = 1 ]; then paths=(); for p in charges/applepay.csv charges/nag.json; do if [ -e \"$p\" ] && ! git diff --cached --quiet -- \"$p\"; then paths+=(\"$p\"); fi; done; git commit -m \"applepay: $(date +%F)\" -- \"${paths[@]}\"; else echo '{\"committed\":false}'; fi",
+      "env": {
+        "TZ": "America/Toronto"
+      }
+    }
+  ]
+}

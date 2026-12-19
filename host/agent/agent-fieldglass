@@ -1,0 +1,208 @@
+#!/bin/bash
+set -uo pipefail
+
+list_url='https://www.us.fieldglass.cloud.sap/time_sheet_list.do?cf=1'
+tab=
+dir=
+cmd=
+expected_digest=
+
+close_tab() {
+  if [[ -n $tab ]]; then
+    browse tabs close --tab "$tab" >/dev/null 2>&1 || true
+  fi
+}
+
+fail() {
+  local step=${1:-error}
+  local error=${2:-}
+  close_tab
+  jq -cn --arg step "$step" --arg error "$error" '{status:"error", step:$step, error:$error}'
+  exit 1
+}
+
+usage_fail() {
+  local error=${1:-usage}
+  jq -cn --arg step usage --arg error "$error" '{status:"error", step:$step, error:$error}'
+  exit 2
+}
+
+json_of() {
+  printf '%s\n' "$1" | sed -n '/^{/p' | head -1
+}
+
+run_js_file() {
+  local name=$1
+  local prelude=${2:-}
+  local out
+  out=$({ if [[ -n $prelude ]]; then printf '%s\n' "$prelude"; fi; cat "$dir/$name"; } | browse execute --tab "$tab" --timeoutMs=90000 --file - 2>&1) || fail "$name" "$out"
+  REPLY=$(json_of "$out")
+  [[ -n $REPLY ]] || fail "$name" "$out"
+}
+
+run_reader() {
+  local out
+  out=$(browse execute --tab "$tab" --timeoutMs=90000 --file - 2>&1 <<'JS'
+const ymd = d => d.toISOString().slice(0, 10);
+const utc = (y, m, d) => new Date(Date.UTC(y, m - 1, d));
+const nthWeekday = (y, m, weekday, n) => {
+  const first = utc(y, m, 1);
+  return utc(y, m, 1 + ((weekday - first.getUTCDay() + 7) % 7) + 7 * (n - 1));
+};
+const easter = y => {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+  const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return utc(y, month, day);
+};
+const observed = d => {
+  const day = d.getUTCDay();
+  return day === 6 ? new Date(d.getTime() + 2 * 864e5) : day === 0 ? new Date(d.getTime() + 864e5) : d;
+};
+const ontarioHolidays = y => {
+  const goodFriday = new Date(easter(y).getTime() - 2 * 864e5);
+  const may25 = utc(y, 5, 25);
+  const victoria = new Date(may25.getTime() - (((may25.getUTCDay() + 6) % 7) || 7) * 864e5);
+  const christmas = utc(y, 12, 25), boxing = utc(y, 12, 26);
+  const christmasObserved = observed(christmas);
+  const boxingObserved = christmas.getUTCDay() === 6 || christmas.getUTCDay() === 0 ? new Date(christmasObserved.getTime() + 864e5) : observed(boxing);
+  return new Map([
+    [ymd(observed(utc(y, 1, 1))), "New Year's Day"],
+    [ymd(nthWeekday(y, 2, 1, 3)), "Family Day"],
+    [ymd(goodFriday), "Good Friday"],
+    [ymd(victoria), "Victoria Day"],
+    [ymd(utc(y, 7, 1).getUTCDay() === 0 ? utc(y, 7, 2) : utc(y, 7, 1)), "Canada Day"],
+    [ymd(nthWeekday(y, 9, 1, 1)), "Labour Day"],
+    [ymd(nthWeekday(y, 10, 1, 2)), "Thanksgiving"],
+    [ymd(christmasObserved), "Christmas Day"],
+    [ymd(boxingObserved), "Boxing Day"],
+  ]);
+};
+
+const today = new Date();
+const fullDate = mmdd => {
+  const [m, d] = mmdd.split("-").map(Number);
+  const candidates = [-1, 0, 1].map(o => utc(today.getUTCFullYear() + o, m, d));
+  return candidates.reduce((best, c) => Math.abs(c - today) < Math.abs(best - today) ? c : best);
+};
+
+const fields = await page.getByRole("textbox", { name: /^Please enter time for: \d{2}-\d{2} \w{3}: ST \/Hr$/ }).all();
+if (fields.length !== 7) return { ok: false, error: `expected 7 ST fields, found ${fields.length}` };
+
+const days = [];
+for (const field of fields) {
+  const label = await field.getAttribute("aria-label") ?? (await field.evaluate(e => e.labels?.[0]?.innerText ?? e.title));
+  const match = label && label.match(/(\d{2}-\d{2}) (\w{3})/);
+  if (!match) return { ok: false, error: `could not parse field label: ${label}` };
+  const [, mmdd, weekday] = match;
+  const date = fullDate(mmdd);
+  const holiday = ontarioHolidays(date.getUTCFullYear()).get(ymd(date));
+  const hours = (await field.inputValue()).trim();
+  if (hours !== "" && !Number.isFinite(Number(hours))) return { ok: false, error: `invalid hours for ${mmdd}: ${hours}` };
+  days.push({ date: ymd(date), weekday, hours, ...(holiday && { holiday }) });
+}
+
+const total = days.reduce((sum, d) => sum + Number(d.hours), 0).toFixed(2);
+return { ok: true, total, days };
+JS
+) || fail read-fields "$out"
+  REPLY=$(json_of "$out")
+  [[ -n $REPLY ]] || fail read-fields "$out"
+}
+
+case ${1:-} in
+  snapshot)
+    [[ $# -eq 2 ]] || usage_fail "usage: agent-fieldglass snapshot <fieldglass_dir>"
+    cmd=snapshot
+    dir=$2
+    ;;
+  submit)
+    [[ $# -eq 3 ]] || usage_fail "usage: agent-fieldglass submit <fieldglass_dir> <expected_digest>"
+    cmd=submit
+    dir=$2
+    expected_digest=$3
+    ;;
+  *)
+    usage_fail "usage: agent-fieldglass snapshot <fieldglass_dir> | submit <fieldglass_dir> <expected_digest>"
+    ;;
+esac
+
+[[ -d $dir ]] || fail setup "fieldglass directory not found: $dir"
+for name in login.sh open-draft.js finish-form.js; do
+  [[ -f $dir/$name ]] || fail setup "missing $dir/$name"
+done
+
+out=$("$dir/login.sh" 2>&1) || fail login "$out"
+tab=$(printf '%s\n' "$out" | sed -n 's/^tab: //p' | head -1)
+[[ -n $tab ]] || fail login "$out"
+login_json=$(json_of "$out")
+[[ -n $login_json ]] || fail login "$out"
+[[ $(jq -r '.loginFormStillVisible' <<<"$login_json" 2>/dev/null) == false ]] || fail login "sign-in form still visible after login"
+
+run_js_file open-draft.js ""
+draft=$REPLY
+if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$draft"; then
+  if jq -e 'has("draftCount") and has("drafts")' >/dev/null 2>&1 <<<"$draft"; then
+    close_tab
+    jq -cn --argjson draft "$draft" '{status:"draft-count", count:$draft.draftCount, drafts:$draft.drafts}'
+    exit 0
+  fi
+  draft_error=$(jq -r '.error // .' <<<"$draft" 2>/dev/null)
+  [[ -n $draft_error ]] || draft_error=$draft
+  fail open-draft.js "$draft_error"
+fi
+
+id=$(jq -r '.draft.id // empty' <<<"$draft" 2>/dev/null) || fail open-draft.js "$draft"
+week=$(jq -r '.draft.start // empty' <<<"$draft" 2>/dev/null) || fail open-draft.js "$draft"
+[[ -n $id ]] || fail open-draft.js "draft id missing: $draft"
+[[ -n $week ]] || fail open-draft.js "draft week missing: $draft"
+
+out=$(browse click --tab "$tab" --json '{"selector":"role=button[name=\"Edit\"]"}' 2>&1) || fail edit "$out"
+browse wait_for --tab "$tab" --json '{"selector":"role=button[name=\"Submit\"]"}' >/dev/null 2>&1 || fail edit "edit form did not open"
+
+run_reader
+fields=$REPLY
+if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$fields"; then
+  fields_error=$(jq -r '.error // .' <<<"$fields" 2>/dev/null)
+  [[ -n $fields_error ]] || fields_error=$fields
+  fail read-fields "$fields_error"
+fi
+if ! jq -e '(.total | type == "string") and (.days | type == "array")' >/dev/null 2>&1 <<<"$fields"; then
+  fail read-fields "invalid field snapshot: $fields"
+fi
+
+snapshot=$(jq -cn --arg id "$id" --arg week "$week" --argjson fields "$fields" '{id:$id, week:$week, total:$fields.total, days:$fields.days}') || fail snapshot "$snapshot"
+
+if [[ $cmd == snapshot ]]; then
+  close_tab
+  jq -cn --arg id "$id" --arg week "$week" --argjson snapshot "$snapshot" '{status:"draft", id:$id, week:$week, total:$snapshot.total, days:$snapshot.days}'
+  exit 0
+fi
+
+actual_digest=$(printf '%s' "$snapshot" | /usr/bin/python3 -I -c 'import hashlib, json, sys
+snapshot = json.load(sys.stdin)
+canonical = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+print(hashlib.sha256(canonical.encode("utf-8")).hexdigest())') || fail digest "could not compute snapshot digest"
+
+if [[ $actual_digest != "$expected_digest" ]]; then
+  close_tab
+  jq -cn --arg id "$id" --arg week "$week" --arg expected_digest "$expected_digest" --arg actual_digest "$actual_digest" '{status:"mismatch", id:$id, week:$week, expected_digest:$expected_digest, actual_digest:$actual_digest}'
+  exit 0
+fi
+
+run_js_file finish-form.js 'const action = "Submit";'
+finish=$REPLY
+if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$finish"; then
+  finish_error=$(jq -r '.error // .' <<<"$finish" 2>/dev/null)
+  [[ -n $finish_error ]] || finish_error=$finish
+  fail finish-form.js "$finish_error"
+fi
+
+browse navigate "$list_url" --tab "$tab" >/dev/null 2>&1 || fail verify "could not open the time sheet list"
+row=$(browse snapshot --tab "$tab" 2>&1 | grep -F "| $id |" | head -1)
+[[ $row == *'row "Pending Approval |'* ]] || fail verify "status after submit: ${row:-row not found}"
+shot="$dir/screenshots/$week-submitted.png"
+browse screenshot --tab "$tab" --output "$shot" >/dev/null 2>&1 || fail screenshot "could not save $shot"
+close_tab
+jq -cn --arg id "$id" --arg week "$week" --arg row "$row" --arg screenshot "$shot" '{status:"submitted", id:$id, week:$week, row:$row, screenshot:$screenshot}'

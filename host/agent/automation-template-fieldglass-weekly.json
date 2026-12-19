@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "id": "fieldglass-weekly",
+  "version": 1,
+  "name": "Fieldglass weekly time sheet",
+  "description": "Friday fill, phone approval bound to the saved draft digest, readback-verified submit, and outcome notify.",
+  "defaults": {
+    "fieldglass_dir": "~/personal-agent/fieldglass"
+  },
+  "trigger": {
+    "type": "cron",
+    "cron": "0 9 * * 5",
+    "tz": "America/Toronto"
+  },
+  "cwd": "{{config.fieldglass_dir}}",
+  "steps": [
+    {
+      "id": "fill",
+      "type": "shell",
+      "command": "{{config.fieldglass_dir}}/run.sh fill",
+      "timeout_ms": 300000
+    },
+    {
+      "id": "draft_digest",
+      "type": "digest",
+      "when": [
+        {
+          "path": "steps.fill.status",
+          "op": "eq",
+          "value": "filled"
+        }
+      ],
+      "from": "fill",
+      "fields": [
+        "id",
+        "week",
+        "total",
+        "days"
+      ]
+    },
+    {
+      "id": "ask_payload",
+      "type": "template",
+      "when": [
+        {
+          "path": "steps.fill.status",
+          "op": "eq",
+          "value": "filled"
+        }
+      ],
+      "value": {
+        "project": "Personal Agent",
+        "kind": "yes_no",
+        "title": "Fieldglass: submit week {{steps.fill.week}} time sheet?",
+        "prompt": "Mon {{steps.fill.days.0.hours}}, Tue {{steps.fill.days.1.hours}}, Wed {{steps.fill.days.2.hours}}, Thu {{steps.fill.days.3.hours}}, Fri {{steps.fill.days.4.hours}}; total {{steps.fill.total}} h. Submit this exact saved draft?"
+      }
+    },
+    {
+      "id": "approval",
+      "type": "approval",
+      "when": [
+        {
+          "path": "steps.fill.status",
+          "op": "eq",
+          "value": "filled"
+        }
+      ],
+      "request": "{{steps.ask_payload}}",
+      "binding": "{{steps.draft_digest.digest}}",
+      "expires_ms": 86400000,
+      "poll_ms": 120000
+    },
+    {
+      "id": "submit",
+      "type": "shell",
+      "when": [
+        {
+          "path": "steps.approval.status",
+          "op": "eq",
+          "value": "approved"
+        }
+      ],
+      "command": "\"$UG_AUTOMATION_CODE_DIR/agent-fieldglass\" submit {{config.fieldglass_dir}} {{steps.draft_digest.digest}}",
+      "timeout_ms": 300000
+    },
+    {
+      "id": "check_submit",
+      "type": "assert",
+      "when": [
+        {
+          "path": "steps.approval.status",
+          "op": "eq",
+          "value": "approved"
+        }
+      ],
+      "condition": [
+        {
+          "path": "steps.submit.status",
+          "op": "eq",
+          "value": "submitted"
+        }
+      ],
+      "message": "Fieldglass submit did not report submitted; no success was recorded"
+    },
+    {
+      "id": "notify",
+      "type": "mcp",
+      "when": [
+        {
+          "path": "steps.submit.status",
+          "op": "eq",
+          "value": "submitted"
+        }
+      ],
+      "server": "hark",
+      "tool": "notify",
+      "args": {
+        "project": "Personal Agent",
+        "title": "Fieldglass submitted",
+        "body": "Week {{steps.submit.week}} is Pending Approval."
+      }
+    }
+  ]
+}

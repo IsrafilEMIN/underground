@@ -142,12 +142,13 @@ cmd_up() {
   ln -s "$base/agent-stubs/ps" "$code/bin/ps"
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-remember" "$code/bin/"
-  install -m 555 "$base/src/host/agent/agent-dream-automation" "$base/src/host/agent/agent-automation" "$code/"
+  install -m 555 "$base/src/host/agent/agent-dream-automation" "$base/src/host/agent/agent-automation" "$base/src/host/agent/agent-automation-mcp" "$base/src/host/agent/agent-fieldglass" "$code/"
   install -m 444 "$base/src/host/agent/config-state.rb" "$code/bin/"
   install -m 444 "$base/src/host/agent/guard/omp-guard.mjs" "$code/guard/"
   install -m 444 "$base/src/host/agent/guard/hooks/guard.mjs" "$base/src/host/agent/guard/hooks/rules.mjs" "$code/guard/hooks/"
   install -m 444 "$base/src/host/facts" "$code/"
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/automation-extension.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
+  install -m 444 "$base/src/host/agent/automation-template-fieldglass-weekly.json" "$base/src/host/agent/automation-template-receipts-daily.json" "$base/src/host/agent/automation-template-receipts-weekly.json" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 444 "$base/meta/rendered/agent-pf.conf" "$code/pf.conf"
@@ -238,7 +239,12 @@ cmd_doctor() {
   [[ -x $base/root/code/agent-opencode ]] || problems+=("code/agent-opencode is missing")
   [[ -x $base/root/code/agent-dream-automation ]] || problems+=("code/agent-dream-automation is missing")
   [[ -x $base/root/code/agent-automation ]] || problems+=("code/agent-automation is missing")
+  [[ -x $base/root/code/agent-automation-mcp ]] || problems+=("code/agent-automation-mcp is missing")
+  [[ -x $base/root/code/agent-fieldglass ]] || problems+=("code/agent-fieldglass is missing")
   [[ -f $base/root/code/automation-extension.ts ]] || problems+=("code/automation-extension.ts is missing")
+  [[ -f $base/root/code/automation-template-fieldglass-weekly.json ]] || problems+=("code/automation-template-fieldglass-weekly.json is missing")
+  [[ -f $base/root/code/automation-template-receipts-daily.json ]] || problems+=("code/automation-template-receipts-daily.json is missing")
+  [[ -f $base/root/code/automation-template-receipts-weekly.json ]] || problems+=("code/automation-template-receipts-weekly.json is missing")
   [[ -x $base/root/code/bin/agent-remember ]] || problems+=("code/bin/agent-remember is missing")
   memory_rel=$(sed -n 's/^memory \([^:]*\):.*/\1/p' "$base/src/host/requirements" | head -n 1)
   if [[ -n $memory_rel ]]; then
