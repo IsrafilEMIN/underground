@@ -21,6 +21,36 @@
       "timeout_ms": 300000
     },
     {
+      "id": "notify_draft_count",
+      "type": "mcp",
+      "when": [
+        {
+          "path": "steps.fill.status",
+          "op": "eq",
+          "value": "draft-count"
+        }
+      ],
+      "server": "hark",
+      "tool": "notify",
+      "args": {
+        "project": "Personal Agent",
+        "title": "Fieldglass: {{steps.fill.count}} draft time sheets",
+        "body": "Nothing filled, nothing will be submitted. Details in chat."
+      }
+    },
+    {
+      "id": "require_filled",
+      "type": "assert",
+      "condition": [
+        {
+          "path": "steps.fill.status",
+          "op": "eq",
+          "value": "filled"
+        }
+      ],
+      "message": "Fieldglass fill did not fill exactly one draft"
+    },
+    {
       "id": "draft_digest",
       "type": "digest",
       "when": [
@@ -52,7 +82,9 @@
         "project": "Personal Agent",
         "kind": "yes_no",
         "title": "Fieldglass: submit week {{steps.fill.week}} time sheet?",
-        "prompt": "Mon {{steps.fill.days.0.hours}}, Tue {{steps.fill.days.1.hours}}, Wed {{steps.fill.days.2.hours}}, Thu {{steps.fill.days.3.hours}}, Fri {{steps.fill.days.4.hours}}; total {{steps.fill.total}} h. Submit this exact saved draft?"
+        "prompt": "Mon {{steps.fill.days.0.hours}}, Tue {{steps.fill.days.1.hours}}, Wed {{steps.fill.days.2.hours}}, Thu {{steps.fill.days.3.hours}}, Fri {{steps.fill.days.4.hours}}; total {{steps.fill.total}} h. Submit this exact saved draft?",
+        "expiresInSeconds": 86400,
+        "idempotencyKey": "fieldglass-week-{{steps.fill.week}}-{{steps.draft_digest.digest}}"
       }
     },
     {

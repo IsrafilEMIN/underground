@@ -342,11 +342,15 @@ function normalizeConditions(when) {
   return list;
 }
 
+function assertWorkflowId(id) {
+  if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new AutomationError("workflow id must match ^[a-z0-9][a-z0-9_-]{0,63}$");
+  return id;
+}
+
 function validateWorkflow(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new AutomationError("workflow must be a JSON object");
   if (input.schema !== undefined && input.schema !== SCHEMA) throw new AutomationError(`unsupported workflow schema ${JSON.stringify(input.schema)}`);
-  const id = input.id;
-  if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw new AutomationError("workflow id must match ^[a-z0-9][a-z0-9_-]{0,63}$");
+  const id = assertWorkflowId(input.id);
   const name = input.name;
   if (typeof name !== "string" || !name.trim()) throw new AutomationError("workflow name is required");
   const version = input.version === undefined ? 1 : input.version;
@@ -387,8 +391,8 @@ function validateWorkflow(input) {
       }
     }
     if (step.type === "assert") {
-      const conditions = normalizeConditions(step.condition);
-      if (!conditions.length) throw new AutomationError(`step ${stepId} assert needs condition`);
+      step.condition = normalizeConditions(step.condition);
+      if (!step.condition.length) throw new AutomationError(`step ${stepId} assert needs condition`);
     }
     if (step.type === "approval") {
       if (step.request === undefined) throw new AutomationError(`step ${stepId} approval needs request`);
@@ -696,9 +700,10 @@ function syncWorkflows(db) {
 }
 
 function loadWorkflowFile(id) {
+  const workflowId = assertWorkflowId(id);
   const p = paths();
-  const file = path.join(p.workflowsDir, `${id}.json`);
-  if (!fileExists(file)) throw new AutomationError(`no workflow with id ${JSON.stringify(id)}`);
+  const file = path.join(p.workflowsDir, `${workflowId}.json`);
+  if (!fileExists(file)) throw new AutomationError(`no workflow with id ${JSON.stringify(workflowId)}`);
   let raw;
   try {
     raw = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -706,7 +711,7 @@ function loadWorkflowFile(id) {
     throw new AutomationError(`workflow ${id} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   const workflow = validateWorkflow(raw);
-  if (workflow.id !== id) throw new AutomationError(`workflow id ${workflow.id} does not match ${id}`);
+  if (workflow.id !== workflowId) throw new AutomationError(`workflow id ${workflow.id} does not match ${workflowId}`);
   return workflow;
 }
 
@@ -1505,9 +1510,8 @@ function claimDueRuns(db, epoch, now) {
   return toStart;
 }
 
-function resumeLiveWaits(db, epoch, now) {
+function resumeLiveWaits(db, now) {
   const waiting = db.prepare("SELECT * FROM runs WHERE status='waiting'").all();
-  const toStart = [];
   for (const run of waiting) {
     let workflow;
     try {
@@ -1520,8 +1524,7 @@ function resumeLiveWaits(db, epoch, now) {
     const message = db.prepare("SELECT * FROM live_messages WHERE run_id=? AND step_id=? ORDER BY id DESC LIMIT 1").get(run.id, step.id);
     if (!message) continue;
     if (message.status === "delivered") {
-      const res = db.prepare("UPDATE runs SET status='running', updated_at=? WHERE id=? AND status='waiting'").run(now, run.id);
-      if (Number(res.changes) === 1) toStart.push(run.id);
+      db.prepare("UPDATE runs SET status='queued', updated_at=? WHERE id=? AND status='waiting'").run(now, run.id);
     } else if (["failed", "expired"].includes(message.status)) {
       db.prepare("UPDATE runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=? AND status='waiting'").run(
         message.error || "live delivery failed",
@@ -1531,7 +1534,6 @@ function resumeLiveWaits(db, epoch, now) {
       );
     }
   }
-  return toStart;
 }
 
 function approvalCheckCandidates(db, now) {
@@ -1552,7 +1554,7 @@ function approvalCheckCandidates(db, now) {
   return list;
 }
 
-async function pollApproval(approval, epoch) {
+async function pollApproval(approval) {
   approvalPolling.add(approval.id);
   try {
     let ask;
@@ -1569,19 +1571,17 @@ async function pollApproval(approval, epoch) {
     }
     const status = String(ask.status || "").toLowerCase();
     if (["yes", "approved", "accepted"].includes(status)) {
-      let resume = false;
       withDb((db) => {
-        resume = withTx(db, () => {
+        withTx(db, () => {
           const now = nowMs();
           const changed = db
             .prepare("UPDATE approvals SET status='approved', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting'")
             .run(JSON.stringify(ask), now, approval.id);
-          if (Number(changed.changes) !== 1) return false;
-          db.prepare("UPDATE runs SET status='running', updated_at=? WHERE id=? AND status='waiting'").run(now, approval.run_id);
-          return true;
+          if (Number(changed.changes) === 1) {
+            db.prepare("UPDATE runs SET status='queued', updated_at=? WHERE id=? AND status='waiting'").run(now, approval.run_id);
+          }
         });
       });
-      if (resume) launchRun(approval.run_id, epoch);
       return;
     }
     if (["no", "denied", "declined", "rejected", "cancelled", "canceled"].includes(status)) {
@@ -1644,8 +1644,8 @@ async function coordinatorTick() {
     }
     db.prepare("UPDATE coordinator SET heartbeat_at=? WHERE id=1 AND epoch=?").run(now, epoch);
     expireLiveMessages(db);
+    resumeLiveWaits(db, now);
     toStart = claimDueRuns(db, epoch, now);
-    toStart.push(...resumeLiveWaits(db, epoch, now));
     approvalsToPoll = approvalCheckCandidates(db, now);
   } finally {
     if (db) {
@@ -1654,9 +1654,19 @@ async function coordinatorTick() {
       } catch {}
     }
   }
-  for (const runId of [...new Set(toStart)]) launchRun(runId, epoch);
+  for (const runId of [...new Set(toStart)]) {
+    if (!launchRun(runId, epoch)) {
+      try {
+        withDb((db) =>
+          db
+            .prepare("UPDATE runs SET status='queued', host_epoch=NULL, lease_token=NULL, lease_until=NULL, updated_at=? WHERE id=? AND status='running' AND host_epoch=?")
+            .run(nowMs(), runId, epoch),
+        );
+      } catch {}
+    }
+  }
   for (const approval of approvalsToPoll) {
-    pollApproval(approval, epoch).catch((error) => info(`approval poll failed: ${error instanceof Error ? error.message : String(error)}`));
+    pollApproval(approval).catch((error) => info(`approval poll failed: ${error instanceof Error ? error.message : String(error)}`));
   }
 }
 
@@ -2019,43 +2029,60 @@ async function handleTool(name, params) {
     });
   }
   if (name === "automation_delete") {
-    const id = String(params.id || "");
+    const id = assertWorkflowId(params.id);
     const p = paths();
     const file = path.join(p.workflowsDir, `${id}.json`);
     if (!fileExists(file)) throw new AutomationError(`no workflow with id ${JSON.stringify(id)}`);
     fs.unlinkSync(file);
     withDb((db) => {
-      db.prepare("UPDATE workflow_runtime SET paused=1, next_due_at=NULL, updated_at=? WHERE workflow_id=?").run(nowMs(), id);
+      withTx(db, () => {
+        const now = nowMs();
+        db.prepare("DELETE FROM workflow_runtime WHERE workflow_id=?").run(id);
+        db.prepare("UPDATE approvals SET status='failed', last_error=?, completed_at=? WHERE workflow_id=? AND status IN ('waiting','creating')").run(
+          "workflow deleted",
+          now,
+          id,
+        );
+        db.prepare("UPDATE runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE workflow_id=? AND status IN ('queued','waiting')").run(
+          "workflow deleted",
+          now,
+          now,
+          id,
+        );
+      });
     });
     return { id, deleted: true };
   }
   if (name === "automation_run") {
-    const id = String(params.id || "");
+    const id = assertWorkflowId(params.id);
     return withDb((db) => {
       syncWorkflows(db);
       loadWorkflowFile(id);
-      const latest = latestVersion(db, id);
-      if (!latest) throw new AutomationError(`workflow ${id} has not been synced; call automation_list first`);
-      const now = nowMs();
-      const active = db.prepare("SELECT id, status FROM runs WHERE workflow_id=? AND status IN ('queued','running','waiting') ORDER BY id DESC LIMIT 1").get(id);
-      if (active) {
-        return { workflow_id: id, status: "already_active", run_id: active.id, run_status: active.status };
-      }
-      const result = db
-        .prepare(
-          "INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        )
-        .run(id, latest.version, latest.digest, "manual", "queued", 0, JSON.stringify({ steps: {} }), now, now);
-      const runId = Number(result.lastInsertRowid);
-      return { workflow_id: id, status: "queued", run_id: runId };
+      return withTx(db, () => {
+        const latest = latestVersion(db, id);
+        if (!latest) throw new AutomationError(`workflow ${id} has not been synced; call automation_list first`);
+        const now = nowMs();
+        const active = db.prepare("SELECT id, status FROM runs WHERE workflow_id=? AND status IN ('queued','running','waiting') ORDER BY id DESC LIMIT 1").get(id);
+        if (active) {
+          return { workflow_id: id, status: "already_active", run_id: active.id, run_status: active.status };
+        }
+        const result = db
+          .prepare(
+            "INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+          )
+          .run(id, latest.version, latest.digest, "manual", "queued", 0, JSON.stringify({ steps: {} }), now, now);
+        const runId = Number(result.lastInsertRowid);
+        return { workflow_id: id, status: "queued", run_id: runId };
+      });
     });
   }
   if (name === "automation_history") {
+    const filterId = params.id ? assertWorkflowId(params.id) : null;
     return withDb((db) => {
       const limit = Math.min(100, Math.max(1, Number(params.limit || 20)));
       let rows;
-      if (params.id) {
-        rows = db.prepare("SELECT * FROM runs WHERE workflow_id=? ORDER BY id DESC LIMIT ?").all(String(params.id), limit);
+      if (filterId) {
+        rows = db.prepare("SELECT * FROM runs WHERE workflow_id=? ORDER BY id DESC LIMIT ?").all(filterId, limit);
       } else {
         rows = db.prepare("SELECT * FROM runs ORDER BY id DESC LIMIT ?").all(limit);
       }
@@ -2178,7 +2205,7 @@ function registerTools(api) {
   define(
     "automation_install_template",
     "Automation Install Template",
-    "Copy an installed template into the private workflow directory. Installed paused by default; pass start=true to activate. Config is a JSON object for required template values.",
+    "Copy an installed template into the private workflow directory. Installed paused by default; pass start=true to activate. Config is a JSON-encoded object for required template values.",
     z.object({ name: z.string(), config: z.string().optional(), start: z.boolean().optional() }),
     (params) => handleTool("automation_install_template", params),
   );

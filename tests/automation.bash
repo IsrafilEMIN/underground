@@ -1,29 +1,32 @@
 # shellcheck shell=bash
 
 t_17_6() {
-  local js="" flag="" rc=0 out root=$UG_REPO_ROOT
+  local js="" flag="" rc=0 out root=$UG_REPO_ROOT ext=$UG_REPO_ROOT/host/agent/automation-extension.ts
   ug_mktemp_dir
-  if command -v bun >/dev/null 2>&1; then
-    js=$(command -v bun)
-  else
-    js=$(command -v node 2>/dev/null || true)
-    if [[ -z $js ]]; then
-      for js in /opt/homebrew/bin/node /usr/local/bin/node; do
-        [[ -x $js ]] && break
-        js=
+  cat >"$UG_TMPDIR/extension-probe.mjs" <<'EOF'
+import { pathToFileURL } from "node:url";
+await import("node:sqlite");
+await import(pathToFileURL(process.argv[2]).href);
+EOF
+  try_runtime() {
+    local bin=$1 f=$2
+    [[ -n $bin && -x $bin ]] || return 1
+    BUN_BE_BUN=1 "$bin" $f "$UG_TMPDIR/extension-probe.mjs" "$ext" >/dev/null 2>&1
+  }
+  local bin
+  for bin in "$(command -v bun 2>/dev/null || true)" "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /Library/Underground/code/bin/omp; do
+    [[ -n $bin && -x $bin ]] || continue
+    if [[ ${bin##*/} == node ]]; then
+      for f in "" --experimental-strip-types --experimental-sqlite "--experimental-strip-types --experimental-sqlite"; do
+        if try_runtime "$bin" "$f"; then js=$bin; flag=$f; break 2; fi
       done
+    elif try_runtime "$bin" ""; then
+      js=$bin
+      flag=""
+      break
     fi
-  fi
-  [[ -n $js ]] || fail 'no bun or node runtime is available to run the automation extension'
-  if [[ ${js##*/} == node* ]]; then
-    if ! "$js" -e 'require("node:sqlite")' >/dev/null 2>&1; then
-      if "$js" --experimental-sqlite -e 'require("node:sqlite")' >/dev/null 2>&1; then
-        flag=--experimental-sqlite
-      else
-        fail 'node has no node:sqlite module; install node 22.5 or newer'
-      fi
-    fi
-  fi
+  done
+  [[ -n $js ]] || fail 'no bun or node runtime can import node:sqlite and the automation extension'
   cat >"$UG_TMPDIR/harness.mjs" <<'EOF'
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -201,7 +204,7 @@ assert.deepEqual(templates.templates.map((t) => t.name).sort(), ["fieldglass-wee
 const fieldglass = await call("automation_install_template", { name: "fieldglass-weekly" });
 assert.equal(fieldglass.workflow.id, "fieldglass-weekly");
 assert.equal(fieldglass.runtime.paused, true);
-assert.deepEqual(fieldglass.workflow.steps.map((s) => s.id), ["fill", "draft_digest", "ask_payload", "approval", "submit", "check_submit", "notify"]);
+assert.deepEqual(fieldglass.workflow.steps.map((s) => s.id), ["fill", "notify_draft_count", "require_filled", "draft_digest", "ask_payload", "approval", "submit", "check_submit", "notify"]);
 assert.equal(fieldglass.workflow.steps.find((s) => s.id === "approval").binding, "{{steps.draft_digest.digest}}");
 assert.ok(fieldglass.workflow.steps.find((s) => s.id === "ask_payload").value.prompt.includes("{{steps.fill.total}}"));
 const daily = await call("automation_install_template", { name: "receipts-daily", config: JSON.stringify({ receipts_service_id: "svc_test" }) });
@@ -286,7 +289,7 @@ console.log("AUTOMATION-SMOKE-OK");
 process.exit(0);
 EOF
   out=$(
-    BUN_BE_BUN=1 "$js" ${flag:+"$flag"} "$UG_TMPDIR/harness.mjs" \
+    BUN_BE_BUN=1 "$js" $flag "$UG_TMPDIR/harness.mjs" \
       "$root/host/agent/automation-extension.ts" "$root/host/agent" "$UG_TMPDIR" 2>&1
   ) || rc=$?
   ((rc == 0)) || fail "automation smoke failed (rc $rc): $out"
