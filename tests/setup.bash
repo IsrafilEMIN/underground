@@ -150,12 +150,18 @@ t_12_5() {
   local conf keys stubs log rc
   ug_mktemp_dir
   conf=$UG_TMPDIR/sshd-pqc.conf
-  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf"
-  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" \
-    'sshd offers only PQ key exchange, including the alias OpenSSH 9.0-9.8 knows'
+  render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-pqc.conf" "$conf" ROOT=/Library/Underground
+  assert_eq 'KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+HostKey /Library/Underground/ssh/host_key_mldsa44_ed25519
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_ecdsa_key
+HostKey /etc/ssh/ssh_host_rsa_key' "$(cat "$conf")" \
+    'sshd offers only PQ key exchange and serves the hybrid host key beside the classical host keys for staged rollout'
   conf=$UG_TMPDIR/ssh-pqc.conf
   render "$UG_REPO_ROOT/host/agent/ssh/ssh-000-pqc.conf" "$conf"
   assert_contains 'sntrup761x25519-sha512@openssh.com' "$(cat "$conf")" 'the ssh client tries the PQ alias first'
+  assert_contains 'HostKeyAlgorithms ^ssh-mldsa44-ed25519' "$(cat "$conf")" 'the ssh client tries the hybrid host key first'
+  assert_contains 'PubkeyAcceptedAlgorithms ^ssh-mldsa44-ed25519' "$(cat "$conf")" 'the ssh client tries the hybrid user key first'
   conf=$UG_TMPDIR/sshd-no-password.conf
   render "$UG_REPO_ROOT/host/agent/ssh/sshd-000-no-password.conf" "$conf"
   assert_eq 'PasswordAuthentication no
@@ -938,4 +944,78 @@ t_12_32() {
   while IFS= read -r path; do
     [[ -f $UG_REPO_ROOT/$path ]] || fail "ug-agent-setup references missing source $path"
   done < <(grep -oE 'host/[A-Za-z0-9._$/-]+' "$script" | grep -vF '$' | sort -u)
+}
+
+t_12_33() {
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body runner home stubs calls out rc pid
+  ug_mktemp_dir
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  body=$(sed -n '/^retire_tern()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define retire_tern'
+  runner=$(sed -n '/^ug_runner_under_tern()/,/^}/p' "$script")
+  [[ -n $runner ]] || fail 'ug-agent-setup must define ug_runner_under_tern'
+  assert_contains 'ug_ensure_host_key "$root/ssh" "$host_key"' "$(cat "$script")" 'setup prepares the persistent hybrid ssh host key'
+  assert_contains 'ssh-keygen -q -t ssh-mldsa44-ed25519' "$(cat "$script")" 'setup generates the hybrid ssh host key with OpenSSH 10.6'
+
+  home=$UG_TMPDIR/home
+  stubs=$UG_TMPDIR/stubs
+  calls=$UG_TMPDIR/calls
+  mkdir -p "$home/Library/LaunchAgents" "$home/Library/Application Support/Tern" "$home/Library/Logs/Tern" "$stubs" ||
+    fail 'cannot make the Tern cleanup test tree'
+  : >"$home/Library/LaunchAgents/so.stencil.tern.remote.plist"
+  : >"$home/Library/LaunchAgents/so.stencil.tern.remote-login.plist"
+  : >"$home/Library/Application Support/Tern/host_key_v2"
+  : >"$home/Library/Logs/Tern/tern-remote.log"
+  : >"$home/Library/Logs/tern-remote.log"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\n' "$calls" >"$stubs/launchctl"
+  printf '#!/bin/sh\n[ "$1" = -u ] || exit 2\nprintf "502\\n"\n' >"$stubs/id"
+  printf '%s\n' '#!/bin/sh' \
+    'case "$1 $2 $4" in' \
+    '  "-axo pid=,user=,command= ") [[ -n $TEST_PID ]] && printf " %s agent /Applications/Tern.app/Contents/MacOS/tern remote serve\n" "$TEST_PID"; exit 0 ;;' \
+    '  "-o command= 111") printf "/Applications/Tern.app/Contents/MacOS/tern remote serve\n"; exit 0 ;;' \
+    '  "-o command= 222") printf "/bin/zsh -l\n"; exit 0 ;;' \
+    '  "-o ppid= 111") printf "1\n"; exit 0 ;;' \
+    '  "-o ppid= 222") printf "1\n"; exit 0 ;;' \
+    'esac' \
+    'exit 1' >"$stubs/ps"
+  chmod +x "$stubs/launchctl" "$stubs/id" "$stubs/ps" || fail 'cannot write the Tern cleanup stubs'
+
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" /bin/bash -c 'eval "$1"; ug_runner_under_tern 111' _ "$runner" || rc=$?
+  assert_eq 0 "$rc" 'a Tern ancestor is detected'
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" /bin/bash -c 'eval "$1"; ug_runner_under_tern 222' _ "$runner" || rc=$?
+  assert_eq 1 "$rc" 'a non-Tern ancestor is not reported'
+
+  sleep 60 &
+  pid=$!
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" TEST_PID="$pid" /bin/bash -c '
+    ug_as() { shift; "$@"; }
+    eval "$1"
+    retire_tern "$2" agent
+  ' _ "$body" "$home" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" "retiring Tern exits 0 ($(cat "$UG_TMPDIR/err"))"
+  out=$(cat "$UG_TMPDIR/out")
+  assert_contains 'retired; removed the Tern remote service' "$out" 'retiring Tern reports what it removed'
+  assert_contains 'bootout gui/502/so.stencil.tern.remote' "$(cat "$calls")" 'retiring Tern boots out its launchd job'
+  assert_contains 'bootout gui/502/so.stencil.tern.remote-login' "$(cat "$calls")" 'retiring Tern boots out its login helper'
+  [[ ! -e $home/Library/LaunchAgents/so.stencil.tern.remote.plist ]] || fail 'retiring Tern removes the remote LaunchAgent plist'
+  [[ ! -e $home/Library/LaunchAgents/so.stencil.tern.remote-login.plist ]] || fail 'retiring Tern removes the login helper plist'
+  [[ ! -e "$home/Library/Application Support/Tern" ]] || fail 'retiring Tern removes the Tern state directory'
+  [[ ! -e $home/Library/Logs/Tern ]] || fail 'retiring Tern removes the Tern log directory'
+  [[ ! -e $home/Library/Logs/tern-remote.log ]] || fail 'retiring Tern removes the Tern remote log'
+  wait "$pid" 2>/dev/null || true
+  if kill -0 "$pid" 2>/dev/null; then fail 'retiring Tern stops its process'; fi
+
+  : >"$calls"
+  rc=0
+  env -i PATH="$stubs:/usr/bin:/bin" TEST_PID= /bin/bash -c '
+    ug_as() { shift; "$@"; }
+    eval "$1"
+    retire_tern "$2" agent
+  ' _ "$body" "$home" >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" "retiring Tern again exits 0 ($(cat "$UG_TMPDIR/err"))"
+  assert_eq '' "$(cat "$UG_TMPDIR/out")" 'a second Tern retirement reports nothing'
+  assert_eq '' "$(cat "$calls")" 'a second Tern retirement boots out nothing'
 }
