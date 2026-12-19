@@ -394,10 +394,12 @@ t_9_5() {
   assert_eq $'--tools\nread,grep,glob' "$(grep -x -A1 -- '--tools' "$dr_calls/dream-research.args")" 'the research turn gets only read, grep and glob'
   [[ $(cat "$dr_calls/dream-report.args") != *'--tools'* ]] || fail 'the report turn gets a tool'
   grep -qx -- '--no-tools' "$dr_calls/dream-report.args" || fail 'the report turn loads the default tools'
-  assert_contains '--agent-name dream --session-dir ' "$research" 'the research turn names the dream agent and keeps its session in the run'
   sid=$(grep -x -A1 -- '--session-id' "$dr_calls/dream-research.args" | sed -n 2p)
   [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "the review session id [$sid] is not a lowercase uuid"
+  assert_contains "--agent-name dream --session-dir $dr_home/.omp/agent/sessions/- --session-id $sid " "$research" 'the research turn runs as the dream agent and keeps its session in the persistent omp home folder'
   assert_contains "--session-id $sid " "$report_turn" 'the report turn resumes the research session'
+  assert_eq "$sid" "$(cat "${report%.md}.omp-session")" 'the report sidecar records the full review session id'
+  [[ -d $dr_home/.omp/agent/sessions/- ]] || fail 'the persistent omp session dir is missing'
   assert_contains '--model anthropic/claude-opus-5-5:medium' "$research" 'the research turn uses modelRoles.dream'
   assert_contains '--model anthropic/claude-opus-5-5:medium' "$report_turn" 'the report turn uses modelRoles.dream'
   assert_contains '--max-time 30m' "$report_turn" 'the report turn has the dream time limit'
@@ -468,6 +470,8 @@ dr_report() {
 
 t_9_6() {
   local hint=' read the report or open the dated OpenCode dream session.'
+  local sid='01234567-89ab-cdef-0123-456789abcdef'
+  local review=" review it with omp -r $sid"
   dream_fixture
   run_start
   assert_eq '' "$dr_notices" 'no dream report means no notice'
@@ -478,7 +482,11 @@ t_9_6() {
 
   dr_report 2026-01-02.md 3600 $'# Dream\n\nSummary: 2 added.\n\n## Proposals\nNone.\n'
   run_start
-  assert_eq "dream: 2 added.$hint" "$dr_notices" 'a report younger than a day gives its summary'
+  assert_eq "dream: 2 added.$hint" "$dr_notices" 'a report without a session sidecar falls back to the report hint'
+
+  printf '%s\n' "$sid" >"$dr_dreams/2026-01-02.omp-session"
+  run_start
+  assert_eq "dream: 2 added.$review" "$dr_notices" 'a report younger than a day gives its summary and omp resume command'
 
   dr_report 2026-01-02.md 172800 $'# Dream\n\nSummary: 1 pending.\n\n## Proposals\n### 1. x\nStatus: pending\n'
   dr_report 2026-01-03.md 100000 $'# Dream\n\nSummary: 3 added.\n\n## Proposals\n### 1. x\nStatus: rejected\n'
@@ -486,8 +494,13 @@ t_9_6() {
   assert_eq '' "$dr_notices" 'only the newest report counts, and its proposal is not pending'
 
   dr_report 2026-01-04.md 90000 $'# Dream\n\nSummary: 1 pending.\n\n## Proposals\n### 1. x\nStatus: pending\n'
+  printf 'not-a-session\n' >"$dr_dreams/2026-01-04.omp-session"
   run_start
-  assert_eq "dream: 1 pending.$hint" "$dr_notices" 'an old report with a pending proposal gives its summary'
+  assert_eq "dream: 1 pending.$hint" "$dr_notices" 'a corrupt session sidecar falls back to the report hint'
+
+  printf '%s\n' "$sid" >"$dr_dreams/2026-01-04.omp-session"
+  run_start
+  assert_eq "dream: 1 pending.$review" "$dr_notices" 'an old report with a pending proposal gives its summary even with a session sidecar'
 
   dr_report 2026-01-05.md 3600 $'# Dream\n\nSummary: 1 pending.\n\n## Proposals\n### 1. x\nStatus: rejected\n### 2. y\nStatus: accepted\n'
   run_start
@@ -554,6 +567,11 @@ t_9_11() {
   mkdir -p "$dr_home/.claude/skills/demo"
   printf 'demo skill\n' >"$dr_home/.claude/skills/demo/SKILL.md"
   dr_session s-omp 1 20 "$dr_sessions"
+  mkdir -p "$dr_home/.omp/agent/sessions/-" || fail 'cannot make the omp home session dir'
+  jq -nc --arg at "$(dr_iso "$(date +%s)")" --arg cwd "$dr_dreams/run/20260101T000000Z/agent" '
+    {type: "session", id: "dream-review", cwd: $cwd, timestamp: $at},
+    {type: "message", timestamp: $at, message: {role: "user", content: [{type: "text", text: "dream review noise"}]}}
+  ' >"$dr_home/.omp/agent/sessions/-/2026-01-01T00-00-00-000Z_dream-review.jsonl" || fail 'cannot write the dream review session'
   dr_summary 'omp session'
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream reads omp sessions ($dr_out)"
@@ -561,6 +579,7 @@ t_9_11() {
   assert_contains '## Session s-omp' "$digest" 'the digest names the omp session'
   assert_contains 'harness: omp' "$digest" 'the digest tags an omp session'
   assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
+  [[ $digest != *'dream review noise'* ]] || fail 'the digest reads an omp dream review session'
   assert_contains 'inputs/config' "$(cat "$dr_calls/dream")" 'the dream prompt names the staged config copies'
   assert_contains 'demo skill' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.claude/skills/demo/SKILL.md)" 'the run dir stages the Claude config'
 }

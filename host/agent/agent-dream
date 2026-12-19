@@ -8,6 +8,8 @@ ug_agent_env agent-dream || exit 1
 
 dreams=$HOME/.omp/agent/dreams
 runs=$dreams/run
+# Store the review session in omp's home project folder so `omp -r <uuid>` finds it from any cwd; cwd stays the run dir for staged-input isolation.
+review_sessions=$HOME/.omp/agent/sessions/-
 state_file=$dreams/.state
 before_db=$dreams/.mnemopi-before.db
 memory_dir=${UG_MEMORY_DIR:-$HOME/agent-memory}
@@ -279,7 +281,7 @@ fi
 # Both turns run the pinned omp, not the session-bin wrapper: the wrapper adds extensions, which --no-tools refuses.
 dream_omp() {
   (cd "$run/agent" && "$code/bin/omp" -p --no-tools --no-title --agent-name dream \
-    --session-dir "$run/omp-sessions" --session-id "$review_sid" \
+    --session-dir "$review_sessions" --session-id "$review_sid" \
     --model "$dream_model" --config "$run/agent/config.yml" --max-time 30m "$@") </dev/null
 }
 
@@ -660,12 +662,28 @@ def text:
   + "\n\n"'
 
 dream_files() {
-  local harness=$1 f t
+  local harness=$1 f t line i skip
   shift
   for f; do
     [[ -f $f ]] || continue
     t=$(stat -f %m "$f") || continue
-    if ((t > start_epoch)); then printf '%s\t%s\t%s\n' "$t" "$harness" "$f"; fi
+    ((t > start_epoch)) || continue
+    # Leave the dream's own review sessions out of later digests by their run-dir cwd.
+    if [[ $harness == omp ]]; then
+      skip=
+      for ((i = 0; i < 10; i++)); do
+        IFS= read -r line || break
+        case $line in
+          *'"type":"session"'*)
+            case $line in
+              *'"cwd":"'"${runs%/}"'/'*) skip=1 ;;
+            esac
+            break ;;
+        esac
+      done <"$f"
+      [[ -z $skip ]] || continue
+    fi
+    printf '%s\t%s\t%s\n' "$t" "$harness" "$f"
   done
 }
 
@@ -1433,7 +1451,7 @@ fi
 report_message="Write the final dream report now from the research in this session. Use no tools and no narration: your entire answer is the report, in exactly the format the dream instructions require, starting with Summary: on the first line and Window: on the next non-empty line. Memory is $report_memory"
 
 dream_config_state >"$run/config-before"
-review_sid=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]') && mkdir -p "$run/omp-sessions" ||
+review_sid=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]') && mkdir -p "$review_sessions" ||
   die "cannot prepare the omp review session; the window stays at $start"
 dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
   die "omp exited $? in the research turn; read $run/omp-research.err; the window stays at $start"
@@ -1454,6 +1472,7 @@ fi
 draft=$run/report.md
 report_name=${report##*/}
 report_name=${report_name%.md}
+review_sidecar=$dreams/$report_name.omp-session
 if [[ -n $inbox_snapshot ]]; then
   if ! dream_memory_extract_block "$run/answer.md" "$run/memory-block.json"; then
     dream_check_failed memory-files 'the answer has no single ## Memory files json block'
@@ -1557,6 +1576,7 @@ for f in "$run"/proposal-*.patch; do
   mv "$f" "$patch_dir/" || die "cannot write the proposal patches; the window stays at $start"
 done
 cp "$draft" "$report"
+printf '%s\n' "$review_sid" >"$review_sidecar" || die "cannot write the omp session sidecar; the window stays at $start"
 
 session_id=
 if command -v opencode >/dev/null 2>&1; then
