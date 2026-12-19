@@ -22,6 +22,7 @@ fetch_fixture() {
   mkdir -p "$fx_home/work/acme" "$fx_root/code/bin" "$fx_root/status" "$UG_TMPDIR/gh/acme" || fail 'cannot make the fixture dirs'
   date +%s >"$fx_root/status/backup-last"
   : >"$fx_root/code/ug-notices.ts"
+  : >"$fx_root/code/automation-extension.ts"
   mkdir -p "$fx_root/code/guard" || fail 'cannot make the guard tree'
   : >"$fx_root/code/guard/omp-guard.mjs"
   printf '#!/bin/bash\npwd -P >%q\nprintf %%s "${UG_NOTICES-}" >%q\n' "$UG_TMPDIR/omp.cwd" "$UG_TMPDIR/notices" >"$fx_root/code/omp-stub"

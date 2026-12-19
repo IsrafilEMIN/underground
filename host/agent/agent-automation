@@ -1,0 +1,1499 @@
+#!/usr/bin/python3
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import math
+import os
+import re
+import secrets
+import select
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None
+
+BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+class AutomationError(Exception):
+    pass
+
+
+class MCPError(Exception):
+    pass
+
+
+def script_paths():
+    script = os.path.realpath(__file__)
+    code_dir = os.path.dirname(script)
+    root = os.environ.get("UG_AUTOMATION_ROOT") or os.path.dirname(code_dir)
+    return root, code_dir
+
+
+def data_dir():
+    value = os.environ.get("UG_AUTOMATION_DIR")
+    if value:
+        return os.path.abspath(os.path.expanduser(value))
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    return os.path.join(home, ".omp", "agent", "automations")
+
+
+def project_dir():
+    value = os.environ.get("UG_AUTOMATION_PROJECT")
+    if value:
+        return os.path.abspath(os.path.expanduser(value))
+    return os.path.join(data_dir(), "project")
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def jdumps(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def parse_json_value(value, what):
+    if isinstance(value, (dict, list)):
+        return value
+    if value is None:
+        raise AutomationError("%s is required" % what)
+    try:
+        return json.loads(value)
+    except Exception as exc:
+        raise AutomationError("%s is not valid JSON: %s" % (what, exc))
+
+
+def read_and_parse(what):
+    text = sys.stdin.read()
+    if not text.strip():
+        raise AutomationError("%s JSON is required on stdin or --json" % what)
+    return parse_json_value(text, what)
+
+
+def tz_for(name):
+    if not name:
+        name = "UTC"
+    if ZoneInfo is None:
+        raise AutomationError("Python zoneinfo is unavailable")
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        raise AutomationError("unknown timezone %r" % name)
+
+
+def parse_interval_seconds(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = float(value)
+    elif isinstance(value, str):
+        match = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)\s*$", value)
+        if not match:
+            raise AutomationError("invalid interval %r" % value)
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        units = {
+            "s": 1, "sec": 1, "secs": 1, "second": 1, "seconds": 1,
+            "m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60,
+            "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
+            "d": 86400, "day": 86400, "days": 86400,
+        }
+        if unit not in units:
+            raise AutomationError("invalid interval unit %r" % match.group(2))
+        seconds = amount * units[unit]
+    else:
+        raise AutomationError("invalid interval %r" % (value,))
+    if seconds <= 0:
+        raise AutomationError("interval must be positive")
+    return seconds
+
+
+def parse_cron_field(expr, lo, hi, name, is_dow=False):
+    values = set()
+    for part in str(expr).split(","):
+        part = part.strip()
+        if not part:
+            raise AutomationError("empty cron %s field" % name)
+        step = 1
+        base = part
+        if "/" in part:
+            base, step_text = part.split("/", 1)
+            if not step_text.isdigit() or int(step_text) < 1:
+                raise AutomationError("invalid cron step %r in %s" % (step_text, name))
+            step = int(step_text)
+        if base == "*":
+            start, end = lo, hi
+        elif "-" in base:
+            a, b = base.split("-", 1)
+            if not a.isdigit() or not b.isdigit():
+                raise AutomationError("invalid cron range %r in %s" % (base, name))
+            start, end = int(a), int(b)
+        elif base.isdigit():
+            start = end = int(base)
+        else:
+            raise AutomationError("invalid cron token %r in %s" % (base, name))
+        if start < lo or end > hi or start > end:
+            raise AutomationError("cron %s value out of range: %r" % (name, part))
+        for value in range(start, end + 1, step):
+            if is_dow and value == 7:
+                value = 0
+            values.add(value)
+    if not values:
+        raise AutomationError("empty cron %s field" % name)
+    return values
+
+
+def parse_cron(expr):
+    parts = str(expr).strip().split()
+    if len(parts) != 5:
+        raise AutomationError("cron expression must have 5 fields")
+    minute, hour, dom, month, dow = parts
+    return {
+        "minute": parse_cron_field(minute, 0, 59, "minute"),
+        "hour": parse_cron_field(hour, 0, 23, "hour"),
+        "dom": parse_cron_field(dom, 1, 31, "day-of-month"),
+        "month": parse_cron_field(month, 1, 12, "month"),
+        "dow": parse_cron_field(dow, 0, 7, "day-of-week", True),
+        "dom_restricted": dom.strip() != "*",
+        "dow_restricted": dow.strip() != "*",
+    }
+
+
+def cron_matches(spec, dt):
+    if dt.minute not in spec["minute"]:
+        return False
+    if dt.hour not in spec["hour"]:
+        return False
+    if dt.month not in spec["month"]:
+        return False
+    cron_dow = (dt.weekday() + 1) % 7
+    dom_ok = dt.day in spec["dom"]
+    dow_ok = cron_dow in spec["dow"]
+    if spec["dom_restricted"] and spec["dow_restricted"]:
+        return dom_ok or dow_ok
+    return dom_ok and dow_ok
+
+
+def next_cron_ms(expr, tz_name, after_ms):
+    spec = parse_cron(expr)
+    tz = tz_for(tz_name)
+    current = datetime.datetime.fromtimestamp(after_ms / 1000.0, tz=tz)
+    current = current.replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
+    limit = 366 * 24 * 60 * 2
+    for _ in range(limit):
+        if cron_matches(spec, current):
+            return int(current.timestamp() * 1000)
+        current += datetime.timedelta(minutes=1)
+    raise AutomationError("cron expression %r has no occurrence within two years" % expr)
+
+
+def parse_iso_ms(text, tz_name):
+    if isinstance(text, (int, float)):
+        value = int(text)
+        return value * 1000 if value < 100000000000 else value
+    raw = str(text).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(raw)
+    except Exception as exc:
+        raise AutomationError("invalid at time %r: %s" % (text, exc))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz_for(tz_name))
+    return int(dt.timestamp() * 1000)
+
+
+def normalize_trigger(trigger, default_tz=None):
+    trigger = parse_json_value(trigger, "trigger")
+    if not isinstance(trigger, dict):
+        raise AutomationError("trigger must be a JSON object")
+    kind = trigger.get("type")
+    tz_name = trigger.get("tz") or default_tz or "UTC"
+    tz_for(tz_name)
+    if kind == "at":
+        at = trigger.get("at")
+        if at is None:
+            raise AutomationError("at trigger needs at")
+        parse_iso_ms(at, tz_name)
+        result = {"type": "at", "at": at, "tz": tz_name}
+    elif kind == "every":
+        value = trigger.get("every", trigger.get("interval"))
+        if value is None:
+            raise AutomationError("every trigger needs every")
+        parse_interval_seconds(value)
+        result = {"type": "every", "every": value, "tz": tz_name}
+    elif kind == "cron":
+        expr = trigger.get("cron")
+        if not expr:
+            raise AutomationError("cron trigger needs cron")
+        parse_cron(expr)
+        result = {"type": "cron", "cron": expr, "tz": tz_name}
+    else:
+        raise AutomationError("unknown trigger type %r" % kind)
+    return result
+
+
+def normalize_action(action):
+    action = parse_json_value(action, "action")
+    if not isinstance(action, dict):
+        raise AutomationError("action must be a JSON object")
+    kind = action.get("type")
+    result = dict(action)
+    if kind == "prompt":
+        if not isinstance(action.get("prompt"), str) or not action["prompt"].strip():
+            raise AutomationError("prompt action needs prompt text")
+    elif kind == "shell":
+        if not isinstance(action.get("command"), str) or not action["command"].strip():
+            raise AutomationError("shell action needs command")
+    elif kind == "code":
+        if not isinstance(action.get("code"), str) or not action["code"].strip():
+            raise AutomationError("code action needs code")
+        language = action.get("language") or "python"
+        if language not in ("python", "py"):
+            raise AutomationError("code action supports python only")
+        result["language"] = "python"
+    else:
+        raise AutomationError("unknown action type %r" % kind)
+    return result
+
+
+def default_timeout_ms(action):
+    kind = action.get("type")
+    if kind == "prompt":
+        return 900000
+    if kind == "shell":
+        return 300000
+    return 60000
+
+
+def compute_next_due(trigger, tz_name, after_ms):
+    kind = trigger.get("type")
+    if kind == "at":
+        return parse_iso_ms(trigger.get("at"), tz_name)
+    if kind == "every":
+        return after_ms + int(parse_interval_seconds(trigger.get("every")) * 1000)
+    if kind == "cron":
+        return next_cron_ms(trigger.get("cron"), tz_name, after_ms)
+    raise AutomationError("unknown trigger type %r" % kind)
+
+
+def connect_db():
+    directory = data_dir()
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = os.path.join(directory, "automation.db")
+    con = sqlite3.connect(path, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=5000")
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.DatabaseError:
+        pass
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS automations (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            tz TEXT NOT NULL,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            next_due_at INTEGER,
+            run_count INTEGER NOT NULL DEFAULT 0,
+            failures INTEGER NOT NULL DEFAULT 0,
+            last_run_at INTEGER,
+            last_outcome TEXT,
+            last_output TEXT,
+            retry_at INTEGER,
+            state TEXT,
+            session_id TEXT,
+            timeout_ms INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            automation_id TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER,
+            status TEXT NOT NULL,
+            outcome TEXT,
+            output TEXT,
+            error TEXT,
+            duration_ms INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS runs_automation_idx ON runs(automation_id, started_at DESC);
+        """
+    )
+    con.commit()
+    return con
+
+
+def row_to_record(row):
+    if row is None:
+        return None
+    def parsed(text, default):
+        if text is None:
+            return default
+        try:
+            return json.loads(text)
+        except Exception:
+            return default
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "trigger": parsed(row["trigger"], {}),
+        "tz": row["tz"],
+        "action": parsed(row["action"], {}),
+        "status": row["status"],
+        "next_due_at": row["next_due_at"],
+        "run_count": row["run_count"],
+        "failures": row["failures"],
+        "last_run_at": row["last_run_at"],
+        "last_outcome": row["last_outcome"],
+        "last_output": row["last_output"],
+        "retry_at": row["retry_at"],
+        "state": parsed(row["state"], None) if row["state"] else None,
+        "session_id": row["session_id"],
+        "timeout_ms": row["timeout_ms"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def get_row(con, aut_id):
+    row = con.execute("SELECT * FROM automations WHERE id=?", (aut_id,)).fetchone()
+    if row is None:
+        raise AutomationError("no automation with id %r" % aut_id)
+    return row
+
+
+def create_automation(con, spec):
+    if not isinstance(spec, dict):
+        raise AutomationError("spec must be a JSON object")
+    name = spec.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise AutomationError("name is required")
+    trigger = normalize_trigger(spec.get("trigger"))
+    action = normalize_action(spec.get("action"))
+    status = spec.get("status") or "active"
+    if status not in ("active", "paused", "done"):
+        raise AutomationError("status must be active, paused or done")
+    session_id = spec.get("session_id") or action.get("session_id") or str(uuid.uuid4())
+    session_id = str(session_id).lower()
+    if not UUID_RE.match(session_id):
+        raise AutomationError("session_id must be a lowercase UUID")
+    timeout_ms = spec.get("timeout_ms") or action.get("timeout_ms") or default_timeout_ms(action)
+    try:
+        timeout_ms = int(timeout_ms)
+    except Exception:
+        raise AutomationError("timeout_ms must be an integer")
+    if timeout_ms <= 0:
+        raise AutomationError("timeout_ms must be positive")
+    created = now_ms()
+    if "next_due_at" in spec and spec["next_due_at"] is not None:
+        next_due = int(spec["next_due_at"])
+    else:
+        next_due = compute_next_due(trigger, trigger["tz"], created)
+    initial_state = spec.get("state")
+    if initial_state is not None and not isinstance(initial_state, (dict, list)):
+        raise AutomationError("state must be a JSON object or array")
+    aut_id = "aut_" + secrets.token_hex(12)
+    con.execute(
+        """INSERT INTO automations
+           (id, name, trigger, tz, action, status, next_due_at, run_count, failures,
+            last_run_at, last_outcome, last_output, retry_at, state, session_id, timeout_ms,
+            created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?)""",
+        (aut_id, name.strip(), jdumps(trigger), trigger["tz"], jdumps(action), status,
+         next_due, jdumps(initial_state) if initial_state is not None else None,
+         session_id, timeout_ms, created, created),
+    )
+    con.commit()
+    return row_to_record(get_row(con, aut_id))
+
+
+def update_automation(con, aut_id, patch):
+    if not isinstance(patch, dict):
+        raise AutomationError("patch must be a JSON object")
+    row = get_row(con, aut_id)
+    fields = {}
+    if "name" in patch:
+        if not isinstance(patch["name"], str) or not patch["name"].strip():
+            raise AutomationError("name must be non-empty")
+        fields["name"] = patch["name"].strip()
+    if "trigger" in patch:
+        trigger = normalize_trigger(patch["trigger"])
+        fields["trigger"] = jdumps(trigger)
+        fields["tz"] = trigger["tz"]
+        fields["next_due_at"] = compute_next_due(trigger, trigger["tz"], now_ms())
+    if "action" in patch:
+        action = normalize_action(patch["action"])
+        fields["action"] = jdumps(action)
+    if "session_id" in patch:
+        sid = str(patch["session_id"]).lower()
+        if not UUID_RE.match(sid):
+            raise AutomationError("session_id must be a lowercase UUID")
+        fields["session_id"] = sid
+    if "timeout_ms" in patch:
+        try:
+            value = int(patch["timeout_ms"])
+        except Exception:
+            raise AutomationError("timeout_ms must be an integer")
+        if value <= 0:
+            raise AutomationError("timeout_ms must be positive")
+        fields["timeout_ms"] = value
+    if "status" in patch:
+        if patch["status"] not in ("active", "paused", "done"):
+            raise AutomationError("status must be active, paused or done")
+        fields["status"] = patch["status"]
+    if not fields:
+        raise AutomationError("no supported fields in patch")
+    fields["updated_at"] = now_ms()
+    columns = ", ".join("%s=?" % key for key in fields)
+    con.execute("UPDATE automations SET %s WHERE id=?" % columns, list(fields.values()) + [aut_id])
+    con.commit()
+    return row_to_record(get_row(con, aut_id))
+
+
+def pause_automation(con, aut_id):
+    get_row(con, aut_id)
+    con.execute("UPDATE automations SET status='paused', updated_at=? WHERE id=?", (now_ms(), aut_id))
+    con.commit()
+    return row_to_record(get_row(con, aut_id))
+
+
+def resume_automation(con, aut_id):
+    row = get_row(con, aut_id)
+    trigger = json.loads(row["trigger"])
+    next_due = compute_next_due(trigger, row["tz"], now_ms())
+    con.execute("UPDATE automations SET status='active', next_due_at=?, updated_at=? WHERE id=?",
+                (next_due, now_ms(), aut_id))
+    con.commit()
+    return row_to_record(get_row(con, aut_id))
+
+
+def delete_automation(con, aut_id):
+    get_row(con, aut_id)
+    con.execute("DELETE FROM automations WHERE id=?", (aut_id,))
+    con.execute("DELETE FROM runs WHERE automation_id=?", (aut_id,))
+    con.commit()
+    return {"deleted": aut_id}
+
+
+def list_automations(con):
+    rows = con.execute("SELECT * FROM automations ORDER BY created_at, id").fetchall()
+    return [row_to_record(row) for row in rows]
+
+
+def history_for(con, aut_id=None, limit=20):
+    if aut_id:
+        rows = con.execute("SELECT * FROM runs WHERE automation_id=? ORDER BY started_at DESC, id DESC LIMIT ?",
+                           (aut_id, limit)).fetchall()
+    else:
+        rows = con.execute("SELECT * FROM runs ORDER BY started_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+@contextlib.contextmanager
+def job_lock(aut_id):
+    directory = os.path.join(data_dir(), "locks")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = os.path.join(directory, aut_id + ".lock")
+    handle = open(path, "a+")
+    try:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+def build_child_env():
+    root, code_dir = script_paths()
+    env = dict(os.environ)
+    home = env.get("HOME") or os.path.expanduser("~")
+    parts = [os.path.join(code_dir, "session-bin"), os.path.join(code_dir, "bin")]
+    for candidate in ("/opt/homebrew/opt/curl/bin", "/opt/homebrew/bin", "/usr/local/bin",
+                      "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        if os.path.isdir(candidate) and candidate not in parts:
+            parts.append(candidate)
+    env["HOME"] = home
+    env["PATH"] = ":".join(parts)
+    env["TERM"] = "dumb"
+    env["NO_COLOR"] = "1"
+    env["DISABLE_AUTOUPDATER"] = "1"
+    env.setdefault("LANG", "en_US.UTF-8")
+    env.setdefault("TMPDIR", tempfile.gettempdir())
+    key_path = os.path.join(root, "engine-key")
+    if os.path.isfile(key_path):
+        try:
+            key = open(key_path, "r", encoding="utf-8").read().strip()
+            if key:
+                env["STRATA_API_KEY"] = key
+        except OSError:
+            pass
+    return env
+
+
+def truncate_text(text, limit=8000):
+    if text is None:
+        return None
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n...[truncated]"
+
+
+def extension_paths():
+    _, code_dir = script_paths()
+    paths = []
+    for name in ("ug-notices.ts", os.path.join("guard", "omp-guard.mjs"), "automation-extension.ts"):
+        path = os.path.join(code_dir, name)
+        if os.path.isfile(path):
+            paths.append(path)
+    return paths
+
+
+def execute_prompt(record, action, prompt_override=None):
+    _, code_dir = script_paths()
+    prompt = prompt_override if prompt_override is not None else action.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise AutomationError("prompt text is empty")
+    session_id = (action.get("session_id") or record["session_id"] or "").lower()
+    if not UUID_RE.match(session_id):
+        raise AutomationError("prompt action needs a valid session_id")
+    timeout_ms = int(action.get("timeout_ms") or record["timeout_ms"] or default_timeout_ms({"type": "prompt"}))
+    max_time = max(1, int(math.ceil(timeout_ms / 1000.0)))
+    project = project_dir()
+    sessions = os.path.join(data_dir(), "sessions")
+    os.makedirs(project, mode=0o700, exist_ok=True)
+    os.makedirs(sessions, mode=0o700, exist_ok=True)
+    omp_bin = os.environ.get("UG_OMP_BIN") or os.path.join(code_dir, "bin", "omp")
+    if not os.path.isfile(omp_bin) or not os.access(omp_bin, os.X_OK):
+        found = shutil.which("omp")
+        if not found:
+            raise AutomationError("omp binary not found at %s" % omp_bin)
+        omp_bin = found
+    args = [omp_bin, "-p", "--no-title", "--auto-approve",
+            "--session-dir", sessions, "--session-id", session_id,
+            "--max-time", str(max_time)]
+    model = action.get("model")
+    if model:
+        args.extend(["--model", str(model)])
+    config_path = os.path.join(project, "omp-config.yml")
+    if os.path.isfile(config_path):
+        args.extend(["--config", config_path])
+    for ext in extension_paths():
+        args.extend(["--extension", ext])
+    cwd = action.get("cwd") or project
+    cwd = os.path.abspath(os.path.expanduser(str(cwd)))
+    os.makedirs(cwd, mode=0o700, exist_ok=True)
+    args.append(prompt)
+    env = build_child_env()
+    if os.environ.get("UG_AUTOMATION_DIR"):
+        env["UG_AUTOMATION_DIR"] = os.environ["UG_AUTOMATION_DIR"]
+    if os.environ.get("UG_AUTOMATION_BIN"):
+        env["UG_AUTOMATION_BIN"] = os.environ["UG_AUTOMATION_BIN"]
+    try:
+        proc = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=max_time + 30)
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        return {
+            "status": "error",
+            "outcome": "timeout",
+            "output": truncate_text(out, 16000),
+            "error": "omp timed out after %s s" % (max_time + 30),
+            "summary": "Prompted %s (timeout)" % session_id,
+        }
+    stdout = proc.stdout or ""
+    stderr = proc.stderr or ""
+    if proc.returncode == 0:
+        return {
+            "status": "ok",
+            "outcome": "prompted",
+            "output": truncate_text(stdout.strip(), 16000),
+            "error": None,
+            "summary": "Prompted %s" % session_id,
+        }
+    detail = (stderr.strip() or stdout.strip() or "exit code %s" % proc.returncode)
+    return {
+        "status": "error",
+        "outcome": "failed",
+        "output": truncate_text(stdout.strip(), 16000),
+        "error": truncate_text(detail, 4000),
+        "summary": "Prompt %s failed" % session_id,
+    }
+
+
+def execute_shell(record, action):
+    timeout_ms = int(action.get("timeout_ms") or record["timeout_ms"] or default_timeout_ms({"type": "shell"}))
+    cwd = action.get("cwd") or project_dir()
+    cwd = os.path.abspath(os.path.expanduser(str(cwd)))
+    os.makedirs(cwd, mode=0o700, exist_ok=True)
+    try:
+        proc = subprocess.run(["/bin/bash", "-c", action["command"]], cwd=cwd,
+                              env=build_child_env(), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=timeout_ms / 1000.0)
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "outcome": "timeout", "output": "", "error": "shell command timed out",
+                "summary": "Shell timeout"}
+    out = (proc.stdout or "").strip()
+    err = (proc.stderr or "").strip()
+    if proc.returncode == 0:
+        return {"status": "ok", "outcome": "ran", "output": truncate_text(out, 16000), "error": None,
+                "summary": "Ran shell command"}
+    return {"status": "error", "outcome": "failed", "output": truncate_text(out, 16000),
+            "error": truncate_text(err or ("exit code %s" % proc.returncode), 4000),
+            "summary": "Shell command failed"}
+
+
+def expand_vars(text):
+    if not isinstance(text, str):
+        return text
+    def replace(match):
+        name, default = match.group(1), match.group(2)
+        value = os.environ.get(name)
+        if value is not None and value != "":
+            return value
+        if default is not None:
+            return default
+        return match.group(0)
+    return ENV_RE.sub(replace, text)
+
+
+def resolve_dynamic(value, cwd):
+    if not isinstance(value, str):
+        return value
+    if value.startswith("!"):
+        try:
+            proc = subprocess.run(["/bin/bash", "-c", value[1:]], cwd=cwd, capture_output=True,
+                                  text=True, timeout=10)
+            if proc.returncode == 0:
+                out = proc.stdout.strip()
+                if out:
+                    return expand_vars(out)
+        except Exception:
+            return None
+        return None
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", value):
+        env_value = os.environ.get(value)
+        if env_value:
+            return env_value
+    return expand_vars(value)
+
+
+def load_mcp_servers():
+    candidates = []
+    explicit = os.environ.get("UG_AUTOMATION_MCP_JSON")
+    if explicit:
+        candidates.append(explicit)
+    candidates.append(os.path.join(project_dir(), ".omp", "mcp.json"))
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    candidates.append(os.path.join(home, ".omp", "agent", "mcp.json"))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            try:
+                data = json.load(open(candidate, "r", encoding="utf-8"))
+            except Exception as exc:
+                raise MCPError("cannot read MCP config %s: %s" % (candidate, exc))
+            servers = data.get("mcpServers") if isinstance(data, dict) else None
+            if isinstance(servers, dict):
+                return servers
+    return {}
+
+
+def omp_agent_db_path():
+    return os.environ.get("UG_OMP_AGENT_DB") or os.path.join(
+        os.environ.get("HOME") or os.path.expanduser("~"), ".omp", "agent", "agent.db")
+
+
+def oauth_metadata_token_endpoint(server_url, cred):
+    candidates = []
+    auth_url = cred.get("authorizationUrl")
+    if auth_url:
+        parsed = urllib.parse.urlparse(auth_url)
+        candidates.append("%s://%s/.well-known/oauth-authorization-server" % (parsed.scheme, parsed.netloc))
+    parsed = urllib.parse.urlparse(server_url)
+    candidates.append("%s://%s/.well-known/oauth-authorization-server" % (parsed.scheme, parsed.netloc))
+    for candidate in candidates:
+        try:
+            req = urllib.request.Request(candidate, headers={"User-Agent": BROWSER_UA, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                meta = json.loads(response.read().decode("utf-8"))
+            token_endpoint = meta.get("token_endpoint")
+            if token_endpoint:
+                return token_endpoint
+        except Exception:
+            continue
+    return None
+
+
+def refresh_oauth_credential(cred, server_url):
+    token_url = cred.get("tokenUrl")
+    if not token_url:
+        token_url = oauth_metadata_token_endpoint(server_url, cred)
+        if token_url:
+            cred["tokenUrl"] = token_url
+    if not token_url or not cred.get("refresh"):
+        return None
+    form = {
+        "grant_type": "refresh_token",
+        "refresh_token": cred["refresh"],
+    }
+    if cred.get("clientId"):
+        form["client_id"] = cred["clientId"]
+    if cred.get("clientSecret"):
+        form["client_secret"] = cred["clientSecret"]
+    if cred.get("resource"):
+        form["resource"] = cred["resource"]
+    if cred.get("scope"):
+        form["scope"] = cred["scope"]
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    req = urllib.request.Request(token_url, data=data, method="POST", headers={
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "User-Agent": BROWSER_UA,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return None
+    access = payload.get("access_token")
+    if not access:
+        return None
+    cred["access"] = access
+    if payload.get("refresh_token"):
+        cred["refresh"] = payload["refresh_token"]
+    expires_in = payload.get("expires_in")
+    if isinstance(expires_in, (int, float)):
+        cred["expires"] = int(time.time() * 1000 + float(expires_in) * 1000)
+    else:
+        cred["expires"] = int(time.time() * 1000 + 3600 * 1000)
+    if payload.get("scope"):
+        cred["scope"] = payload["scope"]
+    return cred
+
+
+def oauth_access_token(server_url, force=False):
+    path = omp_agent_db_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        con = sqlite3.connect(path, timeout=10)
+        con.row_factory = sqlite3.Row
+    except Exception:
+        return None
+    try:
+        try:
+            rows = con.execute(
+                "SELECT id, provider, credential_type, data FROM auth_credentials WHERE credential_type='oauth'"
+            ).fetchall()
+        except Exception:
+            return None
+        match = None
+        for row in rows:
+            provider = row["provider"] or ""
+            if not provider.startswith("mcp_oauth"):
+                continue
+            if provider.endswith(":" + server_url) or provider == "mcp_oauth:" + server_url or server_url in provider:
+                match = row
+                break
+        if match is None:
+            return None
+        try:
+            cred = json.loads(match["data"])
+        except Exception:
+            return None
+        if not isinstance(cred, dict):
+            return None
+        expires = float(cred.get("expires") or 0)
+        current = time.time() * 1000
+        if not force and cred.get("access") and expires > current + 30000:
+            return cred["access"]
+        if not cred.get("refresh"):
+            return cred.get("access")
+        refreshed = refresh_oauth_credential(cred, server_url)
+        if not refreshed:
+            return cred.get("access") if not force else None
+        con.execute("UPDATE auth_credentials SET data=?, updated_at=CAST(strftime('%s','now') AS INTEGER) WHERE id=?",
+                    (jdumps(refreshed), match["id"]))
+        con.commit()
+        return refreshed.get("access")
+    except Exception:
+        return None
+    finally:
+        con.close()
+
+
+def mcp_result_value(result):
+    if not isinstance(result, dict):
+        return result
+    if result.get("structuredContent") is not None:
+        if result.get("isError"):
+            raise MCPError(str(result.get("structuredContent")))
+        return result.get("structuredContent")
+    content = result.get("content")
+    if isinstance(content, list):
+        texts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                texts.append(str(item.get("text", "")))
+        if texts:
+            text = "\n".join(texts)
+            if result.get("isError"):
+                raise MCPError(text or "MCP tool returned an error")
+            return text
+    if result.get("isError"):
+        raise MCPError(str(result))
+    return result
+
+
+def parse_sse_message(body, wanted_id):
+    messages = []
+    buffer = []
+    for line in body.splitlines():
+        if line == "":
+            if buffer:
+                try:
+                    messages.append(json.loads("\n".join(buffer)))
+                except Exception:
+                    pass
+                buffer = []
+            continue
+        if line.startswith("data:"):
+            buffer.append(line[5:].lstrip())
+    if buffer:
+        try:
+            messages.append(json.loads("\n".join(buffer)))
+        except Exception:
+            pass
+    for message in messages:
+        if isinstance(message, dict) and message.get("id") == wanted_id:
+            return message
+    if messages:
+        return messages[-1]
+    return None
+
+
+class HttpMCP:
+    def __init__(self, config, project):
+        self.url = config.get("url")
+        if not self.url:
+            raise MCPError("http MCP server needs url")
+        self.config = config
+        self.project = project
+        timeout = config.get("timeout")
+        self.timeout = (float(timeout) / 1000.0) if timeout else 30.0
+        self.session_id = None
+        self.protocol_version = None
+        self.rpc_id = 0
+        raw_headers = config.get("headers") or {}
+        self.headers = {}
+        self.has_explicit_auth = False
+        if isinstance(raw_headers, dict):
+            for key, value in raw_headers.items():
+                resolved = resolve_dynamic(value, project)
+                if resolved is not None:
+                    self.headers[str(key)] = str(resolved)
+        for key in self.headers:
+            if key.lower() == "authorization":
+                self.has_explicit_auth = True
+
+    def _request_headers(self, force_refresh):
+        headers = dict(self.headers)
+        if not self.has_explicit_auth:
+            token = oauth_access_token(self.url, force=force_refresh)
+            if token:
+                headers["Authorization"] = "Bearer " + token
+        headers.setdefault("User-Agent", BROWSER_UA)
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json, text/event-stream"
+        if self.protocol_version:
+            headers["MCP-Protocol-Version"] = self.protocol_version
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        return headers
+
+    def _post(self, payload, force_refresh=False):
+        headers = self._request_headers(force_refresh)
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(self.url, data=data, method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+                session = response.headers.get("Mcp-Session-Id")
+                if session:
+                    self.session_id = session
+                body = response.read()
+                content_type = response.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            if exc.code in (401, 403) and not force_refresh and not self.has_explicit_auth:
+                retry = self._post(payload, force_refresh=True)
+                if retry is not None or payload.get("id") is None:
+                    return retry
+            hint = ""
+            if exc.code == 401 and "sidetone" in self.url:
+                hint = "; authorize it once in omp with /mcp reauth hark"
+            raise MCPError("MCP HTTP %s from %s: %s%s" % (exc.code, self.url, body[:300], hint))
+        except MCPError:
+            raise
+        except Exception as exc:
+            raise MCPError("MCP HTTP request to %s failed: %s" % (self.url, exc))
+        if not body:
+            return None
+        text = body.decode("utf-8", "replace")
+        if "text/event-stream" in content_type.lower():
+            message = parse_sse_message(text, payload.get("id"))
+        else:
+            try:
+                message = json.loads(text)
+            except Exception as exc:
+                raise MCPError("MCP server returned invalid JSON: %s" % exc)
+        if isinstance(message, dict) and message.get("error") is not None:
+            error = message["error"]
+            if isinstance(error, dict):
+                raise MCPError(str(error.get("message") or error))
+            raise MCPError(str(error))
+        return message
+
+    def connect(self):
+        result = self._call("initialize", {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "underground-automation", "version": "1.0"},
+        })
+        if isinstance(result, dict):
+            self.protocol_version = result.get("protocolVersion") or "2025-06-18"
+        else:
+            self.protocol_version = "2025-06-18"
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+    def _call(self, method, params):
+        self.rpc_id += 1
+        request_id = self.rpc_id
+        message = self._post({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        if not isinstance(message, dict):
+            raise MCPError("MCP server returned no response to %s" % method)
+        if message.get("error") is not None:
+            error = message["error"]
+            if isinstance(error, dict):
+                raise MCPError(str(error.get("message") or error))
+            raise MCPError(str(error))
+        return message.get("result")
+
+    def call_tool(self, name, arguments):
+        return self._call("tools/call", {"name": name, "arguments": arguments or {}})
+
+    def close(self):
+        pass
+
+
+class StdioMCP:
+    def __init__(self, config, project):
+        import shlex
+        command = config.get("command")
+        if isinstance(command, list):
+            args = [str(item) for item in command]
+        elif isinstance(command, str) and command:
+            args = shlex.split(command)
+        else:
+            raise MCPError("stdio MCP server needs command")
+        args.extend([str(item) for item in (config.get("args") or [])])
+        env = dict(os.environ)
+        raw_env = config.get("env") or {}
+        if isinstance(raw_env, dict):
+            for key, value in raw_env.items():
+                resolved = resolve_dynamic(value, project)
+                if resolved is None:
+                    env.pop(str(key), None)
+                else:
+                    env[str(key)] = str(resolved)
+        cwd = config.get("cwd") or project
+        cwd = os.path.abspath(os.path.expanduser(str(cwd)))
+        timeout = config.get("timeout")
+        self.timeout = (float(timeout) / 1000.0) if timeout else 30.0
+        try:
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, cwd=cwd, env=env, bufsize=0)
+        except Exception as exc:
+            raise MCPError("cannot start stdio MCP server %s: %s" % (args[0], exc))
+        self.buffer = b""
+        self.rpc_id = 0
+
+    def _write(self, payload):
+        try:
+            self.proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+        except Exception as exc:
+            raise MCPError("cannot write to stdio MCP server: %s" % exc)
+
+    def _read_message(self):
+        deadline = time.monotonic() + self.timeout
+        while True:
+            if b"\n" in self.buffer:
+                line, self.buffer = self.buffer.split(b"\n", 1)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    return json.loads(line.decode("utf-8", "replace"))
+                except Exception:
+                    continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MCPError("stdio MCP server timed out")
+            ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
+            if not ready:
+                raise MCPError("stdio MCP server timed out")
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+            if not chunk:
+                raise MCPError("stdio MCP server closed (exit %s)" % self.proc.poll())
+            self.buffer += chunk
+
+    def _call(self, method, params):
+        self.rpc_id += 1
+        request_id = self.rpc_id
+        self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        while True:
+            message = self._read_message()
+            if not isinstance(message, dict) or message.get("id") != request_id:
+                continue
+            if message.get("error") is not None:
+                error = message["error"]
+                if isinstance(error, dict):
+                    raise MCPError(str(error.get("message") or error))
+                raise MCPError(str(error))
+            return message.get("result")
+
+    def connect(self):
+        self._call("initialize", {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "underground-automation", "version": "1.0"},
+        })
+        self._write({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+
+    def call_tool(self, name, arguments):
+        return self._call("tools/call", {"name": name, "arguments": arguments or {}})
+
+    def close(self):
+        try:
+            if self.proc.stdin:
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=1)
+        except Exception:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+
+
+class MCPManager:
+    def __init__(self, project):
+        self.project = project
+        self.servers = load_mcp_servers()
+        self.connections = {}
+
+    def connection(self, name):
+        if name in self.connections:
+            return self.connections[name]
+        config = self.servers.get(name)
+        if not isinstance(config, dict):
+            raise MCPError("MCP server %r is not configured; add it to %s" % (
+                name, os.path.join(self.project, ".omp", "mcp.json")))
+        kind = config.get("type")
+        if kind is None:
+            kind = "stdio" if config.get("command") else ("http" if config.get("url") else "stdio")
+        kind = str(kind).lower()
+        if kind in ("stdio", "local"):
+            conn = StdioMCP(config, self.project)
+        elif kind in ("http", "remote", "streamable-http", "streamable_http"):
+            conn = HttpMCP(config, self.project)
+        else:
+            raise MCPError("unsupported MCP transport %r for server %s" % (kind, name))
+        conn.connect()
+        self.connections[name] = conn
+        return conn
+
+    def call(self, server, tool, arguments):
+        result = self.connection(server).call_tool(tool, arguments)
+        return mcp_result_value(result)
+
+    def close(self):
+        for conn in self.connections.values():
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self.connections = {}
+
+
+class ServerProxy:
+    def __init__(self, manager, server):
+        self._manager = manager
+        self._server = server
+
+    def __getattr__(self, tool):
+        if tool.startswith("_"):
+            raise AttributeError(tool)
+        def invoke(*args, **kwargs):
+            if kwargs:
+                arguments = kwargs
+            elif not args:
+                arguments = {}
+            elif len(args) == 1 and isinstance(args[0], dict):
+                arguments = args[0]
+            elif len(args) == 1:
+                arguments = {"value": args[0]}
+            else:
+                raise MCPError("MCP tool arguments must be one object or keyword arguments")
+            return self._manager.call(self._server, tool, arguments)
+        return invoke
+
+    def __call__(self, tool, arguments=None):
+        return self._manager.call(self._server, str(tool), arguments or {})
+
+
+class ToolsProxy:
+    def __init__(self, manager):
+        self._manager = manager
+
+    def __getattr__(self, server):
+        if server.startswith("_"):
+            raise AttributeError(server)
+        return ServerProxy(self._manager, server)
+
+    def call_tool(self, server, tool, arguments=None):
+        return self._manager.call(server, tool, arguments or {})
+
+
+def execute_code(record, action, state):
+    timeout_ms = int(action.get("timeout_ms") or record["timeout_ms"] or default_timeout_ms({"type": "code"}))
+    seconds = timeout_ms / 1000.0
+    project = project_dir()
+    os.makedirs(project, mode=0o700, exist_ok=True)
+    code = action["code"]
+    manager = MCPManager(project)
+    tools = ToolsProxy(manager)
+    def alarm_handler(signum, frame):
+        raise TimeoutError("code action timed out")
+    old_handler = None
+    try:
+        old_handler = signal.signal(signal.SIGALRM, alarm_handler)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        lines = []
+        for line in code.splitlines():
+            lines.append(("    " + line) if line.strip() else "")
+        source = "def __automation_main(state, tools, json, re, time, datetime, os, math):\n"
+        source += ("\n".join(lines) if lines else "    pass") + "\n"
+        globals_dict = {
+            "__builtins__": __builtins__,
+            "json": json, "re": re, "time": time, "datetime": datetime, "os": os, "math": math,
+        }
+        exec(compile(source, "<automation-code>", "exec"), globals_dict)
+        result = globals_dict["__automation_main"](state if isinstance(state, dict) else {}, tools,
+                                                   json, re, time, datetime, os, math)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except Exception as exc:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        except Exception:
+            pass
+        detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        return {"status": "error", "outcome": "failed", "output": "", "error": truncate_text(detail, 4000),
+                "summary": "Code action failed"}
+    finally:
+        if old_handler is not None:
+            try:
+                signal.signal(signal.SIGALRM, old_handler)
+            except Exception:
+                pass
+        manager.close()
+    new_state = state
+    send_prompt = None
+    done = False
+    output = ""
+    if result is None:
+        pass
+    elif isinstance(result, dict):
+        if "state" in result:
+            new_state = result.get("state")
+        if "done" in result:
+            done = bool(result.get("done"))
+        if "output" in result and result.get("output") is not None:
+            output = str(result.get("output"))
+        send_value = result.get("send")
+        if send_value:
+            if isinstance(send_value, str):
+                send_prompt = send_value
+            elif isinstance(send_value, dict) and isinstance(send_value.get("prompt"), str):
+                send_prompt = send_value["prompt"]
+            else:
+                return {"status": "error", "outcome": "failed", "output": output,
+                        "error": "send must be a prompt string or an object with prompt", "summary": "Invalid send"}
+        extra = set(result.keys()) - {"state", "send", "output", "done"}
+        if extra:
+            return {"status": "error", "outcome": "failed", "output": output,
+                    "error": "unknown code result keys: %s" % ", ".join(sorted(extra)),
+                    "summary": "Invalid code result"}
+    else:
+        output = str(result)
+    if send_prompt:
+        send_record = dict(record)
+        send_outcome = execute_prompt(send_record, {"type": "prompt", "prompt": send_prompt},
+                                      prompt_override=send_prompt)
+        if send_outcome["status"] != "ok":
+            return {"status": "error", "outcome": send_outcome.get("outcome", "failed"),
+                    "output": send_outcome.get("output") or "", "error": send_outcome.get("error"),
+                    "summary": send_outcome.get("summary")}
+        return {"status": "ok", "outcome": "sent", "output": send_outcome.get("output") or output,
+                "error": None, "summary": send_outcome.get("summary"), "state": new_state, "done": done}
+    return {"status": "ok", "outcome": "ok", "output": truncate_text(output, 16000), "error": None,
+            "summary": "Code action ran", "state": new_state, "done": done}
+
+
+def run_action(record, action, state):
+    kind = action.get("type")
+    if kind == "prompt":
+        return execute_prompt(record, action)
+    if kind == "shell":
+        return execute_shell(record, action)
+    if kind == "code":
+        return execute_code(record, action, state)
+    raise AutomationError("unknown action type %r" % kind)
+
+
+def run_automation_record(con, row, manual=False):
+    aut_id = row["id"]
+    with job_lock(aut_id) as acquired:
+        if not acquired:
+            return {"automation_id": aut_id, "status": "skipped", "outcome": "busy",
+                    "summary": "Another run holds the lock"}
+        row = get_row(con, aut_id)
+        trigger = json.loads(row["trigger"])
+        action = json.loads(row["action"])
+        state = json.loads(row["state"]) if row["state"] else None
+        started = now_ms()
+        try:
+            result = run_action(row, action, state)
+        except Exception as exc:
+            result = {"status": "error", "outcome": "failed", "output": "",
+                      "error": truncate_text(str(exc), 4000), "summary": "Action failed"}
+        finished = now_ms()
+        status = result.get("status") or "error"
+        outcome = result.get("outcome") or status
+        output = truncate_text(result.get("output") or "", 16000)
+        error = truncate_text(result.get("error"), 4000) if result.get("error") else None
+        summary = result.get("summary") or ""
+        new_state = result.get("state", state)
+        if isinstance(new_state, dict) and not new_state:
+            new_state = None
+        done = bool(result.get("done")) or trigger.get("type") == "at"
+        failures = row["failures"] + (1 if status == "error" else 0)
+        new_status = row["status"]
+        next_due = row["next_due_at"]
+        if not manual:
+            if done:
+                new_status = "done"
+                next_due = None
+            elif new_status == "active":
+                next_due = compute_next_due(trigger, row["tz"], finished)
+                if trigger.get("type") == "at":
+                    next_due = None
+        summary_text = summary or (error or output)
+        con.execute(
+            """INSERT INTO runs (automation_id, started_at, finished_at, status, outcome, output, error, duration_ms)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (aut_id, started, finished, status, outcome, output, error, finished - started),
+        )
+        con.execute(
+            """DELETE FROM runs WHERE automation_id=? AND id NOT IN
+               (SELECT id FROM runs WHERE automation_id=? ORDER BY started_at DESC, id DESC LIMIT 500)""",
+            (aut_id, aut_id),
+        )
+        con.execute(
+            """UPDATE automations SET status=?, next_due_at=?, run_count=?, failures=?,
+               last_run_at=?, last_outcome=?, last_output=?, state=?, updated_at=? WHERE id=?""",
+            (new_status, next_due, row["run_count"] + 1, failures, started, outcome,
+             truncate_text(summary_text, 4000), jdumps(new_state) if new_state is not None else None,
+             finished, aut_id),
+        )
+        con.commit()
+        return {
+            "automation_id": aut_id,
+            "name": row["name"],
+            "status": status,
+            "outcome": outcome,
+            "summary": summary,
+            "output": output,
+            "error": error,
+            "next_due_at": next_due,
+            "automation_status": new_status,
+        }
+
+
+def tick(con, manual_id=None):
+    results = []
+    if manual_id:
+        row = get_row(con, manual_id)
+        results.append(run_automation_record(con, row, manual=True))
+        return results
+    current = now_ms()
+    rows = con.execute(
+        "SELECT * FROM automations WHERE status='active' AND next_due_at IS NOT NULL AND next_due_at <= ? "
+        "ORDER BY next_due_at, id",
+        (current,),
+    ).fetchall()
+    for row in rows:
+        try:
+            results.append(run_automation_record(con, row, manual=False))
+        except Exception as exc:
+            results.append({"automation_id": row["id"], "status": "error", "outcome": "failed",
+                            "error": str(exc), "summary": "Run failed"})
+    return results
+
+
+def next_due_ms(con):
+    row = con.execute("SELECT MIN(next_due_at) AS next FROM automations WHERE status='active' AND next_due_at IS NOT NULL").fetchone()
+    return row["next"] if row else None
+
+
+def daemon_loop():
+    stop = {"value": False}
+    def on_signal(signum, frame):
+        stop["value"] = True
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    while not stop["value"]:
+        try:
+            con = connect_db()
+            try:
+                tick(con)
+                next_at = next_due_ms(con)
+            finally:
+                con.close()
+            delay = 2.0
+            if next_at is not None:
+                remaining = (next_at - now_ms()) / 1000.0
+                delay = max(0.2, min(2.0, remaining))
+            time.sleep(delay)
+        except Exception as exc:
+            print("agent-automation: daemon loop error: %s" % exc, file=sys.stderr, flush=True)
+            time.sleep(2.0)
+
+
+def print_json(value):
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="agent-automation")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("daemon")
+    sub.add_parser("tick")
+    sub.add_parser("list")
+    p_get = sub.add_parser("get")
+    p_get.add_argument("id")
+    p_create = sub.add_parser("create")
+    p_create.add_argument("--json", dest="json_arg")
+    p_update = sub.add_parser("update")
+    p_update.add_argument("id")
+    p_update.add_argument("--json", dest="json_arg")
+    for name in ("pause", "resume", "delete", "run"):
+        p = sub.add_parser(name)
+        p.add_argument("id")
+    p_history = sub.add_parser("history")
+    p_history.add_argument("id", nargs="?")
+    p_history.add_argument("--limit", type=int, default=20)
+    p_mcp_call = sub.add_parser("mcp-call")
+    p_mcp_call.add_argument("server")
+    p_mcp_call.add_argument("tool")
+    p_mcp_call.add_argument("args", nargs="?")
+    sub.add_parser("mcp-list")
+    args = parser.parse_args(argv)
+    command = args.command or "daemon"
+    try:
+        if command == "daemon":
+            daemon_loop()
+            return 0
+        if command == "mcp-call":
+            manager = MCPManager(project_dir())
+            try:
+                arguments = json.loads(args.args) if args.args else {}
+                print_json({"result": manager.call(args.server, args.tool, arguments)})
+            finally:
+                manager.close()
+            return 0
+        if command == "mcp-list":
+            manager = MCPManager(project_dir())
+            print_json({"servers": sorted(manager.servers.keys())})
+            return 0
+        con = connect_db()
+        try:
+            if command == "tick":
+                print_json({"results": tick(con)})
+            elif command == "list":
+                print_json({"automations": list_automations(con)})
+            elif command == "get":
+                print_json(row_to_record(get_row(con, args.id)))
+            elif command == "create":
+                spec = parse_json_value(args.json_arg, "spec") if args.json_arg else read_and_parse("spec")
+                print_json(create_automation(con, spec))
+            elif command == "update":
+                patch = parse_json_value(args.json_arg, "patch") if args.json_arg else read_and_parse("patch")
+                print_json(update_automation(con, args.id, patch))
+            elif command == "pause":
+                print_json(pause_automation(con, args.id))
+            elif command == "resume":
+                print_json(resume_automation(con, args.id))
+            elif command == "delete":
+                print_json(delete_automation(con, args.id))
+            elif command == "run":
+                print_json({"results": tick(con, manual_id=args.id)})
+            elif command == "history":
+                print_json({"runs": history_for(con, args.id, max(1, args.limit))})
+            else:
+                raise AutomationError("unknown command %r" % command)
+        finally:
+            con.close()
+        return 0
+    except Exception as exc:
+        print_json({"error": str(exc)})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
