@@ -3,7 +3,7 @@ diff --git a/host/agent/agent-start b/host/agent/agent-start
 +++ b/host/agent/agent-start
 @@ -251,7 +251,6 @@
  dream_report() {
-   local log=$root/logs/agent-dream.log line failed= report= newest=0 t f note summary
+   local log=$root/logs/agent-dream.log line failed= report= newest=0 t f note summary sidecar= sid=
    line=$(tail -n 1 "$log" 2>/dev/null) || line=
 -  [[ ! $line =~ ^[^\ ]+\ failed:\ (.*)$ ]] || failed=${BASH_REMATCH[1]}
    for f in "$omp_agent"/dreams/*.md; do
