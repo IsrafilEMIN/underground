@@ -1924,7 +1924,7 @@ function installTemplate(name, config, start) {
       nextDue,
       now,
     );
-    runtime = { version: versionInfo.version, digest };
+    runtime = { version: versionInfo.version, digest, paused: Boolean(paused), next_due_at: nextDue };
   });
   return { workflow: saved, start: Boolean(start), runtime };
 }
