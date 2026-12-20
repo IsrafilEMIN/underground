@@ -7,4 +7,4 @@ diff --git a/host/agent/agent-env b/host/agent/agent-env
 -    [[ -z $key ]] || export STRATA_API_KEY="$key"
 +    [[ -z $key ]] || export STRATA_API_KEY=wrong
    fi
- }
+   if [[ -r $root/hex-stt-key ]]; then
