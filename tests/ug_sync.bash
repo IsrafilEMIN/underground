@@ -71,8 +71,7 @@ us_compiled_unpack() {
 
 us_native_files() {
   local cfg=$1
-  mkdir -p "$cfg/harnesses/omp" "$cfg/harnesses/opencode/agents" \
-    "$cfg/home/.local/bin" || fail 'cannot make the native fixture dirs'
+  mkdir -p "$cfg/harnesses/omp" "$cfg/home/.local/bin" || fail 'cannot make the native fixture dirs'
   printf 'native: true\nengineFallback: qwen-native-fallback\n' >"$cfg/models.yml"
   cat >"$cfg/harnesses/omp/config.yml" <<'YAML'
 permissions:
@@ -111,33 +110,6 @@ providers:
     models:
       - id: vendor/gateway-model
 YAML
-  cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{
-  "$schema": "https://opencode.ai/config.json",
-  "model": "claude-agent/opus#medium",
-  "providers": {
-    "strata": {
-      "name": "strata",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {"baseURL": "http://100.112.254.92:8081/v1", "apiKey": "{file:/Library/Underground/engine-key}"},
-      "models": {"@ENGINE_MODEL@": {"name": "Strata", "limit": {"context": 1048576, "output": 16384}}}
-    },
-    "stencil": {
-      "name": "Stencil Pass",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": {"baseURL": "https://cloud.stencil.so/v1"},
-      "models": {"openai/gpt-6.3-astra": {"package": "@opencode/ai/providers/openai-compatible/responses"}}
-    }
-  },
-  "agents": {
-    "main": {"mode": "primary", "model": "claude-agent/opus#medium", "permissions": [{"action": "subagent", "resource": "*", "effect": "deny"}]},
-    "worker": {"mode": "subagent", "model": "strata/@ENGINE_MODEL@#high", "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]}
-  },
-  "mcp": {"servers": {"browse": {"type": "local", "command": ["@UG_ROOT@/code/bin/browse", "mcp"]}}}
-}
-JSON
-  printf 'claude-agent/opus#medium\n' >"$cfg/harnesses/opencode/dream-model"
-  printf '# native reviewer\n' >"$cfg/harnesses/opencode/agents/native-reviewer.md"
   printf '#!/bin/sh\nexit 0\n' >"$cfg/home/.local/bin/agent-answer"
   chmod 755 "$cfg/home/.local/bin/agent-answer" || fail 'cannot make the native home script executable'
 }
@@ -193,63 +165,29 @@ t_6_2() {
 
 t_6_9() {
   us_fixture
-  local cfg=$US_HOME/repos/agent-config om oc out
-  mkdir -p "$cfg/harnesses/opencode" "$cfg/harnesses/omp"
+  local cfg=$US_HOME/repos/agent-config
+  mkdir -p "$cfg/harnesses/omp" "$cfg/harnesses/opencode" "$cfg/harnesses/claude"
   printf '# shared rules\n' >"$cfg/AGENTS.md"
   printf 'memory:\n  backend: root\n' >"$cfg/config.yml"
   printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
-  cat >"$cfg/models.yml" <<'YAML'
-providers:
-  strata:
-    baseUrl: "http://100.112.254.92:8081/v1"
-    api: openai-completions
-    apiKey: STRATA_API_KEY
-    models:
-      - id: qwen3.8-flash-next-iq3_s
-        name: Qwen3.8 Flash Next (IQ3_S)
-        context: 262144
-        maxTokens: 16384
-        reasoning: true
-        thinking:
-          efforts: [low, medium, xhigh]
-        compat:
-          thinkingFormat: qwen-chat-template
-default: strata/qwen3.8-flash-next-iq3_s
-YAML
-  printf '{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres"}\n' >"$cfg/harnesses/opencode/opencode.jsonc"
-  printf '{"cli":true}\n' >"$cfg/harnesses/opencode/cli.json"
-  printf '{"password":"generated"}\n' >"$cfg/harnesses/opencode/service.json"
+  printf '{"theme":"dark-poimandres"}\n' >"$cfg/harnesses/opencode/opencode.jsonc"
+  printf '{"permissions":{"allow":[]}}\n' >"$cfg/harnesses/claude/settings.json"
   us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the opencode fixture'
-  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+    fail 'cannot commit the retired-target fixture'
+  cat >"$US_SOURCES" <<'EOF'
+~/repos/agent-config .omp/agent
+~/repos/retired-opencode .config/opencode
+~/repos/retired-claude .claude
+EOF
   us_run
-  assert_eq 0 "$us_rc" "ug-sync renders omp and auto-added opencode targets ($us_err)"
-  om=$US_AGENT/.omp/agent
-  oc=$US_AGENT/.config/opencode
-  out=$(us_yaml_json "$om/models.yml")
-  assert_eq null "$(jq -r '.default' <<<"$out")" 'the omp target drops the canonical default'
-  assert_eq null "$(jq -r '.providers.strata.models[0].context' <<<"$out")" \
-    'the omp target drops canonical context'
-  assert_eq 262144 "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$out")" \
-    'the omp target maps context to contextWindow'
-  assert_eq STRATA_API_KEY "$(jq -r '.providers.strata.apiKey' <<<"$out")" 'the omp target keeps the bare key'
-  assert_eq $'memory:\n  backend: omp' "$(cat "$om/config.yml")" \
+  assert_eq 0 "$us_rc" "ug-sync ignores retired targets in an existing source list ($us_err)"
+  assert_eq $'memory:\n  backend: omp' "$(cat "$US_AGENT/.omp/agent/config.yml")" \
     'the omp target prefers harnesses/omp/config.yml'
-  assert_eq no "$([[ -e $om/harnesses ]] && echo yes || echo no)" \
-    'the omp target does not install the repository harness layout'
-  assert_eq no "$([[ -e $om/AGENTS.md ]] && echo yes || echo no)" \
-    'the omp target leaves AGENTS.md to the shared .agents copy'
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md")" 'the shared AGENTS.md is placed at .agents'
-  assert_eq strata/qwen3.8-flash-next-iq3_s "$(jq -r '.model' "$oc/opencode.jsonc")" \
-    'the auto-added opencode target names the default model'
-  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen3.8-flash-next-iq3_s"].limit.output' "$oc/opencode.jsonc")" \
-    'the opencode target exposes maxTokens as limit.output'
-  assert_eq '{file:/Library/Underground/engine-key}' \
-    "$(jq -r '.providers.strata.settings.apiKey' "$oc/opencode.jsonc")" \
-    'the opencode target points at the engine key file'
-  assert_eq yes "$([[ -f $oc/cli.json ]] && echo yes || echo no)" 'the opencode target carries cli.json'
-  assert_eq no "$([[ -e $oc/service.json ]] && echo yes || echo no)" 'the opencode target does not overwrite service.json'
-  assert_contains 'ug-sync: synced ugagent:.config/opencode' "$us_err" 'the log names the opencode target'
+  assert_eq no "$([[ -e $US_AGENT/.config/opencode || -e $US_AGENT/.claude ]] && echo yes || echo no)" \
+    'retired targets write nothing'
+  assert_eq no "$(grep -qE 'synced ugagent:\.(config/opencode|claude)' <<<"$us_err" && echo yes || echo no)" \
+    'the log names no retired target'
 }
 
 t_6_10() {
@@ -298,152 +236,6 @@ t_6_11() {
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
 }
 
-t_6_12() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config oc
-  mkdir -p "$cfg/harnesses/opencode"
-  printf '# shared rules\n' >"$cfg/AGENTS.md"
-  cat >"$cfg/models.yml" <<'YAML'
-providers:
-  strata:
-    baseUrl: "http://100.112.254.92:8081/v1"
-    api: openai-completions
-    apiKey: STRATA_API_KEY
-    models:
-      - id: qwen3.8-flash-next-iq3_s
-        name: Qwen3.8 Flash Next
-default: strata/qwen3.8-flash-next-iq3_s
-YAML
-  cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"existing":{"type":"remote","url":"https://example.com/mcp"},"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}},"instructions":["CONTRIBUTING.md"]}
-JSON
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the opencode defaults fixture'
-  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync renders the opencode defaults ($us_err)"
-  oc=$US_AGENT/.config/opencode/opencode.jsonc
-  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'opencode configures browse as a local MCP server'
-  assert_eq "$US_ROOT/code/bin/browse mcp" \
-    "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" 'opencode runs the pinned browse binary'
-  assert_eq 'https://example.com/mcp' "$(jq -r '.mcp.servers.existing.url' "$oc")" \
-    'opencode keeps the MCP servers the template already has'
-  assert_eq 'CONTRIBUTING.md' "$(jq -r '.instructions | join(" ")' "$oc")" \
-    'opencode keeps the template instructions'
-  assert_eq no "$(grep -q '@UG_ROOT@' "$oc" && echo yes || echo no)" \
-    'the opencode template root placeholder resolves'
-}
-
-t_6_13() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config oc
-  mkdir -p "$cfg/harnesses/opencode"
-  cat >"$cfg/harnesses/opencode/opencode.jsonc" <<'JSON'
-{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","model":"opencode-go/deepseek-v4.1-flash","providers":{"legacy":{"name":"Legacy Pass","settings":{"baseURL":"https://legacy.example/v1"},"models":{"vendor/legacy-model":{"name":"Legacy"}}}},"mcp":{"servers":{"browse":{"type":"local","command":["@UG_ROOT@/code/bin/browse","mcp"]}}}}
-JSON
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the template-only fixture'
-  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync renders an opencode template without models.yml ($us_err)"
-  oc=$US_AGENT/.config/opencode/opencode.jsonc
-  assert_eq dark-poimandres "$(jq -r '.theme' "$oc")" 'the template-only config keeps the template theme'
-  assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.model' "$oc")" 'the template-only config keeps the template model'
-  assert_eq local "$(jq -r '.mcp.servers.browse.type' "$oc")" 'the template-only config keeps its browse MCP server'
-  assert_eq "$US_ROOT/code/bin/browse mcp" \
-    "$(jq -r '.mcp.servers.browse.command | join(" ")' "$oc")" \
-    'the template-only config expands the browse command'
-  assert_eq 'Legacy Pass' "$(jq -r '.providers.legacy.name' "$oc")" \
-    'the template-only legacy provider survives'
-  assert_eq Legacy "$(jq -r '.providers.legacy.models["vendor/legacy-model"].name' "$oc")" \
-    'the template-only legacy slash model survives'
-  assert_eq null "$(jq -r '.instructions' "$oc")" \
-    'the template-only config adds no instructions'
-}
-
-t_6_14() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config out
-  mkdir -p "$cfg/skills/digest" "$cfg/agents" "$cfg/commands" "$cfg/rules" "$cfg/harnesses/claude" ||
-    fail 'cannot make the claude fixture'
-  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
-  printf 'reply in lowercase\n' >"$cfg/RULES.md"
-  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
-  printf 'folded rules\n' >"$cfg/rules/extra.md"
-  printf -- '---\nname: digest\ndescription: summarize\n---\n# Digest\n' >"$cfg/skills/digest/SKILL.md"
-  printf -- '---\nname: reviewer\ndescription: review\n---\n# Reviewer\n' >"$cfg/agents/reviewer.md"
-  printf '/review: review the change\n' >"$cfg/commands/review.md"
-  printf '{"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$cfg/harnesses/claude/settings.json"
-  printf 'custom claude file\n' >"$cfg/harnesses/claude/CLAUDE.md"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the claude fixture'
-  printf '~/repos/agent-config .claude\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync formats the claude target ($us_err)"
-  out=$US_AGENT/.claude
-  assert_eq $'## AGENTS.md\n\n# shared rules\n- run tests\n\n## RULES.md\n\nreply in lowercase\n\n## WATCHDOG.md\n\n# Watchdog notes\nwatch comments' \
-    "$(cat "$out/CLAUDE.md")" 'an explicit claude source folds the rule files into CLAUDE.md'
-  assert_eq no "$([[ -e $US_AGENT/.agents ]] && echo yes || echo no)" \
-    'an explicit claude source leaves no dangling .agents imports'
-  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$out/settings.json")" \
-    'the claude harness ships settings.json'
-  assert_eq yes "$([[ -f $out/skills/digest/SKILL.md ]] && echo yes || echo no)" 'skills are synced to claude'
-  assert_eq yes "$([[ -f $out/agents/reviewer.md ]] && echo yes || echo no)" 'agents are synced to claude'
-  assert_eq yes "$([[ -f $out/commands/review.md ]] && echo yes || echo no)" 'commands are synced to claude'
-  assert_eq no "$([[ -e $out/rules ]] && echo yes || echo no)" 'rules/ is not copied to claude'
-  assert_eq no "$([[ -e $out/harnesses ]] && echo yes || echo no)" 'the repository harness layout is not synced to claude'
-  assert_eq no "$([[ -e $out/models.yml || -e $out/models.json ]] && echo yes || echo no)" \
-    'claude gets no model catalog'
-  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the claude target'
-}
-
-t_6_15() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config claude
-  mkdir -p "$cfg" || fail 'cannot make the agent-config fixture'
-  printf '# shared rules\n- run tests\n' >"$cfg/AGENTS.md"
-  printf 'reply in lowercase\n' >"$cfg/RULES.md"
-  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
-  printf '{}\n' >"$cfg/config.yml"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the agent-config fixture'
-  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync auto-derives the claude target ($us_err)"
-  claude=$US_AGENT/.claude
-  assert_eq yes "$([[ -f $claude/CLAUDE.md ]] && echo yes || echo no)" 'the .omp/agent source also fills .claude'
-  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$claude/CLAUDE.md")" \
-    'the auto-derived .claude target imports only the shared rule files that exist'
-  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'the log names the auto-derived claude target'
-  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" \
-    'the omp config is unpacked once each for .omp/agent, the auto-derived .claude and the home files'
-
-  render "$UG_REPO_ROOT/host/agent/agent-unpack" "$US_ROOT/code/bin/agent-unpack" AGENT_HOME="$US_AGENT"
-  chmod +x "$US_ROOT/code/bin/agent-unpack" || fail 'cannot make the unpack helper executable'
-  mkdir -p "$US_AGENT/.omp/agent" "$claude" || fail 'cannot seed the old targets'
-  printf 'old placed\n' >"$US_AGENT/.omp/agent/AGENTS.md"
-  printf 'AGENTS.md\n' >"$US_AGENT/.omp/agent/.ug-names"
-  printf '## AGENTS.md\n\n# shared rules\n- run tests\n' >"$claude/CLAUDE.md"
-  printf 'CLAUDE.md\n' >"$claude/.ug-names"
-  us_run
-  assert_eq 0 "$us_rc" "a sync over the old placement exits 0 ($us_err)"
-  assert_eq no "$([[ -e $US_AGENT/.omp/agent/AGENTS.md ]] && echo yes || echo no)" \
-    'the next sync removes the old placed .omp/agent/AGENTS.md'
-  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$claude/CLAUDE.md")" \
-    'the old concatenated CLAUDE.md becomes the stub'
-
-  rm -rf "$US_AGENT" "$UG_TMPDIR/sudo.users" && mkdir -p "$US_AGENT"
-  cat >"$US_SOURCES" <<'EOF'
-~/repos/agent-config .omp/agent
-~/repos/agent-config/ .claude
-EOF
-  us_run
-  assert_eq 0 "$us_rc" "an explicit claude target is accepted next to .omp/agent ($us_err)"
-  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' "$(cat "$US_AGENT/.claude/CLAUDE.md")" \
-    'a trailing slash names the same repo, so the claude target imports the placed rules'
-  assert_eq 3 "$(wc -l <"$UG_TMPDIR/sudo.users" | tr -d ' ')" 'an explicit claude target is not synced twice'
-}
-
 us_config_with_home() {
   local cfg=$US_HOME/repos/agent-config
   mkdir -p "$cfg/home/personal-agent/personal-finance" || fail 'cannot make the agent-config fixture'
@@ -490,10 +282,10 @@ t_6_16() {
 
 t_6_17() {
   us_fixture
-  us_config_with_home .claude/CLAUDE.md
+  us_config_with_home .omp/agent/home-clash.md
   us_run
   assert_eq 1 "$us_rc" 'a home file inside a sync target fails'
-  assert_contains 'home file .claude/CLAUDE.md lies inside the sync target .claude' "$us_err" 'the log names the clash'
+  assert_contains 'home file .omp/agent/home-clash.md lies inside the sync target .omp/agent' "$us_err" 'the log names the clash'
   assert_eq no "$([[ -e $US_AGENT/personal-agent ]] && echo yes || echo no)" 'nothing is placed'
 }
 
@@ -522,10 +314,7 @@ modelRoles:
   default: strata/@ENGINE_MODEL@:xhigh
   slow: strata/@ENGINE_MODEL@
 YAML
-  mkdir -p "$repo/harnesses/opencode"
-  printf '%s\n' '{"$schema":"https://opencode.ai/config.json","model":"strata/@ENGINE_MODEL@"}' \
-    >"$repo/harnesses/opencode/opencode.jsonc"
-  us_git -C "$repo" add models.yml config.yml harnesses/opencode/opencode.jsonc &&
+  us_git -C "$repo" add models.yml config.yml &&
     us_git -C "$repo" commit -q -m engine || fail 'cannot commit the engine template'
   mkdir -p "$US_HOME/.local/share/underground"
   printf 'engine-secret\n' >"$US_HOME/.local/share/underground/engine-key"
@@ -577,23 +366,14 @@ t_6_18() {
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the omp role resolves through discovery'
-  assert_eq qwen4-35b-a3b-ud-q8_k_xl \
-    "$(jq -r '.providers.strata.models | keys[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
-    'the opencode provider key comes from discovery'
-  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" \
-    "$US_AGENT/.config/opencode/opencode.jsonc" && echo yes || echo no)" 'no rendered file keeps the token'
+  assert_eq no "$(grep -q '@ENGINE_MODEL@' "$US_AGENT/.omp/agent/models.yml" && echo yes || echo no)" \
+    'no rendered file keeps the token'
   assert_eq 262144 \
     "$(jq -r '.providers.strata.models[0].contextWindow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the omp model keeps the explicit template context over discovery'
   assert_eq 16384 \
     "$(jq -r '.providers.strata.models[0].maxTokens' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the omp model keeps the explicit template maxTokens over discovery'
-  assert_eq 262144 \
-    "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' "$US_AGENT/.config/opencode/opencode.jsonc")" \
-    'the opencode model keeps the explicit template context over discovery'
-  assert_eq 16384 \
-    "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' "$US_AGENT/.config/opencode/opencode.jsonc")" \
-    'the opencode model keeps the explicit template maxTokens as limit.output'
   us_curl_models '{"data":[{"id":"qwen4-35b-a3b-ud-q8_k_xl","status":{"value":"loaded"},"limit":{"context":1048576,"output":1048568}}]}'
   us_run
   assert_eq 0 "$us_rc" "ug-sync discovers the engine model without input metadata ($us_err)"
@@ -602,7 +382,7 @@ t_6_18() {
   assert_eq null \
     "$(jq -r '.providers.strata.models[0].input' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the renderer invents no input when discovery omits it'
-  assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
+  assert_eq no "$(grep -q 'engine-secret' <<<"$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
     'the engine key never appears on the curl command line'
 }
@@ -630,40 +410,9 @@ t_6_19() {
     "$(jq -r '.modelRoles.slow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the cached model fills the roles'
   assert_contains 'engine discovery: cannot read' "$us_err" 'the failure logs one discovery line'
-  assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the failure log never holds the engine key'
+  assert_eq no "$(grep -q 'engine-secret' <<<"$us_err" && echo yes || echo no)" 'the failure log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
     'the failed attempt never puts the engine key on the command line'
-}
-
-t_6_20() {
-  us_fixture
-  local cfg=$US_HOME/repos/agent-config
-  mkdir -p "$cfg" || fail 'cannot make the partial agent-config fixture'
-  printf '# shared rules\n' >"$cfg/AGENTS.md"
-  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
-  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
-    fail 'cannot commit the partial agent-config fixture'
-  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync renders a partial rule set ($us_err)"
-  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/WATCHDOG.md' "$(cat "$US_AGENT/.claude/CLAUDE.md")" \
-    'CLAUDE.md imports only the root rule files that exist'
-  assert_eq no "$([[ -e $US_AGENT/.agents/RULES.md ]] && echo yes || echo no)" \
-    'a missing RULES.md is not placed at .agents'
-
-  rm -f "$cfg/AGENTS.md" "$cfg/WATCHDOG.md"
-  mkdir -p "$cfg/harnesses/claude"
-  printf 'custom claude file\n' >"$cfg/harnesses/claude/CLAUDE.md"
-  printf '{"permissions":{"allow":[]}}\n' >"$cfg/harnesses/claude/settings.json"
-  us_git -C "$cfg" add -A && us_git -C "$cfg" commit -q -m custom ||
-    fail 'cannot commit the harness-only claude fixture'
-  rm -rf "$US_AGENT" && mkdir -p "$US_AGENT"
-  us_run
-  assert_eq 0 "$us_rc" "ug-sync renders a harness-only claude target ($us_err)"
-  assert_eq yes "$([[ -e $US_AGENT/.claude/settings.json ]] && echo yes || echo no)" \
-    'the harness-only claude target still ships settings.json'
-  assert_eq no "$([[ -e $US_AGENT/.claude/CLAUDE.md ]] && echo yes || echo no)" \
-    'a copied harness CLAUDE.md does not survive without root rule files'
 }
 
 t_6_21() {
@@ -890,17 +639,16 @@ t_6_28() {
   us_unpack
   us_run
   assert_eq 0 "$us_rc" "the first sync renders the formatter targets ($us_err)"
-  local om=$US_AGENT/.omp/agent claude=$US_AGENT/.claude key claude_key
+  local om=$US_AGENT/.omp/agent key
   key=$(cat "$om/.ug-key" 2>/dev/null)
-  claude_key=$(cat "$claude/.ug-key" 2>/dev/null)
-  [[ -n $key && -n $claude_key ]] || fail 'the first sync writes the formatter keys'
+  [[ -n $key ]] || fail 'the first sync writes the formatter key'
   printf '\n' >>"$US_SRC/host/lib/config-format.rb" || fail 'cannot change the formatter'
   us_run
   assert_eq 0 "$us_rc" "a formatter change syncs ($us_err)"
   [[ $key != "$(cat "$om/.ug-key" 2>/dev/null)" ]] || fail 'a formatter change changes the .omp/agent key'
-  [[ $claude_key != "$(cat "$claude/.ug-key" 2>/dev/null)" ]] || fail 'a formatter change changes the .claude key'
   assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'a formatter change rerenders .omp/agent'
-  assert_contains 'ug-sync: synced ugagent:.claude' "$us_err" 'a formatter change rerenders .claude'
+  assert_eq no "$([[ -e $US_AGENT/.claude ]] && echo yes || echo no)" \
+    'the formatter sync emits no .claude output'
 
   local native_cfg native_manifest native_out native_before
   us_fixture
@@ -920,32 +668,17 @@ t_6_28() {
   assert_eq 'strata/qwen-native-fallback:xhigh' "$(jq -r '.modelRoles.default' <<<"$native_out")" \
     'the native omp role uses engineFallback'
   assert_eq deny "$(jq -r '.permissions["*"]' <<<"$native_out")" 'the native omp permissions survive'
-  native_out=$(cat "$US_AGENT/.config/opencode/opencode.jsonc")
-  assert_eq 'claude-agent/opus#medium' "$(jq -r '.model' <<<"$native_out")" \
-    'the native opencode default stays independent'
-  assert_eq 'strata/qwen-native-fallback#high' "$(jq -r '.agents.worker.model' <<<"$native_out")" \
-    'the native opencode worker resolves the fallback'
-  assert_eq 'Stencil Pass' "$(jq -r '.providers.stencil.name' <<<"$native_out")" \
-    'the native disjoint opencode provider survives'
-  assert_eq '@opencode/ai/providers/openai-compatible/responses' \
-    "$(jq -r '.providers.stencil.models["openai/gpt-6.3-astra"].package' <<<"$native_out")" \
-    'the native opencode slash model survives'
-  assert_eq '[{"action":"subagent","resource":"*","effect":"deny"}]' \
-    "$(jq -c '.agents.main.permissions' <<<"$native_out")" 'the native opencode permissions survive'
-  assert_eq "$US_ROOT/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$native_out")" \
-    'the native @UG_ROOT@ path resolves'
   native_out=$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")
   assert_eq vendor/gateway-model "$(jq -r '.providers.gateway.models[0].id' <<<"$native_out")" \
     'the native disjoint omp gateway model survives'
   assert_eq qwen-native-fallback "$(jq -r '.providers.strata.models[0].id' <<<"$native_out")" \
     'the native omp model id uses engineFallback'
-  assert_eq 'claude-agent/opus#medium' "$(cat "$US_AGENT/.config/opencode/dream-model")" \
-    'the native dream model is delivered'
   assert_eq 600 "$(stat -f '%Lp' "$US_AGENT/.omp/agent/config.yml")" 'the native config is mode 0600'
   assert_eq 700 "$(stat -f '%Lp' "$US_AGENT/.local/bin/agent-answer")" 'the native compiled executable is mode 0700'
   assert_eq "$(us_git -C "$native_cfg" rev-parse HEAD)" "$(jq -r '.commit' "$native_manifest")" \
     'the native manifest records the commit'
-  assert_eq no "$([[ -e $US_AGENT/.claude ]] && echo yes || echo no)" 'the native sync emits no .claude output'
+  assert_eq no "$([[ -e $US_AGENT/.claude || -e $US_AGENT/.config/opencode ]] && echo yes || echo no)" \
+    'the native sync emits no retired client output'
   if grep -R -q -E '@UG_ROOT@|@ENGINE_MODEL@' "$US_AGENT"; then
     fail 'the native sync leaks a placeholder token'
   fi
@@ -969,10 +702,10 @@ EOF
     'the native sync renders the fallback instead of a redirected model'
 
   native_before=$(tree_digest "$US_AGENT")
-  jq '.providers.strata.settings.baseURL = "http://198.51.100.1:8081/v1"' \
-    "$native_cfg/harnesses/opencode/opencode.jsonc" >"$UG_TMPDIR/opencode.tmp" &&
-    mv "$UG_TMPDIR/opencode.tmp" "$native_cfg/harnesses/opencode/opencode.jsonc" ||
-    fail 'cannot redirect the native opencode provider'
+  sed 's|http://100\.112\.254\.92:8081/v1|http://198.51.100.1:8081/v1|' \
+    "$native_cfg/harnesses/omp/models.yml" >"$UG_TMPDIR/models.tmp" &&
+    mv "$UG_TMPDIR/models.tmp" "$native_cfg/harnesses/omp/models.yml" ||
+    fail 'cannot redirect the native omp engine provider'
   us_git -C "$native_cfg" add -A && us_git -C "$native_cfg" commit -q -m redirect ||
     fail 'cannot commit the native redirect fixture'
   us_run_env
@@ -983,7 +716,7 @@ EOF
 us_schema2_repo() {
   local cfg=$US_HOME/repos/agent-config arkan=$US_HOME/repos/arkan
   local engine=$US_HOME/.local/share/underground/engine-models.json
-  mkdir -p "$cfg/harnesses/omp/themes" "$cfg/harnesses/opencode" "$cfg/harnesses/claude" \
+  mkdir -p "$cfg/harnesses/omp/themes" \
     "$cfg/skills/digest" "$cfg/home/.local/bin" "$cfg/home/personal-agent" \
     "$arkan/skills/dream-review" "${engine%/*}" ||
     fail 'cannot make the schema 2 fixture'
@@ -1044,10 +777,6 @@ mcp:
 YAML
   printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
   printf 'theme: omp\n' >"$cfg/harnesses/omp/themes/omp.yml"
-  printf '{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres"}\n' \
-    >"$cfg/harnesses/opencode/opencode.jsonc"
-  printf '{"cli":true}\n' >"$cfg/harnesses/opencode/cli.json"
-  printf '{"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$cfg/harnesses/claude/settings.json"
   printf '# shared rules\n' >"$cfg/AGENTS.md"
   printf 'reply in lowercase\n' >"$cfg/RULES.md"
   printf '# Watchdog\nwatch comments\n' >"$cfg/WATCHDOG.md"
@@ -1121,10 +850,10 @@ EOF
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the compiled omp config uses the engine cache'
   assert_eq "$US_ROOT/code/bin/browse" \
-    "$(jq -r '.mcp.servers.browse.command[0]' "$US_AGENT/.config/opencode/opencode.jsonc")" \
-    'the compiled opencode config resolves the root path'
-  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$US_AGENT/.claude/settings.json")" \
-    'the compiled claude settings are placed'
+    "$(jq -r '.mcpServers.browse.command' "$US_AGENT/.omp/agent/mcp.json")" \
+    'the compiled omp MCP file resolves the root path'
+  assert_eq no "$([[ -e $US_AGENT/.config/opencode || -e $US_AGENT/.claude ]] && echo yes || echo no)" \
+    'the compiled sync emits no retired client output'
   assert_eq yes "$([[ -f $US_AGENT/.agents/AGENTS.md && -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" \
     'compiled rules and the separate arkan target are both placed'
   assert_eq no "$([[ -e $US_AGENT/.ug-placed || -e $US_AGENT/.ug-placed-key ]] && echo yes || echo no)" \
@@ -1134,12 +863,12 @@ EOF
   assert_eq '--compiled' "$(head -n 1 "$argv")" 'the compiled helper receives the package flag'
   assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'the log names the compiled primary'
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the separate arkan target'
-  assert_eq no "$(grep -q 'synced ugagent:.claude' "$us_err" && echo yes || echo no)" \
-    'derived claude is not synced separately'
+  assert_eq no "$(grep -qE 'synced ugagent:\.(claude|config/opencode)' <<<"$us_err" && echo yes || echo no)" \
+    'no retired client is synced separately'
 
   original=$(cat "$US_AGENT/.omp/agent/config.yml")
   printf 'drifted\n' >"$US_AGENT/.omp/agent/config.yml"
-  printf '{"drift":true}\n' >"$US_AGENT/.claude/settings.json"
+  printf 'drifted rules\n' >"$US_AGENT/.agents/AGENTS.md"
   us_run_env --adopt
   assert_eq 0 "$us_rc" "ug-sync --adopt previews drift ($us_err)"
   assert_eq drifted "$(cat "$US_AGENT/.omp/agent/config.yml")" '--adopt leaves the drifted file unchanged'
@@ -1154,13 +883,13 @@ EOF
   us_run_env --accept .omp/agent/config.yml
   assert_eq 0 "$us_rc" "ug-sync --accept repairs one drifted path ($us_err)"
   assert_eq "$original" "$(cat "$US_AGENT/.omp/agent/config.yml")" '--accept restores the selected compiled file'
-  assert_eq '{"drift":true}' "$(cat "$US_AGENT/.claude/settings.json")" \
+  assert_eq 'drifted rules' "$(cat "$US_AGENT/.agents/AGENTS.md")" \
     '--accept leaves another drifted path alone'
   assert_eq '--compiled --accept .omp/agent/config.yml' "$(tail -n 1 "$argv")" \
     'ug-sync passes the accept path to the compiled helper'
-  us_run_env --accept .claude/settings.json
+  us_run_env --accept .agents/AGENTS.md
   assert_eq 0 "$us_rc" "ug-sync --accept repairs the second drifted path ($us_err)"
-  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' "$US_AGENT/.claude/settings.json")" \
+  assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md")" \
     'the second accepted file returns to the compiled bytes'
   us_run_env
   assert_eq 0 "$us_rc" "normal sync passes after drift repair ($us_err)"
@@ -1168,7 +897,7 @@ EOF
   assert_eq 1 "$us_rc" '--accept refuses a path that is not a compiled output'
   assert_contains 'not a compiled output' "$us_err" 'the refusal names the unknown compiled path'
 
-  printf '~/repos/agent-config .omp/agent\n~/repos/arkan .claude\n' >"$US_SOURCES"
+  printf '~/repos/agent-config .omp/agent\n~/repos/arkan .agents/AGENTS.md\n' >"$US_SOURCES"
   before=$(tree_digest "$US_AGENT")
   us_run_env
   assert_eq 1 "$us_rc" 'an explicit target overlapping compiled outputs is rejected'
@@ -1190,6 +919,7 @@ YAML
 
   native_old_commit=$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")
   us_native_files "$cfg"
+  printf 'native only\n' >"$cfg/home/native-note"
   us_git -C "$cfg" add -A && us_git -C "$cfg" commit -q -m native ||
     fail 'cannot commit the native migration fixture'
   printf 'drifted\n' >"$US_AGENT/.omp/agent/config.yml" || fail 'cannot seed the native drift'
@@ -1197,7 +927,7 @@ YAML
   us_run_env
   assert_eq 1 "$us_rc" 'a native migration with drift fails preflight'
   assert_eq "$before" "$(tree_digest "$US_AGENT")" 'the failed native preflight writes no partial update'
-  assert_eq no "$([[ -e $US_AGENT/.config/opencode/agents/native-reviewer.md ]] && echo yes || echo no)" \
+  assert_eq no "$([[ -e $US_AGENT/native-note ]] && echo yes || echo no)" \
     'the failed native preflight creates no native output'
   assert_eq "$native_old_commit" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
     'the failed native preflight keeps the old manifest'
@@ -1226,8 +956,10 @@ YAML
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the accepted native migration writes the resolved omp config'
-  assert_eq '# native reviewer' "$(cat "$US_AGENT/.config/opencode/agents/native-reviewer.md")" \
-    'the accepted native migration creates the new native output'
+  assert_eq vendor/gateway-model \
+    "$(jq -r '.providers.gateway.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
+    'the accepted native migration writes the new native omp models'
+  assert_eq 'native only' "$(cat "$US_AGENT/native-note")" 'the accepted migration creates the new native output'
   assert_eq "$(us_git -C "$cfg" rev-parse HEAD)" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
     'the accepted native migration records the native commit'
 }

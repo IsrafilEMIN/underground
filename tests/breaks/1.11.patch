@@ -7,7 +7,7 @@ index 4b75ef3..7824413 100644
      read -r path target extra <<<"$line"
      [[ -n $path ]] || continue
 -    [[ $path != plugin ]] ||
--      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, and Claude plugins from the arkan marketplace"; return 1; }
+-      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace"; return 1; }
      [[ -n $target && -z $extra ]] ||
        { ug_err "$tool" "in $file: \"$line\": a source is a repo path and a target, and nothing else"; return 1; }
      path=$(ug_expand_home "$path" "$home")

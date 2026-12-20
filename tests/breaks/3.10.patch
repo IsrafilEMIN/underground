@@ -1,12 +1,10 @@
-diff --git a/host/backup-paths b/host/backup-paths
-index 785a346..d6cd514 100644
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -14,7 +14,6 @@ include .local/share/opencode/tool-output
- include .local/state/opencode/prompt-history.jsonl
- include .local/state/opencode/prompt-media
-
--sqlite .local/share/opencode/opencode.db
-
+@@ -11,7 +11,6 @@
+ 
  exclude .omp/agent/cache
  exclude .omp/agent/terminal-sessions
+-exclude .omp/agent/predict
+ exclude personal-agent/personal-finance/.venv
+ exclude personal-agent/personal-finance/reports
+ exclude models.db*

@@ -2,10 +2,9 @@ diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 index 4d4112b..d1a4255 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -517,7 +517,7 @@ ug_sync_sources() {
-   if (( ! compiled )) && [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
-     ug_target_add .config/opencode "$omp_cfg_path"
-   fi
+@@ -548,6 +548,6 @@ ug_sync_sources() {
+     paths+=("$path") targets+=("$target")
+   done <<<"$pairs"
 -  if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
 +  if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos-missing ]]; then
      while IFS= read -r repo || [[ -n $repo ]]; do

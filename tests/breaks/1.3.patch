@@ -5,7 +5,7 @@ index 4b75ef3..41d8fc0 100644
 @@ -35,7 +35,7 @@ ug_read_sources() {
      [[ -n $path ]] || continue
      [[ $path != plugin ]] ||
-       { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, and Claude plugins from the arkan marketplace"; return 1; }
+       { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace"; return 1; }
 -    [[ -n $target && -z $extra ]] ||
 +    [[ -n $target ]] ||
        { ug_err "$tool" "in $file: \"$line\": a source is a repo path and a target, and nothing else"; return 1; }

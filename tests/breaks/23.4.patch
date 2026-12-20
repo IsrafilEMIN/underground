@@ -1,7 +1,7 @@
 diff --git a/host/lib/model-defaults.rb b/host/lib/model-defaults.rb
 --- a/host/lib/model-defaults.rb
 +++ b/host/lib/model-defaults.rb
-@@ -177,7 +177,7 @@
+@@ -209,7 +209,7 @@
        'model' => model,
        'effort' => effort,
        'context' => context,

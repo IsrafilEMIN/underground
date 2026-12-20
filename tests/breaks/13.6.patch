@@ -1,7 +1,7 @@
 diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -140,7 +140,7 @@
+@@ -153,7 +153,7 @@
      next unless engine_provider?(provider)
      entries = provider['models']
      next unless entries.is_a?(Array)

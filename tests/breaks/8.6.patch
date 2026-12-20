@@ -2,7 +2,7 @@ diff --git a/host/agent/agent-check b/host/agent/agent-check
 index ddeecba..722681c 100755
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -81,7 +81,7 @@ if ((state_only)); then
+@@ -79,7 +79,7 @@ if ((state_only)); then
    exit 0
  fi
 
@@ -10,4 +10,4 @@ index ddeecba..722681c 100755
 +requirements=${pos[0]:-$PWD/requirements}
  [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
- want_harness() {
+ guard_check() {

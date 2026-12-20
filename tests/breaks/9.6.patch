@@ -7,5 +7,5 @@
 -      add_notice "dream: $summary review it with omp -r $sid"
 +      add_notice "dream: $summary"
      else
-       add_notice "dream: $summary read the report or open the dated OpenCode dream session."
+       add_notice "dream: $summary read the report."
      fi

@@ -10,15 +10,6 @@ module ClientAdapters
     ['guard']
   ].freeze
 
-  CLAUDE_OWNERS = [
-    ['model'],
-    ['effortLevel'],
-    ['fallbackModel'],
-    ['apiKeyHelper'],
-    ['guard']
-  ].freeze
-
-  CLAUDE_ENV_BLOCKED_PARTS = %w[AUTH TOKEN SECRET PASSWORD PASSWD PASS CREDENTIAL CREDENTIALS KEY URL].freeze
   PRIMARY_SLOTS = %w[main agent default].freeze
   OMP_PROVIDERS = %w[strata claude-agent anthropic openai openai-codex opencode-go].freeze
   OMP_SHARED_INSTRUCTIONS = %w[~/.agents/AGENTS.md ~/.agents/RULES.md ~/.agents/WATCHDOG.md].freeze
@@ -64,33 +55,6 @@ module ClientAdapters
       owners.each do |owner|
         next unless path_conflicts?(path, owner)
         raise Conflict, "overlay ownership conflict: #{harness} overlay #{path.join('.')} conflicts with compiler-owned #{owner.join('.')}"
-      end
-    end
-    value
-  end
-
-  def self.forbidden_claude_env_key?(name)
-    text = name.to_s.strip.upcase
-    return true if text.start_with?('ANTHROPIC_', 'CLAUDE_')
-    return true if text.include?('MODEL')
-    return true if text.include?('PROXY')
-    return true if text.include?('OAUTH')
-    return true if text.include?('HEADER')
-    return true if text.include?('API_KEY') || text.include?('APIKEY')
-    return true if text.include?('BASE_URL') || text.include?('BASEURL')
-    return true if text.include?('ENDPOINT') || text.include?('RELAY')
-    return true if text.split('_').any? { |part| CLAUDE_ENV_BLOCKED_PARTS.include?(part) }
-    text =~ /(?:^|_)(?:ACCESS|PRIVATE|SECRET|SIGNING|ENCRYPTION)_KEY(?:_|$)/
-  end
-
-  def self.check_claude_overlay(overlay)
-    value = check_overlay('claude', overlay, CLAUDE_OWNERS)
-    if value.key?('env')
-      env = value['env']
-      raise Error, 'claude overlay env must be a hash' unless env.is_a?(Hash)
-      env.each_key do |name|
-        next unless forbidden_claude_env_key?(name)
-        raise Conflict, "overlay ownership conflict: claude overlay env.#{name} is forbidden on the unmodified CLI route"
       end
     end
     value
@@ -143,12 +107,6 @@ module ClientAdapters
     value
   end
 
-  def self.require_provider!(resolved, harness, slot, expected)
-    provider, id = split_model(resolved['model'], harness, slot)
-    raise Error, "unsupported route for #{harness}/#{slot}: #{provider}" unless provider == expected
-    [provider, id]
-  end
-
   def self.append_notice(models, harness, label)
     return unless models.respond_to?(:notices)
     notices = models.notices
@@ -172,13 +130,6 @@ module ClientAdapters
     text = resolved['model'].to_s
     effort = native_effort(resolved['effort'])
     effort ? "#{text}:#{effort}" : text
-  end
-
-  def self.primary_slot(slots)
-    PRIMARY_SLOTS.each do |candidate|
-      return candidate if slots.include?(candidate)
-    end
-    slots.first
   end
 
   def self.normalize_mcp_server(name, server)
@@ -377,30 +328,5 @@ module ClientAdapters
     models_doc = { 'providers' => providers_doc }
 
     { 'config.yml' => config, 'models.yml' => models_doc, 'mcp.json' => omp_mcp(shared, models) }
-  end
-
-  def self.claude(overlay, shared, models)
-    settings = check_claude_overlay(overlay)
-    shared = load_shared(shared)
-    slots = Array(models.slots('claude')).map(&:to_s).uniq
-    raise Error, 'no claude slots' if slots.empty?
-    primary_name = primary_slot(slots)
-    primary = resolve_role(models, 'claude', primary_name)
-    _provider, model_id = require_provider!(primary, 'claude', primary_name, 'claude-agent')
-    settings['model'] = model_id
-    if primary['effort'].nil? || primary['effort'].to_s.empty?
-      settings.delete('effortLevel')
-    else
-      settings['effortLevel'] = primary['effort'].to_s
-    end
-    append_notice(models, 'claude', 'shared.instructions') if shared['instructions'].is_a?(Array) && !shared['instructions'].empty?
-    append_notice(models, 'claude', 'shared.skills') if shared['skills'].is_a?(Array) && !shared['skills'].empty?
-    mcp = shared['mcp']
-    mcp_content = mcp.is_a?(Hash) && ((mcp['servers'].is_a?(Hash) && !mcp['servers'].empty?) || mcp.keys.any? { |key| key != 'servers' })
-    append_notice(models, 'claude', 'shared.mcp') if mcp_content
-    shared.each_key do |key|
-      append_notice(models, 'claude', "shared.#{key}") unless %w[instructions skills mcp].include?(key)
-    end
-    settings
   end
 end

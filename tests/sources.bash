@@ -41,8 +41,8 @@ t_1_1() {
 EOF
   read_sources "$UG_TMPDIR/sources" "$UG_HOME"
   assert_eq 0 "$rs_rc" 'a good list is accepted'
-  assert_eq "$(src_lines "$UG_HOME/repos/alpha" .agents/alpha /Users/ugagent/repos/beta .agents/beta "$UG_HOME/repos/omp" .omp/agent "$UG_HOME/repos/profile" profiles/local/.omp/agent "$UG_HOME/repos/opencode" .config/opencode "$UG_HOME/repos/claude" .claude)" \
-    "$rs_out" 'a ~ path and an absolute path print path<TAB>target, comments and blank lines print nothing'
+  assert_eq "$(src_lines "$UG_HOME/repos/alpha" .agents/alpha /Users/ugagent/repos/beta .agents/beta "$UG_HOME/repos/omp" .omp/agent "$UG_HOME/repos/profile" profiles/local/.omp/agent)" \
+    "$rs_out" 'a ~ path and an absolute path print path<TAB>target, comments and blank lines print nothing, and retired targets are ignored'
 }
 
 t_1_2() {

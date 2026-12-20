@@ -39,8 +39,6 @@ class FixtureModels
       when :mixed then %w[main]
       else %w[main slow advisor plan task smol commit tiny memory vision web dream]
       end
-    when 'claude'
-      %w[main]
     else
       []
     end
@@ -81,11 +79,6 @@ class FixtureModels
       end
       fallback = slot == 'main' ? [resolved('strata/qwen-fallback', 'xhigh', 1048576, 16384, ['text'], [])] : []
       resolved('strata/qwen4-35b-a3b-ud-q8_k_xl', 'xhigh', 1048576, 16384, ['text'], fallback)
-    when 'claude'
-      if @kind == :alternate
-        return resolved('claude-agent/sonnet', 'high', 200000, nil, %w[text image], [])
-      end
-      resolved('claude-agent/opus', 'medium', 200000, nil, %w[text image], [])
     else
       raise "unknown harness #{harness}"
     end
@@ -126,59 +119,25 @@ omp_overlay = {
   'retry' => { 'maxRetries' => 2 },
   'auth' => { 'login' => 'existing' }
 }
-claude_overlay = { 'permissions' => { 'deny' => ['Bash(rm *)'] } }
-
 models = FixtureModels.new
 omp = ClientAdapters.omp(omp_overlay, shared, models)
-claude = ClientAdapters.claude(claude_overlay, shared, models)
 models_notices = models.notices.dup
 unrecognized_models = FixtureModels.new
 ClientAdapters.omp({}, shared.merge('instructions' => shared['instructions'] + ['~/.agents/EXTRA.md']), unrecognized_models)
 unrecognized_omp_notices = unrecognized_models.notices.dup
-safe_env = {
-  'HOME' => '/home/agent',
-  'PATH' => '/usr/bin:/bin',
-  'EDITOR' => 'vi',
-  'LANG' => 'C',
-  'LC_ALL' => 'C',
-  'TERM' => 'xterm-256color',
-  'TZ' => 'UTC',
-  'GIT_PAGER' => 'cat',
-  'XDG_CACHE_HOME' => '/tmp/cache'
-}
-safe_env_settings = ClientAdapters.claude({ 'env' => safe_env }, shared, FixtureModels.new)
-blocked_env_keys = %w[
-  ANTHROPIC_BASE_URL anthropic_base_url ANTHROPIC_CUSTOM_HEADERS anthropic_custom_headers
-  ANTHROPIC_API_KEY anthropic_api_key ANTHROPIC_DEFAULT_OPUS_MODEL anthropic_default_opus_model
-  ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_MODEL anthropic_model
-  ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN claude_code_oauth_token
-  CLAUDE_CODE_SUBAGENT_MODEL claude_code_subagent_model CLAUDE_MODEL_OVERRIDE
-  claude_model_override CLAUDE_CONFIG_DIR HTTP_PROXY http_proxy HTTPS_PROXY https_proxy
-  ALL_PROXY all_proxy NO_PROXY no_proxy OPENAI_API_KEY openai_api_key openai_base_url
-  CUSTOM_KEY MY_AUTH_TOKEN MY_SECRET DB_PASS CUSTOM_OAUTH_TOKEN SOME_APIKEY CUSTOM_BASE_URL
-  custom_base_url SOME_ENDPOINT some_endpoint RELAY_HOST relay_host CUSTOM_HEADERS PRIVATE_KEY
-]
-blocked_env = {}
-blocked_env_keys.each do |key|
-  blocked_env[key] = caught { ClientAdapters.claude({ 'env' => { key => 'x' } }, shared, FixtureModels.new) }
-end
 
 conflicts = {
   'omp_model_roles' => caught { ClientAdapters.omp({ 'modelRoles' => { 'default' => 'x' } }, shared, models) },
   'omp_fallback_chains' => caught { ClientAdapters.omp({ 'retry' => { 'fallbackChains' => {} } }, shared, models) },
-  'omp_guard' => caught { ClientAdapters.omp({ 'guard' => { 'enabled' => true } }, shared, models) },
-  'claude_settings_model' => caught { ClientAdapters.claude({ 'model' => 'x' }, shared, models) },
-  'claude_base_url' => caught { ClientAdapters.claude({ 'env' => { 'ANTHROPIC_BASE_URL' => 'http://relay.invalid' } }, shared, models) }
+  'omp_guard' => caught { ClientAdapters.omp({ 'guard' => { 'enabled' => true } }, shared, models) }
 }
 empty_overlay_ok = caught do
   ClientAdapters.omp({}, {}, FixtureModels.new)
-  ClientAdapters.claude({}, {}, FixtureModels.new)
   'ok'
 end
 missing_main_error = caught { ClientAdapters.omp({}, {}, FixtureModels.new(:no_main)) }
 
 alternate = FixtureModels.new(:alternate)
-alt_claude = ClientAdapters.claude({}, {}, alternate)
 alt_omp = ClientAdapters.omp({}, {}, alternate)
 native_omp = ClientAdapters.omp({}, {}, FixtureModels.new(:native))
 mixed_omp = ClientAdapters.omp({}, {}, FixtureModels.new(:mixed))
@@ -238,8 +197,6 @@ int_shared = {
 }
 md = ModelDefaults.new(md_doc, md_engine)
 int_omp = ClientAdapters.omp({}, int_shared, md)
-int_claude = ClientAdapters.claude({}, int_shared, md)
-claude_resolution = md.resolve('claude', 'main')
 
 puts JSON.generate(
   'omp_files' => omp.keys.sort,
@@ -248,13 +205,9 @@ puts JSON.generate(
   'omp_mcp' => omp['mcp.json'],
   'models_notices' => models_notices,
   'unrecognized_omp_notices' => unrecognized_omp_notices,
-  'claude_settings' => claude,
-  'safe_env_settings' => safe_env_settings,
-  'blocked_env' => blocked_env,
   'conflicts' => conflicts,
   'empty_overlay_ok' => empty_overlay_ok,
   'missing_main_error' => missing_main_error,
-  'alt_claude' => alt_claude,
   'alt_omp_config' => alt_omp['config.yml'],
   'native_omp_config' => native_omp['config.yml'],
   'native_omp_models' => native_omp['models.yml'],
@@ -266,8 +219,6 @@ puts JSON.generate(
     'omp_config' => int_omp['config.yml'],
     'omp_models' => int_omp['models.yml'],
     'omp_mcp' => int_omp['mcp.json'],
-    'claude_settings' => int_claude,
-    'claude_resolution' => claude_resolution,
     'notices' => md.notices.dup
   }
 )
@@ -339,37 +290,14 @@ RB
     'omp mcp.json maps the stdio server natively'
   assert_eq false "$(jq -r '.omp_mcp | has("mcp")' <<<"$out")" \
     'omp mcp.json does not keep the OpenCode mcp shape'
-  assert_eq true "$(jq -r '.models_notices | join(";") | contains("notice: fallback used") and contains("unsupported shared.instructions for claude") and contains("unsupported shared.skills for claude") and contains("unsupported shared.mcp for claude")' <<<"$out")" \
-    'unsupported shared shapes append to models notices without clearing existing notices'
+  assert_eq true "$(jq -r '.models_notices | join(";") | contains("notice: fallback used")' <<<"$out")" \
+    'adapter notices preserve existing models notices without clearing them'
+  assert_eq false "$(jq -r '.models_notices | join(";") | contains("for claude")' <<<"$out")" \
+    'the omp adapter emits no claude notices'
   assert_eq false "$(jq -r '.models_notices | index("unsupported shared.instructions for omp") != null' <<<"$out")" \
     'supported shared instruction paths add no omp unsupported notice'
   assert_eq true "$(jq -r '.unrecognized_omp_notices | join(";") | contains("notice: fallback used") and contains("unsupported shared.instructions for omp")' <<<"$out")" \
     'an unrecognized shared instruction path preserves the omp unsupported notice'
-
-  assert_eq opus "$(jq -r '.claude_settings.model' <<<"$out")" \
-    'claude settings maps main to the primary model'
-  assert_eq medium "$(jq -r '.claude_settings.effortLevel' <<<"$out")" \
-    'claude settings emits the resolved effort'
-  assert_eq 'Bash(rm *)' "$(jq -r '.claude_settings.permissions.deny[0]' <<<"$out")" \
-    'claude settings keeps native overlay keys'
-  assert_eq 'effortLevel,model,permissions' \
-    "$(jq -r '.claude_settings | keys | sort | join(",")' <<<"$out")" \
-    'claude settings leaves unsupported shared shapes and session state out'
-  assert_eq '/home/agent:vi:cat' \
-    "$(jq -r '.safe_env_settings.env | [.HOME, .EDITOR, .GIT_PAGER] | join(":")' <<<"$out")" \
-    'claude settings preserve safe shell environment keys'
-  assert_eq '' \
-    "$(jq -r '.blocked_env | to_entries[] | select(.value | contains("overlay ownership conflict") | not) | .key' <<<"$out")" \
-    'claude rejects every forbidden environment name with an ownership conflict'
-  assert_eq true \
-    "$(jq -r '.blocked_env | to_entries | map(.value | contains("forbidden on the unmodified CLI route")) | all' <<<"$out")" \
-    'claude forbidden environment errors name the unmodified CLI route'
-  assert_eq true "$(jq -r '.blocked_env["ANTHROPIC_CUSTOM_HEADERS"] | contains("env.ANTHROPIC_CUSTOM_HEADERS")' <<<"$out")" \
-    'claude forbidden environment error names custom headers'
-  assert_eq true "$(jq -r '.blocked_env["claude_code_subagent_model"] | contains("env.claude_code_subagent_model")' <<<"$out")" \
-    'claude forbidden environment error preserves lowercase variant names'
-  assert_eq true "$(jq -r '.blocked_env["HTTP_PROXY"] | contains("env.HTTP_PROXY")' <<<"$out")" \
-    'claude forbidden environment error names proxy variables'
 
   assert_eq true "$(jq -r '.conflicts | to_entries | map(.value | contains("overlay ownership conflict")) | all' <<<"$out")" \
     'owned overlay keys are rejected with an ownership conflict'
@@ -377,16 +305,10 @@ RB
     'omp conflict names the owned modelRoles path'
   assert_eq true "$(jq -r '.conflicts.omp_guard | contains("guard")' <<<"$out")" \
     'omp conflict preserves the host guard reservation'
-  assert_eq true "$(jq -r '.conflicts.claude_base_url | contains("ANTHROPIC_BASE_URL")' <<<"$out")" \
-    'claude conflict rejects relay base URLs'
   assert_eq ok "$(jq -r '.empty_overlay_ok' <<<"$out")" \
     'empty native overlays compile without conflicts'
   assert_eq true "$(jq -r '.missing_main_error | contains("omp main slot is required")' <<<"$out")" \
     'omp requires the main slot'
-  assert_eq sonnet "$(jq -r '.alt_claude.model' <<<"$out")" \
-    'claude uses the resolved model instead of a hardcoded default'
-  assert_eq high "$(jq -r '.alt_claude.effortLevel' <<<"$out")" \
-    'claude uses the resolved effort instead of a hardcoded default'
   assert_eq strata/other-model:low "$(jq -r '.alt_omp_config.modelRoles.default' <<<"$out")" \
     'omp uses the resolved model and effort instead of hardcoded defaults'
 
@@ -452,17 +374,6 @@ RB
   assert_eq 'browse:mcp' \
     "$(jq -r '.integration.omp_mcp.mcpServers.browse | [.command, .args[0]] | join(":")' <<<"$out")" \
     'integration omp resolves OpenCode local MCP shape'
-  assert_eq opus "$(jq -r '.integration.claude_settings.model' <<<"$out")" \
-    'integration claude uses the resolved primary model'
-  assert_eq medium "$(jq -r '.integration.claude_settings.effortLevel' <<<"$out")" \
-    'integration claude uses the resolved effort'
-  assert_eq 'effortLevel,model' \
-    "$(jq -r '.integration.claude_settings | keys | sort | join(",")' <<<"$out")" \
-    'integration claude settings contain only native model fields'
-  assert_eq null "$(jq -r '.integration.claude_resolution.context' <<<"$out")" \
-    'integration claude context stays owned by the native CLI'
-  assert_eq null "$(jq -r '.integration.claude_resolution.max_output' <<<"$out")" \
-    'integration claude max output stays owned by the native CLI'
-  assert_eq true "$(jq -r '.integration.notices | join(";") | (contains("unsupported shared.instructions for omp") | not) and contains("unsupported shared.instructions for claude") and contains("unsupported shared.skills for claude") and contains("unsupported shared.mcp for claude")' <<<"$out")" \
-    'integration suppresses the omp notice for supported shared paths and keeps claude notices'
+  assert_eq true "$(jq -r '.integration.notices | join(";") | (contains("unsupported shared.instructions for omp") | not) and (contains("for claude") | not)' <<<"$out")" \
+    'integration suppresses the omp notice for supported shared paths and emits no claude notices'
 }

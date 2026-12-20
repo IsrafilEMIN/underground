@@ -2,30 +2,17 @@
 
 setup_pins() {
   local file=$UG_REPO_ROOT/VERSIONS
-  su_opencode=$(sed -n 's/^opencode=//p' "$file")
-  su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
-  su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
-  su_claude=$(sed -n 's/^claude=//p' "$file")
-  su_claude_sha=$(sed -n 's/^claude_sha256=//p' "$file")
-  su_claude_release=$(sed -n 's/^claude_release=//p' "$file")
   su_browse=$(sed -n 's/^browse=//p' "$file")
   su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
   su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
   su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
   su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
   su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
+  su_retired=$(grep -E '^(opencode|claude)(_sha256|_release)?=' "$file" || true)
 }
 
 t_12_1() {
   setup_pins
-  [[ $su_opencode =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no opencode pin: [$su_opencode]"
-  [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
-  [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||
-    fail "VERSIONS has no opencode release: [$su_opencode_release]"
-  [[ $su_claude =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no claude pin: [$su_claude]"
-  [[ $su_claude_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no claude sha256: [$su_claude_sha]"
-  [[ $su_claude_release =~ ^https://downloads\.claude\.ai/claude-code-releases$ ]] ||
-    fail "VERSIONS has no claude release: [$su_claude_release]"
   [[ $su_browse =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no browse pin: [$su_browse]"
   [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
   [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
@@ -34,6 +21,7 @@ t_12_1() {
   [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
   [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
     fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
+  [[ -z $su_retired ]] || fail "VERSIONS still has retired pins: [$su_retired]"
 }
 
 t_12_2() {
@@ -364,35 +352,6 @@ t_12_7() {
   [[ ! -e $backup/password ]] || fail 'setup wrote a password that cannot open the existing repo'
 }
 
-t_12_8() {
-  (
-    # shellcheck source=/dev/null
-    source "$UG_REPO_ROOT/host/lib/ug.bash"
-    # shellcheck source=/dev/null
-    source "$UG_REPO_ROOT/host/lib/services.bash"
-    local launchd opencode
-    launchd=$(ug_services_for_dream launchd daemon)
-    opencode=$(ug_services_for_dream opencode daemon)
-    assert_contains 'com.underground.agent-dream|' "$launchd" 'launchd mode keeps the dream job'
-    [[ $opencode != *'com.underground.agent-dream|'* ]] || fail 'opencode mode must retire the dream job'
-    assert_contains 'com.underground.agent-opencode|' "$opencode" 'opencode mode keeps the other daemons'
-    assert_eq 5 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all five daemons'
-    assert_eq 4 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists four daemons'
-  ) || exit $?
-}
-
-t_12_9() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup ensure_line retire_line wait_line retire_body
-  ensure_line=$(grep -n 'agent-dream-automation" ensure' "$script" | head -1 | cut -d: -f1)
-  retire_line=$(grep -n 'retire_dream_daemon)' "$script" | head -1 | cut -d: -f1)
-  wait_line=$(grep -n 'ug_wait 60 opencode_api_answers' "$script" | head -1 | cut -d: -f1)
-  [[ -n $ensure_line && -n $retire_line && -n $wait_line ]] || fail 'the dream switch calls are missing from ug-agent-setup'
-  ((wait_line < ensure_line)) || fail 'setup must wait for a real opencode api answer before ensure'
-  ((ensure_line < retire_line)) || fail 'setup must verify the automation before it retires the launchd job'
-  retire_body=$(sed -n '/^retire_daemons()/,/^}/p' "$script")
-  assert_contains 'keep=$(ug_services daemon | cut' "$retire_body" 'retire_daemons keeps the dream job until the dream step'
-}
-
 t_12_10() {
   local file out
   ug_mktemp_dir
@@ -401,12 +360,11 @@ t_12_10() {
   # shellcheck source=/dev/null
   source "$UG_REPO_ROOT/host/lib/sources.bash"
   file=$UG_TMPDIR/sources
-  printf '%s %s\n%s %s\n%s %s\n' \
-    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .claude >"$file" ||
+  printf '%s %s\n%s %s\n%s %s\n%s %s\n' \
+    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .claude "$UG_TMPDIR/repo" .agents/shared >"$file" ||
     fail 'cannot write the sources file'
   out=$(ug_source_paths "$file" "$UG_TMPDIR" setup) || fail 'ug_source_paths failed'
-  assert_eq "$UG_TMPDIR/repo
-$UG_TMPDIR/other" "$out" 'a repo listed for two targets is checked once'
+  assert_eq "$UG_TMPDIR/repo" "$out" 'a repo listed for two active targets is checked once and retired targets are ignored'
 }
 
 t_12_11() {
@@ -428,10 +386,10 @@ key-b' "$(cat "$file")" 'the state file lists each key once'
   ug_record_shown "$file" key-a || fail 'ug_record_shown must accept a known key'
   assert_eq 'key-a
 key-b' "$(cat "$file")" 'recording a key twice does not duplicate it'
-  ug_record_shown "$file" 'herdr-machine 100.64.0.1' || fail 'ug_record_shown failed for a host key'
-  assert_eq 'herdr to-do for the new host' \
-    "$(ug_once "$file" 'herdr-machine 100.64.0.2' 'herdr to-do for the new host')" \
-    'the herdr key includes the host it names'
+  ug_record_shown "$file" 'ssh-host 100.64.0.1' || fail 'ug_record_shown failed for a host key'
+  assert_eq 'ssh reminder for the new host' \
+    "$(ug_once "$file" 'ssh-host 100.64.0.2' 'ssh reminder for the new host')" \
+    'the ssh key includes the host it names'
 }
 
 t_12_12() {
@@ -590,9 +548,9 @@ t_12_17() {
     # shellcheck source=/dev/null
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     ug_record_shown "$shown" key-a
-    ug_record_shown "$shown" 'herdr-machine 1.2.3.4'
+    ug_record_shown "$shown" 'ssh-host 1.2.3.4'
     grep -qxF key-a "$shown"
-    grep -qxF 'herdr-machine 1.2.3.4' "$shown"
+    grep -qxF 'ssh-host 1.2.3.4' "$shown"
   ) || fail 'ug_record_shown must work under set -Eeuo pipefail without a pre-set file'
   assert_eq 600 "$(stat -f '%Lp' "$shown")" 'the shown file is owner-only'
 }
@@ -736,7 +694,7 @@ t_12_25() {
     'setup installs the guard hook and shared rules root-owned in code/guard/hooks'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin/"' "$body" \
     'setup installs config-state.rb root-owned in code/bin'
-  assert_contains 'for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
+  assert_contains 'for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
     'setup renders the installed agent wrappers'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
   assert_contains 'guard=$code/guard/omp-guard.mjs' "$start" \
@@ -746,186 +704,16 @@ t_12_25() {
 }
 
 t_12_16() {
-  local script body printf_line record_line todo
+  local script body printf_line record_line
   script=$UG_REPO_ROOT/host/bin/ug-setup
   body=$(cat "$script") || fail 'cannot read ug-setup'
   assert_contains 'to_do_once "$data/shown" "herdr-machine $host"' "$body" \
     'the herdr to-do key names the host it names in the text'
-  todo=$(grep '^to_do_once .*opencode-pair' "$script") || fail 'ug-setup has no opencode pairing reminder'
-  assert_contains 'to_do_once "$data/shown" opencode-pair-devices ' "$todo" \
-    'the opencode pairing reminder uses a new key'
-  assert_contains "in a herdr-core terminal as \$(ug_fact agent_user) (not your owner login), run 'opencode service status'" "$todo" \
-    'the reminder runs service status in a herdr-core terminal as the agent'
-  assert_contains "'opencode pair --url <reachable server URL>' separately for Rune desktop and iOS, one pair per device" "$todo" \
-    'the reminder pairs Rune desktop and iOS separately with a reachable URL'
-  assert_contains 'never a loopback URL on the phone' "$todo" 'the reminder warns against phone loopback'
-  assert_contains '--url does not expose the server' "$todo" 'the reminder says --url does not expose the server'
-  assert_contains 'existing browser cookie sessions must re-pair' "$todo" \
-    'the reminder says existing browser cookie sessions must re-pair'
   body=$(sed -n '/^finish()/,/^}/p' "$script") || fail 'cannot read finish'
   printf_line=$(grep -n "printf '  %d" <<<"$body" | head -1 | cut -d: -f1)
   record_line=$(grep -n 'ug_record_shown' <<<"$body" | head -1 | cut -d: -f1)
   [[ -n $printf_line && -n $record_line ]] || fail 'finish must print the to-do and record the shown key'
   ((printf_line < record_line)) || fail 'finish must print the to-do before it records the shown key'
-}
-
-t_12_24() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body stub calls state out call_line status_line
-  ug_mktemp_dir
-  body=$(sed -n '/^ensure_opencode_service_env()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define ensure_opencode_service_env'
-  mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
-  stub=$UG_TMPDIR/code/bin/opencode
-  calls=$UG_TMPDIR/calls
-  state=$UG_TMPDIR/service-env
-  cat >"$stub" <<'STUB'
-#!/bin/bash
-printf '%s\n' "$*" >>"$OC_CALLS"
-case "$1 $2 $3" in
-  'service get env')
-    if [[ -f $OC_STATE ]]; then cat "$OC_STATE"; fi
-    ;;
-  'service set env')
-    [[ $4 == OPENCODE_DISABLE_CLAUDE_CODE_PROMPT && $5 == 1 ]] || exit 1
-    printf '1\n' >"$OC_STATE"
-    ;;
-  *) exit 2 ;;
-esac
-STUB
-  chmod +x "$stub" || fail 'cannot write the opencode stub'
-
-  run_env() {
-    (
-      export OC_CALLS=$calls OC_STATE=$state
-      ug_say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
-      ug_die() { printf 'die|%s\n' "$*"; exit 1; }
-      ug_as() { shift; "$@"; }
-      agent_user=agent
-      code=$UG_TMPDIR/code
-      eval "$body"
-      ensure_opencode_service_env
-    )
-  }
-
-  out=$(run_env)
-  assert_contains 'changed|opencode env|OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1' "$out" \
-    'setup stores the service env when it is unset'
-  assert_eq 'service get env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT
-service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1' "$(cat "$calls")" \
-    'setup reads the key before it sets it'
-
-  out=$(run_env)
-  assert_contains 'ok|opencode env|OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1' "$out" \
-    'setup reports the stored service env as ok'
-  assert_eq 1 "$(grep -c '^service set env' "$calls")" 'setup does not set the service env again'
-
-  printf '0\n' >"$state"
-  out=$(run_env)
-  assert_contains 'changed|opencode env|' "$out" 'setup replaces a service env value other than 1'
-  assert_eq 2 "$(grep -c '^service set env' "$calls")" 'setup sets the service env once more for a wrong value'
-
-  call_line=$(grep -n '^ensure_opencode_service_env$' "$script" | head -1 | cut -d: -f1)
-  status_line=$(grep -n '^opencode_url=$(opencode_service_url)$' "$script" | head -1 | cut -d: -f1)
-  [[ -n $call_line && -n $status_line ]] || fail 'the service env and status calls are missing from ug-agent-setup'
-  ((call_line < status_line)) || fail 'setup must store the service env before it checks or starts the service'
-}
-
-t_12_26() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body calls version_body report_body info out
-  ug_mktemp_dir
-  body=$(sed -n '/^opencode_service_url()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define opencode_service_url'
-  mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
-  calls=$UG_TMPDIR/calls
-  cat >"$UG_TMPDIR/code/bin/opencode" <<EOF
-#!/bin/bash
-printf 'opencode %s\n' "\$*" >>'$calls'
-case "\$1 \$2" in
-  'service status')
-    if [[ -f '$UG_TMPDIR/up' ]]; then printf 'http://127.0.0.1:49375\n'; else printf 'stopped\n'; fi
-    ;;
-  'api get')
-    [[ \$3 == /api/info ]] || exit 2
-    cat '$UG_TMPDIR/info' 2>/dev/null || exit 1
-    ;;
-esac
-EOF
-  cat >"$UG_TMPDIR/code/agent-opencode" <<EOF
-#!/bin/bash
-printf 'agent-opencode %s leak=%s\n' "\$*" "\${LEAK:-none}" >>'$calls'
-: >'$UG_TMPDIR/up'
-EOF
-  chmod +x "$UG_TMPDIR/code/bin/opencode" "$UG_TMPDIR/code/agent-opencode" || fail 'cannot write the opencode stubs'
-
-  run_env() {
-    (
-      ug_as() { shift; "$@"; }
-      agent_user=agent
-      code=$UG_TMPDIR/code
-      LEAK=1
-      eval "$body"
-      opencode_service_url
-    )
-  }
-
-  assert_eq 'http://127.0.0.1:49375' "$(run_env)" 'setup returns the service URL after the start'
-  assert_eq 'opencode service status
-agent-opencode --once leak=none
-opencode service status' "$(cat "$calls")" \
-    'setup starts the service through agent-opencode in a clean environment'
-
-  : >"$calls"
-  assert_eq 'http://127.0.0.1:49375' "$(run_env)" 'setup returns the URL of a running service'
-  assert_eq 'opencode service status' "$(cat "$calls")" 'setup leaves a running service alone'
-  [[ $(grep -c 'service start' "$script") == 0 ]] ||
-    fail 'ug-agent-setup must not start the service with the caller environment'
-
-  version_body=$(sed -n '/^opencode_server_version()/,/^}/p' "$script")
-  [[ -n $version_body ]] || fail 'ug-agent-setup must define opencode_server_version'
-  report_body=$(sed -n '/^if \[\[ \$opencode_url == http:\/\/\* \]\]; then$/,/^fi$/p' "$script")
-  [[ -n $report_body ]] || fail 'ug-agent-setup must report the opencode service version'
-  run_report() {
-    (
-      ug_as() { shift; "$@"; }
-      ug_say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
-      agent_user=agent
-      code=$UG_TMPDIR/code
-      root=$UG_TMPDIR/root
-      opencode_pin=1.1.0
-      opencode_url=$1
-      eval "$version_body"
-      eval "$report_body"
-    )
-  }
-
-  printf '{"version":"1.1.0","extra":true}\n' >"$UG_TMPDIR/info" ||
-    fail 'cannot write the raw /api/info JSON fixture'
-  : >"$calls"
-  out=$(run_report http://127.0.0.1:49375)
-  assert_eq 'opencode api get /api/info' "$(cat "$calls")" \
-    'setup verifies the server version through opencode api get /api/info'
-  [[ $out == 'ok|opencode|'* ]] || fail "a matching server version must be healthy: $out"
-  assert_contains 'opencode 1.1.0' "$out" 'healthy setup names the matching server version'
-
-  printf '{"version":"1.0.0"}\n' >"$UG_TMPDIR/info" ||
-    fail 'cannot write the stale /api/info JSON fixture'
-  out=$(run_report http://127.0.0.1:49375)
-  [[ $out == 'warn|opencode|'* ]] || fail "a stale server version must warn: $out"
-  assert_contains '1.0.0' "$out" 'the mismatch warning names the running server version'
-  assert_contains 'not 1.1.0' "$out" 'the mismatch warning names the wanted version'
-  assert_contains "sudo -u agent -H /usr/bin/env -i $UG_TMPDIR/code/agent-opencode --restart" "$out" \
-    'the mismatch warning gives the clean restart remedy'
-
-  for info in '' 'not json' '{}' '{"version":""}' '{"version":null}' '{"version":251}'; do
-    printf '%s\n' "$info" >"$UG_TMPDIR/info" || fail 'cannot write an unreadable /api/info fixture'
-    out=$(run_report http://127.0.0.1:49375)
-    [[ $out == 'warn|opencode|'* ]] || fail "an unreadable server version must warn: [$info] $out"
-    assert_contains 'unreadable' "$out" "an unreadable server version must warn as unreadable: [$info]"
-  done
-
-  out=$(run_report stopped)
-  assert_contains 'warn|opencode|' "$out" 'a stopped service is still warned about'
-  assert_contains 'agent-opencode --once' "$out" 'the stopped warning keeps its start remedy'
 }
 
 t_12_30() {
@@ -944,11 +732,11 @@ t_12_31() {
   local script=$UG_REPO_ROOT/host/bin/ug-setup body
   body=$(sed -n '/^setup_sources()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-setup must define setup_sources'
-  assert_contains '  ? target in the agent home (.omp/agent, .config/opencode or .claude): ' "$body" \
+  assert_contains '  ? target in the agent home (.omp/agent or .agents/<name>): ' "$body" \
     'the setup target prompt names the supported agent home targets'
-  assert_contains '.config/opencode and .claude follow from it when the repo has the files they need' \
-    "$body" 'the setup sources reminder lists the derived targets'
-  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+  assert_contains '.agents/<name> holds shared files' \
+    "$body" 'the setup sources reminder describes shared targets'
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
     "$(cat "$script")" 'the service code copies the compiler libraries'
 }
 

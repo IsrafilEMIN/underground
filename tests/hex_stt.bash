@@ -10,10 +10,6 @@ t_24_1() {
     doc["providers"]["mixed"] = {"models" => [{"id" => "chat"}, voice.dup]}
     File.write(path, YAML.dump(doc))
   ' "$MO_ROOT/models.yml" || fail 'cannot create dictation provider fixture'
-  mo_render opencode
-  assert_eq 0 "$mo_rc" "render OpenCode with dictation ($mo_err)"
-  jq -e '(.providers | has("hex-stt") | not) and (.providers.mixed.models | keys == ["chat"])' \
-    "$MO_ROOT/opencode.jsonc" >/dev/null || fail 'OpenCode offered a dictation model as a chat model'
   mo_render omp
   assert_eq 0 "$mo_rc" "render OMP with dictation ($mo_err)"
   assert_eq openai-transcriptions "$(mo_yaml_json "$MO_ROOT/models.yml" | jq -r '.providers["hex-stt"].models[0].api')" \

@@ -1,13 +1,8 @@
 diff --git a/VERSIONS b/VERSIONS
-index 5759231..7a89154 100644
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -15,7 +15,7 @@ opencode_sha256=f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca
- opencode_release=https://github.com/anomalyco/opencode/releases/download
- claude=2.1.332
- claude_sha256=5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f
--claude_release=https://downloads.claude.ai/claude-code-releases
-+claude_release=https://downloads.claude.ai/claude-code-releases/latest
+@@ -10,3 +10,4 @@
  browse=0.1.5
  browse_sha256=d63b30d9b89d05070a3310d2d80435e06ab9cc35216b801acc68f969e14202bf
  browse_release=https://anoma.ly/release/browse
++claude=2.1.332

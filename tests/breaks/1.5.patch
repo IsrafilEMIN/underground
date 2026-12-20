@@ -2,12 +2,10 @@ diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 index 8ae7fee..4dffeeb 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -43,7 +43,7 @@ ug_read_sources() {
-     [[ $target =~ $target_re ]] ||
-       { ug_err "$tool" "in $file: target $target is not a plain relative path"; return 1; }
+@@ -43,5 +43,5 @@ ug_read_sources() {
      case /$target/ in
 -      */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
 +      */./*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
      esac
-     for (( n=0; n<${#targets[@]}; n++ )); do
-       prev=${targets[n]}
+     case $target in
+       .config/opencode|.claude) continue ;;

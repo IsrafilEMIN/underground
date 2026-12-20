@@ -6,29 +6,12 @@
 
 include .omp/agent
 include scratch
-include .claude
-include .claude.json
 include personal-agent
 include agent-memory
-include .local/share/opencode/tool-output
-include .local/state/opencode/prompt-history.jsonl
-include .local/state/opencode/prompt-media
-
-sqlite .local/share/opencode/opencode.db
 
 exclude .omp/agent/cache
 exclude .omp/agent/terminal-sessions
 exclude .omp/agent/predict
-exclude .claude/cache
-exclude .claude/downloads
-exclude .claude/statsig
-exclude .claude/shell-snapshots
-exclude .claude/sessions
-exclude .claude/session-env
-exclude .claude/backups
-exclude .claude/.credentials.json
-exclude .claude/plugins/cache
-exclude .claude/plugins/plugin-directory-cache-v2.json
 exclude personal-agent/personal-finance/.venv
 exclude personal-agent/personal-finance/reports
 exclude models.db*

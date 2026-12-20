@@ -320,19 +320,16 @@ t_23_7() {
     .omp/agent/extensions/no-comments.ts .omp/agent/skills/digest/SKILL.md \
     .omp/agent/skills/digest/agents/openai.yaml \
     .agents/AGENTS.md .agents/RULES.md .agents/WATCHDOG.md \
-    .config/opencode/opencode.jsonc .config/opencode/dream-model .config/opencode/cli.json \
-    .config/opencode/agents/reviewer.md \
-    .claude/settings.json .claude/CLAUDE.md .claude/skills/digest/SKILL.md \
-    .claude/skills/digest/agents/openai.yaml .claude/agents/reviewer.md \
-    .claude/commands/review.md .claude/agents/root-reviewer.md .claude/commands/root-review.md \
     .local/bin/agent-answer personal-agent/AGENTS.md personal-agent/personal-finance/AGENTS.md; do
     assert_eq true "$(jq -r --arg p "$rel" '.files | index($p) != null' "$cc23_meta")" \
       "the compiler emits $rel"
   done
+  assert_eq 0 "$(jq -r '[.files[] | select(startswith(".config/opencode/") or startswith(".claude/"))] | length' "$cc23_meta")" \
+    'the compiler ignores retired opencode and claude inputs'
   assert_eq true "$(jq -r '.files | map(select(startswith("home/") or contains("home/home") or contains("skills/skills"))) | length == 0' "$cc23_meta")" \
     'the compiler emits no double-prefixed or home-wrapped asset paths'
-  assert_eq true "$(jq -r '.files | map(select(. == ".omp/agent/.secret" or . == ".config/opencode/service.json")) | length == 0' "$cc23_meta")" \
-    'the compiler skips harness dotfiles and retired service assets'
+  assert_eq true "$(jq -r '.files | map(select(. == ".omp/agent/.secret")) | length == 0' "$cc23_meta")" \
+    'the compiler skips harness dotfiles'
   assert_eq 'Reply in lowercase.' "$(cat "$cc23_compiled/.omp/agent/RULES.md")" \
     'the compiler emits the shared root RULES.md natively for omp'
   assert_eq $'# Watchdog\nwatch comments' "$(cat "$cc23_compiled/.omp/agent/WATCHDOG.md")" \
@@ -368,50 +365,6 @@ t_23_7() {
   fi
   assert_eq 755 "$(stat -f '%Lp' "$cc23_root/home/.local/bin/agent-answer")" \
     'the compiler leaves executable modes unchanged'
-  assert_eq $'@~/.agents/AGENTS.md\n@~/.agents/RULES.md\n@~/.agents/WATCHDOG.md' \
-    "$(cat "$cc23_compiled/.claude/CLAUDE.md")" 'the compiler preserves Claude rule imports'
-
-  json=$(cat "$cc23_compiled/.config/opencode/opencode.jsonc")
-  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$json")" \
-    'the compiler resolves @UG_ROOT@ paths in shared MCP'
-  assert_eq '["~/.agents/AGENTS.md","~/.agents/RULES.md","~/.agents/WATCHDOG.md"]' \
-    "$(jq -c '.instructions' <<<"$json")" 'the opencode config preserves shared instructions'
-  assert_eq '["~/.agents/arkan/skills"]' "$(jq -c '.skills' <<<"$json")" \
-    'the opencode config preserves shared arkan skills'
-  assert_eq 'claude-agent/opus#medium' "$(cat "$cc23_compiled/.config/opencode/dream-model")" \
-    'the opencode dream model follows the shared dream default'
-  assert_eq '["general","main","worker"]' "$(jq -c '.agents | keys' <<<"$json")" \
-    'the opencode config preserves the profile agents without inventing new ones'
-  assert_eq 'primary' "$(jq -r '.agents.main.mode' <<<"$json")" \
-    'the opencode config preserves the profile mode'
-  assert_eq 'You are the main session.' "$(jq -r '.agents.main.system' <<<"$json")" \
-    'the opencode config preserves the profile prompt'
-  assert_eq 'subagent' "$(jq -r '.agents.worker.mode' <<<"$json")" \
-    'the opencode config preserves the worker mode'
-  assert_eq '[{"action":"subagent","resource":"*","effect":"deny"},{"action":"subagent","resource":"orchestrator","effect":"allow"}]' \
-    "$(jq -c '.agents.main.permissions' <<<"$json")" 'the opencode config preserves profile permissions'
-  assert_eq '[{"action":"edit","resource":"*","effect":"deny"}]' \
-    "$(jq -c '.agents.worker.permissions' <<<"$json")" 'the opencode config preserves worker permissions'
-  assert_eq 'claude-agent/opus#medium' "$(jq -r '.model' <<<"$json")" \
-    'the opencode root model follows the default profile model with its effort'
-  assert_eq 'claude-agent/opus#medium' "$(jq -r '.agents.main.model' <<<"$json")" \
-    'the opencode main agent comes from the main default'
-  assert_eq 'opencode-go/deepseek-v4.1-flash#max' "$(jq -r '.agents.worker.model' <<<"$json")" \
-    'the opencode worker agent comes from the worker default'
-  assert_eq main "$(jq -r '.default_agent' <<<"$json")" \
-    'the opencode default agent comes from profiles'
-  assert_eq dark-poimandres "$(jq -r '.theme' <<<"$json")" \
-    'the opencode config keeps its overlay theme'
-  assert_eq 'http://100.112.254.92:8081/v1' "$(jq -r '.providers.strata.settings.baseURL' <<<"$json")" \
-    'the opencode config carries the strata provider'
-  assert_eq '{file:/Library/Underground/engine-key}' "$(jq -r '.providers.strata.settings.apiKey' <<<"$json")" \
-    'the opencode config keeps the strata key reference'
-  assert_eq 1048576 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.context' <<<"$json")" \
-    'the opencode model keeps the engine context limit'
-  assert_eq 16384 "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit.output' <<<"$json")" \
-    'the opencode model maps explicit strata maxTokens to limit.output'
-  assert_eq null "$(jq -r '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].capabilities.input[0]' <<<"$json")" \
-    'the opencode model omits input capabilities'
 
   json=$(cat "$cc23_compiled/.omp/agent/mcp.json")
   assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcpServers.browse.command' <<<"$json")" \
@@ -438,20 +391,14 @@ t_23_7() {
     "$(jq -r '.providers.strata.models[] | select(.id == "qwen4-35b-a3b-ud-q8_k_xl") | [.contextWindow, .maxTokens, .input[0]] | join(":")' <<<"$json")" \
     'the omp model catalog uses the engine context and input with explicit models.yml maxTokens'
 
-  json=$(cat "$cc23_compiled/.claude/settings.json")
-  assert_eq opus "$(jq -r '.model' <<<"$json")" 'the claude settings resolve the main model'
-  assert_eq medium "$(jq -r '.effortLevel' <<<"$json")" 'the claude settings resolve the main effort'
-  assert_eq 'Bash(ls:*)' "$(jq -r '.permissions.allow[0]' <<<"$json")" \
-    'the claude settings keep the overlay permissions'
-
   cc23_cli --root "$cc23_root" --discovered "$cc23_discovered" --ug-root "$cc23_ug"
   assert_eq 0 "$cc23_cli_rc" "the compiler CLI exits 0 under env -i ($cc23_cli_errtext)"
   assert_eq true "$(jq -r '.files[".omp/agent/config.yml"] | test("^[0-9a-f]{64}$")' "$cc23_cli_out")" \
     'the shadow CLI prints file digests instead of contents'
-  assert_eq true "$(jq -r '.files | has(".claude/settings.json")' "$cc23_cli_out")" \
-    'the shadow CLI lists the compiled paths'
-  assert_eq true "$(jq -r '.files | has(".config/opencode/dream-model")' "$cc23_cli_out")" \
-    'the shadow CLI lists the opencode dream model file'
+  assert_eq true "$(jq -r '.files | has(".omp/agent/models.yml")' "$cc23_cli_out")" \
+    'the shadow CLI lists the compiled omp paths'
+  assert_eq false "$(jq -r '.files | has(".claude/settings.json") or has(".config/opencode/opencode.jsonc")' "$cc23_cli_out")" \
+    'the shadow CLI omits retired client outputs'
   assert_contains 'config-compiler: model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=16384 (models.yml)' \
     "$cc23_cli_errtext" 'the shadow CLI prints the explicit strata maxTokens provenance notice'
   assert_contains 'config-compiler: model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)' \
@@ -467,23 +414,6 @@ t_23_7() {
     fail 'the shadow CLI prints a secret value'
 
   cp -R "$cc23_compiled/." "$cc23_placed/"
-  jq '.theme = "light-poimandres"' "$cc23_placed/.config/opencode/opencode.jsonc" \
-    >"$cc23_placed/.config/opencode/opencode.tmp" &&
-    mv "$cc23_placed/.config/opencode/opencode.tmp" "$cc23_placed/.config/opencode/opencode.jsonc" ||
-    fail 'cannot change the placed opencode theme'
-  jq '.providers.strata.models["qwen4-35b-a3b-ud-q8_k_xl"].limit = {"context":262144,"output":8192}' \
-    "$cc23_placed/.config/opencode/opencode.jsonc" \
-    >"$cc23_placed/.config/opencode/opencode.tmp" &&
-    mv "$cc23_placed/.config/opencode/opencode.tmp" "$cc23_placed/.config/opencode/opencode.jsonc" ||
-    fail 'cannot change the placed opencode model limits'
-  jq '.localOnly = {"token":"claude-placed-secret-value"}' "$cc23_placed/.claude/settings.json" \
-    >"$cc23_placed/.claude/settings.tmp" &&
-    mv "$cc23_placed/.claude/settings.tmp" "$cc23_placed/.claude/settings.json" ||
-    fail 'cannot change the placed claude settings'
-  printf '@~/.agents/changed\n' >"$cc23_placed/.claude/CLAUDE.md" ||
-    fail 'cannot change the placed CLAUDE.md'
-  printf 'wrong-model\n' >"$cc23_placed/.config/opencode/dream-model" ||
-    fail 'cannot change the placed dream model'
   printf 'local rules drift\n' >"$cc23_placed/.omp/agent/RULES.md" ||
     fail 'cannot change the placed omp RULES.md'
   printf 'local watchdog drift\n' >"$cc23_placed/.omp/agent/WATCHDOG.md" ||
@@ -510,16 +440,8 @@ t_23_7() {
   assert_eq 755 "$(stat -f '%Lp' "$cc23_root/home/.local/bin/agent-answer")" \
     'the placed diff leaves executable modes unchanged'
   notices=$(jq -r '.notices[]' "$cc23_meta_placed")
-  assert_contains '.config/opencode/opencode.jsonc: theme differs from placed (edit harnesses/opencode/opencode.jsonc)' \
-    "$notices" 'the placed diff names the opencode theme and its source'
-  assert_contains '.claude/settings.json: localOnly extra in placed (edit harnesses/claude/settings.json)' \
-    "$notices" 'the placed diff names the claude settings key and its source'
   assert_contains '.omp/agent/config.yml: modelRoles.default differs from placed (edit models.yml)' \
     "$notices" 'the placed diff names the omp model role and models.yml'
-  assert_contains '.claude/CLAUDE.md: differs from placed (edit AGENTS.md)' \
-    "$notices" 'the placed diff names generated Claude imports and AGENTS.md'
-  assert_contains '.config/opencode/dream-model: differs from placed (edit models.yml)' \
-    "$notices" 'the placed diff names the dream model source'
   assert_contains '.omp/agent/RULES.md: differs from placed (edit RULES.md)' \
     "$notices" 'the placed diff attributes native omp RULES.md to the shared root file'
   assert_contains '.omp/agent/WATCHDOG.md: differs from placed (edit WATCHDOG.md)' \
@@ -528,12 +450,9 @@ t_23_7() {
     "$notices" 'the placed diff shows the omp maxTokens change with its models.yml source'
   assert_contains 'model limit .omp/agent/models.yml strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=262144 -> 1048576 (engine)' \
     "$notices" 'the placed diff shows the omp contextWindow change with its engine source'
-  assert_contains 'model limit .config/opencode/opencode.jsonc strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=8192 -> 16384 (models.yml)' \
-    "$notices" 'the placed diff shows the opencode output limit change with its models.yml source'
-  assert_contains 'model limit .config/opencode/opencode.jsonc strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=262144 -> 1048576 (engine)' \
-    "$notices" 'the placed diff shows the opencode context limit change with its engine source'
-  [[ $(cat "$cc23_meta_placed") != *claude-placed-secret-value* &&
-    $(cat "$cc23_meta_placed") != *omp-overlay-secret-value* &&
+  assert_eq 0 "$(jq -r '[.notices[] | select(contains(".config/opencode/") or contains(".claude/"))] | length' "$cc23_meta_placed")" \
+    'the placed diff ignores retired client outputs'
+  [[ $(cat "$cc23_meta_placed") != *omp-overlay-secret-value* &&
     $(cat "$cc23_meta_placed") != *claude-overlay-secret-value* ]] ||
     fail 'the placed diff leaks a value'
 
@@ -542,41 +461,23 @@ t_23_7() {
   assert_eq 0 "$cc23_cli_rc" "the placed shadow CLI exits 0 under env -i ($cc23_cli_errtext)"
   assert_eq true "$(jq -r '.notices | length > 0' "$cc23_cli_out")" \
     'the placed shadow CLI reports notices'
-  [[ $(cat "$cc23_cli_out") != *claude-placed-secret-value* &&
-    $(cat "$cc23_cli_out") != *omp-overlay-secret-value* &&
+  [[ $(cat "$cc23_cli_out") != *omp-overlay-secret-value* &&
     $(cat "$cc23_cli_out") != *claude-overlay-secret-value* &&
-    $cc23_cli_errtext != *claude-placed-secret-value* &&
     $cc23_cli_errtext != *omp-overlay-secret-value* &&
     $cc23_cli_errtext != *claude-overlay-secret-value* ]] ||
     fail 'the placed shadow CLI prints a secret value'
   assert_contains 'config-compiler:' "$cc23_cli_errtext" 'the CLI prints notices with its prefix'
   assert_contains 'config-compiler: model limit .omp/agent/models.yml strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=32768 -> 16384 (models.yml)' \
     "$cc23_cli_errtext" 'the placed CLI prints the old -> new omp maxTokens diff with its source'
-  assert_contains 'config-compiler: model limit .config/opencode/opencode.jsonc strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=262144 -> 1048576 (engine)' \
-    "$cc23_cli_errtext" 'the placed CLI prints the old -> new opencode context diff with its source'
 
   printf '@~/.agents/AGENTS.md\n' >"$cc23_root/CLAUDE.md" ||
     fail 'cannot write the root CLAUDE.md'
   cc23_driver_run "$cc23_placed" "$UG_TMPDIR/compiled-root" "$UG_TMPDIR/meta-root.json" ||
     fail "the root CLAUDE.md compile failed: $(cat "$cc23_driver_err")"
-  assert_eq '@~/.agents/AGENTS.md' "$(cat "$UG_TMPDIR/compiled-root/.claude/CLAUDE.md")" \
-    'a root CLAUDE.md overrides generated rule imports'
-  assert_contains '.claude/CLAUDE.md: differs from placed (edit CLAUDE.md)' \
-    "$(jq -r '.notices[]' "$UG_TMPDIR/meta-root.json")" \
-    'the placed diff names a root CLAUDE.md source'
-
-  /usr/bin/ruby -ryaml -e '
-    path = ARGV[0]
-    doc = YAML.safe_load(File.read(path))
-    doc["defaults"].delete("dream")
-    File.write(path, YAML.dump(doc))
-  ' "$cc23_root/models.yml" || fail 'cannot remove the dream default'
-  cc23_driver_run '' "$UG_TMPDIR/compiled-nodream" "$UG_TMPDIR/meta-nodream.json" ||
-    fail "the no-dream compile failed: $(cat "$cc23_driver_err")"
-  assert_eq false "$(jq -r '.files | index(".config/opencode/dream-model") != null' "$UG_TMPDIR/meta-nodream.json")" \
-    'the compiler omits the dream model file without a dream default'
-  [[ ! -e "$UG_TMPDIR/compiled-nodream/.config/opencode/dream-model" ]] ||
-    fail 'the no-dream compile emitted a dream model file'
+  assert_eq 0 "$(jq -r '[.files[] | select(startswith(".claude/"))] | length' "$UG_TMPDIR/meta-root.json")" \
+    'a root CLAUDE.md is ignored as a retired input'
+  assert_eq 0 "$(jq -r '[.notices[] | select(contains(".claude/"))] | length' "$UG_TMPDIR/meta-root.json")" \
+    'the placed diff ignores a root CLAUDE.md'
 
   /usr/bin/ruby -ryaml -e '
     path = ARGV[0]
@@ -608,15 +509,14 @@ t_23_7() {
   for rel in .omp/agent/config.yml .omp/agent/models.yml \
     .omp/agent/themes/omp.yml .omp/agent/skills/digest/SKILL.md \
     .omp/agent/extensions/no-comments.ts .omp/agent/RULES.md .agents/RULES.md \
-    .config/opencode/opencode.jsonc .config/opencode/dream-model \
-    .config/opencode/cli.json .config/opencode/agents/reviewer.md \
     .local/bin/agent-answer; do
     assert_eq true "$(jq -r --arg p "$rel" '.files | index($p) != null' "$cc23_meta")" \
       "the native compiler emits $rel"
   done
-  assert_eq 0 "$(jq -r '[.files[] | select(startswith(".claude/"))] | length' "$cc23_meta")" \
-    'the native compiler emits no .claude outputs'
+  assert_eq 0 "$(jq -r '[.files[] | select(startswith(".claude/") or startswith(".config/opencode/"))] | length' "$cc23_meta")" \
+    'the native compiler ignores retired opencode and claude inputs'
   [[ ! -e "$cc23_compiled/.claude" ]] || fail 'the native compiler created a .claude folder'
+  [[ ! -e "$cc23_compiled/.config/opencode" ]] || fail 'the native compiler created an opencode folder'
   assert_eq 0 "$(jq -r '[.files[] | select(. == ".omp/agent/.secret" or . == ".config/opencode/service.json" or . == ".omp/agent/mcp.json")] | length' "$cc23_meta")" \
     'the native compiler skips dotfiles, retired service and generated mcp'
   if grep -R -q -E '@UG_ROOT@|@ENGINE_MODEL@|@TAILSCALE_IP@' "$cc23_compiled"; then
@@ -636,36 +536,12 @@ t_23_7() {
     'native omp keeps explicit limits over engine discovery'
   assert_eq qwen-chat-template "$(jq -r '.providers.strata.compat.thinkingFormat' <<<"$json")" \
     'native omp preserves provider fields'
-  json=$(cat "$cc23_compiled/.config/opencode/opencode.jsonc")
-  assert_eq 'strata/qwen-native-model' "$(jq -r '.model' <<<"$json")" \
-    'native opencode resolves model selectors'
-  assert_eq true "$(jq -r '.providers.strata.models | has("qwen-native-model")' <<<"$json")" \
-    'native opencode resolves model mapping keys'
-  assert_eq 131072 "$(jq -r '.providers.strata.models["qwen-native-model"].limit.context' <<<"$json")" \
-    'native opencode keeps explicit limits over engine discovery'
-  assert_eq true "$(jq -r '.providers.stencil.models | has("openai/gpt-6.3-astra")' <<<"$json")" \
-    'native opencode preserves model keys with slashes'
-  assert_eq '["main"]' "$(jq -c '.agents | keys' <<<"$json")" \
-    'native opencode ignores profile injection'
-  assert_eq '[{"action":"subagent","resource":"*","effect":"deny"},{"action":"subagent","resource":"orchestrator","effect":"allow"}]' \
-    "$(jq -c '.agents.main.permissions' <<<"$json")" 'native opencode preserves permissions'
-  assert_eq '["~/.agents/AGENTS.md","~/.agents/RULES.md"]' "$(jq -c '.instructions' <<<"$json")" \
-    'native opencode preserves instructions without shared overrides'
-  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcp.servers.browse.command[0]' <<<"$json")" \
-    'native opencode resolves @UG_ROOT@ paths'
-  assert_eq 'claude-agent/opus#medium' "$(cat "$cc23_compiled/.config/opencode/dream-model")" \
-    'native opencode delivers the optional dream selector'
 
   cp -R "$cc23_compiled/." "$cc23_placed/" || fail 'cannot copy the native output to placed'
   /usr/bin/ruby -ryaml -e 'p=ARGV[0]; d=YAML.safe_load(File.read(p)); d["modelRoles"]["default"]="strata/wrong:xhigh"; File.write(p,YAML.dump(d))' \
     "$cc23_placed/.omp/agent/config.yml" || fail 'cannot change the placed native omp config'
   /usr/bin/ruby -ryaml -e 'p=ARGV[0]; d=YAML.safe_load(File.read(p)); d["providers"]["strata"]["models"][0]["contextWindow"]=1; File.write(p,YAML.dump(d))' \
     "$cc23_placed/.omp/agent/models.yml" || fail 'cannot change the placed native omp models'
-  jq '.theme = "light-native-theme" | .agents.main.permissions = [] | .localOnly = {"token":"native-placed-secret-value"}' \
-    "$cc23_placed/.config/opencode/opencode.jsonc" >"$cc23_placed/.config/opencode/o.tmp" &&
-    mv "$cc23_placed/.config/opencode/o.tmp" "$cc23_placed/.config/opencode/opencode.jsonc" ||
-    fail 'cannot change the placed native opencode config'
-  printf 'wrong-model\n' >"$cc23_placed/.config/opencode/dream-model" || fail 'cannot change the placed dream model'
   cc23_driver_run "$cc23_placed" "$cc23_compiled_placed" "$cc23_meta_placed" ||
     fail "the native placed diff failed: $(cat "$cc23_driver_err")"
   notices=$(jq -r '.notices[]' "$cc23_meta_placed")
@@ -673,18 +549,11 @@ t_23_7() {
     "$notices" 'native drift attributes omp roles to the native omp config'
   assert_contains '.omp/agent/models.yml: providers.strata.models differs from placed (edit harnesses/omp/models.yml)' \
     "$notices" 'native drift attributes omp models to the native omp models'
-  assert_contains '.config/opencode/opencode.jsonc: theme differs from placed (edit harnesses/opencode/opencode.jsonc)' \
-    "$notices" 'native drift attributes opencode theme to the native opencode config'
-  assert_contains '.config/opencode/opencode.jsonc: agents.main.permissions differs from placed (edit harnesses/opencode/opencode.jsonc)' \
-    "$notices" 'native drift attributes opencode permissions to the native opencode config'
-  assert_contains '.config/opencode/dream-model: differs from placed (edit harnesses/opencode/dream-model)' \
-    "$notices" 'native drift attributes the dream model to the native dream selector'
-  assert_eq 0 "$(jq -r '[.notices[] | select(test("\\(edit (models|profiles|shared)\\.yml\\)"))] | length' "$cc23_meta_placed")" \
-    'native drift does not point at schema2 inputs'
-  [[ $(cat "$cc23_meta_placed") != *native-placed-secret-value* ]] || fail 'the native placed diff leaks a value'
+  assert_eq 0 "$(jq -r '[.notices[] | select(test("\\(edit (models|profiles|shared)\\.yml\\)") or contains(".config/opencode/") or contains(".claude/"))] | length' "$cc23_meta_placed")" \
+    'native drift does not point at schema2 or retired inputs'
 
   mkdir -p "$UG_TMPDIR/native-orig" || fail 'cannot make the native backup dir'
-  cp "$cc23_discovered" "$cc23_root/models.yml" "$cc23_root/harnesses/opencode/opencode.jsonc" \
+  cp "$cc23_discovered" "$cc23_root/models.yml" \
     "$UG_TMPDIR/native-orig/" || fail 'cannot back up the native fixture inputs'
 
   cat >"$cc23_discovered" <<'JSON'
@@ -699,27 +568,7 @@ JSON
   assert_eq 'native-fallback-model:262144:16384' \
     "$(jq -r '.providers.strata.models[0] | [.id, .contextWindow, .maxTokens] | join(":")' <<<"$json")" \
     'native model uses engineFallback and keeps explicit limits'
-  json=$(cat "$UG_TMPDIR/native-fallback/.config/opencode/opencode.jsonc")
-  assert_eq true "$(jq -r '.providers.strata.models | has("native-fallback-model")' <<<"$json")" \
-    'native opencode model keys use engineFallback'
   cp "$UG_TMPDIR/native-orig/engine-models.json" "$cc23_discovered" || fail 'cannot restore native discovery'
-
-  mv "$cc23_root/harnesses/opencode/dream-model" "$UG_TMPDIR/native-orig/dream-model.saved"
-  cc23_driver_run '' "$UG_TMPDIR/native-nodream" "$UG_TMPDIR/native-nodream.json" ||
-    fail "the native no-dream compile failed: $(cat "$cc23_driver_err")"
-  assert_eq false "$(jq -r '.files | index(".config/opencode/dream-model") != null' "$UG_TMPDIR/native-nodream.json")" \
-    'native omits an absent optional dream selector'
-  mv "$UG_TMPDIR/native-orig/dream-model.saved" "$cc23_root/harnesses/opencode/dream-model"
-
-  printf '{"model": "strata/@ENGINE_MODEL@"\n' \
-    >"$cc23_root/harnesses/opencode/opencode.jsonc"
-  rc=0
-  cc23_driver_run '' "$UG_TMPDIR/native-bad-json" "$UG_TMPDIR/native-bad-json.json" || rc=$?
-  assert_eq 1 "$rc" 'native compiler rejects malformed opencode.jsonc'
-  assert_contains 'cannot read harnesses/opencode/opencode.jsonc' "$(cat "$cc23_driver_err")" \
-    'malformed JSON failure names opencode.jsonc'
-  cp "$UG_TMPDIR/native-orig/opencode.jsonc" "$cc23_root/harnesses/opencode/opencode.jsonc" ||
-    fail 'cannot restore native opencode'
 
   mkdir -p "$cc23_root/harnesses/omp/skills/digest" ||
     fail 'cannot make a conflicting native omp skills folder'
@@ -737,14 +586,10 @@ JSON
   cp -R "$cc23_compiled/." "$cc23_placed/" || fail 'cannot copy compiled output for malformed placed limits'
   printf 'providers: []\n' >"$cc23_placed/.omp/agent/models.yml" ||
     fail 'cannot write malformed placed omp models'
-  printf '{"providers":{"strata":[]}}\n' >"$cc23_placed/.config/opencode/opencode.jsonc" ||
-    fail 'cannot write malformed placed opencode config'
   rc=0
   cc23_driver_run "$cc23_placed" "$cc23_compiled_placed" "$cc23_meta_placed" || rc=$?
   assert_eq 0 "$rc" "the placed diff tolerates malformed provider limits ($(cat "$cc23_driver_err"))"
   notices=$(jq -r '.notices[]' "$cc23_meta_placed")
   assert_contains '.omp/agent/models.yml: providers differs from placed (edit models.yml)' "$notices" \
     'malformed placed omp provider limits are reported without crashing'
-  assert_contains '.config/opencode/opencode.jsonc: providers.strata differs from placed (edit models.yml)' "$notices" \
-    'malformed placed opencode provider limits are reported without crashing'
 }

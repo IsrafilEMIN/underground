@@ -11,19 +11,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-HARNESSES = ("omp", "claude", "opencode")
-REPOS = {
-    "omp": "can1357/oh-my-pi",
-    "claude": "anthropics/claude-code",
-    "opencode": "anomalyco/opencode",
-}
+REPO = "can1357/oh-my-pi"
 SAMPLE_FILES = {
     "models.yml": """schema: 2
 catalog:
   strata/current:
     efforts: [low, medium, high, xhigh]
-  claude-agent/opus:
-    efforts: [low, medium, high, xhigh, max]
 providers:
   strata:
     baseUrl: http://100.112.254.92:8081/v1
@@ -34,7 +27,7 @@ providers:
       qwenTemplateReasoningEffort: true
 defaults:
   main:
-    model: claude-agent/opus
+    model: strata/current
     effort: medium
     fallback: []
   local:
@@ -48,13 +41,6 @@ exceptions:
       effort: xhigh
       fallback: []
       reason: omp main uses the local engine
-""",
-    "profiles.yml": """default: main
-agents:
-  main:
-    description: main session
-    mode: primary
-    system: You are the main session.
 """,
     "shared.yml": """instructions:
   - ~/.agents/AGENTS.md
@@ -78,10 +64,6 @@ skills:
   enabled: true
 retry:
   maxRetries: 2
-""",
-    "harnesses/opencode/opencode.jsonc": """{"$schema":"https://opencode.ai/config.json","theme":"dark-poimandres","experimental":{"mode":"on"}}
-""",
-    "harnesses/claude/settings.json": """{"enabledPlugins":{"arkan@arkan":true},"permissions":{"allow":["Bash(ls:*)"],"deny":["Read(./.env)"],"ask":["Bash(git push:*)"]},"hooks":{"PreToolUse":[]},"sandbox":{"enabled":true}}
 """,
 }
 ENGINE = {
@@ -161,34 +143,22 @@ def load_base_versions(spec, repo):
     return values, spec
 
 
-def require_pins(values, label):
-    missing = [name for name in HARNESSES if not values.get(name)]
-    if missing:
-        raise CheckError("{} VERSIONS has no pin for {}".format(label, ", ".join(missing)))
-    return {name: values[name] for name in HARNESSES}
+def require_pin(values, label):
+    if not values.get("omp"):
+        raise CheckError("{} VERSIONS has no pin for omp".format(label))
+    return values["omp"]
 
 
 def pin_ref(version):
     return version if version.startswith("v") else "v" + version
 
 
-def select_path(harness, path):
-    if harness == "omp":
-        return (
-            (path.startswith("packages/coding-agent/src/") and path.endswith("/settings.ts"))
-            or path == "packages/coding-agent/src/config/models-config-schema-bundle.ts"
-            or path == "packages/coding-agent/src/config/mcp-schema.json"
-        )
-    if harness == "claude":
-        return (path.startswith("examples/settings/") and path.endswith(".json")) or path == "examples/mdm/managed-settings.json"
-    if harness == "opencode":
-        return (
-            path == "packages/schema/script/config-v1.json"
-            or path == "packages/schema/src/config.ts"
-            or (path.startswith("packages/schema/src/config/") and path.endswith(".ts"))
-            or path in ("packages/schema/src/provider.ts", "packages/schema/src/model.ts")
-        )
-    return False
+def select_path(path):
+    return (
+        (path.startswith("packages/coding-agent/src/") and path.endswith("/settings.ts"))
+        or path == "packages/coding-agent/src/config/models-config-schema-bundle.ts"
+        or path == "packages/coding-agent/src/config/mcp-schema.json"
+    )
 
 
 def http_get(url):
@@ -207,9 +177,9 @@ class Upstream:
         self.offline_dir = offline_dir
         self.trees = {}
 
-    def paths(self, harness, version):
+    def paths(self, version):
         if self.offline_dir:
-            root = os.path.join(self.offline_dir, harness, version)
+            root = os.path.join(self.offline_dir, "omp", version)
             if not os.path.isdir(root):
                 raise CheckError("no upstream fixture directory {}".format(root))
             found = []
@@ -217,36 +187,36 @@ class Upstream:
                 dirnames.sort()
                 for filename in sorted(filenames):
                     rel = os.path.relpath(os.path.join(directory, filename), root).replace(os.sep, "/")
-                    if select_path(harness, rel):
+                    if select_path(rel):
                         found.append(rel)
             if not found:
-                raise CheckError("no {} evidence files under {}".format(harness, root))
+                raise CheckError("no omp evidence files under {}".format(root))
             return sorted(found)
-        key = (harness, pin_ref(version))
+        key = pin_ref(version)
         if key not in self.trees:
             ref = urllib.parse.quote(pin_ref(version), safe="")
-            url = "https://api.github.com/repos/{}/git/trees/{}?recursive=1".format(REPOS[harness], ref)
+            url = "https://api.github.com/repos/{}/git/trees/{}?recursive=1".format(REPO, ref)
             try:
                 tree = json.loads(http_get(url))
             except ValueError as exc:
-                raise CheckError("cannot parse tree for {} {}: {}".format(harness, version, exc))
+                raise CheckError("cannot parse tree for omp {}: {}".format(version, exc))
             if tree.get("truncated"):
-                raise CheckError("tree for {} {} is truncated".format(harness, version))
+                raise CheckError("tree for omp {} is truncated".format(version))
             self.trees[key] = [item["path"] for item in tree.get("tree", []) if item.get("type") == "blob"]
-        found = sorted(path for path in self.trees[key] if select_path(harness, path))
+        found = sorted(path for path in self.trees[key] if select_path(path))
         if not found:
-            raise CheckError("no {} evidence files at {}".format(harness, pin_ref(version)))
+            raise CheckError("no omp evidence files at {}".format(pin_ref(version)))
         return found
 
-    def read(self, harness, version, rel):
+    def read(self, version, rel):
         if self.offline_dir:
-            path = os.path.join(self.offline_dir, harness, version, *rel.split("/"))
+            path = os.path.join(self.offline_dir, "omp", version, *rel.split("/"))
             try:
                 with open(path, "r", encoding="utf-8") as handle:
                     return handle.read()
             except OSError as exc:
                 raise CheckError("cannot read {}: {}".format(path, exc.strerror or exc))
-        return http_get("https://raw.githubusercontent.com/{}/{}/{}".format(REPOS[harness], pin_ref(version), rel))
+        return http_get("https://raw.githubusercontent.com/{}/{}/{}".format(REPO, pin_ref(version), rel))
 
 
 def schema_sig(node, defs, seen):
@@ -316,32 +286,6 @@ def schema_keys(text):
     return out
 
 
-def example_keys(text):
-    try:
-        document = json.loads(text)
-    except ValueError as exc:
-        raise CheckError("invalid JSON evidence: {}".format(exc))
-    out = {}
-
-    def walk(value, path):
-        if isinstance(value, dict):
-            if path:
-                add_sig(out, ".".join(path), "object")
-            for key, child in value.items():
-                walk(child, path + (str(key),))
-        elif isinstance(value, list):
-            if path:
-                add_sig(out, ".".join(path), "array")
-            for child in value:
-                if isinstance(child, (dict, list)):
-                    walk(child, path)
-        elif path:
-            add_sig(out, ".".join(path), type(value).__name__)
-
-    walk(document, ())
-    return out
-
-
 def omp_settings_keys(text):
     out = {}
     matches = list(re.finditer(r'\bid:\s*"([^"]+)"', text))
@@ -383,42 +327,35 @@ def ts_keys(text):
     return out
 
 
-def parse_evidence(harness, rel, text):
-    if harness == "omp":
-        if rel.endswith("/settings.ts"):
-            return omp_settings_keys(text)
-        if rel.endswith("/models-config-schema-bundle.ts"):
-            return ts_keys(text)
-        if rel.endswith("/mcp-schema.json"):
-            return schema_keys(text)
-    if harness == "opencode":
-        return schema_keys(text) if rel.endswith("/config-v1.json") else ts_keys(text)
-    if harness == "claude" and rel.endswith(".json"):
-        return example_keys(text)
-    return {}
+def parse_evidence(rel, text):
+    if rel.endswith("/settings.ts"):
+        return omp_settings_keys(text)
+    if rel.endswith("/models-config-schema-bundle.ts"):
+        return ts_keys(text)
+    return schema_keys(text)
 
 
-def collect_evidence(upstream, harness, version):
-    paths = upstream.paths(harness, version)
+def collect_evidence(upstream, version):
+    paths = upstream.paths(version)
     texts = {}
     if upstream.offline_dir:
         for rel in paths:
-            texts[rel] = upstream.read(harness, version, rel)
+            texts[rel] = upstream.read(version, rel)
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(upstream.read, harness, version, rel): rel for rel in paths}
+            futures = {pool.submit(upstream.read, "omp", version, rel): rel for rel in paths}
             for future in concurrent.futures.as_completed(futures):
                 texts[futures[future]] = future.result()
     combined = {}
     for rel in sorted(texts):
         try:
-            parsed = parse_evidence(harness, rel, texts[rel])
+            parsed = parse_evidence(rel, texts[rel])
         except Exception as exc:
-            raise CheckError("{} {} {}: {}".format(harness, version, rel, exc))
+            raise CheckError("omp {} {}: {}".format(version, rel, exc))
         for key, signatures in parsed.items():
             combined.setdefault(key, set()).update(signatures)
     if not combined:
-        raise CheckError("no config keys extracted from {} {} evidence".format(harness, version))
+        raise CheckError("no config keys extracted from omp {} evidence".format(version))
     return combined
 
 
@@ -471,16 +408,6 @@ def write_sample(root, sample_dir):
                 handle.write(source.read())
 
 
-def harness_for(rel):
-    if rel.startswith(".omp/agent/") and rel.endswith(CONFIG_SUFFIXES):
-        return "omp"
-    if rel.startswith(".config/opencode/") and rel.endswith(CONFIG_SUFFIXES):
-        return "opencode"
-    if rel == ".claude/settings.json":
-        return "claude"
-    return None
-
-
 def compiled_adapter_keys(repo, sample_dir):
     compiler = os.path.join(repo, "host", "lib", "config-compiler.rb")
     if not os.path.isfile(compiler) or not os.path.isfile("/usr/bin/ruby"):
@@ -502,14 +429,13 @@ def compiled_adapter_keys(repo, sample_dir):
         )
         if result.returncode != 0:
             raise CheckError("cannot compile sample inputs: {}".format(result.stderr.strip()))
-        keys = {harness: set() for harness in HARNESSES}
+        keys = set()
         for directory, dirnames, filenames in os.walk(outputs):
             dirnames.sort()
             for filename in sorted(filenames):
                 full = os.path.join(directory, filename)
                 rel = os.path.relpath(full, outputs).replace(os.sep, "/")
-                harness = harness_for(rel)
-                if not harness:
+                if not rel.startswith(".omp/agent/") or not rel.endswith(CONFIG_SUFFIXES):
                     continue
                 with open(full, "r", encoding="utf-8") as handle:
                     text = handle.read()
@@ -520,10 +446,9 @@ def compiled_adapter_keys(repo, sample_dir):
                         raise CheckError("cannot parse compiled {}: {}".format(rel, exc))
                 else:
                     value = yaml_json(text, rel)
-                flatten_keys(value, (), keys[harness])
-        for harness in HARNESSES:
-            if not keys[harness]:
-                raise CheckError("compiled sample has no {} adapter keys".format(harness))
+                flatten_keys(value, (), keys)
+        if not keys:
+            raise CheckError("compiled sample has no omp adapter keys")
         return keys
 
 
@@ -562,15 +487,15 @@ def is_used(changed_key, adapter_paths, segments):
     return "." not in changed_key and changed_key in segments
 
 
-def check_harness(harness, old_version, new_version, upstream, adapter_keys):
+def check_pin(old_version, new_version, upstream, adapter_keys):
     if old_version == new_version:
-        print("unchanged {} {}".format(harness, new_version))
+        print("unchanged omp {}".format(new_version))
         return False
-    changes = diff_maps(collect_evidence(upstream, harness, old_version), collect_evidence(upstream, harness, new_version))
+    changes = diff_maps(collect_evidence(upstream, old_version), collect_evidence(upstream, new_version))
     segments = {part for path in adapter_keys for part in path.split(".") if part}
     used = [entry for entry in changes if is_used(entry[0], adapter_keys, segments)]
     unused = [entry for entry in changes if entry not in used]
-    prefix = "{} {} -> {}".format(harness, old_version, new_version)
+    prefix = "omp {} -> {}".format(old_version, new_version)
     if not changes:
         print("ok {}: no upstream key changes".format(prefix))
         return False
@@ -588,7 +513,7 @@ def parse_args(argv):
     )
     parser.add_argument("--versions", help="new VERSIONS file (default: repo VERSIONS)")
     parser.add_argument("--base", help="old VERSIONS file path or git ref (default: origin/main, then main, then HEAD)")
-    parser.add_argument("--upstream-dir", help="offline upstream evidence root laid out as HARNESS/VERSION/UPSTREAM_PATH")
+    parser.add_argument("--upstream-dir", help="offline upstream evidence root laid out as omp/VERSION/UPSTREAM_PATH")
     parser.add_argument("--sample-dir", help="overlay files on the bundled agent-config sample input root")
     return parser.parse_args(argv)
 
@@ -597,16 +522,12 @@ def main(argv):
     args = parse_args(argv)
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
-        new_values = require_pins(read_versions_file(args.versions or os.path.join(repo, "VERSIONS")), "new")
+        new_pin = require_pin(read_versions_file(args.versions or os.path.join(repo, "VERSIONS")), "new")
         base_values, base_label = load_base_versions(args.base, repo)
-        old_values = require_pins(base_values, "base ({})".format(base_label))
+        old_pin = require_pin(base_values, "base ({})".format(base_label))
         upstream = Upstream(args.upstream_dir)
         adapter_keys = compiled_adapter_keys(repo, args.sample_dir)
-        failed = False
-        for harness in HARNESSES:
-            if check_harness(harness, old_values[harness], new_values[harness], upstream, adapter_keys[harness]):
-                failed = True
-        return 1 if failed else 0
+        return 1 if check_pin(old_pin, new_pin, upstream, adapter_keys) else 0
     except CheckError as exc:
         sys.stderr.write("check-adapter-pins: {}\n".format(exc))
         return 2

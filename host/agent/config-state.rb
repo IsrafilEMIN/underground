@@ -21,10 +21,7 @@ end
 MANIFEST = '.ug-config-state.json'.freeze
 TARGET_RE = %r{\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z}.freeze
 NATIVE_TOKEN_RE = /\Anative-[0-9a-f]{64}\z/.freeze
-MODEL_LIMIT_TARGETS = {
-  '.omp/agent/models.yml' => :yaml,
-  '.config/opencode/opencode.jsonc' => :json
-}.freeze
+MODEL_LIMIT_TARGETS = %w[.omp/agent/models.yml].freeze
 
 def fail!(message)
   raise StateError, message
@@ -71,31 +68,25 @@ def positive_integer(value)
   value if value.is_a?(Integer) && value.positive?
 end
 
-def parse_limits_doc(bytes, kind)
+def parse_limits_doc(bytes)
   return nil unless bytes.is_a?(String)
   text = bytes.dup.force_encoding(Encoding::UTF_8)
   return nil unless text.valid_encoding?
-  value = kind == :yaml ? YAML.safe_load(text, [], [], false) : JSON.parse(text, object_class: StrictHash, create_additions: false)
+  value = YAML.safe_load(text, [], [], false)
   value.is_a?(Hash) ? value : nil
-rescue Psych::Exception, JSON::ParserError, DuplicateKey, EncodingError, ArgumentError
+rescue Psych::Exception, EncodingError, ArgumentError
   nil
 end
 
-def strata_model_limits(doc, kind)
+def strata_model_limits(doc)
   return {} unless doc.is_a?(Hash) && doc['providers'].is_a?(Hash)
   strata = doc['providers']['strata']
   models = strata.is_a?(Hash) ? strata['models'] : nil
   limits = {}
-  if kind == :yaml && models.is_a?(Array)
+  if models.is_a?(Array)
     models.each do |entry|
       next unless entry.is_a?(Hash) && entry['id'].is_a?(String) && !entry['id'].empty?
       limits["strata/#{entry['id']}"] = [positive_integer(entry['contextWindow']), positive_integer(entry['maxTokens'])]
-    end
-  elsif kind == :json && models.is_a?(Hash)
-    models.each do |id, entry|
-      next unless id.is_a?(String) && !id.empty?
-      limit = entry.is_a?(Hash) && entry['limit'].is_a?(Hash) ? entry['limit'] : {}
-      limits["strata/#{id}"] = [positive_integer(limit['context']), positive_integer(limit['output'])]
     end
   end
   limits
@@ -114,15 +105,15 @@ def model_limit_lines(desired, actuals, notices)
   entries = model_limit_notices(notices)
   return [] if entries.empty?
   lines = []
-  MODEL_LIMIT_TARGETS.each do |rel, kind|
+  MODEL_LIMIT_TARGETS.each do |rel|
     file = desired[rel]
     actual = actuals[rel]
     next unless file.is_a?(Hash) && actual.is_a?(Hash) && actual[:exists] && actual[:bytes].is_a?(String)
-    desired_doc = parse_limits_doc(file[:bytes], kind)
-    actual_doc = parse_limits_doc(actual[:bytes], kind)
+    desired_doc = parse_limits_doc(file[:bytes])
+    actual_doc = parse_limits_doc(actual[:bytes])
     next if desired_doc.nil? || actual_doc.nil?
-    desired_limits = strata_model_limits(desired_doc, kind)
-    actual_limits = strata_model_limits(actual_doc, kind)
+    desired_limits = strata_model_limits(desired_doc)
+    actual_limits = strata_model_limits(actual_doc)
     entries.each do |model, field, value, source|
       next unless desired_limits.key?(model)
       old = actual_limits.fetch(model, [nil, nil])[field == 'contextWindow' ? 0 : 1]
@@ -216,10 +207,9 @@ def probe(home, rel)
     sha256: Digest::SHA256.hexdigest(bytes),
     mode: format('%04o', st.mode & 0o777)
   }
-  actual[:bytes] = bytes if MODEL_LIMIT_TARGETS.key?(rel)
+  actual[:bytes] = bytes if MODEL_LIMIT_TARGETS.include?(rel)
   actual
 end
-
 def load_input(io)
   raw = parse_json(io.read, 'compiled input')
   unknown = raw.keys - %w[commit files notices executable native]

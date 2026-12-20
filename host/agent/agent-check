@@ -1,11 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-setting_re='^(omp |claude |opencode )?setting ([^=!:[:space:]]+)=([^[:space:]]*): (.+)$'
-file_re='^(omp |claude-opencode |claude |opencode |shared )?file ([^[:space:]]+): (.+)$'
-env_re='^opencode service env ([A-Za-z_][A-Za-z0-9_]*)=([^[:space:]]*): (.+)$'
+setting_re='^setting ([^=!:[:space:]]+)=([^[:space:]]*): (.+)$'
+file_re='^file ([^[:space:]]+): (.+)$'
 guard_re='^guard ([^[:space:]]+): (.+)$'
-skill_re='^(omp |claude |opencode )?skill ([^[:space:]/]+): (.+)$'
+skill_re='^skill ([^[:space:]/]+): (.+)$'
 memory_re='^memory ([^[:space:]:]+): (.+)$'
 
 die() {
@@ -14,12 +13,11 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|claude|opencode|all] [requirements-file] | agent-check --check\n' >&2
+  printf 'usage: agent-check [--harness omp|all] [requirements-file] | agent-check --check\n' >&2
   exit 64
 }
 
 caller_path=$PATH
-harness=all
 state_only=0
 pos=()
 while (($#)); do
@@ -31,15 +29,14 @@ while (($#)); do
     --harness)
       (($# >= 2)) || usage
       case $2 in
-        omp | claude | opencode | all) harness=$2 ;;
+        omp | all) ;;
         *) usage ;;
       esac
       shift 2
       ;;
     --harness=*)
-      val=${1#*=}
-      case $val in
-        omp | claude | opencode | all) harness=$val ;;
+      case ${1#*=} in
+        omp | all) ;;
         *) usage ;;
       esac
       shift
@@ -84,20 +81,6 @@ fi
 requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
-want_harness() {
-  local scope=${1% }
-  [[ -n $scope ]] || scope=omp
-  case $scope in
-    shared) [[ $harness == all || $harness == claude || $harness == omp || $harness == opencode ]] ;;
-    claude-opencode) [[ $harness == all || $harness == claude || $harness == opencode ]] ;;
-    *) [[ $harness == all || $harness == "$scope" ]] ;;
-  esac
-}
-
-want_guard() {
-  [[ $harness == all || $harness == omp ]]
-}
-
 guard_check() {
   local rel=$1 reason=$2 path stamp owner group mode
   path=$code_dir/$rel
@@ -125,102 +108,35 @@ guard_check() {
   fi
 }
 
-opencode_skill_found() {
-  local name=$1 cfg=$HOME/.config/opencode/opencode.jsonc dir entry
-  local -a dirs=("$HOME/.config/opencode/skills" "$HOME/.claude/skills" "$HOME/.agents/skills")
-  if [[ -f $cfg && -r $cfg ]] && command -v jq >/dev/null 2>&1; then
-    while IFS= read -r entry; do
-      case $entry in
-        '~') dirs+=("$HOME") ;;
-        '~/'*) dirs+=("$HOME/${entry#\~/}") ;;
-        /*) dirs+=("$entry") ;;
-      esac
-    done < <(jq -r 'if type == "object" then (.skills // [])[] | strings else empty end' "$cfg" 2>/dev/null || true)
-  fi
-  for dir in "${dirs[@]}"; do
-    [[ -e $dir/$name/SKILL.md || -e $dir/$name.md ]] && return 0
-  done
-  return 1
-}
-
 omp_keys=()
 omp_expected=()
 omp_reasons=()
 omp_skills=()
 omp_skill_reasons=()
 
-claude_keys=()
-claude_expected=()
-claude_reasons=()
-claude_skills=()
-claude_skill_reasons=()
-
-opencode_keys=()
-opencode_expected=()
-opencode_reasons=()
-opencode_skills=()
-opencode_skill_reasons=()
-opencode_env_keys=()
-opencode_env_expected=()
-opencode_env_reasons=()
-
 memory_dirs=()
 memory_reasons=()
 
 while IFS= read -r line || [[ -n $line ]]; do
+  case $line in
+    omp\ * | shared\ *) line=${line#* } ;;
+  esac
   if [[ -z ${line//[[:space:]]/} ]]; then
     continue
   elif [[ $line =~ $setting_re ]]; then
-    scope=${BASH_REMATCH[1]% }
-    [[ -n $scope ]] || scope=omp
-    want_harness "$scope" || continue
-    if [[ $scope == claude ]]; then
-      claude_keys+=("${BASH_REMATCH[2]}")
-      claude_expected+=("${BASH_REMATCH[3]}")
-      claude_reasons+=("${BASH_REMATCH[4]}")
-    elif [[ $scope == opencode ]]; then
-      opencode_keys+=("${BASH_REMATCH[2]}")
-      opencode_expected+=("${BASH_REMATCH[3]}")
-      opencode_reasons+=("${BASH_REMATCH[4]}")
-    else
-      omp_keys+=("${BASH_REMATCH[2]}")
-      omp_expected+=("${BASH_REMATCH[3]}")
-      omp_reasons+=("${BASH_REMATCH[4]}")
-    fi
-  elif [[ $line =~ $env_re ]]; then
-    want_harness opencode || continue
-    opencode_env_keys+=("${BASH_REMATCH[1]}")
-    opencode_env_expected+=("${BASH_REMATCH[2]}")
-    opencode_env_reasons+=("${BASH_REMATCH[3]}")
+    omp_keys+=("${BASH_REMATCH[1]}")
+    omp_expected+=("${BASH_REMATCH[2]}")
+    omp_reasons+=("${BASH_REMATCH[3]}")
   elif [[ $line =~ $file_re ]]; then
-    scope=${BASH_REMATCH[1]% }
-    [[ -n $scope ]] || scope=omp
-    want_harness "$scope" || continue
-    [[ -e $HOME/${BASH_REMATCH[2]} ]] ||
-      printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+    [[ -e $HOME/${BASH_REMATCH[1]} ]] ||
+      printf '~/%s is missing; underground needs it: %s. add it to your agent-config\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   elif [[ $line =~ $guard_re ]]; then
-    want_guard || continue
     guard_check "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   elif [[ $line =~ $skill_re ]]; then
-    scope=${BASH_REMATCH[1]% }
-    [[ -n $scope ]] || scope=omp
-    want_harness "$scope" || continue
-    if [[ $scope == claude ]]; then
-      [[ -e $HOME/.claude/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
-        claude_skills+=("${BASH_REMATCH[2]}")
-        claude_skill_reasons+=("${BASH_REMATCH[3]}")
-      }
-    elif [[ $scope == opencode ]]; then
-      opencode_skill_found "${BASH_REMATCH[2]}" || {
-        opencode_skills+=("${BASH_REMATCH[2]}")
-        opencode_skill_reasons+=("${BASH_REMATCH[3]}")
-      }
-    else
-      [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[2]}/SKILL.md ]] || {
-        omp_skills+=("${BASH_REMATCH[2]}")
-        omp_skill_reasons+=("${BASH_REMATCH[3]}")
-      }
-    fi
+    [[ -e $HOME/.omp/agent/skills/${BASH_REMATCH[1]}/SKILL.md ]] || {
+      omp_skills+=("${BASH_REMATCH[1]}")
+      omp_skill_reasons+=("${BASH_REMATCH[2]}")
+    }
   elif [[ $line =~ $memory_re ]]; then
     memory_dirs+=("${BASH_REMATCH[1]}")
     memory_reasons+=("${BASH_REMATCH[2]}")
@@ -288,13 +204,6 @@ check_omp_settings() {
   done <<<"$actual"
 }
 
-check_dream_automation() {
-  local check=$self_dir/../agent-dream-automation out
-  [[ -x $check ]] || return 0
-  out=$("$check" check 2>&1) || true
-  [[ -z $out ]] || printf '%s\n' "$out"
-}
-
 check_memory() {
   local i dir dir_real label reason remote configured_remote top count ts now age agetext facts
   ((${#memory_dirs[@]})) || return 0
@@ -347,206 +256,8 @@ check_memory() {
   done
 }
 
-check_claude_skills() {
-  local i
-  for i in "${!claude_skills[@]}"; do
-    [[ -e $HOME/.claude/skills/${claude_skills[i]}/SKILL.md ]] ||
-      printf 'the %s skill is missing; underground needs it: %s. add it to your agent-config skills/\n' "${claude_skills[i]}" "${claude_skill_reasons[i]}"
-  done
-}
-
-claude_settings_unreadable() {
-  printf 'agent-check cannot read the claude settings (%s), so %s claude settings that underground needs are not checked\n' "$1" "${#claude_keys[@]}"
-}
-
-check_claude_settings() {
-  local cfg=$HOME/.claude/settings.json actual i state key want reason
-  ((${#claude_keys[@]})) || return 0
-  command -v jq >/dev/null 2>&1 || { claude_settings_unreadable 'jq is not on PATH'; return 0; }
-  if [[ ! -f $cfg ]]; then
-    for i in "${!claude_keys[@]}"; do
-      printf 'claude setting %s is unset; underground needs %s: %s. set it in your agent-config settings.json\n' "${claude_keys[i]}" "${claude_expected[i]}" "${claude_reasons[i]}"
-    done
-    return 0
-  fi
-  actual=$(jq -r '
-    if type != "object" then error("not an object") else . end
-    | . as $all
-    | $ARGS.positional[] as $key
-    | ($key | split(".")) as $path
-    | (reduce $path[] as $p ({ok: true, cur: $all};
-        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
-        else {ok: false, cur: null} end)) as $res
-    | if $res.ok | not then "unset"
-      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
-      end
-  ' --args "${claude_keys[@]}" <"$cfg" 2>/dev/null) || { claude_settings_unreadable '~/.claude/settings.json is not valid json'; return 0; }
-
-  i=0
-  while IFS= read -r state; do
-    key=${claude_keys[i]} want=${claude_expected[i]} reason=${claude_reasons[i]}
-    i=$((i + 1))
-    case $state in
-      unset)
-        printf 'claude setting %s is unset; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "$want" "$reason" ;;
-      "value $want") ;;
-      *)
-        printf 'claude setting %s is %s; underground needs %s: %s. set it in your agent-config settings.json\n' "$key" "${state#value }" "$want" "$reason" ;;
-    esac
-  done <<<"$actual"
-}
-
-check_opencode_skills() {
-  local i
-  for i in "${!opencode_skills[@]}"; do
-    opencode_skill_found "${opencode_skills[i]}" ||
-      printf 'the %s skill is missing; underground needs it: %s. add it to your agent-config skills/ or the opencode.jsonc skills list\n' "${opencode_skills[i]}" "${opencode_skill_reasons[i]}"
-  done
-}
-
-opencode_settings_unreadable() {
-  printf 'agent-check cannot read the opencode settings (%s), so %s opencode settings that underground needs are not checked\n' "$1" "${#opencode_keys[@]}"
-}
-
-check_opencode_settings() {
-  local cfg=$HOME/.config/opencode/opencode.jsonc actual i state key want reason
-  ((${#opencode_keys[@]})) || return 0
-  command -v jq >/dev/null 2>&1 || { opencode_settings_unreadable 'jq is not on PATH'; return 0; }
-  if [[ ! -f $cfg ]]; then
-    for i in "${!opencode_keys[@]}"; do
-      printf 'opencode setting %s is unset; underground needs %s: %s. set it in your agent-config harnesses/opencode/opencode.jsonc\n' "${opencode_keys[i]}" "${opencode_expected[i]}" "${opencode_reasons[i]}"
-    done
-    return 0
-  fi
-  actual=$(jq -r '
-    if type != "object" then error("not an object") else . end
-    | . as $all
-    | $ARGS.positional[] as $key
-    | ($key | split(".")) as $path
-    | (reduce $path[] as $p ({ok: true, cur: $all};
-        if .ok and (.cur | type) == "object" and (.cur | has($p)) then {ok: true, cur: .cur[$p]}
-        else {ok: false, cur: null} end)) as $res
-    | if $res.ok | not then "unset"
-      else "value " + ($res.cur | if type == "string" then . else tojson end | gsub("[\n\t]"; " "))
-      end
-  ' --args "${opencode_keys[@]}" <"$cfg" 2>/dev/null) || { opencode_settings_unreadable '~/.config/opencode/opencode.jsonc is not valid json'; return 0; }
-
-  i=0
-  while IFS= read -r state; do
-    key=${opencode_keys[i]} want=${opencode_expected[i]} reason=${opencode_reasons[i]}
-    i=$((i + 1))
-    case $state in
-      unset)
-        printf 'opencode setting %s is unset; underground needs %s: %s. set it in your agent-config harnesses/opencode/opencode.jsonc\n' "$key" "$want" "$reason" ;;
-      "value $want") ;;
-      *)
-        printf 'opencode setting %s is %s; underground needs %s: %s. set it in your agent-config harnesses/opencode/opencode.jsonc\n' "$key" "${state#value }" "$want" "$reason" ;;
-    esac
-  done <<<"$actual"
-}
-
-opencode_service_env_unreadable() {
-  printf 'agent-check cannot read the OpenCode service env (%s), so the service env values that underground needs are not checked\n' "$1"
-}
-
-check_opencode_service_env() {
-  local actual i key want reason
-  ((${#opencode_env_keys[@]})) || return 0
-  command -v opencode >/dev/null 2>&1 || { opencode_service_env_unreadable 'opencode is not on PATH'; return 0; }
-  for i in "${!opencode_env_keys[@]}"; do
-    key=${opencode_env_keys[i]} want=${opencode_env_expected[i]} reason=${opencode_env_reasons[i]}
-    actual=$(opencode service get env "$key" 2>/dev/null) || { opencode_service_env_unreadable 'opencode service get failed'; return 0; }
-    if [[ -z $actual ]]; then
-      printf 'the OpenCode service env %s is unset; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "$want" "$reason"
-    elif [[ $actual != "$want" ]]; then
-      printf 'the OpenCode service env %s is %s; underground needs %s: %s. run host/bin/ug-agent-setup as the owner\n' "$key" "$actual" "$want" "$reason"
-    fi
-  done
-}
-
-service_env_has() {
-  local line=$1 key=$2
-  [[ $line =~ (^|[[:space:]])$key= ]]
-}
-
-service_env_value() {
-  local line=$1 key=$2 value
-  [[ $line =~ (^|[[:space:]])$key=([^[:space:]]*) ]] || return 1
-  value=${BASH_REMATCH[2]}
-  [[ -n $value ]] || return 1
-  printf '%s\n' "$value"
-}
-
-opencode_service_process_unreadable() {
-  printf 'agent-check cannot read the environment of the OpenCode service (pid %s), so its PATH is not checked\n' "$1"
-}
-
-check_opencode_service_process() {
-  local self agent_home facts code_dir root_dir expected_tmpdir pid user rest line path home tmpdir prompt key joined item
-  local -a problems
-  facts=$self_dir/../facts
-  self=$(awk '/^agent_user=/{ sub(/^agent_user=/, ""); print; exit }' "$facts" 2>/dev/null) || self=
-  agent_home=$(awk '/^agent_home=/{ sub(/^agent_home=/, ""); print; exit }' "$facts" 2>/dev/null) || agent_home=
-  [[ -n $self ]] || self=$(id -un)
-  [[ -n $agent_home ]] || agent_home=$HOME
-  expected_tmpdir=
-  [[ $(id -un) != "$self" ]] || expected_tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || expected_tmpdir=
-  code_dir=$(cd -P "$self_dir/.." 2>/dev/null && pwd -P) || code_dir=$self_dir/..
-  root_dir=${code_dir%/*}
-  while read -r pid user rest; do
-    [[ $rest == "$root_dir/opencode/"*'/opencode serve --service'* ]] || continue
-    if [[ $user != "$self" ]]; then
-      printf 'the OpenCode service (pid %s) runs as %s, not %s, so it did not get the agent environment; the owner stops it with sudo kill %s and starts it with sudo -u %s -H /usr/bin/env -i %s/agent-opencode --once\n' \
-        "$pid" "$user" "$self" "$pid" "$self" "$code_dir"
-      continue
-    fi
-    line=$(ps eww -o command= -p "$pid" 2>/dev/null) || line=
-    if [[ -z $line ]]; then
-      opencode_service_process_unreadable "$pid"
-      continue
-    fi
-    problems=()
-    if home=$(service_env_value "$line" HOME); then
-      [[ $home == "$agent_home" ]] || problems+=("HOME is $home, not $agent_home")
-    else
-      problems+=('HOME is unset')
-    fi
-    if tmpdir=$(service_env_value "$line" TMPDIR); then
-      if [[ -n $expected_tmpdir && $tmpdir != "$expected_tmpdir" ]]; then
-        problems+=("TMPDIR is $tmpdir")
-      fi
-    else
-      problems+=('TMPDIR is unset')
-    fi
-    if path=$(service_env_value "$line" PATH); then
-      PATH=$path command -v claude >/dev/null 2>&1 || problems+=('PATH cannot find claude')
-    else
-      problems+=('PATH is unset')
-    fi
-    prompt=$(service_env_value "$line" OPENCODE_DISABLE_CLAUDE_CODE_PROMPT) || prompt=
-    [[ $prompt == 1 ]] || problems+=('OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is not 1')
-    for key in SUDO_USER SUDO_UID SUDO_COMMAND MAIL SSH_AUTH_SOCK SSH_CONNECTION TERM; do
-      service_env_has "$line" "$key" && problems+=("$key is set")
-    done
-    ((${#problems[@]} == 0)) && continue
-    joined=
-    for item in "${problems[@]}"; do
-      joined=${joined:+$joined, }$item
-    done
-    printf 'the OpenCode service (pid %s) did not get the agent environment (%s); restart it: /usr/bin/env -i %s/agent-opencode --restart\n' \
-      "$pid" "$joined" "$code_dir"
-  done < <(ps -axo pid=,user=,command= 2>/dev/null)
-}
-
-check_claude_settings
-check_claude_skills
-check_opencode_settings
-check_opencode_service_env
-check_opencode_service_process
-check_opencode_skills
 check_omp_skills
 check_omp_settings
-check_dream_automation
 check_memory
 check_config_state
 exit 0

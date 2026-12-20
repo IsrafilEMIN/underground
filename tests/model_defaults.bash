@@ -92,6 +92,14 @@ def base_doc
           'fallback' => [{ 'model' => 'claude-agent/sonnet', 'effort' => 'medium' }],
           'reason' => 'claude main uses the native CLI'
         }
+      },
+      'opencode' => {
+        'orchestrator' => {
+          'model' => 'opencode-go/deepseek-v4.1-flash',
+          'effort' => 'max',
+          'fallback' => [],
+          'reason' => 'opencode orchestrator uses the retired profile'
+        }
       }
     }
   }
@@ -125,63 +133,64 @@ out = {}
 seeded = ModelDefaults.new(base_doc, base_engine)
 out['seed_notices'] = seeded.notices
 md = ModelDefaults.new(base_doc, base_engine)
+out['harnesses'] = ModelDefaults::HARNESSES
+out['providers'] = ModelDefaults::HARNESS_PROVIDERS['omp']
+out['harness_effort_keys'] = ModelDefaults::HARNESS_EFFORTS.keys.sort
 out['strata_efforts'] = md.strata_efforts
 out['omp_efforts'] = ModelDefaults::HARNESS_EFFORTS['omp']
-out['claude_efforts'] = ModelDefaults::HARNESS_EFFORTS['claude']
-out['opencode_efforts'] = ModelDefaults::HARNESS_EFFORTS['opencode']
 out['slots_omp'] = md.slots('omp')
-out['slots_claude'] = md.slots('claude')
-out['slots_opencode'] = md.slots('opencode')
-out['resolve_oc_main'] = md.resolve('opencode', 'main')
-out['resolve_oc_local'] = md.resolve('opencode', 'local')
-out['notices_oc_main'] = md.notices
+
+default_doc = clone(base_doc)
+default_doc['exceptions'] = {
+  'claude' => clone(base_doc['exceptions']['claude']),
+  'opencode' => clone(base_doc['exceptions']['opencode'])
+}
+md_default = ModelDefaults.new(default_doc, base_engine)
+out['resolve_omp_main'] = md_default.resolve('omp', 'main')
+out['notices_omp_main'] = md_default.notices
 out['strata_json'] = JSON.generate(md.strata)
 out['provider_json'] = JSON.generate(base_doc['providers']['strata'])
 
-md = ModelDefaults.new(base_doc, base_engine)
-out['resolve_omp_main'] = md.resolve('omp', 'main')
-out['notices_omp_main'] = md.notices
-md = ModelDefaults.new(base_doc, base_engine)
-out['resolve_claude_main'] = md.resolve('claude', 'main')
-out['notices_claude_main'] = md.notices
+out['resolve_omp_exception'] = md.resolve('omp', 'main')
+out['notices_omp_exception'] = md.notices
 
 engine = clone(base_engine)
 engine['providers']['strata'].delete('input')
-out['resolve_no_input'] = ModelDefaults.new(base_doc, engine).resolve('opencode', 'local')
+out['resolve_no_input'] = ModelDefaults.new(base_doc, engine).resolve('omp', 'local')
 engine = clone(base_engine)
 engine['providers']['strata']['input'] = %w[text image]
-out['resolve_image_input'] = ModelDefaults.new(base_doc, engine).resolve('opencode', 'local')
+out['resolve_image_input'] = ModelDefaults.new(base_doc, engine).resolve('omp', 'local')
 
 catalog_explicit = clone(base_doc)
 catalog_explicit['catalog']['strata/current']['maxTokens'] = 2_000_000
 catalog_explicit['catalog']['strata/current']['contextWindow'] = 2_000_000
 md = ModelDefaults.new(catalog_explicit, base_engine)
-out['resolve_catalog_explicit'] = md.resolve('opencode', 'local')
+out['resolve_catalog_explicit'] = md.resolve('omp', 'local')
 out['notices_catalog_explicit'] = md.notices
 catalog_max = clone(base_doc)
 catalog_max['catalog']['strata/current']['maxTokens'] = 16_384
 md = ModelDefaults.new(catalog_max, base_engine)
-out['resolve_catalog_max'] = md.resolve('opencode', 'local')
+out['resolve_catalog_max'] = md.resolve('omp', 'local')
 out['notices_catalog_max'] = md.notices
 engine = clone(base_engine)
 engine['providers']['strata'].delete('maxOutput')
-out['resolve_no_engine_max'] = ModelDefaults.new(catalog_max, engine).resolve('opencode', 'local')
+out['resolve_no_engine_max'] = ModelDefaults.new(catalog_max, engine).resolve('omp', 'local')
 engine = clone(base_engine)
 engine['providers']['strata'].delete('maxOutput')
 md = ModelDefaults.new(base_doc, engine)
-out['resolve_no_max'] = md.resolve('opencode', 'local')
+out['resolve_no_max'] = md.resolve('omp', 'local')
 out['notices_no_max'] = md.notices
 engine = clone(base_engine)
 engine['providers']['strata'].delete('context')
 engine['providers']['strata']['maxOutput'] = 'bad'
 md = ModelDefaults.new(catalog_explicit, engine)
-out['resolve_engine_unneeded'] = md.resolve('opencode', 'local')
+out['resolve_engine_unneeded'] = md.resolve('omp', 'local')
 out['notices_engine_unneeded'] = md.notices
 engine = clone(base_engine)
 engine['providers']['strata']['input'] = ['audio']
 catalog_input = clone(base_doc)
 catalog_input['catalog']['strata/current']['input'] = ['image']
-out['resolve_catalog_input'] = ModelDefaults.new(catalog_input, engine).resolve('opencode', 'local')
+out['resolve_catalog_input'] = ModelDefaults.new(catalog_input, engine).resolve('omp', 'local')
 
 manual = clone(base_doc)
 manual['catalog']['openai/gpt-5'].delete('context')
@@ -190,7 +199,7 @@ manual['defaults']['plain'] = {
   'effort' => 'medium',
   'fallback' => []
 }
-out['resolve_manual_plain'] = ModelDefaults.new(manual, base_engine).resolve('opencode', 'plain')
+out['resolve_manual_plain'] = ModelDefaults.new(manual, base_engine).resolve('omp', 'plain')
 
 manual_limits = clone(base_doc)
 manual_limits['catalog']['openai/gpt-5'].delete('context')
@@ -203,30 +212,21 @@ manual_limits['defaults']['plain'] = {
   'fallback' => []
 }
 md = ModelDefaults.new(manual_limits, base_engine)
-out['resolve_manual_limits'] = md.resolve('opencode', 'plain')
+out['resolve_manual_limits'] = md.resolve('omp', 'plain')
 out['notices_manual_limits'] = md.notices
 
 claude_limits = clone(base_doc)
 claude_limits['catalog']['claude-agent/opus']['contextWindow'] = 300_000
 claude_limits['catalog']['claude-agent/opus']['maxTokens'] = 32_000
 claude_limits['catalog']['claude-agent/opus']['input'] = ['text']
-md = ModelDefaults.new(claude_limits, base_engine)
-out['resolve_claude_limits'] = md.resolve('claude', 'main')
-out['notices_claude_limits'] = md.notices
-
-selected = clone(base_doc)
-selected['defaults']['main'] = {
-  'model' => 'strata/current',
-  'effort' => 'low',
-  'fallback' => [
-    { 'model' => 'claude-agent/opus', 'effort' => 'medium' },
-    { 'model' => 'claude-agent/sonnet', 'effort' => 'low' }
-  ]
+claude_limits['defaults']['slow'] = {
+  'model' => 'claude-agent/opus',
+  'effort' => 'medium',
+  'fallback' => []
 }
-selected['exceptions'] = {}
-md = ModelDefaults.new(selected, base_engine)
-out['resolve_selected'] = md.resolve('claude', 'main')
-out['notices_selected'] = md.notices
+md = ModelDefaults.new(claude_limits, base_engine)
+out['resolve_claude_limits'] = md.resolve('omp', 'slow')
+out['notices_claude_limits'] = md.notices
 
 optional = clone(base_doc)
 optional['exceptions']['omp']['main'].delete('fallback')
@@ -263,11 +263,7 @@ export_doc = {
 end
 exported = ModelDefaults.new(export_doc, base_engine)
 out['export_slots_omp'] = exported.slots('omp')
-out['export_slots_claude'] = exported.slots('claude')
-out['export_slots_opencode'] = exported.slots('opencode')
-out['export_claude_main'] = exported.resolve('claude', 'main')
-out['export_opencode_orchestrator'] = exported.resolve('opencode', 'orchestrator')
-out['export_opencode_local'] = exported.resolve('opencode', 'local')
+out['export_omp_main'] = exported.resolve('omp', 'main')
 out['export_omp_dream'] = exported.resolve('omp', 'dream')
 
 native_doc = clone(base_doc)
@@ -289,9 +285,7 @@ out['omp_native'] = {
 route_md = ModelDefaults.new(base_doc, base_engine)
 out['route_defined'] = {
   'omp_main' => route_md.route_defined?('omp', 'main'),
-  'omp_advisor' => route_md.route_defined?('omp', 'advisor'),
-  'claude_main' => route_md.route_defined?('claude', 'main'),
-  'claude_local' => route_md.route_defined?('claude', 'local')
+  'omp_advisor' => route_md.route_defined?('omp', 'advisor')
 }
 
 errors = {}
@@ -391,69 +385,51 @@ errors['exception_omp_local'] = error_of { ModelDefaults.new(doc, base_engine) }
 doc = clone(base_doc)
 doc['exceptions']['omp']['orchestrator'] = clone(base_doc['exceptions']['omp']['main'])
 errors['exception_omp_profile'] = error_of { ModelDefaults.new(doc, base_engine) }
-doc = clone(base_doc)
-doc['exceptions']['claude']['slow'] = clone(base_doc['exceptions']['claude']['main'])
-errors['exception_claude_slow'] = error_of { ModelDefaults.new(doc, base_engine) }
-doc = clone(base_doc)
-doc['exceptions']['opencode'] = { 'slow' => {
-  'model' => 'strata/current', 'effort' => 'low', 'fallback' => [], 'reason' => 'slow'
-} }
-errors['exception_opencode_slow'] = error_of { ModelDefaults.new(doc, base_engine) }
+out['retired_exceptions'] = {
+  'claude_slow' => error_of {
+    doc = clone(base_doc)
+    doc['exceptions']['claude']['slow'] = clone(base_doc['exceptions']['claude']['main'])
+    ModelDefaults.new(doc, base_engine)
+  },
+  'opencode_slow' => error_of {
+    doc = clone(base_doc)
+    doc['exceptions']['opencode'] = { 'slow' => {
+      'model' => 'strata/current', 'effort' => 'low', 'fallback' => [], 'reason' => 'slow'
+    } }
+    ModelDefaults.new(doc, base_engine)
+  }
+}
 errors['unknown_harness_resolve'] = error_of { ModelDefaults.new(base_doc, base_engine).resolve('codex', 'main') }
 errors['unknown_slot_resolve'] = error_of { ModelDefaults.new(base_doc, base_engine).resolve('omp', '') }
+errors['unknown_harness_slots'] = error_of { ModelDefaults.new(base_doc, base_engine).slots('codex') }
+errors['claude_resolve'] = error_of { ModelDefaults.new(base_doc, base_engine).resolve('claude', 'main') }
+errors['opencode_resolve'] = error_of { ModelDefaults.new(base_doc, base_engine).resolve('opencode', 'main') }
+errors['claude_slots'] = error_of { ModelDefaults.new(base_doc, base_engine).slots('claude') }
+errors['opencode_slots'] = error_of { ModelDefaults.new(base_doc, base_engine).slots('opencode') }
+errors['claude_route'] = error_of { ModelDefaults.new(base_doc, base_engine).route_defined?('claude', 'main') }
+errors['opencode_route'] = error_of { ModelDefaults.new(base_doc, base_engine).route_defined?('opencode', 'main') }
 errors['route_harness'] = error_of { ModelDefaults.new(base_doc, base_engine).route_defined?('codex', 'main') }
 errors['route_slot'] = error_of { ModelDefaults.new(base_doc, base_engine).route_defined?('omp', '') }
 doc = clone(base_doc)
 doc['defaults'] = {}
 doc['exceptions'] = {}
 errors['no_route_slot'] = error_of { ModelDefaults.new(doc, base_engine).resolve('omp', 'main') }
-doc = clone(base_doc)
-doc['defaults']['main'] = {
-  'model' => 'anthropic/claude-sonnet',
-  'effort' => 'medium',
-  'fallback' => []
-}
-doc['exceptions'] = {}
-errors['no_usable_route'] = error_of { ModelDefaults.new(doc, base_engine).resolve('opencode', 'main') }
-doc = clone(base_doc)
-doc['defaults']['main'] = {
-  'model' => 'anthropic/claude-sonnet',
-  'effort' => 'medium',
-  'fallback' => [{ 'model' => 'strata/current', 'effort' => 'low' }]
-}
-doc['exceptions'] = {}
-errors['missing_engine_primary'] = error_of { ModelDefaults.new(base_doc, {}).resolve('opencode', 'local') }
-errors['missing_engine_fallback'] = error_of { ModelDefaults.new(doc, {}).resolve('opencode', 'main') }
-doc = clone(base_doc)
-doc['defaults']['main'] = {
-  'model' => 'strata/current',
-  'effort' => 'low',
-  'fallback' => [{ 'model' => 'strata/current', 'effort' => 'low' }]
-}
-doc['exceptions'] = {}
-errors['no_supported_fallback'] = error_of { ModelDefaults.new(doc, base_engine).resolve('claude', 'main') }
+errors['missing_engine_primary'] = error_of { ModelDefaults.new(base_doc, {}).resolve('omp', 'local') }
 engine = clone(base_engine)
 engine['providers']['strata']['model'] = 'qwen#bad'
-errors['engine_injected_hash'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
+errors['engine_injected_hash'] = error_of { ModelDefaults.new(base_doc, engine).resolve('omp', 'local') }
 engine = clone(base_engine)
 engine['providers']['strata']['model'] = "qwen:bad"
-errors['engine_injected_colon'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
+errors['engine_injected_colon'] = error_of { ModelDefaults.new(base_doc, engine).resolve('omp', 'local') }
 engine = clone(base_engine)
 engine['providers']['strata']['input'] = ['audio']
-errors['engine_bad_input'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
+errors['engine_bad_input'] = error_of { ModelDefaults.new(base_doc, engine).resolve('omp', 'local') }
 engine = clone(base_engine)
 engine['providers']['strata'].delete('context')
-errors['engine_missing_context'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
+errors['engine_missing_context'] = error_of { ModelDefaults.new(base_doc, engine).resolve('omp', 'local') }
 engine = clone(base_engine)
 engine['providers']['strata']['maxOutput'] = 0
-errors['engine_bad_max_output'] = error_of { ModelDefaults.new(base_doc, engine).resolve('opencode', 'local') }
-doc = clone(base_doc)
-doc['catalog']['claude-agent/opus']['efforts'] << 'none'
-doc['exceptions']['claude']['main']['effort'] = 'none'
-errors['claude_exception_none'] = error_of { ModelDefaults.new(doc, base_engine) }
-doc = clone(base_doc)
-doc['exceptions']['claude']['main']['effort'] = 'max'
-errors['claude_exception_max'] = error_of { ModelDefaults.new(doc, base_engine) }
+errors['engine_bad_max_output'] = error_of { ModelDefaults.new(base_doc, engine).resolve('omp', 'local') }
 doc = clone(base_doc)
 doc['catalog']['strata/current']['efforts'] << 'none'
 doc['exceptions']['omp']['main']['effort'] = 'none'
@@ -466,13 +442,14 @@ doc['defaults']['main'] = {
 }
 doc['catalog']['claude-agent/opus']['efforts'] << 'none'
 doc['exceptions'] = {}
-errors['claude_default_none'] = error_of { ModelDefaults.new(doc, base_engine).resolve('claude', 'main') }
+errors['omp_default_none'] = error_of { ModelDefaults.new(doc, base_engine).resolve('omp', 'main') }
 errors['three_arguments'] = error_of { ModelDefaults.new(base_doc, base_engine, {}) }
 out['errors'] = errors
-out['notices_type_ok'] = (out['seed_notices'] + out['notices_oc_main'] + out['notices_omp_main'] +
-  out['notices_claude_main'] + out['notices_selected'] + out['notices_catalog_explicit'] +
-  out['notices_catalog_max'] + out['notices_no_max'] + out['notices_engine_unneeded'] +
-  out['notices_manual_limits'] + out['notices_claude_limits']).all? { |notice| notice.is_a?(String) }
+out['notices_type_ok'] = (out['seed_notices'] + out['notices_omp_main'] + out['notices_omp_exception'] +
+  out['notices_catalog_explicit'] + out['notices_catalog_max'] + out['notices_no_max'] +
+  out['notices_engine_unneeded'] + out['notices_manual_limits'] + out['notices_claude_limits']).all? do |notice|
+  notice.is_a?(String)
+end
 puts JSON.generate(out)
 RUBY
   MD_RC=0
@@ -487,68 +464,55 @@ t_23_4() {
     'strata_efforts returns the catalog strata/current efforts'
   assert_eq '["minimal","low","medium","high","xhigh","max"]' "$(jq -c '.omp_efforts' <<<"$MD_OUT")" \
     'omp uses its pinned effort vocabulary without none'
-  assert_eq '["low","medium","high","xhigh"]' "$(jq -c '.claude_efforts' <<<"$MD_OUT")" \
-    'claude effortLevel rejects none, minimal and max'
-  assert_eq true "$(jq -r '.opencode_efforts | index("none") != null' <<<"$MD_OUT")" \
-    'opencode accepts its broader effort vocabulary'
+  assert_eq '["omp"]' "$(jq -c '.harnesses' <<<"$MD_OUT")" 'only omp remains a supported harness'
+  assert_eq '["omp"]' "$(jq -c '.harness_effort_keys' <<<"$MD_OUT")" \
+    'only omp has a harness effort vocabulary'
+  assert_eq '["strata","claude-agent","anthropic","openai","openai-codex","opencode-go"]' \
+    "$(jq -c '.providers' <<<"$MD_OUT")" 'omp keeps every model provider'
   assert_eq '["main","slow"]' "$(jq -c '.slots_omp' <<<"$MD_OUT")" 'omp lists its configured allowed roles'
-  assert_eq '["main"]' "$(jq -c '.slots_claude' <<<"$MD_OUT")" 'claude lists only main'
-  assert_eq '["main","local","orchestrator"]' "$(jq -c '.slots_opencode' <<<"$MD_OUT")" \
-    'opencode lists main, local and named profiles'
-  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.resolve_oc_main.model' <<<"$MD_OUT")" \
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.resolve_omp_main.model' <<<"$MD_OUT")" \
     'strata/current resolves the engine model'
-  assert_eq 1048576 "$(jq -r '.resolve_oc_main.context' <<<"$MD_OUT")" 'strata context comes from the engine'
-  assert_eq 1048568 "$(jq -r '.resolve_oc_main.max_output' <<<"$MD_OUT")" 'strata max output comes from the engine'
-  assert_eq text "$(jq -r '.resolve_oc_main.input | join(",")' <<<"$MD_OUT")" 'strata input comes from the engine'
-  assert_eq 2 "$(jq -r '.resolve_oc_main.fallback | length' <<<"$MD_OUT")" 'opencode compiles both fallbacks'
-  assert_eq claude-agent/opus "$(jq -r '.resolve_oc_main.fallback[0].model' <<<"$MD_OUT")" \
+  assert_eq 1048576 "$(jq -r '.resolve_omp_main.context' <<<"$MD_OUT")" 'strata context comes from the engine'
+  assert_eq 1048568 "$(jq -r '.resolve_omp_main.max_output' <<<"$MD_OUT")" 'strata max output comes from the engine'
+  assert_eq text "$(jq -r '.resolve_omp_main.input | join(",")' <<<"$MD_OUT")" 'strata input comes from the engine'
+  assert_eq 2 "$(jq -r '.resolve_omp_main.fallback | length' <<<"$MD_OUT")" 'omp compiles both fallbacks'
+  assert_eq claude-agent/opus "$(jq -r '.resolve_omp_main.fallback[0].model' <<<"$MD_OUT")" \
     'claude-agent/opus stays a catalog provider/model route'
-  assert_eq null "$(jq -r '.resolve_oc_main.fallback[0].context' <<<"$MD_OUT")" \
+  assert_eq null "$(jq -r '.resolve_omp_main.fallback[0].context' <<<"$MD_OUT")" \
     'claude context stays owned by the native CLI'
-  assert_eq null "$(jq -r '.resolve_oc_main.fallback[0].max_output' <<<"$MD_OUT")" \
+  assert_eq null "$(jq -r '.resolve_omp_main.fallback[0].max_output' <<<"$MD_OUT")" \
     'claude output stays owned by the native CLI'
-  assert_eq null "$(jq -r '.resolve_oc_main.fallback[0].input' <<<"$MD_OUT")" \
+  assert_eq null "$(jq -r '.resolve_omp_main.fallback[0].input' <<<"$MD_OUT")" \
     'claude input is nil without catalog input metadata'
   assert_eq opencode-go/deepseek-v4.1-flash \
-    "$(jq -r '.resolve_oc_main.fallback[1].model' <<<"$MD_OUT")" \
+    "$(jq -r '.resolve_omp_main.fallback[1].model' <<<"$MD_OUT")" \
     'an opencode-native manual model keeps its reference'
-  assert_eq 128000 "$(jq -r '.resolve_oc_main.fallback[1].context' <<<"$MD_OUT")" \
+  assert_eq 128000 "$(jq -r '.resolve_omp_main.fallback[1].context' <<<"$MD_OUT")" \
     'the manual fallback context comes from the catalog'
-  assert_eq null "$(jq -r '.resolve_oc_main.fallback[1].max_output' <<<"$MD_OUT")" \
+  assert_eq null "$(jq -r '.resolve_omp_main.fallback[1].max_output' <<<"$MD_OUT")" \
     'the manual fallback has no output metadata'
-  assert_eq null "$(jq -r '.resolve_oc_main.fallback[1].input' <<<"$MD_OUT")" \
+  assert_eq null "$(jq -r '.resolve_omp_main.fallback[1].input' <<<"$MD_OUT")" \
     'the manual fallback has no input metadata'
   assert_eq "$(jq -r '.provider_json' <<<"$MD_OUT")" "$(jq -r '.strata_json' <<<"$MD_OUT")" \
     'strata returns the raw provider hash'
-  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.resolve_omp_main.model' <<<"$MD_OUT")" \
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.resolve_omp_exception.model' <<<"$MD_OUT")" \
     'the omp exception applies the strata route'
-  assert_eq xhigh "$(jq -r '.resolve_omp_main.effort' <<<"$MD_OUT")" 'the omp exception keeps xhigh'
-  assert_eq medium "$(jq -r '.resolve_omp_main.fallback[0].effort' <<<"$MD_OUT")" \
+  assert_eq xhigh "$(jq -r '.resolve_omp_exception.effort' <<<"$MD_OUT")" 'the omp exception keeps xhigh'
+  assert_eq medium "$(jq -r '.resolve_omp_exception.fallback[0].effort' <<<"$MD_OUT")" \
     'the omp fallback keeps its effort'
-  assert_eq claude-agent/opus "$(jq -r '.resolve_claude_main.model' <<<"$MD_OUT")" \
-    'claude routes keep their catalog model'
-  assert_eq medium "$(jq -r '.resolve_claude_main.effort' <<<"$MD_OUT")" \
-    'the claude exception keeps its effort'
-  assert_eq null "$(jq -r '.resolve_claude_main.context' <<<"$MD_OUT")" \
-    'claude context is nil in resolve'
-  assert_eq null "$(jq -r '.resolve_claude_main.max_output' <<<"$MD_OUT")" \
-    'claude max output is nil in resolve'
-  assert_eq claude-agent/sonnet "$(jq -r '.resolve_claude_main.fallback[0].model' <<<"$MD_OUT")" \
-    'the claude fallback keeps its catalog model'
-  assert_eq medium "$(jq -r '.resolve_oc_local.effort' <<<"$MD_OUT")" 'the local slot resolves'
-  assert_eq true "$(jq -r '.seed_notices | join(";") | contains("opencode") and contains("claude")' <<<"$MD_OUT")" \
-    'notices list the no-runtime-fallback harnesses'
-  assert_eq true "$(jq -r '.notices_oc_main | join(";") | contains("no native runtime fallback")' <<<"$MD_OUT")" \
-    'opencode notices its missing native fallback chain'
-  assert_eq true "$(jq -r '.notices_oc_main | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)") != null' <<<"$MD_OUT")" \
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl \
+    "$(jq -r '.resolve_omp_exception.fallback[0].model' <<<"$MD_OUT")" \
+    'the omp exception fallback resolves the strata route'
+  assert_eq '[]' "$(jq -c '.seed_notices' <<<"$MD_OUT")" 'only omp has no seed notices'
+  assert_eq true "$(jq -r '.notices_omp_main | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow=1048576 (engine)") != null' <<<"$MD_OUT")" \
     'notices report the keyed Strata contextWindow from engine'
-  assert_eq true "$(jq -r '.notices_oc_main | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=1048568 (engine)") != null' <<<"$MD_OUT")" \
+  assert_eq true "$(jq -r '.notices_omp_main | index("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens=1048568 (engine)") != null' <<<"$MD_OUT")" \
     'notices report the keyed Strata maxTokens from engine'
-  assert_eq true "$(jq -r '.notices_oc_main | index("model limit opencode-go/deepseek-v4.1-flash contextWindow=128000 (models.yml)") != null' <<<"$MD_OUT")" \
+  assert_eq true "$(jq -r '.notices_omp_main | index("model limit opencode-go/deepseek-v4.1-flash contextWindow=128000 (models.yml)") != null' <<<"$MD_OUT")" \
     'notices report legacy manual context as contextWindow from models.yml'
-  assert_eq 1 "$(jq -r '[.notices_oc_main[] | select(startswith("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens="))] | length' <<<"$MD_OUT")" \
+  assert_eq 1 "$(jq -r '[.notices_omp_main[] | select(startswith("model limit strata/qwen4-35b-a3b-ud-q8_k_xl maxTokens="))] | length' <<<"$MD_OUT")" \
     'repeated Strata resolutions dedupe the maxTokens notice'
-  assert_eq 1 "$(jq -r '[.notices_oc_main[] | select(startswith("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow="))] | length' <<<"$MD_OUT")" \
+  assert_eq 1 "$(jq -r '[.notices_omp_main[] | select(startswith("model limit strata/qwen4-35b-a3b-ud-q8_k_xl contextWindow="))] | length' <<<"$MD_OUT")" \
     'repeated Strata resolutions dedupe the contextWindow notice'
   assert_eq null "$(jq -r '.resolve_no_input.input' <<<"$MD_OUT")" 'absent strata input resolves to nil'
   assert_eq text,image "$(jq -r '.resolve_image_input.input | join(",")' <<<"$MD_OUT")" \
@@ -607,31 +571,15 @@ t_23_4() {
     'notices report claude-agent contextWindow from models.yml'
   assert_eq true "$(jq -r '.notices_claude_limits | index("model limit claude-agent/opus maxTokens=32000 (models.yml)") != null' <<<"$MD_OUT")" \
     'notices report claude-agent maxTokens from models.yml'
-  assert_eq claude-agent/opus "$(jq -r '.resolve_selected.model' <<<"$MD_OUT")" \
-    'an unsupported route selects its declared fallback'
-  assert_eq medium "$(jq -r '.resolve_selected.effort' <<<"$MD_OUT")" \
-    'the selected fallback returns its own effort'
-  assert_eq true "$(jq -r '.notices_selected | join(";") | contains("selected fallback claude-agent/opus effort medium")' <<<"$MD_OUT")" \
-    'notices report the fallback that was selected'
   assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.resolve_optional_fallback.model' <<<"$MD_OUT")" \
     'an exception may omit fallback'
   assert_eq 0 "$(jq -r '.resolve_optional_fallback.fallback | length' <<<"$MD_OUT")" \
     'an omitted fallback compiles as empty'
-  assert_eq '["main"]' "$(jq -c '.export_slots_claude' <<<"$MD_OUT")" \
-    'claude slots work when only omp exceptions exist'
   assert_eq '["main","slow","advisor","plan","task","smol","commit","tiny","memory","vision","web","dream"]' \
     "$(jq -c '.export_slots_omp' <<<"$MD_OUT")" 'the actual export resolves every omp role'
-  assert_eq '["main","orchestrator","worker","reviewer","general","explore","local"]' \
-    "$(jq -c '.export_slots_opencode' <<<"$MD_OUT")" 'opencode slots work when only omp exceptions exist'
-  assert_eq claude-agent/opus "$(jq -r '.export_claude_main.model' <<<"$MD_OUT")" \
-    'the actual export claude main resolves'
-  assert_eq null "$(jq -r '.export_claude_main.context' <<<"$MD_OUT")" \
-    'the actual export claude context stays native'
-  assert_eq openai/gpt-6.3-astra "$(jq -r '.export_opencode_orchestrator.model' <<<"$MD_OUT")" \
-    'the actual export opencode orchestrator resolves'
-  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.export_opencode_local.model' <<<"$MD_OUT")" \
-    'the actual export opencode local resolves'
-  assert_eq 16384 "$(jq -r '.export_opencode_local.max_output' <<<"$MD_OUT")" \
+  assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.export_omp_main.model' <<<"$MD_OUT")" \
+    'the actual export omp main resolves'
+  assert_eq 16384 "$(jq -r '.export_omp_main.max_output' <<<"$MD_OUT")" \
     'the migrated export pins strata maxTokens to the schema 1 default'
   assert_eq claude-agent/opus "$(jq -r '.export_omp_dream.model' <<<"$MD_OUT")" \
     'omp dream resolves the claude-agent literal selector'
@@ -651,8 +599,12 @@ t_23_4() {
     'omp supports the openai manual native provider'
   assert_eq opencode-go/deepseek-v4.1-flash "$(jq -r '.omp_native.opencode_go.model' <<<"$MD_OUT")" \
     'omp supports the opencode-go manual native provider'
-  assert_eq true "$(jq -r '.route_defined.omp_main and (.route_defined.omp_advisor | not) and .route_defined.claude_main and .route_defined.claude_local' <<<"$MD_OUT")" \
-    'route_defined reports configured defaults and exceptions'
+  assert_eq true "$(jq -r '.route_defined.omp_main and (.route_defined.omp_advisor | not)' <<<"$MD_OUT")" \
+    'route_defined reports configured omp defaults and exceptions'
+  assert_eq none,none "$(jq -r '.retired_exceptions | [.claude_slow, .opencode_slow] | join(",")' <<<"$MD_OUT")" \
+    'legacy claude and opencode exceptions are accepted and ignored'
+  assert_eq ArgumentError,ArgumentError,ArgumentError "$(jq -r '.errors | [.claude_resolve, .opencode_resolve, .claude_slots] | join(",")' <<<"$MD_OUT")" \
+    'retired harness APIs are rejected'
   assert_eq '' "$(jq -r '.errors | to_entries[] | select(.value != "ArgumentError") | "\(.key)=\(.value)"' <<<"$MD_OUT")" \
     'every invalid input raises ArgumentError'
   assert_eq true "$(jq -r '.errors | length > 30' <<<"$MD_OUT")" 'the invalid input cases all ran'

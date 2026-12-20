@@ -17,18 +17,15 @@ t_17_4() {
     UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || true
     fail "ugv doctor exited $rc"
   fi
-  for f in omp opencode claude browse herdr-core hc gh gh-app-token; do
+  for f in omp browse herdr-core hc gh gh-app-token; do
     [[ -e $base/root/code/bin/$f ]] || fail "ugv did not install code/bin/$f"
   done
-  assert_eq 'agent-check agent-home-tar agent-remember agent-unpack browse carly-omp claude config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp opencode ps stat' \
+  assert_eq 'agent-check agent-home-tar agent-remember agent-unpack browse carly-omp config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp stat' \
     "$(ls -A "$base/root/code/bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/bin holds only the supported stubs and helpers'
-  [[ -x $base/root/code/agent-opencode ]] || fail 'ugv did not install code/agent-opencode'
-  for f in omp claude; do
-    assert_eq "$base/root/code/agent-start" "$(readlink "$base/root/code/session-bin/$f")" \
-      "code/session-bin/$f does not point at code/agent-start"
-  done
-  assert_eq 'claude omp' "$(ls -A "$base/root/code/session-bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
+  assert_eq "$base/root/code/agent-start" "$(readlink "$base/root/code/session-bin/omp")" \
+    'code/session-bin/omp does not point at code/agent-start'
+  assert_eq 'omp' "$(ls -A "$base/root/code/session-bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/session-bin holds only the supported session starts'
   for f in guard/omp-guard.mjs guard/hooks/guard.mjs guard/hooks/rules.mjs ug-notices.ts; do
     [[ -f $base/root/code/$f ]] || fail "ugv did not install code/$f"
@@ -37,7 +34,7 @@ t_17_4() {
     'code/guard holds only the shared guard files'
   assert_eq 'guard.mjs rules.mjs' "$(ls -A "$base/root/code/guard/hooks" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/guard/hooks holds only the hook and rules'
-  for f in launchctl lsof ps; do
+  for f in launchctl lsof; do
     assert_eq "$base/agent-stubs/$f" "$(readlink "$base/root/code/bin/$f")" \
       "code/bin/$f does not point at the agent stub"
   done

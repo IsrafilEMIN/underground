@@ -126,7 +126,7 @@ t_3_6() {
 
   cp "$UG_REPO_ROOT/host/backup-paths" "$BT_MANIFEST"
   mkdir -p "$UG_TMPDIR/outside"
-  ln -s "$UG_TMPDIR/outside" "$BT_HOME/.claude"
+  ln -s "$UG_TMPDIR/outside" "$BT_HOME/agent-memory"
   bt_run
   assert_eq 1 "$bt_rc" 'a symlink in a backup include path fails'
   assert_contains 'refused symlink' "$bt_err" 'stderr explains the symlink refusal'
@@ -155,39 +155,12 @@ t_3_10() {
   bt_put .omp/agent/predict/ngram/ngram.snapshot
   /usr/bin/sqlite3 "$BT_HOME/.omp/stats.db" 'create table t(v text);' "insert into t values('stats');" >/dev/null ||
     fail 'cannot create the stale stats fixture'
-  bt_put .claude.json
-  bt_put .claude/settings.json
-  bt_put .claude/projects/p/transcript.jsonl
-  bt_put .claude/plugins/installed_plugins.json
-  bt_put .claude/.credentials.json
-  bt_put .claude/cache/blob
-  bt_put .claude/downloads/blob
-  bt_put .claude/statsig/event
-  bt_put .claude/shell-snapshots/snapshot
-  bt_put .claude/sessions/1.json
-  bt_put .claude/session-env/env
-  bt_put .claude/backups/.claude.json.backup.1
-  bt_put .claude/plugins/cache/plugin/index.js
-  bt_put .claude/plugins/plugin-directory-cache-v2.json
-  bt_put .config/opencode/opencode.jsonc
-  bt_put .config/opencode/cli.json
-  bt_put .config/opencode/service.json
-  bt_put .local/state/opencode/prompt-history.jsonl
-  bt_put .local/state/opencode/prompt-media/pasted-image.png
-  bt_put .local/share/opencode/tool-output/tool_1
-  bt_put .local/share/opencode/log/app.log
   bt_put agent-memory/MEMORY.md
   bt_put scratch/notes.txt
-  bt_live_db "$BT_HOME/.local/share/opencode/opencode.db"
   bt_run
-  bt_release_db
-  assert_eq 0 "$bt_rc" "the run with opencode and claude data succeeds: $bt_err"
-  assert_eq './.claude.json ./.claude/ ./.claude/plugins/ ./.claude/plugins/installed_plugins.json ./.claude/projects/ ./.claude/projects/p/ ./.claude/projects/p/transcript.jsonl ./.claude/settings.json ./.local/share/opencode/opencode.db ./.local/share/opencode/tool-output/ ./.local/share/opencode/tool-output/tool_1 ./.local/state/opencode/prompt-history.jsonl ./.local/state/opencode/prompt-media/ ./.local/state/opencode/prompt-media/pasted-image.png ./.omp/agent/ ./.omp/agent/config.yml ./agent-memory/ ./agent-memory/MEMORY.md ./scratch/ ./scratch/notes.txt' \
-    "$(bt_members)" 'the archive holds the opencode db, its tool output, prompt history and prompt media with live rows, agent-memory, .claude.json and claude transcripts, without token files, caches, runtime dirs, opencode config, opencode logs and the stale stats db'
-  mkdir "$UG_TMPDIR/x"
-  /usr/bin/tar -xf "$UG_TMPDIR/out.tar" -C "$UG_TMPDIR/x" || fail 'the archive does not extract'
-  assert_eq 'newest old' "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'select v from t order by v;' | paste -sd ' ' -)" 'the archived opencode db has the row that was only in the -wal'
-  assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/.local/share/opencode/opencode.db" 'pragma integrity_check;')" 'the archived opencode db passes integrity_check'
+  assert_eq 0 "$bt_rc" "the run with agent memory succeeds: $bt_err"
+  assert_eq './.omp/agent/ ./.omp/agent/config.yml ./agent-memory/ ./agent-memory/MEMORY.md ./scratch/ ./scratch/notes.txt' \
+    "$(bt_members)" 'the archive includes memory without terminal sessions, predictions or the stale stats db'
 }
 
 t_3_11() {

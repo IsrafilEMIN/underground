@@ -1,11 +1,9 @@
-diff --git a/host/backup-paths b/host/backup-paths
-index 785a346..4a90c00 100644
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -29,7 +29,6 @@ exclude .claude/backups
- exclude .claude/.credentials.json
- exclude .claude/plugins/cache
- exclude .claude/plugins/plugin-directory-cache-v2.json
+@@ -12,7 +12,6 @@
+ exclude .omp/agent/cache
+ exclude .omp/agent/terminal-sessions
+ exclude .omp/agent/predict
 -exclude personal-agent/personal-finance/.venv
  exclude personal-agent/personal-finance/reports
  exclude models.db*
