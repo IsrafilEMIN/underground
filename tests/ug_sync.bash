@@ -769,11 +769,13 @@ skills:
   - "~/.agents/skills"
 mcp:
   servers:
-    browse:
+    abkit:
       type: local
       command:
-        - "@UG_ROOT@/code/bin/browse"
-        - mcp
+        - "@UG_ROOT@/code/bin/ABHost"
+        - --mcp
+        - --data-dir
+        - /Users/ugagent/.local/share/abkit/mcp
 YAML
   printf 'memory:\n  backend: omp\n' >"$cfg/harnesses/omp/config.yml"
   printf 'theme: omp\n' >"$cfg/harnesses/omp/themes/omp.yml"
@@ -849,9 +851,12 @@ EOF
   assert_eq 'strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh' \
     "$(jq -r '.modelRoles.default' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the compiled omp config uses the engine cache'
-  assert_eq "$US_ROOT/code/bin/browse" \
-    "$(jq -r '.mcpServers.browse.command' "$US_AGENT/.omp/agent/mcp.json")" \
+  assert_eq "$US_ROOT/code/bin/ABHost" \
+    "$(jq -r '.mcpServers.abkit.command' "$US_AGENT/.omp/agent/mcp.json")" \
     'the compiled omp MCP file resolves the root path'
+  assert_eq '--mcp --data-dir /Users/ugagent/.local/share/abkit/mcp' \
+    "$(jq -r '.mcpServers.abkit.args | join(" ")' "$US_AGENT/.omp/agent/mcp.json")" \
+    'the compiled omp MCP file keeps the abkit MCP args and data dir'
   assert_eq no "$([[ -e $US_AGENT/.config/opencode || -e $US_AGENT/.claude ]] && echo yes || echo no)" \
     'the compiled sync emits no retired client output'
   assert_eq yes "$([[ -f $US_AGENT/.agents/AGENTS.md && -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" \
