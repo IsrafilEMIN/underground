@@ -408,4 +408,39 @@ EOF
   ) || rc=$?
   ((rc == 0)) || fail "automation smoke failed (rc $rc): $out"
   assert_contains 'AUTOMATION-SMOKE-OK' "$out" 'the automation extension did not complete the smoke run'
+
+  local wd="$UG_TMPDIR/watchdog" wd_rc=0 wd_out
+  mkdir -p "$wd"
+  cat >"$wd/missing-omp" <<'EOF'
+#!/usr/bin/python3
+import time
+while True:
+    time.sleep(0.2)
+EOF
+  chmod +x "$wd/missing-omp"
+  wd_out=$(timeout 5 env HOME="$wd/home" UG_AUTOMATION_DIR="$wd/data-missing" UG_AUTOMATION_HOST_SESSIONS="$wd/sessions-missing" UG_OMP_BIN="$wd/missing-omp" UG_AUTOMATION_STARTUP_GRACE_MS=250 UG_AUTOMATION_HEARTBEAT_TIMEOUT_MS=250 UG_AUTOMATION_WATCHDOG_POLL_MS=100 "$root/host/agent/agent-automation" 2>&1) || wd_rc=$?
+  assert_eq 1 "$wd_rc" "a host without a coordinator heartbeat must fail its watchdog"
+  assert_contains 'coordinator row is missing' "$wd_out" 'the watchdog reports a missing coordinator row'
+
+  cat >"$wd/frozen-omp" <<'EOF'
+#!/usr/bin/python3
+import os
+import sqlite3
+import time
+data = os.environ["UG_AUTOMATION_DIR"]
+os.makedirs(data, exist_ok=True)
+con = sqlite3.connect(os.path.join(data, "state.sqlite3"))
+con.execute("CREATE TABLE IF NOT EXISTS coordinator (id INTEGER PRIMARY KEY, epoch TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat_at INTEGER NOT NULL, started_at INTEGER NOT NULL)")
+now = int(time.time() * 1000)
+con.execute("INSERT OR REPLACE INTO coordinator(id,epoch,pid,heartbeat_at,started_at) VALUES(1,'watchdog',?,?,?)", (os.getpid(), now - 5000, now))
+con.commit()
+con.close()
+while True:
+    time.sleep(0.2)
+EOF
+  chmod +x "$wd/frozen-omp"
+  wd_rc=0
+  wd_out=$(timeout 5 env HOME="$wd/home" UG_AUTOMATION_DIR="$wd/data-frozen" UG_AUTOMATION_HOST_SESSIONS="$wd/sessions-frozen" UG_OMP_BIN="$wd/frozen-omp" UG_AUTOMATION_STARTUP_GRACE_MS=250 UG_AUTOMATION_HEARTBEAT_TIMEOUT_MS=250 UG_AUTOMATION_WATCHDOG_POLL_MS=100 "$root/host/agent/agent-automation" 2>&1) || wd_rc=$?
+  assert_eq 1 "$wd_rc" "a frozen coordinator must fail its watchdog"
+  assert_contains 'coordinator heartbeat is stale' "$wd_out" 'the watchdog reports a stale coordinator heartbeat'
 }
