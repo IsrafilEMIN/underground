@@ -10,7 +10,9 @@
   <string>staff</string>
   <key>ProgramArguments</key>
   <array>
-    <string>@ROOT@/code/agent-automation</string>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>set -e; source @ROOT@/code/agent-env; ug_agent_env agent-automation; exec @ROOT@/code/agent-automation</string>
   </array>
   <key>WorkingDirectory</key>
   <string>@AGENT_HOME@</string>

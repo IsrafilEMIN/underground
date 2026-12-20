@@ -36,6 +36,10 @@ function info(message) {
   if (process.env.UG_AUTOMATION_DEBUG) process.stderr.write(`automation: ${message}\n`);
 }
 
+function logError(message) {
+  process.stderr.write(`automation ${new Date().toISOString()} ERROR ${message}\n`);
+}
+
 function paths() {
   const home = process.env.HOME || os.homedir();
   const dataDir = path.resolve(process.env.UG_AUTOMATION_DIR || path.join(home, ".omp", "agent", "automations"));
@@ -55,15 +59,29 @@ function paths() {
 
 function ensurePrivateDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new AutomationError(`private directory is not a real directory: ${dir}`);
   try {
     fs.chmodSync(dir, 0o700);
-  } catch {}
+  } catch (error) {
+    throw new AutomationError(`cannot secure private directory ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function ensurePrivateFile(file) {
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw new AutomationError(`cannot inspect private file ${file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new AutomationError(`private file is not a regular file: ${file}`);
   try {
     fs.chmodSync(file, 0o600);
-  } catch {}
+  } catch (error) {
+    throw new AutomationError(`cannot secure private file ${file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function fileExists(file) {
@@ -129,8 +147,10 @@ function normalizeTrigger(input) {
   }
   if (kind === "cron") {
     if (!input.cron) throw new AutomationError("cron trigger needs cron");
-    parseCron(input.cron);
-    return { type: "cron", cron: String(input.cron), tz };
+    const cron = String(input.cron);
+    parseCron(cron);
+    nextCronMs(cron, tz, nowMs());
+    return { type: "cron", cron, tz };
   }
   throw new AutomationError(`unknown trigger type ${JSON.stringify(kind)}`);
 }
@@ -199,7 +219,7 @@ function parseCronField(text, lo, hi, name, isDow = false) {
       end = Number(b);
     } else if (/^\d+$/.test(base)) {
       start = Number(base);
-      end = start;
+      end = part.includes("/") ? hi : start;
     } else {
       throw new AutomationError(`invalid cron token ${JSON.stringify(base)} in ${name}`);
     }
@@ -277,6 +297,15 @@ function zonedToMs(tz, year, month, day, hour, minute, second = 0) {
   return guess;
 }
 
+function validCalendarParts(year, month, day, hour, minute, second = 0) {
+  if (![year, month, day, hour, minute, second].every(Number.isInteger)) return false;
+  if (year < 1 || month < 1 || month > 12 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, 0);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day && date.getUTCHours() === hour && date.getUTCMinutes() === minute && date.getUTCSeconds() === second;
+}
+
 function parseAtMs(text, tz) {
   if (typeof text === "number" && Number.isFinite(text)) return text < 1e11 ? text * 1000 : text;
   const raw = String(text).trim();
@@ -285,13 +314,24 @@ function parseAtMs(text, tz) {
     return num < 1e11 ? num * 1000 : num;
   }
   if (/[zZ]$|[+-]\d\d:?\d\d$/.test(raw)) {
+    const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:[zZ]|[+-]\d\d:?\d\d)$/);
+    if (!match || !validCalendarParts(Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6] || 0))) {
+      throw new AutomationError(`invalid at time ${JSON.stringify(text)}`);
+    }
     const ms = Date.parse(raw);
     if (!Number.isFinite(ms)) throw new AutomationError(`invalid at time ${JSON.stringify(text)}`);
     return ms;
   }
   const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
   if (!match) throw new AutomationError(`invalid at time ${JSON.stringify(text)}`);
-  const ms = zonedToMs(tz, Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6] || 0));
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] || 0);
+  if (!validCalendarParts(year, month, day, hour, minute, second)) throw new AutomationError(`invalid at time ${JSON.stringify(text)}`);
+  const ms = zonedToMs(tz, year, month, day, hour, minute, second);
   if (ms === null) throw new AutomationError(`at time ${JSON.stringify(text)} does not exist in ${tz}`);
   return ms;
 }
@@ -434,6 +474,9 @@ function openDb() {
   ensurePrivateDir(p.dataDir);
   ensurePrivateDir(p.workflowsDir);
   ensurePrivateDir(p.sessionsDir);
+  for (const file of [p.dbPath, `${p.dbPath}-wal`, `${p.dbPath}-shm`]) {
+    ensurePrivateFile(file);
+  }
   const db = new DatabaseSync(p.dbPath);
   try {
     db.exec("PRAGMA busy_timeout=5000");
@@ -514,6 +557,7 @@ function openDb() {
         UNIQUE(run_id, step_id)
       );
       CREATE INDEX IF NOT EXISTS approvals_status_idx ON approvals(status, next_poll_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS approvals_ask_id_idx ON approvals(ask_id) WHERE ask_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS live_sessions (
         session_id TEXT PRIMARY KEY,
         pid INTEGER,
@@ -664,41 +708,46 @@ function syncWorkflows(db) {
     const digest = sha256(canonicalStringify(workflow));
     let versionInfo;
     let runtime;
-    withTx(db, () => {
-      versionInfo = recordWorkflowVersion(db, workflow, digest);
-      const triggerJson = JSON.stringify(workflow.trigger);
-      const existing = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
-      if (!existing) {
-        const paused = workflow.paused ? 1 : 0;
-        const nextDue = paused ? null : computeNextDue(workflow.trigger, now);
-        db.prepare("INSERT INTO workflow_runtime(workflow_id, trigger_json, paused, next_due_at, updated_at) VALUES (?,?,?,?,?)").run(
-          workflow.id,
-          triggerJson,
-          paused,
-          nextDue,
-          now,
-        );
-        runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
-      } else if (existing.trigger_json !== triggerJson) {
-        const nextDue = existing.paused ? null : computeNextDue(workflow.trigger, now);
-        db.prepare("UPDATE workflow_runtime SET trigger_json=?, next_due_at=?, updated_at=? WHERE workflow_id=?").run(
-          triggerJson,
-          nextDue,
-          now,
-          workflow.id,
-        );
-        runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
-      } else {
-        if (!existing.paused && existing.next_due_at === null && workflow.trigger.type !== "at") {
-          db.prepare("UPDATE workflow_runtime SET next_due_at=?, updated_at=? WHERE workflow_id=?").run(
-            computeNextDue(workflow.trigger, now),
+    try {
+      withTx(db, () => {
+        versionInfo = recordWorkflowVersion(db, workflow, digest);
+        const triggerJson = JSON.stringify(workflow.trigger);
+        const existing = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
+        if (!existing) {
+          const paused = workflow.paused ? 1 : 0;
+          const nextDue = paused ? null : computeNextDue(workflow.trigger, now);
+          db.prepare("INSERT INTO workflow_runtime(workflow_id, trigger_json, paused, next_due_at, updated_at) VALUES (?,?,?,?,?)").run(
+            workflow.id,
+            triggerJson,
+            paused,
+            nextDue,
+            now,
+          );
+          runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
+        } else if (existing.trigger_json !== triggerJson) {
+          const nextDue = existing.paused ? null : computeNextDue(workflow.trigger, now);
+          db.prepare("UPDATE workflow_runtime SET trigger_json=?, next_due_at=?, updated_at=? WHERE workflow_id=?").run(
+            triggerJson,
+            nextDue,
             now,
             workflow.id,
           );
+          runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
+        } else {
+          if (!existing.paused && existing.next_due_at === null && workflow.trigger.type !== "at") {
+            db.prepare("UPDATE workflow_runtime SET next_due_at=?, updated_at=? WHERE workflow_id=?").run(
+              computeNextDue(workflow.trigger, now),
+              now,
+              workflow.id,
+            );
+          }
+          runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
         }
-        runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(workflow.id);
-      }
-    });
+      });
+    } catch (error) {
+      result.push({ id, file: fileName, error: error instanceof Error ? error.message : String(error) });
+      continue;
+    }
     result.push({ workflow, file: fileName, version: versionInfo.version, digest, runtime });
   }
   return result;
@@ -841,6 +890,8 @@ function appendCapped(current, chunk, limit = 200000) {
   return current + next.slice(0, Math.max(0, limit - current.length));
 }
 
+const activeChildren = new Set();
+
 function killProcessTree(child, signal = "SIGTERM") {
   if (!child || !child.pid) return;
   try {
@@ -853,6 +904,12 @@ function killProcessTree(child, signal = "SIGTERM") {
   }
 }
 
+function terminateActiveChildren() {
+  for (const child of activeChildren) killProcessTree(child, "SIGTERM");
+}
+
+process.on("exit", () => terminateActiveChildren());
+
 function runChild(command, args, options = {}) {
   const { promise, resolve } = Promise.withResolvers();
   const timeoutMs = Math.max(1000, Number(options.timeoutMs || 30000));
@@ -861,11 +918,14 @@ function runChild(command, args, options = {}) {
   let settled = false;
   let timedOut = false;
   let timer = null;
+  let exitTimer = null;
   let child;
   const finish = (result) => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
+    clearTimeout(exitTimer);
+    if (child) activeChildren.delete(child);
     resolve(result);
   };
   try {
@@ -875,6 +935,7 @@ function runChild(command, args, options = {}) {
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
+    activeChildren.add(child);
   } catch (error) {
     finish({ code: -1, stdout: "", stderr: String(error), timedOut: false, spawnError: true });
     return promise;
@@ -889,13 +950,29 @@ function runChild(command, args, options = {}) {
     stderr = appendCapped(stderr, Buffer.from(String(error)));
     finish({ code: -1, stdout, stderr, timedOut, spawnError: true });
   });
+  child.on("exit", (code, signal) => {
+    if (settled) return;
+    exitTimer = setTimeout(() => {
+      try {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.stdin.destroy();
+      } catch {}
+      finish({ code: code === null ? -1 : code, stdout, stderr, timedOut, signal });
+    }, 250);
+  });
   child.on("close", (code, signal) => {
     finish({ code: code === null ? -1 : code, stdout, stderr, timedOut, signal });
   });
   timer = setTimeout(() => {
     timedOut = true;
     killProcessTree(child, "SIGTERM");
-    setTimeout(() => killProcessTree(child, "SIGKILL"), 2000).unref?.();
+    setTimeout(() => {
+      killProcessTree(child, "SIGKILL");
+      setTimeout(() => {
+        if (!settled) finish({ code: -1, stdout, stderr, timedOut: true, signal: "SIGKILL" });
+      }, 500).unref?.();
+    }, 2000).unref?.();
   }, timeoutMs);
   try {
     if (options.input !== undefined && options.input !== null) child.stdin.end(options.input);
@@ -973,8 +1050,8 @@ function extractAskId(value) {
   const walk = (node, depth) => {
     if (node === null || node === undefined || depth > 8) return null;
     if (typeof node === "string") {
-      const match = node.match(/(?:ask|int)_[A-Za-z0-9_-]+/);
-      return match ? match[0] : null;
+      const match = node.match(/(?:^|[^A-Za-z0-9])((?:ask|int)_[A-Za-z0-9_-]+)/);
+      return match ? match[1] : null;
     }
     if (typeof node !== "object" || seen.has(node)) return null;
     seen.add(node);
@@ -1072,6 +1149,10 @@ async function runShellStep(workflow, step, ctx, timeoutMs) {
   const env = workerEnv(p.codeDir, p.dataDir);
   if (step.env && typeof step.env === "object") {
     for (const [key, value] of Object.entries(step.env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new AutomationError(`shell step ${step.id} env key ${JSON.stringify(key)} is invalid`);
+      if (["PATH", "BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS", "NODE_OPTIONS", "NODE_PATH", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "RUBYOPT", "IFS", "CDPATH", "GLOBIGNORE", "PROMPT_COMMAND"].includes(key.toUpperCase())) {
+        throw new AutomationError(`shell step ${step.id} env key ${key} is not allowed`);
+      }
       const resolved = renderValue(value, ctx);
       if (resolved !== undefined && resolved !== null) env[key] = String(resolved);
     }
@@ -1159,12 +1240,22 @@ async function executeRun(runId, epoch) {
             throw new AutomationError(message);
           }
           const waitNow = nowMs();
-          db.prepare("UPDATE approvals SET status='waiting', ask_id=?, next_poll_at=? WHERE run_id=? AND step_id=?").run(
-            askId,
-            waitNow + pollMs,
-            runId,
-            step.id,
-          );
+          try {
+            const duplicate = db.prepare("SELECT 1 AS n FROM approvals WHERE ask_id=? AND NOT (run_id=? AND step_id=?) LIMIT 1").get(
+              askId,
+              runId,
+              step.id,
+            );
+            if (duplicate) throw new AutomationError(`ask id ${askId} is already attached to another approval`);
+            const claimed = db
+              .prepare("UPDATE approvals SET status='waiting', ask_id=?, next_poll_at=? WHERE run_id=? AND step_id=? AND status='creating' AND ask_id IS NULL")
+              .run(askId, waitNow + pollMs, runId, step.id);
+            if (Number(claimed.changes) !== 1) throw new AutomationError(`approval ${step.id} could not claim ask ${askId}`);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            db.prepare("UPDATE approvals SET status='failed', last_error=?, completed_at=? WHERE run_id=? AND step_id=?").run(message, nowMs(), runId, step.id);
+            throw new AutomationError(`approval ${step.id} cannot use ask ${askId}: ${message}`);
+          }
           db.prepare("UPDATE runs SET status='waiting', current_step_index=?, context_json=?, updated_at=? WHERE id=? AND host_epoch=? AND status='running'").run(
             index,
             JSON.stringify(ctx),
@@ -1192,7 +1283,12 @@ async function executeRun(runId, epoch) {
             digest: existing.digest,
             ask: existing.response_json ? JSON.parse(existing.response_json) : null,
           };
-          db.prepare("UPDATE approvals SET consumed_at=? WHERE id=? AND consumed_at IS NULL").run(started, existing.id);
+          const consumed = db
+            .prepare("UPDATE approvals SET consumed_at=? WHERE id=? AND status='approved' AND consumed_at IS NULL AND expires_at > ?")
+            .run(started, existing.id, started);
+          if (Number(consumed.changes) !== 1) {
+            throw new AutomationError(`approval step ${step.id} was already consumed or expired before use`);
+          }
           insertStep(db, runId, step, index, "ok", started, nowMs(), output, null);
           ctx.steps[step.id] = output;
           ctx.last_output = output;
@@ -1391,8 +1487,17 @@ function recoverAfterStartup(db, now) {
     now,
     now,
   );
+  db.prepare("UPDATE runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE status='waiting' AND id IN (SELECT run_id FROM approvals WHERE status='creating')").run(
+    "automation service restarted before the ask id was recorded",
+    now,
+    now,
+  );
   db.prepare("UPDATE approvals SET status='failed', last_error=?, completed_at=? WHERE status='creating'").run(
     "automation service restarted before the ask id was recorded",
+    now,
+  );
+  db.prepare("UPDATE approvals SET status='failed', last_error=?, completed_at=? WHERE status='waiting' AND run_id IN (SELECT id FROM runs WHERE status NOT IN ('waiting'))").run(
+    "approval run is no longer waiting",
     now,
   );
   const liveRows = db.prepare("SELECT DISTINCT run_id FROM live_messages WHERE status IN ('pending','claimed')").all();
@@ -1450,7 +1555,7 @@ function launchRun(runId, epoch) {
   if (activeRuns.has(runId) || activeRuns.size >= MAX_ACTIVE_RUNS) return false;
   const promise = executeRun(runId, epoch)
     .catch((error) => {
-      info(`run ${runId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      logError(`run ${runId} failed: ${error instanceof Error ? error.message : String(error)}`);
     })
     .finally(() => {
       activeRuns.delete(runId);
@@ -1466,51 +1571,59 @@ function claimDueRuns(db, epoch, now) {
     if (!entry.workflow || entry.runtime.paused) continue;
     if (entry.runtime.next_due_at === null || entry.runtime.next_due_at > now) continue;
     if (activeRuns.size + toStart.length >= MAX_ACTIVE_RUNS) break;
-    const runId = withTx(db, () => {
-      const runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(entry.workflow.id);
-      if (!runtime || runtime.paused || runtime.next_due_at === null || runtime.next_due_at > now) return null;
-      const active = db.prepare("SELECT 1 AS n FROM runs WHERE workflow_id=? AND status IN ('queued','running','waiting') LIMIT 1").get(entry.workflow.id);
-      if (active) return null;
-      const workflow = loadWorkflowFile(entry.workflow.id);
-      const versionRow = latestVersion(db, workflow.id);
-      if (!versionRow) return null;
-      const nextDue = workflow.trigger.type === "at" ? null : computeNextDue(workflow.trigger, now);
-      const result = db
-        .prepare(
-          "INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at, host_epoch, lease_token, lease_until) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        )
-        .run(
-          workflow.id,
-          versionRow.version,
-          versionRow.digest,
-          workflow.trigger.type,
-          "running",
-          0,
-          JSON.stringify({ steps: {} }),
-          now,
-          now,
-          epoch,
-          randomUUID(),
-          now + 3600000,
-        );
-      const id = Number(result.lastInsertRowid);
-      db.prepare("UPDATE workflow_runtime SET next_due_at=?, last_run_id=?, updated_at=? WHERE workflow_id=?").run(nextDue, id, now, workflow.id);
-      return id;
-    });
-    if (runId) toStart.push(runId);
+    try {
+      const runId = withTx(db, () => {
+        const runtime = db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(entry.workflow.id);
+        if (!runtime || runtime.paused || runtime.next_due_at === null || runtime.next_due_at > now) return null;
+        const active = db.prepare("SELECT 1 AS n FROM runs WHERE workflow_id=? AND status IN ('queued','running','waiting') LIMIT 1").get(entry.workflow.id);
+        if (active) return null;
+        const workflow = loadWorkflowFile(entry.workflow.id);
+        const versionRow = latestVersion(db, workflow.id);
+        if (!versionRow) return null;
+        const nextDue = workflow.trigger.type === "at" ? null : computeNextDue(workflow.trigger, now);
+        const result = db
+          .prepare(
+            "INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at, host_epoch, lease_token, lease_until) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+          )
+          .run(
+            workflow.id,
+            versionRow.version,
+            versionRow.digest,
+            workflow.trigger.type,
+            "running",
+            0,
+            JSON.stringify({ steps: {} }),
+            now,
+            now,
+            epoch,
+            randomUUID(),
+            now + 3600000,
+          );
+        const id = Number(result.lastInsertRowid);
+        db.prepare("UPDATE workflow_runtime SET next_due_at=?, last_run_id=?, updated_at=? WHERE workflow_id=?").run(nextDue, id, now, workflow.id);
+        return id;
+      });
+      if (runId) toStart.push(runId);
+    } catch (error) {
+      logError(`scheduled claim for ${entry.workflow.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   const queued = db.prepare("SELECT id FROM runs WHERE status='queued' ORDER BY id LIMIT ?").all(MAX_ACTIVE_RUNS);
   for (const row of queued) {
     if (activeRuns.size + toStart.length >= MAX_ACTIVE_RUNS) break;
-    const claimed = withTx(db, () => {
-      const run = db.prepare("SELECT id, status FROM runs WHERE id=?").get(row.id);
-      if (!run || run.status !== "queued") return false;
-      const res = db
-        .prepare("UPDATE runs SET status='running', host_epoch=?, lease_token=?, lease_until=?, updated_at=? WHERE id=? AND status='queued'")
-        .run(epoch, randomUUID(), now + 3600000, now, row.id);
-      return Number(res.changes) === 1;
-    });
-    if (claimed) toStart.push(row.id);
+    try {
+      const claimed = withTx(db, () => {
+        const run = db.prepare("SELECT id, status FROM runs WHERE id=?").get(row.id);
+        if (!run || run.status !== "queued") return false;
+        const res = db
+          .prepare("UPDATE runs SET status='running', host_epoch=?, lease_token=?, lease_until=?, updated_at=? WHERE id=? AND status='queued'")
+          .run(epoch, randomUUID(), now + 3600000, now, row.id);
+        return Number(res.changes) === 1;
+      });
+      if (claimed) toStart.push(row.id);
+    } catch (error) {
+      logError(`queued claim for run ${row.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   return toStart;
 }
@@ -1548,7 +1661,7 @@ function approvalCheckCandidates(db, now) {
   ).all(now, now);
   const list = [];
   for (const row of rows) {
-    if (approvalPolling.has(row.id) || activeRuns.size >= MAX_ACTIVE_RUNS) continue;
+    if (approvalPolling.has(row.id) || approvalPolling.size >= MAX_ACTIVE_RUNS) continue;
     const res = db.prepare("UPDATE approvals SET last_polled_at=?, next_poll_at=? WHERE id=? AND status='waiting'").run(
       now,
       now + row.poll_interval_ms,
@@ -1575,6 +1688,9 @@ async function pollApproval(approval) {
       const raw = await callMcpTool(config.server, config.getTool, { id: approval.ask_id }, 60000);
       ask = extractAskObject(raw);
       if (!ask) throw new AutomationError(`${config.server} ${config.getTool} did not return an ask object`);
+      if (String(ask.id || "") !== String(approval.ask_id)) {
+        throw new AutomationError(`${config.server} ${config.getTool} returned ask ${JSON.stringify(ask.id ?? null)} for ${approval.ask_id}`);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       withDb((db) => {
@@ -1588,8 +1704,8 @@ async function pollApproval(approval) {
         withTx(db, () => {
           const now = nowMs();
           const changed = db
-            .prepare("UPDATE approvals SET status='approved', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting'")
-            .run(JSON.stringify(ask), now, approval.id);
+            .prepare("UPDATE approvals SET status='approved', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting' AND expires_at > ?")
+            .run(JSON.stringify(ask), now, approval.id, now);
           if (Number(changed.changes) === 1) {
             db.prepare("UPDATE runs SET status='queued', updated_at=? WHERE id=? AND status='waiting'").run(now, approval.run_id);
           }
@@ -1602,8 +1718,8 @@ async function pollApproval(approval) {
         const now = nowMs();
         withTx(db, () => {
           const changed = db
-            .prepare("UPDATE approvals SET status='denied', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting'")
-            .run(JSON.stringify(ask), now, approval.id);
+            .prepare("UPDATE approvals SET status='denied', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting' AND expires_at > ?")
+            .run(JSON.stringify(ask), now, approval.id, now);
           if (Number(changed.changes) === 1) {
             db.prepare("UPDATE runs SET status='denied', error=?, updated_at=?, finished_at=? WHERE id=? AND status='waiting'").run(
               "phone approval was denied",
@@ -1642,7 +1758,7 @@ async function pollApproval(approval) {
 }
 
 async function coordinatorTick() {
-  if (!coordActive) return;
+  if (!coordActive || !hostEpoch) return;
   let db;
   let toStart = [];
   let approvalsToPoll = [];
@@ -1652,10 +1768,30 @@ async function coordinatorTick() {
     const now = nowMs();
     const lock = db.prepare("SELECT epoch FROM coordinator WHERE id=1").get();
     if (!lock || lock.epoch !== epoch) {
-      coordActive = false;
+      hostEpoch = null;
+      terminateActiveChildren();
       return;
     }
-    db.prepare("UPDATE coordinator SET heartbeat_at=? WHERE id=1 AND epoch=?").run(now, epoch);
+    const heartbeat = db.prepare("UPDATE coordinator SET heartbeat_at=? WHERE id=1 AND epoch=?").run(now, epoch);
+    if (Number(heartbeat.changes) !== 1) {
+      hostEpoch = null;
+      terminateActiveChildren();
+      return;
+    }
+    for (const runId of activeRuns.keys()) {
+      db.prepare("UPDATE runs SET lease_until=? WHERE id=? AND host_epoch=? AND status='running'").run(now + 3600000, runId, epoch);
+    }
+    const stale = db.prepare("SELECT id FROM runs WHERE status='running' AND lease_until IS NOT NULL AND lease_until <= ?").all(now);
+    for (const row of stale) {
+      if (activeRuns.has(row.id)) continue;
+      db.prepare("UPDATE runs SET status='failed', error=?, updated_at=?, finished_at=? WHERE id=? AND status='running' AND lease_until <= ?").run(
+        "automation run lease expired",
+        now,
+        now,
+        row.id,
+        now,
+      );
+    }
     expireLiveMessages(db);
     resumeLiveWaits(db, now);
     toStart = claimDueRuns(db, epoch, now);
@@ -1679,7 +1815,7 @@ async function coordinatorTick() {
     }
   }
   for (const approval of approvalsToPoll) {
-    pollApproval(approval).catch((error) => info(`approval poll failed: ${error instanceof Error ? error.message : String(error)}`));
+    pollApproval(approval).catch((error) => logError(`approval poll failed: ${error instanceof Error ? error.message : String(error)}`));
   }
 }
 
@@ -1705,25 +1841,34 @@ function acquireCoordinator() {
 
 function startCoordinator(api, ctx) {
   if (coordTimer) return;
-  hostEpoch = acquireCoordinator();
-  if (!hostEpoch) {
-    info("another automation coordinator is already running");
-    return;
-  }
-  coordActive = true;
   const interval = Math.max(200, Number(process.env.UG_AUTOMATION_TICK_MS || 1000));
+  const acquire = () => {
+    if (hostEpoch) return true;
+    try {
+      hostEpoch = acquireCoordinator();
+    } catch (error) {
+      hostEpoch = null;
+      logError(`coordinator lock failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return Boolean(hostEpoch);
+  };
+  coordActive = true;
+  acquire();
   const tick = () => {
     if (!coordActive || tickBusy) return;
     tickBusy = true;
     Promise.resolve()
-      .then(() => coordinatorTick())
-      .catch((error) => info(`coordinator tick failed: ${error instanceof Error ? error.message : String(error)}`))
+      .then(async () => {
+        if (!hostEpoch && !acquire()) return;
+        await coordinatorTick();
+      })
+      .catch((error) => logError(`coordinator tick failed: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => {
         tickBusy = false;
       });
   };
   coordTimer = ctx.setInterval(tick, interval);
-  tick();
+  if (hostEpoch) tick();
   api.on("session_shutdown", () => {
     coordActive = false;
     if (coordTimer) {
@@ -1732,11 +1877,13 @@ function startCoordinator(api, ctx) {
       } catch {}
       coordTimer = null;
     }
+    terminateActiveChildren();
     if (hostEpoch) {
       try {
         withDb((db) => db.prepare("DELETE FROM coordinator WHERE id=1 AND epoch=?").run(hostEpoch));
       } catch {}
     }
+    hostEpoch = null;
   });
 }
 
@@ -1932,22 +2079,19 @@ function installTemplate(name, config, start) {
   const workflow = resolveTemplateConfig(raw, config || {});
   const existing = path.join(p.workflowsDir, `${workflow.id}.json`);
   if (fileExists(existing)) throw new AutomationError(`workflow ${workflow.id} already exists; update it instead`);
+  workflow.paused = !start;
   const saved = saveWorkflowFile(workflow);
   const digest = sha256(canonicalStringify(saved));
   let runtime;
   withDb((db) => {
-    const versionInfo = recordWorkflowVersion(db, saved, digest);
-    const now = nowMs();
-    const paused = start ? 0 : 1;
-    const nextDue = paused ? null : computeNextDue(saved.trigger, now);
-    db.prepare("INSERT INTO workflow_runtime(workflow_id, trigger_json, paused, next_due_at, updated_at) VALUES (?,?,?,?,?)").run(
-      saved.id,
-      JSON.stringify(saved.trigger),
-      paused,
-      nextDue,
-      now,
-    );
-    runtime = { version: versionInfo.version, digest, paused: Boolean(paused), next_due_at: nextDue };
+    const entry = syncWorkflows(db).find((item) => !item.error && item.workflow.id === saved.id);
+    if (!entry) throw new AutomationError(`workflow ${saved.id} could not be synced after install`);
+    runtime = {
+      version: entry.version,
+      digest: entry.digest,
+      paused: Boolean(entry.runtime.paused),
+      next_due_at: entry.runtime.next_due_at,
+    };
   });
   return { workflow: saved, start: Boolean(start), runtime };
 }

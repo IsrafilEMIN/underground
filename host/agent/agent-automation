@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -10,7 +11,44 @@ import uuid
 code = os.path.dirname(os.path.realpath(__file__))
 home = os.environ.get("HOME") or os.path.expanduser("~")
 data_dir = os.environ.get("UG_AUTOMATION_DIR") or os.path.join(home, ".omp", "agent", "automations")
+if len(sys.argv) == 2 and sys.argv[1] == "--check":
+    db_path = os.path.join(data_dir, "state.sqlite3")
+    if not os.path.isfile(db_path):
+        sys.stderr.write("agent-automation: state database is missing\n")
+        sys.exit(1)
+    con = None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)
+        row = con.execute("SELECT pid, heartbeat_at FROM coordinator WHERE id=1").fetchone()
+    except Exception as exc:
+        sys.stderr.write("agent-automation: health check failed: %s\n" % exc)
+        sys.exit(1)
+    finally:
+        if con is not None:
+            con.close()
+    if not row:
+        sys.stderr.write("agent-automation: no coordinator row\n")
+        sys.exit(1)
+    pid, heartbeat_at = row
+    age_ms = int(time.time() * 1000) - int(heartbeat_at)
+    alive = True
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        alive = False
+    except PermissionError:
+        pass
+    if age_ms > 60000 or not alive:
+        sys.stderr.write("agent-automation: stale coordinator heartbeat (%s ms ago, pid %s)\n" % (age_ms, pid))
+        sys.exit(1)
+    sys.stdout.write("automation coordinator heartbeat %s ms ago pid %s\n" % (age_ms, pid))
+    sys.exit(0)
 session_dir = os.environ.get("UG_AUTOMATION_HOST_SESSIONS") or os.path.join(data_dir, "host-sessions")
+os.makedirs(data_dir, mode=0o700, exist_ok=True)
+try:
+    os.chmod(data_dir, 0o700)
+except OSError:
+    pass
 os.makedirs(session_dir, mode=0o700, exist_ok=True)
 try:
     os.chmod(session_dir, 0o700)
