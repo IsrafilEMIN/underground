@@ -1417,7 +1417,6 @@ dream_memory_report() {
   else
     printf -- '- No file change this run.\n'
   fi
-  jq -r '.inbox[]? | if .outcome == "promoted" then "- Inbox: `" + .line + "` -> `" + (.where // "topic") + "`" + (if .verified == false then " (not found in the topic; kept for the next dream)" else "" end) else "- Inbox: `" + .line + "` dropped (" + (.reason // "no reason given") + ")" end' "$file"
 }
 dream_session_body() {
   local out=$1 mode=$2

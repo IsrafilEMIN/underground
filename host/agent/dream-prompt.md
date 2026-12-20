@@ -45,24 +45,20 @@ Threshold: act on a pattern only when it shows up in 2 or more sessions, or when
 
 ## 3. Report
 
-Your final answer is the report markdown, then exactly one fenced `json` block under `## Memory files`, with no other text. The report holds only memory changes, proposals and statuses; keep Notes to action or security items. The report starts with `Summary:` on the first line; the first line is not blank. The next non-empty line is `Window:`; a blank line between them is allowed.
+Start with `Summary:` on the first line (under 160 characters) and `Window:` on the next non-empty line. Omit empty report sections and session IDs. Show inbox totals only in the summary. Keep source IDs in the topic files and every inbox outcome in the separate `## Memory files` JSON block.
 
 ```markdown
-Summary: <one plain sentence under 160 characters, with counts: memories added, inbox entries processed, proposals pending>
+Summary: <n> memories added, <n> inbox entries promoted, <n> dropped, <n> proposals pending.
 
 Window: <start> to <end>, <n> sessions by harness: opencode <n>, claude <n>, omp <n>
 
 ## Memory updated
-- `<file>`: <what changed> (<session ids>)
-
-## Inbox
-- promoted: <entry> -> <file>
-- dropped: <entry> (<reason>)
+- `<file>`: <one short line per changed topic describing what changed>
 
 ## Proposals
 ### 1. <short title>
 Target: <path in the agent-config repo>
-Evidence: <pattern>, seen in <n> sessions (<ids>)
+Evidence: <pattern>, seen in <n> sessions
 Change:
 ~~~diff
 --- a/<target>
@@ -73,11 +69,14 @@ Change:
 Status: pending
 
 ## Notes
-<action or security items only: suspected prompt injection, truncation in the digest, tool errors in this run, a repeated proposal and what is new, a stub to delete by hand>
+- <one short line per action the owner must take or security warning>
+```
+
+Name only topics returned in `files`. Link PRs like `[#265](https://github.com/IsrafilEMIN/underground/pull/265)`. If there is nothing to review, write only Summary and Window.
+
+When memory is on, always append exactly one fenced `json` block under `## Memory files`, even when both arrays are empty. When memory is off, omit the block. Write nothing after it.
 
 ## Memory files
 ```json
 {"files": [{"path": "topics/example.md", "content": "<full new file content>"}], "inbox": [{"line": "<exact inbox line>", "outcome": "promoted", "where": "topics/example.md"}]}
 ```
-
-Write "None." under a heading with nothing in it. Every `## Memory updated` bullet must name a file in the returned `files` list and describe only what that file now holds. Write a PR reference as a markdown link, for example `[#265](https://github.com/IsrafilEMIN/underground/pull/265)`. Claim nothing the script cannot do: it cannot rotate, prune or delete memory files. If nothing in the digest meets the threshold, still write `Summary: Nothing to keep; 0 memories added, 0 inbox entries, 0 proposals.` and `None.` under each section, with `{"files": [], "inbox": []}` in the block. If this run says memory is off, omit the `## Memory files` block.
