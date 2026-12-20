@@ -1179,7 +1179,28 @@ dream_memory_extract_block() {
 dream_memory_strip_block() {
   awk '/^## Memory files$/{exit} {print}' "$1"
 }
-
+# omp saved the unfiltered answer before returning it on stdout. Replace only
+# that reply, not the instructions or research that may quote the same heading.
+dream_omp_review() {
+  local session tmp
+  set -- "$review_sessions"/*_"$review_sid".jsonl
+  [[ $# == 1 && -f $1 ]] || return 1
+  session=$1
+  tmp=$(mktemp "$session.XXXXXX") || return 1
+  if jq -Rr --rawfile answer "$run/answer.md" --rawfile report "$draft" '
+    if contains("## Memory files") then
+      . as $line | fromjson |
+      if .type == "message" and .message.role == "assistant" and
+         ([.message.content[] | select(.type == "text").text] | join("") | sub("\\s+$"; "")) == ($answer | sub("\\s+$"; "")) then
+        .message.content |= (map(select(.type != "text")) + [{type:"text", text:$report}]) | tojson
+      else $line end
+    else . end
+  ' "$session" >"$tmp" && ! cmp -s "$session" "$tmp" && mv -f "$tmp" "$session"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
 
 dream_memory_readme() {
   local stage=$1 out=$2 list f rel title
@@ -1479,6 +1500,7 @@ if [[ -n $inbox_snapshot ]]; then
     die "the answer has no single ## Memory files json block; read $run/check.failed; the window stays at $start"
   fi
   dream_memory_strip_block "$run/answer.md" >"$draft"
+  dream_omp_review || die "cannot remove the memory block from the omp review session; the window stays at $start"
 else
   cp "$run/answer.md" "$draft"
 fi
