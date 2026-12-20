@@ -13,6 +13,3 @@ herdr_core_release=https://releases.herdr.dev/core
 abkit=0.2.10
 abkit_sha256=7a4e9156395c7fa6b38cb98971097377b98f2a3ff8143bd0f31b3836e8f10ed6
 abkit_release=https://build.stencil.so/api/products/abkit/versions
-browse=0.1.5
-browse_sha256=d63b30d9b89d05070a3310d2d80435e06ab9cc35216b801acc68f969e14202bf
-browse_release=https://anoma.ly/release/browse

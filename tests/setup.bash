@@ -2,24 +2,17 @@
 
 setup_pins() {
   local file=$UG_REPO_ROOT/VERSIONS
-  su_browse=$(sed -n 's/^browse=//p' "$file")
-  su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
-  su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
   su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
   su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
   su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
   su_abkit=$(sed -n 's/^abkit=//p' "$file")
   su_abkit_sha=$(sed -n 's/^abkit_sha256=//p' "$file")
   su_abkit_release=$(sed -n 's/^abkit_release=//p' "$file")
-  su_retired=$(grep -E '^(opencode|claude)(_sha256|_release)?=' "$file" || true)
+  su_retired=$(grep -E '^(opencode|claude|browse)(_sha256|_release)?=' "$file" || true)
 }
 
 t_12_1() {
   setup_pins
-  [[ $su_browse =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no browse pin: [$su_browse]"
-  [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
-  [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
-    fail "VERSIONS has no browse release: [$su_browse_release]"
   [[ $su_herdr_core =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no herdr-core pin: [$su_herdr_core]"
   [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
   [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
