@@ -1,14 +1,13 @@
 diff --git a/host/lib/sources.bash b/host/lib/sources.bash
-index 4d4112b..14f238f 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -514,9 +514,6 @@ ug_sync_sources() {
-     paths+=("$path") targets+=("$target")
-     [[ $target != .config/opencode ]] || has_opencode_cfg=1
-   done <<<"$pairs"
--  if (( ! compiled )) && [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
--    ug_target_add .config/opencode "$omp_cfg_path"
--  fi
-   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
-     while IFS= read -r repo || [[ -n $repo ]]; do
-       [[ -n $repo && $repo != '#'* ]] || continue
+@@ -46,9 +46,6 @@ ug_read_sources() {
+     case /$target/ in
+       */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
+     esac
+-    case $target in
+-      .config/opencode|.claude) continue ;;
+-    esac
+     for (( n=0; n<${#targets[@]}; n++ )); do
+       prev=${targets[n]}
+       [[ $target != "$prev" ]] ||

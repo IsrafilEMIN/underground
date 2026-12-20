@@ -92,17 +92,17 @@ EOF
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/downloads.bash"
-    ug_fetch_pinned https://example.invalid/resume "$sha" "$dir/opencode.zip" test-tool
+    ug_fetch_pinned https://example.invalid/resume "$sha" "$dir/tool.zip" test-tool
   ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 0 "$rc" "ug_fetch_pinned resumes a stalled download ($(cat "$UG_TMPDIR/err"))"
-  assert_eq 'resume-this-download-in-two-parts' "$(cat "$dir/opencode.zip")" 'the resumed download is complete'
+  assert_eq 'resume-this-download-in-two-parts' "$(cat "$dir/tool.zip")" 'the resumed download is complete'
   calls=$(cat "$UG_TMPDIR/calls")
   assert_eq 2 "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')" 'a partial download retries exactly once'
   assert_contains '2 1 5' "$calls" 'the retry asks curl to continue from the partial file'
   args=$(cat "$UG_TMPDIR/args")
   assert_contains '--speed-limit 1024 --speed-time 60' "$args" 'the download fails on a stall, not on elapsed time'
   assert_eq no "$([[ $args == *--max-time* ]] && echo yes || echo no)" 'the download has no total time cap'
-  assert_eq opencode.zip "$(ls -A "$dir")" 'no temp file remains after a resumed download'
+  assert_eq tool.zip "$(ls -A "$dir")" 'no temp file remains after a resumed download'
 }
 
 t_12_20() {
@@ -112,7 +112,7 @@ t_12_20() {
   mkdir -p "$stubs" "$dir"
   printf 'stalling-payload\n' >"$payload"
   sha=$(shasum -a 256 "$payload" | cut -d' ' -f1)
-  printf 'previous\n' >"$dir/opencode.zip"
+  printf 'previous\n' >"$dir/tool.zip"
   cat >"$stubs/curl" <<EOF
 #!/bin/sh
 out=
@@ -138,14 +138,14 @@ EOF
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/downloads.bash"
-    ug_fetch_pinned https://example.invalid/stall "$sha" "$dir/opencode.zip" test-tool
+    ug_fetch_pinned https://example.invalid/stall "$sha" "$dir/tool.zip" test-tool
   ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 1 "$rc" 'ug_fetch_pinned fails when every attempt stalls'
   assert_eq 5 "$(wc -l <"$UG_TMPDIR/calls" | tr -d ' ')" 'stalls stop after the bounded number of attempts'
   assert_contains 'stalled; resuming (2/5)' "$(cat "$UG_TMPDIR/err")" 'stderr reports the first stall and retry'
   assert_contains 'download of https://example.invalid/stall failed' "$(cat "$UG_TMPDIR/err")" 'stderr reports the exhausted download'
-  assert_eq previous "$(cat "$dir/opencode.zip")" 'a failed download leaves the old destination untouched'
-  assert_eq opencode.zip "$(ls -A "$dir")" 'a failed download removes its temp file'
+  assert_eq previous "$(cat "$dir/tool.zip")" 'a failed download leaves the old destination untouched'
+  assert_eq tool.zip "$(ls -A "$dir")" 'a failed download removes its temp file'
 }
 
 t_12_21() {
@@ -190,16 +190,16 @@ EOF
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/downloads.bash"
-    ug_fetch_pinned https://example.invalid/range "$sha" "$dir/opencode.zip" test-tool
+    ug_fetch_pinned https://example.invalid/range "$sha" "$dir/tool.zip" test-tool
   ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 0 "$rc" "ug_fetch_pinned refetches from zero when the server ignores Range ($(cat "$UG_TMPDIR/err"))"
-  assert_eq 'no-range-support-payload' "$(cat "$dir/opencode.zip")" 'the refetched download is complete'
+  assert_eq 'no-range-support-payload' "$(cat "$dir/tool.zip")" 'the refetched download is complete'
   calls=$(cat "$UG_TMPDIR/calls")
   assert_eq 3 "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')" 'the pin mismatch after resume causes exactly one refetch'
   assert_contains '2 1 5' "$calls" 'the appending retry was a resumed download'
   assert_contains '3 0 0' "$calls" 'the refetch starts from zero without a Range request'
   assert_contains 'fetching it from zero' "$(cat "$UG_TMPDIR/err")" 'stderr names the refetch from zero'
-  assert_eq opencode.zip "$(ls -A "$dir")" 'no temp file remains after the refetch'
+  assert_eq tool.zip "$(ls -A "$dir")" 'no temp file remains after the refetch'
 }
 
 t_12_22() {
@@ -209,7 +209,7 @@ t_12_22() {
   mkdir -p "$stubs" "$dir"
   printf 'pinned-payload\n' >"$payload"
   sha=$(shasum -a 256 "$payload" | cut -d' ' -f1)
-  printf 'previous\n' >"$dir/opencode.zip"
+  printf 'previous\n' >"$dir/tool.zip"
   cat >"$stubs/curl" <<EOF
 #!/bin/sh
 out=
@@ -245,14 +245,14 @@ EOF
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/downloads.bash"
-    ug_fetch_pinned https://example.invalid/wrong "$sha" "$dir/opencode.zip" test-tool
+    ug_fetch_pinned https://example.invalid/wrong "$sha" "$dir/tool.zip" test-tool
   ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 1 "$rc" 'ug_fetch_pinned fails when the refetched download also mismatches'
   assert_contains 'has SHA-256' "$(cat "$UG_TMPDIR/err")" 'stderr reports the second checksum mismatch'
   assert_contains 'nothing changed' "$(cat "$UG_TMPDIR/err")" 'stderr says the destination is unchanged'
   assert_eq 3 "$(wc -l <"$UG_TMPDIR/calls" | tr -d ' ')" 'a persistent mismatch refetches exactly once'
-  assert_eq previous "$(cat "$dir/opencode.zip")" 'a persistent mismatch leaves the old destination untouched'
-  assert_eq opencode.zip "$(ls -A "$dir")" 'a persistent mismatch removes its temp file'
+  assert_eq previous "$(cat "$dir/tool.zip")" 'a persistent mismatch leaves the old destination untouched'
+  assert_eq tool.zip "$(ls -A "$dir")" 'a persistent mismatch removes its temp file'
 }
 
 t_12_23() {
@@ -296,14 +296,14 @@ EOF
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/downloads.bash"
-    ug_fetch_pinned https://example.invalid/rejected "$sha" "$dir/opencode.zip" test-tool
+    ug_fetch_pinned https://example.invalid/rejected "$sha" "$dir/tool.zip" test-tool
   ) >"$UG_TMPDIR/out" 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 0 "$rc" "ug_fetch_pinned refetches from zero when curl rejects the resume ($(cat "$UG_TMPDIR/err"))"
-  assert_eq 'resume-rejected-payload' "$(cat "$dir/opencode.zip")" 'the refetched download is complete'
+  assert_eq 'resume-rejected-payload' "$(cat "$dir/tool.zip")" 'the refetched download is complete'
   calls=$(cat "$UG_TMPDIR/calls")
   assert_eq 3 "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')" 'a rejected resume causes exactly one refetch'
   assert_contains '2 1 5' "$calls" 'the rejected request was a resumed download'
   assert_contains '3 0 0' "$calls" 'the refetch starts from zero without a Range request'
   assert_contains 'cannot resume; fetching it from zero' "$(cat "$UG_TMPDIR/err")" 'stderr names the rejected resume'
-  assert_eq opencode.zip "$(ls -A "$dir")" 'no temp file remains after the rejected resume'
+  assert_eq tool.zip "$(ls -A "$dir")" 'no temp file remains after the rejected resume'
 }

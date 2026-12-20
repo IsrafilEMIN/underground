@@ -34,8 +34,6 @@ agents_dir="$HOME/Library/LaunchAgents"
 trap 'ug_stopped $? $LINENO "$BASH_COMMAND" ug-setup host/bin/ug-setup' ERR
 
 later=()
-later_once_text=()
-later_once_keys=()
 
 if [[ ${UG_SETUP_PULLED:-} != 1 ]]; then
   ug_step checkout
@@ -170,7 +168,7 @@ setup_sources() {
       read -r -p "  ? config repo to sync into the agent (empty for none): " path || path=''
       path=$(ug_expand_home "$path" "$HOME")
       if [[ -n $path ]]; then
-        read -r -p "  ? target in the agent home (.omp/agent, .config/opencode or .claude): " target || target=''
+        read -r -p "  ? target in the agent home (.omp/agent or .agents/<name>): " target || target=''
         [[ -n $target ]] || target=.omp/agent
         printf '%s %s\n' "$path" "$target" >"$data/sources"
         ug_say changed sources "wrote $data/sources ($path $target)"
@@ -192,7 +190,7 @@ setup_sources() {
     check_source "$path"
   done <<<"$paths"
   [[ -s $data/sources ]] ||
-    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .config/opencode and .claude follow from it when the repo has the files they need; until then, nothing updates the agent's config")
+    later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .agents/<name> holds shared files; until then, nothing updates the agent's config")
 }
 
 put() {
@@ -228,7 +226,7 @@ install_service_code() {
   local dir="$data/services" new="$data/services.new" old="$data/services.old" f
   rm -rf "$new" "$old"
   install -d -m 700 "$new" "$new/host/bin" "$new/host/lib"
-  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
+  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
     put "$src/$f" "$new/$f" 444
   done
   chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-sync"
@@ -282,21 +280,6 @@ sync_sources() {
   fi
 }
 
-setup_herdr_core() {
-  local root agent_user host ts_ip
-  root=$(ug_fact root)
-  agent_user=$(ug_fact agent_user)
-  ts_ip=$(ug_tailscale_ip) || ts_ip=
-  host=${ts_ip:-127.0.0.1}
-  if [[ -n $ts_ip ]]; then
-    ug_say ok "herdr-core clients" "clients reach $agent_user@$host over ssh"
-    to_do_once "$data/shown" "herdr-machine $host" "herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'"
-  else
-    ug_say warn "herdr-core clients" "this mac has no Tailscale address, so herdr-core clients cannot reach it from the tailnet; turn on Tailscale, then run host/bin/ug-setup again"
-    later+=("herdr-core: turn on Tailscale on this mac, then run host/bin/ug-setup again so the client host is right")
-  fi
-}
-
 check_app_repos() {
   local slug memory login out repos=0
   [[ -f $data/app-repos ]] || return 0
@@ -342,23 +325,14 @@ check_agent() {
   done <<<"$out"
 }
 
-to_do_once() {
-  local file=$1 key=$2 text=$3 item
-  item=$(ug_once "$file" "$key" "$text")
-  [[ -z $item ]] || { later+=("$item"); later_once_text+=("$item"); later_once_keys+=("$key"); }
-}
-
 finish() {
-  local item n=0 i
+  local item n=0
   printf '\n%s%s✓ setup done%s\n' "$(ug_paint 1 bold)" "$(ug_paint 1 green)" "$(ug_paint 1 off)"
   [[ ${#later[@]} -gt 0 ]] || return 0
   printf '\n%s%sto do%s\n' "$(ug_paint 1 bold)" "$(ug_paint 1 yellow)" "$(ug_paint 1 off)"
   for item in "${later[@]}"; do
     n=$((n + 1))
     printf '  %d. %s\n' "$n" "$(ug_short "$item")" || continue
-    for i in "${!later_once_text[@]}"; do
-      [[ ${later_once_text[i]} != "$item" ]] || ug_record_shown "$data/shown" "${later_once_keys[i]}" || true
-    done
   done
 }
 
@@ -390,7 +364,4 @@ retire_agents
 start_services
 check_agent
 
-ug_step "herdr-core clients"
-setup_herdr_core
-to_do_once "$data/shown" opencode-pair-devices "OpenCode: in a herdr-core terminal as $(ug_fact agent_user) (not your owner login), run 'opencode service status', then 'opencode pair --url <reachable server URL>' separately for Rune desktop and iOS, one pair per device (never a loopback URL on the phone); --url does not expose the server; existing browser cookie sessions must re-pair."
 finish

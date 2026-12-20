@@ -1,5 +1,0 @@
-fault claude
-if [[ ${1:-} == --version || ${1:-} == -v ]]; then
-  printf '%s (Claude Code)\n' "$(sed -n 's/^claude=//p' "$base/src/VERSIONS")"
-fi
-exit 0

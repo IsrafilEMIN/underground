@@ -1,7 +1,7 @@
 diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
 --- a/host/lib/config-format.rb
 +++ b/host/lib/config-format.rb
-@@ -131,8 +131,8 @@
+@@ -172,8 +172,8 @@
        if template['maxTokens'].nil?
          max_output = positive_integer(entry['maxOutput'])
          template['maxTokens'] = max_output if max_output

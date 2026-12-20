@@ -99,17 +99,17 @@ t_2_4() {
   local listing
   up_setup
   up_put .gitignore 'scratch/'
-  up_put .claude-plugin/plugin.json '{"name":"alpha"}'
+  up_put .plugin-data/plugin.json '{"name":"alpha"}'
   up_put README.md 'agent readme'
   up_commit first
   listing=$(tar -tf "$UG_TMPDIR/first.tar") || fail 'cannot list the archive'
   assert_contains $'\n.gitignore\n' $'\n'"$listing"$'\n' 'the archive lists .gitignore'
   unpack apps/alpha "$UG_TMPDIR/first.tar"
   assert_eq 0 "$up_rc" "unpack exits 0 ($up_err)"
-  assert_eq "$(up_lines ./.claude-plugin ./.claude-plugin/plugin.json ./README.md)" \
-    "$(up_names "$UP_HOME/apps/alpha")" '.claude-plugin is copied and .gitignore is not'
-  assert_eq '{"name":"alpha"}' "$(cat "$UP_HOME/apps/alpha/.claude-plugin/plugin.json")" \
-    '.claude-plugin/plugin.json has the committed content'
+  assert_eq "$(up_lines ./.plugin-data ./.plugin-data/plugin.json ./README.md)" \
+    "$(up_names "$UP_HOME/apps/alpha")" '.plugin-data is copied and .gitignore is not'
+  assert_eq '{"name":"alpha"}' "$(cat "$UP_HOME/apps/alpha/.plugin-data/plugin.json")" \
+    '.plugin-data/plugin.json has the committed content'
 }
 
 t_2_5() {

@@ -2,10 +2,9 @@ diff --git a/host/agent/agent-check b/host/agent/agent-check
 index 16e0b54..5c8af48 100755
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -547,6 +547,5 @@ check_opencode_skills
+@@ -281,5 +281,4 @@
  check_omp_skills
  check_omp_settings
- check_dream_automation
 -check_memory
  check_config_state
  exit 0

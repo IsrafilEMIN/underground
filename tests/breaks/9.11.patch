@@ -1,13 +1,9 @@
-diff --git a/host/agent/agent-dream b/host/agent/agent-dream
-index fff3b4b..b2cbec5 100755
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -617,7 +617,7 @@ dream_stage_inputs() {
-   fi
-   for rel in \
-     .agents/AGENTS.md .agents/RULES.md .agents/WATCHDOG.md .omp/agent/config.yml \
--    .omp/agent/skills/*/SKILL.md .claude/skills/*/SKILL.md \
-+    .omp/agent/skills/*/SKILL.md \
-     .config/opencode/opencode.jsonc; do
-     for f in "$HOME"/$rel; do
-       [[ -e $f || -L $f ]] || continue
+@@ -344,5 +344,5 @@
+ | select(.items | length > 0)
+ | (.items | join("\n\n")) as $body
+-| "## Session \(.id // $fallback_id)\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
++| "## Session broken\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
+   + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
+   + "\n\n"'

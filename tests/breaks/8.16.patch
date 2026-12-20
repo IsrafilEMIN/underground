@@ -2,12 +2,12 @@ diff --git a/host/agent/agent-check b/host/agent/agent-check
 index 1c7dc0b..75f9e45 100755
 --- a/host/agent/agent-check
 +++ b/host/agent/agent-check
-@@ -27,7 +27,7 @@ while (($#)); do
+@@ -26,7 +26,7 @@ while (($#)); do
        (($# >= 2)) || usage
        case $2 in
-         omp | claude | opencode | all) harness=$2 ;;
+         omp | all) ;;
 -        *) usage ;;
-+        *) harness=all ;;
++        *) ;;
        esac
        shift 2
        ;;

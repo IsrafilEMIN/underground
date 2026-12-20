@@ -1,7 +1,6 @@
 module EngineBinding
   class Error < StandardError; end
 
-  OPENCODE_PACKAGE = '@opencode/ai/providers/openai-compatible'.freeze
   DEFAULT_ROOT = '/Library/Underground'.freeze
   ENDPOINT_KEYS = %w[
     base baseurl baseuri url uri endpoint apibase apiurl apiendpoint
@@ -20,11 +19,9 @@ module EngineBinding
   end
 
   def self.validate!(doc, harness)
-    name = case harness.to_s
-           when 'omp' then :omp
-           when 'opencode' then :opencode
-           else raise Error, "unknown engine binding harness #{harness.inspect}"
-           end
+    unless harness.to_s == 'omp'
+      raise Error, "unknown engine binding harness #{harness.inspect}"
+    end
     raise Error, 'config document must be a mapping' unless doc.is_a?(Hash)
     root = fact('root')
     root = DEFAULT_ROOT if root.nil? || root.empty?
@@ -37,10 +34,10 @@ module EngineBinding
     trusted = url
     providers.each do |id, provider|
       raise Error, "provider #{id} must be a mapping" unless provider.is_a?(Hash)
-      endpoint = provider_endpoint(provider, name)
+      endpoint = provider_endpoint(provider)
       bound = !reserved_path(provider, root).nil? || (endpoint.is_a?(String) && same_endpoint?(endpoint, trusted))
       next unless bound
-      validate_provider!(id.to_s, provider, name, trusted)
+      validate_provider!(id.to_s, provider, trusted)
     end
     doc
   end
@@ -65,13 +62,8 @@ module EngineBinding
     nil
   end
 
-  def self.provider_endpoint(provider, harness)
-    value = if harness == :omp
-              fetch_key(provider, 'baseUrl')
-            else
-              settings = fetch_key(provider, 'settings')
-              settings.is_a?(Hash) ? fetch_key(settings, 'baseURL') : nil
-            end
+  def self.provider_endpoint(provider)
+    value = fetch_key(provider, 'baseUrl')
     value.is_a?(String) ? value : nil
   end
 
@@ -128,37 +120,15 @@ module EngineBinding
     end
   end
 
-  def self.validate_provider!(id, provider, harness, trusted)
-    if harness == :omp
-      endpoint = fetch_key(provider, 'baseUrl')
-      unless same_endpoint?(endpoint, trusted)
-        raise Error, "engine provider #{id} must use trusted endpoint #{trusted}"
-      end
-      allowed_endpoint = ['baseUrl']
-      package_path = nil
-    else
-      package = fetch_key(provider, 'package')
-      unless package.is_a?(String) && package == OPENCODE_PACKAGE
-        raise Error, "engine provider #{id} must use the openai-compatible package"
-      end
-      settings = fetch_key(provider, 'settings')
-      endpoint = settings.is_a?(Hash) ? fetch_key(settings, 'baseURL') : nil
-      unless same_endpoint?(endpoint, trusted)
-        raise Error, "engine provider #{id} must use trusted endpoint #{trusted}"
-      end
-      allowed_endpoint = ['settings', 'baseURL']
-      package_path = ['package']
+  def self.validate_provider!(id, provider, trusted)
+    endpoint = fetch_key(provider, 'baseUrl')
+    unless same_endpoint?(endpoint, trusted)
+      raise Error, "engine provider #{id} must use trusted endpoint #{trusted}"
     end
-    check_tree!(id, provider, harness, [], allowed_endpoint, package_path)
+    check_tree!(id, provider, [], ['baseUrl'])
   end
 
-  def self.check_tree!(id, value, harness, path, allowed_endpoint, package_path)
-    if harness == :opencode && path == ['models'] && value.is_a?(Hash)
-      value.each do |model_id, item|
-        check_tree!(id, item, harness, path + [model_id.to_s], allowed_endpoint, package_path)
-      end
-      return
-    end
+  def self.check_tree!(id, value, path, allowed_endpoint)
     case value
     when Hash
       value.each do |key, item|
@@ -172,25 +142,19 @@ module EngineBinding
           raise Error, "engine provider #{id} must not set headers via #{child.join('.')}"
         end
         if PACKAGE_KEYS.include?(norm)
-          if package_path && child == package_path && name == 'package'
-            unless item.is_a?(String) && item == OPENCODE_PACKAGE
-              raise Error, "engine provider #{id} must use the openai-compatible package"
-            end
-          else
-            raise Error, "engine provider #{id} must not redirect package via #{child.join('.')}"
-          end
+          raise Error, "engine provider #{id} must not redirect package via #{child.join('.')}"
         end
         if norm == 'provider'
           raise Error, "engine provider #{id} must not override provider via #{child.join('.')}"
         end
-        if norm == 'api' && !(harness == :omp && child.length == 1)
+        if norm == 'api' && child.length != 1
           raise Error, "engine provider #{id} must not override api via #{child.join('.')}"
         end
-        check_tree!(id, item, harness, child, allowed_endpoint, package_path)
+        check_tree!(id, item, child, allowed_endpoint)
       end
     when Array
       value.each_with_index do |item, index|
-        check_tree!(id, item, harness, path + [index.to_s], allowed_endpoint, package_path)
+        check_tree!(id, item, path + [index.to_s], allowed_endpoint)
       end
     end
   end

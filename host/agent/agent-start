@@ -13,92 +13,25 @@ die() {
 
 invoked=${0##*/}
 case $invoked in
-  claude) harness=claude ;;
-  omp | agent-start) harness=omp ;;
-  *) die "unknown session command $invoked; expected omp or claude (OpenCode runs as a service, not through agent-start)" ;;
+  omp | agent-start) ;;
+  *) die "unknown session command $invoked; expected omp" ;;
 esac
 
 omp_agent=$HOME/.omp/agent
 export UG_NOTICES=
 add_notice() { UG_NOTICES=${UG_NOTICES:+$UG_NOTICES$'\n'}$1; }
 
-harness_bin=$(readlink "$code/bin/$harness") || die "no $code/bin/$harness; the owner runs host/bin/ug-setup"
+omp_bin=$(readlink "$code/bin/omp") || die "no $code/bin/omp; the owner runs host/bin/ug-setup"
 
-claude_plugin_listed() {
-  /usr/bin/ruby -rjson -e '
-    name = ARGV[0]
-    found = false
-    walk = lambda do |value|
-      case value
-      when Array then value.each { |item| walk.call(item) }
-      when Hash
-        names = value.values_at("name", "id", "plugin").grep(String)
-        found = true if value["enabled"] != false && names.any? { |n| n == name || n.start_with?("#{name}@") }
-        value.each_value { |item| walk.call(item) }
-      end
-    end
-    walk.call(JSON.parse(STDIN.read))
-    exit(found ? 0 : 1)
-  ' "$1"
-}
-
-claude_marketplaces() {
-  local settings=$HOME/.claude/settings.json
-  [[ -f $settings ]] || return 1
-  /usr/bin/ruby -rjson -e '
-    begin
-      settings = JSON.parse(File.read(ARGV[0]))
-    rescue JSON::ParserError
-      exit 1
-    end
-    markets = settings["extraKnownMarketplaces"]
-    exit 1 unless markets.is_a?(Hash)
-    markets.each do |name, entry|
-      next unless name.is_a?(String) && name =~ /\A[A-Za-z0-9._-]+\z/
-      source = entry.is_a?(Hash) ? entry["source"] : nil
-      next unless source.is_a?(Hash) && source["source"] == "directory"
-      path = source["path"]
-      next unless path.is_a?(String) && path.start_with?("/")
-      next unless File.directory?(path) && File.file?(File.join(path, ".claude-plugin", "marketplace.json"))
-      puts [name, path].join("\t")
-    end
-  ' "$settings"
-}
-
-ensure_claude_plugin() {
-  local pairs name path json
-  pairs=$(claude_marketplaces) || return 0
-  [[ -n $pairs && -x $code/bin/claude ]] || return 0
-  json=$("$harness_bin" plugin list --json 2>/dev/null) || return 0
-  while IFS=$'\t' read -r name path; do
-    [[ -n $name ]] || continue
-    claude_plugin_listed "$name" <<<"$json" && continue
-    "$harness_bin" plugin install "$name" --marketplace "$path" --json -y -s user >/dev/null 2>&1 ||
-      add_notice "the $name claude plugin did not install; run claude plugin install $name --marketplace ${path/#$HOME/~} in a Herdr pane"
-  done <<<"$pairs"
-}
-
-if [[ $harness == claude ]]; then
-  ensure_claude_plugin
-  case ${1:-} in
-    auth | mcp | doctor | plugin | config | --help | -h | --version | -v)
-      exec "$harness_bin" "$@"
-      ;;
-  esac
-fi
-
-# The herdr-core service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
+# macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
-  if [[ $harness == claude ]]; then
-    exec "$harness_bin" "$@"
-  fi
-  [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so $harness cannot show its warnings; the owner runs host/bin/ug-agent-setup"
+  [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so omp cannot show its warnings; the owner runs host/bin/ug-agent-setup"
   guard=$code/guard/omp-guard.mjs
-  [[ -f $guard ]] || die "no $guard, so $harness cannot block destructive commands; the owner runs host/bin/ug-agent-setup"
+  [[ -f $guard ]] || die "no $guard, so omp cannot block destructive commands; the owner runs host/bin/ug-agent-setup"
   automation=$code/automation-extension.ts
-  [[ -f $automation ]] || die "no $automation, so $harness cannot manage automations; the owner runs host/bin/ug-agent-setup"
-  { "$harness_bin" --extension "$code/ug-notices.ts" --extension "$guard" --extension "$automation" "$@" 2>&1 1>&3 3>&- | { trap '' INT; /usr/bin/grep --line-buffered -v -F -e 'dataFromCheckingString received error' -e 'Spell server connection invalidated' >&2 || true; }; } 3>&1
+  [[ -f $automation ]] || die "no $automation, so omp cannot manage automations; the owner runs host/bin/ug-agent-setup"
+  { "$omp_bin" --extension "$code/ug-notices.ts" --extension "$guard" --extension "$automation" "$@" 2>&1 1>&3 3>&- | { trap '' INT; /usr/bin/grep --line-buffered -v -F -e 'dataFromCheckingString received error' -e 'Spell server connection invalidated' >&2 || true; }; } 3>&1
   exit 0
 }
 
@@ -659,7 +592,7 @@ dream_report() {
     if [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
       add_notice "dream: $summary review it with omp -r $sid"
     else
-      add_notice "dream: $summary read the report or open the dated OpenCode dream session."
+      add_notice "dream: $summary read the report."
     fi
   fi
 }
@@ -667,17 +600,13 @@ dream_report() {
 agent_check_report() {
   local out line
   [[ -f $code/bin/agent-check ]] || return 0
-  out=$("$code/bin/agent-check" "$code/requirements" --harness "$harness" 2>/dev/null) || true
+  out=$("$code/bin/agent-check" "$code/requirements" --harness omp 2>/dev/null) || true
   while IFS= read -r line; do
     [[ -z $line ]] || add_notice "$line"
   done <<<"$out"
 }
 
-if [[ $harness == claude ]]; then
-  dirs=("$HOME/.claude")
-else
-  dirs=("$HOME/.omp" "$omp_agent")
-fi
+dirs=("$HOME/.omp" "$omp_agent")
 for dir in "${dirs[@]}"; do
   if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -f "$dir"; fi
   mkdir -p "$dir"

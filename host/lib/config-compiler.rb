@@ -3,7 +3,6 @@ require 'digest'
 require 'json'
 require 'yaml'
 require_relative 'model-defaults'
-require_relative 'opencode-adapter'
 require_relative 'client-adapters'
 require_relative 'engine-binding'
 
@@ -38,10 +37,8 @@ class ConfigCompiler
   end
 
   INSTRUCTIONS = %w[AGENTS.md RULES.md WATCHDOG.md].freeze
-  CLAUDE_DIRS = %w[skills agents commands].freeze
-  OPENCODE_DIRS = %w[skills agents commands plugins].freeze
   MANAGED = %w[.omp/agent .config/opencode .claude .agents].freeze
-  MODEL_LIMIT_TARGETS = %w[.omp/agent/models.yml .config/opencode/opencode.jsonc].freeze
+  MODEL_LIMIT_TARGETS = %w[.omp/agent/models.yml].freeze
   ENGINE_MODEL_TOKEN = '@ENGINE_MODEL@'.freeze
 
   attr_accessor :placed
@@ -63,30 +60,21 @@ class ConfigCompiler
     models = load_yaml(@root, 'models.yml', true)
     return compile_native(ug_root, engine, models) if native_models?(models)
     @native = false
-    profiles = load_yaml(@root, 'profiles.yml', false) || {}
     shared = load_yaml(@root, 'shared.yml', false) || {}
-    overlays = {
-      omp: load_mapping(@root, 'harnesses/omp/config.yml', :yaml),
-      opencode: load_mapping(@root, 'harnesses/opencode/opencode.jsonc', :json),
-      claude: load_mapping(@root, 'harnesses/claude/settings.json', :json)
-    }
+    omp_overlay = load_mapping(@root, 'harnesses/omp/config.yml', :yaml)
 
     models = resolve_paths(models, ug_root, 'models.yml')
-    profiles = resolve_paths(profiles, ug_root, 'profiles.yml')
     shared = resolve_paths(shared, ug_root, 'shared.yml')
-    overlays.each { |name, doc| overlays[name] = resolve_paths(doc, ug_root, "harnesses/#{name}") }
+    omp_overlay = resolve_paths(omp_overlay, ug_root, 'harnesses/omp')
     engine = resolve_paths(engine, ug_root, 'engine discovery')
 
     defaults = ModelDefaults.new(models, engine)
-    omp_docs = ClientAdapters.omp(overlays[:omp], shared, defaults)
-    claude_doc = ClientAdapters.claude(overlays[:claude], shared, defaults)
-    opencode_doc = OpenCodeAdapter.render(overlays[:opencode], profiles, shared, defaults)
-    raise Error, 'adapters must return mappings' unless [omp_docs, claude_doc, opencode_doc].all? { |v| v.is_a?(Hash) }
+    omp_docs = ClientAdapters.omp(omp_overlay, shared, defaults)
+    raise Error, 'adapters must return mappings' unless omp_docs.is_a?(Hash)
     EngineBinding.validate!(omp_docs['config.yml'], :omp)
     EngineBinding.validate!(omp_docs['models.yml'], :omp)
-    EngineBinding.validate!(opencode_doc, :opencode)
 
-    files = build_files(@root, omp_docs, opencode_doc, claude_doc, shared, OpenCodeAdapter.dream_model_reference(defaults))
+    files = build_files(@root, omp_docs)
     finish_compile(files, Array(defaults.notices), false)
   end
 
@@ -156,38 +144,14 @@ class ConfigCompiler
     validate_native_models!(models)
     omp_config = load_mapping(@root, 'harnesses/omp/config.yml', :yaml, true)
     omp_models = load_mapping(@root, 'harnesses/omp/models.yml', :yaml, true)
-    opencode_doc = load_mapping(@root, 'harnesses/opencode/opencode.jsonc', :json, true)
-    dream_selector = load_native_dream_selector(@root)
     engine_model = native_engine_model(engine, models)
     omp_config = resolve_native_value(omp_config, ug_root, 'harnesses/omp/config.yml', engine_model)
     omp_models = resolve_native_value(omp_models, ug_root, 'harnesses/omp/models.yml', engine_model)
-    opencode_doc = resolve_native_value(opencode_doc, ug_root, 'harnesses/opencode/opencode.jsonc', engine_model)
-    unless dream_selector.nil?
-      dream_selector = resolve_native_value(dream_selector, ug_root, 'harnesses/opencode/dream-model', engine_model)
-      validate_dream_selector!(dream_selector, 'harnesses/opencode/dream-model')
-    end
     EngineBinding.validate!(omp_config, :omp)
     EngineBinding.validate!(omp_models, :omp)
-    EngineBinding.validate!(opencode_doc, :opencode)
     omp_docs = { 'config.yml' => omp_config, 'models.yml' => omp_models }
-    files = build_files(@root, omp_docs, opencode_doc, nil, nil, dream_selector)
+    files = build_files(@root, omp_docs)
     finish_compile(files, [], true)
-  end
-
-  def load_native_dream_selector(root)
-    bytes = read_file(root, 'harnesses/opencode/dream-model', false)
-    return nil if bytes.nil?
-    text = bytes.dup.force_encoding(Encoding::UTF_8)
-    raise Error, 'cannot read harnesses/opencode/dream-model: invalid encoding' unless text.valid_encoding?
-    text = text.sub(/\n\z/, '')
-    raise Error, 'harnesses/opencode/dream-model must be a plain selector' if text.empty?
-    text
-  end
-
-  def validate_dream_selector!(value, label)
-    unless value.is_a?(String) && value.match?(/\A[\x21-\x3f\x41-\x7e]+\z/)
-      raise Error, "#{label} must be a plain selector"
-    end
   end
 
   def native_engine_model(engine, models)
@@ -500,16 +464,7 @@ class ConfigCompiler
     end
   end
 
-  def add_tree(root, files, source, dest, skip_hidden: false)
-    walk(root, source, skip_hidden: skip_hidden).each do |suffix|
-      full = "#{source}/#{suffix}"
-      bytes = read_file(root, full, true)
-      validate_asset(full, bytes)
-      put(files, "#{dest}/#{suffix}", bytes)
-    end
-  end
-
-  def build_files(root, omp_docs, opencode_doc, claude_doc, shared, dream_reference)
+  def build_files(root, omp_docs)
     files = {}
     walk(root, 'home').each do |rel|
       raise Error, "refused home file #{rel}: inside a managed target" if MANAGED.any? { |prefix| rel == prefix || rel.start_with?("#{prefix}/") }
@@ -526,12 +481,6 @@ class ConfigCompiler
     walk(root, 'skills').each do |rel|
       bytes = read_file(root, "skills/#{rel}", true)
       put(files, ".omp/agent/skills/#{rel}", bytes)
-      put(files, ".claude/skills/#{rel}", bytes) unless @native
-    end
-    unless @native
-      %w[agents commands].each do |dir|
-        walk(root, dir).each { |rel| put(files, ".claude/#{dir}/#{rel}", read_file(root, "#{dir}/#{rel}", true)) }
-      end
     end
     walk(root, 'extensions', skip_hidden: true).each do |rel|
       full = "extensions/#{rel}"
@@ -549,23 +498,6 @@ class ConfigCompiler
       validate_asset(full, bytes)
       put(files, ".omp/agent/#{rel}", bytes)
     end
-    cli = read_file(root, 'harnesses/opencode/cli.json', false)
-    if cli
-      text = cli.dup.force_encoding(Encoding::UTF_8)
-      parse_json(text, 'harnesses/opencode/cli.json') if text.valid_encoding?
-      put(files, '.config/opencode/cli.json', cli)
-    end
-    OPENCODE_DIRS.each { |dir| add_tree(root, files, "harnesses/opencode/#{dir}", ".config/opencode/#{dir}", skip_hidden: true) }
-    unless @native
-      claude_md = read_file(root, 'harnesses/claude/CLAUDE.md', false) || read_file(root, 'CLAUDE.md', false)
-      if claude_md.nil? && !instructions.empty?
-        lines = INSTRUCTIONS.select { |name| instructions.key?(name) }.map { |name| "@~/.agents/#{name}" }
-        claude_md = "#{lines.join("\n")}\n"
-      end
-      put(files, '.claude/CLAUDE.md', claude_md) if claude_md
-      CLAUDE_DIRS.each { |dir| add_tree(root, files, "harnesses/claude/#{dir}", ".claude/#{dir}", skip_hidden: true) }
-    end
-
     omp_docs.each do |name, doc|
       raise Error, 'ClientAdapters.omp must return filename keys' unless name.is_a?(String) && !name.empty?
       rel = name.start_with?('.omp/agent/') ? name : ".omp/agent/#{name}"
@@ -578,9 +510,6 @@ class ConfigCompiler
               end
       put(files, rel, bytes)
     end
-    put(files, '.config/opencode/opencode.jsonc', json_out(opencode_doc))
-    put(files, '.config/opencode/dream-model', "#{dream_reference}\n") unless dream_reference.nil?
-    put(files, '.claude/settings.json', json_out(claude_doc)) unless @native
     files
   end
 
@@ -625,8 +554,8 @@ class ConfigCompiler
 
   def model_limit_diff_notices(rel, desired, actual, entries)
     return [] unless desired.is_a?(Hash) && actual.is_a?(Hash)
-    desired_limits = rel == '.omp/agent/models.yml' ? omp_model_limits(desired) : opencode_model_limits(desired)
-    actual_limits = rel == '.omp/agent/models.yml' ? omp_model_limits(actual) : opencode_model_limits(actual)
+    desired_limits = omp_model_limits(desired)
+    actual_limits = omp_model_limits(actual)
     entries.each_with_object([]) do |(model, field, value, source), lines|
       next unless desired_limits.key?(model)
       old_value = actual_limits.fetch(model, {})[field]
@@ -650,21 +579,6 @@ class ConfigCompiler
       out["strata/#{id}"] = {
         'contextWindow' => positive_limit(entry['contextWindow']),
         'maxTokens' => positive_limit(entry['maxTokens'])
-      }
-    end
-  end
-
-  def opencode_model_limits(doc)
-    return {} unless doc.is_a?(Hash) && doc['providers'].is_a?(Hash)
-    strata = doc['providers']['strata']
-    models = strata.is_a?(Hash) ? strata['models'] : nil
-    return {} unless models.is_a?(Hash)
-    models.each_with_object({}) do |(id, entry), out|
-      next unless id.is_a?(String) && !id.empty? && entry.is_a?(Hash)
-      limit = entry['limit'].is_a?(Hash) ? entry['limit'] : {}
-      out["strata/#{id}"] = {
-        'contextWindow' => positive_limit(limit['context']),
-        'maxTokens' => positive_limit(limit['output'])
       }
     end
   end
@@ -710,36 +624,10 @@ class ConfigCompiler
     when '.omp/agent/AGENTS.md', '.omp/agent/RULES.md', '.omp/agent/WATCHDOG.md'
       name = File.basename(rel)
       root_file?(name) ? name : "harnesses/omp/#{name}"
-    when '.config/opencode/opencode.jsonc'
-      return 'harnesses/opencode/opencode.jsonc' if @native
-      return 'shared.yml' if path =~ /\A(instructions|skills|mcp)(\.|\z)/
-      return 'profiles.yml' if path =~ /\A(agents|default_agent)(\.|\z)/ && path !~ /\Aagents\.[^.]+\.model(\.|\z)/
-      return 'models.yml' if path =~ /\A(model|providers)(\.|\z)/ || path =~ /\Aagents\.[^.]+\.model(\.|\z)/
-      'harnesses/opencode/opencode.jsonc'
-    when '.config/opencode/dream-model' then @native ? 'harnesses/opencode/dream-model' : 'models.yml'
-    when '.claude/settings.json'
-      return 'models.yml' if path =~ /\A(model|effortLevel)(\.|\z)/
-      'harnesses/claude/settings.json'
-    when '.claude/CLAUDE.md'
-      if root_file?('harnesses/claude/CLAUDE.md')
-        'harnesses/claude/CLAUDE.md'
-      elsif root_file?('CLAUDE.md')
-        'CLAUDE.md'
-      else
-        'AGENTS.md'
-      end
     when %r{\A\.agents/(.+)\z} then Regexp.last_match(1)
     when %r{\A\.omp/agent/skills/(.+)\z} then "skills/#{Regexp.last_match(1)}"
     when %r{\A\.omp/agent/extensions/(.+)\z} then "extensions/#{Regexp.last_match(1)}"
     when %r{\A\.omp/agent/(.+)\z} then "harnesses/omp/#{Regexp.last_match(1)}"
-    when %r{\A\.config/opencode/(.+)\z} then "harnesses/opencode/#{Regexp.last_match(1)}"
-    when %r{\A\.claude/skills/(.+)\z}
-      suffix = Regexp.last_match(1)
-      root_file?("harnesses/claude/skills/#{suffix}") ? "harnesses/claude/skills/#{suffix}" : "skills/#{suffix}"
-    when %r{\A\.claude/(agents|commands)/(.+)\z}
-      dir = Regexp.last_match(1)
-      suffix = Regexp.last_match(2)
-      root_file?("harnesses/claude/#{dir}/#{suffix}") ? "harnesses/claude/#{dir}/#{suffix}" : "#{dir}/#{suffix}"
     else
       root_file?("home/#{rel}") ? "home/#{rel}" : rel
     end

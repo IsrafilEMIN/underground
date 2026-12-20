@@ -53,12 +53,6 @@ t_18_1() {
   am_run --setup
   assert_eq 0 "$AM_RC" "the memory setup exits 0 ($AM_ERR)"
 
-  AM_ENVV=(OPENCODE_SESSION_ID=ses_oc)
-  am_run 'opencode note'
-  AM_ENVV=(CLAUDE_CODE_SESSION_ID=ses_cc)
-  am_run 'claude note'
-  AM_ENVV=(CLAUDE_SESSION_ID=ses_cf)
-  am_run 'claude fallback note'
   AM_ENVV=(PI_SESSION_ID=ses_omp PI_SESSION_FILE=/Users/ugagent/.omp/agent/sessions/x.jsonl)
   am_run 'omp file note'
   AM_ENVV=(PI_SESSION_ID=ses_omp2 OMP_APP_NAME=omp)
@@ -74,19 +68,16 @@ a whole command  '
   am_run 'tokenization is fast'
 
   count=$(wc -l <"$AM_MEM/inbox.md" | tr -d ' ')
-  assert_eq 11 "$count" 'each accepted note appends exactly one line'
-  assert_contains '[opencode ses_oc] opencode note' "$(sed -n 1p "$AM_MEM/inbox.md")" 'OpenCode is detected'
-  assert_contains '[claude ses_cc] claude note' "$(sed -n 2p "$AM_MEM/inbox.md")" 'Claude Code is detected'
-  assert_contains '[claude ses_cf] claude fallback note' "$(sed -n 3p "$AM_MEM/inbox.md")" 'the Claude fallback is detected'
-  assert_contains '[omp ses_omp] omp file note' "$(sed -n 4p "$AM_MEM/inbox.md")" 'omp is detected from PI_SESSION_FILE'
-  assert_contains '[omp ses_omp2] omp app note' "$(sed -n 5p "$AM_MEM/inbox.md")" 'omp is detected from OMP_APP_NAME'
-  assert_contains '[unknown -] plain note' "$(sed -n 6p "$AM_MEM/inbox.md")" 'a note without a session is unknown -'
-  assert_contains '] the guard blocks a whole command' "$(sed -n 7p "$AM_MEM/inbox.md")" 'runs of whitespace are normalized'
-  line=$(sed -n 8p "$AM_MEM/inbox.md")
+  assert_eq 8 "$count" 'each accepted note appends exactly one line'
+  assert_contains '[omp ses_omp] omp file note' "$(sed -n 1p "$AM_MEM/inbox.md")" 'omp is detected from PI_SESSION_FILE'
+  assert_contains '[omp ses_omp2] omp app note' "$(sed -n 2p "$AM_MEM/inbox.md")" 'omp is detected from OMP_APP_NAME'
+  assert_contains '[unknown -] plain note' "$(sed -n 3p "$AM_MEM/inbox.md")" 'a note without a session is unknown -'
+  assert_contains '] the guard blocks a whole command' "$(sed -n 4p "$AM_MEM/inbox.md")" 'runs of whitespace are normalized'
+  line=$(sed -n 5p "$AM_MEM/inbox.md")
   [[ $line == *'] notewithcontrol' ]] || fail "control characters are stripped: [$line]"
-  assert_contains 'task-management' "$(sed -n 9p "$AM_MEM/inbox.md")" 'a word that contains sk- is not a secret'
-  assert_contains 'risk-assessment' "$(sed -n 10p "$AM_MEM/inbox.md")" 'a hyphenated word with sk- is accepted'
-  assert_contains 'tokenization' "$(sed -n 11p "$AM_MEM/inbox.md")" 'tokenization is not a token assignment'
+  assert_contains 'task-management' "$(sed -n 6p "$AM_MEM/inbox.md")" 'a word that contains sk- is not a secret'
+  assert_contains 'risk-assessment' "$(sed -n 7p "$AM_MEM/inbox.md")" 'a hyphenated word with sk- is accepted'
+  assert_contains 'tokenization' "$(sed -n 8p "$AM_MEM/inbox.md")" 'tokenization is not a token assignment'
 
   am_run ''
   assert_eq 1 "$AM_RC" 'empty text is refused'
@@ -109,7 +100,7 @@ a whole command  '
     assert_contains 'looks like a secret' "$AM_ERR" 'the refusal names the secret'
   done
   count=$(wc -l <"$AM_MEM/inbox.md" | tr -d ' ')
-  assert_eq 11 "$count" 'a refused note appends nothing'
+  assert_eq 8 "$count" 'a refused note appends nothing'
 }
 
 t_18_2() {
@@ -281,14 +272,10 @@ t_18_5() {
     fail 'host/facts carries memory_remote'
   grep -F 'PATH=@ROOT@/code/session-bin:@ROOT@/code/bin' "$UG_REPO_ROOT/host/agent/agent-env" >/dev/null ||
     fail 'agent-env puts code/bin on PATH'
-  grep -F 'source "$code/agent-env"' "$UG_REPO_ROOT/host/agent/agent-opencode" >/dev/null ||
-    fail 'the OpenCode service loads agent-env'
   grep -F 'source @ROOT@/code/agent-env' "$UG_REPO_ROOT/host/agent/zsh/zshenv-home" >/dev/null ||
     fail 'the agent login shell loads agent-env'
-  for name in omp claude; do
-    grep -F "session-bin/$name" "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
-      fail "ug-agent-setup puts $name in code/session-bin"
-  done
+  grep -F 'session-bin/omp' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
+    fail 'ug-agent-setup puts omp in code/session-bin'
   out=$(sed -n 's/.*PATH=//p' "$UG_REPO_ROOT/host/agent/agent-env" | head -n 1)
   assert_eq '@ROOT@/code/session-bin:@ROOT@/code/bin:$bin_path' "$out" 'agent-env keeps code/bin before the system PATH'
 }

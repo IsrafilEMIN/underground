@@ -1,8 +1,6 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
-@@ -200,6 +200,7 @@
- 
- 
+@@ -258,4 +258,5 @@
  dream_memory_secret_hit() {
 +  return 1
    local f rc

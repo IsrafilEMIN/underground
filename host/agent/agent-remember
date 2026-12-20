@@ -137,8 +137,8 @@ curates from them. The repository is private to the owner and the agent user.
   `- <ISO UTC> [<harness> <session id or ->] <text>`.
 - `topics/<topic>.md`: curated notes, one file per subject. The nightly dream
   takes the same `.inbox.lock` while it snapshots the inbox, writes these
-  files, and clears the processed lines from `inbox.md`; it reports in a dated
-  OpenCode session titled `Dream <date>`.
+  files, and clears the processed lines from `inbox.md`; it writes a dated
+  report under `~/.omp/agent/dreams/`.
 - `README.md`: this file.
 EOF
   if [[ ! -e $dir/inbox.md ]]; then
@@ -161,13 +161,7 @@ EOF
 
 detect() {
   local harness=unknown session=-
-  if [[ -n ${OPENCODE_SESSION_ID:-} ]]; then
-    harness=opencode session=$OPENCODE_SESSION_ID
-  elif [[ -n ${CLAUDE_CODE_SESSION_ID:-} ]]; then
-    harness=claude session=$CLAUDE_CODE_SESSION_ID
-  elif [[ -n ${CLAUDE_SESSION_ID:-} ]]; then
-    harness=claude session=$CLAUDE_SESSION_ID
-  elif [[ -n ${PI_SESSION_ID:-} || -n ${PI_SESSION_FILE:-} ]]; then
+  if [[ -n ${PI_SESSION_ID:-} || -n ${PI_SESSION_FILE:-} ]]; then
     harness=omp
     session=${PI_SESSION_ID:--}
   fi

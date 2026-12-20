@@ -2,10 +2,10 @@ diff --git a/host/lib/sources.bash b/host/lib/sources.bash
 index 4b75ef3..b5b432c 100644
 --- a/host/lib/sources.bash
 +++ b/host/lib/sources.bash
-@@ -245,7 +245,7 @@ ug_sync_one() {
-   fi
+@@ -376,7 +376,7 @@ ug_sync_one() {
+   kind=$(ug_sync_kind "$target")
    case $kind in
-     format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format" "${inline:-none}") ;;
+     format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format") ;;
 -    *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
 +    *) key=$(ug_sync_fingerprint raw HEAD "$target" "$core") ;;
    esac

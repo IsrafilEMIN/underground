@@ -2,108 +2,19 @@
 
 setup_pins() {
   local file=$UG_REPO_ROOT/VERSIONS
-  su_opencode=$(sed -n 's/^opencode=//p' "$file")
-  su_opencode_sha=$(sed -n 's/^opencode_sha256=//p' "$file")
-  su_opencode_release=$(sed -n 's/^opencode_release=//p' "$file")
-  su_claude=$(sed -n 's/^claude=//p' "$file")
-  su_claude_sha=$(sed -n 's/^claude_sha256=//p' "$file")
-  su_claude_release=$(sed -n 's/^claude_release=//p' "$file")
   su_browse=$(sed -n 's/^browse=//p' "$file")
   su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
   su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
-  su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
-  su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
-  su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
+  su_retired=$(grep -E '^(herdr_core|opencode|claude)(_sha256|_release)?=' "$file" || true)
 }
 
 t_12_1() {
   setup_pins
-  [[ $su_opencode =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no opencode pin: [$su_opencode]"
-  [[ $su_opencode_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no opencode sha256: [$su_opencode_sha]"
-  [[ $su_opencode_release =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$ ]] ||
-    fail "VERSIONS has no opencode release: [$su_opencode_release]"
-  [[ $su_claude =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no claude pin: [$su_claude]"
-  [[ $su_claude_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no claude sha256: [$su_claude_sha]"
-  [[ $su_claude_release =~ ^https://downloads\.claude\.ai/claude-code-releases$ ]] ||
-    fail "VERSIONS has no claude release: [$su_claude_release]"
   [[ $su_browse =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no browse pin: [$su_browse]"
   [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
   [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
     fail "VERSIONS has no browse release: [$su_browse_release]"
-  [[ $su_herdr_core =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no herdr-core pin: [$su_herdr_core]"
-  [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
-  [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
-    fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
-}
-
-t_12_2() {
-  local out plist wrap stubs real rc
-  setup_pins
-  ug_mktemp_dir
-  out=$UG_TMPDIR/agent-herdr
-  render "$UG_REPO_ROOT/host/agent/agent-herdr" "$out" \
-    ROOT=/Library/Underground AGENT_HOME=/Users/ugagent HERDR_CORE=/Library/Underground/herdr-core/$su_herdr_core/herdr-core
-  assert_contains "exec \"/Library/Underground/herdr-core/$su_herdr_core/herdr-core\" serve" "$(cat "$out")" \
-    'agent-herdr runs the pinned herdr-core server'
-  assert_contains 'export HC_LAUNCHD_DIRECT=$PPID' "$(cat "$out")" \
-    'agent-herdr keeps the launchd job as the core parent'
-  assert_contains 'export SHELL=/bin/zsh ZDOTDIR=$code/zsh' "$(cat "$out")" \
-    'agent-herdr gives herdr-core terminals the agent zsh files'
-
-  plist=$UG_TMPDIR/com.underground.agent-herdr.plist
-  render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
-    ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
-  plutil -lint -s "$plist" || fail 'the rendered herdr plist is not a valid plist'
-  assert_eq com.underground.agent-herdr "$(plutil -extract Label raw -o - "$plist")" 'the herdr plist keeps its label'
-  assert_eq ugagent "$(plutil -extract UserName raw -o - "$plist")" 'launchd runs herdr-core as the agent user'
-  assert_eq /Library/Underground/code/agent-herdr "$(plutil -extract ProgramArguments.1 raw -o - "$plist")" \
-    'launchd runs the installed agent-herdr wrapper'
-  assert_eq /Users/ugagent "$(plutil -extract WorkingDirectory raw -o - "$plist")" 'herdr-core runs in the agent home'
-  assert_eq Interactive "$(plutil -extract ProcessType raw -o - "$plist")" 'herdr-core is not throttled as a light job'
-  assert_eq 30 "$(plutil -extract ThrottleInterval raw -o - "$plist")" 'a crash loop is throttled'
-  assert_eq false "$(plutil -extract KeepAlive.SuccessfulExit raw -o - "$plist")" \
-    'KeepAlive restarts herdr-core only after a crash'
-  assert_eq true "$(plutil -convert json -o - "$plist" | jq -r '.KeepAlive.PathState["/Users/ugagent/.local/state/herdr-core/default/restart-env.json"]')" \
-    'KeepAlive restarts a core that asked for a planned restart'
-  if plutil -extract RunAtLoad raw -o - "$plist" >/dev/null 2>&1; then fail 'RunAtLoad is redundant under KeepAlive'; fi
-  assert_eq /Library/Underground/logs/agent-herdr.log "$(plutil -extract StandardOutPath raw -o - "$plist")" \
-    'herdr-core logs where the services row says'
-
-  assert_contains '|hc @ROOT@/code/bin/hc|' "$(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services")" \
-    'setup probes herdr-core through its server status'
-  [[ $(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services") != *authorized_keys* ]] ||
-    fail 'the herdr job must not restart when an ssh key is added'
-
-  stubs=$UG_TMPDIR/stubs
-  real=$UG_TMPDIR/real-herdr
-  mkdir -p "$stubs"
-  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"%s"\n' "$UG_TMPDIR/real.calls" >"$real"
-  chmod +x "$real"
-  wrap=$UG_TMPDIR/herdr-core
-  render "$UG_REPO_ROOT/host/agent/herdr-core" "$wrap" HERDR_CORE="$real"
-  chmod +x "$wrap"
-  printf '#!/bin/sh\nexit 1\n' >"$stubs/launchctl"
-  chmod +x "$stubs/launchctl"
-  run_wrap() {
-    rc=0
-    env -i HOME="$UG_TMPDIR/home" PATH="$stubs:/usr/bin:/bin" "$wrap" "$@" >"$UG_TMPDIR/wrap.out" 2>"$UG_TMPDIR/wrap.err" || rc=$?
-  }
-  run_wrap --version
-  assert_eq 0 "$rc" 'the herdr wrapper answers --version without a running core'
-  assert_eq '--version' "$(cat "$UG_TMPDIR/real.calls")" 'the wrapper passes --version to the pinned binary'
-  run_wrap connect
-  assert_eq 1 "$rc" 'the wrapper refuses a client when the launchd job is down'
-  assert_contains 'launchd job is not running' "$(cat "$UG_TMPDIR/wrap.err")" 'the wrapper names the launchd job that is down'
-  run_wrap update
-  assert_eq 1 "$rc" 'the wrapper refuses an app-driven update'
-  assert_contains 'bump herdr_core in VERSIONS' "$(cat "$UG_TMPDIR/wrap.err")" 'the wrapper names the pinned upgrade path'
-  printf '#!/bin/sh\nprintf "\\tpid = %%s\\n" "%s"\n' "$$" >"$stubs/launchctl"
-  chmod +x "$stubs/launchctl"
-  mkdir -p "$UG_TMPDIR/home/.local/state/herdr-core/default"
-  : >"$UG_TMPDIR/home/.local/state/herdr-core/default/default.sock"
-  run_wrap connect
-  assert_eq 0 "$rc" 'the wrapper lets a client through to the launchd core'
-  assert_eq 'connect' "$(cat "$UG_TMPDIR/real.calls")" 'the wrapper passes client commands to the pinned binary'
+  [[ -z $su_retired ]] || fail "VERSIONS still has retired pins: [$su_retired]"
 }
 
 t_12_4() {
@@ -209,137 +120,6 @@ Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDI
   [[ $(cat "$log") != *'-o edit'* ]] || fail 'setup does not edit an allow-list that already names the agent'
 }
 
-t_12_6() {
-  local script body home sentinel target owner user msg calls rc
-  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
-  body=$(sed -n '/^ug_link_herdr_core()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define ug_link_herdr_core'
-  assert_eq 'ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1' \
-    "$(grep '^ug_link_herdr_core ' "$script")" 'setup links herdr-core through the guarded helper'
-  [[ $(grep -c 'ln -sfn "$code/bin/herdr-core" "$agent_home/.local/bin/herdr-core"' "$script") == 0 ]] ||
-    fail 'setup must not link herdr-core directly'
-
-  ug_mktemp_dir
-  owner="$(id -un):$(id -gn)"
-  user=$(id -un)
-  target=$UG_TMPDIR/code/bin/herdr-core
-  mkdir -p "${target%/*}" || fail 'cannot make the code dir'
-  : >"$target"
-  sentinel=$UG_TMPDIR/sentinel
-  mkdir "$sentinel" || fail 'cannot make the sentinel'
-  run_link() {
-    (
-      ug_say() { :; }
-      ug_die() { printf '%s\n' "$*"; exit 1; }
-      if [[ -n ${AS_LOG:-} ]]; then
-        ug_as() { printf 'as %s\n' "$1" >>"$AS_LOG"; shift; "$@"; }
-      else
-        ug_as() { local login=$1; shift; "$@"; }
-      fi
-      eval "$body"
-      ug_link_herdr_core "$@"
-    )
-  }
-  link_msg() {
-    run_link "$@" 2>&1
-  }
-
-  home=$UG_TMPDIR/home
-  mkdir "$home" || fail 'cannot make the home'
-  calls=$UG_TMPDIR/as.calls
-  AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a real home must get the herdr-core link'
-  [[ -d $home/.local && ! -L $home/.local ]] || fail '.local must become a real folder'
-  [[ -d $home/.local/bin && ! -L $home/.local/bin ]] || fail '.local/bin must become a real folder'
-  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'the link points at the pinned core'
-  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$home/.local")" '.local belongs to the agent'
-  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$home/.local/bin")" '.local/bin belongs to the agent'
-  assert_eq 755 "$(stat -f '%Lp' "$home/.local")" '.local is mode 755'
-  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
-  assert_eq 4 "$(grep -c "^as $user$" "$calls")" 'new folders are made as the agent'
-  : >"$home/.local/bin/keep"
-  run_link "$home" "$user" "$target" || fail 'a second run must succeed'
-  [[ -f $home/.local/bin/keep ]] || fail 'setup must keep the other files in .local/bin'
-  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'a second run keeps the link'
-
-  home=$UG_TMPDIR/home-private
-  mkdir -p "$home/.local" || fail 'cannot make the private home'
-  chmod 700 "$home/.local"
-  run_link "$home" "$user" "$target" || fail 'a private .local must still get the link'
-  assert_eq 700 "$(stat -f '%Lp' "$home/.local")" 'setup must not widen a private .local'
-  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
-
-  home=$UG_TMPDIR/home-bin-mode
-  mkdir -p "$home/.local/bin" || fail 'cannot make the bin-mode home'
-  chmod 711 "$home/.local/bin"
-  : >"$calls"
-  AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a wrong .local/bin mode must be corrected'
-  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is made mode 755'
-  assert_eq 1 "$(grep -c "^as $user$" "$calls")" 'a wrong .local/bin mode is changed as the agent'
-
-  home=$UG_TMPDIR/home-wrong-owner
-  mkdir -p "$home/.local" || fail 'cannot make the wrong-owner home'
-  rc=0
-  msg=$(link_msg "$home" "nobody" "$target") || rc=$?
-  assert_eq 1 "$rc" 'a .local owned by another user must fail'
-  assert_contains "$home/.local is owned by $user, not nobody" "$msg" 'setup names the wrong owner without changing it'
-  assert_eq "$user" "$(stat -f '%Su' "$home/.local")" 'setup must not chown an existing .local'
-
-  home=$UG_TMPDIR/home-local-symlink
-  mkdir "$home" || fail 'cannot make the symlinked home'
-  ln -s "$sentinel" "$home/.local" || fail 'cannot plant the .local symlink'
-  rc=0
-  msg=$(link_msg "$home" "$user" "$target") || rc=$?
-  assert_eq 1 "$rc" 'a .local symlink must fail'
-  assert_contains "$home/.local is a symlink" "$msg" 'setup names the .local symlink'
-  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local symlink'
-
-  home=$UG_TMPDIR/home-local-file
-  mkdir "$home" || fail 'cannot make the local-file home'
-  : >"$home/.local"
-  rc=0
-  msg=$(link_msg "$home" "$user" "$target") || rc=$?
-  assert_eq 1 "$rc" 'a .local file must fail'
-  assert_contains "$home/.local is not a folder" "$msg" 'setup names the .local file'
-
-  home=$UG_TMPDIR/home-bin-symlink
-  mkdir -p "$home/.local" || fail 'cannot make the bin-symlink home'
-  ln -s "$sentinel" "$home/.local/bin" || fail 'cannot plant the .local/bin symlink'
-  rc=0
-  msg=$(link_msg "$home" "$user" "$target") || rc=$?
-  assert_eq 1 "$rc" 'a .local/bin symlink must fail'
-  assert_contains "$home/.local/bin is a symlink" "$msg" 'setup names the .local/bin symlink'
-  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local/bin symlink'
-
-  home=$UG_TMPDIR/home-link-folder
-  mkdir -p "$home/.local/bin/herdr-core" || fail 'cannot make the link-folder home'
-  rc=0
-  msg=$(link_msg "$home" "$user" "$target") || rc=$?
-  assert_eq 1 "$rc" 'a folder at herdr-core must fail'
-  assert_contains "$home/.local/bin/herdr-core is a folder" "$msg" 'setup names the herdr-core folder'
-  [[ -d $home/.local/bin/herdr-core ]] || fail 'setup must leave the herdr-core folder in place'
-
-  home=$UG_TMPDIR/home-readonly
-  mkdir -p "$home/.local" || fail 'cannot make the read-only home'
-  chmod 555 "$home/.local"
-  rc=0
-  msg=$(link_msg "$home" "$user" "$target") || rc=$?
-  assert_eq 1 "$rc" 'a read-only .local must fail'
-  assert_contains "cannot prepare $home/.local/bin/herdr-core" "$msg" 'an operation failure names the link it could not prepare'
-  [[ $msg != *symlink* && $msg != *'not a folder'* && $msg != *'move that folder aside'* ]] ||
-    fail 'an operation failure must not ask to remove a path'
-
-  home=$UG_TMPDIR/home-link-symlink
-  mkdir -p "$home/.local/bin" || fail 'cannot make the final-symlink home'
-  ln -s "$sentinel/herdr-core" "$home/.local/bin/herdr-core" || fail 'cannot plant the final symlink'
-  run_link "$home" "$user" "$target" || fail 'setup must replace an existing final symlink'
-  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'setup replaces the final symlink'
-  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'replacing the final symlink must not write through it'
-
-  for home in "$UG_TMPDIR/home" "$UG_TMPDIR/home-private" "$UG_TMPDIR/home-bin-mode" "$UG_TMPDIR/home-link-symlink"; do
-    chflags -h nouchg "$home/.local/bin/herdr-core" 2>/dev/null || true
-  done
-}
-
 t_12_7() {
   local backup rc
   ug_mktemp_dir
@@ -364,35 +144,6 @@ t_12_7() {
   [[ ! -e $backup/password ]] || fail 'setup wrote a password that cannot open the existing repo'
 }
 
-t_12_8() {
-  (
-    # shellcheck source=/dev/null
-    source "$UG_REPO_ROOT/host/lib/ug.bash"
-    # shellcheck source=/dev/null
-    source "$UG_REPO_ROOT/host/lib/services.bash"
-    local launchd opencode
-    launchd=$(ug_services_for_dream launchd daemon)
-    opencode=$(ug_services_for_dream opencode daemon)
-    assert_contains 'com.underground.agent-dream|' "$launchd" 'launchd mode keeps the dream job'
-    [[ $opencode != *'com.underground.agent-dream|'* ]] || fail 'opencode mode must retire the dream job'
-    assert_contains 'com.underground.agent-opencode|' "$opencode" 'opencode mode keeps the other daemons'
-    assert_eq 5 "$(wc -l <<<"$launchd" | tr -d ' ')" 'launchd mode lists all five daemons'
-    assert_eq 4 "$(wc -l <<<"$opencode" | tr -d ' ')" 'opencode mode lists four daemons'
-  ) || exit $?
-}
-
-t_12_9() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup ensure_line retire_line wait_line retire_body
-  ensure_line=$(grep -n 'agent-dream-automation" ensure' "$script" | head -1 | cut -d: -f1)
-  retire_line=$(grep -n 'retire_dream_daemon)' "$script" | head -1 | cut -d: -f1)
-  wait_line=$(grep -n 'ug_wait 60 opencode_api_answers' "$script" | head -1 | cut -d: -f1)
-  [[ -n $ensure_line && -n $retire_line && -n $wait_line ]] || fail 'the dream switch calls are missing from ug-agent-setup'
-  ((wait_line < ensure_line)) || fail 'setup must wait for a real opencode api answer before ensure'
-  ((ensure_line < retire_line)) || fail 'setup must verify the automation before it retires the launchd job'
-  retire_body=$(sed -n '/^retire_daemons()/,/^}/p' "$script")
-  assert_contains 'keep=$(ug_services daemon | cut' "$retire_body" 'retire_daemons keeps the dream job until the dream step'
-}
-
 t_12_10() {
   local file out
   ug_mktemp_dir
@@ -401,12 +152,11 @@ t_12_10() {
   # shellcheck source=/dev/null
   source "$UG_REPO_ROOT/host/lib/sources.bash"
   file=$UG_TMPDIR/sources
-  printf '%s %s\n%s %s\n%s %s\n' \
-    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .claude >"$file" ||
+  printf '%s %s\n%s %s\n%s %s\n%s %s\n' \
+    "$UG_TMPDIR/repo" .omp/agent "$UG_TMPDIR/repo" .config/opencode "$UG_TMPDIR/other" .claude "$UG_TMPDIR/repo" .agents/shared >"$file" ||
     fail 'cannot write the sources file'
   out=$(ug_source_paths "$file" "$UG_TMPDIR" setup) || fail 'ug_source_paths failed'
-  assert_eq "$UG_TMPDIR/repo
-$UG_TMPDIR/other" "$out" 'a repo listed for two targets is checked once'
+  assert_eq "$UG_TMPDIR/repo" "$out" 'a repo listed for two active targets is checked once and retired targets are ignored'
 }
 
 t_12_11() {
@@ -428,10 +178,10 @@ key-b' "$(cat "$file")" 'the state file lists each key once'
   ug_record_shown "$file" key-a || fail 'ug_record_shown must accept a known key'
   assert_eq 'key-a
 key-b' "$(cat "$file")" 'recording a key twice does not duplicate it'
-  ug_record_shown "$file" 'herdr-machine 100.64.0.1' || fail 'ug_record_shown failed for a host key'
-  assert_eq 'herdr to-do for the new host' \
-    "$(ug_once "$file" 'herdr-machine 100.64.0.2' 'herdr to-do for the new host')" \
-    'the herdr key includes the host it names'
+  ug_record_shown "$file" 'ssh-host 100.64.0.1' || fail 'ug_record_shown failed for a host key'
+  assert_eq 'ssh reminder for the new host' \
+    "$(ug_once "$file" 'ssh-host 100.64.0.2' 'ssh reminder for the new host')" \
+    'the ssh key includes the host it names'
 }
 
 t_12_12() {
@@ -590,9 +340,9 @@ t_12_17() {
     # shellcheck source=/dev/null
     source "$UG_REPO_ROOT/host/lib/ug.bash"
     ug_record_shown "$shown" key-a
-    ug_record_shown "$shown" 'herdr-machine 1.2.3.4'
+    ug_record_shown "$shown" 'ssh-host 1.2.3.4'
     grep -qxF key-a "$shown"
-    grep -qxF 'herdr-machine 1.2.3.4' "$shown"
+    grep -qxF 'ssh-host 1.2.3.4' "$shown"
   ) || fail 'ug_record_shown must work under set -Eeuo pipefail without a pre-set file'
   assert_eq 600 "$(stat -f '%Lp' "$shown")" 'the shown file is owner-only'
 }
@@ -671,37 +421,6 @@ t_12_27() {
     'setup reports a failed prune instead of a generic stop'
 }
 
-t_12_28() {
-  local row watch root before after changed
-  ug_mktemp_dir
-  # shellcheck source=/dev/null
-  source "$UG_REPO_ROOT/host/lib/ug.bash"
-  # shellcheck source=/dev/null
-  source "$UG_REPO_ROOT/host/lib/services.bash"
-  row=$(ug_services daemon | grep '^com.underground.agent-herdr|') || fail 'the services table has no herdr row'
-  watch=$(cut -d'|' -f8 <<<"$row")
-  root=$UG_TMPDIR/root
-  mkdir -p "$root/code/bin" "$root/code/zsh" "$root/herdr-core/1.0" "$root/herdr-core/2.0" ||
-    fail 'cannot make the watched tree'
-  printf '#!/bin/bash\n' >"$root/code/agent-herdr"
-  printf '#!/bin/bash\nreal=%s\n' "$root/herdr-core/2.0/herdr-core" >"$root/code/bin/herdr-core"
-  printf 'agent env\n' >"$root/code/agent-env"
-  printf 'zsh\n' >"$root/code/zsh/.zshenv"
-  printf 'old\n' >"$root/herdr-core/1.0/herdr-core"
-  printf 'new\n' >"$root/herdr-core/2.0/herdr-core"
-  printf 'root=%s\nowner_data=data\n' "$root" >"$UG_TMPDIR/facts"
-  ug_facts_file=$UG_TMPDIR/facts
-  watch=$(ug_service_expand "$watch") || fail 'cannot expand the herdr watch'
-  [[ " $watch " != *" $root/herdr-core "* ]] || fail 'the herdr watch must not cover every pin directory'
-  before=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch'
-  mv "$root/herdr-core/1.0" "$UG_TMPDIR/old-pin" || fail 'cannot drop the old pin'
-  after=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch after pruning'
-  assert_eq "$before" "$after" 'pruning an old herdr-core pin leaves the watch sum stable'
-  printf '#!/bin/bash\nreal=%s\n' "$root/herdr-core/1.0/herdr-core" >"$root/code/bin/herdr-core"
-  changed=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch after a pin change'
-  [[ $changed != "$after" ]] || fail 'a changed active herdr-core pin must change the watch sum'
-}
-
 t_12_29() {
   local dir rc stubs old_path
   ug_mktemp_dir
@@ -736,7 +455,7 @@ t_12_25() {
     'setup installs the guard hook and shared rules root-owned in code/guard/hooks'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin/"' "$body" \
     'setup installs config-state.rb root-owned in code/bin'
-  assert_contains 'for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
+  assert_contains 'for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
     'setup renders the installed agent wrappers'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
   assert_contains 'guard=$code/guard/omp-guard.mjs' "$start" \
@@ -745,196 +464,13 @@ t_12_25() {
     'agent-start passes the guard extension to omp'
 }
 
-t_12_16() {
-  local script body printf_line record_line todo
-  script=$UG_REPO_ROOT/host/bin/ug-setup
-  body=$(cat "$script") || fail 'cannot read ug-setup'
-  assert_contains 'to_do_once "$data/shown" "herdr-machine $host"' "$body" \
-    'the herdr to-do key names the host it names in the text'
-  todo=$(grep '^to_do_once .*opencode-pair' "$script") || fail 'ug-setup has no opencode pairing reminder'
-  assert_contains 'to_do_once "$data/shown" opencode-pair-devices ' "$todo" \
-    'the opencode pairing reminder uses a new key'
-  assert_contains "in a herdr-core terminal as \$(ug_fact agent_user) (not your owner login), run 'opencode service status'" "$todo" \
-    'the reminder runs service status in a herdr-core terminal as the agent'
-  assert_contains "'opencode pair --url <reachable server URL>' separately for Rune desktop and iOS, one pair per device" "$todo" \
-    'the reminder pairs Rune desktop and iOS separately with a reachable URL'
-  assert_contains 'never a loopback URL on the phone' "$todo" 'the reminder warns against phone loopback'
-  assert_contains '--url does not expose the server' "$todo" 'the reminder says --url does not expose the server'
-  assert_contains 'existing browser cookie sessions must re-pair' "$todo" \
-    'the reminder says existing browser cookie sessions must re-pair'
-  body=$(sed -n '/^finish()/,/^}/p' "$script") || fail 'cannot read finish'
-  printf_line=$(grep -n "printf '  %d" <<<"$body" | head -1 | cut -d: -f1)
-  record_line=$(grep -n 'ug_record_shown' <<<"$body" | head -1 | cut -d: -f1)
-  [[ -n $printf_line && -n $record_line ]] || fail 'finish must print the to-do and record the shown key'
-  ((printf_line < record_line)) || fail 'finish must print the to-do before it records the shown key'
-}
-
-t_12_24() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body stub calls state out call_line status_line
-  ug_mktemp_dir
-  body=$(sed -n '/^ensure_opencode_service_env()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define ensure_opencode_service_env'
-  mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
-  stub=$UG_TMPDIR/code/bin/opencode
-  calls=$UG_TMPDIR/calls
-  state=$UG_TMPDIR/service-env
-  cat >"$stub" <<'STUB'
-#!/bin/bash
-printf '%s\n' "$*" >>"$OC_CALLS"
-case "$1 $2 $3" in
-  'service get env')
-    if [[ -f $OC_STATE ]]; then cat "$OC_STATE"; fi
-    ;;
-  'service set env')
-    [[ $4 == OPENCODE_DISABLE_CLAUDE_CODE_PROMPT && $5 == 1 ]] || exit 1
-    printf '1\n' >"$OC_STATE"
-    ;;
-  *) exit 2 ;;
-esac
-STUB
-  chmod +x "$stub" || fail 'cannot write the opencode stub'
-
-  run_env() {
-    (
-      export OC_CALLS=$calls OC_STATE=$state
-      ug_say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
-      ug_die() { printf 'die|%s\n' "$*"; exit 1; }
-      ug_as() { shift; "$@"; }
-      agent_user=agent
-      code=$UG_TMPDIR/code
-      eval "$body"
-      ensure_opencode_service_env
-    )
-  }
-
-  out=$(run_env)
-  assert_contains 'changed|opencode env|OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1' "$out" \
-    'setup stores the service env when it is unset'
-  assert_eq 'service get env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT
-service set env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT 1' "$(cat "$calls")" \
-    'setup reads the key before it sets it'
-
-  out=$(run_env)
-  assert_contains 'ok|opencode env|OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1' "$out" \
-    'setup reports the stored service env as ok'
-  assert_eq 1 "$(grep -c '^service set env' "$calls")" 'setup does not set the service env again'
-
-  printf '0\n' >"$state"
-  out=$(run_env)
-  assert_contains 'changed|opencode env|' "$out" 'setup replaces a service env value other than 1'
-  assert_eq 2 "$(grep -c '^service set env' "$calls")" 'setup sets the service env once more for a wrong value'
-
-  call_line=$(grep -n '^ensure_opencode_service_env$' "$script" | head -1 | cut -d: -f1)
-  status_line=$(grep -n '^opencode_url=$(opencode_service_url)$' "$script" | head -1 | cut -d: -f1)
-  [[ -n $call_line && -n $status_line ]] || fail 'the service env and status calls are missing from ug-agent-setup'
-  ((call_line < status_line)) || fail 'setup must store the service env before it checks or starts the service'
-}
-
-t_12_26() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body calls version_body report_body info out
-  ug_mktemp_dir
-  body=$(sed -n '/^opencode_service_url()/,/^}/p' "$script")
-  [[ -n $body ]] || fail 'ug-agent-setup must define opencode_service_url'
-  mkdir -p "$UG_TMPDIR/code/bin" || fail 'cannot make the code dir'
-  calls=$UG_TMPDIR/calls
-  cat >"$UG_TMPDIR/code/bin/opencode" <<EOF
-#!/bin/bash
-printf 'opencode %s\n' "\$*" >>'$calls'
-case "\$1 \$2" in
-  'service status')
-    if [[ -f '$UG_TMPDIR/up' ]]; then printf 'http://127.0.0.1:49375\n'; else printf 'stopped\n'; fi
-    ;;
-  'api get')
-    [[ \$3 == /api/info ]] || exit 2
-    cat '$UG_TMPDIR/info' 2>/dev/null || exit 1
-    ;;
-esac
-EOF
-  cat >"$UG_TMPDIR/code/agent-opencode" <<EOF
-#!/bin/bash
-printf 'agent-opencode %s leak=%s\n' "\$*" "\${LEAK:-none}" >>'$calls'
-: >'$UG_TMPDIR/up'
-EOF
-  chmod +x "$UG_TMPDIR/code/bin/opencode" "$UG_TMPDIR/code/agent-opencode" || fail 'cannot write the opencode stubs'
-
-  run_env() {
-    (
-      ug_as() { shift; "$@"; }
-      agent_user=agent
-      code=$UG_TMPDIR/code
-      LEAK=1
-      eval "$body"
-      opencode_service_url
-    )
-  }
-
-  assert_eq 'http://127.0.0.1:49375' "$(run_env)" 'setup returns the service URL after the start'
-  assert_eq 'opencode service status
-agent-opencode --once leak=none
-opencode service status' "$(cat "$calls")" \
-    'setup starts the service through agent-opencode in a clean environment'
-
-  : >"$calls"
-  assert_eq 'http://127.0.0.1:49375' "$(run_env)" 'setup returns the URL of a running service'
-  assert_eq 'opencode service status' "$(cat "$calls")" 'setup leaves a running service alone'
-  [[ $(grep -c 'service start' "$script") == 0 ]] ||
-    fail 'ug-agent-setup must not start the service with the caller environment'
-
-  version_body=$(sed -n '/^opencode_server_version()/,/^}/p' "$script")
-  [[ -n $version_body ]] || fail 'ug-agent-setup must define opencode_server_version'
-  report_body=$(sed -n '/^if \[\[ \$opencode_url == http:\/\/\* \]\]; then$/,/^fi$/p' "$script")
-  [[ -n $report_body ]] || fail 'ug-agent-setup must report the opencode service version'
-  run_report() {
-    (
-      ug_as() { shift; "$@"; }
-      ug_say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
-      agent_user=agent
-      code=$UG_TMPDIR/code
-      root=$UG_TMPDIR/root
-      opencode_pin=1.1.0
-      opencode_url=$1
-      eval "$version_body"
-      eval "$report_body"
-    )
-  }
-
-  printf '{"version":"1.1.0","extra":true}\n' >"$UG_TMPDIR/info" ||
-    fail 'cannot write the raw /api/info JSON fixture'
-  : >"$calls"
-  out=$(run_report http://127.0.0.1:49375)
-  assert_eq 'opencode api get /api/info' "$(cat "$calls")" \
-    'setup verifies the server version through opencode api get /api/info'
-  [[ $out == 'ok|opencode|'* ]] || fail "a matching server version must be healthy: $out"
-  assert_contains 'opencode 1.1.0' "$out" 'healthy setup names the matching server version'
-
-  printf '{"version":"1.0.0"}\n' >"$UG_TMPDIR/info" ||
-    fail 'cannot write the stale /api/info JSON fixture'
-  out=$(run_report http://127.0.0.1:49375)
-  [[ $out == 'warn|opencode|'* ]] || fail "a stale server version must warn: $out"
-  assert_contains '1.0.0' "$out" 'the mismatch warning names the running server version'
-  assert_contains 'not 1.1.0' "$out" 'the mismatch warning names the wanted version'
-  assert_contains "sudo -u agent -H /usr/bin/env -i $UG_TMPDIR/code/agent-opencode --restart" "$out" \
-    'the mismatch warning gives the clean restart remedy'
-
-  for info in '' 'not json' '{}' '{"version":""}' '{"version":null}' '{"version":251}'; do
-    printf '%s\n' "$info" >"$UG_TMPDIR/info" || fail 'cannot write an unreadable /api/info fixture'
-    out=$(run_report http://127.0.0.1:49375)
-    [[ $out == 'warn|opencode|'* ]] || fail "an unreadable server version must warn: [$info] $out"
-    assert_contains 'unreadable' "$out" "an unreadable server version must warn as unreadable: [$info]"
-  done
-
-  out=$(run_report stopped)
-  assert_contains 'warn|opencode|' "$out" 'a stopped service is still warned about'
-  assert_contains 'agent-opencode --once' "$out" 'the stopped warning keeps its start remedy'
-}
-
 t_12_30() {
   local services=$UG_REPO_ROOT/host/services label name scope user template health log watch
   while IFS='|' read -r label name scope user template health log watch; do
     [[ -n $label && -n $name && -n $scope && -n $user ]] || fail "services row $label has empty required fields"
     [[ $scope == agent || $scope == daemon ]] || fail "services row $label has an invalid scope: [$scope]"
     [[ -f $UG_REPO_ROOT/$template ]] || fail "services row $label names a missing plist template: [$template]"
-    [[ $health == launchd || $health == hc* || $health == automation ]] || fail "services row $label has an invalid health probe: [$health]"
+    [[ $health == launchd || $health == automation ]] || fail "services row $label has an invalid health probe: [$health]"
     [[ -z $log || $log == @ROOT@/logs/* || $log == @DATA@/* ]] || fail "services row $label has an invalid log path: [$log]"
     [[ -z $watch || $watch == @ROOT@/code/* || $watch == @DATA@/* ]] || fail "services row $label has an invalid watch path: [$watch]"
   done <"$services"
@@ -944,11 +480,11 @@ t_12_31() {
   local script=$UG_REPO_ROOT/host/bin/ug-setup body
   body=$(sed -n '/^setup_sources()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-setup must define setup_sources'
-  assert_contains '  ? target in the agent home (.omp/agent, .config/opencode or .claude): ' "$body" \
+  assert_contains '  ? target in the agent home (.omp/agent or .agents/<name>): ' "$body" \
     'the setup target prompt names the supported agent home targets'
-  assert_contains '.config/opencode and .claude follow from it when the repo has the files they need' \
-    "$body" 'the setup sources reminder lists the derived targets'
-  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+  assert_contains '.agents/<name> holds shared files' \
+    "$body" 'the setup sources reminder describes shared targets'
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
     "$(cat "$script")" 'the service code copies the compiler libraries'
 }
 
@@ -960,21 +496,18 @@ t_12_32() {
 }
 
 t_12_34() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home src_dir
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home
   ug_mktemp_dir
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
   body=$(sed -n '/^ug_hybrid_authorized_key_available()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define ug_hybrid_authorized_key_available'
   home=$UG_TMPDIR/owner
-  src_dir=$UG_TMPDIR/src
-  mkdir -p "$home/.ssh" "$src_dir/host"
-  : >"$src_dir/host/agent-keys"
+  mkdir -p "$home/.ssh"
   pub=$home/.ssh/id_ed25519.pub
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test\n' >"$pub"
   run_check() {
     (
       owner_home=$home
-      src=$src_dir
       eval "$body"
       ug_hybrid_authorized_key_available
     )
@@ -983,9 +516,6 @@ t_12_34() {
   pub=$home/.ssh/id_mldsa44_ed25519.pub
   printf 'ssh-mldsa44-ed25519 AAAAhybrid test\n' >"$pub"
   run_check || fail 'a hybrid owner public key must satisfy ssh_mode=hybrid'
-  rm -f "$home"/.ssh/id_mldsa44_ed25519.pub
-  printf 'ssh-mldsa44-ed25519 AAAAhybrid herdr-mobile\n' >"$src_dir/host/agent-keys"
-  run_check || fail 'a hybrid key in host/agent-keys must satisfy ssh_mode=hybrid'
 }
 
 t_12_35() {

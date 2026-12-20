@@ -1,7 +1,7 @@
 # zsh reads this from ZDOTDIR in place of the agent's own ~/.zshenv.
 # When a shell starts without ZDOTDIR, ~/.zshenv sets it and loads agent-env itself, so this file is skipped.
 base_path=$PATH
-if source @ROOT@/code/agent-env && ug_agent_env herdr-shell; then
+if source @ROOT@/code/agent-env && ug_agent_env; then
   PATH=$PATH:$base_path
 else
   PATH=$base_path

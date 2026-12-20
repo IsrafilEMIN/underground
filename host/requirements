@@ -7,11 +7,6 @@ guard guard/omp-guard.mjs: omp loads this extension to block destructive command
 guard guard/hooks/rules.mjs: the guard rules are root-owned, so the agent cannot weaken them
 guard guard/hooks/guard.mjs: the shared guard hook uses the same root-owned rules
 
-opencode file .config/opencode/opencode.jsonc: underground places the OpenCode config from agent-config
-shared file .agents/AGENTS.md: Claude, omp and OpenCode load it as an instruction file
-claude-opencode file .agents/RULES.md: Claude and OpenCode load it as an instruction file
-claude-opencode file .agents/WATCHDOG.md: Claude and OpenCode load it as an instruction file
-opencode file .agents/arkan/skills: OpenCode loads the skills in this directory
-opencode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1: the service otherwise loads the placed CLAUDE.md prompt
+shared file .agents/AGENTS.md: omp loads it as an instruction file
 
 memory agent-memory: the agent keeps durable notes in a private git repo

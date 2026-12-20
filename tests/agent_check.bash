@@ -16,15 +16,7 @@ ac_setup() {
 
 ac_check_tree() {
   local code=$1
-  cp "$UG_REPO_ROOT/host/agent/agent-dream-automation" "$code/agent-dream-automation" || fail 'cannot copy the dream automation check'
-  chmod +x "$code/agent-dream-automation"
   sed "s|^agent_user=.*|agent_user=$(id -un)|" "$UG_REPO_ROOT/host/facts" >"$code/facts" || fail 'cannot copy the facts'
-  cat >"$code/bin/opencode" <<'STUB'
-#!/bin/bash
-[[ $1 == api && $2 == get && $3 == /api/experimental/automation ]] || exit 2
-printf '{"data":[]}\n'
-STUB
-  chmod +x "$code/bin/opencode"
 }
 
 ac_stub() {
@@ -180,45 +172,17 @@ t_8_7() {
     fail "host/requirements must not need the user-writable guard copy: $ac_out"
   [[ $ac_out != *'.claude/settings.json'* ]] ||
     fail "host/requirements must not require .claude/settings.json: $ac_out"
-  assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .config/opencode/opencode.jsonc'
+  [[ $ac_out != *opencode* && $ac_out != *claude* ]] ||
+    fail "host/requirements must not mention a retired harness: $ac_out"
   assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
     'host/requirements needs the file .agents/AGENTS.md'
-  assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .agents/RULES.md'
-  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .agents/WATCHDOG.md'
   assert_eq 1 "$(grep -c '~/.agents/AGENTS.md is missing; underground needs it:' <<<"$ac_out" || true)" \
     'host/requirements warns once for the shared AGENTS.md'
-  assert_eq 1 "$(grep -c '~/.agents/RULES.md is missing; underground needs it:' <<<"$ac_out" || true)" \
-    'host/requirements warns once for the claude and opencode RULES.md'
-  assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
-    'host/requirements needs the file .agents/arkan/skills'
-  ac_run --harness claude "$UG_REPO_ROOT/host/requirements"
-  [[ $ac_out != *'.claude/settings.json'* ]] ||
-    fail "--harness claude must not require .claude/settings.json: $ac_out"
-  assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
-    '--harness claude checks the claude and opencode rules'
-  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
-    '--harness claude checks the claude and opencode watchdog'
-  [[ $ac_out != *opencode* && $ac_out != */code/guard/* ]] || fail "--harness claude leaked other harness checks: $ac_out"
-  ac_run --harness opencode "$UG_REPO_ROOT/host/requirements"
-  assert_contains '~/.config/opencode/opencode.jsonc is missing; underground needs it:' "$ac_out" \
-    '--harness opencode reads the opencode file lines'
-  assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
-    '--harness opencode checks the shared instruction files'
-  assert_contains '~/.agents/RULES.md is missing; underground needs it:' "$ac_out" \
-    '--harness opencode checks RULES.md'
-  assert_contains '~/.agents/WATCHDOG.md is missing; underground needs it:' "$ac_out" \
-    '--harness opencode checks WATCHDOG.md'
-  assert_contains '~/.agents/arkan/skills is missing; underground needs it:' "$ac_out" \
-    '--harness opencode checks the skills directory'
-  [[ $ac_out != *claude* && $ac_out != */code/guard/* ]] || fail "--harness opencode leaked other harness checks: $ac_out"
   ac_run --harness omp "$UG_REPO_ROOT/host/requirements"
   assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
     '--harness omp checks the shared AGENTS.md'
   [[ $ac_out != *'~/.agents/RULES.md is missing'* && $ac_out != *'~/.agents/WATCHDOG.md is missing'* ]] ||
-    fail "--harness omp must not check the claude and opencode rules: $ac_out"
+    fail "--harness omp must not check the retired harness rules: $ac_out"
   assert_eq 1 "$(grep -c '~/.agents/AGENTS.md is missing; underground needs it:' <<<"$ac_out" || true)" \
     '--harness omp warns once for the shared AGENTS.md'
 }
@@ -323,107 +287,6 @@ t_8_16() {
   assert_eq 64 "$ac_rc" 'an unknown --harness= value exits 64'
 }
 
-t_8_20() {
-  ac_setup
-  ac_requirements \
-    'claude setting enabledPlugins.arkan@arkan=true: the arkan plugin carries the skills' \
-    'claude file .claude/settings.json: underground places the Claude settings' \
-    'claude skill wt-playbook: the ship flow follows it' \
-    'setting memory.backend=mnemopi: omp only'
-  mkdir -p "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot make the claude skills dir'
-  : >"$AC_HOME/.claude/skills/wt-playbook/SKILL.md"
-  printf '{"enabledPlugins":{"arkan@arkan":true}}\n' >"$AC_HOME/.claude/settings.json"
-
-  ac_run --harness claude "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness claude exits 0 when the claude requirements are met ($ac_err)"
-  assert_eq '' "$ac_out" 'agent-check --harness claude accepts claude settings, files and skills and skips omp'
-  [[ ! -s $AC_CALLS ]] || fail "--harness claude must not call omp: $(cat "$AC_CALLS")"
-
-  printf '{"enabledPlugins":{"arkan@arkan":false}}\n' >"$AC_HOME/.claude/settings.json"
-  rm -rf "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot remove the claude skill'
-  ac_run --harness claude "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness claude exits 0 with unmet claude requirements ($ac_err)"
-  assert_eq 'claude setting enabledPlugins.arkan@arkan is false; underground needs true: the arkan plugin carries the skills. set it in your agent-config settings.json
-the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/' "$ac_out" \
-    'agent-check reports a wrong claude setting and a missing claude skill'
-
-  printf 'not json\n' >"$AC_HOME/.claude/settings.json"
-  ac_run --harness claude "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness claude exits 0 with corrupt claude settings ($ac_err)"
-  assert_eq 'agent-check cannot read the claude settings (~/.claude/settings.json is not valid json), so 1 claude settings that underground needs are not checked
-the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/' "$ac_out" \
-    'agent-check warns once when the claude settings are not valid json'
-
-  rm -f "$AC_HOME/.claude/settings.json"
-  mkdir -p "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot restore the claude skill'
-  : >"$AC_HOME/.claude/skills/wt-playbook/SKILL.md"
-  ac_run --harness claude "$AC_REQ"
-  assert_eq '~/.claude/settings.json is missing; underground needs it: underground places the Claude settings. add it to your agent-config
-claude setting enabledPlugins.arkan@arkan is unset; underground needs true: the arkan plugin carries the skills. set it in your agent-config settings.json' "$ac_out" \
-    'agent-check warns about a missing claude settings file and its unset setting'
-
-  ac_run --harness omp "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness omp exits 0 with claude requirements ($ac_err)"
-  [[ $ac_out != *claude* ]] || fail "--harness omp leaked claude checks: $ac_out"
-}
-
-t_8_21() {
-  ac_setup
-  ac_requirements \
-    'opencode file .config/opencode/opencode.jsonc: underground places the OpenCode config' \
-    'shared file .agents/AGENTS.md: Claude, omp and OpenCode load it as an instruction file' \
-    'claude-opencode file .agents/RULES.md: Claude and OpenCode load it as an instruction file' \
-    'claude-opencode file .agents/WATCHDOG.md: Claude and OpenCode load it as an instruction file' \
-    'opencode file .agents/arkan/skills: OpenCode loads the skills in this directory' \
-    'opencode setting model=opencode/one: the main agent uses the pinned model' \
-    'opencode skill wt-playbook: the ship flow follows it' \
-    'claude file .claude/settings.json: claude only'
-  mkdir -p "$AC_HOME/.config/opencode" "$AC_HOME/.agents/arkan/skills/wt-playbook" ||
-    fail 'cannot make the opencode fixture dirs'
-  printf '{"model":"opencode/one","skills":["~/.agents/arkan/skills"]}\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
-  : >"$AC_HOME/.agents/AGENTS.md"
-  : >"$AC_HOME/.agents/RULES.md"
-  : >"$AC_HOME/.agents/WATCHDOG.md"
-  : >"$AC_HOME/.agents/arkan/skills/wt-playbook/SKILL.md"
-
-  ac_run --harness opencode "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check --harness opencode exits 0 when the opencode requirements are met ($ac_err)"
-  assert_eq '' "$ac_out" 'agent-check --harness opencode accepts the config, instruction, skills dir, setting and configured skill'
-
-  mkdir -p "$AC_HOME/.claude/skills/wt-playbook" || fail 'cannot make the claude compatibility skills dir'
-  : >"$AC_HOME/.claude/skills/wt-playbook/SKILL.md"
-  mv "$AC_HOME/.agents/arkan/skills/wt-playbook" "$UG_TMPDIR/skill.away" || fail 'cannot move the opencode skill'
-  ac_run --harness opencode "$AC_REQ"
-  assert_eq '' "$ac_out" 'agent-check finds an opencode skill in the claude compatibility dir'
-
-  mv "$AC_HOME/.claude/skills/wt-playbook" "$UG_TMPDIR/claude-skill.away" || fail 'cannot move the claude skill'
-  printf '{"model":"other"}\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
-  ac_run --harness opencode "$AC_REQ"
-  assert_eq 'opencode setting model is other; underground needs opencode/one: the main agent uses the pinned model. set it in your agent-config harnesses/opencode/opencode.jsonc
-the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/ or the opencode.jsonc skills list' "$ac_out" \
-    'agent-check reports a wrong opencode setting and a missing skill'
-
-  printf 'not json\n' >"$AC_HOME/.config/opencode/opencode.jsonc"
-  ac_run --harness opencode "$AC_REQ"
-  assert_eq 'agent-check cannot read the opencode settings (~/.config/opencode/opencode.jsonc is not valid json), so 1 opencode settings that underground needs are not checked
-the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/ or the opencode.jsonc skills list' "$ac_out" \
-    'agent-check warns once when the opencode config is not valid json'
-
-  rm -f "$AC_HOME/.config/opencode/opencode.jsonc"
-  ac_run --harness opencode "$AC_REQ"
-  assert_eq '~/.config/opencode/opencode.jsonc is missing; underground needs it: underground places the OpenCode config. add it to your agent-config
-opencode setting model is unset; underground needs opencode/one: the main agent uses the pinned model. set it in your agent-config harnesses/opencode/opencode.jsonc
-the wt-playbook skill is missing; underground needs it: the ship flow follows it. add it to your agent-config skills/ or the opencode.jsonc skills list' "$ac_out" \
-    'agent-check warns about a missing opencode config and its unset setting'
-
-  ac_run --harness claude "$AC_REQ"
-  assert_eq '~/.claude/settings.json is missing; underground needs it: claude only. add it to your agent-config' "$ac_out" \
-    'agent-check --harness claude reads only the claude line'
-
-  ac_run --harness omp "$AC_REQ"
-  assert_eq '' "$ac_out" 'agent-check --harness omp accepts the shared instruction files'
-}
-
 ac_stat() {
   printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$1" >"$AC_STUBS/stat" || fail 'cannot write the stat stub'
   chmod +x "$AC_STUBS/stat"
@@ -479,215 +342,7 @@ t_8_23() {
 
   rm -f "$rules"
   : >"$rules"
-  ac_run --harness claude "$AC_REQ"
-  assert_eq '' "$ac_out" 'agent-check --harness claude skips the guard'
   ac_run --harness omp "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check --harness omp checks the same root-owned guard'
 }
 
-t_8_18() {
-  ac_setup
-  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json tz cmd
-  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
-  : >"$AC_REQ"
-  sed -i '' 's/^dream=launchd$/dream=opencode/' "$code/facts"
-  printf '{"data":[]}\n' >"$store"
-  cat >"$code/bin/opencode" <<EOF
-#!/bin/bash
-[[ \$1 == api && \$2 == get ]] || exit 2
-case \$3 in
-  /api/experimental/automation) cat '$store' ;;
-  /api/session/*) [[ -f '$code/session-present' ]] || exit 1; printf '{"data":{"id":"ses_underground_dream","location":{"directory":"/Users/ugagent"},"time":{"archived":1}}}\n' ;;
-  *) exit 2 ;;
-esac
-EOF
-  chmod +x "$code/bin/opencode"
-  : >"$code/session-present"
-  tz=$(readlink /etc/localtime 2>/dev/null) || tz=
-  case $tz in
-    */zoneinfo/*) tz=${tz##*/zoneinfo/} ;;
-    *) tz= ;;
-  esac
-  cmd="/bin/bash $code/agent-dream >>/Library/Underground/logs/agent-dream.log 2>&1"
-
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 without the automation ($ac_err)"
-  assert_eq 'the nightly dream automation is missing; run host/bin/ug-agent-setup' "$ac_out" \
-    'agent-check warns when the opencode dream automation is missing'
-
-  /usr/bin/jq -n --arg directory /Users/ugagent --arg command "$cmd" --arg tz "$tz" '
-    {data: [{id: "aut_check", name: "underground nightly dream", directory: $directory,
-      sessionID: "ses_underground_dream",
-      trigger: ({type: "cron", cron: "0 4 * * *"} + (if $tz == "" then {} else {tz: $tz} end)),
-      action: {type: "shell", command: $command}, status: "active"}]}' >"$store"
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 with a matching automation ($ac_err)"
-  assert_eq '' "$ac_out" 'agent-check prints nothing when the dream automation matches'
-
-  /usr/bin/jq '.data[0].trigger.cron = "0 3 * * *"' "$store" >"$store.new" && mv "$store.new" "$store"
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 with a different automation ($ac_err)"
-  assert_contains 'the nightly dream automation differs (name underground nightly dream, cron 0 3 * * *, ' "$ac_out" \
-    'agent-check warns when the dream automation differs'
-
-  /usr/bin/jq '.data += [.data[0] + {id: "aut_two"}]' "$store" >"$store.new" && mv "$store.new" "$store"
-  ac_run "$AC_REQ"
-  assert_eq 'there are 2 nightly dream automations; run host/bin/ug-agent-setup' "$ac_out" \
-    'agent-check warns when the dream automation is duplicated'
-
-  /usr/bin/jq '.data = [.data[0]]' "$store" >"$store.new" && mv "$store.new" "$store"
-  mv "$code/session-present" "$code/session-present.away"
-  ac_run "$AC_REQ"
-  assert_eq 'the nightly dream session is missing; run host/bin/ug-agent-setup' "$ac_out" \
-    'agent-check warns when the dedicated session is missing'
-  mv "$code/session-present.away" "$code/session-present"
-}
-
-t_8_19() {
-  ac_setup
-  local code=$UG_TMPDIR/code store=$UG_TMPDIR/automations.json
-  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
-  : >"$AC_REQ"
-  printf '{"data":[]}\n' >"$store"
-  cat >"$code/bin/opencode" <<EOF
-#!/bin/bash
-[[ \$1 == api && \$2 == get && \$3 == /api/experimental/automation ]] || exit 2
-cat '$store'
-EOF
-  chmod +x "$code/bin/opencode"
-
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 without an opencode trigger in launchd mode ($ac_err)"
-  assert_eq '' "$ac_out" 'launchd mode prints nothing when no opencode automation exists'
-
-  /usr/bin/jq -n '{data: [{id: "aut_old", name: "old dream name", projectID: "p", directory: "/Users/ugagent",
-    sessionID: "ses_underground_dream", trigger: {type: "cron", cron: "0 4 * * *"},
-    action: {type: "shell", command: "/bin/true"}, status: "active"}]}' >"$store"
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover in the dream session ($ac_err)"
-  assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation in the dedicated session'
-
-  /usr/bin/jq '.data[0].sessionID = "ses_other" | .data[0].name = "underground nightly dream"' "$store" >"$store.new" && mv "$store.new" "$store"
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 with a leftover under the reserved name ($ac_err)"
-  assert_eq 'the opencode nightly dream automation still exists; launchd also runs the dream, so it can run twice. run host/bin/ug-agent-setup'     "$ac_out" 'launchd mode warns about an automation under the reserved name'
-}
-
-t_8_22() {
-  ac_setup
-  ac_requirements \
-    'opencode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1: the service otherwise loads the placed CLAUDE.md prompt'
-  cat >"$UG_TMPDIR/code/bin/opencode" <<STUB
-#!/bin/bash
-[[ \$1 == api && \$2 == get && \$3 == /api/experimental/automation ]] && { printf '{"data":[]}\n'; exit 0; }
-[[ \$1 == service && \$2 == get && \$3 == env && \$4 == OPENCODE_DISABLE_CLAUDE_CODE_PROMPT ]] || exit 2
-if [[ -f '$UG_TMPDIR/service-env' ]]; then cat '$UG_TMPDIR/service-env'; fi
-STUB
-  chmod +x "$UG_TMPDIR/code/bin/opencode" || fail 'cannot write the opencode stub'
-
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 when the service env is unset ($ac_err)"
-  assert_eq 'the OpenCode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is unset; underground needs 1: the service otherwise loads the placed CLAUDE.md prompt. run host/bin/ug-agent-setup as the owner' \
-    "$ac_out" 'agent-check warns when the service env is unset'
-
-  printf '1\n' >"$UG_TMPDIR/service-env"
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 when the service env is 1 ($ac_err)"
-  assert_eq '' "$ac_out" 'agent-check accepts OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1'
-
-  printf '0\n' >"$UG_TMPDIR/service-env"
-  ac_run "$AC_REQ"
-  assert_eq 'the OpenCode service env OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is 0; underground needs 1: the service otherwise loads the placed CLAUDE.md prompt. run host/bin/ug-agent-setup as the owner' \
-    "$ac_out" 'agent-check warns when the service env is not 1'
-
-  ac_run --harness omp "$AC_REQ"
-  assert_eq '' "$ac_out" 'agent-check skips the OpenCode service env under another harness'
-
-  rm -f "$UG_TMPDIR/code/bin/opencode" || fail 'cannot remove the opencode stub'
-  ac_run "$AC_REQ"
-  assert_contains 'agent-check cannot read the OpenCode service env (opencode is not on PATH), so the service env values that underground needs are not checked' \
-    "$ac_out" 'agent-check warns once when opencode is not on PATH'
-}
-
-t_8_24() {
-  ac_setup
-  local code=$UG_TMPDIR/code self tmpdir table env_dir pin oc_bin
-  code=$(cd "$code" && pwd -P) || fail 'cannot resolve the code dir'
-  pin=$(sed -n 's/^opencode=//p' "$UG_REPO_ROOT/VERSIONS") || pin=
-  [[ -n $pin ]] || fail 'VERSIONS has no opencode pin'
-  oc_bin=${code%/code}/opencode/$pin/opencode
-  self=$(id -un)
-  tmpdir=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || fail 'cannot read the user temp dir'
-  table=$UG_TMPDIR/ps-table
-  env_dir=$UG_TMPDIR/ps-env
-  mkdir -p "$env_dir" || fail 'cannot make the process fixtures'
-  printf '#!/bin/sh\nexit 0\n' >"$code/bin/claude" && chmod +x "$code/bin/claude" ||
-    fail 'cannot write the claude marker'
-  cat >"$AC_STUBS/ps" <<EOF
-#!/bin/bash
-case "\$1" in
-  -axo) cat '$table' ;;
-  eww) cat "$env_dir/\${5}" 2>/dev/null ;;
-  *) exit 1 ;;
-esac
-EOF
-  chmod +x "$AC_STUBS/ps" || fail 'cannot write the ps stub'
-  : >"$AC_REQ"
-
-  ps_line() { printf '100 %s %s serve --service\n' "$1" "$oc_bin" >"$table"; }
-  ps_env() {
-    printf '%s serve --service PATH=%s HOME=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=%s%s\n' \
-      "$oc_bin" "$1" "$2" "$3" "$4" "${5:-}" >"$env_dir/100"
-  }
-
-  sed "s|^agent_home=.*|agent_home=$AC_HOME|" "$code/facts" >"$code/facts.new" && mv "$code/facts.new" "$code/facts" ||
-    fail 'cannot point the test facts at the scratch home'
-
-  ps_line "$self"
-  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 1
-  ac_run "$AC_REQ"
-  assert_eq 0 "$ac_rc" "agent-check exits 0 with a service in the agent environment ($ac_err)"
-  assert_eq '' "$ac_out" 'no warning for a service in the agent environment'
-
-  ps_env "$AC_HOME/.local/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 1
-  ac_run "$AC_REQ"
-  assert_eq "the OpenCode service (pid 100) did not get the agent environment (PATH cannot find claude); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
-    "$ac_out" 'agent-check warns when the service PATH cannot find claude'
-
-  ps_env "$code/bin:/usr/bin:/bin" /Users/someone "$tmpdir" 1
-  ac_run "$AC_REQ"
-  assert_contains "HOME is /Users/someone, not $AC_HOME" "$ac_out" 'agent-check warns when the service HOME is another home'
-
-  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" /tmp 1
-  ac_run "$AC_REQ"
-  assert_contains 'TMPDIR is /tmp' "$ac_out" 'agent-check warns when the service TMPDIR is another one'
-
-  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 0
-  ac_run "$AC_REQ"
-  assert_contains 'OPENCODE_DISABLE_CLAUDE_CODE_PROMPT is not 1' "$ac_out" \
-    'agent-check warns when the service lacks the prompt flag'
-
-  ps_env "$code/bin:/usr/bin:/bin" "$AC_HOME" "$tmpdir" 1 ' SUDO_USER=somecaller SUDO_UID=987654321'
-  ac_run "$AC_REQ"
-  assert_eq "the OpenCode service (pid 100) did not get the agent environment (SUDO_USER is set, SUDO_UID is set); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
-    "$ac_out" 'agent-check warns when the service carries caller-only variables'
-  [[ $ac_out != *somecaller* && $ac_out != *987654321* ]] ||
-    fail 'the warning must not print the caller variable values'
-
-  printf '%s serve --service PATH=%s TMPDIR=%s OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1\n' \
-    "$oc_bin" "$AC_HOME/.local/bin:/usr/bin:/bin" "$tmpdir" >"$env_dir/100"
-  ac_run "$AC_REQ"
-  assert_eq "the OpenCode service (pid 100) did not get the agent environment (HOME is unset, PATH cannot find claude); restart it: /usr/bin/env -i $code/agent-opencode --restart" \
-    "$ac_out" 'agent-check reports a missing HOME and still checks PATH'
-
-  ps_line stranger
-  ac_run "$AC_REQ"
-  assert_eq "the OpenCode service (pid 100) runs as stranger, not $self, so it did not get the agent environment; the owner stops it with sudo kill 100 and starts it with sudo -u $self -H /usr/bin/env -i $code/agent-opencode --once" \
-    "$ac_out" 'agent-check warns when the service runs as another user and names the owner commands'
-
-  ps_line "$self"
-  rm -f "$env_dir/100" || fail 'cannot remove the process env'
-  ac_run "$AC_REQ"
-  assert_eq "agent-check cannot read the environment of the OpenCode service (pid 100), so its PATH is not checked" \
-    "$ac_out" 'agent-check warns when the service environment is unreadable'
-}

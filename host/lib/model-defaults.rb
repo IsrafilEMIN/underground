@@ -1,22 +1,17 @@
 class ModelDefaults
   SCHEMA = 2
-  HARNESSES = %w[omp opencode claude].freeze
+  HARNESSES = %w[omp].freeze
+  RETIRED_HARNESSES = %w[opencode claude].freeze
   PROVIDERS = %w[strata claude-agent anthropic openai openai-codex opencode-go].freeze
   MANUAL_PROVIDERS = %w[anthropic openai openai-codex opencode-go].freeze
   EFFORTS = %w[none minimal low medium high xhigh max].freeze
   HARNESS_EFFORTS = {
-    'omp' => %w[minimal low medium high xhigh max].freeze,
-    'opencode' => %w[none minimal low medium high xhigh max].freeze,
-    'claude' => %w[low medium high xhigh].freeze
+    'omp' => %w[minimal low medium high xhigh max].freeze
   }.freeze
   INPUTS = %w[text image].freeze
   OMP_SLOTS = %w[main slow advisor plan task smol commit tiny memory vision web dream].freeze
-  NON_OPENCODE_SLOTS = ((OMP_SLOTS - %w[main]) + %w[title compaction compression summary build_plan]).uniq.freeze
-  NO_RUNTIME_FALLBACK = %w[opencode claude].freeze
   HARNESS_PROVIDERS = {
-    'omp' => %w[strata claude-agent anthropic openai openai-codex opencode-go].freeze,
-    'opencode' => %w[strata claude-agent openai opencode-go].freeze,
-    'claude' => %w[claude-agent].freeze
+    'omp' => %w[strata claude-agent anthropic openai openai-codex opencode-go].freeze
   }.freeze
   TOP_KEYS = %w[schema catalog providers defaults exceptions].freeze
   CATALOG_KEYS = %w[efforts context contextWindow input maxTokens manual].freeze
@@ -31,7 +26,7 @@ class ModelDefaults
     raise ArgumentError, 'engine must be a hash' unless engine.is_a?(Hash)
     @doc = doc
     @engine = engine
-    @notices = NO_RUNTIME_FALLBACK.map { |harness| "#{harness.capitalize} (#{harness}) has no native runtime fallback chain" }
+    @notices = []
     validate_doc!
     @catalog = doc['catalog']
     @defaults = doc['defaults']
@@ -52,9 +47,6 @@ class ModelDefaults
       primary = pair[1]
     end
     entries = route['fallback'] || []
-    if !entries.empty? && NO_RUNTIME_FALLBACK.include?(harness)
-      add_notice("#{harness} #{slot} declares fallback but has no native runtime fallback chain")
-    end
     fallbacks = []
     entries.each_with_index do |entry, index|
       next if index == selected_index
@@ -77,14 +69,7 @@ class ModelDefaults
     if @exceptions.key?(harness)
       @exceptions[harness].each_key { |slot| candidates << slot unless candidates.include?(slot) }
     end
-    case harness
-    when 'omp'
-      OMP_SLOTS.select { |slot| candidates.include?(slot) }
-    when 'claude'
-      candidates.include?('main') ? ['main'] : []
-    else
-      candidates.select { |slot| opencode_slot?(slot) }
-    end
+    OMP_SLOTS.select { |slot| candidates.include?(slot) }
   end
 
   def strata
@@ -326,7 +311,10 @@ class ModelDefaults
   def validate_exceptions!(exceptions)
     raise ArgumentError, 'exceptions must be a mapping' unless exceptions.is_a?(Hash)
     exceptions.each do |harness, slots|
-      raise ArgumentError, "unknown harness #{harness.inspect}" unless harness.is_a?(String) && HARNESSES.include?(harness)
+      unless harness.is_a?(String) && (HARNESSES.include?(harness) || RETIRED_HARNESSES.include?(harness))
+        raise ArgumentError, "unknown harness #{harness.inspect}"
+      end
+      next if RETIRED_HARNESSES.include?(harness)
       raise ArgumentError, "exceptions.#{harness} must be a mapping" unless slots.is_a?(Hash)
       slots.each do |slot, route|
         validate_slot_name!(slot)
@@ -410,15 +398,7 @@ class ModelDefaults
   end
 
   def slot_allowed?(harness, slot)
-    case harness
-    when 'omp' then OMP_SLOTS.include?(slot)
-    when 'claude' then slot == 'main'
-    else opencode_slot?(slot)
-    end
-  end
-
-  def opencode_slot?(slot)
-    slot == 'main' || slot == 'local' || !NON_OPENCODE_SLOTS.include?(slot)
+    OMP_SLOTS.include?(slot)
   end
 
   def route_for(harness, slot)

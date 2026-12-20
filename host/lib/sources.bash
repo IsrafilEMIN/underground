@@ -34,7 +34,7 @@ ug_read_sources() {
     read -r path target extra <<<"$line"
     [[ -n $path ]] || continue
     [[ $path != plugin ]] ||
-      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace, and Claude plugins from the arkan marketplace"; return 1; }
+      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace"; return 1; }
     [[ -n $target && -z $extra ]] ||
       { ug_err "$tool" "in $file: \"$line\": a source is a repo path and a target, and nothing else"; return 1; }
     path=$(ug_expand_home "$path" "$home")
@@ -44,6 +44,9 @@ ug_read_sources() {
       { ug_err "$tool" "in $file: target $target is not a plain relative path"; return 1; }
     case /$target/ in
       */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
+    esac
+    case $target in
+      .config/opencode|.claude) continue ;;
     esac
     for (( n=0; n<${#targets[@]}; n++ )); do
       prev=${targets[n]}
@@ -61,7 +64,7 @@ ug_read_sources() {
         [[ ${target#.agents/} =~ ^[A-Za-z0-9._-]+$ ]] ||
           { ug_err "$tool" "in $file: target $target is not a supported sync target"; return 1; }
         ;;
-      .omp/agent|*/.omp/agent|.config/opencode|.claude) ;;
+      .omp/agent|*/.omp/agent) ;;
       *) ug_err "$tool" "in $file: target $target is not a supported sync target"; return 1 ;;
     esac
     targets+=("$target")
@@ -205,11 +208,6 @@ ug_engine_discover() {
   return 0
 }
 
-ug_canon_path() {
-  local path=$1
-  ( cd -P -- "$path" 2>/dev/null && pwd -P ) || printf '%s\n' "$path"
-}
-
 ug_sync_file_hash() {
   local file=$1
   if [[ -f $file && -r $file ]]; then
@@ -234,7 +232,7 @@ ug_sync_fingerprint() {
 
 ug_sync_kind() {
   case $1 in
-    .omp/agent|*/.omp/agent|.config/opencode|.claude) printf 'format\n' ;;
+    .omp/agent|*/.omp/agent) printf 'format\n' ;;
     *) printf 'raw\n' ;;
   esac
 }
@@ -362,16 +360,13 @@ ug_sync_deliver() {
 }
 
 ug_sync_one() {
-  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} omp=${7:-} core=${8:-} format=${9:-}
-  local tmp tar rc=0 inline= rev key kind
+  local path=$1 target=$2 agent=$3 unpack=$4 src=${5:-} discovered=${6:-} core=${7:-} format=${8:-}
+  local tmp tar rc=0 rev key kind
   rev=$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null) || return 1
   [[ -n $rev ]] || return 1
   kind=$(ug_sync_kind "$target")
-  if [[ $target == .claude ]]; then
-    [[ $(ug_canon_path "$path") == "$(ug_canon_path "$omp")" ]] || inline=--claude-inline
-  fi
   case $kind in
-    format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format" "${inline:-none}") ;;
+    format) key=$(ug_sync_fingerprint format "$rev" "$target" "$format") ;;
     *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
   esac
   ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0
@@ -384,30 +379,6 @@ ug_sync_one() {
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
       rm -rf "$tmp/harnesses" "$tmp/home" &&
       ug_sync_pack "$tmp" "$tar" &&
-      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
-  elif [[ $target == .config/opencode ]]; then
-    mkdir -p "$tmp/src" "$tmp/out" &&
-      ug_sync_export "$path" "$rev" "$tar" &&
-      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
-      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness opencode &&
-      [[ -f $tmp/src/opencode.jsonc ]] &&
-      cp "$tmp/src/opencode.jsonc" "$tmp/out/opencode.jsonc" &&
-      { [[ ! -f $tmp/src/harnesses/opencode/cli.json ]] || cp "$tmp/src/harnesses/opencode/cli.json" "$tmp/out/cli.json"; } &&
-      ug_sync_pack "$tmp/out" "$tar" &&
-      ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
-  elif [[ $target == .claude ]]; then
-    mkdir -p "$tmp/src" "$tmp/out" &&
-      ug_sync_export "$path" "$rev" "$tar" &&
-      /usr/bin/tar -xf "$tar" -C "$tmp/src" &&
-      [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
-      /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp/src" --discovered "$discovered" --harness claude ${inline:+"$inline"} &&
-      { [[ ! -f $tmp/src/CLAUDE.md ]] || cp "$tmp/src/CLAUDE.md" "$tmp/out/CLAUDE.md"; } &&
-      { [[ ! -f $tmp/src/settings.json ]] || cp "$tmp/src/settings.json" "$tmp/out/settings.json"; } &&
-      { [[ ! -d $tmp/src/skills ]] || cp -R "$tmp/src/skills" "$tmp/out/skills"; } &&
-      { [[ ! -d $tmp/src/agents ]] || cp -R "$tmp/src/agents" "$tmp/out/agents"; } &&
-      { [[ ! -d $tmp/src/commands ]] || cp -R "$tmp/src/commands" "$tmp/out/commands"; } &&
-      ug_sync_pack "$tmp/out" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   else
     ug_sync_export "$path" "$rev" "$tar" &&
@@ -499,7 +470,7 @@ ug_target_add() {
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-} mode=${8:-} selected=${9:-}
   local -a paths=() targets=() pids=()
-  local pairs path target n failed=0 omp_cfg_path= has_opencode_cfg=0 claude_source=0
+  local pairs path target n failed=0 omp_cfg_path=
   local snapshot core format root primary_rev= compiled=0 package= rc=0 source_mode=legacy
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
@@ -570,11 +541,7 @@ ug_sync_sources() {
       (( ! compiled )) || continue
     fi
     paths+=("$path") targets+=("$target")
-    [[ $target != .config/opencode ]] || has_opencode_cfg=1
   done <<<"$pairs"
-  if (( ! compiled )) && [[ -n $omp_cfg_path && $has_opencode_cfg -eq 0 && -d $omp_cfg_path/harnesses/opencode ]]; then
-    ug_target_add .config/opencode "$omp_cfg_path"
-  fi
   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
     while IFS= read -r repo || [[ -n $repo ]]; do
       [[ -n $repo && $repo != '#'* ]] || continue
@@ -614,17 +581,6 @@ ug_sync_sources() {
     return "$rc"
   fi
   if (( ! compiled )) && [[ -n $omp_cfg_path ]]; then
-    for target in AGENTS.md RULES.md WATCHDOG.md settings.json; do
-      [[ ! -f $omp_cfg_path/$target ]] || claude_source=1
-    done
-    for target in skills agents commands harnesses/claude; do
-      [[ ! -d $omp_cfg_path/$target ]] || claude_source=1
-    done
-  fi
-  if (( ! compiled )) && [[ $claude_source -eq 1 ]]; then
-    ug_target_add .claude "$omp_cfg_path"
-  fi
-  if (( ! compiled )) && [[ -n $omp_cfg_path ]]; then
     if ! ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
       ug_err "$tool" "cannot place the home/ files and AGENTS.md, RULES.md and WATCHDOG.md of $omp_cfg_path"
       failed=1
@@ -643,7 +599,7 @@ ug_sync_sources() {
     printf '%s\n' .omp/agent
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
-    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$snapshot" "$omp_cfg_path" "$core" "$format" ) &
+    ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$snapshot" "$core" "$format" ) &
     pids+=($!)
   done
   for (( n=0; n<${#pids[@]}; n++ )); do

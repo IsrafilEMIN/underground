@@ -17,11 +17,10 @@ dream_fixture() {
   dr_root=$UG_TMPDIR/root
   dr_dreams=$dr_home/.omp/agent/dreams
   dr_sessions=$dr_home/.omp/agent/sessions/-work-acme-widget
-  dr_claude_sessions=$dr_home/.claude/projects/-work-acme
   dr_calls=$UG_TMPDIR/calls
   dr_log=$dr_root/logs/agent-dream.log
   mkdir -p "$dr_root/code/bin" "$dr_root/logs" "$dr_root/status" "$dr_sessions" \
-    "$dr_claude_sessions" "$dr_calls" "$dr_home/.omp/agent" "$dr_home/.config/opencode" "$UG_TMPDIR/oc" || fail 'cannot make the fixture dirs'
+    "$dr_calls" "$dr_home/.omp/agent" || fail 'cannot make the fixture dirs'
   printf 'theme: dark\nmodelRoles:\n  dream: anthropic/claude-opus-5-5:medium\n' >"$dr_home/.omp/agent/config.yml" || fail 'cannot write the omp config fixture'
   printf 'engine-secret\n' >"$dr_root/engine-key"
   # A fresh backup keeps the backup notice out of the dream notices.
@@ -70,66 +69,6 @@ exit \$(cat '$UG_TMPDIR/omp.rc' 2>/dev/null || echo 0)
 EOF
   chmod +x "$dr_root/code/omp-stub"
   ln -s "$dr_root/code/omp-stub" "$dr_root/code/bin/omp"
-  printf '{"data":[]}\n' >"$UG_TMPDIR/oc-list.json"
-  cat >"$dr_root/code/opencode-stub" <<EOF
-#!/bin/bash
-printf '%s\n' "\$*" >>'$dr_calls/opencode'
-if [[ -e '$UG_TMPDIR/oc-service-down' && \${1:-} == api ]]; then
-  exit 1
-fi
-if [[ \${1:-} == serve ]]; then
-  [[ ! -e '$UG_TMPDIR/oc-serve-fail' ]] || exit 1
-  printf 'server listening on http://127.0.0.1:1\nserver password stub\n'
-  sleep 2
-  exit 0
-fi
-if [[ \${1:-} == --server ]]; then
-  shift 2
-fi
-if [[ \${1:-} == api ]]; then
-  method=\${2:-}
-  path=\${3:-}
-  case "\$method \$path" in
-    'get /api/session?limit=1') printf '{"data":[],"cursor":{"next":null}}\n' ;;
-    'get /api/info') printf '{"version":"stub"}\n' ;;
-    'get /api/session?limit=100'*)
-      if [[ -f '$UG_TMPDIR/oc-pages.json' ]]; then
-        page=\$(cat '$UG_TMPDIR/oc-page.next' 2>/dev/null || printf 0)
-        page=\$((page + 1))
-        printf '%s\n' "\$page" >'$UG_TMPDIR/oc-page.next'
-        /usr/bin/jq -c --argjson n "\$page" '.pages[\$n - 1] // {data:[],cursor:{next:null}}' '$UG_TMPDIR/oc-pages.json'
-      else
-        cat '$UG_TMPDIR/oc-list.json' 2>/dev/null || printf '{"data":[],"cursor":{"next":null}}\n'
-      fi
-      ;;
-    'get /api/agent') printf '{"data":[{"id":"main","name":"main","mode":"primary"},{"id":"build","name":"build","mode":"primary"}]}\n' ;;
-    'get /api/session?search='*) cat '$UG_TMPDIR/oc-search.json' 2>/dev/null || printf '{"data":[]}\n' ;;
-    'get /api/experimental/session/'*'/export')
-      id=\${path#/api/experimental/session/}
-      id=\${id%/export}
-      cat '$UG_TMPDIR/oc/'\$id.json 2>/dev/null || exit 1
-      ;;
-    'post /api/experimental/session/import')
-      [[ ! -f '$UG_TMPDIR/import.rc' ]] || exit \$(cat '$UG_TMPDIR/import.rc')
-      data=
-      prev=
-      for a in "\$@"; do
-        [[ \$prev == --data ]] && data=\$a
-        prev=\$a
-      done
-      printf '%s' "\$data" >'$dr_calls/import.json'
-      printf '{"data":{"id":"ses_dream_stub"}}\n'
-      ;;
-    'post /api/session/'*'/synthetic') printf '{"data":{}}\n' ;;
-    'patch /api/session/'*) printf '{"data":{}}\n' ;;
-    *) exit 1 ;;
-  esac
-  exit 0
-fi
-exit 1
-EOF
-  chmod +x "$dr_root/code/opencode-stub"
-  ln -s "$dr_root/code/opencode-stub" "$dr_root/code/bin/opencode"
   cat >"$dr_root/code/bin/sqlite3" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >>'$dr_calls/sqlite3'
@@ -153,7 +92,7 @@ dr_answer() {
 
 dr_summary() {
   dr_answer "Summary: $1
-Window: 2026-12-06 to 2026-12-07, 1 sessions by harness: opencode 1
+Window: 2026-12-06 to 2026-12-07, 1 sessions by harness: omp 1
 
 ## Memory proposals
 None.
@@ -168,7 +107,7 @@ None.
 
 dr_memory() {
   dr_memory_dir=$dr_home/agent-memory
-  dr_memory_line='- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first'
+  dr_memory_line='- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first'
   mkdir -p "$dr_memory_dir/topics" || fail 'cannot make the memory repo'
   git -C "$dr_memory_dir" init -q || fail 'cannot init the memory repo'
   git -C "$dr_memory_dir" config user.name test || fail 'cannot set the memory user name'
@@ -277,7 +216,6 @@ t_9_2() {
   wait "$holder"
   assert_eq 0 "$dr_rc" "agent-dream exits 0 while another dream holds the lock ($dr_out)"
   assert_contains 'skipped: another dream holds' "$dr_out" 'the log says the dream was skipped'
-  [[ ! -e $dr_calls/opencode ]] || fail 'opencode ran while another dream held the lock'
   assert_eq '' "$(dr_reports)" 'no report is written while the lock is held'
   assert_eq '<none>' "$(dr_state)" 'the state is not written while the lock is held'
 }
@@ -297,7 +235,6 @@ t_9_3() {
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream with an empty window exits 0 ($dr_out)"
   assert_contains 'skipped: no sessions, no new memory rows and no inbox lines' "$dr_out" 'the log says the window was empty'
-  [[ ! -e $dr_calls/import.json ]] || fail 'the dream made a visible session for an empty window'
   assert_eq '' "$(dr_reports)" 'no report is written for an empty window'
   assert_eq "$state" "$(dr_state)" 'the state stays as it was for an empty window'
   assert_eq '' "$(find "$dr_dreams/run" -mindepth 1 2>/dev/null)" 'no run dir is left for an empty window'
@@ -366,7 +303,7 @@ t_9_5() {
   assert_eq 1 "$dr_rc" 'agent-dream exits 1 when the answer has no Summary line'
   assert_eq '<none>' "$(dr_state)" 'an answer without a Summary line leaves no state'
 
-  dr_answer $'Silent turn reminder: the research pass has finished.\n\nSummary: 0 memories added, 0 inbox entries, 0 proposals.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: opencode 0\n'
+  dr_answer $'Silent turn reminder: the research pass has finished.\n\nSummary: 0 memories added, 0 inbox entries, 0 proposals.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 0\n'
   run_dream
   assert_eq 1 "$dr_rc" 'agent-dream rejects a report turn that opens with narration'
   assert_eq '<none>' "$(dr_state)" 'a narrated report turn leaves the state'
@@ -377,25 +314,22 @@ t_9_5() {
 
   rm -rf "$dr_dreams"/run
   dr_research $'Silent turn reminder: the research pass is done; the report follows in this turn.'
-  dr_answer $'Summary: 1 memory proposal, 0 invalidations, 1 proposal.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: opencode 1\n\n## Memory proposals\nNone.\n\n## Proposals\n### 1. Tighten the dream rule\nTarget: AGENTS.md\nEvidence: a pattern, seen in 2 sessions (s1, s2)\nChange:\n```diff\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+new line\n```\nStatus: pending\n\n## Notes\nNone.\n'
-  : >"$dr_calls/opencode"
+  dr_answer $'Summary: 1 memory proposal, 0 invalidations, 1 proposal.\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1\n\n## Memory proposals\nNone.\n\n## Proposals\n### 1. Tighten the dream rule\nTarget: AGENTS.md\nEvidence: a pattern, seen in 2 sessions (s1, s2)\nChange:\n```diff\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-old line\n+new line\n```\nStatus: pending\n\n## Notes\nNone.\n'
   rm -f "$dr_calls/dream"
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream exits 0 on success ($dr_out)"
   end=$(dr_state)
   [[ $end =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.000Z$ ]] || fail "the state after success is [$end], not an ISO UTC time"
   assert_contains "ok: " "$dr_out" 'the log says the dream succeeded'
-  assert_contains 'session ses_dream_stub' "$dr_out" 'the log names the visible session'
   assert_eq 1 "$(dr_reports | wc -l | tr -d ' ')" 'only the successful run wrote a report'
   report=${dr_out##*ok: }
-  report=${report%, session*}
-  assert_eq "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report is the report turn answer'
+  report=${report%, omp session*}
+  assert_contains "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report starts with the report turn answer'
   [[ $(cat "$report") != *'Silent turn reminder'* ]] || fail 'the research narration reached the report'
 
   research=$(sed -n 1p "$dr_calls/dream")
   report_turn=$(sed -n 2p "$dr_calls/dream")
   assert_eq 2 "$(wc -l <"$dr_calls/dream" | tr -d ' ')" 'the review runs two omp turns'
-  assert_eq 0 "$(grep -c '^run ' "$dr_calls/opencode" || :)" 'the review runs no opencode turn'
   args=$(sed -n 1,3p "$dr_calls/dream-research.args")
   assert_eq $'-p\n--no-tools\n--no-title' "$args" 'the research turn runs omp headless with no default tools and no title'
   assert_eq $'--tools\nread,grep,glob' "$(grep -x -A1 -- '--tools' "$dr_calls/dream-research.args")" 'the research turn gets only read, grep and glob'
@@ -405,6 +339,7 @@ t_9_5() {
   [[ $sid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "the review session id [$sid] is not a lowercase uuid"
   assert_contains "--agent-name dream --session-dir $dr_home/.omp/agent/sessions/- --session-id $sid " "$research" 'the research turn runs as the dream agent and keeps its session in the persistent omp home folder'
   assert_contains "--session-id $sid " "$report_turn" 'the report turn resumes the research session'
+  assert_contains "omp session $sid," "$dr_out" 'the log names the omp session'
   assert_eq "$sid" "$(cat "${report%.md}.omp-session")" 'the report sidecar records the full review session id'
   [[ -d $dr_home/.omp/agent/sessions/- ]] || fail 'the persistent omp session dir is missing'
   assert_contains '--model anthropic/claude-opus-5-5:medium' "$research" 'the research turn uses modelRoles.dream'
@@ -423,35 +358,19 @@ t_9_5() {
   assert_contains "- Digest: $dr_dreams/run/" "$research" 'the prompt names the digest path'
   assert_contains 'Silent turn reminder' "$(cat "${run_dir%/agent}/omp-research.md")" 'the run keeps the research turn output'
 
-  body=$(cat "$dr_calls/import.json")
-  assert_eq "Dream $(date +%F)" "$(jq -r '.info.title' <<<"$body")" 'the visible session is titled with the dream date'
-  assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the visible session runs the owner default agent'
-  assert_eq user "$(jq -r '.messages[0].type' <<<"$body")" 'the visible session starts with a user prompt'
-  assert_eq assistant "$(jq -r '.messages[1].type' <<<"$body")" 'the visible session carries the report as an assistant message'
-  assert_contains 'Nightly dream report for '"$(date +%F)"'.' "$(jq -r '.messages[0].text' <<<"$body")" 'the user prompt stays short'
-  assert_eq main "$(jq -r '.messages[1].agent' <<<"$body")" 'the report message names the session agent'
-  assert_eq anthropic "$(jq -r '.messages[1].model.providerID' <<<"$body")" 'the report message names the dream model'
-  assert_eq claude-opus-5-5 "$(jq -r '.messages[1].model.id' <<<"$body")" 'the report message names the dream model id'
-  assert_eq medium "$(jq -r '.messages[1].model.variant' <<<"$body")" 'the report message names the dream effort'
-  [[ $(jq -r '.messages[1].time.completed' <<<"$body") != null ]] || fail 'the report message carries no completion time'
-  assert_eq "$(basename "$report" .md)" "$(jq -r '.info.metadata.underground.report' <<<"$body")" 'the visible session records its report name'
-  assert_contains 'Summary: 1 memory proposal' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the summary'
-  assert_contains 'Durable report: ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session links the durable report'
-  assert_contains '## Apply proposals' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows apply blocks'
-  assert_contains "cd '$(sed -n 's/^agent_config=//p' "$UG_REPO_ROOT/host/facts")'" \
-    "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block targets the agent-config repo'
-  assert_contains 'git apply --check' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block applies the diff'
-  assert_contains 'git --no-pager diff --stat' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block uses git --no-pager'
-  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block reads the real patch path as ugagent'
-  [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'p='* ]] || fail 'the apply block still binds a p variable'
-  [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
+  assert_contains 'Summary: 1 memory proposal' "$(cat "$report")" 'the report shows the summary'
+  assert_contains '## Apply proposals' "$(cat "$report")" 'the report shows apply blocks'
+  assert_contains "cd '$(sed -n 's/^agent_config=//p' "$UG_REPO_ROOT/host/facts")'" "$(cat "$report")" 'the apply block targets the agent-config repo'
+  assert_contains 'git apply --check' "$(cat "$report")" 'the apply block applies the diff'
+  assert_contains 'git --no-pager diff --stat' "$(cat "$report")" 'the apply block uses git --no-pager'
+  assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch' | git apply --check" "$(cat "$report")" 'the apply block reads the real patch path as ugagent'
+  [[ $(cat "$report") != *'p='* ]] || fail 'the apply block still binds a p variable'
+  [[ $(cat "$report") != *'base64'* ]] || fail 'the apply block still embeds the patch as base64'
   [[ -f $dr_home/.omp/agent/dreams/$(date +%F)/proposal-1.patch ]] || fail 'the proposal patch file is missing'
-  assert_contains 'git push' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block pushes'
-  [[ $(jq -r '.messages[1].content[0].text' <<<"$body") != *'ug-sync'* ]] || fail 'the session still claims ug-sync delivers the proposal'
-  assert_contains '## Host health' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows host health'
-  session_file=$(find "$dr_dreams/run" -name session-id | head -n 1)
-  [[ $session_file == "$dr_dreams"/run/*/session-id ]] || fail "the run dir does not record the session id: [$session_file]"
-  assert_eq ses_dream_stub "$(cat "$session_file")" 'the visible session id is recorded'
+  assert_contains 'git push' "$(cat "$report")" 'the apply block pushes'
+  [[ $(cat "$report") != *'ug-sync'* ]] || fail 'the report still claims ug-sync delivers the proposal'
+  assert_contains '## Host health' "$(cat "$report")" 'the report shows host health'
+  assert_contains "agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$(cat "$report")" 'the report shows the status command with the report basename'
 
   digest=$(dr_digest)
   assert_contains 'prompt s1' "$digest" 'the digest holds the user prompt'
@@ -476,7 +395,7 @@ dr_report() {
 }
 
 t_9_6() {
-  local hint=' read the report or open the dated OpenCode dream session.'
+  local hint=' read the report.'
   local sid='01234567-89ab-cdef-0123-456789abcdef'
   local review=" review it with omp -r $sid"
   dream_fixture
@@ -571,8 +490,6 @@ t_9_9() {
 t_9_11() {
   local digest
   dream_fixture
-  mkdir -p "$dr_home/.claude/skills/demo"
-  printf 'demo skill\n' >"$dr_home/.claude/skills/demo/SKILL.md"
   dr_session s-omp 1 20 "$dr_sessions"
   mkdir -p "$dr_home/.omp/agent/sessions/-" || fail 'cannot make the omp home session dir'
   jq -nc --arg at "$(dr_iso "$(date +%s)")" --arg cwd "$dr_dreams/run/20260101T000000Z/agent" '
@@ -588,140 +505,15 @@ t_9_11() {
   assert_contains 'prompt s-omp' "$digest" 'the omp session body is present'
   [[ $digest != *'dream review noise'* ]] || fail 'the digest reads an omp dream review session'
   assert_contains 'inputs/config' "$(cat "$dr_calls/dream")" 'the dream prompt names the staged config copies'
-  assert_contains 'demo skill' "$(cat "$dr_dreams"/run/*/agent/inputs/config/.claude/skills/demo/SKILL.md)" 'the run dir stages the Claude config'
-}
-
-dr_claude_session() {
-  local id=$1 at
-  at=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
-  jq -nc --arg id "$id" --arg at "$at" '
-    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme", sessionId: $id,
-     message: {role: "user", content: "claude prompt \($id)"}},
-    {type: "assistant", isSidechain: false, timestamp: $at, cwd: "/work/acme",
-     message: {role: "assistant", stop_reason: "tool_use", content: [{type: "text", text: "claude intermediate \($id)"}]}},
-    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme",
-     message: {role: "user", content: [{type: "tool_result", is_error: false, tool_use_id: "t1", content: "fine"}]}},
-    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme",
-     message: {role: "user", content: [{type: "tool_result", is_error: true, tool_use_id: "t2", content: "claude tool broke \($id)"}]}},
-    {type: "user", isSidechain: true, timestamp: $at, cwd: "/work/acme",
-     message: {role: "user", content: "claude sidechain noise \($id)"}},
-    {type: "assistant", isSidechain: false, isMeta: true, timestamp: $at, cwd: "/work/acme",
-     message: {role: "assistant", stop_reason: "end_turn", content: [{type: "text", text: "claude meta noise \($id)"}]}},
-    {type: "assistant", isSidechain: false, timestamp: $at, cwd: "/work/acme",
-     message: {role: "assistant", stop_reason: "end_turn", content: [{type: "text", text: "claude final answer \($id)"}]}}
-  ' >"$dr_claude_sessions/$id.jsonl" || fail "cannot write the claude session $id"
-  jq -nc --arg id "$id-stale" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" '
-    {type: "user", isSidechain: false, timestamp: $at, cwd: "/work/acme", sessionId: $id,
-     message: {role: "user", content: "claude stale prompt \($id)"}},
-    {type: "assistant", isSidechain: false, timestamp: "2020-01-01T00:00:00.000Z", cwd: "/work/acme",
-     message: {role: "assistant", stop_reason: "end_turn", content: [{type: "text", text: "claude stale final \($id)"}]}}
-  ' >"$dr_claude_sessions/$id-stale.jsonl" || fail "cannot write the stale claude session $id"
-}
-
-dr_opencode_session() {
-  local id=$1 parent=${2:-} title=${3:-Session $1} agent=${4:-build} archived=${5:-} dreammeta=${6:-} ms
-  ms=$(($(date +%s) * 1000))
-  jq -nc --arg id "$id" --arg parent "$parent" --arg title "$title" --arg agent "$agent" \
-    --arg archived "$archived" --arg dreammeta "$dreammeta" --argjson ms "$ms" '
-    {id: $id, agent: $agent, title: $title,
-     time: ({created: $ms, updated: $ms} + (if $archived == "" then {} else {archived: $ms} end)),
-     location: {directory: "/work/acme"}}
-    + (if $parent == "" then {} else {parentID: $parent} end)
-    + (if $dreammeta == "1" then {metadata: {underground: {dream: true}}} else {} end)
-  ' >"$UG_TMPDIR/oc-meta.json" || fail "cannot write the opencode meta $id"
-  jq --slurpfile meta "$UG_TMPDIR/oc-meta.json" '.data += $meta' "$UG_TMPDIR/oc-list.json" >"$UG_TMPDIR/oc-list.new" ||
-    fail "cannot add the opencode session $id"
-  mv "$UG_TMPDIR/oc-list.new" "$UG_TMPDIR/oc-list.json"
-  jq -n --arg id "$id" --arg parent "$parent" --arg title "$title" --argjson ms "$ms" '
-    {data: {info: ({id: $id, title: $title, time: {created: $ms, updated: $ms}, location: {directory: "/work/acme"}}
-                   + (if $parent == "" then {} else {parentID: $parent} end)),
-            messages: [
-              {id: ("msg_u_" + $id), type: "user", time: {created: $ms}, text: "opencode prompt \($id)"},
-              {id: ("msg_m_" + $id), type: "assistant", time: {created: ($ms + 1)},
-               content: [{type: "text", text: "opencode intermediate \($id)"}]},
-              {id: ("msg_a_" + $id), type: "assistant", time: {created: ($ms + 2)},
-               content: [
-                 {type: "reasoning", text: "opencode thinking \($id)"},
-                 {type: "tool", name: "bash", state: {status: "error", error: {message: "opencode tool broke \($id)"}}},
-                 {type: "text", text: "opencode final answer \($id)"}
-               ]}
-            ]}}
-  ' >"$UG_TMPDIR/oc/$id.json" || fail "cannot write the opencode export $id"
-}
-
-t_9_12() {
-  local digest
-  dream_fixture
-  dr_claude_session c-claude-1
-  dr_summary 'claude sessions'
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream reads claude sessions ($dr_out)"
-  digest=$(dr_digest)
-  assert_contains 'harness: claude' "$digest" 'the digest tags claude sessions'
-  assert_contains '## Session c-claude-1' "$digest" 'the digest names the claude session'
-  assert_contains 'claude prompt c-claude-1' "$digest" 'the digest keeps the claude user prompt'
-  assert_contains 'claude final answer c-claude-1' "$digest" 'the digest keeps the claude final answer'
-  assert_contains 'claude tool broke c-claude-1' "$digest" 'the digest keeps claude tool errors'
-  assert_contains 'claude stale prompt c-claude-1' "$digest" 'the digest keeps a stale session user prompt'
-  [[ $digest != *'claude stale final c-claude-1'* ]] || fail 'the digest keeps a final answer before the window start'
-  [[ $digest != *'claude intermediate c-claude-1'* ]] || fail 'the digest holds a tool-use assistant message'
-  [[ $digest != *'claude sidechain noise'* ]] || fail 'the digest holds a sidechain message'
-  [[ $digest != *'claude meta noise'* ]] || fail 'the digest holds a meta message'
-}
-
-t_9_13() {
-  local digest
-  dream_fixture
-  dr_opencode_session ses_oc1 '' 'Fix the widget' build
-  dr_opencode_session ses_oc2 ses_oc1 'Widget worker' worker
-  dr_opencode_session ses_oc3 '' 'Dream review 2026-12-06' dream
-  dr_opencode_session ses_oc4 '' 'Dream 2026-12-06' main
-  dr_opencode_session ses_oc6 '' 'Innocent title' build '' 1
-  dr_summary 'opencode sessions'
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream reads opencode sessions ($dr_out)"
-  digest=$(dr_digest)
-  assert_contains 'harness: opencode' "$digest" 'the digest tags opencode sessions'
-  assert_contains '## Session ses_oc1' "$digest" 'the digest names the opencode session'
-  assert_contains 'opencode prompt ses_oc1' "$digest" 'the digest keeps the opencode user prompt'
-  assert_contains 'opencode final answer ses_oc1' "$digest" 'the digest keeps the opencode final answer'
-  assert_contains 'opencode tool broke ses_oc1' "$digest" 'the digest keeps opencode tool errors'
-  assert_contains '## Session ses_oc2' "$digest" 'the digest keeps opencode child sessions'
-  assert_contains 'parent: ses_oc1' "$digest" 'the digest attributes a child to its parent'
-  [[ $digest != *'opencode intermediate'* ]] || fail 'the digest holds a non-final assistant message'
-  [[ $digest != *'ses_oc3' && $digest != *'ses_oc4' ]] || fail 'the digest holds a dream session'
-  [[ $digest != *'ses_oc6' ]] || fail 'the digest holds a session marked as a dream by metadata'
-}
-
-t_9_14() {
-  local digest
-  dream_fixture
-  touch "$UG_TMPDIR/oc-service-down"
-  dr_opencode_session ses_oc5 '' 'Service down' build
-  dr_summary 'opencode fallback'
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream falls back to a private opencode server ($dr_out)"
-  digest=$(dr_digest)
-  assert_contains '## Session ses_oc5' "$digest" 'the digest holds the session read through the fallback'
-  assert_contains 'serve --port 0 --hostname 127.0.0.1' "$(cat "$dr_calls/opencode")" 'the source starts one private server'
-  assert_contains '--server http://127.0.0.1:1 api get /api/session?limit=100' "$(cat "$dr_calls/opencode")" 'the source lists sessions through the private server'
 }
 
 t_9_15() {
   dream_fixture
   dr_session s1
-  rm -f "$dr_root/code/bin/opencode"
-  dr_summary 'no opencode'
-  run_dream
-  assert_eq 1 "$dr_rc" "agent-dream fails without opencode so the window stays ($dr_out)"
-  assert_contains 'opencode is missing, so no visible session exists' "$dr_out" 'the log says why the window stays'
-  assert_eq '<none>' "$(dr_state)" 'a run without opencode leaves the state'
-  assert_eq 2 "$(wc -l <"$dr_calls/dream" | tr -d ' ')" 'the omp review runs without opencode'
-
   printf 'theme: dark\nmodelRoles:\n  dream: claude-agent/opus#medium\n' >"$dr_home/.omp/agent/config.yml"
   rm -f "$dr_calls/dream"
   run_dream
-  assert_eq 1 "$dr_rc" 'agent-dream refuses an OpenCode variant selector'
+  assert_eq 1 "$dr_rc" 'agent-dream refuses a variant selector'
   assert_contains 'no dream model role' "$dr_out" 'the log says the dream model role is not usable'
   [[ ! -e $dr_calls/dream ]] || fail 'a bad dream model still started omp'
 
@@ -764,7 +556,7 @@ Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -779,17 +571,16 @@ EOF
   [[ $(cat "$report") != *'## Memory files'* ]] || fail 'the report still holds the machine block'
   local review
   review="$dr_home/.omp/agent/sessions/-/date_$(cat "${report%.md}.omp-session").jsonl"
-  assert_eq "$(cat "$report")" "$(jq -r 'select(.message.role=="assistant") | .message.content[].text' "$review")" 'omp resumes with the readable report only'
+  assert_contains "$(jq -r 'select(.message.role=="assistant") | .message.content[].text' "$review")" "$(cat "$report")" 'omp resumes with the readable report'
+  [[ $(jq -r 'select(.message.role=="assistant") | .message.content[].text' "$review") != *'## Memory files'* ]] || fail 'the omp review still holds the machine block'
   assert_eq 'Return ## Memory files' "$(jq -r 'select(.message.role=="user") | .message.content[].text' "$review")" 'the review preserves the original instructions'
-  body=$(cat "$dr_calls/import.json")
-  [[ $body != *'## Memory files'* ]] || fail 'the OpenCode review still holds the machine block'
-  assert_contains '## Memory' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows memory changes'
-  assert_contains 'Commit: `' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the memory commit'
-  [[ $body != *'Inbox:'* ]] || fail 'the OpenCode review repeats individual inbox outcomes'
-  assert_contains 'Revert: `git -C' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session gives the revert command'
-  assert_contains 'revert ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the revert command names the commit'
-  assert_contains 'diff --git' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session caps a diff of the memory change'
-  assert_contains 'README.md index was regenerated' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session flags the README change'
+  assert_contains '## Memory' "$(cat "$report")" 'the report shows memory changes'
+  assert_contains 'Commit: `' "$(cat "$report")" 'the report names the memory commit'
+  [[ $(cat "$report") != *'Inbox:'* ]] || fail 'the report repeats individual inbox outcomes'
+  assert_contains 'Revert: `git -C' "$(cat "$report")" 'the report gives the revert command'
+  assert_contains 'revert ' "$(cat "$report")" 'the revert command names the commit'
+  assert_contains 'diff --git' "$(cat "$report")" 'the report caps a diff of the memory change'
+  assert_contains 'README.md index was regenerated' "$(cat "$report")" 'the report flags the README change'
 }
 
 t_9_18() {
@@ -814,7 +605,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- PASSWORD=supersecret\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- PASSWORD=supersecret\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -827,68 +618,6 @@ EOF
 - old note' "$(cat "$dr_home/agent-memory/topics/build.md")" 'the refused file is restored'
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed run leaves the inbox untouched'
 }
-
-t_9_19() {
-  local pending report
-  dream_fixture
-  pending=$dr_dreams/.pending-session
-  dr_memory
-  dr_session s1
-  dr_answer "$(cat <<'EOF'
-Summary: 1 memory added, 1 inbox entry, 0 proposals.
-Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
-
-## Memory updated
-- `topics/build.md`: widget builds need make deps first (s1)
-
-## Inbox
-- promoted: widget builds need make deps first -> topics/build.md
-
-## Proposals
-None.
-
-## Notes
-None.
-
-## Memory files
-```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
-```
-EOF
-)"
-  printf '1\n' >"$UG_TMPDIR/import.rc"
-  run_dream
-  assert_eq 1 "$dr_rc" 'a failed session import fails the run'
-  assert_eq '<none>' "$(dr_state)" 'a failed session import leaves the state'
-  [[ -f $pending/meta.json ]] || fail 'the failed session import left no pending marker'
-  assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'the failed import leaves the inbox'
-  assert_contains 'commit' "$(cat "$pending/meta.json")" 'the pending marker records the memory commit'
-  assert_eq "dream: $(date +%F) memory pass" "$(git -C "$dr_home/agent-memory" log -1 --format=%s)" 'the memory commit survives the session failure'
-  local meta_before reports_before
-  meta_before=$(jq -r '[.date, .end, .imported, .report] | join("|")' "$pending/meta.json")
-  reports_before=$(dr_reports | wc -l | tr -d ' ')
-  dr_session s2
-  run_dream
-  assert_eq 1 "$dr_rc" 'a failed retry stops the new dream'
-  assert_eq "$meta_before" "$(jq -r '[.date, .end, .imported, .report] | join("|")' "$pending/meta.json")" 'a failed retry keeps the pending data'
-  assert_eq 1 "$(jq -r '.attempts' "$pending/meta.json")" 'a failed retry counts the attempt'
-  assert_eq "$reports_before" "$(dr_reports | wc -l | tr -d ' ')" 'a failed retry writes no new report'
-  assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed retry keeps the inbox'
-
-  local pending_end imports_after
-  pending_end=$(jq -r '.end' "$pending/meta.json")
-  rm -f "$UG_TMPDIR/import.rc"
-  run_dream
-  assert_eq 0 "$dr_rc" "the next run retries the pending session ($dr_out)"
-  [[ ! -e $pending ]] || fail 'the pending marker was not removed after the retry'
-  assert_eq '' "$(cat "$dr_home/agent-memory/inbox.md")" 'the retried session clears the inbox lines'
-  assert_contains 'retried the pending visible session' "$dr_out" 'the log says the pending session was retried'
-  assert_eq "$pending_end" "$(dr_state)" 'the retry advances the state to the failed window end'
-  assert_eq "$reports_before" "$(dr_reports | wc -l | tr -d ' ')" 'the retry writes no second report'
-  imports_after=$(grep -c 'session/import' "$dr_calls/opencode")
-  assert_eq 3 "$imports_after" 'the retry imports once and starts no second dream'
-}
-
 
 t_9_20() {
   local report target
@@ -917,7 +646,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -929,22 +658,6 @@ EOF
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a refused target leaves the inbox'
 }
 
-
-t_9_21() {
-  local digest report
-  dream_fixture
-  touch "$UG_TMPDIR/oc-service-down" "$UG_TMPDIR/oc-serve-fail"
-  dr_summary 'source failure'
-  run_dream
-  assert_eq 1 "$dr_rc" "agent-dream fails without a visible session after the opencode source failed ($dr_out)"
-  assert_eq '<none>' "$(dr_state)" 'a source failure leaves the state'
-  digest=$(dr_digest)
-  assert_contains '# Source failures' "$digest" 'the digest records the source failure'
-  assert_contains 'private server did not start' "$digest" 'the digest says the private server did not start'
-  report=$(dr_reports | head -n 1)
-  assert_contains 'Source failures:' "$(cat "$report")" 'the report records the source failure'
-  assert_contains 'Window: not advanced; the opencode source failed' "$(cat "$report")" 'the report says the window was held'
-}
 
 t_9_22() {
   local body text
@@ -1008,7 +721,7 @@ EOF
 )"
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream handles a mixed proposal set ($dr_out)"
-  body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
+  body=$(cat "$(dr_reports | head -n 1)")
   assert_contains 'The proposal for `AGENTS.md` is malformed' "$body" 'a multi-file diff is refused'
   assert_contains "sudo -u ugagent cat '$dr_home/.omp/agent/dreams/$(date +%F)/proposal-2.patch' | git apply --check" "$body" 'the valid new-file proposal names its patch file'
   [[ $body != *'proposal-1.patch'* ]] || fail 'the malformed proposal got an apply block'
@@ -1046,7 +759,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1061,45 +774,6 @@ EOF
   assert_eq '' "$(git -C "$dr_home/agent-memory" status --porcelain | grep -v '^A  notes.txt$')" 'a failed commit leaves no staged change'
   assert_contains 'notes.txt' "$(git -C "$dr_home/agent-memory" diff --cached --name-only)" 'a failed commit keeps an unrelated staged file'
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed commit leaves the inbox'
-}
-
-t_9_24() {
-  local pending report
-  dream_fixture
-  pending=$dr_dreams/.pending-session
-  dr_memory
-  dr_session s1
-  dr_answer "$(cat <<'EOF'
-Summary: 1 memory added, 1 inbox entry, 0 proposals.
-Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
-
-## Memory updated
-- `topics/build.md`: widget builds need make deps first (s1)
-
-## Inbox
-- promoted: widget builds need make deps first -> topics/build.md
-
-## Proposals
-None.
-
-## Notes
-None.
-
-## Memory files
-```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
-```
-EOF
-)"
-  printf '1\n' >"$UG_TMPDIR/import.rc"
-  run_dream
-  rm -f "$UG_TMPDIR/import.rc"
-  /usr/bin/sed -i '' '1s/$/ changed/' "$dr_home/agent-memory/inbox.md"
-  run_dream
-  assert_eq 1 "$dr_rc" 'a pending import whose inbox changed keeps the pending marker'
-  [[ -f $pending/meta.json ]] || fail 'the pending marker was removed after a failed inbox clear'
-  assert_contains '"imported"' "$(cat "$pending/meta.json")" 'the pending marker records the imported session'
-  assert_contains 'changed' "$(cat "$dr_home/agent-memory/inbox.md")" 'the changed inbox is kept'
 }
 
 t_9_25() {
@@ -1126,7 +800,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1210,7 +884,7 @@ EOF
   git init -q --bare "$bare"
   git -C "$repo" remote add origin "$bare"
   git -C "$repo" push -qu origin main
-  text=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
+  text=$(cat "$(dr_reports | head -n 1)")
   awk -v out="$UG_TMPDIR/blocks" '
     /^```sh$/ { n++; f = out "/block" n ".sh"; next }
     /^```$/ { f = "" }
@@ -1284,7 +958,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1296,12 +970,10 @@ EOF
   report=$(dr_reports | head -n 1)
   assert_eq 'Summary: 1 memory added, 1 inbox entry, 0 proposals.' "$(head -n 1 "$report")" 'the report keeps the Summary line first'
   assert_eq '' "$(sed -n 2p "$report")" 'the report keeps the blank line second'
-  body=$(cat "$dr_calls/import.json")
-  assert_eq main "$(jq -r '.info.agent' <<<"$body")" 'the imported session runs the main agent'
-  assert_eq null "$(jq -r '.messages[0].agent' <<<"$body")" 'the imported message carries no dream agent override'
-  assert_contains 'Run these in your ugagent@ shell' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the ugagent shell'
-  assert_contains "$dr_root/code/agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows the status command with the report basename'
-  assert_contains 'After the block succeeds, set that proposal to applied with the same status command.' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session tells main to set applied after an apply'
+  body=$(cat "$report")
+  assert_contains 'Run these in your ugagent@ shell' "$body" 'the report names the ugagent shell'
+  assert_contains "$dr_root/code/agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$body" 'the report shows the status command with the report basename'
+  assert_contains 'After the block succeeds, set that proposal to applied with the same status command.' "$body" 'the report tells main to set applied after an apply'
 }
 
 t_9_28() {
@@ -1318,7 +990,6 @@ t_9_28() {
   assert_contains 'the first line is not a Summary: line' "$(cat "$run_dir/check.failed")" 'check.failed gives the reason'
   assert_contains 'No summary here.' "$(cat "$run_dir/check.failed")" 'check.failed holds the first answer lines'
   assert_contains "read $run_dir/check.failed" "$dr_out" 'the log points at check.failed'
-  [[ $dr_out != *'opencode.err'* ]] || fail 'the log still points at the empty opencode error file'
   assert_eq '' "$(dr_reports)" 'a failed answer check writes no report'
 
   dr_answer $'\nSummary: a leading blank line.\n\nWindow: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1\n'
@@ -1379,8 +1050,6 @@ EOF
   [[ ! -e $dr_dreams/.lock ]] || fail 'status took the dream lock'
   [[ ! -e $dr_dreams/run ]] || fail 'status created a run dir'
   [[ ! -e $dr_calls/dream ]] || fail 'status ran the review'
-  [[ ! -f $dr_calls/opencode ]] || [[ $(cat "$dr_calls/opencode") != *'serve --port'* ]] || fail 'status started a server'
-  assert_contains 'no visible session records 2026-12-08' "$dr_status_err" 'status warns when no visible session records the report'
 
   dr_status 2026-12-08 1 applied
   assert_eq 0 "$dr_status_rc" "agent-dream status accepts applied ($dr_status_err)"
@@ -1455,34 +1124,16 @@ t_9_30() {
   [[ $second != "$first" ]] || fail 'the second dream reused the dated report'
   name=${second##*/}
   name=${name%.md}
-  body=$(cat "$dr_calls/import.json")
-  assert_contains "$dr_root/code/agent-dream status $name 1 rejected 2 accepted" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the suffixed report'
+  body=$(cat "$second")
+  assert_contains "$dr_root/code/agent-dream status $name 1 rejected 2 accepted" "$body" 'the report names the suffixed report'
   [[ -f $dr_dreams/$name/proposal-1.patch ]] || fail 'the suffixed report has no patch dir'
   [[ -f $dr_dreams/$(date +%F)/proposal-1.patch ]] || fail 'the first report lost its patch dir'
-  assert_contains "dreams/$name/proposal-1.patch" "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the apply block names the suffixed patch path'
+  assert_contains "dreams/$name/proposal-1.patch" "$body" 'the apply block names the suffixed patch path'
 
   dr_status "$name" 1 rejected
   assert_eq 0 "$dr_status_rc" "agent-dream status accepts the suffixed report ($dr_status_err)"
   assert_eq 'Status: rejected' "$(sed -n '/^### 1\./,/^### 2\./p' "$second" | grep '^Status:')" 'the suffixed report status changed'
   assert_eq 'Status: pending' "$(sed -n '/^### 1\./,/^### 2\./p' "$first" | grep '^Status:')" 'the dated report status is unchanged'
-}
-
-t_9_31() {
-  local date
-  date=$(date +%F)
-  dream_fixture
-  dr_session s1
-  dr_summary 'archive same title'
-  jq -nc --arg d "$date" '{data: [
-    {id: "ses_old_dream", title: ("Dream " + $d), metadata: {underground: {dream: true}}},
-    {id: "ses_old_review", title: ("Dream review " + $d), metadata: {underground: {dream: true}}},
-    {id: "ses_other", title: ("Dream " + $d + " notes")}
-  ]}' >"$UG_TMPDIR/oc-search.json"
-  run_dream
-  assert_eq 0 "$dr_rc" "agent-dream archives the earlier dream and review sessions ($dr_out)"
-  assert_contains 'patch /api/session/ses_old_dream --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the earlier dream session is archived'
-  assert_contains 'patch /api/session/ses_old_review --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the earlier review session is archived'
-  [[ $(cat "$dr_calls/opencode") != *'patch /api/session/ses_other'* ]] || fail 'a session whose title only starts with the dream title is archived'
 }
 
 dr_unmatched_answer() {
@@ -1504,7 +1155,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- an unrelated note\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- an unrelated note\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1522,8 +1173,6 @@ t_9_32() {
   report=$(dr_reports | head -n 1)
   assert_contains 'promoted but not in the topic' "$(cat "$report")" 'the report warns about the unverified promotion'
   assert_contains 'those lines stay for the next dream' "$(cat "$report")" 'the report says the line was kept'
-  body=$(cat "$dr_calls/import.json")
-  assert_contains 'promoted but not in the topic' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session flags the unverified promotion'
   [[ -n $(dr_state) ]] || fail 'a warned run still advances the state'
 }
 
@@ -1575,91 +1224,6 @@ t_9_34() {
   assert_contains '[could not read these sessions: s1]' "$(dr_digest)" 'the digest names the unreadable session'
 }
 
-t_9_35() {
-  local i pending
-  dream_fixture
-  pending=$dr_dreams/.pending-session
-  dr_memory
-  dr_session s1
-  dr_answer "$(cat <<'EOF'
-Summary: 1 memory added, 1 inbox entry, 0 proposals.
-Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
-
-## Memory updated
-- `topics/build.md`: widget builds need make deps first (s1)
-
-## Inbox
-- promoted: widget builds need make deps first -> topics/build.md
-
-## Proposals
-None.
-
-## Notes
-None.
-
-## Memory files
-```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
-```
-EOF
-)"
-  printf '1\n' >"$UG_TMPDIR/import.rc"
-  run_dream
-  [[ -f $pending/meta.json ]] || fail 'the failed import left no pending marker'
-  for i in 1 2 3; do
-    run_dream
-    assert_eq 1 "$dr_rc" "retry $i still fails while the import fails"
-    [[ -f $pending/meta.json ]] || fail "retry $i dropped the pending marker too early"
-  done
-  rm -f "$UG_TMPDIR/import.rc"
-  run_dream
-  assert_eq 0 "$dr_rc" "the pending marker is dropped after three failed retries ($dr_out)"
-  [[ ! -e $pending ]] || fail 'the pending marker survived the retry cap'
-  assert_contains 'dropped the pending visible session after 3 failed retries' "$dr_out" 'the log says the pending marker was dropped'
-}
-
-t_9_36() {
-  local pending end
-  dream_fixture
-  pending=$dr_dreams/.pending-session
-  dr_memory
-  dr_session s1
-  dr_answer "$(cat <<'EOF'
-Summary: 1 memory added, 1 inbox entry, 0 proposals.
-Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
-
-## Memory updated
-- `topics/build.md`: widget builds need make deps first (s1)
-
-## Inbox
-- promoted: widget builds need make deps first -> topics/build.md
-
-## Proposals
-None.
-
-## Notes
-None.
-
-## Memory files
-```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
-```
-EOF
-)"
-  printf '1\n' >"$UG_TMPDIR/import.rc"
-  run_dream
-  end=$(jq -r '.end' "$pending/meta.json")
-  jq -nc --arg d "$(date +%F)" '{data: [
-    {id: "ses_pending_old", title: ("Dream " + $d), metadata: {underground: {dream: true}}}
-  ]}' >"$UG_TMPDIR/oc-search.json"
-  rm -f "$UG_TMPDIR/import.rc"
-  run_dream
-  assert_eq 0 "$dr_rc" "the retried pending session imports ($dr_out)"
-  assert_contains 'patch /api/session/ses_pending_old --data {"archived":true}' "$(cat "$dr_calls/opencode")" 'the retry archives the earlier same-title session'
-  assert_contains 'retried the pending visible session' "$dr_out" 'the log says the pending session was retried'
-  assert_eq "$end" "$(dr_state)" 'the retried session advances the state to its window end'
-}
-
 t_9_37() {
   local before
   dream_fixture
@@ -1687,7 +1251,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- clean note\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- clean note\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1724,7 +1288,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- dashboard at http://100.110.237.15:49375\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- dashboard at http://100.110.237.15:49375\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1734,70 +1298,6 @@ EOF
   assert_eq "$before" "$(git -C "$dr_home/agent-memory" rev-parse HEAD)" 'the private URL run commits nothing'
   assert_eq '' "$(dr_reports)" 'the private URL run writes no report'
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'the private URL run leaves the inbox'
-}
-
-t_9_39() {
-  local file
-  dream_fixture
-  mkdir -p "$dr_dreams"
-  file=$dr_dreams/2026-12-08.md
-  cat >"$file" <<'EOF'
-Summary: 2 proposals.
-
-Window: 2026-12-07 to 2026-12-08
-
-## Proposals
-### 1. First
-Target: AGENTS.md
-Change:
-~~~diff
---- a/AGENTS.md
-+++ b/AGENTS.md
-@@ -1 +1 @@
--a
-+b
-~~~
-Status: pending
-### 2. Second
-Target: RULES.md
-Status: pending
-
-## Notes
-None.
-EOF
-  jq -nc '{data: [
-    {id: "ses_visible", title: "Dream 2026-12-08", metadata: {underground: {dream: true, report: "2026-12-08"}}},
-    {id: "ses_other", title: "Dream 2026-12-08", metadata: {underground: {dream: true, report: "2026-12-08-0900"}}}
-  ]}' >"$UG_TMPDIR/oc-search.json"
-  dr_status 2026-12-08 1 rejected 2 accepted
-  assert_eq 0 "$dr_status_rc" "agent-dream status posts the new statuses ($dr_status_err)"
-  assert_eq '' "$dr_status_err" 'a posted status update logs no warning'
-  assert_contains 'get /api/session?search=Dream%202026-12-08' "$(cat "$dr_calls/opencode")" 'status finds the visible session by date'
-  assert_contains 'post /api/session/ses_visible/synthetic' "$(cat "$dr_calls/opencode")" 'status posts to the session that records the report'
-  assert_contains 'proposal 1 rejected' "$(cat "$dr_calls/opencode")" 'the status message names the first change'
-  assert_contains 'proposal 2 accepted' "$(cat "$dr_calls/opencode")" 'the status message names the second change'
-  [[ $(cat "$dr_calls/opencode") != *'ses_other/synthetic'* ]] || fail 'status posted to another report session'
-  [[ ! -e $dr_calls/dream ]] || fail 'status ran the review'
-}
-
-t_9_40() {
-  local pending
-  dream_fixture
-  pending=$dr_dreams/.pending-session
-  dr_session s1
-  chmod 000 "$dr_sessions"/*.jsonl
-  dr_summary 'unreadable session'
-  printf '1\n' >"$UG_TMPDIR/import.rc"
-  run_dream
-  assert_eq 1 "$dr_rc" 'the unreadable session run with a failed import exits 1'
-  [[ -f $pending/meta.json ]] || fail 'the held run left no pending marker'
-  assert_eq 'could not read 1 session(s): s1' "$(jq -r '.hold' "$pending/meta.json")" 'the pending marker records the held window'
-  rm -f "$UG_TMPDIR/import.rc"
-  run_dream
-  assert_eq 0 "$dr_rc" "the held pending session retries ($dr_out)"
-  assert_contains 'but could not read 1 session(s): s1; the window stays' "$dr_out" 'the retry leaves the window for the held reason'
-  assert_eq '<none>' "$(dr_state)" 'the held retry does not advance the state'
-  [[ ! -e $pending ]] || fail 'the held retry left the pending marker'
 }
 
 t_9_41() {
@@ -1825,7 +1325,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1861,7 +1361,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promotd", "where": "topics/build.md"}]}
+{"files": [], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promotd", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1899,7 +1399,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1933,7 +1433,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n- tailnet 100.110.237.15\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n- tailnet 100.110.237.15\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1966,7 +1466,7 @@ None.
 
 ## Memory files
 ```json
-{"files": [{"path": "topics/build.md", "content": "# Build\n- dashboard 192.168.1.2:8080\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [opencode ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+{"files": [{"path": "topics/build.md", "content": "# Build\n- dashboard 192.168.1.2:8080\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
 ```
 EOF
 )"
@@ -1995,8 +1495,6 @@ t_9_46() {
   assert_contains 'was skipped after 4 held run' "$dr_out" 'the log names the skipped window'
   report=$(ls -t "$dr_dreams"/*.md | head -n 1)
   assert_contains 'The skipped window is not reviewed' "$(cat "$report")" 'the report names the skipped window'
-  body=$(jq -r '.messages[1].content[0].text' "$dr_calls/import.json")
-  assert_contains 'The skipped window is not reviewed' "$body" 'the visible session names the skipped window'
   [[ ! -e $dr_dreams/.state.hold ]] || fail 'an advance resets the hold count'
 }
 
@@ -2015,66 +1513,4 @@ t_9_47() {
   assert_contains 'was skipped after 1 held run' "$dr_out" 'the log names the old window'
   report=$(ls -t "$dr_dreams"/*.md | head -n 1)
   assert_contains 'advanced past' "$(cat "$report")" 'the report names the advanced window'
-}
-
-t_9_48() {
-  local digest report up
-  dream_fixture
-  dr_session s1
-  up=$(($(date +%s) * 1000))
-  jq -nc --argjson up "$up" '{data: [{id: "ses_loop", agent: "build", title: "Loop", time: {created: $up, updated: $up}}], cursor: {next: "same"}}' >"$UG_TMPDIR/oc-list.json"
-  dr_summary 'cursor loop'
-  run_dream
-  assert_eq 0 "$dr_rc" "a repeated cursor still finishes the run ($dr_out)"
-  assert_eq '<none>' "$(dr_state)" 'a repeated cursor holds the window'
-  digest=$(dr_digest)
-  assert_contains 'same cursor twice' "$digest" 'the digest names the repeated cursor'
-  report=$(dr_reports | head -n 1)
-  assert_contains 'Source failures' "$(cat "$report")" 'the report records the cursor failure'
-}
-
-t_9_49() {
-  local digest report up
-  dream_fixture
-  dr_session s1
-  up=$(($(date +%s) * 1000))
-  jq -nc --argjson up "$up" '{pages: [range(50) as $i | {data: [{id: ("ses_p" + ($i | tostring)), agent: "build", title: ("P" + ($i | tostring)), time: {created: $up, updated: $up}}], cursor: {next: ("p" + ($i | tostring))}}]}' >"$UG_TMPDIR/oc-pages.json"
-  dr_summary 'page cap'
-  run_dream
-  assert_eq 0 "$dr_rc" "the page cap still finishes the run ($dr_out)"
-  assert_eq '<none>' "$(dr_state)" 'the page cap holds the window'
-  digest=$(dr_digest)
-  assert_contains 'page cap of 50' "$digest" 'the digest names the page cap'
-  report=$(dr_reports | head -n 1)
-  assert_contains 'page cap of 50' "$(cat "$report")" 'the report records the page cap'
-}
-
-t_9_50() {
-  local list
-  dream_fixture
-  mkdir -p "$dr_dreams"
-  printf 'Summary: x\n\nWindow: 2026-12-07 to 2026-12-08\n\n## Proposals\n### 1. One\nTarget: AGENTS.md\nStatus: pending\n' >"$dr_dreams/2026-12-08.md"
-  jq -nc '{data: [{id: "ses_archived", title: "Dream 2026-12-08", time: {created: 1, updated: 2, archived: 3}, metadata: {underground: {report: "2026-12-08"}}}]}' >"$UG_TMPDIR/oc-search.json"
-  dr_status 2026-12-08 1 rejected
-  assert_eq 0 "$dr_status_rc" "status posts into an archived session ($dr_status_err)"
-  assert_eq '' "$dr_status_err" 'the archived post logs no warning'
-  list=$(cat "$dr_calls/opencode")
-  [[ $list != *'archived=false'* ]] || fail 'status excludes archived sessions'
-  assert_contains 'patch /api/session/ses_archived --data {"archived":false}' "$list" 'status unarchives before the post'
-  assert_contains 'post /api/session/ses_archived/synthetic' "$list" 'status posts into the archived session'
-  assert_contains 'patch /api/session/ses_archived --data {"archived":true}' "$list" 'status archives the session again'
-}
-
-t_9_51() {
-  local list
-  dream_fixture
-  mkdir -p "$dr_dreams"
-  printf 'Summary: x\n\nWindow: 2026-12-07 to 2026-12-08\n\n## Proposals\n### 1. One\nTarget: AGENTS.md\nStatus: pending\n' >"$dr_dreams/2026-12-08-0900.md"
-  jq -nc '{data: [{id: "ses_first", title: "Dream 2026-12-08", time: {created: 1, updated: 1}}, {id: "ses_second", title: "Dream 2026-12-08", time: {created: 2, updated: 2}}]}' >"$UG_TMPDIR/oc-search.json"
-  dr_status 2026-12-08-0900 1 rejected
-  assert_eq 0 "$dr_status_rc" "status finds a session without metadata by title ($dr_status_err)"
-  assert_eq '' "$dr_status_err" 'the title fallback logs no warning'
-  list=$(cat "$dr_calls/opencode")
-  assert_contains 'post /api/session/ses_second/synthetic' "$list" 'the suffix picks the second session of the day'
-  [[ $list != *'post /api/session/ses_first/synthetic'* ]] || fail 'the suffix picked the first session'
 }

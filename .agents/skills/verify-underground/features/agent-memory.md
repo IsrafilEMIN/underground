@@ -1,11 +1,11 @@
 # Agent memory
 
-The agent keeps durable notes in a private git repo at `~/agent-memory`. `agent-remember` takes `.inbox.lock` and appends one dated line to `inbox.md`; the nightly dream takes the same lock, writes `topics/<topic>.md`, clears the processed inbox lines, and reports in a dated OpenCode session titled "Dream <date>". `agent-check` warns when the repo is missing, is not a git repo, has unpushed commits older than a day, or has no remote while `memory_remote` is configured. The owner sees the setup warning when no remote is configured yet.
+The agent keeps durable notes in a private git repo at `~/agent-memory`. `agent-remember` takes `.inbox.lock` and appends one dated line to `inbox.md`; the nightly dream takes the same lock, writes `topics/<topic>.md`, clears the processed inbox lines, and reports in a dated dream report. `agent-check` warns when the repo is missing, is not a git repo, has unpushed commits older than a day, or has no remote while `memory_remote` is configured. The owner sees the setup warning when no remote is configured yet.
 
 ## Sub-features
 
 - `remember-append` appends exactly one line per call, including concurrent and long notes, under `.inbox.lock`; it never rewrites the inbox.
-- `remember-format` writes `- <ISO UTC> [<harness> <session id or ->] <text>`, detects OpenCode, Claude Code and omp from their session variables, normalizes whitespace and strips control characters in the C locale.
+- `remember-format` writes `- <ISO UTC> [<harness> <session id or ->] <text>`, detects omp from its session variables, normalizes whitespace and strips control characters in the C locale.
 - `remember-refuse` refuses empty text, text over 1500 bytes, and obvious secrets (tokens, keys, JWTs, private keys, assignment patterns) without echoing them.
 - `setup-layout` makes `~/agent-memory` mode 700 with `README.md`, `inbox.md`, `.gitignore`, `topics/` and a git repo on `main`; it never overwrites existing content.
 - `setup-clone` clones the configured `memory_remote` when the dir is absent.
@@ -15,7 +15,7 @@ The agent keeps durable notes in a private git repo at `~/agent-memory`. `agent-
 
 ## How to get to it (user POV)
 
-- In any harness shell (OpenCode, Claude Code, omp) as `ugagent`, run `agent-remember '<text>'`. `code/bin` is on PATH through `code/agent-env`, which every entry point loads.
+- In an omp session as `ugagent`, run `agent-remember '<text>'`. `code/bin` is on PATH through `code/agent-env`, which every entry point loads.
 - The owner runs `sudo host/bin/ug-setup`; it pulls main and runs `host/bin/ug-agent-setup`, whose `agent memory` step runs `agent-remember --setup` as `ugagent`.
 - The owner sets `memory_remote` in `host/facts` to the clone URL (empty until the GitHub repo exists) and runs setup again. An empty value warns at setup, not at every session start.
 - `code/bin/agent-check code/requirements` prints the memory warnings; the session start passes them to the harness as notices.
@@ -27,7 +27,7 @@ Preconditions:
 - Repo root; `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-agent-memory`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
 - Baseline from `ugv up`: `agent-home/agent-memory` is a mode 700 git repo with `origin https://github.com/IsrafilEMIN/agent-memory.git`, `README.md`, `inbox.md`, `.gitignore`, `topics/` and no commits; `root/code/facts` has `memory_remote=` empty; `code/bin/agent-remember` is installed; `agent-check` is quiet.
 
-- **Append (`remember-append`).** Run `$U agent "$RUN" --label remember-first --env OPENCODE_SESSION_ID=ses_ugv -- code/bin/agent-remember 'the guard blocks a whole bash command when any argument matches'`. Exit `0`, empty stdout and stderr. Then `$U look "$RUN" remember-first-state -- cat agent-home/agent-memory/inbox.md`: one line, `- <ISO UTC> [opencode ses_ugv] the guard blocks ...`.
+- **Append (`remember-append`).** Run `$U agent "$RUN" --label remember-first --env PI_SESSION_ID=ses_ugv -- code/bin/agent-remember 'the guard blocks a whole bash command when any argument matches'`. Exit `0`, empty stdout and stderr. Then `$U look "$RUN" remember-first-state -- cat agent-home/agent-memory/inbox.md`: one line, `- <ISO UTC> [omp ses_ugv] the guard blocks ...`.
 - **Second append (`remember-append`).** Run `$U agent "$RUN" --label remember-second -- code/bin/agent-remember 'a second note'`, then `$U look "$RUN" remember-second-state -- wc -l agent-home/agent-memory/inbox.md`. Prints `2`; the first line is unchanged.
 - **Normalize (`remember-format`).** Run `$U agent "$RUN" --label remember-normalize -- code/bin/agent-remember '  spaced   text  '`, then `$U look "$RUN" remember-normalize-state -- tail -n 1 agent-home/agent-memory/inbox.md`. The text is `spaced text` with `[unknown -]`; no double spaces and no leading or trailing space.
 - **Control characters (`remember-format`).** Run `$U agent "$RUN" --label remember-control -- code/bin/agent-remember $'note\001with\177control'`, then `$U look "$RUN" remember-control-state -- tail -n 1 agent-home/agent-memory/inbox.md`. The text is `notewithcontrol`.
