@@ -702,7 +702,7 @@ EOF
     'the native sync renders the fallback instead of a redirected model'
 
   native_before=$(tree_digest "$US_AGENT")
-  jq '.providers.strata.baseUrl = "http://198.51.100.1:8081/v1"' \
+  sed 's|http://100\.112\.254\.92:8081/v1|http://198.51.100.1:8081/v1|' \
     "$native_cfg/harnesses/omp/models.yml" >"$UG_TMPDIR/models.tmp" &&
     mv "$UG_TMPDIR/models.tmp" "$native_cfg/harnesses/omp/models.yml" ||
     fail 'cannot redirect the native omp engine provider'
@@ -919,6 +919,7 @@ YAML
 
   native_old_commit=$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")
   us_native_files "$cfg"
+  printf 'native only\n' >"$cfg/home/native-note"
   us_git -C "$cfg" add -A && us_git -C "$cfg" commit -q -m native ||
     fail 'cannot commit the native migration fixture'
   printf 'drifted\n' >"$US_AGENT/.omp/agent/config.yml" || fail 'cannot seed the native drift'
@@ -926,7 +927,7 @@ YAML
   us_run_env
   assert_eq 1 "$us_rc" 'a native migration with drift fails preflight'
   assert_eq "$before" "$(tree_digest "$US_AGENT")" 'the failed native preflight writes no partial update'
-  assert_eq no "$([[ -e $US_AGENT/.omp/agent/models.yml ]] && echo yes || echo no)" \
+  assert_eq no "$([[ -e $US_AGENT/native-note ]] && echo yes || echo no)" \
     'the failed native preflight creates no native output'
   assert_eq "$native_old_commit" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
     'the failed native preflight keeps the old manifest'
@@ -958,6 +959,7 @@ YAML
   assert_eq vendor/gateway-model \
     "$(jq -r '.providers.gateway.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the accepted native migration writes the new native omp models'
+  assert_eq 'native only' "$(cat "$US_AGENT/native-note")" 'the accepted migration creates the new native output'
   assert_eq "$(us_git -C "$cfg" rev-parse HEAD)" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
     'the accepted native migration records the native commit'
 }
