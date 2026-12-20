@@ -7,12 +7,12 @@ t_24_1() {
     doc = YAML.safe_load(File.read(path))
     voice = {"id" => "parakeet_unified_en", "kind" => "stt", "api" => "openai-transcriptions"}
     doc["providers"]["hex-stt"] = {"apiKey" => "UG_HEX_STT_KEY", "models" => [voice]}
-    doc["providers"]["strata"]["models"] << voice.dup
+    doc["providers"]["mixed"] = {"models" => [{"id" => "chat"}, voice.dup]}
     File.write(path, YAML.dump(doc))
   ' "$MO_ROOT/models.yml" || fail 'cannot create dictation provider fixture'
   mo_render opencode
   assert_eq 0 "$mo_rc" "render OpenCode with dictation ($mo_err)"
-  jq -e '(.providers | has("hex-stt") | not) and (.providers.strata.models | keys == ["qwen3.8-flash-next-iq3_s"])' \
+  jq -e '(.providers | has("hex-stt") | not) and (.providers.mixed.models | keys == ["chat"])' \
     "$MO_ROOT/opencode.jsonc" >/dev/null || fail 'OpenCode offered a dictation model as a chat model'
   mo_render omp
   assert_eq 0 "$mo_rc" "render OMP with dictation ($mo_err)"
