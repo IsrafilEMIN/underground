@@ -56,6 +56,12 @@ if [[ " \$* " == *' --agent-name dream '* ]]; then
     exit \$(cat '$UG_TMPDIR/research.rc' 2>/dev/null || echo 0)
   fi
   printf '%s\n' "\$@" >'$dr_calls/dream-report.args'
+  sid=\$(sed -n '/^--session-id$/{n;p;}' '$dr_calls/dream-report.args')
+  dir=\$(sed -n '/^--session-dir$/{n;p;}' '$dr_calls/dream-report.args')
+  jq -cn --rawfile answer '$UG_TMPDIR/answer.md' '
+    {type:"message",message:{role:"user",content:[{type:"text",text:"Return ## Memory files"}]}},
+    {type:"message",message:{role:"assistant",content:[{type:"text",text:(\$answer | rtrimstr("\n"))}]}}
+  ' >"\$dir/date_\$sid.jsonl"
   cat '$UG_TMPDIR/answer.md' 2>/dev/null
   exit \$(cat '$UG_TMPDIR/report.rc' 2>/dev/null || echo 0)
 fi
@@ -780,7 +786,12 @@ EOF
   assert_contains 'widget builds need make deps first' "$(cat "$dr_dreams"/run/*/inbox.md)" 'the run dir keeps the inbox snapshot'
   report=$(dr_reports | head -n 1)
   [[ $(cat "$report") != *'## Memory files'* ]] || fail 'the report still holds the machine block'
+  local review
+  review="$dr_home/.omp/agent/sessions/-/date_$(cat "${report%.md}.omp-session").jsonl"
+  assert_eq "$(cat "$report")" "$(jq -r 'select(.message.role=="assistant") | .message.content[].text' "$review")" 'omp resumes with the readable report only'
+  assert_eq 'Return ## Memory files' "$(jq -r 'select(.message.role=="user") | .message.content[].text' "$review")" 'the review preserves the original instructions'
   body=$(cat "$dr_calls/import.json")
+  [[ $body != *'## Memory files'* ]] || fail 'the OpenCode review still holds the machine block'
   assert_contains '## Memory' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows memory changes'
   assert_contains 'Commit: `' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the memory commit'
   assert_contains 'Inbox:' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows inbox outcomes'
