@@ -756,20 +756,11 @@ t_9_17() {
   dr_memory
   dr_session s1
   dr_answer "$(cat <<'EOF'
-Summary: 1 memory added, 1 inbox entry, 0 proposals.
+Summary: 1 memory added, 1 inbox entry promoted, 0 dropped, 0 proposals pending.
 Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
 
 ## Memory updated
-- `topics/build.md`: widget builds need make deps first (s1)
-
-## Inbox
-- promoted: widget builds need make deps first -> topics/build.md
-
-## Proposals
-None.
-
-## Notes
-None.
+- `topics/build.md`: widget builds need make deps first
 
 ## Memory files
 ```json
@@ -794,7 +785,7 @@ EOF
   [[ $body != *'## Memory files'* ]] || fail 'the OpenCode review still holds the machine block'
   assert_contains '## Memory' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows memory changes'
   assert_contains 'Commit: `' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session names the memory commit'
-  assert_contains 'Inbox:' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session shows inbox outcomes'
+  [[ $body != *'Inbox:'* ]] || fail 'the OpenCode review repeats individual inbox outcomes'
   assert_contains 'Revert: `git -C' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session gives the revert command'
   assert_contains 'revert ' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the revert command names the commit'
   assert_contains 'diff --git' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session caps a diff of the memory change'
@@ -1532,7 +1523,7 @@ t_9_32() {
   assert_contains 'promoted but not in the topic' "$(cat "$report")" 'the report warns about the unverified promotion'
   assert_contains 'those lines stay for the next dream' "$(cat "$report")" 'the report says the line was kept'
   body=$(cat "$dr_calls/import.json")
-  assert_contains 'not found in the topic; kept for the next dream' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session flags the unverified promotion'
+  assert_contains 'promoted but not in the topic' "$(jq -r '.messages[1].content[0].text' <<<"$body")" 'the visible session flags the unverified promotion'
   [[ -n $(dr_state) ]] || fail 'a warned run still advances the state'
 }
 
