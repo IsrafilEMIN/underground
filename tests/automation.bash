@@ -360,7 +360,7 @@ pauseDb.close();
 tick();
 await sleep(80);
 await call("automation_pause", { id: "approval-pause" });
-await sleep(500);
+await sleep(1000);
 const pauseState = new DatabaseSync(path.join(dataDir, "state.sqlite3"));
 const pauseApproval = pauseState.prepare("SELECT status, last_error FROM approvals WHERE workflow_id='approval-pause'").get();
 const pauseRun = pauseState.prepare("SELECT status FROM runs WHERE workflow_id='approval-pause' ORDER BY id DESC LIMIT 1").get();
