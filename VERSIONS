@@ -1,5 +1,5 @@
-omp=19.8.2
-omp_sha256=61591508ef698dbf9c6c1a88873187a98c7ad61d0874bab2812cdb2e7ca4e943
+omp=19.8.6
+omp_sha256=de4fa2003e334dcf82eaef09349a62117fb0d822e4d280b785dfa7560f52e26f
 omp_release=https://github.com/can1357/oh-my-pi/releases/download
 restic=0.19.1
 restic_bz2_sha256=7be0a144ccc377880f294204aa271d76e4b79554b42a751151d425ce6ebac143
