@@ -67,7 +67,7 @@ t_11_3() {
     # shellcheck disable=SC2086
     oo_run $args
     [[ $oo_rc -ne 0 ]] || fail "omp $args exits 0"
-    assert_contains "run the agent on ugagent@" "$oo_err" "omp $args points at the agent's ssh host"
+    assert_contains "run the agent in the herdr-core session on ugagent@" "$oo_err" "omp $args points at the agent's herdr-core session"
     assert_contains 'over ssh' "$oo_err" "omp $args names the agent's ssh host"
     assert_eq '<none>' "$oo_sudo" "omp $args does not call sudo"
     assert_eq '<none>' "$oo_omp" "omp $args does not run the pinned omp"

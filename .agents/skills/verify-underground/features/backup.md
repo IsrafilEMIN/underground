@@ -23,10 +23,9 @@
 
 - launchd runs `host/bin/ug-backup` daily as the owner (LaunchAgent installed by `ug-setup`; not drivable in the stand-in, see Gotchas). Its stderr goes to `~/.local/share/underground/backup/backup.log`.
 - The owner runs `host/bin/ug-backup` by hand in a terminal.
-- The owner sees the result at the next session start in an SSH shell as a backup notice, or no notice (see [session-start.md](./session-start.md)).
+- The owner sees the result at the next session start in a herdr-core terminal as a backup notice, or no notice (see [session-start.md](./session-start.md)).
 
 ## Driving it with ugv
-
 Preconditions:
 
 - Fresh stand-in: `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-backup`, `$U up "$RUN"`, `B=/private/tmp/ugv-$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.

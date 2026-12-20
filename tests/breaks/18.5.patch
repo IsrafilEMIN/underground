@@ -1,9 +1,8 @@
 diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
 --- a/host/bin/ug-agent-setup
 +++ b/host/bin/ug-agent-setup
-@@ -375,7 +375,7 @@
- ln -s "$omp_bin" "$code.new/bin/omp"
- ln -s "$browse_bin" "$code.new/bin/browse"
+@@ -442,6 +442,6 @@
+ ln -s herdr-core "$code.new/bin/hc"
  ln -s "$code/agent-start" "$code.new/session-bin/omp"
  install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 -install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$code.new/bin/"

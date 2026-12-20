@@ -1,10 +1,10 @@
 # Start an agent session
 
-The owner connects to the agent account over SSH and runs `omp` in the working directory. The managed zsh environment puts `code/session-bin` first.
+The owner opens a terminal in Herdr and runs `omp` in the working directory. The managed zsh environment puts `code/session-bin` first.
 
 ## Sub-features
 
-- `ss-ssh-shell` resolves `omp` to `code/session-bin/omp`, a link to `code/agent-start`.
+- `ss-herdr-core-shell` resolves `omp` to `code/session-bin/omp`, a link to `code/agent-start`.
 - `ss-plain` a folder outside any clone (for example the agent home): omp starts there, no sync.
 - `ss-backup-none` no `root/status/backup-last`: notice `no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`.
 - `ss-backup-old` a `status/backup-last` older than 2 days: notice `the last good backup is N days old; read ~/.local/share/underground/backup/backup.log in the owner account`.
@@ -24,8 +24,8 @@ The owner connects to the agent account over SSH and runs `omp` in the working d
 
 ## How to get to it (user POV)
 
-- Connect to `ugagent@<mac tailscale ip>` over SSH and run `omp`.
-- In the stand-in, play the SSH shell as the agent: `$U agent "$RUN" --cwd <folder under $B> -- code/session-bin/omp [ARGS...]`. For the zsh path itself, run `/bin/zsh -i -c 'omp ...'` with `ZDOTDIR` set to the stand-in's `root/code/zsh`, as sshd sets it.
+- The owner adds the machine `ugagent@<mac tailscale ip>` in the Herdr app on the mac or phone, opens a terminal, `cd`s to a folder and types `omp [ARGS...]`.
+- In the stand-in, play the herdr-core terminal as the agent: `$U agent "$RUN" --cwd <folder under $B> -- code/session-bin/omp [ARGS...]`. For the zsh path itself, run `/bin/zsh -i -c 'omp ...'` with `ZDOTDIR` set to the stand-in's `root/code/zsh`, as `code/agent-herdr` sets it.
 
 ## Driving it with ugv
 
@@ -37,7 +37,7 @@ Preconditions:
 - `--cwd` is relative to `$B`; the agent's default cwd is `agent-home`.
 - The background sync outlives the `ugv agent` step. Before each `look` at the clone, wait for it: `while pgrep -f "$B/agent-home/work/acme/widget" >/dev/null; do sleep 0.2; done`. Its stub calls (`gh pr list`) land in the next step or in `$U calls "$RUN" gh`.
 
-- **SSH shell (`ss-ssh-shell`, `ss-plain`, `ss-backup-none`).** Run `$U agent "$RUN" --label ss-ssh-shell -- /bin/zsh -lic 'print -r -- "$TMPDIR"; command -v omp; omp --model x/y'`. Exit `0`; stdout first line is a writable temp dir, second line `$B/root/code/session-bin/omp`, then `omp-stub: session started in $B/agent-home` and `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`; stderr has no `command not found`. The omp session call argv is `--extension $B/root/code/ug-notices.ts --extension $B/root/code/guard/omp-guard.mjs --model x/y` with `HOME=$B/agent-home` and `STRATA_API_KEY=set`. `~/.zshenv` supplies `ZDOTDIR` and `.zprofile` restores the agent `PATH` after `/etc/zprofile`.
+- **Herdr-core terminal (`ss-herdr-core-shell`, `ss-plain`, `ss-backup-none`).** Run `$U agent "$RUN" --label ss-herdr-core-shell -- /bin/zsh -lic 'print -r -- "$TMPDIR"; command -v omp; omp --model x/y'`. Exit `0`; stdout first line is a writable temp dir, second line `$B/root/code/session-bin/omp`, then `omp-stub: session started in $B/agent-home` and `omp-stub: warning notice: no good backup yet; read ~/.local/share/underground/backup/backup.log in the owner account`; stderr has no `command not found`. The omp session call argv is `--extension $B/root/code/ug-notices.ts --extension $B/root/code/guard/omp-guard.mjs --model x/y` with `HOME=$B/agent-home` and `STRATA_API_KEY=set`. `~/.zshenv` supplies `ZDOTDIR` and `.zprofile` restores the agent `PATH` after `/etc/zprofile`.
 - **Plain start.** Run `$U agent "$RUN" --label ss-plain -- code/session-bin/omp`. Exit `0`; `omp-stub: session started in $B/agent-home` and only the backup notice; the only stub calls are `omp config list --json` (agent-check) and the session call.
 - **Backup 3 days old (`ss-backup-old`).** Run `$U look "$RUN" ss-backup-old-seed -- /bin/sh -c 'printf "%s\n" $(( $(date +%s) - 3*86400 - 60 )) >root/status/backup-last; cat root/status/backup-last'`, then `$U agent "$RUN" --label ss-backup-old -- code/session-bin/omp`. Stdout has `omp-stub: warning notice: the last good backup is 3 days old; read ~/.local/share/underground/backup/backup.log in the owner account`.
 - **Fresh backup (`ss-backup-fresh`).** Run `$U look "$RUN" ss-backup-fresh-seed -- /bin/sh -c 'date +%s >root/status/backup-last; cat root/status/backup-last'`, then `$U agent "$RUN" --label ss-backup-fresh -- code/session-bin/omp`. Stdout is only `omp-stub: session started in $B/agent-home`; the omp note reads `UG_NOTICES=''`. Keep this file; the later bullets then show only their own notices.

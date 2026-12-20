@@ -1,0 +1,26 @@
+#!/bin/bash
+set -eo pipefail
+
+real=@HERDR_CORE@
+label=com.underground.agent-herdr
+
+case ${1:-} in
+  serve) exec "$real" serve ;;
+  update)
+    printf 'herdr-core is installed by underground; bump herdr_core in VERSIONS, then run host/bin/ug-setup\n' >&2
+    exit 1
+    ;;
+  --version | -V | --licenses | --help | -h | help) exec "$real" "$@" ;;
+esac
+
+state=$(launchctl print "system/$label" 2>/dev/null) || state=
+pid=$(sed -n 's/^[[:space:]]*pid = \([0-9]*\)$/\1/p' <<<"$state" | head -1)
+if [[ -z $pid ]] || ! kill -0 "$pid" 2>/dev/null; then
+  printf 'herdr-core: the %s launchd job is not running; the owner runs: sudo launchctl kickstart -k system/%s\n' "$label" "$label" >&2
+  exit 1
+fi
+if [[ ! -e $HOME/.local/state/herdr-core/default/default.sock ]]; then
+  printf 'herdr-core: the %s launchd job is starting; retry in a moment\n' "$label" >&2
+  exit 1
+fi
+exec "$real" "$@"

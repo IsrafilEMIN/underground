@@ -13,7 +13,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Driving conventions
 
 - Start every recipe from a fresh `ugv up` unless its preconditions say otherwise. Faults and seeded files stay until `down`.
-- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in an SSH shell and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp` starts the session); observations through `$U look "$RUN" <label> -- <cmd>`.
+- Owner actions go through `$U owner "$RUN" -- host/bin/...`; the owner's `omp` in a herdr-core terminal and other agent actions go through `$U agent "$RUN" [--cwd <folder>] -- code/...` (`code/session-bin/omp` starts the session); observations through `$U look "$RUN" <label> -- <cmd>`.
 - Give every step a `--label` that names the sub-feature ID, so the evidence dir reads as the proof.
 - Treat commands as literal. Quoted strings and flags are exact.
 - Seed state with plain writes under `$B`; make the write a `look` step when the seeded value is part of the proof.
@@ -40,7 +40,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Start an agent session](./session-start.md) covers the omp launcher, environment, notices and repository maintenance.
+- [Start an agent session](./session-start.md) covers the omp launcher in Herdr, environment, notices and repository maintenance.
 - [Sync source repos to the agent](./sync-sources.md) covers the owner's `sources` list, unpacked into the agent home by `host/bin/ug-sync` (run by a LaunchAgent every minute), including schema 2 compilation with `host/lib/config-compiler.rb`, the `.ug-config-state.json` drift manifest from `config-state.rb`, `--adopt` preview of all compiled drift, `--accept <relative-path>` repair and drift reporting, plus native compilation with `--adopt`/`--accept native-<64hex>` migration tokens, drift with no partial writes, and stale native outputs left in place untracked after warning.
 - [Back up the agent home](./backup.md) covers restic, snapshots, exclusions and failure notices.
 - [Nightly dream](./dream.md) covers scheduled omp review, memory updates, proposals and session notices.
@@ -51,3 +51,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - `host/bin/ug-setup`, `host/bin/ug-agent-setup`: real users, launchd, sudoers, downloads. Only their usage errors can be driven (`$U owner "$RUN" -- host/bin/ug-setup x` exits 64 with `usage: ug-setup`). The `agent memory` step is driven as `agent-remember --setup` instead.
 - The LaunchAgents (`com.underground.backup`, `com.underground.sources`) and their schedules; drive `host/bin/ug-backup` and `host/bin/ug-sync` by hand instead.
+
+- The herdr-core daemon (`com.underground.agent-herdr`, `code/agent-herdr`) and its key login over ssh; `ugv up` renders `code/agent-herdr` but never runs it.

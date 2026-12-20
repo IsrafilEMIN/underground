@@ -23,7 +23,7 @@ add_notice() { UG_NOTICES=${UG_NOTICES:+$UG_NOTICES$'\n'}$1; }
 
 omp_bin=$(readlink "$code/bin/omp") || die "no $code/bin/omp; the owner runs host/bin/ug-setup"
 
-# macOS logs failed text-checking and spell-server lookups to stderr.
+# The herdr-core service is a launchd job without a desktop session, so macOS logs failed text-checking and spell-server lookups to stderr.
 # grep ignores SIGINT so that a Ctrl-C cannot close omp's stderr.
 start_harness() {
   [[ -f $code/ug-notices.ts ]] || die "no $code/ug-notices.ts, so omp cannot show its warnings; the owner runs host/bin/ug-agent-setup"

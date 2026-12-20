@@ -3,8 +3,8 @@
 # It copies this worktree into /tmp/ugv-<run>, renders host/agent/* into a
 # scratch root exactly as host/bin/ug-agent-setup lays it out, and puts stubs
 # for the production boundaries (sudo, launchctl, the backup host's ssh,
-# restic, omp, browse, gh) first on
-# PATH. The real /Library/Underground, real launchd and the real
+# restic, omp, browse, herdr-core, gh) first on
+# PATH. The real /Library/Underground, real launchd, herdr-core and the real
 # users are never touched. Run `ugv help` for usage.
 set -euo pipefail
 
@@ -31,7 +31,7 @@ usage:
   ugv up [RUN]                         build a stand-in host; prints base and evidence dirs
   ugv doctor RUN                       read-only check that RUN is worth driving
   ugv owner RUN [opts] -- CMD...       run CMD as the owner (HOME=owner-home, stubs first on PATH)
-  ugv agent RUN [opts] -- CMD...       run CMD as the agent, as an SSH shell or launchd would
+  ugv agent RUN [opts] -- CMD...       run CMD as the agent, as a herdr-core terminal or launchd would
   ugv look RUN LABEL -- CMD...         capture a read-only observation (cwd = base, plain env)
   ugv repo RUN OWNER/NAME              make an agent clone ~/work/OWNER/NAME with a GitHub origin served offline
   ugv git RUN -- GIT-ARGS...           git with an isolated config and identity (cwd = base)
@@ -104,7 +104,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh restic omp browse gh gh-app-token lsof; do
+  for f in sudo launchctl ssh restic omp browse herdr-core gh gh-app-token lsof; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
   install -d "$base/agent-stubs"
@@ -113,7 +113,7 @@ cmd_up() {
     install -m 555 "$base/stubs/$f" "$base/agent-stubs/$f"
   done
 
-  # 3. agent root, laid out like host/bin/ug-agent-setup (agent code)
+  # 3. agent root, laid out like host/bin/ug-agent-setup (agent code); herdr-core is a stub
   mkdir -p "$code/bin" "$code/session-bin" "$code/zsh" "$code/authorized_keys" "$code/guard/hooks" "$root/logs" "$root/status" "$base/meta/rendered"
   printf 'verify-engine-key\n' >"$root/engine-key"
   (
@@ -124,10 +124,14 @@ cmd_up() {
     for f in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
+    # agent-herdr is rendered to prove the template, never run: herdr-core is a stub.
+    out=$(ug_render "$base/meta/rendered/agent-herdr" "$base/src/host/agent/agent-herdr" host/agent/agent-herdr -e "s|@HERDR_CORE@|$code/bin/herdr-core|g") || { printf '%s\n' "$out" >&2; exit 1; }
     out=$(ug_render "$base/meta/rendered/com.underground.agent-automation.plist" "$base/src/host/agent/com.underground.agent-automation.plist" "host/agent/com.underground.agent-automation.plist") || { printf '%s\n' "$out" >&2; exit 1; }
   ) || die 'rendering host/agent templates failed'
   ln -s "$base/stubs/omp" "$code/bin/omp"
   ln -s "$base/stubs/browse" "$code/bin/browse"
+  ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
+  ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
   ln -s "$base/agent-stubs/stat" "$code/bin/stat"
   ln -s "$base/agent-stubs/launchctl" "$code/bin/launchctl"
@@ -144,14 +148,14 @@ cmd_up() {
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 444 "$base/meta/rendered/agent-pf.conf" "$code/pf.conf"
   install -m 555 "$base/meta/rendered/agent-pf-load" "$code/pf-load"
-  install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$code/"
+  install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-herdr" "$code/"
   install -m 444 "$base/meta/rendered/zshenv" "$code/zsh/.zshenv"
   install -m 444 "$base/meta/rendered/zprofile" "$code/zsh/.zprofile"
   install -m 444 "$base/meta/rendered/zshrc" "$code/zsh/.zshrc"
   install -d -m 700 "$home"
   install -m 444 "$base/meta/rendered/zshenv-home" "$home/.zshenv"
 
-  # 4. owner home with the data dir host/bin/ug-setup would have written
+  # 4. owner home with the data dir host/bin/ug-setup would have written; its ssh key is what a herdr-core client logs in with
   mkdir -p "$base/owner-home/.ssh" "$data/backup"
   chmod 700 "$base/owner-home" "$base/owner-home/.ssh"
   key=$base/owner-home/.ssh/id_mldsa44_ed25519
@@ -160,7 +164,7 @@ cmd_up() {
     key=$base/owner-home/.ssh/id_ed25519
     ssh-keygen -q -t ed25519 -N '' -C ugv-verify -f "$key"
   fi
-  awk '$1 == "ssh-mldsa44-ed25519" || $1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$key.pub" >"$code/authorized_keys/ugagent"
+  awk '$1 == "ssh-mldsa44-ed25519" || $1 == "ssh-ed25519" || $1 == "ssh-rsa" || $1 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { print $1, $2 }' "$key.pub" "$base/src/host/agent-keys" >"$code/authorized_keys/ugagent"
   printf '# repo-path target (written by ugv up; empty means no sources)\n' >"$data/sources"
   openssl rand -hex 16 >"$data/backup/password"
   printf 'repo=sftp:verify@backup.invalid:/ugv-%s\n' "$run" >"$data/backup/config"
@@ -218,12 +222,15 @@ cmd_doctor() {
   fi
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
   [[ $(readlink "$base/root/code/bin/browse" 2>/dev/null) == "$base/stubs/browse" ]] || problems+=("code/bin/browse is not the browse stub")
+  [[ $(readlink "$base/root/code/bin/herdr-core" 2>/dev/null) == "$base/stubs/herdr-core" ]] || problems+=("code/bin/herdr-core is not the herdr-core stub")
+  [[ $(readlink "$base/root/code/bin/hc" 2>/dev/null) == herdr-core ]] || problems+=("code/bin/hc does not point at herdr-core")
   [[ $(readlink "$base/root/code/bin/stat" 2>/dev/null) == "$base/agent-stubs/stat" ]] || problems+=("code/bin/stat is not the stat stub")
   for f in launchctl lsof; do
     [[ $(readlink "$base/root/code/bin/$f" 2>/dev/null) == "$base/agent-stubs/$f" ]] || problems+=("code/bin/$f is not the agent-stubs/$f stub")
   done
   [[ -x $base/root/code/bin/gh-app-token ]] || problems+=("code/bin/gh-app-token is missing")
   [[ $(readlink "$base/root/code/session-bin/omp" 2>/dev/null) == "$base/root/code/agent-start" ]] || problems+=("code/session-bin/omp does not point at code/agent-start")
+  [[ -f $base/root/code/agent-herdr ]] || problems+=("code/agent-herdr is missing")
   [[ -x $base/root/code/agent-automation ]] || problems+=("code/agent-automation is missing")
   [[ -x $base/root/code/agent-automation-mcp ]] || problems+=("code/agent-automation-mcp is missing")
   [[ -f $base/root/code/automation-extension.ts ]] || problems+=("code/automation-extension.ts is missing")
@@ -245,7 +252,7 @@ cmd_doctor() {
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh restic omp browse gh gh-app-token lsof; do
+  for f in sudo launchctl ssh restic omp browse herdr-core gh gh-app-token lsof; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   for f in stat launchctl lsof; do

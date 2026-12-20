@@ -50,7 +50,7 @@ ug_ensure_host_key() {
 
 ug_hybrid_authorized_key_available() {
   local pub
-  for pub in "$owner_home"/.ssh/id_*.pub; do
+  for pub in "$owner_home"/.ssh/id_*.pub "$src/host/agent-keys"; do
     [[ -f $pub && ! -L $pub ]] || continue
     awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
     return 0
@@ -102,22 +102,65 @@ ug_lock_bin() {
   ug_ensure_owner_mode "$bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $bin root:wheel 0555; the agent could change it"
 }
 
-ug_retire_herdr_link() {
-  local home=$1 target=$2
-  [[ -L $home/.local/bin/herdr-core ]] || return 0
+ug_link_herdr_core() {
+  local home=$1 user=$2 target=$3
   (
+    trap - ERR
     unset CDPATH
-    cd -P "$home/.local/bin" || return 1
-    [[ $PWD == "$home/.local/bin" && -L herdr-core && $(readlink herdr-core) == "$target" ]] || return 0
-    chflags -h nouchg herdr-core || return 1
-    ug_as "$agent_user" /bin/rm -f herdr-core || return 1
-    ug_say changed "herdr-core" "retired the old link in $PWD"
-  ) || ug_die ug-agent-setup "cannot retire the old herdr-core link in $home/.local/bin"
+    local local_dir=$home/.local bin_dir=$home/.local/bin link=$home/.local/bin/herdr-core real
+    local op="cannot prepare $link; check the folders as $user, then run host/bin/ug-setup"
+    local race="a folder under $home changed while setup was linking herdr-core; run host/bin/ug-setup again"
+    real=$(cd "$home" 2>/dev/null && pwd -P) || ug_die ug-agent-setup "$op"
+    cd "$real" || ug_die ug-agent-setup "$op"
+
+    [[ ! -L .local ]] ||
+      ug_die ug-agent-setup "$local_dir is a symlink; replace it with a real folder as $user, then run host/bin/ug-setup"
+    [[ ! -e .local || -d .local ]] ||
+      ug_die ug-agent-setup "$local_dir is not a folder; replace it with a real folder as $user, then run host/bin/ug-setup"
+    if [[ -e .local ]]; then
+      [[ $(stat -f '%Su' .local) == "$user" ]] ||
+        ug_die ug-agent-setup "$local_dir is owned by $(stat -f '%Su' .local), not $user; change its owner to $user, then run host/bin/ug-setup"
+    else
+      ug_as "$user" /bin/mkdir "$local_dir" || ug_die ug-agent-setup "$op"
+      ug_as "$user" /bin/chmod 755 "$local_dir" || ug_die ug-agent-setup "$op"
+    fi
+
+    [[ ! -L $bin_dir ]] ||
+      ug_die ug-agent-setup "$bin_dir is a symlink; replace it with a real folder as $user, then run host/bin/ug-setup"
+    [[ ! -e $bin_dir || -d $bin_dir ]] ||
+      ug_die ug-agent-setup "$bin_dir is not a folder; replace it with a real folder as $user, then run host/bin/ug-setup"
+    if [[ -e $bin_dir ]]; then
+      [[ $(stat -f '%Su' "$bin_dir") == "$user" ]] ||
+        ug_die ug-agent-setup "$bin_dir is owned by $(stat -f '%Su' "$bin_dir"), not $user; change its owner to $user, then run host/bin/ug-setup"
+      [[ $(stat -f '%Lp' "$bin_dir") == 755 ]] ||
+        ug_as "$user" /bin/chmod 755 "$bin_dir" || ug_die ug-agent-setup "$op"
+    else
+      ug_as "$user" /bin/mkdir "$bin_dir" || ug_die ug-agent-setup "$op"
+      ug_as "$user" /bin/chmod 755 "$bin_dir" || ug_die ug-agent-setup "$op"
+    fi
+
+    cd .local || ug_die ug-agent-setup "$race"
+    real=$real/.local
+    [[ $(pwd -P) == "$real" ]] || ug_die ug-agent-setup "$race"
+    cd bin || ug_die ug-agent-setup "$race"
+    real=$real/bin
+    [[ $(pwd -P) == "$real" ]] || ug_die ug-agent-setup "$race"
+
+    [[ ! -d herdr-core || -L herdr-core ]] ||
+      ug_die ug-agent-setup "$link is a folder; move that folder aside as $user, then run host/bin/ug-setup"
+    if [[ -L herdr-core ]]; then
+      chflags -h nouchg herdr-core 2>/dev/null || true
+    fi
+    ln -sfn "$target" herdr-core || ug_die ug-agent-setup "$op"
+    [[ $(readlink herdr-core) == "$target" ]] || ug_die ug-agent-setup "$op"
+    chflags -h uchg herdr-core 2>/dev/null ||
+      ug_say warn "herdr-core" "cannot lock $link against replacement; an app update may shadow the pinned core"
+  )
 }
 
 ug_retire_removed_tools() {
   local dir
-  for dir in "$root/herdr-core" "$root/opencode" "$root/claude"; do
+  for dir in "$root/opencode" "$root/claude"; do
     [[ -e $dir || -L $dir ]] || continue
     rm -rf "$dir" || ug_die ug-agent-setup "cannot retire $dir; remove it, then run host/bin/ug-setup again"
     ug_say changed "${dir##*/}" "retired; no longer used"
@@ -175,6 +218,9 @@ omp_release=$(ug_pin_checked "$src/VERSIONS" omp_release '^https://github\.com/[
 gh_pin=$(ug_pin_checked "$src/VERSIONS" gh '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 gh_zip_sha=$(ug_pin_checked "$src/VERSIONS" gh_zip_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download$' ug-agent-setup)
+herdr_core_pin=$(ug_pin_checked "$src/VERSIONS" herdr_core '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+herdr_core_sha=$(ug_pin_checked "$src/VERSIONS" herdr_core_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+herdr_core_release=$(ug_pin_checked "$src/VERSIONS" herdr_core_release '^https://releases\.herdr\.dev/core$' ug-agent-setup)
 browse_pin=$(ug_pin_checked "$src/VERSIONS" browse '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 browse_sha=$(ug_pin_checked "$src/VERSIONS" browse_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 browse_release=$(ug_pin_checked "$src/VERSIONS" browse_release '^https://anoma\.ly/release/browse$' ug-agent-setup)
@@ -242,6 +288,22 @@ chmod 555 "$gh_tmp"
 mv -f "$gh_tmp" "$gh_bin"
 ug_pinned gh "$gh_pin" "$root/gh" "$gh_dir"
 
+herdr_core_dir=$root/herdr-core/$herdr_core_pin
+herdr_core_bin=$herdr_core_dir/herdr-core
+herdr_core_tgz=$root/herdr-core/herdr-core-$herdr_core_pin-macos-aarch64.tar.gz
+install -d -m 755 -o root -g wheel "$root/herdr-core" "$herdr_core_dir"
+ug_fetch_pinned "$herdr_core_release/$herdr_core_pin/herdr-core-macos-aarch64.tar.gz" "$herdr_core_sha" "$herdr_core_tgz" ug-agent-setup || exit 1
+if [[ ! -x $herdr_core_bin || $("$herdr_core_bin" --version 2>/dev/null) != "hc $herdr_core_pin" ]]; then
+  herdr_core_tmp=$(mktemp "$herdr_core_dir/.herdr-core.XXXXXX")
+  cleanup+=("$herdr_core_tmp")
+  tar -xzf "$herdr_core_tgz" -O herdr-core >"$herdr_core_tmp" || ug_die ug-agent-setup "cannot extract herdr-core from $herdr_core_tgz; nothing changed"
+  chown root:wheel "$herdr_core_tmp"
+  chmod 555 "$herdr_core_tmp"
+  mv -f "$herdr_core_tmp" "$herdr_core_bin"
+fi
+ug_lock_bin "$herdr_core_bin"
+ug_pinned herdr-core "$herdr_core_pin" "$root/herdr-core" "$herdr_core_dir" "$herdr_core_tgz"
+
 browse_dir=$root/browse/$browse_pin
 browse_bin=$browse_dir/browse
 browse_tgz=$root/browse/browse-$browse_pin.tgz
@@ -301,7 +363,7 @@ ug_ensure_host_key "$root/ssh" "$host_key" ||
 if [[ $ssh_mode == hybrid ]]; then
   sshd_pqc=host/agent/ssh/sshd-000-pqc-hybrid.conf
   ug_hybrid_authorized_key_available ||
-    ug_die ug-agent-setup "host/facts ssh_mode=hybrid needs an ssh-mldsa44-ed25519 public key in $owner_home/.ssh/id_*.pub; add one, then run host/bin/ug-setup again"
+    ug_die ug-agent-setup "host/facts ssh_mode=hybrid needs an ssh-mldsa44-ed25519 public key in $owner_home/.ssh/id_*.pub or host/agent-keys; add one, then run host/bin/ug-setup again"
 else
   sshd_pqc=host/agent/ssh/sshd-000-pqc.conf
 fi
@@ -332,10 +394,10 @@ case $(/usr/sbin/systemsetup -getremotelogin 2>/dev/null) in
     ug_say ok "remote login" "on; the drop-ins apply to the next connection"
     ;;
   *Off*)
-    ug_say warn "remote login" "Remote Login is off, so ssh clients cannot reach $agent_user; turn it on in System Settings > General > Sharing > Remote Login, then run host/bin/ug-setup again"
+    ug_say warn "remote login" "Remote Login is off, so herdr-core clients cannot reach $agent_user over ssh; turn it on in System Settings > General > Sharing > Remote Login, then run host/bin/ug-setup again"
     ;;
   *)
-    ug_say warn "remote login" "cannot read the Remote Login state; check System Settings > General > Sharing > Remote Login so ssh clients can reach $agent_user"
+    ug_say warn "remote login" "cannot read the Remote Login state; check System Settings > General > Sharing > Remote Login so herdr-core clients can reach $agent_user over ssh"
     ;;
 esac
 
@@ -363,6 +425,8 @@ ug_step "agent code"
 for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
+render "host/agent/agent-herdr" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
+render "host/agent/herdr-core" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
 render "host/agent/zsh/zshenv"
 render "host/agent/zsh/zshenv-home"
 render "host/agent/zsh/zprofile"
@@ -374,6 +438,8 @@ rm -rf "$code.new" "$code.old"
 install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/guard/hooks"
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$browse_bin" "$code.new/bin/browse"
+install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
+ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
 install -m 555 -o root -g wheel "$rendered_dir/gh-app-token" "$rendered_dir/gh" "$code.new/bin/"
 install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$code.new/bin/"
@@ -387,7 +453,7 @@ install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"
 install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf"
 install -m 555 -o root -g wheel "$rendered_dir/agent-pf-load" "$code.new/pf-load"
-install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$src/host/agent/agent-automation" "$src/host/agent/agent-automation-mcp" "$code.new/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-herdr" "$src/host/agent/agent-automation" "$src/host/agent/agent-automation-mcp" "$code.new/"
 install -m 444 -o root -g wheel "$rendered_dir/zshenv" "$code.new/zsh/.zshenv"
 install -m 444 -o root -g wheel "$rendered_dir/zprofile" "$code.new/zsh/.zprofile"
 install -m 444 -o root -g wheel "$rendered_dir/zshrc" "$code.new/zsh/.zshrc"
@@ -404,13 +470,20 @@ for pub in "$owner_home"/.ssh/id_*.pub; do
   printf '%s %s\n' "$type" "$key" >>"$agent_keys"
   owner_key_count=$((owner_key_count + 1))
 done
+for pub in "$src/host/agent-keys"; do
+  [[ -f $pub && ! -L $pub ]] || continue
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^(ssh-[A-Za-z0-9.-]+|[A-Za-z0-9]+@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+ ]] || continue
+    printf '%s\n' "$line" >>"$agent_keys"
+  done <"$pub"
+done
 chown -hR root:wheel "$code.new"
 chmod 444 "$agent_keys"
 [[ ! -e $code ]] || mv "$code" "$code.old"
 mv "$code.new" "$code"
 rm -rf "$code.old"
 ug_install_agent_zshenv "$agent_home" "$agent_user" "$rendered_dir/zshenv-home" || exit 1
-ug_retire_herdr_link "$agent_home" "$code/bin/herdr-core"
+ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1
 ug_retire_removed_tools
 ug_say ok "agent code" "rebuilt in $code"
 
@@ -428,9 +501,9 @@ fi
 
 ug_step "agent access"
 if [[ $owner_key_count -eq 0 ]]; then
-  ug_say warn "agent keys" "you have no ssh key in $owner_home/.ssh/id_*.pub, so no key can log in as $agent_user; run: ssh-keygen -t ssh-mldsa44-ed25519, then host/bin/ug-setup"
+  ug_say warn "agent keys" "you have no ssh key in $owner_home/.ssh/id_*.pub, so only the bundled herdr-mobile key can log in as $agent_user; run: ssh-keygen -t ssh-mldsa44-ed25519, then host/bin/ug-setup"
 else
-  ug_say ok "agent keys" "$owner_key_count of your keys in $code/authorized_keys/$agent_user"
+  ug_say ok "agent keys" "$owner_key_count of your keys and host/agent-keys in $code/authorized_keys/$agent_user"
 fi
 
 sudoers_tmp=$(mktemp) || ug_die ug-agent-setup "cannot make a temp file for the sudoers rules"
@@ -453,6 +526,14 @@ if app_list=$( (cd / && ug_as "$agent_user" "$code/bin/gh" api installation/repo
 else
   ug_say warn "app repos" "cannot list them (no app key, or GitHub does not answer); kept $app_repos"
 fi
+
+ug_step "herdr-core"
+herdr_core_ver=$( (cd / && ug_as "$agent_user" "$code/bin/herdr-core" --version) 2>/dev/null ) || herdr_core_ver=""
+[[ $herdr_core_ver == "hc $herdr_core_pin" ]] ||
+  ug_die ug-agent-setup "$code/bin/herdr-core answered [${herdr_core_ver:-nothing}], not hc $herdr_core_pin; the agent cannot run herdr-core"
+[[ $(readlink "$agent_home/.local/bin/herdr-core") == "$code/bin/herdr-core" ]] ||
+  ug_die ug-agent-setup "$agent_home/.local/bin/herdr-core does not point at $code/bin/herdr-core; remote clients cannot find herdr-core on PATH"
+ug_say ok "herdr-core" "hc $herdr_core_pin answers --version; $agent_home/.local/bin/herdr-core finds it"
 
 ug_step pf
 "$code/pf-load" || ug_die ug-agent-setup "$code/pf-load failed, so ssh is not closed to the tailnet"
@@ -482,7 +563,7 @@ ug_step "daemons"
 start_services() {
   local label name scope user template health log watch rendered out file want group key logline kind
   while IFS='|' read -r label name scope user template health log watch; do
-    render "$template" -e "s|@OMP@|$omp_bin|g"
+    render "$template" -e "s|@OMP@|$omp_bin|g" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
     rendered=$rendered_dir/${template##*/}
     want=$(ug_service_login "$user") || ug_die ug-agent-setup "service table gives $label user $user, not root or a key of host/facts"
     group=staff
@@ -525,6 +606,19 @@ ug_say ok "walls" "$agent_user cannot read your home"
 retire_daemons
 start_services
 
+ug_step "herdr-core serving"
+herdr_job_pid=$(launchctl print system/com.underground.agent-herdr 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9]*\)$/\1/p' | head -1) || herdr_job_pid=
+[[ -n $herdr_job_pid ]] ||
+  ug_die ug-agent-setup "the com.underground.agent-herdr launchd job has no pid; the owner runs: sudo launchctl kickstart -k system/com.underground.agent-herdr"
+herdr_serving=$( (cd / && ug_as "$agent_user" "$code/bin/hc" server status) 2>/dev/null ) || herdr_serving=
+herdr_serving_pid=$(/usr/bin/jq -r '.pid // empty' <<<"$herdr_serving" 2>/dev/null) || herdr_serving_pid=
+herdr_serving_ver=$(/usr/bin/jq -r '.version // empty' <<<"$herdr_serving" 2>/dev/null) || herdr_serving_ver=
+[[ $herdr_serving_pid == "$herdr_job_pid" ]] ||
+  ug_die ug-agent-setup "the core that answers is pid [${herdr_serving_pid:-none}], but launchd owns pid $herdr_job_pid; stop the stray core, then run host/bin/ug-agent-setup again"
+[[ $herdr_serving_ver == "$herdr_core_pin" ]] ||
+  ug_die ug-agent-setup "the serving core answers [${herdr_serving_ver:-nothing}], not $herdr_core_pin; bump VERSIONS and run host/bin/ug-agent-setup again"
+ug_say ok "herdr-core serving" "pid $herdr_serving_pid, hc $herdr_serving_ver, is the launchd job"
+
 ug_step "checks"
 browse_ver=$( (cd / && ug_as "$agent_user" "$code/bin/browse" --version) 2>/dev/null ) || browse_ver=""
 [[ $browse_ver == "$browse_pin" ]] ||
@@ -533,11 +627,11 @@ ug_say ok "browse" "$browse_pin answers --version"
 
 browse_status=$( (cd / && ug_as "$agent_user" "$code/bin/browse" status --json) 2>/dev/null ) || browse_status=""
 if [[ -z $browse_status ]]; then
-  ug_say warn "browse" "$code/bin/browse status did not answer; run it in the agent's ssh session"
+  ug_say warn "browse" "$code/bin/browse status did not answer; run it in a herdr-core terminal"
 elif /usr/bin/jq -e '.extension.connected == true' >/dev/null 2>&1 <<<"$browse_status"; then
   ug_say ok "browse" "the extension is connected"
 else
-  ug_say warn "browse" "the extension is not connected; in the agent's ssh session run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
+  ug_say warn "browse" "the extension is not connected; in a herdr-core terminal run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
 fi
 
 omp_ver=$( (cd / && ug_as "$agent_user" "$code/bin/omp" --version) 2>/dev/null ) || omp_ver=""

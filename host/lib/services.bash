@@ -23,6 +23,7 @@ ug_service_probe() {
   ug_probe_hint="sudo launchctl print $domain/$label"
   [[ $scope == daemon ]] || ug_probe_hint="launchctl print $domain/$label"
   case $scope:$kind in
+    *:hc) ug_probe=(ug_hc_answers "$target") ;;
     *:automation) ug_probe=(ug_automation_answers) ;;
     *:launchd) ug_probe=(launchctl print "$domain/$label") ;;
     *) printf 'the service table gives %s the health kind %s, which a job of scope %s cannot use\n' "$label" "$kind" "$scope"; return 1 ;;
@@ -71,6 +72,18 @@ ug_wait() {
     (( i + 1 < tries )) && sleep 0.5
   done
   return 1
+}
+
+ug_hc_status() {
+  local hc=$1 user
+  user=$(ug_fact agent_user) || return 1
+  (cd / && sudo -n -u "$user" -H "$hc" server status 2>/dev/null)
+}
+
+ug_hc_answers() {
+  local out
+  out=$(ug_hc_status "$1") || return 1
+  /usr/bin/jq -e '.pid and .version' >/dev/null 2>&1 <<<"$out"
 }
 
 ug_sshd_kex=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com

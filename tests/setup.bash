@@ -5,7 +5,10 @@ setup_pins() {
   su_browse=$(sed -n 's/^browse=//p' "$file")
   su_browse_sha=$(sed -n 's/^browse_sha256=//p' "$file")
   su_browse_release=$(sed -n 's/^browse_release=//p' "$file")
-  su_retired=$(grep -E '^(herdr_core|opencode|claude)(_sha256|_release)?=' "$file" || true)
+  su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
+  su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
+  su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
+  su_retired=$(grep -E '^(opencode|claude)(_sha256|_release)?=' "$file" || true)
 }
 
 t_12_1() {
@@ -14,7 +17,81 @@ t_12_1() {
   [[ $su_browse_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no browse sha256: [$su_browse_sha]"
   [[ $su_browse_release =~ ^https://anoma\.ly/release/browse$ ]] ||
     fail "VERSIONS has no browse release: [$su_browse_release]"
+  [[ $su_herdr_core =~ ^[0-9A-Za-z.+-]+$ ]] || fail "VERSIONS has no herdr-core pin: [$su_herdr_core]"
+  [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
+  [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
+    fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
   [[ -z $su_retired ]] || fail "VERSIONS still has retired pins: [$su_retired]"
+}
+
+t_12_2() {
+  local out plist wrap stubs real rc
+  setup_pins
+  ug_mktemp_dir
+  out=$UG_TMPDIR/agent-herdr
+  render "$UG_REPO_ROOT/host/agent/agent-herdr" "$out" \
+    ROOT=/Library/Underground AGENT_HOME=/Users/ugagent HERDR_CORE=/Library/Underground/herdr-core/$su_herdr_core/herdr-core
+  assert_contains "exec \"/Library/Underground/herdr-core/$su_herdr_core/herdr-core\" serve" "$(cat "$out")" \
+    'agent-herdr runs the pinned herdr-core server'
+  assert_contains 'export HC_LAUNCHD_DIRECT=$PPID' "$(cat "$out")" \
+    'agent-herdr keeps the launchd job as the core parent'
+  assert_contains 'export SHELL=/bin/zsh ZDOTDIR=$code/zsh' "$(cat "$out")" \
+    'agent-herdr gives herdr-core terminals the agent zsh files'
+
+  plist=$UG_TMPDIR/com.underground.agent-herdr.plist
+  render "$UG_REPO_ROOT/host/agent/com.underground.agent-herdr.plist" "$plist" \
+    ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
+  plutil -lint -s "$plist" || fail 'the rendered herdr plist is not a valid plist'
+  assert_eq com.underground.agent-herdr "$(plutil -extract Label raw -o - "$plist")" 'the herdr plist keeps its label'
+  assert_eq ugagent "$(plutil -extract UserName raw -o - "$plist")" 'launchd runs herdr-core as the agent user'
+  assert_eq /Library/Underground/code/agent-herdr "$(plutil -extract ProgramArguments.1 raw -o - "$plist")" \
+    'launchd runs the installed agent-herdr wrapper'
+  assert_eq /Users/ugagent "$(plutil -extract WorkingDirectory raw -o - "$plist")" 'herdr-core runs in the agent home'
+  assert_eq Interactive "$(plutil -extract ProcessType raw -o - "$plist")" 'herdr-core is not throttled as a light job'
+  assert_eq 30 "$(plutil -extract ThrottleInterval raw -o - "$plist")" 'a crash loop is throttled'
+  assert_eq false "$(plutil -extract KeepAlive.SuccessfulExit raw -o - "$plist")" \
+    'KeepAlive restarts herdr-core only after a crash'
+  assert_eq true "$(plutil -convert json -o - "$plist" | jq -r '.KeepAlive.PathState["/Users/ugagent/.local/state/herdr-core/default/restart-env.json"]')" \
+    'KeepAlive restarts a core that asked for a planned restart'
+  if plutil -extract RunAtLoad raw -o - "$plist" >/dev/null 2>&1; then fail 'RunAtLoad is redundant under KeepAlive'; fi
+  assert_eq /Library/Underground/logs/agent-herdr.log "$(plutil -extract StandardOutPath raw -o - "$plist")" \
+    'herdr-core logs where the services row says'
+
+  assert_contains '|hc @ROOT@/code/bin/hc|' "$(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services")" \
+    'setup probes herdr-core through its server status'
+  [[ $(grep '^com\.underground\.agent-herdr|' "$UG_REPO_ROOT/host/services") != *authorized_keys* ]] ||
+    fail 'the herdr job must not restart when an ssh key is added'
+
+  stubs=$UG_TMPDIR/stubs
+  real=$UG_TMPDIR/real-herdr
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"%s"\n' "$UG_TMPDIR/real.calls" >"$real"
+  chmod +x "$real"
+  wrap=$UG_TMPDIR/herdr-core
+  render "$UG_REPO_ROOT/host/agent/herdr-core" "$wrap" HERDR_CORE="$real"
+  chmod +x "$wrap"
+  printf '#!/bin/sh\nexit 1\n' >"$stubs/launchctl"
+  chmod +x "$stubs/launchctl"
+  run_wrap() {
+    rc=0
+    env -i HOME="$UG_TMPDIR/home" PATH="$stubs:/usr/bin:/bin" "$wrap" "$@" >"$UG_TMPDIR/wrap.out" 2>"$UG_TMPDIR/wrap.err" || rc=$?
+  }
+  run_wrap --version
+  assert_eq 0 "$rc" 'the herdr wrapper answers --version without a running core'
+  assert_eq '--version' "$(cat "$UG_TMPDIR/real.calls")" 'the wrapper passes --version to the pinned binary'
+  run_wrap connect
+  assert_eq 1 "$rc" 'the wrapper refuses a client when the launchd job is down'
+  assert_contains 'launchd job is not running' "$(cat "$UG_TMPDIR/wrap.err")" 'the wrapper names the launchd job that is down'
+  run_wrap update
+  assert_eq 1 "$rc" 'the wrapper refuses an app-driven update'
+  assert_contains 'bump herdr_core in VERSIONS' "$(cat "$UG_TMPDIR/wrap.err")" 'the wrapper names the pinned upgrade path'
+  printf '#!/bin/sh\nprintf "\\tpid = %%s\\n" "%s"\n' "$$" >"$stubs/launchctl"
+  chmod +x "$stubs/launchctl"
+  mkdir -p "$UG_TMPDIR/home/.local/state/herdr-core/default"
+  : >"$UG_TMPDIR/home/.local/state/herdr-core/default/default.sock"
+  run_wrap connect
+  assert_eq 0 "$rc" 'the wrapper lets a client through to the launchd core'
+  assert_eq 'connect' "$(cat "$UG_TMPDIR/real.calls")" 'the wrapper passes client commands to the pinned binary'
 }
 
 t_12_4() {
@@ -118,6 +195,137 @@ Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDI
     "$UG_REPO_ROOT/host/lib/ug.bash" "$UG_REPO_ROOT/host/lib/services.bash" "$UG_REPO_ROOT/host/facts" || rc=$?
   assert_eq 0 "$rc" 'an agent already in the allow-list is left alone'
   [[ $(cat "$log") != *'-o edit'* ]] || fail 'setup does not edit an allow-list that already names the agent'
+}
+
+t_12_6() {
+  local script body home sentinel target owner user msg calls rc
+  script=$UG_REPO_ROOT/host/bin/ug-agent-setup
+  body=$(sed -n '/^ug_link_herdr_core()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-agent-setup must define ug_link_herdr_core'
+  assert_eq 'ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1' \
+    "$(grep '^ug_link_herdr_core ' "$script")" 'setup links herdr-core through the guarded helper'
+  [[ $(grep -c 'ln -sfn "$code/bin/herdr-core" "$agent_home/.local/bin/herdr-core"' "$script") == 0 ]] ||
+    fail 'setup must not link herdr-core directly'
+
+  ug_mktemp_dir
+  owner="$(id -un):$(id -gn)"
+  user=$(id -un)
+  target=$UG_TMPDIR/code/bin/herdr-core
+  mkdir -p "${target%/*}" || fail 'cannot make the code dir'
+  : >"$target"
+  sentinel=$UG_TMPDIR/sentinel
+  mkdir "$sentinel" || fail 'cannot make the sentinel'
+  run_link() {
+    (
+      ug_say() { :; }
+      ug_die() { printf '%s\n' "$*"; exit 1; }
+      if [[ -n ${AS_LOG:-} ]]; then
+        ug_as() { printf 'as %s\n' "$1" >>"$AS_LOG"; shift; "$@"; }
+      else
+        ug_as() { local login=$1; shift; "$@"; }
+      fi
+      eval "$body"
+      ug_link_herdr_core "$@"
+    )
+  }
+  link_msg() {
+    run_link "$@" 2>&1
+  }
+
+  home=$UG_TMPDIR/home
+  mkdir "$home" || fail 'cannot make the home'
+  calls=$UG_TMPDIR/as.calls
+  AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a real home must get the herdr-core link'
+  [[ -d $home/.local && ! -L $home/.local ]] || fail '.local must become a real folder'
+  [[ -d $home/.local/bin && ! -L $home/.local/bin ]] || fail '.local/bin must become a real folder'
+  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'the link points at the pinned core'
+  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$home/.local")" '.local belongs to the agent'
+  assert_eq "$owner" "$(stat -f '%Su:%Sg' "$home/.local/bin")" '.local/bin belongs to the agent'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local")" '.local is mode 755'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
+  assert_eq 4 "$(grep -c "^as $user$" "$calls")" 'new folders are made as the agent'
+  : >"$home/.local/bin/keep"
+  run_link "$home" "$user" "$target" || fail 'a second run must succeed'
+  [[ -f $home/.local/bin/keep ]] || fail 'setup must keep the other files in .local/bin'
+  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'a second run keeps the link'
+
+  home=$UG_TMPDIR/home-private
+  mkdir -p "$home/.local" || fail 'cannot make the private home'
+  chmod 700 "$home/.local"
+  run_link "$home" "$user" "$target" || fail 'a private .local must still get the link'
+  assert_eq 700 "$(stat -f '%Lp' "$home/.local")" 'setup must not widen a private .local'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is mode 755'
+
+  home=$UG_TMPDIR/home-bin-mode
+  mkdir -p "$home/.local/bin" || fail 'cannot make the bin-mode home'
+  chmod 711 "$home/.local/bin"
+  : >"$calls"
+  AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a wrong .local/bin mode must be corrected'
+  assert_eq 755 "$(stat -f '%Lp' "$home/.local/bin")" '.local/bin is made mode 755'
+  assert_eq 1 "$(grep -c "^as $user$" "$calls")" 'a wrong .local/bin mode is changed as the agent'
+
+  home=$UG_TMPDIR/home-wrong-owner
+  mkdir -p "$home/.local" || fail 'cannot make the wrong-owner home'
+  rc=0
+  msg=$(link_msg "$home" "nobody" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local owned by another user must fail'
+  assert_contains "$home/.local is owned by $user, not nobody" "$msg" 'setup names the wrong owner without changing it'
+  assert_eq "$user" "$(stat -f '%Su' "$home/.local")" 'setup must not chown an existing .local'
+
+  home=$UG_TMPDIR/home-local-symlink
+  mkdir "$home" || fail 'cannot make the symlinked home'
+  ln -s "$sentinel" "$home/.local" || fail 'cannot plant the .local symlink'
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local symlink must fail'
+  assert_contains "$home/.local is a symlink" "$msg" 'setup names the .local symlink'
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local symlink'
+
+  home=$UG_TMPDIR/home-local-file
+  mkdir "$home" || fail 'cannot make the local-file home'
+  : >"$home/.local"
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local file must fail'
+  assert_contains "$home/.local is not a folder" "$msg" 'setup names the .local file'
+
+  home=$UG_TMPDIR/home-bin-symlink
+  mkdir -p "$home/.local" || fail 'cannot make the bin-symlink home'
+  ln -s "$sentinel" "$home/.local/bin" || fail 'cannot plant the .local/bin symlink'
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a .local/bin symlink must fail'
+  assert_contains "$home/.local/bin is a symlink" "$msg" 'setup names the .local/bin symlink'
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'setup must not write through a .local/bin symlink'
+
+  home=$UG_TMPDIR/home-link-folder
+  mkdir -p "$home/.local/bin/herdr-core" || fail 'cannot make the link-folder home'
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a folder at herdr-core must fail'
+  assert_contains "$home/.local/bin/herdr-core is a folder" "$msg" 'setup names the herdr-core folder'
+  [[ -d $home/.local/bin/herdr-core ]] || fail 'setup must leave the herdr-core folder in place'
+
+  home=$UG_TMPDIR/home-readonly
+  mkdir -p "$home/.local" || fail 'cannot make the read-only home'
+  chmod 555 "$home/.local"
+  rc=0
+  msg=$(link_msg "$home" "$user" "$target") || rc=$?
+  assert_eq 1 "$rc" 'a read-only .local must fail'
+  assert_contains "cannot prepare $home/.local/bin/herdr-core" "$msg" 'an operation failure names the link it could not prepare'
+  [[ $msg != *symlink* && $msg != *'not a folder'* && $msg != *'move that folder aside'* ]] ||
+    fail 'an operation failure must not ask to remove a path'
+
+  home=$UG_TMPDIR/home-link-symlink
+  mkdir -p "$home/.local/bin" || fail 'cannot make the final-symlink home'
+  ln -s "$sentinel/herdr-core" "$home/.local/bin/herdr-core" || fail 'cannot plant the final symlink'
+  run_link "$home" "$user" "$target" || fail 'setup must replace an existing final symlink'
+  assert_eq "$target" "$(readlink "$home/.local/bin/herdr-core")" 'setup replaces the final symlink'
+  [[ -z $(find "$sentinel" -mindepth 1 -print -quit) ]] || fail 'replacing the final symlink must not write through it'
+
+  for home in "$UG_TMPDIR/home" "$UG_TMPDIR/home-private" "$UG_TMPDIR/home-bin-mode" "$UG_TMPDIR/home-link-symlink"; do
+    chflags -h nouchg "$home/.local/bin/herdr-core" 2>/dev/null || true
+  done
 }
 
 t_12_7() {
@@ -421,6 +629,37 @@ t_12_27() {
     'setup reports a failed prune instead of a generic stop'
 }
 
+t_12_28() {
+  local row watch root before after changed
+  ug_mktemp_dir
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  # shellcheck source=/dev/null
+  source "$UG_REPO_ROOT/host/lib/services.bash"
+  row=$(ug_services daemon | grep '^com.underground.agent-herdr|') || fail 'the services table has no herdr row'
+  watch=$(cut -d'|' -f8 <<<"$row")
+  root=$UG_TMPDIR/root
+  mkdir -p "$root/code/bin" "$root/code/zsh" "$root/herdr-core/1.0" "$root/herdr-core/2.0" ||
+    fail 'cannot make the watched tree'
+  printf '#!/bin/bash\n' >"$root/code/agent-herdr"
+  printf '#!/bin/bash\nreal=%s\n' "$root/herdr-core/2.0/herdr-core" >"$root/code/bin/herdr-core"
+  printf 'agent env\n' >"$root/code/agent-env"
+  printf 'zsh\n' >"$root/code/zsh/.zshenv"
+  printf 'old\n' >"$root/herdr-core/1.0/herdr-core"
+  printf 'new\n' >"$root/herdr-core/2.0/herdr-core"
+  printf 'root=%s\nowner_data=data\n' "$root" >"$UG_TMPDIR/facts"
+  ug_facts_file=$UG_TMPDIR/facts
+  watch=$(ug_service_expand "$watch") || fail 'cannot expand the herdr watch'
+  [[ " $watch " != *" $root/herdr-core "* ]] || fail 'the herdr watch must not cover every pin directory'
+  before=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch'
+  mv "$root/herdr-core/1.0" "$UG_TMPDIR/old-pin" || fail 'cannot drop the old pin'
+  after=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch after pruning'
+  assert_eq "$before" "$after" 'pruning an old herdr-core pin leaves the watch sum stable'
+  printf '#!/bin/bash\nreal=%s\n' "$root/herdr-core/1.0/herdr-core" >"$root/code/bin/herdr-core"
+  changed=$(ug_code_sum "$watch") || fail 'cannot sum the herdr watch after a pin change'
+  [[ $changed != "$after" ]] || fail 'a changed active herdr-core pin must change the watch sum'
+}
+
 t_12_29() {
   local dir rc stubs old_path
   ug_mktemp_dir
@@ -464,13 +703,26 @@ t_12_25() {
     'agent-start passes the guard extension to omp'
 }
 
+t_12_16() {
+  local script body printf_line record_line
+  script=$UG_REPO_ROOT/host/bin/ug-setup
+  body=$(cat "$script") || fail 'cannot read ug-setup'
+  assert_contains 'to_do_once "$data/shown" "herdr-machine $host"' "$body" \
+    'the herdr to-do key names the host it names in the text'
+  body=$(sed -n '/^finish()/,/^}/p' "$script") || fail 'cannot read finish'
+  printf_line=$(grep -n "printf '  %d" <<<"$body" | head -1 | cut -d: -f1)
+  record_line=$(grep -n 'ug_record_shown' <<<"$body" | head -1 | cut -d: -f1)
+  [[ -n $printf_line && -n $record_line ]] || fail 'finish must print the to-do and record the shown key'
+  ((printf_line < record_line)) || fail 'finish must print the to-do before it records the shown key'
+}
+
 t_12_30() {
   local services=$UG_REPO_ROOT/host/services label name scope user template health log watch
   while IFS='|' read -r label name scope user template health log watch; do
     [[ -n $label && -n $name && -n $scope && -n $user ]] || fail "services row $label has empty required fields"
     [[ $scope == agent || $scope == daemon ]] || fail "services row $label has an invalid scope: [$scope]"
     [[ -f $UG_REPO_ROOT/$template ]] || fail "services row $label names a missing plist template: [$template]"
-    [[ $health == launchd || $health == automation ]] || fail "services row $label has an invalid health probe: [$health]"
+    [[ $health == launchd || $health == hc* || $health == automation ]] || fail "services row $label has an invalid health probe: [$health]"
     [[ -z $log || $log == @ROOT@/logs/* || $log == @DATA@/* ]] || fail "services row $label has an invalid log path: [$log]"
     [[ -z $watch || $watch == @ROOT@/code/* || $watch == @DATA@/* ]] || fail "services row $label has an invalid watch path: [$watch]"
   done <"$services"
@@ -496,18 +748,21 @@ t_12_32() {
 }
 
 t_12_34() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home src_dir
   ug_mktemp_dir
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
   body=$(sed -n '/^ug_hybrid_authorized_key_available()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define ug_hybrid_authorized_key_available'
   home=$UG_TMPDIR/owner
-  mkdir -p "$home/.ssh"
+  src_dir=$UG_TMPDIR/src
+  mkdir -p "$home/.ssh" "$src_dir/host"
+  : >"$src_dir/host/agent-keys"
   pub=$home/.ssh/id_ed25519.pub
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test\n' >"$pub"
   run_check() {
     (
       owner_home=$home
+      src=$src_dir
       eval "$body"
       ug_hybrid_authorized_key_available
     )
@@ -516,6 +771,9 @@ t_12_34() {
   pub=$home/.ssh/id_mldsa44_ed25519.pub
   printf 'ssh-mldsa44-ed25519 AAAAhybrid test\n' >"$pub"
   run_check || fail 'a hybrid owner public key must satisfy ssh_mode=hybrid'
+  rm -f "$home"/.ssh/id_mldsa44_ed25519.pub
+  printf 'ssh-mldsa44-ed25519 AAAAhybrid herdr-mobile\n' >"$src_dir/host/agent-keys"
+  run_check || fail 'a hybrid key in host/agent-keys must satisfy ssh_mode=hybrid'
 }
 
 t_12_35() {

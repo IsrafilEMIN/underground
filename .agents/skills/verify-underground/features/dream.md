@@ -24,10 +24,9 @@ At 04:00, launchd runs `code/agent-dream` as `ugagent`. It reviews omp sessions,
 
 - launchd starts `/Library/Underground/code/agent-dream` at 04:00.
 - The durable report is `~/.omp/agent/dreams/<date>.md` with `<date>.omp-session` (the full omp review session uuid) beside it; the run dir holds `agent/digest.md`, `agent/config.yml`, `agent/inputs/`, `answer.md`, `report.md`, `inbox-clear.json`, `omp-research.md`, `omp-research.err`, `omp-report.err`, `session.md` and `session-id`. A failed check leaves no durable report; the log names the failure and `run/check.failed`.
-- The owner sees the outcome as a warning notice when they type `omp` in an SSH shell (`code/session-bin/omp`); see [session-start.md](./session-start.md) for the other start notices.
+- The owner sees the outcome as a warning notice when they type `omp` in a herdr-core terminal (`code/session-bin/omp`); see [session-start.md](./session-start.md) for the other start notices.
 
 ## Driving it with ugv
-
 Preconditions:
 
 - `U=.agents/skills/verify-underground/scripts/ugv`, `RUN=$(date +%Y%m%d-%H%M%S)-dream`, `B=/private/tmp/ugv-$RUN`, `$U up "$RUN"` printed `ready: run=$RUN`, and `$U doctor "$RUN"` ends with `doctor: ok`.
