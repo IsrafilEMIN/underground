@@ -207,10 +207,9 @@ def probe(home, rel)
     sha256: Digest::SHA256.hexdigest(bytes),
     mode: format('%04o', st.mode & 0o777)
   }
-  actual[:bytes] = bytes if MODEL_LIMIT_TARGETS.key?(rel)
+  actual[:bytes] = bytes if MODEL_LIMIT_TARGETS.include?(rel)
   actual
 end
-
 def load_input(io)
   raw = parse_json(io.read, 'compiled input')
   unknown = raw.keys - %w[commit files notices executable native]

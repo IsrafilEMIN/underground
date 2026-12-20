@@ -186,7 +186,7 @@ EOF
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md")" 'the shared AGENTS.md is placed at .agents'
   assert_eq no "$([[ -e $US_AGENT/.config/opencode || -e $US_AGENT/.claude ]] && echo yes || echo no)" \
     'retired targets write nothing'
-  assert_eq no "$(grep -qE 'synced ugagent:\.(config/opencode|claude)' "$us_err" && echo yes || echo no)" \
+  assert_eq no "$(grep -qE 'synced ugagent:\.(config/opencode|claude)' <<<"$us_err" && echo yes || echo no)" \
     'the log names no retired target'
 }
 
@@ -234,6 +234,20 @@ t_6_11() {
   assert_eq yes "$([[ -f $US_AGENT/.agents/arkan/skills/dream-review/SKILL.md ]] && echo yes || echo no)" \
     'the skill repo is installed under .agents'
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the agents target'
+}
+
+us_config_with_home() {
+  local cfg=$US_HOME/repos/agent-config
+  mkdir -p "$cfg/home/personal-agent/personal-finance" || fail 'cannot make the agent-config fixture'
+  printf '# shared rules\n' >"$cfg/AGENTS.md"
+  printf 'reply in lowercase\n' >"$cfg/RULES.md"
+  printf '# Watchdog notes\nwatch comments\n' >"$cfg/WATCHDOG.md"
+  printf '# index\n' >"$cfg/home/personal-agent/AGENTS.md"
+  printf '# receipts\n' >"$cfg/home/personal-agent/personal-finance/AGENTS.md"
+  [[ -z ${1:-} ]] || { mkdir -p "$cfg/home/${1%/*}" && printf 'x\n' >"$cfg/home/$1"; } || fail "cannot write home/$1"
+  us_git -C "$cfg" init -q -b main && us_git -C "$cfg" add . && us_git -C "$cfg" commit -q -m init ||
+    fail 'cannot commit the agent-config fixture'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
 }
 
 t_6_16() {
@@ -368,7 +382,7 @@ t_6_18() {
   assert_eq null \
     "$(jq -r '.providers.strata.models[0].input' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the renderer invents no input when discovery omits it'
-  assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
+  assert_eq no "$(grep -q 'engine-secret' <<<"$us_err" && echo yes || echo no)" 'the sync log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
     'the engine key never appears on the curl command line'
 }
@@ -396,7 +410,7 @@ t_6_19() {
     "$(jq -r '.modelRoles.slow' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/config.yml")")" \
     'the cached model fills the roles'
   assert_contains 'engine discovery: cannot read' "$us_err" 'the failure logs one discovery line'
-  assert_eq no "$(grep -q 'engine-secret' "$us_err" && echo yes || echo no)" 'the failure log never holds the engine key'
+  assert_eq no "$(grep -q 'engine-secret' <<<"$us_err" && echo yes || echo no)" 'the failure log never holds the engine key'
   assert_eq no "$(grep -q 'engine-secret' "$UG_TMPDIR/curl.argv" && echo yes || echo no)" \
     'the failed attempt never puts the engine key on the command line'
 }
@@ -849,7 +863,7 @@ EOF
   assert_eq '--compiled' "$(head -n 1 "$argv")" 'the compiled helper receives the package flag'
   assert_contains 'ug-sync: synced ugagent:.omp/agent' "$us_err" 'the log names the compiled primary'
   assert_contains 'ug-sync: synced ugagent:.agents/arkan' "$us_err" 'the log names the separate arkan target'
-  assert_eq no "$(grep -qE 'synced ugagent:\.(claude|config/opencode)' "$us_err" && echo yes || echo no)" \
+  assert_eq no "$(grep -qE 'synced ugagent:\.(claude|config/opencode)' <<<"$us_err" && echo yes || echo no)" \
     'no retired client is synced separately'
 
   original=$(cat "$US_AGENT/.omp/agent/config.yml")
