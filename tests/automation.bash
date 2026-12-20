@@ -29,7 +29,7 @@ EOF
   [[ -n $js ]] || fail 'no bun or node runtime can import node:sqlite and the automation extension'
   cat >"$UG_TMPDIR/harness.mjs" <<'EOF'
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -519,11 +519,11 @@ import time
 data = os.environ["UG_AUTOMATION_DIR"]
 os.makedirs(data, exist_ok=True)
 con = sqlite3.connect(os.path.join(data, "state.sqlite3"))
+con.execute("PRAGMA journal_mode=WAL")
 con.execute("CREATE TABLE IF NOT EXISTS coordinator (id INTEGER PRIMARY KEY, epoch TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat_at INTEGER NOT NULL, started_at INTEGER NOT NULL)")
 now = int(time.time() * 1000)
 con.execute("INSERT OR REPLACE INTO coordinator(id,epoch,pid,heartbeat_at,started_at) VALUES(1,'watchdog',?,?,?)", (os.getpid(), now - 5000, now))
 con.commit()
-con.close()
 while True:
     time.sleep(0.2)
 `, { mode: 0o755 });
@@ -543,6 +543,39 @@ const frozenResult = spawnSync(wrapper, [], {
 });
 assert.equal(frozenResult.status, 1, JSON.stringify({ status: frozenResult.status, signal: frozenResult.signal, error: frozenResult.error?.message, stderr: frozenResult.stderr }));
 assert.match(frozenResult.stderr, /coordinator heartbeat is stale/);
+
+const healthyOmp = path.join(wdBase, "healthy-omp");
+fs.writeFileSync(healthyOmp, `#!/usr/bin/python3
+import os
+import sqlite3
+import time
+data = os.environ["UG_AUTOMATION_DIR"]
+os.makedirs(data, exist_ok=True)
+con = sqlite3.connect(os.path.join(data, "state.sqlite3"))
+con.execute("PRAGMA journal_mode=WAL")
+con.execute("CREATE TABLE IF NOT EXISTS coordinator (id INTEGER PRIMARY KEY, epoch TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat_at INTEGER NOT NULL, started_at INTEGER NOT NULL)")
+now = int(time.time() * 1000)
+con.execute("INSERT OR REPLACE INTO coordinator(id,epoch,pid,heartbeat_at,started_at) VALUES(1,'healthy',?,?,?)", (os.getpid(), now, now))
+con.commit()
+while True:
+    now = int(time.time() * 1000)
+    con.execute("UPDATE coordinator SET heartbeat_at=? WHERE id=1", (now,))
+    con.commit()
+    time.sleep(0.05)
+`, { mode: 0o755 });
+const healthyEnv = {
+  ...process.env,
+  HOME: path.join(wdBase, "home"),
+  UG_AUTOMATION_DIR: path.join(wdBase, "data-healthy"),
+  UG_AUTOMATION_HOST_SESSIONS: path.join(wdBase, "sessions-healthy"),
+};
+const healthy = spawn(healthyOmp, [], { env: healthyEnv, stdio: "ignore" });
+await sleep(600);
+const healthyCheck = spawnSync(wrapper, ["--check"], { env: healthyEnv, encoding: "utf8", timeout: 5000 });
+assert.equal(healthyCheck.status, 0, JSON.stringify({ status: healthyCheck.status, signal: healthyCheck.signal, error: healthyCheck.error?.message, stderr: healthyCheck.stderr }));
+assert.match(healthyCheck.stdout, /automation coordinator heartbeat/);
+healthy.kill("SIGTERM");
+await new Promise((resolve) => healthy.once("exit", resolve));
 
 for (const fn of handlers.session_shutdown || []) await fn();
 console.log("AUTOMATION-SMOKE-OK");
