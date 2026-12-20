@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -10,7 +11,78 @@ import uuid
 code = os.path.dirname(os.path.realpath(__file__))
 home = os.environ.get("HOME") or os.path.expanduser("~")
 data_dir = os.environ.get("UG_AUTOMATION_DIR") or os.path.join(home, ".omp", "agent", "automations")
+
+
+def env_ms(name, default):
+    value = os.environ.get(name)
+    if not value:
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        return default
+    return max(50, parsed)
+
+
+WATCHDOG_POLL_SECONDS = env_ms("UG_AUTOMATION_WATCHDOG_POLL_MS", 5000) / 1000.0
+STARTUP_GRACE_SECONDS = env_ms("UG_AUTOMATION_STARTUP_GRACE_MS", 90000) / 1000.0
+HEARTBEAT_TIMEOUT_MS = env_ms("UG_AUTOMATION_HEARTBEAT_TIMEOUT_MS", 120000)
+WAKE_GAP_SECONDS = env_ms("UG_AUTOMATION_WAKE_GAP_MS", 30000) / 1000.0
+
+
+def read_coordinator():
+    db_path = os.path.join(data_dir, "state.sqlite3")
+    if not os.path.isfile(db_path):
+        return None
+    con = None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=2)
+        return con.execute("SELECT pid, heartbeat_at FROM coordinator WHERE id=1").fetchone()
+    except Exception:
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
+if len(sys.argv) == 2 and sys.argv[1] == "--check":
+    db_path = os.path.join(data_dir, "state.sqlite3")
+    if not os.path.isfile(db_path):
+        sys.stderr.write("agent-automation: state database is missing\n")
+        sys.exit(1)
+    con = None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)
+        row = con.execute("SELECT pid, heartbeat_at FROM coordinator WHERE id=1").fetchone()
+    except Exception as exc:
+        sys.stderr.write("agent-automation: health check failed: %s\n" % exc)
+        sys.exit(1)
+    finally:
+        if con is not None:
+            con.close()
+    if not row:
+        sys.stderr.write("agent-automation: no coordinator row\n")
+        sys.exit(1)
+    pid, heartbeat_at = row
+    age_ms = int(time.time() * 1000) - int(heartbeat_at)
+    alive = True
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        alive = False
+    except PermissionError:
+        pass
+    if age_ms > HEARTBEAT_TIMEOUT_MS or not alive:
+        sys.stderr.write("agent-automation: stale coordinator heartbeat (%s ms ago, pid %s)\n" % (age_ms, pid))
+        sys.exit(1)
+    sys.stdout.write("automation coordinator heartbeat %s ms ago pid %s\n" % (age_ms, pid))
+    sys.exit(0)
 session_dir = os.environ.get("UG_AUTOMATION_HOST_SESSIONS") or os.path.join(data_dir, "host-sessions")
+os.makedirs(data_dir, mode=0o700, exist_ok=True)
+try:
+    os.chmod(data_dir, 0o700)
+except OSError:
+    pass
 os.makedirs(session_dir, mode=0o700, exist_ok=True)
 try:
     os.chmod(session_dir, 0o700)
@@ -84,6 +156,11 @@ def request_stop(signum, frame):
 signal.signal(signal.SIGTERM, request_stop)
 signal.signal(signal.SIGINT, request_stop)
 
+started_wall = time.time()
+grace_until = started_wall + STARTUP_GRACE_SECONDS
+last_loop_wall = started_wall
+next_watchdog = started_wall + WATCHDOG_POLL_SECONDS
+watchdog_reason = None
 while proc.poll() is None:
     if stopping:
         try:
@@ -108,7 +185,56 @@ while proc.poll() is None:
             except Exception:
                 pass
         break
+    now_wall = time.time()
+    if now_wall - last_loop_wall > WAKE_GAP_SECONDS:
+        grace_until = now_wall + STARTUP_GRACE_SECONDS
+    last_loop_wall = now_wall
+    if now_wall >= next_watchdog:
+        next_watchdog = now_wall + WATCHDOG_POLL_SECONDS
+        if now_wall >= grace_until:
+            row = read_coordinator()
+            reason = None
+            if not row:
+                reason = "coordinator row is missing"
+            else:
+                pid, heartbeat_at = row
+                age_ms = int(now_wall * 1000) - int(heartbeat_at)
+                if int(pid) != proc.pid:
+                    reason = "coordinator pid %s is not RPC host pid %s" % (pid, proc.pid)
+                elif age_ms > HEARTBEAT_TIMEOUT_MS:
+                    reason = "coordinator heartbeat is stale (%s ms)" % age_ms
+            if reason:
+                watchdog_reason = reason
+                sys.stderr.write("agent-automation: watchdog killing RPC host: %s\n" % reason)
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                deadline = time.monotonic() + 5
+                while proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                break
     time.sleep(0.2)
+
+if watchdog_reason:
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    if write_fd >= 0:
+        try:
+            os.close(write_fd)
+        except OSError:
+            pass
+    sys.exit(1)
 
 code_exit = proc.poll()
 if code_exit is None:

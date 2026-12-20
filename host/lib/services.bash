@@ -24,9 +24,17 @@ ug_service_probe() {
   [[ $scope == daemon ]] || ug_probe_hint="launchctl print $domain/$label"
   case $scope:$kind in
     *:hc) ug_probe=(ug_hc_answers "$target") ;;
+    *:automation) ug_probe=(ug_automation_answers) ;;
     *:launchd) ug_probe=(launchctl print "$domain/$label") ;;
     *) printf 'the service table gives %s the health kind %s, which a job of scope %s cannot use\n' "$label" "$kind" "$scope"; return 1 ;;
   esac
+}
+
+ug_automation_answers() {
+  local user root
+  user=$(ug_fact agent_user) || return 1
+  root=$(ug_fact root) || return 1
+  (cd / && sudo -n -u "$user" -H "$root/code/agent-automation" --check 2>/dev/null)
 }
 
 ug_service_expand() {

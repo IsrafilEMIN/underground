@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import fcntl
 import json
 import os
 import re
@@ -184,60 +185,105 @@ def refresh_oauth_credential(cred, server_url):
     return cred
 
 
+def acquire_oauth_lock():
+    try:
+        os.makedirs(data_dir(), mode=0o700, exist_ok=True)
+        lock_path = os.path.join(data_dir(), ".oauth.lock")
+        handle = open(lock_path, "a+")
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return handle
+    except Exception:
+        return None
+
+
 def oauth_access_token(server_url, force=False):
     path = omp_agent_db_path()
     if not os.path.isfile(path):
         return None
-    try:
-        con = sqlite3.connect(path, timeout=10)
-        con.row_factory = sqlite3.Row
-    except Exception:
-        return None
+    lock = acquire_oauth_lock()
     try:
         try:
-            rows = con.execute(
-                "SELECT id, provider, credential_type, data FROM auth_credentials "
-                "WHERE credential_type='oauth' AND disabled_cause IS NULL"
-            ).fetchall()
+            con = sqlite3.connect(path, timeout=10)
+            con.row_factory = sqlite3.Row
         except Exception:
-            return None
-        match = None
-        for row in rows:
-            provider = row["provider"] or ""
-            if not provider.startswith("mcp_oauth"):
-                continue
-            if (provider == "mcp_oauth:" + server_url
-                    or provider == "mcp_oauth:profile:default:" + server_url
-                    or (provider.startswith("mcp_oauth:profile:") and provider.endswith(":" + server_url))):
-                match = row
-                break
-        if match is None:
             return None
         try:
-            cred = json.loads(match["data"])
-        except Exception:
-            return None
-        if not isinstance(cred, dict):
-            return None
-        expires = float(cred.get("expires") or 0)
-        current = time.time() * 1000
-        if not cred.get("refresh"):
-            if not force and cred.get("access") and expires > current:
+            try:
+                rows = con.execute(
+                    "SELECT * FROM auth_credentials "
+                    "WHERE credential_type='oauth' AND disabled_cause IS NULL"
+                ).fetchall()
+            except Exception:
+                return None
+            match = None
+            for row in rows:
+                provider = row["provider"] or ""
+                if not provider.startswith("mcp_oauth"):
+                    continue
+                if (provider == "mcp_oauth:" + server_url
+                        or provider == "mcp_oauth:profile:default:" + server_url
+                        or (provider.startswith("mcp_oauth:profile:") and provider.endswith(":" + server_url))):
+                    match = row
+                    break
+            if match is None:
+                return None
+            if "salt" in match.keys() and match["salt"] is not None:
+                raise MCPError("stored OAuth credential for %s is sealed and cannot be used by the automation helper; use omp's auth path or disable credential sealing" % server_url)
+            raw_data = match["data"]
+            try:
+                cred = json.loads(raw_data)
+            except Exception:
+                return None
+            if not isinstance(cred, dict):
+                return None
+            expires = float(cred.get("expires") or 0)
+            current = time.time() * 1000
+            if not cred.get("refresh"):
+                if not force and cred.get("access") and expires > current:
+                    return cred["access"]
+                return None
+            if not force and cred.get("access") and expires > current + 30000:
                 return cred["access"]
+            refreshed = refresh_oauth_credential(cred, server_url)
+            if not refreshed:
+                return cred.get("access") if isinstance(cred.get("access"), str) and cred.get("access") else None
+            cur = con.execute(
+                "UPDATE auth_credentials SET data=?, updated_at=CAST(strftime('%s','now') AS INTEGER) WHERE id=? AND data=?",
+                (jdumps(refreshed), match["id"], raw_data),
+            )
+            con.commit()
+            if cur.rowcount == 0:
+                row = con.execute("SELECT * FROM auth_credentials WHERE id=?", (match["id"],)).fetchone()
+                if row is not None:
+                    if "salt" in row.keys() and row["salt"] is not None:
+                        raise MCPError("stored OAuth credential for %s is sealed and cannot be used by the automation helper" % server_url)
+                    try:
+                        current_cred = json.loads(row["data"])
+                        if isinstance(current_cred, dict) and current_cred.get("access"):
+                            return current_cred["access"]
+                    except Exception:
+                        pass
+            return refreshed.get("access")
+        except MCPError:
+            raise
+        except Exception:
             return None
-        if not force and cred.get("access") and expires > current + 30000:
-            return cred["access"]
-        refreshed = refresh_oauth_credential(cred, server_url)
-        if not refreshed:
-            return None
-        con.execute("UPDATE auth_credentials SET data=?, updated_at=CAST(strftime('%s','now') AS INTEGER) WHERE id=?",
-                    (jdumps(refreshed), match["id"]))
-        con.commit()
-        return refreshed.get("access")
-    except Exception:
-        return None
+        finally:
+            try:
+                con.close()
+            except Exception:
+                pass
     finally:
-        con.close()
+        if lock is not None:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                lock.close()
+            except Exception:
+                pass
 
 
 def mcp_result_value(result):
@@ -350,7 +396,7 @@ class HttpMCP:
                 content_type = response.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")
-            if exc.code in (401, 403) and not force_refresh and used_oauth:
+            if exc.code == 401 and not force_refresh and used_oauth:
                 retry = self._post(payload, force_refresh=True)
                 if retry is not None or payload.get("id") is None:
                     return retry
