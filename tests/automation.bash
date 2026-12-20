@@ -376,6 +376,25 @@ assert.equal(pauseHistory[0].status, "succeeded", JSON.stringify(pauseHistory[0]
 assert.equal(fs.readFileSync(pauseOut, "utf8").trim().split("\n").length, 1);
 await call("automation_delete", { id: "approval-pause" });
 
+const pauseExpiryOut = path.join(stateDir, "pause-expiry.txt");
+fs.writeFileSync(path.join(stateDir, "ask-status"), "open\n");
+await call("automation_create", { workflow: JSON.stringify(approvalWorkflowFor("approval-pause-expiry", "Pause expiry approval", null, pauseExpiryOut)) });
+await call("automation_run", { id: "approval-pause-expiry" });
+let pauseExpiryHistory = await waitRun("approval-pause-expiry", (run) => run.status === "waiting");
+assert.equal(pauseExpiryHistory[0].status, "waiting");
+await call("automation_pause", { id: "approval-pause-expiry" });
+fs.writeFileSync(path.join(stateDir, "ask-status"), "yes\n");
+const pauseExpiryDb = new DatabaseSync(path.join(dataDir, "state.sqlite3"));
+pauseExpiryDb.prepare("UPDATE approvals SET next_poll_at=0, expires_at=0 WHERE workflow_id='approval-pause-expiry'").run();
+pauseExpiryDb.close();
+tick();
+await sleep(250);
+await call("automation_resume", { id: "approval-pause-expiry" });
+pauseExpiryHistory = await waitRun("approval-pause-expiry", (run) => !["queued", "running", "waiting"].includes(run.status));
+assert.equal(pauseExpiryHistory[0].status, "expired", JSON.stringify(pauseExpiryHistory[0]));
+assert.equal(fs.existsSync(pauseExpiryOut), false);
+await call("automation_delete", { id: "approval-pause-expiry" });
+
 const queueOut = path.join(stateDir, "queue.txt");
 await call("automation_create", {
   workflow: JSON.stringify({
