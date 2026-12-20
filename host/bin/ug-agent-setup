@@ -222,7 +222,7 @@ ug_link_herdr_core() {
 
 ug_retire_removed_tools() {
   local dir
-  for dir in "$root/opencode" "$root/claude"; do
+  for dir in "$root/opencode" "$root/claude" "$root/browse" "$root/code/bin/browse"; do
     [[ -e $dir || -L $dir ]] || continue
     rm -rf "$dir" || ug_die ug-agent-setup "cannot retire $dir; remove it, then run host/bin/ug-setup again"
     ug_say changed "${dir##*/}" "retired; no longer used"
@@ -283,9 +283,6 @@ gh_release=$(ug_pin_checked "$src/VERSIONS" gh_release '^https://github\.com/[A-
 herdr_core_pin=$(ug_pin_checked "$src/VERSIONS" herdr_core '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 herdr_core_sha=$(ug_pin_checked "$src/VERSIONS" herdr_core_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 herdr_core_release=$(ug_pin_checked "$src/VERSIONS" herdr_core_release '^https://releases\.herdr\.dev/core$' ug-agent-setup)
-browse_pin=$(ug_pin_checked "$src/VERSIONS" browse '^[0-9A-Za-z.+-]+$' ug-agent-setup)
-browse_sha=$(ug_pin_checked "$src/VERSIONS" browse_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
-browse_release=$(ug_pin_checked "$src/VERSIONS" browse_release '^https://anoma\.ly/release/browse$' ug-agent-setup)
 abkit_pin=$(ug_pin_checked "$src/VERSIONS" abkit '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 abkit_sha=$(ug_pin_checked "$src/VERSIONS" abkit_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 abkit_release=$(ug_pin_checked "$src/VERSIONS" abkit_release '^https://build\.stencil\.so/api/products/abkit/versions$' ug-agent-setup)
@@ -368,22 +365,6 @@ if [[ ! -x $herdr_core_bin || $("$herdr_core_bin" --version 2>/dev/null) != "hc 
 fi
 ug_lock_bin "$herdr_core_bin"
 ug_pinned herdr-core "$herdr_core_pin" "$root/herdr-core" "$herdr_core_dir" "$herdr_core_tgz"
-
-browse_dir=$root/browse/$browse_pin
-browse_bin=$browse_dir/browse
-browse_tgz=$root/browse/browse-$browse_pin.tgz
-install -d -m 755 -o root -g wheel "$root/browse" "$browse_dir"
-ug_fetch_pinned "$browse_release/files/$browse_sha/opencode-browse-darwin-arm64-$browse_pin.tgz" "$browse_sha" "$browse_tgz" ug-agent-setup || exit 1
-if [[ ! -x $browse_bin || $("$browse_bin" --version 2>/dev/null) != "$browse_pin" ]]; then
-  browse_tmp=$(mktemp "$browse_dir/.browse.XXXXXX")
-  cleanup+=("$browse_tmp")
-  tar -xzf "$browse_tgz" -O package/bin/browse >"$browse_tmp" || ug_die ug-agent-setup "cannot extract package/bin/browse from $browse_tgz; nothing changed"
-  chown root:wheel "$browse_tmp"
-  chmod 555 "$browse_tmp"
-  mv -f "$browse_tmp" "$browse_bin"
-fi
-ug_lock_bin "$browse_bin"
-ug_pinned browse "$browse_pin" "$root/browse" "$browse_dir" "$browse_tgz"
 
 abkit_root=$root/abkit
 abkit_pin_dir=$abkit_root/$abkit_pin
@@ -530,7 +511,6 @@ pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-set
 rm -rf "$code.new" "$code.old"
 install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/guard/hooks"
 ln -s "$omp_bin" "$code.new/bin/omp"
-ln -s "$browse_bin" "$code.new/bin/browse"
 ln -s "$abkit_pin_dir/ABHost" "$code.new/bin/ABHost"
 install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
 ln -s herdr-core "$code.new/bin/hc"
@@ -716,20 +696,6 @@ herdr_serving_ver=$(/usr/bin/jq -r '.version // empty' <<<"$herdr_serving" 2>/de
 ug_say ok "herdr-core serving" "pid $herdr_serving_pid, hc $herdr_serving_ver, is the launchd job"
 
 ug_step "checks"
-browse_ver=$( (cd / && ug_as "$agent_user" "$code/bin/browse" --version) 2>/dev/null ) || browse_ver=""
-[[ $browse_ver == "$browse_pin" ]] ||
-  ug_die ug-agent-setup "$code/bin/browse answered [${browse_ver:-nothing}], not $browse_pin; the agent cannot start browse"
-ug_say ok "browse" "$browse_pin answers --version"
-
-browse_status=$( (cd / && ug_as "$agent_user" "$code/bin/browse" status --json) 2>/dev/null ) || browse_status=""
-if [[ -z $browse_status ]]; then
-  ug_say warn "browse" "$code/bin/browse status did not answer; run it in a herdr-core terminal"
-elif /usr/bin/jq -e '.extension.connected == true' >/dev/null 2>&1 <<<"$browse_status"; then
-  ug_say ok "browse" "the extension is connected"
-else
-  ug_say warn "browse" "the extension is not connected; in a herdr-core terminal run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
-fi
-
 ug_abkit_healthy "$code/bin/ABHost" "$agent_user" "$agent_home" ||
   ug_die ug-agent-setup "$code/bin/ABHost did not answer MCP initialize as $agent_user"
 ug_say ok "abkit" "$abkit_pin answers MCP initialize as $agent_user"
