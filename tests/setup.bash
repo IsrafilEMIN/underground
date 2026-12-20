@@ -934,7 +934,7 @@ t_12_30() {
     [[ -n $label && -n $name && -n $scope && -n $user ]] || fail "services row $label has empty required fields"
     [[ $scope == agent || $scope == daemon ]] || fail "services row $label has an invalid scope: [$scope]"
     [[ -f $UG_REPO_ROOT/$template ]] || fail "services row $label names a missing plist template: [$template]"
-    [[ $health == launchd || $health == hc* ]] || fail "services row $label has an invalid health probe: [$health]"
+    [[ $health == launchd || $health == hc* || $health == automation ]] || fail "services row $label has an invalid health probe: [$health]"
     [[ -z $log || $log == @ROOT@/logs/* || $log == @DATA@/* ]] || fail "services row $label has an invalid log path: [$log]"
     [[ -z $watch || $watch == @ROOT@/code/* || $watch == @DATA@/* ]] || fail "services row $label has an invalid watch path: [$watch]"
   done <"$services"
