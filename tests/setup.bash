@@ -8,6 +8,9 @@ setup_pins() {
   su_herdr_core=$(sed -n 's/^herdr_core=//p' "$file")
   su_herdr_core_sha=$(sed -n 's/^herdr_core_sha256=//p' "$file")
   su_herdr_core_release=$(sed -n 's/^herdr_core_release=//p' "$file")
+  su_abkit=$(sed -n 's/^abkit=//p' "$file")
+  su_abkit_sha=$(sed -n 's/^abkit_sha256=//p' "$file")
+  su_abkit_release=$(sed -n 's/^abkit_release=//p' "$file")
   su_retired=$(grep -E '^(opencode|claude)(_sha256|_release)?=' "$file" || true)
 }
 
@@ -21,6 +24,10 @@ t_12_1() {
   [[ $su_herdr_core_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no herdr-core sha256: [$su_herdr_core_sha]"
   [[ $su_herdr_core_release =~ ^https://releases\.herdr\.dev/core$ ]] ||
     fail "VERSIONS has no herdr-core release: [$su_herdr_core_release]"
+  [[ $su_abkit =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSIONS has no abkit pin: [$su_abkit]"
+  [[ $su_abkit_sha =~ ^[0-9a-f]{64}$ ]] || fail "VERSIONS has no abkit sha256: [$su_abkit_sha]"
+  [[ $su_abkit_release == https://build.stencil.so/api/products/abkit/versions ]] ||
+    fail "VERSIONS has no abkit release API: [$su_abkit_release]"
   [[ -z $su_retired ]] || fail "VERSIONS still has retired pins: [$su_retired]"
 }
 
@@ -326,6 +333,29 @@ t_12_6() {
   for home in "$UG_TMPDIR/home" "$UG_TMPDIR/home-private" "$UG_TMPDIR/home-bin-mode" "$UG_TMPDIR/home-link-symlink"; do
     chflags -h nouchg "$home/.local/bin/herdr-core" 2>/dev/null || true
   done
+
+  local mcp_body mcp_home=$UG_TMPDIR/mcp-home
+  mcp_body=$(sed -n '/^ug_ensure_abkit_mcp_dir()/,/^}/p' "$script")
+  run_mcp() (
+    set -Eeuo pipefail
+    ug_die() { printf '%s\n' "$*"; exit 1; }
+    ug_as() { shift; "$@"; }
+    eval "$mcp_body"
+    ug_ensure_abkit_mcp_dir "$mcp_home" "$user"
+  )
+  mkdir -p "$mcp_home/.local/share"
+  chmod 711 "$mcp_home/.local/share"
+  run_mcp || fail 'cannot prepare a private ABKit profile'
+  assert_eq 700 "$(stat -f '%Lp' "$mcp_home/.local/share/abkit/mcp")" 'ABKit profile is private'
+  assert_eq 711 "$(stat -f '%Lp' "$mcp_home/.local/share")" 'setup leaves existing parent permissions unchanged'
+  chmod 755 "$mcp_home/.local/share/abkit/mcp"
+  run_mcp || fail 'cannot repair profile permissions'
+  assert_eq 700 "$(stat -f '%Lp' "$mcp_home/.local/share/abkit/mcp")" 'setup repairs profile permissions'
+  mcp_home=$UG_TMPDIR/mcp-link
+  mkdir -p "$mcp_home/.local/share"
+  ln -s "$sentinel" "$mcp_home/.local/share/abkit"
+  if run_mcp >/dev/null; then fail 'setup followed a symlink into another folder'; fi
+  [[ ! -e $sentinel/mcp ]] || fail 'setup created a profile through a symlink'
 }
 
 t_12_7() {
@@ -537,6 +567,74 @@ t_12_15() {
   assert_eq 1 "$rc" 'a .zshenv owned by another user must fail'
   assert_contains "$home/.zshenv is owned by $user, not nobody" "$msg" 'setup names the wrong owner'
   assert_eq keep "$(cat "$home/.zshenv")" 'setup must not replace a file it does not own'
+
+  local extract_body extract_archive extract_stage extract_pack
+  extract_body=$(sed -n '/^ug_extract_abkit()/,/^}/p' "$script")
+  [[ -n $extract_body ]] || fail 'ug-agent-setup must define ug_extract_abkit'
+  run_extract() {
+    (
+      set -Eeuo pipefail
+      eval "$extract_body"
+      ug_extract_abkit "$@"
+    )
+  }
+  extract_msg() {
+    run_extract "$@" 2>&1
+  }
+  extract_archive=$UG_TMPDIR/abkit.tgz
+  extract_pack=$UG_TMPDIR/pack
+  extract_stage=$UG_TMPDIR/stage
+  mkdir -p "$extract_pack/abkit/lib" "$extract_stage" || fail 'cannot make the extraction fixture'
+  printf '#!/bin/sh\nexit 0\n' >"$extract_pack/abkit/ABHost" || fail 'cannot write fake ABHost'
+  chmod 755 "$extract_pack/abkit/ABHost" || fail 'cannot make fake ABHost executable'
+  : >"$extract_pack/abkit/lib/libtest.dylib" || fail 'cannot write fake engine library'
+  tar -czf "$extract_archive" -C "$extract_pack" abkit || fail 'cannot make the abkit fixture archive'
+  run_extract "$extract_archive" "$extract_stage" 0.2.10 || fail 'a complete abkit archive must extract'
+  [[ -x $extract_stage/abkit/ABHost && -f $extract_stage/abkit/lib/libtest.dylib ]] ||
+    fail 'extraction must keep ABHost and its libraries together'
+  assert_eq 0.2.10 "$(cat "$extract_stage/abkit/VERSION")" 'extraction writes the engine VERSION'
+
+  extract_stage=$UG_TMPDIR/stage-symlink
+  mkdir "$extract_stage" || fail 'cannot make the symlink stage'
+  ln -s /etc/passwd "$extract_pack/abkit/evil" || fail 'cannot plant the archive symlink'
+  extract_archive=$UG_TMPDIR/abkit-symlink.tgz
+  tar -czf "$extract_archive" -C "$extract_pack" abkit || fail 'cannot make the symlink archive'
+  rc=0
+  msg=$(extract_msg "$extract_archive" "$extract_stage" 0.2.10) || rc=$?
+  assert_eq 1 "$rc" 'an archive with a symlink must not extract'
+  assert_contains 'unsafe path or link' "$msg" 'the rejection identifies the archive problem'
+  [[ -z $(ls -A "$extract_stage") ]] || fail 'a rejected archive must leave the stage empty'
+
+  extract_archive=$UG_TMPDIR/abkit-traversal.tgz
+  /usr/bin/python3 -I -B - "$extract_archive" <<'PY' || fail 'cannot make the traversal archive'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    data = b"escape\n"
+    info = tarfile.TarInfo("abkit/../../escape")
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+PY
+  extract_stage=$UG_TMPDIR/stage-traversal
+  mkdir "$extract_stage" || fail 'cannot make the traversal stage'
+  rc=0
+  msg=$(extract_msg "$extract_archive" "$extract_stage" 0.2.10) || rc=$?
+  assert_eq 1 "$rc" 'an archive with a parent path must not extract'
+  assert_contains 'unsafe path or link' "$msg" 'the rejection identifies the unsafe archive path'
+  [[ -z $(ls -A "$extract_stage") ]] || fail 'a traversal archive must leave the stage empty'
+  [[ ! -e $UG_TMPDIR/escape && ! -e ${UG_TMPDIR%/*}/escape ]] || fail 'a traversal archive must not write outside the stage'
+
+  extract_pack=$UG_TMPDIR/pack-nolib
+  extract_archive=$UG_TMPDIR/abkit-nolib.tgz
+  mkdir -p "$extract_pack/abkit" || fail 'cannot make the no-lib fixture'
+  printf '#!/bin/sh\nexit 0\n' >"$extract_pack/abkit/ABHost"
+  chmod 755 "$extract_pack/abkit/ABHost"
+  tar -czf "$extract_archive" -C "$extract_pack" abkit || fail 'cannot make the no-lib archive'
+  extract_stage=$UG_TMPDIR/stage-nolib
+  mkdir "$extract_stage" || fail 'cannot make the no-lib stage'
+  rc=0
+  msg=$(extract_msg "$extract_archive" "$extract_stage" 0.2.10) || rc=$?
+  assert_eq 1 "$rc" 'an engine archive without lib/ must fail'
+  assert_contains 'abkit/lib' "$msg" 'the rejection names the missing engine library folder'
 }
 
 t_12_17() {
@@ -627,6 +725,7 @@ t_12_27() {
   ((prune_line > check_line)) || fail 'setup must finish its success checks before it prunes old pins'
   assert_contains 'ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed' "$(cat "$script")" \
     'setup reports a failed prune instead of a generic stop'
+
 }
 
 t_12_28() {

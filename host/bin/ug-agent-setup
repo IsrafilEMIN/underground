@@ -102,6 +102,68 @@ ug_lock_bin() {
   ug_ensure_owner_mode "$bin" root:wheel 0555 || ug_die ug-agent-setup "cannot make $bin root:wheel 0555; the agent could change it"
 }
 
+ug_fetch_abkit() {
+  local api_url=$1 want=$2 dest=$3 tool=$4
+  local name=${dest##*/} download
+  if [[ -f $dest && ! -L $dest ]] && [[ $(ug_checksum 256 "$dest") == "$want" ]]; then
+    ug_say same "$name" "in place"
+    return 0
+  fi
+  download=$(curl -fsSL --proto '=https' --connect-timeout 10 --max-time 60 "$api_url" |
+    /usr/bin/jq -er --arg name "$name" --arg sha "$want" \
+      'select(.file.name == $name and .file.sha256 == $sha) | .download | select(startswith("https://"))') ||
+    { ug_err "$tool" "cannot resolve $name with SHA-256 $want at $api_url"; return 1; }
+  ug_fetch_pinned "$download" "$want" "$dest" "$tool" 2>/dev/null ||
+    { ug_err "$tool" "failed to download or verify $name from $api_url"; return 1; }
+}
+
+ug_extract_abkit() {
+  local archive=$1 stage=$2 pin=$3
+  /usr/bin/tar -tzvf "$archive" | awk '
+    $1 !~ /^[-d]/ || $NF !~ /^abkit\// || $NF ~ /(^|\/)\.\.(\/|$)/ { bad = 1 }
+    END { exit (!NR || bad) }
+  ' || { printf 'unsafe path or link in %s\n' "$archive" >&2; return 1; }
+  (umask 022; /usr/bin/tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage") ||
+    { printf 'ug_extract_abkit: cannot extract %s\n' "$archive" >&2; return 1; }
+  [[ -f $stage/abkit/ABHost && ! -L $stage/abkit/ABHost && -x $stage/abkit/ABHost ]] ||
+    { printf 'ug_extract_abkit: %s holds no executable abkit/ABHost\n' "$archive" >&2; return 1; }
+  [[ -d $stage/abkit/lib && ! -L $stage/abkit/lib ]] ||
+    { printf 'ug_extract_abkit: %s holds no abkit/lib folder beside ABHost\n' "$archive" >&2; return 1; }
+  printf '%s\n' "$pin" >"$stage/abkit/VERSION" ||
+    { printf 'ug_extract_abkit: cannot write %s/abkit/VERSION\n' "$stage" >&2; return 1; }
+}
+
+ug_abkit_running_pins() {
+  local root=$1 pin=$2 dir
+  for dir in "$root"/*; do
+    [[ -d $dir && ! -L $dir && ${dir##*/} != "$pin" ]] || continue
+    if /usr/sbin/lsof -t "$dir/ABHost" >/dev/null 2>&1; then
+      printf '%s\n' "$dir"
+    fi
+  done
+}
+
+ug_ensure_abkit_mcp_dir() {
+  local user=$2 path=$1 part
+  for part in .local share abkit mcp; do
+    path=$path/$part
+    [[ ! -L $path ]] || ug_die ug-agent-setup "$path is a symlink"
+    if [[ ! -e $path ]]; then
+      ug_as "$user" /bin/mkdir -m 700 "$path" || ug_die ug-agent-setup "cannot create $path as $user"
+    fi
+    [[ -d $path && $(stat -f '%Su' "$path") == "$user" ]] ||
+      ug_die ug-agent-setup "$path must be a directory owned by $user"
+  done
+  ug_as "$user" /bin/chmod 700 "$path" || ug_die ug-agent-setup "cannot make $path private"
+}
+
+ug_abkit_healthy() {
+  local host=$1 user=$2 home=$3 reply
+  reply=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ug-agent-setup","version":"1"}}}' |
+    (cd / && ug_as "$user" /usr/bin/env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$host" --mcp) 2>/dev/null) || return 1
+  /usr/bin/jq -e '.result.serverInfo.name == "ABHost"' >/dev/null 2>&1 <<<"$reply"
+}
+
 ug_link_herdr_core() {
   local home=$1 user=$2 target=$3
   (
@@ -224,6 +286,9 @@ herdr_core_release=$(ug_pin_checked "$src/VERSIONS" herdr_core_release '^https:/
 browse_pin=$(ug_pin_checked "$src/VERSIONS" browse '^[0-9A-Za-z.+-]+$' ug-agent-setup)
 browse_sha=$(ug_pin_checked "$src/VERSIONS" browse_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
 browse_release=$(ug_pin_checked "$src/VERSIONS" browse_release '^https://anoma\.ly/release/browse$' ug-agent-setup)
+abkit_pin=$(ug_pin_checked "$src/VERSIONS" abkit '^[0-9A-Za-z.+-]+$' ug-agent-setup)
+abkit_sha=$(ug_pin_checked "$src/VERSIONS" abkit_sha256 '^[0-9a-f]{64}$' ug-agent-setup)
+abkit_release=$(ug_pin_checked "$src/VERSIONS" abkit_release '^https://build\.stencil\.so/api/products/abkit/versions$' ug-agent-setup)
 
 cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
@@ -319,6 +384,34 @@ if [[ ! -x $browse_bin || $("$browse_bin" --version 2>/dev/null) != "$browse_pin
 fi
 ug_lock_bin "$browse_bin"
 ug_pinned browse "$browse_pin" "$root/browse" "$browse_dir" "$browse_tgz"
+
+abkit_root=$root/abkit
+abkit_pin_dir=$abkit_root/$abkit_pin
+abkit_archive=$abkit_root/abkit-$abkit_pin-darwin-arm64.tar.gz
+[[ ! -L $abkit_root ]] || ug_die ug-agent-setup "$abkit_root is a symlink; replace it with a real folder"
+install -d -m 755 -o root -g wheel "$abkit_root"
+ug_fetch_abkit "$abkit_release/$abkit_pin/macos-arm64" "$abkit_sha" "$abkit_archive" ug-agent-setup || exit 1
+[[ ! -L $abkit_pin_dir ]] ||
+  ug_die ug-agent-setup "$abkit_pin_dir is a symlink; replace it with a real folder"
+if [[ ! -x $abkit_pin_dir/ABHost ]]; then
+  abkit_stage=$(mktemp -d "$abkit_root/.abkit-$abkit_pin.XXXXXX") ||
+    ug_die ug-agent-setup "cannot make a staging folder for abkit $abkit_pin"
+  cleanup+=("$abkit_stage")
+  ug_extract_abkit "$abkit_archive" "$abkit_stage" "$abkit_pin" ||
+    ug_die ug-agent-setup "cannot extract abkit $abkit_pin from $abkit_archive; nothing changed"
+  chown -hR root:wheel "$abkit_stage/abkit" ||
+    ug_die ug-agent-setup "cannot make abkit $abkit_pin root-owned; nothing changed"
+  chmod -R go-w "$abkit_stage/abkit" ||
+    ug_die ug-agent-setup "cannot make abkit $abkit_pin read-only for other users; nothing changed"
+  [[ ! -e $abkit_pin_dir ]] || ug_die ug-agent-setup "incomplete engine at $abkit_pin_dir; move it aside and run setup again"
+  mv "$abkit_stage/abkit" "$abkit_pin_dir"
+fi
+ug_lock_bin "$abkit_pin_dir/ABHost"
+abkit_keeps=("$abkit_pin_dir" "$abkit_archive")
+while IFS= read -r abkit_keep; do
+  [[ -n $abkit_keep ]] && abkit_keeps+=("$abkit_keep")
+done < <(ug_abkit_running_pins "$abkit_root" "$abkit_pin")
+ug_pinned abkit "$abkit_pin" "$abkit_root" "${abkit_keeps[@]}"
 
 rendered_dir=$(mktemp -d)
 cleanup+=("$rendered_dir")
@@ -438,6 +531,7 @@ rm -rf "$code.new" "$code.old"
 install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/guard/hooks"
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$browse_bin" "$code.new/bin/browse"
+ln -s "$abkit_pin_dir/ABHost" "$code.new/bin/ABHost"
 install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
 ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
@@ -484,6 +578,8 @@ mv "$code.new" "$code"
 rm -rf "$code.old"
 ug_install_agent_zshenv "$agent_home" "$agent_user" "$rendered_dir/zshenv-home" || exit 1
 ug_link_herdr_core "$agent_home" "$agent_user" "$code/bin/herdr-core" || exit 1
+ug_ensure_abkit_mcp_dir "$agent_home" "$agent_user" || exit 1
+ug_say ok "abkit mcp" "$agent_home/.local/share/abkit/mcp, $agent_user mode 0700"
 ug_retire_removed_tools
 ug_say ok "agent code" "rebuilt in $code"
 
@@ -633,6 +729,10 @@ elif /usr/bin/jq -e '.extension.connected == true' >/dev/null 2>&1 <<<"$browse_s
 else
   ug_say warn "browse" "the extension is not connected; in a herdr-core terminal run 'browse pair', then add the browse extension to Brave and enter the code ('browse extension' prints the store page)"
 fi
+
+ug_abkit_healthy "$code/bin/ABHost" "$agent_user" "$agent_home" ||
+  ug_die ug-agent-setup "$code/bin/ABHost did not answer MCP initialize as $agent_user"
+ug_say ok "abkit" "$abkit_pin answers MCP initialize as $agent_user"
 
 omp_ver=$( (cd / && ug_as "$agent_user" "$code/bin/omp" --version) 2>/dev/null ) || omp_ver=""
 [[ $omp_ver == "omp/$omp_pin" ]] ||
