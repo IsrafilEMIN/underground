@@ -17,10 +17,10 @@ t_17_4() {
     UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || true
     fail "ugv doctor exited $rc"
   fi
-  for f in omp browse ABHost herdr-core hc gh gh-app-token; do
+  for f in omp ABHost herdr-core hc gh gh-app-token; do
     [[ -e $base/root/code/bin/$f ]] || fail "ugv did not install code/bin/$f"
   done
-  assert_eq 'ABHost agent-check agent-home-tar agent-remember agent-unpack browse carly-omp config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp stat' \
+  assert_eq 'ABHost agent-check agent-home-tar agent-remember agent-unpack carly-omp config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp stat' \
     "$(ls -A "$base/root/code/bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/bin holds only the supported stubs and helpers'
   assert_eq "$base/stubs/ABHost" "$(readlink "$base/root/code/bin/ABHost")" \

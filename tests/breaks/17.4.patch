@@ -1,10 +1,10 @@
 --- a/.agents/skills/verify-underground/scripts/ugv
 +++ b/.agents/skills/verify-underground/scripts/ugv
-@@ -129,7 +129,6 @@
-     out=$(ug_render "$base/meta/rendered/com.underground.agent-automation.plist" "$base/src/host/agent/com.underground.agent-automation.plist" "host/agent/com.underground.agent-automation.plist") || { printf '%s\n' "$out" >&2; exit 1; }
-   ) || die 'rendering host/agent templates failed'
-   ln -s "$base/stubs/omp" "$code/bin/omp"
--  ln -s "$base/stubs/browse" "$code/bin/browse"
+@@ -132,7 +132,6 @@
    ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
    ln -s herdr-core "$code/bin/hc"
    ln -s "$code/agent-start" "$code/session-bin/omp"
+-  ln -s "$base/stubs/ABHost" "$code/bin/ABHost"
+   ln -s "$base/agent-stubs/stat" "$code/bin/stat"
+   ln -s "$base/agent-stubs/launchctl" "$code/bin/launchctl"
+   ln -s "$base/agent-stubs/lsof" "$code/bin/lsof"
