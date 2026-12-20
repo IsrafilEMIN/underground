@@ -1608,7 +1608,11 @@ function claimDueRuns(db, epoch, now) {
       logError(`scheduled claim for ${entry.workflow.id} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  const queued = db.prepare("SELECT id FROM runs WHERE status='queued' ORDER BY id LIMIT ?").all(MAX_ACTIVE_RUNS);
+  const queued = db
+    .prepare(
+      "SELECT r.id FROM runs r JOIN workflow_runtime w ON w.workflow_id=r.workflow_id WHERE r.status='queued' AND (w.paused=0 OR r.trigger_kind='manual') ORDER BY r.id LIMIT ?",
+    )
+    .all(MAX_ACTIVE_RUNS);
   for (const row of queued) {
     if (activeRuns.size + toStart.length >= MAX_ACTIVE_RUNS) break;
     try {
@@ -1702,6 +1706,11 @@ async function pollApproval(approval) {
     if (["yes", "approved", "accepted"].includes(status)) {
       withDb((db) => {
         withTx(db, () => {
+          const runtime = db.prepare("SELECT paused FROM workflow_runtime WHERE workflow_id=?").get(approval.workflow_id);
+          if (!runtime || runtime.paused) {
+            db.prepare("UPDATE approvals SET last_error=? WHERE id=? AND status='waiting'").run("workflow paused; approval result deferred", approval.id);
+            return;
+          }
           const now = nowMs();
           const changed = db
             .prepare("UPDATE approvals SET status='approved', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting' AND expires_at > ?")
@@ -1717,6 +1726,11 @@ async function pollApproval(approval) {
       withDb((db) => {
         const now = nowMs();
         withTx(db, () => {
+          const runtime = db.prepare("SELECT paused FROM workflow_runtime WHERE workflow_id=?").get(approval.workflow_id);
+          if (!runtime || runtime.paused) {
+            db.prepare("UPDATE approvals SET last_error=? WHERE id=? AND status='waiting'").run("workflow paused; approval result deferred", approval.id);
+            return;
+          }
           const changed = db
             .prepare("UPDATE approvals SET status='denied', response_json=?, completed_at=?, last_error=NULL WHERE id=? AND status='waiting' AND expires_at > ?")
             .run(JSON.stringify(ask), now, approval.id, now);
@@ -2181,6 +2195,7 @@ async function handleTool(name, params) {
       } else {
         const nextDue = computeNextDue(workflow.trigger, now);
         db.prepare("UPDATE workflow_runtime SET paused=0, next_due_at=?, updated_at=? WHERE workflow_id=?").run(nextDue, now, id);
+        db.prepare("UPDATE approvals SET next_poll_at=? WHERE workflow_id=? AND status='waiting'").run(now, id);
       }
       return { id, workflow: workflow.name, paused: name === "automation_pause", runtime: runtimeView(db.prepare("SELECT * FROM workflow_runtime WHERE workflow_id=?").get(id)) };
     });

@@ -51,7 +51,7 @@ process.env.PATH = path.join(stateDir, "stubs") + ":" + process.env.PATH;
 
 const mcp = [
   "#!/usr/bin/python3",
-  "import json, os, sys",
+  "import json, os, sys, time",
   "tool = sys.argv[3]",
   "raw = sys.stdin.read()",
   "args = json.loads(raw) if raw.strip() else {}",
@@ -90,6 +90,8 @@ const mcp = [
   "elif tool == 'asks_get':",
   "    ask = json.load(open(os.path.join(state, 'ask.json')))",
   "    ask_id = args.get('id')",
+  "    if os.path.exists(os.path.join(state, 'slow-asks-get')):",
+  "        time.sleep(0.4)",
   "    if ask_id and ask_id != ask.get('id'):",
   "        ask = next((a for a in asks if a.get('id') == ask_id), ask)",
   "    current = open(os.path.join(state, 'ask-current')).read().strip() if os.path.exists(os.path.join(state, 'ask-current')) else ''",
@@ -342,6 +344,75 @@ assert.equal(replayHistory[0].status, "failed", JSON.stringify(replayHistory[0])
 assert.match(String(replayHistory[0].error || ""), /already attached/);
 assert.equal(fs.readFileSync(replayOut, "utf8").trim().split("\n").length, 1);
 await call("automation_delete", { id: "approval-replay" });
+
+const pauseOut = path.join(stateDir, "pause.txt");
+fs.writeFileSync(path.join(stateDir, "ask-status"), "open\n");
+await call("automation_create", { workflow: JSON.stringify(approvalWorkflowFor("approval-pause", "Pause approval", null, pauseOut)) });
+await call("automation_run", { id: "approval-pause" });
+let pauseHistory = await waitRun("approval-pause", (run) => run.status === "waiting");
+assert.equal(pauseHistory[0].status, "waiting");
+fs.writeFileSync(path.join(stateDir, "ask-status"), "yes\n");
+fs.writeFileSync(path.join(stateDir, "slow-asks-get"), "1\n");
+const pauseDb = new DatabaseSync(path.join(dataDir, "state.sqlite3"));
+pauseDb.prepare("UPDATE approvals SET next_poll_at=0 WHERE workflow_id='approval-pause'").run();
+pauseDb.close();
+tick();
+await sleep(80);
+await call("automation_pause", { id: "approval-pause" });
+await sleep(500);
+const pauseState = new DatabaseSync(path.join(dataDir, "state.sqlite3"));
+const pauseApproval = pauseState.prepare("SELECT status, last_error FROM approvals WHERE workflow_id='approval-pause'").get();
+const pauseRun = pauseState.prepare("SELECT status FROM runs WHERE workflow_id='approval-pause' ORDER BY id DESC LIMIT 1").get();
+pauseState.close();
+assert.equal(pauseRun.status, "waiting", JSON.stringify(pauseRun));
+assert.equal(pauseApproval.status, "waiting");
+assert.match(String(pauseApproval.last_error || ""), /paused/);
+assert.equal(fs.existsSync(pauseOut), false);
+fs.unlinkSync(path.join(stateDir, "slow-asks-get"));
+await call("automation_resume", { id: "approval-pause" });
+pauseHistory = await waitRun("approval-pause", (run) => !["queued", "running", "waiting"].includes(run.status));
+assert.equal(pauseHistory[0].status, "succeeded", JSON.stringify(pauseHistory[0]));
+assert.equal(fs.readFileSync(pauseOut, "utf8").trim().split("\n").length, 1);
+await call("automation_delete", { id: "approval-pause" });
+
+const queueOut = path.join(stateDir, "queue.txt");
+await call("automation_create", {
+  workflow: JSON.stringify({
+    schema: 1,
+    id: "paused-queue",
+    version: 1,
+    name: "Paused queue",
+    trigger: { type: "at", at: "2099-01-01T00:00:00Z", tz: "UTC" },
+    steps: [{ id: "write", type: "shell", command: "printf 'ran\\n' >> \"$OUT\"", env: { OUT: queueOut } }],
+  }),
+});
+await call("automation_pause", { id: "paused-queue" });
+const queueDb = new DatabaseSync(path.join(dataDir, "state.sqlite3"));
+const queueVersion = queueDb.prepare("SELECT version, digest FROM workflow_versions WHERE workflow_id='paused-queue' ORDER BY version DESC LIMIT 1").get();
+queueDb.prepare("INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(
+  "paused-queue",
+  queueVersion.version,
+  queueVersion.digest,
+  "cron",
+  "queued",
+  0,
+  JSON.stringify({ steps: {} }),
+  Date.now(),
+  Date.now(),
+);
+queueDb.close();
+tick();
+await sleep(200);
+const queueState = new DatabaseSync(path.join(dataDir, "state.sqlite3"));
+const queuedRun = queueState.prepare("SELECT status FROM runs WHERE workflow_id='paused-queue' ORDER BY id DESC LIMIT 1").get();
+queueState.close();
+assert.equal(queuedRun.status, "queued");
+assert.equal(fs.existsSync(queueOut), false);
+await call("automation_resume", { id: "paused-queue" });
+const queueHistory = await waitRun("paused-queue", (run) => !["queued", "running", "waiting"].includes(run.status));
+assert.equal(queueHistory[0].status, "succeeded", JSON.stringify(queueHistory[0]));
+assert.equal(fs.readFileSync(queueOut, "utf8").trim(), "ran");
+await call("automation_delete", { id: "paused-queue" });
 
 let invalidAt = "";
 try {
