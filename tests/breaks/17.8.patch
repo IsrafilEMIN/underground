@@ -1,0 +1,12 @@
+diff --git a/host/launchd/com.underground.hex-stt.plist b/host/launchd/com.underground.hex-stt.plist
+--- a/host/launchd/com.underground.hex-stt.plist
++++ b/host/launchd/com.underground.hex-stt.plist
+@@ -31,7 +31,7 @@
+   <key>inetdCompatibility</key>
+   <dict>
+     <key>Wait</key>
+-    <false/>
++    <true/>
+   </dict>
+   <key>ThrottleInterval</key>
+   <integer>1</integer>

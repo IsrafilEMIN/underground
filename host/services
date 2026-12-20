@@ -4,4 +4,5 @@ com.underground.agent-herdr|agent herdr-core|daemon|agent_user|host/agent/com.un
 com.underground.agent-pf|agent pf|daemon|root|host/agent/com.underground.agent-pf.plist|launchd|@ROOT@/logs/agent-pf.log|@ROOT@/code/pf-load @ROOT@/code/pf.conf
 com.underground.agent-dream|agent dream|daemon|agent_user|host/agent/com.underground.agent-dream.plist|launchd|@ROOT@/logs/agent-dream.log|@ROOT@/code/agent-dream @ROOT@/code/agent-env @ROOT@/code/dream-prompt.md
 com.underground.agent-opencode|agent opencode|daemon|agent_user|host/agent/com.underground.agent-opencode.plist|launchd|@ROOT@/logs/agent-opencode.log|@ROOT@/code/agent-opencode @ROOT@/code/agent-env
+com.underground.hex-stt|hex stt|agent|owner|host/launchd/com.underground.hex-stt.plist|launchd|@DATA@/hex-stt.log|
 com.underground.agent-automation|agent automation|daemon|agent_user|host/agent/com.underground.agent-automation.plist|automation|@ROOT@/logs/agent-automation.log|@ROOT@/code/agent-env @ROOT@/code/agent-automation @ROOT@/code/automation-extension.ts @ROOT@/code/agent-automation-mcp

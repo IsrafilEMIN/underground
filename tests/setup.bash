@@ -948,7 +948,7 @@ t_12_31() {
     'the setup target prompt names the supported agent home targets'
   assert_contains '.config/opencode and .claude follow from it when the repo has the files they need' \
     "$body" 'the setup sources reminder lists the derived targets'
-  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
     "$(cat "$script")" 'the service code copies the compiler libraries'
 }
 
@@ -986,4 +986,81 @@ t_12_34() {
   rm -f "$home"/.ssh/id_mldsa44_ed25519.pub
   printf 'ssh-mldsa44-ed25519 AAAAhybrid herdr-mobile\n' >"$src_dir/host/agent-keys"
   run_check || fail 'a hybrid key in host/agent-keys must satisfy ssh_mode=hybrid'
+}
+
+t_12_35() {
+  local script body data root home key token before rc stubs
+  script=$UG_REPO_ROOT/host/bin/ug-setup
+  body=$(sed -n '/^setup_hex_stt_key()/,/^}/p' "$script")
+  [[ -n $body ]] || fail 'ug-setup must define setup_hex_stt_key'
+  ug_mktemp_dir
+  data=$UG_TMPDIR/data
+  mkdir -p "$data" || fail 'cannot make the token dir'
+  key=$data/hex-stt-key
+  run_key() (
+    set -Eeuo pipefail
+    # shellcheck source=/dev/null
+    source "$UG_REPO_ROOT/host/lib/ug.bash"
+    eval "$body"
+    setup_hex_stt_key
+  )
+  run_key || fail 'setup must create a missing hex stt token'
+  [[ -f $key && ! -L $key ]] || fail 'setup must create a regular hex-stt-key file'
+  assert_eq 600 "$(stat -f '%Lp' "$key")" 'the hex stt token is mode 0600'
+  token=$(<"$key")
+  [[ $token =~ ^[0-9a-f]{64}$ ]] || fail "the hex stt token is not 64 lowercase hex characters: [$token]"
+  before=$(cat "$key")
+  run_key || fail 'setup must accept an existing hex stt token'
+  assert_eq "$before" "$(cat "$key")" 'a second setup run keeps the token stable'
+  chmod 644 "$key"
+  run_key || fail 'setup must repair the permissions of an existing token'
+  assert_eq 600 "$(stat -f '%Lp' "$key")" 'setup makes an existing token private'
+  assert_eq "$before" "$(cat "$key")" 'repairing permissions does not rotate the token'
+  printf 'not-a-token\n' >"$key"
+  rc=0
+  run_key 2>"$UG_TMPDIR/bad.err" || rc=$?
+  assert_eq 1 "$rc" 'setup must reject an invalid hex stt token'
+  assert_eq 'not-a-token' "$(cat "$key")" 'setup must leave an invalid token unchanged'
+  rm -f "$key"
+  printf '%s\n' "$before" >"$UG_TMPDIR/outside-key"
+  ln -s "$UG_TMPDIR/outside-key" "$key"
+  rc=0
+  run_key 2>"$UG_TMPDIR/symlink.err" || rc=$?
+  assert_eq 1 "$rc" 'setup must reject a symlinked hex stt token'
+  [[ -L $key ]] || fail 'setup must leave the token symlink'
+  data=$UG_TMPDIR/fail
+  key=$data/hex-stt-key
+  stubs=$UG_TMPDIR/stubs
+  mkdir -p "$data" "$stubs" || fail 'cannot make the failing openssl dirs'
+  printf '#!/bin/sh\nprintf "partial\\n"\nexit 1\n' >"$stubs/openssl"
+  chmod +x "$stubs/openssl"
+  rc=0
+  ( export PATH="$stubs:$PATH"; run_key ) 2>"$UG_TMPDIR/openssl.err" || rc=$?
+  assert_eq 1 "$rc" 'a failed openssl fails token setup'
+  [[ ! -e $key && ! -L $key ]] || fail 'a failed openssl must not leave a token'
+  assert_eq '' "$(ls -A "$data")" 'a failed openssl must remove its temporary file'
+  root=$UG_TMPDIR/root
+  home=$UG_TMPDIR/home
+  mkdir -p "$root" "$home" || fail 'cannot make the env dirs'
+  printf '%s\n' "$before" >"$root/hex-stt-key"
+  render "$UG_REPO_ROOT/host/agent/agent-env" "$UG_TMPDIR/agent-env" ROOT="$root" AGENT_HOME="$home"
+  token=$(
+    set -Eeuo pipefail
+    unset UG_HEX_STT_KEY
+    # shellcheck source=/dev/null
+    source "$UG_TMPDIR/agent-env"
+    ug_agent_env
+    printf '%s' "${UG_HEX_STT_KEY:-}"
+  ) || fail 'agent-env must export UG_HEX_STT_KEY'
+  assert_eq "$before" "$token" 'agent-env exports the provisioned hex stt token'
+  rm -f "$root/hex-stt-key"
+  token=$(
+    set -Eeuo pipefail
+    unset UG_HEX_STT_KEY
+    # shellcheck source=/dev/null
+    source "$UG_TMPDIR/agent-env"
+    ug_agent_env
+    printf '%s' "${UG_HEX_STT_KEY:-}"
+  ) || fail 'agent-env must work without a hex stt token'
+  assert_eq '' "$token" 'agent-env leaves UG_HEX_STT_KEY unset without a token'
 }

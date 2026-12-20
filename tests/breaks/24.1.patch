@@ -1,0 +1,8 @@
+diff --git a/host/lib/config-format.rb b/host/lib/config-format.rb
+--- a/host/lib/config-format.rb
++++ b/host/lib/config-format.rb
+@@ -289,4 +289,3 @@
+     id = model['id']
+     fail!('a model entry has no id') unless id.is_a?(String) && !id.empty?
+-    next if model['kind'] == 'stt'
+     entry = { 'name' => (model['name'] || id).to_s }

@@ -288,6 +288,7 @@ def opencode_models(provider, gateway, token)
     fail!('a model entry is not a mapping') unless model.is_a?(Hash)
     id = model['id']
     fail!('a model entry has no id') unless id.is_a?(String) && !id.empty?
+    next if model['kind'] == 'stt'
     entry = { 'name' => (model['name'] || id).to_s }
     context = if model.key?('context') && !model['context'].nil?
                 expand(model['context'], gateway, token)
@@ -377,6 +378,8 @@ def convert_opencode(models, gateway, token, template)
   converted = {}
   providers.each do |id, provider|
     fail!('a provider entry is not a mapping') unless provider.is_a?(Hash)
+    chat_models = opencode_models(provider, gateway, token)
+    next if chat_models.empty? && provider['models'].is_a?(Array) && !provider['models'].empty?
     settings = {}
     settings['baseURL'] = expand(provider['baseUrl'], gateway, token) if provider.key?('baseUrl')
     key = opencode_api_key(provider['apiKey'], gateway, token) if provider.key?('apiKey')
@@ -385,7 +388,7 @@ def convert_opencode(models, gateway, token, template)
       'name' => id,
       'package' => '@opencode/ai/providers/openai-compatible',
       'settings' => settings,
-      'models' => opencode_models(provider, gateway, token)
+      'models' => chat_models
     }
   end
   merged = {}
