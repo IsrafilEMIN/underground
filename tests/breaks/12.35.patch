@@ -1,0 +1,10 @@
+diff --git a/host/bin/ug-setup b/host/bin/ug-setup
+--- a/host/bin/ug-setup
++++ b/host/bin/ug-setup
+@@ -252,5 +252,5 @@
+   [[ -f $key && ! -L $key && -O $key ]] || return 1
+   value=$(<"$key") || return 1
+   [[ $value =~ ^[0-9a-f]{64}$ ]] || return 1
+-  chmod 600 "$key"
++  chmod 644 "$key"
+ }

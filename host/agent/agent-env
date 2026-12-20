@@ -16,4 +16,8 @@ ug_agent_env() {
     key=$(tr -d '[:space:]' <"$root/engine-key")
     [[ -z $key ]] || export STRATA_API_KEY="$key"
   fi
+  if [[ -r $root/hex-stt-key ]]; then
+    key=$(tr -d '[:space:]' <"$root/hex-stt-key")
+    [[ -z $key ]] || export UG_HEX_STT_KEY="$key"
+  fi
 }

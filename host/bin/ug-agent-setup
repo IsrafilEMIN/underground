@@ -450,6 +450,13 @@ else
   ug_say warn "engine key" "no $data/engine-key; the agent cannot authenticate to the engine"
 fi
 
+ug_step "hex stt key"
+if [[ -f $data/hex-stt-key ]]; then
+  install -m 400 -o "$agent_user" -g staff "$data/hex-stt-key" "$root/hex-stt-key"
+  ug_say ok "hex stt key" "$root/hex-stt-key, $agent_user mode 0400"
+else
+  ug_say warn "hex stt key" "no $data/hex-stt-key; the agent cannot authenticate to Hex dictation"
+fi
 
 ug_step "agent code"
 for name in agent-start agent-env agent-dream agent-opencode agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do

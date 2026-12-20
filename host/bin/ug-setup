@@ -228,7 +228,7 @@ install_service_code() {
   local dir="$data/services" new="$data/services.new" old="$data/services.old" f
   rm -rf "$new" "$old"
   install -d -m 700 "$new" "$new/host/bin" "$new/host/lib"
-  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
+  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/opencode-adapter.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
     put "$src/$f" "$new/$f" 444
   done
   chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-sync"
@@ -237,6 +237,22 @@ install_service_code() {
   rm -rf "$old"
   link "$dir/host/bin/ug-omp" "$bin_dir/omp"
   ug_say ok "service code" "installed in $dir, omp (Carly) in $bin_dir"
+}
+
+setup_hex_stt_key() {
+  local key="$data/hex-stt-key" tmp value
+  if [[ ! -e $key && ! -L $key ]]; then
+    value=$(openssl rand -hex 32) || return 1
+    [[ $value =~ ^[0-9a-f]{64}$ ]] || return 1
+    tmp=$(mktemp "$data/.hex-stt-key.XXXXXX") || return 1
+    cleanup+=("$tmp")
+    printf '%s\n' "$value" >"$tmp" && mv -n "$tmp" "$key" || return 1
+    ug_say changed "hex stt key" "created $key"
+  fi
+  [[ -f $key && ! -L $key && -O $key ]] || return 1
+  value=$(<"$key") || return 1
+  [[ $value =~ ^[0-9a-f]{64}$ ]] || return 1
+  chmod 600 "$key"
 }
 
 # shellcheck disable=SC2154
@@ -356,6 +372,7 @@ setup_sources
 
 ug_step "service code"
 install_service_code
+setup_hex_stt_key || ug_die ug-setup "cannot prepare the Hex STT token in $data/hex-stt-key"
 
 ug_step "agent user"
 ug_say ok sudo "running host/bin/ug-agent-setup; it may ask for your password"

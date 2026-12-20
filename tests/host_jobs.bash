@@ -46,7 +46,7 @@ t_17_2() {
 
 t_17_5() {
   local services=$UG_REPO_ROOT/host/services labels
-  assert_eq 7 "$(wc -l <"$services" | tr -d ' ')" 'the services table lists seven jobs'
+  assert_eq 8 "$(wc -l <"$services" | tr -d ' ')" 'the services table lists eight jobs'
   labels=$(cut -d '|' -f 1 "$services" | sort)
   assert_eq "com.underground.agent-automation
 com.underground.agent-dream
@@ -54,6 +54,39 @@ com.underground.agent-herdr
 com.underground.agent-opencode
 com.underground.agent-pf
 com.underground.backup
+com.underground.hex-stt
 com.underground.sources" "$labels" 'the services table lists only the installed jobs'
-  assert_eq 7 "$(grep -c '|host/.*\.plist|' "$services")" 'every service row names a plist template'
+  assert_eq 8 "$(grep -c '|host/.*\.plist|' "$services")" 'every service row names a plist template'
+}
+
+t_17_8() {
+  local out row
+  ug_mktemp_dir
+  out=$UG_TMPDIR/com.underground.hex-stt.plist
+  render "$UG_REPO_ROOT/host/launchd/com.underground.hex-stt.plist" "$out" DATA=/Users/owner/.local/share/underground
+  plutil -lint -s "$out" || fail 'the rendered hex-stt plist is not a valid plist'
+  assert_eq com.underground.hex-stt "$(plutil -extract Label raw -o - "$out")" 'the hex-stt plist keeps its label'
+  assert_eq /usr/bin/python3 "$(plutil -extract ProgramArguments.0 raw -o - "$out")" 'launchd runs the handler with system python3'
+  assert_eq -I "$(plutil -extract ProgramArguments.1 raw -o - "$out")" 'python3 runs isolated'
+  assert_eq -B "$(plutil -extract ProgramArguments.2 raw -o - "$out")" 'python3 writes no bytecode'
+  assert_eq /Users/owner/.local/share/underground/services/host/lib/hex-stt.py "$(plutil -extract ProgramArguments.3 raw -o - "$out")" \
+    'launchd runs the installed handler'
+  assert_eq /Users/owner/.local/share/underground/hex-stt-key "$(plutil -extract ProgramArguments.4 raw -o - "$out")" \
+    'launchd passes the owner token file'
+  assert_eq 127.0.0.1 "$(plutil -extract Sockets.Listeners.SockNodeName raw -o - "$out")" 'the listener is loopback only'
+  assert_eq IPv4 "$(plutil -extract Sockets.Listeners.SockFamily raw -o - "$out")" 'the listener is IPv4 only'
+  assert_eq 49379 "$(plutil -extract Sockets.Listeners.SockServiceName raw -o - "$out")" 'the listener uses port 49379'
+  assert_eq stream "$(plutil -extract Sockets.Listeners.SockType raw -o - "$out")" 'the listener is a stream socket'
+  assert_eq TCP "$(plutil -extract Sockets.Listeners.SockProtocol raw -o - "$out")" 'the listener uses TCP'
+  assert_eq false "$(plutil -extract inetdCompatibility.Wait raw -o - "$out")" \
+    'launchd accepts each connection and passes the accepted socket on stdin'
+  assert_eq 1 "$(plutil -extract ThrottleInterval raw -o - "$out")" 'on-demand connections use a low throttle'
+  assert_eq /Users/owner/.local/share/underground/hex-stt.log "$(plutil -extract StandardOutPath raw -o - "$out")" \
+    'hex-stt logs where the services row says'
+  assert_eq "$(plutil -extract StandardOutPath raw -o - "$out")" "$(plutil -extract StandardErrorPath raw -o - "$out")" \
+    'stdout and stderr share the hex-stt log'
+  if plutil -extract RunAtLoad raw -o - "$out" >/dev/null 2>&1; then fail 'socket activation must not also run hex-stt at load'; fi
+  row=$(grep '^com\.underground\.hex-stt|' "$UG_REPO_ROOT/host/services") || fail 'the services table has no hex-stt row'
+  assert_contains '|hex stt|agent|owner|host/launchd/com.underground.hex-stt.plist|launchd|@DATA@/hex-stt.log|' "$row" \
+    'the hex-stt services row names the owner LaunchAgent and its log'
 }
