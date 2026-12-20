@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 t_17_4() {
-  local u base rc
+  local u base rc out
   u=$UG_REPO_ROOT/.agents/skills/verify-underground/scripts/ugv
   ug_mktemp_dir
   base=$(cd "$UG_TMPDIR" && pwd -P)/ugv-smoke
@@ -17,12 +17,14 @@ t_17_4() {
     UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || true
     fail "ugv doctor exited $rc"
   fi
-  for f in omp browse herdr-core hc gh gh-app-token; do
+  for f in omp browse ABHost herdr-core hc gh gh-app-token; do
     [[ -e $base/root/code/bin/$f ]] || fail "ugv did not install code/bin/$f"
   done
-  assert_eq 'agent-check agent-home-tar agent-remember agent-unpack browse carly-omp config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp stat' \
+  assert_eq 'ABHost agent-check agent-home-tar agent-remember agent-unpack browse carly-omp config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp stat' \
     "$(ls -A "$base/root/code/bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/bin holds only the supported stubs and helpers'
+  assert_eq "$base/stubs/ABHost" "$(readlink "$base/root/code/bin/ABHost")" \
+    'code/bin/ABHost does not point at the ABHost stub'
   assert_eq "$base/root/code/agent-start" "$(readlink "$base/root/code/session-bin/omp")" \
     'code/session-bin/omp does not point at code/agent-start'
   assert_eq 'omp' "$(ls -A "$base/root/code/session-bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
@@ -40,6 +42,25 @@ t_17_4() {
   done
   assert_eq "$base/agent-stubs/stat" "$(readlink "$base/root/code/bin/stat")" \
     'code/bin/stat does not point at the agent stub'
+  out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ugv","version":"1"}}}' |
+    "$base/root/code/bin/ABHost" --mcp --data-dir "$base/agent-home/.local/share/abkit/mcp") ||
+    fail 'the ABHost stub MCP initialize exited non-zero'
+  assert_eq 1 "$(jq -r '.id' <<<"$out")" 'the ABHost stub echoes the MCP initialize id'
+  assert_eq 2024-11-05 "$(jq -r '.result.protocolVersion' <<<"$out")" \
+    'the ABHost stub answers MCP initialize with the requested protocol version'
+  assert_eq ABHost "$(jq -r '.result.serverInfo.name' <<<"$out")" \
+    'the ABHost stub identifies itself as ABHost'
+  assert_contains '--mcp --data-dir' "$(cat "$base/calls/ABHost.log")" \
+    'the ABHost stub logs its MCP call'
+  assert_contains 'mcp method=initialize' "$(cat "$base/calls/ABHost.log")" \
+    'the ABHost stub logs the MCP method'
+  UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" fault smoke abhost 7 >/dev/null 2>&1 ||
+    fail 'ugv fault abhost failed'
+  rc=0
+  "$base/root/code/bin/ABHost" --mcp --data-dir "$base/agent-home/.local/share/abkit/mcp" </dev/null >/dev/null 2>&1 || rc=$?
+  assert_eq 7 "$rc" 'ugv fault abhost makes the ABHost stub exit with its code'
+  UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" fault smoke abhost clear >/dev/null 2>&1 ||
+    fail 'ugv fault abhost clear failed'
   UGV_TMP=$UG_TMPDIR UGV_EVIDENCE=$UG_TMPDIR/evidence "$u" down smoke >/dev/null 2>&1 || fail 'ugv down failed'
 }
 

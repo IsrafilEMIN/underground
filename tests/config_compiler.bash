@@ -141,11 +141,13 @@ mcp:
     hark:
       type: remote
       url: https://sidetone.page/mcp
-    browse:
+    abkit:
       type: local
       command:
-        - "@UG_ROOT@/code/bin/browse"
-        - mcp
+        - "@UG_ROOT@/code/bin/ABHost"
+        - --mcp
+        - --data-dir
+        - /Users/ugagent/.local/share/abkit/mcp
 YAML
   cat >"$cc23_root/harnesses/omp/config.yml" <<'YAML'
 memory:
@@ -282,7 +284,7 @@ YAML
   },
   "mcp": {
     "servers": {
-      "browse": {"type": "local", "command": ["@UG_ROOT@/code/bin/browse", "mcp"]}
+      "abkit": {"type": "local", "command": ["@UG_ROOT@/code/bin/ABHost", "--mcp", "--data-dir", "/Users/ugagent/.local/share/abkit/mcp"]}
     }
   },
   "instructions": ["~/.agents/AGENTS.md", "~/.agents/RULES.md"],
@@ -367,8 +369,11 @@ t_23_7() {
     'the compiler leaves executable modes unchanged'
 
   json=$(cat "$cc23_compiled/.omp/agent/mcp.json")
-  assert_eq "$cc23_ug/code/bin/browse" "$(jq -r '.mcpServers.browse.command' <<<"$json")" \
-    'the omp MCP file resolves the shared browse command'
+  assert_eq "$cc23_ug/code/bin/ABHost" "$(jq -r '.mcpServers.abkit.command' <<<"$json")" \
+    'the omp MCP file resolves the shared abkit command'
+  assert_eq '--mcp --data-dir /Users/ugagent/.local/share/abkit/mcp' \
+    "$(jq -r '.mcpServers.abkit.args | join(" ")' <<<"$json")" \
+    'the omp MCP file keeps the abkit MCP args and data dir'
   json=$(cc23_yaml_json "$cc23_compiled/.omp/agent/config.yml")
   assert_eq strata/qwen4-35b-a3b-ud-q8_k_xl:xhigh "$(jq -r '.modelRoles.default' <<<"$json")" \
     'the omp config applies the omp.main exception model and effort'

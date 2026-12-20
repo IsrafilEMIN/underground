@@ -110,7 +110,11 @@ shared = {
   'mcp' => {
     'servers' => {
       'hark' => { 'transport' => 'http', 'url' => 'https://sidetone.page/mcp' },
-      'browse' => { 'transport' => 'stdio', 'command' => 'browse', 'args' => ['mcp'] }
+      'abkit' => {
+        'transport' => 'stdio',
+        'command' => '@UG_ROOT@/code/bin/ABHost',
+        'args' => ['--mcp', '--data-dir', '/Users/ugagent/.local/share/abkit/mcp']
+      }
     }
   }
 }
@@ -191,7 +195,10 @@ int_shared = {
   'mcp' => {
     'servers' => {
       'hark' => { 'type' => 'remote', 'url' => 'https://sidetone.page/mcp' },
-      'browse' => { 'type' => 'local', 'command' => ['browse', 'mcp'] }
+      'abkit' => {
+        'type' => 'local',
+        'command' => ['@UG_ROOT@/code/bin/ABHost', '--mcp', '--data-dir', '/Users/ugagent/.local/share/abkit/mcp']
+      }
     }
   }
 }
@@ -285,8 +292,8 @@ RB
     'omp model roles use pinned colon selector syntax'
   assert_eq true "$(jq -r '.omp_mcp.mcpServers.hark.type == "http" and .omp_mcp.mcpServers.hark.url == "https://sidetone.page/mcp"' <<<"$out")" \
     'omp mcp.json maps the remote server natively'
-  assert_eq 'stdio:browse:mcp' \
-    "$(jq -r '.omp_mcp.mcpServers.browse | [.type, .command, .args[0]] | join(":")' <<<"$out")" \
+  assert_eq 'stdio:@UG_ROOT@/code/bin/ABHost:--mcp:--data-dir:/Users/ugagent/.local/share/abkit/mcp' \
+    "$(jq -r '.omp_mcp.mcpServers.abkit | [.type, .command] + .args | join(":")' <<<"$out")" \
     'omp mcp.json maps the stdio server natively'
   assert_eq false "$(jq -r '.omp_mcp | has("mcp")' <<<"$out")" \
     'omp mcp.json does not keep the OpenCode mcp shape'
@@ -371,8 +378,8 @@ RB
   assert_eq 'https://sidetone.page/mcp' \
     "$(jq -r '.integration.omp_mcp.mcpServers.hark.url' <<<"$out")" \
     'integration omp resolves OpenCode remote MCP shape'
-  assert_eq 'browse:mcp' \
-    "$(jq -r '.integration.omp_mcp.mcpServers.browse | [.command, .args[0]] | join(":")' <<<"$out")" \
+  assert_eq '@UG_ROOT@/code/bin/ABHost:--mcp:--data-dir:/Users/ugagent/.local/share/abkit/mcp' \
+    "$(jq -r '.integration.omp_mcp.mcpServers.abkit | [.command] + .args | join(":")' <<<"$out")" \
     'integration omp resolves OpenCode local MCP shape'
   assert_eq true "$(jq -r '.integration.notices | join(";") | (contains("unsupported shared.instructions for omp") | not) and (contains("for claude") | not)' <<<"$out")" \
     'integration suppresses the omp notice for supported shared paths and emits no claude notices'

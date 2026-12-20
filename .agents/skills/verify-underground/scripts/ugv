@@ -3,7 +3,7 @@
 # It copies this worktree into /tmp/ugv-<run>, renders host/agent/* into a
 # scratch root exactly as host/bin/ug-agent-setup lays it out, and puts stubs
 # for the production boundaries (sudo, launchctl, the backup host's ssh,
-# restic, omp, browse, herdr-core, gh) first on
+# restic, omp, browse, ABHost, herdr-core, gh) first on
 # PATH. The real /Library/Underground, real launchd, herdr-core and the real
 # users are never touched. Run `ugv help` for usage.
 set -euo pipefail
@@ -104,7 +104,7 @@ cmd_up() {
     "$base/src/host/facts"
 
   # 2. stubs for the production boundaries
-  for f in sudo launchctl ssh restic omp browse herdr-core gh gh-app-token lsof; do
+  for f in sudo launchctl ssh restic omp browse ABHost herdr-core gh gh-app-token lsof; do
     write_stub "$f" "$(cat "$skill_dir/scripts/stubs/$f")"
   done
   install -d "$base/agent-stubs"
@@ -133,6 +133,7 @@ cmd_up() {
   ln -s "$base/stubs/herdr-core" "$code/bin/herdr-core"
   ln -s herdr-core "$code/bin/hc"
   ln -s "$code/agent-start" "$code/session-bin/omp"
+  ln -s "$base/stubs/ABHost" "$code/bin/ABHost"
   ln -s "$base/agent-stubs/stat" "$code/bin/stat"
   ln -s "$base/agent-stubs/launchctl" "$code/bin/launchctl"
   ln -s "$base/agent-stubs/lsof" "$code/bin/lsof"
@@ -222,6 +223,7 @@ cmd_doctor() {
   fi
   [[ $(readlink "$base/root/code/bin/omp" 2>/dev/null) == "$base/stubs/omp" ]] || problems+=("code/bin/omp is not the omp stub")
   [[ $(readlink "$base/root/code/bin/browse" 2>/dev/null) == "$base/stubs/browse" ]] || problems+=("code/bin/browse is not the browse stub")
+  [[ $(readlink "$base/root/code/bin/ABHost" 2>/dev/null) == "$base/stubs/ABHost" ]] || problems+=("code/bin/ABHost is not the ABHost stub")
   [[ $(readlink "$base/root/code/bin/herdr-core" 2>/dev/null) == "$base/stubs/herdr-core" ]] || problems+=("code/bin/herdr-core is not the herdr-core stub")
   [[ $(readlink "$base/root/code/bin/hc" 2>/dev/null) == herdr-core ]] || problems+=("code/bin/hc does not point at herdr-core")
   [[ $(readlink "$base/root/code/bin/stat" 2>/dev/null) == "$base/agent-stubs/stat" ]] || problems+=("code/bin/stat is not the stat stub")
@@ -252,7 +254,7 @@ cmd_doctor() {
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done
-  for f in sudo launchctl ssh restic omp browse herdr-core gh gh-app-token lsof; do
+  for f in sudo launchctl ssh restic omp browse ABHost herdr-core gh gh-app-token lsof; do
     [[ -x $base/stubs/$f ]] || problems+=("stub $f is missing")
   done
   for f in stat launchctl lsof; do
@@ -422,7 +424,7 @@ cmd_fault() {
   need_run "${1:-}"
   name=${2:-}
   rc=${3:-}
-  [[ $name =~ ^[a-z-]+$ && ( $rc =~ ^[0-9]+$ || $rc == clear ) ]] || die 'usage: ugv fault RUN NAME RC|clear'
+  [[ $name =~ ^[A-Za-z][A-Za-z0-9_-]*$ && ( $rc =~ ^[0-9]+$ || $rc == clear ) ]] || die 'usage: ugv fault RUN NAME RC|clear'
   need_base
   if [[ $rc == clear ]]; then
     rm -f "$base/faults/$name"
