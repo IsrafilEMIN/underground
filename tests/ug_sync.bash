@@ -549,8 +549,18 @@ t_6_25() {
   us_fixture
   us_config_with_home
   us_unpack
+  local cfg=$US_HOME/repos/agent-config tern='Library/Application Support/Tern/settings.json'
+  cp "$UG_REPO_ROOT/host/agent/tern-settings.rb" "$US_ROOT/code/bin/" || fail 'cannot stage the settings helper'
+  mkdir -p "$cfg/backups/tern" "${US_HOME}/${tern%/*}"
+  printf '{"agents":{"auto_acp":false}}\n' >"$cfg/backups/tern/settings.json"
+  us_git -C "$cfg" add backups/tern/settings.json && us_git -C "$cfg" commit -qm 'share Tern settings' || fail 'cannot commit Tern settings'
+  printf '{"agents":{"auto_acp":true}}\n' >"$cfg/backups/tern/settings.json"
+  printf '{"theme":"old"}\n' >"$US_HOME/$tern"
   us_run
   assert_eq 0 "$us_rc" "the first sync places the home files ($us_err)"
+  assert_eq false "$(jq -r '.agents.auto_acp' "$US_HOME/$tern")" 'desktop uses committed settings'
+  assert_eq false "$(jq -r '.agents.auto_acp' "$US_AGENT/$tern")" 'host uses committed settings'
+  assert_eq old "$(jq -r '.theme' "$US_HOME/$tern.bak")" 'the previous desktop settings are recoverable'
   local key manifest inodes
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'the first sync places the shared rules'
   key=$(cat "$US_AGENT/.ug-placed-key" 2>/dev/null)
@@ -576,6 +586,12 @@ t_6_25() {
   assert_eq 0 "$us_rc" "a missing placed file resyncs ($us_err)"
   assert_eq '# shared rules' "$(cat "$US_AGENT/.agents/AGENTS.md" 2>/dev/null)" 'a missing placed file is restored'
   assert_contains 'ug-sync: synced ugagent:home files' "$us_err" 'a missing placed file logs the placement'
+
+  mv "$US_AGENT/$tern" "$US_AGENT/outside"
+  ln -s "$US_AGENT/outside" "$US_AGENT/$tern"
+  us_run
+  assert_eq 1 "$us_rc" 'refuse a symlink at the host settings path'
+  [[ -L $US_AGENT/$tern ]] || fail 'sync replaced a settings symlink'
 }
 
 t_6_26() {
