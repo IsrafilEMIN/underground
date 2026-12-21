@@ -467,6 +467,20 @@ ug_target_add() {
   targets+=("$want")
 }
 
+ug_sync_tern() {
+  local repo=$1 rev=$2 owner_home=$3 agent=$4 unpack=$5
+  local path=backups/tern/settings.json helper=${unpack%/*}/tern-settings.rb entry settings
+  entry=$(git -C "$repo" ls-tree "$rev" -- "$path") || return 1
+  [[ -n $entry ]] || return 0
+  [[ $entry == 100* && -f $helper && ! -L $helper ]] || {
+    printf 'ug-sync: expected a regular %s and an installed tern-settings.rb; check the source and run host/bin/ug-agent-setup\n' "$path" >&2
+    return 1
+  }
+  settings=$(git -C "$repo" show "$rev:$path") || return 1
+  sudo -n -u "$agent" "$unpack" --tern-settings <<<"$settings" &&
+    /usr/bin/ruby "$helper" "$owner_home" <<<"$settings"
+}
+
 ug_sync_sources() {
   local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-} mode=${8:-} selected=${9:-}
   local -a paths=() targets=() pids=()
@@ -610,5 +624,8 @@ ug_sync_sources() {
   done
   rm -f "$snapshot"
   [[ -z $package ]] || rm -f "$package"
+  if (( ! failed )) && [[ -n $primary_rev ]]; then
+    ug_sync_tern "$omp_cfg_path" "$primary_rev" "$owner_home" "$agent" "$unpack" || return 1
+  fi
   return $failed
 }

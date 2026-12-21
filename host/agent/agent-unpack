@@ -11,7 +11,7 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-unpack <target> [key] | agent-unpack --place [key] | agent-unpack --current <target|--place> key | agent-unpack --compiled [--adopt|--accept relative-path]\n' >&2
+  printf 'usage: agent-unpack <target> [key] | agent-unpack --place [key] | agent-unpack --current <target|--place> key | agent-unpack --compiled [--adopt|--accept relative-path] | agent-unpack --tern-settings\n' >&2
   exit 64
 }
 
@@ -20,6 +20,10 @@ current=0
 compiled=0
 compiled_action=apply
 accept_path=
+if [[ ${1:-} == --tern-settings ]]; then
+  [[ $# == 1 ]] || usage
+  exec /usr/bin/ruby "$self_dir/tern-settings.rb" "$home"
+fi
 if [[ ${1:-} == --compiled ]]; then
   compiled=1
   shift
