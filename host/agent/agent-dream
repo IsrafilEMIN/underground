@@ -618,9 +618,9 @@ dream_report_ok() {
   report_problem=
 }
 
-dream_complaints_insert() {
-  local out=$run/report.complaints rc=0
-  /usr/bin/ruby "$code/dream-complaints.rb" insert "$run" "$draft" >"$out" 2>"$run/complaints.err" || return 1
+dream_draft_edit() {
+  local out=$run/report.edited rc=0
+  /usr/bin/ruby "$code/dream-complaints.rb" "$@" "$draft" >"$out" 2>"$run/complaints.err" || return 1
   dream_memory_secret_hit "$out" || rc=$?
   ((rc == 1)) || return 1
   mv "$out" "$draft"
@@ -1116,7 +1116,11 @@ else
   cp "$run/answer.md" "$draft"
 fi
 if [[ -z $complaint_warning ]]; then
-  dream_complaints_insert || complaint_warning='the complaint proposals could not be added to the report'
+  dream_draft_edit insert "$run" || complaint_warning='the complaint proposals could not be added to the report'
+fi
+if ! dream_draft_edit removed; then
+  printf '\nRemoved text: the check failed; read each diff for deleted lines before you accept it\n' >>"$draft"
+  say 'warning: the check for removed text in the proposals failed'
 fi
 if [[ -n $complaint_warning ]]; then
   printf '\nComplaints: %s\n' "$complaint_warning" >>"$draft"

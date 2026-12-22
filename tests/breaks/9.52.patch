@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -1118,7 +1118,7 @@
+ if [[ -z $complaint_warning ]]; then
+   dream_draft_edit insert "$run" || complaint_warning='the complaint proposals could not be added to the report'
+ fi
+-if ! dream_draft_edit removed; then
++if false; then
+   printf '\nRemoved text: the check failed; read each diff for deleted lines before you accept it\n' >>"$draft"
+   say 'warning: the check for removed text in the proposals failed'
+ fi

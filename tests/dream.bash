@@ -333,7 +333,8 @@ t_9_5() {
   assert_eq 1 "$(dr_reports | wc -l | tr -d ' ')" 'only the successful run wrote a report'
   report=${dr_out##*ok: }
   report=${report%, omp session*}
-  assert_contains "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report starts with the report turn answer'
+  assert_contains "$(sed 's/^Change:$/Removes or changes: "old line"\
+Change:/' "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report starts with the report turn answer and names the changed line'
   [[ $(cat "$report") != *'Silent turn reminder'* ]] || fail 'the research narration reached the report'
 
   research=$(sed -n 1p "$dr_calls/dream")
@@ -1605,6 +1606,74 @@ t_9_49() {
   assert_eq 0 "$dr_rc" "a complaint that no session holds does not stop the dream ($dr_out)"
   [[ ! -e $dr_calls/complaint.count ]] || fail 'a complaint that no session holds starts a rule turn'
   assert_contains 'no owner message in the sessions matches this complaint' "$(cat "$(dr_reports | head -n 1)")" 'the report names the unmatched complaint'
+}
+
+t_9_51() {
+  local safeguard='confirm an unclear request before you act.' n body
+  dream_fixture
+  dr_complaint
+  printf 'first rule\nask before a delete. %s\n' "$safeguard" >"$dr_home/.agents/AGENTS.md"
+  dr_summary ok
+  for n in 1 3 5; do
+    dr_complaint_answer "$n" "{\"rules\": [{\"id\": 1, \"output\": 1, \"title\": \"Long explanations\", \"target\": \"AGENTS.md\", \"find\": \"ask before a delete. $safeguard\", \"replace\": \"ask before a delete.\\nexplain in two sentences\"}]}"
+    dr_complaint_answer "$((n + 1))" '{"lost": {"1": [1]}}'
+  done
+  run_dream
+  assert_eq 0 "$dr_rc" "a dream with a deleting rule exits 0 ($dr_out)"
+  assert_eq 6 "$(cat "$dr_calls/complaint.count")" 'a rule that loses an instruction gets no other check, and the loop tries three times'
+  body=$(cat "$(dr_reports | head -n 1)")
+  [[ $body != *'### 1. Stop:'* ]] || fail 'a rule that loses an instruction became a proposal'
+  assert_contains "the change loses an existing instruction; keep it: $safeguard" "$body" 'the report names the instruction that the rule would lose'
+  assert_contains "keep it: $safeguard" "$(cat "$dr_calls/complaint-3.args")" 'the next try gets the lost instruction'
+  [[ $(cat "$dr_calls/complaint-2.args") != *'--tools'* ]] || fail 'the check for lost instructions has a tool'
+}
+
+t_9_52() {
+  local body
+  dream_fixture
+  mkdir -p "$dr_home/.agents"
+  printf 'ask before a delete. confirm an unclear request.\n' >"$dr_home/.agents/AGENTS.md"
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: two proposals.
+
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Proposals
+### 1. Deletes a sentence
+Target: AGENTS.md
+Evidence: x
+Change:
+~~~diff
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1 +1,2 @@
+-ask before a delete. confirm an unclear request.
++ask before a delete.
++deliver the agreed item.
+~~~
+Status: pending
+
+### 2. Only adds text
+Target: AGENTS.md
+Evidence: x
+Change:
+~~~diff
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1 +1 @@
+-ask before a delete. confirm an unclear request.
++ask before a delete. confirm an unclear request. deliver the agreed item.
+~~~
+Status: pending
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "a dream with a deleting proposal exits 0 ($dr_out)"
+  body=$(cat "$(dr_reports | head -n 1)")
+  assert_contains $'Evidence: x\nRemoves or changes: "confirm an unclear request."\nChange:' "$body" 'the report shows the sentence that a proposal deletes'
+  assert_eq 1 "$(grep -c '^Removes or changes:' <<<"$body")" 'a proposal that only adds text shows no removal'
+  [[ -f $dr_dreams/$(date +%F)/proposal-1.patch && -f $dr_dreams/$(date +%F)/proposal-2.patch ]] || fail 'the removal line breaks the patch files'
 }
 
 t_9_50() {
