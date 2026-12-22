@@ -9,7 +9,6 @@ module DreamApply
   AGENT_HOME = '@AGENT_HOME@'.freeze
   TARGET_RE = %r{\A(?:AGENTS\.md|RULES\.md|WATCHDOG\.md|harnesses/omp/config\.yml|skills/[A-Za-z0-9._/-]+)\z}.freeze
   REPORT_RE = /\A\d{4}-\d{2}-\d{2}(?:-\d{4}(?:-\d+)?)?\z/.freeze
-  PLACE_WAIT = 180
 
   class Failure < StandardError; end
 
@@ -176,174 +175,160 @@ module DreamApply
     end
   end
 
+  def placed(target)
+    file = File.join(AGENT_HOME, placed_path(target))
+    File.file?(file) ? File.read(file) : nil
+  end
+
+  def allowed!(target)
+    raise Failure, "#{target.inspect} is not an allowed target" unless target.match?(TARGET_RE) && (target.split('/') & ['..', '.', '.git']).empty?
+  end
+
   def proposals(report)
     section = report[/^## Proposals\n(.*?)(?=^## |\z)/m, 1].to_s
     section.split(/^(?=### \d+\. )/).map do |part|
       number = part[/\A### (\d+)\. /, 1]
       next unless number
 
-      [number.to_i, part[/^Target: (.*)$/, 1].to_s.strip, part[/^(?:```|~~~)diff\n(.*?)^(?:```|~~~)$/m, 1].to_s]
+      { number: number.to_i, target: part[/^Target: (.*)$/, 1].to_s.strip, status: part[/^Status: (\w+)/, 1],
+        diff: part[/^(?:```|~~~)diff\n(.*?)^(?:```|~~~)$/m, 1].to_s }
     end.compact
   end
 
-  def prepare(report_file, config, out, command)
-    good = {}
-    bad = {}
-    base = {}
-    proposals(File.read(report_file)).each do |number, target, diff|
-      raise Failure, "#{target.inspect} is not an allowed target" unless target.match?(TARGET_RE) && !target.match?(%r{(?:\A|/)\.\.?(?:/|\z)|(?:\A|/)\.git(?:/|\z)})
+  def lost_and_added(old, new)
+    parts = [old, new].map { |text| text.lines.flat_map { |line| sentences(line.strip) }.reject(&:empty?) }
+    [parts[0] - parts[1], parts[1] - parts[0]]
+  end
 
-      path = File.join(config, placed_path(target))
-      text = File.file?(path) ? File.read(path) : nil
-      good[number] = { 'target' => target, 'text' => patched(diff, target, text) }
-      base[target] = text || ''
+  def decision_file(report)
+    File.join(AGENT_HOME, '.omp/agent/dreams', report, 'decision.json')
+  end
+
+  def mark(report, statuses)
+    system("#{__dir__}/agent-dream", 'status', report, *statuses.flat_map { |number, status| [number.to_s, status] }, out: File::NULL) ||
+      raise(Failure, "cannot mark the proposals in report #{report}")
+  end
+
+  def decide(report, words)
+    choice = { 'accept' => [], 'reject' => [] }
+    list = nil
+    words.each { |word| choice.key?(word) ? list = choice[word] : list.push(Integer(word, 10)) }
+    all = proposals(File.read(File.join(AGENT_HOME, '.omp/agent/dreams', "#{report}.md")))
+    open = all.select { |item| item[:status] == 'pending' }.map { |item| item[:number] }
+    named = choice.values.flatten
+    raise Failure, "decide each open proposal once; open: #{open.join(', ')}" unless named.sort == open.sort && !open.empty?
+
+    if choice['accept'].empty?
+      mark(report, choice['reject'].map { |number| [number, 'rejected'] })
+      puts 'All proposals are rejected and marked. There is no command to run.'
+      return
+    end
+    files = all.select { |item| choice['accept'].include?(item[:number]) }.group_by { |item| item[:target] }.map { |target, items| [target, combined(target, items)] }.to_h
+    FileUtils.mkdir_p(File.dirname(decision_file(report)))
+    File.write(decision_file(report), JSON.generate(choice.merge('files' => files)))
+    files.each do |target, text|
+      puts "#{target}:"
+      lost, added = lost_and_added(text['old'], text['new'])
+      lost.each { |sentence| puts "  removes: #{sentence}" }
+      added.each { |sentence| puts "  adds: #{sentence}" }
+    end
+    puts "Command for the owner's kutluk@ shell: #{__dir__}/dream-apply #{report}"
+  end
+
+  def combined(target, items)
+    allowed!(target)
+    old = placed(target)
+    versions = items.map do |item|
+      [item[:number], patched(item[:diff], target, old)]
     rescue Failure => e
-      bad[number] = e.message
+      raise Failure, "proposal #{item[:number]}: #{e.message}"
     end
-    File.write(out, JSON.generate('base' => base, 'proposals' => good))
-    section(good, bad, base, command)
+    { 'old' => old.to_s, 'new' => merge(old.to_s, versions) }
+  rescue Conflict => e
+    raise Failure, "proposals #{e.ids.join(' and ')} change the same sentence of #{target}; the owner must choose one"
   end
 
-  def section(good, bad, base, command)
-    keep = []
-    notes = bad.map { |number, reason| "- Proposal #{number} is not in the command, because #{reason}. Ask in the review session for a corrected proposal." }
-    good.each do |number, item|
-      rival = keep.find do |other|
-        next unless good[other]['target'] == item['target']
+  def run(report)
+    facts = File.readlines(File.join(__dir__, 'facts'), chomp: true).map { |line| line.split('=', 2) }.to_h
+    repo = facts.fetch('agent_config')
+    raise Failure, 'run this in the kutluk@ shell' unless File.writable?(File.join(repo, '.git'))
 
-        merge(base[item['target']], [[other, good[other]['text']], [number, item['text']]])
-        nil
-      rescue Conflict
-        true
-      end
-      keep << number unless rival
-      notes << "- Proposals #{rival} and #{number} change the same sentence. The command has only #{rival}; to use #{number}, write it in place of #{rival}." if rival
-    end
-    return (['No proposal to apply.'] + notes).join("\n") if keep.empty?
+    out, status = Open3.capture2('sudo', '-u', facts.fetch('agent_user'), 'cat', decision_file(report), chdir: '/')
+    raise Failure, "report #{report} has no decision yet; answer in the review session first" unless status.success?
 
-    ['Run this one command in your kutluk@ shell. Delete the numbers of the proposals that you do not accept.', '',
-     '```sh', "#{command} #{keep.join(' ')}", '```', '', *notes].join("\n")
+    decision = JSON.parse(out)
+    raise Failure, 'the agent-config repo has uncommitted changes' unless git(repo, 'status', '--porcelain').empty?
+
+    system('git', '-C', repo, 'pull', '--quiet', '--ff-only') || raise(Failure, 'git pull failed')
+    changed = decision['files'].reject { |target, text| unchanged?(repo, target, text) }
+    commit(repo, report, decision, changed) unless changed.empty?
+    system('git', '-C', repo, 'push', '--quiet') || raise(Failure, 'the change is committed, but git push failed; run this command again')
+    puts 'Pushed. Say "done" in the review session.'
   end
 
-  class Command
-    def initialize(report, numbers)
-      @report = report
-      @numbers = numbers.map(&:to_i).uniq
-      facts = File.readlines(File.join(__dir__, 'facts'), chomp: true).map { |line| line.split('=', 2) }.to_h
-      @repo = facts.fetch('agent_config')
-      @agent = facts.fetch('agent_user')
+  def git(repo, *args)
+    out, status = Open3.capture2('git', '-C', repo, *args)
+    raise Failure, "git #{args.first} failed" unless status.success?
+
+    out
+  end
+
+  def unchanged?(repo, target, text)
+    allowed!(target)
+    parts = target.split('/')
+    raise Failure, "#{target} is a symlink" if parts.each_index.any? { |i| File.symlink?(File.join(repo, *parts[0..i])) }
+
+    file = File.join(repo, target)
+    current = File.file?(file) ? File.read(file) : ''
+    return true if current == text['new']
+    raise Failure, "#{target} changed after your decision; ask in the review session for a new command" unless current == text['old']
+
+    false
+  end
+
+  def commit(repo, report, decision, changed)
+    changed.each do |target, text|
+      FileUtils.mkdir_p(File.dirname(File.join(repo, target)))
+      File.write(File.join(repo, target), text['new'])
     end
+    git(repo, 'add', '--', *changed.keys)
+    system('git', '-C', repo, '--no-pager', 'diff', '--cached', '--stat')
+    git(repo, 'commit', '--quiet', '-m', "dream #{report}: proposals #{decision['accept'].join(', ')}", '--', *changed.keys)
+  rescue Failure
+    git(repo, 'reset', '--quiet', '--hard')
+    raise
+  end
 
-    def call
-      stop("cannot open #{@repo}; run this in the owner's shell, not as #{@agent}") unless File.writable?(File.join(@repo, '.git'))
-      data = load_proposals
-      chosen = @numbers.map { |number| [number, data['proposals'][number.to_s]] }
-      missing = chosen.select { |_, item| item.nil? }.map(&:first)
-      stop("report #{@report} has no working change for proposal #{missing.join(', ')}") unless missing.empty?
+  def done(report)
+    raise Failure, "report #{report} has no decision yet" unless File.file?(decision_file(report))
 
-      stop('the agent-config repo has uncommitted changes') unless git('status', '--porcelain').empty?
-      system('git', '-C', @repo, 'pull', '--quiet', '--ff-only') || stop('git pull failed')
-      done = git('log', '--format=%s').scan(/^dream #{@report}: proposals ([\d, ]+)$/).flat_map { |list| list[0].split(', ').map(&:to_i) }
-      results = chosen.group_by { |_, item| item['target'] }.map do |target, items|
-        [target, result(target, data['base'][target], items.reject { |number, _| done.include?(number) })]
-      end.to_h
-      changed = results.reject { |target, text| current(target) == text }
-      commit(changed, @numbers - done) unless changed.empty?
-      system('git', '-C', @repo, 'push', '--quiet') || stop("the commit is in #{@repo}, but git push failed; run this command again")
-      finish(results)
+    decision = JSON.parse(File.read(decision_file(report)))
+    limit = Time.now + Integer(ENV.fetch('DREAM_APPLY_WAIT', '180'), 10)
+    until (missing = decision['files'].reject { |target, text| delivered?(target, text) }.keys).empty?
+      raise Failure, "not delivered yet: #{missing.join(', ')}; nothing is marked" if Time.now >= limit
+
+      sleep 5
     end
+    mark(report, decision['accept'].map { |number| [number, 'applied'] } + decision['reject'].map { |number| [number, 'rejected'] })
+    puts "Delivered. Applied: #{decision['accept'].join(', ')}. Rejected: #{decision['reject'].empty? ? 'none' : decision['reject'].join(', ')}."
+  end
 
-    private
-
-    def stop(message)
-      raise Failure, message
-    end
-
-    def git(*args)
-      out, status = Open3.capture2('git', '-C', @repo, *args)
-      stop("git #{args.first} failed") unless status.success?
-      out
-    end
-
-    def as_agent(*args)
-      Open3.capture2('sudo', '-u', @agent, *args, chdir: '/')
-    end
-
-    def load_proposals
-      out, status = as_agent('cat', "#{AGENT_HOME}/.omp/agent/dreams/#{@report}/proposals.json")
-      stop("cannot read the proposals of report #{@report}") unless status.success?
-      JSON.parse(out)
-    end
-
-    def path(target)
-      stop("#{target} is not an allowed target") unless target.match?(TARGET_RE) && !target.split('/').include?('..')
-      parts = target.split('/')
-      parts.each_index { |i| stop("#{parts[0..i].join('/')} is a symlink") if File.symlink?(File.join(@repo, *parts[0..i])) }
-      File.join(@repo, target)
-    end
-
-    def current(target)
-      file = path(target)
-      File.file?(file) ? File.read(file) : ''
-    end
-
-    def result(target, base, items)
-      stop("#{target} is not in the agent-config repo any more") if !base.empty? && !File.file?(path(target))
-      DreamApply.merge(base, [[0, current(target)]] + items.map { |number, item| [number, item['text']] })
-    rescue Conflict => e
-      mine = e.ids - [0]
-      stop("proposals #{mine.join(' and ')} change the same sentence of #{target}; run the command with only one of them") if mine.length > 1
-      stop("#{target} changed after the report, in the same sentence as proposal #{mine.first}; ask in the review session for a new version")
-    end
-
-    def commit(changed, numbers)
-      before = changed.keys.map { |target| [target, File.file?(path(target)) ? current(target) : nil] }
-      changed.each do |target, text|
-        FileUtils.mkdir_p(File.dirname(path(target)))
-        File.write(path(target), text)
-      end
-      git('add', '--', *changed.keys)
-      system('git', '-C', @repo, '--no-pager', 'diff', '--cached', '--', *changed.keys)
-      git('commit', '--quiet', '-m', "dream #{@report}: proposals #{numbers.join(', ')}", '--', *changed.keys)
-      @committed = true
-    ensure
-      undo(before) unless @committed
-    end
-
-    def undo(before)
-      before.each { |target, text| text ? File.write(path(target), text) : FileUtils.rm_f(path(target)) }
-      system('git', '-C', @repo, 'reset', '--quiet', '--', *before.map(&:first))
-    end
-
-    def finish(results)
-      waiting = results.reject { |target, _| target.end_with?('config.yml') }
-      limit = Time.now + PLACE_WAIT
-      puts 'Pushed. Waiting for the sync to the agent.' unless waiting.empty?
-      loop do
-        waiting = waiting.reject { |target, text| as_agent('cat', "#{AGENT_HOME}/#{DreamApply.placed_path(target)}").first == text }
-        break if waiting.empty? || Time.now > limit
-
-        sleep 5
-      end
-      status = waiting.empty? && results.none? { |target, _| target.end_with?('config.yml') } ? 'applied' : 'accepted'
-      names = "proposals #{@numbers.join(', ')}"
-      puts status == 'applied' ? "Done: #{names} are in place for new sessions." : "Pushed, but the copy for the agent is not checked: #{names}."
-      _, marked = as_agent("#{__dir__}/agent-dream", 'status', @report, *@numbers.flat_map { |number| [number.to_s, status] })
-      stop("the changes are pushed, but the report could not mark #{names} as #{status}; tell the agent in the review session") unless marked.success?
-    end
+  def delivered?(target, text)
+    lost, added = lost_and_added(text['old'], text['new'])
+    now = lost_and_added('', placed(target).to_s)[1]
+    (added - now).empty? && (lost & now).empty?
   end
 
   def main(argv)
-    if argv.first == 'prepare'
-      puts prepare(*argv.drop(1))
-      return
-    end
-    report, *numbers = argv
-    unless report.to_s.match?(REPORT_RE) && !numbers.empty? && numbers.all? { |number| number.match?(/\A[1-9]\d*\z/) }
-      warn 'usage: dream-apply <report> <proposal number>...'
+    step = %w[decide done].include?(argv.first) ? argv.first : 'run'
+    report, *words = step == 'run' ? argv : argv.drop(1)
+    good = report.to_s.match?(REPORT_RE) &&
+           (step == 'decide' ? words.join(' ').match?(/\A(?:(?:accept|reject)(?: [1-9]\d*)+ ?)+\z/) : words.empty?)
+    unless good
+      warn 'usage: dream-apply decide <report> [accept <n>...] [reject <n>...] | dream-apply <report> | dream-apply done <report>'
       exit 64
     end
-    Command.new(report, numbers).call
+    step == 'decide' ? decide(report, words) : send(step, report)
   rescue Failure => e
     warn "dream-apply: stopped: #{e.message}"
     exit 1

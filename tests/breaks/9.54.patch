@@ -1,11 +1,11 @@
 --- a/host/agent/dream-apply
 +++ b/host/agent/dream-apply
-@@ -289,7 +289,7 @@
+@@ -219,7 +219,7 @@
+     raise Failure, "decide each open proposal once; open: #{open.join(', ')}" unless named.sort == open.sort && !open.empty?
  
-     def result(target, base, items)
-       stop("#{target} is not in the agent-config repo any more") if !base.empty? && !File.file?(path(target))
--      DreamApply.merge(base, [[0, current(target)]] + items.map { |number, item| [number, item['text']] })
-+      DreamApply.merge(base, items.map { |number, item| [number, item['text']] })
-     rescue Conflict => e
-       mine = e.ids - [0]
-       stop("proposals #{mine.join(' and ')} change the same sentence of #{target}; run the command with only one of them") if mine.length > 1
+     if choice['accept'].empty?
+-      mark(report, choice['reject'].map { |number| [number, 'rejected'] })
++      
+       puts 'All proposals are rejected and marked. There is no command to run.'
+       return
+     end

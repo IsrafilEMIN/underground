@@ -1,6 +1,6 @@
 --- a/host/agent/dream-apply
 +++ b/host/agent/dream-apply
-@@ -128,7 +128,7 @@
+@@ -127,7 +127,7 @@
      to = head.map { |line| line[/\A\+\+\+ (\S+)/, 1] }.compact
      one_file = from.length == 1 && to.length == 1 && body.none? { |line| line.start_with?('diff --git ') } &&
                 body.each_cons(2).none? { |a, b| a.start_with?('--- ') && b.start_with?('+++ ') }
