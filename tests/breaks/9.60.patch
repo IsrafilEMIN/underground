@@ -1,0 +1,11 @@
+--- a/host/agent/dream-apply
++++ b/host/agent/dream-apply
+@@ -249,7 +249,7 @@
+       end.to_h
+       changed = results.reject { |target, text| current(target) == text }
+       commit(changed, @numbers - done) unless changed.empty?
+-      system('git', '-C', @repo, 'push', '--quiet') || stop("the commit is in #{@repo}, but git push failed; run this command again")
++      system('git', '-C', @repo, 'push', '--quiet')
+       finish(results)
+     end
+ 

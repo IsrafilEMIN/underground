@@ -121,7 +121,7 @@ cmd_up() {
     source "$base/src/host/lib/ug.bash"
     # shellcheck source=/dev/null
     source "$base/src/host/lib/services.bash"
-    for f in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc; do
+    for f in agent-start agent-env agent-dream dream-apply agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load zsh/zshenv zsh/zshenv-home zsh/zprofile zsh/zshrc; do
       out=$(ug_render "$base/meta/rendered/${f##*/}" "$base/src/host/agent/$f" "host/agent/$f") || { printf '%s\n' "$out" >&2; exit 1; }
     done
     # agent-herdr is rendered to prove the template, never run: herdr-core is a stub.
@@ -152,7 +152,7 @@ cmd_up() {
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 444 "$base/meta/rendered/agent-pf.conf" "$code/pf.conf"
   install -m 555 "$base/meta/rendered/agent-pf-load" "$code/pf-load"
-  install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/agent-herdr" "$code/"
+  install -m 555 "$base/meta/rendered/agent-start" "$base/meta/rendered/agent-dream" "$base/meta/rendered/dream-apply" "$base/meta/rendered/agent-herdr" "$code/"
   install -m 444 "$base/meta/rendered/zshenv" "$code/zsh/.zshenv"
   install -m 444 "$base/meta/rendered/zprofile" "$code/zsh/.zprofile"
   install -m 444 "$base/meta/rendered/zshrc" "$code/zsh/.zshrc"

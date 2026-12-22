@@ -114,7 +114,7 @@ if [[ ${1:-} == status ]]; then
   exit 0
 fi
 
-session_cap=20000
+session_cap=40000
 item_cap=4000
 total_cap=3200000
 memory_cap=100000
@@ -348,21 +348,29 @@ digest=$run/agent/digest.md
 session_jq='
 def text: if (.content | type) == "string" then .content else ([.content[]? | select(.type == "text") | .text] | join("\n")) end;
 def cut($n): if length > $n then .[0:$n] + " [cut at \($n) characters]" else . end;
+def ends($n): if length > $n then .[0:$n / 2 | floor] + " [cut \(length - $n) characters] " + .[length - ($n / 2 | floor):] else . end;
+def entry($head; $body): {owner: false, head: $head, body: $body};
+def shown: .head + "\n" + .body;
 def item:
   if .type == "message" and (.timestamp // "") > $start then
     .timestamp as $at | .message
-    | if .role == "user" then "### user \($at)\n" + (text | cut($item_cap))
-      elif .role == "assistant" and .stopReason == "stop" then "### assistant final answer \($at)\n" + (text | cut($item_cap))
-      elif .role == "assistant" and (.errorMessage // "") != "" then "### assistant error \($at)\n" + (.errorMessage | cut($item_cap))
-      elif .role == "toolResult" and .isError == true then "### tool error \(.toolName // "unknown") \($at)\n" + (text | cut($item_cap))
+    | if .role == "user" then entry("### user \($at)"; text | ends($item_cap)) + {owner: (.attribution != "agent")}
+      elif .role == "assistant" and .stopReason == "stop" then entry("### assistant final answer \($at)"; text | cut($item_cap))
+      elif .role == "assistant" and (.errorMessage // "") != "" then entry("### assistant error \($at)"; .errorMessage | cut($item_cap))
+      elif .role == "toolResult" and .isError == true then entry("### tool error \(.toolName // "unknown") \($at)"; text | cut($item_cap))
       else empty end
   else empty end;
 reduce (inputs | fromjson? | objects) as $e ({id: null, cwd: null, items: []};
   if $e.type == "session" then .id = $e.id | .cwd = $e.cwd else .items += [$e | item] end)
 | select(.items | length > 0)
-| (.items | join("\n\n")) as $body
+| ([.items[] | shown | length] | add) as $size
+| ([.items[] | select(.owner) | shown | length] | add // 0) as $own
+| ([.items[] | select(.owner | not)] | length) as $others
+| (if $size > $cap and $others > 0 then [300, (($cap - $own) / $others | floor)] | max else null end) as $share
+| ([.items[] | if $share and (.owner | not) then .body |= cut($share) else . end | shown] | join("\n\n")) as $body
 | "## Session \(.id // $fallback_id)\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
-  + (if ($body | length) > $cap then $body[0:$cap] + "\n\n[truncated: this session kept \($cap) of \($body | length) characters]" else $body end)
+  + $body
+  + (if $share then "\n\n[shortened: this session has \($size) characters; every owner message is here, and each other item is cut at \($share) characters]" else "" end)
   + "\n\n"'
 
 dream_files() {
@@ -631,147 +639,6 @@ dream_draft_edit() {
   mv "$out" "$draft"
 }
 
-dream_diff_ok() {
-  local target=$1 diff=$2 line a b minus=0 plus=0 dg=0
-  while IFS= read -r line; do
-    case $line in
-      'diff --git '*)
-        ((dg++)) || true
-        ((dg <= 1)) || return 1
-        read -r _ _ a b <<<"$line"
-        [[ ${a#a/} == "$target" && ${b#b/} == "$target" ]] || return 1
-        ;;
-      'rename '*|'similarity '*|'old mode '*|'new mode '*|'deleted file mode '*|'GIT binary patch'*|'Binary files '*)
-        return 1
-        ;;
-      'new file mode 120000'*|'old mode 120000'*|'new mode 120000'*)
-        return 1
-        ;;
-      '--- '*)
-        ((minus++)) || true
-        ((minus == 1)) || return 1
-        a=${line#--- }
-        [[ $a == "$target" || $a == a/"$target" || $a == /dev/null ]] || return 1
-        ;;
-      '+++ '*)
-        ((plus++)) || true
-        ((plus == 1)) || return 1
-        b=${line#+++ }
-        [[ $b == b/"$target" ]] || return 1
-        ;;
-    esac
-  done <<<"$diff"
-  ((minus == 1 && plus == 1)) || return 1
-  dream_hunks_ok "$diff" || return 1
-  return 0
-}
-
-dream_target_path() {
-  local target=$1
-  case $target in
-    AGENTS.md | RULES.md | WATCHDOG.md) printf '.agents/%s\n' "$target" ;;
-    harnesses/omp/config.yml) printf '.omp/agent/config.yml\n' ;;
-    skills/*) printf '.omp/agent/%s\n' "$target" ;;
-    *) return 1 ;;
-  esac
-}
-
-dream_hunks_ok() {
-  local diff=$1
-  while [[ $diff == *$'\n' ]]; do diff=${diff%$'\n'}; done
-  awk '
-    function num(value, parts, count) {
-      split(value, parts, ",")
-      count = (parts[2] == "" ? 1 : parts[2]) + 0
-      return count
-    }
-    /^@@ / {
-      if (inhunk && (old != oc || new != nc)) bad = 1
-      oc = num(substr($2, 2)); nc = num(substr($3, 2))
-      inhunk = 1; old = 0; new = 0; next
-    }
-    !inhunk { next }
-    /^ / { old++; new++; next }
-    /^-/ { old++; next }
-    /^\+/ { new++; next }
-    /^\\/ { next }
-    /^$/ { old++; new++; next }
-  END {
-    if (inhunk && (old != oc || new != nc)) bad = 1
-    exit bad
-  }
-' <<<"$diff"
-}
-
-dream_apply_blocks() {
-  local title target diff num valid patch_dir patch_file rel check_dir check_patch mode=${2:-final} apply_path
-  awk '
-    /^## Proposals$/ { inprop = 1; next }
-    inprop && /^## / { inprop = 0 }
-    inprop && /^### [0-9]+\. / {
-      if (title != "") printf "%s\037%s\037%s\n", title, target, diff
-      title = $0; target = ""; diff = ""; indiff = 0; next
-    }
-    inprop && /^Target: / { target = substr($0, 9); next }
-    inprop && /^(```|~~~)diff/ { indiff = 1; next }
-    indiff && /^(```|~~~)$/ { indiff = 0; next }
-    indiff { diff = diff $0 "\036" }
-    END { if (title != "") printf "%s\037%s\037%s\n", title, target, diff }
-  ' "$1" | while IFS=$'\x1f' read -r title target diff; do
-    num=${title#'### '}
-    num=${num%%.*}
-    target=$(printf '%s' "$target" | sed 's/[[:space:]]*$//')
-    diff=${diff//$'\x1e'/$'\n'}
-    valid=1
-    [[ $target =~ ^[A-Za-z0-9._/-]+$ ]] || valid=
-    [[ $target != /* && $target != *..* ]] || valid=
-    [[ $target != .git/* && $target != */.git/* ]] || valid=
-    case $target in
-      AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/omp/config.yml) ;;
-      *) valid= ;;
-    esac
-    dream_diff_ok "$target" "$diff" || valid=
-    [[ -n $diff ]] || valid=
-    if [[ -n $valid ]]; then
-      patch_dir=$dreams/$report_name
-      patch_file=$patch_dir/proposal-$num.patch
-      check_patch=$run/proposal-check.patch
-      check_dir=$run/proposal-check
-      printf '%s' "$diff" >"$check_patch"
-      rel=$(dream_target_path "$target") || valid=
-      rm -rf "$check_dir"
-      mkdir -p "$check_dir/$(dirname "$target")" || valid=
-      if [[ -n $valid && -n $rel && -f $run/agent/inputs/config/$rel ]]; then
-        cp "$run/agent/inputs/config/$rel" "$check_dir/$target" || valid=
-      fi
-      if [[ -n $valid ]] && ! (cd "$check_dir" && git apply --check "$check_patch" 2>/dev/null); then
-        valid=
-      fi
-      rm -rf "$check_dir" "$check_patch"
-    fi
-    printf '\n### Proposal %s\n\n' "$num"
-    if [[ -z $valid ]]; then
-      printf 'The proposal for `%s` is malformed or does not apply; apply it by hand:\n\n```diff\n%s```\n' "$target" "$diff"
-      continue
-    fi
-    apply_path=$patch_dir/proposal-$num.patch
-    if [[ $mode == preview ]]; then
-      patch_file=$run/proposal-$num.patch
-    else
-      patch_file=$apply_path
-      mkdir -p "$patch_dir"
-    fi
-    printf '%s' "$diff" >"$patch_file"
-    chmod 644 "$patch_file"
-    printf '```sh\ncd '"'"'%s'"'"' &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
-      "$agent_config" "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
-  done
-}
-
-
-
-
-
 dream_memory_extract_block() {
   local answer=$1 out=$2
   [[ $(grep -c '^```json$' "$answer") == 1 ]] || return 1
@@ -1029,7 +896,12 @@ dream_memory_report() {
   fi
 }
 dream_session_body() {
-  local out=$1 mode=$2
+  local out=$1 mode=$2 apply
+  if ! apply=$("$code/dream-apply" prepare "$draft" "$run/agent/inputs/config" "$run/proposals.json" "$code/dream-apply $report_name" 2>"$run/apply.err"); then
+    apply='The apply command could not be prepared; ask in the review session.'
+    printf '{"base":{},"proposals":{}}\n' >"$run/proposals.json"
+    [[ $mode == preview ]] || say "warning: the apply command could not be prepared; read $run/apply.err"
+  fi
   {
     cat "$draft"
     printf '\n## Memory\n\n'
@@ -1040,13 +912,8 @@ dream_session_body() {
     else
       dream_memory_report
     fi
-    printf '\n## Proposal replies\n\n'
-    printf 'Run these in your ugagent@ shell (the prompt shows ugagent@):\n'
-    printf '`%s/code/agent-dream status %s <n> <pending|accepted|rejected|applied> ...`\n' "$root" "$report_name"
-    printf 'For example: `%s/code/agent-dream status %s 1 rejected 2 accepted`.\n' "$root" "$report_name"
-    printf 'For an accepted proposal, run its block in "## Apply proposals" to apply it. After the block succeeds, set that proposal to applied with the same status command.\n'
-    printf '\n## Apply proposals\n\nRun these in the owner'"'"'s kutluk@ shell. Each block applies one proposal to the agent-config repo, commits it and pushes.\n'
-    dream_apply_blocks "$draft" "$mode"
+    printf '\n## Apply proposals\n\n%s\n' "$apply"
+    [[ $apply != *'```sh'* ]] || printf '\nThe command marks these proposals as applied. To reject one, run this in your ugagent@ shell: `%s/code/agent-dream status %s <n> rejected`.\n' "$root" "$report_name"
     printf '\n## Host health\n\n'
     dream_host_health
   } >"$out"
@@ -1208,12 +1075,7 @@ dream_memory_secret_hit "$run/report.body" || scan_rc=$?
 ((scan_rc == 1)) ||
   die "the report holds what looks like a secret; the memory commit is ${memory_commit:-none}; the window stays at $start"
 
-patch_dir=$dreams/$report_name
-for f in "$run"/proposal-*.patch; do
-  [[ -e $f ]] || continue
-  mkdir -p "$patch_dir" || die "cannot write the proposal patches; the window stays at $start"
-  mv "$f" "$patch_dir/" || die "cannot write the proposal patches; the window stays at $start"
-done
+mkdir -p "$dreams/$report_name" && cp "$run/proposals.json" "$dreams/$report_name/" || die "cannot save the proposals; the window stays at $start"
 cp "$run/report.body" "$report" || die "cannot write $report; the window stays at $start"
 printf '%s\n' "$review_sid" >"$review_sidecar" || die "cannot write the omp session sidecar; the window stays at $start"
 

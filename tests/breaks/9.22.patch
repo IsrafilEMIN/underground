@@ -1,12 +1,11 @@
-diff --git a/host/agent/agent-dream b/host/agent/agent-dream
---- a/host/agent/agent-dream
-+++ b/host/agent/agent-dream
-@@ -704,7 +704,7 @@
-       AGENTS.md | RULES.md | WATCHDOG.md | skills/* | harnesses/omp/config.yml) ;;
-       *) valid= ;;
-     esac
--    dream_diff_ok "$target" "$diff" || valid=
-+    true || valid=
-     [[ -n $diff ]] || valid=
-     if [[ -n $valid ]]; then
-       patch_dir=$dreams/$report_name
+--- a/host/agent/dream-apply
++++ b/host/agent/dream-apply
+@@ -128,7 +128,7 @@
+     to = head.map { |line| line[/\A\+\+\+ (\S+)/, 1] }.compact
+     one_file = from.length == 1 && to.length == 1 && body.none? { |line| line.start_with?('diff --git ') } &&
+                body.each_cons(2).none? { |a, b| a.start_with?('--- ') && b.start_with?('+++ ') }
+-    raise Failure, 'the diff must change exactly one file' unless one_file
++    one_file
+     raise Failure, "the diff does not change #{target}" unless ["b/#{target}", target].include?(to[0]) && ["a/#{target}", target, '/dev/null'].include?(from[0])
+     raise Failure, 'the diff changes a file type or name' if head.any? { |line| line.match?(/\A(?:rename|similarity|old mode|new mode|deleted file|GIT binary|Binary files|new file mode 120000)/) }
+     raise Failure, "#{target} already exists" if from[0] == '/dev/null' && base

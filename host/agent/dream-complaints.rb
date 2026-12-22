@@ -4,11 +4,13 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'securerandom'
+load File.join(__dir__, 'dream-apply')
 
 Encoding.default_external = Encoding::UTF_8
 
 module DreamComplaints
-  MAX_COMPLAINTS = 5
+  MAX_COMPLAINTS = 15
+  BATCH = 5
   MAX_ATTEMPTS = 3
   MAX_OUTPUTS = 30
   MAX_CONTROLS = 6
@@ -114,17 +116,19 @@ module DreamComplaints
     end
 
     def call(research)
-      complaints = collect(research)
-      session = SecureRandom.uuid
-      open = complaints
-      (1..MAX_ATTEMPTS).each do |attempt|
-        break if open.empty?
+      @complaints = collect(research)
+      @complaints.each_slice(BATCH).with_index(1) do |open, batch|
+        @batch = batch
+        session = SecureRandom.uuid
+        (1..MAX_ATTEMPTS).each do |attempt|
+          break if open.empty?
 
-        candidates = keep_instructions(write_rules(open, attempt, session), attempt)
-        judge(candidates, attempt) unless candidates.empty?
-        open = open.reject { |item| item[:passed] || item[:skip] }
+          candidates = keep_instructions(write_rules(open, attempt, session), attempt)
+          judge(candidates, attempt) unless candidates.empty?
+          open = open.reject { |item| item[:passed] || item[:skip] }
+        end
       end
-      complaints
+      @complaints
     end
 
     private
@@ -133,8 +137,9 @@ module DreamComplaints
       list = json_block(research)['complaints']
       raise Failure, 'the research answer has no complaints list' unless list.is_a?(Array)
 
-      extra = list.length - MAX_COMPLAINTS
-      @notes << "#{extra} more complaints were not handled; the limit is #{MAX_COMPLAINTS} each night" if extra.positive?
+      list.drop(MAX_COMPLAINTS).each do |entry|
+        @notes << "#{one_line(entry.is_a?(Hash) ? entry['complaint'] : entry)} Reason: the limit is #{MAX_COMPLAINTS} complaints each night"
+      end
       list.first(MAX_COMPLAINTS).map.with_index(1) { |entry, id| evidence(entry, id) }.compact
     end
 
@@ -166,15 +171,28 @@ module DreamComplaints
       rules = json_block(ask("rule-#{attempt}", rule_message(open, attempt), session, '--tools', 'read,grep,glob'))['rules']
       raise Failure, 'the answer has no rules list' unless rules.is_a?(Array)
 
+      ready = @complaints.select { |item| item[:passed] }
       open.each do |item|
         item[:attempt] = attempt
         item[:candidate] = rules.find { |rule| rule.is_a?(Hash) && rule['id'] == item[:id] }
         item[:problem] = check(item, item[:candidate])
+        next if item[:problem] || item[:skip]
+
+        item[:problem] = overlap(item, ready)
+        ready << item unless item[:problem]
       end
       open.reject { |item| item[:problem] || item[:skip] }
     rescue Failure => e
       open.each { |item| item[:problem] = e.message }
       []
+    end
+
+    def overlap(item, ready)
+      versions = [*ready, item].select { |other| other[:target] == item[:target] }.map { |other| [other[:id], other[:after]] }
+      DreamApply.merge(item[:before], versions)
+      nil
+    rescue DreamApply::Conflict
+      "another rule of this night changes the same sentence of #{item[:target]}; put this rule on a new line and leave that sentence as it is"
     end
 
     def rule_message(open, attempt)
@@ -290,7 +308,8 @@ module DreamComplaints
       evenly(others.select { |output| output['kind'] == item[:bad]['kind'] }, MAX_CONTROLS)
     end
 
-    def ask(name, message, session, *flags)
+    def ask(step, message, session, *flags)
+      name = "#{@batch}-#{step}"
       File.write(File.join(@work, "#{name}.prompt.md"), message)
       out, err, status = Open3.capture3(
         @omp, '-p', '--no-tools', '--no-title', '--agent-name', 'dream', '--session-dir', @work, '--session-id', session,
