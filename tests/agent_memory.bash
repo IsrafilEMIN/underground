@@ -117,7 +117,7 @@ t_18_2() {
     [[ -e $AM_MEM/$f ]] || fail "the setup made $f"
   done
   assert_contains '# Agent memory' "$(cat "$AM_MEM/README.md")" 'the README describes the memory'
-  assert_contains 'No secrets' "$(cat "$AM_MEM/README.md")" 'the README carries the rules'
+  [[ $(cat "$AM_MEM/README.md") != *'## Rules'* ]] || fail 'the README holds agent rules; they belong in agent-config'
   assert_contains '.inbox.lock' "$(cat "$AM_MEM/README.md")" 'the README names the shared lock'
   assert_contains '.DS_Store' "$(cat "$AM_MEM/.gitignore")" 'the .gitignore keeps macOS files out'
   assert_contains '.inbox.lock' "$(cat "$AM_MEM/.gitignore")" 'the .gitignore keeps the lock out'
