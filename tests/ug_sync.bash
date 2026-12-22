@@ -984,3 +984,79 @@ YAML
   assert_eq "$(us_git -C "$cfg" rev-parse HEAD)" "$(jq -r '.commit' "$US_AGENT/.ug-config-state.json")" \
     'the accepted native migration records the native commit'
 }
+
+us_dream_config() {
+  local dir=$US_HOME/repos/agent-config/dream
+  mkdir -p "$dir" || fail 'cannot make the dream folder'
+  printf 'Summary:\nWindow:\n## Proposals\n~~~diff\nStatus: pending\n## Memory files\n{"complaints": []}\n' >"$dir/instructions.md"
+  printf '{"complaints": []}\n' >"$dir/research.md"
+  printf 'Summary:\n## Memory files\n' >"$dir/report.md"
+  printf '{"rules": []}\n' >"$dir/complaint-rule.md"
+  printf '{"lost": {}}\n' >"$dir/complaint-keep.md"
+  printf '{"broken": {}}\n' >"$dir/complaint-check.md"
+}
+
+us_commit() {
+  us_git -C "$US_HOME/repos/agent-config" add -A && us_git -C "$US_HOME/repos/agent-config" commit -q -m "$1" || fail "cannot commit: $1"
+}
+
+t_6_29() {
+  local cfg dream
+  us_fixture
+  us_config_with_home
+  cfg=$US_HOME/repos/agent-config
+  dream=$US_ROOT/dream
+  us_dream_config
+  us_commit 'add dream'
+  us_run
+  assert_eq 0 "$us_rc" "a sync before the dream folder exists exits 0 ($us_err)"
+  [[ ! -e $dream ]] || fail 'ug-sync made the dream folder itself'
+
+  mkdir "$dream"
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync places the dream instructions ($us_err)"
+  assert_eq 'complaint-check.md complaint-keep.md complaint-rule.md instructions.md report.md research.md' \
+    "$(ls -A "$dream" | tr '\n' ' ' | sed 's/ $//')" 'the dream folder holds only the six files'
+  assert_eq 444 "$(stat -f '%Lp' "$dream/instructions.md")" 'the placed instructions are read-only'
+  [[ ! -e $US_AGENT/.omp/agent/dream ]] || fail 'the agent home got an editable copy of the dream instructions'
+
+  printf 'new text\n' >>"$cfg/dream/report.md"
+  printf 'no key here\n' >"$cfg/dream/complaint-keep.md"
+  us_commit 'break a dream file'
+  us_run
+  assert_eq 1 "$us_rc" 'ug-sync refuses dream instructions without an answer key'
+  assert_contains 'dream/complaint-keep.md does not ask for {"lost":' "$us_err" 'the log names the file and the key'
+  assert_eq '{"lost": {}}' "$(cat "$dream/complaint-keep.md")" 'the last good instructions stay'
+  [[ $(cat "$dream/report.md") != *'new text'* ]] || fail 'ug-sync mixed files from two versions'
+
+  printf '{"lost": {}}\n' >"$cfg/dream/complaint-keep.md"
+  us_commit 'repair the dream file'
+  us_run
+  assert_eq 0 "$us_rc" "ug-sync places the repaired instructions ($us_err)"
+  assert_contains 'new text' "$(cat "$dream/report.md")" 'a good commit replaces the changed file'
+}
+
+t_6_30() {
+  local out rc=0
+  us_fixture
+  us_config_with_home
+  sed -n '/^check_dream_instructions() {$/,/^}$/p' "$UG_REPO_ROOT/host/bin/ug-setup" >"$UG_TMPDIR/check.bash"
+  cat >"$UG_TMPDIR/run.bash" <<EOF
+set -Eeuo pipefail
+source "$UG_REPO_ROOT/host/lib/ug.bash"
+source "$UG_REPO_ROOT/host/lib/sources.bash"
+source "$UG_TMPDIR/check.bash"
+data=$US_HOME/.local/share/underground cleanup=()
+check_dream_instructions
+echo passed
+EOF
+  out=$(HOME=$US_HOME /bin/bash "$UG_TMPDIR/run.bash" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'ug-setup stops when agent-config has no dream instructions'
+  assert_contains 'dream/instructions.md is missing; commit the dream instructions there' "$out" 'ug-setup says what to add'
+  us_dream_config
+  us_commit 'add dream'
+  out=$(HOME=$US_HOME /bin/bash "$UG_TMPDIR/run.bash" 2>&1) || fail "ug-setup refuses good dream instructions: $out"
+  assert_eq passed "$out" 'ug-setup continues with good dream instructions'
+  sed -n '/^ug_step sources$/,/^ug_step "service code"$/p' "$UG_REPO_ROOT/host/bin/ug-setup" | grep -qx check_dream_instructions ||
+    fail 'ug-setup installs code before it checks the dream instructions'
+}

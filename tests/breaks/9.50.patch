@@ -1,7 +1,7 @@
 --- a/host/agent/agent-dream
 +++ b/host/agent/agent-dream
 @@ -1086,7 +1086,7 @@
- The script adds these tested complaint proposals to the report itself. Count them as pending in the Summary line, and do not write proposals for them:
+ Tested complaint proposals:
  $complaint_list"
  else
 -  complaint_warning="the complaint check failed: $(tail -n 1 "$run/complaints.err")"

@@ -10,4 +10,4 @@ index 8856406..520a8fe 100755
 +install -m 664 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
  install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"
  install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
- install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$src/host/agent/secret-pattern" "$rendered_dir/agent-env" "$code.new/"
+ install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/secret-pattern" "$rendered_dir/agent-env" "$code.new/"
