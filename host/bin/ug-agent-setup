@@ -585,7 +585,7 @@ fi
 
 sudoers_tmp=$(mktemp) || ug_die ug-agent-setup "cannot make a temp file for the sudoers rules"
 cleanup+=("$sudoers_tmp")
-printf '%s ALL=(%s) NOPASSWD: %s, %s, %s, %s\n' "$owner" "$agent_user" "$code/bin/agent-home-tar" "$code/bin/agent-unpack" "$code/bin/agent-check" "$code/bin/carly-omp" >"$sudoers_tmp"
+printf '%s ALL=(%s) NOPASSWD: %s, %s, %s, %s, %s, %s\n' "$owner" "$agent_user" "$code/bin/agent-home-tar" "$code/bin/agent-unpack" "$code/bin/agent-check" "$code/bin/carly-omp" "$code/bin/omp usage --json" "$code/bin/omp usage invalidate" >"$sudoers_tmp"
 visudo -cf "$sudoers_tmp" >/dev/null || ug_die ug-agent-setup "visudo rejects the sudoers rules for the agent helpers; nothing installed"
 install -m 440 -o root -g wheel "$sudoers_tmp" /etc/sudoers.d/underground
 ug_say ok "sudoers" "$owner may run the agent helpers as $agent_user"
