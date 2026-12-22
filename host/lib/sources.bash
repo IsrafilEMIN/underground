@@ -377,7 +377,7 @@ ug_sync_one() {
       /usr/bin/tar -xf "$tar" -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
-      rm -rf "$tmp/harnesses" "$tmp/home" &&
+      rm -rf "$tmp/harnesses" "$tmp/home" "$tmp/dream" &&
       ug_sync_pack "$tmp" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   else
@@ -465,6 +465,49 @@ ug_target_add() {
   done
   paths+=("$path")
   targets+=("$want")
+}
+
+ug_dream_export() {
+  local repo=$1 rev=$2 out=$3 name marker
+  while IFS='|' read -r name marker; do
+    git -C "$repo" cat-file blob "$rev:dream/$name.md" >"$out/$name.md" 2>/dev/null ||
+      { printf 'dream/%s.md is missing' "$name"; return 1; }
+    grep -Fq -- "$marker" "$out/$name.md" ||
+      { printf 'dream/%s.md does not ask for %s, which the dream program reads' "$name" "$marker"; return 1; }
+  done <<'EOF'
+instructions|Summary:
+instructions|Window:
+instructions|## Proposals
+instructions|~~~diff
+instructions|Status: pending
+instructions|## Memory files
+instructions|{"complaints":
+research|{"complaints":
+report|Summary:
+report|## Memory files
+complaint-rule|{"rules":
+complaint-keep|{"lost":
+complaint-check|{"broken":
+EOF
+}
+
+ug_sync_dream() {
+  local repo=$1 rev=$2 tool=$3 dest tmp problem file rc=0
+  dest=$(ug_fact root)/dream
+  [[ -d $dest && -O $dest ]] || return 0
+  git -C "$repo" cat-file -e "$rev:dream" 2>/dev/null || return 0
+  tmp=$(mktemp -d "$dest/.new.XXXXXX") || return 1
+  if problem=$(ug_dream_export "$repo" "$rev" "$tmp"); then
+    for file in "$tmp"/*.md; do
+      cmp -s "$file" "$dest/${file##*/}" && continue
+      chmod 444 "$file" && mv -f "$file" "$dest/" || rc=1
+    done
+  else
+    ug_err "$tool" "$repo: $problem; the installed dream instructions stay"
+    rc=1
+  fi
+  rm -rf -- "$tmp"
+  return "$rc"
 }
 
 ug_sync_tern() {
@@ -625,6 +668,7 @@ ug_sync_sources() {
   rm -f "$snapshot"
   [[ -z $package ]] || rm -f "$package"
   if (( ! failed )) && [[ -n $primary_rev ]]; then
+    ug_sync_dream "$omp_cfg_path" "$primary_rev" "$tool" || failed=1
     ug_sync_tern "$omp_cfg_path" "$primary_rev" "$owner_home" "$agent" "$unpack" || return 1
   fi
   return $failed

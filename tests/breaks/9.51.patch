@@ -1,0 +1,11 @@
+--- a/host/agent/dream-complaints.rb
++++ b/host/agent/dream-complaints.rb
+@@ -227,7 +227,7 @@
+ 
+     def keep_instructions(candidates, attempt)
+       risky = candidates.reject { |item| item[:removed].empty? }
+-      return candidates if risky.empty?
++      return candidates
+ 
+       message = instruction('complaint-keep')
+       risky.each do |item|

@@ -157,6 +157,11 @@ fact() {
 }
 agent_config=$(fact agent_config)
 [[ -n $agent_config ]] || die "host/facts has no agent_config; the owner runs host/bin/ug-setup"
+instructions=$root/dream
+for name in instructions research report complaint-rule complaint-keep complaint-check; do
+  [[ -s $instructions/$name.md ]] ||
+    die "no $instructions/$name.md; the owner adds dream/$name.md to the agent-config repo and runs host/bin/ug-setup"
+done
 
 dream_config_model() {
   local file=$HOME/.omp/agent/config.yml
@@ -528,7 +533,7 @@ fi
     | if ($all | length) == 0 then "None.\n"
       elif ($all | length) > $cap then $all[0:$cap] + "\n[truncated: the memory rows kept \($cap) of \($all | length) characters]\n"
       else $all end' "$rows"
-  printf '\n# Earlier dream reports\n\nDo not repeat a proposal marked rejected or still pending unless there is new evidence.\n\n'
+  printf '\n# Earlier dream reports\n\n'
   reports=$(for f in "$dreams"/*.md; do if [[ -f $f ]]; then printf '%s\t%s\n' "$(stat -f %m "$f")" "$f"; fi; done | sort -rn | sed -n 1,3p | cut -f 2)
   if [[ -z $reports ]]; then printf 'None.\n'; fi
   while IFS= read -r f; do
@@ -618,9 +623,9 @@ dream_report_ok() {
   report_problem=
 }
 
-dream_complaints_insert() {
-  local out=$run/report.complaints rc=0
-  /usr/bin/ruby "$code/dream-complaints.rb" insert "$run" "$draft" >"$out" 2>"$run/complaints.err" || return 1
+dream_draft_edit() {
+  local out=$run/report.edited rc=0
+  /usr/bin/ruby "$code/dream-complaints.rb" "$@" "$draft" >"$out" 2>"$run/complaints.err" || return 1
   dream_memory_secret_hit "$out" || rc=$?
   ((rc == 1)) || return 1
   mv "$out" "$draft"
@@ -1048,31 +1053,26 @@ dream_session_body() {
 }
 
 if [[ -n $inbox_snapshot ]]; then
-  memory_note="on. Read the staged copy at inputs/memory/ (README.md and topics/*.md), and return every changed topic file in full plus the inbox outcomes in the ## Memory files block."
+  memory_note=on
 else
-  memory_note="off (no $memory_dir). Omit the ## Memory files block."
+  memory_note="off (no $memory_dir)"
 fi
-message="$(<"$code/dream-prompt.md")
+message="$(<"$instructions/instructions.md")
 
 ## This run
 
 - Date: $report_date
 - Window: $start to $end
-- Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines). Read all of it with the read tool, in ranges when it is long.
+- Digest: $digest ($found sessions, $all_rows memory rows of which $new_rows are new; $inbox_lines inbox lines)
 - Memory: $memory_note
-- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, .omp/agent/config.yml, skills/*/SKILL.md) and $run/agent/inputs/memory holds the memory copy. Read the staged copies under the run dir; the owner's global AGENTS.md and WATCHDOG.md also load as background.
-- Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)."
+- Staged inputs: $run/agent/inputs/config holds the placed agent config files (AGENTS.md, RULES.md, WATCHDOG.md, .omp/agent/config.yml, skills/*/SKILL.md) and $run/agent/inputs/memory holds the memory copy (README.md and topics/*.md)
+- Agent-config repo for proposals: $agent_config (the owner's kutluk@ shell)"
 research_message="$message
 
-## Research only
+$(<"$instructions/research.md")"
+report_message="$(<"$instructions/report.md")
 
-This turn is research only. Read the digest and the staged inputs, work out the memory changes, the inbox outcomes, the complaints and the proposals, and stop. Do not write the report in this turn: no Summary: line, no report sections, no ## Memory files block. End with the complaints json block from section 3 of the instructions. The next turn writes the report from this session."
-if [[ -n $inbox_snapshot ]]; then
-  report_memory='on. Include exactly one fenced json block under ## Memory files, with an outcome for every inbox line.'
-else
-  report_memory='off. Omit the ## Memory files block.'
-fi
-report_message="Write the final dream report now from the research in this session. Use no tools and no narration: your entire answer is the report, in exactly the format the dream instructions require, starting with Summary: on the first line and Window: on the next non-empty line. Memory is $report_memory"
+- Memory: $memory_note"
 
 dream_config_state >"$run/config-before"
 review_sid=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]') && mkdir -p "$review_sessions" ||
@@ -1080,10 +1080,10 @@ review_sid=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]') && mkdir -p "$review
 dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
   die "omp exited $? in the research turn; read $run/omp-research.err; the window stays at $start"
 complaint_warning=
-if complaint_list=$(/usr/bin/ruby "$code/dream-complaints.rb" loop "$run" "$code/bin/omp" "$dream_model" ${session_files[@]+"${session_files[@]}"} 2>"$run/complaints.err"); then
+if complaint_list=$(/usr/bin/ruby "$code/dream-complaints.rb" loop "$run" "$instructions" "$code/bin/omp" "$dream_model" ${session_files[@]+"${session_files[@]}"} 2>"$run/complaints.err"); then
   [[ -z $complaint_list ]] || report_message="$report_message
 
-The script adds these tested complaint proposals to the report itself. Count them as pending in the Summary line, and do not write proposals for them:
+Tested complaint proposals:
 $complaint_list"
 else
   complaint_warning="the complaint check failed: $(tail -n 1 "$run/complaints.err")"
@@ -1116,7 +1116,11 @@ else
   cp "$run/answer.md" "$draft"
 fi
 if [[ -z $complaint_warning ]]; then
-  dream_complaints_insert || complaint_warning='the complaint proposals could not be added to the report'
+  dream_draft_edit insert "$run" || complaint_warning='the complaint proposals could not be added to the report'
+fi
+if ! dream_draft_edit removed; then
+  printf '\nRemoved text: the check failed; read each diff for deleted lines before you accept it\n' >>"$draft"
+  say 'warning: the check for removed text in the proposals failed'
 fi
 if [[ -n $complaint_warning ]]; then
   printf '\nComplaints: %s\n' "$complaint_warning" >>"$draft"

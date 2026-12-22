@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -158,7 +158,7 @@
+ agent_config=$(fact agent_config)
+ [[ -n $agent_config ]] || die "host/facts has no agent_config; the owner runs host/bin/ug-setup"
+ instructions=$root/dream
+-for name in instructions research report complaint-rule complaint-keep complaint-check; do
++for name in instructions research report complaint-rule complaint-check; do
+   [[ -s $instructions/$name.md ]] ||
+     die "no $instructions/$name.md; the owner adds dream/$name.md to the agent-config repo and runs host/bin/ug-setup"
+ done

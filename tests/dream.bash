@@ -29,7 +29,11 @@ dream_fixture() {
   : >"$dr_root/code/automation-extension.ts"
   mkdir -p "$dr_root/code/guard" || fail 'cannot make the guard tree'
   : >"$dr_root/code/guard/omp-guard.mjs"
-  cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
+  mkdir -p "$dr_root/dream" || fail 'cannot make the dream instructions dir'
+  printf 'You are the dreaming pass for this agent.\n' >"$dr_root/dream/instructions.md"
+  printf 'Research only.\n' >"$dr_root/dream/research.md"
+  printf 'Write the final dream report now.\n' >"$dr_root/dream/report.md"
+  for name in rule keep check; do printf 'complaint %s instructions\n' "$name" >"$dr_root/dream/complaint-$name.md"; done
   cp "$UG_REPO_ROOT/host/agent/dream-complaints.rb" "$dr_root/code/dream-complaints.rb" || fail 'cannot copy the complaint loop'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
   cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'
@@ -333,7 +337,8 @@ t_9_5() {
   assert_eq 1 "$(dr_reports | wc -l | tr -d ' ')" 'only the successful run wrote a report'
   report=${dr_out##*ok: }
   report=${report%, omp session*}
-  assert_contains "$(cat "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report starts with the report turn answer'
+  assert_contains "$(sed 's/^Change:$/Removes or changes: "old line"\
+Change:/' "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report starts with the report turn answer and names the changed line'
   [[ $(cat "$report") != *'Silent turn reminder'* ]] || fail 'the research narration reached the report'
 
   research=$(sed -n 1p "$dr_calls/dream")
@@ -488,7 +493,7 @@ t_9_9() {
     assert_eq /Library/Underground/code/agent-dream "$(get ProgramArguments.1)" 'launchd runs the installed agent-dream'
     assert_eq "$(ug_service_expand "$log")" "$(get StandardOutPath)" 'the dream logs where the services row says'
     assert_eq "$(get StandardOutPath)" "$(get StandardErrorPath)" 'stdout and stderr share the dream log'
-    assert_eq '/Library/Underground/code/agent-dream /Library/Underground/code/agent-env /Library/Underground/code/dream-prompt.md' \
+    assert_eq '/Library/Underground/code/agent-dream /Library/Underground/code/agent-env' \
       "$(ug_service_expand "$watch")" 'a change to the dream code reloads the job'
     for name in agent-env agent-dream agent-start; do
       out=$(ug_render "$UG_TMPDIR/$name" "$UG_REPO_ROOT/host/agent/$name" "host/agent/$name") || fail "$out"
@@ -1575,6 +1580,8 @@ t_9_48() {
   assert_contains '+explain in two sentences' "$(cat "$patch")" 'the complaint proposal has a patch file'
   assert_contains 'Long explanations (AGENTS.md)' "$(sed -n 2p "$dr_calls/dream")" 'the report turn knows the tested proposals'
   assert_contains $'--tools\nread,grep,glob' "$(cat "$dr_calls/complaint-1.args")" 'the rule turn can only read'
+  assert_contains 'complaint rule instructions' "$(cat "$dr_calls/complaint-1.args")" 'the rule turn gets the placed instructions'
+  assert_contains 'complaint check instructions' "$(cat "$dr_calls/complaint-2.args")" 'the check turn gets the placed instructions'
   assert_contains 'the rule is too wide' "$(cat "$dr_calls/complaint-5.args")" 'the next try gets the reason of the failure'
   check=$(cat "$dr_calls/complaint-2.args")
   [[ $check != *'--tools'* ]] || fail 'the check turn has a tool'
@@ -1605,6 +1612,87 @@ t_9_49() {
   assert_eq 0 "$dr_rc" "a complaint that no session holds does not stop the dream ($dr_out)"
   [[ ! -e $dr_calls/complaint.count ]] || fail 'a complaint that no session holds starts a rule turn'
   assert_contains 'no owner message in the sessions matches this complaint' "$(cat "$(dr_reports | head -n 1)")" 'the report names the unmatched complaint'
+}
+
+t_9_51() {
+  local safeguard='confirm an unclear request before you act.' n body
+  dream_fixture
+  dr_complaint
+  printf 'first rule\nask before a delete. %s\n' "$safeguard" >"$dr_home/.agents/AGENTS.md"
+  dr_summary ok
+  for n in 1 3 5; do
+    dr_complaint_answer "$n" "{\"rules\": [{\"id\": 1, \"output\": 1, \"title\": \"Long explanations\", \"target\": \"AGENTS.md\", \"find\": \"ask before a delete. $safeguard\", \"replace\": \"ask before a delete.\\nexplain in two sentences\"}]}"
+    dr_complaint_answer "$((n + 1))" '{"lost": {"1": [1]}}'
+  done
+  run_dream
+  assert_eq 0 "$dr_rc" "a dream with a deleting rule exits 0 ($dr_out)"
+  assert_eq 6 "$(cat "$dr_calls/complaint.count")" 'a rule that loses an instruction gets no other check, and the loop tries three times'
+  body=$(cat "$(dr_reports | head -n 1)")
+  [[ $body != *'### 1. Stop:'* ]] || fail 'a rule that loses an instruction became a proposal'
+  assert_contains "the change loses an existing instruction; keep it: $safeguard" "$body" 'the report names the instruction that the rule would lose'
+  assert_contains "keep it: $safeguard" "$(cat "$dr_calls/complaint-3.args")" 'the next try gets the lost instruction'
+  [[ $(cat "$dr_calls/complaint-2.args") != *'--tools'* ]] || fail 'the check for lost instructions has a tool'
+  assert_contains 'complaint keep instructions' "$(cat "$dr_calls/complaint-2.args")" 'the check for lost instructions gets the placed instructions'
+}
+
+t_9_52() {
+  local body
+  dream_fixture
+  mkdir -p "$dr_home/.agents"
+  printf 'ask before a delete. confirm an unclear request.\n' >"$dr_home/.agents/AGENTS.md"
+  dr_session s1
+  dr_answer "$(cat <<'EOF'
+Summary: two proposals.
+
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Proposals
+### 1. Deletes a sentence
+Target: AGENTS.md
+Evidence: x
+Change:
+~~~diff
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1 +1,2 @@
+-ask before a delete. confirm an unclear request.
++ask before a delete.
++deliver the agreed item.
+~~~
+Status: pending
+
+### 2. Only adds text
+Target: AGENTS.md
+Evidence: x
+Change:
+~~~diff
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1 +1 @@
+-ask before a delete. confirm an unclear request.
++ask before a delete. confirm an unclear request. deliver the agreed item.
+~~~
+Status: pending
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "a dream with a deleting proposal exits 0 ($dr_out)"
+  body=$(cat "$(dr_reports | head -n 1)")
+  assert_contains $'Evidence: x\nRemoves or changes: "confirm an unclear request."\nChange:' "$body" 'the report shows the sentence that a proposal deletes'
+  assert_eq 1 "$(grep -c '^Removes or changes:' <<<"$body")" 'a proposal that only adds text shows no removal'
+  [[ -f $dr_dreams/$(date +%F)/proposal-1.patch && -f $dr_dreams/$(date +%F)/proposal-2.patch ]] || fail 'the removal line breaks the patch files'
+}
+
+t_9_53() {
+  dream_fixture
+  dr_session s1
+  dr_summary ok
+  rm "$dr_root/dream/complaint-keep.md"
+  run_dream
+  assert_eq 1 "$dr_rc" 'a dream without all its instructions stops'
+  assert_contains "failed: no $dr_root/dream/complaint-keep.md; the owner adds dream/complaint-keep.md to the agent-config repo" "$dr_out" 'the log names the missing instruction file'
+  assert_eq '<none>' "$(dr_state)" 'a dream without instructions keeps the window'
+  [[ ! -e $dr_calls/dream ]] || fail 'a dream without instructions starts a model turn'
 }
 
 t_9_50() {

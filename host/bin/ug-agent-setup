@@ -429,6 +429,9 @@ fi
 install -d -m 755 -o "$owner" -g staff "$root/status"
 ug_ensure_owner_mode "$root/status" "$owner:staff" 0755 ||
   ug_die ug-agent-setup "cannot make $root/status $owner mode 0755"
+install -d -m 755 -o "$owner" -g staff "$root/dream"
+ug_ensure_owner_mode "$root/dream" "$owner:staff" 0755 ||
+  ug_die ug-agent-setup "cannot make $root/dream $owner mode 0755"
 
 keys_conf=/etc/ssh/sshd_config.d/020-underground-agent-keys.conf
 host_key=$root/ssh/host_key_mldsa44_ed25519
@@ -522,7 +525,7 @@ install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin
 install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
 install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"
 install -m 444 -o root -g wheel "$src/host/facts" "$code.new/"
-install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/dream-prompt.md" "$src/host/agent/secret-pattern" "$rendered_dir/agent-env" "$code.new/"
+install -m 444 -o root -g wheel "$src/host/agent/ug-notices.ts" "$src/host/agent/secret-pattern" "$rendered_dir/agent-env" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/agent/automation-extension.ts" "$code.new/"
 install -m 444 -o root -g wheel "$src/host/requirements" "$code.new/requirements"
 install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths"

@@ -195,6 +195,18 @@ setup_sources() {
     later+=("add config repos to $data/sources, one per line: <repo path> <target in the agent home>, for example $(ug_fact agent_config) .omp/agent; .agents/<name> holds shared files; until then, nothing updates the agent's config")
 }
 
+check_dream_instructions() {
+  local pairs path target tmp problem
+  pairs=$(ug_read_sources "$data/sources" "$HOME" ug-setup) || return 0
+  while IFS=$'\t' read -r path target; do
+    [[ $target == .omp/agent ]] || continue
+    tmp=$(mktemp -d)
+    cleanup+=("$tmp")
+    problem=$(ug_dream_export "$path" HEAD "$tmp") ||
+      ug_die ug-setup "$path: $problem; commit the dream instructions there, then run host/bin/ug-setup again; the installed code did not change"
+  done <<<"$pairs"
+}
+
 put() {
   local from=$1 to=$2 mode=$3 tmp
   tmp=$(mktemp "$(dirname "$to")/.put.XXXXXX")
@@ -369,6 +381,7 @@ setup_backup
 
 ug_step sources
 setup_sources
+check_dream_instructions
 
 ug_step "service code"
 install_service_code
