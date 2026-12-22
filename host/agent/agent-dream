@@ -913,7 +913,7 @@ dream_session_body() {
       dream_memory_report
     fi
     printf '\n## Apply proposals\n\n%s\n' "$apply"
-    printf '\nThe command marks these proposals as applied. To reject one, run this in your ugagent@ shell: `%s/code/agent-dream status %s <n> rejected`.\n' "$root" "$report_name"
+    [[ $apply != *'```sh'* ]] || printf '\nThe command marks these proposals as applied. To reject one, run this in your ugagent@ shell: `%s/code/agent-dream status %s <n> rejected`.\n' "$root" "$report_name"
     printf '\n## Host health\n\n'
     dream_host_health
   } >"$out"

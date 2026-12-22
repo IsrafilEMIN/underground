@@ -1123,9 +1123,7 @@ EOF
   assert_eq 'Summary: 1 memory added, 1 inbox entry, 0 proposals.' "$(head -n 1 "$report")" 'the report keeps the Summary line first'
   assert_eq '' "$(sed -n 2p "$report")" 'the report keeps the blank line second'
   body=$(cat "$report")
-  assert_contains 'Run these in your ugagent@ shell' "$body" 'the report names the ugagent shell'
-  assert_contains "$dr_root/code/agent-dream status $(basename "$report" .md) 1 rejected 2 accepted" "$body" 'the report shows the status command with the report basename'
-  assert_contains 'After the block succeeds, set that proposal to applied with the same status command.' "$body" 'the report tells main to set applied after an apply'
+  assert_contains $'## Apply proposals\n\nNo proposal to apply.\n\n## Host health' "$body" 'a report without proposals shows no command'
 }
 
 t_9_28() {
