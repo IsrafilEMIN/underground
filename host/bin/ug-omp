@@ -12,6 +12,14 @@ source "$src/host/lib/ug.bash"
 root=$(ug_fact root)
 agent_user=$(ug_fact agent_user)
 
+# Tern's usage widget runs these two as the owner, but only the agent has the provider accounts.
+case "$*" in
+  'usage --json' | 'usage invalidate')
+    cd /
+    exec sudo -n -H -u "$agent_user" "$root/code/bin/omp" "$@"
+    ;;
+esac
+
 args=("$@")
 rpc='' prompt='' has_prompt='' tools='' resume=''
 for ((i = 0; i < $#; i++)); do
@@ -30,7 +38,7 @@ done
 if [[ -z $rpc ]]; then
   ts_ip=$(ug_tailscale_ip) || ts_ip=''
   [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
-  ug_die omp "omp here only serves Carly; run the agent in the herdr-core session on $agent_user@$ts_ip over ssh"
+  ug_die omp "omp here only serves Carly and Tern's usage widget; run the agent in the herdr-core session on $agent_user@$ts_ip over ssh"
 fi
 
 [[ -n $has_prompt ]] || ug_die omp "Carly's rpc call has no --system-prompt"

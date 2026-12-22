@@ -60,6 +60,25 @@ t_11_2() {
   assert_eq '<none>' "$oo_omp" 'Carly never runs the pinned omp as the owner'
 }
 
+t_11_4() {
+  local args
+  oo_fixture
+  for args in 'usage --json' 'usage invalidate'; do
+    # shellcheck disable=SC2086
+    oo_run $args
+    assert_eq 0 "$oo_rc" "omp $args exits 0 ($oo_err)"
+    # shellcheck disable=SC2086
+    assert_eq "$(printf '%s\n' / -n -H -u ugagent "$OO_ROOT/code/bin/omp" $args)" "$oo_sudo" "omp $args runs as the agent from /"
+    assert_eq '<none>' "$oo_omp" "omp $args never runs the pinned omp as the owner"
+  done
+  for args in 'usage' 'usage reset codex/3' 'usage --json -e /tmp/x.ts'; do
+    # shellcheck disable=SC2086
+    oo_run $args
+    [[ $oo_rc -ne 0 ]] || fail "omp $args exits 0"
+    assert_eq '<none>' "$oo_sudo" "omp $args does not call sudo"
+  done
+}
+
 t_11_3() {
   local args
   oo_fixture

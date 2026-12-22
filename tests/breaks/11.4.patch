@@ -1,0 +1,12 @@
+diff --git a/host/bin/ug-omp b/host/bin/ug-omp
+--- a/host/bin/ug-omp
++++ b/host/bin/ug-omp
+@@ -16,7 +16,7 @@
+ case "$*" in
+   'usage --json' | 'usage invalidate')
+     cd /
+-    exec sudo -n -H -u "$agent_user" "$root/code/bin/omp" "$@"
++    exec "$root/code/bin/omp" "$@"
+     ;;
+ esac
+ 
