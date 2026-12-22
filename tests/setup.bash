@@ -786,7 +786,7 @@ t_12_25() {
     'setup installs the guard hook and shared rules root-owned in code/guard/hooks'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin/"' "$body" \
     'setup installs config-state.rb root-owned in code/bin'
-  assert_contains 'for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
+  assert_contains 'for name in agent-start agent-env agent-dream dream-apply agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
     'setup renders the installed agent wrappers'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
   assert_contains 'guard=$code/guard/omp-guard.mjs' "$start" \

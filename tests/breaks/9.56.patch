@@ -1,0 +1,11 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -367,7 +367,7 @@
+ | ([.items[] | select(.owner) | shown | length] | add // 0) as $own
+ | ([.items[] | select(.owner | not)] | length) as $others
+ | (if $size > $cap and $others > 0 then [300, (($cap - $own) / $others | floor)] | max else null end) as $share
+-| ([.items[] | if $share and (.owner | not) then .body |= cut($share) else . end | shown] | join("\n\n")) as $body
++| ([.items[] | if $share then .body |= cut($share) else . end | shown] | join("\n\n")) as $body
+ | "## Session \(.id // $fallback_id)\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
+   + $body
+   + (if $share then "\n\n[shortened: this session has \($size) characters; every owner message is here, and each other item is cut at \($share) characters]" else "" end)

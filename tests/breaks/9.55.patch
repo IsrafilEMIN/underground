@@ -1,0 +1,11 @@
+--- a/host/agent/dream-apply
++++ b/host/agent/dream-apply
+@@ -95,7 +95,7 @@
+       changed = all.select { |_, _, changes| changes.key?(at) }.uniq { |_, _, changes| changes[at] }
+       next out + [base[at]] if changed.empty?
+       next out + changed[0][2][at] if changed.length == 1
+-      raise Conflict, changed.map(&:first) unless lines && changed.all? { |_, _, changes| changes[at].length == 1 }
++      next out + changed[0][2][at] unless lines && changed.all? { |_, _, changes| changes[at].length == 1 }
+ 
+       parts = changed.map { |id, _, changes| [id, sentences(changes[at][0])] }
+       out + [combine(sentences(base[at]), parts, false).join(' ')]

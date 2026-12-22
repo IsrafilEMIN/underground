@@ -1,8 +1,11 @@
---- a/host/agent/agent-dream
-+++ b/host/agent/agent-dream
-@@ -1204,4 +1204,4 @@
--    printf '```sh\ncd '"'"'%s'"'"' &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --no-pager diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
-+    printf '```sh\ncd '"'"'%s'"'"' &&\ngit pull --ff-only &&\n[ ! -L '"'"'%s'"'"' ] &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply --check &&\nsudo -u ugagent cat '"'"'%s'"'"' | git apply &&\ngit --paginate diff --stat &&\ngit add -- '"'"'%s'"'"' &&\ngit commit -m '"'"'dream %s: proposal %s'"'"' -- '"'"'%s'"'"' &&\ngit push\n```\n' \
-       "$agent_config" "$target" "$apply_path" "$apply_path" "$target" "$report_date" "$num" "$target"
-   done
- }
+--- a/host/agent/dream-apply
++++ b/host/agent/dream-apply
+@@ -78,7 +78,7 @@
+           lone ||= at
+         end
+       end
+-      (lone ? changes[lone] : inserts[oi]).concat(new.map { |to| version[to] })
++      [].concat(new.map { |to| version[to] })
+       i = oi + 1
+       j = nj + 1
+     end

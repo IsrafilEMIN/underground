@@ -499,7 +499,7 @@ else
 fi
 
 ug_step "agent code"
-for name in agent-start agent-env agent-dream agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
+for name in agent-start agent-env agent-dream dream-apply agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do
   render "host/agent/$name"
 done
 render "host/agent/agent-herdr" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
@@ -532,7 +532,7 @@ install -m 444 -o root -g wheel "$src/host/backup-paths" "$code.new/backup-paths
 install -m 444 -o root -g wheel "$rendered_dir/agent-pf.conf" "$code.new/pf.conf"
 install -m 555 -o root -g wheel "$rendered_dir/agent-pf-load" "$code.new/pf-load"
 install -m 444 -o root -g wheel "$src/host/agent/dream-complaints.rb" "$code.new/"
-install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/agent-herdr" "$src/host/agent/agent-automation" "$src/host/agent/agent-automation-mcp" "$code.new/"
+install -m 555 -o root -g wheel "$rendered_dir/agent-start" "$rendered_dir/agent-dream" "$rendered_dir/dream-apply" "$rendered_dir/agent-herdr" "$src/host/agent/agent-automation" "$src/host/agent/agent-automation-mcp" "$code.new/"
 install -m 444 -o root -g wheel "$rendered_dir/zshenv" "$code.new/zsh/.zshenv"
 install -m 444 -o root -g wheel "$rendered_dir/zprofile" "$code.new/zsh/.zprofile"
 install -m 444 -o root -g wheel "$rendered_dir/zshrc" "$code.new/zsh/.zshrc"

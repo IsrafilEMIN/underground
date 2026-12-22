@@ -1,0 +1,10 @@
+--- a/host/agent/agent-dream
++++ b/host/agent/agent-dream
+@@ -898,6 +898,7 @@
+ dream_session_body() {
+   local out=$1 mode=$2 apply
+   if ! apply=$("$code/dream-apply" prepare "$draft" "$run/agent/inputs/config" "$run/proposals.json" "$code/dream-apply $report_name" 2>"$run/apply.err"); then
++    die "cannot prepare the proposals"
+     apply='The apply command could not be prepared; ask in the review session.'
+     printf '{"base":{},"proposals":{}}\n' >"$run/proposals.json"
+     [[ $mode == preview ]] || say "warning: the apply command could not be prepared; read $run/apply.err"

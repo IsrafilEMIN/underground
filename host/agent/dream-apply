@@ -1,0 +1,353 @@
+#!/usr/bin/ruby
+require 'fileutils'
+require 'json'
+require 'open3'
+
+Encoding.default_external = Encoding::UTF_8
+
+module DreamApply
+  AGENT_HOME = '@AGENT_HOME@'.freeze
+  TARGET_RE = %r{\A(?:AGENTS\.md|RULES\.md|WATCHDOG\.md|harnesses/omp/config\.yml|skills/[A-Za-z0-9._/-]+)\z}.freeze
+  REPORT_RE = /\A\d{4}-\d{2}-\d{2}(?:-\d{4}(?:-\d+)?)?\z/.freeze
+  PLACE_WAIT = 180
+
+  class Failure < StandardError; end
+
+  class Conflict < StandardError
+    attr_reader :ids
+
+    def initialize(ids)
+      @ids = ids
+      super("#{ids.join(' and ')} change the same text")
+    end
+  end
+
+  module_function
+
+  def sentences(line)
+    line.split(/(?<=[.!?;]) +/)
+  end
+
+  def common(old, new)
+    size = Array.new(old.length + 1) { Array.new(new.length + 1, 0) }
+    (old.length - 1).downto(0) do |i|
+      (new.length - 1).downto(0) do |j|
+        size[i][j] = old[i] == new[j] ? size[i + 1][j + 1] + 1 : [size[i + 1][j], size[i][j + 1]].max
+      end
+    end
+    pairs = []
+    i = j = 0
+    while i < old.length && j < new.length
+      if old[i] == new[j]
+        pairs << [i, j]
+        i += 1
+        j += 1
+      elsif size[i + 1][j] >= size[i][j + 1]
+        i += 1
+      else
+        j += 1
+      end
+    end
+    pairs
+  end
+
+  def similar?(old, new)
+    return false if old.strip.empty? || new.strip.empty?
+    return true unless (sentences(old) & sentences(new)).empty?
+
+    words = [old, new].map { |line| line.downcase.scan(/[[:alnum:]]+/) }
+    common(*words).length * 2 >= words.map(&:length).max
+  end
+
+  def edits(base, version, lines)
+    inserts = Hash.new { |hash, key| hash[key] = [] }
+    changes = {}
+    i = j = 0
+    (common(base, version) + [[base.length, version.length]]).each do |oi, nj|
+      old = (i...oi).to_a
+      new = (j...nj).to_a
+      lone = nil
+      old.each do |at|
+        match = new.find { |to| lines ? similar?(base[at], version[to]) : at == old.first }
+        changes[at] = match ? [version[match]] : []
+        if match
+          (lone ? changes[lone] : inserts[at]).concat(new.take_while { |to| to < match }.map { |to| version[to] })
+          new = new.drop_while { |to| to <= match }
+          lone = nil
+        else
+          lone ||= at
+        end
+      end
+      (lone ? changes[lone] : inserts[oi]).concat(new.map { |to| version[to] })
+      i = oi + 1
+      j = nj + 1
+    end
+    [inserts, changes]
+  end
+
+  def combine(base, versions, lines)
+    all = versions.map { |id, version| [id, *edits(base, version, lines)] }
+    (0..base.length).flat_map do |at|
+      added = all.map { |_, inserts, _| inserts.key?(at) ? inserts[at] : [] }
+      out = added.reduce([]) { |sum, items| !sum.empty? && (items - sum).all?(&:empty?) ? sum : sum + items }
+      next out if at == base.length
+
+      changed = all.select { |_, _, changes| changes.key?(at) }.uniq { |_, _, changes| changes[at] }
+      next out + [base[at]] if changed.empty?
+      next out + changed[0][2][at] if changed.length == 1
+      raise Conflict, changed.map(&:first) unless lines && changed.all? { |_, _, changes| changes[at].length == 1 }
+
+      parts = changed.map { |id, _, changes| [id, sentences(changes[at][0])] }
+      out + [combine(sentences(base[at]), parts, false).join(' ')]
+    end
+  end
+
+  def merge(base, versions)
+    split = ->(text) { text.empty? ? [''] : text.split("\n", -1) }
+    combine(split.call(base), versions.map { |id, text| [id, split.call(text)] }, true).join("\n")
+  end
+
+  def find_block(base, old, from, near)
+    [->(line) { line }, ->(line) { line.split.join(' ') }].each do |form|
+      want = old.map(&form)
+      have = base.map(&form)
+      at = (from..base.length - old.length).select { |i| have[i, old.length] == want }
+      return at.min_by { |i| (i - near).abs } unless at.empty?
+    end
+    nil
+  end
+
+  def patched(diff, target, base)
+    lines = diff.lines.map(&:chomp)
+    first = lines.index { |line| line.start_with?('@@') }
+    raise Failure, 'the diff has no @@ line' unless first
+
+    head = lines[0...first]
+    body = lines[first..-1]
+    from = head.map { |line| line[/\A--- (\S+)/, 1] }.compact
+    to = head.map { |line| line[/\A\+\+\+ (\S+)/, 1] }.compact
+    one_file = from.length == 1 && to.length == 1 && body.none? { |line| line.start_with?('diff --git ') } &&
+               body.each_cons(2).none? { |a, b| a.start_with?('--- ') && b.start_with?('+++ ') }
+    raise Failure, 'the diff must change exactly one file' unless one_file
+    raise Failure, "the diff does not change #{target}" unless ["b/#{target}", target].include?(to[0]) && ["a/#{target}", target, '/dev/null'].include?(from[0])
+    raise Failure, 'the diff changes a file type or name' if head.any? { |line| line.match?(/\A(?:rename|similarity|old mode|new mode|deleted file|GIT binary|Binary files|new file mode 120000)/) }
+    raise Failure, "#{target} already exists" if from[0] == '/dev/null' && base
+    raise Failure, "#{target} is not in the config copies" if from[0] != '/dev/null' && base.nil?
+
+    result = apply_hunks(body, target, base || '')
+    raise Failure, 'the diff changes nothing' if result == base
+    raise Failure, 'the diff deletes the whole file' if result.strip.empty?
+
+    result
+  end
+
+  def apply_hunks(body, target, text)
+    base = text.empty? ? [''] : text.split("\n", -1)
+    out = []
+    from = 0
+    body.slice_before { |line| line.start_with?('@@') }.each do |header, *hunk|
+      start = header[/\A@@ -(\d+)/, 1].to_i
+      hunk = hunk.reject { |line| line.start_with?('\\') }.map { |line| line.empty? ? ' ' : line }
+      hunk.pop while hunk.last == ' '
+      old = hunk.reject { |line| line.start_with?('+') }.map { |line| line[1..-1] }
+      at = old.empty? ? [[start, from].max, base.length - 1].min : find_block(base, old, from, start - 1)
+      raise Failure, "the old lines of the diff are not in #{target}" unless at
+
+      out.concat(base[from...at])
+      from = at
+      hunk.each do |line|
+        case line[0]
+        when '+' then out << line[1..-1]
+        when '-' then from += 1
+        else
+          out << base[from]
+          from += 1
+        end
+      end
+    end
+    (out + base[from..-1]).join("\n")
+  end
+
+  def placed_path(target)
+    case target
+    when 'harnesses/omp/config.yml' then '.omp/agent/config.yml'
+    when %r{\Askills/} then ".omp/agent/#{target}"
+    else ".agents/#{target}"
+    end
+  end
+
+  def proposals(report)
+    section = report[/^## Proposals\n(.*?)(?=^## |\z)/m, 1].to_s
+    section.split(/^(?=### \d+\. )/).map do |part|
+      number = part[/\A### (\d+)\. /, 1]
+      next unless number
+
+      [number.to_i, part[/^Target: (.*)$/, 1].to_s.strip, part[/^(?:```|~~~)diff\n(.*?)^(?:```|~~~)$/m, 1].to_s]
+    end.compact
+  end
+
+  def prepare(report_file, config, out, command)
+    good = {}
+    bad = {}
+    base = {}
+    proposals(File.read(report_file)).each do |number, target, diff|
+      raise Failure, "#{target.inspect} is not an allowed target" unless target.match?(TARGET_RE) && !target.match?(%r{(?:\A|/)\.\.?(?:/|\z)|(?:\A|/)\.git(?:/|\z)})
+
+      path = File.join(config, placed_path(target))
+      text = File.file?(path) ? File.read(path) : nil
+      good[number] = { 'target' => target, 'text' => patched(diff, target, text) }
+      base[target] = text || ''
+    rescue Failure => e
+      bad[number] = e.message
+    end
+    File.write(out, JSON.generate('base' => base, 'proposals' => good))
+    section(good, bad, base, command)
+  end
+
+  def section(good, bad, base, command)
+    keep = []
+    notes = bad.map { |number, reason| "- Proposal #{number} is not in the command, because #{reason}. Ask in the review session for a corrected proposal." }
+    good.each do |number, item|
+      rival = keep.find do |other|
+        next unless good[other]['target'] == item['target']
+
+        merge(base[item['target']], [[other, good[other]['text']], [number, item['text']]])
+        nil
+      rescue Conflict
+        true
+      end
+      keep << number unless rival
+      notes << "- Proposals #{rival} and #{number} change the same sentence. The command has only #{rival}; to use #{number}, write it in place of #{rival}." if rival
+    end
+    return (['No proposal to apply.'] + notes).join("\n") if keep.empty?
+
+    ['Run this one command in your kutluk@ shell. Delete the numbers of the proposals that you do not accept.', '',
+     '```sh', "#{command} #{keep.join(' ')}", '```', '', *notes].join("\n")
+  end
+
+  class Command
+    def initialize(report, numbers)
+      @report = report
+      @numbers = numbers.map(&:to_i).uniq
+      facts = File.readlines(File.join(__dir__, 'facts'), chomp: true).map { |line| line.split('=', 2) }.to_h
+      @repo = facts.fetch('agent_config')
+      @agent = facts.fetch('agent_user')
+    end
+
+    def call
+      stop("cannot open #{@repo}; run this in the owner's shell, not as #{@agent}") unless File.writable?(File.join(@repo, '.git'))
+      data = load_proposals
+      chosen = @numbers.map { |number| [number, data['proposals'][number.to_s]] }
+      missing = chosen.select { |_, item| item.nil? }.map(&:first)
+      stop("report #{@report} has no working change for proposal #{missing.join(', ')}") unless missing.empty?
+
+      stop('the agent-config repo has uncommitted changes') unless git('status', '--porcelain').empty?
+      system('git', '-C', @repo, 'pull', '--quiet', '--ff-only') || stop('git pull failed')
+      done = git('log', '--format=%s').scan(/^dream #{@report}: proposals ([\d, ]+)$/).flat_map { |list| list[0].split(', ').map(&:to_i) }
+      results = chosen.group_by { |_, item| item['target'] }.map do |target, items|
+        [target, result(target, data['base'][target], items.reject { |number, _| done.include?(number) })]
+      end.to_h
+      changed = results.reject { |target, text| current(target) == text }
+      commit(changed, @numbers - done) unless changed.empty?
+      system('git', '-C', @repo, 'push', '--quiet') || stop("the commit is in #{@repo}, but git push failed; run this command again")
+      finish(results)
+    end
+
+    private
+
+    def stop(message)
+      raise Failure, message
+    end
+
+    def git(*args)
+      out, status = Open3.capture2('git', '-C', @repo, *args)
+      stop("git #{args.first} failed") unless status.success?
+      out
+    end
+
+    def as_agent(*args)
+      Open3.capture2('sudo', '-u', @agent, *args, chdir: '/')
+    end
+
+    def load_proposals
+      out, status = as_agent('cat', "#{AGENT_HOME}/.omp/agent/dreams/#{@report}/proposals.json")
+      stop("cannot read the proposals of report #{@report}") unless status.success?
+      JSON.parse(out)
+    end
+
+    def path(target)
+      stop("#{target} is not an allowed target") unless target.match?(TARGET_RE) && !target.split('/').include?('..')
+      parts = target.split('/')
+      parts.each_index { |i| stop("#{parts[0..i].join('/')} is a symlink") if File.symlink?(File.join(@repo, *parts[0..i])) }
+      File.join(@repo, target)
+    end
+
+    def current(target)
+      file = path(target)
+      File.file?(file) ? File.read(file) : ''
+    end
+
+    def result(target, base, items)
+      stop("#{target} is not in the agent-config repo any more") if !base.empty? && !File.file?(path(target))
+      DreamApply.merge(base, [[0, current(target)]] + items.map { |number, item| [number, item['text']] })
+    rescue Conflict => e
+      mine = e.ids - [0]
+      stop("proposals #{mine.join(' and ')} change the same sentence of #{target}; run the command with only one of them") if mine.length > 1
+      stop("#{target} changed after the report, in the same sentence as proposal #{mine.first}; ask in the review session for a new version")
+    end
+
+    def commit(changed, numbers)
+      before = changed.keys.map { |target| [target, File.file?(path(target)) ? current(target) : nil] }
+      changed.each do |target, text|
+        FileUtils.mkdir_p(File.dirname(path(target)))
+        File.write(path(target), text)
+      end
+      git('add', '--', *changed.keys)
+      system('git', '-C', @repo, '--no-pager', 'diff', '--cached', '--', *changed.keys)
+      git('commit', '--quiet', '-m', "dream #{@report}: proposals #{numbers.join(', ')}", '--', *changed.keys)
+      @committed = true
+    ensure
+      undo(before) unless @committed
+    end
+
+    def undo(before)
+      before.each { |target, text| text ? File.write(path(target), text) : FileUtils.rm_f(path(target)) }
+      system('git', '-C', @repo, 'reset', '--quiet', '--', *before.map(&:first))
+    end
+
+    def finish(results)
+      waiting = results.reject { |target, _| target.end_with?('config.yml') }
+      limit = Time.now + PLACE_WAIT
+      puts 'Pushed. Waiting for the sync to the agent.' unless waiting.empty?
+      loop do
+        waiting = waiting.reject { |target, text| as_agent('cat', "#{AGENT_HOME}/#{DreamApply.placed_path(target)}").first == text }
+        break if waiting.empty? || Time.now > limit
+
+        sleep 5
+      end
+      status = waiting.empty? && results.none? { |target, _| target.end_with?('config.yml') } ? 'applied' : 'accepted'
+      names = "proposals #{@numbers.join(', ')}"
+      puts status == 'applied' ? "Done: #{names} are in place for new sessions." : "Pushed, but the copy for the agent is not checked: #{names}."
+      _, marked = as_agent("#{__dir__}/agent-dream", 'status', @report, *@numbers.flat_map { |number| [number.to_s, status] })
+      stop("the changes are pushed, but the report could not mark #{names} as #{status}; tell the agent in the review session") unless marked.success?
+    end
+  end
+
+  def main(argv)
+    if argv.first == 'prepare'
+      puts prepare(*argv.drop(1))
+      return
+    end
+    report, *numbers = argv
+    unless report.to_s.match?(REPORT_RE) && !numbers.empty? && numbers.all? { |number| number.match?(/\A[1-9]\d*\z/) }
+      warn 'usage: dream-apply <report> <proposal number>...'
+      exit 64
+    end
+    Command.new(report, numbers).call
+  rescue Failure => e
+    warn "dream-apply: stopped: #{e.message}"
+    exit 1
+  end
+end
+
+DreamApply.main(ARGV) if $PROGRAM_NAME == __FILE__
