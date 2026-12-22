@@ -108,6 +108,7 @@ if [[ ${1:-} == status ]]; then
     rm -f "$status_tmp"
     status_fail "cannot rewrite $status_file"
   fi
+  touch -r "$status_file" "$status_tmp"
   chmod "$(stat -f %Lp "$status_file")" "$status_tmp" || { rm -f "$status_tmp"; status_fail "cannot keep the mode of $status_file"; }
   mv -f "$status_tmp" "$status_file" || { rm -f "$status_tmp"; status_fail "cannot replace $status_file"; }
   printf 'updated %s\n%s' "$status_file" "$status_out"
@@ -896,12 +897,7 @@ dream_memory_report() {
   fi
 }
 dream_session_body() {
-  local out=$1 mode=$2 apply
-  if ! apply=$("$code/dream-apply" prepare "$draft" "$run/agent/inputs/config" "$run/proposals.json" "$code/dream-apply $report_name" 2>"$run/apply.err"); then
-    apply='The apply command could not be prepared; ask in the review session.'
-    printf '{"base":{},"proposals":{}}\n' >"$run/proposals.json"
-    [[ $mode == preview ]] || say "warning: the apply command could not be prepared; read $run/apply.err"
-  fi
+  local out=$1 mode=$2
   {
     cat "$draft"
     printf '\n## Memory\n\n'
@@ -912,8 +908,6 @@ dream_session_body() {
     else
       dream_memory_report
     fi
-    printf '\n## Apply proposals\n\n%s\n' "$apply"
-    [[ $apply != *'```sh'* ]] || printf '\nThe command marks these proposals as applied. To reject one, run this in your ugagent@ shell: `%s/code/agent-dream status %s <n> rejected`.\n' "$root" "$report_name"
     printf '\n## Host health\n\n'
     dream_host_health
   } >"$out"
@@ -1075,7 +1069,6 @@ dream_memory_secret_hit "$run/report.body" || scan_rc=$?
 ((scan_rc == 1)) ||
   die "the report holds what looks like a secret; the memory commit is ${memory_commit:-none}; the window stays at $start"
 
-mkdir -p "$dreams/$report_name" && cp "$run/proposals.json" "$dreams/$report_name/" || die "cannot save the proposals; the window stays at $start"
 cp "$run/report.body" "$report" || die "cannot write $report; the window stays at $start"
 printf '%s\n' "$review_sid" >"$review_sidecar" || die "cannot write the omp session sidecar; the window stays at $start"
 

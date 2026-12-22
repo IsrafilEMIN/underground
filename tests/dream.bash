@@ -373,11 +373,8 @@ Change:/' "$UG_TMPDIR/answer.md")" "$(cat "$report")" 'the report starts with th
   assert_contains 'Silent turn reminder' "$(cat "${run_dir%/agent}/omp-research.md")" 'the run keeps the research turn output'
 
   assert_contains 'Summary: 1 memory proposal' "$(cat "$report")" 'the report shows the summary'
-  assert_contains $'## Apply proposals\n\nRun this one command in your kutluk@ shell.' "$(cat "$report")" 'the report shows one apply command'
-  assert_contains "$dr_root/code/dream-apply $(basename "$report" .md) 1"$'\n' "$(cat "$report")" 'the apply command names the report and the proposal'
-  [[ -f $dr_dreams/$(date +%F)/proposals.json ]] || fail 'the saved proposals are missing'
+  [[ $(cat "$report") != *"$dr_root/code/"* ]] || fail 'the report shows a command before the owner decides'
   assert_contains '## Host health' "$(cat "$report")" 'the report shows host health'
-  assert_contains "agent-dream status $(basename "$report" .md) <n> rejected" "$(cat "$report")" 'the report shows the status command with the report basename'
 
   digest=$(dr_digest)
   assert_contains 'prompt s1' "$digest" 'the digest holds the user prompt'
@@ -667,7 +664,6 @@ EOF
 
 
 t_9_22() {
-  local body text
   dream_fixture
   mkdir -p "$dr_home/.agents"
   printf 'a\n' >"$dr_home/.agents/RULES.md"
@@ -740,11 +736,14 @@ EOF
 )"
   run_dream
   assert_eq 0 "$dr_rc" "agent-dream handles a mixed proposal set ($dr_out)"
-  body=$(cat "$(dr_reports | head -n 1)")
-  assert_contains 'Proposal 1 is not in the command, because the diff must change exactly one file.' "$body" 'a multi-file diff is refused'
-  assert_contains 'Proposal 4 is not in the command, because the old lines of the diff are not in RULES.md.' "$body" 'a diff with other old lines is refused'
-  text=$(grep "^$dr_root/code/dream-apply " <<<"$body")
-  assert_eq "$dr_root/code/dream-apply $(date +%F) 2 3" "$text" 'the command holds every proposal with a usable diff'
+  dr_day=$(date +%F)
+  dr_apply decide "$dr_day" accept 1 reject 2 3 4
+  assert_contains 'proposal 1: the diff must change exactly one file' "$dr_out" 'a multi-file diff is refused'
+  dr_apply decide "$dr_day" accept 4 reject 1 2 3
+  assert_contains 'proposal 4: the old lines of the diff are not in RULES.md' "$dr_out" 'a diff with other old lines is refused'
+  dr_apply decide "$dr_day" accept 2 3 reject 1 4
+  assert_eq 0 "$dr_rc" "a new file and a wrong line count work ($dr_out)"
+  assert_eq '["RULES.md","skills/x/SKILL.md"]' "$(jq -c '.files | keys' "$dr_dreams/$dr_day/decision.json")" 'the decision holds both files'
 }
 
 t_9_23() {
@@ -838,21 +837,20 @@ dr_apply_repo() {
   git -C "$dr_repo" push -qu origin main
   sed -i '' "s|^agent_config=.*|agent_config=$dr_repo|" "$dr_root/code/facts"
   mkdir -p "$UG_TMPDIR/bin"
-  cat >"$UG_TMPDIR/bin/sudo" <<EOF
-#!/bin/bash
-shift 2
-case \$2 in
-  */.agents/AGENTS.md) cp "$dr_repo/AGENTS.md" "$dr_home/.agents/AGENTS.md" ;;
-  */.omp/agent/skills/*) rel=\${2##*/.omp/agent/}; mkdir -p "\$(dirname "\$2")"; cp "$dr_repo/\$rel" "\$2" ;;
-esac
-exec "\$@"
-EOF
+  printf '#!/bin/bash\nshift 2\nexec "$@"\n' >"$UG_TMPDIR/bin/sudo"
   chmod +x "$UG_TMPDIR/bin/sudo"
 }
 
+dr_sync() {
+  cp "$dr_repo/AGENTS.md" "$dr_home/.agents/AGENTS.md"
+  [[ ! -d $dr_repo/skills ]] || { mkdir -p "$dr_home/.omp/agent/skills" && cp -R "$dr_repo/skills/." "$dr_home/.omp/agent/skills/"; }
+}
+
+dr_statuses() { sed -n 's/^Status: //p' "$dr_dreams/$dr_day.md" | tr '\n' ' '; }
+
 dr_apply() {
   dr_rc=0
-  dr_out=$(env -i HOME="$UG_TMPDIR" PATH="$UG_TMPDIR/bin:/usr/bin:/bin" "$dr_root/code/dream-apply" "$@" 2>&1) || dr_rc=$?
+  dr_out=$(env -i HOME="$UG_TMPDIR" DREAM_APPLY_WAIT=0 PATH="$UG_TMPDIR/bin:/usr/bin:/bin" "$dr_root/code/dream-apply" "$@" 2>&1) || dr_rc=$?
 }
 
 dr_neighbors() {
@@ -930,81 +928,107 @@ EOF
 }
 
 t_9_26() {
-  local body text
   dream_fixture
   dr_neighbors
-  body=$(cat "$dr_dreams/$dr_day.md")
-  assert_contains "$dr_root/code/dream-apply $dr_day 1 2 3 5"$'\n' "$body" 'one command applies every proposal that fits together'
-
   dr_apply_repo all
-  dr_apply "$dr_day" 1 2 3 5
-  assert_eq 0 "$dr_rc" "three neighboring changes apply in one command ($dr_out)"
-  assert_eq $'first rule changed.\nsecond rule. two.\nnew line.\nthird rule. three.' "$(cat "$dr_repo/AGENTS.md")" 'all neighboring changes are in the file'
+  run_start
+  assert_contains 'dream: 5 proposals.' "$dr_notices" 'open proposals give the notice'
+
+  dr_apply decide "$dr_day" accept 1 2 3 5 reject 4
+  assert_eq 0 "$dr_rc" "the decision gives a command ($dr_out)"
+  assert_contains "$dr_root/code/dream-apply $dr_day" "$dr_out" 'the decision names the command'
+  assert_contains '  removes: first rule.' "$dr_out" 'the decision shows the text that goes away'
+  assert_eq 'pending pending pending pending pending ' "$(dr_statuses)" 'a decision alone marks nothing'
+
+  dr_apply "$dr_day"
+  assert_eq 0 "$dr_rc" "one command applies neighboring changes ($dr_out)"
+  assert_eq $'first rule changed.\nsecond rule. two.\nnew line.\nthird rule. three.' "$(cat "$dr_repo/AGENTS.md")" 'all accepted changes are in the file'
   assert_eq hi "$(cat "$dr_repo/skills/x/SKILL.md")" 'the new skill is in the repo'
-  assert_eq 2 "$(git -C "$dr_repo" rev-list --count HEAD)" 'the command makes one commit'
-  assert_eq "$(git -C "$dr_repo" rev-parse HEAD)" "$(git -C "$dr_repo.git" rev-parse main)" 'the command pushes'
-  text=$(grep '^Status: ' "$dr_dreams/$dr_day.md" | tr '\n' ' ')
-  assert_eq 'Status: applied Status: applied Status: applied Status: pending Status: applied ' "$text" 'the command marks only its proposals as applied'
-  dr_apply "$dr_day" 1 2 3 5
-  assert_eq 0 "$dr_rc" "a second run is harmless ($dr_out)"
-  assert_eq 2 "$(git -C "$dr_repo" rev-list --count HEAD)" 'a second run makes no commit'
+  assert_eq 2 "$(git -C "$dr_repo.git" rev-list --count main)" 'the command pushes one commit'
+
+  dr_sync
+  dr_apply done "$dr_day"
+  assert_eq 0 "$dr_rc" "the delivery check passes ($dr_out)"
+  assert_eq 'applied applied applied rejected applied ' "$(dr_statuses)" 'the check marks every decision'
+  run_start
+  assert_eq '' "$dr_notices" 'the notice is gone after the decisions'
 }
 
 t_9_54() {
   dream_fixture
   dr_neighbors
-  dr_apply_repo some
-  dr_apply "$dr_day" 1 3
-  assert_eq 0 "$dr_rc" "the first and third proposal apply without the second ($dr_out)"
-  assert_eq $'first rule changed.\nsecond rule.\nthird rule. three.' "$(cat "$dr_repo/AGENTS.md")" 'only the chosen changes are in the file'
-  dr_apply "$dr_day" 2
-  assert_eq 0 "$dr_rc" "the second proposal applies later ($dr_out)"
-  assert_eq $'first rule changed.\nsecond rule. two.\nnew line.\nthird rule. three.' "$(cat "$dr_repo/AGENTS.md")" 'a later command keeps the earlier changes'
+  dr_apply decide "$dr_day" reject 1 2 3 4 5
+  assert_eq 0 "$dr_rc" "all proposals can be rejected ($dr_out)"
+  assert_contains 'There is no command to run.' "$dr_out" 'rejecting everything gives no command'
+  assert_eq 'rejected rejected rejected rejected rejected ' "$(dr_statuses)" 'rejecting everything marks at once'
+  run_start
+  assert_eq '' "$dr_notices" 'the notice is gone after rejecting everything'
 }
 
 t_9_60() {
   dream_fixture
   dr_neighbors
   dr_apply_repo push
-  mv "$dr_repo.git" "$dr_repo.away"
-  dr_apply "$dr_day" 1 3
-  assert_eq 1 "$dr_rc" 'an unreachable remote stops the command'
-  assert_contains 'git pull failed' "$dr_out" 'the command names the failed step'
-  mv "$dr_repo.away" "$dr_repo.git"
+  dr_apply decide "$dr_day" accept 1 3 reject 2 4 5
+  dr_apply done "$dr_day"
+  assert_eq 1 "$dr_rc" 'done without the command does not pass'
+  assert_contains 'not delivered yet: AGENTS.md; nothing is marked' "$dr_out" 'the check names the missing file'
   printf '#!/bin/sh\nexit 1\n' >"$dr_repo.git/hooks/pre-receive"
   chmod +x "$dr_repo.git/hooks/pre-receive"
-  dr_apply "$dr_day" 1 3
+  dr_apply "$dr_day"
   assert_contains 'git push failed; run this command again' "$dr_out" 'a refused push says what to do'
+  dr_apply done "$dr_day"
+  assert_eq 1 "$dr_rc" 'done after a failed command does not pass'
   rm "$dr_repo.git/hooks/pre-receive"
-  dr_apply "$dr_day" 1 3
+  dr_apply "$dr_day"
   assert_eq 0 "$dr_rc" "the same command finishes after a failed push ($dr_out)"
   assert_eq 2 "$(git -C "$dr_repo.git" rev-list --count main)" 'the changes are committed once'
-  assert_eq $'first rule changed.\nsecond rule.\nthird rule. three.' "$(cat "$dr_repo/AGENTS.md")" 'the changes are in the file once'
+  dr_apply done "$dr_day"
+  assert_eq 1 "$dr_rc" 'done before the sync does not pass'
+  assert_eq 'pending pending pending pending pending ' "$(dr_statuses)" 'nothing is marked before the delivery'
+  dr_sync
+  printf 'a later rule.\n' >>"$dr_home/.agents/AGENTS.md"
+  dr_apply done "$dr_day"
+  assert_eq 0 "$dr_rc" "a later change in the same file does not hide the delivery ($dr_out)"
+  assert_eq 'applied rejected applied rejected rejected ' "$(dr_statuses)" 'the check marks every decision after the sync'
+}
+
+t_9_59() {
+  dream_fixture
+  dr_neighbors
+  dr_apply_repo own
+  sed -i '' 's/^+third rule\. three\.$/+third rule in my words./' "$dr_dreams/$dr_day.md"
+  dr_apply decide "$dr_day" accept 3 reject 1 2 4 5
+  assert_contains '  adds: third rule in my words.' "$dr_out" 'the decision shows the wording of the owner'
+  dr_apply "$dr_day"
+  assert_eq $'first rule.\nsecond rule.\nthird rule in my words.' "$(cat "$dr_repo/AGENTS.md")" 'the wording of the owner is applied'
 }
 
 t_9_55() {
   local before
   dream_fixture
   dr_neighbors
-  assert_contains 'Proposals 1 and 4 change the same sentence. The command has only 1; to use 4, write it in place of 1.' "$(cat "$dr_dreams/$dr_day.md")" 'the report names two proposals that exclude each other'
   dr_apply_repo stop
   before=$(git -C "$dr_repo" rev-parse HEAD)
-  dr_apply "$dr_day" 1 4
-  assert_eq 1 "$dr_rc" 'two versions of one sentence stop the command'
-  assert_contains 'proposals 1 and 4 change the same sentence of AGENTS.md' "$dr_out" 'the command names both proposals'
-  dr_apply "$dr_day" 1 9
-  assert_contains 'has no working change for proposal 9' "$dr_out" 'an unknown number stops the command'
-  git -C "$dr_repo" mv AGENTS.md moved.md
-  git -C "$dr_repo" commit -qm move
-  dr_apply "$dr_day" 2
-  assert_contains 'AGENTS.md is not in the agent-config repo any more' "$dr_out" 'a missing file stops the command'
-  git -C "$dr_repo" reset -q --hard "$before"
-  printf 'first rule edited.\nsecond rule.\nthird rule.\n' >"$dr_repo/AGENTS.md"
-  dr_apply "$dr_day" 2
+  dr_apply "$dr_day"
+  assert_contains 'has no decision yet' "$dr_out" 'the command stops without a decision'
+  dr_apply decide "$dr_day" accept 1 2 3 4 5
+  assert_contains 'proposals 1 and 4 change the same sentence of AGENTS.md; the owner must choose one' "$dr_out" 'two versions of one sentence need a choice'
+  dr_apply decide "$dr_day" accept 1 2 reject 3 4
+  assert_contains 'decide each open proposal once; open: 1, 2, 3, 4, 5' "$dr_out" 'a forgotten proposal stops the decision'
+  dr_apply decide "$dr_day" accept 1 2 9 reject 3 4 5
+  assert_contains 'decide each open proposal once' "$dr_out" 'an unknown number stops the decision'
+  [[ ! -e $dr_dreams/$dr_day/decision.json ]] || fail 'a stopped decision was saved'
+
+  dr_apply decide "$dr_day" accept 2 reject 1 3 4 5
+  printf 'uncommitted\n' >"$dr_repo/AGENTS.md"
+  dr_apply "$dr_day"
   assert_contains 'the agent-config repo has uncommitted changes' "$dr_out" 'uncommitted work stops the command'
-  git -C "$dr_repo" checkout -q AGENTS.md
-  assert_eq "$before" "$(git -C "$dr_repo" rev-parse HEAD)" 'a stopped command commits nothing'
-  assert_eq '' "$(git -C "$dr_repo" status --porcelain)" 'a stopped command changes no file'
+  git -C "$dr_repo" commit -qam 'other change'
+  dr_apply "$dr_day"
+  assert_contains 'AGENTS.md changed after your decision' "$dr_out" 'another commit in the same file stops the command'
+  assert_eq uncommitted "$(cat "$dr_repo/AGENTS.md")" 'a stopped command changes no file'
+  assert_eq "$before" "$(git -C "$dr_repo.git" rev-parse main)" 'a stopped command pushes nothing'
 }
 
 t_9_56() {
@@ -1028,19 +1052,6 @@ t_9_56() {
   assert_contains 'answer 39 ' "$digest" 'the last answer of a long session stays'
   assert_contains '[shortened: this session has ' "$digest" 'the digest says that it shortened the session'
   ((${#digest} < 60000)) || fail "the shortened session still has ${#digest} characters"
-}
-
-t_9_59() {
-  local body
-  dream_fixture
-  dr_neighbors
-  rm "$dr_root/code/dream-apply" "$dr_dreams"/*.md
-  dr_session s2
-  run_dream
-  assert_eq 0 "$dr_rc" "a dream without the apply program still reports ($dr_out)"
-  body=$(cat "$(dr_reports | head -n 1)")
-  assert_contains 'The apply command could not be prepared; ask in the review session.' "$body" 'the report says that there is no command'
-  assert_contains 'warning: the apply command could not be prepared' "$dr_out" 'the log names the failed step'
 }
 
 t_9_57() {
@@ -1075,8 +1086,8 @@ t_9_58() {
   run_dream
   assert_eq 0 "$dr_rc" "two rules for one sentence do not stop the dream ($dr_out)"
   assert_contains 'another rule of this night changes the same sentence of AGENTS.md' "$(cat "$dr_calls/complaint-4.args")" 'the second rule gets another try with the reason'
-  body=$(cat "$(dr_reports | head -n 1)")
-  assert_contains "$dr_root/code/dream-apply $(date +%F) 1 2"$'\n' "$body" 'both rules fit in one command'
+  dr_apply decide "$(date +%F)" accept 1 2
+  assert_eq 0 "$dr_rc" "both rules fit in one decision ($dr_out)"
 }
 
 dr_status() {
@@ -1123,7 +1134,6 @@ EOF
   assert_eq 'Summary: 1 memory added, 1 inbox entry, 0 proposals.' "$(head -n 1 "$report")" 'the report keeps the Summary line first'
   assert_eq '' "$(sed -n 2p "$report")" 'the report keeps the blank line second'
   body=$(cat "$report")
-  assert_contains $'## Apply proposals\n\nNo proposal to apply.\n\n## Host health' "$body" 'a report without proposals shows no command'
 }
 
 t_9_28() {
@@ -1274,12 +1284,6 @@ t_9_30() {
   [[ $second != "$first" ]] || fail 'the second dream reused the dated report'
   name=${second##*/}
   name=${name%.md}
-  body=$(cat "$second")
-  assert_contains "$dr_root/code/agent-dream status $name <n> rejected" "$body" 'the report names the suffixed report'
-  [[ -f $dr_dreams/$name/proposals.json ]] || fail 'the suffixed report has no saved proposals'
-  [[ -f $dr_dreams/$(date +%F)/proposals.json ]] || fail 'the first report lost its saved proposals'
-  assert_contains "$dr_root/code/dream-apply $name 1"$'\n' "$body" 'the apply command names the suffixed report'
-
   dr_status "$name" 1 rejected
   assert_eq 0 "$dr_status_rc" "agent-dream status accepts the suffixed report ($dr_status_err)"
   assert_eq 'Status: rejected' "$(sed -n '/^### 1\./,/^### 2\./p' "$second" | grep '^Status:')" 'the suffixed report status changed'
@@ -1712,7 +1716,7 @@ t_9_48() {
   assert_contains '### 2. Stop: Long explanations' "$body" 'the rule that passes the check becomes the next proposal'
   assert_contains 'passed on try 3' "$body" 'the proposal names the try'
   assert_contains 'flagged 0 of 4 other outputs' "$body" 'the proposal shows the false alarms'
-  assert_contains 'explain in two sentences' "$(jq -r '.proposals["2"].text' "$dr_dreams/$(date +%F)/proposals.json")" 'the complaint proposal is in the saved proposals'
+  assert_contains '+explain in two sentences' "$body" 'the complaint proposal shows its diff'
   assert_contains 'Long explanations (AGENTS.md)' "$(sed -n 2p "$dr_calls/dream")" 'the report turn knows the tested proposals'
   assert_contains $'--tools\nread,grep,glob' "$(cat "$dr_calls/complaint-1.args")" 'the rule turn can only read'
   assert_contains 'complaint rule instructions' "$(cat "$dr_calls/complaint-1.args")" 'the rule turn gets the placed instructions'
@@ -1815,7 +1819,8 @@ EOF
   body=$(cat "$(dr_reports | head -n 1)")
   assert_contains $'Evidence: x\nRemoves or changes: "confirm an unclear request."\nChange:' "$body" 'the report shows the sentence that a proposal deletes'
   assert_eq 1 "$(grep -c '^Removes or changes:' <<<"$body")" 'a proposal that only adds text shows no removal'
-  assert_eq '["1","2"]' "$(jq -c '.proposals | keys' "$dr_dreams/$(date +%F)/proposals.json")" 'the removal line does not break the proposals'
+  dr_apply decide "$(date +%F)" accept 2 reject 1
+  assert_eq 0 "$dr_rc" "the removal line does not break the proposals ($dr_out)"
 }
 
 t_9_53() {

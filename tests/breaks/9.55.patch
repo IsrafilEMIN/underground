@@ -1,11 +1,11 @@
 --- a/host/agent/dream-apply
 +++ b/host/agent/dream-apply
-@@ -95,7 +95,7 @@
-       changed = all.select { |_, _, changes| changes.key?(at) }.uniq { |_, _, changes| changes[at] }
-       next out + [base[at]] if changed.empty?
-       next out + changed[0][2][at] if changed.length == 1
--      raise Conflict, changed.map(&:first) unless lines && changed.all? { |_, _, changes| changes[at].length == 1 }
-+      next out + changed[0][2][at] unless lines && changed.all? { |_, _, changes| changes[at].length == 1 }
+@@ -216,7 +216,7 @@
+     all = proposals(File.read(File.join(AGENT_HOME, '.omp/agent/dreams', "#{report}.md")))
+     open = all.select { |item| item[:status] == 'pending' }.map { |item| item[:number] }
+     named = choice.values.flatten
+-    raise Failure, "decide each open proposal once; open: #{open.join(', ')}" unless named.sort == open.sort && !open.empty?
++    
  
-       parts = changed.map { |id, _, changes| [id, sentences(changes[at][0])] }
-       out + [combine(sentences(base[at]), parts, false).join(' ')]
+     if choice['accept'].empty?
+       mark(report, choice['reject'].map { |number| [number, 'rejected'] })
