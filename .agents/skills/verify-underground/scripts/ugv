@@ -143,7 +143,7 @@ cmd_up() {
   install -m 444 "$base/src/host/agent/guard/omp-guard.mjs" "$code/guard/"
   install -m 444 "$base/src/host/agent/guard/hooks/guard.mjs" "$base/src/host/agent/guard/hooks/rules.mjs" "$code/guard/hooks/"
   install -m 444 "$base/src/host/facts" "$code/"
-  install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/automation-extension.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
+  install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/automation-extension.ts" "$base/src/host/agent/dream-prompt.md" "$base/src/host/agent/dream-complaints.rb" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
   install -m 444 "$base/src/host/requirements" "$code/requirements"
   install -m 444 "$base/src/host/backup-paths" "$code/backup-paths"
   install -m 444 "$base/meta/rendered/agent-pf.conf" "$code/pf.conf"

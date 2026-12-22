@@ -1,0 +1,11 @@
+--- a/host/agent/dream-complaints.rb
++++ b/host/agent/dream-complaints.rb
+@@ -223,7 +223,7 @@
+       end
+       title, target, find, replace = values = candidate.values_at('title', 'target', 'find', 'replace')
+       return 'title, target, find and replace must be text' unless values.all? { |v| v.is_a?(String) && !v.strip.empty? }
+-      return "#{target} is not an allowed target" unless target.match?(TARGET_RE)
++      return "#{target} is not an allowed target" if target.empty?
+ 
+       number = candidate['output']
+       return 'output must be the number of one listed output' unless number.is_a?(Integer) && number.between?(1, item[:outputs].length)

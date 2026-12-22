@@ -43,7 +43,23 @@ Threshold: act on a pattern only when it shows up in 2 or more sessions, or when
 - Do not repeat a proposal that an earlier report marks `rejected` or `applied`, or one that is still `pending`, unless there is new evidence. If you repeat one, state what is new.
 - Never store or quote secrets, tokens, passwords, private keys, third-party personal data, private URLs, or email or message content beyond a short paraphrase. Never contact anyone or call tools that send, post or publish.
 
-## 3. Report
+## 3. Complaints
+
+A complaint is an owner message that says the agent behaved badly: a correction, a repeated request, an expression of annoyance. One explicit complaint is enough. A new request, a product bug or a change of mind is not a complaint about the agent.
+
+End the research turn with one fenced `json` block. The script then writes a rule for each complaint, tests it against the agent outputs before the complaint, and adds the rules that pass to `## Proposals`. Do not write your own proposal for a complaint in this list.
+
+```json
+{"complaints": [{"session": "<id from the session heading>", "at": "<timestamp from the heading of the owner's message>", "complaint": "<the behavior to stop, one sentence, paraphrased>", "earlier": "<report and proposal number>"}]}
+```
+
+- Copy `session` and `at` exactly. Use the message where the owner complains, not the message before it.
+- List the same behavior once, at its clearest message. List at most 5, the most serious first.
+- Set `earlier` only when an earlier report has an `accepted` or `applied` proposal for the same behavior; otherwise use an empty string.
+- Leave out a behavior whose proposal is still `pending` or was `rejected`.
+- With no complaints, write `{"complaints": []}`.
+
+## 4. Report
 
 Start with `Summary:` on the first line (under 160 characters) and `Window:` on the next non-empty line. Omit empty report sections and session IDs. Show inbox totals only in the summary. Keep source IDs in the topic files and every inbox outcome in the separate `## Memory files` JSON block.
 
