@@ -618,6 +618,14 @@ dream_report_ok() {
   report_problem=
 }
 
+dream_complaints_insert() {
+  local out=$run/report.complaints rc=0
+  /usr/bin/ruby "$code/dream-complaints.rb" insert "$run" "$draft" >"$out" 2>"$run/complaints.err" || return 1
+  dream_memory_secret_hit "$out" || rc=$?
+  ((rc == 1)) || return 1
+  mv "$out" "$draft"
+}
+
 dream_diff_ok() {
   local target=$1 diff=$2 line a b minus=0 plus=0 dg=0
   while IFS= read -r line; do
@@ -1058,7 +1066,7 @@ research_message="$message
 
 ## Research only
 
-This turn is research only. Read the digest and the staged inputs, work out the memory changes, the inbox outcomes and the proposals, and stop. Do not write the report in this turn: no Summary: line, no report sections, no ## Memory files block. The next turn writes the report from this session."
+This turn is research only. Read the digest and the staged inputs, work out the memory changes, the inbox outcomes, the complaints and the proposals, and stop. Do not write the report in this turn: no Summary: line, no report sections, no ## Memory files block. End with the complaints json block from section 3 of the instructions. The next turn writes the report from this session."
 if [[ -n $inbox_snapshot ]]; then
   report_memory='on. Include exactly one fenced json block under ## Memory files, with an outcome for every inbox line.'
 else
@@ -1071,6 +1079,15 @@ review_sid=$(/usr/bin/uuidgen | tr '[:upper:]' '[:lower:]') && mkdir -p "$review
   die "cannot prepare the omp review session; the window stays at $start"
 dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
   die "omp exited $? in the research turn; read $run/omp-research.err; the window stays at $start"
+complaint_warning=
+if complaint_list=$(/usr/bin/ruby "$code/dream-complaints.rb" loop "$run" "$code/bin/omp" "$dream_model" ${session_files[@]+"${session_files[@]}"} 2>"$run/complaints.err"); then
+  [[ -z $complaint_list ]] || report_message="$report_message
+
+The script adds these tested complaint proposals to the report itself. Count them as pending in the Summary line, and do not write proposals for them:
+$complaint_list"
+else
+  complaint_warning="the complaint check failed: $(tail -n 1 "$run/complaints.err")"
+fi
 dream_omp "$report_message" >"$run/answer.md" 2>"$run/omp-report.err" ||
   die "omp exited $? in the report turn; read $run/omp-report.err; the window stays at $start"
 [[ -s $run/answer.md ]] ||
@@ -1095,9 +1112,18 @@ if [[ -n $inbox_snapshot ]]; then
     die "the answer has no single ## Memory files json block; read $run/check.failed; the window stays at $start"
   fi
   dream_memory_strip_block "$run/answer.md" >"$draft"
-  dream_omp_review || die "cannot remove the memory block from the omp review session; the window stays at $start"
 else
   cp "$run/answer.md" "$draft"
+fi
+if [[ -z $complaint_warning ]]; then
+  dream_complaints_insert || complaint_warning='the complaint proposals could not be added to the report'
+fi
+if [[ -n $complaint_warning ]]; then
+  printf '\nComplaints: %s\n' "$complaint_warning" >>"$draft"
+  say "warning: $complaint_warning"
+fi
+if [[ -n $inbox_snapshot ]]; then
+  dream_omp_review || die "cannot remove the memory block from the omp review session; the window stays at $start"
 fi
 
 failure=

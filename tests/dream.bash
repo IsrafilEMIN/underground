@@ -30,6 +30,7 @@ dream_fixture() {
   mkdir -p "$dr_root/code/guard" || fail 'cannot make the guard tree'
   : >"$dr_root/code/guard/omp-guard.mjs"
   cp "$UG_REPO_ROOT/host/agent/dream-prompt.md" "$dr_root/code/dream-prompt.md" || fail 'cannot copy the dream prompt'
+  cp "$UG_REPO_ROOT/host/agent/dream-complaints.rb" "$dr_root/code/dream-complaints.rb" || fail 'cannot copy the complaint loop'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$dr_root/code/secret-pattern" || fail 'cannot copy the secret pattern'
   cp "$UG_REPO_ROOT/host/facts" "$dr_root/code/facts" || fail 'cannot copy the facts'
   for name in agent-env agent-start agent-dream; do
@@ -47,6 +48,14 @@ printf '%s\n' "\$@" >'$dr_calls/omp.args'
 printf '%s' "\${UG_NOTICES-<unset>}" >'$dr_calls/omp.notices'
 env | grep -E '$dr_env_vars' | LC_ALL=C sort >'$dr_calls/omp.env'
 if [[ " \$* " == *' --agent-name dream '* ]]; then
+  if [[ " \$* " == *'/complaints --session-id '* ]]; then
+    n=\$((\$(cat '$dr_calls/complaint.count' 2>/dev/null || echo 0) + 1))
+    echo \$n >'$dr_calls/complaint.count'
+    printf '%s\n' "\$@" >"$dr_calls/complaint-\$n.args"
+    bad=\$(printf '%s\n' "\${!#}" | awk '/^#### Output /{ n = \$3 } /BAD-OUTPUT/{ print n; exit }')
+    sed "s/@BAD@/\$bad/" "$UG_TMPDIR/complaint-\$n.md"
+    exit
+  fi
   printf '%s\n' "\${*//\$'\n'/ }" >>'$dr_calls/dream'
   [[ ! -e '$UG_TMPDIR/vandal' ]] || printf 'tampered\n' >>'$dr_home/.agents/AGENTS.md'
   if [[ " \$* " == *' --tools '* ]]; then
@@ -79,8 +88,8 @@ EOF
 }
 
 dr_research() {
-  local text=${1-Researching the digest and the staged inputs.} rc=${2:-0}
-  printf '%s\n' "$text" >"$UG_TMPDIR/research.md" || fail 'cannot write the research answer'
+  local text=${1-Researching the digest and the staged inputs.} rc=${2:-0} complaints=${3-'{"complaints": []}'}
+  printf '%s\n\n```json\n%s\n```\n' "$text" "$complaints" >"$UG_TMPDIR/research.md" || fail 'cannot write the research answer'
   printf '%s\n' "$rc" >"$UG_TMPDIR/research.rc" || fail 'cannot write the research exit code'
 }
 
@@ -1513,4 +1522,99 @@ t_9_47() {
   assert_contains 'was skipped after 1 held run' "$dr_out" 'the log names the old window'
   report=$(ls -t "$dr_dreams"/*.md | head -n 1)
   assert_contains 'advanced past' "$(cat "$report")" 'the report names the advanced window'
+}
+
+dr_complaint() {
+  local at
+  at=$(dr_iso "$(date +%s)")
+  mkdir -p "$dr_home/.agents"
+  printf 'first rule\nold\nlast rule\n' >"$dr_home/.agents/AGENTS.md"
+  jq -nc --arg at "$at" '
+    {type: "session", id: "c1", timestamp: $at, cwd: "/work/acme"},
+    {type: "message", timestamp: "2026-12-01T00:00:00.000Z", message: {role: "user", attribution: "user", content: [{type: "text", text: "explain the widget"}]}},
+    {type: "message", timestamp: $at, message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "BAD-OUTPUT a long explanation"}]}},
+    {type: "message", timestamp: $at, message: {role: "user", attribution: "user", content: [{type: "text", text: "that is far too long"}]}}
+  ' >"$dr_sessions/2026-11-21T00-00-00-000Z_c1.jsonl" || fail 'cannot write the complaint session'
+  dr_research 'Researching.' 0 "{\"complaints\": [{\"session\": \"c1\", \"at\": \"${1:-$at}\", \"complaint\": \"The agent writes too much.\", \"earlier\": \"\"}]}"
+}
+
+dr_complaint_answer() {
+  printf '```json\n%s\n```\n' "$2" >"$UG_TMPDIR/complaint-$1.md" || fail 'cannot write the complaint answer'
+}
+
+dr_rule() {
+  printf '{"rules": [{"id": 1, "output": 1, "title": "%s", "target": "%s", "find": "last rule", "replace": "last rule\\n%s"}]}' "$1" "${3:-AGENTS.md}" "$2"
+}
+
+t_9_48() {
+  local report body patch check
+  dream_fixture
+  dr_complaint
+  dr_session s1
+  dr_session s2
+  dr_proposal_answer
+  dr_complaint_answer 1 "$(dr_rule 'Vague' 'be nice')"
+  dr_complaint_answer 2 '{"broken": {"1": []}}'
+  dr_complaint_answer 3 "$(dr_rule 'Too wide' 'never write')"
+  dr_complaint_answer 4 '{"broken": {"1": [1, 2, 3, 4, 5]}}'
+  dr_complaint_answer 5 "$(dr_rule 'Long explanations' 'explain in two sentences')"
+  dr_complaint_answer 6 '{"broken": {"1": [@BAD@]}}'
+  sed -i '' 's/^@@ -1 +1 @@$/@@ -1,3 +1,3 @@\
+ first rule/; s/^+new$/+new\
+ last rule/' "$UG_TMPDIR/answer.md"
+  run_dream
+  assert_eq 0 "$dr_rc" "a dream with a complaint exits 0 ($dr_out)"
+  assert_eq 6 "$(cat "$dr_calls/complaint.count")" 'the loop writes and checks three rules'
+  report=$(dr_reports | head -n 1)
+  body=$(cat "$report")
+  assert_contains '### 1. Change the rule' "$body" 'the proposal of the report turn stays'
+  assert_contains '### 2. Stop: Long explanations' "$body" 'the rule that passes the check becomes the next proposal'
+  assert_contains 'passed on try 3' "$body" 'the proposal names the try'
+  assert_contains 'flagged 0 of 4 other outputs' "$body" 'the proposal shows the false alarms'
+  patch=$dr_dreams/$(date +%F)/proposal-2.patch
+  assert_contains '+explain in two sentences' "$(cat "$patch")" 'the complaint proposal has a patch file'
+  assert_contains 'Long explanations (AGENTS.md)' "$(sed -n 2p "$dr_calls/dream")" 'the report turn knows the tested proposals'
+  assert_contains $'--tools\nread,grep,glob' "$(cat "$dr_calls/complaint-1.args")" 'the rule turn can only read'
+  assert_contains 'the rule is too wide' "$(cat "$dr_calls/complaint-5.args")" 'the next try gets the reason of the failure'
+  check=$(cat "$dr_calls/complaint-2.args")
+  [[ $check != *'--tools'* ]] || fail 'the check turn has a tool'
+  [[ $check != *'too much'* && $check != *'far too long'* ]] || fail 'the check turn sees the complaint'
+  assert_eq $'first rule\nold\nlast rule' "$(cat "$dr_home/.agents/AGENTS.md")" 'the dream does not change the placed config'
+}
+
+t_9_49() {
+  local n body
+  dream_fixture
+  dr_complaint
+  dr_summary ok
+  for n in 1 2 3; do
+    dr_complaint_answer "$n" "$(dr_rule 'Long explanations' 'explain in two sentences' harnesses/omp/config.yml)"
+  done
+  run_dream
+  assert_eq 0 "$dr_rc" "a dream with no usable rule exits 0 ($dr_out)"
+  assert_eq 3 "$(cat "$dr_calls/complaint.count")" 'a rule for a forbidden target is not checked, and the loop stops after three tries'
+  body=$(cat "$(dr_reports | head -n 1)")
+  assert_contains '## Complaints without a suggestion' "$body" 'the report lists the open complaint'
+  assert_contains 'harnesses/omp/config.yml is not an allowed target' "$body" 'the report gives the reason'
+  [[ $body != *'### 1. Stop:'* ]] || fail 'a failed rule became a proposal'
+
+  dream_fixture
+  dr_complaint 2026-12-02T00:00:00.000Z
+  dr_summary ok
+  run_dream
+  assert_eq 0 "$dr_rc" "a complaint that no session holds does not stop the dream ($dr_out)"
+  [[ ! -e $dr_calls/complaint.count ]] || fail 'a complaint that no session holds starts a rule turn'
+  assert_contains 'no owner message in the sessions matches this complaint' "$(cat "$(dr_reports | head -n 1)")" 'the report names the unmatched complaint'
+}
+
+t_9_50() {
+  dream_fixture
+  dr_session s1
+  dr_summary ok
+  dr_research 'Researching.' 0 'not json'
+  run_dream
+  assert_eq 0 "$dr_rc" "a broken complaint list does not stop the dream ($dr_out)"
+  assert_contains 'warning: the complaint check failed: the answer has broken JSON' "$dr_out" 'the log names the failed complaint check'
+  assert_contains 'Complaints: the complaint check failed' "$(cat "$(dr_reports | head -n 1)")" 'the report names the failed complaint check'
+  [[ $(dr_state) != '<none>' ]] || fail 'a failed complaint check holds the window'
 }
