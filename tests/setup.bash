@@ -170,9 +170,9 @@ KbdInteractiveAuthentication no' "$(cat "$conf")" 'sshd turns password and keybo
   keys=$UG_TMPDIR/agent-keys.conf
   render "$UG_REPO_ROOT/host/agent/ssh/sshd-020-agent-keys.conf" "$keys" ROOT=/Library/Underground AGENT_USER=ugagent
   assert_eq 'Match User ugagent
-    AuthorizedKeysFile /Library/Underground/code/authorized_keys/ugagent
+    AuthorizedKeysFile /Library/Underground/code/authorized_keys/ugagent .config/underground/authorized_keys
     SetEnv ZDOTDIR=/Library/Underground/code/zsh
-Match all' "$(cat "$keys")" 'the Match block names the agent key list and ZDOTDIR'
+Match all' "$(cat "$keys")" 'the Match block names the owner key list, the local phone key list and ZDOTDIR'
 
   stubs=$UG_TMPDIR/stubs
   log=$UG_TMPDIR/dseditgroup.calls
@@ -840,21 +840,18 @@ t_12_32() {
 }
 
 t_12_34() {
-  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home src_dir
+  local script=$UG_REPO_ROOT/host/bin/ug-agent-setup body pub home
   ug_mktemp_dir
   script=$UG_REPO_ROOT/host/bin/ug-agent-setup
   body=$(sed -n '/^ug_hybrid_authorized_key_available()/,/^}/p' "$script")
   [[ -n $body ]] || fail 'ug-agent-setup must define ug_hybrid_authorized_key_available'
   home=$UG_TMPDIR/owner
-  src_dir=$UG_TMPDIR/src
-  mkdir -p "$home/.ssh" "$src_dir/host"
-  : >"$src_dir/host/agent-keys"
+  mkdir -p "$home/.ssh"
   pub=$home/.ssh/id_ed25519.pub
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test\n' >"$pub"
   run_check() {
     (
       owner_home=$home
-      src=$src_dir
       eval "$body"
       ug_hybrid_authorized_key_available
     )
@@ -863,9 +860,6 @@ t_12_34() {
   pub=$home/.ssh/id_mldsa44_ed25519.pub
   printf 'ssh-mldsa44-ed25519 AAAAhybrid test\n' >"$pub"
   run_check || fail 'a hybrid owner public key must satisfy ssh_mode=hybrid'
-  rm -f "$home"/.ssh/id_mldsa44_ed25519.pub
-  printf 'ssh-mldsa44-ed25519 AAAAhybrid herdr-mobile\n' >"$src_dir/host/agent-keys"
-  run_check || fail 'a hybrid key in host/agent-keys must satisfy ssh_mode=hybrid'
 }
 
 t_12_35() {
