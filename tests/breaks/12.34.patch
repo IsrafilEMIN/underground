@@ -3,7 +3,7 @@ diff --git a/host/bin/ug-agent-setup b/host/bin/ug-agent-setup
 +++ b/host/bin/ug-agent-setup
 @@ -51,7 +51,7 @@ ug_hybrid_authorized_key_available() {
    local pub
-   for pub in "$owner_home"/.ssh/id_*.pub "$src/host/agent-keys"; do
+   for pub in "$owner_home"/.ssh/id_*.pub; do
      [[ -f $pub && ! -L $pub ]] || continue
 -    awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 +    awk '$1 == "ssh-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
