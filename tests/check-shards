@@ -23,3 +23,6 @@ printf 'actual ok %s caught %s\n' "$(grep -c '^ok ' "$results/actual" || true)" 
 printf 'expected digest %s\n' "$(_ug_sha256 <"$results/expected")"
 printf 'actual digest %s\n' "$(_ug_sha256 <"$results/actual")"
 diff -u "$results/expected" "$results/actual"
+
+git fetch -q --depth=1 origin c5c4460b8acb0dbb4f4e71165c802d5b079f4491
+exec /bin/bash tests/install-mac c5c4460b8acb0dbb4f4e71165c802d5b079f4491

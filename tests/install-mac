@@ -1,0 +1,514 @@
+#!/bin/bash
+set -Eeuo pipefail
+trap 'printf "install-mac: line %s stopped the test: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+
+old=${1:-}
+root=/Library/Underground
+agent=ugagent
+agent_home=/Users/ugagent
+
+die() {
+  printf 'install-mac: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
+  die 'this changes users, ssh and the firewall, so it runs only on a throwaway GitHub Mac'
+[[ ! -e $root ]] || die "$root exists; this is not a fresh Mac"
+! id "$agent" >/dev/null 2>&1 || die "the user $agent exists; this is not a fresh Mac"
+
+repo=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+lab=$HOME/underground-lab
+data=$HOME/.local/share/underground
+config=$lab/config
+tern="$HOME/Library/Application Support/Tern/carly"
+flow=$agent_home/.omp/agent/automations
+first_install_broken=c5c4460b8acb0dbb4f4e71165c802d5b079f4491
+known_bugs=0
+problems=0
+stage=
+sudo_saved=
+
+mkdir -p "$lab/bin" "$lab/calls"
+export NO_COLOR=1 GIT_TERMINAL_PROMPT=0
+git config --global user.name 'Install test'
+git config --global user.email 'install@example.invalid'
+
+step() {
+  stage=$1
+  printf '\n== %s\n' "$stage"
+}
+
+check() {
+  local what=$1
+  shift
+  if "$@" >"$lab/check.out" 2>&1; then
+    printf 'ok %s: %s\n' "$stage" "$what"
+  else
+    printf 'FAILED %s: %s\n' "$stage" "$what"
+    tail -n 20 "$lab/check.out"
+    problems=$((problems + 1))
+  fi
+}
+
+must_fail() {
+  local what=$1
+  shift
+  if "$@" >"$lab/check.out" 2>&1; then
+    printf 'FAILED %s: the check stays green when %s\n' "$stage" "$what"
+    problems=$((problems + 1))
+  else
+    printf 'ok %s: the check fails when %s\n' "$stage" "$what"
+  fi
+}
+
+eventually() {
+  local tries=$1 i
+  shift
+  for ((i = 0; i < tries; i++)); do
+    "$@" && return 0
+    sleep 2
+  done
+  return 1
+}
+
+start_root() {
+  mkfifo "$lab/root.in" "$lab/root.out"
+  sudo /bin/bash -c 'cd /; while IFS= read -r line; do eval "$line" </dev/null >"$1/root.result" 2>"$1/root.errors"; echo $?; done' _ "$lab" \
+    <"$lab/root.in" >"$lab/root.out" &
+  exec 7>"$lab/root.in" 8<"$lab/root.out"
+}
+
+root() {
+  local rc
+  { printf '%q ' "$@"; printf '\n'; } >&7
+  read -r rc <&8
+  cat "$lab/root.result"
+  cat "$lab/root.errors" >&2
+  return "$rc"
+}
+
+as_agent() { root /usr/bin/sudo -n -u "$agent" -H "$@"; }
+
+denied() {
+  local out rc=0
+  root /bin/test -e "${!#}" || { printf 'nothing at %s\n' "${!#}"; return 1; }
+  out=$(as_agent "$@" 2>&1) || rc=$?
+  printf 'exit %s: %s\n' "$rc" "$out"
+  ((rc != 0)) && [[ $out == *'ermission denied'* || $out == *'not permitted'* ]]
+}
+
+owner_sudo() {
+  if [[ $1 == full ]]; then
+    root /bin/bash -c 'cp -p /etc/sudoers.lab/sudoers /etc/sudoers; for f in /etc/sudoers.lab/d/*; do [[ ! -f $f ]] || cp -p "$f" /etc/sudoers.d/; done'
+    sudo -n /usr/bin/true || die 'cannot give the owner full sudo again'
+    return 0
+  fi
+  if [[ -z $sudo_saved ]]; then
+    root /bin/bash -c 'mkdir -p /etc/sudoers.lab/d && cp -p /etc/sudoers /etc/sudoers.lab/ &&
+      for f in /etc/sudoers.d/*; do [[ ! -f $f || $f == */underground ]] || cp -p "$f" /etc/sudoers.lab/d/ || exit 1; done'
+    sudo_saved=1
+  fi
+  root /bin/bash -c 'for f in /etc/sudoers /etc/sudoers.d/*; do
+      [[ -f $f && $f != */underground ]] || continue
+      kept=$(grep -v NOPASSWD "$f") || true
+      printf "%s\n" "$kept" >"$f"
+    done; visudo -c'
+  ! sudo -n /usr/bin/true 2>/dev/null || die 'the owner still has full sudo, so the permission checks would prove nothing'
+}
+
+prepare_openssh() {
+  sshd=/usr/sbin/sshd
+  ! ssh -Q key | grep -qx ssh-mldsa44-ed25519 || return 0
+  brew install --quiet openssh >"$lab/brew.log" 2>&1 || die "cannot install OpenSSH: $(tail -n 3 "$lab/brew.log")"
+  hash -r
+  ssh -Q key | grep -qx ssh-mldsa44-ed25519 || die 'Homebrew OpenSSH has no ssh-mldsa44-ed25519 key type'
+  sshd=$(brew --prefix)/opt/openssh/sbin/sshd
+  printf 'stand-in: this macOS has an older OpenSSH, so setup checks its ssh rules with %s\n' "$sshd"
+}
+
+prepare_github() {
+  slug=$(sed -n 's/^\* @//p' "$repo/.github/CODEOWNERS")/underground
+  jq -n '{id: 1, enforcement: "active", target: "branch", bypass_actors: [],
+    conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
+    rules: [{type: "non_fast_forward"}, {type: "deletion"},
+      {type: "pull_request", parameters: {required_approving_review_count: 1, require_code_owner_review: true,
+        require_last_push_approval: true, dismiss_stale_reviews_on_push: true}},
+      {type: "required_status_checks", parameters: {required_status_checks: [{context: "tests"}]}}]}' >"$lab/rule.json"
+  cat >"$lab/bin/gh" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>'$lab/calls/gh'
+case "\$*" in
+  'api user') printf '{"login":"${slug%%/*}"}\n' ;;
+  'api repos/$slug/rulesets?per_page=100') jq -s . '$lab/rule.json' ;;
+  'api repos/$slug/rulesets/1') cat '$lab/rule.json' ;;
+  *) printf 'gh stand-in: refused %s\n' "\$*" >&2; exit 1 ;;
+esac
+EOF
+  chmod 755 "$lab/bin/gh"
+  export PATH=$lab/bin:$PATH
+  git init -q --bare -b main "$lab/github.git"
+  git config --global "url.$lab/github.git.insteadOf" "https://github.com/$slug.git"
+}
+
+published() {
+  local commit=$1 parent=${2:-} tree index=$lab/index-${1:0:7} work=$lab/services.bash
+  local -a parents=()
+  [[ -z $parent ]] || parents=(-p "$parent")
+  tree=$(git -C "$repo" rev-parse "$commit^{tree}")
+  if [[ $sshd != /usr/sbin/sshd ]]; then
+    git -C "$repo" show "$commit:host/lib/services.bash" | sed "s|/usr/sbin/sshd|$sshd|" >"$work"
+    GIT_INDEX_FILE=$index git -C "$repo" read-tree "$tree"
+    GIT_INDEX_FILE=$index git -C "$repo" update-index --cacheinfo "100644,$(git -C "$repo" hash-object -w "$work"),host/lib/services.bash"
+    tree=$(GIT_INDEX_FILE=$index git -C "$repo" write-tree)
+  fi
+  git -C "$repo" commit-tree "$tree" ${parents[@]+"${parents[@]}"} -m "underground at $commit"
+}
+
+publish() { git -C "$repo" push -q "$lab/github.git" "$1:refs/heads/main"; }
+
+prepare_config() {
+  local name marker
+  mkdir -p "$config/skills/example" "$config/home/example" "$config/dream" "$config/carly" "$tern"
+  printf 'modelRoles:\n  default: local/test-model\n  dream: local/test-model\n  carly: local/test-model\nmemory:\n  backend: mnemopi\n' >"$config/config.yml"
+  printf 'providers:\n  local:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: UNSET_TEST_KEY\n    models:\n      - id: test-model\n        name: Test\n        context: 32000\n' >"$config/models.yml"
+  printf 'example instructions\n' >"$config/AGENTS.md"
+  printf 'example rules\n' >"$config/RULES.md"
+  printf -- '---\nname: example\ndescription: example\n---\nexample\n' >"$config/skills/example/SKILL.md"
+  printf '#!/bin/sh\necho example\n' >"$config/home/example/run"
+  chmod 755 "$config/home/example/run"
+  while IFS='|' read -r name marker; do
+    printf '%s\n' "$marker" >>"$config/dream/$name.md"
+  done < <(sed -n '/^ug_dream_export()/,/^}/p' "$repo/host/lib/sources.bash" | grep -E '^[a-z-]+\|')
+  for name in SOUL USER MEMORY HEARTBEAT; do
+    printf '%s from the config repo\n' "$name" >"$config/carly/$name.md"
+  done
+  git init -q -b main "$config"
+  git -C "$config" add -A
+  git -C "$config" commit -qm 'example config'
+  git clone -q --bare "$config" "$lab/config.git"
+  git -C "$config" remote add origin "$lab/config.git"
+  git -C "$config" push -q -u origin main
+  install -d -m 700 "$data"
+  printf '%s .omp/agent\n' "$config" >"$data/sources"
+}
+
+run_setup() {
+  local rc=0
+  (cd "$2" && host/bin/ug-setup) </dev/null >"$lab/setup-$1.log" 2>&1 7>&- 8<&- || rc=$?
+  cat "$lab/setup-$1.log"
+  return "$rc"
+}
+
+stopped_without_model() {
+  grep -q 'com.underground.agent-automation does not answer' "$lab/setup-$1.log" &&
+    root /usr/bin/grep -q 'No default model selected' "$root/logs/agent-automation.log"
+}
+
+setup() {
+  local rc=0
+  run_setup "$1" "$2" || rc=$?
+  ((rc == 0)) && return 0
+  if [[ $1 == install && -n $old && $(git -C "$repo" rev-parse "$old") == "$first_install_broken" ]] && stopped_without_model install; then
+    known_bugs=1
+    printf 'KNOWN BUG %s: the first setup stops, because automation needs a model and setup syncs the config later; syncing, then setup again\n' "$stage"
+    "$data/services/host/bin/ug-sync" || die "$stage: the config sync fails"
+    rc=0
+    run_setup install-2 "$2" || rc=$?
+    ((rc == 0)) && return 0
+  fi
+  root /bin/bash -c 'for f in "$1"/logs/*.log; do printf "\n-- %s\n" "$f"; tail -n 25 "$f"; done
+    sleep 60; sudo -n -u ugagent -H "$1/code/agent-automation" --check; printf "automation check after 60 s more: exit %s\n" "$?"
+    ls -la /Users/ugagent/.omp /Users/ugagent/.omp/agent /Users/ugagent/.omp/agent/automations; ps -axo user,etime,command | grep "^ugagent" | cut -c1-200' _ "$root" 2>&1 || true
+  die "$stage: setup stopped with exit $rc"
+}
+
+change_config() {
+  printf 'rules after %s\n' "$1" >"$config/RULES.md"
+  git -C "$config" commit -qam "rules after $1"
+  git -C "$config" push -q
+}
+
+config_arrived() { [[ $(as_agent /bin/cat "$agent_home/.omp/agent/RULES.md") == "$(<"$config/RULES.md")" ]]; }
+carly_saved() { [[ $(git -C "$lab/config.git" show main:carly/MEMORY.md) == "memory after $stage" ]]; }
+
+model_limit() {
+  as_agent /usr/bin/ruby -ryaml -e 'exit YAML.load_file(ARGV[0]).dig("providers", "local", "models", 0, "contextWindow") == 32000' \
+    "$agent_home/.omp/agent/models.yml"
+}
+
+omp_starts() {
+  local version out
+  version=$(as_agent "$root/code/bin/omp" --version) || return 1
+  out=$(as_agent /bin/zsh -lc 'command -v omp && omp --version') || return 1
+  printf '%s\n' "$out"
+  [[ $out == "$root/code/session-bin/omp"$'\n'"${version#omp/}" ]]
+}
+
+carly_answers() {
+  local out
+  out=$( (printf '{"id":"1","type":"get_state"}\n'; sleep 8) |
+    "$HOME/.local/bin/omp" --mode rpc --no-tools --no-skills --no-rules --no-extensions --no-lsp --no-title --system-prompt 'You are a test.' 2>&1) || true
+  printf '%s\n' "$out"
+  jq -Rse 'split("\n") | map(fromjson? // empty) | any(.id == "1" and .success == true)' <<<"$out"
+}
+
+widget_reaches_omp() {
+  "$HOME/.local/bin/omp" usage --json >"$lab/usage.json" || return 1
+  cat "$lab/usage.json"
+  jq -e 'type == "object" and (has("error") | not)' "$lab/usage.json"
+}
+
+service_domain() {
+  if [[ -e $HOME/Library/LaunchAgents/$1.plist ]]; then printf 'gui/%s\n' "$UID"; else printf 'system\n'; fi
+}
+service_loaded() { root /bin/launchctl print "$(service_domain "$1")/$1"; }
+
+hex_guarded() {
+  [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:49379/v1/audio/transcriptions) == 401 ]] &&
+    [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $(<"$data/hex-stt-key")" -F file=@/dev/null http://127.0.0.1:49379/v1/audio/transcriptions) == 400 ]]
+}
+
+beats() { { as_agent /bin/cat "$agent_home/scratch/beats" 2>/dev/null || true; } | wc -l | tr -d ' '; }
+automation_ran() { (($(beats) > $1)); }
+
+backup_restores() {
+  local out=$lab/restored-${stage//[^a-z0-9]/-}
+  mkdir "$out" || return 1
+  sudo -n -u "$agent" "$root/code/bin/agent-home-tar" | tar -xf - -C "$out" || return 1
+  [[ $(<"$out/scratch/keep") == 'agent work' ]]
+}
+
+sshd_keys_only() {
+  local out
+  out=$(root "$sshd" -T -f /etc/ssh/sshd_config -C "user=$agent,host=localhost,addr=127.0.0.1") || return 1
+  grep -qix 'passwordauthentication no' <<<"$out" && grep -qi "^authorizedkeysfile .*$agent" <<<"$out"
+}
+
+firewall_on() {
+  [[ $(root /sbin/pfctl -s info 2>/dev/null) == *'Status: Enabled'* ]] &&
+    [[ $(root /sbin/pfctl -a com.apple/underground -sr 2>/dev/null | grep -c '^block') == 2 ]]
+}
+
+not_admin() { [[ " $(id -Gn "$agent") " == *' staff '* && " $(id -Gn "$agent") " != *' admin '* ]]; }
+owner_key_installed() { root /usr/bin/grep -qF "$(cut -d ' ' -f 2 "$HOME/.ssh/id_test.pub")" "$root/code/authorized_keys/$agent"; }
+
+agent_file() {
+  root /bin/bash -c 'printf "%s\n" "$2" >"$1" && chown "$3:staff" "$1"' _ "$1" "$2" "$agent"
+}
+
+seed_user_data() {
+  as_agent /bin/mkdir -p "$agent_home/scratch" "$agent_home/.config/underground" "$flow/workflows"
+  agent_file "$agent_home/scratch/keep" 'agent work'
+  agent_file "$agent_home/.config/underground/authorized_keys" "$(<"$HOME/.ssh/id_test.pub")"
+  agent_file "$flow/workflows/beat.json" "$(jq -nc --arg cmd "date >>$agent_home/scratch/beats" \
+    '{schema: 1, id: "beat", name: "beat", trigger: {type: "every", every: "20s"}, steps: [{id: "beat", type: "shell", command: $cmd}]}')"
+  root /usr/bin/shasum -a 256 "$data/backup/password" "$data/hex-stt-key" "$root/ssh/host_key_mldsa44_ed25519" \
+    "$agent_home/scratch/keep" "$agent_home/.config/underground/authorized_keys" >"$lab/kept"
+  sed 's/^[0-7]/8/;t
+s/^./0/' "$lab/kept" >"$lab/kept.wrong"
+}
+
+granted() { root /bin/cat /etc/sudoers.d/underground | tr ',' '\n' | sed 's/.*NOPASSWD: *//; s/^ *//' | sort; }
+
+notices() {
+  local out
+  out=$(as_agent "$root/code/bin/agent-check" "$root/code/requirements") || return 1
+  sort <<<"$out"
+}
+
+no_new_notice() {
+  notices >"$lab/notices.now" || return 1
+  comm -13 "$lab/notices" "$lab/notices.now" >"$lab/notices.new"
+  cat "$lab/notices.new"
+  [[ ! -s $lab/notices.new ]]
+}
+
+no_permission_lost() {
+  granted >"$lab/granted.now"
+  comm -23 "$lab/granted" "$lab/granted.now" >"$lab/granted.lost"
+  cat "$lab/granted.lost"
+  [[ -s $lab/granted.now && ! -s $lab/granted.lost ]]
+}
+
+installed_digest() {
+  root /bin/bash -c 'for d in "$@"; do cd "$d" || exit 1; find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do
+    if [[ -L $f ]]; then printf "%s -> %s\n" "$f" "$(readlink "$f")"; else shasum -a 256 "$f"; fi; done; done' _ "$root/code" "$data/services"
+}
+
+service_pids() {
+  local label
+  for label in com.underground.agent-herdr com.underground.agent-automation; do
+    printf '%s %s\n' "$label" "$(root /bin/launchctl print "system/$label" | sed -n 's/^[[:space:]]*pid = //p' | head -1)"
+  done
+}
+
+same_text() { [[ -s $1 ]] && diff "$1" "$2"; }
+
+remember_install() {
+  find "$HOME/Library/LaunchAgents" /Library/LaunchDaemons -name 'com.underground.*.plist' -exec basename {} .plist \; | sort >"$lab/services"
+  granted >"$lab/granted"
+  notices >"$lab/notices" || die 'agent-check fails after the first install'
+  [[ -s $lab/services && -s $lab/granted ]] || die 'the first install has no services or no sudo rules'
+}
+
+verify() {
+  local label before
+  before=$(beats)
+  check 'the test can act as the agent' as_agent /usr/bin/true
+  check 'the agent is a normal user' not_admin
+  check 'the agent cannot list the owner home' denied /bin/ls "$HOME"
+  check 'the agent cannot change its installed code' denied /usr/bin/touch "$root/code/agent-start"
+  check 'the agent cannot change the command guard' denied /usr/bin/touch "$root/code/guard/hooks/rules.mjs"
+  check "the owner's ssh key is installed for the agent" owner_key_installed
+  while IFS= read -r label; do
+    check "service $label is loaded" service_loaded "$label"
+  done <"$lab/services"
+  check 'the automation service is healthy' as_agent "$root/code/agent-automation" --check
+  check 'the terminal core answers' as_agent "$root/code/bin/hc" server status
+  check 'a scheduled workflow runs' eventually 45 automation_ran "$before"
+  check 'omp starts in the agent shell' omp_starts
+  check 'the firewall rules are loaded' firewall_on
+  check 'sshd is configured for keys only' sshd_keys_only
+  check 'dictation refuses a caller without the key' hex_guarded
+  change_config "$stage"
+  check 'the background sync delivers a config change' eventually 50 config_arrived
+  check 'model limits reach omp format' model_limit
+  check 'a home file is delivered and runs' as_agent "$agent_home/example/run"
+  check 'the skill is delivered' as_agent /bin/test -f "$agent_home/.omp/agent/skills/example/SKILL.md"
+  check 'the dream instructions are delivered' cmp "$config/dream/report.md" "$root/dream/report.md"
+  git -C "$config" pull -q --ff-only
+  printf 'memory after %s\n' "$stage" >"$tern/MEMORY.md"
+  check "Carly's memory reaches the config repo" eventually 50 carly_saved
+  check "Carly's session starts" carly_answers
+  check 'the usage widget reaches omp' widget_reaches_omp
+  check 'agent files can be restored from the backup stream' backup_restores
+  check 'keys, passwords and agent files are unchanged' root /usr/bin/shasum -a 256 -c "$lab/kept"
+  check 'no permission is lost' no_permission_lost
+  check 'no new health notice' no_new_notice
+}
+
+sync_works() { "$data/services/host/bin/ug-sync" && config_arrived; }
+
+backup_reports_wake() {
+  local status=$root/status/backup-failed
+  printf '#!/bin/sh\nid -un\necho "No route to host" >&2\nexit 7\n' >"$lab/bin/wake-host"
+  chmod 755 "$lab/bin/wake-host"
+  printf 'repo=sftp:nobody@backup.invalid:/srv/x\nwake=%s\n' "$lab/bin/wake-host" >"$data/backup/config"
+  [[ ! -e $HOME/Library/LaunchAgents/com.underground.backup.plist ]] || { echo 'the login job is still installed'; return 1; }
+  root /bin/launchctl kickstart system/com.underground.backup || return 1
+  eventually 30 test -s "$status" || { cat "$data/backup/backup.log"; return 1; }
+  mv "$data/backup/config" "$lab/backup-config"
+  cat "$status" "$data/backup/backup.log"
+  [[ $(<"$status") == *' wake-not-sent' ]] && grep -q "exited 7: $(id -un) No route to host" "$data/backup/backup.log"
+}
+
+prove_checks() {
+  local rules=$root/code/guard/hooks/rules.mjs health=$root/code/bin/agent-check
+  root /usr/bin/sed -i .lab "s|$root/code/bin/agent-unpack, ||" /etc/sudoers.d/underground
+  change_config "$stage"
+  must_fail 'the owner may not deliver config' sync_works
+  must_fail 'a permission is missing' no_permission_lost
+  root /bin/mv /etc/sudoers.d/underground.lab /etc/sudoers.d/underground
+  check 'config delivery works again' sync_works
+  root /usr/sbin/chown "$agent" "$rules"
+  root /bin/chmod 644 "$rules"
+  must_fail 'the agent owns the command guard' denied /usr/bin/touch "$rules"
+  must_fail 'the guard has the wrong owner' no_new_notice
+  root /usr/sbin/chown root:wheel "$rules"
+  root /bin/chmod 444 "$rules"
+  root /bin/chmod 755 "$HOME"
+  must_fail 'the owner home is open' denied /bin/ls "$HOME"
+  root /bin/chmod 700 "$HOME"
+  root /bin/mv "$health" "$health.lab"
+  must_fail 'the health check is missing' no_new_notice
+  root /bin/mv "$health.lab" "$health"
+  root /bin/mv "$root/code/guard/omp-guard.mjs" "$root/code/guard/omp-guard.lab"
+  must_fail 'the command guard is gone' omp_starts
+  root /bin/mv "$root/code/guard/omp-guard.lab" "$root/code/guard/omp-guard.mjs"
+  root /bin/launchctl bootout system/com.underground.agent-dream
+  must_fail 'a service is not loaded' service_loaded com.underground.agent-dream
+  root /bin/launchctl bootstrap system /Library/LaunchDaemons/com.underground.agent-dream.plist
+  must_fail 'a kept file changed' root /usr/bin/shasum -a 256 -c "$lab/kept.wrong"
+}
+
+back_to() {
+  local commit=$1 dir=$lab/back
+  git clone -q "https://github.com/$slug.git" "$dir"
+  git -C "$dir" checkout -q --detach "$commit"
+  git -C "$dir" update-ref refs/remotes/origin/main "$commit"
+  UG_SETUP_PULLED=1 setup back "$dir"
+}
+
+first_install() {
+  setup install "$lab/underground"
+  seed_user_data
+  remember_install
+  owner_sudo limited
+  verify
+}
+
+second_setup() {
+  step 'setup again'
+  owner_sudo full
+  service_pids >"$lab/pids"
+  setup again "$lab/underground"
+  service_pids >"$lab/pids.now"
+  check 'no service restarts' same_text "$lab/pids" "$lab/pids.now"
+  check 'every service is reported unchanged' test "$(grep -c 'unchanged, healthy' "$lab/setup-again.log")" = "$(wc -l <"$lab/services" | tr -d ' ')"
+}
+
+step prepare
+sw_vers
+start_root
+prepare_openssh
+prepare_github
+prepare_config
+install -d -m 700 "$HOME/.ssh"
+ssh-keygen -q -t ssh-mldsa44-ed25519 -N '' -C test -f "$HOME/.ssh/id_test"
+
+if [[ -z $old ]]; then
+  publish "$(published HEAD)"
+  git clone -q "https://github.com/$slug.git" "$lab/underground"
+  step 'new install'
+  first_install
+  second_setup
+else
+  git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || die "the checkout does not hold $old; fetch the full history first"
+  before=$(published "$old")
+  after=$(published HEAD "$before")
+  publish "$before"
+  git clone -q "https://github.com/$slug.git" "$lab/underground"
+
+  step "install ${old:0:7}"
+  first_install
+  installed_digest >"$lab/digest"
+  step 'prove the checks'
+  prove_checks
+
+  step upgrade
+  owner_sudo full
+  publish "$after"
+  setup upgrade "$lab/underground"
+  check 'setup pulled the new version' test "$(git -C "$lab/underground" rev-parse HEAD)" = "$after"
+  owner_sudo limited
+  verify
+  check 'the backup runs as a system job and records a wake that was not sent' backup_reports_wake
+
+  second_setup
+
+  step 'go back'
+  owner_sudo full
+  back_to "$before"
+  installed_digest >"$lab/digest.now"
+  check 'the old version is installed again, file by file' same_text "$lab/digest" "$lab/digest.now"
+  owner_sudo limited
+  verify
+fi
+
+((problems == 0)) || die "$problems checks failed"
+if ((known_bugs)); then
+  printf '\npassed with 1 known bug: a first install of %s stops until the config is synced by hand\n' "${old:0:7}"
+else
+  printf '\nall checks passed\n'
+fi
