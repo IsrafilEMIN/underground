@@ -1,0 +1,299 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+old=${1:?usage: tests/install-mac <commit to upgrade from>}
+root=/Library/Underground
+agent=ugagent
+agent_home=/Users/ugagent
+
+die() {
+  printf 'install-mac: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
+  die 'this changes users, ssh and the firewall, so it runs only on a throwaway GitHub Mac'
+[[ ! -e $root ]] || die "$root exists; this is not a fresh Mac"
+! id "$agent" >/dev/null 2>&1 || die "the user $agent exists; this is not a fresh Mac"
+
+repo=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+lab=$HOME/underground-lab
+data=$HOME/.local/share/underground
+config=$lab/config
+tern="$HOME/Library/Application Support/Tern/carly"
+flow=$agent_home/.omp/agent/automations
+problems=0
+stage=
+
+mkdir -p "$lab/bin" "$lab/calls"
+export NO_COLOR=1 GIT_TERMINAL_PROMPT=0
+git config --global user.name 'Install test'
+git config --global user.email 'install@example.invalid'
+
+step() {
+  stage=$1
+  printf '\n== %s\n' "$stage"
+}
+
+check() {
+  local what=$1
+  shift
+  if "$@" >"$lab/check.out" 2>&1; then
+    printf 'ok %s: %s\n' "$stage" "$what"
+  else
+    printf 'FAILED %s: %s\n' "$stage" "$what"
+    tail -n 20 "$lab/check.out"
+    problems=$((problems + 1))
+  fi
+}
+
+refuse() { ! "$@"; }
+
+eventually() {
+  local tries=$1 i
+  shift
+  for ((i = 0; i < tries; i++)); do
+    "$@" && return 0
+    sleep 2
+  done
+  return 1
+}
+
+as_agent() { (cd / && sudo -n -u "$agent" -H "$@"); }
+
+prepare_openssh() {
+  system_sshd=1
+  ! ssh -Q key | grep -qx ssh-mldsa44-ed25519 || return 0
+  system_sshd=0
+  brew install --quiet openssh >"$lab/brew.log" 2>&1 || die "cannot install OpenSSH: $(tail -n 3 "$lab/brew.log")"
+  hash -r
+  ssh -Q key | grep -qx ssh-mldsa44-ed25519 || die 'Homebrew OpenSSH has no ssh-mldsa44-ed25519 key type'
+  printf 'stand-in: this macOS has an older OpenSSH, so setup checks its ssh rules with %s\n' "$(brew --prefix)/opt/openssh/sbin/sshd"
+}
+
+prepare_github() {
+  slug=$(sed -n 's/^\* @//p' "$repo/.github/CODEOWNERS")/underground
+  jq -n '{id: 1, enforcement: "active", target: "branch", bypass_actors: [],
+    conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
+    rules: [{type: "non_fast_forward"}, {type: "deletion"},
+      {type: "pull_request", parameters: {required_approving_review_count: 1, require_code_owner_review: true,
+        require_last_push_approval: true, dismiss_stale_reviews_on_push: true}},
+      {type: "required_status_checks", parameters: {required_status_checks: [{context: "tests"}]}}]}' >"$lab/rule.json"
+  cat >"$lab/bin/gh" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>'$lab/calls/gh'
+case "\$*" in
+  'api user') printf '{"login":"${slug%%/*}"}\n' ;;
+  'api repos/$slug/rulesets?per_page=100') jq -s . '$lab/rule.json' ;;
+  'api repos/$slug/rulesets/1') cat '$lab/rule.json' ;;
+  *) printf 'gh stand-in: refused %s\n' "\$*" >&2; exit 1 ;;
+esac
+EOF
+  chmod 755 "$lab/bin/gh"
+  export PATH=$lab/bin:$PATH
+  git init -q --bare -b main "$lab/github.git"
+  git config --global "url.$lab/github.git.insteadOf" "https://github.com/$slug.git"
+}
+
+published() {
+  local commit=$1 parent=${2:-} tree index=$lab/index work=$lab/services.bash
+  local -a parents=()
+  [[ -z $parent ]] || parents=(-p "$parent")
+  tree=$(git -C "$repo" rev-parse "$commit^{tree}")
+  if ((!system_sshd)); then
+    git -C "$repo" show "$commit:host/lib/services.bash" | sed "s|/usr/sbin/sshd|$(brew --prefix)/opt/openssh/sbin/sshd|" >"$work"
+    rm -f "$index"
+    GIT_INDEX_FILE=$index git -C "$repo" read-tree "$tree"
+    GIT_INDEX_FILE=$index git -C "$repo" update-index --cacheinfo "100644,$(git -C "$repo" hash-object -w "$work"),host/lib/services.bash"
+    tree=$(GIT_INDEX_FILE=$index git -C "$repo" write-tree)
+  fi
+  git -C "$repo" commit-tree "$tree" ${parents[@]+"${parents[@]}"} -m "underground at $commit"
+}
+
+publish() { git -C "$repo" push -q "$lab/github.git" "$1:refs/heads/main"; }
+
+prepare_config() {
+  local name marker
+  mkdir -p "$config/skills/example" "$config/home/example" "$config/dream" "$config/carly" "$tern"
+  printf 'modelRoles:\n  default: local/test-model\n  dream: local/test-model\n  carly: local/test-model\nmemory:\n  backend: mnemopi\n' >"$config/config.yml"
+  printf 'providers:\n  local:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: UNSET_TEST_KEY\n    models:\n      - id: test-model\n        name: Test\n        context: 32000\n' >"$config/models.yml"
+  printf 'example instructions\n' >"$config/AGENTS.md"
+  printf 'example rules\n' >"$config/RULES.md"
+  printf -- '---\nname: example\ndescription: example\n---\nexample\n' >"$config/skills/example/SKILL.md"
+  printf '#!/bin/sh\necho example\n' >"$config/home/example/run"
+  chmod 755 "$config/home/example/run"
+  while IFS='|' read -r name marker; do
+    printf '%s\n' "$marker" >>"$config/dream/$name.md"
+  done < <(sed -n '/^ug_dream_export()/,/^}/p' "$repo/host/lib/sources.bash" | grep -E '^[a-z-]+\|')
+  for name in SOUL USER MEMORY HEARTBEAT; do
+    printf '%s from the config repo\n' "$name" >"$config/carly/$name.md"
+  done
+  git init -q -b main "$config"
+  git -C "$config" add -A
+  git -C "$config" commit -qm 'example config'
+  git clone -q --bare "$config" "$lab/config.git"
+  git -C "$config" remote add origin "$lab/config.git"
+  git -C "$config" push -q -u origin main
+  install -d -m 700 "$data"
+  printf '%s .omp/agent\n' "$config" >"$data/sources"
+}
+
+setup() {
+  local log=$lab/setup-$1.log dir=$2 rc=0
+  (cd "$dir" && host/bin/ug-setup) </dev/null >"$log" 2>&1 || rc=$?
+  cat "$log"
+  ((rc == 0)) || die "$stage: setup stopped with exit $rc"
+}
+
+change_config() {
+  printf 'rules after %s\n' "$stage" >"$config/RULES.md"
+  git -C "$config" commit -qam "rules after $stage"
+  git -C "$config" push -q
+}
+
+config_arrived() { as_agent /usr/bin/cmp -s - "$agent_home/.omp/agent/RULES.md" <"$config/RULES.md"; }
+carly_saved() { [[ $(git -C "$lab/config.git" show main:carly/MEMORY.md) == "memory after $stage" ]]; }
+
+model_limit() {
+  as_agent /usr/bin/ruby -ryaml -e 'exit YAML.load_file(ARGV[0]).dig("providers", "local", "models", 0, "contextWindow") == 32000' \
+    "$agent_home/.omp/agent/models.yml"
+}
+
+omp_starts() { [[ $(as_agent /bin/zsh -lc 'omp --version' 2>/dev/null) == omp/* ]]; }
+
+carly_answers() {
+  local out
+  out=$( (printf '{"id":"1","type":"get_state"}\n'; sleep 8) |
+    "$HOME/.local/bin/omp" --mode rpc --no-tools --no-skills --no-rules --no-extensions --no-lsp --no-title --system-prompt 'You are a test.' 2>&1) || true
+  printf '%s\n' "$out"
+  jq -Rse 'split("\n") | map(fromjson? // empty) | any(.id == "1" and .success == true)' <<<"$out"
+}
+
+widget_reaches_omp() { "$HOME/.local/bin/omp" usage --json | jq -e .; }
+
+service_loaded() {
+  local label=$1 domain=system
+  [[ ! -e $HOME/Library/LaunchAgents/$label.plist ]] || domain=gui/$UID
+  sudo launchctl print "$domain/$label"
+}
+
+hex_guarded() {
+  [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:49379/v1/audio/transcriptions) == 401 ]] &&
+    [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $(cat "$data/hex-stt-key")" -F file=@/dev/null http://127.0.0.1:49379/v1/audio/transcriptions) == 400 ]]
+}
+
+automation_ran() {
+  local before=$1 now
+  now=$(as_agent /bin/cat "$agent_home/scratch/beats" 2>/dev/null | wc -l)
+  ((now > before))
+}
+
+backup_reads_agent() { sudo -n -u "$agent" "$root/code/bin/agent-home-tar" | tar -tf - >"$lab/archive" && grep -q 'scratch/keep$' "$lab/archive"; }
+ssh_key_only() {
+  local sshd=/usr/sbin/sshd out
+  ((system_sshd)) || sshd=$(brew --prefix)/opt/openssh/sbin/sshd
+  out=$(sudo "$sshd" -T -f /etc/ssh/sshd_config -C "user=$agent,host=localhost,addr=127.0.0.1")
+  grep -qix 'passwordauthentication no' <<<"$out" && grep -qi "^authorizedkeysfile .*$agent" <<<"$out"
+}
+firewall_on() {
+  sudo pfctl -s info | grep -q '^Status: Enabled' && [[ $(sudo pfctl -a com.apple/underground -sr | grep -c '^block') == 2 ]]
+}
+not_admin() { ! dseditgroup -o checkmember -m "$agent" admin; }
+
+seed_user_data() {
+  as_agent /bin/mkdir -p "$agent_home/scratch" "$agent_home/.config/underground" "$flow/workflows"
+  as_agent /usr/bin/tee "$agent_home/scratch/keep" >/dev/null <<<'agent work'
+  as_agent /usr/bin/tee "$agent_home/.config/underground/authorized_keys" >/dev/null <"$HOME/.ssh/id_test.pub"
+  as_agent /usr/bin/tee "$flow/workflows/beat.json" >/dev/null <<EOF
+{"schema":1,"id":"beat","name":"beat","trigger":{"type":"every","every":"20s"},"steps":[{"id":"beat","type":"shell","command":"date >>$agent_home/scratch/beats"}]}
+EOF
+  sudo shasum -a 256 "$data/backup/password" "$data/hex-stt-key" "$root/ssh/host_key_mldsa44_ed25519" \
+    "$agent_home/scratch/keep" "$agent_home/.config/underground/authorized_keys" >"$lab/kept"
+}
+
+granted() { sudo cat /etc/sudoers.d/underground | tr ',' '\n' | sed 's/.*NOPASSWD: *//; s/^ *//' | sort; }
+notices() { as_agent "$root/code/bin/agent-check" "$root/code/requirements" | sort; }
+
+remember_install() {
+  find "$HOME/Library/LaunchAgents" /Library/LaunchDaemons -name 'com.underground.*.plist' -exec basename {} .plist \; | sort >"$lab/services"
+  granted >"$lab/granted"
+  notices >"$lab/notices"
+  [[ -s $lab/services && -s $lab/granted ]] || die 'the first install has no services or no sudo rules'
+}
+
+verify() {
+  local label beats
+  beats=$(as_agent /bin/cat "$agent_home/scratch/beats" 2>/dev/null | wc -l) || beats=0
+  check 'the agent is a normal user' not_admin
+  check 'the agent cannot list the owner home' refuse as_agent /bin/ls "$HOME"
+  check 'the agent cannot change its installed code' refuse as_agent /usr/bin/touch "$root/code/agent-start"
+  check 'the agent cannot change the command guard' refuse as_agent /usr/bin/touch "$root/code/guard/hooks/rules.mjs"
+  while IFS= read -r label; do
+    check "service $label is loaded" service_loaded "$label"
+  done <"$lab/services"
+  check 'the automation service is healthy' as_agent "$root/code/agent-automation" --check
+  check 'the terminal core answers' as_agent "$root/code/bin/hc" server status
+  check 'a scheduled workflow runs' eventually 45 automation_ran "$beats"
+  check 'omp starts in the agent shell' omp_starts
+  check 'the firewall rules are loaded' firewall_on
+  check 'ssh takes keys only' ssh_key_only
+  check 'dictation refuses a caller without the key' hex_guarded
+  change_config
+  check 'the background sync delivers a config change' eventually 50 config_arrived
+  check 'model limits reach omp format' model_limit
+  check 'a home file is delivered and runs' as_agent "$agent_home/example/run"
+  check 'the skill is delivered' as_agent /bin/test -f "$agent_home/.omp/agent/skills/example/SKILL.md"
+  check 'the dream instructions are delivered' cmp "$config/dream/report.md" "$root/dream/report.md"
+  git -C "$config" pull -q --ff-only
+  printf 'memory after %s\n' "$stage" >"$tern/MEMORY.md"
+  check "Carly's memory reaches the config repo" eventually 50 carly_saved
+  check "Carly's session starts" carly_answers
+  check 'the usage widget reaches omp' widget_reaches_omp
+  check 'the backup reader sees the agent files' backup_reads_agent
+  check 'keys, passwords and agent files are unchanged' sudo shasum -a 256 -c "$lab/kept"
+  check 'no permission is lost' test -z "$(granted | comm -23 "$lab/granted" -)"
+  check 'no new health notice' test -z "$(notices | comm -13 "$lab/notices" -)"
+}
+
+back_to() {
+  local commit=$1 dir=$lab/back
+  git clone -q "https://github.com/$slug.git" "$dir"
+  git -C "$dir" checkout -q --detach "$commit"
+  git -C "$dir" update-ref refs/remotes/origin/main "$commit"
+  UG_SETUP_PULLED=1 setup back "$dir"
+}
+
+step prepare
+sw_vers
+prepare_openssh
+prepare_github
+prepare_config
+ssh-keygen -q -t ssh-mldsa44-ed25519 -N '' -C test -f "$HOME/.ssh/id_test"
+git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || die "the checkout does not hold $old; fetch the full history first"
+before=$(published "$old")
+after=$(published HEAD "$before")
+publish "$before"
+git clone -q "https://github.com/$slug.git" "$lab/underground"
+
+step "install ${old:0:7}"
+setup install "$lab/underground"
+seed_user_data
+remember_install
+verify
+
+step upgrade
+publish "$after"
+setup upgrade "$lab/underground"
+check 'setup pulled the new version' test "$(git -C "$lab/underground" rev-parse HEAD)" = "$after"
+verify
+
+step 'setup again'
+setup again "$lab/underground"
+check 'nothing restarts' refuse grep -q 'restarted, healthy' "$lab/setup-again.log"
+
+step 'go back'
+back_to "$before"
+verify
+
+((problems == 0)) || die "$problems checks failed"
+printf '\ninstall, upgrade, second setup and go-back work\n'

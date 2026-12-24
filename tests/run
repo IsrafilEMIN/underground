@@ -1,5 +1,4 @@
 #!/bin/bash
-sw_vers; id; echo "$HOME"; ssh -V; ssh -Q key | grep -i mldsa; ls -l /usr/bin/jq /usr/bin/ruby /usr/bin/python3 /usr/bin/lockf /usr/sbin/sshd
-sudo -n true && echo sudo-ok; launchctl print "gui/$UID" | head -3; sudo pfctl -s info | head -2; sudo systemsetup -getremotelogin; /usr/bin/ruby -v; which -a jq gh git curl
-sudo /usr/sbin/sshd -T 2>&1 | grep -i 'kexalg'; brew info openssh | head -3
-exit 1
+git fetch -q --unshallow origin; git fetch -q origin c5c4460b8acb0dbb4f4e71165c802d5b079f4491
+/bin/bash tests/install-mac c5c4460b8acb0dbb4f4e71165c802d5b079f4491 2>&1
+exit $?
