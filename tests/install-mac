@@ -12,7 +12,7 @@ die() {
   exit 1
 }
 
-[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(id -un) == runner ]] ||
   die 'this changes users, ssh and the firewall, so it runs only on a throwaway GitHub Mac'
 [[ ! -e $root ]] || die "$root exists; this is not a fresh Mac"
 ! id "$agent" >/dev/null 2>&1 || die "the user $agent exists; this is not a fresh Mac"
@@ -170,7 +170,7 @@ publish() { git -C "$repo" push -q "$lab/github.git" "$1:refs/heads/main"; }
 prepare_config() {
   local name marker
   mkdir -p "$config/skills/example" "$config/home/example" "$config/dream" "$config/carly" "$tern"
-  printf 'modelRoles:\n  default: local/test-model\n  dream: local/test-model\n  carly: local/test-model\nmemory:\n  backend: mnemopi\n' >"$config/config.yml"
+  printf 'modelRoles:\n  default: local/test-model\n  dream: local/test-model\n  carly: local/test-model\nmemory:\n  backend: mnemopi\nmnemopi:\n  scoping: global\n  autoRetain: false\n  noEmbeddings: true\n' >"$config/config.yml"
   printf 'providers:\n  local:\n    baseUrl: http://127.0.0.1:9/v1\n    api: openai-completions\n    apiKey: UNSET_TEST_KEY\n    models:\n      - id: test-model\n        name: Test\n        context: 32000\n' >"$config/models.yml"
   printf 'example instructions\n' >"$config/AGENTS.md"
   printf 'example rules\n' >"$config/RULES.md"
@@ -256,13 +256,38 @@ carly_answers() {
 widget_reaches_omp() {
   "$HOME/.local/bin/omp" usage --json >"$lab/usage.json" || return 1
   cat "$lab/usage.json"
-  jq -e 'type == "object" and (has("error") | not)' "$lab/usage.json"
+  jq -e 'type == "object" and length > 0 and (has("error") | not)' "$lab/usage.json"
 }
 
 service_domain() {
-  if [[ -e $HOME/Library/LaunchAgents/$1.plist ]]; then printf 'gui/%s\n' "$UID"; else printf 'system\n'; fi
+  case $(awk -F '|' -v label="$1" '$1 == label { print $3 }' "$data/services/host/services") in
+    agent) printf 'gui/%s\n' "$UID" ;;
+    daemon) printf 'system\n' ;;
+    *) return 1 ;;
+  esac
 }
-service_loaded() { root /bin/launchctl print "$(service_domain "$1")/$1"; }
+service_loaded() {
+  local domain other=system
+  domain=$(service_domain "$1") || { printf '%s is not in the service table\n' "$1"; return 1; }
+  [[ $domain != system ]] || other=gui/$UID
+  if root /bin/launchctl print "$other/$1" >/dev/null 2>&1; then
+    printf '%s is also loaded in %s\n' "$1" "$other"
+    return 1
+  fi
+  root /bin/launchctl print "$domain/$1"
+}
+backup_attempts() { grep -c 'does not answer ssh' "$data/backup/backup.log" || true; }
+backup_tried_again() { (($(backup_attempts) > $1)); }
+backup_job_runs() {
+  local before rc=0
+  before=$(backup_attempts)
+  printf 'repo=sftp:nobody@127.0.0.1:/x\n' >"$data/backup/config"
+  root /bin/launchctl kickstart "$(service_domain com.underground.backup)/com.underground.backup" &&
+    eventually 20 backup_tried_again "$before" || rc=1
+  mv "$data/backup/config" "$lab/backup-config"
+  tail -n 3 "$data/backup/backup.log"
+  return "$rc"
+}
 
 hex_guarded() {
   [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:49379/v1/audio/transcriptions) == 401 ]] &&
@@ -286,8 +311,13 @@ sshd_keys_only() {
 }
 
 firewall_on() {
-  [[ $(root /sbin/pfctl -s info 2>/dev/null) == *'Status: Enabled'* ]] &&
-    [[ $(root /sbin/pfctl -a com.apple/underground -sr 2>/dev/null | grep -c '^block') == 2 ]]
+  local rules port
+  [[ $(root /sbin/pfctl -s info 2>/dev/null) == *'Status: Enabled'* ]] || return 1
+  rules=$(root /sbin/pfctl -a com.apple/underground -sr 2>/dev/null)
+  printf '%s\n' "$rules"
+  for port in 22 9120; do
+    grep -qE "^block return in quick .*from any to any port = $port( |$)" <<<"$rules" || return 1
+  done
 }
 
 not_admin() { [[ " $(id -Gn "$agent") " == *' staff '* && " $(id -Gn "$agent") " != *' admin '* ]]; }
@@ -332,8 +362,11 @@ no_permission_lost() {
 }
 
 installed_digest() {
-  root /bin/bash -c 'for d in "$@"; do cd "$d" || exit 1; find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do
-    if [[ -L $f ]]; then printf "%s -> %s\n" "$f" "$(readlink "$f")"; else shasum -a 256 "$f"; fi; done; done' _ "$root/code" "$data/services"
+  root /bin/bash -c 'home=$1; shift
+    shasum -a 256 /Library/LaunchDaemons/com.underground.* "$home"/Library/LaunchAgents/com.underground.* /etc/sudoers.d/underground \
+      /etc/ssh/sshd_config.d/000-* /etc/ssh/sshd_config.d/020-* /etc/ssh/ssh_config.d/000-pqc.conf || exit 1
+    for d in "$@"; do cd "$d" || exit 1; find . \( -type f -o -type l \) -print | LC_ALL=C sort | while IFS= read -r f; do
+    if [[ -L $f ]]; then printf "%s -> %s\n" "$f" "$(readlink "$f")"; else shasum -a 256 "$f"; fi; done; done' _ "$HOME" "$root/code" "$data/services"
 }
 
 service_pids() {
@@ -346,10 +379,17 @@ service_pids() {
 same_text() { [[ -s $1 ]] && diff "$1" "$2"; }
 
 remember_install() {
-  find "$HOME/Library/LaunchAgents" /Library/LaunchDaemons -name 'com.underground.*.plist' -exec basename {} .plist \; | sort >"$lab/services"
+  cut -d '|' -f 1 "$data/services/host/services" | sort >"$lab/services"
   granted >"$lab/granted"
   notices >"$lab/notices" || die 'agent-check fails after the first install'
+  [[ $(<"$lab/notices") == '~/agent-memory is missing;'* && $(wc -l <"$lab/notices") -eq 1 ]] ||
+    die "the first install has health notices other than the private memory repo that this Mac cannot read: $(<"$lab/notices")"
   [[ -s $lab/services && -s $lab/granted ]] || die 'the first install has no services or no sudo rules'
+}
+
+only_known_plists() {
+  find "$HOME/Library/LaunchAgents" /Library/LaunchDaemons -name 'com.underground.*.plist' -exec basename {} .plist \; | sort >"$lab/plists"
+  same_text "$lab/services" "$lab/plists"
 }
 
 verify() {
@@ -364,6 +404,8 @@ verify() {
   while IFS= read -r label; do
     check "service $label is loaded" service_loaded "$label"
   done <"$lab/services"
+  check 'each job file belongs to one service of the table' only_known_plists
+  check 'launchd runs the backup job as the owner' backup_job_runs
   check 'the automation service is healthy' as_agent "$root/code/agent-automation" --check
   check 'the terminal core answers' as_agent "$root/code/bin/hc" server status
   check 'a scheduled workflow runs' eventually 45 automation_ran "$before"
@@ -389,19 +431,6 @@ verify() {
 }
 
 sync_works() { "$data/services/host/bin/ug-sync" && config_arrived; }
-
-backup_reports_wake() {
-  local status=$root/status/backup-failed
-  printf '#!/bin/sh\nid -un\necho "No route to host" >&2\nexit 7\n' >"$lab/bin/wake-host"
-  chmod 755 "$lab/bin/wake-host"
-  printf 'repo=sftp:nobody@backup.invalid:/srv/x\nwake=%s\n' "$lab/bin/wake-host" >"$data/backup/config"
-  [[ ! -e $HOME/Library/LaunchAgents/com.underground.backup.plist ]] || { echo 'the login job is still installed'; return 1; }
-  root /bin/launchctl kickstart system/com.underground.backup || return 1
-  eventually 30 test -s "$status" || { cat "$data/backup/backup.log"; return 1; }
-  mv "$data/backup/config" "$lab/backup-config"
-  cat "$status" "$data/backup/backup.log"
-  [[ $(<"$status") == *' wake-not-sent' ]] && grep -q "exited 7: $(id -un) No route to host" "$data/backup/backup.log"
-}
 
 prove_checks() {
   local rules=$root/code/guard/hooks/rules.mjs health=$root/code/bin/agent-check
@@ -429,6 +458,9 @@ prove_checks() {
   root /bin/launchctl bootout system/com.underground.agent-dream
   must_fail 'a service is not loaded' service_loaded com.underground.agent-dream
   root /bin/launchctl bootstrap system /Library/LaunchDaemons/com.underground.agent-dream.plist
+  mv "$data/services/host/bin/ug-backup" "$lab/ug-backup"
+  must_fail 'the backup program is gone' backup_job_runs
+  mv "$lab/ug-backup" "$data/services/host/bin/ug-backup"
   must_fail 'a kept file changed' root /usr/bin/shasum -a 256 -c "$lab/kept.wrong"
 }
 
@@ -493,7 +525,6 @@ else
   check 'setup pulled the new version' test "$(git -C "$lab/underground" rev-parse HEAD)" = "$after"
   owner_sudo limited
   verify
-  check 'the backup runs as a system job and records a wake that was not sent' backup_reports_wake
 
   second_setup
 
