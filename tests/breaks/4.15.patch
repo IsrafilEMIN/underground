@@ -3,7 +3,7 @@ diff --git a/host/lib/backup-target.bash b/host/lib/backup-target.bash
 +++ b/host/lib/backup-target.bash
 @@ -38,7 +38,7 @@
  backup_target_wake() {
-   local tries=30 pause=10 i out rc=0
+   local rounds=5 checks=6 pause=10 sent=0 round i out rc
    backup_target_up && return 0
 -  if [[ $probe == *'ermission denied'* ]]; then
 +  if [[ $probe == *'never printed'* ]]; then

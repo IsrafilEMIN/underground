@@ -231,7 +231,7 @@ t_4_10() {
   ub_host_asleep 'echo "OSError: No route to host" >&2; echo sent'
   ub_run
   assert_eq 1 "$ub_rc" 'a host that stays silent fails the run'
-  assert_contains 'ug@backup.local did not answer ssh in 5 minutes; the wake command said: OSError: No route to host sent' "$ub_err" 'the log shows what a wake command that hides its error printed'
+  assert_contains 'reported that it sent the wake: OSError: No route to host sent' "$ub_err" 'the log shows what a wake command that hides its error printed'
   [[ $ub_err != *'could not be sent'* ]] || fail 'a silent host is reported as a wake that was not sent'
   assert_eq "$UB_NEW_LAST host-silent" "$(ub_failed)" 'the agent can read that the host was silent'
 }
@@ -272,6 +272,15 @@ t_4_15() {
   [[ ! -e $UB_STATE/woken ]] || fail 'a host that answers is woken'
   assert_eq "$UB_NEW_LAST login-refused" "$(ub_failed)" 'a refused key reads differently from a silent host'
   assert_contains 'refuses the ssh key' "$ub_err" 'the log names the key'
+}
+
+t_4_16() {
+  ub_fixture
+  ub_host_asleep "[ -e '$UB_STATE/first' ] || { : >'$UB_STATE/first'; echo 'No route to host' >&2; exit 1; }; : >'$UB_STATE/awake'"
+  ub_run
+  assert_eq 0 "$ub_rc" "one failed send does not lose the night ($ub_err)"
+  assert_contains 'try 1 of 5: the wake could not be sent' "$ub_err" 'the failed send stays in the log'
+  assert_eq none "$(ub_failed)" 'the good run leaves no failure'
 }
 
 t_4_12() {
