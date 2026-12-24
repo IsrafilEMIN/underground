@@ -7,6 +7,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+cd / || exit 1
 # shellcheck source=host/lib/ug.bash disable=SC1091
 source "$src/host/lib/ug.bash"
 restic_pin=$(ug_pin "$src/VERSIONS" restic)
@@ -24,6 +25,21 @@ fail() {
   log "$*"
   exit 1
 }
+
+why=failed
+record_result() {
+  local rc=$? tmp
+  [[ -d $status_dir ]] || return "$rc"
+  if ((rc == 0)); then
+    rm -f "$status_dir/backup-failed"
+  elif tmp=$(mktemp "$status_dir/.backup-failed.XXXXXX") && printf '%s %s\n' "$(date +%s)" "$why" >"$tmp" && chmod 644 "$tmp"; then
+    mv -f "$tmp" "$status_dir/backup-failed"
+  else
+    log "cannot record the failure in $status_dir/backup-failed; the agent shows it only when the last good backup is 2 days old"
+  fi
+  return "$rc"
+}
+trap record_result EXIT
 
 restic_hint() {
   case $1 in

@@ -40,6 +40,22 @@ t_5_1() {
   assert_eq "no good backup yet; $st_log" "$st_notices" 'a status/backup-last that is not a time warns that there is no good backup'
 }
 
+t_5_13() {
+  local day
+  start_fixture
+  st_backup_age 3600
+  printf '1800000000 wake-not-sent\n' >"$st_root/status/backup-failed"
+  day=$(date -r 1800000000 '+%Y-%m-%d %H:%M')
+  run_start_notices
+  assert_eq "the backup of $day failed: the wake could not be sent to the backup host; $st_log" "$st_notices" 'one failed backup is shown at the next start, not after 2 days'
+  printf '1800000000 host-silent\n' >"$st_root/status/backup-failed"
+  run_start_notices
+  assert_eq "the backup of $day failed: the backup host did not answer; $st_log" "$st_notices" 'a silent host reads differently from a wake that was not sent'
+  printf 'garbage\n' >"$st_root/status/backup-failed"
+  run_start_notices
+  assert_eq '' "$st_notices" 'a damaged record gives no false notice'
+}
+
 t_5_2() {
   start_fixture
   st_backup_age $((3 * 86400 + 60))

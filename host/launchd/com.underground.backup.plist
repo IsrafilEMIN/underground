@@ -4,6 +4,8 @@
 <dict>
   <key>Label</key>
   <string>com.underground.backup</string>
+  <key>UserName</key>
+  <string>@OWNER@</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
@@ -26,6 +28,8 @@
   <string>@DATA@/backup/backup.log</string>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>HOME</key>
+    <string>@OWNER_HOME@</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

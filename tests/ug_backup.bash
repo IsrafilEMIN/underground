@@ -35,6 +35,7 @@ ub_fixture() {
 #!/bin/sh
 shift 2
 printf '%s\n' "\$*" >>"$UB_STATE/restic.calls"
+/bin/pwd >"$UB_STATE/folder" 2>&1
 rc=0
 [ ! -f "$UB_STATE/rc.\$1" ] || rc=\$(cat "$UB_STATE/rc.\$1")
 exit "\$rc"
@@ -48,7 +49,8 @@ case "\$*" in
 esac
 EOF
   printf '#!/bin/sh\nexit 0\n' >"$UB_STUBS/ssh"
-  chmod +x "$UB_RESTIC" "$UB_STUBS/date" "$UB_STUBS/ssh" "$UB_ROOT/code/bin/agent-home-tar"
+  printf '#!/bin/sh\nexit 0\n' >"$UB_STUBS/sleep"
+  chmod +x "$UB_RESTIC" "$UB_STUBS/date" "$UB_STUBS/ssh" "$UB_STUBS/sleep" "$UB_ROOT/code/bin/agent-home-tar"
   printf '001\n' >"$UB_STATE/day"
 }
 
@@ -184,7 +186,7 @@ t_4_7() {
 t_4_8() {
   ug_mktemp_dir
   local plist=$UG_TMPDIR/com.underground.backup.plist out
-  out=$(render "$UG_REPO_ROOT/host/launchd/com.underground.backup.plist" "$plist" DATA=/Library/Underground) ||
+  out=$(render "$UG_REPO_ROOT/host/launchd/com.underground.backup.plist" "$plist" DATA=/Library/Underground OWNER=owner OWNER_HOME=/Volumes/Big/owner) ||
     fail "the backup plist does not render: $out"
   plutil -lint -s "$plist" || fail 'the rendered backup plist is not a valid plist'
   get() { plutil -extract "$1" raw -o - "$plist"; }
@@ -195,4 +197,56 @@ t_4_8() {
   assert_eq 0 "$(get StartCalendarInterval.Minute)" 'the backup runs at 20:00'
   assert_eq /Library/Underground/backup/backup.log "$(get StandardOutPath)" 'the backup log path is the owner backup dir'
   assert_eq /Library/Underground/backup/backup.log "$(get StandardErrorPath)" 'errors go to the same backup log'
+  assert_eq owner "$(get UserName)" 'the system job runs as the owner, not as root'
+  assert_eq /Volumes/Big/owner "$(get EnvironmentVariables.HOME)" 'the system job finds the owner data'
+}
+
+ub_host_asleep() {
+  printf '#!/bin/sh\n[ -f "%s/awake" ]\n' "$UB_STATE" >"$UB_STUBS/ssh"
+  printf '#!/bin/sh\n%s\n' "$1" >"$UB_STUBS/wake-host"
+  chmod +x "$UB_STUBS/wake-host"
+  printf 'repo=sftp:ug@backup.local:/srv/ug\nwake=%s\n' "$UB_STUBS/wake-host" >"$UB_BACKUP/config"
+}
+
+ub_failed() { cat "$UB_ROOT/status/backup-failed" 2>/dev/null || printf 'none\n'; }
+
+t_4_9() {
+  ub_fixture
+  ub_host_asleep 'echo "No route to host" >&2; exit 7'
+  ub_run
+  assert_eq 1 "$ub_rc" 'a wake that cannot be sent fails the run'
+  assert_contains "the wake could not be sent: $UB_STUBS/wake-host exited 7: No route to host" "$ub_err" 'the log holds the error of the wake command'
+  assert_eq '' "$(ub_subcommands)" 'no backup starts'
+  assert_eq "$UB_NEW_LAST wake-not-sent" "$(ub_failed)" 'the agent can read that the wake was not sent'
+  assert_eq 644 "$(stat -f %Lp "$UB_ROOT/status/backup-failed")" 'the agent can read the failure'
+  ub_host_asleep "echo sent; : >'$UB_STATE/awake'"
+  ub_run
+  assert_eq 0 "$ub_rc" "a sent wake lets the backup run ($ub_err)"
+  assert_eq none "$(ub_failed)" 'a good backup clears the failure'
+}
+
+t_4_10() {
+  ub_fixture
+  ub_host_asleep 'echo "OSError: No route to host" >&2; echo sent'
+  ub_run
+  assert_eq 1 "$ub_rc" 'a host that stays silent fails the run'
+  assert_contains 'ug@backup.local did not answer ssh in 5 minutes; the wake command said: OSError: No route to host sent' "$ub_err" 'the log shows what a wake command that hides its error printed'
+  [[ $ub_err != *'could not be sent'* ]] || fail 'a silent host is reported as a wake that was not sent'
+  assert_eq "$UB_NEW_LAST host-silent" "$(ub_failed)" 'the agent can read that the host was silent'
+}
+
+t_4_11() {
+  ub_fixture
+  local closed=$UG_TMPDIR/closed rc=0
+  mkdir "$closed"
+  (cd "$closed" && chmod 000 "$closed" && ub_run && [[ $ub_rc == 0 ]]) || rc=$?
+  chmod 700 "$closed"
+  assert_eq 0 "$rc" "a run from a folder that nobody can read passes ($(cat "$UB_STATE/err"))"
+  assert_eq / "$(cat "$UB_STATE/folder")" 'the agent home reader starts in a folder that the agent can read'
+}
+
+t_4_12() {
+  local ug_services_file
+  source "$UG_REPO_ROOT/host/lib/services.bash"
+  assert_contains 'com.underground.backup|backup|daemon|owner|' "$(ug_services daemon)" 'the backup is a system job, because macOS can block a login job from the local network'
 }

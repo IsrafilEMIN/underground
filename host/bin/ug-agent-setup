@@ -87,7 +87,11 @@ ug_user_walls() {
 }
 
 ug_service_login() {
-  if [[ $1 == root ]]; then printf 'root\n'; else ug_fact "$1"; fi
+  case $1 in
+    root) printf 'root\n' ;;
+    owner) printf '%s\n' "$owner" ;;
+    *) ug_fact "$1" ;;
+  esac
 }
 
 ug_ensure_owner_mode() {
@@ -637,9 +641,9 @@ ug_step "daemons"
 start_services() {
   local label name scope user template health log watch rendered out file want group key logline kind
   while IFS='|' read -r label name scope user template health log watch; do
-    render "$template" -e "s|@OMP@|$omp_bin|g" -e "s|@HERDR_CORE@|$herdr_core_bin|g"
+    render "$template" -e "s|@OMP@|$omp_bin|g" -e "s|@HERDR_CORE@|$herdr_core_bin|g" -e "s|@DATA@|$data|g" -e "s|@OWNER@|$owner|g" -e "s|@OWNER_HOME@|$owner_home|g"
     rendered=$rendered_dir/${template##*/}
-    want=$(ug_service_login "$user") || ug_die ug-agent-setup "service table gives $label user $user, not root or a key of host/facts"
+    want=$(ug_service_login "$user") || ug_die ug-agent-setup "service table gives $label user $user, not root, owner or a key of host/facts"
     group=staff
     [[ $want != root ]] || group=wheel
     for key in StandardOutPath StandardErrorPath; do

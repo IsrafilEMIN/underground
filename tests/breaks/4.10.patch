@@ -1,0 +1,12 @@
+diff --git a/host/lib/backup-target.bash b/host/lib/backup-target.bash
+--- a/host/lib/backup-target.bash
++++ b/host/lib/backup-target.bash
+@@ -49,7 +49,7 @@
+     sleep "$pause"
+   done
+   backup_target_sleep
+-  backup_target_say "${wake[*]} reported that it sent the wake, but $target did not answer ssh in $((tries * pause / 60)) minutes; the wake command said: ${out:-nothing}; if the mac is away from home, the wake signal cannot reach it"
++  backup_target_say "${wake[*]} reported that it sent the wake, but $target did not answer ssh in $((tries * pause / 60)) minutes; if the mac is away from home, the wake signal cannot reach it"
+   return 1
+ }
+ 

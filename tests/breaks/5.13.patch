@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -555,7 +555,7 @@
+   local last now failed why read_log="read ~/@OWNER_DATA@/backup/backup.log in the owner account"
+   if read -r failed why 2>/dev/null <"$root/status/backup-failed" && [[ $failed =~ ^[0-9]+$ ]]; then
+     case $why in
+-      wake-not-sent) why='the wake could not be sent to the backup host' ;;
++      wake-not-sent) why='the backup host did not answer' ;;
+       host-silent) why='the backup host did not answer' ;;
+       *) why='it stopped with an error' ;;
+     esac

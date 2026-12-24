@@ -32,17 +32,24 @@ ug_backup_password_prepare() {
 }
 
 backup_target_wake() {
-  local tries=30 pause=10 i
+  local tries=30 pause=10 i out rc=0
   backup_target_up && return 0
+  why=host-silent
   [[ ${#wake[@]} -gt 0 ]] || { backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
-  "${wake[@]}" >/dev/null 2>&1 || { backup_target_say "the wake command ${wake[*]} failed"; return 1; }
+  out=$("${wake[@]}" 2>&1) || rc=$?
+  out=${out//$'\n'/ }
+  if ((rc)); then
+    why=wake-not-sent
+    backup_target_say "the wake could not be sent: ${wake[*]} exited $rc: ${out:-no output}"
+    return 1
+  fi
   woke=1
   for ((i = 0; i < tries; i++)); do
     backup_target_up && return 0
     sleep "$pause"
   done
   backup_target_sleep
-  backup_target_say "$target did not answer ssh after the wake; if the mac is away from home, the wake signal cannot reach it"
+  backup_target_say "${wake[*]} reported that it sent the wake, but $target did not answer ssh in $((tries * pause / 60)) minutes; the wake command said: ${out:-nothing}; if the mac is away from home, the wake signal cannot reach it"
   return 1
 }
 
