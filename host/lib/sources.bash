@@ -377,7 +377,7 @@ ug_sync_one() {
       /usr/bin/tar -xf "$tar" -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
-      rm -rf "$tmp/harnesses" "$tmp/home" "$tmp/dream" &&
+      rm -rf "$tmp/harnesses" "$tmp/home" "$tmp/dream" "$tmp/carly" &&
       ug_sync_pack "$tmp" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
   else

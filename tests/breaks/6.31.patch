@@ -1,0 +1,11 @@
+--- a/host/lib/carly.bash
++++ b/host/lib/carly.bash
+@@ -51,7 +51,7 @@
+     mv -f -- "$new" "$live" && ug_carly_shared "$name" "$want" || return 1
+     printf 'placed carly/%s\n' "$name"
+   elif [[ $base == "$want" ]]; then
+-    names+=("$name") ids+=("$have")
++    git -C "$repo" cat-file blob "$want" >"$live"
+   else
+     ug_err "$tool" "carly/$name in $repo and $live both changed; make the two files equal and commit"
+     return 1

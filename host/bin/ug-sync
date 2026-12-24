@@ -30,6 +30,8 @@ src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 source "$src/host/lib/ug.bash"
 # shellcheck source=host/lib/sources.bash disable=SC1091
 source "$src/host/lib/sources.bash"
+# shellcheck source=host/lib/carly.bash disable=SC1091
+source "$src/host/lib/carly.bash"
 data=$HOME/$(ug_fact owner_data)
 sources="$data/sources"
 unpack=$(ug_fact root)/code/bin/agent-unpack
@@ -52,4 +54,13 @@ while IFS= read -r target; do
   [[ -z $target ]] || log "synced $agent_user:$target"
 done <<<"$synced"
 [[ $status -eq 0 ]] || log "one or more sources in $sources did not sync"
+if [[ -z $mode ]]; then
+  config=$(ug_read_sources "$sources" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }')
+  if [[ -n $config ]]; then
+    carly=$(ug_carly_sync "$config" "$HOME" "$data" "$(ug_fact root)/code/secret-pattern" ug-sync) || status=1
+    while IFS= read -r line; do
+      [[ -z $line ]] || log "$line"
+    done <<<"$carly"
+  fi
+fi
 exit $status
