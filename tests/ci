@@ -21,6 +21,8 @@ check_places() {
 }
 
 same_bash() {
+  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -s) == Linux ]] ||
+    die 'this replaces /bin/bash, so it runs only on a throwaway GitHub Linux machine'
   local cache=$HOME/.cache/underground-bash work
   if [[ ! -x $cache/bash ]]; then
     work=$(mktemp -d)
@@ -55,10 +57,10 @@ complete() {
 case ${1:-} in
   linux)
     check_places
-    bash tests/linux
     same_bash
+    /bin/bash tests/linux
     # shellcheck disable=SC2046
-    GITHUB_ACTIONS=true run_tests $(place_ids linux)
+    run_tests $(place_ids linux)
     ;;
   mac)
     run_tests
