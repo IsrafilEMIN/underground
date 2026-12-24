@@ -276,7 +276,7 @@ service_loaded() {
   fi
   root /bin/launchctl print "$domain/$1"
 }
-backup_attempts() { grep -c 'does not answer ssh' "$data/backup/backup.log" || true; }
+backup_attempts() { { cat "$data/backup/backup.log" 2>/dev/null || true; } | awk '/does not answer ssh/ { n++ } END { print n + 0 }'; }
 backup_tried_again() { (($(backup_attempts) > $1)); }
 backup_job_runs() {
   local before rc=0
