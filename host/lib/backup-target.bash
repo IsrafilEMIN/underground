@@ -36,7 +36,7 @@ ug_backup_password_prepare() {
 }
 
 backup_target_wake() {
-  local tries=30 pause=10 i out rc=0
+  local rounds=5 checks=6 pause=10 sent=0 round i out rc
   backup_target_up && return 0
   if [[ $probe == *'ermission denied'* ]]; then
     why=login-refused
@@ -44,21 +44,29 @@ backup_target_wake() {
     return 1
   fi
   [[ ${#wake[@]} -gt 0 ]] || { why=host-silent; backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
-  out=$("${wake[@]}" 2>&1) || rc=$?
-  out=${out//$'\n'/ }
-  if ((rc)); then
+  for ((round = 1; round <= rounds; round++)); do
+    rc=0
+    out=$("${wake[@]}" 2>&1) || rc=$?
+    out=${out//$'\n'/ }
+    if ((rc)); then
+      backup_target_say "try $round of $rounds: the wake could not be sent: ${wake[*]} exited $rc: ${out:-no output}"
+    else
+      sent=1 woke=1
+      backup_target_say "try $round of $rounds: ${wake[*]} reported that it sent the wake: ${out:-no output}"
+    fi
+    for ((i = 0; i < checks; i++)); do
+      backup_target_up && return 0
+      sleep "$pause"
+    done
+  done
+  if ((!sent)); then
     why=wake-not-sent
-    backup_target_say "the wake could not be sent: ${wake[*]} exited $rc: ${out:-no output}"
+    backup_target_say "the wake could not be sent to $target in $rounds tries"
     return 1
   fi
-  woke=1
-  for ((i = 0; i < tries; i++)); do
-    backup_target_up && return 0
-    sleep "$pause"
-  done
   backup_target_sleep
   why=host-silent
-  backup_target_say "${wake[*]} reported that it sent the wake, but $target did not answer ssh in $((tries * pause / 60)) minutes; the wake command said: ${out:-nothing}; if the mac is away from home, the wake signal cannot reach it"
+  backup_target_say "$target did not answer ssh in $((rounds * checks * pause / 60)) minutes after the wake; if the mac is away from home, the wake signal cannot reach it"
   return 1
 }
 
