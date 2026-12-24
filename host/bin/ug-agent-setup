@@ -654,8 +654,13 @@ start_services() {
     logline=""
     [[ -z $log ]] || logline="; read $(ug_service_expand "$log")"
     watch=$(ug_service_expand "$watch") || ug_die ug-agent-setup "cannot expand the code paths of $label"
-    out=$(ug_ensure_service system "$label" "$rendered" "/Library/LaunchDaemons/$label.plist" "$watch" "${ug_probe[@]}") ||
+    if ! out=$(ug_ensure_service system "$label" "$rendered" "/Library/LaunchDaemons/$label.plist" "$watch" "${ug_probe[@]}"); then
+      if [[ $health == automation ]] && launchctl print "system/$label" >/dev/null 2>&1 && ug_automation_not_started; then
+        ug_say warn "$name" "loaded, but it has never run, because omp has no model yet; it starts by itself after the config sync or your first sign-in in omp"
+        continue
+      fi
       ug_die ug-agent-setup "$label: $out; check it with: $ug_probe_hint$logline"
+    fi
     kind=changed
     [[ $out != unchanged* ]] || kind=same
     ug_say "$kind" "$name" "$out"

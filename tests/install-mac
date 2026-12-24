@@ -406,7 +406,7 @@ verify() {
   done <"$lab/services"
   check 'each job file belongs to one service of the table' only_known_plists
   check 'launchd runs the backup job as the owner' backup_job_runs
-  check 'the automation service is healthy' as_agent "$root/code/agent-automation" --check
+  check 'the automation service is healthy' eventually 30 as_agent "$root/code/agent-automation" --check
   check 'the terminal core answers' as_agent "$root/code/bin/hc" server status
   check 'a scheduled workflow runs' eventually 45 automation_ran "$before"
   check 'omp starts in the agent shell' omp_starts

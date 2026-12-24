@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-automation b/host/agent/agent-automation
+--- a/host/agent/agent-automation
++++ b/host/agent/agent-automation
+@@ -50,7 +50,7 @@
+     db_path = os.path.join(data_dir, "state.sqlite3")
+     if not os.path.isfile(db_path):
+         sys.stderr.write("agent-automation: it has never started; omp may have no model yet\n")
+-        sys.exit(75)
++        sys.exit(1)
+     con = None
+     try:
+         con = sqlite3.connect(db_path, timeout=5)

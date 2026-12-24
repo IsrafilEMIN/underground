@@ -64,8 +64,12 @@ case ${1:-} in
     ;;
   mac)
     run_tests
-    git fetch -q --depth=1 origin "$baseline"
-    /bin/bash tests/install-mac "$baseline" | tee "$results/install"
+    if [[ ${GITHUB_EVENT_NAME:-} == push ]]; then
+      /bin/bash tests/install-mac | tee "$results/install"
+    else
+      git fetch -q --depth=1 origin "$baseline"
+      /bin/bash tests/install-mac "$baseline" | tee "$results/install"
+    fi
     ;;
   final)
     [[ ${LINUX_RESULT:-} == success ]] || die "the Linux job ended with '${LINUX_RESULT:-nothing}'"
