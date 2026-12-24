@@ -46,7 +46,7 @@ t_10_1() {
   run_carly --system-prompt "$prompt"
   assert_eq 0 "$cy_rc" "a lone --system-prompt runs omp: $cy_err"
   assert_eq "$(cy_argv --mode rpc --no-tools --no-skills --no-rules --no-extensions --no-lsp --no-title \
-    --model @smol --system-prompt "$prompt" --session-dir "$cy_home/.omp/carly/sessions")" \
+    --model @carly --system-prompt "$prompt" --session-dir "$cy_home/.omp/carly/sessions")" \
     "$(cat "$cy_calls/omp.args")" 'a lone --system-prompt gives omp the fixed argv with no tools'
   assert_eq "$cy_home" "$(cat "$cy_calls/omp.cwd")" 'omp runs in the agent home'
   [[ -d $cy_home/.omp/carly/sessions ]] || fail 'the session dir is not made'
@@ -58,11 +58,11 @@ t_10_2() {
   run_carly --continue --tools read,grep,bash,write --system-prompt 'be brief'
   assert_eq 0 "$cy_rc" "--continue, --tools and --system-prompt run omp: $cy_err"
   assert_eq "$(cy_argv --mode rpc --no-tools --tools read,grep,bash,write --no-skills --no-rules --no-extensions --no-lsp --no-title \
-    --model @smol --system-prompt 'be brief' --session-dir "$cy_home/.omp/carly/sessions" --continue)" \
+    --model @carly --system-prompt 'be brief' --session-dir "$cy_home/.omp/carly/sessions" --continue)" \
     "$(cat "$cy_calls/omp.args")" 'the tools list follows --no-tools and --continue comes last, in any caller order'
   run_carly --system-prompt 'be brief' --tools web_search
   assert_eq "$(cy_argv --mode rpc --no-tools --tools web_search --no-skills --no-rules --no-extensions --no-lsp --no-title \
-    --model @smol --system-prompt 'be brief' --session-dir "$cy_home/.omp/carly/sessions")" \
+    --model @carly --system-prompt 'be brief' --session-dir "$cy_home/.omp/carly/sessions")" \
     "$(cat "$cy_calls/omp.args")" 'a one-tool list with an underscore is accepted, and no --continue means a fresh chat'
 }
 
