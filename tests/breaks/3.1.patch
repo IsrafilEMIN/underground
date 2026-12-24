@@ -1,8 +1,9 @@
+diff --git a/host/backup-paths b/host/backup-paths
 --- a/host/backup-paths
 +++ b/host/backup-paths
-@@ -9,7 +9,6 @@
- include personal-agent
- include agent-memory
+@@ -11,7 +11,6 @@
+ 
+ sqlite .omp/agent/automations/state.sqlite3
  
 -exclude .omp/agent/cache
  exclude .omp/agent/terminal-sessions

@@ -1,13 +1,15 @@
 # Paths of the agent home included in restic backups.
 # Directives:
 #   include <relpath>   directory or file under the agent home to archive
-#   sqlite <relpath>    standalone SQLite database outside include dirs to snapshot cleanly
+#   sqlite <relpath>    SQLite database that does not end in .db, to snapshot cleanly
 #   exclude <pattern>   relative path (with /) or basename glob (without /) to skip
 
 include .omp/agent
 include scratch
 include personal-agent
 include agent-memory
+
+sqlite .omp/agent/automations/state.sqlite3
 
 exclude .omp/agent/cache
 exclude .omp/agent/terminal-sessions
