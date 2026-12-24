@@ -195,7 +195,9 @@ setup() {
   (cd "$dir" && host/bin/ug-setup) </dev/null >"$log" 2>&1 7>&- 8<&- || rc=$?
   cat "$log"
   ((rc == 0)) && return 0
-  root /bin/bash -c 'for f in "$@"; do printf "\n-- %s\n" "$f"; tail -n 25 "$f"; done' _ "$root"/logs/*.log
+  root /bin/bash -c 'for f in "$1"/logs/*.log; do printf "\n-- %s\n" "$f"; tail -n 25 "$f"; done
+    sleep 60; sudo -n -u ugagent -H "$1/code/agent-automation" --check; printf "automation check after 60 s more: exit %s\n" "$?"
+    ls -la /Users/ugagent/.omp /Users/ugagent/.omp/agent /Users/ugagent/.omp/agent/automations; ps -axo user,etime,command | grep "^ugagent" | cut -c1-200' _ "$root" 2>&1 || true
   die "$stage: setup stopped with exit $rc"
 }
 
