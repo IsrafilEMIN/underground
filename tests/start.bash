@@ -51,6 +51,12 @@ t_5_13() {
   printf '1800000000 host-silent\n' >"$st_root/status/backup-failed"
   run_start_notices
   assert_eq "the backup of $day failed: the backup host did not answer; $st_log" "$st_notices" 'a silent host reads differently from a wake that was not sent'
+  printf '%s unfinished\n' "$(($(date +%s) - 3600))" >"$st_root/status/backup-failed"
+  run_start_notices
+  assert_eq '' "$st_notices" 'a backup that runs now gives no notice'
+  printf '1700000000 unfinished\n' >"$st_root/status/backup-failed"
+  run_start_notices
+  assert_contains 'it did not finish' "$st_notices" 'a killed backup is shown'
   printf 'garbage\n' >"$st_root/status/backup-failed"
   run_start_notices
   assert_eq '' "$st_notices" 'a damaged record gives no false notice'

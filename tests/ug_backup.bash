@@ -38,6 +38,7 @@ printf '%s\n' "\$*" >>"$UB_STATE/restic.calls"
 /bin/pwd >"$UB_STATE/folder" 2>&1
 rc=0
 [ ! -f "$UB_STATE/rc.\$1" ] || rc=\$(cat "$UB_STATE/rc.\$1")
+[ "\$rc" != kill ] || kill -9 "\$PPID"
 exit "\$rc"
 EOF
   cat >"$UB_STUBS/date" <<EOF
@@ -242,7 +243,35 @@ t_4_11() {
   (cd "$closed" && chmod 000 "$closed" && ub_run && [[ $ub_rc == 0 ]]) || rc=$?
   chmod 700 "$closed"
   assert_eq 0 "$rc" "a run from a folder that nobody can read passes ($(cat "$UB_STATE/err"))"
-  assert_eq / "$(cat "$UB_STATE/folder")" 'the agent home reader starts in a folder that the agent can read'
+  assert_eq / "$(cat "$UB_STATE/folder")" 'restic, which starts the agent home reader, runs in a folder that the agent can read'
+}
+
+t_4_13() {
+  ub_fixture
+  ub_host_asleep "echo sent; : >'$UB_STATE/awake'"
+  ub_restic_fails backup 1
+  ub_run
+  assert_eq 1 "$ub_rc" 'a backup that fails after a good wake fails the run'
+  assert_eq "$UB_NEW_LAST failed" "$(ub_failed)" 'the record does not blame a host that answered'
+}
+
+t_4_14() {
+  ub_fixture
+  ub_restic_fails backup kill
+  ub_run
+  assert_eq 137 "$ub_rc" 'the run is killed'
+  assert_eq "$UB_NEW_LAST unfinished" "$(ub_failed)" 'a killed run leaves a record'
+}
+
+t_4_15() {
+  ub_fixture
+  ub_host_asleep "echo sent; : >'$UB_STATE/woken'"
+  printf '#!/bin/sh\necho "ug@backup.local: Permission denied (publickey)." >&2\nexit 255\n' >"$UB_STUBS/ssh"
+  ub_run
+  assert_eq 1 "$ub_rc" 'a refused key fails the run'
+  [[ ! -e $UB_STATE/woken ]] || fail 'a host that answers is woken'
+  assert_eq "$UB_NEW_LAST login-refused" "$(ub_failed)" 'a refused key reads differently from a silent host'
+  assert_contains 'refuses the ssh key' "$ub_err" 'the log names the key'
 }
 
 t_4_12() {

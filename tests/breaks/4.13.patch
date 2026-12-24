@@ -1,0 +1,11 @@
+diff --git a/host/lib/backup-target.bash b/host/lib/backup-target.bash
+--- a/host/lib/backup-target.bash
++++ b/host/lib/backup-target.bash
+@@ -52,6 +52,7 @@
+     return 1
+   fi
+   woke=1
++  why=host-silent
+   for ((i = 0; i < tries; i++)); do
+     backup_target_up && return 0
+     sleep "$pause"
