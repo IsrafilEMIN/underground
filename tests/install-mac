@@ -23,6 +23,8 @@ data=$HOME/.local/share/underground
 config=$lab/config
 tern="$HOME/Library/Application Support/Tern/carly"
 flow=$agent_home/.omp/agent/automations
+first_install_broken=c5c4460b8acb0dbb4f4e71165c802d5b079f4491
+known_bugs=0
 problems=0
 stage=
 sudo_saved=
@@ -207,7 +209,8 @@ setup() {
   local rc=0
   run_setup "$1" "$2" || rc=$?
   ((rc == 0)) && return 0
-  if [[ $1 == install ]] && stopped_without_model install; then
+  if [[ $1 == install && -n $old && $(git -C "$repo" rev-parse "$old") == "$first_install_broken" ]] && stopped_without_model install; then
+    known_bugs=1
     printf 'KNOWN BUG %s: the first setup stops, because automation needs a model and setup syncs the config later; syncing, then setup again\n' "$stage"
     "$data/services/host/bin/ug-sync" || die "$stage: the config sync fails"
     rc=0
@@ -234,7 +237,13 @@ model_limit() {
     "$agent_home/.omp/agent/models.yml"
 }
 
-omp_starts() { [[ $(as_agent /bin/zsh -lc 'omp --version' 2>/dev/null) == omp/* ]]; }
+omp_starts() {
+  local version out
+  version=$(as_agent "$root/code/bin/omp" --version) || return 1
+  out=$(as_agent /bin/zsh -lc 'command -v omp && omp --version') || return 1
+  printf '%s\n' "$out"
+  [[ $out == "$root/code/session-bin/omp"$'\n'"${version#omp/}" ]]
+}
 
 carly_answers() {
   local out
@@ -401,6 +410,9 @@ prove_checks() {
   root /bin/mv "$health" "$health.lab"
   must_fail 'the health check is missing' no_new_notice
   root /bin/mv "$health.lab" "$health"
+  root /bin/mv "$root/code/guard/omp-guard.mjs" "$root/code/guard/omp-guard.lab"
+  must_fail 'the command guard is gone' omp_starts
+  root /bin/mv "$root/code/guard/omp-guard.lab" "$root/code/guard/omp-guard.mjs"
   root /bin/launchctl bootout system/com.underground.agent-dream
   must_fail 'a service is not loaded' service_loaded com.underground.agent-dream
   root /bin/launchctl bootstrap system /Library/LaunchDaemons/com.underground.agent-dream.plist
@@ -481,4 +493,8 @@ else
 fi
 
 ((problems == 0)) || die "$problems checks failed"
-printf '\nall checks passed\n'
+if ((known_bugs)); then
+  printf '\npassed with 1 known bug: a first install of %s stops until the config is synced by hand\n' "${old:0:7}"
+else
+  printf '\nall checks passed\n'
+fi

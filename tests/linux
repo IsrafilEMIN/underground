@@ -8,29 +8,33 @@ bad() {
   failed=1
 }
 
-bash_files=()
+shell_files=()
 while IFS= read -r file; do
-  [[ -L $file ]] && continue
+  [[ ! -L $file && -s $file ]] || continue
   read -r first <"$file" || first=
-  err=
   case $file:$first in
-    *.bash:* | *:'#!/bin/bash' | *:'#!/usr/bin/env bash' | *:'# shellcheck shell=bash')
-      bash_files+=("$file")
-      err=$(bash -n "$file" 2>&1) || bad "$file: $err"
+    *.md:* | *.patch:* | *.conf:* | *.yml:* | .gitignore:* | .github/CODEOWNERS:* | VERSIONS:* | \
+      host/facts:* | host/services:* | host/requirements:* | host/backup-paths:* | host/agent/secret-pattern:*) continue ;;
+    *.bash:* | *:'#!/bin/bash' | *:'#!/usr/bin/env bash' | *:'#!/bin/sh' | *:'# shellcheck shell=bash' | host/agent/zsh/*:* | .agents/skills/*/scripts/stubs/*:*)
+      shell_files+=("$file")
+      command=(bash -n "$file")
       ;;
-    *:'#!/bin/sh') err=$(sh -n "$file" 2>&1) || bad "$file: $err" ;;
-    *.rb:* | *:'#!/usr/bin/ruby'* | *:'#!/usr/bin/env ruby') err=$(ruby -c "$file" 2>&1) || bad "$file: $err" ;;
+    *.rb:* | *:'#!/usr/bin/ruby'* | *:'#!/usr/bin/env ruby') command=(ruby -c "$file") ;;
     *.py:* | *:'#!/usr/bin/python3' | *:'#!/usr/bin/env python3')
-      err=$(python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$file" 2>&1) || bad "$file: $err"
+      command=(python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$file")
       ;;
-    *.mjs:*) err=$(node --check "$file" 2>&1) || bad "$file: $err" ;;
-    *.plist:*) err=$(python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$file" 2>&1) || bad "$file: $err" ;;
-    *.json:*) err=$(python3 -m json.tool "$file" 2>&1 >/dev/null) || bad "$file: $err" ;;
+    *.mjs:*) command=(node --check "$file") ;;
+    *.ts:*) command=(node -e 'require("node:module").stripTypeScriptTypes(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$file") ;;
+    *.plist:*) command=(python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$file") ;;
+    *)
+      bad "$file: this check does not know its file type; add it to tests/linux"
+      continue
+      ;;
   esac
+  err=$("${command[@]}" 2>&1) || bad "$file: $err"
 done < <(git ls-files)
 
-((${#bash_files[@]} > 20)) || bad "found only ${#bash_files[@]} bash files"
-shellcheck --shell=bash --severity=error --exclude=SC2316 "${bash_files[@]}" || bad shellcheck
+shellcheck --shell=bash --severity=error --exclude=SC2316 "${shell_files[@]}" || bad shellcheck
 
 tests=$(sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort)
 patches=$(cd tests/breaks && printf '%s\n' *.patch | sed 's/\.patch$//' | sort)
@@ -41,4 +45,4 @@ for patch in tests/breaks/*.patch; do
 done
 
 ((failed == 0)) || exit 1
-printf 'syntax, shellcheck and break patches are fine: %s bash files, %s tests\n' "${#bash_files[@]}" "$(wc -l <<<"$tests" | tr -d ' ')"
+printf 'syntax, shellcheck and break patches are fine: %s shell files, %s tests\n' "${#shell_files[@]}" "$(wc -l <<<"$tests" | tr -d ' ')"
