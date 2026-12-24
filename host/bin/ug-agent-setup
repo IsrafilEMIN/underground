@@ -656,6 +656,11 @@ start_services() {
     logline=""
     [[ -z $log ]] || logline="; read $(ug_service_expand "$log")"
     watch=$(ug_service_expand "$watch") || ug_die ug-agent-setup "cannot expand the code paths of $label"
+    if [[ -e $owner_home/Library/LaunchAgents/$label.plist ]]; then
+      out=$(ug_stop_service "gui/$(id -u "$owner")/$label") || ug_die ug-agent-setup "$out"
+      rm -f "$owner_home/Library/LaunchAgents/$label.plist"
+      ug_say changed "$name" "login job removed; it becomes a system job"
+    fi
     out=$(ug_ensure_service system "$label" "$rendered" "/Library/LaunchDaemons/$label.plist" "$watch" "${ug_probe[@]}") ||
       ug_die ug-agent-setup "$label: $out; check it with: $ug_probe_hint$logline"
     kind=changed

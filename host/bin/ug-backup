@@ -27,18 +27,26 @@ fail() {
 }
 
 why=failed
+finished=0
+record() {
+  local tmp=
+  [[ -d $status_dir ]] || return 0
+  if tmp=$(mktemp "$status_dir/.backup-failed.XXXXXX") && printf '%s %s\n' "$(date +%s)" "$1" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/backup-failed"; then
+    return 0
+  fi
+  [[ -z $tmp ]] || rm -f "$tmp"
+  log "cannot write $status_dir/backup-failed; the agent shows a failure only when the last good backup is 2 days old"
+}
 record_result() {
-  local rc=$? tmp
-  [[ -d $status_dir ]] || return "$rc"
-  if ((rc == 0)); then
+  local rc=$?
+  if ((rc == 0 && finished)); then
     rm -f "$status_dir/backup-failed"
-  elif tmp=$(mktemp "$status_dir/.backup-failed.XXXXXX") && printf '%s %s\n' "$(date +%s)" "$why" >"$tmp" && chmod 644 "$tmp"; then
-    mv -f "$tmp" "$status_dir/backup-failed"
   else
-    log "cannot record the failure in $status_dir/backup-failed; the agent shows it only when the last good backup is 2 days old"
+    record "$why"
   fi
   return "$rc"
 }
+record unfinished
 trap record_result EXIT
 
 restic_hint() {
@@ -129,4 +137,5 @@ else
 fi
 
 backup_target_sleep
-[[ $status -eq 0 ]]
+[[ $status -eq 0 ]] || exit 1
+finished=1

@@ -21,7 +21,11 @@ backup_target_read() {
   target=${BASH_REMATCH[1]}
 }
 
-backup_target_up() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" true >/dev/null 2>&1; }
+backup_target_up() {
+  probe=$(ssh -o BatchMode=yes -o IdentityAgent=none -o ConnectTimeout=10 "$target" true 2>&1 >/dev/null) && return 0
+  probe=${probe##*$'\n'}
+  return 1
+}
 
 ug_backup_password_prepare() {
   local backup=$1
@@ -34,8 +38,12 @@ ug_backup_password_prepare() {
 backup_target_wake() {
   local tries=30 pause=10 i out rc=0
   backup_target_up && return 0
-  why=host-silent
-  [[ ${#wake[@]} -gt 0 ]] || { backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
+  if [[ $probe == *'ermission denied'* ]]; then
+    why=login-refused
+    backup_target_say "$target answers, but refuses the ssh key; a system job can use only a key file without a passphrase: $probe"
+    return 1
+  fi
+  [[ ${#wake[@]} -gt 0 ]] || { why=host-silent; backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
   out=$("${wake[@]}" 2>&1) || rc=$?
   out=${out//$'\n'/ }
   if ((rc)); then
@@ -49,6 +57,7 @@ backup_target_wake() {
     sleep "$pause"
   done
   backup_target_sleep
+  why=host-silent
   backup_target_say "${wake[*]} reported that it sent the wake, but $target did not answer ssh in $((tries * pause / 60)) minutes; the wake command said: ${out:-nothing}; if the mac is away from home, the wake signal cannot reach it"
   return 1
 }
