@@ -1,5 +1,6 @@
 #!/bin/bash
 set -Eeuo pipefail
+trap 'printf "install-mac: line %s stopped the test: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 old=${1:-}
 root=/Library/Underground
@@ -259,7 +260,7 @@ hex_guarded() {
     [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $(<"$data/hex-stt-key")" -F file=@/dev/null http://127.0.0.1:49379/v1/audio/transcriptions) == 400 ]]
 }
 
-beats() { as_agent /bin/cat "$agent_home/scratch/beats" 2>/dev/null | wc -l | tr -d ' '; }
+beats() { { as_agent /bin/cat "$agent_home/scratch/beats" 2>/dev/null || true; } | wc -l | tr -d ' '; }
 automation_ran() { (($(beats) > $1)); }
 
 backup_restores() {
