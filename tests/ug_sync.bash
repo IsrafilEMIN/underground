@@ -1060,3 +1060,113 @@ EOF
   sed -n '/^ug_step sources$/,/^ug_step "service code"$/p' "$UG_REPO_ROOT/host/bin/ug-setup" | grep -qx check_dream_instructions ||
     fail 'ug-setup installs code before it checks the dream instructions'
 }
+
+us_carly_fixture() {
+  us_fixture
+  us_config_with_home
+  printf '[user]\n\tname = ug-test\n\temail = ug-test@example.invalid\n' >"$US_HOME/.gitconfig"
+  cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$US_ROOT/code/secret-pattern" || fail 'cannot copy the secret pattern'
+  us_cfg=$US_HOME/repos/agent-config
+  us_live="$US_HOME/Library/Application Support/Tern/carly"
+  us_remote=$UG_TMPDIR/remote.git
+  mkdir -p "$us_cfg/carly"
+  printf 'soul one\n' >"$us_cfg/carly/SOUL.md"
+  printf 'memory one\n' >"$us_cfg/carly/MEMORY.md"
+  us_commit 'add carly'
+  us_git init -q --bare "$us_remote" && us_git -C "$us_cfg" remote add origin "$us_remote" &&
+    us_git -C "$us_cfg" push -q -u origin main || fail 'cannot make the agent-config remote'
+}
+
+us_carly_push() {
+  us_commit "$1"
+  us_git -C "$us_cfg" push -q || fail 'cannot push the agent-config fixture'
+}
+
+t_6_31() {
+  local head
+  us_carly_fixture
+  mkdir -p "$us_live/memory"
+  printf '# Memory\n\n<!-- Keep it\nshort. -->\n' >"$us_live/MEMORY.md"
+  printf 'my user\n' >"$us_live/USER.md"
+  printf 'today\n' >"$us_live/memory/2026-12-24.md"
+  us_run
+  assert_eq 0 "$us_rc" "the first sync places Carly's files ($us_err)"
+  assert_eq 'soul one' "$(cat "$us_live/SOUL.md")" 'a missing file is placed'
+  assert_eq 'memory one' "$(cat "$us_live/MEMORY.md")" 'an empty template is replaced'
+  assert_eq 'my user' "$(cat "$us_live/USER.md")" 'a file that agent-config does not have stays'
+  assert_eq today "$(cat "$us_live/memory/2026-12-24.md")" 'a daily note stays'
+  [[ ! -e $US_AGENT/.omp/agent/carly ]] || fail "Carly's files went to the agent home"
+
+  printf 'soul by carly\n' >"$us_live/SOUL.md"
+  printf 'draft\n' >"$us_cfg/AGENTS.md"
+  us_run
+  assert_eq 0 "$us_rc" "Carly's change goes to agent-config ($us_err)"
+  assert_eq 'soul by carly' "$(cat "$us_live/SOUL.md")" "Carly's change stays in her folder"
+  assert_eq 'soul by carly' "$(us_git --git-dir="$us_remote" show main:carly/SOUL.md)" "Carly's change is pushed"
+  assert_eq 'soul by carly' "$(cat "$us_cfg/carly/SOUL.md")" "the clone has Carly's change"
+  assert_eq carly/SOUL.md "$(us_git -C "$us_cfg" show --format= --name-only HEAD)" "the commit holds only Carly's file"
+  assert_eq draft "$(cat "$us_cfg/AGENTS.md")" "the owner's uncommitted work stays"
+  us_git -C "$us_cfg" checkout -q -- AGENTS.md
+
+  head=$(us_git -C "$us_cfg" rev-parse HEAD)
+  us_run
+  assert_eq "$head" "$(us_git -C "$us_cfg" rev-parse HEAD)" 'a sync without a change makes no commit'
+
+  printf 'soul by owner\n' >"$us_cfg/carly/SOUL.md"
+  us_carly_push 'edit the soul'
+  us_run
+  assert_eq 0 "$us_rc" "the owner's edit is placed ($us_err)"
+  assert_eq 'soul by owner' "$(cat "$us_live/SOUL.md")" "the owner's edit reaches Carly"
+}
+
+t_6_32() {
+  local head
+  us_carly_fixture
+  us_run
+  assert_eq 0 "$us_rc" "the first sync places Carly's files ($us_err)"
+
+  printf 'soul by carly\n' >"$us_live/SOUL.md"
+  printf 'soul by owner\n' >"$us_cfg/carly/SOUL.md"
+  us_carly_push 'edit the soul'
+  head=$(us_git -C "$us_cfg" rev-parse HEAD)
+  us_run
+  assert_eq 1 "$us_rc" 'two changes to one file stop its sync'
+  assert_contains 'both changed' "$us_err" 'the log names the conflict'
+  assert_eq 'soul by carly' "$(cat "$us_live/SOUL.md")" "a conflict keeps Carly's version"
+  assert_eq "$head" "$(us_git -C "$us_cfg" rev-parse HEAD)" "a conflict keeps the owner's version"
+
+  printf 'soul by owner\n' >"$us_live/SOUL.md"
+  printf 'token = hunter2\n' >"$us_live/MEMORY.md"
+  us_run
+  assert_eq 1 "$us_rc" 'a secret stops the sync of its file'
+  assert_contains 'may hold a secret' "$us_err" 'the log names the reason'
+  [[ $us_err != *hunter2* ]] || fail 'the log shows the secret'
+  assert_eq "$head" "$(us_git -C "$us_cfg" rev-parse HEAD)" 'a secret is not committed'
+}
+
+t_6_33() {
+  local head
+  us_carly_fixture
+  us_run
+  assert_eq 0 "$us_rc" "the first sync places Carly's files ($us_err)"
+  head=$(us_git -C "$us_cfg" rev-parse HEAD)
+  printf 'memory by carly\n' >"$us_live/MEMORY.md"
+  printf '#!/bin/sh\nexit 1\n' >"$us_remote/hooks/pre-receive"
+  chmod +x "$us_remote/hooks/pre-receive"
+  us_run
+  assert_eq 1 "$us_rc" 'a refused push fails the sync'
+  assert_eq "$head" "$(us_git -C "$us_cfg" rev-parse HEAD)" 'a refused push leaves the clone as it was'
+  assert_eq 'memory by carly' "$(cat "$us_live/MEMORY.md")" "a refused push keeps Carly's change"
+  printf '#!/bin/sh\nexit 0\n' >"$us_remote/hooks/pre-receive"
+
+  printf 'local\n' >"$us_cfg/local.txt"
+  us_commit 'not pushed'
+  us_run
+  assert_eq 1 "$us_rc" "Carly's sync waits for the owner's unpushed commit"
+  assert_eq "$head" "$(us_git --git-dir="$us_remote" rev-parse main)" "Carly's sync does not push the owner's commit"
+
+  us_git -C "$us_cfg" push -q || fail 'cannot push the owner commit'
+  us_run
+  assert_eq 0 "$us_rc" "the next sync saves the change ($us_err)"
+  assert_eq 'memory by carly' "$(us_git --git-dir="$us_remote" show main:carly/MEMORY.md)" 'the change reaches the remote after the wait'
+}
