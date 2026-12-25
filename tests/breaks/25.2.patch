@@ -1,12 +1,12 @@
-diff --git a/tests/run b/tests/run
---- a/tests/run
-+++ b/tests/run
-@@ -62,7 +62,7 @@
- finish() {
-   ((crashed == 0)) || exit "$ug_exit_crashed"
-   ((missing == 0)) || exit "$ug_exit_missing"
--  ((failed == 0)) || exit "$ug_exit_failed"
-+  ((failed == 0)) || exit "$ug_exit_crashed"
-   exit 0
- }
- 
+diff --git a/tests/lib.bash b/tests/lib.bash
+--- a/tests/lib.bash
++++ b/tests/lib.bash
+@@ -29,7 +29,7 @@
+   local kind=$1 subject=$2 detail=${3:-} file
+   [[ -n ${UG_RUN_DIR:-} ]] || return 0
+   case $kind in
+-    failed | missed) file=failures ;;
++    missed) file=failures ;;
+     warning) file=warnings ;;
+     *) file=errors ;;
+   esac
