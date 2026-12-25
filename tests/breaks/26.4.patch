@@ -9,4 +9,4 @@ diff --git a/host/lib/setup-tests.bash b/host/lib/setup-tests.bash
 +  for tool in launchctl pfctl dscl dseditgroup; do
      printf '#!/bin/sh\necho "a test called the real %s" >&2\nexit 70\n' "$tool" >"$work/bin/$tool"
      chmod 755 "$work/bin/$tool"
-   done
+     path=$(command -v "$tool") || continue

@@ -1,7 +1,7 @@
 diff --git a/host/lib/setup-tests.bash b/host/lib/setup-tests.bash
 --- a/host/lib/setup-tests.bash
 +++ b/host/lib/setup-tests.bash
-@@ -24,7 +24,7 @@
+@@ -29,7 +29,7 @@
      ug_stop ug-setup crashed "the Mac tests left no run folder; nothing was installed or restarted; $installed"
    fi
    chmod -R a+rX "$base" || ug_say warn "mac tests" "the agent cannot read $base"

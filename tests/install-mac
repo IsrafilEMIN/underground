@@ -493,7 +493,8 @@ back_to() {
 
 failing_version() {
   local index=$lab/index-failing file=tests/host_jobs.bash work=$lab/failing.bash tree
-  git -C "$repo" show "$1:$file" | sed "s/^t_17_8() {\$/&\n  fail 'broken on purpose'/" >"$work"
+  git -C "$repo" show "$1:$file" |
+    awk -v add="  touch '$data/escaped'; fail 'broken on purpose'" '{ print } $0 == "t_17_8() {" { print add }' >"$work"
   grep -q 'broken on purpose' "$work" || die 'cannot make a failing Mac test'
   GIT_INDEX_FILE=$index git -C "$repo" read-tree "$1"
   GIT_INDEX_FILE=$index git -C "$repo" update-index --cacheinfo "100644,$(git -C "$repo" hash-object -w "$work"),$file"
@@ -507,6 +508,7 @@ stopped_by_tests() {
   ((rc == 1)) || { printf 'setup ended with %s\n' "$rc"; return 1; }
   installed_digest >"$lab/digest.now"
   same_text "$lab/digest" "$lab/digest.now" || return 1
+  [[ ! -e $data/escaped ]] || { printf 'a test wrote into the data of the owner\n'; return 1; }
   folder=$(sed -n 's/.*it can read \([^ ]*\)\. Only.*/\1/p' "$lab/setup-failing.log")
   as_agent /bin/cat "$folder/failures" | grep 'broken on purpose'
 }

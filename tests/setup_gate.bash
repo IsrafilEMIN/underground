@@ -17,6 +17,7 @@ sg_fixture() {
   printf '#!/bin/sh\n[ "$1" = -m ] && echo arm64 || echo Darwin\n' >"$stubs/uname"
   printf '#!/bin/sh\ntouch "%s/downloaded"\nexit 7\n' "$UG_TMPDIR" >"$stubs/curl"
   printf '#!/bin/sh\nexit 0\n' >"$stubs/sleep"
+  printf '#!/bin/sh\nshift 2\nexec "$@"\n' >"$stubs/sandbox-exec"
   chmod +x "$stubs"/*
   git -C "$repo" init -q -b main &&
     git -C "$repo" add -A &&

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 ug_setup_tests() {
-  local src=$1 root=$2 data=$3 mode=$4 base work tool name ids installed='nothing is installed yet' rc=0
+  local src=$1 root=$2 data=$3 mode=$4 base work temp tool path refused='' name ids installed='nothing is installed yet' rc=0
   if [[ -d $root/status ]]; then
     base=$root/status/setup-tests
   else
@@ -15,8 +15,13 @@ ug_setup_tests() {
   for tool in sudo launchctl pfctl dscl dseditgroup; do
     printf '#!/bin/sh\necho "a test called the real %s" >&2\nexit 70\n' "$tool" >"$work/bin/$tool"
     chmod 755 "$work/bin/$tool"
+    path=$(command -v "$tool") || continue
+    refused+=" (literal \"$path\")"
   done
-  env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$work/bin:/usr/bin:/bin:/usr/sbin:/sbin" PYTHONDONTWRITEBYTECODE=1 \
+  temp=$(cd "${work%/*}" && pwd -P)
+  sandbox-exec -p "(version 1) (allow default) (deny process-exec$refused)
+    (deny file-write*) (allow file-write* (subpath \"$temp\") (subpath \"/private/tmp\") (subpath \"/dev\") (subpath \"$base\"))" \
+    env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$work/bin:/usr/bin:/bin:/usr/sbin:/sbin" PYTHONDONTWRITEBYTECODE=1 \
     /bin/bash "$src/tests/ci" "$mode" "$base" >"$work/out" 2>&1 || rc=$?
   tests_run=$(sed -n 's/^results: //p' "$work/out")
   if [[ ! -d $tests_run ]]; then

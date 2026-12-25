@@ -1,7 +1,7 @@
 diff --git a/host/lib/setup-tests.bash b/host/lib/setup-tests.bash
 --- a/host/lib/setup-tests.bash
 +++ b/host/lib/setup-tests.bash
-@@ -23,7 +23,7 @@
+@@ -28,7 +28,7 @@
      sed -n '1,20p' "$work/out" >&2
      ug_stop ug-setup crashed "the Mac tests left no run folder; nothing was installed or restarted; $installed"
    fi
