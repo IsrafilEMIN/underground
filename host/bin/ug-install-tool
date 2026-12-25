@@ -89,6 +89,10 @@ if [[ $store != /* ]]; then
   printf 'ug-install-tool: wrong settings: store must be an absolute path (%s)\n' "$store" >&2
   exit 78
 fi
+if [[ $(id -u) -eq 0 && $stage_user == none ]]; then
+  printf 'ug-install-tool: unsafe: --stage-user none is refused when running as root; use _ugstage\n' >&2
+  exit 77
+fi
 
 tool_dir=$store/$name
 dest=$tool_dir/$version
@@ -115,6 +119,18 @@ tmp_dest=
 trap 'chmod -R u+w -- "$stage" 2>/dev/null || true; rm -rf -- "$stage"; [[ -z $tmp_dest ]] || { chmod -R u+w -- "$tmp_dest" 2>/dev/null || true; rm -rf -- "$tmp_dest"; }' EXIT
 mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy" || exit 1
 
+if [[ $(id -u) -eq 0 ]]; then
+  id -u "$stage_user" >/dev/null 2>&1 || {
+    printf 'ug-install-tool: unsafe: staging user %s does not exist\n' "$stage_user" >&2
+    exit 77
+  }
+  # Traverse-only parent so _ugstage can reach its own 0700 subdirs without listing siblings.
+  chmod 711 "$stage" || exit 1
+  chown "$stage_user" "$stage/dl" "$stage/unpack" || exit 1
+  chmod 700 "$stage/dl" "$stage/unpack" || exit 1
+  chmod 755 "$stage/copy" || exit 1
+fi
+
 run_as_stage() {
   if [[ $stage_user == none ]]; then
     "$@"
@@ -137,7 +153,12 @@ if [[ ! -f $archive || -L $archive ]]; then
   exit 77
 fi
 
-got=$(ug_checksum 256 "$archive") || exit 1
+# Copy to a root-owned file before hashing/unpacking so _ugstage cannot swap it (no TOCTOU).
+verified=$stage/verified
+cp -- "$archive" "$verified" || exit 1
+chmod 444 "$verified" || exit 1
+
+got=$(ug_checksum 256 "$verified") || exit 1
 if [[ $got != "$sha256" ]]; then
   printf 'ug-install-tool: unsafe: sha256 mismatch for %s@%s (got %s, want %s); nothing changed\n' "$name" "$version" "$got" "$sha256" >&2
   exit 77
@@ -146,17 +167,17 @@ fi
 case $kind in
   bin)
     install -d "$stage/unpack/$(dirname "$program")" || exit 1
-    cp "$archive" "$stage/unpack/$program" || exit 1
+    cp "$verified" "$stage/unpack/$program" || exit 1
     chmod 555 "$stage/unpack/$program" || exit 1
     ;;
   tar)
-    run_as_stage /usr/bin/tar -xf "$archive" -C "$stage/unpack" || {
+    run_as_stage /usr/bin/tar -xf "$verified" -C "$stage/unpack" || {
       printf 'ug-install-tool: failed: cannot unpack tar archive\n' >&2
       exit 1
     }
     ;;
   tar.gz)
-    run_as_stage /usr/bin/tar -xzf "$archive" -C "$stage/unpack" || {
+    run_as_stage /usr/bin/tar -xzf "$verified" -C "$stage/unpack" || {
       printf 'ug-install-tool: failed: cannot unpack tar.gz archive\n' >&2
       exit 1
     }
