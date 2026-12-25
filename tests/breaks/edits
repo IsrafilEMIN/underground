@@ -1219,6 +1219,36 @@
 -  ug_remove "$run_dir"
 +  rm -rf "$run_dir"
 
+@ 32.1 host/agent/automation-extension.ts
+-  withDb((db) => db.prepare("UPDATE run_alerts SET sent_at=? WHERE run_id=?").run(nowMs(), run.id));
++
+
+@ 32.2 host/agent/automation-extension.ts
+-         AND (a.run_id IS NULL OR (a.sent_at IS NULL AND a.attempts < ? AND a.next_try_at <= ?))
++         AND (a.run_id IS NULL OR (a.sent_at IS NULL AND a.attempts < 5 + ? AND a.next_try_at <= ?))
+
+@ 32.3 host/agent/automation-extension.ts
+-    .all(now - ALERT_WINDOW_MS, ALERT_TRIES, now);
++    .all(0, ALERT_TRIES, now);
+
+@ 32.4 host/agent/automation-extension.ts
+-       JOIN workflow_runtime w ON w.workflow_id=r.workflow_id
+-       LEFT JOIN run_alerts a ON a.run_id=r.id
++       LEFT JOIN run_alerts a ON a.run_id=r.id
+
+@ 32.5 host/agent/automation-extension.ts
+-    toStart = claimDueRuns(db, epoch, now);
++    toStart = claimDueRuns(db, epoch, now);
++    claimFailedRunAlerts(db, now);
+
+@ 32.6 host/agent/automation-extension.ts
+-  const what = step ? `Step ${step.step_id} failed.` : "It stopped before it finished; check the result.";
++  const what = step ? `Step ${step.step_id} failed. ${run.error}` : "It stopped before it finished; check the result.";
+
+@ 32.7 host/agent/com.underground.agent-automation.plist
+-  <string>Standard</string>
++  <string>Background</string>
+
 @ 31.1 host/lib/sources.bash
 -        doc = YAML.safe_load(STDIN.read)
 +        doc = YAML.safe_load(STDIN.read, aliases: true)
