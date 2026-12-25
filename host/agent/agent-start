@@ -563,7 +563,7 @@ backup_report() {
       unfinished) why='it did not finish' ;;
       *) why='it stopped with an error' ;;
     esac
-    add_notice "the backup of $(date -r "$failed" '+%Y-%m-%d %H:%M') failed: $why; $read_log"
+    add_notice "the backup of $("$code/bin/ug-time" show "$failed" '%Y-%m-%d %H:%M') failed: $why; $read_log"
   fi
   last=$(head -n 1 "$root/status/backup-last" 2>/dev/null) || last=
   if [[ ! $last =~ ^[0-9]+$ ]]; then
