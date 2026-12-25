@@ -89,3 +89,27 @@ t_17_8() {
   assert_contains '|hex stt|agent|owner|host/launchd/com.underground.hex-stt.plist|launchd|@DATA@/hex-stt.log|' "$row" \
     'the hex-stt services row names the owner LaunchAgent and its log'
 }
+
+t_17_9() {
+  local rc=0 out
+  ug_mktemp_dir
+  out=$(UG_AUTOMATION_DIR=$UG_TMPDIR "$UG_REPO_ROOT/host/agent/agent-automation" --check 2>&1) || rc=$?
+  assert_eq 75 "$rc" "automation that has never started asks to try later ($out)"
+  printf 'not a database\n' >"$UG_TMPDIR/state.sqlite3"
+  rc=0
+  UG_AUTOMATION_DIR=$UG_TMPDIR "$UG_REPO_ROOT/host/agent/agent-automation" --check >/dev/null 2>&1 || rc=$?
+  assert_eq 1 "$rc" 'automation with a broken database is a failure'
+}
+
+t_17_10() {
+  local answer
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  source "$UG_REPO_ROOT/host/lib/services.bash"
+  sudo() { return "$answer"; }
+  answer=75
+  ug_automation_not_started || fail 'a first start is not seen as one'
+  answer=1
+  ! ug_automation_not_started || fail 'a broken automation service is excused as a first start'
+  answer=0
+  ! ug_automation_not_started || fail 'a healthy automation service is reported as never started'
+}

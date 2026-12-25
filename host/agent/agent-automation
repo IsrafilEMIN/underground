@@ -49,8 +49,8 @@ def read_coordinator():
 if len(sys.argv) == 2 and sys.argv[1] == "--check":
     db_path = os.path.join(data_dir, "state.sqlite3")
     if not os.path.isfile(db_path):
-        sys.stderr.write("agent-automation: state database is missing\n")
-        sys.exit(1)
+        sys.stderr.write("agent-automation: it has never started; omp may have no model yet\n")
+        sys.exit(75)
     con = None
     try:
         con = sqlite3.connect(db_path, timeout=5)

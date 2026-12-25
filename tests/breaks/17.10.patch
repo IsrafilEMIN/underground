@@ -1,0 +1,12 @@
+diff --git a/host/lib/services.bash b/host/lib/services.bash
+--- a/host/lib/services.bash
++++ b/host/lib/services.bash
+@@ -40,7 +40,7 @@
+ ug_automation_not_started() {
+   local rc=0
+   ug_automation_answers >/dev/null || rc=$?
+-  ((rc == 75))
++  ((rc != 0))
+ }
+ 
+ ug_service_expand() {

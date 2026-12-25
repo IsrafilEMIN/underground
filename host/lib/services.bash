@@ -37,6 +37,12 @@ ug_automation_answers() {
   (cd / && sudo -n -u "$user" -H "$root/code/agent-automation" --check 2>/dev/null)
 }
 
+ug_automation_not_started() {
+  local rc=0
+  ug_automation_answers >/dev/null || rc=$?
+  ((rc == 75))
+}
+
 ug_service_expand() {
   local text=$1 name value data
   data=$HOME/$(ug_fact owner_data)
