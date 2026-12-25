@@ -1219,6 +1219,61 @@
 -  ug_remove "$run_dir"
 +  rm -rf "$run_dir"
 
+@ 33.1 host/agent/automation-extension.ts
+-    if (Object.hasOwn(given, name)) values[name] = checkInput(name, spec, given[name]);
+-    else if (spec.default !== undefined) values[name] = spec.default;
++    if (Object.hasOwn(given, name)) values[name] = checkInput(name, spec, given[name]);
+
+@ 33.2 host/agent/automation-extension.ts
+-    if (!Object.hasOwn(declared, name)) throw new AutomationError(`unknown input ${JSON.stringify(name)}; no run was started`);
++    if (!(name in declared)) throw new AutomationError(`unknown input ${JSON.stringify(name)}; no run was started`);
+
+@ 33.3 host/agent/automation-extension.ts
+-  if (!Number.isFinite(value)) throw new AutomationError(`input ${name} must be a number; no run was started`);
++  value = Number(value);
+
+@ 33.4 host/agent/automation-extension.ts
+-  if (value < spec.min || value > spec.max) throw new AutomationError(`input ${name} must be from ${spec.min} to ${spec.max}; no run was started`);
++  if (value < spec.min) throw new AutomationError(`input ${name} must be from ${spec.min} to ${spec.max}; no run was started`);
+
+@ 33.5 host/agent/automation-extension.ts
+-  if (workflow.inputs) env.AUTOMATION_INPUTS = JSON.stringify(ctx.inputs);
++  env.AUTOMATION_INPUTS = JSON.stringify(ctx.inputs || {});
+
+@ 33.6 host/agent/automation-extension.ts
+-            firstContext(workflow),
++            JSON.stringify({ steps: {} }),
+
+@ 33.7 host/agent/automation-extension.ts
+-  const values = {};
++  const values = (globalThis.kept ||= {});
+
+@ 33.8 host/agent/automation-extension.ts
+-    if (step.type === "shell" && /\{\{\s*inputs\b/.test(step.command)) throw new AutomationError(`step ${stepId} command cannot contain inputs; read them from AUTOMATION_INPUTS`);
++    if (step.type === "shell" && /\{\{inputs\b/.test(step.command)) throw new AutomationError(`step ${stepId} command cannot contain inputs; read them from AUTOMATION_INPUTS`);
+
+@ 33.9 host/agent/automation-extension.ts
+-    if (approval) await pollApproval(approval);
++
+
+@ 33.10 host/agent/automation-extension.ts
+-  throw new AutomationError(`no new run: run ${run.run_id} of ${id} ${why}. The values were NOT used.`);
++  return run;
+
+@ 33.11 host/agent/automation-extension.ts
+-    if (approval) await pollApproval(approval);
++    if (approval) await pollApproval(approval);
++    withDb((db) => db.prepare("UPDATE runs SET status='denied' WHERE id=?").run(run.run_id));
+
+@ 33.12 host/agent/automation-extension.ts
+-function recoverAfterStartup(db, now) {
++function recoverAfterStartup(db, now) {
++  db.prepare("UPDATE runs SET context_json='{}' WHERE status='queued'").run();
+
+@ 33.13 host/agent/automation-extension.ts
+-    child.stdin.on("error", () => {});
++
+
 @ 32.1 host/agent/automation-extension.ts
 -  withDb((db) => db.prepare("UPDATE run_alerts SET sent_at=? WHERE run_id=?").run(nowMs(), run.id));
 +

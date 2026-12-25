@@ -5,7 +5,20 @@ al_run() {
   au_runtime
   cat >"$UG_TMPDIR/mcp" <<'EOF'
 #!/bin/bash
-[[ $2 == hark && $3 == notify ]] || exit 9
+case $3 in
+  asks_create)
+    cat >/dev/null
+    printf '{"ok":true,"value":{"ask":{"id":"ask_%s","status":"open"}}}\n' "$RANDOM"
+    exit 0
+    ;;
+  asks_get)
+    [[ ! -e $ALERT_LOG.down ]] || { cat >/dev/null; echo 'no network' >&2; exit 1; }
+    printf '{"ok":true,"value":{"ask":{"id":%s,"status":"%s"}}}\n' "$(jq .id)" "$(cat "$ALERT_LOG.answer" 2>/dev/null || echo open)"
+    exit 0
+    ;;
+  notify) ;;
+  *) exit 9 ;;
+esac
 cat >>"$ALERT_LOG"
 printf '\n' >>"$ALERT_LOG"
 [[ ! -e $ALERT_LOG.fail ]] || { echo 'no network' >&2; exit 1; }
@@ -46,9 +59,9 @@ const ctx = {
   setInterval: (fn) => timers.push(fn),
   clearTimer: () => {},
 };
-const load = async () => {
-  (await import(pathToFileURL(ext).href)).default({
-    zod: { object: field, string: field, number: field, boolean: field },
+const load = async (copy = "") => {
+  (await import(pathToFileURL(ext).href + copy)).default({
+    zod: { object: field, string: field, number: field, boolean: field, record: field, unknown: field },
     registerTool: (def) => (tools[def.name] = def),
     on: (name, handler) => (handlers[name] ||= []).push(handler),
   });
@@ -75,8 +88,8 @@ const settle = async (done = () => false, rounds = 12) => {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 };
-const start = async (id, command) => {
-  await call("automation_create", {
+const create = (id, command, extra = {}) =>
+  call("automation_create", {
     workflow: JSON.stringify({
       schema: 1,
       id,
@@ -84,8 +97,11 @@ const start = async (id, command) => {
       name: `Name of ${id}`,
       trigger: { type: "at", at: "2099-01-01T00:00:00Z", tz: "UTC" },
       steps: [{ id: "fetch", type: "shell", command }],
+      ...extra,
     }),
   });
+const start = async (id, command) => {
+  await create(id, command);
   await call("automation_run", { id });
 };
 const status = (id) => sql("SELECT status FROM runs WHERE workflow_id=? ORDER BY id DESC", id)[0]?.status;
