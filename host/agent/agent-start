@@ -560,6 +560,9 @@ backup_report() {
       wake-not-sent) why='the wake could not be sent to the backup host' ;;
       host-silent) why='the backup host did not answer' ;;
       login-refused) why='the backup host refused the ssh key' ;;
+      'not-saved ug-agent') why='it did not save the agent home' ;;
+      'not-saved ug-carly') why='it did not save the Carly folder' ;;
+      not-saved*) why='it saved neither the agent home nor the Carly folder' ;;
       unfinished) why='it did not finish' ;;
       *) why='it stopped with an error' ;;
     esac

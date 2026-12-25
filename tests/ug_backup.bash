@@ -38,6 +38,9 @@ printf '%s\n' "\$*" >>"$UB_STATE/restic.calls"
 /bin/pwd >"$UB_STATE/folder" 2>&1
 rc=0
 [ ! -f "$UB_STATE/rc.\$1" ] || rc=\$(cat "$UB_STATE/rc.\$1")
+for part in ug-agent ug-carly; do
+  case "\$*" in *"--tag \$part "*) [ ! -f "$UB_STATE/rc.\$1.\$part" ] || rc=\$(cat "$UB_STATE/rc.\$1.\$part") ;; esac
+done
 [ "\$rc" != kill ] || kill -9 "\$PPID"
 exit "\$rc"
 EOF
@@ -95,6 +98,150 @@ ub_backup_call() {
   while IFS= read -r line; do
     [[ $line == backup* ]] && printf '%s' "$line"
   done <"$UB_STATE/restic.calls"
+}
+
+ub_carly() {
+  UB_CARLY="$UB_HOME/Library/Application Support/Tern/carly"
+  mkdir -p "$UB_CARLY/memory" "$UB_CARLY/snippets" &&
+    printf 'a daily note\n' >"$UB_CARLY/memory/2026-01-02.md" &&
+    printf 'two words\n' >"$UB_CARLY/snippets/two words.txt" &&
+    printf '{}\n' >"$UB_CARLY/schedule.json" &&
+    : >"$UB_CARLY/.empty" || fail 'cannot make the Carly folder'
+}
+
+ub_real_restic() {
+  local pin release name sum real
+  pin=$(sed -n 's/^restic=//p' "$UB_SRC/VERSIONS")
+  release=$(sed -n 's/^restic_release=//p' "$UB_SRC/VERSIONS")/v$pin
+  real=$HOME/.cache/underground-tests/restic-$pin
+  if [[ ! -x $real ]]; then
+    case $(uname -sm) in
+      'Darwin arm64') name=restic_${pin}_darwin_arm64.bz2 sum=$(sed -n 's/^restic_bz2_sha256=//p' "$UB_SRC/VERSIONS") ;;
+      'Linux x86_64') name=restic_${pin}_linux_amd64.bz2 sum= ;;
+      'Linux aarch64') name=restic_${pin}_linux_arm64.bz2 sum= ;;
+      *) fail "no restic for $(uname -sm)" ;;
+    esac
+    [[ -n $sum ]] || sum=$(curl -fsSL --retry 3 "$release/SHA256SUMS" | awk -v name="$name" '$2 == name { print $1 }')
+    curl -fsSL --retry 3 -o "$UG_TMPDIR/restic.bz2" "$release/$name" || fail 'cannot download the pinned restic'
+    assert_eq "$sum" "$(shasum -a 256 "$UG_TMPDIR/restic.bz2" | cut -d ' ' -f 1)" 'the pinned restic has its checksum'
+    bunzip2 "$UG_TMPDIR/restic.bz2" && chmod 755 "$UG_TMPDIR/restic" && mkdir -p "${real%/*}" && mv -f "$UG_TMPDIR/restic" "$real" || fail 'cannot unpack the pinned restic'
+  fi
+  cat >"$UB_RESTIC" <<EOF
+#!/bin/sh
+shift 2
+printf '%s\n' "\$*" >>"$UB_STATE/restic.calls"
+exec "$real" --no-cache -r "$UB_STATE/repo" "\$@"
+EOF
+  printf '#!/bin/sh\nshift 3\nexec "$@"\n' >"$UB_STUBS/sudo"
+  printf '#!/bin/sh\nprintf "agent home bytes"\n' >"$UB_ROOT/code/bin/agent-home-tar"
+  chmod +x "$UB_STUBS/sudo"
+}
+
+ub_restic() { RESTIC_PASSWORD_FILE=$UB_BACKUP/password "$UB_RESTIC" -r repo "$@"; }
+ub_count() { ub_restic snapshots --json --tag "$1" | jq length; }
+
+t_4_21() {
+  local host
+  host=$(/bin/hostname)
+  ub_fixture
+  ub_carly
+  ub_run
+  assert_eq 0 "$ub_rc" "a run that saves both parts exits 0 ($ub_err)"
+  assert_eq 'cat unlock backup backup check forget forget' "$(ub_subcommands)" 'both parts are saved, then one check, then retention for each'
+  assert_contains "backup --quiet --tag ug-carly --host $host ." "$(cat "$UB_STATE/restic.calls")" 'the Carly folder has its own tag'
+  assert_contains "forget --tag ug-carly --host $host --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune" "$(cat "$UB_STATE/restic.calls")" 'the Carly folder has the same retention'
+  assert_eq "$UB_NEW_LAST none" "$ub_last $(ub_failed)" 'the run is recorded as good'
+}
+
+t_4_22() {
+  ub_fixture
+  ub_carly
+  ub_restic_fails backup.ug-agent 1
+  ub_run
+  assert_eq 1 "$ub_rc" 'a run that loses the agent home exits 1'
+  assert_contains 'saved the Carly folder' "$ub_err" 'the Carly folder is saved after the agent home failed'
+  assert_eq "$UB_NEW_LAST not-saved ug-agent" "$(ub_failed)" 'the failure names the agent home'
+  assert_eq "$UB_OLD_LAST" "$ub_last" 'a run with a lost part is not the last good backup'
+  assert_eq 1 "$(sed -n '/^forget/p' "$UB_STATE/restic.calls" | wc -l | tr -d ' ')" 'a lost part keeps all its old snapshots'
+}
+
+t_4_23() {
+  ub_fixture
+  ub_carly
+  ub_restic_fails backup.ug-carly 1
+  ub_run
+  assert_eq 1 "$ub_rc" 'a run that loses the Carly folder exits 1'
+  assert_contains 'saved the agent home' "$ub_err" 'the agent home is saved'
+  assert_eq "$UB_NEW_LAST not-saved ug-carly" "$(ub_failed)" 'the failure names the Carly folder'
+  ub_restic_fails backup.ug-agent 1
+  ub_run
+  assert_eq "$UB_NEW_LAST not-saved ug-agent ug-carly" "$(ub_failed)" 'the failure names both parts'
+}
+
+t_4_24() {
+  ub_fixture
+  ub_run
+  assert_eq 0 "$ub_rc" "a mac without a Carly folder has a good backup ($ub_err)"
+  assert_contains 'there is no Carly folder on this mac' "$ub_err" 'the log says why it saved one part'
+  assert_eq none "$(ub_failed)" 'a missing folder is no failure'
+}
+
+t_4_25() {
+  local closed
+  ub_fixture
+  ub_carly
+  for closed in "$UB_CARLY" "${UB_CARLY%/*}"; do
+    chmod 000 "$closed"
+    ub_run
+    chmod 700 "$closed"
+    assert_eq 1 "$ub_rc" "a folder that cannot be read fails the run ($ub_err)"
+    [[ $ub_err != *'there is no Carly folder'* ]] || fail 'a folder that cannot be read is called missing'
+    assert_contains 'saved the agent home' "$ub_err" 'the agent home is still saved'
+    assert_eq "$UB_NEW_LAST not-saved ug-carly" "$(cat "$UB_ROOT/status/"*)" 'the agent can read only which part failed, no path'
+  done
+}
+
+t_4_26() {
+  local hour
+  ub_fixture
+  ub_carly
+  ub_real_restic
+  ub_run
+  assert_eq 0 "$ub_rc" "the first run makes the repo and saves both parts ($ub_err)"
+  for hour in 01 02 03; do
+    printf old | ub_restic backup --quiet --host "$(/bin/hostname)" --time "2020-01-02 $hour:00:00" --tag ug-agent --stdin --stdin-filename ug-agent-home.tar &&
+      (cd "$UB_CARLY" && ub_restic backup --quiet --host "$(/bin/hostname)" --time "2020-01-02 $hour:30:00" --tag ug-carly .) || fail 'cannot make old snapshots'
+  done
+  assert_eq '4 4' "$(ub_count ug-agent) $(ub_count ug-carly)" 'each part has three snapshots of one old day and one of today'
+  ub_run
+  assert_eq 0 "$ub_rc" "the second run exits 0 ($ub_err)"
+  assert_eq '3 3' "$(ub_count ug-agent) $(ub_count ug-carly)" 'each part keeps its oldest snapshot and the last of each day, and none pushes out the other'
+}
+
+t_4_27() {
+  local restore
+  ub_fixture
+  ub_carly
+  ub_real_restic
+  cp -R "$UB_CARLY" "$UG_TMPDIR/original"
+  ub_run
+  assert_eq 0 "$ub_rc" "the run saves both parts ($ub_err)"
+  printf 'changed later\n' >"$UB_CARLY/memory/2026-01-02.md"
+  restore=$(sed -n '/^```bash$/,/^```$/{/^```/!p;}' "$UG_REPO_ROOT/docs/backup.md")
+  HOME=$UB_HOME /bin/bash -c "$restore" >"$UG_TMPDIR/restore.out" 2>&1 || fail "the restore command in docs/backup.md fails: $(cat "$UG_TMPDIR/restore.out")"
+  diff -r "$UG_TMPDIR/original" "$UB_HOME/carly-restored" >"$UG_TMPDIR/diff" || fail "the restored files differ: $(cat "$UG_TMPDIR/diff")"
+  assert_eq 'agent home bytes' "$(ub_restic dump --tag ug-agent latest /ug-agent-home.tar)" 'the agent home comes back too'
+}
+
+t_4_28() {
+  ub_fixture
+  ub_carly
+  ub_real_restic
+  chmod 000 "$UB_CARLY/schedule.json"
+  ub_run
+  assert_eq 1 "$ub_rc" "one file that cannot be read fails the run ($ub_err)"
+  assert_eq "$UB_NEW_LAST not-saved ug-carly" "$(ub_failed)" 'an incomplete Carly snapshot is a failure of that part'
+  assert_eq 1 "$(ub_count ug-agent)" 'the agent home is still saved'
 }
 
 t_4_1() {
@@ -176,7 +323,7 @@ t_4_7() {
   ub_run
   assert_eq 0 "$ub_rc" "a run whose retention fails still exits 0 ($ub_err)"
   assert_eq 'cat unlock backup check forget' "$(ub_subcommands)" 'the failing forget runs after the passing check'
-  assert_contains "forgetting old snapshots in sftp:ug@backup.local:/srv/ug failed (restic exit 1): ; going on" "$ub_err" 'the log says retention failed and the run went on'
+  assert_contains "forgetting old ug-agent snapshots in sftp:ug@backup.local:/srv/ug failed (restic exit 1): ; going on" "$ub_err" 'the log says retention failed and the run went on'
   assert_eq "$UB_NEW_LAST" "$ub_last" 'backup/last still records the good backup'
   ub_restic_fails forget 0
   ub_run
@@ -248,9 +395,9 @@ t_4_11() {
 t_4_13() {
   ub_fixture
   ub_host_asleep "echo sent; : >'$UB_STATE/awake'"
-  ub_restic_fails backup 1
+  ub_restic_fails check 1
   ub_run
-  assert_eq 1 "$ub_rc" 'a backup that fails after a good wake fails the run'
+  assert_eq 1 "$ub_rc" 'a check that fails after a good wake fails the run'
   assert_eq "$UB_NEW_LAST failed" "$(ub_failed)" 'the record does not blame a host that answered'
 }
 

@@ -1,10 +1,12 @@
 # shellcheck shell=bash
 
+ug_carly_dir() { printf '%s/Library/Application Support/Tern/carly' "$1"; }
+
 # Carly rewrites these files in the owner's Tern folder, and the owner edits them in agent-config.
 # $data/carly/<name> holds the blob id that both sides last shared, so a sync can tell who changed a file.
 ug_carly_sync() (
   repo=$1 owner_home=$2 data=$3 secrets=$4 tool=$5
-  live_dir="$owner_home/Library/Application Support/Tern/carly" base_dir=$data/carly
+  live_dir=$(ug_carly_dir "$owner_home") base_dir=$data/carly
   failed=0 names=() ids=()
   export GIT_TERMINAL_PROMPT=0
 
