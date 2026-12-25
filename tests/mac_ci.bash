@@ -162,3 +162,19 @@ EOF
   [[ -n $child_pid ]] || fail 'child sleeper did not start'
   ! kill -0 "$child_pid" 2>/dev/null || { kill -KILL "$child_pid" 2>/dev/null || true; fail 'timeout left grandchild process alive'; }
 }
+
+t_27_10() {
+  local row out
+  ug_mktemp_dir
+  row=$(grep '^com\.underground\.mac-ci|' "$UG_REPO_ROOT/host/services") || fail 'host/services has no mac-ci row'
+  assert_eq 'com.underground.mac-ci|mac ci|daemon|agent_user|host/agent/com.underground.mac-ci.plist|launchd|@ROOT@/logs/mac-ci.log|@ROOT@/code/agent-mac-ci' \
+    "$row" 'mac-ci is registered as a LaunchDaemon running as agent_user'
+  assert_contains '"$src/host/agent/agent-mac-ci" "$code.new/"' "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
+    'ug-agent-setup installs agent-mac-ci into the rebuilt code directory'
+  out=$UG_TMPDIR/com.underground.mac-ci.plist
+  render "$UG_REPO_ROOT/host/agent/com.underground.mac-ci.plist" "$out" ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
+  assert_contains '<string>com.underground.mac-ci</string>' "$(cat "$out")" 'plist has mac-ci label'
+  assert_contains '<string>ugagent</string>' "$(cat "$out")" 'plist runs as agent user'
+  assert_contains '<string>/Library/Underground/code/agent-mac-ci</string>' "$(cat "$out")" 'plist runs installed agent-mac-ci'
+  assert_contains '<string>/Library/Underground/logs/mac-ci.log</string>' "$(cat "$out")" 'plist logs to root logs dir'
+}
