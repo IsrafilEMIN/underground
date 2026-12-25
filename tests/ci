@@ -62,22 +62,32 @@ case ${1:-} in
     # shellcheck disable=SC2046
     run_tests $(place_ids linux)
     ;;
-  mac)
-    run_tests
-    if [[ ${GITHUB_EVENT_NAME:-} == push ]]; then
-      /bin/bash tests/install-mac | tee "$results/install"
-    else
+  local-mac)
+    [[ $(id -u) -ne 0 ]] || die 'local-mac refuses to run as root'
+    check_places
+    mac_ids=$(place_ids mac)
+    [[ -n $mac_ids ]] || die 'no tests are planned for mac'
+    base_results=$results
+    results=$base_results/mac
+    # shellcheck disable=SC2086
+    run_tests $mac_ids
+    results=$base_results
+    complete mac "$mac_ids"
+    ;;
+  install)
+    mkdir -p "$results"
+    if [[ ${INSTALL_MODE:-fresh} == upgrade ]]; then
       git fetch -q --depth=1 origin "$baseline"
       /bin/bash tests/install-mac "$baseline" | tee "$results/install"
+    else
+      /bin/bash tests/install-mac | tee "$results/install"
     fi
+    grep -E '^(all checks passed|passed with 1 known bug: .*)$' "$results/install" || die 'the install test did not finish'
     ;;
   final)
     [[ ${LINUX_RESULT:-} == success ]] || die "the Linux job ended with '${LINUX_RESULT:-nothing}'"
-    [[ ${MAC_RESULT:-} == success ]] || die "the Mac job ended with '${MAC_RESULT:-nothing}'"
     check_places
     complete linux "$(place_ids linux)"
-    complete mac "$(test_ids)"
-    grep -E '^(all checks passed|passed with 1 known bug: .*)$' "$results/mac/install" || die 'the install test did not finish'
     ;;
-  *) die 'usage: tests/ci linux|mac|final [results folder]' ;;
+  *) die 'usage: tests/ci linux|local-mac|install|final [results folder]' ;;
 esac
