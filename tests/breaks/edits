@@ -141,13 +141,13 @@
 -sqlite .omp/agent/automations/state.sqlite3
 
 @ 4.1 host/bin/ug-backup
--      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then
-+      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && rm -f "$tmp"; then
+-        if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then
++        if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && rm -f "$tmp"; then
 
 @ 4.2 host/bin/ug-backup
--    log "the agent home was not saved in 2 attempts"
-+    log "the agent home was not saved in 2 attempts"
-+    date +%s >"$backup/last"
+-  log "$part was not saved in 2 attempts"
++  log "$part was not saved in 2 attempts"
++  date +%s >"$backup/last"
 
 @ 4.3 host/bin/ug-backup
 -      log "checking the repo $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
@@ -163,13 +163,50 @@
 +    subset=$(( 10#$(date +%j) % 100 ))
 
 @ 4.6 host/bin/ug-backup
--      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/backup-last"; then
-+      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp"; then
+-        if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/backup-last"; then
++        if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp"; then
 
 @ 4.7 host/bin/ug-backup
--        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
-+        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
-+        status=1
+-          log "forgetting old $tag snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
++          log "forgetting old $tag snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
++          status=1
+
+@ 4.21 host/bin/ug-backup
+-  save_carly
++
+
+@ 4.22 host/bin/ug-backup
+-  save_carly
++  ((${#lost[@]})) || save_carly
+
+@ 4.23 host/bin/ug-backup
+-  lost+=("$tag")
++  [[ $tag == ug-carly ]] || lost+=("$tag")
+
+@ 4.24 host/bin/ug-backup
+-    log 'there is no Carly folder on this mac; nothing to save'
++    log 'there is no Carly folder on this mac; nothing to save'
++    lost+=(ug-carly)
+
+@ 4.25 host/bin/ug-backup
+-  elif [[ $err == *'No such file or directory' && ! -L $dir ]]; then
++  elif [[ ! -r $dir ]]; then
+
+@ 4.26 host/bin/ug-backup
+-        err=$("$restic_bin" -r "$repo" forget --tag "$tag" --host "$restic_host" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
++        err=$("$restic_bin" -r "$repo" forget --group-by host --host "$restic_host" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
+
+@ 4.27 host/bin/ug-backup
+-    if cd "$dir"; then save ug-carly 'the Carly folder' .; else lost+=(ug-carly); fi
++    if cd "$dir"; then save ug-carly 'the Carly folder' --exclude memory .; else lost+=(ug-carly); fi
+
+@ 4.28 host/bin/ug-backup
+-    if ((rc == 0)); then
++    if ((rc == 0 || rc == 3)); then
+
+@ 5.15 host/agent/agent-start
+-      'not-saved ug-carly') why='it did not save the Carly folder' ;;
++
 
 @ 4.8 host/launchd/com.underground.backup.plist
 -    <integer>20</integer>

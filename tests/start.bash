@@ -24,6 +24,21 @@ st_backup_age() {
   printf '%s\n' $(($(date +%s) - $1)) >"$st_root/status/backup-last" || fail 'cannot write status/backup-last'
 }
 
+t_5_15() {
+  local parts text
+  start_fixture
+  cp "$UG_REPO_ROOT/host/agent/ug-time" "$st_root/code/bin/" || fail 'cannot copy ug-time'
+  while IFS='|' read -r parts text; do
+    printf '1800000000 not-saved %s\n' "$parts" >"$st_root/status/backup-failed"
+    run_start_notices
+    assert_contains "failed: $text; " "$st_notices" "the notice names the lost part ($parts)"
+  done <<'EOF'
+ug-agent|it did not save the agent home
+ug-carly|it did not save the Carly folder
+ug-agent ug-carly|it saved neither the agent home nor the Carly folder
+EOF
+}
+
 run_start_notices() {
   rm -f "$UG_TMPDIR/notices"
   (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" /bin/bash "$st_root/code/agent-start") >"$UG_TMPDIR/start.out" 2>&1 ||

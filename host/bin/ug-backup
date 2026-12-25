@@ -10,6 +10,8 @@ src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd / || exit 1
 # shellcheck source=host/lib/ug.bash disable=SC1091
 source "$src/host/lib/ug.bash"
+# shellcheck source=host/lib/carly.bash disable=SC1091
+source "$src/host/lib/carly.bash"
 restic_pin=$(ug_pin "$src/VERSIONS" restic)
 data=$HOME/$(ug_fact owner_data)
 restic_bin="$data/restic/$restic_pin/restic"
@@ -51,10 +53,43 @@ trap record_result EXIT
 
 restic_hint() {
   case $1 in
+    3) printf ', which means that some files could not be read and the snapshot is incomplete' ;;
     11) printf ', which can mean the repo is locked by another restic or a stale lock' ;;
     12) printf ', which can mean a wrong password' ;;
     130) printf ', which means it was cancelled' ;;
   esac
+}
+
+saved=() lost=()
+save() {
+  local tag=$1 part=$2 attempt rc
+  shift 2
+  for attempt in 1 2; do
+    rc=0
+    "$restic_bin" -r "$repo" backup --quiet --tag "$tag" --host "$restic_host" "$@" || rc=$?
+    if ((rc == 0)); then
+      log "saved $part to $repo"
+      saved+=("$tag")
+      return 0
+    fi
+    log "attempt $attempt: $part was not saved (restic exit $rc$(restic_hint "$rc"))"
+  done
+  log "$part was not saved in 2 attempts"
+  lost+=("$tag")
+}
+
+save_carly() {
+  local dir err
+  dir=$(ug_carly_dir "$HOME")
+  if err=$(export LC_ALL=C; { cd "$dir" && /bin/ls -A . >/dev/null; } 2>&1); then
+    if cd "$dir"; then save ug-carly 'the Carly folder' .; else lost+=(ug-carly); fi
+    cd / || exit 1
+  elif [[ $err == *'No such file or directory' && ! -L $dir ]]; then
+    log 'there is no Carly folder on this mac; nothing to save'
+  else
+    log "the Carly folder cannot be read: $err"
+    lost+=(ug-carly)
+  fi
 }
 
 [[ -n $restic_pin && -x $restic_bin ]] || fail "the pinned restic $restic_bin is missing; run host/bin/ug-setup"
@@ -80,9 +115,6 @@ if [[ $status -eq 10 ]]; then
 fi
 if [[ $status -ne 0 ]]; then
   log "the repo $repo $what (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
-elif [[ ! -x $agent_tar ]]; then
-  log "the agent home reader $agent_tar is missing; run: host/bin/ug-setup"
-  status=1
 else
   status=0
   err=$("$restic_bin" -r "$repo" unlock 2>&1 >/dev/null) || status=$?
@@ -91,49 +123,56 @@ else
   else
     log "clearing stale locks in $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }; going on"
   fi
+  status=0
   restic_host=$(/bin/hostname)
-  for attempt in 1 2; do
-    "$restic_bin" -r "$repo" backup --quiet --tag ug-agent --host "$restic_host" --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u "$agent_user" "$agent_tar"
-    status=$?
-    [[ $status -ne 0 ]] || break
-    log "attempt $attempt: the agent home was not saved (restic exit $status$(restic_hint "$status")); a failed read stores no snapshot"
-  done
-  if [[ $status -ne 0 ]]; then
-    log "the agent home was not saved in 2 attempts"
+  if [[ -x $agent_tar ]]; then
+    save ug-agent 'the agent home' --stdin-filename ug-agent-home.tar --stdin-from-command -- sudo -n -u "$agent_user" "$agent_tar"
   else
-    log "saved the agent home to $repo"
+    log "the agent home reader $agent_tar is missing; run: host/bin/ug-setup"
+    lost+=(ug-agent)
+  fi
+  save_carly
+  if ((${#saved[@]})); then
     subset=$(( 10#$(date +%j) % 100 + 1 ))
     err=$("$restic_bin" -r "$repo" check --read-data-subset=$subset/100 2>&1 >/dev/null) || status=$?
     if [[ $status -ne 0 ]]; then
       log "checking the repo $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
     else
       log "checked data subset $subset/100 of $repo"
-      now=$(date +%s)
-      tmp=$(mktemp "$backup/.last.XXXXXX") || tmp=
-      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then
-        log "recorded the run in $backup/last"
-      else
-        [[ -z $tmp ]] || rm -f "$tmp"
-        log "cannot record the run in $backup/last"
-        status=1
+      if ((${#lost[@]} == 0)); then
+        now=$(date +%s)
+        tmp=$(mktemp "$backup/.last.XXXXXX") || tmp=
+        if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then
+          log "recorded the run in $backup/last"
+        else
+          [[ -z $tmp ]] || rm -f "$tmp"
+          log "cannot record the run in $backup/last"
+          status=1
+        fi
+        tmp=
+        [[ ! -d $status_dir ]] || tmp=$(mktemp "$status_dir/.backup-last.XXXXXX") || tmp=
+        if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/backup-last"; then
+          log "recorded the run in $status_dir/backup-last"
+        else
+          [[ -z $tmp ]] || rm -f "$tmp"
+          log "cannot record the run in $status_dir/backup-last; the agent sees no backup age; run host/bin/ug-setup"
+          status=1
+        fi
       fi
-      tmp=
-      [[ ! -d $status_dir ]] || tmp=$(mktemp "$status_dir/.backup-last.XXXXXX") || tmp=
-      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/backup-last"; then
-        log "recorded the run in $status_dir/backup-last"
-      else
-        [[ -z $tmp ]] || rm -f "$tmp"
-        log "cannot record the run in $status_dir/backup-last; the agent sees no backup age; run host/bin/ug-setup"
-        status=1
-      fi
-      retention=0
-      err=$("$restic_bin" -r "$repo" forget --tag ug-agent --host "$restic_host" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
-      if [[ $retention -ne 0 ]]; then
-        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
-      else
-        log "forgot old snapshots in $repo"
-      fi
+      for tag in "${saved[@]}"; do
+        retention=0
+        err=$("$restic_bin" -r "$repo" forget --tag "$tag" --host "$restic_host" --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune 2>&1 >/dev/null) || retention=$?
+        if [[ $retention -ne 0 ]]; then
+          log "forgetting old $tag snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
+        else
+          log "forgot old $tag snapshots in $repo"
+        fi
+      done
     fi
+  fi
+  if ((${#lost[@]})); then
+    why="not-saved ${lost[*]}"
+    status=1
   fi
 fi
 
