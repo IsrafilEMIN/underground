@@ -109,7 +109,7 @@ t_18_2() {
   am_setup
   am_run --setup
   assert_eq 0 "$AM_RC" "the local setup exits 0 ($AM_ERR)"
-  mode=$(stat -f %Lp "$AM_MEM")
+  mode=$(ug_mode "$AM_MEM")
   assert_eq 700 "$mode" 'the memory dir is mode 700'
   [[ -d $AM_MEM/.git ]] || fail 'the memory dir is a git repo'
   assert_eq main "$(git -C "$AM_MEM" symbolic-ref --short HEAD)" 'a new memory repo uses main'
@@ -262,9 +262,9 @@ t_18_4() {
 t_18_5() {
   local out
   [[ -x $UG_REPO_ROOT/host/agent/agent-remember ]] || fail 'agent-remember is executable'
-  grep -F '"$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"' \
+  grep -F '"$src/host/agent/agent-check" "$src/host/agent/ug-file-info" "$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"' \
     "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
-    fail 'ug-agent-setup installs agent-remember and its ug-lock into code/bin'
+    fail 'ug-agent-setup installs agent-check, agent-remember and the programs they use into code/bin'
   grep -F 'HOME="$agent_home"' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup gives the memory setup the agent home'
   grep -F 'agent-remember" --setup' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||

@@ -279,8 +279,8 @@ t_8_16() {
 }
 
 ac_stat() {
-  printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$1" >"$AC_STUBS/stat" || fail 'cannot write the stat stub'
-  chmod +x "$AC_STUBS/stat"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$1" >"$UG_TMPDIR/code/bin/ug-file-info" || fail 'cannot write the ug-file-info stub'
+  chmod +x "$UG_TMPDIR/code/bin/ug-file-info"
 }
 
 t_8_23() {
@@ -292,7 +292,7 @@ t_8_23() {
     'guard guard/omp-guard.mjs: omp loads it' \
     'guard guard/hooks/rules.mjs: the rules are root-owned'
 
-  ac_stat 'root:wheel 0444'
+  ac_stat '0444 1 0 0 root wheel'
   ac_run "$AC_REQ"
   assert_eq 0 "$ac_rc" "agent-check exits 0 without the guard ($ac_err)"
   assert_contains "$guard is missing; underground needs it: omp loads it. run host/bin/ug-agent-setup as the owner" "$ac_out" \
@@ -306,21 +306,21 @@ t_8_23() {
   ac_run "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check accepts a root-owned read-only guard'
 
-  ac_stat 'ugagent:staff 0644'
+  ac_stat '0644 1 0 0 ugagent staff'
   ac_run "$AC_REQ"
   assert_contains "$guard is owned by ugagent:staff, not root:wheel; underground needs it: omp loads it." "$ac_out" \
     'agent-check rejects an agent-owned omp guard'
   assert_contains "$rules is owned by ugagent:staff, not root:wheel; underground needs it: the rules are root-owned." "$ac_out" \
     'agent-check rejects agent-owned guard rules'
 
-  ac_stat 'root:wheel 0664'
+  ac_stat '0664 1 0 0 root wheel'
   ac_run "$AC_REQ"
   assert_contains "$guard has mode 0664 that lets an agent write it; underground needs it: omp loads it." "$ac_out" \
     'agent-check rejects a group-writable omp guard'
   assert_contains "$rules has mode 0664 that lets an agent write it; underground needs it: the rules are root-owned." "$ac_out" \
     'agent-check rejects group-writable guard rules'
 
-  ac_stat 'root:wheel 0444'
+  ac_stat '0444 1 0 0 root wheel'
   rm -f "$rules"
   ln -s "$guard" "$rules"
   ac_run "$AC_REQ"

@@ -1030,8 +1030,8 @@
 -check_memory
 
 @ 18.5 host/bin/ug-agent-setup
--install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"
-+install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$code.new/bin/"
+-install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/ug-file-info" "$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"
++install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"
 
 @ 18.6 host/agent/agent-remember
 -printf '%s\n' "$line" | "$self/ug-lock" 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
@@ -1218,6 +1218,22 @@
 @ 25.13 tests/run
 -  ug_remove "$run_dir"
 +  rm -rf "$run_dir"
+
+@ 29.1 host/agent/ug-file-info
+-  exec /usr/bin/stat -f '%Mp%Lp %l %z %m %Su %Sg' -- "$1"
+-fi
+-exec stat -c '%04a %h %s %Y %U %G' -- "$1"
++  exec /usr/bin/stat -f '%Mp%Lp %z %l %m %Su %Sg' -- "$1"
++fi
++exec stat -c '%04a %s %h %Y %U %G' -- "$1"
+
+@ 29.2 host/agent/ug-file-info
+-  exec /usr/bin/stat -f '%Mp%Lp %l %z %m %Su %Sg' -- "$1"
+-fi
+-exec stat -c '%04a %h %s %Y %U %G' -- "$1"
++  exec /usr/bin/stat -L -f '%Mp%Lp %l %z %m %Su %Sg' -- "$1"
++fi
++exec stat -L -c '%04a %h %s %Y %U %G' -- "$1"
 
 @ 28.1 host/agent/ug-lock
 -shift 2

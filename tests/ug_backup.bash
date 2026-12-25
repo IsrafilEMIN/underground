@@ -162,7 +162,7 @@ t_4_6() {
   ub_run
   assert_eq 0 "$ub_rc" "a passing run exits 0 ($ub_err)"
   assert_eq "$UB_NEW_LAST" "$ub_status_last" 'status/backup-last holds the time of the passing run for the agent'
-  assert_eq 644 "$(stat -f %Lp "$UB_ROOT/status/backup-last")" 'the agent can read status/backup-last'
+  assert_eq 644 "$(ug_mode "$UB_ROOT/status/backup-last")" 'the agent can read status/backup-last'
   rm -rf "$UB_ROOT/status"
   ub_run
   assert_eq 1 "$ub_rc" 'a passing run that cannot write status/backup-last exits 1'
@@ -218,7 +218,7 @@ t_4_9() {
   assert_contains "the wake could not be sent: $UB_STUBS/wake-host exited 7: No route to host" "$ub_err" 'the log holds the error of the wake command'
   assert_eq '' "$(ub_subcommands)" 'no backup starts'
   assert_eq "$UB_NEW_LAST wake-not-sent" "$(ub_failed)" 'the agent can read that the wake was not sent'
-  assert_eq 644 "$(stat -f %Lp "$UB_ROOT/status/backup-failed")" 'the agent can read the failure'
+  assert_eq 644 "$(ug_mode "$UB_ROOT/status/backup-failed")" 'the agent can read the failure'
   ub_host_asleep "echo sent; : >'$UB_STATE/awake'"
   ub_run
   assert_eq 0 "$ub_rc" "a sent wake lets the backup run ($ub_err)"

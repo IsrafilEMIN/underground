@@ -46,7 +46,7 @@ requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
 
 guard_check() {
-  local rel=$1 reason=$2 path stamp owner group mode
+  local rel=$1 reason=$2 path owner group mode
   path=$code_dir/$rel
   if [[ ! -e $path && ! -L $path ]]; then
     printf '%s is missing; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
@@ -56,15 +56,11 @@ guard_check() {
     printf '%s is a symlink; underground needs a root-owned file there: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
     return 0
   fi
-  stamp=$(stat -f '%Su:%Sg %Mp%Lp' "$path" 2>/dev/null) || stamp=
-  if [[ -z $stamp ]]; then
+  read -r mode _ _ _ owner group < <(ug-file-info "$path" 2>/dev/null) || mode=
+  if [[ -z $mode ]]; then
     printf '%s has no readable owner and mode; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$reason"
     return 0
   fi
-  owner=${stamp%%:*}
-  group=${stamp#*:}
-  group=${group% *}
-  mode=${stamp##* }
   if [[ $owner != root ]]; then
     printf '%s is owned by %s:%s, not root:wheel; underground needs it: %s. run host/bin/ug-agent-setup as the owner\n' "$path" "$owner" "$group" "$reason"
   elif ((8#$mode & 8#0022)); then

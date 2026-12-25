@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  printf 'usage: ug-file-info FILE; prints: mode links size mtime owner group\n' >&2
+  exit 64
+fi
+
+if [[ $OSTYPE == darwin* ]]; then
+  exec /usr/bin/stat -f '%Mp%Lp %l %z %m %Su %Sg' -- "$1"
+fi
+exec stat -c '%04a %h %s %Y %U %G' -- "$1"
