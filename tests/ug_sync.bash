@@ -813,3 +813,77 @@ t_6_33() {
   assert_eq 0 "$us_rc" "the next sync saves the change ($us_err)"
   assert_eq 'memory by carly' "$(us_git --git-dir="$us_remote" show main:carly/MEMORY.md)" 'the change reaches the remote after the wait'
 }
+
+t_6_34() {
+  us_fixture
+  local remote=$UG_TMPDIR/remote.git work=$UG_TMPDIR/work mirror=$UG_TMPDIR/mirror rc=0 old_head
+  us_git init -q --bare -b main "$remote" || fail 'cannot init bare remote'
+  mkdir -p "$work" && printf 'one\n' >"$work/a.txt"
+  us_git -C "$work" init -q -b main && us_git -C "$work" add a.txt && us_git -C "$work" commit -q -m one ||
+    fail 'cannot commit one'
+  us_git -C "$work" remote add origin "$remote" && us_git -C "$work" push -q -u origin main ||
+    fail 'cannot push one'
+  (
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash" &&
+      source "$UG_REPO_ROOT/host/lib/sources.bash" &&
+      ug_sync_fetch_remote "$remote" "$mirror" 30 ug-sync main
+  ) 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" 'initial remote clone succeeds'
+  old_head=$(us_git -C "$mirror" rev-parse HEAD)
+  printf 'rewritten\n' >"$work/a.txt"
+  us_git -C "$work" add a.txt && us_git -C "$work" commit -q --amend -m rewritten &&
+    us_git -C "$work" push -q --force origin main || fail 'cannot force-push rewritten history'
+  rc=0
+  (
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash" &&
+      source "$UG_REPO_ROOT/host/lib/sources.bash" &&
+      ug_sync_fetch_remote "$remote" "$mirror" 30 ug-sync main
+  ) 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 2 "$rc" 'rewritten remote history is refused with exit 2'
+  assert_eq "$old_head" "$(us_git -C "$mirror" rev-parse HEAD)" 'mirror stays at old commit after refused rewrite'
+}
+
+t_6_35() {
+  us_fixture
+  local log=$UG_TMPDIR/alerts.jsonl state=$UG_TMPDIR/alerts-active pat=$UG_REPO_ROOT/host/agent/secret-pattern rc=0
+  local cmd="cat >> '$log'"
+  (
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash" &&
+      source "$UG_REPO_ROOT/host/lib/sources.bash" &&
+      ug_sync_alert "$cmd" underground begin sync-failed 'sync broke token=supersecretvalue123' 'run ug-sync' '2026-12-25T17:00:00Z' "$state" "$pat" &&
+      ug_sync_alert "$cmd" underground begin sync-failed 'sync still broke' 'run ug-sync' '2026-12-25T17:01:00Z' "$state" "$pat" &&
+      ug_sync_alert "$cmd" underground end sync-failed 'sync recovered' 'nothing to do' '2026-12-25T17:02:00Z' "$state" "$pat"
+  ) 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 0 "$rc" 'alert begin/dedup/end succeeds'
+  assert_eq 2 "$(wc -l <"$log" | tr -d ' ')" 'alert fires once on begin and once on end'
+  assert_contains 'message redacted' "$(head -n 1 "$log")" 'secret text is redacted before alerting'
+  assert_eq no "$(grep -q supersecretvalue123 "$log" && echo yes || echo no)" 'raw secret never appears in alert payload'
+}
+
+t_6_36() {
+  us_fixture
+  local sf=$UG_TMPDIR/status.json rc=0 out
+  (
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash" &&
+      source "$UG_REPO_ROOT/host/lib/sources.bash" &&
+      ug_sync_write_status "$sf" ok abc1234 '2026-12-25T17:00:00Z'
+  ) || rc=$?
+  assert_eq 0 "$rc" 'ug_sync_write_status writes ok status'
+  out=$("$UG_REPO_ROOT/host/bin/ug-status" --json --status-file "$sf" 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'ug-status exits 0 on ok state'
+  assert_contains '"state":"ok"' "$out" 'ug-status prints format-1 ok JSON'
+  (
+    # shellcheck disable=SC1091
+    source "$UG_REPO_ROOT/host/lib/ug.bash" &&
+      source "$UG_REPO_ROOT/host/lib/sources.bash" &&
+      ug_sync_write_status "$sf" attention abc1234 '2026-12-25T17:05:00Z' sync-failed 'sync failed' 'run ug-sync'
+  ) || fail 'cannot write attention status'
+  rc=0
+  out=$("$UG_REPO_ROOT/host/bin/ug-status" --json --status-file "$sf" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'ug-status exits 1 on attention state'
+  assert_contains '"state":"attention"' "$out" 'ug-status prints attention JSON'
+}

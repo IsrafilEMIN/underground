@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+json_out=0
+status_file=${UG_STATUS_FILE:-}
+while (( $# )); do
+  case $1 in
+    --json) json_out=1; shift ;;
+    --status-file)
+      (( $# >= 2 )) || { printf 'usage: ug-status [--json] [--status-file PATH]\n' >&2; exit 64; }
+      status_file=$2; shift 2
+      ;;
+    *)
+      printf 'usage: ug-status [--json] [--status-file PATH]\n' >&2
+      exit 64
+      ;;
+  esac
+done
+
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source=host/lib/ug.bash disable=SC1091
+source "$src/host/lib/ug.bash"
+
+if [[ -z $status_file ]]; then
+  if [[ -r /Users/Shared/underground-status/underground.json ]]; then
+    status_file=/Users/Shared/underground-status/underground.json
+  else
+    status_file=$HOME/$(ug_fact owner_data)/status.json
+  fi
+fi
+
+if [[ ! -r $status_file || -L $status_file ]]; then
+  printf 'ug-status: wrong settings: status file %s is missing or unreadable; run ug-sync or pass --status-file\n' "$status_file" >&2
+  exit 78
+fi
+
+if ! jq -e '.format == 1 and .program == "underground" and (.state == "ok" or .state == "attention")' "$status_file" >/dev/null 2>&1; then
+  printf 'ug-status: wrong settings: status file %s is not valid format-1 JSON; run ug-sync to regenerate it\n' "$status_file" >&2
+  exit 78
+fi
+
+state=$(jq -r '.state' "$status_file")
+if (( json_out )); then
+  cat "$status_file"
+else
+  printf 'underground: %s\n' "$state"
+  jq -r '.facts[]? | "  \(.name): \(.text)"' "$status_file"
+  jq -r '.messages[]? | "  ! \(.text) (\(.do))"' "$status_file"
+fi
+
+if [[ $state == ok ]]; then
+  exit 0
+fi
+exit 1
