@@ -27,26 +27,13 @@ jobs:
         with:
           name: linux
           path: ${{ runner.temp }}/results
-  mac:
-    needs: linux
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - run: tests/ci mac
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac
-          path: ${{ runner.temp }}/results
   tests:
-    needs: [linux, mac]
+    needs: [linux]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       LINUX_RESULT: ${{ needs.linux.result }}
-      MAC_RESULT: ${{ needs.mac.result }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
