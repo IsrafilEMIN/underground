@@ -1,0 +1,12 @@
+diff --git a/tests/ci b/tests/ci
+--- a/tests/ci
++++ b/tests/ci
+@@ -99,7 +99,7 @@
+       # shellcheck disable=SC2086
+       save tests tests/run $ids
+       ;;
+-    setup-skipped) ug_note warning 'the Mac tests' 'not run: setup was started with --skip-tests' ;;
++    setup-skipped) ;;
+     install)
+       check_places
+       ids=$(planned mac)

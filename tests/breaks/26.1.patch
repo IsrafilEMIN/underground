@@ -1,0 +1,12 @@
+diff --git a/host/lib/setup-tests.bash b/host/lib/setup-tests.bash
+--- a/host/lib/setup-tests.bash
++++ b/host/lib/setup-tests.bash
+@@ -24,7 +24,7 @@
+     ug_stop ug-setup crashed "the Mac tests left no run folder; nothing was installed or restarted; $installed"
+   fi
+   chmod -R a+rX "$base" || ug_say warn "mac tests" "the agent cannot read $base"
+-  if ((rc)); then
++  if ((rc > 200)); then
+     name=$(ug_exit_name "$rc") || name=crashed
+     ids=$(sed -n 's/^[a-z][a-z]* \([0-9][0-9.]*\)$/\1/p' "$tests_run/failures" "$tests_run/errors" | tr '\n' ' ')
+     ug_stop ug-setup "$name" "the Mac tests of the new version did not pass (tests: ${ids:-none named}); nothing was installed or restarted, and $installed. Tell the agent \"ug-setup failed\": it can read $tests_run. Only if a test itself is wrong, run host/bin/ug-setup --skip-tests"

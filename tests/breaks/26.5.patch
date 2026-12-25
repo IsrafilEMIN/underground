@@ -1,0 +1,12 @@
+diff --git a/host/lib/setup-tests.bash b/host/lib/setup-tests.bash
+--- a/host/lib/setup-tests.bash
++++ b/host/lib/setup-tests.bash
+@@ -23,7 +23,7 @@
+     sed -n '1,20p' "$work/out" >&2
+     ug_stop ug-setup crashed "the Mac tests left no run folder; nothing was installed or restarted; $installed"
+   fi
+-  chmod -R a+rX "$base" || ug_say warn "mac tests" "the agent cannot read $base"
++  chmod -R u+rX "$base" || ug_say warn "mac tests" "the agent cannot read $base"
+   if ((rc)); then
+     name=$(ug_exit_name "$rc") || name=crashed
+     ids=$(sed -n 's/^[a-z][a-z]* \([0-9][0-9.]*\)$/\1/p' "$tests_run/failures" "$tests_run/errors" | tr '\n' ' ')

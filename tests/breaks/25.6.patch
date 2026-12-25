@@ -1,12 +1,12 @@
 diff --git a/tests/ci b/tests/ci
 --- a/tests/ci
 +++ b/tests/ci
-@@ -116,7 +116,7 @@
+@@ -128,7 +128,7 @@
        ((${#dirs[@]} == 1)) || stop missing "expected one Linux result folder, found ${#dirs[@]}"
        complete linux "$ids" "${dirs[0]%/}"
        ;;
--    *) stop usage 'tests/ci linux|local-mac|install|final [results folder]' ;;
-+    *) stop refused 'tests/ci linux|local-mac|install|final [results folder]' ;;
+-    *) stop usage 'tests/ci linux|local-mac|setup|install|final [results folder]' ;;
++    *) stop refused 'tests/ci linux|local-mac|setup|install|final [results folder]' ;;
    esac
  }
  

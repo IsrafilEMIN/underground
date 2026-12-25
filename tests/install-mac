@@ -491,6 +491,26 @@ back_to() {
   UG_SETUP_PULLED=1 setup back "$dir"
 }
 
+failing_version() {
+  local index=$lab/index-failing file=tests/host_jobs.bash work=$lab/failing.bash tree
+  git -C "$repo" show "$1:$file" | sed "s/^t_17_8() {\$/&\n  fail 'broken on purpose'/" >"$work"
+  grep -q 'broken on purpose' "$work" || die 'cannot make a failing Mac test'
+  GIT_INDEX_FILE=$index git -C "$repo" read-tree "$1"
+  GIT_INDEX_FILE=$index git -C "$repo" update-index --cacheinfo "100644,$(git -C "$repo" hash-object -w "$work"),$file"
+  tree=$(GIT_INDEX_FILE=$index git -C "$repo" write-tree)
+  git -C "$repo" commit-tree "$tree" -p "$2" -m 'a version with a failing Mac test'
+}
+
+stopped_by_tests() {
+  local rc=0 folder
+  run_setup failing "$lab/underground" || rc=$?
+  ((rc == 1)) || { printf 'setup ended with %s\n' "$rc"; return 1; }
+  installed_digest >"$lab/digest.now"
+  same_text "$lab/digest" "$lab/digest.now" || return 1
+  folder=$(sed -n 's/.*it can read \([^ ]*\)\. Only.*/\1/p' "$lab/setup-failing.log")
+  as_agent /bin/cat "$folder/failures" | grep 'broken on purpose'
+}
+
 first_install() {
   setup install "$lab/underground"
   seed_user_data
@@ -528,7 +548,8 @@ if [[ -z $old ]]; then
 else
   git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || die "the checkout does not hold $old; fetch the full history first"
   before=$(published "$old")
-  after=$(published HEAD "$before")
+  failing=$(failing_version "$(published HEAD)" "$before")
+  after=$(published HEAD "$failing")
   publish "$before"
   git clone -q "https://github.com/$slug.git" "$lab/underground"
 
@@ -538,8 +559,12 @@ else
   step 'prove the checks'
   prove_checks
 
-  step upgrade
+  step 'a version with a failing test'
   owner_sudo full
+  publish "$failing"
+  check 'setup stops before any change, and the agent can read why' stopped_by_tests
+
+  step upgrade
   publish "$after"
   setup upgrade "$lab/underground"
   check 'setup pulled the new version' test "$(git -C "$lab/underground" rev-parse HEAD)" = "$after"

@@ -1,0 +1,12 @@
+diff --git a/host/lib/setup-tests.bash b/host/lib/setup-tests.bash
+--- a/host/lib/setup-tests.bash
++++ b/host/lib/setup-tests.bash
+@@ -5,7 +5,7 @@
+   if [[ -d $root/status ]]; then
+     base=$root/status/setup-tests
+   else
+-    base=$(ug_fact shared)/underground-setup-tests || ug_stop ug-setup settings 'host/facts has no shared folder; nothing was installed or restarted'
++    base=$data/setup-tests || ug_stop ug-setup settings 'host/facts has no shared folder; nothing was installed or restarted'
+   fi
+   [[ ! -L $base && ( ! -e $base || -O $base ) ]] || ug_stop ug-setup refused "$base belongs to another user or is a link; delete it, then run host/bin/ug-setup again; nothing was installed or restarted"
+   [[ ! -r $data/services/VERSIONS ]] || installed="the installed version (omp $(ug_pin "$data/services/VERSIONS" omp)) is unchanged and keeps running"

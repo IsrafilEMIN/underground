@@ -5,3 +5,4 @@ agent_home=/Users/ugagent
 agent_config=/Users/kutluk/Developer/Projects/agent-config
 memory_remote=https://github.com/IsrafilEMIN/agent-memory.git
 engine_url=http://100.112.254.92:8081/v1
+shared=/Users/Shared

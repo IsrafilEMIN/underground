@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-if [[ $# -ne 0 ]]; then
-  printf 'usage: ug-setup\n' >&2
+if [[ $# -gt 1 || ${1:---skip-tests} != --skip-tests ]]; then
+  printf 'usage: ug-setup [--skip-tests]\n' >&2
   exit 64
 fi
 
@@ -19,6 +19,10 @@ source "$src/host/lib/github.bash"
 source "$src/host/lib/sources.bash"
 # shellcheck source=host/lib/backup-target.bash disable=SC1091
 source "$src/host/lib/backup-target.bash"
+# shellcheck source=host/lib/exit.bash disable=SC1091
+source "$src/host/lib/exit.bash"
+# shellcheck source=host/lib/setup-tests.bash disable=SC1091
+source "$src/host/lib/setup-tests.bash"
 data="$HOME/$(ug_fact owner_data)"
 real=$(cd "$data" 2>/dev/null && pwd -P) || real=$data
 case $src/ in
@@ -40,7 +44,7 @@ later_once_keys=()
 if [[ ${UG_SETUP_PULLED:-} != 1 ]]; then
   ug_step checkout
   ug_pull_main "$src" ug-setup || exit 1
-  UG_SETUP_PULLED=1 exec "$BASH" "$src/host/bin/ug-setup"
+  UG_SETUP_PULLED=1 exec "$BASH" "$src/host/bin/ug-setup" "$@"
 fi
 ug_check_checkout "$src" ug-setup || exit 1
 restic_pin=$(ug_pin_checked "$src/VERSIONS" restic '^[0-9A-Za-z.+-]+$' ug-setup)
@@ -54,6 +58,17 @@ done
 
 cleanup=()
 trap '[[ ${#cleanup[@]} -eq 0 ]] || rm -rf "${cleanup[@]}"' EXIT
+
+ug_step "mac tests"
+if [[ $# -eq 0 ]]; then
+  ug_say ok "mac tests" "running before anything is installed; this takes about a minute"
+  ug_setup_tests "$src" "$(ug_fact root)" "$data" setup
+  ug_say ok "mac tests" "$(sed -n 's/^tests passed: //p' "$tests_run/summary") passed; read $tests_run"
+else
+  ug_setup_tests "$src" "$(ug_fact root)" "$data" setup-skipped
+  ug_say warn "mac tests" "SKIPPED because of --skip-tests, so nothing proves that this version works on this mac; recorded in $tests_run"
+  later+=("the Mac tests were skipped; have the wrong test fixed, then run host/bin/ug-setup without --skip-tests")
+fi
 
 ug_step tools
 install -d -m 700 "$data" "$data/restic"

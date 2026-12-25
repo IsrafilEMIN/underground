@@ -92,7 +92,19 @@ work() {
       run_tests $ids
       complete mac "$ids" "$run"
       ;;
+    setup)
+      [[ $(id -u) -ne 0 ]] || stop refused 'the Mac tests do not run as root'
+      check_places
+      ids=$(planned mac)
+      # shellcheck disable=SC2086
+      save tests tests/run $ids
+      ;;
+    setup-skipped) ug_note warning 'the Mac tests' 'not run: setup was started with --skip-tests' ;;
     install)
+      check_places
+      ids=$(planned mac)
+      # shellcheck disable=SC2086
+      run_tests $ids
       if [[ ${INSTALL_MODE:-fresh} == upgrade ]]; then
         git fetch -q --depth=1 origin "$baseline"
         old=("$baseline")
@@ -116,7 +128,7 @@ work() {
       ((${#dirs[@]} == 1)) || stop missing "expected one Linux result folder, found ${#dirs[@]}"
       complete linux "$ids" "${dirs[0]%/}"
       ;;
-    *) stop usage 'tests/ci linux|local-mac|install|final [results folder]' ;;
+    *) stop usage 'tests/ci linux|local-mac|setup|install|final [results folder]' ;;
   esac
 }
 
