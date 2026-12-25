@@ -8,6 +8,7 @@ am_setup() {
   AM_ENVV=()
   mkdir -p "$AM_HOME" || fail 'cannot make the scratch home'
   cp "$UG_REPO_ROOT/host/agent/agent-remember" "$AM_CMD" || fail 'cannot copy agent-remember'
+  cp "$UG_REPO_ROOT/host/agent/ug-lock" "$UG_TMPDIR/ug-lock" || fail 'cannot copy ug-lock'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$UG_TMPDIR/secret-pattern" || fail 'cannot copy the secret pattern'
   chmod +x "$AM_CMD" || fail 'cannot make agent-remember executable'
 }
@@ -190,7 +191,7 @@ t_18_3() {
 
   prod=$UG_TMPDIR/code/bin
   mkdir -p "$prod"
-  cp "$UG_REPO_ROOT/host/agent/agent-remember" "$prod/agent-remember"
+  cp "$UG_REPO_ROOT/host/agent/agent-remember" "$UG_REPO_ROOT/host/agent/ug-lock" "$prod/"
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$prod/secret-pattern"
   chmod +x "$prod/agent-remember"
   am_facts "$origin"
@@ -261,9 +262,9 @@ t_18_4() {
 t_18_5() {
   local out
   [[ -x $UG_REPO_ROOT/host/agent/agent-remember ]] || fail 'agent-remember is executable'
-  grep -F '"$src/host/agent/agent-remember" "$code.new/bin/"' \
+  grep -F '"$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"' \
     "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
-    fail 'ug-agent-setup installs agent-remember into code/bin'
+    fail 'ug-agent-setup installs agent-remember and its ug-lock into code/bin'
   grep -F 'HOME="$agent_home"' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup gives the memory setup the agent home'
   grep -F 'agent-remember" --setup' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||

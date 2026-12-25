@@ -17,17 +17,17 @@ stop() {
 }
 
 test_ids() { sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort; }
-place_ids() { awk -F '|' -v place="$1" '$1 == place { print $3 }' tests/places | tr ' ' '\n' | sort; }
+place_ids() { awk -F '|' -v places=" $* " 'index(places, " " $1 " ") { print $3 }' tests/places | tr ' ' '\n' | sort; }
 
 check_places() {
   local wrong
-  wrong=$(diff <(test_ids) <({ place_ids linux; place_ids mac; } | sort)) ||
+  wrong=$(diff <(test_ids) <(place_ids linux mac both)) ||
     stop settings "tests/places must name each test once: $wrong"
 }
 
 planned() {
   local ids
-  ids=$(place_ids "$1")
+  ids=$(place_ids "$1" both)
   [[ -n $ids ]] || stop settings "tests/places plans no tests for $1"
   printf '%s\n' "$ids"
 }
