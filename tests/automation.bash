@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
-t_17_6() {
-  local js="" flag="" rc=0 out root=$UG_REPO_ROOT ext=$UG_REPO_ROOT/host/agent/automation-extension.ts
+au_runtime() {
+  local bin f
   ug_mktemp_dir
   cat >"$UG_TMPDIR/extension-probe.mjs" <<'EOF'
 import { pathToFileURL } from "node:url";
@@ -13,7 +13,6 @@ EOF
     [[ -n $bin && -x $bin ]] || return 1
     BUN_BE_BUN=1 "$bin" $f "$UG_TMPDIR/extension-probe.mjs" "$ext" >/dev/null 2>&1
   }
-  local bin f
   for bin in "$(command -v bun 2>/dev/null || true)" "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node /Library/Underground/code/bin/omp; do
     [[ -n $bin && -x $bin ]] || continue
     if [[ ${bin##*/} == node ]]; then
@@ -27,6 +26,11 @@ EOF
     fi
   done
   [[ -n $js ]] || fail 'no bun or node runtime can import node:sqlite and the automation extension'
+}
+
+t_17_6() {
+  local js="" flag="" rc=0 out root=$UG_REPO_ROOT ext=$UG_REPO_ROOT/host/agent/automation-extension.ts
+  au_runtime
   cat >"$UG_TMPDIR/harness.mjs" <<'EOF'
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";

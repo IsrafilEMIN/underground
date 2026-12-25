@@ -12,6 +12,9 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROLE = process.env.UG_AUTOMATION_ROLE || "chat";
 const MAX_ACTIVE_RUNS = 4;
 const STEP_TYPES = new Set(["shell", "mcp", "template", "digest", "extract", "assert", "approval", "prompt"]);
+const ALERT_TRIES = 5;
+const ALERT_RETRY_MS = 300000;
+const ALERT_WINDOW_MS = 86400000;
 const CONDITION_OPS = new Set([
   "eq",
   "ne",
@@ -536,6 +539,12 @@ function openDb() {
         error TEXT
       );
       CREATE INDEX IF NOT EXISTS run_steps_run_idx ON run_steps(run_id, id);
+      CREATE TABLE IF NOT EXISTS run_alerts (
+        run_id INTEGER PRIMARY KEY,
+        attempts INTEGER NOT NULL,
+        next_try_at INTEGER NOT NULL,
+        sent_at INTEGER
+      );
       CREATE TABLE IF NOT EXISTS approvals (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id INTEGER NOT NULL,
@@ -1771,6 +1780,48 @@ async function pollApproval(approval) {
   }
 }
 
+function claimFailedRunAlerts(db, now) {
+  const runs = db
+    .prepare(
+      `SELECT r.* FROM runs r
+       JOIN workflow_runtime w ON w.workflow_id=r.workflow_id
+       LEFT JOIN run_alerts a ON a.run_id=r.id
+       WHERE r.status IN ('failed','unknown') AND r.error IS NOT 'workflow deleted' AND r.finished_at > ?
+         AND (a.run_id IS NULL OR (a.sent_at IS NULL AND a.attempts < ? AND a.next_try_at <= ?))
+       ORDER BY r.id`,
+    )
+    .all(now - ALERT_WINDOW_MS, ALERT_TRIES, now);
+  for (const run of runs) {
+    db.prepare(
+      "INSERT INTO run_alerts(run_id, attempts, next_try_at) VALUES (?,1,?) ON CONFLICT(run_id) DO UPDATE SET attempts=attempts+1, next_try_at=excluded.next_try_at",
+    ).run(run.id, now + ALERT_RETRY_MS);
+  }
+  return runs;
+}
+
+function failedRunAlert(db, run) {
+  const step = db.prepare("SELECT step_id FROM run_steps WHERE run_id=? AND status='failed' ORDER BY id DESC LIMIT 1").get(run.id);
+  const what = step ? `Step ${step.step_id} failed.` : "It stopped before it finished; check the result.";
+  return {
+    title: `Job failed: ${truncate(workflowForRun(db, run).name || run.workflow_id, 100)}`,
+    body: `${what} The error is in the history of ${run.workflow_id}, run ${run.id}.`,
+  };
+}
+
+async function sendFailedRunAlert(run) {
+  await callMcpTool("hark", "notify", withDb((db) => failedRunAlert(db, run)));
+  withDb((db) => db.prepare("UPDATE run_alerts SET sent_at=? WHERE run_id=?").run(nowMs(), run.id));
+}
+
+function alertFailedRuns() {
+  const failed = (error) => logError(`failed run alert not sent: ${error instanceof Error ? error.message : String(error)}`);
+  try {
+    for (const run of withDb((db) => claimFailedRunAlerts(db, nowMs()))) sendFailedRunAlert(run).catch(failed);
+  } catch (error) {
+    failed(error);
+  }
+}
+
 async function coordinatorTick() {
   if (!coordActive || !hostEpoch) return;
   let db;
@@ -1831,6 +1882,7 @@ async function coordinatorTick() {
   for (const approval of approvalsToPoll) {
     pollApproval(approval).catch((error) => logError(`approval poll failed: ${error instanceof Error ? error.message : String(error)}`));
   }
+  alertFailedRuns();
 }
 
 function acquireCoordinator() {
