@@ -1,0 +1,79 @@
+#!/bin/bash
+set -Eeuo pipefail
+cd "${BASH_SOURCE[0]%/*}/.."
+baseline=c5c4460b8acb0dbb4f4e71165c802d5b079f4491
+bash_version=3.2.57
+bash_sha256=3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4
+results=${2:-${RUNNER_TEMP:-/tmp}/results}
+
+die() {
+  printf 'ci: %s\n' "$*" >&2
+  exit 1
+}
+
+test_ids() { sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort; }
+place_ids() { awk -F '|' -v place="$1" '$1 == place { print $3 }' tests/places | tr ' ' '\n' | sort; }
+
+check_places() {
+  local wrong
+  wrong=$(diff <(test_ids) <({ place_ids linux; place_ids mac; } | sort)) ||
+    die "tests/places must name each test once: $wrong"
+}
+
+same_bash() {
+  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -s) == Linux ]] ||
+    die 'this replaces /bin/bash, so it runs only on a throwaway GitHub Linux machine'
+  local cache=$HOME/.cache/underground-bash work
+  if [[ ! -x $cache/bash ]]; then
+    work=$(mktemp -d)
+    curl -fsSL --retry 3 --max-time 120 -o "$work/bash.tar.gz" "https://ftp.gnu.org/gnu/bash/bash-$bash_version.tar.gz"
+    printf '%s  %s\n' "$bash_sha256" "$work/bash.tar.gz" | sha256sum -c - >/dev/null
+    tar -xf "$work/bash.tar.gz" -C "$work"
+    (cd "$work/bash-$bash_version" && CFLAGS='-O2 -std=gnu89 -w' ./configure --build="$(uname -m)-unknown-linux-gnu" --without-bash-malloc --disable-nls && make) >"$work/log" 2>&1 ||
+      die "cannot build Bash $bash_version: $(tail -n 5 "$work/log")"
+    mkdir -p "$cache"
+    cp "$work/bash-$bash_version/bash" "$cache/bash"
+  fi
+  sudo cp "$cache/bash" /usr/bin/bash.new
+  sudo mv /usr/bin/bash.new /usr/bin/bash
+  [[ $(/bin/bash -c 'printf %s "$BASH_VERSION"') == "$bash_version"* ]] || die "/bin/bash is not $bash_version, the version of macOS"
+}
+
+run_tests() {
+  mkdir -p "$results"
+  /bin/bash tests/run "$@" | tee "$results/tests"
+  /bin/bash tests/breaks/run "$@" | tee "$results/breaks"
+}
+
+complete() {
+  local where=$1 ids=$2 want got
+  [[ -n $ids ]] || die "no tests are planned for $where"
+  want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
+  got=$(sort "$results/$where/tests" "$results/$where/breaks") || die "$where left no results"
+  [[ $want == "$got" ]] || die "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
+  printf '%s: %s tests passed and %s breaks were caught\n' "$where" "$(wc -l <<<"$ids" | tr -d ' ')" "$(wc -l <<<"$ids" | tr -d ' ')"
+}
+
+case ${1:-} in
+  linux)
+    check_places
+    same_bash
+    /bin/bash tests/linux
+    # shellcheck disable=SC2046
+    run_tests $(place_ids linux)
+    ;;
+  mac)
+    run_tests
+    git fetch -q --depth=1 origin "$baseline"
+    /bin/bash tests/install-mac "$baseline" | tee "$results/install"
+    ;;
+  final)
+    [[ ${LINUX_RESULT:-} == success ]] || die "the Linux job ended with '${LINUX_RESULT:-nothing}'"
+    [[ ${MAC_RESULT:-} == success ]] || die "the Mac job ended with '${MAC_RESULT:-nothing}'"
+    check_places
+    complete linux "$(place_ids linux)"
+    complete mac "$(test_ids)"
+    grep -E '^(all checks passed|passed with 1 known bug: .*)$' "$results/mac/install" || die 'the install test did not finish'
+    ;;
+  *) die 'usage: tests/ci linux|mac|final [results folder]' ;;
+esac
