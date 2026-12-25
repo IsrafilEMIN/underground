@@ -2,12 +2,12 @@
 
 dr_env_vars='^(HOME|TMPDIR|PATH|STRATA_API_KEY|GIT_CONFIG_[A-Z0-9_]+)='
 
-dr_iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+dr_iso() { TZ=UTC0 "$UG_REPO_ROOT/host/agent/ug-time" show "$1" %Y-%m-%dT%H:%M:%S.000Z; }
 
 dr_age() {
   local seconds=$1
   shift
-  touch -t "$(date -r $(($(date +%s) - seconds)) +%Y%m%d%H%M.%S)" "$@" || fail "cannot age $*"
+  touch -t "$("$UG_REPO_ROOT/host/agent/ug-time" show $(($(date +%s) - seconds)) %Y%m%d%H%M.%S)" "$@" || fail "cannot age $*"
 }
 
 dream_fixture() {
@@ -42,6 +42,7 @@ dream_fixture() {
       AGENT_HOME="$dr_home" ROOT="$dr_root"
   done
   chmod +x "$dr_root/code/dream-apply" "$dr_root/code/agent-dream"
+  cp "$UG_REPO_ROOT/host/agent/ug-time" "$dr_root/code/bin/" || fail 'cannot copy ug-time'
   cat >"$dr_root/code/omp-stub" <<EOF
 #!/bin/bash
 if [[ \$1 == config ]]; then

@@ -262,9 +262,9 @@ t_18_4() {
 t_18_5() {
   local out
   [[ -x $UG_REPO_ROOT/host/agent/agent-remember ]] || fail 'agent-remember is executable'
-  grep -F '"$src/host/agent/agent-check" "$src/host/agent/ug-file-info" "$src/host/agent/ug-lock" "$src/host/agent/agent-remember" "$code.new/bin/"' \
+  grep -F '"$src/host/agent/agent-check" "$src/host/agent/ug-file-info" "$src/host/agent/ug-lock" "$src/host/agent/ug-time" "$src/host/agent/agent-remember" "$code.new/bin/"' \
     "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
-    fail 'ug-agent-setup installs agent-check, agent-remember and the programs they use into code/bin'
+    fail 'ug-agent-setup installs agent-check, agent-remember and the shared programs into code/bin'
   grep -F 'HOME="$agent_home"' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||
     fail 'ug-agent-setup gives the memory setup the agent home'
   grep -F 'agent-remember" --setup' "$UG_REPO_ROOT/host/bin/ug-agent-setup" >/dev/null ||

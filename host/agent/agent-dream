@@ -128,7 +128,7 @@ dream_memory_secret_re=$(<"$code/secret-pattern")
 [[ -n $dream_memory_secret_re ]] || { printf 'agent-dream: cannot read %s/secret-pattern\n' "$code" >&2; exit 1; }
 iso_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$'
 
-iso_at() { date -u -r "$1" +%Y-%m-%dT%H:%M:%S.000Z; }
+iso_at() { TZ=UTC0 ug-time show "$1" %Y-%m-%dT%H:%M:%S.000Z; }
 say() { printf '%s %s\n' "$(iso_at "$(date +%s)")" "$*"; }
 
 mkdir -p "$dreams" "$runs"
@@ -281,13 +281,13 @@ end=$(iso_at "$end_epoch")
 if [[ -f $state_file ]]; then
   start=$(<"$state_file")
   [[ $start =~ $iso_re ]] || die "$state_file holds [$start], not an ISO UTC time; delete it to dream over the last 24 hours"
-  start_epoch=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "${start%.*}" +%s) || die "cannot read the time in $state_file"
+  start_epoch=$(ug-time read "$start") || die "cannot read the time in $state_file"
 else
   start_epoch=$((end_epoch - 86400))
   start=$(iso_at "$start_epoch")
 fi
 
-run=$runs/$(date -u -r "$end_epoch" +%Y%m%dT%H%M%SZ)
+run=$runs/$(TZ=UTC0 ug-time show "$end_epoch" %Y%m%dT%H%M%SZ)
 start_ms=$((start_epoch * 1000))
 mkdir -p "$run" "$run/agent"
 

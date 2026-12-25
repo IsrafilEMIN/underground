@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  printf 'usage: ug-time show SECONDS FORMAT | ug-time read YYYY-MM-DDTHH:MM:SS[.mmm]Z\n' >&2
+  exit 64
+}
+
+darwin=
+[[ $OSTYPE != darwin* ]] || darwin=1
+
+case ${1:-} in
+  show)
+    [[ $# -eq 3 && $2 =~ ^[0-9]+$ ]] || usage
+    [[ -z $darwin ]] || exec /bin/date -r "$2" "+$3"
+    exec date -d "@$2" "+$3"
+    ;;
+  read)
+    [[ $# -eq 2 && $2 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?Z$ ]] || usage
+    [[ -z $darwin ]] || exec /bin/date -j -u -f '%Y-%m-%dT%H:%M:%S' "${2:0:19}" +%s
+    exec date -u -d "${2:0:19}Z" +%s
+    ;;
+  *) usage ;;
+esac
