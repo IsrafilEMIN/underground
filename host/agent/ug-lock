@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# -lt 3 || ! $1 =~ ^[0-9]+$ ]]; then
+  printf 'usage: ug-lock SECONDS FILE COMMAND [ARGUMENTS]\n' >&2
+  exit 64
+fi
+seconds=$1
+file=$2
+shift 2
+
+if [[ -x /usr/bin/lockf ]]; then
+  exec /usr/bin/lockf -k -t "$seconds" "$file" "$@"
+fi
+exec flock -o -E 75 -w "$seconds" "$file" "$@"

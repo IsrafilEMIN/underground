@@ -8,6 +8,7 @@ am_setup() {
   AM_ENVV=()
   mkdir -p "$AM_HOME" || fail 'cannot make the scratch home'
   cp "$UG_REPO_ROOT/host/agent/agent-remember" "$AM_CMD" || fail 'cannot copy agent-remember'
+  cp "$UG_REPO_ROOT/host/agent/ug-lock" "$UG_TMPDIR/ug-lock" || fail 'cannot copy ug-lock'
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$UG_TMPDIR/secret-pattern" || fail 'cannot copy the secret pattern'
   chmod +x "$AM_CMD" || fail 'cannot make agent-remember executable'
 }
@@ -190,7 +191,7 @@ t_18_3() {
 
   prod=$UG_TMPDIR/code/bin
   mkdir -p "$prod"
-  cp "$UG_REPO_ROOT/host/agent/agent-remember" "$prod/agent-remember"
+  cp "$UG_REPO_ROOT/host/agent/agent-remember" "$UG_REPO_ROOT/host/agent/ug-lock" "$prod/"
   cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$prod/secret-pattern"
   chmod +x "$prod/agent-remember"
   am_facts "$origin"

@@ -1030,11 +1030,11 @@
 -check_memory
 
 @ 18.5 host/bin/ug-agent-setup
--install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$code.new/bin/"
-+install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$code.new/bin/"
+-install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$src/host/agent/ug-lock" "$code.new/bin/"
++install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/ug-lock" "$code.new/bin/"
 
 @ 18.6 host/agent/agent-remember
--printf '%s\n' "$line" | /usr/bin/lockf -k -t 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
+-printf '%s\n' "$line" | "$self/ug-lock" 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
 -  die "cannot append to $memory_dir/inbox.md"
 +printf '%s\n' "$line" >"$memory_dir/inbox.md"
 
@@ -1202,3 +1202,31 @@
 @ 27.15 tests/mac-pr
 -if ! { cd "$repo" &&
 +if ! { true &&
+
+@ 28.1 host/agent/ug-lock
+-shift 2
++shift 2
++exec "$@"
+
+@ 28.2 host/agent/ug-lock
+-seconds=$1
++seconds=0
+
+@ 28.3 host/agent/ug-lock
+-  exec /usr/bin/lockf -k -t "$seconds" "$file" "$@"
+-fi
+-exec flock -o -E 75 -w "$seconds" "$file" "$@"
++  exec /usr/bin/lockf -t "$seconds" "$file" "$@"
++fi
++trap 'rm -f "$file"' EXIT
++flock -o -E 75 -w "$seconds" "$file" "$@"
+
+@ 28.4 host/agent/ug-lock
+-  exec /usr/bin/lockf -k -t "$seconds" "$file" "$@"
+-fi
+-exec flock -o -E 75 -w "$seconds" "$file" "$@"
++  exec 9>>"$file"
++  /usr/bin/lockf -t "$seconds" 9 || exit 75
++  exec "$@"
++fi
++exec flock -E 75 -w "$seconds" "$file" "$@"
