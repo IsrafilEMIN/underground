@@ -210,6 +210,29 @@ await check(3, { extra: 2 }, "run with a value");
 '
 }
 
+t_33_16() {
+  in_run '
+await waiting();
+const chat = {};
+process.env.UG_AUTOMATION_ROLE = "chat";
+(await import(`${pathToFileURL(ext).href}?chat`)).default({ zod, registerTool: (def) => (chat[def.name] = def), on: () => {} });
+answer("approved");
+fs.writeFileSync(`${log}.slow`, "");
+let reply = "";
+const second = chat.automation_run.execute("1", { id: "job", inputs: { limit: 7 } }).then((result) => (reply = result.content[0].text));
+for (let i = 0; i < 100 && !fs.existsSync(`${log}.slept`); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+sql("UPDATE approvals SET next_poll_at=0");
+await settle(() => status("job") === "succeeded", 60);
+assert.equal(status("job"), "succeeded", "the service approves and ends the old run");
+assert.equal(reply, "", "the chat still reads the ask at that moment");
+await second;
+assert.match(reply, /was approved.*The values were NOT used/, "a run that was approved and ended during the check refuses the new values");
+await settle();
+assert.equal(runs().length, 1, "no second run is made");
+assert.equal(lines().length, 1, "only one submit");
+'
+}
+
 t_33_12() {
   in_run '
 await create("job", show, { inputs });

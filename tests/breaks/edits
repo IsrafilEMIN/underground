@@ -1270,6 +1270,10 @@
 +function recoverAfterStartup(db, now) {
 +  db.prepare("UPDATE runs SET context_json='{}' WHERE status='queued'").run();
 
+@ 33.16 host/agent/automation-extension.ts
+-    if (["denied", "expired"].includes(old.status)) run = queueRun(id, given);
++    run = queueRun(id, given);
+
 @ 33.15 host/agent/automation-extension.ts
 -  if (workflow.inputs) context.inputs = inputs;
 +  if (Object.keys(inputs).length) context.inputs = inputs;

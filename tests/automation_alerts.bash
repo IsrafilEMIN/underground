@@ -13,6 +13,7 @@ case $3 in
     ;;
   asks_get)
     [[ ! -e $ALERT_LOG.down ]] || { cat >/dev/null; echo 'no network' >&2; exit 1; }
+    if mv "$ALERT_LOG.slow" "$ALERT_LOG.slept" 2>/dev/null; then sleep 3; fi
     printf '{"ok":true,"value":{"ask":{"id":%s,"status":"%s"}}}\n' "$(jq .id)" "$(cat "$ALERT_LOG.answer" 2>/dev/null || echo open)"
     exit 0
     ;;
@@ -59,9 +60,10 @@ const ctx = {
   setInterval: (fn) => timers.push(fn),
   clearTimer: () => {},
 };
+const zod = { object: field, string: field, number: field, boolean: field, record: field, unknown: field };
 const load = async (copy = "") => {
   (await import(pathToFileURL(ext).href + copy)).default({
-    zod: { object: field, string: field, number: field, boolean: field, record: field, unknown: field },
+    zod,
     registerTool: (def) => (tools[def.name] = def),
     on: (name, handler) => (handlers[name] ||= []).push(handler),
   });
