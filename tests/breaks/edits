@@ -1297,6 +1297,18 @@
 -    child.stdin.on("error", () => {});
 +
 
+@ 32.8 host/agent/automation-extension.ts
+-    workflow.project = input.project.trim();
++
+
+@ 32.9 host/agent/automation-extension.ts
+-    project,
++    project: project || "",
+
+@ 32.10 host/agent/automation-extension.ts
+-    if (typeof input.project !== "string" || !input.project.trim()) throw new AutomationError("workflow project must be a non-empty string");
++    input.project = String(input.project);
+
 @ 32.1 host/agent/automation-extension.ts
 -  withDb((db) => db.prepare("UPDATE run_alerts SET sent_at=? WHERE run_id=?").run(nowMs(), run.id));
 +

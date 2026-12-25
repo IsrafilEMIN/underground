@@ -210,6 +210,34 @@ assert.match(text, /Step fetch failed/, "the alert names the step");
 '
 }
 
+t_32_8() {
+  al_run '
+await load();
+await create("job", "exit 3", { project: "some project" });
+await call("automation_run", { id: "job" });
+await settle(() => alerts().length > 0, 60);
+assert.equal(alerts()[0]?.project, "some project", "the alert goes to the project of the job");
+'
+}
+
+t_32_9() {
+  al_run '
+await load();
+await start("job", "exit 3");
+await settle(() => alerts().length > 0, 60);
+assert.equal(alerts().length, 1, "the failed run gives an alert");
+assert.ok(!("project" in alerts()[0]), "a job without a project sends no project");
+'
+}
+
+t_32_10() {
+  al_run '
+await load();
+for (const project of ["", "  ", 7, null, ["a"]])
+  await assert.rejects(create("job", "true", { project }), /project must be a non-empty string/, `the project ${JSON.stringify(project)} is refused`);
+'
+}
+
 t_32_7() {
   assert_contains '<key>ProcessType</key>
   <string>Standard</string>' "$(cat "$UG_REPO_ROOT/host/agent/com.underground.agent-automation.plist")" \
