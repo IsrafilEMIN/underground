@@ -243,8 +243,8 @@ ug_sync_current() {
   ( cd / && sudo -n -u "$agent" "$unpack" --current "$target" "$key" </dev/null >/dev/null 2>&1 )
 }
 
-ug_sync_source_mode() {
-  local path=$1 rev=$2 models= has_native_file=0 rc=0
+ug_sync_check_legacy() {
+  local path=$1 rev=$2 models= has_native_file=0
   [[ -x /usr/bin/ruby ]] || { printf 'cannot read models.yml: ruby is missing\n'; return 1; }
   models=$(git -C "$path" show "$rev:models.yml" 2>/dev/null) || models=
   git -C "$path" cat-file -e "$rev:harnesses/omp/models.yml" 2>/dev/null && has_native_file=1
@@ -256,92 +256,17 @@ ug_sync_source_mode() {
         warn "cannot read models.yml: #{e.message}"
         exit 1
       end
-      has_native_file = ARGV[0] == "1"
       if doc.is_a?(Hash) && doc.key?("native")
-        unless doc["native"].equal?(true)
-          warn "models.yml native marker must be true"
-          exit 1
-        end
-        if doc.key?("engineFallback")
-          fallback = doc["engineFallback"]
-          unless fallback.is_a?(String) && fallback.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/)
-            warn "models.yml native engineFallback must be a safe model id"
-            exit 1
-          end
-        end
-        puts "native"
-      elsif has_native_file
-        warn "partial native migration: harnesses/omp/models.yml exists without models.yml native: true"
+        warn "unsupported config format: native is no longer supported; use the legacy omp config layout"
+        exit 1
+      elsif ARGV[0] == "1"
+        warn "unsupported config format: harnesses/omp/models.yml is no longer supported; use the legacy omp config layout"
         exit 1
       elsif doc.is_a?(Hash) && doc["schema"] == 2
-        puts "schema2"
-      else
-        puts "legacy"
-      end
-    ' "$has_native_file" 2>&1
-  rc=$?
-  (( rc == 0 ))
-}
-
-ug_sync_compile() {
-  local path=$1 rev=$2 package=$3 src=$4 engine=$5 root=$6
-  local export tar rc=0
-  export=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-export.XXXXXX") || return 1
-  tar=$(mktemp "${TMPDIR:-/tmp}/ug-sync-export-tar.XXXXXX") || { rm -rf -- "$export"; return 1; }
-  ug_sync_export "$path" "$rev" "$tar" &&
-    /usr/bin/tar -xf "$tar" -C "$export" &&
-    /usr/bin/ruby -rjson -rbase64 -e '
-      begin
-        require ARGV.shift
-        export, engine, root, rev = ARGV
-        result = ConfigCompiler.new(export, engine, root).compile
-        executable = result.keys.select do |rel|
-          file = File.join(export, "home", rel)
-          File.file?(file) && (File.stat(file).mode & 0o111) != 0
-        end
-        files = {}
-        result.keys.each { |rel| files[rel] = Base64.strict_encode64(result[rel]) }
-        payload = {
-          "commit" => rev,
-          "files" => files,
-          "notices" => Array(result.notices).map(&:to_s),
-          "executable" => executable
-        }
-        payload["native"] = true if result.respond_to?(:native?) && result.native?
-        puts JSON.generate(payload)
-      rescue StandardError, LoadError => e
-        warn "config-compiler: #{e.message}"
+        warn "unsupported config format: schema 2 is no longer supported; use the legacy omp config layout"
         exit 1
       end
-    ' "$src/host/lib/config-compiler.rb" "$export" "$engine" "$root" "$rev" >"$package" || rc=$?
-  rm -rf -- "$export"
-  rm -f -- "$tar"
-  return "$rc"
-}
-
-ug_sync_compiled_conflict() {
-  local package=$1 target=$2 file
-  [[ $target != .omp/agent ]] || return 1
-  while IFS= read -r file; do
-    [[ -n $file ]] || continue
-    case $file in
-      "$target"|"$target"/*) return 0 ;;
-    esac
-    case $target in
-      "$file"|"$file"/*) return 0 ;;
-    esac
-  done < <(jq -r '.files | keys[]' "$package")
-  return 1
-}
-
-ug_sync_compiled_deliver() {
-  local agent=$1 unpack=$2 package=$3 mode=${4:-} path=${5:-}
-  local -a args=(--compiled)
-  case $mode in
-    adopt) args+=(--adopt) ;;
-    accept) args+=(--accept "$path") ;;
-  esac
-  ( cd / && sudo -n -u "$agent" "$unpack" "${args[@]}" <"$package" >&2 )
+    ' "$has_native_file" 2>&1
 }
 
 ug_sync_export() {
@@ -525,10 +450,10 @@ ug_sync_tern() {
 }
 
 ug_sync_sources() {
-  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-} mode=${8:-} selected=${9:-}
+  local sources=$1 owner_home=$2 agent=$3 unpack=$4 tool=$5 src=${6:-} discovered=${7:-}
   local -a paths=() targets=() pids=()
   local pairs path target n failed=0 omp_cfg_path=
-  local snapshot core format root primary_rev= compiled=0 package= rc=0 source_mode=legacy
+  local snapshot core format root primary_rev= err=
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   while IFS=$'\t' read -r path target; do
     [[ $target != .omp/agent ]] || omp_cfg_path=$path
@@ -536,12 +461,8 @@ ug_sync_sources() {
   if [[ -n $omp_cfg_path ]]; then
     primary_rev=$(git -C "$omp_cfg_path" rev-parse --verify --quiet HEAD 2>/dev/null) || primary_rev=
     if [[ -n $primary_rev ]]; then
-      if source_mode=$(ug_sync_source_mode "$omp_cfg_path" "$primary_rev"); then
-        case $source_mode in
-          native|schema2) compiled=1 ;;
-        esac
-      else
-        ug_err "$tool" "$omp_cfg_path: $source_mode"
+      if ! err=$(ug_sync_check_legacy "$omp_cfg_path" "$primary_rev"); then
+        ug_err "$tool" "$omp_cfg_path: $err"
         return 1
       fi
     fi
@@ -574,29 +495,9 @@ ug_sync_sources() {
     "$(ug_sync_file_hash "$src/host/facts")" \
     "$root" \
     "$(ug_sync_file_hash "$snapshot")")
-  if (( compiled )); then
-    package=$(mktemp "${TMPDIR:-/tmp}/ug-sync-package.XXXXXX") || {
-      ug_err "$tool" "cannot make a package for $omp_cfg_path"
-      rm -f "$snapshot"
-      return 1
-    }
-    if ! ug_sync_compile "$omp_cfg_path" "$primary_rev" "$package" "$src" "$snapshot" "$root"; then
-      ug_err "$tool" "cannot compile $omp_cfg_path; nothing changed"
-      rm -f "$snapshot" "$package"
-      return 1
-    fi
-  fi
   format+=$(printf '\nengine-binding.rb\t%s' "$(ug_sync_file_hash "$src/host/lib/engine-binding.rb")")
-  if [[ -n $mode ]] && (( ! compiled )); then
-    ug_err "$tool" "--$mode needs a schema 2 or native .omp/agent source"
-    rm -f "$snapshot"
-    return 1
-  fi
   while IFS=$'\t' read -r path target; do
     [[ -n $path ]] || continue
-    if [[ $target == .omp/agent ]]; then
-      (( ! compiled )) || continue
-    fi
     paths+=("$path") targets+=("$target")
   done <<<"$pairs"
   if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
@@ -609,51 +510,11 @@ ug_sync_sources() {
       ug_target_add ".agents/$name" "$repo"
     done <"$omp_cfg_path/skill-repos"
   fi
-  if (( compiled )); then
-    for target in ${targets[@]+"${targets[@]}"}; do
-      if ug_sync_compiled_conflict "$package" "$target"; then
-        ug_err "$tool" "target $target conflicts with compiled outputs of $omp_cfg_path"
-        rm -f "$snapshot" "$package"
-        return 1
-      fi
-    done
-  fi
-  if [[ -n $mode ]]; then
-    if [[ $mode == accept ]]; then
-      if jq -e '.native == true' "$package" >/dev/null 2>&1; then
-        if [[ ! $selected =~ ^native-[0-9a-f]{64}$ ]]; then
-          ug_err "$tool" "$selected is not a native migration token for $omp_cfg_path; native accepts only --accept native-<64hex>, not a per-path accept"
-          rm -f "$snapshot" "$package"
-          return 1
-        fi
-      elif ! jq -e --arg p "$selected" '.files | has($p)' "$package" >/dev/null 2>&1; then
-        ug_err "$tool" "$selected is not a compiled output of $omp_cfg_path"
-        rm -f "$snapshot" "$package"
-        return 1
-      fi
-    fi
-    rc=0
-    ug_sync_compiled_deliver "$agent" "$unpack" "$package" "$mode" "$selected" || rc=$?
-    rm -f "$snapshot" "$package"
-    return "$rc"
-  fi
-  if (( ! compiled )) && [[ -n $omp_cfg_path ]]; then
+  if [[ -n $omp_cfg_path ]]; then
     if ! ug_place_home "$omp_cfg_path" "$agent" "$unpack" "$tool" "${targets[@]}"; then
       ug_err "$tool" "cannot place the home/ files and AGENTS.md, RULES.md and WATCHDOG.md of $omp_cfg_path"
       failed=1
     fi
-  fi
-  if (( compiled )); then
-    if ! ug_sync_compiled_deliver "$agent" "$unpack" "$package"; then
-      if jq -e '.native == true' "$package" >/dev/null 2>&1; then
-        ug_err "$tool" "cannot sync compiled outputs of $omp_cfg_path as $agent; preview drift with --adopt and repair it with --accept native-<64hex>"
-      else
-        ug_err "$tool" "cannot sync compiled outputs of $omp_cfg_path as $agent; preview drift with --adopt and repair it with --accept PATH"
-      fi
-      rm -f "$snapshot" "$package"
-      return 1
-    fi
-    printf '%s\n' .omp/agent
   fi
   for (( n=0; n<${#paths[@]}; n++ )); do
     ( ug_sync_one "${paths[n]}" "${targets[n]}" "$agent" "$unpack" "$src" "$snapshot" "$core" "$format" ) &
@@ -666,7 +527,6 @@ ug_sync_sources() {
     fi
   done
   rm -f "$snapshot"
-  [[ -z $package ]] || rm -f "$package"
   if (( ! failed )) && [[ -n $primary_rev ]]; then
     ug_sync_dream "$omp_cfg_path" "$primary_rev" "$tool" || failed=1
     ug_sync_tern "$omp_cfg_path" "$primary_rev" "$owner_home" "$agent" "$unpack" || return 1

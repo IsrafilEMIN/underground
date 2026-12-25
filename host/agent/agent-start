@@ -612,7 +612,7 @@ dream_report() {
 agent_check_report() {
   local out line
   [[ -f $code/bin/agent-check ]] || return 0
-  out=$("$code/bin/agent-check" "$code/requirements" --harness omp 2>/dev/null) || true
+  out=$("$code/bin/agent-check" "$code/requirements" 2>/dev/null) || true
   while IFS= read -r line; do
     [[ -z $line ]] || add_notice "$line"
   done <<<"$out"

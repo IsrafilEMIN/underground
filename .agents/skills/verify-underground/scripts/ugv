@@ -139,9 +139,8 @@ cmd_up() {
   install -m 555 "$base/stubs/gh" "$base/stubs/gh-app-token" "$code/bin/"
   install -m 555 "$base/meta/rendered/agent-home-tar" "$base/meta/rendered/agent-unpack" "$base/meta/rendered/carly-omp" "$base/src/host/agent/agent-check" "$base/src/host/agent/agent-remember" "$code/bin/"
   install -m 555 "$base/src/host/agent/agent-automation" "$base/src/host/agent/agent-automation-mcp" "$code/"
-  install -m 444 "$base/src/host/agent/config-state.rb" "$code/bin/"
   install -m 444 "$base/src/host/agent/guard/omp-guard.mjs" "$code/guard/"
-  install -m 444 "$base/src/host/agent/guard/hooks/guard.mjs" "$base/src/host/agent/guard/hooks/rules.mjs" "$code/guard/hooks/"
+  install -m 444 "$base/src/host/agent/guard/hooks/rules.mjs" "$code/guard/hooks/"
   install -m 444 "$base/src/host/facts" "$code/"
   install -m 444 "$base/src/host/agent/ug-notices.ts" "$base/src/host/agent/automation-extension.ts" "$base/src/host/agent/dream-complaints.rb" "$base/src/host/agent/secret-pattern" "$base/meta/rendered/agent-env" "$code/"
   mkdir -p "$root/dream"
@@ -248,11 +247,9 @@ cmd_doctor() {
   [[ -f $base/root/code/backup-paths ]] || problems+=("code/backup-paths is missing")
   [[ -f $base/root/code/pf.conf ]] || problems+=("code/pf.conf is missing")
   [[ -x $base/root/code/pf-load ]] || problems+=("code/pf-load is missing")
-  for f in guard/omp-guard.mjs guard/hooks/rules.mjs guard/hooks/guard.mjs ug-notices.ts; do
+  for f in guard/omp-guard.mjs guard/hooks/rules.mjs ug-notices.ts; do
     [[ -f $base/root/code/$f ]] || problems+=("code/$f is missing")
   done
-  [[ -f $base/root/code/bin/config-state.rb && $(stat -f %Lp "$base/root/code/bin/config-state.rb" 2>/dev/null) == 444 ]] ||
-    problems+=("code/bin/config-state.rb is missing or not mode 0444")
   for f in .zshenv .zprofile .zshrc; do
     [[ -f $base/root/code/zsh/$f ]] || problems+=("code/zsh/$f is missing")
   done

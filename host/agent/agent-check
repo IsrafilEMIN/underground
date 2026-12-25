@@ -13,34 +13,14 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-check [--harness omp|all] [requirements-file] | agent-check --check\n' >&2
+  printf 'usage: agent-check [requirements-file]\n' >&2
   exit 64
 }
 
 caller_path=$PATH
-state_only=0
 pos=()
 while (($#)); do
   case $1 in
-    --check)
-      state_only=1
-      shift
-      ;;
-    --harness)
-      (($# >= 2)) || usage
-      case $2 in
-        omp | all) ;;
-        *) usage ;;
-      esac
-      shift 2
-      ;;
-    --harness=*)
-      case ${1#*=} in
-        omp | all) ;;
-        *) usage ;;
-      esac
-      shift
-      ;;
     --)
       shift
       while (($#)); do pos+=("$1"); shift; done
@@ -61,22 +41,6 @@ done
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 code_dir=${self_dir%/*}
 export PATH=$self_dir:$PATH
-
-check_config_state() {
-  local helper=$self_dir/config-state.rb manifest=$HOME/.ug-config-state.json out
-  [[ -e $manifest || -L $manifest ]] || return 0
-  if [[ ! -f $helper || -L $helper ]]; then
-    printf 'agent-check cannot read the config state (%s is missing), so placed config drift is not checked\n' "$helper"
-    return 0
-  fi
-  out=$(/usr/bin/ruby "$helper" --check "$HOME" 2>&1) || true
-  [[ -z $out ]] || printf '%s\n' "$out"
-}
-
-if ((state_only)); then
-  check_config_state
-  exit 0
-fi
 
 requirements=${pos[0]:-$self_dir/../requirements}
 [[ -f $requirements && -r $requirements ]] || die "cannot read the requirements file $requirements"
@@ -259,5 +223,4 @@ check_memory() {
 check_omp_skills
 check_omp_settings
 check_memory
-check_config_state
 exit 0

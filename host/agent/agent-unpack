@@ -11,39 +11,17 @@ die() {
 }
 
 usage() {
-  printf 'usage: agent-unpack <target> [key] | agent-unpack --place [key] | agent-unpack --current <target|--place> key | agent-unpack --compiled [--adopt|--accept relative-path] | agent-unpack --tern-settings\n' >&2
+  printf 'usage: agent-unpack <target> [key] | agent-unpack --place [key] | agent-unpack --current <target|--place> key | agent-unpack --tern-settings\n' >&2
   exit 64
 }
 
 key=
 current=0
-compiled=0
-compiled_action=apply
-accept_path=
 if [[ ${1:-} == --tern-settings ]]; then
   [[ $# == 1 ]] || usage
   exec /usr/bin/ruby "$self_dir/tern-settings.rb" "$home"
 fi
-if [[ ${1:-} == --compiled ]]; then
-  compiled=1
-  shift
-  case $# in
-    0) ;;
-    1)
-      [[ $1 == --adopt ]] || usage
-      compiled_action=adopt
-      ;;
-    2)
-      [[ $1 == --accept && -n $2 ]] || usage
-      compiled_action=accept
-      accept_path=$2
-      ;;
-    *)
-      usage
-      ;;
-  esac
-else
-  case $# in
+case $# in
     1)
       target=$1
       ;;
@@ -59,7 +37,6 @@ else
       usage
       ;;
   esac
-fi
 [[ $current == 0 || -n $key ]] || usage
 [[ -z $key ]] || [[ ${#key} == 64 && $key != *[!0-9a-f]* ]] ||
   die "refused key $key: expected 64 lowercase hex digits"
@@ -181,27 +158,6 @@ place() {
     mv -f -- "$keytmp" "$home/.ug-placed-key"
   fi
 }
-
-if (( compiled )); then
-  if [[ -z ${UG_UNPACK_LOCKED:-} ]]; then
-    export UG_UNPACK_LOCKED=1
-    args=("$0" --compiled)
-    case $compiled_action in
-      adopt) args+=(--adopt) ;;
-      accept) args+=(--accept "$accept_path") ;;
-    esac
-    exec /usr/bin/lockf -k -t 30 "$home/.ug-place.lock" "${args[@]}"
-  fi
-  helper=$self_dir/config-state.rb
-  [[ -f $helper && ! -L $helper ]] ||
-    die "no config-state.rb next to $0; the owner runs host/bin/ug-agent-setup"
-  args=("$self_dir/config-state.rb" "$home" --compiled)
-  case $compiled_action in
-    adopt) args+=(--adopt) ;;
-    accept) args+=(--accept "$accept_path") ;;
-  esac
-  exec /usr/bin/ruby "${args[@]}"
-fi
 
 if [[ $target == --place ]]; then
   if [[ $current == 1 ]]; then

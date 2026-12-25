@@ -166,8 +166,6 @@ t_8_7() {
     'host/requirements needs the root-owned omp guard'
   assert_contains "$UG_TMPDIR/code/guard/hooks/rules.mjs is missing; underground needs it:" "$ac_out" \
     'host/requirements needs the root-owned guard rules'
-  assert_contains "$UG_TMPDIR/code/guard/hooks/guard.mjs is missing; underground needs it:" "$ac_out" \
-    'host/requirements needs the root-owned guard hook'
   [[ $ac_out != *'.omp/agent/extensions/underground-guard.ts'* ]] ||
     fail "host/requirements must not need the user-writable guard copy: $ac_out"
   [[ $ac_out != *'.claude/settings.json'* ]] ||
@@ -178,13 +176,6 @@ t_8_7() {
     'host/requirements needs the file .agents/AGENTS.md'
   assert_eq 1 "$(grep -c '~/.agents/AGENTS.md is missing; underground needs it:' <<<"$ac_out" || true)" \
     'host/requirements warns once for the shared AGENTS.md'
-  ac_run --harness omp "$UG_REPO_ROOT/host/requirements"
-  assert_contains '~/.agents/AGENTS.md is missing; underground needs it:' "$ac_out" \
-    '--harness omp checks the shared AGENTS.md'
-  [[ $ac_out != *'~/.agents/RULES.md is missing'* && $ac_out != *'~/.agents/WATCHDOG.md is missing'* ]] ||
-    fail "--harness omp must not check the retired harness rules: $ac_out"
-  assert_eq 1 "$(grep -c '~/.agents/AGENTS.md is missing; underground needs it:' <<<"$ac_out" || true)" \
-    '--harness omp warns once for the shared AGENTS.md'
 }
 
 t_8_8() {
@@ -299,8 +290,7 @@ t_8_23() {
   local hook=$UG_TMPDIR/code/guard/hooks/guard.mjs
   ac_requirements \
     'guard guard/omp-guard.mjs: omp loads it' \
-    'guard guard/hooks/rules.mjs: the rules are root-owned' \
-    'guard guard/hooks/guard.mjs: the guard hook uses the rules'
+    'guard guard/hooks/rules.mjs: the rules are root-owned'
 
   ac_stat 'root:wheel 0444'
   ac_run "$AC_REQ"
@@ -309,13 +299,10 @@ t_8_23() {
     'agent-check reports the missing omp guard'
   assert_contains "$rules is missing; underground needs it: the rules are root-owned. run host/bin/ug-agent-setup as the owner" "$ac_out" \
     'agent-check reports the missing guard rules'
-  assert_contains "$hook is missing; underground needs it: the guard hook uses the rules. run host/bin/ug-agent-setup as the owner" "$ac_out" \
-    'agent-check reports the missing guard hook'
 
   mkdir -p "${guard%/*}" "${rules%/*}" || fail 'cannot make the code guard dirs'
   : >"$guard"
   : >"$rules"
-  : >"$hook"
   ac_run "$AC_REQ"
   assert_eq '' "$ac_out" 'agent-check accepts a root-owned read-only guard'
 
@@ -342,7 +329,5 @@ t_8_23() {
 
   rm -f "$rules"
   : >"$rules"
-  ac_run --harness omp "$AC_REQ"
-  assert_eq '' "$ac_out" 'agent-check --harness omp checks the same root-owned guard'
 }
 

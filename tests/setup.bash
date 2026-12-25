@@ -782,10 +782,8 @@ t_12_25() {
   body=$(cat "$script") || fail 'cannot read ug-agent-setup'
   assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"' "$body" \
     'setup installs the omp guard root-owned in code/guard'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/guard.mjs" "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"' "$body" \
-    'setup installs the guard hook and shared rules root-owned in code/guard/hooks'
-  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/config-state.rb" "$code.new/bin/"' "$body" \
-    'setup installs config-state.rb root-owned in code/bin'
+  assert_contains 'install -m 444 -o root -g wheel "$src/host/agent/guard/hooks/rules.mjs" "$code.new/guard/hooks/"' "$body" \
+    'setup installs the shared guard rules root-owned in code/guard/hooks'
   assert_contains 'for name in agent-start agent-env agent-dream dream-apply agent-home-tar agent-unpack carly-omp agent-pf.conf agent-pf-load; do' "$body" \
     'setup renders the installed agent wrappers'
   start=$(cat "$UG_REPO_ROOT/host/agent/agent-start") || fail 'cannot read agent-start'
@@ -828,8 +826,8 @@ t_12_31() {
     'the setup target prompt names the supported agent home targets'
   assert_contains '.agents/<name> holds shared files' \
     "$body" 'the setup sources reminder describes shared targets'
-  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/client-adapters.rb host/lib/config-compiler.rb host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/model-defaults.rb host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
-    "$(cat "$script")" 'the service code copies the compiler libraries'
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+    "$(cat "$script")" 'the service code copies the sync libraries'
 }
 
 t_12_32() {

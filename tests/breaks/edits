@@ -233,14 +233,6 @@
 -  if ((now - last > 172800)); then
 +  if ((now - last > 3600)); then
 
-@ 5.5 host/agent/guard/hooks/guard.mjs
--    process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
-+    process.stdout.write(JSON.stringify({ decision: "allow", reason }) + "\n");
-
-@ 5.8 host/agent/guard/hooks/rules.mjs
--    case "run_workflow": {
-+    case "run_workflow-disabled": {
-
 @ 5.11 host/agent/agent-env
 -  TMPDIR=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
 +  TMPDIR=
@@ -254,8 +246,8 @@
 +      wake-not-sent) why='the backup host did not answer' ;;
 
 @ 6.1 host/bin/ug-sync
--synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json" "$mode" "$selected") || status=1
-+synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json" "$mode" "$selected") || status=1
+-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
++synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
 
 @ 6.2 host/bin/ug-sync
 -  exit 1
@@ -330,8 +322,12 @@
 +  return 0
 
 @ 6.28 host/lib/sources.bash
--    "$(ug_sync_file_hash "$src/host/lib/config-format.rb")" \
-+    constant \
+-      if doc.is_a?(Hash) && doc.key?("native")
+-        warn "unsupported config format: native is no longer supported; use the legacy omp config layout"
+-        exit 1
++      if doc.is_a?(Hash) && doc.key?("never_native")
++        warn "unsupported config format: native is no longer supported; use the legacy omp config layout"
++        exit 1
 
 @ 6.29 host/lib/sources.bash
 -complaint-keep|{"lost":
@@ -584,7 +580,7 @@
 
 @ 8.7 host/requirements
 -guard guard/omp-guard.mjs: omp loads this extension to block destructive commands
-+guard guard/omp-guard.js: omp loads this extension to block destructive commands
++guard guard/missing.mjs: omp loads this extension to block destructive commands
 
 @ 8.8 host/agent/agent-check
 -    printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
@@ -602,12 +598,12 @@
 +  plugins=$(omp plugin list --json 2>/dev/null) || plugins='{}'
 
 @ 8.16 host/agent/agent-check
--      case $2 in
--        omp | all) ;;
--        *) usage ;;
-+      case $2 in
-+        omp | all) ;;
-+        *) ;;
+-    -*)
+-      usage
+-      ;;
++    -*)
++      shift
++      ;;
 
 @ 8.23 host/agent/agent-check
 -  if [[ $owner != root ]]; then
@@ -935,7 +931,7 @@
 
 @ 12.25 host/bin/ug-agent-setup
 -install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
-+install -m 664 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
++install -m 644 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
 
 @ 12.27 host/bin/ug-agent-setup
 -ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed; the new tools are installed, but setup stops before reporting success. Fix the error above, then run host/bin/ug-setup again"
@@ -1056,38 +1052,6 @@
 @ 18.9 host/agent/agent-remember
 -      export GIT_CONFIG_VALUE_1="!f() { t=\$(\"$self/gh-app-token\") || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
 +      export GIT_CONFIG_VALUE_1="!f() { t=$self/gh-app-token || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
-
-@ 23.3 tools/check-adapter-pins
--    return bool(used)
-+    return False
-
-@ 23.4 host/lib/model-defaults.rb
--      'max_output' => max_output,
-+      'max_output' => nil,
-
-@ 23.6 host/lib/client-adapters.rb
--    effort ? "#{text}:#{effort}" : text
-+    text
-
-@ 23.7 host/lib/config-compiler.rb
--        resolved = ug_root == '/' ? "/#{rest}" : "#{ug_root}/#{rest}"
-+        resolved = "/#{rest}"
-
-@ 23.9 host/lib/sources.bash
--        puts "schema2"
-+        puts "legacy"
-
-@ 23.10 host/agent/config-state.rb
--    elsif actual[:sha256] == old['sha256'] && actual[:mode] == old['mode']
-+    elsif true
-
-@ 23.11 host/agent/config-state.rb
--    end
--  end
--  lines.concat(model_limit_lines(desired, actuals, input[:notices]))
-+    end
-+  end
-+  lines.concat([])
 
 @ 24.1 host/lib/config-format.rb
 -      model.delete('transport')
