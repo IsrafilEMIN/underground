@@ -182,6 +182,34 @@ assert.deepEqual(alerts(), [{ limit: 4 }], "an MCP argument reads the input as a
 '
 }
 
+t_33_15() {
+  in_run '
+await create("job", show, {
+  inputs: { extra: inputs.extra },
+  steps: [
+    { id: "all", type: "template", value: "{{inputs}}" },
+    { id: "bind", type: "digest", from: "all" },
+    { id: "tell", type: "mcp", server: "hark", tool: "notify", args: { given: "{{inputs}}" } },
+    { id: "fetch", type: "shell", command: show },
+  ],
+});
+const check = async (count, values, text) => {
+  await settle(() => lines().length === count && status("job") === "succeeded", 60);
+  assert.equal(status("job"), "succeeded", `${text}: the run ends well (${runs().at(-1).error})`);
+  assert.deepEqual((await call("automation_history", { id: "job" }))[0].steps[0].output, values, `${text}: a template gets the object`);
+  assert.deepEqual(alerts().at(-1), { given: values }, `${text}: an MCP argument gets the object`);
+  assert.deepEqual(JSON.parse(lines().at(-1)), values, `${text}: AUTOMATION_INPUTS holds the same`);
+};
+sql("UPDATE workflow_runtime SET next_due_at=1");
+await check(1, {}, "scheduled run");
+assert.equal(runs()[0].trigger_kind, "at", "the first run was started by its time");
+await call("automation_run", { id: "job" });
+await check(2, {}, "manual run without values");
+await run({ extra: 2 });
+await check(3, { extra: 2 }, "run with a value");
+'
+}
+
 t_33_12() {
   in_run '
 await create("job", show, { inputs });
