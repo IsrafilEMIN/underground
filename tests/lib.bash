@@ -45,6 +45,11 @@ ug_mode() {
   printf '%s\n' "${mode#0}"
 }
 
+ug_sed() {
+  local text
+  text=$(sed "$1" "$2") && printf '%s\n' "$text" >"$2"
+}
+
 ug_remove() {
   rm -rf "$1" 2>/dev/null && return 0
   /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true

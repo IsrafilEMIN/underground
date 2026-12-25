@@ -194,7 +194,7 @@ t_13_4() {
     'the omp config keeps the dream model role'
 
   mo_token_fixture
-  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  ug_sed '/context:/d' "$MO_ROOT/models.yml"
   mo_discovery
   mo_render omp
   assert_eq 0 "$mo_rc" "the discovered-context omp renderer exits 0 ($mo_err)"
@@ -230,7 +230,7 @@ t_13_5() {
     'an invalid discovery file uses the fallback'
 
   mo_token_fixture
-  sed -i '' '/fallback:/d' "$MO_ROOT/models.yml"
+  ug_sed '/fallback:/d' "$MO_ROOT/models.yml"
   mo_roles
   mo_render omp
   assert_eq 0 "$mo_rc" "a token without discovery or fallback still renders ($mo_err)"
@@ -242,7 +242,7 @@ t_13_5() {
     'an unresolved token is left in the role'
 
   mo_token_fixture
-  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  ug_sed '/maxTokens:/d' "$MO_ROOT/models.yml"
   mo_discovery 8192
   mo_render omp
   assert_eq 0 "$mo_rc" "the missing-maxTokens omp renderer exits 0 ($mo_err)"
@@ -251,7 +251,7 @@ t_13_5() {
     'maxTokens without a template value takes the discovered output limit'
 
   mo_token_fixture
-  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  ug_sed '/maxTokens:/d' "$MO_ROOT/models.yml"
   mo_discovery 1048568
   mo_render omp
   assert_eq 0 "$mo_rc" "the discovered-limit omp renderer exits 0 ($mo_err)"
@@ -278,7 +278,7 @@ t_13_5() {
     'explicit template input wins over discovery'
 
   mo_token_fixture
-  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
+  ug_sed '/maxTokens:/d' "$MO_ROOT/models.yml"
   mo_render omp
   assert_eq 0 "$mo_rc" "the fallback without maxTokens exits 0 ($mo_err)"
   out=$(mo_yaml_json "$MO_ROOT/models.yml")
@@ -286,8 +286,8 @@ t_13_5() {
     'the fallback invents no maxTokens default'
 
   mo_token_fixture
-  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
-  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  ug_sed '/maxTokens:/d' "$MO_ROOT/models.yml"
+  ug_sed '/context:/d' "$MO_ROOT/models.yml"
   MO_DISCOVERED=$UG_TMPDIR/missing.json
   cat >"$MO_DISCOVERED" <<'JSON'
 {"version":1,"providers":{"strata":{"baseUrl":"http://100.112.254.92:8081/v1","model":"qwen4-35b-a3b-ud-q8_k_xl"}}}
@@ -305,8 +305,8 @@ JSON
     'missing input invents no input'
 
   mo_token_fixture
-  sed -i '' '/maxTokens:/d' "$MO_ROOT/models.yml"
-  sed -i '' '/context:/d' "$MO_ROOT/models.yml"
+  ug_sed '/maxTokens:/d' "$MO_ROOT/models.yml"
+  ug_sed '/context:/d' "$MO_ROOT/models.yml"
   mo_discovery
   mo_render omp
   assert_eq 0 "$mo_rc" "missing template fields take discovery values ($mo_err)"
@@ -329,7 +329,7 @@ JSON
     'the unsafe discovery error names the rejected model id'
 
   mo_token_fixture
-  sed -i '' 's|fallback: qwen4-35b-a3b-ud-q8_k_xl|fallback: "bad id"|' "$MO_ROOT/models.yml"
+  ug_sed 's|fallback: qwen4-35b-a3b-ud-q8_k_xl|fallback: "bad id"|' "$MO_ROOT/models.yml"
   mo_render omp
   assert_eq 1 "$mo_rc" 'the renderer rejects an unsafe fallback engine model id'
   assert_contains 'engine model "bad id" is not a safe model id' "$mo_err" \
@@ -364,6 +364,39 @@ JSON
     'the resolved engine provider keeps its fallback model'
   assert_eq '@ENGINE_MODEL@' "$(jq -r '.providers.other.models[0].id' <<<"$out")" \
     'an unresolved engine token is not replaced with another provider model'
+}
+
+t_31_1() {
+  ug_mktemp_dir
+  local repo=$UG_TMPDIR/repo text want out rc
+  git init -q "$repo" || fail 'cannot make the config repo'
+  while IFS='|' read -r want text; do
+    printf '%b\n' "$text" >"$repo/models.yml"
+    git -C "$repo" add models.yml
+    git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -qm "$want" || fail 'cannot commit models.yml'
+    rc=0
+    out=$(ug_sync_check_legacy "$repo" HEAD) || rc=$?
+    if [[ $want == good ]]; then
+      assert_eq 0 "$rc" "a plain models.yml is accepted ($out)"
+    else
+      assert_eq 1 "$rc" "models.yml with [$text] is refused"
+      assert_contains "$want" "$out" 'the message says why'
+    fi
+  done <<'EOF'
+good|default: strata/model
+cannot read models.yml|a: &x 1\nb: *x
+cannot read models.yml|a: !ruby/object:Object {}
+cannot read models.yml|a: [
+native is no longer supported|native: 1
+EOF
+}
+
+t_31_2() {
+  mo_fixture
+  printf 'first: &shared 1\nsecond: *shared\n' >"$MO_ROOT/models.yml"
+  mo_render omp
+  assert_eq 1 "$mo_rc" 'the omp renderer refuses an alias'
+  assert_contains "cannot read $MO_ROOT/models.yml" "$mo_err" 'the message names the file'
 }
 
 t_13_6() {
