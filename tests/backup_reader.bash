@@ -171,7 +171,7 @@ t_3_13() {
   bt_run
   bt_release_db
   assert_eq 0 "$bt_rc" "the run during automation writes succeeds: $bt_err"
-  assert_eq './.omp/agent/ ./.omp/agent/automations/ ./.omp/agent/automations/state.sqlite3' "$(bt_members)" 'the archive holds one clean copy and no half of the live database'
+  assert_eq './.omp/agent/ ./.omp/agent/automations/ ./.omp/agent/automations/state.sqlite3 ./scratch/' "$(bt_members)" 'the archive holds one clean copy and no half of the live database'
   mkdir "$UG_TMPDIR/x"
   /usr/bin/tar -xf "$UG_TMPDIR/out.tar" -C "$UG_TMPDIR/x" || fail 'the archive does not extract'
   assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/$db" 'pragma integrity_check;')" 'the restored automation database is sound'
