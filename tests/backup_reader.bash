@@ -163,6 +163,21 @@ t_3_10() {
     "$(bt_members)" 'the archive includes memory without terminal sessions, predictions or the stale stats db'
 }
 
+t_3_13() {
+  local db=.omp/agent/automations/state.sqlite3
+  bt_home
+  bt_live_db "$BT_HOME/$db"
+  [[ -e $BT_HOME/$db-wal ]] || fail 'the fixture has no open write-ahead log'
+  bt_run
+  bt_release_db
+  assert_eq 0 "$bt_rc" "the run during automation writes succeeds: $bt_err"
+  assert_eq './.omp/agent/ ./.omp/agent/automations/ ./.omp/agent/automations/state.sqlite3 ./scratch/' "$(bt_members)" 'the archive holds one clean copy and no half of the live database'
+  mkdir "$UG_TMPDIR/x"
+  /usr/bin/tar -xf "$UG_TMPDIR/out.tar" -C "$UG_TMPDIR/x" || fail 'the archive does not extract'
+  assert_eq ok "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/$db" 'pragma integrity_check;')" 'the restored automation database is sound'
+  assert_eq 'old newest' "$(/usr/bin/sqlite3 "$UG_TMPDIR/x/$db" 'select v from t;' | paste -sd ' ' -)" 'the restored database holds the newest write'
+}
+
 t_3_11() {
   bt_home
   bt_put .omp/agent/config.yml
