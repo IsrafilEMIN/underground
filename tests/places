@@ -5,10 +5,9 @@ mac|lockf, BSD tar and Ruby 2.6|6.9 6.10 6.11 6.16 6.17 6.18 6.19 6.21 6.22 6.23
 mac|Ruby 2.6|13.1 13.4 13.5 13.6
 mac|BSD tar|3.1 3.2 3.3 3.6 3.9 3.10 3.11 3.12 3.13 6.1
 mac|BSD stat|4.6 4.9 8.23 12.6 12.11 12.12 12.17 12.35
-mac|macOS temp folder call|5.1 5.2 5.3 9.8 10.1 10.2
+mac|macOS temp folder call|5.1 5.2 5.3 5.14 9.8 10.1 10.2
 mac|plutil|4.8 12.2 17.1 17.2 17.8
 mac|its break is not caught on Linux|3.4 7.9 9.23
-mac|the stand-in host needs macOS|17.4 17.7
 mac|macOS zsh start files|5.11 12.15
 mac|macOS account and firewall tools|12.4 12.5
 mac|launchd socket and Ruby 2.6|24.1 24.2
