@@ -254,7 +254,7 @@ t_2_10() {
 }
 
 t_2_11() {
-  up_fixture
+  up_setup
   up_put 'Library/My Notes/info.txt' 'spaced file'
   up_commit spaced
   place "$UG_TMPDIR/spaced.tar"
