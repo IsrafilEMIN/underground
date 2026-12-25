@@ -285,3 +285,29 @@ t_27_15() {
   assert_eq 78 "$rc" "a failed checkout is not a test result ($out)"
   assert_eq '' "$(ls "$work")" 'no work folder is left'
 }
+
+mc_leftover() {
+  mc_fixture
+  mkdir -p "$MC_STATE/work/underground-breaks.old/home" || fail 'cannot make the leftover'
+  ln -s target "$MC_STATE/work/underground-breaks.old/home/link" || fail 'cannot make the link'
+  mc_open_pr 99 sha99
+}
+
+t_27_16() {
+  mc_leftover
+  chflags -h uchg "$MC_STATE/work/underground-breaks.old/home/link" || fail 'cannot lock the link'
+  mc_run
+  assert_eq 0 "$mc_rc" "a locked leftover does not stop the poll ($mc_out)"
+  assert_eq '' "$(ls "$MC_STATE/work")" 'the locked leftover is deleted'
+  assert_contains 'run 99' "$(cat "$MC_CALLS")" 'the pull request is tested in the same poll'
+}
+
+t_27_17() {
+  mc_leftover
+  printf '#!/bin/bash\n[[ "$*" != *underground-breaks.old* ]] || exit 1\nexec /bin/rm "$@"\n' >"$MC_BIN/rm"
+  chmod +x "$MC_BIN/rm"
+  mc_run
+  assert_eq 0 "$mc_rc" "a leftover that cannot be deleted does not stop the poll ($mc_out)"
+  assert_contains "cannot delete $MC_STATE/work/underground-breaks.old" "$mc_out" 'the leftover is logged'
+  assert_contains 'run 99' "$(cat "$MC_CALLS")" 'the pull request is still tested'
+}

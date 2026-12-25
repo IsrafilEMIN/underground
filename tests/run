@@ -70,7 +70,7 @@ run_test() {
   UG_TEST_ID=$1
   UG_TMPDIRS=()
   unset UG_RUN_DIR
-  trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do rm -rf "$d"; done' EXIT
+  trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do ug_remove "$d"; done' EXIT
   "t_${1//./_}"
 }
 
@@ -108,7 +108,7 @@ cleanup() {
     wait "${live_pids[i]}" 2>/dev/null
   done
   exec 3>&-
-  rm -rf "$run_dir"
+  ug_remove "$run_dir"
 }
 trap cleanup EXIT
 trap 'exit "$ug_exit_interrupted"' INT
@@ -123,7 +123,7 @@ run_one() {
   ) || rc=$?
   printf '%s\n' "$out" >"$run_dir/out/$id" || rc=$ug_exit_crashed
   printf '%s\n' "$rc" >"$run_dir/rc/$id"
-  rm -rf "$dir" 2>>"$run_dir/err/$id"
+  ug_remove "$dir" 2>>"$run_dir/err/$id"
 }
 
 slot() {

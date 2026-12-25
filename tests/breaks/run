@@ -38,7 +38,7 @@ cleanup() {
     wait "${live_pids[i]}" 2>/dev/null
   done
   exec 3>&-
-  rm -rf "$run_dir" 2>/dev/null || ug_note warning tests/breaks/run "cannot delete all of $run_dir"
+  ug_remove "$run_dir" 2>/dev/null || ug_note warning tests/breaks/run "cannot delete all of $run_dir"
 }
 trap cleanup EXIT
 trap 'exit "$ug_exit_interrupted"' INT
@@ -50,7 +50,7 @@ mkdir "$results" || stop crashed 'cannot make a run directory'
 if [[ ${GITHUB_ACTIONS:-} != true ]]; then
   clean=$(unset UG_RUN_DIR; /bin/bash "$TESTS_DIR/run" 2>&1) || {
     kind=$(ug_exit_name "$?") || kind=crashed
-    stop "$kind" "tests/run does not pass on the clean tree: $clean"
+    stop "$kind" "tests/run does not pass on the clean tree: $(awk '/^ASSERT-FAILED/ { print; next } !/^ok / { rest = rest $0 "\n" } END { printf "%s", rest }' <<<"$clean")"
   }
 fi
 
