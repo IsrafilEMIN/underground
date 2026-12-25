@@ -3,28 +3,53 @@ on:
   pull_request:
   push:
     branches: [main]
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
 jobs:
-  tests:
-    name: tests
-    runs-on: macos-latest
-    timeout-minutes: 20
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: run the seam tests
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/results"
-          /bin/bash tests/run | tee "$RUNNER_TEMP/results/tests-all"
-      - name: prove every break is caught
-        shell: bash
-        run: /bin/bash tests/breaks/run | tee "$RUNNER_TEMP/results/breaks-all"
-      - name: verify every test and break ran once
-        shell: bash
-        run: /bin/bash tests/check-shards "$RUNNER_TEMP/results"
-      - name: upload results
-        if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: results
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/underground-bash
+          key: bash-3.2.57-${{ runner.os }}-${{ runner.arch }}
+      - run: tests/ci linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux
           path: ${{ runner.temp }}/results
-          if-no-files-found: error
+  mac:
+    needs: linux
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/ci mac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac
+          path: ${{ runner.temp }}/results
+  tests:
+    needs: [linux, mac]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      LINUX_RESULT: ${{ needs.linux.result }}
+      MAC_RESULT: ${{ needs.mac.result }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/results
+      - run: tests/ci final
