@@ -169,7 +169,7 @@ dream_config_model() {
   [[ -f $file && ! -L $file ]] || return 1
   /usr/bin/ruby -ryaml -e '
     begin
-      doc = YAML.safe_load(File.read(ARGV[0]), [], [], false)
+      doc = YAML.safe_load(File.read(ARGV[0]))
     rescue StandardError, Psych::Exception
       exit 1
     end

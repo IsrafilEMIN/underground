@@ -251,7 +251,7 @@ ug_sync_check_legacy() {
   printf '%s\n' "$models" |
     /usr/bin/ruby -ryaml -e '
       begin
-        doc = YAML.safe_load(STDIN.read, [], [], false)
+        doc = YAML.safe_load(STDIN.read)
       rescue Psych::Exception => e
         warn "cannot read models.yml: #{e.message}"
         exit 1

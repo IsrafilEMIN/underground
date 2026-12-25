@@ -309,7 +309,7 @@ t_6_18() {
   assert_eq qwen4-35b-a3b-ud-q8_k_xl "$(jq -r '.providers.strata.model' "$cache")" \
     'the discovery cache holds the loaded model'
   assert_eq 1048576 "$(jq -r '.providers.strata.context' "$cache")" 'the discovery cache holds the per-slot context'
-  assert_eq 600 "$(stat -f %Lp "$cache")" 'the discovery cache is private'
+  assert_eq 600 "$(ug_mode "$cache")" 'the discovery cache is private'
   assert_eq qwen4-35b-a3b-ud-q8_k_xl \
     "$(jq -r '.providers.strata.models[0].id' <<<"$(us_yaml_json "$US_AGENT/.omp/agent/models.yml")")" \
     'the omp model id comes from discovery'

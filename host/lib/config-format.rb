@@ -53,7 +53,7 @@ def parse_args(argv)
 end
 
 def load_yaml(path)
-  value = YAML.safe_load(File.read(path), [], [], false)
+  value = YAML.safe_load(File.read(path))
   fail!("#{path} is not a mapping") unless value.is_a?(Hash)
   value
 rescue Psych::Exception => e
