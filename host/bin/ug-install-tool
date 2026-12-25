@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source=host/lib/ug.bash disable=SC1091
+source "$src/host/lib/ug.bash"
+# shellcheck source=host/lib/downloads.bash disable=SC1091
+source "$src/host/lib/downloads.bash"
+
+name=
+version=
+url=
+sha256=
+kind=bin
+program=
+store=
+stage_user=_ugstage
+test_timeout=15
+max_files=5000
+max_bytes=$((512 * 1024 * 1024))
+test_args=(--version)
+has_test_args=0
+
+usage() {
+  printf 'usage: ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz] [--program RELPATH] [--stage-user USER|none] [--test ARG]...\n' >&2
+  exit 64
+}
+
+while (( $# )); do
+  case $1 in
+    --name) (( $# >= 2 )) || usage; name=$2; shift 2 ;;
+    --version) (( $# >= 2 )) || usage; version=$2; shift 2 ;;
+    --url) (( $# >= 2 )) || usage; url=$2; shift 2 ;;
+    --sha256) (( $# >= 2 )) || usage; sha256=$2; shift 2 ;;
+    --kind) (( $# >= 2 )) || usage; kind=$2; shift 2 ;;
+    --program) (( $# >= 2 )) || usage; program=$2; shift 2 ;;
+    --store) (( $# >= 2 )) || usage; store=$2; shift 2 ;;
+    --stage-user) (( $# >= 2 )) || usage; stage_user=$2; shift 2 ;;
+    --test)
+      (( $# >= 2 )) || usage
+      if (( ! has_test_args )); then
+        test_args=()
+        has_test_args=1
+      fi
+      test_args+=("$2")
+      shift 2
+      ;;
+    *) usage ;;
+  esac
+done
+
+[[ -n $name && -n $version && -n $url && -n $sha256 && -n $store ]] || usage
+[[ -n $program ]] || program=$name
+
+# Strict input validation: trust nothing in the request.
+name_re='^[a-z0-9][a-z0-9._-]{0,63}$'
+ver_re='^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
+hex_re='^[0-9a-f]{64}$'
+prog_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+
+if [[ ! $name =~ $name_re ]]; then
+  printf 'ug-install-tool: wrong settings: invalid tool name %s; use lowercase letters, digits, ., _, -\n' "$name" >&2
+  exit 78
+fi
+if [[ ! $version =~ $ver_re || $version == latest ]]; then
+  printf 'ug-install-tool: wrong settings: invalid version %s; pin an exact version, never latest\n' "$version" >&2
+  exit 78
+fi
+if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
+  printf 'ug-install-tool: refused: URL must use https:// (%s); fix the URL in tools.yml\n' "$url" >&2
+  exit 77
+fi
+if [[ ! $sha256 =~ $hex_re ]]; then
+  printf 'ug-install-tool: wrong settings: sha256 must be 64 lowercase hex digits\n' >&2
+  exit 78
+fi
+case $kind in
+  bin|tar|tar.gz) ;;
+  *)
+    printf 'ug-install-tool: wrong settings: unknown kind %s; use bin, tar, or tar.gz\n' "$kind" >&2
+    exit 78
+    ;;
+esac
+if [[ ! $program =~ $prog_re ]] || [[ /$program/ == */./* || /$program/ == */../* ]]; then
+  printf 'ug-install-tool: wrong settings: invalid program path %s; use a plain relative path\n' "$program" >&2
+  exit 78
+fi
+if [[ $store != /* ]]; then
+  printf 'ug-install-tool: wrong settings: store must be an absolute path\n' "$store" >&2
+  exit 78
+fi
+
+tool_dir=$store/$name
+dest=$tool_dir/$version
+current_link=$tool_dir/current
+
+mkdir -p "$tool_dir" || exit 1
+lock_bin=$src/host/agent/ug-lock
+if [[ -z ${UG_INSTALL_LOCKED:-} && -x $lock_bin ]]; then
+  export UG_INSTALL_LOCKED=1
+  reexec=("$0" --name "$name" --version "$version" --url "$url" --sha256 "$sha256" --store "$store" --kind "$kind" --program "$program" --stage-user "$stage_user")
+  for arg in "${test_args[@]}"; do
+    reexec+=(--test "$arg")
+  done
+  exec "$lock_bin" 0 "$tool_dir/.install.lock" "${reexec[@]}"
+fi
+
+if [[ -e $dest ]]; then
+  printf 'ug-install-tool: refused: %s already exists and will not be overwritten\n' "$dest" >&2
+  exit 2
+fi
+
+stage=$(mktemp -d "${TMPDIR:-/tmp}/ug-install.XXXXXX") || exit 1
+trap 'rm -rf -- "$stage"' EXIT
+mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy" || exit 1
+
+run_as_stage() {
+  if [[ $stage_user == none ]]; then
+    "$@"
+  elif id -u "$stage_user" >/dev/null 2>&1 && [[ $(id -u) -eq 0 ]]; then
+    sudo -n -u "$stage_user" -- "$@"
+  else
+    printf 'ug-install-tool: refused: staging user %s requires root; run via the root installer\n' "$stage_user" >&2
+    exit 77
+  fi
+}
+
+archive=$stage/dl/payload
+if ! run_as_stage env -i PATH="${PATH:-/usr/bin:/bin}" curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 -o "$archive" "$url"; then
+  printf 'ug-install-tool: unreachable: download failed for %s\n' "$url" >&2
+  exit 69
+fi
+
+if [[ ! -f $archive || -L $archive ]]; then
+  printf 'ug-install-tool: unsafe: downloaded payload is not a regular file\n' >&2
+  exit 77
+fi
+
+got=$(ug_checksum 256 "$archive") || exit 1
+if [[ $got != "$sha256" ]]; then
+  printf 'ug-install-tool: unsafe: sha256 mismatch for %s@%s (got %s, want %s); nothing changed\n' "$name" "$version" "$got" "$sha256" >&2
+  exit 77
+fi
+
+case $kind in
+  bin)
+    install -d "$stage/unpack/$(dirname "$program")" || exit 1
+    cp "$archive" "$stage/unpack/$program" || exit 1
+    chmod 555 "$stage/unpack/$program" || exit 1
+    ;;
+  tar)
+    run_as_stage /usr/bin/tar -xf "$archive" -C "$stage/unpack" || {
+      printf 'ug-install-tool: failed: cannot unpack tar archive\n' >&2
+      exit 1
+    }
+    ;;
+  tar.gz)
+    run_as_stage /usr/bin/tar -xzf "$archive" -C "$stage/unpack" || {
+      printf 'ug-install-tool: failed: cannot unpack tar.gz archive\n' >&2
+      exit 1
+    }
+    ;;
+esac
+
+# Validate unpacked tree: no symlinks, no special files, no setuid/setgid, bounded count/size.
+count=0
+total_bytes=0
+while IFS= read -r -d '' entry; do
+  count=$((count + 1))
+  if (( count > max_files )); then
+    printf 'ug-install-tool: unsafe: archive exceeds file count limit (%s)\n' "$max_files" >&2
+    exit 77
+  fi
+  if [[ -L $entry ]]; then
+    printf 'ug-install-tool: unsafe: archive contains symlink %s\n' "${entry#"$stage/unpack/"}" >&2
+    exit 77
+  fi
+  if [[ ! -f $entry && ! -d $entry ]]; then
+    printf 'ug-install-tool: unsafe: archive contains special file %s\n' "${entry#"$stage/unpack/"}" >&2
+    exit 77
+  fi
+  if [[ -u $entry || -g $entry ]]; then
+    printf 'ug-install-tool: unsafe: archive contains setuid/setgid file %s\n' "${entry#"$stage/unpack/"}" >&2
+    exit 77
+  fi
+  if [[ -f $entry ]]; then
+    sz=$(wc -c <"$entry" | tr -d ' ')
+    total_bytes=$((total_bytes + sz))
+    if (( total_bytes > max_bytes )); then
+      printf 'ug-install-tool: unsafe: archive exceeds size limit\n' >&2
+      exit 77
+    fi
+  fi
+done < <(find "$stage/unpack" -mindepth 1 -print0)
+
+if [[ ! -f $stage/unpack/$program || -L $stage/unpack/$program ]]; then
+  printf 'ug-install-tool: failed: unpacked archive has no regular program %s\n' "$program" >&2
+  exit 1
+fi
+
+# Copy into a fresh staging directory with locked-down modes before smoke testing.
+cp -R "$stage/unpack/." "$stage/copy/" || exit 1
+while IFS= read -r -d '' f; do
+  if [[ -x $f ]]; then
+    chmod 555 "$f" || exit 1
+  else
+    chmod 444 "$f" || exit 1
+  fi
+done < <(find "$stage/copy" -type f -print0)
+find "$stage/copy" -type d -exec chmod 555 {} + || exit 1
+
+test_cmd=("$stage/copy/$program" "${test_args[@]}")
+if command -v timeout >/dev/null 2>&1; then
+  test_cmd=(timeout "$test_timeout" "${test_cmd[@]}")
+fi
+test_rc=0
+run_as_stage env -i PATH=/usr/bin:/bin "${test_cmd[@]}" >/dev/null 2>&1 || test_rc=$?
+if (( test_rc == 124 )); then
+  printf 'ug-install-tool: timeout: smoke test timed out for %s@%s\n' "$name" "$version" >&2
+  exit 124
+elif (( test_rc != 0 )); then
+  printf 'ug-install-tool: failed: smoke test failed for %s@%s (exit %s); nothing changed\n' "$name" "$version" "$test_rc" >&2
+  exit 1
+fi
+
+# Promote atomically.
+tmp_dest=$tool_dir/.new-$version-$$
+mv "$stage/copy" "$tmp_dest" || exit 1
+mv "$tmp_dest" "$dest" || { chmod -R u+w "$tmp_dest" 2>/dev/null; rm -rf "$tmp_dest"; exit 1; }
+tmp_link=$tool_dir/.current.$$
+ln -s "$version" "$tmp_link" || exit 1
+mv -Tf "$tmp_link" "$current_link" 2>/dev/null || {
+  rm -f "$current_link"
+  mv -f "$tmp_link" "$current_link"
+} || exit 1
+
+printf '%s@%s\n' "$name" "$version"
+exit 0

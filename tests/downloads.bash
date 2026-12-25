@@ -307,3 +307,66 @@ EOF
   assert_contains 'cannot resume; fetching it from zero' "$(cat "$UG_TMPDIR/err")" 'stderr names the rejected resume'
   assert_eq tool.zip "$(ls -A "$dir")" 'no temp file remains after the rejected resume'
 }
+
+t_12_36() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs store=$UG_TMPDIR/store payload=$UG_TMPDIR/demo.sh sha rc=0 out
+  mkdir -p "$stubs" "$store"
+  printf '#!/bin/sh\necho demo-1.0.0\n' >"$payload"
+  chmod 755 "$payload"
+  sha=$(shasum -a 256 "$payload" | awk '{print $1}')
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+out=""
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = "-o" ]; then out=\$2; shift 2; else shift; fi
+done
+cp "$payload" "\$out"
+EOF
+  chmod +x "$stubs/curl"
+  out=$(PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version 1.0.0 --url https://example.invalid/demo \
+    --sha256 "$sha" --store "$store" --stage-user none --test --version 2>"$UG_TMPDIR/err") || rc=$?
+  assert_eq 0 "$rc" "ug-install-tool installs verified tool ($(cat "$UG_TMPDIR/err"))"
+  assert_eq 'demo@1.0.0' "$out" 'installer prints installed name@version'
+  assert_eq '1.0.0' "$(readlink "$store/demo/current")" 'current link points to installed version'
+  assert_eq 555 "$(ug_mode "$store/demo/1.0.0/demo")" 'installed binary is mode 555'
+}
+
+t_12_37() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs store=$UG_TMPDIR/store payload=$UG_TMPDIR/demo.sh bad_sha rc=0
+  mkdir -p "$stubs" "$store"
+  printf '#!/bin/sh\necho demo\n' >"$payload"
+  bad_sha=$(printf '0%.0s' {1..64})
+  cat >"$stubs/curl" <<EOF
+#!/bin/sh
+out=""
+while [ "\$#" -gt 0 ]; do
+  if [ "\$1" = "-o" ]; then out=\$2; shift 2; else shift; fi
+done
+cp "$payload" "\$out"
+EOF
+  chmod +x "$stubs/curl"
+  PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version 1.0.0 --url https://example.invalid/demo \
+    --sha256 "$bad_sha" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 77 "$rc" 'sha256 mismatch is refused with exit 77'
+  assert_contains 'sha256 mismatch' "$(cat "$UG_TMPDIR/err")" 'stderr names sha256 mismatch'
+  assert_eq no "$([[ -e $store/demo/1.0.0 ]] && echo yes || echo no)" 'nothing is promoted on mismatch'
+}
+
+t_12_38() {
+  ug_mktemp_dir
+  local store=$UG_TMPDIR/store rc=0
+  mkdir -p "$store"
+  "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version latest --url https://example.invalid/demo \
+    --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 78 "$rc" 'version latest is refused with exit 78'
+  rc=0
+  "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version 1.0.0 --url http://example.invalid/demo \
+    --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 77 "$rc" 'plain http URL is refused with exit 77'
+}

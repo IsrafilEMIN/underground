@@ -1029,6 +1029,17 @@
 -    awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 +    awk '$1 == "ssh-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 
+@ 12.36 host/bin/ug-install-tool
+-  chmod 555 "$stage/unpack/$program" || exit 1
++  chmod 644 "$stage/unpack/$program" || exit 1
+
+@ 12.37 host/bin/ug-install-tool
+-if [[ $got != "$sha256" ]]; then
++if false; then
+
+@ 12.38 host/bin/ug-install-tool
+-if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
++if false; then
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"
