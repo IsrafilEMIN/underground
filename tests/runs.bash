@@ -6,12 +6,12 @@ rn_fixture() {
   RN_BASE=$UG_TMPDIR/runs
   mkdir -p "$RN_TREE/tests/breaks" "$RN_TREE/host/lib" "$RN_TREE/host/agent" "$UG_TMPDIR/home" || fail 'cannot make the small repo'
   cp "$UG_REPO_ROOT/tests/ci" "$UG_REPO_ROOT/tests/run" "$UG_REPO_ROOT/tests/report" "$UG_REPO_ROOT/tests/lib.bash" "$RN_TREE/tests/" &&
-    cp "$UG_REPO_ROOT/tests/breaks/run" "$RN_TREE/tests/breaks/run" &&
+    cp "$UG_REPO_ROOT/tests/breaks/run" "$UG_REPO_ROOT/tests/breaks/edit" "$RN_TREE/tests/breaks/" &&
     cp "$UG_REPO_ROOT/host/lib/exit-codes" "$UG_REPO_ROOT/host/lib/exit.bash" "$RN_TREE/host/lib/" &&
     cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$RN_TREE/host/agent/secret-pattern" || fail 'cannot copy the runner'
   printf 'good\n' >"$RN_TREE/value"
   printf 'mac|small|1.1\n' >"$RN_TREE/tests/places"
-  printf '%s\n' '--- a/value' '+++ b/value' '@@ -1 +1 @@' '-good' '+bad' >"$RN_TREE/tests/breaks/1.1.patch"
+  printf '%s\n' '@ 1.1 value' '-good' '+bad' >"$RN_TREE/tests/breaks/edits"
   rn_test 'assert_eq good "$(<"$UG_REPO_ROOT/value")" "the value is good"'
 }
 
@@ -120,4 +120,21 @@ t_25_9() {
   assert_eq '' "$(cut -d '|' -f 1 "$file" | sort | uniq -d)" 'each name is there once'
   assert_eq '' "$(cut -d '|' -f 2 "$file" | sort | uniq -d)" 'each code has one meaning'
   assert_eq '' "$(awk -F '|' 'NF != 4 || $2 !~ /^[0-9]+$/ || $2 > 255 || $3 == "" || $4 == ""' "$file")" 'each code has a name, a meaning and what to do'
+}
+
+t_25_10() {
+  rn_fixture
+  printf '%s\n' '@ 1.1 value' '-old text' '+bad' >"$RN_TREE/tests/breaks/edits"
+  rn_ci local-mac
+  assert_eq 65 "$rn_rc" "a break whose old text is gone is a missed break ($rn_out)"
+  assert_contains 'the old text is 0 times in value, not once' "$(rn_file failures)" 'the failures file says that the text is gone'
+}
+
+t_25_11() {
+  rn_fixture
+  printf 'good\nother\ngood\n' >"$RN_TREE/value"
+  rn_test '[[ $(<"$UG_REPO_ROOT/value") == good* ]] || fail "the value is good"'
+  rn_ci local-mac
+  assert_eq 65 "$rn_rc" "a break that fits two places is a missed break ($rn_out)"
+  assert_contains 'the old text is 2 times in value, not once' "$(rn_file failures)" 'the failures file says that the text is not unique'
 }

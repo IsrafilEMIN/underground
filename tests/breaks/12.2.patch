@@ -1,8 +1,0 @@
---- a/host/agent/agent-herdr
-+++ b/host/agent/agent-herdr
-@@ -19,4 +19,4 @@
-   fi
- fi
- # It serves a unix socket in the agent home; remote clients reach it through sshd, and code/pf.conf lets ssh in only from loopback and the tailnet.
--exec "@HERDR_CORE@" serve
-+exec "@HERDR_CORE@" --version

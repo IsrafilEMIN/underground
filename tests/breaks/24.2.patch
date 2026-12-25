@@ -1,9 +1,0 @@
-diff --git a/host/lib/hex-stt.py b/host/lib/hex-stt.py
---- a/host/lib/hex-stt.py
-+++ b/host/lib/hex-stt.py
-@@ -110,4 +110,4 @@
-         if not re.fullmatch(b'[0-9a-f]{64}', key) or not hmac.compare_digest(
--            self.headers.get('Authorization', '').encode(), b'Bearer ' + key
-+            b'Bearer ' + key, b'Bearer ' + key
-         ):
-             return self.send_error(401)
