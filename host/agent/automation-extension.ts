@@ -506,6 +506,10 @@ function validateWorkflow(input) {
   };
   if (input.inputs !== undefined) workflow.inputs = normalizeInputs(input.inputs);
   if (input.description !== undefined) workflow.description = String(input.description);
+  if (input.project !== undefined) {
+    if (typeof input.project !== "string" || !input.project.trim()) throw new AutomationError("workflow project must be a non-empty string");
+    workflow.project = input.project.trim();
+  }
   if (input.cwd !== undefined) workflow.cwd = String(input.cwd);
   if (input.timeout_ms !== undefined) {
     if (!Number.isFinite(input.timeout_ms) || input.timeout_ms <= 0) throw new AutomationError("workflow timeout_ms must be positive");
@@ -1887,9 +1891,11 @@ function claimFailedRunAlerts(db, now) {
 function failedRunAlert(db, run) {
   const step = db.prepare("SELECT step_id FROM run_steps WHERE run_id=? AND status='failed' ORDER BY id DESC LIMIT 1").get(run.id);
   const what = step ? `Step ${step.step_id} failed.` : "It stopped before it finished; check the result.";
+  const { name, project } = workflowForRun(db, run);
   return {
-    title: `Job failed: ${truncate(workflowForRun(db, run).name || run.workflow_id, 100)}`,
+    title: `Job failed: ${truncate(name || run.workflow_id, 100)}`,
     body: `${what} The error is in the history of ${run.workflow_id}, run ${run.id}.`,
+    project,
   };
 }
 
@@ -2440,7 +2446,7 @@ function registerTools(api) {
   define(
     "automation_create",
     "Automation Create",
-    "Create a private versioned workflow from JSON. Trigger types: at, every, cron (IANA tz). Step types: shell, mcp, template, digest, assert, approval, prompt. Optional inputs: name -> {type: \"number\", description, min, max, default}; a shell step reads them as JSON in AUTOMATION_INPUTS, templates as {{inputs.name}}. Workflows write to the private workflow directory and run in the coordinator.",
+    "Create a private versioned workflow from JSON. Trigger types: at, every, cron (IANA tz). Step types: shell, mcp, template, digest, assert, approval, prompt. Optional inputs: name -> {type: \"number\", description, min, max, default}; a shell step reads them as JSON in AUTOMATION_INPUTS, templates as {{inputs.name}}. Optional project: the inbox project for the alert of a failed run. Workflows write to the private workflow directory and run in the coordinator.",
     z.object({ workflow: z.string() }),
     (params) => handleTool("automation_create", params),
   );
