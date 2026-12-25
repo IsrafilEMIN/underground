@@ -168,7 +168,7 @@ if [[ $target == --place ]]; then
     export UG_UNPACK_LOCKED=1
     args=("$0" --place)
     [[ -z $key ]] || args+=("$key")
-    exec /usr/bin/lockf -k -t 30 "$home/.ug-place.lock" "${args[@]}"
+    exec "$self_dir/ug-lock" 30 "$home/.ug-place.lock" "${args[@]}"
   fi
   place
   exit 0
@@ -190,7 +190,7 @@ if [[ -z ${UG_UNPACK_LOCKED:-} ]]; then
   export UG_UNPACK_LOCKED=1
   args=("$0" "$target")
   [[ -z $key ]] || args+=("$key")
-  exec /usr/bin/lockf -k -t 30 "$home/.ug-unpack.${target//\//_}.lock" "${args[@]}"
+  exec "$self_dir/ug-lock" 30 "$home/.ug-unpack.${target//\//_}.lock" "${args[@]}"
 fi
 
 mkdir -p "$dest"

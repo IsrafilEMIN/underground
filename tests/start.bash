@@ -70,7 +70,7 @@ t_5_13() {
   start_fixture
   st_backup_age 3600
   printf '1800000000 wake-not-sent\n' >"$st_root/status/backup-failed"
-  cp "$UG_REPO_ROOT/host/agent/ug-time" "$st_root/code/bin/" || fail 'cannot copy ug-time'
+  ug_shared_programs "$st_root/code/bin"
   day=$("$UG_REPO_ROOT/host/agent/ug-time" show 1800000000 '%Y-%m-%d %H:%M') || fail 'cannot show the day'
   run_start_notices
   assert_eq "the backup of $day failed: the wake could not be sent to the backup host; $st_log" "$st_notices" 'one failed backup is shown at the next start, not after 2 days'

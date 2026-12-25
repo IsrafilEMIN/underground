@@ -6,6 +6,7 @@ up_setup() {
   UP_REPO=$UG_TMPDIR/repo
   mkdir -p "$UP_HOME" "$UP_REPO" || fail 'cannot make the scratch home and repo'
   render "$UG_REPO_ROOT/host/agent/agent-unpack" "$UG_TMPDIR/agent-unpack" AGENT_HOME="$UP_HOME"
+  ug_shared_programs "$UG_TMPDIR"
   chmod +x "$UG_TMPDIR/agent-unpack" || fail 'cannot make agent-unpack executable'
   up_git init -q || fail 'cannot init the scratch repo'
 }
@@ -236,10 +237,10 @@ t_2_10() {
     'the commit records scripts/run.sh executable'
   place "$UG_TMPDIR/executable.tar"
   assert_eq 0 "$up_rc" "the first placement exits 0 ($up_err)"
-  assert_eq 555 "$(stat -f '%Lp' "$UP_HOME/scripts/run.sh")" 'an executable file is placed mode 555'
-  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/other.sh")" 'a non-executable script is placed mode 444'
-  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/lib.sh")" 'an ordinary file is placed mode 444'
-  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/README.md")" 'a top-level ordinary file is placed mode 444'
+  assert_eq 555 "$(ug_mode "$UP_HOME/scripts/run.sh")" 'an executable file is placed mode 555'
+  assert_eq 444 "$(ug_mode "$UP_HOME/scripts/other.sh")" 'a non-executable script is placed mode 444'
+  assert_eq 444 "$(ug_mode "$UP_HOME/scripts/lib.sh")" 'an ordinary file is placed mode 444'
+  assert_eq 444 "$(ug_mode "$UP_HOME/README.md")" 'a top-level ordinary file is placed mode 444'
   assert_eq "$script" "$(cat "$UP_HOME/scripts/run.sh")" 'the executable file keeps its content'
   chmod 644 "$UP_REPO/scripts/run.sh" || fail 'cannot clear the executable bit of scripts/run.sh'
   chmod 755 "$UP_REPO/scripts/other.sh" || fail 'cannot make scripts/other.sh executable'
@@ -247,7 +248,7 @@ t_2_10() {
   up_commit modes
   place "$UG_TMPDIR/modes.tar"
   assert_eq 0 "$up_rc" "the second placement exits 0 ($up_err)"
-  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/run.sh")" 'a file that lost its executable bit is placed mode 444'
-  assert_eq 555 "$(stat -f '%Lp' "$UP_HOME/scripts/other.sh")" 'a file that gained its executable bit is placed mode 555'
-  assert_eq 444 "$(stat -f '%Lp' "$UP_HOME/scripts/lib.sh")" 'an updated ordinary file stays mode 444'
+  assert_eq 444 "$(ug_mode "$UP_HOME/scripts/run.sh")" 'a file that lost its executable bit is placed mode 444'
+  assert_eq 555 "$(ug_mode "$UP_HOME/scripts/other.sh")" 'a file that gained its executable bit is placed mode 555'
+  assert_eq 444 "$(ug_mode "$UP_HOME/scripts/lib.sh")" 'an updated ordinary file stays mode 444'
 }

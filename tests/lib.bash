@@ -39,6 +39,13 @@ ug_note() {
   } | ug_redact >>"$UG_RUN_DIR/$file"
 }
 
+ug_shared_programs() {
+  local name
+  for name in ug-file-info ug-lock ug-time; do
+    cp "$UG_REPO_ROOT/host/agent/$name" "$1/" || fail "cannot copy $name"
+  done
+}
+
 ug_mode() {
   local mode
   read -r mode _ < <(/bin/bash "$UG_REPO_ROOT/host/agent/ug-file-info" "$1") || return 1
