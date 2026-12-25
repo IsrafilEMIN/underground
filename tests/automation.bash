@@ -140,6 +140,8 @@ const z = {
   string: () => ({ optional: () => ({}) }),
   number: () => ({ optional: () => ({}) }),
   boolean: () => ({ optional: () => ({}) }),
+  record: () => ({ optional: () => ({}) }),
+  unknown: () => ({}),
 };
 const api = {
   zod: z,

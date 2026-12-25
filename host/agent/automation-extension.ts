@@ -392,6 +392,47 @@ function assertWorkflowId(id) {
   return id;
 }
 
+function normalizeInputs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AutomationError("workflow inputs must be an object");
+  const inputs = {};
+  for (const [name, spec] of Object.entries(raw)) {
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) throw new AutomationError(`input ${JSON.stringify(name)} must match ^[a-z][a-z0-9_]{0,63}$`);
+    if (!spec || spec.type !== "number") throw new AutomationError(`input ${name} type must be "number"`);
+    if (typeof spec.description !== "string" || !spec.description.trim()) throw new AutomationError(`input ${name} needs a description`);
+    if (!Number.isFinite(spec.min) || !Number.isFinite(spec.max) || spec.min > spec.max) throw new AutomationError(`input ${name} needs min and max numbers`);
+    inputs[name] = { type: "number", description: spec.description.trim(), min: spec.min, max: spec.max };
+    if (spec.default !== undefined) inputs[name].default = checkInput(name, inputs[name], spec.default);
+  }
+  return inputs;
+}
+
+function checkInput(name, spec, value) {
+  if (!Number.isFinite(value)) throw new AutomationError(`input ${name} must be a number; no run was started`);
+  if (value < spec.min || value > spec.max) throw new AutomationError(`input ${name} must be from ${spec.min} to ${spec.max}; no run was started`);
+  return value;
+}
+
+function resolveInputs(workflow, given = {}) {
+  if (!given || typeof given !== "object" || Array.isArray(given)) throw new AutomationError("inputs must be an object; no run was started");
+  const declared = workflow.inputs || {};
+  for (const name of Object.keys(given)) {
+    if (!Object.hasOwn(declared, name)) throw new AutomationError(`unknown input ${JSON.stringify(name)}; no run was started`);
+  }
+  const values = {};
+  for (const [name, spec] of Object.entries(declared)) {
+    if (Object.hasOwn(given, name)) values[name] = checkInput(name, spec, given[name]);
+    else if (spec.default !== undefined) values[name] = spec.default;
+  }
+  return values;
+}
+
+function firstContext(workflow, given) {
+  const context = { steps: {} };
+  const inputs = resolveInputs(workflow, given);
+  if (workflow.inputs) context.inputs = inputs;
+  return JSON.stringify(context);
+}
+
 function validateWorkflow(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new AutomationError("workflow must be a JSON object");
   if (input.schema !== undefined && input.schema !== SCHEMA) throw new AutomationError(`unsupported workflow schema ${JSON.stringify(input.schema)}`);
@@ -413,6 +454,7 @@ function validateWorkflow(input) {
     const step = { ...raw, when: normalizeConditions(raw.when) };
     if (step.timeout_ms !== undefined && (!Number.isFinite(step.timeout_ms) || step.timeout_ms <= 0)) throw new AutomationError(`step ${stepId} timeout_ms must be positive`);
     if (step.type === "shell" && (typeof step.command !== "string" || !step.command.trim())) throw new AutomationError(`step ${stepId} shell needs command`);
+    if (step.type === "shell" && /\{\{\s*inputs\b/.test(step.command)) throw new AutomationError(`step ${stepId} command cannot contain inputs; read them from AUTOMATION_INPUTS`);
     if (step.type === "mcp") {
       if (typeof step.server !== "string" || !step.server) throw new AutomationError(`step ${stepId} mcp needs server`);
       if (typeof step.tool !== "string" || !step.tool) throw new AutomationError(`step ${stepId} mcp needs tool`);
@@ -462,6 +504,7 @@ function validateWorkflow(input) {
     trigger,
     steps,
   };
+  if (input.inputs !== undefined) workflow.inputs = normalizeInputs(input.inputs);
   if (input.description !== undefined) workflow.description = String(input.description);
   if (input.cwd !== undefined) workflow.cwd = String(input.cwd);
   if (input.timeout_ms !== undefined) {
@@ -984,6 +1027,7 @@ function runChild(command, args, options = {}) {
     }, 2000).unref?.();
   }, timeoutMs);
   try {
+    child.stdin.on("error", () => {});
     if (options.input !== undefined && options.input !== null) child.stdin.end(options.input);
     else child.stdin.end();
   } catch {}
@@ -1166,6 +1210,7 @@ async function runShellStep(workflow, step, ctx, timeoutMs) {
       if (resolved !== undefined && resolved !== null) env[key] = String(resolved);
     }
   }
+  if (workflow.inputs) env.AUTOMATION_INPUTS = JSON.stringify(ctx.inputs);
   const result = await runChild("/bin/bash", ["-c", command], {
     cwd,
     env,
@@ -1601,7 +1646,7 @@ function claimDueRuns(db, epoch, now) {
             workflow.trigger.type,
             "running",
             0,
-            JSON.stringify({ steps: {} }),
+            firstContext(workflow),
             now,
             now,
             epoch,
@@ -1683,6 +1728,45 @@ function approvalCheckCandidates(db, now) {
     if (Number(res.changes) === 1) list.push({ ...row, last_polled_at: now, next_poll_at: now + row.poll_interval_ms });
   }
   return list;
+}
+
+function queueRun(id, given) {
+  return withDb((db) => {
+    syncWorkflows(db);
+    const context = firstContext(loadWorkflowFile(id), given);
+    return withTx(db, () => {
+      const latest = latestVersion(db, id);
+      if (!latest) throw new AutomationError(`workflow ${id} has not been synced; call automation_list first`);
+      const active = db.prepare("SELECT id, status FROM runs WHERE workflow_id=? AND status IN ('queued','running','waiting') ORDER BY id DESC LIMIT 1").get(id);
+      if (active) return { workflow_id: id, status: "already_active", run_id: active.id, run_status: active.status };
+      const now = nowMs();
+      const result = db
+        .prepare(
+          "INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        )
+        .run(id, latest.version, latest.digest, "manual", "queued", 0, context, now, now);
+      return { workflow_id: id, status: "queued", run_id: Number(result.lastInsertRowid) };
+    });
+  });
+}
+
+async function runWithInputs(id, given) {
+  let run = queueRun(id, given);
+  if (run.run_status === "waiting") {
+    const approval = withDb((db) => {
+      expireDueApprovals(db);
+      return db.prepare("SELECT * FROM approvals WHERE run_id=? AND status='waiting'").get(run.run_id);
+    });
+    if (approval) await pollApproval(approval);
+    run = queueRun(id, given);
+  }
+  if (run.status === "queued") return run;
+  const approval = withDb((db) => db.prepare("SELECT status, last_error FROM approvals WHERE run_id=? ORDER BY id DESC LIMIT 1").get(run.run_id));
+  let why = "is still active";
+  if (run.run_status === "waiting" && approval?.status === "waiting") {
+    why = approval.last_error?.startsWith("approval status ") ? "still waits for your answer" : `waits for an answer that could not be read (${approval.last_error})`;
+  } else if (approval?.status === "approved") why = "was approved and goes on";
+  throw new AutomationError(`no new run: run ${run.run_id} of ${id} ${why}. The values were NOT used.`);
 }
 
 async function pollApproval(approval) {
@@ -2063,6 +2147,7 @@ function runView(row) {
     finished_at: row.finished_at,
     error: row.error,
     output,
+    inputs: JSON.parse(row.context_json).inputs,
   };
 }
 
@@ -2279,26 +2364,7 @@ async function handleTool(name, params) {
   }
   if (name === "automation_run") {
     const id = assertWorkflowId(params.id);
-    return withDb((db) => {
-      syncWorkflows(db);
-      loadWorkflowFile(id);
-      return withTx(db, () => {
-        const latest = latestVersion(db, id);
-        if (!latest) throw new AutomationError(`workflow ${id} has not been synced; call automation_list first`);
-        const now = nowMs();
-        const active = db.prepare("SELECT id, status FROM runs WHERE workflow_id=? AND status IN ('queued','running','waiting') ORDER BY id DESC LIMIT 1").get(id);
-        if (active) {
-          return { workflow_id: id, status: "already_active", run_id: active.id, run_status: active.status };
-        }
-        const result = db
-          .prepare(
-            "INSERT INTO runs(workflow_id, workflow_version, definition_digest, trigger_kind, status, current_step_index, context_json, started_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-          )
-          .run(id, latest.version, latest.digest, "manual", "queued", 0, JSON.stringify({ steps: {} }), now, now);
-        const runId = Number(result.lastInsertRowid);
-        return { workflow_id: id, status: "queued", run_id: runId };
-      });
-    });
+    return Object.keys(params.inputs ?? {}).length ? runWithInputs(id, params.inputs) : queueRun(id);
   }
   if (name === "automation_history") {
     const filterId = params.id ? assertWorkflowId(params.id) : null;
@@ -2373,7 +2439,7 @@ function registerTools(api) {
   define(
     "automation_create",
     "Automation Create",
-    "Create a private versioned workflow from JSON. Trigger types: at, every, cron (IANA tz). Step types: shell, mcp, template, digest, assert, approval, prompt. Workflows write to the private workflow directory and run in the coordinator.",
+    "Create a private versioned workflow from JSON. Trigger types: at, every, cron (IANA tz). Step types: shell, mcp, template, digest, assert, approval, prompt. Optional inputs: name -> {type: \"number\", description, min, max, default}; a shell step reads them as JSON in AUTOMATION_INPUTS, templates as {{inputs.name}}. Workflows write to the private workflow directory and run in the coordinator.",
     z.object({ workflow: z.string() }),
     (params) => handleTool("automation_create", params),
   );
@@ -2408,8 +2474,8 @@ function registerTools(api) {
   define(
     "automation_run",
     "Automation Run",
-    "Queue an immediate manual run for a workflow. The coordinator runs it and the tool returns the run id.",
-    z.object({ id: z.string() }),
+    "Queue an immediate manual run for a workflow. The coordinator runs it and the tool returns the run id. Pass inputs only for names that the workflow declares; when an older run still waits or is approved, the call fails and the values are not used.",
+    z.object({ id: z.string(), inputs: z.record(z.string(), z.unknown()).optional() }),
     (params) => handleTool("automation_run", params),
   );
   define(
