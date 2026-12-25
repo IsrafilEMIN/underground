@@ -516,6 +516,7 @@ install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/sessio
 install -m 444 -o root -g wheel "$src/host/agent/tern-settings.rb" "$code.new/bin/"
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$abkit_pin_dir/ABHost" "$code.new/bin/ABHost"
+install -m 555 -o root -g wheel "$src/host/agent/agent-wake" "$code.new/bin/agent-wake"
 install -m 555 -o root -g wheel "$rendered_dir/herdr-core" "$code.new/bin/herdr-core"
 ln -s herdr-core "$code.new/bin/hc"
 ln -s "$code/agent-start" "$code.new/session-bin/omp"
@@ -582,6 +583,7 @@ fi
 
 sudoers_tmp=$(mktemp) || ug_die ug-agent-setup "cannot make a temp file for the sudoers rules"
 cleanup+=("$sudoers_tmp")
+printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code.new/bin/agent-wake" >"$sudoers_tmp" || exit 1
 printf '%s ALL=(%s) NOPASSWD: %s, %s, %s, %s, %s, %s\n' "$owner" "$agent_user" "$code/bin/agent-home-tar" "$code/bin/agent-unpack" "$code/bin/agent-check" "$code/bin/carly-omp" "$code/bin/omp usage --json" "$code/bin/omp usage invalidate" >"$sudoers_tmp"
 visudo -cf "$sudoers_tmp" >/dev/null || ug_die ug-agent-setup "visudo rejects the sudoers rules for the agent helpers; nothing installed"
 install -m 440 -o root -g wheel "$sudoers_tmp" /etc/sudoers.d/underground

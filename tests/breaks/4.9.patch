@@ -1,0 +1,12 @@
+diff --git a/host/lib/backup-target.bash b/host/lib/backup-target.bash
+--- a/host/lib/backup-target.bash
++++ b/host/lib/backup-target.bash
+@@ -46,7 +46,7 @@
+   [[ ${#wake[@]} -gt 0 ]] || { why=host-silent; backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
+   for ((round = 1; round <= rounds; round++)); do
+     rc=0
+-    out=$("${wake[@]}" 2>&1) || rc=$?
++    out=$("${wake[@]}" 2>/dev/null) || rc=$?
+     out=${out//$'\n'/ }
+     if ((rc)); then
+       backup_target_say "try $round of $rounds: the wake could not be sent: ${wake[*]} exited $rc: ${out:-no output}"

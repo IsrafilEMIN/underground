@@ -552,7 +552,19 @@ sync_report() {
 }
 
 backup_report() {
-  local last now read_log="read ~/@OWNER_DATA@/backup/backup.log in the owner account"
+  local last now failed why read_log="read ~/@OWNER_DATA@/backup/backup.log in the owner account"
+  now=$(date +%s)
+  if read -r failed why 2>/dev/null <"$root/status/backup-failed" && [[ $failed =~ ^[0-9]+$ ]] &&
+    [[ $why != unfinished || $((now - failed)) -gt 43200 ]]; then
+    case $why in
+      wake-not-sent) why='the wake could not be sent to the backup host' ;;
+      host-silent) why='the backup host did not answer' ;;
+      login-refused) why='the backup host refused the ssh key' ;;
+      unfinished) why='it did not finish' ;;
+      *) why='it stopped with an error' ;;
+    esac
+    add_notice "the backup of $(date -r "$failed" '+%Y-%m-%d %H:%M') failed: $why; $read_log"
+  fi
   last=$(head -n 1 "$root/status/backup-last" 2>/dev/null) || last=
   if [[ ! $last =~ ^[0-9]+$ ]]; then
     add_notice "no good backup yet; $read_log"

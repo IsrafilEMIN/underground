@@ -1,0 +1,12 @@
+diff --git a/host/agent/agent-start b/host/agent/agent-start
+--- a/host/agent/agent-start
++++ b/host/agent/agent-start
+@@ -557,7 +557,7 @@
+   if read -r failed why 2>/dev/null <"$root/status/backup-failed" && [[ $failed =~ ^[0-9]+$ ]] &&
+     [[ $why != unfinished || $((now - failed)) -gt 43200 ]]; then
+     case $why in
+-      wake-not-sent) why='the wake could not be sent to the backup host' ;;
++      wake-not-sent) why='the backup host did not answer' ;;
+       host-silent) why='the backup host did not answer' ;;
+       login-refused) why='the backup host refused the ssh key' ;;
+       unfinished) why='it did not finish' ;;

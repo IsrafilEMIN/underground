@@ -1,0 +1,11 @@
+diff --git a/host/bin/ug-backup b/host/bin/ug-backup
+--- a/host/bin/ug-backup
++++ b/host/bin/ug-backup
+@@ -46,7 +46,6 @@
+   fi
+   return "$rc"
+ }
+-record unfinished
+ trap record_result EXIT
+ 
+ restic_hint() {
