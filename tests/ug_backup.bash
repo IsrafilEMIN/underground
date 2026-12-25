@@ -301,3 +301,48 @@ t_4_17() {
   assert_eq 1 "$ub_rc" 'a bad wake_mac stops the run'
   assert_contains 'wake_mac must be a MAC address' "$ub_err" 'the log names the bad setting'
 }
+
+ub_called_and_granted() {
+  local block
+  ub_fixture
+  ub_host_asleep 'exit 9'
+  printf '#!/bin/sh\nprintf "%%s\\n" "$2" >"%s/called"\ntouch "%s/awake"\n' "$UB_STATE" "$UB_STATE" >"$UB_STUBS/sudo"
+  chmod +x "$UB_STUBS/sudo"
+  printf 'repo=sftp:ug@backup.local:/srv/ug\nwake_mac=00:11:22:33:44:55\nwake_broadcast=192.0.2.255\n' >"$UB_BACKUP/config"
+  ub_run
+  ub_called=$(<"$UB_STATE/called") || fail "the backup asks sudo for no helper ($ub_err)"
+  block=$(sed -n '/^sudoers_tmp=/,/^visudo/p' "$UG_REPO_ROOT/host/bin/ug-agent-setup")
+  [[ $block == *visudo* ]] || fail 'setup has no sudoers block'
+  ub_granted=$(
+    set -eu
+    export TMPDIR=$UG_TMPDIR PATH=$PATH:/usr/sbin
+    owner=owner agent_user=agent code=$UB_ROOT/code cleanup=()
+    ug_die() { printf 'setup stopped: %s\n' "$*"; exit 1; }
+    eval "$block"
+    cat "$sudoers_tmp"
+  ) || fail "setup cannot write the sudoers rules: $ub_granted"
+}
+
+t_4_18() {
+  ub_called_and_granted
+  assert_contains 'owner ALL=(root) NOPASSWD: ' "$ub_granted" 'the rules let the owner run the wake helper as root'
+  assert_contains "owner ALL=(agent) NOPASSWD: $UB_ROOT/code/bin/agent-home-tar," "$ub_granted" 'the same file keeps the rules for the agent helpers'
+}
+
+t_4_19() {
+  ub_called_and_granted
+  assert_eq "owner ALL=(root) NOPASSWD: $ub_called" "$(sed -n '/(root)/p' <<<"$ub_granted")" 'the only root rule names exactly the helper that the backup runs'
+}
+
+t_4_20() {
+  local open mine
+  ug_mktemp_dir
+  mine=$UG_TMPDIR/helper
+  : >"$mine"
+  source "$UG_REPO_ROOT/host/lib/ug.bash"
+  open=$(ug_root_only /usr/bin/true) || fail "a system program in system folders is safe, but $open is refused"
+  ! open=$(ug_root_only "$mine") || fail 'a file of a normal user is refused'
+  assert_eq "$mine" "$open" 'the check names the file'
+  ! open=$(ug_root_only /tmp/../etc/hosts) || fail 'a folder that every user can write is refused'
+  assert_eq /tmp "$open" 'the check names the folder'
+}

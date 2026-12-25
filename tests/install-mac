@@ -363,6 +363,23 @@ no_permission_lost() {
   [[ -s $lab/granted.now && ! -s $lab/granted.lost ]]
 }
 
+owner_can_wake() { sudo -k -n "$root/code/bin/agent-wake" 00:00:00:00:00:00 127.0.0.1; }
+
+owner_is_not_root() {
+  local command
+  for command in /usr/bin/true /bin/sh "$root/code/bin/agent-check"; do
+    ! sudo -k -n "$command" </dev/null >/dev/null 2>&1 || { printf 'the owner runs %s as root\n' "$command"; return 1; }
+  done
+}
+
+verify_wake() {
+  check 'the owner can run the wake helper as root, without a password' owner_can_wake
+  check 'the owner can run nothing else as root without a password' owner_is_not_root
+  root /usr/bin/sed -i .lab '/agent-wake/d' /etc/sudoers.d/underground
+  must_fail 'the wake rule is gone' owner_can_wake
+  root /bin/mv /etc/sudoers.d/underground.lab /etc/sudoers.d/underground
+}
+
 installed_digest() {
   root /bin/bash -c 'home=$1; shift
     shasum -a 256 /Library/LaunchDaemons/com.underground.* "$home"/Library/LaunchAgents/com.underground.* /etc/sudoers.d/underground \
@@ -506,6 +523,7 @@ if [[ -z $old ]]; then
   git clone -q "https://github.com/$slug.git" "$lab/underground"
   step 'new install'
   first_install
+  verify_wake
   second_setup
 else
   git -C "$repo" cat-file -e "$old^{commit}" 2>/dev/null || die "the checkout does not hold $old; fetch the full history first"
@@ -527,6 +545,7 @@ else
   check 'setup pulled the new version' test "$(git -C "$lab/underground" rev-parse HEAD)" = "$after"
   owner_sudo limited
   verify
+  verify_wake
 
   second_setup
 

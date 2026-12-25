@@ -581,13 +581,19 @@ else
   ug_say ok "agent keys" "$owner_key_count of your keys in $code/authorized_keys/$agent_user; phone keys go in $agent_home/.config/underground/authorized_keys, which setup never changes"
 fi
 
+open_path=$(ug_root_only "$code/bin/agent-wake") || ug_die ug-agent-setup "$open_path can be changed by a user other than root, so $owner gets no rule to run $code/bin/agent-wake as root; make it writable by root only, then run host/bin/ug-setup again"
 sudoers_tmp=$(mktemp) || ug_die ug-agent-setup "cannot make a temp file for the sudoers rules"
 cleanup+=("$sudoers_tmp")
-printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code.new/bin/agent-wake" >"$sudoers_tmp" || exit 1
-printf '%s ALL=(%s) NOPASSWD: %s, %s, %s, %s, %s, %s\n' "$owner" "$agent_user" "$code/bin/agent-home-tar" "$code/bin/agent-unpack" "$code/bin/agent-check" "$code/bin/carly-omp" "$code/bin/omp usage --json" "$code/bin/omp usage invalidate" >"$sudoers_tmp"
+{
+  printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code/bin/agent-wake"
+  printf '%s ALL=(%s) NOPASSWD: %s, %s, %s, %s, %s, %s\n' "$owner" "$agent_user" "$code/bin/agent-home-tar" "$code/bin/agent-unpack" "$code/bin/agent-check" "$code/bin/carly-omp" "$code/bin/omp usage --json" "$code/bin/omp usage invalidate"
+} >"$sudoers_tmp"
 visudo -cf "$sudoers_tmp" >/dev/null || ug_die ug-agent-setup "visudo rejects the sudoers rules for the agent helpers; nothing installed"
 install -m 440 -o root -g wheel "$sudoers_tmp" /etc/sudoers.d/underground
-ug_say ok "sudoers" "$owner may run the agent helpers as $agent_user"
+wake_rc=0
+(cd / && ug_as "$owner" /usr/bin/sudo -k -n "$code/bin/agent-wake") >/dev/null 2>&1 || wake_rc=$?
+[[ $wake_rc -eq 64 ]] || ug_die ug-agent-setup "$owner cannot run $code/bin/agent-wake as root without a password (exit $wake_rc), so a backup cannot wake its host; read /etc/sudoers.d/underground"
+ug_say ok "sudoers" "$owner may run the agent helpers as $agent_user, and only agent-wake as root"
 
 ug_step "app repo list"
 app_repos=$data/app-repos

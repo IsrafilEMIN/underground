@@ -165,6 +165,20 @@ ug_stopped() {
     "$(ug_paint 2 red)" "$tool" "$line" "$file" "$command" "$status" "$mid" "$tail" "$(ug_paint 2 off)" >&2
 }
 
+ug_root_only() {
+  local path=$1
+  while :; do
+    if [[ -L $path || -z $(/usr/bin/find "$path" -maxdepth 0 -user root ! -perm -020 ! -perm -002 2>/dev/null) ||
+      -n $(/usr/bin/find "$path" -maxdepth 0 -acl 2>/dev/null) ]]; then
+      printf '%s\n' "$path"
+      return 1
+    fi
+    [[ $path != / ]] || return 0
+    path=${path%/*}
+    path=${path:-/}
+  done
+}
+
 ug_repo_slug() {
   local top=$1 url re='^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$'
   url=$(git -C "$top" config --get remote.origin.url 2>/dev/null) || true
