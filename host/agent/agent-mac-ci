@@ -38,12 +38,22 @@ post_error() {
   gh api -X POST "repos/$slug/statuses/$sha" -f context=mac-local -f state=error -f description="${desc:0:140}" >/dev/null 2>&1 || true
 }
 
+remove_dir() {
+  rm -rf "$1" 2>/dev/null && return 0
+  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
+  rm -rf "$1" 2>/dev/null || true
+}
+
 reap_orphans() {
   local dir
   for dir in "$state/work"/*; do
     [[ -e $dir ]] || continue
-    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1 || rm -rf "$dir"
-    log "reaped orphaned worktree $dir"
+    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1 || remove_dir "$dir"
+    if [[ -e $dir ]]; then
+      log "cannot delete $dir; the poll goes on without it"
+    else
+      log "reaped orphaned worktree $dir"
+    fi
   done
   git -C "$repo" worktree prune >/dev/null 2>&1 || true
 }

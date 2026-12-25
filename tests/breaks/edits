@@ -1203,6 +1203,22 @@
 -if ! { cd "$repo" &&
 +if ! { true &&
 
+@ 27.16 host/agent/agent-mac-ci
+-  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
++  :
+
+@ 27.17 host/agent/agent-mac-ci
+-  rm -rf "$1" 2>/dev/null || true
++  rm -rf "$1" 2>/dev/null
+
+@ 25.12 tests/lib.bash
+-  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
++  :
+
+@ 25.13 tests/run
+-  ug_remove "$run_dir"
++  rm -rf "$run_dir"
+
 @ 28.1 host/agent/ug-lock
 -shift 2
 +shift 2

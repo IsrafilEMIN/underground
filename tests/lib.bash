@@ -39,6 +39,12 @@ ug_note() {
   } | ug_redact >>"$UG_RUN_DIR/$file"
 }
 
+ug_remove() {
+  rm -rf "$1" 2>/dev/null && return 0
+  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
+  rm -rf "$1"
+}
+
 ug_mktemp_dir() {
   local base=${TMPDIR:-/tmp}
   base=${base%/}

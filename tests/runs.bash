@@ -15,6 +15,8 @@ rn_fixture() {
   rn_test 'assert_eq good "$(<"$UG_REPO_ROOT/value")" "the value is good"'
 }
 
+rn_locked='mkdir "$TMPDIR/home" && ln -s target "$TMPDIR/home/link" && chflags -h uchg "$TMPDIR/home/link" || fail "cannot lock a link"'
+
 rn_test() { printf 't_1_1() {\n%s\n}\n' "$1" >"$RN_TREE/tests/small.bash"; }
 
 rn_ci() {
@@ -26,6 +28,34 @@ rn_ci() {
 }
 
 rn_file() { printf '%s' "$(<"$rn_run/$1")"; }
+
+t_25_12() {
+  rn_fixture
+  rn_test "  ug_mktemp_dir
+  ln -s target \"\$UG_TMPDIR/link\" && chflags -h uchg \"\$UG_TMPDIR/link\" || fail 'cannot lock a link'
+  [[ \$(cat \"\$UG_REPO_ROOT/value\") == good ]] || { $rn_locked; fail 'the value is bad'; }"
+  mkdir "$UG_TMPDIR/tmp"
+  TMPDIR=$UG_TMPDIR/tmp rn_ci local-mac
+  assert_eq 0 "$rn_rc" "a run with locked links ends with 0 ($rn_out)"
+  assert_eq '' "$(ls "$UG_TMPDIR/tmp")" 'tests and breaks leave no locked link behind'
+}
+
+t_25_13() {
+  rn_fixture
+  local pid i
+  printf 't_1_1() {\n%s\n: >"%s"\nsleep 60\n}\nt_1_2() { :; }\n' "$rn_locked" "$UG_TMPDIR/locked" >"$RN_TREE/tests/small.bash"
+  mkdir "$UG_TMPDIR/tmp"
+  TMPDIR=$UG_TMPDIR/tmp /bin/bash "$RN_TREE/tests/run" 1.1 1.2 >/dev/null 2>&1 &
+  pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ ! -e $UG_TMPDIR/locked ]] || break
+    sleep 0.1
+  done
+  [[ -e $UG_TMPDIR/locked ]] || fail 'the test never made its locked link'
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  assert_eq '' "$(ls "$UG_TMPDIR/tmp")" 'a stopped run leaves no locked link behind'
+}
 
 t_25_1() {
   rn_fixture
