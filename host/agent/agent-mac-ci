@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-repo=${UG_MAC_CI_REPO:-$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd -P)}
 slug=${UG_MAC_CI_SLUG:-IsrafilEMIN/underground}
 owner_login=${UG_MAC_CI_OWNER:-IsrafilEMIN}
 state=${UG_MAC_CI_STATE:-$HOME/.local/state/underground/mac-ci}
+repo=${UG_MAC_CI_REPO:-$state/repo}
 timeout_sec=${UG_MAC_CI_TIMEOUT:-600}
 run_cmd=${UG_MAC_CI_CMD:-$repo/tests/mac-pr}
 allow_authors=${UG_MAC_CI_AUTHORS:-"IsrafilEMIN app/underground-broker underground-broker[bot]"}
@@ -151,6 +151,24 @@ if ! check_backoff; then
   exit 0
 fi
 
+if [[ ! -d $repo/.git ]]; then
+  if [[ -z ${UG_MAC_CI_REPO:-} ]]; then
+    if ! git clone --quiet "https://github.com/$slug.git" "$repo" 2>&1; then
+      log "cannot clone https://github.com/$slug.git into $repo"
+      bump_backoff
+      exit 1
+    fi
+  else
+    log "invalid repo path $repo: not a git checkout"
+    exit 78
+  fi
+fi
+
+if [[ ! -x $run_cmd ]]; then
+  log "runner $run_cmd is missing or not executable; refusing to poll"
+  exit 78
+fi
+
 if ! prs_json=$(gh pr list --repo "$slug" --state open --json number,isCrossRepository,headRepositoryOwner,author,isDraft,headRefOid 2>&1); then
   log "gh pr list failed: $prs_json"
   bump_backoff
@@ -183,6 +201,10 @@ while IFS=$'\t' read -r pull cross head_owner author draft sha; do
   log "running mac-local for PR #$pull ($sha)"
   rc=0
   run_with_timeout "$pull" "$sha" || rc=$?
-  record_tested "$pull" "$sha"
+  if (( rc == 78 || rc == 126 || rc == 127 )); then
+    log "PR #$pull ($sha) stopped with runner error exit $rc; not marking tested"
+  else
+    record_tested "$pull" "$sha"
+  fi
   log "PR #$pull ($sha) finished with exit $rc"
 done < <(jq -r '.[] | [.number, .isCrossRepository, (.headRepositoryOwner.login // ""), (.author.login // ""), .isDraft, .headRefOid] | @tsv' <<<"$prs_json")

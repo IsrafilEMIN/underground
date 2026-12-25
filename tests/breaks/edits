@@ -1174,3 +1174,18 @@
 +      kill -TERM "$cmd_pid" 2>/dev/null || true
 +      sleep 5
 +      kill -KILL "$cmd_pid" 2>/dev/null || true
+
+@ 27.10 host/services
+-com.underground.mac-ci|mac ci|daemon|agent_user|host/agent/com.underground.mac-ci.plist|launchd|@ROOT@/logs/mac-ci.log|@ROOT@/code/agent-mac-ci
++com.underground.mac-ci|mac ci|agent|agent_user|host/agent/com.underground.mac-ci.plist|launchd|@ROOT@/logs/mac-ci.log|@ROOT@/code/agent-mac-ci
+
+@ 27.11 host/agent/agent-mac-ci
+-if [[ ! -x $run_cmd ]]; then
+-  log "runner $run_cmd is missing or not executable; refusing to poll"
+-  exit 78
+-fi
++:
+
+@ 27.12 host/agent/agent-mac-ci
+-repo=${UG_MAC_CI_REPO:-$state/repo}
++repo=${UG_MAC_CI_REPO:-$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd -P)}

@@ -162,3 +162,51 @@ EOF
   [[ -n $child_pid ]] || fail 'child sleeper did not start'
   ! kill -0 "$child_pid" 2>/dev/null || { kill -KILL "$child_pid" 2>/dev/null || true; fail 'timeout left grandchild process alive'; }
 }
+
+t_27_10() {
+  local row out
+  ug_mktemp_dir
+  row=$(grep '^com\.underground\.mac-ci|' "$UG_REPO_ROOT/host/services") || fail 'host/services has no mac-ci row'
+  assert_eq 'com.underground.mac-ci|mac ci|daemon|agent_user|host/agent/com.underground.mac-ci.plist|launchd|@ROOT@/logs/mac-ci.log|@ROOT@/code/agent-mac-ci' \
+    "$row" 'mac-ci is registered as a LaunchDaemon running as agent_user'
+  assert_contains '"$src/host/agent/agent-mac-ci" "$code.new/"' "$(cat "$UG_REPO_ROOT/host/bin/ug-agent-setup")" \
+    'ug-agent-setup installs agent-mac-ci into the rebuilt code directory'
+  out=$UG_TMPDIR/com.underground.mac-ci.plist
+  render "$UG_REPO_ROOT/host/agent/com.underground.mac-ci.plist" "$out" ROOT=/Library/Underground AGENT_USER=ugagent AGENT_HOME=/Users/ugagent
+  assert_contains '<string>com.underground.mac-ci</string>' "$(cat "$out")" 'plist has mac-ci label'
+  assert_contains '<string>ugagent</string>' "$(cat "$out")" 'plist runs as agent user'
+  assert_contains '<string>/Library/Underground/code/agent-mac-ci</string>' "$(cat "$out")" 'plist runs installed agent-mac-ci'
+  assert_contains '<string>/Library/Underground/logs/mac-ci.log</string>' "$(cat "$out")" 'plist logs to root logs dir'
+}
+
+t_27_11() {
+  mc_fixture
+  printf '[{"number":95,"isCrossRepository":false,"headRepositoryOwner":{"login":"IsrafilEMIN"},"author":{"login":"IsrafilEMIN"},"isDraft":false,"headRefOid":"sha95"}]\n' >"$MC_GH_OUT"
+  printf 'sha95\n' >"$MC_LATEST"
+  mc_rc=0
+  mc_out=$(env PATH="$MC_BIN:/usr/bin:/bin" \
+    UG_MAC_CI_REPO="$MC_REPO" \
+    UG_MAC_CI_STATE="$MC_STATE" \
+    UG_MAC_CI_CMD="$UG_TMPDIR/no-such-runner" \
+    /bin/bash "$UG_REPO_ROOT/host/agent/agent-mac-ci" 2>&1) || mc_rc=$?
+  assert_eq 78 "$mc_rc" "missing runner exits 78 ($mc_out)"
+  assert_contains 'is missing or not executable; refusing to poll' "$mc_out" 'logs missing runner clearly'
+  [[ ! -s $MC_STATE/tested ]] || fail 'missing runner must never record PR as tested'
+}
+
+t_27_12() {
+  mc_fixture
+  local fake_root=$UG_TMPDIR/root fake_home=$UG_TMPDIR/home fake_state
+  fake_state=$fake_home/.local/state/underground/mac-ci
+  mkdir -p "$fake_root/code" "$fake_state/repo/.git" "$fake_state/repo/tests"
+  cp "$UG_REPO_ROOT/host/agent/agent-mac-ci" "$fake_root/code/agent-mac-ci"
+  chmod 555 "$fake_root/code/agent-mac-ci"
+  mc_rc=0
+  mc_out=$(env HOME="$fake_home" PATH="$MC_BIN:/usr/bin:/bin" \
+    /bin/bash "$fake_root/code/agent-mac-ci" 2>&1) || mc_rc=$?
+  assert_eq 78 "$mc_rc" "installed layout without mac-pr fails cleanly ($mc_out)"
+  assert_contains "$fake_state/repo/tests/mac-pr is missing or not executable" "$mc_out" \
+    'installed layout defaults to state/repo/tests/mac-pr, never /Library/tests/mac-pr'
+  [[ $mc_out != *'/Library/tests/mac-pr'* ]] || fail 'must not resolve runner relative to /Library/Underground/code'
+  [[ ! -s $fake_state/tested ]] || fail 'must not record tested when runner is missing'
+}
