@@ -842,6 +842,7 @@ t_6_34() {
       ug_sync_fetch_remote "$remote" "$mirror" 30 ug-sync main
   ) 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 2 "$rc" 'rewritten remote history is refused with exit 2'
+  assert_contains 'refused rewritten history' "$(cat "$UG_TMPDIR/err")" 'stderr names the rewritten history refusal'
   assert_eq "$old_head" "$(us_git -C "$mirror" rev-parse HEAD)" 'mirror stays at old commit after refused rewrite'
 }
 
