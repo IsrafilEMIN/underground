@@ -111,7 +111,8 @@ if [[ -e $dest ]]; then
 fi
 
 stage=$(mktemp -d "${TMPDIR:-/tmp}/ug-install.XXXXXX") || exit 1
-trap 'rm -rf -- "$stage"' EXIT
+tmp_dest=
+trap 'chmod -R u+w -- "$stage" 2>/dev/null || true; rm -rf -- "$stage"; [[ -z $tmp_dest ]] || { chmod -R u+w -- "$tmp_dest" 2>/dev/null || true; rm -rf -- "$tmp_dest"; }' EXIT
 mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy" || exit 1
 
 run_as_stage() {
@@ -223,10 +224,20 @@ elif (( test_rc != 0 )); then
   exit 1
 fi
 
-# Promote atomically.
+# Promote atomically on the store filesystem.
 tmp_dest=$tool_dir/.new-$version-$$
-mv "$stage/copy" "$tmp_dest" || exit 1
-mv "$tmp_dest" "$dest" || { chmod -R u+w "$tmp_dest" 2>/dev/null; rm -rf "$tmp_dest"; exit 1; }
+mkdir -p "$tmp_dest" || exit 1
+cp -R "$stage/copy/." "$tmp_dest/" || exit 1
+while IFS= read -r -d '' f; do
+  if [[ -x $f ]]; then
+    chmod 555 "$f" || exit 1
+  else
+    chmod 444 "$f" || exit 1
+  fi
+done < <(find "$tmp_dest" -type f -print0)
+find "$tmp_dest" -type d -exec chmod 555 {} + || exit 1
+mv "$tmp_dest" "$dest" || exit 1
+tmp_dest=
 tmp_link=$tool_dir/.current.$$
 ln -s "$version" "$tmp_link" || exit 1
 mv -Tf "$tmp_link" "$current_link" 2>/dev/null || {
