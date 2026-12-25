@@ -1,0 +1,1175 @@
+@ 1.1 host/lib/sources.bash
+-    '~/'*) printf '%s\n' "$2/${1#\~/}" ;;
++    '~/'*) printf '%s\n' "$1" ;;
+
+@ 1.2 host/lib/sources.bash
+-    [[ -n $target && -z $extra ]] ||
++    [[ -z $extra ]] ||
+
+@ 1.3 host/lib/sources.bash
+-    [[ -n $target && -z $extra ]] ||
++    [[ -n $target ]] ||
+
+@ 1.4 host/lib/sources.bash
+-    [[ $path == /* ]] ||
+-      { ug_err "$tool" "in $file: $path is not an absolute path or a ~ path"; return 1; }
+
+@ 1.5 host/lib/sources.bash
+-      */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
++      */./*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
+
+@ 1.6 host/lib/sources.bash
+-      */./*|*/../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
++      */../*) ug_err "$tool" "in $file: target $target has a . or .. component"; return 1 ;;
+
+@ 1.7 host/lib/sources.bash
+-  local target_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
++  local target_re='^/?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+
+@ 1.8 host/lib/sources.bash
+-      [[ $target != "$prev" ]] ||
+-        { ug_err "$tool" "in $file: two sources share the target $target"; return 1; }
+
+@ 1.9 host/lib/sources.bash
+-      case $target in
+-        "$prev"/*) ug_err "$tool" "in $file: target $target lies inside $prev"; return 1 ;;
+-      esac
+
+@ 1.10 host/lib/sources.bash
+-      esac
+-      case $prev in
+-        "$target"/*) ug_err "$tool" "in $file: target $prev lies inside $target"; return 1 ;;
+
+@ 1.11 host/lib/sources.bash
+-    [[ $path != plugin ]] ||
+-      { ug_err "$tool" "in $file: \"$line\": plugins are not sources; omp plugins come from omp's github marketplace"; return 1; }
+
+@ 2.1 host/agent/agent-unpack
+-  mv -- "$tmp/$name" "$dest/$name"
+
+@ 2.2 host/agent/agent-unpack
+-    if (( ! keep )); then rm -rf -- "$dest/$name"; fi
++    :
+
+@ 2.3 host/agent/agent-unpack
+-  done
+-fi
+-
++  done
++fi
++
++shopt -s nullglob dotglob
++for p in "$dest"/*; do
++  if [[ $p != "$tmp" ]]; then rm -rf -- "$p"; fi
++done
++shopt -u nullglob dotglob
+
+@ 2.4 host/agent/agent-unpack
+-  [[ $name != .git* && $name != .ug-* ]] || continue
++  [[ $name != .* ]] || continue
+
+@ 2.5 host/agent/agent-unpack
+-(( ${#new[@]} )) || die "refused an empty archive for $target, so nothing changed"
+
+@ 2.6 host/agent/agent-unpack
+-/usr/bin/tar -x -C "$tmp"
++/usr/bin/tar -x -C "$tmp" || true
+
+@ 2.7 host/agent/agent-unpack
+-  */./*|*/../*) die "refused target $target: it has a . or .. component" ;;
++  */./*) die "refused target $target: it has a . or .. component" ;;
+
+@ 2.8 host/agent/agent-unpack
+-    if [[ -x $tmp/$rel ]]; then
+-      chmod 555 "$tmp/$rel"
+-    else
+-      chmod 444 "$tmp/$rel"
+-    fi
++    chmod 644 "$tmp/$rel"
+
+@ 2.9 host/agent/agent-unpack
+-        [[ ! -L $prefix ]] || die "refused $rel: $prefix is a symlink, so nothing changed"
+
+@ 2.10 host/agent/agent-unpack
+-    if [[ -x $tmp/$rel ]]; then
+-      chmod 555 "$tmp/$rel"
+-    else
+-      chmod 444 "$tmp/$rel"
+-    fi
++    chmod 444 "$tmp/$rel"
+
+@ 3.1 host/backup-paths
+-exclude .omp/agent/cache
+
+@ 3.2 host/agent/agent-home-tar
+-  args+=(--exclude "./$rel" --exclude "./$rel-wal" --exclude "./$rel-shm")
++  args+=(--exclude "./$rel-wal" --exclude "./$rel-shm")
+
+@ 3.2 host/agent/agent-home-tar
+-  copies+=(-C "$tmp" "./c$n.db")
+
+@ 3.3 host/agent/agent-home-tar
+-  args+=(--exclude "./$rel" --exclude "./$rel-wal" --exclude "./$rel-shm")
++  args+=(--exclude "./$rel")
+
+@ 3.4 host/agent/agent-home-tar
+-  die "tar failed with status $?, so this run stores no snapshot"
++  [[ $? -eq 1 ]] || die "tar failed with status $?, so this run stores no snapshot"
+
+@ 3.6 host/agent/agent-home-tar
+-    [[ ! -L $cur ]] || die "refused symlink in backup path $rel"
+
+@ 3.9 host/backup-paths
+-exclude personal-agent/personal-finance/.venv
+
+@ 3.10 host/backup-paths
+-exclude .omp/agent/predict
+
+@ 3.11 host/agent/agent-home-tar
+-  local db=$1 rel magic
+-  rel=${db#"$home/"}
+-  magic=$(/usr/bin/head -c 16 "$db" 2>/dev/null | /usr/bin/od -A n -t x1 -v | /usr/bin/tr -d '[:space:]') ||
+-    die "cannot read the SQLite header of $rel"
+-  [[ $magic == 53514c69746520666f726d6174203300 ]]
++  return 0
+
+@ 3.12 host/agent/agent-home-tar
+-    die "cannot read the SQLite header of $rel"
++    return 1
+
+@ 3.13 host/backup-paths
+-sqlite .omp/agent/automations/state.sqlite3
+
+@ 4.1 host/bin/ug-backup
+-      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && mv -f "$tmp" "$backup/last"; then
++      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && rm -f "$tmp"; then
+
+@ 4.2 host/bin/ug-backup
+-    log "the agent home was not saved in 2 attempts"
++    log "the agent home was not saved in 2 attempts"
++    date +%s >"$backup/last"
+
+@ 4.3 host/bin/ug-backup
+-      log "checking the repo $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
++      log "checking the repo $repo failed (restic exit $status$(restic_hint "$status")): ${err//$'\n'/ }"
++      date +%s >"$backup/last"
+
+@ 4.4 host/bin/ug-backup
+-  err=$("$restic_bin" -r "$repo" init 2>&1 >/dev/null) || status=$?
++  err=
+
+@ 4.5 host/bin/ug-backup
+-    subset=$(( 10#$(date +%j) % 100 + 1 ))
++    subset=$(( 10#$(date +%j) % 100 ))
+
+@ 4.6 host/bin/ug-backup
+-      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$status_dir/backup-last"; then
++      if [[ -n $tmp ]] && printf '%s\n' "$now" >"$tmp" && chmod 644 "$tmp"; then
+
+@ 4.7 host/bin/ug-backup
+-        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
++        log "forgetting old snapshots in $repo failed (restic exit $retention$(restic_hint "$retention")): ${err//$'\n'/ }; going on"
++        status=1
+
+@ 4.8 host/launchd/com.underground.backup.plist
+-    <integer>20</integer>
++    <integer>19</integer>
+
+@ 4.9 host/lib/backup-target.bash
+-    out=$("${wake[@]}" 2>&1) || rc=$?
++    out=$("${wake[@]}" 2>/dev/null) || rc=$?
+
+@ 4.10 host/lib/backup-target.bash
+-      backup_target_say "try $round of $rounds: ${wake[*]} reported that it sent the wake: ${out:-no output}"
++      backup_target_say "try $round of $rounds: ${wake[*]} reported that it sent the wake"
+
+@ 4.11 host/bin/ug-backup
+-cd / || exit 1
+
+@ 4.12 host/lib/backup-target.bash
+-  if [[ -n $wake_mac ]]; then
+-    wake=(sudo -n "$wake_helper" "$wake_mac" "$wake_broadcast")
+-  fi
+
+@ 4.13 host/lib/backup-target.bash
+-      sent=1 woke=1
++      sent=1 woke=1 why=host-silent
+
+@ 4.14 host/bin/ug-backup
+-record unfinished
+
+@ 4.15 host/lib/backup-target.bash
+-  if [[ $probe == *'ermission denied'* ]]; then
++  if [[ $probe == *'never printed'* ]]; then
+
+@ 4.16 host/lib/backup-target.bash
+-  local rounds=5 checks=6 pause=10 sent=0 round i out rc
++  local rounds=1 checks=6 pause=10 sent=0 round i out rc
+
+@ 4.17 host/lib/backup-target.bash
+-    [[ $wake_mac =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || { backup_target_say "$config: wake_mac must be a MAC address like 00:11:22:33:44:55"; return 1; }
+
+@ 4.18 host/bin/ug-agent-setup
+-  printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code/bin/agent-wake"
++  printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code/bin/agent-wake" >"$sudoers_tmp"
+
+@ 4.19 host/bin/ug-agent-setup
+-  printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code/bin/agent-wake"
++  printf '%s ALL=(root) NOPASSWD: %s\n' "$owner" "$code.new/bin/agent-wake"
+
+@ 4.20 host/lib/ug.bash
+-    path=${path%/*}
+-    path=${path:-/}
++    path=/
+
+@ 5.1 host/agent/agent-start
+-    add_notice "no good backup yet; $read_log"
+
+@ 5.2 host/agent/agent-start
+-    add_notice "the last good backup is $(((now - last) / 86400)) days old; $read_log"
++    add_notice "the last good backup is $(((now - last) / 3600)) days old; $read_log"
+
+@ 5.3 host/agent/agent-start
+-  if ((now - last > 172800)); then
++  if ((now - last > 3600)); then
+
+@ 5.5 host/agent/guard/hooks/guard.mjs
+-    process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
++    process.stdout.write(JSON.stringify({ decision: "allow", reason }) + "\n");
+
+@ 5.8 host/agent/guard/hooks/rules.mjs
+-    case "run_workflow": {
++    case "run_workflow-disabled": {
+
+@ 5.11 host/agent/agent-env
+-  TMPDIR=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
++  TMPDIR=
+
+@ 5.12 host/agent/guard/hooks/rules.mjs
+-  ["file delete", String.raw`${A}(?:rm|unlink|rmdir)\b(?!-|\s*=)`],
++  ["file delete", String.raw`${A}(?:rmx|unlink|rmdir)\b(?!-|\s*=)`],
+
+@ 5.13 host/agent/agent-start
+-      wake-not-sent) why='the wake could not be sent to the backup host' ;;
++      wake-not-sent) why='the backup host did not answer' ;;
+
+@ 6.1 host/bin/ug-sync
+-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json" "$mode" "$selected") || status=1
++synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json" "$mode" "$selected") || status=1
+
+@ 6.2 host/bin/ug-sync
+-  exit 1
++  exit 0
+
+@ 6.9 host/lib/sources.bash
+-    esac
+-    case $target in
+-      .config/opencode|.claude) continue ;;
+
+@ 6.10 host/lib/config-format.rb
+-    next if name.start_with?('.')
++    next if name.start_with?('.') || name != 'config.yml'
+
+@ 6.11 host/lib/sources.bash
+-  if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos ]]; then
++  if [[ -n $omp_cfg_path && -f $omp_cfg_path/skill-repos-missing ]]; then
+
+@ 6.16 host/lib/sources.bash
+-      rm -rf "$tmp/harnesses" "$tmp/home" "$tmp/dream" "$tmp/carly" &&
++      rm -rf "$tmp/harnesses" "$tmp/dream" "$tmp/carly" &&
+
+@ 6.17 host/lib/sources.bash
+-        "$target"|"$target"/*) ug_err "$tool" "home file $file lies inside the sync target $target"; rm -rf -- "$tmp"; rm -f -- "$tar"; return 1 ;;
+
+@ 6.18 host/lib/config-format.rb
+-      resolved = entry['model'] if entry['model'].is_a?(String) && !entry['model'].empty?
++      resolved = 'wrong-model' if entry['model'].is_a?(String) && !entry['model'].empty?
+
+@ 6.19 host/lib/sources.bash
+-    rm -f "$tmp"
++    rm -f "$tmp" "$data/engine-models.json"
+
+@ 6.21 host/lib/sources.bash
+-  if ! git -C "$path" ls-tree -r -z --name-only "$rev" -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
+-    ug_err "$tool" "cannot read $path; is it a git repository with a HEAD commit?"
+-    rm -rf -- "$tmp"
+-    rm -f -- "$tar"
+-    return 1
+-  fi
+
+@ 6.22 host/lib/sources.bash
+-  if ! git -C "$path" ls-tree -r -z --name-only "$rev" -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
++  if ! git -C "$path" ls-tree -r --name-only "$rev" -- home AGENTS.md RULES.md WATCHDOG.md >"$tmp/list" 2>/dev/null; then
+
+@ 6.23 host/lib/sources.bash
+-  ug_sync_current "$agent" "$unpack" "$target" "$key" && return 0
+
+@ 6.24 host/lib/sources.bash
+-    *) key=$(ug_sync_fingerprint raw "$rev" "$target" "$core") ;;
++    *) key=$(ug_sync_fingerprint raw HEAD "$target" "$core") ;;
+
+@ 6.25 host/lib/sources.bash
+-  if ug_sync_current "$agent" "$unpack" --place "$key"; then
++  if false; then
+
+@ 6.26 host/lib/sources.bash
+-    "$(ug_sync_file_hash "$snapshot")")
++    constant)
+
+@ 6.27 host/agent/agent-unpack
+-  local manifest=$dest/.ug-names file=$dest/.ug-key name stored expected n=0
+-  [[ -f $file && ! -L $file ]] || return 1
+-  stored=$(<"$file") || return 1
+-  expected=$(key_stamp "$manifest") || return 1
+-  [[ $stored == "$expected" ]] || return 1
++  local manifest=$dest/.ug-names file=$dest/.ug-key name stored expected n=0
++  [[ -f $file && ! -L $file ]] || return 1
++  stored=$(<"$file") || return 1
++  expected=$(key_stamp "$manifest") || return 1
++  [[ $stored == "$expected" ]] || return 1
++  return 0
+
+@ 6.28 host/lib/sources.bash
+-    "$(ug_sync_file_hash "$src/host/lib/config-format.rb")" \
++    constant \
+
+@ 6.29 host/lib/sources.bash
+-complaint-keep|{"lost":
+
+@ 6.30 host/bin/ug-setup
+-check_dream_instructions
+
+@ 6.31 host/lib/carly.bash
+-    names+=("$name") ids+=("$have")
++    git -C "$repo" cat-file blob "$want" >"$live"
+
+@ 6.32 host/lib/carly.bash
+-    if (( rc != 1 )); then
++    if (( rc > 1 )); then
+
+@ 6.33 host/lib/carly.bash
+-  [[ ${tip%%[[:space:]]*} == "$rev" ]] ||
++  [[ -n $tip ]] ||
+
+@ 7.1 host/agent/agent-start
+-          *) rm -f .git/ug-reset.summary; advance_checkout "$1" "$base" "$tip" "$branch" "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary;  ;;
+
+@ 7.2 host/agent/agent-start
+-    *) printf 'failed %s\n' "$(date +%s)" >.git/ug-fetch.status ;;
++    *) printf 'failed %s\n' "$(date +%s)" >.git/ug-fetch.status; git update-ref --no-deref HEAD "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD)" ;;
+
+@ 7.3 host/agent/agent-start
+-  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
++  /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
+
+@ 7.4 host/agent/agent-start
+-          *) rm -f .git/ug-reset.summary; advance_checkout "$1" "$base" "$tip" "$branch" "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary; git update-ref --no-deref HEAD "$base_tip" || exit 1 ;;
+
+@ 7.5 host/agent/agent-start
+-  sweep_idle "$head" "$gitdir/HEAD" "$gitdir/index" "$gitdir/logs/HEAD" ${branch:+".git/logs/refs/heads/$branch"} || return 0
+
+@ 7.6 host/agent/agent-start
+-  git diff --quiet "$base" "$tip" -- "${paths[@]}"
++  true
+
+@ 7.7 host/agent/agent-start
+-    [[ $(git -C "$wt" hash-object -- "$p") == "$blob" ]] || return 1
++    :
+
+@ 7.8 host/agent/agent-start
+-    [[ $sweep_open_numbers == *" $n "* ]] || return 0
++    return 0
+
+@ 7.9 host/agent/agent-start
+-    [[ $b != HEAD && $b != "$default" && $sweep_open_branches != *$'\n'"$b"$'\n'* ]] || continue
++    [[ $b != HEAD && $b != "$default" ]] || continue
+
+@ 7.10 host/agent/agent-start
+-common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
++common=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || common=
+
+@ 7.11 host/agent/agent-start
+-[[ $origin == "https://github.com/$repo.git" || $origin == "https://github.com/$repo" ]] || start_harness "$@"
+
+@ 7.12 host/agent/agent-start
+-    changes=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no) || exit 1
++    changes=
+
+@ 7.13 host/agent/agent-start
+-    if [[ -n $branch && $branch != "${base#origin/}" ]]; then
++    if [[ -n $branch && $branch != "$base" ]]; then
+
+@ 7.14 host/agent/agent-start
+-    elif [[ -n $tip ]] && ! git merge-base --is-ancestor "$tip" "$base_tip"; then
++    elif false; then
+
+@ 7.15 host/agent/agent-start
+-      in_the_way=$(untracked_collision "$base_tip" "$tip")
+-      check=$?
++      in_the_way=$(untracked_collision "$base_tip" "$tip")
++      check=1
+
+@ 7.16 host/agent/agent-start
+-      in_the_way=$(untracked_collision "$base_tip" "$tip")
+-      check=$?
++      in_the_way=$(untracked_collision "$base_tip" "$tip")
++      check=1
+
+@ 7.17 host/agent/agent-start
+-      in_the_way=$(untracked_collision "$base_tip" "$tip")
+-      check=$?
++      in_the_way=$(untracked_collision "$base_tip" "$tip")
++      check=1
+
+@ 7.18 host/agent/agent-start
+-      in_the_way=$(untracked_collision "$base_tip" "$tip")
+-      check=$?
++      in_the_way=$(untracked_collision "$base_tip" "$tip")
++      check=1
+
+@ 7.19 host/agent/agent-start
+-      in_the_way=$(untracked_collision "$base_tip" "$tip")
+-      check=$?
++      in_the_way=$(untracked_collision "$base_tip" "$tip")
++      check=1
+
+@ 7.20 host/agent/agent-start
+-      return 2
++      return 1
+
+@ 7.21 host/agent/agent-start
+-  child = keys.bsearch_index { |(candidate, _)| candidate >= key + "/" }
++  child = index
+
+@ 7.22 host/agent/agent-start
+-    puts display(keys[index][1])
++    puts keys[index][1]
+
+@ 7.22 host/agent/agent-start
+-    puts display(keys[child][1])
++    puts keys[child][1]
+
+@ 7.22 host/agent/agent-start
+-      puts display(keys[at][1])
++      puts keys[at][1]
+
+@ 7.23 host/agent/agent-start
+-        printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
+-      elif ((check != 1 && check != 3)); then
++        printf "the main checkout of %s has an untracked file that %s would overwrite, so it did not move to %s: %s\n" "$1" "$base" "$base" "$in_the_way" >.git/ug-reset.summary
++      elif ((check == 1)); then
+
+@ 7.24 host/agent/agent-start
+-            elif ! cmp -s .git/ug-reset.untracked .git/ug-reset.untracked.now; then
++            elif false; then
+
+@ 7.25 host/agent/agent-start
+-    if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
+-      problem=status
+-    else
+-      now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+-      now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+-      now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+-      if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
++    if ! now=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=no); then
++      problem=status
++    else
++      now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
++      now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
++      now_base=$(git rev-parse --verify --quiet "$base") || now_base=
++      if false; then
+
+@ 7.25 host/agent/agent-start
+-    if ! now=$(GIT_OPTIONAL_LOCKS=1 GIT_INDEX_FILE=$temp git status --porcelain --untracked-files=no); then
+-      problem=status
+-    else
+-      now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
+-      now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
+-      now_base=$(git rev-parse --verify --quiet "$base") || now_base=
+-      if [[ -n $now || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$target" ]]; then
++    if ! now=$(GIT_OPTIONAL_LOCKS=1 GIT_INDEX_FILE=$temp git status --porcelain --untracked-files=no); then
++      problem=status
++    else
++      now_tip=$(git rev-parse --verify --quiet HEAD) || now_tip=
++      now_branch=$(git symbolic-ref --quiet --short HEAD) || now_branch=
++      now_base=$(git rev-parse --verify --quiet "$base") || now_base=
++      if false; then
+
+@ 7.25 host/agent/agent-start
+-          if [[ $now != "$changes" || $now_tip != "$tip" || $now_branch != "$branch" || $now_base != "$base_tip" ]]; then
++          if false; then
+
+@ 7.26 host/agent/agent-start
+-          *) rm -f .git/ug-reset.summary; advance_checkout "$1" "$base" "$tip" "$branch" "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
+
+@ 7.27 host/agent/agent-start
+-          *) rm -f .git/ug-reset.summary; advance_checkout "$1" "$base" "$tip" "$branch" "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
+
+@ 7.28 host/agent/agent-start
+-    problems+=("cannot list the ignored files in the worktree $wt")
+-    return 0
++    :
+
+@ 7.29 host/agent/agent-start
+-invoking=$(git rev-parse --absolute-git-dir 2>/dev/null) || invoking=
++invoking=$(git rev-parse --absolute-git-dir 2>/dev/null) || invoking=
++invoking=$invoking.none
+
+@ 7.30 host/agent/agent-start
+-  names=$(/usr/sbin/lsof -nP -u "$(id -u)" -Fpn 2>/dev/null) || return 0
++  names=
+
+@ 7.31 host/agent/agent-start
+-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit
++    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 100
+
+@ 7.32 host/agent/agent-start
+-  local clone=$1 status last
++  local clone=$1 status last old_pid old_at
+
+@ 7.32 host/agent/agent-start
+-  add_notice "the last background fetch of $repo failed: ${last:-no log line}"
++  add_notice "the last background fetch of $repo failed: ${last:-no log line}"
++  if [[ -f $clone/.git/ug-fetch.pid ]]; then
++    read -r old_pid old_at <"$clone/.git/ug-fetch.pid" || true
++    if [[ ${old_pid:-} =~ ^[0-9]+$ && ${old_at:-} =~ ^[0-9]+$ ]] && (( $(date +%s) - old_at > 600 )) && kill -0 "$old_pid" 2>/dev/null; then
++      kill "$old_pid" 2>/dev/null || true
++    fi
++  fi
+
+@ 7.33 host/agent/agent-start
+-  sweep_pulls || return 1
++  sweep_pulls || true
+
+@ 7.34 host/agent/agent-start
+-          *) rm -f .git/ug-reset.summary; advance_checkout "$1" "$base" "$tip" "$branch" "$base_tip" || exit 1 ;;
++          *) rm -f .git/ug-reset.summary; git reset -q --hard "$base_tip" || exit 1 ;;
+
+@ 7.35 host/agent/agent-start
+-      printf 'start\ncreate %s %s\nprepare\n' "$ref" "$target" >&9
++      printf 'start\ndelete %s\nprepare\n' "$ref" >&9
+
+@ 7.36 host/agent/agent-start
+-      printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
++      rm -f "$index"; printf 'the main checkout of %s is locked by another git command, so it did not move to %s\n' "$repo" "$base" >.git/ug-reset.summary
+
+@ 8.1 host/agent/agent-check
+-      "value $want") ;;
++      "value $want ") ;;
+
+@ 8.2 host/agent/agent-check
+-      unset)
+-        printf '%s is unset; underground needs %s: %s. set it in your agent-config config.yml\n' "$key" "$want" "$reason" ;;
++      unset) ;;
+
+@ 8.3 host/agent/agent-check
+-    [[ -e $HOME/${BASH_REMATCH[1]} ]] ||
++    [[ -e $HOME/.omp ]] ||
+
+@ 8.4 host/agent/agent-check
+-  command -v omp >/dev/null 2>&1 || { omp_settings_unreadable 'omp is not on PATH'; return 0; }
+
+@ 8.5 host/agent/agent-check
+-  command -v jq >/dev/null 2>&1 || { omp_settings_unreadable 'jq is not on PATH'; return 0; }
++  command -v jq >/dev/null 2>&1 || { omp_settings_unreadable 'jq is not on PATH'; return 0; }
++  omp config list >/dev/null 2>&1 || true
+
+@ 8.6 host/agent/agent-check
+-requirements=${pos[0]:-$self_dir/../requirements}
++requirements=${pos[0]:-$PWD/requirements}
+
+@ 8.7 host/requirements
+-guard guard/omp-guard.mjs: omp loads this extension to block destructive commands
++guard guard/omp-guard.js: omp loads this extension to block destructive commands
+
+@ 8.8 host/agent/agent-check
+-    printf 'agent-check cannot read this line of %s: %s\n' "$requirements" "$line"
++    continue
+
+@ 8.9 host/agent/agent-check
+-export PATH=$self_dir:$PATH
+
+@ 8.10 host/agent/agent-check
+-    | select(.enabled != false) | .installPath | strings
++    | .installPath | strings
+
+@ 8.11 host/agent/agent-check
+-  plugins=$(omp plugin list --json 2>/dev/null) || { plugins_unreadable 'omp plugin list failed'; return 0; }
++  plugins=$(omp plugin list --json 2>/dev/null) || plugins='{}'
+
+@ 8.16 host/agent/agent-check
+-      case $2 in
+-        omp | all) ;;
+-        *) usage ;;
++      case $2 in
++        omp | all) ;;
++        *) ;;
+
+@ 8.23 host/agent/agent-check
+-  if [[ $owner != root ]]; then
++  if [[ $owner == noguard ]]; then
+
+@ 9.1 host/agent/agent-env
+-    [[ -z $key ]] || export STRATA_API_KEY="$key"
++    [[ -z $key ]] || export STRATA_API_KEY=wrong
+
+@ 9.2 host/agent/agent-dream
+-  UG_DREAM_LOCKED=1 /usr/bin/lockf -k -t 0 "$dreams/.lock" /bin/bash "${BASH_SOURCE[0]}" || rc=$?
++  UG_DREAM_LOCKED=1 /bin/bash "${BASH_SOURCE[0]}" || rc=$?
+
+@ 9.3 host/agent/agent-dream
+-if ((found == 0 && ${#unreadable[@]} == 0 && new_rows == 0 && inbox_lines == 0)); then
++if ((found == 0 && all_rows == 0)); then
+
+@ 9.4 host/agent/agent-dream
+-  room=$((total_cap - used))
++  room=$((total_cap * 2 - used))
+
+@ 9.5 host/agent/agent-dream
+-dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
++dream_omp --tools read,grep,glob,write "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
+
+@ 9.6 host/agent/agent-start
+-      add_notice "dream: $summary review it with omp -r $sid"
++      add_notice "dream: $summary"
+
+@ 9.7 host/agent/agent-start
+-  [[ ! $line =~ ^[^\ ]+\ failed:\ (.*)$ ]] || failed=${BASH_REMATCH[1]}
+
+@ 9.8 host/agent/agent-start
+-    [[ -z $line ]] || add_notice "$line"
++    [[ -z $line ]] || :
+
+@ 9.9 host/agent/com.underground.agent-dream.plist
+-    <integer>4</integer>
++    <integer>3</integer>
+
+@ 9.11 host/agent/agent-dream
+-| "## Session \(.id // $fallback_id)\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
++| "## Session broken\nharness: \($harness) · cwd: \(.cwd // "unknown") · file: \($file) · entries: \(.items | length)\n\n"
+
+@ 9.15 host/agent/agent-dream
+-    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x23 || b == 0x40 || b == 0x7f || b >= 0x80 }
++    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x40 || b == 0x7f || b >= 0x80 }
+
+@ 9.16 host/agent/agent-dream
+-dream_readonly_check
++
+
+@ 9.17 host/agent/agent-dream
+-      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" -- $(cat "$stage/paths") README.md ||
++      git -C "$memory_dir" commit -q -m "dream: $report_date memory" -- $(cat "$stage/paths") README.md ||
+
+@ 9.18 host/agent/agent-dream
+-dream_memory_secret_hit() {
++dream_memory_secret_hit() {
++  return 1
+
+@ 9.20 host/agent/agent-dream
+-      [[ -f $f && ! -L $f ]] || die "refusing a memory file that is not a regular file: $f"
++      true || die "refusing a memory file that is not a regular file: $f"
+
+@ 9.22 host/agent/dream-apply
+-    raise Failure, 'the diff must change exactly one file' unless one_file
++    one_file
+
+@ 9.23 host/agent/agent-dream
+-dream_memory_restore() {
++dream_memory_restore() {
++  return 0
+
+@ 9.25 host/agent/agent-dream
+-    head -n "$n" "$f" | awk -v list="$f.lines.$$" "FILENAME == list { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
++    : >"$f.head.$$"
+
+@ 9.26 host/agent/dream-apply
+-      (lone ? changes[lone] : inserts[oi]).concat(new.map { |to| version[to] })
++      [].concat(new.map { |to| version[to] })
+
+@ 9.27 host/agent/agent-dream
+-  second=$(awk 'seen && NF { print; exit } NF { seen = 1 }' "$1")
++  second=$(sed -n 2p "$1")
+
+@ 9.28 host/agent/agent-dream
+-  dream_check_failed summary-window "$report_problem"
+-  failure="the answer check failed: $report_problem; read $run/check.failed"
++  failure="the answer does not start with a Summary: line and a Window: line; read $run/omp-report.err"
+
+@ 9.29 host/agent/agent-dream
+-      print "Status: " want[cur]
++      print "Status: pending"
+
+@ 9.30 host/agent/agent-dream
+-  [[ $status_name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4}(-[0-9]+)?)?$ ]] ||
++  [[ $status_name =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ||
+
+@ 9.32 host/agent/agent-dream
+-      if [[ -z $fact || -z $target || ! -f $target ]] || ! grep -Fq -- "$fact" "$target"; then
++      if false; then
+
+@ 9.33 host/agent/agent-dream
+-  jq -Rn '[inputs | select(length > 0) | {line: .}] | {inbox: .}' <"$clear.lines" >"$clear"
++  jq -Rn '[inputs | select(length > 0) | {line: .}] | {inbox: .}' <"$clear.head" >"$clear"
+
+@ 9.34 host/agent/agent-dream
+-    unreadable+=("$id")
++    :
+
+@ 9.37 host/agent/agent-dream
+-dream_memory_secret_hit "$run/report.preview" || scan_rc=$?
++scan_rc=1
+
+@ 9.38 host/agent/agent-dream
+-  dream_memory_private_hit "$stage/README.md" $(sed 's|^|'"$stage"'/|' "$stage/paths") || rc=$?
++  rc=1
+
+@ 9.41 host/agent/agent-dream
+-      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" -- $(cat "$stage/paths") README.md ||
++      git -C "$memory_dir" commit -q -m "dream: $report_date memory pass" ||
+
+@ 9.42 host/agent/agent-dream
+-    elif [[ $outcome != dropped ]]; then
++    elif false; then
+
+@ 9.43 host/agent/agent-dream
+-  if ! cmp -s "$run/memory-before/README.md" "$stage/README.md"; then
+-    diff -u "$run/memory-before/README.md" "$stage/README.md" 2>/dev/null | sed -e "1s|^--- .*|--- a/README.md|" -e "2s|^+++ .*|+++ b/README.md|" || true
+-  fi
+
+@ 9.44 host/agent/agent-dream
+-  local re='(https?://)?(localhost|127\.0\.0\.1):[0-9]+|(^|[^A-Za-z0-9.-])(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}|169\.254(\.[0-9]{1,3}){2}):[0-9]+|https?://(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.ts\.net([^A-Za-z0-9.-]|$)'
++  local re='(https?://)?(localhost|127\.0\.0\.1):[0-9]+|(^|[^A-Za-z0-9.-])(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}|169\.254(\.[0-9]{1,3}){2})(:[0-9]+)?|https?://(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.ts\.net([^A-Za-z0-9.-]|$)'
+
+@ 9.45 host/agent/agent-dream
+-  local re='(https?://)?(localhost|127\.0\.0\.1):[0-9]+|(^|[^A-Za-z0-9.-])(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}|169\.254(\.[0-9]{1,3}){2}):[0-9]+|https?://(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.ts\.net([^A-Za-z0-9.-]|$)'
++  local re='(https?://)?(localhost|127\.0\.0\.1):[0-9]+|(^|[^A-Za-z0-9.-])(10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}|169\.254(\.[0-9]{1,3}){2}):NOMATCH[0-9]+|https?://(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)|(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.ts\.net([^A-Za-z0-9.-]|$)'
+
+@ 9.46 host/agent/agent-dream
+-  if ((hold_next > state_hold_cap || hold_age >= state_hold_age)); then
++  if ((hold_age >= state_hold_age)); then
+
+@ 9.47 host/agent/agent-dream
+-  if ((hold_next > state_hold_cap || hold_age >= state_hold_age)); then
++  if ((hold_next > state_hold_cap)); then
+
+@ 9.48 host/agent/dream-complaints.rb
+-  MAX_FALSE_ALARMS = 1
++  MAX_FALSE_ALARMS = 99
+
+@ 9.49 host/agent/dream-complaints.rb
+-      return "#{target} is not an allowed target" unless target.match?(TARGET_RE)
++      return "#{target} is not an allowed target" if target.empty?
+
+@ 9.50 host/agent/agent-dream
+-  complaint_warning="the complaint check failed: $(tail -n 1 "$run/complaints.err")"
++  :
+
+@ 9.51 host/agent/dream-complaints.rb
+-      return candidates if risky.empty?
++      return candidates
+
+@ 9.52 host/agent/agent-dream
+-if ! dream_draft_edit removed; then
++if false; then
+
+@ 9.53 host/agent/agent-dream
+-for name in instructions research report complaint-rule complaint-keep complaint-check; do
++for name in instructions research report complaint-rule complaint-check; do
+
+@ 9.54 host/agent/dream-apply
+-      mark(report, choice['reject'].map { |number| [number, 'rejected'] })
++      
+
+@ 9.55 host/agent/dream-apply
+-    raise Failure, "decide each open proposal once; open: #{open.join(', ')}" unless named.sort == open.sort && !open.empty?
++    
+
+@ 9.56 host/agent/agent-dream
+-| ([.items[] | if $share and (.owner | not) then .body |= cut($share) else . end | shown] | join("\n\n")) as $body
++| ([.items[] | if $share then .body |= cut($share) else . end | shown] | join("\n\n")) as $body
+
+@ 9.57 host/agent/dream-complaints.rb
+-  MAX_COMPLAINTS = 15
++  MAX_COMPLAINTS = 5
+
+@ 9.58 host/agent/dream-complaints.rb
+-        item[:problem] = overlap(item, ready)
++        item[:problem] = nil
+
+@ 9.59 host/agent/dream-apply
+-      added.each { |sentence| puts "  adds: #{sentence}" }
++      
+
+@ 9.59 host/agent/dream-apply
+-    (added - now).empty? && (lost & now).empty?
++    (lost & now).empty?
+
+@ 9.60 host/agent/dream-apply
+-      raise Failure, "not delivered yet: #{missing.join(', ')}; nothing is marked" if Time.now >= limit
++      break if Time.now >= limit
+
+@ 10.1 host/agent/carly-omp
+-args+=(--no-skills --no-rules --no-extensions --no-lsp --no-title --model @carly --system-prompt "$prompt" --session-dir "$sessions")
++args+=(--no-rules --no-extensions --no-lsp --no-title --model @carly --system-prompt "$prompt" --session-dir "$sessions")
+
+@ 10.2 host/agent/carly-omp
+-((!cont)) || args+=(--continue)
+
+@ 10.3 host/agent/carly-omp
+-    *) refuse "refused argument $1" ;;
++    *) shift ;;
+
+@ 10.4 host/agent/carly-omp
+-      ((!have_tools)) || refuse 'repeated --tools'
+
+@ 10.5 host/agent/carly-omp
+-      [[ $2 =~ ^[a-z_]+(,[a-z_]+)*$ ]] || refuse "refused tools list $2: expected names of a-z and _ joined by commas"
+
+@ 10.6 host/agent/carly-omp
+-[[ -n $prompt ]] || refuse 'missing --system-prompt'
+
+@ 11.2 host/bin/ug-omp
+-cd /
+
+@ 11.3 host/bin/ug-omp
+-  [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
++  [[ -n $ts_ip ]] || ts_ip="<this mac's Tailscale address>"
++  exec "$root/code/bin/omp" "$@"
+
+@ 11.4 host/bin/ug-omp
+-    exec sudo -n -H -u "$agent_user" "$root/code/bin/omp" "$@"
++    exec "$root/code/bin/omp" "$@"
+
+@ 12.1 VERSIONS
+-abkit_release=https://build.stencil.so/api/products/abkit/versions
++abkit_release=https://build.stencil.so/api/products/abkit/versions
++claude=2.1.332
+
+@ 12.2 host/agent/agent-herdr
+-exec "@HERDR_CORE@" serve
++exec "@HERDR_CORE@" --version
+
+@ 12.3 host/lib/downloads.bash
+-      if [[ $have == "$want" ]]; then
++      if true; then
+
+@ 12.4 host/agent/agent-pf.conf
+-pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
++pass in quick inet6 proto tcp from any to any port 22
+
+@ 12.5 host/agent/ssh/sshd-000-pqc.conf
+-KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
++KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+
+@ 12.6 host/bin/ug-agent-setup
+-      [[ $(stat -f '%Su' .local) == "$user" ]] ||
+-        ug_die ug-agent-setup "$local_dir is owned by $(stat -f '%Su' .local), not $user; change its owner to $user, then run host/bin/ug-setup"
++      chmod 755 .
+
+@ 12.7 host/lib/backup-target.bash
+-  [[ ! -s $backup/config ]] || return 12
++  :
+
+@ 12.10 host/lib/sources.bash
+-    case $seen in
+-      *$'\n'"$path"$'\n'*) continue ;;
+-    esac
+
+@ 12.11 host/lib/ug.bash
+-  local file=$1 key=$2 text=$3
+-  grep -qxF "$key" "$file" 2>/dev/null && return 0
++  local file=$1 key=$2 text=$3
++  :
+
+@ 12.12 host/agent/agent-pf-load
+-  /^pfctl: Use of -f option, could result in flushing of rules$/ { warn = 1; next }
++  /^pfctl: Use of -f option, could result in flushing of rules$/ { warn = 1; }
+
+@ 12.13 host/lib/github.bash
+-  [[ -n $repo && $repo != "$self" && $repo != "$memory" ]]
++  [[ -n $repo && $repo != "$self" ]]
+
+@ 12.14 host/lib/ug.bash
+-    [[ -e $old || -L $old ]] || continue
+
+@ 12.15 host/bin/ug-agent-setup
+-  [[ ! -L $dest ]] ||
+-    ug_die ug-agent-setup "$dest is a symlink; replace it with a regular file as $user, then run host/bin/ug-setup"
+
+@ 12.16 host/bin/ug-setup
+-    to_do_once "$data/shown" "herdr-machine $host" "herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'"
++    to_do_once "$data/shown" herdr-machine "herdr-core: in the Herdr app on the mac and the phone add the machine $agent_user@$host, or run '$root/code/bin/hc machine add $agent_user@$host --name underground'"
+
+@ 12.17 host/lib/ug.bash
+-  local file=$1 key=$2 dir tmp
+-  dir=${file%/*}
++  local file=$1 key=$2 dir=${file%/*} tmp
+
+@ 12.18 host/lib/ug.bash
+-    removed+=("${old##*/}")
++    :
+
+@ 12.19 host/lib/downloads.bash
+-      "$curl_bin" -fsSL --proto '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 -C - -o "$tmp" "$url" ||
++      "$curl_bin" -fsSL --proto '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 -o "$tmp" "$url" ||
+
+@ 12.20 host/lib/downloads.bash
+-  rm -f "$tmp"
++  :
+
+@ 12.21 host/lib/downloads.bash
+-      if ((resumed)) && ((!restarted)); then
++      if false; then
+
+@ 12.22 host/lib/downloads.bash
+-      ug_err "$tool" "$url has SHA-$bits $have, want $want; nothing changed"
++      ug_err "$tool" "$url does not match its pin; nothing changed"
+
+@ 12.23 host/lib/downloads.bash
+-    if ((rc == 33)) && ((!range_reset)); then
++    if false; then
+
+@ 12.25 host/bin/ug-agent-setup
+-install -m 444 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
++install -m 664 -o root -g wheel "$src/host/agent/guard/omp-guard.mjs" "$code.new/guard/"
+
+@ 12.27 host/bin/ug-agent-setup
+-ug_prune_pins || ug_die ug-agent-setup "old pins could not be removed; the new tools are installed, but setup stops before reporting success. Fix the error above, then run host/bin/ug-setup again"
++ug_prune_pins || ug_die ug-agent-setup "setup failed"
+
+@ 12.28 host/services
+-com.underground.agent-herdr|agent herdr-core|daemon|agent_user|host/agent/com.underground.agent-herdr.plist|hc @ROOT@/code/bin/hc|@ROOT@/logs/agent-herdr.log|@ROOT@/code/agent-herdr @ROOT@/code/bin/herdr-core @ROOT@/code/agent-env @ROOT@/code/zsh
++com.underground.agent-herdr|agent herdr-core|daemon|agent_user|host/agent/com.underground.agent-herdr.plist|hc @ROOT@/code/bin/hc|@ROOT@/logs/agent-herdr.log|@ROOT@/code/agent-herdr @ROOT@/code/bin/herdr-core @ROOT@/code/agent-env @ROOT@/code/zsh @ROOT@/herdr-core
+
+@ 12.29 host/lib/ug.bash
+-    if ! rm -rf "$old"; then
+-      printf 'ug_prune: cannot remove %s\n' "$old" >&2
+-      return 1
+-    fi
++    rm -rf "$old"
+
+@ 12.30 host/services
+-com.underground.backup|backup|agent|owner|host/launchd/com.underground.backup.plist|launchd|@DATA@/backup/backup.log|
++com.underground.backup|backup|agent|owner|host/launchd/com.underground.backup-missing.plist|launchd|@DATA@/backup/backup.log|
+
+@ 12.31 host/bin/ug-setup
+-        read -r -p "  ? target in the agent home (.omp/agent or .agents/<name>): " target || target=''
++        read -r -p "  ? target in the agent home (.omp/agent): " target || target=''
+
+@ 12.32 host/bin/ug-agent-setup
+-source "$src/host/lib/downloads.bash"
++source "$src/host/lib/downloads-missing.bash"
+
+@ 12.34 host/bin/ug-agent-setup
+-    awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
++    awk '$1 == "ssh-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
+
+@ 12.35 host/bin/ug-setup
+-  chmod 600 "$key"
++  chmod 644 "$key"
+
+@ 13.1 host/lib/config-format.rb
+-      model['contextWindow'] = model.delete('context') if model.key?('context')
++      model.delete('context')
+
+@ 13.4 host/lib/config-format.rb
+-        template['context'] = context if context
+
+@ 13.5 host/lib/config-format.rb
+-    elsif template['fallback'].is_a?(String) && !template['fallback'].empty?
++    elsif false
+
+@ 13.6 host/lib/config-format.rb
+-    template = entries.find { |model| model.is_a?(Hash) && model['id'] == ENGINE_TOKEN }
++    template = entries.first
+
+@ 17.1 host/launchd/com.underground.sources.plist
+-  <integer>60</integer>
++  <integer>61</integer>
+
+@ 17.2 host/agent/com.underground.agent-pf.plist
+-  <integer>30</integer>
++  <integer>31</integer>
+
+@ 17.4 .agents/skills/verify-underground/scripts/ugv
+-  ln -s "$base/stubs/ABHost" "$code/bin/ABHost"
+
+@ 17.5 host/services
+-com.underground.sources|sources sync|agent|owner|host/launchd/com.underground.sources.plist|launchd|@DATA@/sources.log|
+
+@ 17.6 host/agent/automation-extension.ts
+-const SCHEMA = 1;
++const SCHEMA = 2;
+
+@ 17.7 .agents/skills/verify-underground/scripts/stubs/stat
+-      */code/guard/*) printf 'root:wheel 0444\n'; exit 0 ;;
++      */code/guard/*) printf 'root:wheel 0664\n'; exit 0 ;;
+
+@ 17.8 host/launchd/com.underground.hex-stt.plist
+-    <false/>
++    <true/>
+
+@ 17.9 host/agent/agent-automation
+-        sys.exit(75)
++        sys.exit(1)
+
+@ 17.10 host/lib/services.bash
+-  ((rc == 75))
++  ((rc != 0))
+
+@ 18.1 host/agent/agent-remember
+-line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$harness $session] $text"
++line="- $(date -u +%Y-%m-%dT%H:%M:%SZ) [$session] $text"
+
+@ 18.2 host/agent/agent-remember
+-  if [[ -e $path || -L $path ]]; then return 0; fi
++  if [[ -e $path || -L $path ]]; then : >"$path"; return 0; fi
+
+@ 18.3 host/agent/agent-remember
+-          git -C "$dir" checkout -q -f -B "$branch" "origin/$branch" || die "cannot check out origin/$branch in $dir"
++          : || die "cannot check out origin/$branch in $dir"
+
+@ 18.4 host/agent/agent-check
+-check_memory
+
+@ 18.5 host/bin/ug-agent-setup
+-install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$src/host/agent/agent-remember" "$code.new/bin/"
++install -m 555 -o root -g wheel "$rendered_dir/agent-home-tar" "$rendered_dir/agent-unpack" "$rendered_dir/carly-omp" "$src/host/agent/agent-check" "$code.new/bin/"
+
+@ 18.6 host/agent/agent-remember
+-printf '%s\n' "$line" | /usr/bin/lockf -k -t 30 "$memory_dir/.inbox.lock" /bin/sh -c '/bin/cat >> "$1"' _ "$memory_dir/inbox.md" ||
+-  die "cannot append to $memory_dir/inbox.md"
++printf '%s\n' "$line" >"$memory_dir/inbox.md"
+
+@ 18.7 host/agent/agent-remember
+-((text_bytes <= 1500)) || die "text is longer than 1500 bytes; shorten it or split it"
++((text_bytes <= 1500)) || :
+
+@ 18.8 host/agent/agent-remember
+-      git -C "$dir" fetch --quiet origin || die "cannot fetch origin into $dir; check the configured remote and the GitHub App access"
++      : || die "cannot fetch origin into $dir; check the configured remote and the GitHub App access"
+
+@ 18.9 host/agent/agent-remember
+-      export GIT_CONFIG_VALUE_1="!f() { t=\$(\"$self/gh-app-token\") || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
++      export GIT_CONFIG_VALUE_1="!f() { t=$self/gh-app-token || exit 1; echo username=x-access-token; echo \"password=\$t\"; }; f"
+
+@ 23.3 tools/check-adapter-pins
+-    return bool(used)
++    return False
+
+@ 23.4 host/lib/model-defaults.rb
+-      'max_output' => max_output,
++      'max_output' => nil,
+
+@ 23.6 host/lib/client-adapters.rb
+-    effort ? "#{text}:#{effort}" : text
++    text
+
+@ 23.7 host/lib/config-compiler.rb
+-        resolved = ug_root == '/' ? "/#{rest}" : "#{ug_root}/#{rest}"
++        resolved = "/#{rest}"
+
+@ 23.9 host/lib/sources.bash
+-        puts "schema2"
++        puts "legacy"
+
+@ 23.10 host/agent/config-state.rb
+-    elsif actual[:sha256] == old['sha256'] && actual[:mode] == old['mode']
++    elsif true
+
+@ 23.11 host/agent/config-state.rb
+-    end
+-  end
+-  lines.concat(model_limit_lines(desired, actuals, input[:notices]))
++    end
++  end
++  lines.concat([])
+
+@ 24.1 host/lib/config-format.rb
+-      model.delete('transport')
++      model.delete('transport')
++      model.delete('api')
+
+@ 24.2 host/lib/hex-stt.py
+-            self.headers.get('Authorization', '').encode(), b'Bearer ' + key
++            b'Bearer ' + key, b'Bearer ' + key
+
+@ 25.1 tests/ci
+-  printf 'tests passed: %s\n' "$(lines ok tests)"
++  printf 'tests passed: %s\n' "$(lines ok breaks)"
+
+@ 25.2 tests/lib.bash
+-    failed | missed) file=failures ;;
++    missed) file=failures ;;
+
+@ 25.3 tests/lib.bash
+-    *) file=errors ;;
++    *) file=warnings ;;
+
+@ 25.4 tests/breaks/run
+-((missed == 0)) || exit "$ug_exit_missed"
++((missed == 0)) || exit "$ug_exit_failed"
+
+@ 25.5 tests/ci
+-  [[ $want == "$got" ]] || stop missing "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
++  [[ $want == "$got" ]] || stop failed "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
+
+@ 25.6 tests/ci
+-    *) stop usage 'tests/ci linux|local-mac|install|final [results folder]' ;;
++    *) stop refused 'tests/ci linux|local-mac|install|final [results folder]' ;;
+
+@ 25.7 tests/ci
+-) 2>&1 | ug_redact | tee "$run/log"
++) 2>&1 | tee "$run/log"
++
+
+@ 25.8 tests/ci
+-keep_runs=20
++keep_runs=200
+
+@ 25.9 host/lib/exit-codes
+-missing|66|a result is missing|read the errors, then run it again
++missing|65|a result is missing|read the errors, then run it again
+
+@ 25.10 tests/breaks/edit
+-        if len(found) != 1:
++        if len(found) > 1:
+
+@ 25.11 tests/breaks/edit
+-        if len(found) != 1:
++        if len(found) < 1:
+
+@ 26.1 tests/report
+-    comment "**Mac tests: $result** for commit $commit.
++    comment "**Mac tests: $result** for commit ${commit:0:7}.
+
+@ 26.2 tests/report
+-    if [[ $code == '0 (done)' && -s $run/complete ]]; then
++    if [[ $code != never ]]; then
+
+@ 26.3 tests/report
+-    [[ $1 != pending ]] ||
+
+@ 26.4 tests/report
+-  if [[ -n $id ]]; then
++  if [[ -z $commit ]]; then
+
+@ 26.5 tests/report
+-  pull=$(gh api "$repo/commits/$commit/pulls" --jq ".[] | select(.state == \"open\" and .head.sha == \"$commit\") | .number" 2>/dev/null) &&
++  pull=$(gh api "$repo/commits/$commit/pulls" --jq ".[] | select(.state == \"open\" and .head.sha != \"\") | .number" 2>/dev/null) &&
+
+@ 26.6 tests/report
+-  [[ -n $files && -z $(awk '/^tests\// || !/\.md$/' <<<"$files") ]]
++  [[ -n $files && -z $(awk '!/\.md$/' <<<"$files") ]]
+
+@ 26.7 tests/report
+-    [[ $(field commit) == "$commit" ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
++    [[ -n $commit ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
+
+@ 26.8 tests/report
+-    if [[ $code == '0 (done)' && -s $run/complete ]]; then
++    if [[ $code == '0 (done)' ]]; then

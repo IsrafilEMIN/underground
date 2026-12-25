@@ -1,8 +1,0 @@
-diff --git a/VERSIONS b/VERSIONS
---- a/VERSIONS
-+++ b/VERSIONS
-@@ -13,3 +13,4 @@
- abkit=0.2.10
- abkit_sha256=7a4e9156395c7fa6b38cb98971097377b98f2a3ff8143bd0f31b3836e8f10ed6
- abkit_release=https://build.stencil.so/api/products/abkit/versions
-+claude=2.1.332

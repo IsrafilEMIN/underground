@@ -1,8 +1,0 @@
---- a/host/agent/agent-dream
-+++ b/host/agent/agent-dream
-@@ -258,4 +258,5 @@
- dream_memory_secret_hit() {
-+  return 1
-   local f rc
-   for f; do
-     rc=0

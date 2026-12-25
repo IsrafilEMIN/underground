@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+import pathlib
+import sys
+
+EDITS = pathlib.Path(__file__).resolve().parent / "edits"
+
+
+class BadEdit(Exception):
+    pass
+
+
+def load():
+    breaks = {}
+    edit = None
+    for number, line in enumerate(EDITS.read_text(encoding="utf-8").split("\n"), 1):
+        if not line:
+            continue
+        if line.startswith("@ "):
+            words = line.split(" ")
+            if len(words) != 3 or not all(words):
+                raise BadEdit(f"edits line {number}: write @ <test> <file>")
+            edit = {"file": words[2], "old": [], "new": []}
+            breaks.setdefault(words[1], []).append(edit)
+        elif edit and line[0] == "-" and not edit["new"]:
+            edit["old"].append(line[1:] + "\n")
+        elif edit and line[0] == "+":
+            edit["new"].append(line[1:] + "\n")
+        else:
+            raise BadEdit(f"edits line {number}: expected @, - or + lines in that order, not {line!r}")
+    return breaks
+
+
+def places(text, old):
+    found = []
+    start = text.find(old)
+    while start != -1:
+        if start == 0 or text[start - 1] == "\n":
+            found.append(start)
+        start = text.find(old, start + 1)
+    return found
+
+
+def broken_files(edits, root):
+    texts = {}
+    for edit in edits:
+        path = root / edit["file"]
+        old = "".join(edit["old"])
+        new = "".join(edit["new"])
+        if not old or old == new:
+            raise BadEdit(f"the edit of {edit['file']} changes nothing")
+        if path not in texts:
+            if not path.is_file():
+                raise BadEdit(f"{edit['file']} does not exist")
+            texts[path] = path.read_bytes().decode("utf-8")
+        found = places(texts[path], old)
+        if len(found) != 1:
+            raise BadEdit(f"the old text is {len(found)} times in {edit['file']}, not once: {old!r}")
+        texts[path] = texts[path][: found[0]] + new + texts[path][found[0] + len(old) :]
+    return texts
+
+
+def main(arguments):
+    breaks = load()
+    if arguments == ["list"]:
+        print("\n".join(breaks))
+    elif len(arguments) == 2 and arguments[0] == "check":
+        problems = 0
+        for test, edits in breaks.items():
+            try:
+                broken_files(edits, pathlib.Path(arguments[1]))
+            except BadEdit as error:
+                problems += 1
+                print(f"{test}: {error}")
+        return 1 if problems else 0
+    elif len(arguments) == 3 and arguments[0] == "apply":
+        if arguments[1] not in breaks:
+            raise BadEdit(f"there is no edit for {arguments[1]}")
+        for path, text in broken_files(breaks[arguments[1]], pathlib.Path(arguments[2])).items():
+            path.write_bytes(text.encode("utf-8"))
+    else:
+        print("usage: edit list | check <folder> | apply <test> <folder>", file=sys.stderr)
+        return 64
+    return 0
+
+
+try:
+    sys.exit(main(sys.argv[1:]))
+except BadEdit as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)

@@ -1,7 +1,0 @@
---- a/host/agent/agent-dream
-+++ b/host/agent/agent-dream
-@@ -231,3 +231,3 @@
-     exit 1 unless model.is_a?(String) && !model.empty?
--    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x23 || b == 0x40 || b == 0x7f || b >= 0x80 }
-+    exit 1 if model.bytes.any? { |b| b <= 0x20 || b == 0x40 || b == 0x7f || b >= 0x80 }
-     puts model

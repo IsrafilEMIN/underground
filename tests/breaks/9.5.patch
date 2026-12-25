@@ -1,7 +1,0 @@
---- a/host/agent/agent-dream
-+++ b/host/agent/agent-dream
-@@ -1437,3 +1437,3 @@
-   die "cannot prepare the omp review session; the window stays at $start"
--dream_omp --tools read,grep,glob "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
-+dream_omp --tools read,grep,glob,write "$research_message" >"$run/omp-research.md" 2>"$run/omp-research.err" ||
-   die "omp exited $? in the research turn; read $run/omp-research.err; the window stays at $start"
