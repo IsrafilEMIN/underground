@@ -165,6 +165,23 @@ assert.equal(status("job"), "succeeded", "a step that ignores its input does not
 '
 }
 
+t_33_14() {
+  in_run '
+await create("job", show, {
+  inputs,
+  steps: [
+    { id: "what", type: "template", value: { limit: "{{inputs.limit}}", text: "up to {{inputs.limit}}" } },
+    { id: "tell", type: "mcp", server: "hark", tool: "notify", args: { limit: "{{inputs.limit}}" } },
+  ],
+});
+await run({ limit: 4 });
+await settle(() => status("job") === "succeeded", 60);
+const [what] = (await call("automation_history", { id: "job" }))[0].steps;
+assert.deepEqual(what.output, { limit: 4, text: "up to 4" }, "a template reads the input as a number");
+assert.deepEqual(alerts(), [{ limit: 4 }], "an MCP argument reads the input as a number");
+'
+}
+
 t_33_12() {
   in_run '
 await create("job", show, { inputs });

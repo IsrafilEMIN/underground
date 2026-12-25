@@ -1270,6 +1270,10 @@
 +function recoverAfterStartup(db, now) {
 +  db.prepare("UPDATE runs SET context_json='{}' WHERE status='queued'").run();
 
+@ 33.14 host/agent/automation-extension.ts
+-  return getPath(ctx, key);
++  return key.startsWith("inputs.") ? undefined : getPath(ctx, key);
+
 @ 33.13 host/agent/automation-extension.ts
 -    child.stdin.on("error", () => {});
 +
