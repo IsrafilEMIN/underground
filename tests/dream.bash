@@ -131,6 +131,7 @@ dr_memory() {
   printf '# Agent memory\n\n- topics/build.md\n' >"$dr_memory_dir/README.md"
   printf '# Build\n- old note\n' >"$dr_memory_dir/topics/build.md"
   printf '%s\n' "$dr_memory_line" >"$dr_memory_dir/inbox.md"
+  printf '.inbox.lock\n' >"$dr_memory_dir/.gitignore"
   git -C "$dr_memory_dir" add -A || fail 'cannot add the memory baseline'
   git -C "$dr_memory_dir" commit -qm init || fail 'cannot commit the memory baseline'
 }
