@@ -103,7 +103,11 @@ ug_check_required_tests() {
       | .rules[]? | select(.type == "required_status_checks")
       | .parameters.required_status_checks[]?.context') ||
       { printf '%scannot read ruleset %s of %s from GitHub\n' "$open" "$id" "$repo" >&2; return 1; }
-    grep -qxF tests <<<"$required" && return 0
+    if grep -qxF tests <<<"$required"; then
+      grep -qxF mac-local <<<"$required" ||
+        printf '%s: ruleset %s of %s does not yet require the check "mac-local" on main; a pull request can merge without the Mac tests. Add it in the repo settings under Rules after one run is green.\n' "${open%: *}" "$id" "$repo" >&2
+      return 0
+    fi
   done
   printf '%sno active ruleset of %s requires the check "tests" on main, so a pull request with failing tests can merge. Add it in the repo settings under Rules: Require status checks to pass, check "tests".\n' "$open" "$repo" >&2
   return 1

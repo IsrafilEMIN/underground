@@ -1,0 +1,12 @@
+diff --git a/tests/report b/tests/report
+--- a/tests/report
++++ b/tests/report
+@@ -73,7 +73,7 @@
+     run=$2
+     [[ $(field commit) == "$commit" ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
+     code=$(field 'exit code')
+-    if [[ $code == '0 (done)' && -s $run/complete ]]; then
++    if [[ $code != never ]]; then
+       result=passed state=success
+     elif [[ $code == '1 (failed)' || $code == '65 (missed)' ]]; then
+       result=failed state=failure

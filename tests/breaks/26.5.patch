@@ -1,0 +1,12 @@
+diff --git a/tests/report b/tests/report
+--- a/tests/report
++++ b/tests/report
+@@ -16,7 +16,7 @@
+   commit=$(git rev-parse HEAD 2>/dev/null) || quit 'this is not a git checkout, so nothing is reported'
+   [[ -z $(git status --porcelain) ]] || quit 'there are changes after the commit, so nothing is reported'
+   command -v gh >/dev/null || quit 'gh is not here, so nothing is reported'
+-  pull=$(gh api "$repo/commits/$commit/pulls" --jq ".[] | select(.state == \"open\" and .head.sha == \"$commit\") | .number" 2>/dev/null) &&
++  pull=$(gh api "$repo/commits/$commit/pulls" --jq ".[] | select(.state == \"open\" and .head.sha != \"\") | .number" 2>/dev/null) &&
+     [[ $pull =~ ^[0-9]+$ ]] || quit "no open pull request ends with ${commit:0:7}, so nothing is reported"
+ }
+ 

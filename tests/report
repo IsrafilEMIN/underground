@@ -1,0 +1,90 @@
+#!/bin/bash
+set -uo pipefail
+cd "${BASH_SOURCE[0]%/*}/.." || exit 0
+marker='<!-- mac-local -->'
+repo='repos/{owner}/{repo}'
+limits="This result comes from the agent's Mac. Agents hold the login that posts the status, so it protects against mistakes, not against a lie. It counts only for the commit above; a new push needs a new run."
+
+quit() {
+  printf 'report: %s\n' "$*" >&2
+  exit 0
+}
+
+field() { sed -n "s/^$1: //p" "$run/summary"; }
+
+find_pull() {
+  commit=$(git rev-parse HEAD 2>/dev/null) || quit 'this is not a git checkout, so nothing is reported'
+  [[ -z $(git status --porcelain) ]] || quit 'there are changes after the commit, so nothing is reported'
+  command -v gh >/dev/null || quit 'gh is not here, so nothing is reported'
+  pull=$(gh api "$repo/commits/$commit/pulls" --jq ".[] | select(.state == \"open\" and .head.sha == \"$commit\") | .number" 2>/dev/null) &&
+    [[ $pull =~ ^[0-9]+$ ]] || quit "no open pull request ends with ${commit:0:7}, so nothing is reported"
+}
+
+comment() {
+  local body=$marker$'\n'$1$'\n\n'$limits id
+  id=$(gh api "$repo/issues/$pull/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | sed -n 1p)
+  if [[ -n $id ]]; then
+    gh api -X PATCH "$repo/issues/comments/$id" -f body="$body" >/dev/null 2>&1
+  else
+    gh api -X POST "$repo/issues/$pull/comments" -f body="$body" >/dev/null 2>&1
+  fi || printf 'report: the comment on pull request %s could not be written\n' "$pull" >&2
+}
+
+status() {
+  gh api -X POST "$repo/statuses/$commit" -f context=mac-local -f state="$1" -f description="${2:0:140}" >/dev/null 2>&1 ||
+    [[ $1 != pending ]] ||
+    printf 'report: this app may not set a commit status, so only the comment shows the result\n' >&2
+}
+
+only_documents() {
+  local files
+  files=$(gh api "$repo/pulls/$pull/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) || return 1
+  [[ -n $files && -z $(awk '/^tests\// || !/\.md$/' <<<"$files") ]]
+}
+
+line() {
+  local count ids
+  if [[ $state == success ]]; then
+    printf '%s passed, %s s\n' "$(field 'tests passed')" "$(field seconds)"
+    return 0
+  fi
+  ids=$(sed -n 's/^[a-z][a-z]* \([0-9][0-9.]*\)$/\1/p' "$run/failures" "$run/errors" | tr '\n' ' ')
+  count=$(($(field 'tests failed') + $(field 'breaks missed') + $(field crashed) + $(field 'results missing')))
+  if ((count > 0)); then
+    printf '%s failed: %s\n' "$count" "${ids% }"
+  else
+    printf 'stopped with exit code %s\n' "$code"
+  fi
+}
+
+find_pull
+case ${1:-} in
+  start)
+    if only_documents; then
+      comment "**Mac tests: not needed** for commit $commit. Only documents outside \`tests\` change."
+      status success 'not needed: only documents changed'
+      printf 'skip\n'
+    else
+      comment "**Mac tests: running** for commit $commit since $(date -u '+%Y-%m-%d %H:%M') UTC."
+      status pending 'the Mac tests are running'
+    fi
+    ;;
+  finish)
+    run=$2
+    [[ $(field commit) == "$commit" ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
+    code=$(field 'exit code')
+    if [[ $code == '0 (done)' && -s $run/complete ]]; then
+      result=passed state=success
+    elif [[ $code == '1 (failed)' || $code == '65 (missed)' ]]; then
+      result=failed state=failure
+    else
+      result=failed state=error
+    fi
+    comment "**Mac tests: $result** for commit $commit.
+
+Tests: $(field 'tests passed') passed, $(field 'tests failed') failed. Breaks: $(field 'breaks caught') caught, $(field 'breaks missed') missed. Crashed: $(field crashed). Results missing: $(field 'results missing').
+Time: $(field seconds) s. Exit code: $code. Run folder on that Mac: \`${run/#$HOME/~}\`"
+    status "$state" "$(line)"
+    ;;
+esac
+exit 0

@@ -5,7 +5,7 @@ rn_fixture() {
   RN_TREE=$UG_TMPDIR/tree
   RN_BASE=$UG_TMPDIR/runs
   mkdir -p "$RN_TREE/tests/breaks" "$RN_TREE/host/lib" "$RN_TREE/host/agent" "$UG_TMPDIR/home" || fail 'cannot make the small repo'
-  cp "$UG_REPO_ROOT/tests/ci" "$UG_REPO_ROOT/tests/run" "$UG_REPO_ROOT/tests/lib.bash" "$RN_TREE/tests/" &&
+  cp "$UG_REPO_ROOT/tests/ci" "$UG_REPO_ROOT/tests/run" "$UG_REPO_ROOT/tests/report" "$UG_REPO_ROOT/tests/lib.bash" "$RN_TREE/tests/" &&
     cp "$UG_REPO_ROOT/tests/breaks/run" "$RN_TREE/tests/breaks/run" &&
     cp "$UG_REPO_ROOT/host/lib/exit-codes" "$UG_REPO_ROOT/host/lib/exit.bash" "$RN_TREE/host/lib/" &&
     cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$RN_TREE/host/agent/secret-pattern" || fail 'cannot copy the runner'

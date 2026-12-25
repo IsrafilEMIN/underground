@@ -1,0 +1,12 @@
+diff --git a/tests/report b/tests/report
+--- a/tests/report
++++ b/tests/report
+@@ -23,7 +23,7 @@
+ comment() {
+   local body=$marker$'\n'$1$'\n\n'$limits id
+   id=$(gh api "$repo/issues/$pull/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | sed -n 1p)
+-  if [[ -n $id ]]; then
++  if [[ -z $commit ]]; then
+     gh api -X PATCH "$repo/issues/comments/$id" -f body="$body" >/dev/null 2>&1
+   else
+     gh api -X POST "$repo/issues/$pull/comments" -f body="$body" >/dev/null 2>&1

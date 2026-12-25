@@ -114,38 +114,7 @@ t_17_7() {
     "$(cat "$T17_STEP/stdout.txt")" 'the omp session still shows its startup notice'
   assert_contains "--extension $notices --extension $guard" "$(cat "$T17_STEP/calls/omp.log")" \
     'agent-start passes the notices and guard extension to omp'
-  js=$(command -v node 2>/dev/null || true)
-  if [[ -z $js ]]; then
-    for js in /opt/homebrew/bin/node /usr/local/bin/node; do
-      [[ -x $js ]] && break
-      js=
-    done
-  fi
-  [[ -n $js ]] || fail 'no node runtime is available to load the omp guard extension'
-  victim=$base/agent-home/guard-target
-  printf 'keep\n' >"$victim" || fail 'cannot seed the guard target file'
-  stub=$UG_TMPDIR/stub-extension.mjs
-  cat >"$stub" <<'EOF'
-import { pathToFileURL } from "node:url";
-const [guard, command, cwd] = process.argv.slice(2);
-let handler;
-const api = {
-  on(event, fn) {
-    if (event === "tool_call") handler = fn;
-  },
-};
-const mod = await import(pathToFileURL(guard).href);
-await mod.default(api);
-const result = await handler({ toolName: "bash", input: { command } }, { cwd });
-process.stdout.write(JSON.stringify(result ?? {}));
-EOF
-  out=$(env -i PATH="${js%/*}:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$UG_TMPDIR/env-home" \
-    "$js" "$stub" "$guard" "rm -rf $victim" "$base") ||
-    fail 'the stub extension did not load the installed omp guard'
-  assert_eq true "$(jq -r '.block' <<<"$out")" \
-    'the installed omp guard did not block the destructive command in the stub extension'
-  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" \
-    'the installed omp guard block gives the trash hint'
-  assert_eq keep "$(cat "$victim")" 'the destructive command reached the target file'
+  assert_eq '' "$(cd "$UG_REPO_ROOT/host/agent/guard" && diff -r . "$base/root/code/guard" 2>&1)" \
+    'the stand-in has the same guard files as the repo, which 5.12 loads and tests'
   ugv_clean down guard-smoke >/dev/null 2>&1 || fail 'ugv down failed'
 }
