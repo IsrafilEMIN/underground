@@ -20,7 +20,7 @@ t_17_4() {
   for f in omp ABHost herdr-core hc gh gh-app-token; do
     [[ -e $base/root/code/bin/$f ]] || fail "ugv did not install code/bin/$f"
   done
-  assert_eq 'ABHost agent-check agent-home-tar agent-remember agent-unpack carly-omp config-state.rb gh gh-app-token hc herdr-core launchctl lsof omp stat' \
+  assert_eq 'ABHost agent-check agent-home-tar agent-remember agent-unpack carly-omp gh gh-app-token hc herdr-core launchctl lsof omp stat' \
     "$(ls -A "$base/root/code/bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/bin holds only the supported stubs and helpers'
   assert_eq "$base/stubs/ABHost" "$(readlink "$base/root/code/bin/ABHost")" \
@@ -29,13 +29,13 @@ t_17_4() {
     'code/session-bin/omp does not point at code/agent-start'
   assert_eq 'omp' "$(ls -A "$base/root/code/session-bin" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/session-bin holds only the supported session starts'
-  for f in guard/omp-guard.mjs guard/hooks/guard.mjs guard/hooks/rules.mjs ug-notices.ts; do
+  for f in guard/omp-guard.mjs guard/hooks/rules.mjs ug-notices.ts; do
     [[ -f $base/root/code/$f ]] || fail "ugv did not install code/$f"
   done
   assert_eq 'hooks omp-guard.mjs' "$(ls -A "$base/root/code/guard" | sort | tr '\n' ' ' | sed 's/ $//')" \
     'code/guard holds only the shared guard files'
-  assert_eq 'guard.mjs rules.mjs' "$(ls -A "$base/root/code/guard/hooks" | sort | tr '\n' ' ' | sed 's/ $//')" \
-    'code/guard/hooks holds only the hook and rules'
+  assert_eq 'rules.mjs' "$(ls -A "$base/root/code/guard/hooks" | sort | tr '\n' ' ' | sed 's/ $//')" \
+    'code/guard/hooks holds only the rules'
   for f in launchctl lsof; do
     assert_eq "$base/agent-stubs/$f" "$(readlink "$base/root/code/bin/$f")" \
       "code/bin/$f does not point at the agent stub"
@@ -88,10 +88,9 @@ t_17_7() {
     fail "ugv doctor exited $rc under env -i"
   fi
   guard=$base/root/code/guard/omp-guard.mjs
-  hook=$base/root/code/guard/hooks/guard.mjs
   rules=$base/root/code/guard/hooks/rules.mjs
   notices=$base/root/code/ug-notices.ts
-  for f in "$guard" "$hook" "$rules" "$notices"; do
+  for f in "$guard" "$rules" "$notices"; do
     [[ -f $f ]] || fail "ugv did not install ${f##*/} at its path"
   done
   ugv_guard_agent() {
@@ -102,7 +101,7 @@ t_17_7() {
     T17_STEP=$(find "$UG_TMPDIR/evidence/guard-smoke/steps" -maxdepth 1 -type d -name "*-$name" | head -n 1)
     [[ -n $T17_STEP ]] || fail "ugv did not capture the $name step"
   }
-  for f in "$guard" "$hook" "$rules" "$notices"; do
+  for f in "$guard" "$rules" "$notices"; do
     label=guard-stat-${f##*/}
     ugv_guard_agent "$label" code/bin/stat -f '%Su:%Sg %Mp%Lp' "$f"
     assert_eq 'root:wheel 0444' "$(cat "$T17_STEP/stdout.txt")" \

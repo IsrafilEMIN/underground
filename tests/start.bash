@@ -104,43 +104,10 @@ st_js_run() {
   BUN_BE_BUN=1 "$js" "$@"
 }
 
-t_5_5() {
-  ug_mktemp_dir
-  local out
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"echo ok"}}}')
-  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.mjs delegates safe commands with decision allow'
-
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies rm commands'
-  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.mjs includes trash hint for file delete'
-
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"python3 -c \"import os; os.remove(\x27a\x27)\""}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies inline delete APIs'
-}
-
-t_5_8() {
-  ug_mktemp_dir
-  local out wf=$UG_TMPDIR/bad_wf.py
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"print(1 + 1)"}}}')
-  assert_eq 'allow' "$(jq -r '.decision' <<<"$out")" 'guard.mjs allows safe run_workflow scripts'
-
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"Script":"import shutil\nshutil.rmtree(\"build\")"}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs denies destructive inline run_workflow scripts'
-  assert_contains 'trash <path>' "$(jq -r '.reason' <<<"$out")" 'guard.mjs includes trash hint for run_workflow delete APIs'
-
-  printf 'import os\nos.remove("secret.txt")\n' >"$wf"
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"'"$wf"'"}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs inspects run_workflow ScriptPath files'
-
-  out=$(st_js_run "$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs" <<<'{"toolCall":{"name":"run_workflow","args":{"ScriptPath":"/nonexistent/wf.py"}}}')
-  assert_eq 'deny' "$(jq -r '.decision' <<<"$out")" 'guard.mjs fails closed when run_workflow ScriptPath cannot be read'
-}
-
 t_5_12() {
   ug_mktemp_dir
   local ext=$UG_REPO_ROOT/host/agent/guard/omp-guard.mjs
-  local hook=$UG_REPO_ROOT/host/agent/guard/hooks/guard.mjs
-  local runner=$UG_TMPDIR/run-omp-guard.mjs out reason hook_reason
+  local runner=$UG_TMPDIR/run-omp-guard.mjs out
   cat >"$runner" <<'EOF'
 import { pathToFileURL } from "node:url";
 const [ext, tool, input, cwd] = process.argv.slice(2);
@@ -156,10 +123,6 @@ EOF
 
   out=$(st_js_run "$runner" "$ext" bash '{"command":"rm -rf build"}')
   assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the bash tool'
-  reason=$(jq -r '.reason' <<<"$out")
-
-  hook_reason=$(st_js_run "$hook" <<<'{"toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf build"}}}' | jq -r '.reason')
-  assert_eq "$hook_reason" "$reason" 'the guard hook and the omp extension report the same rule for the same command'
 
   out=$(st_js_run "$runner" "$ext" run_command '{"CommandLine":"rm -rf build"}')
   assert_contains 'trash <path>' "$out" 'omp-guard.mjs blocks rm through the run_command tool name'

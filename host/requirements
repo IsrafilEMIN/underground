@@ -5,7 +5,6 @@ setting mnemopi.noEmbeddings=true: underground runs mnemopi without an embedding
 setting skills.enabled=true: agent skills load when the user invokes one
 guard guard/omp-guard.mjs: omp loads this extension to block destructive commands
 guard guard/hooks/rules.mjs: the guard rules are root-owned, so the agent cannot weaken them
-guard guard/hooks/guard.mjs: the shared guard hook uses the same root-owned rules
 
 shared file .agents/AGENTS.md: omp loads it as an instruction file
 
