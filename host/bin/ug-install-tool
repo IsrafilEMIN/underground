@@ -86,7 +86,7 @@ if [[ ! $program =~ $prog_re ]] || [[ /$program/ == */./* || /$program/ == */../
   exit 78
 fi
 if [[ $store != /* ]]; then
-  printf 'ug-install-tool: wrong settings: store must be an absolute path\n' "$store" >&2
+  printf 'ug-install-tool: wrong settings: store must be an absolute path (%s)\n' "$store" >&2
   exit 78
 fi
 
