@@ -91,6 +91,7 @@ work() {
       # shellcheck disable=SC2086
       run_tests $ids
       complete mac "$ids" "$run"
+      printf 'complete\n' >"$run/complete"
       ;;
     install)
       if [[ ${INSTALL_MODE:-fresh} == upgrade ]]; then
@@ -130,6 +131,10 @@ drop_old_runs() {
   done
 }
 
+if [[ $mode == local-mac && $(tests/report start) == skip ]]; then
+  printf 'the Mac tests are not needed: only documents outside tests change\n'
+  exit 0
+fi
 started=$(date +%s)
 commit=$(git rev-parse HEAD 2>/dev/null) || commit=none
 changed=$({ git status --porcelain 2>/dev/null || true; } | wc -l | tr -d ' ')
@@ -176,5 +181,6 @@ touch "$run/tests" "$run/breaks"
   printf 'results missing: %s\n' "$(lines missing errors)"
   printf 'warnings: %s\n' "$(lines warning warnings)"
 } | ug_redact | tee "$run/summary"
+[[ $mode != local-mac ]] || tests/report finish "$run" || true
 printf 'results: %s\n' "$run"
 exit "$code"

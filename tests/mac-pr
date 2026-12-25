@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+pull=${1:-}
+[[ $pull =~ ^[0-9]+$ ]] || { printf 'usage: tests/mac-pr <pull request number>\n' >&2; exit 64; }
+repo=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/underground-mac-pr.XXXXXX")
+cleanup() {
+  trap - EXIT
+  git -C "$repo" worktree remove --force "$work" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+head=$(gh pr view "$pull" --json headRefOid --jq .headRefOid)
+git -C "$repo" fetch --quiet origin "refs/pull/$pull/head"
+git -C "$repo" worktree add --quiet --detach "$work" "$head"
+(cd "$work" && /bin/bash tests/ci local-mac)
