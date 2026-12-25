@@ -31,6 +31,16 @@ run_start_notices() {
   st_notices=$(cat "$UG_TMPDIR/notices" 2>/dev/null) || fail 'agent-start did not call omp'
 }
 
+t_5_14() {
+  start_fixture
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >%q\n' "$UG_TMPDIR/argv" >"$st_root/code/omp-stub"
+  chmod +x "$st_root/code/omp-stub"
+  (cd "$UG_TMPDIR" && env -i PATH=/usr/bin:/bin GIT_CEILING_DIRECTORIES="$UG_TMPDIR" /bin/bash "$st_root/code/agent-start") >"$UG_TMPDIR/start.out" 2>&1 ||
+    fail "agent-start exited non-zero: $(cat "$UG_TMPDIR/start.out")"
+  assert_contains "--extension $st_root/code/ug-notices.ts --extension $st_root/code/guard/omp-guard.mjs --extension $st_root/code/automation-extension.ts" \
+    "$(cat "$UG_TMPDIR/argv")" 'agent-start passes notices, guard and automation extensions to omp'
+}
+
 t_5_1() {
   start_fixture
   run_start_notices
