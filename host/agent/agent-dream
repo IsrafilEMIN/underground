@@ -109,7 +109,7 @@ if [[ ${1:-} == status ]]; then
     status_fail "cannot rewrite $status_file"
   fi
   touch -r "$status_file" "$status_tmp"
-  chmod "$(stat -f %Lp "$status_file")" "$status_tmp" || { rm -f "$status_tmp"; status_fail "cannot keep the mode of $status_file"; }
+  read -r status_mode _ < <(ug-file-info "$status_file") && chmod "$status_mode" "$status_tmp" || { rm -f "$status_tmp"; status_fail "cannot keep the mode of $status_file"; }
   mv -f "$status_tmp" "$status_file" || { rm -f "$status_tmp"; status_fail "cannot replace $status_file"; }
   printf 'updated %s\n%s' "$status_file" "$status_out"
   exit 0
@@ -135,7 +135,7 @@ mkdir -p "$dreams" "$runs"
 
 if [[ -z ${UG_DREAM_LOCKED:-} ]]; then
   rc=0
-  UG_DREAM_LOCKED=1 /usr/bin/lockf -k -t 0 "$dreams/.lock" /bin/bash "${BASH_SOURCE[0]}" || rc=$?
+  UG_DREAM_LOCKED=1 ug-lock 0 "$dreams/.lock" /bin/bash "${BASH_SOURCE[0]}" || rc=$?
   if ((rc == 75)); then
     say "skipped: another dream holds $dreams/.lock"
     exit 0
@@ -201,7 +201,7 @@ dream_inbox_clear() {
   local snapshot=$1 outcomes=${2:-}
   [[ -f $snapshot ]] || return 0
   [[ -f $outcomes ]] || return 0
-  /usr/bin/lockf "$memory_dir/.inbox.lock" /bin/bash -c '
+  ug-lock 30 "$memory_dir/.inbox.lock" /bin/bash -c '
     set -e
     f=$1; snap=$2; out=$3
     n=$(wc -l <"$snap")
@@ -295,7 +295,7 @@ inbox_snapshot=
 if [[ -d $memory_dir && -f $memory_dir/inbox.md ]]; then
   [[ ! -L $memory_dir && ! -L $memory_dir/inbox.md ]] || die "the memory repo or inbox is a symlink"
   inbox_snapshot=$run/inbox.md
-  /usr/bin/lockf "$memory_dir/.inbox.lock" /bin/bash -c 'set -e; cp "$1" "$2"; cmp -s "$1" "$2"' _ "$memory_dir/inbox.md" "$inbox_snapshot" ||
+  ug-lock 30 "$memory_dir/.inbox.lock" /bin/bash -c 'set -e; cp "$1" "$2"; cmp -s "$1" "$2"' _ "$memory_dir/inbox.md" "$inbox_snapshot" ||
     die "cannot snapshot $memory_dir/inbox.md"
 fi
 
@@ -379,7 +379,7 @@ dream_files() {
   shift
   for f; do
     [[ -f $f ]] || continue
-    t=$(stat -f %m "$f") || continue
+    read -r _ _ _ t _ < <(ug-file-info "$f") || continue
     ((t > start_epoch)) || continue
     # Leave the dream's own review sessions out of later digests by their run-dir cwd.
     if [[ $harness == omp ]]; then
@@ -543,7 +543,7 @@ fi
       elif ($all | length) > $cap then $all[0:$cap] + "\n[truncated: the memory rows kept \($cap) of \($all | length) characters]\n"
       else $all end' "$rows"
   printf '\n# Earlier dream reports\n\n'
-  reports=$(for f in "$dreams"/*.md; do if [[ -f $f ]]; then printf '%s\t%s\n' "$(stat -f %m "$f")" "$f"; fi; done | sort -rn | sed -n 1,3p | cut -f 2)
+  reports=$(for f in "$dreams"/*.md; do if [[ -f $f ]]; then read -r _ _ _ t _ < <(ug-file-info "$f") && printf '%s\t%s\n' "$t" "$f"; fi; done | sort -rn | sed -n 1,3p | cut -f 2)
   if [[ -z $reports ]]; then printf 'None.\n'; fi
   while IFS= read -r f; do
     [[ -n $f ]] || continue

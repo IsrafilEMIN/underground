@@ -42,7 +42,8 @@ dream_fixture() {
       AGENT_HOME="$dr_home" ROOT="$dr_root"
   done
   chmod +x "$dr_root/code/dream-apply" "$dr_root/code/agent-dream"
-  cp "$UG_REPO_ROOT/host/agent/ug-time" "$dr_root/code/bin/" || fail 'cannot copy ug-time'
+  cp "$UG_REPO_ROOT/host/agent/ug-time" "$UG_REPO_ROOT/host/agent/ug-lock" "$UG_REPO_ROOT/host/agent/ug-file-info" "$dr_root/code/bin/" ||
+    fail 'cannot copy the shared programs'
   cat >"$dr_root/code/omp-stub" <<EOF
 #!/bin/bash
 if [[ \$1 == config ]]; then
@@ -218,7 +219,7 @@ t_9_2() {
   dr_session s1
   dr_summary ok
   mkdir -p "$dr_dreams"
-  /usr/bin/lockf -k "$dr_dreams/.lock" /bin/bash -c \
+  "$UG_REPO_ROOT/host/agent/ug-lock" 0 "$dr_dreams/.lock" /bin/bash -c \
     ': >"$1"; for ((i = 0; i < 600; i++)); do [[ -e $2 ]] && exit 0; sleep 0.1; done' _ "$UG_TMPDIR/held" "$UG_TMPDIR/release" >/dev/null 2>&1 &
   holder=$!
   for ((i = 0; i < 100; i++)); do
@@ -836,7 +837,7 @@ dr_apply_repo() {
   git -C "$dr_repo" branch -M main
   git -C "$dr_repo" remote add origin "$dr_repo.git"
   git -C "$dr_repo" push -qu origin main
-  sed -i '' "s|^agent_config=.*|agent_config=$dr_repo|" "$dr_root/code/facts"
+  ug_sed "s|^agent_config=.*|agent_config=$dr_repo|" "$dr_root/code/facts"
   mkdir -p "$UG_TMPDIR/bin"
   printf '#!/bin/bash\nshift 2\nexec "$@"\n' >"$UG_TMPDIR/bin/sudo"
   chmod +x "$UG_TMPDIR/bin/sudo"
@@ -998,7 +999,7 @@ t_9_59() {
   dream_fixture
   dr_neighbors
   dr_apply_repo own
-  sed -i '' 's/^+third rule\. three\.$/+third rule in my words./' "$dr_dreams/$dr_day.md"
+  ug_sed 's/^+third rule\. three\.$/+third rule in my words./' "$dr_dreams/$dr_day.md"
   dr_apply decide "$dr_day" accept 3 reject 1 2 4 5
   assert_contains '  adds: third rule in my words.' "$dr_out" 'the decision shows the wording of the owner'
   dr_apply "$dr_day"
@@ -1207,7 +1208,7 @@ EOF
   assert_eq 'Status: pending' "$(sed -n '/^~~~text/,/^~~~/p' "$file" | grep '^Status:')" 'a fenced Status line is unchanged'
   assert_eq 'Status: pending' "$(sed -n '/^### 1\.1/,/^### 2\./p' "$file" | grep '^Status:')" 'a Status line in a non-proposal heading is unchanged'
   assert_eq 'Status: pending' "$(sed -n '/^## Notes/,$p' "$file" | grep '^Status:')" 'a Status line outside the proposals is unchanged'
-  assert_eq 600 "$(stat -f %Lp "$file")" 'status keeps the report mode'
+  assert_eq 600 "$(ug_mode "$file")" 'status keeps the report mode'
   [[ ! -e $dr_dreams/.lock ]] || fail 'status took the dream lock'
   [[ ! -e $dr_dreams/run ]] || fail 'status created a run dir'
   [[ ! -e $dr_calls/dream ]] || fail 'status ran the review'
@@ -1705,7 +1706,7 @@ t_9_48() {
   dr_complaint_answer 4 '{"broken": {"1": [1, 2, 3, 4, 5]}}'
   dr_complaint_answer 5 "$(dr_rule 'Long explanations' 'explain in two sentences')"
   dr_complaint_answer 6 '{"broken": {"1": [@BAD@]}}'
-  sed -i '' 's/^@@ -1 +1 @@$/@@ -1,3 +1,3 @@\
+  ug_sed 's/^@@ -1 +1 @@$/@@ -1,3 +1,3 @@\
  first rule/; s/^+new$/+new\
  last rule/' "$UG_TMPDIR/answer.md"
   run_dream

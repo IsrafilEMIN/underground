@@ -43,15 +43,16 @@ only_documents() {
 }
 
 line() {
-  local count ids
+  local count reason
   if [[ $state == success ]]; then
     printf '%s passed, %s s\n' "$(field 'tests passed')" "$(field seconds)"
     return 0
   fi
-  ids=$(sed -n 's/^[a-z][a-z]* \([0-9][0-9.]*\)$/\1/p' "$run/failures" "$run/errors" | tr '\n' ' ')
+  reason=$(sed -n 's/^[a-z][a-z]* \([0-9][0-9.]*\)$/\1/p' "$run/failures" "$run/errors" | tr '\n' ' ')
+  [[ -n $reason ]] || reason=$(awk 'NR == 1 { sub(/^[a-z]+ /, ""); printf "%s", $0; next } /^  / { sub(/^ +/, ""); printf ": %s", $0 } { exit }' "$run/failures" "$run/errors")
   count=$(($(field 'tests failed') + $(field 'breaks missed') + $(field crashed) + $(field 'results missing')))
   if ((count > 0)); then
-    printf '%s failed: %s\n' "$count" "${ids% }"
+    printf '%s failed: %s\n' "$count" "${reason//$HOME/~}"
   else
     printf 'stopped with exit code %s\n' "$code"
   fi

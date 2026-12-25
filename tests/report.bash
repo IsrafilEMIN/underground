@@ -113,6 +113,18 @@ t_26_8() {
   assert_contains 'state=error' "$(<"$RP_GH/statuses")" 'exit 0 without the complete check is never green'
 }
 
+t_26_9() {
+  local run
+  rp_fixture
+  run=$(mktemp -d "$UG_TMPDIR/run.XXXXXX")
+  printf 'commit: %s\nexit code: 1 (failed)\ntests passed: 1\ntests failed: 1\nbreaks caught: 0\nbreaks missed: 0\ncrashed: 0\nresults missing: 0\nseconds: 3\n' "$RP_HEAD" >"$run/summary"
+  printf 'failed tests/breaks/run\n  %s/work: ASSERT-FAILED 1.1: the value is bad\n  other output\n' "$UG_TMPDIR/home" >"$run/failures"
+  : >"$run/errors"
+  HOME=$UG_TMPDIR/home PATH=$UG_TMPDIR/bin:$PATH /bin/bash "$RN_TREE/tests/report" finish "$run" 2>&1 || true
+  assert_contains 'description=1 failed: tests/breaks/run: ~/work: ASSERT-FAILED 1.1: the value is bad' "$(<"$RP_GH/statuses")" 'a failure without a test number still gives its reason'
+  [[ $(<"$RP_GH/statuses") != *'other output'* ]] || fail 'only the first line of the reason is shown'
+}
+
 t_26_7() {
   rp_fixture
   rn_test '[[ -d $UG_REPO_ROOT/.git ]] || return 0; git -C "$UG_REPO_ROOT" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "during the run"; printf %s "$(git -C "$UG_REPO_ROOT" rev-parse HEAD)" >"'"$RP_GH"'/head"'
