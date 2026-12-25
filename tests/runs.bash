@@ -1,0 +1,123 @@
+# shellcheck shell=bash
+
+rn_fixture() {
+  ug_mktemp_dir
+  RN_TREE=$UG_TMPDIR/tree
+  RN_BASE=$UG_TMPDIR/runs
+  mkdir -p "$RN_TREE/tests/breaks" "$RN_TREE/host/lib" "$RN_TREE/host/agent" "$UG_TMPDIR/home" || fail 'cannot make the small repo'
+  cp "$UG_REPO_ROOT/tests/ci" "$UG_REPO_ROOT/tests/run" "$UG_REPO_ROOT/tests/lib.bash" "$RN_TREE/tests/" &&
+    cp "$UG_REPO_ROOT/tests/breaks/run" "$RN_TREE/tests/breaks/run" &&
+    cp "$UG_REPO_ROOT/host/lib/exit-codes" "$UG_REPO_ROOT/host/lib/exit.bash" "$RN_TREE/host/lib/" &&
+    cp "$UG_REPO_ROOT/host/agent/secret-pattern" "$RN_TREE/host/agent/secret-pattern" || fail 'cannot copy the runner'
+  printf 'good\n' >"$RN_TREE/value"
+  printf 'mac|small|1.1\n' >"$RN_TREE/tests/places"
+  printf '%s\n' '--- a/value' '+++ b/value' '@@ -1 +1 @@' '-good' '+bad' >"$RN_TREE/tests/breaks/1.1.patch"
+  rn_test 'assert_eq good "$(<"$UG_REPO_ROOT/value")" "the value is good"'
+}
+
+rn_test() { printf 't_1_1() {\n%s\n}\n' "$1" >"$RN_TREE/tests/small.bash"; }
+
+rn_ci() {
+  rn_rc=0
+  rn_out=$(env -u GITHUB_ACTIONS -u RUNNER_TEMP -u UG_RUN_DIR -u UG_SHARD HOME="$UG_TMPDIR/home" LINUX_RESULT="${RN_LINUX:-}" \
+    /bin/bash "$RN_TREE/tests/ci" "$1" "$RN_BASE" 2>&1) || rn_rc=$?
+  rn_run=${rn_out##*results: }
+  [[ -d $rn_run ]] || fail "the end of the run names its folder: [$rn_out]"
+}
+
+rn_file() { printf '%s' "$(<"$rn_run/$1")"; }
+
+t_25_1() {
+  rn_fixture
+  rn_ci local-mac
+  assert_eq 0 "$rn_rc" "a good run ends with 0 ($rn_out)"
+  assert_contains 'tests passed: 1' "$(rn_file summary)" 'the summary counts the test'
+  assert_contains 'breaks caught: 1' "$(rn_file summary)" 'the summary counts the break'
+  assert_eq '' "$(rn_file failures)$(rn_file errors)" 'a good run has no failures and no errors'
+  assert_contains 'tests/install-mac' "$(rn_file warnings)" 'the run says which test it did not run'
+}
+
+t_25_2() {
+  rn_fixture
+  printf 'bad\n' >"$RN_TREE/value"
+  rn_ci local-mac
+  assert_eq 1 "$rn_rc" "a failed test has the code for failed ($rn_out)"
+  assert_contains 'failed 1.1' "$(rn_file failures)" 'the failed test is in the failures file'
+  assert_contains 'the value is good' "$(rn_file failures)" 'the failures file says what failed'
+  assert_eq '' "$(rn_file errors)" 'a failed test is not a crash'
+}
+
+t_25_3() {
+  rn_fixture
+  rn_test 'echo "detail on the error output" >&2; exit 9'
+  rn_ci local-mac
+  assert_eq 70 "$rn_rc" "a crashed test has the code for crashed ($rn_out)"
+  assert_contains 'crashed 1.1' "$(rn_file errors)" 'the crashed test is in the errors file'
+  assert_contains 'detail on the error output' "$(rn_file errors)" 'the errors file has what the test printed as an error'
+  assert_contains 'detail on the error output' "$(rn_file log)" 'the full log has the error output too'
+  assert_eq '' "$(rn_file failures)" 'a crash is not a failed test'
+}
+
+t_25_4() {
+  rn_fixture
+  rn_test ':'
+  rn_ci local-mac
+  assert_eq 65 "$rn_rc" "a missed break has its own code ($rn_out)"
+  assert_contains 'missed 1.1' "$(rn_file failures)" 'the missed break is in the failures file'
+  assert_contains 'tests passed: 1' "$(rn_file summary)" 'the summary still counts the passed test'
+}
+
+t_25_5() {
+  rn_fixture
+  printf 'linux|small|1.1\n' >"$RN_TREE/tests/places"
+  mkdir -p "$RN_BASE/linux/one-run" || fail 'cannot make the Linux result'
+  printf 'ok 1.1\n' >"$RN_BASE/linux/one-run/tests"
+  : >"$RN_BASE/linux/one-run/breaks"
+  RN_LINUX=success rn_ci final
+  assert_eq 66 "$rn_rc" "a missing result has its own code ($rn_out)"
+  assert_contains 'caught 1.1' "$(rn_file errors)" 'the errors file names the missing result'
+  RN_LINUX=skipped rn_ci final
+  assert_eq 66 "$rn_rc" 'a skipped Linux job is a missing result'
+  RN_LINUX=failure rn_ci final
+  assert_eq 1 "$rn_rc" 'a failed Linux job is a failure'
+}
+
+t_25_6() {
+  rn_fixture
+  rn_ci no-such-command
+  assert_eq 64 "$rn_rc" "wrong use has its own code ($rn_out)"
+  assert_contains 'usage tests/ci no-such-command' "$(rn_file errors)" 'wrong use is in the errors file'
+  assert_contains 'ci: wrong use: tests/ci linux|local-mac' "$(rn_file log)" 'the message says what failed and how to call it'
+}
+
+t_25_7() {
+  local secret=ghp_abcdefghijklmnopqrstuvwxyz
+  rn_fixture
+  rn_test "echo $secret; echo $secret >&2; fail 'with $secret'"
+  rn_ci local-mac
+  assert_eq 1 "$rn_rc" 'the test fails'
+  assert_contains '[removed]' "$(rn_file failures)" 'the failures file shows that something was removed'
+  [[ $rn_out != *"$secret"* ]] || fail 'the screen shows a secret'
+  [[ -z $(grep -rl "$secret" "$rn_run") ]] || fail 'a saved file holds a secret'
+}
+
+t_25_8() {
+  local i left
+  rn_fixture
+  for ((i = 10; i < 35; i++)); do
+    mkdir -p "$RN_BASE/202001${i:0:1}0-0000${i}-abcdefg-local-mac.x" || fail 'cannot make the old runs'
+  done
+  mkdir "$RN_BASE/2020-my-own-folder" "$RN_BASE/keep" || fail 'cannot make the other folders'
+  rn_ci no-such-command
+  left=$(find "$RN_BASE" -mindepth 1 -maxdepth 1 -name '2020????-*' | wc -l | tr -d ' ')
+  ((left < 21 && left > 15)) || fail "about 20 runs are kept, not $left"
+  [[ -d $RN_BASE/2020-my-own-folder && -d $RN_BASE/keep ]] || fail 'a folder that is not a run was deleted'
+  [[ ! -d $RN_BASE/20200110-000010-abcdefg-local-mac.x ]] || fail 'the oldest run was kept'
+}
+
+t_25_9() {
+  local file=$UG_REPO_ROOT/host/lib/exit-codes
+  assert_eq '' "$(cut -d '|' -f 1 "$file" | sort | uniq -d)" 'each name is there once'
+  assert_eq '' "$(cut -d '|' -f 2 "$file" | sort | uniq -d)" 'each code has one meaning'
+  assert_eq '' "$(awk -F '|' 'NF != 4 || $2 !~ /^[0-9]+$/ || $2 > 255 || $3 == "" || $4 == ""' "$file")" 'each code has a name, a meaning and what to do'
+}

@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 
 UG_REPO_ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)
+# shellcheck source=host/lib/exit.bash
+source "$UG_REPO_ROOT/host/lib/exit.bash" || return 1
 
 UG_TEST_ID=${UG_TEST_ID:-}
 
@@ -9,7 +11,32 @@ UG_TMPDIR=
 
 fail() {
   printf 'ASSERT-FAILED %s: %s\n' "${UG_TEST_ID:-?}" "$1"
-  exit 1
+  exit "$ug_exit_failed"
+}
+
+ug_redact() {
+  local line pattern
+  pattern=$(<"$UG_REPO_ROOT/host/agent/secret-pattern") && [[ -n $pattern ]] || return "$ug_exit_crashed"
+  while IFS= read -r line || [[ -n $line ]]; do
+    while [[ $line =~ $pattern ]]; do
+      line=${line/"${BASH_REMATCH[0]}"/[removed]}
+    done
+    printf '%s\n' "$line"
+  done
+}
+
+ug_note() {
+  local kind=$1 subject=$2 detail=${3:-} file
+  [[ -n ${UG_RUN_DIR:-} ]] || return 0
+  case $kind in
+    failed | missed) file=failures ;;
+    warning) file=warnings ;;
+    *) file=errors ;;
+  esac
+  {
+    printf '%s %s\n' "$kind" "$subject"
+    [[ -z $detail ]] || sed 's/^/  /' <<<"$detail"
+  } | ug_redact >>"$UG_RUN_DIR/$file"
 }
 
 ug_mktemp_dir() {
@@ -110,7 +137,7 @@ ug_shard_ids() {
   fi
   if ((index < 1 || total < index)); then
     printf 'UG_SHARD must be i/N with 1 <= i <= N: [%s]\n' "$spec" >&2
-    return 2
+    return "$ug_exit_usage"
   fi
   while IFS= read -r id; do
     [[ -n $id ]] || continue

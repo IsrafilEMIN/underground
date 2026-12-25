@@ -1,0 +1,12 @@
+diff --git a/tests/ci b/tests/ci
+--- a/tests/ci
++++ b/tests/ci
+@@ -6,7 +6,7 @@
+ baseline=c5c4460b8acb0dbb4f4e71165c802d5b079f4491
+ bash_version=3.2.57
+ bash_sha256=3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4
+-keep_runs=20
++keep_runs=200
+ mode=${1:-}
+ base=${2:-${RUNNER_TEMP:+$RUNNER_TEMP/results}}
+ base=${base:-$HOME/.local/state/underground/test-runs}

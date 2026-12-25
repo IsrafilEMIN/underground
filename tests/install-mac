@@ -1,6 +1,8 @@
 #!/bin/bash
 set -Eeuo pipefail
-trap 'printf "install-mac: line %s stopped the test: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+# shellcheck source=host/lib/exit.bash
+source "${BASH_SOURCE[0]%/*}/../host/lib/exit.bash"
+trap 'printf "install-mac: line %s stopped the test: %s\n" "$LINENO" "$BASH_COMMAND" >&2; ((BASH_SUBSHELL)) || exit "$ug_exit_crashed"' ERR
 
 old=${1:-}
 root=/Library/Underground
@@ -9,13 +11,13 @@ agent_home=/Users/ugagent
 
 die() {
   printf 'install-mac: %s\n' "$*" >&2
-  exit 1
+  exit "$ug_exit_failed"
 }
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(id -un) == runner ]] ||
-  die 'this changes users, ssh and the firewall, so it runs only on a throwaway GitHub Mac'
-[[ ! -e $root ]] || die "$root exists; this is not a fresh Mac"
-! id "$agent" >/dev/null 2>&1 || die "the user $agent exists; this is not a fresh Mac"
+  ug_stop install-mac refused 'this changes users, ssh and the firewall, so it runs only on a throwaway GitHub Mac'
+[[ ! -e $root ]] || ug_stop install-mac refused "$root exists, so this is not a fresh Mac"
+! id "$agent" >/dev/null 2>&1 || ug_stop install-mac refused "the user $agent exists, so this is not a fresh Mac"
 
 repo=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
 lab=$HOME/underground-lab

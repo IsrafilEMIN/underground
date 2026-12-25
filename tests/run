@@ -1,77 +1,99 @@
 #!/bin/bash
 TESTS_DIR=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
 # shellcheck source=tests/lib.bash
-source "$TESTS_DIR/lib.bash" || { printf 'run: cannot read %s/lib.bash\n' "$TESTS_DIR" >&2; exit 2; }
+source "$TESTS_DIR/lib.bash" || { printf 'run: cannot read %s/lib.bash\n' "$TESTS_DIR" >&2; exit 70; }
 
-ug_load_tests || { printf 'run: a test file cannot be read\n' >&2; exit 2; }
+stop() {
+  ug_note "$1" tests/run "$2"
+  ug_stop run "$1" "$2"
+}
+
+ug_load_tests || stop crashed 'a test file cannot be read'
 
 dups=$(grep -hoE '^t_[0-9_]+\(\)' "$TESTS_DIR"/*.bash | sort | uniq -d)
-[[ -z $dups ]] || { printf 'run: duplicate test ids: %s\n' "$dups" >&2; exit 2; }
+[[ -z $dups ]] || stop crashed "duplicate test ids: $dups"
 
 ids=()
 if (($# == 0)); then
-  all=$(ug_test_ids | ug_shard_ids) || exit 2
+  all=$(ug_test_ids | ug_shard_ids) || stop usage 'UG_SHARD must be i/N'
   while IFS= read -r id; do
     [[ -n $id ]] && ids+=("$id")
   done <<<"$all"
 else
   for id in "$@"; do
-    [[ $(type -t "t_${id//./_}") == function ]] ||
-      { printf 'run: no test %s\n' "$id" >&2; exit 2; }
+    [[ $(type -t "t_${id//./_}") == function ]] || stop usage "no test $id"
     ids+=("$id")
   done
 fi
 
 failed=0
-errored=0
+crashed=0
+missing=0
+
+crash() {
+  printf 'run: %s %s\n%s\n' "$1" "$2" "$3" >&2
+  ug_note crashed "$1" "$2"$'\n'"$3"
+  crashed=1
+}
 
 report() {
-  local id=$1 out=$2 rc=$3 line
+  local id=$1 out=$2 rc=$3 err=$4
   case $rc in
-    0) printf 'ok %s\n' "$id" ;;
-    1)
-      if [[ $out != *ASSERT-FAILED* ]]; then
-        # exit 1 without a marker means the test died instead of asserting.
-        printf 'run: %s exited 1 without an assertion\n%s\n' "$id" "$out" >&2
-        errored=1
-      else
-        while IFS= read -r line; do
-          [[ $line == ASSERT-FAILED* ]] && printf '%s\n' "$line"
-        done <<<"$out"
+    0)
+      printf 'ok %s\n' "$id"
+      [[ -n $err ]] || return 0
+      printf '%s\n' "$err" >&2
+      ug_note warning "$id" "$err"
+      ;;
+    "$ug_exit_failed")
+      if [[ $out == *ASSERT-FAILED* ]]; then
+        sed -n '/^ASSERT-FAILED/p' <<<"$out"
+        [[ -z $err ]] || printf '%s\n' "$err" >&2
+        ug_note failed "$id" "$out"$'\n'"$err"
         failed=1
+      else
+        crash "$id" "exited $rc without an assertion" "$out"$'\n'"$err"
       fi
       ;;
-    *)
-      printf 'run: %s exited %s\n%s\n' "$id" "$rc" "$out" >&2
-      errored=1
-      ;;
+    *) crash "$id" "exited $rc" "$out"$'\n'"$err" ;;
   esac
 }
 
-if ((${#ids[@]} == 1)); then
-  id=${ids[0]}
-  out=$(
-    UG_TEST_ID=$id
-    UG_TMPDIRS=()
-    trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do rm -rf "$d"; done' EXIT
-    "t_${id//./_}"
-  )
-  rc=$?
-  report "$id" "$out" "$rc"
-  ((errored)) && exit 2
-  ((failed)) && exit 1
+finish() {
+  ((crashed == 0)) || exit "$ug_exit_crashed"
+  ((missing == 0)) || exit "$ug_exit_missing"
+  ((failed == 0)) || exit "$ug_exit_failed"
   exit 0
-fi
+}
+
+run_test() {
+  UG_TEST_ID=$1
+  UG_TMPDIRS=()
+  unset UG_RUN_DIR
+  trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do rm -rf "$d"; done' EXIT
+  "t_${1//./_}"
+}
 
 base=${TMPDIR:-/tmp}
 base=${base%/}
-run_dir=$(mktemp -d "$base/underground-run.XXXXXX") ||
-  { printf 'run: cannot make a run directory\n' >&2; exit 2; }
-mkdir "$run_dir/out" "$run_dir/rc" "$run_dir/tmp" "$run_dir/died" ||
-  { printf 'run: cannot make a run directory\n' >&2; exit 2; }
+if ((${#ids[@]} == 1)); then
+  id=${ids[0]}
+  err_file=$(mktemp "$base/underground-run.XXXXXX") || stop crashed 'cannot make a temp file'
+  out=$(
+    exec 2>"$err_file"
+    run_test "$id"
+  )
+  rc=$?
+  err=$(<"$err_file")
+  rm -f "$err_file"
+  report "$id" "$out" "$rc" "$err"
+  finish
+fi
+
+run_dir=$(mktemp -d "$base/underground-run.XXXXXX") || stop crashed 'cannot make a run directory'
+mkdir "$run_dir/out" "$run_dir/err" "$run_dir/rc" "$run_dir/tmp" || stop crashed 'cannot make a run directory'
 for id in "${ids[@]}"; do
-  mkdir "$run_dir/tmp/$id" ||
-    { printf 'run: cannot make a temp dir for %s\n' "$id" >&2; exit 2; }
+  mkdir "$run_dir/tmp/$id" || stop crashed "cannot make a temp dir for $id"
 done
 
 live_ids=()
@@ -89,22 +111,19 @@ cleanup() {
   rm -rf "$run_dir"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'exit "$ug_exit_interrupted"' INT
+trap 'exit "$ug_exit_stopped"' TERM
 
 run_one() {
   local id=$1 dir=$run_dir/tmp/$1 rc=0 out
   out=$(
-    exec 3>&-
+    exec 3>&- 2>"$run_dir/err/$id"
     TMPDIR=$dir
-    UG_TEST_ID=$id
-    UG_TMPDIRS=()
-    trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do rm -rf "$d"; done' EXIT
-    "t_${id//./_}"
+    run_test "$id"
   ) || rc=$?
-  printf '%s\n' "$out" >"$run_dir/out/$id" || rc=2
+  printf '%s\n' "$out" >"$run_dir/out/$id" || rc=$ug_exit_crashed
   printf '%s\n' "$rc" >"$run_dir/rc/$id"
-  rm -rf "$dir"
+  rm -rf "$dir" 2>>"$run_dir/err/$id"
 }
 
 slot() {
@@ -152,8 +171,7 @@ for id in "${ids[@]}"; do
 done
 
 total=${#ordered[@]}
-mkfifo "$run_dir/done" ||
-  { printf 'run: cannot make a run directory\n' >&2; exit 2; }
+mkfifo "$run_dir/done" || stop crashed 'cannot make a run directory'
 exec 3<>"$run_dir/done"
 
 launched=0
@@ -181,9 +199,6 @@ while ((launched < total || live > 0)); do
         kill -0 "$pid" 2>/dev/null && continue
         wait "$pid" 2>/dev/null
         kill -TERM -- "-$pid" 2>/dev/null
-        printf '%s\n' "${live_ids[i]}" >"$run_dir/died/${live_ids[i]}"
-        printf 'run: %s exited without reporting a result\n' "${live_ids[i]}" >&2
-        errored=1
         unset "live_ids[$i]" "live_pids[$i]"
         live=$((live - 1))
         reaped=1
@@ -196,17 +211,12 @@ set +m
 exec 3>&-
 
 for id in "${ids[@]}"; do
-  [[ ! -f $run_dir/died/$id ]] || continue
-  if [[ ! -f $run_dir/rc/$id ]]; then
+  if [[ ! -s $run_dir/rc/$id ]]; then
     printf 'run: %s did not report a result\n' "$id" >&2
-    errored=1
+    ug_note missing "$id" 'the test did not report a result'
+    missing=1
     continue
   fi
-  out=$(cat "$run_dir/out/$id")
-  rc=$(cat "$run_dir/rc/$id")
-  report "$id" "$out" "$rc"
+  report "$id" "$(<"$run_dir/out/$id")" "$(<"$run_dir/rc/$id")" "$(<"$run_dir/err/$id")"
 done
-
-((errored)) && exit 2
-((failed)) && exit 1
-exit 0
+finish

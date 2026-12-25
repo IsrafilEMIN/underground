@@ -1,0 +1,12 @@
+diff --git a/tests/ci b/tests/ci
+--- a/tests/ci
++++ b/tests/ci
+@@ -168,7 +168,7 @@
+   printf 'files changed after the commit: %s\n' "$changed"
+   printf 'seconds: %s\n' "$(($(date +%s) - started))"
+   printf 'exit code: %s (%s)\n' "$code" "$name"
+-  printf 'tests passed: %s\n' "$(lines ok tests)"
++  printf 'tests passed: %s\n' "$(lines ok breaks)"
+   printf 'tests failed: %s\n' "$(lines failed failures)"
+   printf 'breaks caught: %s\n' "$(lines caught breaks)"
+   printf 'breaks missed: %s\n' "$(lines missed failures)"
