@@ -3,8 +3,7 @@ set -euo pipefail
 pull=${1:-}
 [[ $pull =~ ^[0-9]+$ ]] || { printf 'usage: tests/mac-pr <pull request number>\n' >&2; exit 64; }
 repo=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
-export TMPDIR=${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf /tmp)}
-work=$(mktemp -d "${TMPDIR%/}/underground-mac-pr.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/underground-mac-pr.XXXXXX")
 cleanup() {
   trap - EXIT
   git -C "$repo" worktree remove --force "$work" >/dev/null 2>&1 || rmdir "$work" 2>/dev/null || true

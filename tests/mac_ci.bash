@@ -265,24 +265,17 @@ t_27_14() {
   assert_contains 'backoff 120 s after error #2' "$mc_out" 'repeated refresh failures wait longer'
 }
 
-mc_pr_fixture() {
+t_27_15() {
   mc_fixture
-  origin=$UG_TMPDIR/origin
-  clone=$UG_TMPDIR/clone
-  work=$UG_TMPDIR/work
+  local origin=$UG_TMPDIR/origin clone=$UG_TMPDIR/clone work=$UG_TMPDIR/work rc=0 out
   mkdir -p "$origin/tests" "$work"
   git -C "$origin" init -q -b main || fail 'cannot init origin'
   cp "$UG_REPO_ROOT/tests/mac-pr" "$origin/tests/mac-pr"
-  printf '#!/bin/bash\nprintf "ci %%s in %%s\\n" "$1" "$TMPDIR" >>"%s"\n' "$MC_CALLS" >"$origin/tests/ci"
+  printf '#!/bin/bash\nprintf "ci %%s\\n" "$1" >>"%s"\n' "$MC_CALLS" >"$origin/tests/ci"
   mc_commit "$origin" head
   git -C "$origin" update-ref refs/pull/7/head HEAD
   git clone -q "$origin" "$clone" || fail 'cannot clone origin'
   printf '#!/bin/bash\ngit rev-parse --git-dir >/dev/null || exit 1\ngit rev-parse origin/main\n' >"$MC_BIN/gh"
-}
-
-t_27_15() {
-  local origin clone work rc=0 out
-  mc_pr_fixture
   out=$(cd / && PATH="$MC_BIN:/usr/bin:/bin" TMPDIR=$work /bin/bash "$clone/tests/mac-pr" 7 2>&1) || rc=$?
   assert_eq 0 "$rc" "mac-pr runs from a folder that is not a repository ($out)"
   assert_contains 'ci local-mac' "$(cat "$MC_CALLS")" 'the tests of the pull request ran'
@@ -291,14 +284,4 @@ t_27_15() {
   out=$(cd / && PATH="$MC_BIN:/usr/bin:/bin" TMPDIR=$work /bin/bash "$clone/tests/mac-pr" 7 2>&1) || rc=$?
   assert_eq 78 "$rc" "a failed checkout is not a test result ($out)"
   assert_eq '' "$(ls "$work")" 'no work folder is left'
-}
-
-t_27_16() {
-  local origin clone work rc=0 out
-  mc_pr_fixture
-  printf '#!/bin/bash\n[[ $1 == DARWIN_USER_TEMP_DIR ]] && printf "%%s/\\n" "%s"\n' "$work" >"$MC_BIN/getconf"
-  chmod +x "$MC_BIN/getconf"
-  out=$(cd / && env -u TMPDIR PATH="$MC_BIN:/usr/bin:/bin" /bin/bash "$clone/tests/mac-pr" 7 2>&1) || rc=$?
-  assert_eq 0 "$rc" "mac-pr runs without TMPDIR ($out)"
-  assert_contains "ci local-mac in $work" "$(cat "$MC_CALLS")" 'the tests use the temp folder of the user, not /tmp'
 }

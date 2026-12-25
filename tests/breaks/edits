@@ -1202,7 +1202,3 @@
 @ 27.15 tests/mac-pr
 -if ! { cd "$repo" &&
 +if ! { true &&
-
-@ 27.16 tests/mac-pr
--export TMPDIR=${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf /tmp)}
-+export TMPDIR=${TMPDIR:-/tmp}
