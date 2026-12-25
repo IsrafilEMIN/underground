@@ -106,14 +106,16 @@ record_tested() {
 run_with_timeout() {
   local pull=$1 sha=$2 cmd_pid= rc=0 waited=0
   printf '%s %s %s\n' "$$" "$pull" "$sha" >"$pending_file"
-  "$run_cmd" "$pull" &
+  set -m
+  TMPDIR="$state/work" "$run_cmd" "$pull" </dev/null &
   cmd_pid=$!
+  set +m
   while kill -0 "$cmd_pid" 2>/dev/null; do
     if (( waited >= timeout_sec )); then
       log "timeout after ${timeout_sec}s on PR #$pull ($sha)"
-      kill -TERM "$cmd_pid" 2>/dev/null || true
+      kill -TERM -- "-$cmd_pid" 2>/dev/null || kill -TERM "$cmd_pid" 2>/dev/null || true
       sleep 5
-      kill -KILL "$cmd_pid" 2>/dev/null || true
+      kill -KILL -- "-$cmd_pid" 2>/dev/null || kill -KILL "$cmd_pid" 2>/dev/null || true
       wait "$cmd_pid" 2>/dev/null || true
       post_error "$sha" "mac-local timed out after ${timeout_sec}s"
       rm -f "$pending_file"

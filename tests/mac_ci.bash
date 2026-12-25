@@ -124,10 +124,41 @@ t_27_7() {
 
 t_27_8() {
   mc_fixture
-  mkdir -p "$MC_STATE/work/orphan-1"
-  printf 'junk\n' >"$MC_STATE/work/orphan-1/file"
+  local wt
+  git -C "$MC_REPO" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init || fail 'cannot commit fixture'
+  wt=$(mktemp -d "$MC_STATE/work/underground-mac-pr.XXXXXX")
+  git -C "$MC_REPO" worktree add --quiet --detach "$wt" HEAD || fail 'cannot add real orphan worktree'
   mc_run
   assert_eq 0 "$mc_rc" "orphan reap poll succeeds ($mc_out)"
   assert_contains 'reaped orphaned worktree' "$mc_out" 'logs orphan reap'
-  [[ ! -e $MC_STATE/work/orphan-1 ]] || fail 'orphaned worktree was removed on startup'
+  [[ ! -e $wt ]] || fail 'real mac-pr orphan worktree directory was not removed'
+  [[ -z $(git -C "$MC_REPO" worktree list --porcelain | grep "$wt" || true) ]] || fail 'git worktree metadata was not pruned'
+}
+
+t_27_9() {
+  mc_fixture
+  local child_pid_file=$UG_TMPDIR/child_pid tmpdir_file=$UG_TMPDIR/seen_tmpdir child_pid
+  cat >"$MC_BIN/run-pr" <<EOF
+#!/bin/bash
+printf '%s\n' "\$TMPDIR" >"$tmpdir_file"
+sleep 300 </dev/null >/dev/null 2>&1 &
+printf '%s\n' "\$!" >"$child_pid_file"
+wait
+EOF
+  chmod +x "$MC_BIN/run-pr"
+  printf '[{"number":90,"isCrossRepository":false,"headRepositoryOwner":{"login":"IsrafilEMIN"},"author":{"login":"IsrafilEMIN"},"isDraft":false,"headRefOid":"hang90"}]\n' >"$MC_GH_OUT"
+  printf 'hang90\n' >"$MC_LATEST"
+  mc_rc=0
+  mc_out=$(env PATH="$MC_BIN:/usr/bin:/bin" \
+    UG_MAC_CI_REPO="$MC_REPO" \
+    UG_MAC_CI_STATE="$MC_STATE" \
+    UG_MAC_CI_CMD="$MC_BIN/run-pr" \
+    UG_MAC_CI_TIMEOUT=1 \
+    /bin/bash "$UG_REPO_ROOT/host/agent/agent-mac-ci" 2>&1) || mc_rc=$?
+  assert_eq "$MC_STATE/work" "$(cat "$tmpdir_file")" 'child runs with TMPDIR set to state/work'
+  assert_contains 'timeout after 1s on PR #90' "$mc_out" 'logs timeout'
+  assert_contains 'state=error' "$(cat "$MC_CALLS")" 'posts error status on timeout'
+  child_pid=$(cat "$child_pid_file" 2>/dev/null || true)
+  [[ -n $child_pid ]] || fail 'child sleeper did not start'
+  ! kill -0 "$child_pid" 2>/dev/null || { kill -KILL "$child_pid" 2>/dev/null || true; fail 'timeout left grandchild process alive'; }
 }

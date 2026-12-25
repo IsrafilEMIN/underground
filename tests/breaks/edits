@@ -1166,3 +1166,11 @@
 @ 27.8 host/agent/agent-mac-ci
 -reap_orphans
 +:
+
+@ 27.9 host/agent/agent-mac-ci
+-      kill -TERM -- "-$cmd_pid" 2>/dev/null || kill -TERM "$cmd_pid" 2>/dev/null || true
+-      sleep 5
+-      kill -KILL -- "-$cmd_pid" 2>/dev/null || kill -KILL "$cmd_pid" 2>/dev/null || true
++      kill -TERM "$cmd_pid" 2>/dev/null || true
++      sleep 5
++      kill -KILL "$cmd_pid" 2>/dev/null || true
