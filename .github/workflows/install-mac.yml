@@ -1,0 +1,28 @@
+name: install-mac
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: fresh or upgrade
+        required: true
+        default: fresh
+        type: choice
+        options: [fresh, upgrade]
+  schedule:
+    - cron: '0 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      INSTALL_MODE: ${{ github.event.inputs.mode || 'fresh' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/ci install
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-mac
+          path: ${{ runner.temp }}/results
