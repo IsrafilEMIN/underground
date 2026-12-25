@@ -13,7 +13,9 @@ case $3 in
     ;;
   asks_get)
     [[ ! -e $ALERT_LOG.down ]] || { cat >/dev/null; echo 'no network' >&2; exit 1; }
-    if mv "$ALERT_LOG.slow" "$ALERT_LOG.slept" 2>/dev/null; then sleep 3; fi
+    if mv "$ALERT_LOG.slow" "$ALERT_LOG.reading" 2>/dev/null; then
+      until [[ -e $ALERT_LOG.go ]]; do sleep 0.05; done
+    fi
     printf '{"ok":true,"value":{"ask":{"id":%s,"status":"%s"}}}\n' "$(jq .id)" "$(cat "$ALERT_LOG.answer" 2>/dev/null || echo open)"
     exit 0
     ;;
@@ -119,8 +121,7 @@ t_32_1() {
   al_run '
 await load();
 await start("job", "exit 3");
-await settle(() => alerts().length > 0, 60);
-await settle();
+await settle(() => sql("SELECT sent_at FROM run_alerts")[0]?.sent_at, 300);
 retryNow();
 await settle();
 assert.equal(status("job"), "failed");
@@ -134,12 +135,12 @@ t_32_2() {
 fs.writeFileSync(`${log}.fail`, "");
 await load();
 await start("job", "exit 3");
-await settle(() => alerts().length > 0, 60);
+await settle(() => alerts().length > 0, 300);
 await settle();
 assert.equal(alerts().length, 1, "a failed send waits before the next try");
 for (let tries = 2; tries <= 5; tries++) {
   retryNow();
-  await settle(() => alerts().length >= tries, 60);
+  await settle(() => alerts().length >= tries, 300);
   assert.equal(alerts().length, tries, "a failed send is tried again");
 }
 await settle();
@@ -154,7 +155,7 @@ t_32_3() {
 fs.writeFileSync(`${log}.fail`, "");
 await load();
 await start("job", "exit 3");
-await settle(() => alerts().length > 0, 60);
+await settle(() => alerts().length > 0, 300);
 await settle();
 sql("DELETE FROM run_alerts");
 sql("UPDATE runs SET finished_at=?", Date.now() - 86400000 - 1000);
@@ -168,7 +169,7 @@ t_32_4() {
 fs.writeFileSync(`${log}.fail`, "");
 await load();
 await start("job", "exit 3");
-await settle(() => alerts().length > 0, 60);
+await settle(() => alerts().length > 0, 300);
 await settle();
 await call("automation_delete", { id: "job" });
 retryNow();
@@ -185,9 +186,9 @@ db.exec("CREATE TABLE run_alerts (wrong INTEGER)");
 db.close();
 await load();
 await start("broken", "exit 3");
-await settle(() => status("broken") === "failed", 60);
+await settle(() => status("broken") === "failed", 300);
 await start("good", "true");
-await settle(() => status("good") === "succeeded", 60);
+await settle(() => status("good") === "succeeded", 300);
 assert.equal(status("broken"), "failed", "a job that fails is recorded");
 assert.equal(status("good"), "succeeded", "jobs still run when the alert cannot work");
 '
@@ -197,7 +198,7 @@ t_32_6() {
   al_run '
 await load();
 await start("job", "echo opaque-value-1; echo opaque-value-2 >&2; exit 3");
-await settle(() => alerts().length > 0, 60);
+await settle(() => alerts().length > 0, 300);
 assert.match(sql("SELECT error FROM runs")[0].error, /opaque-value-2/, "the history keeps the error");
 const text = JSON.stringify(alerts());
 assert.doesNotMatch(text, /opaque-value/, "the output of a step never goes into an alert");

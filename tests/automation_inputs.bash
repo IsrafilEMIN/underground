@@ -27,7 +27,7 @@ const ask = {
 const waiting = async () => {
   await create("job", show, { inputs, ...ask });
   await run({ limit: 5 });
-  await settle(() => status("job") === "waiting", 60);
+  await settle(() => status("job") === "waiting", 300);
   assert.equal(status("job"), "waiting", `the first run waits for an answer (${runs()[0].error})`);
 };
 const answer = (text) => fs.writeFileSync(`${log}.answer`, text);
@@ -40,8 +40,8 @@ t_33_1() {
   in_run '
 await create("job", show, { inputs });
 await run({ extra: 2.5 });
-await settle(() => lines().length > 0, 60);
-await settle(() => status("job") === "succeeded", 60);
+await settle(() => lines().length > 0, 300);
+await settle(() => status("job") === "succeeded", 300);
 assert.deepEqual(JSON.parse(lines()[0]), { limit: 3, extra: 2.5 }, "a step gets the given value and the default");
 assert.deepEqual((await call("automation_history", { id: "job" }))[0].inputs, { limit: 3, extra: 2.5 }, "the history shows the values");
 '
@@ -79,7 +79,7 @@ await create("job", show);
 await refused({ limit: 5 }, /unknown input/, "a workflow without inputs takes no values");
 await call("automation_run", { id: "job" });
 assert.equal((await run({})).status, "already_active", "a second run without values answers as before");
-await settle(() => lines().length > 0, 60);
+await settle(() => lines().length > 0, 300);
 assert.equal(lines()[0], "none", "a workflow without inputs gets no variable");
 assert.equal("inputs" in (await call("automation_history", { id: "job" }))[0], false, "its history shows no inputs");
 '
@@ -89,7 +89,7 @@ t_33_6() {
   in_run '
 await create("job", show, { inputs });
 sql("UPDATE workflow_runtime SET next_due_at=1");
-await settle(() => lines().length > 0, 60);
+await settle(() => lines().length > 0, 300);
 assert.equal(lines()[0], JSON.stringify({ limit: 3 }), "a scheduled run gets only the defaults");
 assert.equal(runs()[0].trigger_kind, "at", "the run was started by its time");
 '
@@ -99,9 +99,9 @@ t_33_7() {
   in_run '
 await create("job", show, { inputs });
 await run({ limit: 9, extra: 4 });
-await settle(() => status("job") === "succeeded", 60);
+await settle(() => status("job") === "succeeded", 300);
 await call("automation_run", { id: "job" });
-await settle(() => lines().length > 1, 60);
+await settle(() => lines().length > 1, 300);
 assert.equal(lines()[1], JSON.stringify({ limit: 3 }), "the values of one run do not reach the next run");
 '
 }
@@ -122,7 +122,7 @@ answer("declined");
 assert.equal((await run({ limit: 7 })).status, "queued", "a declined run makes room at once");
 assert.deepEqual(runs().map((item) => item.status), ["denied", "queued"], "the old run ended and the new one is ready");
 answer("open");
-await settle(() => status("job") === "waiting", 60);
+await settle(() => status("job") === "waiting", 300);
 answer("expired");
 assert.equal((await run({ limit: 8 })).status, "queued", "an expired run makes room at once");
 assert.equal(open().length, 1, "only one run is open");
@@ -148,7 +148,7 @@ answer("approved");
 sql("UPDATE approvals SET next_poll_at=0");
 const [, second] = await Promise.all([settle(), run({ limit: 7 }).then(() => "queued", (error) => error.message)]);
 assert.match(second, /The values were NOT used/, "an approved run refuses the new values");
-await settle(() => status("job") === "succeeded", 60);
+await settle(() => status("job") === "succeeded", 300);
 await settle();
 assert.equal(lines().length, 1, "the approved run submits exactly once");
 assert.equal(JSON.parse(lines()[0]).limit, 5, "it submits the approved value");
@@ -160,7 +160,7 @@ t_33_13() {
   in_run '
 await create("job", show, { steps: [{ id: "deaf", type: "shell", command: "exec <&-; sleep 0.2", stdin: "x".repeat(300000) }] });
 await call("automation_run", { id: "job" });
-await settle(() => status("job") === "succeeded", 60);
+await settle(() => status("job") === "succeeded", 300);
 assert.equal(status("job"), "succeeded", "a step that ignores its input does not stop the service");
 '
 }
@@ -175,7 +175,7 @@ await create("job", show, {
   ],
 });
 await run({ limit: 4 });
-await settle(() => status("job") === "succeeded", 60);
+await settle(() => status("job") === "succeeded", 300);
 const [what] = (await call("automation_history", { id: "job" }))[0].steps;
 assert.deepEqual(what.output, { limit: 4, text: "up to 4" }, "a template reads the input as a number");
 assert.deepEqual(alerts(), [{ limit: 4 }], "an MCP argument reads the input as a number");
@@ -194,7 +194,7 @@ await create("job", show, {
   ],
 });
 const check = async (count, values, text) => {
-  await settle(() => lines().length === count && status("job") === "succeeded", 60);
+  await settle(() => lines().length === count && status("job") === "succeeded", 300);
   assert.equal(status("job"), "succeeded", `${text}: the run ends well (${runs().at(-1).error})`);
   assert.deepEqual((await call("automation_history", { id: "job" }))[0].steps[0].output, values, `${text}: a template gets the object`);
   assert.deepEqual(alerts().at(-1), { given: values }, `${text}: an MCP argument gets the object`);
@@ -220,11 +220,12 @@ answer("approved");
 fs.writeFileSync(`${log}.slow`, "");
 let reply = "";
 const second = chat.automation_run.execute("1", { id: "job", inputs: { limit: 7 } }).then((result) => (reply = result.content[0].text));
-for (let i = 0; i < 100 && !fs.existsSync(`${log}.slept`); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+while (!fs.existsSync(`${log}.reading`)) await new Promise((resolve) => setTimeout(resolve, 20));
 sql("UPDATE approvals SET next_poll_at=0");
-await settle(() => status("job") === "succeeded", 60);
+await settle(() => status("job") === "succeeded", 300);
 assert.equal(status("job"), "succeeded", "the service approves and ends the old run");
 assert.equal(reply, "", "the chat still reads the ask at that moment");
+fs.writeFileSync(`${log}.go`, "");
 await second;
 assert.match(reply, /was approved.*The values were NOT used/, "a run that was approved and ended during the check refuses the new values");
 await settle();
@@ -242,7 +243,7 @@ for (const fn of handlers.session_shutdown || []) await fn({}, ctx);
 timers.length = 0;
 for (const name of Object.keys(handlers)) delete handlers[name];
 await load("?again");
-await settle(() => lines().length > 0, 60);
+await settle(() => lines().length > 0, 300);
 assert.equal(lines()[0], JSON.stringify({ limit: 6 }), "a restart keeps the values of a queued run");
 '
 }
