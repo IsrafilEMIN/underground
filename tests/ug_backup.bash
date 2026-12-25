@@ -198,9 +198,8 @@ t_4_8() {
   assert_eq 0 "$(get StartCalendarInterval.Minute)" 'the backup runs at 20:00'
   assert_eq /Library/Underground/backup/backup.log "$(get StandardOutPath)" 'the backup log path is the owner backup dir'
   assert_eq /Library/Underground/backup/backup.log "$(get StandardErrorPath)" 'errors go to the same backup log'
-  assert_eq owner "$(get UserName)" 'the system job runs as the owner, not as root'
-  assert_eq /Volumes/Big/owner "$(get EnvironmentVariables.HOME)" 'the system job finds the owner data'
 }
+
 
 ub_host_asleep() {
   printf '#!/bin/sh\n[ -f "%s/awake" ]\n' "$UB_STATE" >"$UB_STUBS/ssh"
@@ -284,7 +283,21 @@ t_4_16() {
 }
 
 t_4_12() {
-  local ug_services_file
-  source "$UG_REPO_ROOT/host/lib/services.bash"
-  assert_contains 'com.underground.backup|backup|daemon|owner|' "$(ug_services daemon)" 'the backup is a system job, because macOS can block a login job from the local network'
+  ub_fixture
+  ub_host_asleep 'exit 9'
+  printf '#!/bin/sh\ncase "$*" in *wake*) touch "%s/awake"; exit 0 ;; *) exit 1 ;; esac\n' "$UB_STATE" >"$UB_STUBS/sudo"
+  chmod +x "$UB_STUBS/sudo"
+  printf 'repo=sftp:ug@backup.local:/srv/ug\nwake_mac=00:11:22:33:44:55\nwake_broadcast=192.0.2.255\n' >"$UB_BACKUP/config"
+  ub_run
+  assert_eq 0 "$ub_rc" "a wake through the root helper lets the backup run ($ub_err)"
+  assert_contains "-n $UB_ROOT/code/bin/agent-wake 00:11:22:33:44:55 192.0.2.255" "$ub_err" 'the log shows the root helper was asked'
+}
+
+t_4_17() {
+  ub_fixture
+  ub_host_asleep 'exit 9'
+  printf 'repo=sftp:ug@backup.local:/srv/ug\nwake_mac=not-a-mac\nwake_broadcast=192.0.2.255\n' >"$UB_BACKUP/config"
+  ub_run
+  assert_eq 1 "$ub_rc" 'a bad wake_mac stops the run'
+  assert_contains 'wake_mac must be a MAC address' "$ub_err" 'the log names the bad setting'
 }

@@ -3,7 +3,7 @@ index 9e1a1fe..0689eda 100644
 --- a/host/services
 +++ b/host/services
 @@ -1,5 +1,4 @@
- com.underground.backup|backup|daemon|owner|host/launchd/com.underground.backup.plist|launchd|@DATA@/backup/backup.log|
+ com.underground.backup|backup|agent|owner|host/launchd/com.underground.backup.plist|launchd|@DATA@/backup/backup.log|
 -com.underground.sources|sources sync|agent|owner|host/launchd/com.underground.sources.plist|launchd|@DATA@/sources.log|
  com.underground.agent-herdr|agent herdr-core|daemon|agent_user|host/agent/com.underground.agent-herdr.plist|hc @ROOT@/code/bin/hc|@ROOT@/logs/agent-herdr.log|@ROOT@/code/agent-herdr @ROOT@/code/bin/herdr-core @ROOT@/code/agent-env @ROOT@/code/zsh
  com.underground.agent-pf|agent pf|daemon|root|host/agent/com.underground.agent-pf.plist|launchd|@ROOT@/logs/agent-pf.log|@ROOT@/code/pf-load @ROOT@/code/pf.conf

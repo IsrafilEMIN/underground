@@ -39,7 +39,7 @@ ug_automation_answers() {
 
 ug_service_expand() {
   local text=$1 name value data
-  data=$ug_home/$(ug_fact owner_data)
+  data=$HOME/$(ug_fact owner_data)
   while [[ $text =~ @([A-Z_]+)@ ]]; do
     name=${BASH_REMATCH[1]}
     name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')

@@ -4,7 +4,7 @@ backup_target_say() { printf '%s backup-target: %s\n' "$(date -u +%Y-%m-%dT%H:%M
 
 backup_target_read() {
   local config=$1 line key value
-  repo="" wake=() sleep_cmd=() woke=0
+  repo="" wake=() sleep_cmd=() woke=0 wake_mac="" wake_broadcast=""
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -z ${line//[[:space:]]/} || $line == \#* ]] && continue
     key=${line%%=*}
@@ -13,10 +13,16 @@ backup_target_read() {
     case $key in
       repo) repo=$value ;;
       wake) read -r -a wake <<<"$value" ;;
+      wake_mac) wake_mac=$value ;;
+      wake_broadcast) wake_broadcast=$value ;;
       sleep) read -r -a sleep_cmd <<<"$value" ;;
       *) backup_target_say "$config: unknown key $key"; return 1 ;;
     esac
   done <"$config"
+  if [[ -n $wake_mac || -n $wake_broadcast ]]; then
+    [[ $wake_mac =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || { backup_target_say "$config: wake_mac must be a MAC address like 00:11:22:33:44:55"; return 1; }
+    [[ $wake_broadcast =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { backup_target_say "$config: wake_broadcast must be an IPv4 broadcast address"; return 1; }
+  fi
   [[ $repo =~ ^sftp:([A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*):([^[:space:]]+)$ ]] || { backup_target_say "$config: repo must be sftp:<user>@<host>:<path>, not '$repo'"; return 1; }
   target=${BASH_REMATCH[1]}
 }
@@ -42,6 +48,9 @@ backup_target_wake() {
     why=login-refused
     backup_target_say "$target answers, but refuses the ssh key; a system job can use only a key file without a passphrase: $probe"
     return 1
+  fi
+  if [[ -n $wake_mac ]]; then
+    wake=(sudo -n "$wake_helper" "$wake_mac" "$wake_broadcast")
   fi
   [[ ${#wake[@]} -gt 0 ]] || { why=host-silent; backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
   for ((round = 1; round <= rounds; round++)); do

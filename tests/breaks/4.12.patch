@@ -1,9 +1,13 @@
-diff --git a/host/services b/host/services
---- a/host/services
-+++ b/host/services
-@@ -1,4 +1,4 @@
--com.underground.backup|backup|daemon|owner|host/launchd/com.underground.backup.plist|launchd|@DATA@/backup/backup.log|
-+com.underground.backup|backup|agent|owner|host/launchd/com.underground.backup.plist|launchd|@DATA@/backup/backup.log|
- com.underground.sources|sources sync|agent|owner|host/launchd/com.underground.sources.plist|launchd|@DATA@/sources.log|
- com.underground.agent-herdr|agent herdr-core|daemon|agent_user|host/agent/com.underground.agent-herdr.plist|hc @ROOT@/code/bin/hc|@ROOT@/logs/agent-herdr.log|@ROOT@/code/agent-herdr @ROOT@/code/bin/herdr-core @ROOT@/code/agent-env @ROOT@/code/zsh
- com.underground.agent-pf|agent pf|daemon|root|host/agent/com.underground.agent-pf.plist|launchd|@ROOT@/logs/agent-pf.log|@ROOT@/code/pf-load @ROOT@/code/pf.conf
+diff --git a/host/lib/backup-target.bash b/host/lib/backup-target.bash
+--- a/host/lib/backup-target.bash
++++ b/host/lib/backup-target.bash
+@@ -49,9 +49,6 @@
+     backup_target_say "$target answers, but refuses the ssh key; a system job can use only a key file without a passphrase: $probe"
+     return 1
+   fi
+-  if [[ -n $wake_mac ]]; then
+-    wake=(sudo -n "$wake_helper" "$wake_mac" "$wake_broadcast")
+-  fi
+   [[ ${#wake[@]} -gt 0 ]] || { why=host-silent; backup_target_say "$target does not answer ssh and the config has no wake= line to wake it"; return 1; }
+   for ((round = 1; round <= rounds; round++)); do
+     rc=0

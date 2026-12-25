@@ -66,6 +66,7 @@ repo=""
 # shellcheck source=host/lib/backup-target.bash disable=SC1091
 source "$src/host/lib/backup-target.bash"
 backup_target_read "$config" || exit 1
+wake_helper=$root/code/bin/agent-wake
 backup_target_wake || exit 1
 
 status=0
