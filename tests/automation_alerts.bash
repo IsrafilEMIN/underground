@@ -13,6 +13,9 @@ case $3 in
     ;;
   asks_get)
     [[ ! -e $ALERT_LOG.down ]] || { cat >/dev/null; echo 'no network' >&2; exit 1; }
+    if mv "$ALERT_LOG.slow" "$ALERT_LOG.reading" 2>/dev/null; then
+      until [[ -e $ALERT_LOG.go ]]; do sleep 0.05; done
+    fi
     printf '{"ok":true,"value":{"ask":{"id":%s,"status":"%s"}}}\n' "$(jq .id)" "$(cat "$ALERT_LOG.answer" 2>/dev/null || echo open)"
     exit 0
     ;;
@@ -59,9 +62,14 @@ const ctx = {
   setInterval: (fn) => timers.push(fn),
   clearTimer: () => {},
 };
-const load = async (copy = "") => {
-  (await import(pathToFileURL(ext).href + copy)).default({
-    zod: { object: field, string: field, number: field, boolean: field, record: field, unknown: field },
+const zod = { object: field, string: field, number: field, boolean: field, record: field, unknown: field };
+const copyOf = (name) => {
+  fs.copyFileSync(ext, path.join(base, name));
+  return path.join(base, name);
+};
+const load = async (file = ext) => {
+  (await import(pathToFileURL(file).href)).default({
+    zod,
     registerTool: (def) => (tools[def.name] = def),
     on: (name, handler) => (handlers[name] ||= []).push(handler),
   });
@@ -117,8 +125,7 @@ t_32_1() {
   al_run '
 await load();
 await start("job", "exit 3");
-await settle(() => alerts().length > 0, 60);
-await settle();
+await settle(() => sql("SELECT sent_at FROM run_alerts")[0]?.sent_at, 60);
 retryNow();
 await settle();
 assert.equal(status("job"), "failed");

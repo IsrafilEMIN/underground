@@ -1758,12 +1758,13 @@ async function runWithInputs(id, given) {
       return db.prepare("SELECT * FROM approvals WHERE run_id=? AND status='waiting'").get(run.run_id);
     });
     if (approval) await pollApproval(approval);
-    run = queueRun(id, given);
+    const old = withDb((db) => db.prepare("SELECT status FROM runs WHERE id=?").get(run.run_id));
+    if (["denied", "expired"].includes(old.status)) run = queueRun(id, given);
   }
   if (run.status === "queued") return run;
   const approval = withDb((db) => db.prepare("SELECT status, last_error FROM approvals WHERE run_id=? ORDER BY id DESC LIMIT 1").get(run.run_id));
   let why = "is still active";
-  if (run.run_status === "waiting" && approval?.status === "waiting") {
+  if (approval?.status === "waiting") {
     why = approval.last_error?.startsWith("approval status ") ? "still waits for your answer" : `waits for an answer that could not be read (${approval.last_error})`;
   } else if (approval?.status === "approved") why = "was approved and goes on";
   throw new AutomationError(`no new run: run ${run.run_id} of ${id} ${why}. The values were NOT used.`);
