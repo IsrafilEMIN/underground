@@ -413,7 +413,7 @@
 +    *) printf 'failed %s\n' "$(date +%s)" >.git/ug-fetch.status; git update-ref --no-deref HEAD "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD)" ;;
 
 @ 7.3 host/agent/agent-start
--  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
+-  ug-lock 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
 +  /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
 
 @ 7.4 host/agent/agent-start

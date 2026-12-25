@@ -71,7 +71,7 @@ sweep_idle() {
   shift
   for f in "$@"; do
     [[ -e $f ]] || continue
-    t=$(stat -f %m "$f") || continue
+    read -r _ _ _ t _ < <(ug-file-info "$f") || continue
     if ((t > newest)); then newest=$t; fi
   done
   ((newest)) || newest=$(git log -1 --format=%ct "$tip") || return 1
@@ -472,7 +472,7 @@ sync_repo() {
   local clone=$1 repo=$2
   cd "$clone" || return 0
   printf '%s %s\n' "$$" "$(date +%s)" >.git/ug-fetch.pid
-  /usr/bin/lockf -k -t 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
+  ug-lock 0 .git/ug-sync.lock /bin/bash -c "$(declare -f fetch_with_timeout sweep_idle sweep_pulls sweep_commits_safe sweep_files_safe sweep_worktree sweep_repo untracked_collision advance_checkout)"'
     fetch_with_timeout git fetch --quiet --no-tags --prune origin || exit 1
     base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD) || exit 1
     base_tip=$(git rev-parse --verify --quiet "$base") || exit 1
@@ -566,7 +566,7 @@ backup_report() {
       unfinished) why='it did not finish' ;;
       *) why='it stopped with an error' ;;
     esac
-    add_notice "the backup of $("$code/bin/ug-time" show "$failed" '%Y-%m-%d %H:%M') failed: $why; $read_log"
+    add_notice "the backup of $(ug-time show "$failed" '%Y-%m-%d %H:%M') failed: $why; $read_log"
   fi
   last=$(head -n 1 "$root/status/backup-last" 2>/dev/null) || last=
   if [[ ! $last =~ ^[0-9]+$ ]]; then
@@ -585,7 +585,7 @@ dream_report() {
   [[ ! $line =~ ^[^\ ]+\ failed:\ (.*)$ ]] || failed=${BASH_REMATCH[1]}
   for f in "$omp_agent"/dreams/*.md; do
     [[ -f $f ]] || continue
-    read -r _ _ _ t _ < <("$code/bin/ug-file-info" "$f") || continue
+    read -r _ _ _ t _ < <(ug-file-info "$f") || continue
     if ((t > newest)); then newest=$t report=$f; fi
   done
   note=

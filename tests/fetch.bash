@@ -32,6 +32,7 @@ fetch_fixture() {
   chmod +x "$fx_root/code/bin/gh"
   render "$UG_REPO_ROOT/host/agent/agent-start" "$UG_TMPDIR/agent-start" \
     AGENT_HOME="$fx_home" ROOT="$fx_root" OWNER_DATA=.local/share/underground
+  ug_shared_programs "$fx_root/code/bin"
   render "$UG_REPO_ROOT/host/agent/agent-env" "$fx_root/code/agent-env" \
     AGENT_HOME="$fx_home" ROOT="$fx_root"
   fx_git init -q --bare -b main "$fx_origin" || fail 'cannot make the bare origin'
@@ -107,7 +108,7 @@ fx_start() {
 }
 
 fx_shorten_timeout() {
-  /usr/bin/sed -i '' 's/^    limit = 600$/    limit = 1/' "$UG_TMPDIR/agent-start" ||
+  ug_sed 's/^    limit = 600$/    limit = 1/' "$UG_TMPDIR/agent-start" ||
     fail 'cannot shorten the fetch timeout'
   grep -q '^    limit = 1$' "$UG_TMPDIR/agent-start" || fail 'cannot shorten the fetch timeout'
 }
@@ -150,7 +151,7 @@ t_7_3() {
   local holder i
   fetch_fixture
   printf 'ok 1000\n' >"$fx_clone/.git/ug-fetch.status"
-  /usr/bin/lockf -k "$fx_clone/.git/ug-sync.lock" /bin/bash -c \
+  "$UG_REPO_ROOT/host/agent/ug-lock" 0 "$fx_clone/.git/ug-sync.lock" /bin/bash -c \
     ': >"$1"; for ((i = 0; i < 600; i++)); do [[ -e $2 ]] && exit 0; sleep 0.1; done' _ "$UG_TMPDIR/held" "$UG_TMPDIR/release" >/dev/null 2>&1 &
   holder=$!
   for ((i = 0; i < 100; i++)); do

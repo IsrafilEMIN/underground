@@ -42,8 +42,7 @@ dream_fixture() {
       AGENT_HOME="$dr_home" ROOT="$dr_root"
   done
   chmod +x "$dr_root/code/dream-apply" "$dr_root/code/agent-dream"
-  cp "$UG_REPO_ROOT/host/agent/ug-time" "$UG_REPO_ROOT/host/agent/ug-lock" "$UG_REPO_ROOT/host/agent/ug-file-info" "$dr_root/code/bin/" ||
-    fail 'cannot copy the shared programs'
+  ug_shared_programs "$dr_root/code/bin"
   cat >"$dr_root/code/omp-stub" <<EOF
 #!/bin/bash
 if [[ \$1 == config ]]; then
