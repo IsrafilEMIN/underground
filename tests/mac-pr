@@ -6,10 +6,14 @@ repo=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/underground-mac-pr.XXXXXX")
 cleanup() {
   trap - EXIT
-  git -C "$repo" worktree remove --force "$work" >/dev/null 2>&1 || true
+  git -C "$repo" worktree remove --force "$work" >/dev/null 2>&1 || rmdir "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
-head=$(gh pr view "$pull" --json headRefOid --jq .headRefOid)
-git -C "$repo" fetch --quiet origin "refs/pull/$pull/head"
-git -C "$repo" worktree add --quiet --detach "$work" "$head"
+if ! { cd "$repo" &&
+  head=$(gh pr view "$pull" --json headRefOid --jq .headRefOid) &&
+  git fetch --quiet origin "refs/pull/$pull/head" &&
+  git worktree add --quiet --detach "$work" "$head"; }; then
+  printf 'tests/mac-pr: cannot check out pull request %s; no test ran\n' "$pull" >&2
+  exit 78
+fi
 (cd "$work" && /bin/bash tests/ci local-mac)
