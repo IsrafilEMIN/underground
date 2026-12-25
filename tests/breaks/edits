@@ -1180,12 +1180,25 @@
 +com.underground.mac-ci|mac ci|agent|agent_user|host/agent/com.underground.mac-ci.plist|launchd|@ROOT@/logs/mac-ci.log|@ROOT@/code/agent-mac-ci
 
 @ 27.11 host/agent/agent-mac-ci
--if [[ ! -x $run_cmd ]]; then
--  log "runner $run_cmd is missing or not executable; refusing to poll"
--  exit 78
--fi
-+:
+-  if [[ ! -x $run_cmd ]]; then
+-    log "runner $run_cmd is missing or not executable; refusing to run PR #$pull"
+-    exit 78
+-  fi
++  :
 
 @ 27.12 host/agent/agent-mac-ci
 -repo=${UG_MAC_CI_REPO:-$state/repo}
 +repo=${UG_MAC_CI_REPO:-$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd -P)}
+
+@ 27.13 host/agent/agent-mac-ci
+-    git -C "$repo" reset --hard --quiet FETCH_HEAD 2>&1); then
++    true); then
+
+@ 27.14 host/agent/agent-mac-ci
+-    log "cannot refresh $repo to origin/main: $err"
+-    return 1
++    log "cannot refresh $repo to origin/main: $err"
+
+@ 27.15 tests/mac-pr
+-if ! { cd "$repo" &&
++if ! { true &&

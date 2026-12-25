@@ -103,6 +103,16 @@ record_tested() {
   tail -n 200 "$tested_file" >"$tmp" && mv "$tmp" "$tested_file"
 }
 
+refresh_repo() {
+  local err
+  [[ -z ${UG_MAC_CI_REPO:-} ]] || return 0
+  if ! err=$(git -C "$repo" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch --quiet origin main 2>&1 &&
+    git -C "$repo" reset --hard --quiet FETCH_HEAD 2>&1); then
+    log "cannot refresh $repo to origin/main: $err"
+    return 1
+  fi
+}
+
 run_with_timeout() {
   local pull=$1 sha=$2 cmd_pid= rc=0 waited=0
   printf '%s %s %s\n' "$$" "$pull" "$sha" >"$pending_file"
@@ -164,17 +174,11 @@ if [[ ! -d $repo/.git ]]; then
   fi
 fi
 
-if [[ ! -x $run_cmd ]]; then
-  log "runner $run_cmd is missing or not executable; refusing to poll"
-  exit 78
-fi
-
 if ! prs_json=$(gh pr list --repo "$slug" --state open --json number,isCrossRepository,headRepositoryOwner,author,isDraft,headRefOid 2>&1); then
   log "gh pr list failed: $prs_json"
   bump_backoff
   exit 1
 fi
-rm -f "$backoff_file"
 
 while IFS=$'\t' read -r pull cross head_owner author draft sha; do
   [[ -n ${pull:-} ]] || continue
@@ -198,6 +202,14 @@ while IFS=$'\t' read -r pull cross head_owner author draft sha; do
     log "skipping stale SHA $sha for PR #$pull (now ${latest_sha:-unknown})"
     continue
   fi
+  if ! refresh_repo; then
+    bump_backoff
+    exit 1
+  fi
+  if [[ ! -x $run_cmd ]]; then
+    log "runner $run_cmd is missing or not executable; refusing to run PR #$pull"
+    exit 78
+  fi
   log "running mac-local for PR #$pull ($sha)"
   rc=0
   run_with_timeout "$pull" "$sha" || rc=$?
@@ -208,3 +220,4 @@ while IFS=$'\t' read -r pull cross head_owner author draft sha; do
   fi
   log "PR #$pull ($sha) finished with exit $rc"
 done < <(jq -r '.[] | [.number, .isCrossRepository, (.headRepositoryOwner.login // ""), (.author.login // ""), .isDraft, .headRefOid] | @tsv' <<<"$prs_json")
+rm -f "$backoff_file"
