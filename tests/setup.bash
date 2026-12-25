@@ -405,7 +405,7 @@ t_12_11() {
   ug_record_shown "$file" key-b || fail 'ug_record_shown failed for the second key'
   assert_eq 'key-a
 key-b' "$(cat "$file")" 'the state file lists each key once'
-  assert_eq 600 "$(stat -f '%Lp' "$file")" 'the state file is owner-only'
+  assert_eq 600 "$(ug_mode "$file")" 'the state file is owner-only'
   ug_record_shown "$file" key-a || fail 'ug_record_shown must accept a known key'
   assert_eq 'key-a
 key-b' "$(cat "$file")" 'recording a key twice does not duplicate it'
@@ -419,8 +419,8 @@ t_12_12() {
   local script stubs calls rc
   ug_mktemp_dir
   script=$UG_TMPDIR/pf-load
-  render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script" ROOT=/Library/Underground
-  sed -i '' 's|/sbin/pfctl|pfctl|g' "$script"
+  render "$UG_REPO_ROOT/host/agent/agent-pf-load" "$script.full" ROOT=/Library/Underground
+  sed 's|/sbin/pfctl|pfctl|g' "$script.full" >"$script"
   stubs=$UG_TMPDIR/stubs
   calls=$UG_TMPDIR/pf.calls
   mkdir -p "$stubs"
@@ -643,7 +643,7 @@ t_12_17() {
     grep -qxF key-a "$shown"
     grep -qxF 'ssh-host 1.2.3.4' "$shown"
   ) || fail 'ug_record_shown must work under set -Eeuo pipefail without a pre-set file'
-  assert_eq 600 "$(stat -f '%Lp' "$shown")" 'the shown file is owner-only'
+  assert_eq 600 "$(ug_mode "$shown")" 'the shown file is owner-only'
 }
 
 t_12_18() {
@@ -878,7 +878,7 @@ t_12_35() {
   )
   run_key || fail 'setup must create a missing hex stt token'
   [[ -f $key && ! -L $key ]] || fail 'setup must create a regular hex-stt-key file'
-  assert_eq 600 "$(stat -f '%Lp' "$key")" 'the hex stt token is mode 0600'
+  assert_eq 600 "$(ug_mode "$key")" 'the hex stt token is mode 0600'
   token=$(<"$key")
   [[ $token =~ ^[0-9a-f]{64}$ ]] || fail "the hex stt token is not 64 lowercase hex characters: [$token]"
   before=$(cat "$key")
@@ -886,7 +886,7 @@ t_12_35() {
   assert_eq "$before" "$(cat "$key")" 'a second setup run keeps the token stable'
   chmod 644 "$key"
   run_key || fail 'setup must repair the permissions of an existing token'
-  assert_eq 600 "$(stat -f '%Lp' "$key")" 'setup makes an existing token private'
+  assert_eq 600 "$(ug_mode "$key")" 'setup makes an existing token private'
   assert_eq "$before" "$(cat "$key")" 'repairing permissions does not rotate the token'
   printf 'not-a-token\n' >"$key"
   rc=0

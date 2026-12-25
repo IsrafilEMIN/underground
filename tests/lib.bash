@@ -39,6 +39,12 @@ ug_note() {
   } | ug_redact >>"$UG_RUN_DIR/$file"
 }
 
+ug_mode() {
+  local mode
+  read -r mode _ < <(/bin/bash "$UG_REPO_ROOT/host/agent/ug-file-info" "$1") || return 1
+  printf '%s\n' "${mode#0}"
+}
+
 ug_remove() {
   rm -rf "$1" 2>/dev/null && return 0
   /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
