@@ -42,7 +42,8 @@ dream_fixture() {
       AGENT_HOME="$dr_home" ROOT="$dr_root"
   done
   chmod +x "$dr_root/code/dream-apply" "$dr_root/code/agent-dream"
-  cp "$UG_REPO_ROOT/host/agent/ug-time" "$dr_root/code/bin/" || fail 'cannot copy ug-time'
+  cp "$UG_REPO_ROOT/host/agent/ug-time" "$UG_REPO_ROOT/host/agent/ug-lock" "$UG_REPO_ROOT/host/agent/ug-file-info" "$dr_root/code/bin/" ||
+    fail 'cannot copy the shared programs'
   cat >"$dr_root/code/omp-stub" <<EOF
 #!/bin/bash
 if [[ \$1 == config ]]; then
@@ -130,6 +131,7 @@ dr_memory() {
   printf '# Agent memory\n\n- topics/build.md\n' >"$dr_memory_dir/README.md"
   printf '# Build\n- old note\n' >"$dr_memory_dir/topics/build.md"
   printf '%s\n' "$dr_memory_line" >"$dr_memory_dir/inbox.md"
+  printf '.inbox.lock\n' >"$dr_memory_dir/.gitignore"
   git -C "$dr_memory_dir" add -A || fail 'cannot add the memory baseline'
   git -C "$dr_memory_dir" commit -qm init || fail 'cannot commit the memory baseline'
 }
@@ -218,7 +220,7 @@ t_9_2() {
   dr_session s1
   dr_summary ok
   mkdir -p "$dr_dreams"
-  /usr/bin/lockf -k "$dr_dreams/.lock" /bin/bash -c \
+  "$UG_REPO_ROOT/host/agent/ug-lock" 0 "$dr_dreams/.lock" /bin/bash -c \
     ': >"$1"; for ((i = 0; i < 600; i++)); do [[ -e $2 ]] && exit 0; sleep 0.1; done' _ "$UG_TMPDIR/held" "$UG_TMPDIR/release" >/dev/null 2>&1 &
   holder=$!
   for ((i = 0; i < 100; i++)); do
@@ -791,6 +793,63 @@ EOF
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed commit leaves the inbox'
 }
 
+dr_hold_notes() {
+  dream_fixture
+  dr_memory
+  dr_session s1
+  mv "$dr_root/code/bin/ug-lock" "$dr_root/code/bin/real-lock"
+  cat >"$dr_root/code/bin/ug-lock" <<EOF
+#!/bin/bash
+if [[ \$2 == *.inbox.lock ]]; then
+  printf '%s\n' "\$1" >>"$UG_TMPDIR/waits"
+  ((\$(wc -l <"$UG_TMPDIR/waits") < $1)) || exit 75
+fi
+exec "$dr_root/code/bin/real-lock" "\$@"
+EOF
+  chmod +x "$dr_root/code/bin/ug-lock" || fail 'cannot hold the notes lock'
+  dr_notes=$(cat "$dr_home/agent-memory/inbox.md")
+}
+
+t_9_61() {
+  dr_hold_notes 1
+  run_dream
+  assert_eq 1 "$dr_rc" "a dream that cannot read the notes stops with an error ($dr_out)"
+  assert_contains 'cannot snapshot' "$dr_out" 'the error names the notes'
+  assert_eq 30 "$(cat "$UG_TMPDIR/waits")" 'the dream waits at most 30 seconds for the notes'
+  assert_eq "$dr_notes" "$(cat "$dr_home/agent-memory/inbox.md")" 'the notes stay'
+}
+
+t_9_62() {
+  dr_hold_notes 2
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 of 2 inbox entries, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "the dream ends well when the notes are held at its end ($dr_out)"
+  assert_contains 'left for the next dream' "$dr_out" 'a warning says that the notes were left'
+  assert_eq $'30\n30' "$(cat "$UG_TMPDIR/waits")" 'the dream waits at most 30 seconds each time'
+  assert_eq "$dr_notes" "$(cat "$dr_home/agent-memory/inbox.md")" 'the notes stay for the next dream'
+}
+
 t_9_25() {
   local second='- 2026-12-06T00:00:01Z [omp -] second note without outcome'
   dream_fixture
@@ -836,7 +895,7 @@ dr_apply_repo() {
   git -C "$dr_repo" branch -M main
   git -C "$dr_repo" remote add origin "$dr_repo.git"
   git -C "$dr_repo" push -qu origin main
-  sed -i '' "s|^agent_config=.*|agent_config=$dr_repo|" "$dr_root/code/facts"
+  ug_sed "s|^agent_config=.*|agent_config=$dr_repo|" "$dr_root/code/facts"
   mkdir -p "$UG_TMPDIR/bin"
   printf '#!/bin/bash\nshift 2\nexec "$@"\n' >"$UG_TMPDIR/bin/sudo"
   chmod +x "$UG_TMPDIR/bin/sudo"
@@ -998,7 +1057,7 @@ t_9_59() {
   dream_fixture
   dr_neighbors
   dr_apply_repo own
-  sed -i '' 's/^+third rule\. three\.$/+third rule in my words./' "$dr_dreams/$dr_day.md"
+  ug_sed 's/^+third rule\. three\.$/+third rule in my words./' "$dr_dreams/$dr_day.md"
   dr_apply decide "$dr_day" accept 3 reject 1 2 4 5
   assert_contains '  adds: third rule in my words.' "$dr_out" 'the decision shows the wording of the owner'
   dr_apply "$dr_day"
@@ -1207,7 +1266,7 @@ EOF
   assert_eq 'Status: pending' "$(sed -n '/^~~~text/,/^~~~/p' "$file" | grep '^Status:')" 'a fenced Status line is unchanged'
   assert_eq 'Status: pending' "$(sed -n '/^### 1\.1/,/^### 2\./p' "$file" | grep '^Status:')" 'a Status line in a non-proposal heading is unchanged'
   assert_eq 'Status: pending' "$(sed -n '/^## Notes/,$p' "$file" | grep '^Status:')" 'a Status line outside the proposals is unchanged'
-  assert_eq 600 "$(stat -f %Lp "$file")" 'status keeps the report mode'
+  assert_eq 600 "$(ug_mode "$file")" 'status keeps the report mode'
   [[ ! -e $dr_dreams/.lock ]] || fail 'status took the dream lock'
   [[ ! -e $dr_dreams/run ]] || fail 'status created a run dir'
   [[ ! -e $dr_calls/dream ]] || fail 'status ran the review'
@@ -1705,7 +1764,7 @@ t_9_48() {
   dr_complaint_answer 4 '{"broken": {"1": [1, 2, 3, 4, 5]}}'
   dr_complaint_answer 5 "$(dr_rule 'Long explanations' 'explain in two sentences')"
   dr_complaint_answer 6 '{"broken": {"1": [@BAD@]}}'
-  sed -i '' 's/^@@ -1 +1 @@$/@@ -1,3 +1,3 @@\
+  ug_sed 's/^@@ -1 +1 @@$/@@ -1,3 +1,3 @@\
  first rule/; s/^+new$/+new\
  last rule/' "$UG_TMPDIR/answer.md"
   run_dream

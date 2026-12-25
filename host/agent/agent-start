@@ -582,7 +582,7 @@ dream_report() {
   [[ ! $line =~ ^[^\ ]+\ failed:\ (.*)$ ]] || failed=${BASH_REMATCH[1]}
   for f in "$omp_agent"/dreams/*.md; do
     [[ -f $f ]] || continue
-    t=$(stat -f %m "$f") || continue
+    read -r _ _ _ t _ < <("$code/bin/ug-file-info" "$f") || continue
     if ((t > newest)); then newest=$t report=$f; fi
   done
   note=

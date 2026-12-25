@@ -234,7 +234,7 @@
 +  if ((now - last > 3600)); then
 
 @ 5.11 host/agent/agent-env
--  TMPDIR=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
+-  [[ $OSTYPE != darwin* ]] || TMPDIR=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
 +  TMPDIR=
 
 @ 5.12 host/agent/guard/hooks/rules.mjs
@@ -618,7 +618,7 @@
 +    [[ -z $key ]] || export STRATA_API_KEY=wrong
 
 @ 9.2 host/agent/agent-dream
--  UG_DREAM_LOCKED=1 /usr/bin/lockf -k -t 0 "$dreams/.lock" /bin/bash "${BASH_SOURCE[0]}" || rc=$?
+-  UG_DREAM_LOCKED=1 ug-lock 0 "$dreams/.lock" /bin/bash "${BASH_SOURCE[0]}" || rc=$?
 +  UG_DREAM_LOCKED=1 /bin/bash "${BASH_SOURCE[0]}" || rc=$?
 
 @ 9.3 host/agent/agent-dream
@@ -681,6 +681,14 @@
 -dream_memory_restore() {
 +dream_memory_restore() {
 +  return 0
+
+@ 9.61 host/agent/agent-dream
+-    die "cannot snapshot $memory_dir/inbox.md"
++    :
+
+@ 9.62 host/agent/agent-dream
+-  dream_inbox_clear "$inbox_snapshot" "$clear_list" || clear_rc=$?
++  dream_inbox_clear "$inbox_snapshot" "$clear_list" || :
 
 @ 9.25 host/agent/agent-dream
 -    head -n "$n" "$f" | awk -v list="$f.lines.$$" "FILENAME == list { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
@@ -1130,6 +1138,9 @@
 @ 26.7 tests/report
 -    [[ $(field commit) == "$commit" ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
 +    [[ -n $commit ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
+
+@ 26.9 tests/report
+-  [[ -n $reason ]] || reason=$(awk 'NR == 1 { sub(/^[a-z]+ /, ""); printf "%s", $0; next } /^  / { sub(/^ +/, ""); printf ": %s", $0 } { exit }' "$run/failures" "$run/errors")
 
 @ 26.8 tests/report
 -    if [[ $code == '0 (done)' && -s $run/complete ]]; then
