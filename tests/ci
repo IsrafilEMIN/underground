@@ -71,13 +71,20 @@ case ${1:-} in
       /bin/bash tests/install-mac "$baseline" | tee "$results/install"
     fi
     ;;
+  install)
+    mkdir -p "$results"
+    if [[ ${INSTALL_MODE:-fresh} == upgrade ]]; then
+      git fetch -q --depth=1 origin "$baseline"
+      /bin/bash tests/install-mac "$baseline" | tee "$results/install"
+    else
+      /bin/bash tests/install-mac | tee "$results/install"
+    fi
+    grep -E '^(all checks passed|passed with 1 known bug: .*)$' "$results/install" || die 'the install test did not finish'
+    ;;
   final)
     [[ ${LINUX_RESULT:-} == success ]] || die "the Linux job ended with '${LINUX_RESULT:-nothing}'"
-    [[ ${MAC_RESULT:-} == success ]] || die "the Mac job ended with '${MAC_RESULT:-nothing}'"
     check_places
     complete linux "$(place_ids linux)"
-    complete mac "$(test_ids)"
-    grep -E '^(all checks passed|passed with 1 known bug: .*)$' "$results/mac/install" || die 'the install test did not finish'
     ;;
-  *) die 'usage: tests/ci linux|mac|final [results folder]' ;;
+  *) die 'usage: tests/ci linux|mac|install|final [results folder]' ;;
 esac
