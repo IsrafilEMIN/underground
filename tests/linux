@@ -1,10 +1,13 @@
 #!/bin/bash
 set -uo pipefail
-cd "${BASH_SOURCE[0]%/*}/.." || exit 2
+cd "${BASH_SOURCE[0]%/*}/.." || exit 70
+# shellcheck source=tests/lib.bash
+source tests/lib.bash || exit 70
 
 failed=0
 bad() {
   printf 'FAILED %s\n' "$*"
+  ug_note failed tests/linux "$*"
   failed=1
 }
 
@@ -14,7 +17,7 @@ while IFS= read -r file; do
   read -r first <"$file" || first=
   case $file:$first in
     *.md:* | *.patch:* | *.conf:* | *.yml:* | .gitignore:* | .github/CODEOWNERS:* | VERSIONS:* | \
-      host/facts:* | host/services:* | host/requirements:* | host/backup-paths:* | host/agent/secret-pattern:* | tests/places:*) continue ;;
+      host/facts:* | host/lib/exit-codes:* | host/services:* | host/requirements:* | host/backup-paths:* | host/agent/secret-pattern:* | tests/places:*) continue ;;
     *.bash:* | *:'#!/bin/bash' | *:'#!/usr/bin/env bash' | *:'#!/bin/sh' | *:'# shellcheck shell=bash' | host/agent/zsh/*:* | .agents/skills/*/scripts/stubs/*:*)
       shell_files+=("$file")
       command=(bash -n "$file")
@@ -44,5 +47,5 @@ for patch in tests/breaks/*.patch; do
   err=$(git apply --check "$patch" 2>&1) || bad "$patch does not apply any more: $err"
 done
 
-((failed == 0)) || exit 1
+((failed == 0)) || exit "$ug_exit_failed"
 printf 'syntax, shellcheck and break patches are fine: %s shell files, %s tests\n' "${#shell_files[@]}" "$(wc -l <<<"$tests" | tr -d ' ')"

@@ -1,0 +1,13 @@
+diff --git a/tests/ci b/tests/ci
+--- a/tests/ci
++++ b/tests/ci
+@@ -147,7 +147,8 @@
+ (
+   set -e
+   work
+-) 2>&1 | ug_redact | tee "$run/log"
++) 2>&1 | tee "$run/log"
++
+ code=${PIPESTATUS[0]}
+ set -e
+ name=$(ug_exit_name "$code") || name=unknown

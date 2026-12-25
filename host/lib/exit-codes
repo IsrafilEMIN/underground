@@ -1,0 +1,12 @@
+done|0|finished|nothing to do
+failed|1|a check failed|read the failures and fix them
+refused|2|not allowed here|run it where the message says
+usage|64|wrong use|call it as the message shows
+missed|65|a break was not caught|make its test fail when the behavior is broken
+missing|66|a result is missing|read the errors, then run it again
+crashed|70|stopped by an error of its own|read the errors and fix the program
+busy|75|running already or not ready yet|try again later
+settings|78|wrong settings|correct the setting that the message names
+timeout|124|the time limit passed|read the log, then run it again
+interrupted|130|stopped from the keyboard|run it again
+stopped|143|stopped by another program|run it again

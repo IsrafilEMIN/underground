@@ -1,14 +1,19 @@
 #!/bin/bash
-set -Eeuo pipefail
+set -euo pipefail
 cd "${BASH_SOURCE[0]%/*}/.."
+# shellcheck source=tests/lib.bash
+source tests/lib.bash || exit 70
 baseline=c5c4460b8acb0dbb4f4e71165c802d5b079f4491
 bash_version=3.2.57
 bash_sha256=3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4
-results=${2:-${RUNNER_TEMP:-/tmp}/results}
+keep_runs=20
+mode=${1:-}
+base=${2:-${RUNNER_TEMP:+$RUNNER_TEMP/results}}
+base=${base:-$HOME/.local/state/underground/test-runs}
 
-die() {
-  printf 'ci: %s\n' "$*" >&2
-  exit 1
+stop() {
+  ug_note "$1" "tests/ci $mode" "$2"
+  ug_stop ci "$1" "$2"
 }
 
 test_ids() { sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort; }
@@ -17,12 +22,19 @@ place_ids() { awk -F '|' -v place="$1" '$1 == place { print $3 }' tests/places |
 check_places() {
   local wrong
   wrong=$(diff <(test_ids) <({ place_ids linux; place_ids mac; } | sort)) ||
-    die "tests/places must name each test once: $wrong"
+    stop settings "tests/places must name each test once: $wrong"
+}
+
+planned() {
+  local ids
+  ids=$(place_ids "$1")
+  [[ -n $ids ]] || stop settings "tests/places plans no tests for $1"
+  printf '%s\n' "$ids"
 }
 
 same_bash() {
   [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -s) == Linux ]] ||
-    die 'this replaces /bin/bash, so it runs only on a throwaway GitHub Linux machine'
+    stop refused 'this replaces /bin/bash, so it runs only on a throwaway GitHub Linux machine'
   local cache=$HOME/.cache/underground-bash work
   if [[ ! -x $cache/bash ]]; then
     work=$(mktemp -d)
@@ -30,64 +42,139 @@ same_bash() {
     printf '%s  %s\n' "$bash_sha256" "$work/bash.tar.gz" | sha256sum -c - >/dev/null
     tar -xf "$work/bash.tar.gz" -C "$work"
     (cd "$work/bash-$bash_version" && CFLAGS='-O2 -std=gnu89 -w' ./configure --build="$(uname -m)-unknown-linux-gnu" --without-bash-malloc --disable-nls && make) >"$work/log" 2>&1 ||
-      die "cannot build Bash $bash_version: $(tail -n 5 "$work/log")"
+      stop crashed "cannot build Bash $bash_version: $(tail -n 5 "$work/log")"
     mkdir -p "$cache"
     cp "$work/bash-$bash_version/bash" "$cache/bash"
   fi
   sudo cp "$cache/bash" /usr/bin/bash.new
   sudo mv /usr/bin/bash.new /usr/bin/bash
-  [[ $(/bin/bash -c 'printf %s "$BASH_VERSION"') == "$bash_version"* ]] || die "/bin/bash is not $bash_version, the version of macOS"
+  [[ $(/bin/bash -c 'printf %s "$BASH_VERSION"') == "$bash_version"* ]] || stop crashed "/bin/bash is not $bash_version, the version of macOS"
+}
+
+save() {
+  local name=$1
+  shift
+  /bin/bash "$@" | ug_redact | tee "$run/$name"
 }
 
 run_tests() {
-  mkdir -p "$results"
-  /bin/bash tests/run "$@" | tee "$results/tests"
-  /bin/bash tests/breaks/run "$@" | tee "$results/breaks"
+  save tests tests/run "$@"
+  save breaks tests/breaks/run "$@"
 }
 
 complete() {
-  local where=$1 ids=$2 want got
-  [[ -n $ids ]] || die "no tests are planned for $where"
+  local where=$1 ids=$2 dir=$3 want got count
+  [[ -f $dir/tests && -f $dir/breaks ]] || stop missing "$where left no results"
   want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
-  got=$(sort "$results/$where/tests" "$results/$where/breaks") || die "$where left no results"
-  [[ $want == "$got" ]] || die "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
-  printf '%s: %s tests passed and %s breaks were caught\n' "$where" "$(wc -l <<<"$ids" | tr -d ' ')" "$(wc -l <<<"$ids" | tr -d ' ')"
+  got=$(sort "$dir/tests" "$dir/breaks")
+  [[ $want == "$got" ]] || stop missing "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
+  count=$(wc -l <<<"$ids" | tr -d ' ')
+  printf '%s: %s tests passed and %s breaks were caught\n' "$where" "$count" "$count"
 }
 
-case ${1:-} in
-  linux)
-    check_places
-    same_bash
-    /bin/bash tests/linux
-    # shellcheck disable=SC2046
-    run_tests $(place_ids linux)
-    ;;
-  local-mac)
-    [[ $(id -u) -ne 0 ]] || die 'local-mac refuses to run as root'
-    check_places
-    mac_ids=$(place_ids mac)
-    [[ -n $mac_ids ]] || die 'no tests are planned for mac'
-    base_results=$results
-    results=$base_results/mac
-    # shellcheck disable=SC2086
-    run_tests $mac_ids
-    results=$base_results
-    complete mac "$mac_ids"
-    ;;
-  install)
-    mkdir -p "$results"
-    if [[ ${INSTALL_MODE:-fresh} == upgrade ]]; then
-      git fetch -q --depth=1 origin "$baseline"
-      /bin/bash tests/install-mac "$baseline" | tee "$results/install"
-    else
-      /bin/bash tests/install-mac | tee "$results/install"
+work() {
+  local ids dirs old=() code=0 kind
+  case $mode in
+    linux)
+      check_places
+      ids=$(planned linux)
+      same_bash
+      save static tests/linux
+      # shellcheck disable=SC2086
+      run_tests $ids
+      ;;
+    local-mac)
+      [[ $(id -u) -ne 0 ]] || stop refused 'local-mac does not run as root'
+      check_places
+      ids=$(planned mac)
+      ug_note warning tests/install-mac 'not run here: it needs root and a throwaway Mac'
+      # shellcheck disable=SC2086
+      run_tests $ids
+      complete mac "$ids" "$run"
+      ;;
+    install)
+      if [[ ${INSTALL_MODE:-fresh} == upgrade ]]; then
+        git fetch -q --depth=1 origin "$baseline"
+        old=("$baseline")
+      fi
+      save install tests/install-mac ${old[@]+"${old[@]}"} || code=$?
+      if ((code)); then
+        kind=$(ug_exit_name "$code") || kind=crashed
+        stop "$kind" 'tests/install-mac did not pass; its FAILED and install-mac lines are in the log'
+      fi
+      grep -qE '^(all checks passed|passed with 1 known bug: .*)$' "$run/install" || stop missing 'the install test did not finish'
+      ;;
+    final)
+      case ${LINUX_RESULT:-nothing} in
+        success) ;;
+        failure) stop failed 'the Linux job failed' ;;
+        *) stop missing "the Linux job ended with '${LINUX_RESULT:-nothing}'" ;;
+      esac
+      check_places
+      ids=$(planned linux)
+      dirs=("$base"/linux/*/)
+      ((${#dirs[@]} == 1)) || stop missing "expected one Linux result folder, found ${#dirs[@]}"
+      complete linux "$ids" "${dirs[0]%/}"
+      ;;
+    *) stop usage 'tests/ci linux|local-mac|install|final [results folder]' ;;
+  esac
+}
+
+lines() { awk -v word="$1 " 'index($0, word) == 1 { n++ } END { print n + 0 }' "$run/$2"; }
+
+drop_old_runs() {
+  local runs=("$base"/[0-9]*-[0-9]*-*/) i
+  for ((i = 0; i < ${#runs[@]} - keep_runs; i++)); do
+    [[ ${runs[i]} =~ /[0-9]{8}-[0-9]{6}-[^/]+/$ ]] || continue
+    rm -rf "${runs[i]}" || ug_note warning "tests/ci $mode" "cannot delete the old run ${runs[i]}"
+  done
+}
+
+started=$(date +%s)
+commit=$(git rev-parse HEAD 2>/dev/null) || commit=none
+changed=$({ git status --porcelain 2>/dev/null || true; } | wc -l | tr -d ' ')
+label=${mode//[^a-z-]/}
+if ! { (umask 077 && mkdir -p "$base") &&
+  run=$(mktemp -d "$base/$(date -u +%Y%m%d-%H%M%S)-${commit:0:7}-${label:-none}.XXXXXX") &&
+  touch "$run/failures" "$run/errors" "$run/warnings"; }; then
+  ug_stop ci crashed "cannot make a results folder in $base"
+fi
+export UG_RUN_DIR=$run
+drop_old_runs
+
+trap ':' INT
+set +e
+(
+  set -e
+  work
+) 2>&1 | ug_redact | tee "$run/log"
+code=${PIPESTATUS[0]}
+set -e
+name=$(ug_exit_name "$code") || name=unknown
+case $name in
+  done | interrupted | stopped) ;;
+  *)
+    if [[ $name == unknown || ! -s $run/failures && ! -s $run/errors ]]; then
+      ug_note crashed "tests/ci $mode" "a command stopped the run with exit code $code; read the end of the log"
+      name=crashed
+      code=$ug_exit_crashed
     fi
-    grep -E '^(all checks passed|passed with 1 known bug: .*)$' "$results/install" || die 'the install test did not finish'
     ;;
-  final)
-    [[ ${LINUX_RESULT:-} == success ]] || die "the Linux job ended with '${LINUX_RESULT:-nothing}'"
-    check_places
-    complete linux "$(place_ids linux)"
-    ;;
-  *) die 'usage: tests/ci linux|local-mac|install|final [results folder]' ;;
 esac
+touch "$run/tests" "$run/breaks"
+{
+  printf 'command: tests/ci %s\n' "$mode"
+  printf 'commit: %s\n' "$commit"
+  printf 'files changed after the commit: %s\n' "$changed"
+  printf 'seconds: %s\n' "$(($(date +%s) - started))"
+  printf 'exit code: %s (%s)\n' "$code" "$name"
+  printf 'tests passed: %s\n' "$(lines ok tests)"
+  printf 'tests failed: %s\n' "$(lines failed failures)"
+  printf 'breaks caught: %s\n' "$(lines caught breaks)"
+  printf 'breaks missed: %s\n' "$(lines missed failures)"
+  printf 'crashed: %s\n' "$(lines crashed errors)"
+  printf 'results missing: %s\n' "$(lines missing errors)"
+  printf 'warnings: %s\n' "$(lines warning warnings)"
+} | ug_redact | tee "$run/summary"
+printf 'results: %s\n' "$run"
+exit "$code"
