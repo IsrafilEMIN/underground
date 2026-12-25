@@ -244,6 +244,51 @@ t_4_28() {
   assert_eq 1 "$(ub_count ug-agent)" 'the agent home is still saved'
 }
 
+ub_setup_check() {
+  local body
+  ub_fixture
+  printf 'repo=sftp:ug@backup.local:/srv/ug\n%s\n' "$1" >"$UB_BACKUP/config"
+  printf '#!/bin/sh\necho "%s" >&2\nexit 255\n' "$2" >"$UB_STUBS/ssh"
+  printf '#!/bin/sh\n: >"%s/woken"\n' "$UB_STATE" >"$UB_STUBS/wake-host"
+  cp "$UB_STUBS/wake-host" "$UB_STUBS/sudo"
+  chmod +x "$UB_STUBS/ssh" "$UB_STUBS/wake-host" "$UB_STUBS/sudo"
+  body=$(sed -n '/^setup_backup()/,/^}/p' "$UG_REPO_ROOT/host/bin/ug-setup")
+  [[ -n $body ]] || fail 'ug-setup must define setup_backup'
+  ub_said=$(
+    PATH=$UB_STUBS:$PATH data=$UB_HOME/.local/share/underground later=()
+    # shellcheck source=host/lib/backup-target.bash
+    source "$UG_REPO_ROOT/host/lib/backup-target.bash"
+    ug_say() { printf '%s: %s\n' "$1" "$3"; }
+    eval "$body"
+    setup_backup </dev/null
+    printf 'to-do: %s\n' ${later[@]+"${later[@]}"}
+  )
+  [[ ! -e $UB_STATE/woken ]] || fail 'ug-setup woke the backup server'
+}
+
+t_4_29() {
+  ub_setup_check $'wake_mac=00:11:22:33:44:55\nwake_broadcast=192.0.2.255' 'ssh: connect to host backup.local port 22: Operation timed out'
+  assert_eq $'ok: ug@backup.local does not answer ssh now, so the repo is not checked; the nightly backup wakes it first\nto-do: ' "$ub_said" 'a sleeping server with wake_mac gives no to-do'
+}
+
+t_4_30() {
+  ub_setup_check 'wake=wake-host now' 'ssh: connect to host backup.local port 22: Host is down'
+  assert_eq $'ok: ug@backup.local does not answer ssh now, so the repo is not checked; the nightly backup wakes it first\nto-do: ' "$ub_said" 'a sleeping server with wake= gives no to-do'
+}
+
+t_4_31() {
+  ub_setup_check '' 'ssh: connect to host backup.local port 22: Operation timed out'
+  assert_contains 'to-do: backup: ug@backup.local does not answer ssh; run ssh-keygen -t ed25519, then ssh-copy-id ug@backup.local' "$ub_said" 'without a wake the to-do stays'
+}
+
+t_4_32() {
+  local reply
+  for reply in 'ug@backup.local: Permission denied (publickey).' 'Host key verification failed.'; do
+    ub_setup_check $'wake_mac=00:11:22:33:44:55\nwake_broadcast=192.0.2.255' "$reply"
+    assert_contains "to-do: backup: ug@backup.local answers, but refuses the ssh login ($reply); run ssh-keygen -t ed25519, then ssh-copy-id ug@backup.local" "$ub_said" 'a refused login keeps its to-do, also with a wake'
+  done
+}
+
 t_4_1() {
   ub_fixture
   ub_run

@@ -208,6 +208,22 @@
 -      'not-saved ug-carly') why='it did not save the Carly folder' ;;
 +
 
+@ 4.29 host/bin/ug-setup
+-    if [[ -n $wake_mac ]] || ((${#wake[@]})); then
++    if ((${#wake[@]})); then
+
+@ 4.30 host/bin/ug-setup
+-    if [[ -n $wake_mac ]] || ((${#wake[@]})); then
++    if [[ -n $wake_mac ]]; then
+
+@ 4.31 host/bin/ug-setup
+-    if [[ -n $wake_mac ]] || ((${#wake[@]})); then
++    if true; then
+
+@ 4.32 host/bin/ug-setup
+-      if [[ $probe != *'ermission denied'* && $probe != *'ost key verification failed'* ]]; then
++      if [[ $probe != *'ermission denied'* ]]; then
+
 @ 4.8 host/launchd/com.underground.backup.plist
 -    <integer>20</integer>
 +    <integer>19</integer>

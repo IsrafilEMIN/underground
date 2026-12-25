@@ -118,12 +118,16 @@ setup_backup() {
   fi
   backup_target_read "$backup/config" >/dev/null 2>&1 || return 0
   if ! backup_target_up; then
-    if ((${#wake[@]})); then
-      ug_say warn backup "$target does not answer ssh now; the nightly backup will run its wake command first. If it is already awake, run ssh-keygen -t ed25519, then ssh-copy-id $target"
-    else
-      ug_say warn backup "$target does not answer ssh; run ssh-keygen -t ed25519, then ssh-copy-id $target"
+    err="$target does not answer ssh"
+    if [[ -n $wake_mac ]] || ((${#wake[@]})); then
+      if [[ $probe != *'ermission denied'* && $probe != *'ost key verification failed'* ]]; then
+        ug_say ok backup "$err now, so the repo is not checked; the nightly backup wakes it first"
+        return 0
+      fi
+      err="$target answers, but refuses the ssh login (${probe%$'\r'})"
     fi
-    later+=("backup: $target does not answer ssh; run ssh-keygen -t ed25519, then ssh-copy-id $target")
+    ug_say warn backup "$err; run ssh-keygen -t ed25519, then ssh-copy-id $target"
+    later+=("backup: $err; run ssh-keygen -t ed25519, then ssh-copy-id $target")
     return 0
   fi
   restic_bin="$data/restic/$restic_pin/restic"
