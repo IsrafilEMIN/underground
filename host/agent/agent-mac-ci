@@ -1,0 +1,186 @@
+#!/bin/bash
+set -euo pipefail
+
+repo=${UG_MAC_CI_REPO:-$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd -P)}
+slug=${UG_MAC_CI_SLUG:-IsrafilEMIN/underground}
+owner_login=${UG_MAC_CI_OWNER:-IsrafilEMIN}
+state=${UG_MAC_CI_STATE:-$HOME/.local/state/underground/mac-ci}
+timeout_sec=${UG_MAC_CI_TIMEOUT:-600}
+run_cmd=${UG_MAC_CI_CMD:-$repo/tests/mac-pr}
+allow_authors=${UG_MAC_CI_AUTHORS:-"IsrafilEMIN app/underground-broker underground-broker[bot]"}
+
+log() {
+  printf '%s agent-mac-ci: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
+}
+
+if [[ $(id -u) -eq 0 ]]; then
+  log "refusing to run as root"
+  exit 2
+fi
+
+mkdir -p "$state/work"
+lock_dir=$state/lock
+pending_file=$state/pending
+tested_file=$state/tested
+backoff_file=$state/backoff
+touch "$tested_file"
+
+is_allowed_author() {
+  local author=$1 allowed
+  for allowed in $allow_authors; do
+    [[ $author == "$allowed" ]] && return 0
+  done
+  return 1
+}
+
+post_error() {
+  local sha=$1 desc=$2
+  gh api -X POST "repos/$slug/statuses/$sha" -f context=mac-local -f state=error -f description="${desc:0:140}" >/dev/null 2>&1 || true
+}
+
+reap_orphans() {
+  local dir
+  for dir in "$state/work"/*; do
+    [[ -e $dir ]] || continue
+    git -C "$repo" worktree remove --force "$dir" >/dev/null 2>&1 || rm -rf "$dir"
+    log "reaped orphaned worktree $dir"
+  done
+  git -C "$repo" worktree prune >/dev/null 2>&1 || true
+}
+
+recover_stale() {
+  local pid pull sha
+  if [[ -f $pending_file ]]; then
+    read -r pid pull sha <"$pending_file" || true
+    if [[ -n ${pid:-} ]] && ! kill -0 "$pid" 2>/dev/null; then
+      log "recovering stale pending run for PR #$pull ($sha), dead pid $pid"
+      if [[ -n ${sha:-} ]]; then
+        post_error "$sha" "previous run stopped before finishing (pid $pid died)"
+      fi
+      rm -f "$pending_file"
+      rm -rf "$lock_dir"
+    fi
+  elif [[ -d $lock_dir ]]; then
+    pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [[ -z $pid ]] || ! kill -0 "$pid" 2>/dev/null; then
+      log "clearing stale lock (pid ${pid:-missing})"
+      rm -rf "$lock_dir"
+    fi
+  fi
+}
+
+check_backoff() {
+  local next_ts
+  [[ -f $backoff_file ]] || return 0
+  read -r _ next_ts <"$backoff_file" || return 0
+  [[ ${next_ts:-0} =~ ^[0-9]+$ ]] || return 0
+  (( $(date +%s) >= next_ts ))
+}
+
+bump_backoff() {
+  local tries=0 delay next_ts
+  if [[ -f $backoff_file ]]; then
+    read -r tries _ <"$backoff_file" || tries=0
+  fi
+  [[ $tries =~ ^[0-9]+$ ]] || tries=0
+  tries=$((tries + 1))
+  delay=$((60 * (1 << (tries > 4 ? 4 : tries - 1))))
+  (( delay > 900 )) && delay=900
+  next_ts=$(($(date +%s) + delay))
+  printf '%s %s\n' "$tries" "$next_ts" >"$backoff_file"
+  log "backoff $delay s after error #$tries"
+}
+
+already_tested() {
+  local pull=$1 sha=$2
+  grep -qxF "$pull $sha" "$tested_file" 2>/dev/null
+}
+
+record_tested() {
+  local pull=$1 sha=$2 tmp
+  printf '%s %s\n' "$pull" "$sha" >>"$tested_file"
+  tmp=$tested_file.tmp
+  tail -n 200 "$tested_file" >"$tmp" && mv "$tmp" "$tested_file"
+}
+
+run_with_timeout() {
+  local pull=$1 sha=$2 cmd_pid= rc=0 waited=0
+  printf '%s %s %s\n' "$$" "$pull" "$sha" >"$pending_file"
+  "$run_cmd" "$pull" &
+  cmd_pid=$!
+  while kill -0 "$cmd_pid" 2>/dev/null; do
+    if (( waited >= timeout_sec )); then
+      log "timeout after ${timeout_sec}s on PR #$pull ($sha)"
+      kill -TERM "$cmd_pid" 2>/dev/null || true
+      sleep 5
+      kill -KILL "$cmd_pid" 2>/dev/null || true
+      wait "$cmd_pid" 2>/dev/null || true
+      post_error "$sha" "mac-local timed out after ${timeout_sec}s"
+      rm -f "$pending_file"
+      return 124
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$cmd_pid" || rc=$?
+  rm -f "$pending_file"
+  return "$rc"
+}
+
+recover_stale
+
+if ! mkdir "$lock_dir" 2>/dev/null; then
+  log "another poll is already running"
+  exit 75
+fi
+printf '%s\n' "$$" >"$lock_dir/pid"
+
+cleanup() {
+  trap - EXIT INT TERM
+  rm -f "$pending_file"
+  rm -rf "$lock_dir"
+}
+trap cleanup EXIT INT TERM
+
+reap_orphans
+
+if ! check_backoff; then
+  log "waiting for backoff window"
+  exit 0
+fi
+
+if ! prs_json=$(gh pr list --repo "$slug" --state open --json number,isCrossRepository,headRepositoryOwner,author,isDraft,headRefOid 2>&1); then
+  log "gh pr list failed: $prs_json"
+  bump_backoff
+  exit 1
+fi
+rm -f "$backoff_file"
+
+while IFS=$'\t' read -r pull cross head_owner author draft sha; do
+  [[ -n ${pull:-} ]] || continue
+  if [[ $draft == true ]]; then
+    log "ignoring draft PR #$pull"
+    continue
+  fi
+  if [[ $cross != false || $head_owner != "$owner_login" ]]; then
+    log "refusing fork PR #$pull (cross=$cross owner=$head_owner)"
+    continue
+  fi
+  if ! is_allowed_author "$author"; then
+    log "refusing PR #$pull from non-allowlisted author $author"
+    continue
+  fi
+  if already_tested "$pull" "$sha"; then
+    continue
+  fi
+  latest_sha=$(gh pr view "$pull" --repo "$slug" --json headRefOid --jq .headRefOid 2>/dev/null || true)
+  if [[ -z $latest_sha || $latest_sha != "$sha" ]]; then
+    log "skipping stale SHA $sha for PR #$pull (now ${latest_sha:-unknown})"
+    continue
+  fi
+  log "running mac-local for PR #$pull ($sha)"
+  rc=0
+  run_with_timeout "$pull" "$sha" || rc=$?
+  record_tested "$pull" "$sha"
+  log "PR #$pull ($sha) finished with exit $rc"
+done < <(jq -r '.[] | [.number, .isCrossRepository, (.headRepositoryOwner.login // ""), (.author.login // ""), .isDraft, .headRefOid] | @tsv' <<<"$prs_json")
