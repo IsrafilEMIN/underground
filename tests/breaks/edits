@@ -1134,3 +1134,43 @@
 @ 26.8 tests/report
 -    if [[ $code == '0 (done)' && -s $run/complete ]]; then
 +    if [[ $code == '0 (done)' ]]; then
+
+@ 27.1 host/agent/agent-mac-ci
+-  if [[ $cross != false || $head_owner != "$owner_login" ]]; then
++  if [[ $cross == never || $head_owner == never ]]; then
+
+@ 27.2 host/agent/agent-mac-ci
+-  if ! is_allowed_author "$author"; then
++  if false; then
+
+@ 27.3 host/agent/agent-mac-ci
+-  if [[ $draft == true ]]; then
++  if [[ $draft == never ]]; then
+
+@ 27.4 host/agent/agent-mac-ci
+-  if [[ -z $latest_sha || $latest_sha != "$sha" ]]; then
++  if [[ -z $latest_sha ]]; then
+
+@ 27.5 host/agent/agent-mac-ci
+-  if already_tested "$pull" "$sha"; then
++  if false; then
+
+@ 27.6 host/agent/agent-mac-ci
+-        post_error "$sha" "previous run stopped before finishing (pid $pid died)"
++        :
+
+@ 27.7 host/agent/agent-mac-ci
+-if ! mkdir "$lock_dir" 2>/dev/null; then
++if false; then
+
+@ 27.8 host/agent/agent-mac-ci
+-reap_orphans
++:
+
+@ 27.9 host/agent/agent-mac-ci
+-      kill -TERM -- "-$cmd_pid" 2>/dev/null || kill -TERM "$cmd_pid" 2>/dev/null || true
+-      sleep 5
+-      kill -KILL -- "-$cmd_pid" 2>/dev/null || kill -KILL "$cmd_pid" 2>/dev/null || true
++      kill -TERM "$cmd_pid" 2>/dev/null || true
++      sleep 5
++      kill -KILL "$cmd_pid" 2>/dev/null || true

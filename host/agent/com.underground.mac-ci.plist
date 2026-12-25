@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.underground.mac-ci</string>
+  <key>UserName</key>
+  <string>@AGENT_USER@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@ROOT@/code/agent-mac-ci</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@AGENT_HOME@</string>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@ROOT@/logs/mac-ci.log</string>
+  <key>StandardErrorPath</key>
+  <string>@ROOT@/logs/mac-ci.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>@AGENT_HOME@</string>
+    <key>PATH</key>
+    <string>@ROOT@/code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+</dict>
+</plist>
