@@ -792,6 +792,63 @@ EOF
   assert_eq "$dr_memory_line" "$(cat "$dr_home/agent-memory/inbox.md")" 'a failed commit leaves the inbox'
 }
 
+dr_hold_notes() {
+  dream_fixture
+  dr_memory
+  dr_session s1
+  mv "$dr_root/code/bin/ug-lock" "$dr_root/code/bin/real-lock"
+  cat >"$dr_root/code/bin/ug-lock" <<EOF
+#!/bin/bash
+if [[ \$2 == *.inbox.lock ]]; then
+  printf '%s\n' "\$1" >>"$UG_TMPDIR/waits"
+  ((\$(wc -l <"$UG_TMPDIR/waits") < $1)) || exit 75
+fi
+exec "$dr_root/code/bin/real-lock" "\$@"
+EOF
+  chmod +x "$dr_root/code/bin/ug-lock" || fail 'cannot hold the notes lock'
+  dr_notes=$(cat "$dr_home/agent-memory/inbox.md")
+}
+
+t_9_61() {
+  dr_hold_notes 1
+  run_dream
+  assert_eq 1 "$dr_rc" "a dream that cannot read the notes stops with an error ($dr_out)"
+  assert_contains 'cannot snapshot' "$dr_out" 'the error names the notes'
+  assert_eq 30 "$(cat "$UG_TMPDIR/waits")" 'the dream waits at most 30 seconds for the notes'
+  assert_eq "$dr_notes" "$(cat "$dr_home/agent-memory/inbox.md")" 'the notes stay'
+}
+
+t_9_62() {
+  dr_hold_notes 2
+  dr_answer "$(cat <<'EOF'
+Summary: 1 memory added, 1 of 2 inbox entries, 0 proposals.
+Window: 2026-12-01 to 2026-12-02, 1 sessions by harness: omp 1
+
+## Memory updated
+- `topics/build.md`: widget builds need make deps first (s1)
+
+## Inbox
+- promoted: widget builds need make deps first -> topics/build.md
+
+## Proposals
+None.
+
+## Notes
+None.
+
+## Memory files
+```json
+{"files": [{"path": "topics/build.md", "content": "# Build\n- widget builds need make deps first\n"}], "inbox": [{"line": "- 2026-12-06T00:00:00Z [omp ses_mem] widget builds need make deps first", "outcome": "promoted", "where": "topics/build.md"}]}
+```
+EOF
+)"
+  run_dream
+  assert_eq 0 "$dr_rc" "the dream ends well when the notes are held at its end ($dr_out)"
+  assert_contains 'left for the next dream' "$dr_out" 'a warning says that the notes were left'
+  assert_eq $'30\n30' "$(cat "$UG_TMPDIR/waits")" 'the dream waits at most 30 seconds each time'
+  assert_eq "$dr_notes" "$(cat "$dr_home/agent-memory/inbox.md")" 'the notes stay for the next dream'
+}
+
 t_9_25() {
   local second='- 2026-12-06T00:00:01Z [omp -] second note without outcome'
   dream_fixture

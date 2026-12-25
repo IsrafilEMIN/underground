@@ -682,6 +682,14 @@
 +dream_memory_restore() {
 +  return 0
 
+@ 9.61 host/agent/agent-dream
+-    die "cannot snapshot $memory_dir/inbox.md"
++    :
+
+@ 9.62 host/agent/agent-dream
+-  dream_inbox_clear "$inbox_snapshot" "$clear_list" || clear_rc=$?
++  dream_inbox_clear "$inbox_snapshot" "$clear_list" || :
+
 @ 9.25 host/agent/agent-dream
 -    head -n "$n" "$f" | awk -v list="$f.lines.$$" "FILENAME == list { seen[\$0]++; next } { if (seen[\$0] > 0) { seen[\$0]--; next } print }" "$f.lines.$$" - >"$f.head.$$"
 +    : >"$f.head.$$"
