@@ -1572,8 +1572,8 @@
 +  :
 
 @ 40.13 core/lib/ssh.bash
--  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || return 1; added=1; fi
-+  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || return 1; added=1; fi
+-  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
++  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
 
 @ 40.14 core/lib/firewall.bash
 -ug_pf_port=8378
@@ -1760,16 +1760,20 @@
 +  case $pw in '*'|'********') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
 
 @ 40.40 core/lib/plan.bash
--  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do if [[ $old == "$line" ]]; then case ${line%% *} in keys|sshfile|pfconf|anchor) case " ${ug_made[*]} " in *" $line "*) ;; *) ug_made+=("$line") ;; esac ;; esac; return 0; fi; done
-+  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
+-  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
++  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && { ug_made+=("$line"); return 0; }; done
 
 @ 40.41 core/lib/ssh.bash
--  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
-+  :
+-  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; ug_group_snap
++  ug_group_snap
 
 @ 40.41 core/lib/ssh.bash
--  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; fi
-+  if ug_ssh_group_exists; then :; fi
+-  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; ug_group_snap; fi
++  if ug_ssh_group_exists; then ug_group_snap; fi
+
+@ 40.41 core/lib/live.bash
+-ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v skipu="userguid $cfg_name " -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / { next } index($0, skipu) == 1 { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
++ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / || /^userguid / { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
 
 @ 40.41 core/lib/live.bash
 -  if ug_group_exists "$ug_ssh_group"; then ug_snap_group_attr group GroupMembership "$out"; ug_snap_group_attr nested NestedGroups "$out"; ug_snap_group_attr gmember GroupMembers "$out"; local ug; ug=$(ug_user_attr "$cfg_name" GeneratedUID 2>/dev/null || true); [[ -z $ug ]] || printf 'userguid %s %s\n' "$cfg_name" "$ug" >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
@@ -1788,8 +1792,12 @@
 +  mkdir -- "$d" || { ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; }
 
 @ 40.44 core/bin/ug-setup
--ug_tree_safe "$src" || ug_stop ug-setup unsafe "the program tree $src is owned by someone other than the owner or root, or writable by group or others"
-+:
+-while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
++while IFS= read -r p; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; done <<<"$files"
+
+@ 40.44 core/bin/ug-setup
+-p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || { [[ $p != "$src" && $((bits & 01000)) != 0 ]] || tree_bad "$p is writable by group or others"; }; [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/; done
++p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/; done
 
 @ 40.44 core/lib/base.bash
 -ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *=* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
@@ -1814,3 +1822,11 @@
 @ 40.44 core/bin/ug-setup
 -trap 'fwd HUP' HUP; trap 'fwd QUIT' QUIT
 +trap 'fwd HUP' HUP
+
+@ 40.45 core/lib/ssh.bash
+-  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
++  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
+
+@ 40.46 core/lib/root.bash
+-    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
++    :

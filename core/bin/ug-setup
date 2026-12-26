@@ -1,6 +1,13 @@
 #!/bin/bash
 set -uo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 src=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+tree_bad() { printf 'ug-setup: refused because it could open a security wall: the program tree %s is not safe: %s; fix ownership and modes; nothing was changed\n' "$src" "$1" >&2; exit 77; }
+[[ -d $src && ! -L $src ]] || tree_bad 'not a plain folder'
+me=$(/usr/bin/id -u)
+p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || { [[ $p != "$src" && $((bits & 01000)) != 0 ]] || tree_bad "$p is writable by group or others"; }; [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/; done
+files=$(/usr/bin/find "$src" -print) || tree_bad 'find failed'
+while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
 ug_core_src=$src
 for f in base config account ssh firewall walls plan live root; do source "$src/lib/$f.bash" || exit 70; done
 usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--prove] | ug-setup help exits'; }
@@ -20,7 +27,6 @@ done
 [[ -n $config ]] || ug_stop ug-setup settings 'missing --config <path>'
 [[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
 [[ $(id -u) != 0 ]] || ug_stop ug-setup refused 'run as the owner, not root'
-ug_tree_safe "$src" || ug_stop ug-setup unsafe "the program tree $src is owned by someone other than the owner or root, or writable by group or others"
 if ! ug_config_load "$config"; then
   case $ug_config_rc in 78) ug_stop ug-setup settings "$ug_config_error" ;; 2) ug_stop ug-setup refused "$ug_config_error" ;; *) ug_stop ug-setup crashed "$ug_config_error" ;; esac
 fi
@@ -43,7 +49,6 @@ if ! mkdir -m 700 -- "$lock_dir" 2>/dev/null; then
   else ug_stop ug-setup busy "another ug-setup run holds $lock_dir"; fi
 fi
 printf '%s\n' "$$" >"$lock_dir/pid"
-PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 stage=''
 cleanup() {
   trap - EXIT HUP INT TERM

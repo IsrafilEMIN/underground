@@ -57,6 +57,7 @@ ug_item_undo() {
     anchor) ug_firewall_clear ;;
   esac
 }
+ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; esac; }
 ug_item_check() {
   local k=$1 v=$2
   case $k in
@@ -122,7 +123,7 @@ ug_record_write() {
 ug_record_add() {
   local line=$1 old
   ug_record_valid "$line" || { printf 'not a record line: %s\n' "$line" >&2; return 1; }
-  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do if [[ $old == "$line" ]]; then case ${line%% *} in keys|sshfile|pfconf|anchor) case " ${ug_made[*]} " in *" $line "*) ;; *) ug_made+=("$line") ;; esac ;; esac; return 0; fi; done
+  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
   ug_record_all+=("$line"); ug_made+=("$line")
   ug_record_write
 }

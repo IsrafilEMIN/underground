@@ -90,7 +90,7 @@ ug_live_snapshot() {
   local sorted; sorted=$(mktemp "${TMPDIR:-/tmp}/ug-live.XXXXXX") || return 1; LC_ALL=C sort "$out" >"$sorted" && mv -f -- "$sorted" "$out" || { rm -f -- "$sorted"; return 1; }
   return "$rc"
 }
-ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / || /^userguid / { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
+ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v skipu="userguid $cfg_name " -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / { next } index($0, skipu) == 1 { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
 ug_live_compare() {
   local before=$1 after=$2 diff secret_changed=0 moving rel h1 h2 seen s
   local -a secrets=()

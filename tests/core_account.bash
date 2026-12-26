@@ -123,12 +123,26 @@ when '-create'
       if File.exist?("#{st}/dscl_fail_attr") && File.read("#{st}/dscl_fail_attr").strip==a[3] then exit 1 end
       db['users'][name][a[3]]=a[4]
     end
+  elsif path =~ %r{\A/Groups/(.+)\z}
+    g=db['groups'][$1] or exit 1
+    exit 1 if File.exist?("#{st}/dscl_fail_group_restore")
+    exit 1 if a[3].nil?
+    v=a[4].to_s
+    if a[3]=='GroupMembership'; g['members']=v.split(' ')
+    else; g[a[3]]=v.split(' ')
+    end
   else exit 1
   end
 when '-delete'
   if a[2] =~ %r{\A/Users/(.+)\z}
     exit 1 unless db['users'].key?($1)
     db['users'].delete($1)
+  elsif a[2] =~ %r{\A/Groups/(.+)\z}
+    g=db['groups'][$1] or exit 1
+    if a[3]=='GroupMembership'; g['members']=[]
+    elsif a[3]; g.delete(a[3])
+    else exit 1
+    end
   else exit 1
   end
 else exit 1
@@ -159,6 +173,12 @@ elsif a[0]=='-o' && a[1]=='edit'
     g['members'].delete(a[3])
     g['GroupMembers'].delete(guid) if guid
   else exit 1
+  end
+  if File.exist?("#{st}/dseditgroup_corrupt_group")
+    g['NestedGroups']=(g['NestedGroups']||[])+['BAD-NESTED']
+  end
+  if File.exist?("#{st}/dseditgroup_drop_live")
+    g['members'].delete('ugagent'); g['GroupMembers'].delete('GUID-ugagent')
   end
   File.write("#{st}/dscl.json", JSON.generate(db))
   exit 0
@@ -1130,6 +1150,53 @@ SH
   rm -f -- "$sock"
 }
 
+t_40_45() {
+  ca_fixture
+  : >"$CA_ST/dseditgroup_corrupt_group"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a corrupted group edit fails the install'
+  assert_eq 'FAIL ssh-group' "$(tail -n 1 "$CA_OUT")" 'the last line names the ssh group step'
+  assert_contains 'unexpected membership or attributes' "$(<"$CA_ERR")" 'the group change refusal is clear'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt add'
+  assert_contains '-create /Groups/com.apple.access_ssh GroupMembership ugagent' "$(<"$CA_ST/dscl.log")" 'restore uses dscl -create'
+  ca_assert_gone
+  ca_fixture
+  : >"$CA_ST/dseditgroup_drop_live"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'losing live user access fails the install'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].include?("ugagent") && g["GroupMembers"].include?("GUID-ugagent")' "$CA_ST/dscl.json" || fail 'lost live membership is restored'
+  ca_assert_gone
+  ca_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "install succeeds before remove restore ($(<"$CA_ERR"))"
+  : >"$CA_ST/dseditgroup_corrupt_group"
+  ca_root remove
+  assert_eq 1 "$CA_RC" 'a corrupted group edit during remove fails'
+  assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the remove failure is named'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["GroupMembers"].sort==["GUID-NEW-USER","GUID-ugagent"] && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
+  rm -f -- "$CA_ST/dseditgroup_corrupt_group"
+  ca_root remove
+  assert_eq 0 "$CA_RC" "remove succeeds after the restored group ($(<"$CA_ERR"))"
+  ca_assert_gone
+}
+
+t_40_46() {
+  ca_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "install succeeds before the restore test ($(<"$CA_ERR"))"
+  rmdir "$CA_FS/Users/underground" || fail 'cannot remove the empty home'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["users"].delete("underground"); g=d["groups"]["com.apple.access_ssh"]; g["members"].delete("underground"); (g["GroupMembers"]||=[]).delete("GUID-NEW-USER"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
+  printf 'fail\n' >"$CA_ST/ssh_login"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a failed restore fails the run'
+  assert_eq 'FAIL proof' "$(tail -n 1 "$CA_OUT")" 'the last line names the proof'
+  ug_user_exists underground && fail 'the restored user is taken back'
+  [[ ! -e $CA_FS/Users/underground ]] || fail 'the restored home is taken back'
+  ug_ssh_group_member underground && fail 'the restored group member is taken back'
+  [[ -e $CA_FS/opt/underground/authorized_keys/underground && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -e $CA_FS/opt/underground/pf.conf ]] || fail 'pre-existing files stay after a failed restore'
+  [[ -n $(ug_pf_anchor_rules "$ug_anchor") ]] || fail 'the pre-existing anchor stays after a failed restore'
+}
+
 t_40_37() {
   ca_fixture
   : >"$CA_ST/ssh_key_pass"
@@ -1177,9 +1244,9 @@ t_40_40() {
   assert_eq 1 "$CA_RC" 'a real password shown as ******** fails the proof'
   assert_eq 'FAIL proof' "$(tail -n 1 "$CA_OUT")" 'the last line names the proof'
   assert_contains 'password=set' "$(<"$CA_OUT")" 'the masked password is not treated as locked'
-  [[ -d $CA_FS/Users/underground && -d $CA_FS/opt/underground ]] || fail 'a failed remake keeps the existing account folder'
-  [[ ! -e $CA_FS/opt/underground/authorized_keys/underground && ! -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && ! -e $CA_FS/opt/underground/pf.conf ]] || fail 'a failed remake takes back the files it remade'
-  [[ -z $(ug_pf_anchor_rules "$ug_anchor") ]] || fail 'a failed remake clears the remade anchor'
+  [[ -d $CA_FS/Users/underground && -d $CA_FS/opt/underground ]] || fail 'a failed reinstall keeps the existing account folder'
+  [[ -e $CA_FS/opt/underground/authorized_keys/underground && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -e $CA_FS/opt/underground/pf.conf ]] || fail 'a failed reinstall keeps pre-existing files'
+  [[ -n $(ug_pf_anchor_rules "$ug_anchor") ]] || fail 'a failed reinstall keeps the pre-existing anchor'
 }
 
 t_40_41() {
@@ -1196,6 +1263,10 @@ t_40_41() {
   local out rc=0
   out=$(ug_live_compare "$CA_T/before" "$CA_T/after") || rc=$?
   assert_eq 0 "$rc" "only the new user UUID is ignored ($out)"
+  printf 'userguid other OTHER-GUID\n' >>"$CA_T/after"
+  rc=0; out=$(ug_live_compare "$CA_T/before" "$CA_T/after") || rc=$?
+  assert_eq 1 "$rc" 'a userguid line of another user is not ignored'
+  assert_contains 'userguid other OTHER-GUID' "$out" 'the other user GUID difference is shown'
   ca_root remove
   assert_eq 0 "$CA_RC" "remove succeeds ($(<"$CA_ERR"))"
   local count
@@ -1279,6 +1350,18 @@ t_40_44() {
   rc=0; PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/treewrap/core/bin/ug-setup" --config "$CA_CONFIG" --check >/dev/null 2>"$CA_T/tree.err" || rc=$?
   assert_eq 77 "$rc" 'a group-writable core tree is refused'
   assert_contains 'writable by group or others' "$(<"$CA_T/tree.err")" 'the writable tree refusal is clear'
+  mkdir -p "$CA_T/symwrap"; ca_cli_copy "$CA_T/symwrap/core" "$CA_B"
+  ln -s ../lib/config.rb "$CA_T/symwrap/core/bin/link"
+  rc=0; PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/symwrap/core/bin/ug-setup" --config "$CA_CONFIG" --check >/dev/null 2>"$CA_T/sym.err" || rc=$?
+  assert_eq 77 "$rc" 'a symlink inside the core tree is refused'
+  assert_contains 'is a symlink' "$(<"$CA_T/sym.err")" 'the symlink refusal names the reason'
+  mkdir -p "$CA_T/badparent"; chmod 777 "$CA_T/badparent"; ca_cli_copy "$CA_T/badparent/core" "$CA_B"
+  rc=0; PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/badparent/core/bin/ug-setup" --config "$CA_CONFIG" --check >/dev/null 2>"$CA_T/par.err" || rc=$?
+  assert_eq 77 "$rc" 'a writable parent folder is refused'
+  assert_contains 'writable by group or others' "$(<"$CA_T/par.err")" 'the writable parent refusal is clear'
+  mkdir -p "$CA_T/stickyparent"; chmod 1777 "$CA_T/stickyparent"; ca_cli_copy "$CA_T/stickyparent/core" "$CA_B"
+  rc=0; PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/stickyparent/core/bin/ug-setup" --config "$CA_CONFIG" --check >/dev/null 2>"$CA_T/sticky.err" || rc=$?
+  assert_eq 0 "$rc" "a sticky parent like /tmp is allowed ($(<"$CA_T/sticky.err"))"
   assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH' "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'owner PATH is fixed before staging'
   assert_contains "trap 'fwd QUIT' QUIT" "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'bootstrap traps QUIT'
 }

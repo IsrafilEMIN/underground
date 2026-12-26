@@ -95,8 +95,9 @@ ug_install_steps() {
   for kind in "${ug_kinds[@]}"; do
     value=$(ug_item_value "$kind")
     case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; esac
-    if [[ $kind == folder ]]; then ug_record_add "folder $value" || return 1; ug_item_make folder "$value" || return 1; continue; fi
     ug_record_add "$kind $value" || return 1
+    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
+    if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; continue; fi
     ug_item_make "$kind" "$value" || return 1
   done
 }
