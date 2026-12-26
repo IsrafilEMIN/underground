@@ -546,13 +546,14 @@ ug_sync_secret_check() {
 ug_sync_fetch_remote() {
   local repo_url=$1 mirror=$2 timeout_sec=${3:-60} tool=${4:-ug-sync} branch=${5:-main}
   local old_head= new_head= rc=0
-  local -a run=()
-  if command -v timeout >/dev/null 2>&1; then
-    run=(timeout "$timeout_sec")
-  fi
+  local -a run=(timeout -k 5 "$timeout_sec")
+  local -x GIT_TERMINAL_PROMPT=0
+  command -v timeout >/dev/null ||
+    { ug_err "$tool" 'this system has no timeout program, so a fetch would have no limit; nothing fetched'; return 78; }
   if [[ ! -d $mirror/.git && ! -f $mirror/HEAD ]]; then
     mkdir -p "$(dirname "$mirror")" || return 1
-    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror" >/dev/null 2>&1 || rc=$?
+    rm -rf -- "$mirror.new"
+    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror.new" >/dev/null 2>&1 || rc=$?
     if (( rc == 124 )); then
       ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
       return 124
@@ -560,7 +561,8 @@ ug_sync_fetch_remote() {
       ug_err "$tool" "cannot clone $repo_url (exit $rc)"
       return 69
     fi
-    return 0
+    mv -- "$mirror.new" "$mirror"
+    return
   fi
   old_head=$(git -C "$mirror" rev-parse --verify --quiet HEAD 2>/dev/null) || old_head=
   "${run[@]}" git -C "$mirror" fetch --quiet origin "$branch" >/dev/null 2>&1 || rc=$?
@@ -587,6 +589,65 @@ ug_sync_fetch_remote() {
     return 2
   }
   return 0
+}
+
+# Writes to $5 the source list to deliver from: a source whose origin is on a
+# server is replaced by our own fetched copy, any other source stays as it is.
+# Adds "<problem id><TAB><text>" lines to $6. The owner's folder is never changed.
+ug_sync_fetch_sources() {
+  local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6
+  local pairs path target url branch mirror rc
+  pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
+  : >"$out" || return 1
+  while IFS=$'\t' read -r path target; do
+    [[ -n $path ]] || continue
+    url=$(git -C "$path" config --get remote.origin.url 2>/dev/null) || url=
+    case $url in
+      https://* | ssh://* | file://* | git@*:*) ;;
+      *) printf '%s %s\n' "$path" "$target" >>"$out"; continue ;;
+    esac
+    branch=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || branch=origin/main
+    branch=${branch#origin/}
+    mirror=$data/fetched/$(printf '%s %s' "$url" "$branch" | shasum -a 256 | cut -c 1-16)
+    rc=0
+    ug_sync_fetch_remote "$url" "$mirror" 60 "$tool" "$branch" || rc=$?
+    case $rc in
+      0) ;;
+      2) printf 'history-rewritten\tthe history of %s on the server was rewritten; the last good version stays\n' "$target" >>"$problems" ;;
+      69 | 124) printf 'unreachable\tcannot fetch the source of %s; the last good version stays\n' "$target" >>"$problems" ;;
+      *) printf 'sync-failed\tcannot fetch the source of %s (exit %s); the last good version stays\n' "$target" "$rc" >>"$problems" ;;
+    esac
+    [[ ! -d $mirror ]] || printf '%s %s\n' "$mirror" "$target" >>"$out"
+  done <<<"$pairs"
+}
+
+# Every YAML and JSON file of the config repo must parse before anything of it is
+# delivered. Prints the first broken file. $3 remembers the last good commit.
+ug_sync_check_config() {
+  local repo=$1 rev=$2 checked=$3 tmp rc=0
+  [[ ! -f $checked || $(<"$checked") != "$rev" ]] || return 0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-check.XXXXXX") || return 1
+  # The messages name the file only: a parser could quote a secret from it.
+  git -C "$repo" archive --format=tar "$rev" | /usr/bin/tar -xf - -C "$tmp" &&
+    /usr/bin/ruby -ryaml -rjson -e '
+      Dir.chdir(ARGV[0])
+      Dir.glob("**/*.{yml,yaml,json}", File::FNM_DOTMATCH).sort.each do |file|
+        next if File.symlink?(file) || !File.file?(file)
+        text = File.read(file, encoding: "UTF-8")
+        begin
+          file.end_with?(".json") ? JSON.parse(text) : YAML.parse_stream(text)
+        rescue Psych::SyntaxError => e
+          puts "#{file} is not valid YAML (line #{e.line})"
+          exit 1
+        rescue JSON::ParserError, ArgumentError, EncodingError
+          puts "#{file} is not valid"
+          exit 1
+        end
+      end
+    ' "$tmp" || rc=1
+  rm -rf -- "$tmp"
+  (( rc == 0 )) || return 1
+  printf '%s\n' "$rev" >"$checked"
 }
 
 ug_sync_alert() {
@@ -617,7 +678,7 @@ ug_sync_alert() {
     --arg do "$do_hint" \
     --arg since "$since" \
     '{format:$format,program:$program,event:$event,id:$id,text:$text,do:$do,since:$since}') || return 1
-  if ! printf '%s\n' "$payload" | bash -c "$alert_cmd" >/dev/null 2>&1; then
+  if ! printf '%s\n' "$payload" | timeout -k 5 30 bash -c "$alert_cmd" >/dev/null 2>&1; then
     return 1
   fi
   tmp=$(mktemp "$state_dir/.alerts.XXXXXX") || return 1

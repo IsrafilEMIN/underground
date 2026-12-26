@@ -37,7 +37,15 @@ lock_bin=$(ug_fact root)/code/bin/ug-lock
 [[ -x $lock_bin ]] || lock_bin=$src/host/agent/ug-lock
 pattern_file=$(ug_fact root)/code/secret-pattern
 [[ -r $pattern_file ]] || pattern_file=$src/host/agent/secret-pattern
-[[ -n $status_file ]] || status_file=$data/status.json
+if [[ -z $status_file ]]; then
+  # The agent may read this folder; ug-setup makes it, and only the owner writes in it.
+  status_dir=$(ug_fact status_dir 2>/dev/null) || status_dir=
+  [[ -n $status_dir && -d $status_dir && ! -L $status_dir && -O $status_dir ]] || status_dir=$data
+  status_file=$status_dir/underground.json
+fi
+if [[ -z $alert_cmd && -f $data/alert-command && ! -L $data/alert-command && -O $data/alert-command ]]; then
+  IFS= read -r alert_cmd <"$data/alert-command" || true
+fi
 alert_state=$data/alerts-active
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -46,7 +54,7 @@ if [[ -z ${UG_SYNC_LOCKED:-} && -x $lock_bin && -d $data ]]; then
   args=("$0")
   (( check_only == 0 )) || args+=(--check)
   [[ -z $alert_cmd ]] || args+=(--alert "$alert_cmd")
-  [[ -z ${UG_STATUS_FILE:-} && $status_file == "$data/status.json" ]] || args+=(--status-file "$status_file")
+  args+=(--status-file "$status_file")
   exec "$lock_bin" 0 "$data/ug-sync.lock" "${args[@]}"
 fi
 
@@ -63,30 +71,77 @@ if (( check_only )); then
   exit 0
 fi
 
-ug_engine_discover "$sources" "$HOME" "$data" ug-sync
+work=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync.XXXXXX") || exit 1
+trap 'rm -rf -- "$work"' EXIT
+fetched=$work/sources
+problems=$work/problems
+: >"$problems"
+problem() { printf '%s\t%s\n' "$1" "$2" >>"$problems"; }
+config_of() { ug_read_sources "$1" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }'; }
 
-status=0
-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
-while IFS= read -r target; do
-  [[ -z $target ]] || log "synced $agent_user:$target"
-done <<<"$synced"
-[[ $status -eq 0 ]] || log "one or more sources in $sources did not sync"
-config=$(ug_read_sources "$sources" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }')
+delivered=none
+if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems"; then
+  problem sync-failed "cannot use the source list $sources"
+else
+  config=$(config_of "$fetched")
+  broken=
+  if [[ -n $config ]] && rev=$(git -C "$config" rev-parse --verify --quiet HEAD); then
+    delivered=${rev:0:7}
+    broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked") ||
+      problem config-invalid "commit $delivered of the config repo: ${broken:-cannot be read}; nothing of it was placed"
+  fi
+  if [[ -z $(awk -F '\t' '$1 == "config-invalid"' "$problems") ]]; then
+    ug_engine_discover "$fetched" "$HOME" "$data" ug-sync
+    synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") ||
+      problem sync-failed "one or more sources in $sources did not sync"
+    while IFS= read -r target; do
+      [[ -z $target ]] || log "synced $agent_user:$target"
+    done <<<"$synced"
+  fi
+fi
+# Carly's files go both ways, so this part works in the owner's own folder.
+config=$(config_of "$sources")
 if [[ -n $config ]]; then
-  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync) || status=1
+  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync) || problem sync-failed "Carly's files did not sync"
   while IFS= read -r line; do
     [[ -z $line ]] || log "$line"
   done <<<"$carly"
 fi
-delivered=none
-if [[ -n $config && -d $config/.git ]]; then
-  delivered=$(git -C "$config" rev-parse --short HEAD 2>/dev/null) || delivered=none
-fi
-if (( status == 0 )); then
-  ug_sync_write_status "$status_file" ok "$delivered" "$now" >/dev/null 2>&1 || true
-  ug_sync_alert "$alert_cmd" underground end sync-failed "sync recovered" "nothing to do" "$now" "$alert_state" "$pattern_file" || true
+
+# A short loss of the network is no news: alert only after 15 minutes without a fetch.
+since=$data/unreachable-since
+if [[ -n $(awk -F '\t' '$1 == "unreachable"' "$problems") ]]; then
+  [[ -f $since ]] || date +%s >"$since"
+  quiet_id=unreachable
+  (( $(date +%s) - $(<"$since") < 900 )) || quiet_id=
 else
-  ug_sync_write_status "$status_file" attention "$delivered" "$now" sync-failed "one or more sources in $sources did not sync" "run ug-sync and read the log" >/dev/null 2>&1 || true
-  ug_sync_alert "$alert_cmd" underground begin sync-failed "one or more sources in $sources did not sync" "run ug-sync and read the log" "$now" "$alert_state" "$pattern_file" || true
+  rm -f -- "$since"
+  quiet_id=
 fi
-exit $status
+
+first_id= first_text= first_do=
+for id in history-rewritten config-invalid sync-failed unreachable; do
+  text=$(awk -F '\t' -v id="$id" '$1 == id { print $2; exit }' "$problems")
+  case $id in
+    history-rewritten) todo="find out who rewrote it; to accept the new history, delete $data/fetched" ;;
+    config-invalid) todo='correct the file in the config repo and push' ;;
+    unreachable) todo='check the network and the login for GitHub' ;;
+    *) todo='run ug-sync and read the log' ;;
+  esac
+  if [[ -z $text ]]; then
+    ug_sync_alert "$alert_cmd" underground end "$id" 'solved' 'nothing to do' "$now" "$alert_state" "$pattern_file" ||
+      log "cannot send the alert that $id is solved"
+    continue
+  fi
+  log "$text; $todo"
+  [[ -n $first_id ]] || { first_id=$id first_text=$text first_do=$todo; }
+  [[ $id != "$quiet_id" ]] || continue
+  ug_sync_alert "$alert_cmd" underground begin "$id" "$text" "$todo" "$now" "$alert_state" "$pattern_file" ||
+    log "cannot send the alert for $id"
+done
+if [[ -z $first_id ]]; then
+  ug_sync_write_status "$status_file" ok "$delivered" "$now" || log "cannot write $status_file"
+  exit 0
+fi
+ug_sync_write_status "$status_file" attention "$delivered" "$now" "$first_id" "$first_text" "$first_do" || log "cannot write $status_file"
+exit 1

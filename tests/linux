@@ -18,7 +18,7 @@ while IFS= read -r file; do
   case $file:$first in
     *.md:* | *.conf:* | *.yml:* | .gitignore:* | .github/CODEOWNERS:* | VERSIONS:* | \
       host/facts:* | host/lib/exit-codes:* | host/services:* | host/requirements:* | host/backup-paths:* | host/agent/secret-pattern:* | tests/places:* | tests/breaks/edits:*) continue ;;
-    *.bash:* | *:'#!/bin/bash' | *:'#!/usr/bin/env bash' | *:'#!/bin/sh' | *:'# shellcheck shell=bash' | host/agent/zsh/*:* | .agents/skills/*/scripts/stubs/*:*)
+    *.bash:* | *:'#!/bin/bash' | *:'#!/bin/bash -p' | *:'#!/usr/bin/env bash' | *:'#!/bin/sh' | *:'# shellcheck shell=bash' | host/agent/zsh/*:* | .agents/skills/*/scripts/stubs/*:*)
       shell_files+=("$file")
       command=(bash -n "$file")
       ;;

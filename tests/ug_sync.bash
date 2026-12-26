@@ -846,6 +846,116 @@ t_6_34() {
   assert_eq "$old_head" "$(us_git -C "$mirror" rev-parse HEAD)" 'mirror stays at old commit after refused rewrite'
 }
 
+# Goal 10 through the whole program: the owner's folder is never pulled, so
+# everything that arrives came from the server.
+goal_10_setup() {
+  us_fixture
+  us_unpack
+  G_REMOTE=$UG_TMPDIR/remote.git
+  G_WORK=$UG_TMPDIR/work
+  G_ALERTS=$UG_TMPDIR/alerts
+  G_STATUS=$UG_TMPDIR/status.json
+  local owner=$US_HOME/repos/agent-config
+  mkdir -p "$G_WORK/skills/one" "${owner%/*}"
+  printf 'theme: dark\n' >"$G_WORK/config.yml"
+  printf 'first\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git init -q --bare -b main "$G_REMOTE" && us_git -C "$G_WORK" init -q -b main &&
+    us_git -C "$G_WORK" remote add origin "file://$G_REMOTE" || fail 'cannot make the server'
+  goal_10_push first
+  us_git clone -q "file://$G_REMOTE" "$owner" || fail 'cannot make the folder of the owner'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  printf 'cat >>"%s"\n' "$G_ALERTS" >"${US_SOURCES%/*}/alert-command"
+  : >"$G_ALERTS"
+}
+goal_10_push() {
+  us_git -C "$G_WORK" add -A && us_git -C "$G_WORK" commit -q -m "$1" && us_git -C "$G_WORK" push -q origin main ||
+    fail "cannot push: $1"
+}
+goal_10_sync() {
+  us_rc=0
+  HOME=$US_HOME PATH=$US_STUBS:/usr/bin:/bin "$US_SRC/host/bin/ug-sync" --status-file "$G_STATUS" 2>"$UG_TMPDIR/err" || us_rc=$?
+  us_err=$(cat "$UG_TMPDIR/err")
+}
+goal_10_alerts() { jq -r '"\(.event) \(.id)"' "$G_ALERTS" | tr '\n' ' '; }
+goal_10_tree() { (cd "$US_AGENT/.omp/agent" && find . -type f ! -name '.ug-*' -exec shasum -a 256 {} + | LC_ALL=C sort); }
+
+t_6_37() {
+  goal_10_setup
+  goal_10_sync
+  assert_eq 0 "$us_rc" "the first sync works ($us_err)"
+  printf 'second\n' >"$G_WORK/skills/one/extra.md"
+  goal_10_push 'add a file'
+  goal_10_sync
+  assert_eq second "$(cat "$US_AGENT/.omp/agent/skills/one/extra.md" 2>/dev/null)" "a pushed file appears ($us_err)"
+  rm "$G_WORK/skills/one/extra.md"
+  goal_10_push 'remove the file'
+  goal_10_sync
+  assert_eq no "$([[ -e $US_AGENT/.omp/agent/skills/one/extra.md ]] && echo yes || echo no)" 'a deleted file goes away'
+  assert_eq ok "$(jq -r .state "$G_STATUS")" 'the status is ok'
+  assert_eq '' "$(goal_10_alerts)" 'no alert was sent'
+}
+
+t_6_38() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  printf 'theme: [dark\n' >"$G_WORK/config.yml"
+  printf 'new\n' >"$G_WORK/skills/one/SKILL.md"
+  goal_10_push 'invalid YAML'
+  goal_10_sync
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'the sync reports the failure'
+  assert_eq "$before" "$(goal_10_tree)" 'nothing changed on the agent side'
+  assert_eq 'begin config-invalid ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+  assert_contains 'config.yml is not valid YAML' "$(cat "$G_ALERTS")" 'the alert names the file'
+  assert_eq attention "$(jq -r .state "$G_STATUS")" 'the status asks for attention'
+  printf 'theme: light\n' >"$G_WORK/config.yml"
+  goal_10_push 'correct it'
+  goal_10_sync
+  assert_eq 0 "$us_rc" "the corrected push is delivered ($us_err)"
+  assert_eq 'begin config-invalid end config-invalid ' "$(goal_10_alerts)" 'one message says that it is solved'
+}
+
+t_6_39() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  printf 'rewritten\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
+    fail 'cannot rewrite the history'
+  goal_10_sync
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'the sync stops'
+  assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
+  assert_eq 'begin history-rewritten ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+}
+
+t_6_40() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  mv "$G_REMOTE" "$G_REMOTE.away"
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'the sync reports that it cannot fetch'
+  assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
+  assert_eq '' "$(goal_10_alerts)" 'a short loss of the network sends no alert'
+  printf '1\n' >"${US_SOURCES%/*}/unreachable-since"
+  goal_10_sync
+  assert_eq 'begin unreachable ' "$(goal_10_alerts)" 'a long loss sends one alert'
+}
+
+t_6_41() {
+  ug_mktemp_dir
+  local sf=$UG_TMPDIR/status.json rc=0 out
+  printf '{"format":1,"program":"underground","state":"ok","facts":[{"name":"last look","text":"2026-01-01T00:00:00Z"}],"messages":[]}\n' >"$sf"
+  out=$("$UG_REPO_ROOT/host/bin/ug-status" --status-file "$sf" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'an old status needs attention, also when it says ok'
+  assert_contains 'has not run for more than 10 minutes' "$out" 'ug-status says why'
+}
+
 t_6_35() {
   us_fixture
   local log=$UG_TMPDIR/alerts.jsonl state=$UG_TMPDIR/alerts-active pat=$UG_REPO_ROOT/host/agent/secret-pattern rc=0
@@ -871,7 +981,7 @@ t_6_36() {
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/ug.bash" &&
       source "$UG_REPO_ROOT/host/lib/sources.bash" &&
-      ug_sync_write_status "$sf" ok abc1234 '2026-12-25T17:00:00Z'
+      ug_sync_write_status "$sf" ok abc1234 "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   ) || rc=$?
   assert_eq 0 "$rc" 'ug_sync_write_status writes ok status'
   out=$("$UG_REPO_ROOT/host/bin/ug-status" --json --status-file "$sf" 2>&1) || rc=$?

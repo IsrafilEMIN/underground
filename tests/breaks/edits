@@ -103,8 +103,28 @@
 +  if false; then
 
 @ 6.36 host/bin/ug-status
--if [[ $state == ok ]]; then
-+if true; then
+-[[ $state == ok && $late == no ]]
++true
+
+@ 6.37 host/lib/sources.bash
+-    [[ ! -d $mirror ]] || printf '%s %s\n' "$mirror" "$target" >>"$out"
++    printf '%s %s\n' "$path" "$target" >>"$out"
+
+@ 6.38 host/bin/ug-sync
+-    broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked") ||
++    true ||
+
+@ 6.39 host/lib/sources.bash
+-      2) printf 'history-rewritten\tthe history of %s on the server was rewritten; the last good version stays\n' "$target" >>"$problems" ;;
++      2) ;;
+
+@ 6.40 host/bin/ug-sync
+-  [[ $id != "$quiet_id" ]] || continue
++  :
+
+@ 6.41 host/bin/ug-status
+-    | if now - $look > $after then "yes" else "no" end' <<<"$text" 2>/dev/null); then
++    | "no"' <<<"$text" 2>/dev/null); then
 @ 2.10 host/agent/agent-unpack
 -    if [[ -x $tmp/$rel ]]; then
 -      chmod 555 "$tmp/$rel"
