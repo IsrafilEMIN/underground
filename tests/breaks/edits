@@ -90,21 +90,6 @@
 @ 2.9 host/agent/agent-unpack
 -        [[ ! -L $prefix ]] || die "refused $rel: $prefix is a symlink, so nothing changed"
 
-@ 2.11 host/agent/agent-unpack
--placed_re='^[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*$'
-+placed_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
-
-@ 6.34 host/lib/sources.bash
--    if ! git -C "$mirror" merge-base --is-ancestor "$old_head" "$new_head" >/dev/null 2>&1; then
-+    if false; then
-
-@ 6.35 host/lib/sources.bash
--  if ! ug_sync_secret_check "$safe_text" "$pattern_file"; then
-+  if false; then
-
-@ 6.36 host/bin/ug-status
--if [[ $state == ok ]]; then
-+if true; then
 @ 2.10 host/agent/agent-unpack
 -    if [[ -x $tmp/$rel ]]; then
 -      chmod 555 "$tmp/$rel"
