@@ -1,4 +1,18 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
+# Nothing of the caller's environment counts: a fixed interpreter that reads no
+# start file, a fixed PATH, and a second start with an empty environment.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+if [[ ${1:-} != --clean ]]; then
+  exec /usr/bin/env -i PATH="$PATH" HOME=/var/empty /bin/bash -p "${BASH_SOURCE[0]}" --clean "$@"
+fi
+shift
+locked=0
+if [[ ${1:-} == --locked ]]; then
+  locked=1
+  shift
+fi
+
 # Installs one pinned tool version into a store, or goes back to a stored one:
 #   STORE/NAME/VERSION/            the files, read-only
 #   STORE/NAME/.manifest-VERSION   what was installed: archive hash, file hashes
@@ -32,6 +46,7 @@ max_files=5000
 max_bytes=$((512 * 1024 * 1024))
 test_args=(--version)
 has_test_args=0
+tools=
 
 reason=
 stop() {
@@ -42,7 +57,7 @@ stop() {
 must() { "$@" || stop failed "this step failed: $*"; }
 
 usage() {
-  stop usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]...'
+  stop usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--tools PATH: a program path for tests, refused as root]'
 }
 
 while (( $# )); do
@@ -57,6 +72,7 @@ while (( $# )); do
     --store) store=$2 ;;
     --stage-user) stage_user=$2 ;;
     --test-seconds) test_seconds=$2 ;;
+    --tools) tools=$2 ;;
     --test)
       (( has_test_args )) || test_args=()
       has_test_args=1
@@ -67,6 +83,10 @@ while (( $# )); do
   shift 2
 done
 
+if [[ -n $tools ]]; then
+  (( EUID != 0 )) || stop unsafe '--tools is for tests and is refused as root; nothing changed'
+  PATH=$tools
+fi
 [[ -n $name && -n $version && -n $url && -n $sha256 && -n $store ]] || usage
 [[ -n $program ]] || program=$name
 
@@ -135,12 +155,6 @@ check_folders() {
   done
 }
 
-if [[ $(id -u) -eq 0 ]]; then
-  # Root starts programs by name, so only root may be able to put programs there.
-  while IFS= read -r folder; do
-    check_folders "$folder"
-  done < <(printf '%s\n' "$PATH" | tr ':' '\n')
-fi
 check_folders "$store"
 must mkdir -p "$tool_dir"
 check_folders "$tool_dir"
@@ -152,18 +166,18 @@ if [[ $(id -u) -eq 0 ]]; then
 fi
 
 # One installation at a time: run this program again under the lock.
-if [[ -z ${UG_INSTALL_LOCKED:-} ]]; then
-  export UG_INSTALL_LOCKED=1
-  again=("$src/host/bin/ug-install-tool" --name "$name" --version "$version" --url "$url" --sha256 "$sha256"
+if (( ! locked )); then
+  again=(/bin/bash -p "$src/host/bin/ug-install-tool" --clean --locked --name "$name" --version "$version" --url "$url" --sha256 "$sha256"
     --store "$store" --kind "$kind" --program "$program" --stage-user "$stage_user" --test-seconds "$test_seconds")
   for arg in "${test_args[@]}"; do
     again+=(--test "$arg")
   done
+  [[ -z $tools ]] || again+=(--tools "$tools")
   # Another account that could open the lock file could hold it and block every update.
   (umask 077 && : >>"$store/.install.lock") || stop failed "cannot write $store/.install.lock"
   must chmod 600 "$store/.install.lock"
   rc=0
-  "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}" || rc=$?
+  /bin/bash -p "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}" || rc=$?
   (( rc != ug_exit_busy )) || stop busy "another installation uses $store"
   ug_exit_name "$rc" >/dev/null || stop crashed "the locked run ended with exit $rc"
   exit "$rc"
@@ -301,7 +315,7 @@ if [[ $stage_user != none ]]; then
 fi
 
 archive=$stage/dl/payload
-if ! run_as_stage env -i PATH="${PATH:-/usr/bin:/bin}" curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -o "$archive" "$url"; then
+if ! run_as_stage env -i PATH="$PATH" curl -q -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -o "$archive" "$url"; then
   stop unreachable "the download failed: $url; the version in use stays"
 fi
 take_back "$stage/dl"
@@ -342,6 +356,9 @@ case $kind in
     ;;
 esac
 take_back "$stage/unpack"
+# A hard link could bring a file into the store that only root may read.
+linked=$(find "$stage/unpack" -type f -links +1) || stop failed 'cannot read the unpacked files'
+[[ -z $linked ]] || stop unsafe 'the archive contains a hard link'
 
 # Validate the unpacked tree: no links, no special files, no setuid/setgid, bounded count and size.
 count=0

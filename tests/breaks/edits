@@ -1122,6 +1122,21 @@
 @ 12.56 host/bin/ug-install-tool
 -  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
 +  :
+@ 12.57 host/bin/ug-install-tool
+-PATH=/usr/bin:/bin:/usr/sbin:/sbin
++PATH=$PATH
+
+@ 12.58 host/bin/ug-install-tool
+-#!/bin/bash -p
++#!/bin/bash
+
+@ 12.59 host/bin/ug-install-tool
+-  exec /usr/bin/env -i PATH="$PATH" HOME=/var/empty
++  exec /usr/bin/env PATH="$PATH" HOME=/var/empty
+
+@ 12.60 host/bin/ug-install-tool
+-[[ -z $linked ]] || stop unsafe 'the archive contains a hard link'
++:
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"

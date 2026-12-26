@@ -1,0 +1,21 @@
+#!/bin/sh
+# Test tool for the root test of ug-install-tool. In normal use it prints its
+# name. During its start test it attacks the files of the installation.
+case $0 in
+  */.stage.*/copy/*) ;;
+  *)
+    echo demo-1.0.0
+    exit 0
+    ;;
+esac
+stage=${0%%/copy/*}
+store=${stage%/*}
+root=${store%/*}
+evidence=$root/evidence
+[ -d "$evidence" ] || exit 0
+id -u >"$evidence/start-test-uid"
+attack=$root/src/tests/tool-root/attack
+"$attack" file tool "$stage/verified" "$evidence"
+"$attack" file tool "$0" "$evidence"
+"$attack" file tool "$store/install.log" "$evidence"
+exit 0

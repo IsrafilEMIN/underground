@@ -324,7 +324,7 @@ done
 cp "$payload" "\$out"
 EOF
   chmod +x "$stubs/curl"
-  out=$(PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+  out=$("$UG_REPO_ROOT/host/bin/ug-install-tool" --tools "$stubs:/usr/bin:/bin" \
     --name demo --version 1.0.0 --url https://example.invalid/demo \
     --sha256 "$sha" --store "$store" --stage-user none --test --version 2>"$UG_TMPDIR/err") || rc=$?
   assert_eq 0 "$rc" "ug-install-tool installs verified tool ($(cat "$UG_TMPDIR/err"))"
@@ -348,7 +348,7 @@ done
 cp "$payload" "\$out"
 EOF
   chmod +x "$stubs/curl"
-  PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+  "$UG_REPO_ROOT/host/bin/ug-install-tool" --tools "$stubs:/usr/bin:/bin" \
     --name demo --version 1.0.0 --url https://example.invalid/demo \
     --sha256 "$bad_sha" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq "$ug_exit_unsafe" "$rc" 'sha256 mismatch is refused'
@@ -390,7 +390,7 @@ EOF
   printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$UG_TMPDIR/staged" >"$stubs/mktemp"
   printf '#!/bin/sh\n: >"%s"\nexit 22\n' "$UG_TMPDIR/downloaded" >"$stubs/curl"
   chmod +x "$stubs/id" "$stubs/mktemp" "$stubs/curl"
-  PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+  "$UG_REPO_ROOT/host/bin/ug-install-tool" --tools "$stubs:/usr/bin:/bin" \
     --name demo --version 1.0.0 --url https://example.invalid/demo \
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user "$1" 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq "$ug_exit_unsafe" "$rc" "root refuses staging user $1 ($(cat "$UG_TMPDIR/err"))"
@@ -438,7 +438,7 @@ versions_install() {
   shift; (($# == 0)) || shift
   [[ -n $sha ]] || sha=$(shasum -a 256 "$UG_TMPDIR/$version" | awk '{print $1}')
   vs_rc=0
-  PATH=$UG_TMPDIR/stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+  "$UG_REPO_ROOT/host/bin/ug-install-tool" --tools "$UG_TMPDIR/stubs:/usr/bin:/bin" \
     --name demo --version "$version" --url "https://example.invalid/$version" --sha256 "$sha" \
     --store "$vs_store" --stage-user none "$@" >/dev/null 2>"$UG_TMPDIR/err" || vs_rc=$?
 }
@@ -539,7 +539,7 @@ t_12_50() {
   for file in /bin/* /usr/bin/*; do
     [[ ${file##*/} == timeout || -e $bin/${file##*/} ]] || ln -s "$file" "$bin/${file##*/}"
   done
-  PATH=$UG_TMPDIR/stubs:$bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+  "$UG_REPO_ROOT/host/bin/ug-install-tool" --tools "$UG_TMPDIR/stubs:$bin" \
     --name demo --version 1.0.0 --url https://example.invalid/1.0.0 \
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq "$ug_exit_settings" "$rc" 'without a timeout program the install is refused'
@@ -592,6 +592,49 @@ t_12_54() {
   versions_install 1.0.0 '' --kind tar.gz
   assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive that expands over the limit is refused'
   assert_contains 'expanded archive is too large' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
+}
+
+# The caller cannot bring its own programs or start files into the installer.
+t_12_57() {
+  versions_setup
+  local program evil=$UG_TMPDIR/evil rc=0
+  mkdir "$evil"
+  for program in bash env dirname id mkdir timeout; do
+    printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$UG_TMPDIR/taken" >"$evil/$program"
+    chmod +x "$evil/$program"
+  done
+  PATH=$evil:$PATH "$UG_REPO_ROOT/host/bin/ug-install-tool" --name demo --version latest \
+    --url https://example.invalid/1.0.0 --sha256 "$(printf 'a%.0s' {1..64})" \
+    --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq no "$([[ -e $UG_TMPDIR/taken ]] && echo yes || echo no)" "no program of the caller's PATH was started"
+  assert_eq "$ug_exit_settings" "$rc" "the installer itself ran ($(cat "$UG_TMPDIR/err"))"
+}
+
+t_12_58() {
+  versions_setup
+  printf ': >"%s"\n' "$UG_TMPDIR/taken" >"$UG_TMPDIR/startfile"
+  BASH_ENV=$UG_TMPDIR/startfile ENV=$UG_TMPDIR/startfile versions_install 1.0.0
+  assert_eq 0 "$vs_rc" "the install works ($(cat "$UG_TMPDIR/err"))"
+  assert_eq no "$([[ -e $UG_TMPDIR/taken ]] && echo yes || echo no)" "the caller's start file was not read"
+}
+
+t_12_59() {
+  versions_setup
+  printf 'File.write("%s", "")\n' "$UG_TMPDIR/taken" >"$UG_TMPDIR/evil.rb"
+  RUBYOPT=-r$UG_TMPDIR/evil.rb versions_install 1.0.0
+  assert_eq 0 "$vs_rc" "the install works ($(cat "$UG_TMPDIR/err"))"
+  assert_eq no "$([[ -e $UG_TMPDIR/taken ]] && echo yes || echo no)" "the caller's ruby options were not used"
+}
+
+t_12_60() {
+  versions_setup
+  mkdir "$UG_TMPDIR/tree"
+  cp "$UG_TMPDIR/1.0.0" "$UG_TMPDIR/tree/demo"
+  chmod 755 "$UG_TMPDIR/tree/demo"
+  ln "$UG_TMPDIR/tree/demo" "$UG_TMPDIR/tree/second"
+  COPYFILE_DISABLE=1 tar -cf "$UG_TMPDIR/1.0.0" -C "$UG_TMPDIR/tree" .
+  versions_install 1.0.0 '' --kind tar
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive with a hard link is refused'
 }
 
 t_12_56() {
