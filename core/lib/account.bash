@@ -27,11 +27,29 @@ ug_user_visible() {
     sleep 1
   done
 }
+ug_user_create() {
+  dscl . -create "/Users/$1" "${@:2}" && return 0
+  printf 'cannot create %s for user %s\n' "${2:-record}" "$1" >&2
+  return 1
+}
 ug_user_make() {
   if ug_user_exists "$1"; then return 0; fi
-  dscl . -create "/Users/$1" && dscl . -create "/Users/$1" UniqueID "$2" && dscl . -create "/Users/$1" PrimaryGroupID 20 &&
-    dscl . -create "/Users/$1" RealName 'Underground agent' && dscl . -create "/Users/$1" NFSHomeDirectory "/Users/$1" &&
-    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*' && dscl . -create "/Users/$1" GeneratedUID "$(uuidgen)"
+  # macOS assigns GeneratedUID when it creates the record and forbids replacing it.
+  ug_user_create "$1" || return 1
+  if ! ug_user_create "$1" UniqueID "$2"; then
+    local uid
+    if uid=$(dscl . -read "/Users/$1" UniqueID 2>&1) && [[ $uid == 'No such key: UniqueID' ]]; then
+      dscl . -delete "/Users/$1" || return 1
+    fi
+    return 1
+  fi
+  ug_user_create "$1" PrimaryGroupID 20 &&
+    ug_user_create "$1" RealName 'Underground agent' &&
+    ug_user_create "$1" NFSHomeDirectory "/Users/$1" &&
+    ug_user_create "$1" UserShell /bin/zsh &&
+    ug_user_create "$1" IsHidden 1 &&
+    ug_user_create "$1" Password '*' || return 1
+  [[ -n $(ug_user_attr "$1" GeneratedUID) ]] || { printf 'cannot read GeneratedUID for user %s\n' "$1" >&2; return 1; }
 }
 ug_user_check() {
   local pw state

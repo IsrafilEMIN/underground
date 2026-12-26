@@ -131,9 +131,13 @@ when '-create'
   if path =~ %r{\A/Users/(.+)\z}
     name=$1
     if a[3].nil?
-      db['users'][name]={}
+      db['users'][name]={'GeneratedUID'=>"GUID-#{name}"}
     else
       if File.exist?("#{st}/dscl_fail_attr") && File.read("#{st}/dscl_fail_attr").strip==a[3] then exit 1 end
+      if a[3]=='GeneratedUID'
+        warn '<dscl_cmd> DS Error: -14120 (eDSPermissionError)'
+        exit 40
+      end
       db['users'][name][a[3]]=a[4]
     end
   elsif path =~ %r{\A/Groups/(.+)\z}
@@ -335,7 +339,6 @@ if File.exist?("#{st}/chown_fail_match")
 end
 exit 0
 RUBY
-  printf '#!/bin/sh\nprintf "GUID-NEW-USER\\n"\n' >"$CA_B/uuidgen"
   printf '#!/bin/sh\nexit 0\n' >"$CA_B/dscacheutil"
   printf '#!/bin/sh\nexit 0\n' >"$CA_B/dsmemberutil"
   cat >"$CA_B/id" <<'RUBY'
@@ -367,7 +370,7 @@ SH
 printf '127.0.0.1 ssh-ed25519 AAAA\n'
 SH
   chmod +x "$CA_B/dscl" "$CA_B/dseditgroup" "$CA_B/sshd" "$CA_B/pfctl" "$CA_B/sudo" \
-    "$CA_B/chown" "$CA_B/launchctl" "$CA_B/ssh-keyscan" "$CA_B/uuidgen" \
+    "$CA_B/chown" "$CA_B/launchctl" "$CA_B/ssh-keyscan" \
     "$CA_B/id" "$CA_B/dscacheutil" "$CA_B/dsmemberutil" || fail 'cannot make stubs executable'
 }
 
@@ -867,7 +870,16 @@ t_40_19() {
   ca_root install
   [[ $CA_RC == 1 ]] || fail 'a failed user creation must fail the run'
   assert_eq "FAIL account-user" "$(tail -n 1 "$CA_OUT")" 'the last line names the account step'
+  assert_contains 'IsHidden' "$(<"$CA_ERR")" 'the error names the user attribute that failed'
   ca_assert_gone
+  # A failed UniqueID write leaves an incomplete user record; the take-back must remove it.
+  printf 'UniqueID\n' >"$CA_ST/dscl_fail_attr"
+  ca_root install
+  [[ $CA_RC == 1 ]] || fail 'a failed uid write must fail the run'
+  assert_eq "FAIL account-user" "$(tail -n 1 "$CA_OUT")" 'the last line names the account step after a uid failure'
+  if dscl . -read /Users/underground >/dev/null 2>&1; then fail 'the incomplete user record was left behind'; fi
+  ca_assert_gone
+  printf 'IsHidden\n' >"$CA_ST/dscl_fail_attr"
   # A killed run takes nothing back; only the record on disk is left for --remove.
   ug_takeback() { return 0; }
   ca_root install
@@ -1223,7 +1235,7 @@ t_40_45() {
   ca_root remove
   assert_eq 1 "$CA_RC" 'a corrupted group edit during remove fails'
   assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the remove failure is named'
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["GroupMembers"].sort==["GUID-NEW-USER","GUID-ugagent"] && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["GroupMembers"].sort==["GUID-underground","GUID-ugagent"] && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
   rm -f -- "$CA_ST/dseditgroup_corrupt_group"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove succeeds after the restored group ($(<"$CA_ERR"))"
@@ -1235,7 +1247,7 @@ t_40_46() {
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds before the restore test ($(<"$CA_ERR"))"
   rmdir "$CA_FS/Users/underground" || fail 'cannot remove the empty home'
-  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["users"].delete("underground"); g=d["groups"]["com.apple.access_ssh"]; g["members"].delete("underground"); (g["GroupMembers"]||=[]).delete("GUID-NEW-USER"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["users"].delete("underground"); g=d["groups"]["com.apple.access_ssh"]; g["members"].delete("underground"); (g["GroupMembers"]||=[]).delete("GUID-underground"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
   printf 'fail\n' >"$CA_ST/ssh_login"
   ca_root install
   assert_eq 1 "$CA_RC" 'a failed restore fails the run'
@@ -1305,8 +1317,8 @@ t_40_41() {
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
   ug_live_snapshot "$CA_T/after" || fail 'cannot snapshot after install'
-  assert_contains 'gmember GUID-NEW-USER' "$(<"$CA_T/after")" 'the new user UUID is in GroupMembers'
-  assert_contains 'userguid underground GUID-NEW-USER' "$(<"$CA_T/after")" 'the snapshot records the new GUID'
+  assert_contains 'gmember GUID-underground' "$(<"$CA_T/after")" 'the new user UUID is in GroupMembers'
+  assert_contains 'userguid underground GUID-underground' "$(<"$CA_T/after")" 'the snapshot records the new GUID'
   local out rc=0
   out=$(ug_live_compare "$CA_T/before" "$CA_T/after") || rc=$?
   assert_eq 0 "$rc" "only the new user UUID is ignored ($out)"
@@ -1400,7 +1412,7 @@ t_40_49() {
   assert_eq 1 "$rc" 'a one-shot failed dscl attribute read stops the group remove'
   [[ ! -e $CA_ST/dscl_fail_read ]] || fail 'the one-shot read failure was not used during remove'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a failed group remove read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-NEW-USER","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-underground","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
 
   ca_fixture
   ca_load_config
@@ -1432,7 +1444,7 @@ t_40_49() {
   assert_eq 1 "$rc" 'a malformed dscl attribute read stops the group remove'
   [[ ! -e $CA_ST/dscl_malformed_read ]] || fail 'the malformed read was not used during remove'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a malformed remove read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-NEW-USER","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-underground","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
 }
 
 # The real pfctl lists the parent com.apple, prints "keep state", and may fail on a missing anchor.

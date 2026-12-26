@@ -1584,8 +1584,12 @@
 +tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
 
 @ 40.10 core/lib/account.bash
--    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*' && dscl . -create "/Users/$1" GeneratedUID "$(uuidgen)"
-+    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 0 && dscl . -create "/Users/$1" Password 'pw' && dscl . -create "/Users/$1" GeneratedUID "$(uuidgen)"
+-    ug_user_create "$1" Password '*' || return 1
++    ug_user_create "$1" Password '*' && ug_user_create "$1" GeneratedUID replacement || return 1
+
+@ 40.10 core/lib/account.bash
+-    ug_user_create "$1" IsHidden 1 &&
++    ug_user_create "$1" IsHidden 0 &&
 
 @ 40.10 core/lib/account.bash
 -  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
