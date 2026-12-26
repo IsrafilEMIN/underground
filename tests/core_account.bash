@@ -963,17 +963,16 @@ t_40_25() {
 t_40_26() {
   ca_fixture
   local lock=$CA_FS/private/var/run/ug-setup-second.lock
-  exec 8>>"$lock"
-  /usr/bin/ruby -e 'exit(File.for_fd(8).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'the test cannot take the lock'
+  ug_root_lock
+  assert_eq 600 "$(ug_mode_of "$lock")" 'other users cannot open the lock'
   ca_root install
   assert_eq 75 "$CA_RC" 'a second run is busy'
   assert_contains 'another ug-setup run is still active' "$(<"$CA_ERR")" 'the busy message gives the reason'
   assert_eq 'FAIL lock' "$(tail -n 1 "$CA_OUT")" 'the last line names the lock'
   ca_assert_gone
-  exec 8>&-
+  exec 9>&-
   ca_root install
   assert_eq 0 "$CA_RC" "the lock is free when its holder is gone ($(<"$CA_ERR"))"
-  assert_eq 600 "$(ug_mode_of "$lock")" 'other users cannot open the lock'
   ca_fixture
   : >"$CA_ST/ssh_key_pass"
   printf 'pass\n' >"$CA_ST/ssh_login"
