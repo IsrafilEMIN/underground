@@ -252,6 +252,12 @@ t_44_8() {
   [[ $out != *'sync finished'* ]] || fail '--last 1 drops the older line'
   out=$("$CM_CORE/bin/ug-log" --config "$CM_CONFIG" --json --run 1)
   assert_contains 'sync finished' "$out" '--run selects the matching run'
+  assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" '--run prints only the selected run'
+  [[ $out != *'the server did not answer'* ]] || fail '--run drops lines from another run'
+  out=$("$CM_CORE/bin/ug-log" --config "$CM_CONFIG" --json --run 2)
+  assert_contains 'the server did not answer' "$out" '--run selects the other run'
+  assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" '--run prints one line for the other run'
+  [[ $out != *'sync finished'* ]] || fail '--run drops lines from the first run'
   out=$("$CM_CORE/bin/ug-log" --config "$CM_CONFIG" --json sync)
   assert_eq 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 'the block name selects its lines'
   out=$("$CM_CORE/bin/ug-log" --config "$CM_CONFIG" --json other)

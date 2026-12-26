@@ -1833,7 +1833,7 @@
 
 @ 45.14 core/lib/plan.bash
 -        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
-+        if false; then kept_lines+=("$line"); continue; fi ;;
++        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then continue; fi ;;
 
 @ 45.15 core/lib/sync-setup.bash
 -  ug_sync_shared_parent_ok || ug_refuse 77 "parent folder /Users/Shared is not a sticky folder owned by root"
@@ -1893,7 +1893,7 @@
 
 @ 46.2 core/lib/sync.rb
 -        seen[key.value] = true
-+        seen[key.value] = false
++        seen.clear
 
 @ 46.3 core/lib/sync.rb
 -    invalid('branch (expected next)') unless c['branch'] == 'next'

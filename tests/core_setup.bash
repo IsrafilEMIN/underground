@@ -35,11 +35,15 @@ case $1 in
         if [ -e "$st/sync_agent_running" ]; then printf 'state = running\n\tpid = 999\n'; exit 0; fi
         if [ -e "$st/launchctl_no_fields" ]; then printf 'state = waiting\n'; exit 0; fi
         if [ -e "$st/launchctl_run_pending" ]; then
+          if [ "$(cat "$st/launchctl_runs" 2>/dev/null || printf 1)" = 0 ]; then
+            printf '1' >"$st/launchctl_runs"
+            printf '0' >"$st/launchctl_exit"
+            write_status ok
+            printf 'state = running\n\tpid = 999\n\truns = 1\n\tlast exit code = 0\n'
+            exit 0
+          fi
           rm -f "$st/launchctl_run_pending"
-          printf '1' >"$st/launchctl_runs"
-          printf '0' >"$st/launchctl_exit"
-          write_status ok
-          printf 'state = running\n\tpid = 999\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
           exit 0
         fi
         printf 'state = waiting\n\truns = %s\n\tlast exit code = %s\n' "$(cat "$st/launchctl_runs" 2>/dev/null || printf 1)" "$(cat "$st/launchctl_exit" 2>/dev/null || printf 0)"
@@ -229,6 +233,16 @@ t_45_2() {
   ug_config_load "$CS_SYNC" || rc=$?
   assert_eq 78 "$rc" 'a later-step field is refused'
   assert_contains 'not built yet' "$ug_config_error" 'the later-step field says not built yet'
+  rc=0
+  csetup_sync_config 30
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 0 "$rc" "a valid sync config loads ($ug_config_error)"
+  assert_eq 1 "$cfg_sync" 'a valid sync config sets the sync flag'
+  assert_eq https://example.invalid/config.git "$cfg_source" 'a valid sync config reads source'
+  assert_eq next "$cfg_branch" 'a valid sync config reads branch next'
+  assert_eq 30 "$cfg_every" 'a valid sync config reads every'
+  assert_eq 14 "$cfg_log_days" 'a valid sync config reads log_days'
+  assert_contains '"branch":"next"' "$cfg_sync_json" 'a valid sync config normalizes the settings'
 }
 
 t_45_3() {

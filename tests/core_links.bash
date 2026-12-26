@@ -520,6 +520,12 @@ t_43_11() {
   assert_eq '' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'retarget and removal are not reported as moved'
   assert_eq "$v2" "$(readlink "$CL_HOME/.config/app")" 'retargeted link points at the new value'
   [[ ! -e $CL_HOME/.key && ! -L $CL_HOME/.key ]] || fail 'removed link is unlinked'
+  cl_send "$m1" "$m2"
+  assert_eq 0 "$CL_RC" 'a repeated retarget succeeds'
+  assert_eq '' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'a retry with a stale old map reports no move'
+  assert_eq "$v2" "$(readlink "$CL_HOME/.config/app")" 'a repeated retarget keeps the link'
+  [[ ! -e $CL_HOME/.config/app.before-underground && ! -L $CL_HOME/.config/app.before-underground ]] ||
+    fail 'an already correct link is not backed up'
 }
 
 t_43_12() {
@@ -565,9 +571,9 @@ t_43_13() {
   req=$(cl_req_vals otheruser owner "$CL_HOME" "$CL_STORE_ROOT" "$CL_STORE" '{}' '{}')
   cl_run_input "$req"
   cl_refuse_recv 77 identity 'a wrong user'
-  mkdir "$CL_T/otherhome"
-  chmod 700 "$CL_T/otherhome"
-  req=$(cl_req_vals underground owner "$CL_T/otherhome" "$CL_STORE_ROOT" "$CL_STORE" '{}' '{}')
+  mkdir "$CL_HOME/otherhome"
+  chmod 700 "$CL_HOME/otherhome"
+  req=$(cl_req_vals underground owner "$CL_HOME/otherhome" "$CL_STORE_ROOT" "$CL_STORE" '{}' '{}')
   cl_run_input "$req"
   cl_refuse_recv 77 identity 'a wrong home'
   req=$(cl_req_vals underground root "$CL_HOME" "$CL_STORE_ROOT" "$CL_STORE" '{}' '{}')
