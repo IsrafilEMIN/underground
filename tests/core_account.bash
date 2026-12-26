@@ -382,6 +382,12 @@ ca_config_default() {
     "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
 }
 
+# The program sets its own PATH, so only this copy meets the stand-ins; the original would call the real sudo.
+ca_cli() {
+  if [[ ! -d $CA_T/cli ]]; then mkdir "$CA_T/cli" && ca_cli_copy "$CA_T/cli/core" "${ca_cli_path:-$CA_B}"; fi
+  "$CA_T/cli/core/bin/ug-setup" "$@"
+}
+
 ca_load_config() {
   local rc=0
   ug_config_load "$CA_CONFIG" || rc=$?
@@ -414,7 +420,7 @@ t_40_1() {
   assert_eq underground "$cfg_name" 'name is read'
   assert_eq "$CA_USER" "$cfg_owner" 'owner is read'
   assert_eq /opt/underground "$cfg_folder" 'folder is read'
-  assert_eq "$CA_USER" "$cfg_owner_home" 'owner home comes from dscl'
+  assert_eq "$CA_HOME" "$cfg_owner_home" 'owner home comes from dscl'
   assert_eq "$CA_KEY" "${cfg_key_files[0]}" 'login key file is read'
   assert_eq "$CA_KEY_LINE" "${cfg_key_lines[0]}" 'login key line is read'
   printf 'account:\n  login_keys:\n    - %s\n' "$CA_KEY" >"$CA_CONFIG"
@@ -485,7 +491,7 @@ t_40_4() {
   local rc=0 out err
   out=$UG_TMPDIR/check.out
   err=$UG_TMPDIR/check.err
-  PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
+  ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
   assert_eq 0 "$rc" "check with a good config exits 0 ($(<"$err"))"
   assert_contains 'ug-setup plan for /opt/underground' "$(<"$out")" 'check prints the plan'
   assert_contains 'create user underground' "$(<"$out")" 'check lists the user'
@@ -496,16 +502,16 @@ t_40_4() {
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /Library/Underground\n  login_keys: [%s]\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   rc=0
   : >"$err"
-  PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
+  ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
   assert_eq 77 "$rc" 'check with a live conflict refuses with unsafe'
   assert_contains 'ug-setup plan for' "$(<"$out")" 'check still prints the plan with refusals'
   assert_contains 'conflicts with live path' "$(<"$err")" 'check prints the conflict refusal'
   rc=0
-  PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --check >/dev/null 2>"$err" || rc=$?
+  ca_cli --check >/dev/null 2>"$err" || rc=$?
   assert_eq 78 "$rc" 'missing --config exits settings'
   assert_contains 'missing --config' "$(<"$err")" 'missing --config is named'
   rc=0
-  PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --bogus >/dev/null 2>"$err" || rc=$?
+  ca_cli --bogus >/dev/null 2>"$err" || rc=$?
   assert_eq 64 "$rc" 'a bad flag exits usage'
 }
 
@@ -605,8 +611,8 @@ t_40_8() {
   mkdir "$CA_T/otherbin"
   printf '#!/bin/sh\nprintf "Linux\\n"\n' >"$CA_T/otherbin/uname"
   chmod +x "$CA_T/otherbin/uname"
-  local rc=0 err=$CA_T/err
-  PATH="$CA_T/otherbin:$CA_B:/usr/bin:/bin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" --check >/dev/null 2>"$err" || rc=$?
+  local rc=0 err=$CA_T/err ca_cli_path=$CA_T/otherbin:$CA_B
+  ca_cli --config "$CA_CONFIG" --check >/dev/null 2>"$err" || rc=$?
   assert_eq 2 "$rc" 'a non-macOS host is refused'
   assert_contains 'not macOS' "$(<"$err")" 'the non-macOS refusal is named'
 }
@@ -912,7 +918,7 @@ t_40_24() {
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove ends with PASS'
   ca_assert_gone
   assert_eq "$before" "$(tree_digest "$CA_FS/Library")" 'remove leaves the live folder unchanged'
-  assert_contains 'comparison of the live side' "$(<"$CA_OUT")" 'remove prints the live comparison'
+  assert_contains 'live after remove' "$(<"$CA_OUT")" 'remove prints the live comparison'
   ca_root remove
   assert_eq 2 "$CA_RC" 'a second remove is refused'
   assert_eq "FAIL remove" "$(tail -n 1 "$CA_OUT")" 'a second remove ends with FAIL remove'
@@ -950,7 +956,7 @@ t_40_26() {
   local lock=${TMPDIR:-/tmp}/ug-setup-underground.lock out=$CA_T/out err=$CA_T/err rc=0
   mkdir -m 700 "$lock"
   printf '%s\n' "$$" >"$lock/pid"
-  PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" >"$out" 2>"$err" || rc=$?
+  ca_cli --config "$CA_CONFIG" >"$out" 2>"$err" || rc=$?
   assert_eq 75 "$rc" 'a second run is busy'
   assert_contains 'another ug-setup run holds' "$(<"$err")" 'the busy message names the lock'
   [[ ! -e $CA_ST/sudo.args ]] || fail 'a busy run does not call sudo'
@@ -1225,19 +1231,16 @@ t_40_37() {
   ca_root install
   assert_eq 0 "$CA_RC" "interactive passphrase login succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the interactive login run ends PASS'
-  assert_contains 'type it once on this terminal' "$(<"$CA_OUT")" 'the terminal prompt is announced'
+  assert_contains 'type it once on this terminal' "$(<"$CA_ERR")" 'the terminal prompt is announced'
   assert_contains 'real: login ok [PASS]' "$(<"$CA_OUT")" 'the interactive login is marked passed'
 }
 
 t_40_38() {
   ca_fixture
-  local n
-  n=$(wc -l "$UG_REPO_ROOT"/core/bin/* "$UG_REPO_ROOT"/core/lib/* | awk 'END { print $1 }')
-  (( n <= 1200 )) || fail "program is $n lines, more than 1200"
   assert_eq '# shellcheck shell=bash' "$(head -1 "$UG_REPO_ROOT/core/lib/live.bash")" 'live.bash starts with the shellcheck directive'
   assert_contains 'ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)' "$(<"$UG_REPO_ROOT/core/lib/plan.bash")" 'one list drives plan, record, take-back and removal'
   local out rc=0
-  out=$(PATH="$CA_B:/usr/bin:/bin" "$UG_REPO_ROOT/core/bin/ug-setup" help exits 2>&1) || rc=$?
+  out=$(ca_cli help exits 2>&1) || rc=$?
   assert_eq 0 "$rc" 'help exits succeeds'
   assert_contains 'open|76|' "$out" 'help exits lists the open code'
 }

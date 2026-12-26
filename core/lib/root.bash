@@ -35,7 +35,7 @@ ug_root_make_work() { ug_root_work=$ug_root_dir/work; rm -rf -- "$ug_root_work";
 ug_live_before() {
   ug_live_snapshot "$ug_root_work/before" && return 0
   printf 'the live side cannot be read completely:\n' >&2
-  grep -E '\((unreadable|failed|missing)\)|hash=$' "$ug_root_work/before" >&2
+  grep -E '\((unreadable|failed|missing)\)|(hash|secret)=$' "$ug_root_work/before" >&2
   printf 'FAIL live-before\n'; return 1
 }
 ug_root_preflight() {
