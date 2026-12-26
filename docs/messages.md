@@ -1,0 +1,94 @@
+# Messages: status, alerts, log and secret check
+
+`ug-sync` calls one `UG::Messages` object during every real run. It publishes the status file, sends begin and end alerts, writes the log and checks the secret files. The three commands are `ug-status`, `ug-log` and `ug-secret`.
+
+## Settings
+
+The owner settings file (`host.yml`, mode 0600) has these fields for this block:
+
+| Field | Meaning | Default |
+|---|---|---|
+| `every` | seconds between sync runs; stale time is 3 times this, at least 30 seconds | `60` |
+| `log_days` | days of log lines to keep | `30` |
+| `alert` | optional argv list of strings; the program runs directly, without a shell, and its first entry must be an absolute path | none |
+| `secrets` | optional map from a plain name to an absolute secret file path; values are never put in the settings | none |
+
+The owner data folder is `<account.folder>/owner` (mode 0700). It holds `messages.json` (active messages and pending alert events), `log.jsonl` and the run counter inside `messages.json`. The published status file is `/Users/Shared/underground-status/underground.json` (folder mode 0755, file mode 0644), replaced atomically.
+
+## Published status
+
+`UG::Messages#record(commit:, result:, error:)` returns and publishes a format-1 status:
+
+```json
+{
+  "format": 1,
+  "program": "underground",
+  "state": "ok",
+  "facts": [
+    {"name": "delivered commit", "text": "abc1234"},
+    {"name": "last look", "text": "2027-01-04T20:00:00Z"}
+  ],
+  "messages": [
+    {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z"}
+  ],
+  "last_run": "2027-01-04T20:00:00Z",
+  "stale_after": "2027-01-04T20:03:00Z"
+}
+```
+
+- `state` is `attention` when `messages` is not empty, otherwise `ok`.
+- `commit` replaces the `delivered commit` fact; a nil commit keeps the previous one.
+- `result` is a map that may hold `placed`, `moved`, `held` arrays and an `unpushed` boolean. Non-empty `moved` or `held` add messages with counts only (no file names or relative paths), `unpushed: true` adds a message (`unpushed`), and each makes the state `attention`. A non-empty `held` array also adds a `held back` fact with the count only.
+- `error` is a `UG::Error`. Its `id`, raw `message` and optional `action` become a message. Without an action the advice is `run: ug-sync and read the log`.
+- Secret check problems become messages named `secret:<name>`.
+- `since` stays at the first time a message id appeared while that message stays active.
+- `last_run` and `stale_after` are added fields; existing format-1 fields keep their names.
+
+`ug-status [--json] [--published PATH]` needs no settings file. It reads the published status (default `/Users/Shared/underground-status/underground.json`) and exits `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large, or not valid format-1 JSON. If `stale_after` is in the past, `ug-status` adds the message `stale` ("the last sync is too old") and reports `attention` without rewriting the published file.
+
+## Alerts
+
+When `alert` is configured, `record` sends one JSON object per message change on the command's standard input (one line, then end of input):
+
+```json
+{"format":1,"program":"underground","event":"begin","id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z"}
+```
+
+- `event` is `begin` when a message id starts and `end` when it ends. Events are stored per message id, so each begin and each end fires once.
+- The command runs as an argv list (no shell), its output is discarded and it has a 10-second time limit.
+- Events wait in `messages.json` in order. If the command fails or times out, the event stays queued and is tried again on the next run. A recovered run still publishes `ok` while the end event waits.
+- While any secret check problem exists, the alert command does not run and all events stay queued; once every secret passes, the queued events are delivered in their order. Holding is logged as a warning.
+- Text, advice and alert payloads are checked for secret patterns and configured secret paths; matches become `[removed]`. A failed alert never stops the status or log write.
+
+## Log
+
+`<data>/log.jsonl` holds one format-1 object per line:
+
+```json
+{"format":1,"time":"2027-01-04T20:01:12Z","level":"error","run":"118","block":"sync","text":"the server did not answer"}
+```
+
+`level` is `info`, `warning` or `error`. `block` is `sync`, `alert` or `messages`. Each `record` call uses the next run number. The log keeps lines from the last `log_days` days; older or malformed first lines cause a filtered rewrite, otherwise new lines are appended. The file is mode 0600 and contains no secret values or private paths.
+
+`ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]`
+
+- Runs only as `account.owner` (exit `2` otherwise). It reads `<account.folder>/owner/log.jsonl`.
+- `NAME` keeps lines whose `block` equals that name. `--last N` keeps the newest N matching lines (default 50). `--run ID` keeps one run.
+- `--json` prints the stored objects; plain output is `time level block [run N] text`.
+- `--follow` prints the selected lines and then waits for new lines, including after the log file is replaced.
+- Exit codes: `0` done, `2` refused (not the owner), `64` usage, `78` settings, `70` crashed.
+
+## Secret check
+
+`UG::Messages.check_secrets(config)` returns safe message maps (`id`, `text`, `do`) for every configured secret; an empty array means all good. For each secret file it checks, without ever opening the file:
+
+- the file exists and is a plain file, not a link, folder or special file;
+- it belongs to `account.owner`;
+- its mode has no group or other bits;
+- its size is not zero;
+- its macOS access list has no `allow` entry;
+- its folder is a plain folder, belongs to the owner, has no group or other bits, and no `allow` access list entry.
+
+- A file that is too open is reported, not repaired: the advice is to make a new value in a closed file, because the value may already have been read. Output never contains a secret value or a private path; secret problems enter the published status as `secret:<name>`, fire begin and end alerts like other messages (held while any secret is bad), and are logged only when they begin or end.
+
+`ug-secret check --config PATH [--json]` runs as `account.owner` (exit `2` otherwise), prints each name, problem and repair step, and exits `0` when all secrets pass, `1` when any fails, `64` for usage and `78` for bad settings. `UG::Messages.read_status(path)` is the status reader used by `ug-status`. All three commands accept `help exits` to print the shared exit-code table.

@@ -1,0 +1,640 @@
+#!/usr/bin/ruby
+require 'json'
+require 'etc'
+require 'time'
+require 'fileutils'
+require_relative 'sync'
+
+module UG
+  class Messages
+    PROGRAM = 'underground'
+    DEFAULT_PUBLISHED = '/Users/Shared/underground-status/underground.json'
+    ALERT_TIMEOUT = 10
+    MAX_STATUS = 1_048_576
+
+    SECRET_PATTERN = Regexp.new(
+      'gh[pousr]_[A-Za-z0-9]{20,}' \
+      '|github_pat_[A-Za-z0-9_]{20,}' \
+      '|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}' \
+      '|xox[abprs]-[A-Za-z0-9-]{10,}' \
+      '|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}' \
+      '|AIza[0-9A-Za-z_-]{35}' \
+      '|npm_[A-Za-z0-9]{20,}' \
+      '|glpat-[A-Za-z0-9_-]{20,}' \
+      '|(?:password|passwd|secret|token)[[:space:]]*=[[:space:]]*[^[:space:]]+' \
+      '|-----BEGIN [A-Z ]*PRIVATE KEY-----' \
+      '|-----BEGIN PGP PRIVATE KEY BLOCK-----' \
+      '|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}',
+      Regexp::IGNORECASE
+    )
+
+    def self.codes
+      @codes ||= begin
+        table = {}
+        File.foreach(File.join(__dir__, 'exit-codes')) do |line|
+          name, code, what, todo = line.chomp.split('|', 4)
+          table[name] = [code.to_i, what, todo]
+        end
+        table
+      end
+    end
+
+    def self.codes_text
+      File.read(File.join(__dir__, 'exit-codes'))
+    end
+
+    def self.stop(program, name, detail)
+      code, what, todo = codes.fetch(name)
+      warn "#{program}: #{what}: #{detail}; #{todo}"
+      exit code
+    end
+
+    def self.fail_with(program, error)
+      code = error.code
+      pair = codes.values.find { |value| value[0] == code }
+      raise "unknown exit code #{code}" unless pair
+      detail = clean(error.message, 300)
+      action = error.action ? clean(error.action, 200) : ''
+      hint = action.empty? ? pair[2] : action
+      warn "#{program}: #{pair[1]}: #{detail}; #{hint}"
+      exit code
+    end
+
+    def self.clean(text, limit = 400)
+      value = text.to_s.dup.scrub(' ')
+      value = value.gsub(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/, ' ')
+      value = value.gsub(/\s+/, ' ').strip
+      value = value.gsub(SECRET_PATTERN, '[removed]')
+      value = value[0, limit] if value.length > limit
+      value
+    end
+
+    def self.parse_time(value)
+      return nil unless value.is_a?(String)
+      begin
+        Time.iso8601(value).utc
+      rescue ArgumentError
+        nil
+      end
+    end
+
+    def self.secret_message(name, problem, hint)
+      { 'id' => "secret:#{name}", 'text' => "the secret #{name} #{problem}", 'do' => hint }
+    end
+
+    def self.acl_allows?(path)
+      out = nil
+      ok = false
+      begin
+        IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL) { |io| out = io.read }
+        ok = $?.nil? || $?.success?
+      rescue SystemCallError
+        ok = false
+      end
+      return true unless ok && out
+      lines = out.split("\n")
+      return false if lines.length <= 1
+      lines[1..-1].any? { |line| line =~ /\A\s*\d+:/ && line =~ /\ballow\b/ }
+    end
+
+    def self.secret_check(path, name, owner_uid)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return secret_message(name, 'is missing', 'restore the secret file as its owner, then run: ug-secret check')
+      rescue SystemCallError
+        return secret_message(name, 'cannot be checked', 'ask the owner to check the secret file, then run: ug-secret check')
+      end
+      if st.symlink? || !st.file?
+        return secret_message(name, 'is not a plain file', 'replace it with a plain file as its owner, then run: ug-secret check')
+      end
+      if st.uid != owner_uid
+        return secret_message(name, 'belongs to another user', 'make the secret file owned by its owner, then run: ug-secret check')
+      end
+      if (st.mode & 0o077) != 0
+        return secret_message(name, 'is readable by group or others', 'make a new value in a file only the owner can read, then run: ug-secret check')
+      end
+      if st.size == 0
+        return secret_message(name, 'is empty', 'put the value into the secret file as its owner, then run: ug-secret check')
+      end
+      if acl_allows?(path)
+        return secret_message(name, 'has an access list', 'make a new value in a file with no access list, then run: ug-secret check')
+      end
+      dir = File.dirname(path)
+      dst = begin
+        File.lstat(dir)
+      rescue SystemCallError
+        return secret_message(name, 'is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file, then run: ug-secret check')
+      end
+      if dst.symlink? || !dst.directory?
+        return secret_message(name, 'is in a folder that is not a plain folder', 'use a plain folder that only the owner can enter, then run: ug-secret check')
+      end
+      if dst.uid != owner_uid
+        return secret_message(name, 'is in a folder owned by another user', 'make the folder owned by its owner, then run: ug-secret check')
+      end
+      if (dst.mode & 0o077) != 0
+        return secret_message(name, 'is in a folder readable by group or others', 'close the folder to the owner only, then run: ug-secret check')
+      end
+      if acl_allows?(dir)
+        return secret_message(name, 'is in a folder with an access list', 'remove the access list from the folder, then run: ug-secret check')
+      end
+      nil
+    end
+
+    def self.check_secrets(config)
+      secrets = config['secrets'] || {}
+      owner_uid = Etc.getpwnam(config['account']['owner']).uid
+      result = []
+      secrets.keys.sort.each do |name|
+        problem = secret_check(secrets[name], name, owner_uid)
+        result << problem if problem
+      end
+      result
+    end
+
+    def self.validate_status!(data)
+      bad = lambda do |why|
+        raise UG::Error.new(78, 'status', "the published status is not valid: #{why}", 'run ug-sync to publish it again')
+      end
+      bad.call('not a map') unless data.is_a?(Hash)
+      bad.call('not format 1') unless data['format'] == 1
+      bad.call('wrong program') unless data['program'] == PROGRAM
+      bad.call('wrong state') unless data['state'] == 'ok' || data['state'] == 'attention'
+      bad.call('facts is not a list') unless data['facts'].is_a?(Array)
+      data['facts'].each do |fact|
+        bad.call('a fact is not a map') unless fact.is_a?(Hash)
+        bad.call('a fact name is not text') unless fact['name'].is_a?(String)
+        bad.call('a fact text is not text') unless fact['text'].is_a?(String)
+      end
+      bad.call('messages is not a list') unless data['messages'].is_a?(Array)
+      data['messages'].each do |msg|
+        bad.call('a message is not a map') unless msg.is_a?(Hash)
+        ['id', 'text', 'do', 'since'].each do |field|
+          bad.call("a message #{field} is not text") unless msg[field].is_a?(String)
+        end
+      end
+      data
+    end
+
+    def self.apply_stale(status, now)
+      status['state'] = 'attention' unless status['messages'].empty?
+      after = status['stale_after']
+      return status unless after.is_a?(String)
+      limit = parse_time(after)
+      return status unless limit
+      return status unless now.utc > limit
+      unless status['messages'].any? { |msg| msg['id'] == 'stale' }
+        status['messages'] << {
+          'id' => 'stale',
+          'text' => 'the last sync is too old',
+          'do' => 'run: ug-sync and check the service',
+          'since' => after
+        }
+      end
+      status['state'] = 'attention'
+      status
+    end
+
+    def self.read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
+      path = DEFAULT_PUBLISHED if path.nil? || path.to_s.empty?
+      st = begin
+        File.lstat(path)
+      rescue SystemCallError
+        raise UG::Error.new(78, 'status', 'the published status is missing or unreadable', 'run ug-sync and check the service')
+      end
+      if st.symlink? || !st.file?
+        raise UG::Error.new(78, 'status', 'the published status is not a plain file', 'run ug-sync to publish it again')
+      end
+      if st.size > MAX_STATUS
+        raise UG::Error.new(78, 'status', 'the published status is too large', 'run ug-sync to publish it again')
+      end
+      raw = begin
+        File.binread(path).force_encoding('UTF-8')
+      rescue SystemCallError
+        raise UG::Error.new(78, 'status', 'the published status is unreadable', 'run ug-sync and check the service')
+      end
+      unless raw.valid_encoding?
+        raise UG::Error.new(78, 'status', 'the published status is not valid JSON', 'run ug-sync to publish it again')
+      end
+      data = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        raise UG::Error.new(78, 'status', 'the published status is not valid JSON', 'run ug-sync to publish it again')
+      end
+      validate_status!(data)
+      apply_stale(data, now)
+      data
+    end
+
+    def initialize(config, data, published)
+      @config = config
+      @data = data
+      @published = published
+      @redact_paths = (@config['secrets'] || {}).values.uniq.sort_by { |path| -path.length }
+    end
+
+    def record(commit: nil, result: nil, error: nil)
+      now = Time.now.utc
+      stamp = iso(now)
+      state, corrupt = load_state
+      run = state['run'].to_i + 1
+      old_active = state['active']
+      pending = state['pending'].dup
+      log = []
+      if corrupt
+        log << log_line(run, stamp, 'messages', 'warning', 'the message state could not be read and was reset')
+      end
+
+      held = result ? result['held'] : []
+      moved = result ? result['moved'] : []
+      placed = result ? result['placed'] : []
+      unpushed = result ? result['unpushed'] == true : false
+      current = {}
+      if error
+        id = error_id(error)
+        current[id] = {
+          'id' => id,
+          'text' => nonempty(scrub(error.message, 400), 'the sync failed'),
+          'do' => nonempty(scrub(error.action, 200), 'run: ug-sync and read the log')
+        }
+      end
+      unless held.empty?
+        current['held'] = {
+          'id' => 'held',
+          'text' => "the sync held back #{held.length} item(s)",
+          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
+        }
+      end
+      unless moved.empty?
+        current['moved'] = {
+          'id' => 'moved',
+          'text' => "the sync moved #{moved.length} existing item(s) aside",
+          'do' => 'check the moved files in the agent home, then run: ug-sync'
+        }
+      end
+      if unpushed
+        current['unpushed'] = {
+          'id' => 'unpushed',
+          'text' => 'local commits have not been pushed',
+          'do' => 'push the commits from the owner checkout, then run: ug-sync'
+        }
+      end
+      secret_messages = self.class.check_secrets(@config)
+      secrets_ok = secret_messages.empty?
+      secret_messages.each do |msg|
+        current[msg['id']] = { 'id' => msg['id'], 'text' => msg['text'], 'do' => msg['do'] }
+      end
+
+      alert_argv = alert_command
+      active = {}
+      messages = []
+      current.keys.sort.each do |id|
+        msg = current[id]
+        prev = old_active[id]
+        since = prev ? prev['since'] : stamp
+        alerted = prev ? prev['alerted'] == true : false
+        entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since }
+        if alert_argv && (!prev || !alerted)
+          pending << event('begin', entry)
+          alerted = true
+        end
+        active[id] = entry.merge('alerted' => alerted)
+        messages << entry
+      end
+      old_active.keys.sort.each do |id|
+        next if current.key?(id)
+        prev = old_active[id]
+        pending << event('end', prev) if alert_argv && prev['alerted'] == true
+      end
+
+      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending }
+      save_state(state_out)
+      alert_failed = false
+      alert_held = false
+      if alert_argv && secrets_ok
+        until pending.empty?
+          break unless run_alert(pending.first, alert_argv)
+          pending.shift
+          save_state(state_out)
+        end
+        alert_failed = !pending.empty?
+      elsif alert_argv && !pending.empty?
+        alert_held = true
+      end
+      if alert_failed
+        log << log_line(run, stamp, 'alert', 'warning', 'the alert command failed; the event stays queued')
+      end
+      if alert_held
+        log << log_line(run, stamp, 'alert', 'warning', 'alerts wait until the secret check passes')
+      end
+
+      old_secret = old_active.keys.select { |id| id.to_s.start_with?('secret:') }
+      current_secret = current.keys.select { |id| id.start_with?('secret:') }
+      (current_secret - old_secret).sort.each do |id|
+        log << log_line(run, stamp, 'sync', 'warning', current[id]['text'])
+      end
+      (old_secret - current_secret).sort.each do |id|
+        name = id.sub(/\Asecret:/, '')
+        log << log_line(run, stamp, 'sync', 'info', "the secret problem ended for #{name}")
+      end
+
+      if error
+        log << log_line(run, stamp, 'sync', 'error', nonempty(scrub(error.message, 400), 'the sync failed'))
+      else
+        parts = []
+        parts << "placed #{placed.length}" unless placed.empty?
+        parts << "moved #{moved.length}" unless moved.empty?
+        parts << "held #{held.length}" unless held.empty?
+        parts << 'local commits not pushed' if unpushed
+        base = 'sync finished'
+        given = commit.nil? ? '' : scrub(commit.to_s, 70)
+        base = "sync finished at #{given}" unless given.empty?
+        base = "#{base}: #{parts.join(', ')}" unless parts.empty?
+        log << log_line(run, stamp, 'sync', 'info', base)
+      end
+
+      prev_commit = previous_commit
+      given_commit = commit.nil? ? '' : scrub(commit.to_s, 70)
+      delivered = given_commit.empty? ? (prev_commit || 'none') : given_commit
+      facts = [
+        { 'name' => 'delivered commit', 'text' => delivered },
+        { 'name' => 'last look', 'text' => stamp }
+      ]
+      unless held.empty?
+        facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
+      end
+
+      status = {
+        'format' => 1,
+        'program' => PROGRAM,
+        'state' => messages.empty? ? 'ok' : 'attention',
+        'facts' => facts,
+        'messages' => messages,
+        'last_run' => stamp,
+        'stale_after' => iso(now + stale_after_seconds)
+      }
+      publish(status)
+      write_log(log, now)
+      status
+    end
+
+    private
+
+    def iso(time)
+      time.utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+    end
+
+    def nonempty(value, fallback)
+      value.is_a?(String) && !value.empty? ? value : fallback
+    end
+
+    def error_id(error)
+      value = error.id.to_s
+      value = 'sync-failed' if value.empty?
+      if %w[held moved unpushed stale].include?(value) || value.start_with?('secret:')
+        value = "sync:#{value}"
+      end
+      value
+    end
+
+    def event(name, msg)
+      { 'event' => name, 'id' => msg['id'], 'text' => msg['text'], 'do' => msg['do'], 'since' => msg['since'] }
+    end
+
+    def scrub(text, limit = 400)
+      raw = text.to_s.dup
+      @redact_paths.each do |path|
+        raw = raw.gsub(path, '[removed]') unless path.empty?
+      end
+      self.class.clean(raw, limit)
+    end
+
+    def stale_after_seconds
+      value = @config['every'] * 3
+      value < 30 ? 30 : value
+    end
+
+    def alert_command
+      @config['alert']
+    end
+
+    def log_line(run, stamp, block, level, text)
+      {
+        'format' => 1,
+        'time' => stamp,
+        'level' => level,
+        'run' => run.to_s,
+        'block' => block,
+        'text' => self.class.clean(text, 1000)
+      }
+    end
+
+    def log_path
+      File.join(@data, 'log.jsonl')
+    end
+
+    def state_path
+      File.join(@data, 'messages.json')
+    end
+
+    def ensure_data_dir
+      return if File.directory?(@data) && !File.symlink?(@data)
+      FileUtils.mkdir_p(@data, mode: 0o700)
+    end
+
+    def previous_status
+      return nil if @published.empty?
+      st = begin
+        File.lstat(@published)
+      rescue SystemCallError
+        nil
+      end
+      return nil unless st && st.file? && !st.symlink? && st.size <= MAX_STATUS
+      data = begin
+        JSON.parse(File.binread(@published))
+      rescue StandardError
+        nil
+      end
+      data.is_a?(Hash) ? data : nil
+    rescue StandardError
+      nil
+    end
+
+    def previous_commit
+      prev = previous_status
+      return nil unless prev && prev['facts'].is_a?(Array)
+      fact = prev['facts'].find { |item| item.is_a?(Hash) && item['name'] == 'delivered commit' }
+      text = fact && fact['text']
+      text.is_a?(String) && !text.empty? && text != 'none' ? text : nil
+    end
+
+    def seed_state
+      active = {}
+      prev = previous_status
+      if prev && prev['messages'].is_a?(Array)
+        prev['messages'].each do |msg|
+          next unless msg.is_a?(Hash)
+          next unless msg['id'].is_a?(String) && msg['text'].is_a?(String) && msg['do'].is_a?(String) && msg['since'].is_a?(String)
+          active[msg['id']] = {
+            'id' => msg['id'],
+            'text' => scrub(msg['text'], 400),
+            'do' => scrub(msg['do'], 200),
+            'since' => msg['since'],
+            'alerted' => false
+          }
+        end
+      end
+      { 'run' => 0, 'active' => active, 'pending' => [] }
+    end
+
+    def load_state
+      path = state_path
+      return [seed_state, true] if File.symlink?(path)
+      if File.file?(path)
+        parsed = begin
+          JSON.parse(File.read(path))
+        rescue JSON::ParserError, SystemCallError
+          nil
+        end
+        return [seed_state, true] unless parsed.is_a?(Hash)
+        active = {}
+        if parsed['active'].is_a?(Hash)
+          parsed['active'].each do |id, msg|
+            next unless id.is_a?(String) && msg.is_a?(Hash)
+            next unless msg['id'].is_a?(String) && msg['text'].is_a?(String) && msg['do'].is_a?(String) && msg['since'].is_a?(String)
+            active[id] = {
+              'id' => msg['id'],
+              'text' => msg['text'],
+              'do' => msg['do'],
+              'since' => msg['since'],
+              'alerted' => msg['alerted'] == true
+            }
+          end
+        end
+        pending = []
+        if parsed['pending'].is_a?(Array)
+          parsed['pending'].each do |item|
+            next unless item.is_a?(Hash)
+            next unless item['event'] == 'begin' || item['event'] == 'end'
+            next unless item['id'].is_a?(String) && item['text'].is_a?(String) && item['do'].is_a?(String) && item['since'].is_a?(String)
+            pending << {
+              'event' => item['event'],
+              'id' => item['id'],
+              'text' => item['text'],
+              'do' => item['do'],
+              'since' => item['since']
+            }
+          end
+        end
+        run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
+        return [{ 'run' => run, 'active' => active, 'pending' => pending }, false]
+      end
+      [seed_state, false]
+    end
+
+    def save_state(state)
+      ensure_data_dir
+      UG.atomic(state_path, JSON.generate(state) + "\n", 0o600)
+    end
+
+    def log_time(line)
+      return nil unless line.is_a?(String)
+      obj = begin
+        JSON.parse(line)
+      rescue JSON::ParserError
+        nil
+      end
+      obj.is_a?(Hash) ? self.class.parse_time(obj['time']) : nil
+    end
+
+    def write_log(entries, now)
+      return if entries.empty?
+      ensure_data_dir
+      path = log_path
+      days = @config['log_days']
+      cutoff = now - (days * 86_400)
+      fresh = entries.map { |entry| JSON.generate(entry) + "\n" }.join
+      need_prune = false
+      if File.symlink?(path) || (File.exist?(path) && !File.file?(path))
+        raise UG::Error.new(70, 'log', 'the log file is not a plain file', 'fix the log folder')
+      end
+      if File.file?(path)
+        first = begin
+          File.open(path, 'r') { |file| file.gets }
+        rescue SystemCallError
+          nil
+        end
+        first_time = log_time(first)
+        need_prune = first_time.nil? || first_time < cutoff
+      end
+      if need_prune
+        kept = []
+        if File.file?(path)
+          File.foreach(path) do |raw|
+            obj = begin
+              JSON.parse(raw)
+            rescue JSON::ParserError
+              nil
+            end
+            time = obj.is_a?(Hash) ? self.class.parse_time(obj['time']) : nil
+            next if time.nil? || time < cutoff
+            kept << JSON.generate(obj) + "\n"
+          end
+        end
+        UG.atomic(path, kept.join + fresh, 0o600)
+      else
+        File.open(path, File::WRONLY | File::CREAT | File::APPEND, 0o600) { |file| file.write(fresh) }
+      end
+    end
+
+    def publish(status)
+      dir = File.dirname(@published)
+      begin
+        unless File.directory?(dir)
+          begin
+            Dir.mkdir(dir, 0o755)
+          rescue Errno::EEXIST
+            nil
+          end
+        end
+        UG.atomic(@published, JSON.generate(status) + "\n", 0o644)
+      rescue StandardError
+        raise UG::Error.new(70, 'status', 'cannot publish the status file', 'check the status folder owner and mode')
+      end
+    end
+
+    def run_alert(ev, argv)
+      payload = JSON.generate({
+        'format' => 1,
+        'program' => PROGRAM,
+        'event' => ev['event'],
+        'id' => ev['id'],
+        'text' => ev['text'],
+        'do' => ev['do'],
+        'since' => ev['since']
+      }) + "\n"
+      IO.pipe do |reader, writer|
+        writer.write(payload)
+        writer.close
+        pid = Process.spawn([argv.first, argv.first], *argv.drop(1), in: reader,
+                            out: File::NULL, err: File::NULL, pgroup: true)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ALERT_TIMEOUT
+        loop do
+          done, status = Process.waitpid2(pid, Process::WNOHANG)
+          return status.success? if done
+          break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          sleep 0.05
+        end
+        begin
+          Process.kill('KILL', -pid)
+        rescue Errno::ESRCH
+          nil
+        end
+        Process.waitpid(pid)
+        false
+      end
+    rescue SystemCallError
+      false
+    end
+  end
+end
