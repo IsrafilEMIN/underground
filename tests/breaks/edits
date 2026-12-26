@@ -1133,6 +1133,9 @@
 @ 12.64 host/lib/install-tool.bash
 -if [[ $PATH != /usr/bin:/bin:/usr/sbin:/sbin || $HOME != /var/empty ]]; then
 +if false; then
+@ 12.65 host/lib/install-tool.bash
+-  [[ -n $top && $top != *$'\n'* && -d $top ]] || stop unsafe 'the archive does not have exactly one folder at its top'
++  top=${top%%$'\n'*}; [[ -d $top ]] || top=$stage/unpack/demo_$version
 @ 12.63 host/lib/install-tool.bash
 -    PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
 +    PATH | HOME | PWD | OLDPWD | SHLVL | _ | RUBYOPT) ;;

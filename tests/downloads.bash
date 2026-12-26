@@ -661,6 +661,28 @@ t_12_64() {
   assert_contains 'PATH or HOME is not the fixed one' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
 }
 
+t_12_65() {
+  versions_setup
+  command -v zip >/dev/null || fail 'the test needs zip'
+  local version
+  for version in 1.0.0 2.0.0; do
+    mkdir -p "$UG_TMPDIR/tree-$version/demo_$version/bin"
+    cp "$UG_TMPDIR/$version" "$UG_TMPDIR/tree-$version/demo_$version/bin/demo"
+    chmod 755 "$UG_TMPDIR/tree-$version/demo_$version/bin/demo"
+  done
+  printf 'second top\n' >"$UG_TMPDIR/tree-2.0.0/extra"
+  for version in 1.0.0 2.0.0; do
+    rm "$UG_TMPDIR/$version"
+    (cd "$UG_TMPDIR/tree-$version" && zip -q -r "$UG_TMPDIR/$version.zip" .) && mv "$UG_TMPDIR/$version.zip" "$UG_TMPDIR/$version" ||
+      fail 'cannot make the zip'
+  done
+  versions_install 1.0.0 '' --kind zip --strip 1 --program bin/demo
+  assert_eq demo-1.0.0 "$("$vs_store/demo/current/bin/demo")" "a zip installs, without the folder at its top ($(cat "$UG_TMPDIR/err"))"
+  versions_install 2.0.0 '' --kind zip --strip 1 --program bin/demo
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive with more than one thing at its top is refused'
+  assert_eq demo-1.0.0 "$("$vs_store/demo/current/bin/demo")" '1.0.0 stays in use'
+}
+
 t_12_60() {
   versions_setup
   mkdir "$UG_TMPDIR/tree"

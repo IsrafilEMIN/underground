@@ -49,6 +49,7 @@ max_bytes=$((512 * 1024 * 1024))
 test_args=(--version)
 has_test_args=0
 tools=
+strip=0
 
 reason=
 stop() {
@@ -59,7 +60,7 @@ stop() {
 must() { "$@" || stop failed "this step failed: $*"; }
 
 usage() {
-  stop usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--tools PATH: a program path for tests, refused as root]'
+  stop usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz|zip] [--strip 0|1] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--tools PATH: a program path for tests, refused as root]'
 }
 
 while (( $# )); do
@@ -75,6 +76,7 @@ while (( $# )); do
     --stage-user) stage_user=$2 ;;
     --test-seconds) test_seconds=$2 ;;
     --tools) tools=$2 ;;
+    --strip) strip=$2 ;;
     --test)
       (( has_test_args )) || test_args=()
       has_test_args=1
@@ -106,7 +108,8 @@ if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
   stop unsafe "the URL must use https:// ($url)"
 fi
 [[ $sha256 =~ $hex_re ]] || stop settings 'sha256 must be 64 lowercase hex digits'
-[[ $kind == bin || $kind == tar || $kind == tar.gz ]] || stop settings "unknown kind $kind; use bin, tar, or tar.gz"
+[[ $kind == bin || $kind == tar || $kind == tar.gz || $kind == zip ]] || stop settings "unknown kind $kind; use bin, tar, tar.gz, or zip"
+[[ $strip == 0 || ( $strip == 1 && $kind != bin ) ]] || stop settings '--strip must be 0, or 1 for an archive'
 if [[ ! $program =~ $prog_re || /$program/ == */./* || /$program/ == */../* ]]; then
   stop settings "invalid program path $program; use a plain relative path"
 fi
@@ -248,7 +251,7 @@ run_as_stage() {
 # from, each folder, each file with its hash, and anything with a wrong type,
 # mode or owner.
 describe() {
-  printf 'archive %s\nkind %s\nprogram %s\n' "$sha256" "$kind" "$program"
+  printf 'archive %s\nkind %s\nstrip %s\nprogram %s\n' "$sha256" "$kind" "$strip" "$program"
   (
     cd "$1" || exit 1
     find . -type d | LC_ALL=C sort | sed 's/^/folder /' &&
@@ -341,7 +344,21 @@ unpack_tar() {
   run_as_stage /usr/bin/tar -xf "$1" -C "$stage/unpack" 2>/dev/null || stop failed 'cannot unpack the archive'
 }
 
+unpack_zip() {
+  local entries bytes
+  entries=$(run_as_stage /usr/bin/unzip -Z1 "$1" 2>/dev/null | head -n "$((max_files + 1))" | wc -l)
+  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
+  bytes=$(run_as_stage /usr/bin/unzip -Zt "$1" 2>/dev/null | awk '{ print $3 }')
+  [[ $bytes =~ ^[0-9]+$ ]] || stop failed 'cannot read the archive'
+  (( bytes <= max_bytes )) || stop unsafe 'the expanded archive is too large'
+  # The archive could lie about its size, so no single file may pass the limit either.
+  # shellcheck disable=SC2016
+  run_as_stage /bin/sh -c 'ulimit -f "$1"; exec /usr/bin/unzip -qq -o "$2" -d "$3"' sh "$((max_bytes / 512))" "$1" "$stage/unpack" \
+    </dev/null >/dev/null 2>&1 || stop failed 'cannot unpack the archive'
+}
+
 case $kind in
+  zip) unpack_zip "$verified" ;;
   bin)
     must mkdir -p "$stage/unpack/$(dirname "$program")"
     must cp "$verified" "$stage/unpack/$program"
@@ -381,10 +398,17 @@ while IFS= read -r -d '' entry; do
     (( total_bytes <= max_bytes )) || stop unsafe 'the archive is too large'
   fi
 done < <(find "$stage/unpack" -mindepth 1 -print0)
-[[ -f $stage/unpack/$program ]] || stop failed "the archive has no program $program"
+from=$stage/unpack
+if [[ $strip == 1 ]]; then
+  # Exactly one folder at the top, which is left out: its name often has the version.
+  top=$(find "$stage/unpack" -mindepth 1 -maxdepth 1) || stop failed 'cannot read the unpacked files'
+  [[ -n $top && $top != *$'\n'* && -d $top ]] || stop unsafe 'the archive does not have exactly one folder at its top'
+  from=$top
+fi
+[[ -f $from/$program ]] || stop failed "the archive has no program $program"
 
 # The start test runs on a copy that _ugstage cannot change.
-must cp -R "$stage/unpack/." "$stage/copy/"
+must cp -R "$from/." "$stage/copy/"
 must lock_down "$stage/copy"
 tested=$(describe "$stage/copy") || stop failed 'cannot read the unpacked files'
 smoke_test "$stage/copy"
