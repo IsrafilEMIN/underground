@@ -1235,7 +1235,7 @@ t_40_45() {
   ca_root remove
   assert_eq 1 "$CA_RC" 'a corrupted group edit during remove fails'
   assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the remove failure is named'
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["GroupMembers"].sort==["GUID-underground","GUID-ugagent"] && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-underground"] && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
   rm -f -- "$CA_ST/dseditgroup_corrupt_group"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove succeeds after the restored group ($(<"$CA_ERR"))"
@@ -1412,7 +1412,7 @@ t_40_49() {
   assert_eq 1 "$rc" 'a one-shot failed dscl attribute read stops the group remove'
   [[ ! -e $CA_ST/dscl_fail_read ]] || fail 'the one-shot read failure was not used during remove'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a failed group remove read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-underground","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-underground"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
 
   ca_fixture
   ca_load_config
@@ -1444,7 +1444,7 @@ t_40_49() {
   assert_eq 1 "$rc" 'a malformed dscl attribute read stops the group remove'
   [[ ! -e $CA_ST/dscl_malformed_read ]] || fail 'the malformed read was not used during remove'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a malformed remove read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-underground","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-underground"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
 }
 
 # The real pfctl lists the parent com.apple, prints "keep state", and may fail on a missing anchor.
