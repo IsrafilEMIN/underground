@@ -108,20 +108,20 @@ t_49_3() {
   local sha
   sha=$(ct_sha)
   local entry='"name":"gh","version":"1.0","url":"https://x.invalid/a","sha256":"'"$sha"'"'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"program":"../gh"}]}'; ct_invalid 'program cannot contain ..'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"program":"/bin/gh"}]}'; ct_invalid 'program cannot be absolute'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"program":"bin//gh"}]}'; ct_invalid 'program has an empty part'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"program":"bin/./gh"}]}'; ct_invalid 'program has a dot part'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"strip":1}]}'; ct_invalid 'strip 1 is refused with bin'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"strip":2}]}'; ct_invalid 'strip must be 0 or 1'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test":[]}]}'; ct_invalid 'test needs at least one word'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test":[""]}]}'; ct_invalid 'a test word cannot be empty'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test":["a\tb"]}]}'; ct_invalid 'a test word cannot hold a control character'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test":["'"$(printf '%201s' x | tr ' ' x)"'"]}]}'; ct_invalid 'a test word is at most 200 characters'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test":["--version"],"test_seconds":0}]}'; ct_invalid 'test_seconds starts at 1'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test_seconds":121}]}'; ct_invalid 'test_seconds ends at 120'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"test_seconds":"15"}]}'; ct_invalid 'test_seconds must be whole'
-  ct_validate '{"format":1,"tools":[{"'"$entry"',"kind":"zip","strip":1}]}'; ct_valid 'strip 1 is allowed with zip'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"program":"../gh"}]}'; ct_invalid 'program cannot contain ..'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"program":"/bin/gh"}]}'; ct_invalid 'program cannot be absolute'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"program":"bin//gh"}]}'; ct_invalid 'program has an empty part'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"program":"bin/./gh"}]}'; ct_invalid 'program has a dot part'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"strip":1}]}'; ct_invalid 'strip 1 is refused with bin'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"strip":2}]}'; ct_invalid 'strip must be 0 or 1'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test":[]}]}'; ct_invalid 'test needs at least one word'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test":[""]}]}'; ct_invalid 'a test word cannot be empty'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test":["a\tb"]}]}'; ct_invalid 'a test word cannot hold a control character'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test":["'"$(printf '%201s' x | tr ' ' x)"'"]}]}'; ct_invalid 'a test word is at most 200 characters'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test":["--version"],"test_seconds":0}]}'; ct_invalid 'test_seconds starts at 1'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test_seconds":121}]}'; ct_invalid 'test_seconds ends at 120'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"test_seconds":"15"}]}'; ct_invalid 'test_seconds must be whole'
+  ct_validate '{"format":1,"tools":[{'"$entry"',"kind":"zip","strip":1}]}'; ct_valid 'strip 1 is allowed with zip'
 }
 
 t_49_4() {
@@ -310,7 +310,7 @@ t_49_6() {
   ct_sync_run
   assert_eq 0 "$CT_RC" "restored wish folder: $CT_OUT"
   [[ -f $wish ]] || fail 'restored wish folder receives the wish'
-  assert_eq "$(readlink "$CT_ROOT/config/current")" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"]==[] && d["format"]==1; print d["commit"]' "$wish")" 'restored wish is written for the active commit'
+  assert_eq "$(readlink "$CT_ROOT/config/current")" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["format"]==1 && d["tools"].length==1 && d["tools"][0]["name"]=="gh" && d["tools"][0]["version"]=="2.103.3"; print d["commit"]' "$wish")" 'restored wish is written for the active commit'
   [[ $(<"$CT_PUBLISHED/underground.json") != *'"id":"wish-missing"'* ]] || fail 'restored wish folder clears wish-missing'
 }
 
@@ -365,7 +365,7 @@ rescue UG::Error => e
   puts JSON.generate('error' => { 'code' => e.code, 'id' => e.id, 'message' => e.message })
 end
 RUBY
-  export CT_CALLS
+  export CT_CALLS="$CT_PLACE_CALLS"
 }
 
 ct_place_run() {
@@ -409,16 +409,22 @@ t_49_7() {
   printf 'tool:gh version 3\n' >"$CT_PLACE_SRC/version.txt"
   ct_place_run "$CT_COMMIT2"
   [[ $(<"$CT_PLACE_OUT") != *'"error"'* ]] || fail "held tool place failed: $(<"$CT_PLACE_OUT")"
+  local gen2
+  gen2=$(readlink "$CT_PLACE_STORE/current")
+  [[ $gen2 =~ ^[0-9a-f]{64}$ && $gen2 != "$CT_COMMIT2" ]] || fail 'held tool place uses a generation'
   assert_eq '' "$(ct_place_field placed)" 'a held tool place is not placed'
   assert_eq '.config/settings.yml|.local/bin/gh' "$(ct_place_field held)" 'new tool version holds config and tool place'
-  assert_eq 'old settings' "$(<"$CT_PLACE_STORE/$CT_COMMIT2/settings.yml")" 'held config keeps the previous content'
-  assert_eq 'tool-v1' "$(tail -n 1 "$CT_PLACE_STORE/$CT_COMMIT2/tool/gh/bin/gh")" 'held tool place keeps the previous tool content'
+  assert_eq 'old settings' "$(<"$CT_PLACE_STORE/$gen2/settings.yml")" 'held config keeps the previous content'
+  assert_eq 'tool-v1' "$(tail -n 1 "$CT_PLACE_STORE/$gen2/tool/gh/bin/gh")" 'held tool place keeps the previous tool content'
+  assert_eq "$CT_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CT_PLACE_DATA/places/$gen2.json")" 'held manifest records the real commit'
   rm "$CT_PLACE_ROOT/tools/gh/current"
   ln -s 3.0 "$CT_PLACE_ROOT/tools/gh/current"
   printf 'format: 1\ntools:\n  - name: gh\n    version: "3.0"\n    url: https://example.invalid/gh.zip\n    sha256: %s\n' "$(ct_sha)" >"$CT_PLACE_SRC/tools.yml"
   printf 'newest settings\n' >"$CT_PLACE_SRC/settings.yml"
   ct_place_run "$CT_COMMIT3"
   [[ $(<"$CT_PLACE_OUT") != *'"error"'* ]] || fail "recovered tool place failed: $(<"$CT_PLACE_OUT")"
+  assert_eq "$CT_COMMIT3" "$(readlink "$CT_PLACE_STORE/current")" 'current returns to the real commit after release'
+  [[ -d $CT_PLACE_STORE/$gen2 ]] || fail 'the held generation stays after release'
   assert_eq '.config/settings.yml|.local/bin/gh' "$(ct_place_field placed)" 'tool place is placed once the version matches'
   assert_eq '' "$(ct_place_field held)" 'held items clear after the version matches'
   assert_eq 'tool-v2' "$(tail -n 1 "$CT_PLACE_STORE/$CT_COMMIT3/tool/gh/bin/gh")" 'tool place copies the new tool version'
@@ -852,7 +858,7 @@ RUBY
   printf 'places: [{from: item.txt}]\n' >"$CT_REPO/places.yml"
   printf 'one\n' >"$CT_REPO/item.txt"
   ct_publish boundary
-  ct_sync_run --check
+  ct_sync_run --check --json
   assert_eq 78 "$CT_RC" "an oversized list is refused in check mode: $CT_OUT"
   assert_contains 'tools-invalid' "$CT_OUT" 'the oversized list names tools-invalid in check mode'
   [[ ! -e $CT_ROOT/config/current && ! -e $CT_ROOT/wish/tools.json ]] || fail 'check mode switched config or wrote a wish for an oversized list'

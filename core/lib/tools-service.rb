@@ -202,7 +202,7 @@ module UG
         stop('unsafe', "#{@lock_file} must be a plain file")
       end
       file = File.open(@lock_file, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
-      File.chmod(0o600, @lock_file)
+      file.chmod(0o600) unless (file.stat.mode & 0o7777) == 0o600
       unless file.flock(File::LOCK_EX | File::LOCK_NB)
         file.close
         exit 0

@@ -1671,7 +1671,7 @@ push_held_place() {
 places:
   - from: proof-tools/marker.txt
   - from: proof-tools/held.txt
-requires_tool: gh@$GH_FIRST
+    requires_tool: gh@$GH_FIRST
 YAML
   chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
   commit=$(commit_and_push "add held proof placement requiring gh $GH_FIRST") || die "cannot push the held placement"

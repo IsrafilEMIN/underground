@@ -242,14 +242,14 @@ t_48_9() {
   ug_plan_build
   assert_eq 77 "$(ug_plan_code)" 'an existing staging user without a record is refused'
   assert_contains 'staging user _ugstage already exists and the record does not name it' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the existing staging user is named'
-  ca_fixture
+  csetup_fixture
   csetup_install_account
   csetup_stage_sync
   ctsetup_mod_json 'd=JSON.parse(File.read(ARGV[0])); d["groups"]["_ugstage"]={"members"=>["bob"],"GroupMembers"=>["GUID-bob"],"PrimaryGroupID"=>"450"}; File.write(ARGV[0],JSON.generate(d))'
   ug_plan_build
   assert_eq 77 "$(ug_plan_code)" 'an existing staging group without a record is refused'
   assert_contains 'staging group _ugstage already exists and the record does not name it' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the existing staging group is named'
-  ca_fixture
+  csetup_fixture
   csetup_install_account
   csetup_install_sync
   assert_eq 0 "$CA_RC" "source install succeeds before staging safety ($(<"$CA_ERR"))"
@@ -451,9 +451,7 @@ t_48_17() {
 
 t_48_18() {
   csetup_fixture
-  csetup_install_account
-  csetup_install_sync
-  local pub=$CA_FS/Users/Shared/underground-status/underground.json
+  local pub=$CA_T/underground.json
   printf '{"format":1,"program":"underground","state":"attention","facts":[{"name":"delivered commit","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"messages":[{"id":"held","text":"the sync held back 2 item(s)","do":"install the required tool or fix places.yml, then run: ug-sync","since":"2026-12-26T00:00:00Z"}]}\n' >"$pub" || fail 'cannot write the held status'
   ug_sync_published_ok "$pub" || fail 'a held-only attention status is accepted'
   printf '{"format":1,"program":"underground","state":"attention","facts":[{"name":"delivered commit","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"messages":[{"id":"held","text":"the sync held back 2 item(s)","do":"install the required tool or fix places.yml, then run: ug-sync","since":"x"},{"id":"moved","text":"x","do":"y","since":"x"}]}\n' >"$pub"

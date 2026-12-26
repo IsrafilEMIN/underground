@@ -1986,11 +1986,9 @@
 -  ug_tools_daemon_loaded || { printf 'LaunchDaemon %s is not loaded after bootstrap\n' "$ug_tools_daemon_label" >&2; return 1; }
 +  ug_tools_daemon_loaded || true
 
-@ 48.6 core/lib/tools-setup.bash
--        launchctl bootout "system/$ug_tools_daemon_label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$ug_tools_daemon_label" >&2; return 1; }
--        if ug_tools_daemon_loaded; then printf 'LaunchDaemon %s is still loaded\n' "$ug_tools_daemon_label" >&2; return 1; fi
-+        launchctl bootout "system/$ug_tools_daemon_label" >/dev/null 2>&1 || true
-+        if false; then printf 'LaunchDaemon %s is still loaded\n' "$ug_tools_daemon_label" >&2; return 1; fi
+@ 48.6 core/lib/sync-setup.bash
+-    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" || return 1 ;;
++    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" ;;
 
 @ 48.7 core/lib/tools-setup.bash
 -ug_tools_daemon_running_out() { printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; }

@@ -496,7 +496,7 @@ ug_sync_item_check() {
 ug_sync_item_undo() {
   local kind=$1 p file uid
   case $kind in
-    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" || return 1 ;;
     syncagent)
       p=$(ug_sync_agent_path)
       if ug_sync_agent_loaded; then

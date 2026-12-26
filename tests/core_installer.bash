@@ -33,7 +33,7 @@ while [ \$# -gt 0 ]; do
   esac
 done
 if [ -f '$IN47_TOOLS/result.json' ]; then
-  cp '$IN47_TOOLS/result.json' '$IN47_T/result-at-'\$name' 2>/dev/null || true
+  cp '$IN47_TOOLS/result.json' '$IN47_T/result-at-'"\$name" 2>/dev/null || true
 fi
 code=0
 if [ -f '$IN47_T/reply.'\$name ]; then
@@ -217,6 +217,11 @@ in47_do_install() {
     --stage-user "$stage" --test --version
 }
 
+in47_cleanup_fixture() {
+  [[ -n ${IN47_FS:-} && -d $IN47_FS ]] || return 0
+  find -P "$IN47_FS" -type d -exec chmod u+w {} + 2>/dev/null || true
+}
+
 in47_reset_payload() {
   rm -rf "$IN47_PAY/src" "$IN47_PAY/file"
   mkdir -p "$IN47_PAY/src" || fail 'cannot reset payload'
@@ -359,6 +364,7 @@ t_47_3() {
   before=$(in47_inode "$IN47_TOOLS/result.json")
   in47_tools_run
   assert_eq "$before" "$(in47_inode "$IN47_TOOLS/result.json")" 'same refusal keeps result inode'
+  rm -f "$IN47_WISH/tools.json"
   in47_write_wish "$c1"
   chmod 664 "$IN47_WISH/tools.json"
   in47_tools_run
@@ -744,6 +750,7 @@ t_47_12() {
   assert_eq "$before_log" "$(wc -l <"$IN47_STORE/install.log" | tr -d ' ')" 'unchanged run adds no log line'
   assert_eq "$before_curl" "$(wc -l <"$IN47_FS/curl.log" | tr -d ' ')" 'unchanged run downloads nothing'
   assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current stays on 1.0.0'
+  in47_cleanup_fixture
 }
 
 t_47_13() {
@@ -774,6 +781,7 @@ t_47_13() {
   assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'old version stays after failures'
   assert_eq 4 "$(wc -l <"$IN47_STORE/install.log" | tr -d ' ')" 'install log records failures'
   rm -f "$IN47_FS/curl.mode"
+  in47_cleanup_fixture
 }
 
 t_47_14() {
@@ -800,6 +808,7 @@ t_47_14() {
   assert_contains 'took more than 1 seconds' "$IN47_ERR" 'timeout is named'
   (( SECONDS - start < 6 )) || fail 'the timeout took too long'
   assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'old version stays after timeout'
+  in47_cleanup_fixture
 }
 
 t_47_15() {
@@ -830,6 +839,7 @@ t_47_15() {
   assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'revert switches current'
   assert_eq "$before_curl" "$(wc -l <"$IN47_FS/curl.log" | tr -d ' ')" 'revert downloads nothing'
   assert_eq switched "$(/usr/bin/jq -r .event "$IN47_STORE/install.log" | tail -n 1)" 'revert is logged switched'
+  in47_cleanup_fixture
 }
 
 t_47_16() {
@@ -941,6 +951,7 @@ t_47_18() {
     [[ ! -e $f && ! -L $f ]] || fail "a failed run left a stage folder: $f"
   done
   rm -f "$IN47_FS/curl.mode"
+  in47_cleanup_fixture
 }
 
 t_47_19() {

@@ -79,7 +79,7 @@ ca_write_pf() {
 
 ca_write_stubs() {
   cat >"$CA_B/dscl" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 st=ENV['CA_STATE']
 db=JSON.parse(File.read("#{st}/dscl.json"))
@@ -215,7 +215,7 @@ end
 File.write("#{st}/dscl.json", JSON.generate(db))
 RUBY
   cat >"$CA_B/dseditgroup" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 st=ENV['CA_STATE']
 db=JSON.parse(File.read("#{st}/dscl.json"))
@@ -251,7 +251,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/sshd" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 st=ENV['CA_STATE']; fs=ENV['CA_FS']
 File.open("#{st}/sshd.log","a"){|f| f.puts ARGV.join(" ")}
 def expand(cfg)
@@ -297,7 +297,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/pfctl" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 st=ENV['CA_STATE']
 db=JSON.parse(File.read("#{st}/pf.json"))
@@ -324,7 +324,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/sudo" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 st=ENV['CA_STATE']; fs=ENV['CA_FS']
 File.open("#{st}/sudo.log","a"){|f| f.puts ARGV.join(" ")}
 a=ARGV
@@ -378,7 +378,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/chown" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 st=ENV['CA_STATE']
 File.open("#{st}/chown.log","a"){|f| f.puts ARGV.join(" ")}
 if File.exist?("#{st}/chown_fail_match")
@@ -390,7 +390,7 @@ RUBY
   printf '#!/bin/sh\nexit 0\n' >"$CA_B/dscacheutil"
   printf '#!/bin/sh\nexit 0\n' >"$CA_B/dsmemberutil"
   cat >"$CA_B/id" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 if ARGV.length == 2 && ARGV[0] == '-u'
   st=ENV['CA_STATE']
