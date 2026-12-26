@@ -101,6 +101,7 @@ hex_re='^[0-9a-f]{64}$'
 prog_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
 
 [[ $name =~ $name_re ]] || stop settings "invalid tool name $name; use lowercase letters, digits, ., _, -"
+[[ $name != result.json ]] || stop settings "invalid tool name result.json; that name is kept for the service result"
 if [[ ! $version =~ $ver_re || $version == latest || $version == current ]]; then
   stop settings "invalid version $version; pin an exact version, never latest"
 fi
@@ -164,6 +165,9 @@ check_folders "$src/host/bin"
 check_folders "$src/host/lib"
 check_folders "$src/host/agent"
 check_folders "$store"
+if [[ -L $tool_dir || ( -e $tool_dir && ! -d $tool_dir ) ]]; then
+  stop unsafe "$tool_dir is not a tool folder; a tool folder never takes the place of an existing file"
+fi
 must mkdir -p "$tool_dir"
 check_folders "$tool_dir"
 if [[ $(id -u) -eq 0 ]]; then
@@ -347,7 +351,7 @@ unpack_tar() {
 unpack_zip() {
   local entries bytes
   entries=$(run_as_stage /usr/bin/unzip -Z1 "$1" 2>/dev/null | head -n "$((max_files + 1))" | wc -l)
-  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
+  (( entries <= max_files )) || stop unsafe "the zip archive lists more than $max_files entries"
   bytes=$(run_as_stage /usr/bin/unzip -Zt "$1" 2>/dev/null | awk '{ print $3 }')
   [[ $bytes =~ ^[0-9]+$ ]] || stop failed 'cannot read the archive'
   (( bytes <= max_bytes )) || stop unsafe 'the expanded archive is too large'

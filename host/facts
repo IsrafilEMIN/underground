@@ -1,5 +1,7 @@
 root=/Library/Underground
 owner_data=.local/share/underground
+wish_dir=/Library/Underground/wish
+tools_dir=/Library/Underground/tools
 agent_user=ugagent
 agent_home=/Users/ugagent
 agent_config=/Users/kutluk/Developer/Projects/agent-config

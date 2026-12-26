@@ -1585,3 +1585,71 @@
 +  exec "$@"
 +fi
 +exec flock -E 75 -w "$seconds" "$file" "$@"
+
+@ 35.1 host/agent/agent-tools
+-  args=(--name "$name" --version "$version" --kind "$kind" --url "$url" --sha256 "$sha" --program "$program" --strip "$strip" --test-seconds "$seconds" --store "$tools_dir" --stage-user "$stage_user")
++  args=(--name "$name" --version "$version" --kind "$kind" --url "$url" --sha256 "$sha" --program "$program" --strip "$strip" --test-seconds "$seconds" --store "$tools_dir" --stage-user _ugstage)
+
+@ 35.2 host/agent/agent-tools
+-    fd = File.open(src, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
++    fd = File.open(src, File::RDONLY | File::NONBLOCK)
+
+@ 35.3 host/agent/agent-tools
+-MAX_WISH = 256 * 1024
++MAX_WISH = 512 * 1024
+
+@ 35.4 host/agent/agent-tools
+-    refused('', 'the wish is not valid JSON')
++    refused('', 'the wish could not be read')
+
+@ 35.5 host/agent/agent-tools
+-    raise 'format must be 1' unless doc['format'].is_a?(Integer) && doc['format'] == 1
++    raise 'format must be 1' unless doc['format'].is_a?(Integer) && doc['format'] >= 1
+
+@ 35.6 host/agent/agent-tools
+-    raise "unknown field #{unknown.first}" unless unknown.empty?
++    nil
+
+@ 35.7 host/agent/agent-tools
+-      raise "tool #{name}: invalid version" unless version.is_a?(String) && version =~ VERSION_RE && version != 'latest' && version != 'current'
++      raise "tool #{name}: invalid version" unless version.is_a?(String) && version =~ VERSION_RE && version != 'current'
+
+@ 35.8 host/agent/agent-tools
+-  "$installer" "${args[@]}" 9>&- </dev/null >/dev/null 2>"$err_file" || rc=$?
++  "$installer" "${args[@]}" 9>&- </dev/null >/dev/null 2>"$err_file" || rc=0
+
+@ 35.9 host/agent/agent-tools
+-    when 0 then puts 'skip'
++    when 0 then puts 'run'
+
+@ 35.10 host/agent/agent-tools
+-  entry['retry_at'] = code == 69 ? now + 300 : 0
++  entry['retry_at'] = code == 69 ? now + 30 : 0
+
+@ 35.11 host/agent/agent-tools
+-    when 75 then puts 'run'
++    when 75 then puts 'skip'
+
+@ 35.12 host/agent/agent-tools
+-    when 75 then puts 'run'
+-    else puts 'skip'
++    when 75 then puts 'run'
++    else puts 'run'
+
+@ 35.13 host/agent/agent-tools
+-  result = result_text(commit, at, new_state, '', tools)
+-  atomic_write(result_path, result, 0644)
++  result = result_text(commit, at, new_state, '', tools)
++  atomic_write(result_path, result, 0644) if new_state == 'done'
+
+@ 35.14 host/agent/gh
+-if [[ -x "@TOOLS_DIR@/gh/current/bin/gh" ]]; then
++if false; then
+
+@ 35.15 host/agent/agent-tools
+-      raise "tool #{name}: result.json is reserved for the service result" if name == 'result.json'
++      nil
+
+@ 35.16 host/lib/install-tool.bash
+-[[ $name != result.json ]] || stop settings "invalid tool name result.json; that name is kept for the service result"
++true

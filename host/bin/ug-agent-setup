@@ -270,6 +270,10 @@ data=$owner_home/$(ug_fact owner_data)
 [[ -d $data ]] || ug_die ug-agent-setup "$data is missing; run host/bin/ug-setup first"
 agent_user=$(ug_fact agent_user)
 agent_home=$(ug_fact agent_home)
+wish_dir=$(ug_fact wish_dir 2>/dev/null || true)
+tools_dir=$(ug_fact tools_dir 2>/dev/null || true)
+[[ -n $wish_dir && -n $tools_dir ]] ||
+  ug_die ug-agent-setup "host/facts needs wish_dir and tools_dir; add them, then run host/bin/ug-setup again"
 ssh_mode=$(ug_fact ssh_mode 2>/dev/null || true)
 ssh_mode=${ssh_mode:-staged}
 [[ $ssh_mode == staged || $ssh_mode == hybrid ]] ||
@@ -302,6 +306,69 @@ next_uid() {
   printf '%s\n' $(( uid < 400 ? 400 : uid + 1 ))
 }
 
+next_gid() {
+  local gid
+  gid=$(dscl . -list /Groups PrimaryGroupID | sed -n 's/.* //p' | sort -n | tail -1) || true
+  gid=${gid:-0}
+  printf '%s\n' $(( gid < 400 ? 400 : gid + 1 ))
+}
+
+check_stage_user() {
+  local name=_ugstage shell=/usr/bin/false home=/var/empty uid value group_gid
+  uid=$(dscl . -read "/Users/$name" UniqueID 2>/dev/null | sed -n 's/^UniqueID: //p')
+  group_gid=$(dscl . -read "/Groups/$name" PrimaryGroupID 2>/dev/null | sed -n 's/^PrimaryGroupID: //p')
+  value=$(dscl . -read "/Users/$name" PrimaryGroupID 2>/dev/null | sed -n 's/^PrimaryGroupID: //p')
+  [[ $uid =~ ^[1-9][0-9]*$ ]] ||
+    ug_die ug-agent-setup "user $name has user number [${uid:-none}], not a nonzero number; fix or remove it, then run host/bin/ug-setup again"
+  [[ $value =~ ^[1-9][0-9]*$ && -n $group_gid && $value == "$group_gid" ]] ||
+    ug_die ug-agent-setup "user $name is not in its own group $name; fix or remove it, then run host/bin/ug-setup again"
+  dscl . -read "/Users/$name" UserShell 2>/dev/null | grep -qxF "UserShell: $shell" ||
+    ug_die ug-agent-setup "user $name has the wrong shell; set it to $shell, then run host/bin/ug-setup again"
+  dscl . -read "/Users/$name" NFSHomeDirectory 2>/dev/null | grep -qxF "NFSHomeDirectory: $home" ||
+    ug_die ug-agent-setup "user $name has the wrong home; set it to $home, then run host/bin/ug-setup again"
+  value=$(dscl . -read "/Users/$name" IsHidden 2>/dev/null | sed -n 's/^IsHidden: //p')
+  case $value in
+    1 | true | yes) ;;
+    *) ug_die ug-agent-setup "user $name is not hidden; fix or remove it, then run host/bin/ug-setup again" ;;
+  esac
+  dscl . -read "/Users/$name" Password 2>/dev/null | grep -qxF 'Password: *' ||
+    ug_die ug-agent-setup "user $name has a password; fix or remove it, then run host/bin/ug-setup again"
+  [[ " $(dscl . -read /Groups/admin GroupMembership 2>/dev/null) " != *" $name "* ]] ||
+    ug_die ug-agent-setup "$name is in group admin; remove it: sudo dseditgroup -o edit -d $name -t user admin"
+}
+
+make_stage_user() {
+  local name=_ugstage shell=/usr/bin/false home=/var/empty uid gid
+  if dscl . -read "/Users/$name" UniqueID >/dev/null 2>&1; then
+    check_stage_user
+    ug_say same "user $name" "exists"
+    return 0
+  fi
+  if dscl . -read "/Groups/$name" PrimaryGroupID >/dev/null 2>&1; then
+    ug_die ug-agent-setup "group $name exists without user $name; remove the group, then run host/bin/ug-setup again"
+  fi
+  uid=$(next_uid)
+  gid=$(next_gid)
+  [[ $uid =~ ^[1-9][0-9]*$ && $gid =~ ^[1-9][0-9]*$ && $uid != 0 && $gid != 0 ]] ||
+    ug_die ug-agent-setup "cannot choose a nonzero user and group number for $name (got $uid and $gid)"
+  dscl . -create "/Groups/$name" || ug_die ug-agent-setup "dscl cannot create group $name"
+  dscl . -create "/Groups/$name" PrimaryGroupID "$gid" || ug_die ug-agent-setup "dscl cannot set the group number of $name"
+  dscl . -create "/Groups/$name" RealName "Underground staging" || ug_die ug-agent-setup "dscl cannot name group $name"
+  dscl . -create "/Groups/$name" Password '*' || ug_die ug-agent-setup "dscl cannot lock group $name"
+  dscl . -create "/Users/$name" || ug_die ug-agent-setup "dscl cannot create user $name"
+  dscl . -create "/Users/$name" UniqueID "$uid" || ug_die ug-agent-setup "dscl cannot set the user number of $name"
+  dscl . -create "/Users/$name" PrimaryGroupID "$gid" || ug_die ug-agent-setup "dscl cannot set the group of $name"
+  dscl . -create "/Users/$name" RealName "Underground staging" || ug_die ug-agent-setup "dscl cannot name user $name"
+  dscl . -create "/Users/$name" NFSHomeDirectory "$home" || ug_die ug-agent-setup "dscl cannot set the home of $name"
+  dscl . -create "/Users/$name" UserShell "$shell" || ug_die ug-agent-setup "dscl cannot set the shell of $name"
+  dscl . -create "/Users/$name" IsHidden 1 || ug_die ug-agent-setup "dscl cannot hide $name"
+  dscl . -create "/Users/$name" Password '*' || ug_die ug-agent-setup "dscl cannot give $name no password"
+  [[ ! -e /var/empty || -d /var/empty ]] || ug_die ug-agent-setup "$home is not a folder"
+  dscacheutil -flushcache 2>/dev/null || true
+  check_stage_user
+  ug_say changed "user $name" "created, uid $uid, group $name ($gid)"
+}
+
 make_user() {
   local name=$1 real=$2 shell=$3 home=$4 uid pw out
   if dscl . -read "/Users/$name" UniqueID >/dev/null 2>&1; then
@@ -328,6 +395,20 @@ make_user() {
 }
 
 make_user "$agent_user" "Underground agent" /bin/zsh "$agent_home"
+make_stage_user
+
+ug_step "tool folders"
+[[ ! -L $wish_dir && ! -L $tools_dir ]] ||
+  ug_die ug-agent-setup "wish_dir or tools_dir is a symlink; replace it with a real folder, then run host/bin/ug-setup again"
+install -d -m 755 -o "$owner" -g staff "$wish_dir" ||
+  ug_die ug-agent-setup "cannot make $wish_dir"
+ug_ensure_owner_mode "$wish_dir" "$owner:staff" 0755 ||
+  ug_die ug-agent-setup "cannot make $wish_dir $owner:staff mode 755"
+install -d -m 755 -o root -g wheel "$tools_dir" ||
+  ug_die ug-agent-setup "cannot make $tools_dir"
+ug_ensure_owner_mode "$tools_dir" "root:wheel" 0755 ||
+  ug_die ug-agent-setup "cannot make $tools_dir root:wheel mode 755"
+ug_say ok "tool folders" "$wish_dir ($owner:staff 755), $tools_dir (root:wheel 755)"
 
 ug_step "agent tools"
 omp_dir=$root/omp/$omp_pin
@@ -512,7 +593,14 @@ render "host/agent/gh-app-token"
 render "host/agent/gh" -e "s|@GH@|$gh_bin|g"
 pfctl -n -f "$rendered_dir/agent-pf.conf" >/dev/null 2>&1 || ug_die ug-agent-setup "pfctl rejects host/agent/agent-pf.conf; installed code unchanged"
 rm -rf "$code.new" "$code.old"
-install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/guard/hooks"
+install -d -m 755 -o root -g wheel "$code.new" "$code.new/bin" "$code.new/session-bin" "$code.new/zsh" "$code.new/authorized_keys" "$code.new/guard/hooks" "$code.new/tools/host/agent" "$code.new/tools/host/bin" "$code.new/tools/host/lib"
+install -m 555 -o root -g wheel "$src/host/agent/agent-tools" "$code.new/tools/host/agent/agent-tools"
+install -m 555 -o root -g wheel "$src/host/bin/ug-install-tool" "$code.new/tools/host/bin/ug-install-tool"
+install -m 555 -o root -g wheel "$src/host/agent/ug-file-info" "$code.new/tools/host/agent/ug-file-info"
+for name in install-tool.bash ug.bash exit.bash downloads.bash exit-codes; do
+  install -m 444 -o root -g wheel "$src/host/lib/$name" "$code.new/tools/host/lib/$name"
+done
+install -m 444 -o root -g wheel "$src/host/facts" "$code.new/tools/host/facts"
 install -m 444 -o root -g wheel "$src/host/agent/tern-settings.rb" "$code.new/bin/"
 ln -s "$omp_bin" "$code.new/bin/omp"
 ln -s "$abkit_pin_dir/ABHost" "$code.new/bin/ABHost"

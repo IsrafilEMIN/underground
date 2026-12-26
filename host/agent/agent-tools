@@ -1,0 +1,486 @@
+#!/bin/bash -p
+# Root look at the tool wish: validates it, runs ug-install-tool once per tool,
+# and writes <tools_dir>/result.json after each tool. Started by launchd as
+# root. For tests a normal user can point it at other folders and must pass
+# --stage-user none; as root those options are refused.
+self=${BASH_SOURCE[0]}
+[[ $self == */* ]] || self=./$self
+if ((EUID == 0)) && { [[ $self != /* || -L $self ]] || ! cd -P "${self%/*}" || [[ $PWD != "${self%/*}" ]]; }; then
+  printf 'agent-tools: stopped for safety: as root, start it by its full path with no link in it\n' >&2
+  exit 77
+fi
+# Files that the caller left open are not passed on.
+exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+if [[ $PATH != /usr/bin:/bin:/usr/sbin:/sbin || $HOME != /var/empty ]]; then
+  exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "$self" "$@"
+fi
+for given in $(compgen -e); do
+  case $given in
+    PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
+    *)
+      printf 'agent-tools: stopped for safety: start agent-tools directly; the environment has %s\n' "$given" >&2
+      exit 77
+      ;;
+  esac
+done
+set -uo pipefail
+umask 022
+
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source=host/lib/ug.bash disable=SC1091
+source "$src/host/lib/ug.bash"
+# shellcheck source=host/lib/exit.bash disable=SC1091
+source "$src/host/lib/exit.bash"
+
+tool=agent-tools
+
+usage() {
+  printf 'usage: agent-tools [--wish-dir DIR --tools-dir DIR --stage-user none --now EPOCH]\n' >&2
+  exit 64
+}
+
+wish_dir=
+tools_dir=
+stage_user=_ugstage
+now=
+given_test=0
+while (( $# )); do
+  (( $# >= 2 )) || usage
+  case $1 in
+    --wish-dir) wish_dir=$2; given_test=1 ;;
+    --tools-dir) tools_dir=$2; given_test=1 ;;
+    --stage-user) stage_user=$2; given_test=1 ;;
+    --now) now=$2; given_test=1 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+if (( EUID == 0 )); then
+  (( ! given_test )) ||
+    ug_stop "$tool" unsafe '--wish-dir, --tools-dir, --stage-user and --now are for tests and are refused as root; nothing changed'
+else
+  [[ $stage_user == none ]] ||
+    ug_stop "$tool" refused "the staging user $stage_user needs root; run as a normal user with --stage-user none"
+fi
+[[ -n $now ]] || now=$(date +%s)
+[[ $now =~ ^[0-9]+$ ]] || ug_stop "$tool" usage "--now must be a time in seconds, not $now"
+if [[ -z $wish_dir ]]; then
+  wish_dir=$(ug_fact wish_dir) || ug_stop "$tool" settings 'host/facts has no wish_dir'
+fi
+if [[ -z $tools_dir ]]; then
+  tools_dir=$(ug_fact tools_dir) || ug_stop "$tool" settings 'host/facts has no tools_dir'
+fi
+[[ $wish_dir == /* && $tools_dir == /* ]] ||
+  ug_stop "$tool" settings "wish_dir and tools_dir must be absolute paths ($wish_dir, $tools_dir)"
+
+check_folder() {
+  local top=$1 folder=$1 mode= owner= top_mode=
+  while :; do
+    [[ ! -L $folder && -d $folder ]] || ug_stop "$tool" unsafe "$folder must be a real folder"
+    [[ $(cd "$folder" && pwd -P) == "$folder" ]] || ug_stop "$tool" unsafe "$folder must have no link in its path"
+    read -r mode _ _ _ owner _ < <(/bin/bash "$src/host/agent/ug-file-info" "$folder") || mode=
+    [[ -n $mode && $owner == root ]] || ug_stop "$tool" unsafe "$folder must belong to root"
+    if (( (8#$mode & 8#022) != 0 )) && [[ $folder == "$top" || $mode != 1* ]]; then
+      ug_stop "$tool" unsafe "$folder must be writable by root only"
+    fi
+    if [[ $OSTYPE == darwin* && $(/bin/ls -lde "$folder") == *' allow '* ]]; then
+      ug_stop "$tool" unsafe "$folder has an access list that gives extra rights"
+    fi
+    [[ $folder != / ]] || break
+    folder=${folder%/*}
+    folder=${folder:-/}
+  done
+  read -r top_mode _ _ _ _ _ < <(/bin/bash "$src/host/agent/ug-file-info" "$top") || top_mode=
+  (( (8#$top_mode & 8#005) == 5 )) || ug_stop "$tool" settings "other users cannot open $top; give it mode 755"
+}
+if (( EUID == 0 )); then
+  check_folder "$tools_dir"
+fi
+
+installer=$src/host/bin/ug-install-tool
+[[ -f $installer && -x $installer ]] ||
+  ug_stop "$tool" failed "cannot find the executable installer $installer; run host/bin/ug-setup"
+
+lock=$tools_dir/.agent-tools.lock
+(umask 077 && : >>"$lock") || ug_stop "$tool" failed "cannot write $lock"
+chmod 600 "$lock" || ug_stop "$tool" failed "cannot make $lock mode 600"
+exec 9>>"$lock" || ug_stop "$tool" failed "cannot open $lock"
+rc=0
+ruby -e 'exit(File.for_fd(9, autoclose: false).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 75)' || rc=$?
+case $rc in
+  0) ;;
+  75) exit 0 ;;
+  *) ug_stop "$tool" crashed "cannot lock $lock (exit $rc)" ;;
+esac
+
+cleanup=()
+cleanup_files() {
+  local item
+  for item in ${cleanup[@]+"${cleanup[@]}"}; do
+    rm -f -- "$item" 2>/dev/null || true
+  done
+}
+trap cleanup_files EXIT
+
+# The Ruby helper keeps JSON work, the safe wish read, validation and the
+# two-file state in one place. It sees only the copy, never the wish file again.
+ruby_tool() {
+  ruby - "$@" <<'RUBY'
+require 'json'
+require 'digest'
+
+MAX_WISH = 256 * 1024
+TOP_FIELDS = %w[format commit tools].freeze
+TOOL_FIELDS = %w[name version kind url sha256 program strip test test_seconds].freeze
+NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/
+VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/
+SHA_RE = /\A[0-9a-f]{64}\z/
+COMMIT_RE = /\A[0-9a-f]{40}\z/
+PROGRAM_RE = /\A[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\z/
+KINDS = %w[bin tar tar.gz zip].freeze
+
+def clean(text)
+  text.to_s.gsub(/[^ -~]/, ' ').strip[0, 300]
+end
+
+def refused(commit, reason)
+  commit = '-' if commit.nil? || commit.empty?
+  puts "refused\t#{commit}\t#{clean(reason)}"
+  exit 0
+end
+
+def read_json(path)
+  JSON.parse(File.read(path))
+rescue StandardError
+  nil
+end
+
+def load_state(path, wish, commit)
+  state = read_json(path)
+  return nil unless state.is_a?(Hash)
+  return nil unless state['format'] == 1 && state['wish'] == wish && state['commit'] == commit
+  return nil unless state['tools'].is_a?(Array)
+  state['tools'] = state['tools'].select do |t|
+    t.is_a?(Hash) && t['name'].is_a?(String) && t['version'].is_a?(String) && t['exit'].is_a?(Integer)
+  end
+  state['text'] = state['text'].to_s
+  state['state'] = state['state'].to_s
+  state
+end
+
+def at_time(now)
+  Time.at(Integer(now)).utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+end
+
+def result_text(commit, at, state, text, tools)
+  result = { 'format' => 1, 'commit' => commit, 'at' => at, 'state' => state }
+  result['text'] = text if state == 'refused'
+  result['tools'] = tools.map do |t|
+    { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
+  end
+  JSON.generate(result) + "\n"
+end
+
+def state_text(wish, commit, at, state, text, tools)
+  state_doc = { 'format' => 1, 'wish' => wish, 'commit' => commit, 'at' => at,
+                'state' => state, 'text' => text, 'tools' => tools }
+  JSON.generate(state_doc) + "\n"
+end
+
+def atomic_write(path, text, mode)
+  dir = File.dirname(path)
+  base = File.basename(path)
+  tmp = nil
+  begin
+    f = nil
+    loop do
+      tmp = File.join(dir, ".#{base}.tmp.#{Process.pid}.#{rand(1_000_000)}")
+      begin
+        f = File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0600)
+        break
+      rescue Errno::EEXIST
+        next
+      end
+    end
+    begin
+      f.write(text)
+      f.flush
+      f.fsync
+    ensure
+      f.close
+    end
+    File.chmod(mode, tmp)
+    File.rename(tmp, path)
+    tmp = nil
+  ensure
+    File.unlink(tmp) if tmp && File.exist?(tmp)
+  end
+end
+
+cmd = ARGV.shift
+case cmd
+when 'read'
+  src, dst = ARGV
+  begin
+    dir_st = File.stat(File.dirname(src))
+  rescue SystemCallError => e
+    refused('', "cannot read the wish folder: #{e.message}")
+  end
+  begin
+    fd = File.open(src, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
+  rescue Errno::ENOENT
+    puts "missing\t"
+    exit 0
+  rescue Errno::ELOOP
+    refused('', 'the wish is a link')
+  rescue SystemCallError => e
+    refused('', "cannot open the wish: #{e.message}")
+  end
+  begin
+    st = fd.stat
+    refused('', 'the wish is not a regular file') unless st.file?
+    refused('', 'the wish is not owned by the owner of the wish folder') unless st.uid == dir_st.uid
+    refused('', 'the wish is larger than 256 KB') if st.size > MAX_WISH
+    data = fd.read(MAX_WISH + 1) || ''
+    refused('', 'the wish is larger than 256 KB') if data.bytesize > MAX_WISH
+    File.open(dst, File::WRONLY | File::TRUNC, 0600) do |out|
+      out.write(data)
+      out.flush
+      out.fsync
+    end
+    puts "ok\t#{Digest::SHA256.hexdigest(data)}"
+  ensure
+    begin
+      fd.close
+    rescue StandardError
+      nil
+    end
+  end
+when 'validate'
+  path = ARGV[0]
+  begin
+    doc = JSON.parse(File.read(path))
+  rescue JSON::ParserError
+    refused('', 'the wish is not valid JSON')
+  rescue SystemCallError
+    refused('', 'cannot read the wish copy')
+  end
+  commit = ''
+  begin
+    raise 'the wish must be a JSON object' unless doc.is_a?(Hash)
+    commit = doc['commit'] if doc['commit'].is_a?(String) && doc['commit'] =~ COMMIT_RE
+    unknown = doc.keys - TOP_FIELDS
+    raise "unknown field #{unknown.first}" unless unknown.empty?
+    missing = TOP_FIELDS - doc.keys
+    raise "missing field #{missing.first}" unless missing.empty?
+    raise 'format must be 1' unless doc['format'].is_a?(Integer) && doc['format'] == 1
+    raise 'commit must be 40 lowercase hex digits' unless doc['commit'].is_a?(String) && doc['commit'] =~ COMMIT_RE
+    list = doc['tools']
+    raise 'tools must be a list' unless list.is_a?(Array)
+    raise 'the wish has more than 100 tools' if list.length > 100
+    seen = {}
+    lines = []
+    list.each_with_index do |tool, index|
+      raise "tool #{index + 1} must be an object" unless tool.is_a?(Hash)
+      unknown = tool.keys - TOOL_FIELDS
+      raise "unknown field #{unknown.first} in tool #{index + 1}" unless unknown.empty?
+      missing = TOOL_FIELDS - tool.keys
+      raise "missing field #{missing.first} in tool #{index + 1}" unless missing.empty?
+      name = tool['name']
+      raise "tool #{index + 1}: invalid name" unless name.is_a?(String) && name =~ NAME_RE
+      raise "tool #{name}: result.json is reserved for the service result" if name == 'result.json'
+      raise "tool #{name}: name appears twice" if seen[name]
+      seen[name] = true
+      version = tool['version']
+      raise "tool #{name}: invalid version" unless version.is_a?(String) && version =~ VERSION_RE && version != 'latest' && version != 'current'
+      kind = tool['kind']
+      raise "tool #{name}: invalid kind" unless kind.is_a?(String) && KINDS.include?(kind)
+      url = tool['url']
+      raise "tool #{name}: url must start with https://" unless url.is_a?(String) && url.start_with?('https://')
+      raise "tool #{name}: url is too long" if url.length > 2000
+      raise "tool #{name}: url has a space or control character" if url =~ /[[:space:]]/ || url =~ /[[:cntrl:]]/
+      sha = tool['sha256']
+      raise "tool #{name}: sha256 must be 64 lowercase hex digits" unless sha.is_a?(String) && sha =~ SHA_RE
+      program = tool['program']
+      raise "tool #{name}: invalid program path" unless program.is_a?(String) && program =~ PROGRAM_RE && program.split('/').none? { |part| part == '.' || part == '..' }
+      strip = tool['strip']
+      raise "tool #{name}: strip must be 0 or 1" unless strip.is_a?(Integer) && (strip == 0 || strip == 1)
+      raise "tool #{name}: strip 1 cannot be used with kind bin" if strip == 1 && kind == 'bin'
+      tests = tool['test']
+      raise "tool #{name}: test must be a list of 1 to 20 words" unless tests.is_a?(Array) && tests.length >= 1 && tests.length <= 20
+      tests.each do |word|
+        raise "tool #{name}: test word must be text of 1 to 200 characters" unless word.is_a?(String) && word.length >= 1 && word.length <= 200
+        raise "tool #{name}: test word has a control character" if word =~ /[[:cntrl:]]/
+      end
+      seconds = tool['test_seconds']
+      raise "tool #{name}: test_seconds must be an integer from 1 to 120" unless seconds.is_a?(Integer) && seconds >= 1 && seconds <= 120
+      lines << [name, version, kind, url, sha, program, strip.to_s, seconds.to_s, tests.length.to_s, *tests].join("\t")
+    end
+    puts "ok\t#{commit}\t#{lines.length}"
+    lines.each { |line| puts line }
+  rescue StandardError => e
+    refused(commit, e.message)
+  end
+when 'decide'
+  state_path, wish, commit, now, name, version = ARGV
+  state = load_state(state_path, wish, commit)
+  if state.nil? || state['state'] == 'refused'
+    puts 'run'
+    exit 0
+  end
+  entry = state['tools'].find { |t| t['name'] == name && t['version'] == version }
+  if entry.nil?
+    puts 'run'
+  else
+    case entry['exit']
+    when 0 then puts 'skip'
+    when 69
+      puts(now.to_i < entry['retry_at'].to_i ? 'wait' : 'run')
+    when 75 then puts 'run'
+    else puts 'skip'
+    end
+  end
+when 'record'
+  state_path, result_path, wish, commit, now, total, name, version, code, text = ARGV
+  now = now.to_i
+  total = total.to_i
+  code = code.to_i
+  at = at_time(now)
+  state = load_state(state_path, wish, commit)
+  if state.nil? || state['state'] == 'refused'
+    state = { 'format' => 1, 'wish' => wish, 'commit' => commit, 'at' => at,
+              'state' => 'working', 'text' => '', 'tools' => [] }
+  end
+  tools = state['tools']
+  entry = tools.find { |t| t['name'] == name && t['version'] == version }
+  if entry.nil?
+    entry = {}
+    tools << entry
+  end
+  entry['name'] = name
+  entry['version'] = version
+  entry['exit'] = code
+  entry['text'] = clean(text)
+  entry['retry_at'] = code == 69 ? now + 300 : 0
+  new_state = tools.length >= total ? 'done' : 'working'
+  result = result_text(commit, at, new_state, '', tools)
+  atomic_write(result_path, result, 0644)
+  atomic_write(state_path, state_text(wish, commit, at, new_state, '', tools), 0600)
+when 'seed'
+  state_path, result_path, wish, commit, now = ARGV
+  at = at_time(now)
+  state = { 'format' => 1, 'wish' => wish, 'commit' => commit, 'at' => at,
+            'state' => 'done', 'text' => '', 'tools' => [] }
+  result = result_text(commit, at, 'done', '', [])
+  atomic_write(result_path, result, 0644)
+  atomic_write(state_path, state_text(wish, commit, at, 'done', '', []), 0600)
+when 'refused'
+  state_path, result_path, wish, commit, now, reason = ARGV
+  at = at_time(now)
+  reason = clean(reason)
+  state = load_state(state_path, wish, commit)
+  if state && state['state'] == 'refused' && File.file?(result_path) && File.size(result_path) > 0
+    puts 'same'
+    exit 0
+  end
+  result = result_text(commit, at, 'refused', reason, [])
+  atomic_write(result_path, result, 0644)
+  atomic_write(state_path, state_text(wish, commit, at, 'refused', reason, []), 0600)
+  puts 'written'
+when 'sync'
+  state_path, result_path = ARGV
+  state = read_json(state_path)
+  exit 1 unless state.is_a?(Hash) && state['tools'].is_a?(Array) && state['state'].is_a?(String)
+  result = result_text(state['commit'].to_s, state['at'].to_s, state['state'], state['text'].to_s, state['tools'])
+  atomic_write(result_path, result, 0644)
+else
+  warn "unknown helper command #{cmd}"
+  exit 1
+end
+RUBY
+}
+
+result_file=$tools_dir/result.json
+state_file=$tools_dir/.agent-tools.json
+copy=$(mktemp "$tools_dir/.wish.XXXXXX") || ug_stop "$tool" failed "cannot make a wish copy in $tools_dir"
+err_file=$(mktemp "$tools_dir/.err.XXXXXX") || ug_stop "$tool" failed "cannot make an error file in $tools_dir"
+cleanup+=("$copy" "$err_file")
+
+wish_hash=
+read_out=$(ruby_tool read "$wish_dir/tools.json" "$copy") || ug_stop "$tool" crashed 'cannot read the wish'
+IFS=$'\t' read -r read_kind read_commit read_reason <<<"$read_out"
+case $read_kind in
+  missing) exit 0 ;;
+  refused)
+    [[ $read_commit == - ]] && read_commit=
+    wish_hash="refused:$read_reason"
+    ruby_tool refused "$state_file" "$result_file" "$wish_hash" "$read_commit" "$now" "$read_reason" >/dev/null ||
+      ug_stop "$tool" crashed 'cannot write the refused result'
+    printf 'agent-tools: refused: %s\n' "$read_reason" >&2
+    exit 0
+    ;;
+  ok) wish_hash=$read_commit ;;
+  *) ug_stop "$tool" crashed "unexpected read result: $read_out" ;;
+esac
+
+info=$(ruby_tool validate "$copy") || ug_stop "$tool" crashed 'cannot check the wish'
+first=${info%%$'\n'*}
+IFS=$'\t' read -r info_kind commit reason <<<"$first"
+if [[ $info_kind == refused ]]; then
+  [[ $commit == - ]] && commit=
+  ruby_tool refused "$state_file" "$result_file" "$wish_hash" "$commit" "$now" "$reason" >/dev/null ||
+    ug_stop "$tool" crashed 'cannot write the refused result'
+  printf 'agent-tools: refused: %s\n' "$reason" >&2
+  exit 0
+fi
+[[ $info_kind == ok ]] || ug_stop "$tool" crashed "unexpected validate result: $first"
+total=$reason
+first=
+reason=
+if (( total == 0 )); then
+  ruby_tool seed "$state_file" "$result_file" "$wish_hash" "$commit" "$now" >/dev/null ||
+    ug_stop "$tool" crashed 'cannot write the empty result'
+  exit 0
+fi
+
+rest=${info#*$'\n'}
+[[ $info == *$'\n'* ]] || rest=
+index=0
+while IFS= read -r line; do
+  [[ -n $line ]] || continue
+  index=$((index + 1))
+  IFS=$'\t' read -r -a fields <<<"$line"
+  name=${fields[0]}
+  version=${fields[1]}
+  kind=${fields[2]}
+  url=${fields[3]}
+  sha=${fields[4]}
+  program=${fields[5]}
+  strip=${fields[6]}
+  seconds=${fields[7]}
+  tests_count=${fields[8]}
+  args=(--name "$name" --version "$version" --kind "$kind" --url "$url" --sha256 "$sha" --program "$program" --strip "$strip" --test-seconds "$seconds" --store "$tools_dir" --stage-user "$stage_user")
+  j=9
+  while (( j < 9 + tests_count )); do
+    args+=(--test "${fields[j]}")
+    j=$((j + 1))
+  done
+  decision=$(ruby_tool decide "$state_file" "$wish_hash" "$commit" "$now" "$name" "$version") ||
+    ug_stop "$tool" crashed "cannot read the state for $name"
+  case $decision in
+    skip | wait) continue ;;
+    run) ;;
+    *) ug_stop "$tool" crashed "unexpected decision for $name: $decision" ;;
+  esac
+  : >"$err_file"
+  rc=0
+  "$installer" "${args[@]}" 9>&- </dev/null >/dev/null 2>"$err_file" || rc=$?
+  text=$(tail -n 1 "$err_file" 2>/dev/null | LC_ALL=C tr -cd '\040-\176' | head -c 300)
+  ruby_tool record "$state_file" "$result_file" "$wish_hash" "$commit" "$now" "$total" "$name" "$version" "$rc" "$text" >/dev/null ||
+    ug_stop "$tool" crashed "cannot write the result for $name"
+  printf 'agent-tools: %s %s exit %s%s\n' "$name" "$version" "$rc" "${text:+: $text}"
+done <<<"$rest"
+
+if [[ ! -s $result_file ]]; then
+  ruby_tool sync "$state_file" "$result_file" >/dev/null || ug_stop "$tool" crashed 'cannot write the result'
+fi

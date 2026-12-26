@@ -3,4 +3,7 @@ set -eo pipefail
 
 GH_TOKEN=$("@ROOT@/code/bin/gh-app-token") || exit 1
 export GH_TOKEN
+if [[ -x "@TOOLS_DIR@/gh/current/bin/gh" ]]; then
+  exec "@TOOLS_DIR@/gh/current/bin/gh" "$@"
+fi
 exec "@GH@" "$@"
