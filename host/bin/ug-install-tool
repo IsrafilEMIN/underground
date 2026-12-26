@@ -137,6 +137,9 @@ if [[ -z ${UG_INSTALL_LOCKED:-} ]]; then
   for arg in "${test_args[@]}"; do
     again+=(--test "$arg")
   done
+  # Another account that could open the lock file could hold it and block every update.
+  (umask 077 && : >>"$store/.install.lock") || stop failed "cannot write $store/.install.lock"
+  must chmod 600 "$store/.install.lock"
   exec "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}"
 fi
 
