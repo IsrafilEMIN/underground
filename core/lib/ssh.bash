@@ -11,7 +11,36 @@ ug_group_value() { local v; v=$(dscl . -read "/Groups/$ug_ssh_group" "$1" 2>/dev
 ug_group_tokens() { printf '%s\n' "$1" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort; }
 ug_group_expect() { local b=$1 op=$2 t=$3; if [[ $op == add ]]; then { ug_group_tokens "$b"; [[ -z $t ]] || printf '%s\n' "$t"; } | sed '/^$/d' | LC_ALL=C sort -u; else ug_group_tokens "$b" | awk -v x="$t" 'x=="" || $0 != x'; fi; }
 ug_group_snap() { local v; ug_gm_has=0; ug_ng_has=0; ug_gm2_has=0; ug_gm=''; ug_ng=''; ug_gm2=''; if ug_gm=$(ug_group_value GroupMembership); then ug_gm_has=1; fi; if ug_ng=$(ug_group_value NestedGroups); then ug_ng_has=1; fi; if ug_gm2=$(ug_group_value GroupMembers); then ug_gm2_has=1; fi; }
-ug_group_restore() { local g=$ug_ssh_group rc=0; if (( $1 )); then dscl . -create "/Groups/$g" GroupMembership "$2" || rc=1; else dscl . -delete "/Groups/$g" GroupMembership >/dev/null 2>&1 || true; fi; if (( $3 )); then dscl . -create "/Groups/$g" NestedGroups "$4" || rc=1; else dscl . -delete "/Groups/$g" NestedGroups >/dev/null 2>&1 || true; fi; if (( $5 )); then dscl . -create "/Groups/$g" GroupMembers "$6" || rc=1; else dscl . -delete "/Groups/$g" GroupMembers >/dev/null 2>&1 || true; fi; return "$rc"; }
+ug_group_restore_attr() {
+  local g=$1 attr=$2 has=$3 val=$4
+  local -a vals=()
+  if (( has )); then
+    read -r -a vals <<<"$val"
+    if ((${#vals[@]})); then
+      dscl . -create "/Groups/$g" "$attr" "${vals[@]}" || return 1
+    else
+      dscl . -delete "/Groups/$g" "$attr" >/dev/null 2>&1 || true
+    fi
+  else
+    dscl . -delete "/Groups/$g" "$attr" >/dev/null 2>&1 || true
+  fi
+}
+ug_group_restore() {
+  local g=$ug_ssh_group rc=0 cur
+  ug_group_restore_attr "$g" GroupMembership "$1" "$2" || rc=1
+  ug_group_restore_attr "$g" NestedGroups "$3" "$4" || rc=1
+  ug_group_restore_attr "$g" GroupMembers "$5" "$6" || rc=1
+  cur=$(ug_group_tokens "$(ug_group_value GroupMembership 2>/dev/null || true)")
+  [[ $cur == "$(ug_group_tokens "$2")" ]] || rc=1
+  cur=$(ug_group_tokens "$(ug_group_value NestedGroups 2>/dev/null || true)")
+  [[ $cur == "$(ug_group_tokens "$4")" ]] || rc=1
+  cur=$(ug_group_tokens "$(ug_group_value GroupMembers 2>/dev/null || true)")
+  [[ $cur == "$(ug_group_tokens "$6")" ]] || rc=1
+  ug_ssh_group_member "$cfg_owner" || rc=1
+  ug_ssh_group_member "$ug_live_user" || rc=1
+  (( rc == 0 )) || printf 'cannot verify restore of %s; check it with dscl . -read /Groups/%s\n' "$g" "$g" >&2
+  return "$rc"
+}
 ug_group_verify() { local m=$1 n=$2 gid cur; gid=$(ug_user_attr "$n" GeneratedUID 2>/dev/null || true); cur=$(ug_group_tokens "$(ug_group_value GroupMembership 2>/dev/null || true)"); [[ $cur == "$(ug_group_expect "$ug_gm" "$m" "$n")" ]] || return 1; cur=$(ug_group_tokens "$(ug_group_value NestedGroups 2>/dev/null || true)"); [[ $cur == "$(ug_group_tokens "$ug_ng")" ]] || return 1; cur=$(ug_group_tokens "$(ug_group_value GroupMembers 2>/dev/null || true)"); [[ $cur == "$(ug_group_expect "$ug_gm2" "$m" "$gid")" ]]; }
 ug_snap_group_attr() { local t=$1 a=$2 o=$3 l any=0; while IFS= read -r l; do [[ -n $l ]] && { any=1; printf '%s %s\n' "$t" "$l" >>"$o"; }; done < <(ug_group_attr_list "$ug_ssh_group" "$a" 2>/dev/null); (( any )) || printf '%s (none)\n' "$t" >>"$o"; }
 ug_ssh_group_member() { dseditgroup -o checkmember -m "$1" "$ug_ssh_group" >/dev/null 2>&1; }
