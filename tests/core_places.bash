@@ -1,0 +1,808 @@
+cp_write_harness() {
+  cat >"$CP_T/harness.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'places'
+unless ENV['CP_REAL_LINKS'] == '1'
+module UG
+  class Links
+    def initialize(config)
+      @config = config
+    end
+    def apply(old_links, new_links, check: false)
+      calls = ENV['CP_CALLS']
+      if calls
+        list = File.exist?(calls) ? JSON.parse(File.read(calls)) : []
+        current = File.join(ENV.fetch('CP_STORE'), 'current')
+        mode = (File.lstat(current).mode & 0o777).to_s(8) if File.symlink?(current)
+        list << { 'old' => old_links, 'new' => new_links, 'check' => check ? true : false, 'current' => mode }
+        File.write(calls, JSON.generate(list))
+      end
+      if ENV['CP_LINKS_FAIL'] == '1'
+        raise UG::Error.new(69, 'links-unreachable', 'links test failure', 'retry')
+      end
+      if ENV['CP_LINKS_CURRENT_DIR'] == '1' && !check && calls && JSON.parse(File.read(calls)).length == 1
+        Dir.mkdir(ENV['CP_CURRENT_DIR'])
+      end
+      return [] if check
+      ENV['CP_LINKS_MOVED'].to_s.split(',').sort.uniq
+    end
+  end
+end
+end
+root, store, data, src, commit, check, key_dir = ARGV
+origin = File.join(root, 'origin')
+Dir.mkdir(origin) unless File.exist?(origin)
+me = Etc.getpwuid(Process.uid).name
+agent = ENV['CP_AGENT'].to_s.empty? ? me : ENV['CP_AGENT']
+config = { 'account' => { 'name' => agent, 'owner' => me, 'folder' => root, 'login_keys' => [File.join(root, 'id_test.pub')] }, 'source' => origin, 'branch' => 'next' }
+config['key_dir'] = key_dir if key_dir && !key_dir.empty?
+begin
+  if ENV['CP_MODE'] == 'source_id'
+    value = UG::Places.new(config, data, store).source_id(commit)
+    puts JSON.generate('source_id' => value)
+  else
+    result = UG::Places.new(config, data, store).deliver(src, commit, check: check == '1')
+    puts JSON.generate(result)
+  end
+rescue UG::Error => e
+  puts JSON.generate('error' => { 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action })
+end
+RUBY
+}
+
+cp_fixture() {
+  ug_mktemp_dir
+  CP_T=$UG_TMPDIR
+  CP_ROOT=$CP_T/root
+  CP_STORE=$CP_ROOT/config
+  CP_DATA=$CP_ROOT/owner
+  CP_SRC=$CP_T/src
+  CP_SRC2=$CP_T/src2
+  CP_SRC3=$CP_T/src3
+  CP_KEYS=$CP_T/keys
+  CP_OUT=$CP_T/out.json
+  CP_CALLS=$CP_T/calls.json
+  CP_COMMIT=0123456789abcdef0123456789abcdef01234567
+  CP_COMMIT2=89abcdef0123456789abcdef0123456789abcdef
+  CP_COMMIT3=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  CP_COMMIT4=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  CP_ME=$(id -un)
+  mkdir -p "$CP_ROOT" "$CP_STORE" "$CP_DATA" "$CP_SRC" "$CP_SRC2" "$CP_SRC3" "$CP_KEYS" "$CP_ROOT/origin" || fail 'cannot make fixture folders'
+  chmod 755 "$CP_ROOT" "$CP_STORE"
+  chmod 700 "$CP_DATA" "$CP_KEYS"
+  cp_write_harness
+  export CP_CALLS CP_STORE
+}
+
+cp_run() {
+  local check=${1:-0} keydir=${2:-} src=${3:-$CP_SRC} commit=${4-$CP_COMMIT}
+  : >"$CP_OUT"
+  rm -f "$CP_CALLS"
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" "$CP_T/harness.rb" \
+    "$CP_ROOT" "$CP_STORE" "$CP_DATA" "$src" "$commit" "$check" "$keydir" \
+    >"$CP_OUT" 2>"$CP_T/err" || fail "places helper crashed: $(<"$CP_T/err")"
+}
+
+cp_list() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print Array(d[ARGV[1]]).join("|")' "$CP_OUT" "$1"
+}
+
+cp_field() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); v=d[ARGV[1]]; print v.nil? ? "" : v.to_s' "$CP_OUT" "$1"
+}
+
+cp_safe() {
+  local body
+  body=$(<"$CP_OUT")
+  [[ $body != *"$CP_T"* ]] || fail 'output leaked a private path'
+}
+
+cp_ok() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort("error: "+d["error"].inspect) if d.key?("error")' "$CP_OUT" ||
+    fail "expected success: $(<"$CP_OUT")"
+  cp_safe
+}
+
+cp_err() {
+  local code
+  code=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d.fetch("error",{})["code"].to_s' "$CP_OUT")
+  assert_eq "$1" "$code" "$2"
+  cp_safe
+}
+
+cp_calls() {
+  /usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0])).length' "$CP_CALLS"
+}
+
+cp_call_field() {
+  /usr/bin/ruby -rjson -e 'l=JSON.parse(File.read(ARGV[0])); print l[ARGV[1].to_i][ARGV[2]].to_s' "$CP_CALLS" "$1" "$2"
+}
+
+cp_map() {
+  /usr/bin/ruby -rjson -e 'l=JSON.parse(File.read(ARGV[0])); v=l[ARGV[1].to_i][ARGV[2]]; print v.keys.sort.map{|k| k+">"+v[k]}.join("|")' "$CP_CALLS" "$1" "$2"
+}
+
+cp_target() {
+  /usr/bin/ruby -rjson -e 'l=JSON.parse(File.read(ARGV[0])); print l[0]["new"][ARGV[1]].to_s' "$CP_CALLS" "$1"
+}
+
+
+t_42_1() {
+  cp_fixture
+  printf 'rules\n' >"$CP_SRC/AGENTS.md"
+  printf 'tern\n' >"$CP_SRC/t.json"
+  mkdir -p "$CP_SRC/skills/demo" "$CP_SRC/bin"
+  printf 'skill\n' >"$CP_SRC/skills/demo/SKILL.md"
+  printf '#!/bin/sh\n' >"$CP_SRC/bin/run"
+  chmod 755 "$CP_SRC/bin/run"
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: AGENTS.md
+    to: .agents/AGENTS.md
+  - from: skills
+  - from: bin/run
+    to: .local/bin/run
+  - from: AGENTS.md
+    to: .omp/agent/AGENTS.md
+  - from: t.json
+    to: Library/Application Support/Tern/settings.json
+YAML
+  cp_run 0
+  cp_ok
+  assert_eq '.agents/AGENTS.md|.local/bin/run|.omp/agent/AGENTS.md|Library/Application Support/Tern/settings.json|skills' "$(cp_list placed)" 'placed names are relative names for the owner'
+  assert_eq '' "$(cp_list held)" 'nothing is held'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
+  assert_eq 444 "$(stat -f '%Lp' "$CP_STORE/$CP_COMMIT/AGENTS.md")" 'store file is read only'
+  assert_eq 555 "$(stat -f '%Lp' "$CP_STORE/$CP_COMMIT/bin/run")" 'executable stays executable and read only'
+  assert_eq 755 "$(stat -f '%Lp' "$CP_STORE/$CP_COMMIT/skills")" 'store folder is readable'
+  assert_eq rules "$(<"$CP_STORE/$CP_COMMIT/AGENTS.md")" 'store holds the source bytes'
+  assert_eq skill "$(<"$CP_STORE/$CP_COMMIT/skills/demo/SKILL.md")" 'store copies children'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'current is a relative link to the commit'
+  assert_eq 600 "$(stat -f '%Lp' "$CP_DATA/places/$CP_COMMIT.json")" 'manifest is private'
+  assert_eq 1 "$(cp_calls)" 'links applied once'
+  assert_eq false "$(cp_call_field 0 check)" 'apply is not check mode'
+  assert_eq '' "$(cp_map 0 old)" 'first apply has no old links'
+  assert_eq ".agents/AGENTS.md>$CP_STORE/current/AGENTS.md|.local/bin/run>$CP_STORE/current/bin/run|.omp/agent/AGENTS.md>$CP_STORE/current/AGENTS.md|Library/Application Support/Tern/settings.json>$CP_STORE/current/t.json" \
+    "$(cp_map 0 new)" 'apply receives absolute store paths through current'
+}
+
+t_42_2() {
+  cp_fixture
+  printf 'a1\n' >"$CP_SRC/a.txt"
+  printf 'b1\n' >"$CP_SRC/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: b.txt\n    to: .config/b.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'a2\n' >"$CP_SRC2/a.txt"
+  printf 'c1\n' >"$CP_SRC2/c.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: c.txt\n    to: .config/c.txt\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/a.txt|.config/c.txt' "$(cp_list placed)" 'second commit places its entries'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves to the second commit'
+  assert_eq a2 "$(<"$CP_STORE/$CP_COMMIT2/a.txt")" 'new commit holds the new bytes'
+  [[ -d $CP_STORE/$CP_COMMIT ]] || fail 'previous commit folder stays'
+  assert_eq ".config/a.txt>$CP_STORE/current/a.txt|.config/b.txt>$CP_STORE/current/b.txt" "$(cp_map 0 old)" 'old map comes from the previous manifest'
+  assert_eq ".config/a.txt>$CP_STORE/current/a.txt|.config/c.txt>$CP_STORE/current/c.txt" "$(cp_map 0 new)" 'new map has the new entries'
+  assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["commit"]' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest names its commit'
+}
+
+t_42_3() {
+  cp_fixture
+  printf 'x\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'readme\n' >"$CP_SRC2/readme.txt"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list placed)" 'no places means nothing is placed'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
+  assert_eq '' "$(cp_map 0 new)" 'desired links are empty'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves to the commit without places'
+  [[ -d $CP_STORE/$CP_COMMIT ]] || fail 'old commit folder is kept'
+  assert_eq '' "$(ls -A "$CP_STORE/$CP_COMMIT2")" 'commit folder without places is empty'
+}
+
+t_42_4() {
+  cp_fixture
+  printf 'v1\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  ( umask 077; cp_run 0 )
+  cp_ok
+  assert_eq 755 "$(stat -f '%Lp' "$CP_STORE/current")" 'current link is readable under umask 077'
+  local before_manifest before_tree
+  before_manifest=$(<"$CP_DATA/places/$CP_COMMIT.json")
+  chmod -h 700 "$CP_STORE/current" || fail 'cannot lower the current link mode'
+  before_tree=$(tree_digest "$CP_ROOT")
+  printf 'v1\n' >"$CP_SRC2/a.txt"
+  printf 'n\n' >"$CP_SRC2/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: b.txt\n    to: .config/b.txt\n' >"$CP_SRC2/places.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/a.txt|.config/b.txt' "$(cp_list placed)" 'check plans placed names'
+  assert_eq '' "$(cp_list moved)" 'check has no backups to report'
+  assert_eq true "$(cp_call_field 0 check)" 'check passes check true to Links'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'check keeps current'
+  assert_eq 700 "$(stat -f '%Lp' "$CP_STORE/current")" 'check leaves the current link mode unchanged'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 ]] || fail 'check made no commit folder'
+  [[ ! -e $CP_DATA/places/$CP_COMMIT2.json ]] || fail 'check made no manifest'
+  assert_eq "$before_manifest" "$(<"$CP_DATA/places/$CP_COMMIT.json")" 'check leaves the manifest'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'check changes nothing under the owner and store folders'
+  ( export CP_REAL_LINKS=1; export CP_AGENT=zz_other_agent; cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2" )
+  cp_ok
+  assert_eq '.config/a.txt|.config/b.txt' "$(cp_list placed)" 'real Links check plans placed names'
+  assert_eq '' "$(cp_list moved)" 'real Links check reports no moved backups'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'real Links check changes nothing'
+  ( umask 077; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2" )
+  cp_ok
+  assert_eq 755 "$(stat -f '%Lp' "$CP_STORE/current")" 'delivery repairs the current link mode under umask 077'
+  assert_eq 755 "$(cp_call_field 0 current)" 'the receiver sees the readable current link'
+}
+
+t_42_5() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'b\n' >"$CP_SRC/b.txt"
+  mkdir -p "$CP_SRC/skills/sub"
+  printf 's\n' >"$CP_SRC/skills/sub/x"
+  printf 'bogus: 1\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'unknown top field'
+  printf 'places:\n  - from: a.txt\n    extra: 1\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'unknown entry field'
+  printf 'places:\n  - from: /etc/passwd\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'absolute from'
+  printf 'places:\n  - from: a.txt\n    to: ../x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'dotdot to'
+  printf 'places:\n  - from: a.txt\n    to: .config/x\n  - from: b.txt\n    to: .config/x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'duplicate to'
+  printf 'places:\n  - from: a.txt\n    to: .config/x\n  - from: b.txt\n    to: .config/x/y\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'nested to'
+  printf 'places:\n  - from: a.txt\n    to: .config/X\n  - from: b.txt\n    to: .config/x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'case variant to'
+  printf 'places:\n  - from: skills\n  - from: skills/sub\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'overlapping from'
+  printf 'places:\n  - from: a.txt\n  - from: A.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'case variant from'
+  printf 'places:\n  - from: a.txt\n    to: .config/x\n    requires_tool: x@latest\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'unexact requires_tool'
+  printf 'places:\n  - from: a.txt\n    to: .config/x\n    requires_tool: x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'bare requires_tool without tools'
+  printf 'places:\n  - from: a.txt\n    to: .git/config\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'git to'
+  printf 'places:\n  - from: a.txt\n    to: .ug-lock\n  - from: b.txt\n    to: .config/b\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'ug to'
+  [[ ! -e $CP_STORE/current && ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/places ]] || fail 'invalid manifests changed the store'
+}
+
+t_42_6() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n    prepare: {run: a.txt}\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 2 'prepare is refused'
+  printf 'places:\n  - from: tool:gh/bin/gh\n    to: .config/gh\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 2 'tool place is refused'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\ntools:\n  - name: gh\n    version: 1.0\n' >"$CP_SRC/tools.yml"
+  cp_run 0; cp_err 2 'nonempty tools are refused'
+  rm "$CP_SRC/tools.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
+  cp_run 0; cp_err 2 'nonempty services are refused'
+  rm "$CP_SRC/services.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'format: 1\nservices: []\n' >"$CP_SRC/services.yml"
+  cp_run 0; cp_ok
+  assert_eq '.config/a.txt' "$(cp_list placed)" 'empty tools and services lists are accepted'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'valid manifest switched current'
+}
+
+t_42_7() {
+  cp_fixture
+  mkdir -p "$CP_SRC/owner" "$CP_SRC/Owner" "$CP_SRC/home/owner" "$CP_SRC/home/other"
+  printf 'TOPSECRET\n' >"$CP_SRC/owner/secret.txt"
+  printf 'TOPSECRET\n' >"$CP_SRC/Owner/secret.txt"
+  printf 'TOPSECRET\n' >"$CP_SRC/home/owner/secret.txt"
+  printf 'other\n' >"$CP_SRC/home/other/file.txt"
+  printf 'owner_only:\n  - owner\nplaces:\n  - from: owner/secret.txt\n    to: .config/s\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'direct owner_only place is unsafe'
+  local body
+  body=$(<"$CP_OUT"); [[ $body != *TOPSECRET* ]] || fail 'owner_only content leaked to the result'
+  printf 'owner_only:\n  - owner\nplaces:\n  - from: Owner/secret.txt\n    to: .config/s\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'owner_only name with other case is unsafe'
+  printf 'owner_only:\n  - home/owner\nplaces:\n  - from: home\n    to: .config/h\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'owner_only item inside a placed folder is unsafe'
+  printf 'owner_only:\n  - owner\nplaces:\n  - from: home/other/file.txt\n    to: .config/other\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_ok
+  assert_eq '.config/other' "$(cp_list placed)" 'a sibling of owner_only is placed'
+  if grep -rq TOPSECRET "$CP_STORE"; then fail 'owner_only content reached the store'; fi
+}
+
+t_42_8() {
+  cp_fixture
+  printf 'real\n' >"$CP_SRC/real.txt"
+  ln -s real.txt "$CP_SRC/link.txt"
+  printf 'places:\n  - from: link.txt\n    to: .config/x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a symlinked from is unsafe'
+  printf 'hard\n' >"$CP_SRC/h1.txt"
+  ln "$CP_SRC/h1.txt" "$CP_SRC/h2.txt"
+  printf 'places:\n  - from: h1.txt\n    to: .config/x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a hard-linked from is unsafe'
+  mkfifo "$CP_SRC/pipe"
+  printf 'places:\n  - from: pipe\n    to: .config/x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a special file from is unsafe'
+  mkdir -p "$CP_SRC/dir"
+  printf 'ok\n' >"$CP_SRC/dir/ok.txt"
+  ln -s ../real.txt "$CP_SRC/dir/link.txt"
+  printf 'places:\n  - from: dir\n    to: .config/d\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a link inside a from folder is unsafe'
+  [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] || fail 'unsafe sources changed the store'
+}
+
+t_42_9() {
+  cp_fixture
+  printf 'KEYVALUE-SECRET-1\n' >"$CP_KEYS/engine"
+  chmod 600 "$CP_KEYS/engine"
+  printf 'kit\n' >"$CP_SRC/kit.txt"
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n  - from: kit.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  assert_eq '.config/engine-key|kit.txt' "$(cp_list placed)" 'key and plain entries are placed'
+  assert_eq "KEYVALUE-SECRET-1" "$(<"$CP_STORE/keys/engine")" 'key bytes are copied'
+  assert_eq 600 "$(stat -f '%Lp' "$CP_STORE/keys/engine")" 'key file is owner only'
+  assert_eq " 0: user:$CP_ME allow read" "$(/bin/ls -le "$CP_STORE/keys/engine" | sed '1d')" 'key grants read only to the agent account'
+  assert_eq "$CP_STORE/keys/engine" "$(cp_target .config/engine-key)" 'link points at the key path in the store'
+  assert_eq "$CP_STORE/keys/engine" "$(cp_map 0 new | sed 's/.*>//' | sed -n '1p')" 'map value is the keys path'
+  local body
+  body=$(<"$CP_OUT"); [[ $body != *KEYVALUE-SECRET-1* ]] || fail 'key value leaked to the result'
+  body=$(<"$CP_DATA/places/$CP_COMMIT.json"); [[ $body != *KEYVALUE-SECRET-1* ]] || fail 'key value leaked to the manifest'
+}
+
+t_42_10() {
+  cp_fixture
+  printf 'k\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT"
+  cp_err 78 'a key place needs key_dir'
+  chmod 755 "$CP_KEYS"
+  cp_run 0 "$CP_KEYS"; cp_err 77 'an open key_dir is unsafe'
+  chmod 700 "$CP_KEYS"
+  printf 'real\n' >"$CP_KEYS/real"
+  chmod 600 "$CP_KEYS/real"
+  rm "$CP_KEYS/k"
+  ln -s real "$CP_KEYS/k"
+  cp_run 0 "$CP_KEYS"; cp_err 77 'a symlinked key is unsafe'
+  rm "$CP_KEYS/k"
+  printf 'k\n' >"$CP_KEYS/k"
+  chmod 644 "$CP_KEYS/k"
+  cp_run 0 "$CP_KEYS"; cp_err 77 'an open key file is unsafe'
+  chmod 600 "$CP_KEYS/k"
+  : >"$CP_KEYS/k"
+  cp_run 0 "$CP_KEYS"; cp_err 78 'an empty key is refused'
+  printf 'places:\n  - from: key:../k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"; cp_err 78 'a key name with a slash is refused'
+  [[ ! -e $CP_STORE/keys/k && ! -e $CP_STORE/current ]] || fail 'refused keys changed the store'
+}
+
+t_42_11() {
+  cp_fixture
+  printf 'one\n' >"$CP_KEYS/one"
+  printf 'two-a\n' >"$CP_KEYS/two"
+  chmod 600 "$CP_KEYS/one" "$CP_KEYS/two"
+  printf 'places:\n  - from: key:one\n    to: .config/one\n  - from: key:two\n    to: .config/two\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  printf 'unlisted\n' >"$CP_KEYS/other"
+  chmod 600 "$CP_KEYS/other"
+  printf 'unlisted-store\n' >"$CP_STORE/keys/unlisted"
+  chmod 444 "$CP_STORE/keys/unlisted"
+  printf 'two-b\n' >"$CP_KEYS/two"
+  printf 'places:\n  - from: key:two\n    to: .config/two\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/two' "$(cp_list placed)" 'only the kept key is placed'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
+  [[ ! -e $CP_STORE/keys/one ]] || fail 'the removed key file is gone'
+  assert_eq 'two-b' "$(<"$CP_STORE/keys/two")" 'the kept key is rotated'
+  assert_eq 'unlisted-store' "$(<"$CP_STORE/keys/unlisted")" 'an unlisted store file is kept'
+  assert_eq 'unlisted' "$(<"$CP_KEYS/other")" 'an unlisted key_dir file is untouched'
+  assert_eq '["two"]' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["keys"].inspect' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest keeps only current keys'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["drop"].inspect' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest has no pending drop'
+}
+
+t_42_12() {
+  cp_fixture
+  printf 'old settings\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'new settings\n' >"$CP_SRC2/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list placed)" 'a held entry is not placed'
+  assert_eq '.config/settings.yml' "$(cp_list held)" 'the held entry is reported'
+  assert_eq '' "$(cp_list moved)" 'the held entry keeps its link'
+  assert_eq 'old settings' "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous file is preserved in the new commit'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves even when an entry is held'
+  assert_eq ".config/settings.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the held link target is unchanged'
+  mkdir -p "$CP_ROOT/tools/backup"
+  ln -s 2.0 "$CP_ROOT/tools/backup/current"
+  printf 'v3 settings\n' >"$CP_SRC3/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC3/places.yml"
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_ok
+  assert_eq '.config/settings.yml' "$(cp_list placed)" 'the entry is placed when the tool version matches'
+  assert_eq '' "$(cp_list held)" 'nothing is held after the tool version matches'
+  assert_eq 'v3 settings' "$(<"$CP_STORE/$CP_COMMIT3/settings.yml")" 'the new file is placed after the tool version matches'
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: backup\n' >"$CP_SRC3/places.yml"
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_err 78 'a bare requires_tool without tools.yml is refused'
+}
+
+t_42_13() {
+  cp_fixture
+  printf 'K1\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["drop"]=["stale"]; File.write(p, JSON.generate(d))' "$CP_DATA/places/$CP_COMMIT.json"
+  printf 'STALEKEY\n' >"$CP_STORE/keys/stale"
+  chmod 444 "$CP_STORE/keys/stale"
+  printf 'readme\n' >"$CP_SRC2/readme.txt"
+  cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  [[ ! -e $CP_STORE/keys/k && ! -e $CP_STORE/keys/stale ]] || fail 'keys marked for drop are removed'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["keys"].inspect' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest keys are empty'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["drop"].inspect' "$CP_DATA/places/$CP_COMMIT2.json")" 'pending drop is cleared after the sweep'
+}
+
+t_42_14() {
+  cp_fixture
+  mkdir -p "$CP_STORE/$CP_COMMIT"
+  ln -s "$CP_COMMIT" "$CP_STORE/current"
+  printf 'places:\n  - from: a.txt\n' >"$CP_SRC/places.yml"
+  printf 'a\n' >"$CP_SRC/a.txt"
+  cp_run 0
+  cp_err 78 'a missing manifest for current is fail closed'
+  mkdir -p "$CP_DATA/places"
+  chmod 700 "$CP_DATA/places"
+  ln -s /dev/null "$CP_DATA/places/$CP_COMMIT.json"
+  cp_run 0
+  cp_err 77 'a symlinked manifest is unsafe'
+  cp_fixture
+  mkdir -p "$CP_STORE/current"
+  printf 'places: []\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 77 'a current folder instead of a symlink is unsafe'
+  rmdir "$CP_STORE/current"
+  cp_run 0
+  cp_ok
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a valid store works after the bad one is fixed'
+}
+
+t_42_15() {
+  cp_fixture
+  printf 'one\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local old untracked orphan
+  old=dddddddddddddddddddddddddddddddddddddddd
+  untracked=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  orphan=ffffffffffffffffffffffffffffffffffffffff
+  mkdir -p "$CP_STORE/$old" "$CP_STORE/$untracked"
+  printf 'old\n' >"$CP_STORE/$old/a"
+  printf 'untracked\n' >"$CP_STORE/$untracked/a"
+  printf 'keep\n' >"$CP_STORE/keep.txt"
+  printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$old" >"$CP_DATA/places/$old.json"
+  printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$orphan" >"$CP_DATA/places/$orphan.json"
+  printf 'notes\n' >"$CP_DATA/places/notes.txt"
+  printf 'keepkey\n' >"$CP_STORE/keys/keepkey"
+  chmod 444 "$CP_STORE/keys/keepkey"
+  touch -t 202001010000 "$CP_STORE/$old/a" "$CP_STORE/$untracked/a" "$CP_STORE/keep.txt" \
+    "$CP_DATA/places/$old.json" "$CP_DATA/places/$orphan.json" "$CP_DATA/places/notes.txt" ||
+    fail 'cannot age fixture files'
+  touch -t 202001010000 "$CP_STORE/$old" "$CP_STORE/$untracked" || fail 'cannot age fixture folders'
+  printf 'readme\n' >"$CP_SRC2/readme.txt"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  [[ ! -e $CP_STORE/$old ]] || fail 'an old commit folder with a manifest is pruned'
+  [[ ! -e $CP_DATA/places/$old.json ]] || fail 'its manifest is pruned'
+  [[ ! -e $CP_DATA/places/$orphan.json ]] || fail 'an old orphan manifest is pruned'
+  [[ -d $CP_STORE/$untracked ]] || fail 'a folder without a manifest is never removed'
+  [[ -f $CP_STORE/keep.txt && -f $CP_DATA/places/notes.txt ]] || fail 'unlisted files are never removed'
+  [[ -f $CP_STORE/keys/keepkey ]] || fail 'unlisted store keys are never removed'
+  [[ -d $CP_STORE/$CP_COMMIT ]] || fail 'a recent commit folder stays'
+}
+
+t_42_16() {
+  cp_fixture
+  printf 'v1\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local before
+  before=$(<"$CP_DATA/places/$CP_COMMIT.json")
+  cp_run 0
+  cp_ok
+  assert_eq '.config/a.txt' "$(cp_list placed)" 'the same commit delivers again'
+  assert_eq '' "$(cp_list moved)" 'unchanged links do not move'
+  assert_eq "$before" "$(<"$CP_DATA/places/$CP_COMMIT.json")" 'the manifest is unchanged'
+  chmod 644 "$CP_STORE/$CP_COMMIT/a.txt"
+  printf 'tampered\n' >"$CP_STORE/$CP_COMMIT/a.txt"
+  chmod 444 "$CP_STORE/$CP_COMMIT/a.txt"
+  cp_run 0
+  cp_err 78 'a commit folder with different content is refused'
+  assert_eq tampered "$(<"$CP_STORE/$CP_COMMIT/a.txt")" 'the existing commit folder is not overwritten'
+  assert_eq "$before" "$(<"$CP_DATA/places/$CP_COMMIT.json")" 'the manifest is not overwritten'
+  rm -rf "$CP_STORE/$CP_COMMIT"
+  ln -s "$CP_ROOT" "$CP_STORE/$CP_COMMIT"
+  cp_run 0
+  cp_err 77 'a commit path that is a link is unsafe'
+}
+
+t_42_17() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  ( export CP_LINKS_FAIL=1; cp_run 0 )
+  cp_err 69 'a links failure is reported'
+  [[ ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/places/$CP_COMMIT.json && ! -e $CP_STORE/current ]] ||
+    fail 'a links failure leaves no commit, manifest or current'
+  ( export CP_LINKS_CURRENT_DIR=1; export CP_CURRENT_DIR="$CP_STORE/current"; cp_run 0 )
+  cp_err 77 'a current switch failure is unsafe'
+  assert_eq 2 "$(cp_calls)" 'links were applied and then rolled back'
+  assert_eq ".config/a.txt>$CP_STORE/current/a.txt" "$(cp_map 0 new)" 'first call applies the new map'
+  assert_eq ".config/a.txt>$CP_STORE/current/a.txt" "$(cp_map 1 old)" 'rollback call gets the new map as old'
+  assert_eq '' "$(cp_map 1 new)" 'rollback call restores the old map'
+  [[ ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'rollback removes the new commit and manifest'
+  rmdir "$CP_STORE/current"
+  cp_run 0
+  cp_ok
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a normal run works after the bad current is fixed'
+}
+
+t_42_18() {
+  cp_fixture
+  printf 'v1\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  assert_eq "$CP_STORE/current/a.txt" "$(cp_target .config/a.txt)" 'link value goes through current'
+  printf 'v2\n' >"$CP_SRC2/a.txt"
+  cp "$CP_SRC/places.yml" "$CP_SRC2/places.yml" || fail 'cannot copy places.yml'
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list moved)" 'same link map does not move'
+  assert_eq "$(cp_map 0 old)" "$(cp_map 0 new)" 'old and new maps are equal'
+  assert_eq v2 "$(<"$CP_STORE/$CP_COMMIT2/a.txt")" 'content changes through current'
+  printf 'v3\n' >"$CP_SRC3/a.txt"
+  cp "$CP_SRC/places.yml" "$CP_SRC3/places.yml" || fail 'cannot copy places.yml'
+  ( export CP_LINKS_MOVED='.config/a.txt.before-underground'; cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3" )
+  cp_ok
+  assert_eq '.config/a.txt.before-underground' "$(cp_list moved)" 'moved passes backups through'
+  assert_eq v3 "$(<"$CP_STORE/$CP_COMMIT3/a.txt")" 'third content is placed'
+}
+
+t_42_19() {
+  cp_fixture
+  printf 'SECRETKEYVALUE999\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/k\n  - from: missing.txt\n    to: .config/m.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_err 78 'a missing from is refused'
+  local body
+  body=$(<"$CP_OUT"); [[ $body != *SECRETKEYVALUE999* ]] || fail 'key value leaked to an error'
+  [[ ! -e $CP_STORE/keys/k && ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'a refused manifest writes no key, current or manifest'
+  printf 'places: [\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_err 78 'broken YAML is refused'
+}
+
+t_42_20() {
+  cp_fixture
+  local lc1 lc2
+  lc1="local-$(/usr/bin/ruby -e 'print "a" * 64')"
+  lc2="local-$(/usr/bin/ruby -e 'print "b" * 64')"
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$lc1"
+  cp_ok
+  assert_eq "$lc1" "$(readlink "$CP_STORE/current")" 'a local source commit switches current'
+  assert_eq a "$(<"$CP_STORE/$lc1/a.txt")" 'a local commit stores its file'
+  assert_eq 600 "$(stat -f '%Lp' "$CP_DATA/places/$lc1.json")" 'a local commit manifest is private'
+  touch -t 202001010000 "$CP_STORE/$lc1/a.txt" "$CP_DATA/places/$lc1.json" || fail 'cannot age local files'
+  touch -t 202001010000 "$CP_STORE/$lc1" || fail 'cannot age local folder'
+  printf 'readme\n' >"$CP_SRC2/readme.txt"
+  cp_run 0 '' "$CP_SRC2" "$lc2"
+  cp_ok
+  assert_eq "$lc2" "$(readlink "$CP_STORE/current")" 'current moves to the second local commit'
+  [[ ! -e $CP_STORE/$lc1 && ! -e $CP_DATA/places/$lc1.json ]] || fail 'an old local commit is pruned with its manifest'
+}
+
+t_42_21() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local sid
+  sid=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["source_id"].to_s' "$CP_DATA/places/$CP_COMMIT.json")
+  [[ $sid =~ ^[0-9a-f]{64}$ ]] || fail 'the manifest holds a hex source id'
+  ( export CP_MODE=source_id; cp_run 0 '' "$CP_SRC" "$CP_COMMIT" )
+  cp_ok
+  assert_eq "$sid" "$(cp_field source_id)" 'source_id reads the manifest source id'
+  ( export CP_MODE=source_id; cp_run 0 '' "$CP_SRC" '' )
+  cp_ok
+  assert_eq '' "$(cp_field source_id)" 'source_id is nil without a current commit'
+  rm "$CP_DATA/places/$CP_COMMIT.json"
+  ( export CP_MODE=source_id; cp_run 0 '' "$CP_SRC" "$CP_COMMIT" )
+  cp_err 78 'source_id fails closed on a missing manifest'
+  printf '{"format":1,"commit":"%s","links":{},"keys":[],"drop":[]}\n' "$CP_COMMIT" >"$CP_DATA/places/$CP_COMMIT.json"
+  ( export CP_MODE=source_id; cp_run 0 '' "$CP_SRC" "$CP_COMMIT" )
+  cp_err 78 'source_id fails closed without a source_id field'
+  printf '{"format":1,"commit":"%s","source_id":"bad","links":{},"keys":[],"drop":[]}\n' "$CP_COMMIT" >"$CP_DATA/places/$CP_COMMIT.json"
+  ( export CP_MODE=source_id; cp_run 0 '' "$CP_SRC" "$CP_COMMIT" )
+  cp_err 78 'source_id fails closed on an invalid source id'
+}
+
+t_42_22() {
+  cp_fixture
+  printf 'K\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  ( export CP_AGENT=no_such_agent_42; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a failed read grant fails closed'
+  [[ ! -e $CP_STORE/keys/k && ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'a failed grant writes no key, current or manifest'
+  assert_eq 2 "$(cp_calls)" 'links roll back after the grant failure'
+  assert_eq '' "$(ls -A "$CP_STORE/keys")" 'no temporary key file is left behind'
+}
+
+t_42_23() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .GIT/hooks/post-checkout\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a case-variant git to path is refused'
+  printf 'places:\n  - from: a.txt\n    to: .UG-lock\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a case-variant ug to path is refused'
+  mkdir -p "$CP_SRC/dir/.GIT"
+  printf 'x\n' >"$CP_SRC/dir/.GIT/config"
+  printf 'places:\n  - from: dir\n    to: .config/d\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a source tree with a case-variant git folder is refused'
+  mkdir -p "$CP_SRC/other"
+  printf 'x\n' >"$CP_SRC/other/.Ug-private"
+  printf 'places:\n  - from: other\n    to: .config/o\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a source tree with a case-variant ug name is refused'
+  /usr/bin/ruby -e 'd=ARGV[0]; s=File.join(d, "cafe\u0301"); Dir.mkdir(s); File.write(File.join(s, "secret"), "x"); File.write(File.join(d, "places.yml"), "owner_only:\n  - \"" + "caf\u00e9" + "\"\nplaces:\n  - from: \"" + "cafe\u0301/secret" + "\"\n    to: .config/s\n")' "$CP_SRC"
+  cp_run 0; cp_err 77 'a normalization-variant owner_only path is refused'
+  printf 'K\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:K\n    to: .config/k1\n  - from: key:k\n    to: .config/k2\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"; cp_err 78 'key names differing only by case are refused'
+  [[ ! -e $CP_STORE/current ]] || fail 'case and normalization refusals changed current'
+}
+
+t_42_24() {
+  cp_fixture
+  mkdir -p "$CP_SRC/a" "$CP_SRC/a-b" "$CP_SRC/a/c"
+  printf '1\n' >"$CP_SRC/a/f"
+  printf '2\n' >"$CP_SRC/a-b/f"
+  printf '3\n' >"$CP_SRC/a/c/f"
+  printf 'places:\n  - from: a\n  - from: a-b\n  - from: a/c\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'non-adjacent from overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses non-adjacent from overlap'
+  printf 'places:\n  - from: a/c\n  - from: a\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'reversed from overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses reversed from overlap'
+  printf 'x\n' >"$CP_SRC/x"
+  printf 'y\n' >"$CP_SRC/y"
+  printf 'z\n' >"$CP_SRC/z"
+  printf 'places:\n  - from: x\n    to: .config/a\n  - from: y\n    to: .config/a-b\n  - from: z\n    to: .config/a/c\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'non-adjacent to overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses non-adjacent to overlap'
+  printf 'places:\n  - from: x\n    to: .config/a/c\n  - from: y\n    to: .config/a\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'reversed to overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses reversed to overlap'
+  [[ ! -e $CP_STORE/current ]] || fail 'overlap refusals changed current'
+}
+
+t_42_25() {
+  cp_fixture
+  printf 'old\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/old.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'places:\n  - from: settings.yml\n    to: .config/new.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list placed)" 'held rename is not placed'
+  assert_eq '.config/new.yml' "$(cp_list held)" 'held rename is reported by its new target'
+  assert_eq '' "$(cp_list moved)" 'held rename moves nothing aside'
+  assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous content is kept'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves for the held rename'
+  assert_eq 'path settings.yml .config/old.yml' "$(/usr/bin/ruby -rjson -e 'p=JSON.parse(File.read(ARGV[0]))["placements"][0]; print [p["kind"],p["store"],p["to"]].join(" ")' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest records the preserved placement'
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT3"
+  cp_ok
+  assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays on a second held commit'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT3/settings.yml")" 'the previous content stays on a second held commit'
+  mkdir -p "$CP_ROOT/tools/backup"
+  ln -s 2.0 "$CP_ROOT/tools/backup/current"
+  printf 'new\n' >"$CP_SRC/settings.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT4"
+  cp_ok
+  assert_eq '.config/new.yml' "$(cp_list placed)" 'the renamed target is placed when the tool matches'
+  assert_eq '' "$(cp_list held)" 'nothing is held after the tool matches'
+  assert_eq ".config/new.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'only the new target is linked'
+  assert_eq new "$(<"$CP_STORE/$CP_COMMIT4/settings.yml")" 'new content is placed after the tool matches'
+}
+
+t_42_26() {
+  cp_fixture
+  printf 'old\n' >"$CP_SRC/old.yml"
+  printf 'places:\n  - from: old.yml\n    to: .config/x.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'new\n' >"$CP_SRC/new.yml"
+  printf 'places:\n  - from: new.yml\n    to: .config/x.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/x.yml' "$(cp_list held)" 'the held entry is reported'
+  assert_eq ".config/x.yml>$CP_STORE/current/old.yml" "$(cp_map 0 new)" 'the previous link and content path stay'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/old.yml")" 'the previous file is kept under its old store path'
+  [[ ! -e $CP_STORE/$CP_COMMIT2/new.yml ]] || fail 'the held new source is not copied'
+  printf 'other\n' >"$CP_SRC/other.yml"
+  printf 'places:\n  - from: other.yml\n    to: .config/other.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT3"
+  cp_err 78 'an ambiguous held rename is refused'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'an ambiguous refusal keeps current'
+  [[ ! -e $CP_DATA/places/$CP_COMMIT3.json && ! -e $CP_STORE/$CP_COMMIT3 ]] || fail 'an ambiguous refusal writes nothing'
+  assert_eq old "$(<"$CP_STORE/current/old.yml")" 'the previous content stays reachable through current'
+}
+
+t_42_27() {
+  cp_fixture
+  printf 'K1\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  printf 'K2\n' >"$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/kk\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/kk' "$(cp_list held)" 'the held key rename is reported'
+  assert_eq ".config/k>$CP_STORE/keys/k" "$(cp_map 0 new)" 'the previous key link stays'
+  assert_eq K1 "$(<"$CP_STORE/keys/k")" 'the previous key stays until the tool matches'
+  mkdir -p "$CP_ROOT/tools/backup"
+  ln -s 2.0 "$CP_ROOT/tools/backup/current"
+  cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT3"
+  cp_ok
+  assert_eq '.config/kk' "$(cp_list placed)" 'the renamed key target is placed'
+  assert_eq ".config/kk>$CP_STORE/keys/k" "$(cp_map 0 new)" 'the key link moves to the new target'
+  assert_eq K2 "$(<"$CP_STORE/keys/k")" 'the key content rotates when the tool matches'
+}
+
+t_42_28() {
+  cp_fixture
+  printf 'old\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/one.yml\n  - from: settings.yml\n    to: .config/two.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  assert_eq '.config/one.yml|.config/two.yml' "$(cp_list placed)" 'one source is placed to two targets'
+  printf 'places:\n  - from: settings.yml\n    to: .config/one.yml\n    requires_tool: backup@2.0\n  - from: settings.yml\n    to: .config/two.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list placed)" 'the held multi-target source is not placed'
+  assert_eq '.config/one.yml|.config/two.yml' "$(cp_list held)" 'both held targets are reported'
+  assert_eq ".config/one.yml>$CP_STORE/current/settings.yml|.config/two.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'both previous links stay'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous content is kept once'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["placements"].length' "$CP_DATA/places/$CP_COMMIT2.json")" 'both preserved placements stay in the manifest'
+}

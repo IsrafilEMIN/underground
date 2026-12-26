@@ -1,0 +1,106 @@
+#!/usr/bin/ruby
+require_relative '../lib/sync'
+require_relative '../lib/source'
+require_relative '../lib/links'
+require_relative '../lib/places'
+require_relative '../lib/messages'
+
+module UG
+  class Sync
+    def initialize(config)
+      @config = config
+      root = config['account']['folder']
+      @data = File.join(root, 'owner')
+      @store = File.join(root, 'config')
+      @published = '/Users/Shared/underground-status/underground.json'
+    end
+
+    def safe_dir(path, uid, mode)
+      stat = File.lstat(path)
+      return if stat.directory? && stat.uid == uid && (stat.mode & 07777) == mode && File.realpath(path) == path
+      raise Error.new(77, 'unsafe', 'unsafe sync folder', 'check the installation')
+    rescue SystemCallError
+      raise Error.new(78, 'settings', 'missing sync folder', 'run setup first')
+    end
+
+    def run(check)
+      account = @config['account']
+      unless Process.uid != 0 && Etc.getpwuid(Process.uid).name == account['owner']
+        raise Error.new(2, 'refused', 'not the owner', 'run as the owner')
+      end
+      safe_dir(account['folder'], 0, 0755)
+      safe_dir(@data, Process.uid, 0700)
+      safe_dir(File.dirname(@published), Process.uid, 0755)
+      File.open(File.join(@data, 'sync.lock'), File::CREAT | File::RDWR | File::NOFOLLOW, 0600) do |lock|
+        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+          raise Error.new(75, 'busy', 'sync already running', 'try again later')
+        end
+        deliver(check)
+      end
+    end
+
+    def deliver(check)
+      commit = result = failure = nil
+      begin
+        safe_dir(@store, Process.uid, 0755)
+        current = File.join(@store, 'current')
+        if File.symlink?(current)
+          target = File.readlink(current)
+          unless Places::COMMIT_RE.match?(target) && File.directory?(current)
+            raise Error.new(77, 'unsafe', 'invalid active version', 'check the protected store')
+          end
+          commit = target
+        elsif File.exist?(current)
+          raise Error.new(77, 'unsafe', 'active version is not a link', 'check the protected store')
+        end
+        source = Source.new(@config, @data)
+        places = Places.new(@config, @data, @store)
+        previous = commit if commit && places.source_id(commit) == UG.source_id(@config)
+        source.with_snapshot(previous) do |dir, version|
+          result = places.deliver(dir, version, check: check)
+          result['unpushed'] = source.unpushed
+          commit = version
+        end
+      rescue Error => e
+        failure = e
+      rescue StandardError
+        failure = Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation')
+      end
+      unless check
+        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)
+      end
+      raise failure if failure
+      result.merge('commit' => commit, 'check' => check)
+    end
+  end
+end
+
+File.umask(0077)
+if ARGV == %w[help exits]
+  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  exit 0
+end
+json = ARGV.delete('--json')
+check = !!ARGV.delete('--check')
+begin
+  UG.invalid('--config PATH') unless ARGV.include?('--config') && ARGV.length >= 2
+  unless ARGV.size == 2 && ARGV.first == '--config'
+    raise UG::Error.new(64, 'usage', 'wrong arguments', 'use --config PATH [--check] [--json]')
+  end
+  settings = UG.yaml(ARGV.last)
+  if settings.is_a?(Hash) && (settings.keys - ['account']).empty?
+    UG.fields(settings.fetch('account', {}), %w[name owner folder login_keys], 'account')
+    puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
+    exit 0
+  end
+  result = UG::Sync.new(UG.config(ARGV.last, settings)).run(check)
+  puts(json ? JSON.generate(result.merge('format' => 1)) : "ug-sync: #{check ? 'checked' : 'delivered'} #{result['commit']}; placed #{result['placed'].length}, held #{result['held'].length}")
+rescue StandardError => e
+  e = UG::Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation') unless e.is_a?(UG::Error)
+  if json
+    puts JSON.generate('format' => 1, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action)
+  else
+    warn "ug-sync: #{e.message}; #{e.action || 'check the settings'}"
+  end
+  exit e.code
+end

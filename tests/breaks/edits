@@ -1493,6 +1493,436 @@
 +exec flock -E 75 -w "$seconds" "$file" "$@"
 
 
+@ 41.1 core/lib/source.rb
+-        FileUtils.rm_rf(snapshot) if snapshot
++        nil if snapshot
+
+@ 41.2 core/lib/source.rb
+-          raise rewritten_error unless astat == 0
++          raise rewritten_error if false
+
+@ 41.3 core/lib/source.rb
+-        raise branch_missing_error if missing_branch?(err)
++        raise branch_missing_error if false
+
+@ 41.4 core/lib/source.rb
+-        raise settings_error('git_auth cannot be read') unless readable
++        raise settings_error('git_auth cannot be read') if false
+
+@ 41.5 core/lib/source.rb
+-          digest.update(chunk)
++          digest.update('')
+
+@ 41.6 core/lib/source.rb
+-        url, protocols, ssh = local_remote(source, auth)
++        url, protocols, ssh = source, 'file', false
+
+@ 41.7 core/lib/source.rb
+-            raise unsafe_error('the source contains a link or submodule')
++            raise unsafe_error('the source contains a link or submodule') if false
+
+@ 41.8 core/lib/source.rb
+-      UG::Error.new(124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
++      UG::Error.new(69, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
+
+@ 41.9 core/lib/source.rb
+-      env['SSH_AUTH_SOCK'] = sock if use_ssh && sock && !sock.empty?
++      env['SSH_AUTH_SOCK'] = sock if sock && !sock.empty?
+
+@ 41.10 core/lib/source.rb
+-        yield snapshot, commit
++        yield(snapshot, commit); nil
+
+@ 41.11 core/lib/source.rb
+-      return true unless status == 0
++      return false unless status == 0
+
+@ 41.12 core/lib/source.rb
+-      return source if SCP_LIKE.match(source)
++      return source
+
+@ 41.13 core/lib/source.rb
+-        down = seg.downcase
++        down = seg
+
+@ 42.1 core/lib/places.rb
+-      File.chmod(executable ? 0o555 : 0o444, dst)
++      File.chmod(0o644, dst)
+
+@ 42.2 core/lib/places.rb
+-        switch_current(commit)
++        switch_current(old_commit || commit)
+
+@ 42.3 core/lib/places.rb
+-      if !exists_lstat?(path)
++      if false
+
+@ 42.4 core/lib/places.rb
+-        make_link_readable(File.join(@store, 'current')) if old_commit
++        nil
+
+@ 42.5 core/lib/places.rb
+-      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
++      nil
+
+@ 42.6 core/lib/places.rb
+-      raise UG::Error.new(2, 'places-unsupported', text, action)
++      raise UG::Error.new(78, 'places-unsupported', text, action)
+
+@ 42.7 core/lib/places.rb
+-          unsafe!('places.yml: a place names an owner_only item')
++          settings_error!('places.yml: a place names an owner_only item')
+
+@ 42.8 core/lib/places.rb
+-      raise UG::Error.new(77, 'places-unsafe', text, action)
++      raise UG::Error.new(76, 'places-unsafe', text, action)
+
+@ 42.9 core/lib/places.rb
+-        File.chmod(0o600, tmp)
++        File.chmod(0o644, tmp)
+
+@ 42.10 core/lib/places.rb
+-        unsafe!('a key file is open to group or others')
++        nil
+
+@ 42.11 core/lib/places.rb
+-        File.unlink(path) if st.file?
++        nil
+
+@ 42.12 core/lib/places.rb
+-      installed_version(entry[:requires][:name]) != entry[:requires][:version]
++      false
+
+@ 42.13 core/lib/places.rb
+-      stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
++      stale_keys = (old_keys - keep_keys).sort.uniq
+
+@ 42.14 core/lib/places.rb
+-        settings_error!('the places manifest for the current commit is missing')
++        unsafe!('the places manifest for the current commit is missing')
+
+@ 42.15 core/lib/places.rb
+-            FileUtils.rm_rf(cdir)
++            nil
+
+@ 42.16 core/lib/places.rb
+-            unless target_matches_plans?(source, plans, target)
++            if false
+
+@ 42.17 core/lib/places.rb
+-            call_links(new_links, old_links, false)
++            nil
+
+@ 42.18 core/lib/places.rb
+-            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
++            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
+
+@ 42.19 core/lib/places.rb
+-          settings_error!("places.yml: from #{rel} is missing in the commit")
++          unsafe!("places.yml: from #{rel} is missing in the commit")
+
+@ 42.20 core/lib/places.rb
+-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
++    COMMIT_RE = /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.freeze
+
+@ 42.21 core/lib/places.rb
+-      load_manifest(commit)['source_id']
++      nil
+
+@ 42.22 core/lib/places.rb
+-      unless ok && key_acl_safe?(path)
++      if false
+
+@ 42.23 core/lib/places.rb
+-      return false if parts.any? { |p| reserved_segment?(p) }
++      nil
+
+@ 42.24 core/lib/places.rb
+-        (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
++        nil
+
+@ 42.25 core/lib/places.rb
+-        plan[:preserved] = candidates.map { |_i, p| p }
++        plan[:preserved] = []
+
+@ 42.26 core/lib/places.rb
+-      folded = fold_path(placement['to'])
++      return false
+
+@ 42.27 core/lib/places.rb
+-      return true if fold_path(placement['store']) == fold_path(plan[:name])
++      return false
+
+@ 42.28 core/lib/places.rb
+-      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
++      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }
+
+@ 43.1 core/lib/links.rb
+-      argv << '127.0.0.1'
++      argv << 'localhost'
+
+@ 43.2 core/lib/links.rb
+-              '-o', 'ForwardAgent=no',
++              '-o', 'ForwardAgent=yes',
+
+@ 43.3 core/lib/links.rb
+-      raise self.class.failure('identity_key') if private_keys.empty?
++      raise self.class.failure('identity_key') if false
+
+@ 43.4 core/lib/links.rb
+-      return planned_moves(old_map, new_map) if check
++      return planned_moves(old_map, new_map) if false
+
+@ 43.5 core/lib/links.rb
+-        raise failure('unsafe_path') unless inside
++        raise failure('unsafe_path') if false
+
+@ 43.6 core/lib/links.rb
+-      raw, code = transport(local, request)
++      raw, code = (old_map.empty? && new_map.empty?) ? [nil, 0] : transport(local, request)
+
+@ 43.7 core/lib/links.rb
+-        hosts.each { |h| return false unless h == '127.0.0.1' }
++        hosts.each { |h| return false if h.empty? }
+
+@ 43.8 core/lib/links.rb
+-          raise self.class.failure('reply') unless name.is_a?(String) && allowed.key?(name) && !seen.key?(name)
++          raise self.class.failure('reply') unless name.is_a?(String)
+
+@ 43.9 core/lib/links.rb
+-          raise self.class.failure(data['reason'])
++          raise self.class.failure('reply')
+
+@ 43.10 core/lib/links.rb
+-          raise Refused.new('wall') if directory_listable?(pw.dir)
++          raise Refused.new('wall') if false
+
+@ 43.11 core/lib/links.rb
+-            if link == desired
++            if false
+
+@ 43.12 core/lib/links.rb
+-              moved << backup_key
++              moved << key
+
+@ 43.13 core/lib/links.rb
+-        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
++        raise Refused.new('identity') unless pw && pw.name == user
+
+@ 43.14 core/lib/links.rb
+-        raise Refused.new('unsafe_path')
++        raise Refused.new('bad_request')
+
+@ 43.15 core/lib/links.rb
+-              put_symlink(path, target) if st.nil? || st.symlink?
++              nil
+
+@ 43.16 core/lib/links.rb
+-    SSH_TIMEOUT = 5
++    SSH_TIMEOUT = 50
+
+@ 43.17 core/lib/links.rb
+-        folded != '.git' && !folded.start_with?('.ug-')
++        true
+
+@ 44.1 core/lib/messages.rb
+-        'state' => messages.empty? ? 'ok' : 'attention',
++        'state' => 'ok',
+
+@ 44.2 core/lib/messages.rb
+-        current['held'] = {
+-          'id' => 'held',
+-          'text' => "the sync held back #{held.length} item(s)",
+-          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
+-        }
++        current['held'] = {
++          'id' => 'held',
++          'text' => "the sync held back #{held.length} item(s)",
++          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
++        } if false
+
+@ 44.3 core/lib/messages.rb
+-      return status unless now.utc > limit
++      return status
+
+@ 44.4 core/lib/messages.rb
+-        if alert_argv && (!prev || !alerted)
++        if alert_argv
+
+@ 44.5 core/lib/messages.rb
+-          break unless run_alert(pending.first, alert_argv)
+-          pending.shift
++          run_alert(pending.first, alert_argv)
++          pending.shift
+
+@ 44.6 core/lib/messages.rb
+-      if (st.mode & 0o077) != 0
++      if false
+
+@ 44.7 core/lib/messages.rb
+-      secret_messages.each do |msg|
++      [].each do |msg|
+
+@ 44.8 core/bin/ug-log
+-  return nil if run_filter && obj['run'] != run_filter
++  return nil if false
+
+@ 44.9 core/lib/messages.rb
+-        need_prune = first_time.nil? || first_time < cutoff
++        need_prune = false
+
+@ 44.10 core/bin/ug-log
+-        if seen_ino != st.ino || st.size < offset
++        if st.size < offset
+
+@ 44.11 core/bin/ug-secret
+-  exit(messages.empty? ? 0 : 1)
++  exit 0
+
+@ 44.12 core/bin/ug-log
+-  if Process.uid != owner_uid
++  if false
+
+@ 44.13 core/lib/messages.rb
+-        return [seed_state, true] unless parsed.is_a?(Hash)
++        raise 'corrupt state' unless parsed.is_a?(Hash)
+
+@ 44.14 core/lib/messages.rb
+-      if unpushed
++      if false
+
+@ 44.15 core/lib/messages.rb
+-      if alert_argv && secrets_ok
++      if alert_argv
+
+@ 45.1 core/lib/config.bash
+-    cfg_sync=1; cfg_sync_json=$sync_out
++    cfg_sync=0; cfg_sync_json=$sync_out
+
+@ 45.2 core/lib/config.bash
+-  if (( sync_field )); then
++  if false; then
+
+@ 45.3 core/lib/sync-setup.bash
+-    ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
++    :
+
+@ 45.4 core/lib/sync-setup.bash
+-  printf '127.0.0.1 %s\n' "$line"
++  printf 'localhost %s\n' "$line"
+
+@ 45.5 core/lib/sync-setup.bash
+-      printf '  <integer>%s</integer>\n' "$every"
++      printf '  <integer>60</integer>\n'
+
+@ 45.6 core/lib/plan.bash
+-    ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
++    :
+
+@ 45.7 core/lib/plan.bash
+-  ug_record_all=(${kept[@]+"${kept[@]}"})
++  :
+
+@ 45.8 core/lib/sync-setup.bash
+-      if ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n'; then ug_sync_created_files+=("$(ug_sync_host_path)"); return 0; fi
++      return 1
+
+@ 45.9 core/lib/plan.bash
+-  if ug_record_has_sync; then ug_record_error="sync is installed or its retained data remains; run ug-setup --remove-sync first; removing the account is refused"; return 1; fi
++  :
+
+@ 45.10 core/lib/live.bash
+-  if (( ug_record_present )) && (( ${cfg_sync:-0} == 0 )) && ug_record_has_sync; then
++  if false; then
+
+@ 45.11 core/lib/sync-setup.bash
+-  ug_stage_row 'remove sync' 'taken back' 'ok' PASS
++  :
+
+@ 45.12 core/lib/sync-setup.bash
+-  if ! ug_sync_account_ready; then
++  if false; then
+
+@ 45.13 core/lib/plan.bash
+-  if (( ${ug_record_prior_set:-0} )); then
++  if false; then
+
+@ 45.14 core/lib/plan.bash
+-        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
++        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then continue; fi ;;
+
+@ 45.15 core/lib/sync-setup.bash
+-  ug_sync_shared_parent_ok || ug_refuse 77 "parent folder /Users/Shared is not a sticky folder owned by root"
++  :
+
+@ 45.16 core/lib/sync-setup.bash
+-        ug_sync_entries_only "$p" "${ug_sync_commands[@]}" || { ug_record_error="$(ug_sync_bin_logical) holds files ug-setup did not make"; return 1; }
++        :
+
+@ 45.17 core/lib/config.bash
+-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
++  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+
+@ 45.18 core/lib/sync-setup.bash
+-      printf 'the first sync run failed with exit code %s\n' "$code" >&2
++      return 0
+
+@ 45.19 core/lib/sync-setup.bash
+-    if ug_sync_agent_running_out "$out"; then
++    if false; then
+
+@ 45.20 core/lib/sync-setup.bash
+-    if ug_sync_runtime_gone; then return 3; fi
++    return 3
+
+@ 45.21 core/lib/plan.bash
+-      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
++      :
+
+@ 45.22 core/lib/sync-setup.bash
+-    if ! ug_sync_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
++    if ! ug_sync_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
+
+@ 45.23 core/lib/sync-setup.bash
+-      ug_sync_dir_is "$p" "$cfg_owner" "$mode" || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote"
++      :
+
+@ 45.24 core/lib/sync-setup.bash
+-    ug_sync_dir_is "$p" "$user" "$mode" || return 1
++    :
+
+@ 45.25 core/lib/sync-setup.bash
+-    if [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 && $status_ok == 1 ]]; then
++    if [[ $status_ok == 1 ]]; then
+
+@ 45.26 core/lib/sync-setup.bash
+-    if [[ $now != "$mark" ]]; then
++    if true; then
+
+@ 45.27 core/lib/sync-setup.bash
+-      if ug_sync_published_ok "$pub"; then status_ok=1
++      if true; then status_ok=1
+
+@ 46.1 core/bin/ug-sync
+-    puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
++    puts 'connected'
+
+@ 46.2 core/lib/sync.rb
+-        seen[key.value] = true
++        seen.clear
+
+@ 46.3 core/lib/sync.rb
+-    invalid('branch (expected next)') unless c['branch'] == 'next'
++    invalid('branch (expected next)') unless c['branch']
+
+@ 46.4 core/bin/ug-sync
+-        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
++        if false
+
+@ 46.5 core/bin/ug-sync
+-        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)
++        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: nil) unless failure
+
 @ 40.1 core/lib/config.rb
 -  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
 +  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/wrong'
@@ -1656,7 +2086,7 @@
 +  :
 
 @ 40.17 core/lib/live.bash
--ug_data_secret() { case ${1##*/} in *password*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
+-ug_data_secret() { case ${1##*/} in *password*|*token*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
 +ug_data_secret() { return 1; }
 
 @ 40.18 core/lib/root.bash

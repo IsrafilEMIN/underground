@@ -47,7 +47,14 @@ trap 'exit "$ug_exit_stopped"' TERM
 results=$run_dir/results
 mkdir "$results" || stop crashed 'cannot make a run directory'
 
-if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+clean_results_match() {
+  [[ $# -gt 0 && -n ${UG_RUN_DIR:-} && -f $UG_RUN_DIR/tests ]] || return 1
+  local actual
+  actual=$(sort "$UG_RUN_DIR/tests") || return 1
+  [[ $actual == "$(printf 'ok %s\n' "$@" | sort)" ]]
+}
+
+if [[ ${GITHUB_ACTIONS:-} != true ]] && ! clean_results_match "$@"; then
   clean=$(unset UG_RUN_DIR; /bin/bash "$TESTS_DIR/run" 2>&1) || {
     kind=$(ug_exit_name "$?") || kind=crashed
     stop "$kind" "tests/run does not pass on the clean tree: $(awk '/^ASSERT-FAILED/ { print; next } !/^ok / { rest = rest $0 "\n" } END { printf "%s", rest }' <<<"$clean")"

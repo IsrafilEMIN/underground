@@ -1,0 +1,59 @@
+# places.yml and the protected config store
+
+`ug-sync` reads `places.yml` from the fetched commit and copies only the items it names into the protected config store (`<folder>/config`, owner-owned `0755`, read-only for the agent). An item that no entry names is never placed. Everything starts read-only: files `0444`, executable files `0555`, folders `0755`.
+
+## places.yml
+
+```yaml
+places:
+  - from: AGENTS.md
+    to: .agents/AGENTS.md
+  - from: skills
+  - from: bin/ask
+    to: .local/bin/ask
+  - from: settings.yml
+    to: .config/settings.yml
+    requires_tool: backup@2.0
+  - from: key:engine
+    to: .config/engine-key
+owner_only:
+  - owner
+  - carly
+```
+
+Top level is a map with at most `places` and `owner_only`. Unknown fields and wrong types stop the sync (`settings`, exit `78`); nothing switches.
+
+Each `places` entry:
+
+| Field | Rule |
+|---|---|
+| `from` | Required. A plain relative path inside the commit (file or folder, copied recursively), or `key:<name>` from the owner's `key_dir`. `tool:<name>/<path>` is refused in this step (`refused`, exit `2`). |
+| `to` | Optional home-relative path to link in the agent home. Spaces are allowed inside names. Omitted means store only. Must be plain: no leading/trailing slash or space, no `.`/`..`, `.git` or `.ug-*` part (checked case-insensitively after Unicode normalization, so `.GIT` or `.Ug-x` is refused). `to` paths must not repeat or nest, also across case or normalization variants and non-adjacent prefixes (`a`, `a-b`, `a/c`). |
+| `requires_tool` | Optional `<name>@<version>` (exact version) or `<name>` bound to `tools.yml`. An entry whose required version is not currently installed is held back: it is listed under `held` by its new name, and its previous stored file and previous home links stay (linked through `current`, including several targets for one source). The previous placement is matched from the manifest by the old target or the old source, so a held entry may rename its `to` or its `from`; both renamed or otherwise ambiguous when an old placement would be lost is refused (`settings`, exit 78) with current and previous content unchanged. The new target is not linked and new content is not placed until the required tool version is installed. |
+| `prepare` | Refused in this step (`refused`, exit `2`) until the prepare block exists. |
+
+`places` entries must not overlap each other or reach any `owner_only` item; overlap and owner-only checks use folded, Unicode-normalized paths and all prefixes in any input order (parent before or after child), in both real and check runs. `owner_only` lists relative names that are never copied into the store; a finished package is checked again so an `owner_only` item cannot enter through another path, a link, a hard link or a case/normalization variant. Source trees also refuse `.git` and `.ug-*` folder or file names in any case or normalization.
+
+`from` folders and files are checked for symlinks, hard links and special files; any such item stops the sync (`unsafe`, exit `77`). A missing `from` path is `settings` (`78`).
+
+## Store layout
+
+- `<folder>/config/<commit>/...` holds the placed items of that commit, at their `from` path.
+- `<folder>/config/current` is a relative symlink to the active commit.
+- `<folder>/config/keys/<name>` holds key entries (`key:<name>`): owner file mode `0600` plus a macOS ACL that grants read only to `account.name` (no group/other bits, no other ACL entries). The key is written to a private temp file with the grant verified before the atomic rename, so it is never publicly readable; if the grant or its check fails the sync stops (`unsafe`, exit `77`) and leaves the old keys. Keys are kept out of the per-commit folders; a changed key is rotated after the switch and a removed key is deleted. Unlisted store files and key files are never removed.
+- `<data>/places/<commit>.json` is the owner-only manifest (`0600`) of links, key names, pending key removals, placements (`kind`, `store`, `to`, used to match held entries across commits) and the `source_id` (SHA-256 of source and branch) for that commit. It is written before `current` switches, so after an interruption the manifest always matches `current`. `UG::Places#source_id(commit)` returns that source id, `nil` when there is no current commit, and fails closed on a missing or corrupt manifest.
+
+Commit folders with their manifest stay for at least 30 days; older ones are pruned, and only folders that have our manifest. A commit folder already on disk is reused when its tree matches the sources (compared directly for commits without tool-dependent entries, without copying a new stage); otherwise the sync stops (`settings`, exit `78`) without overwriting it. Links are still checked and changed keys are still rotated.
+
+## Links and removal
+
+The agent home is touched only through `UG::Links` (owner BatchMode SSH to `127.0.0.1` as `account.name`, key from `login_keys`, pinned host key, `<folder>/bin/ug-link`). The desired map is home-relative target -> absolute store path through `current` (or `keys/<name>`). Links are applied before `current` switches; if the switch fails, links are rolled back. On every real sync Links is called even when both maps are empty, so the receiver still runs its wall check.
+
+When an entry is removed from `places.yml` (or `places.yml` is absent), its link is removed on the next sync; the previous commit folder stays for 30 days. Unmanaged agent files are left alone. `moved` (result and `--json`, including check mode) holds only backups named `<to>.before-underground` for agent files moved aside; ordinary link creation, retargeting or removal is not reported as moved. Check mode still validates links but returns `moved: []`.
+
+## Refusals in this step
+
+- `refused` (`2`): `prepare`, `from: tool:...`, a nonempty `tools.yml` list, a nonempty `services.yml` list. The installer and service runner are built in later steps.
+- `unsafe` (`77`): symlink, hard link or special file in a source tree; `owner_only` overlap; unsafe store, data, manifest or key paths or modes; damaged `current` link; commit path that is a symlink or holds different content.
+- `settings` (`78`): invalid YAML or unknown fields; bad `from`/`to`/`requires_tool`; missing source; missing or unreadable manifest for the current commit; key issues such as a missing/empty/open/symlinked key or key folder.
+- `unreachable` (`69`): the links transport failed; the switch and manifest are left unchanged.

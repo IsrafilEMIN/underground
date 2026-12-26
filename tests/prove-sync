@@ -1,0 +1,1722 @@
+#!/bin/bash
+# tests/prove-sync: user-run step 2 proof harness for macOS.
+#
+# Proves, on an existing empty step 1 account named in the step 1 host file:
+# setup with sync settings on launchd only, delivery through a local bare
+# git remote (file:///... branch next), read-only attacks and status through
+# SSH as the agent account, push, deletion, invalid YAML with exactly one
+# begin alert persisted over two runs, recovery, missing branch, rewritten
+# history, branch fallback refusal, and undo with --remove-sync.
+#
+# It changes only setup-managed state for that account, asks for the sudo
+# password through ug-setup, never edits setup-owned files directly, and
+# never erases prior files. The account stays installed after --remove-sync,
+# with retained owner data, store (current kept at the last empty-link proof
+# commit holding a unique proof marker), published status and record markers.
+# A rerun is allowed only when retained sync data is from this proof (marker
+# or empty proof store, not real deliveries); failures keep unrelated work
+# untouched.
+#
+# This is a manual proof, separate from CI tests. Do not run it against a
+# live account or machine that is not the proof target.
+
+set -Eeuo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+
+RUBY=/usr/bin/ruby
+GIT=/usr/bin/git
+SSH=/usr/bin/ssh
+EVERY=5
+WAIT_LIMIT=120
+
+repo=''
+step1_config=''
+have_owner_alert=0
+owner_alert_argv=()
+work=''
+work_real=''
+work_token=''
+account_name=''
+account_owner=''
+account_uid=''
+owner_uid=''
+owner_home=''
+agent_home=''
+folder=''
+record=''
+status_dir=''
+published=''
+installed_host=''
+ssh_key=''
+ssh_base=()
+ssh_master_open=0
+remote=''
+checkout=''
+sync_config=''
+initial_commit=''
+invalid_id=''
+prove_started=0
+sync_runtime_present=0
+sync_undo_done=0
+keep_work=0
+status_raw=''
+status_rc=0
+prior_sync=0
+prior_proof=0
+bundled_alert=0
+bundled_alert_path=''
+bundled_secret_path=''
+
+usage() {
+  cat <<'TEXT'
+usage: tests/prove-sync --config <step1-host.yml> [--owner-alert <program> [<arg>...]]
+
+Run as the Mac owner. <step1-host.yml> is the account-only host file of an
+existing empty step 1 account (no source or sync fields), or of the same
+account after a previous successful --remove-sync whose retained store is
+uniquely marked by this proof (or is an empty proof store). It refuses
+retained real deliveries and paths the record does not own. The proof
+creates a fresh owner-only work folder with a local bare git remote at
+file:///... (branch next) and a private checkout, generates a sync host.yml
+with every: 5 and a local JSON alert capture, then runs:
+
+  core/bin/ug-setup --config <generated> --prove
+
+The real setup installs the sync on the owner's LaunchAgent
+underground.sources, leaves the account and sync installed, and launchd runs
+the sync every 5 seconds. The harness then proves delivery, read-only attacks
+and status through SSH as the agent account, push, deletion, invalid YAML
+(exactly one begin alert persisted over two runs), recovery, missing branch,
+rewritten history, branch fallback refusal, and undo with --remove-sync.
+
+Alerts are always captured locally as JSON lines (format 1) for the checks.
+--owner-alert adds an optional program and its arguments, passed without a
+shell. It receives only ONE test event on stdin: the invalid-YAML begin
+alert, once; no other alert is forwarded to it. It must exit within 10
+seconds. Keep credentials inside that program, never in its arguments;
+arguments are written to host.yml.
+
+When --owner-alert is the bundled tests/prove-alert (no extra arguments),
+host.yml also gets secrets: {hark-alert-token: <owner home>/.local/share/
+underground/secrets/hark-alert-token}, and the owner secret check runs
+before setup; the token value is never an argument. Set a new token on a
+terminal with: tests/prove-alert --store-token
+
+You type the sudo password for ug-setup. SSH as the agent account uses the
+private key next to a configured login key (or your key passphrase / SSH
+agent, prompted once). Requires macOS and a plain owner account. --remove-sync
+keeps the account, owner data, store with the current link at the last
+empty-link proof commit, published status and record markers. The fresh work
+folder is removed on success; old work folders are never touched. On a
+failure, cleanup stops the sync with ug-setup --remove-sync when possible
+(only for this proof's state); otherwise the work folder is kept and the
+exact undo command is printed.
+
+Exit codes: 0 passed, 1 failed, 64 usage, 77 unsafe preflight, 78 settings,
+124 timeout, 130/143 interrupted.
+TEXT
+}
+
+die() {
+  local msg=$1 code=${2:-1}
+  printf 'FAIL: %s\n' "$msg" >&2
+  exit "$code"
+}
+
+step() {
+  printf '\n== %s ==\n' "$1"
+}
+
+ok() {
+  printf 'ok: %s\n' "$1"
+}
+
+runtime_exists() {
+  if [[ -n ${installed_host:-} && ( -e $installed_host || -L $installed_host ) ]]; then return 0; fi
+  if [[ -n ${folder:-} ]]; then
+    if [[ -e $folder/bin || -L $folder/bin || -e $folder/lib || -L $folder/lib ]]; then return 0; fi
+  fi
+  if [[ -n ${owner_home:-} ]]; then
+    if [[ -e $owner_home/Library/LaunchAgents/underground.sources.plist || -L $owner_home/Library/LaunchAgents/underground.sources.plist ]]; then return 0; fi
+  fi
+  if [[ -n ${owner_uid:-} ]] && /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then return 0; fi
+  return 1
+}
+
+ssh_close() {
+  if (( ssh_master_open )); then
+    "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -O exit "$account_name@127.0.0.1" >/dev/null 2>&1 || true
+    ssh_master_open=0
+  fi
+}
+
+safe_remove_work() {
+  local real left name me p
+  if [[ -z ${work:-} || -z ${work_real:-} || -z ${work_token:-} ]]; then return 0; fi
+  if [[ ! -e $work && ! -L $work ]]; then return 0; fi
+  if [[ -L $work || ! -d $work ]]; then
+    printf 'cleanup: refusing to remove non-folder %s\n' "$work" >&2
+    return 1
+  fi
+  case $work in
+    /private/tmp/ug-prove-sync.*) ;;
+    *) printf 'cleanup: refusing unexpected path %s\n' "$work" >&2; return 1 ;;
+  esac
+  real=$(cd "$work" 2>/dev/null && pwd -P) || { printf 'cleanup: cannot resolve %s\n' "$work" >&2; return 1; }
+  if [[ $real != "$work_real" ]]; then printf 'cleanup: path changed %s\n' "$work" >&2; return 1; fi
+  me=$(/usr/bin/id -u)
+  if [[ $(/usr/bin/stat -f '%u' "$work_real") != "$me" ]]; then
+    printf 'cleanup: owner changed on %s\n' "$work_real" >&2
+    return 1
+  fi
+  if [[ ! -f $work_real/.prove-sync-owned || -L $work_real/.prove-sync-owned ]]; then
+    printf 'cleanup: ownership marker is missing in %s\n' "$work_real" >&2
+    return 1
+  fi
+  if [[ $(<"$work_real/.prove-sync-owned") != "$work_token" ]]; then
+    printf 'cleanup: ownership marker does not match in %s\n' "$work_real" >&2
+    return 1
+  fi
+  for name in remote.git checkout; do
+    p="$work_real/$name"
+    if [[ -e $p || -L $p ]]; then
+      if [[ -L $p || ! -d $p ]]; then
+        printf 'cleanup: %s is not a plain folder\n' "$p" >&2
+        return 1
+      fi
+      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
+        printf 'cleanup: owner changed on %s\n' "$p" >&2
+        return 1
+      fi
+      /bin/rm -rf -- "$p" || return 1
+    fi
+  done
+  for name in host.yml no-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock .prove-sync-owned; do
+    p="$work_real/$name"
+    if [[ -e $p || -L $p || -S $p ]]; then
+      if [[ -L $p ]]; then
+        printf 'cleanup: unexpected link %s\n' "$p" >&2
+        return 1
+      fi
+      if [[ ! -S $p && ! -f $p ]]; then
+        printf 'cleanup: unexpected entry %s\n' "$p" >&2
+        return 1
+      fi
+      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
+        printf 'cleanup: owner changed on %s\n' "$p" >&2
+        return 1
+      fi
+      /bin/rm -f -- "$p" || return 1
+    fi
+  done
+  left=$(/bin/ls -A "$work_real" 2>/dev/null) || return 1
+  if [[ -n $left ]]; then
+    printf 'cleanup: work folder %s has unexpected entries; left in place\n' "$work_real" >&2
+    return 1
+  fi
+  /bin/rmdir -- "$work_real" || return 1
+  work=''
+  work_real=''
+  return 0
+}
+
+record_has_kind() {
+  local kind=$1 rc=0
+  /usr/bin/grep -Eq "^$kind " "$record" 2>/dev/null || rc=$?
+  if (( rc == 0 )); then return 0; fi
+  if (( rc == 1 )); then return 1; fi
+  die "cannot search the account record; refusing to continue" 77
+}
+
+file_has_pattern_file() {
+  local file=$1 patterns=$2 rc=0
+  /usr/bin/grep -q -F -f "$patterns" "$file" 2>/dev/null || rc=$?
+  if (( rc == 0 )); then return 0; fi
+  if (( rc == 1 )); then return 1; fi
+  die "cannot search $file for the owner_only marker" 1
+}
+
+tree_has_pattern_file() {
+  local dir=$1 patterns=$2 rc=0
+  /usr/bin/grep -R -q -F -f "$patterns" "$dir" 2>/dev/null || rc=$?
+  if (( rc == 0 )); then return 0; fi
+  if (( rc == 1 )); then return 1; fi
+  die "cannot search the config store for the owner_only marker" 1
+}
+
+inspect_sync_state() {
+  local entry target marker manifest cdir cmarker mbase any_sync=0
+  local plist="$owner_home/Library/LaunchAgents/underground.sources.plist"
+  prior_sync=0
+  prior_proof=0
+  while IFS= read -r entry || [[ -n $entry ]]; do
+    [[ -n $entry ]] || continue
+    case $entry in
+      sync*)
+        any_sync=1
+        case ${entry%% *} in
+          syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ;;
+          *) die "the record holds an unknown sync marker; refusing to touch it" 77 ;;
+        esac
+        ;;
+    esac
+  done <"$record"
+  if (( any_sync )); then
+    prior_sync=1
+    if [[ -d $folder/config ]]; then
+      if [[ -L $folder/config/current ]]; then
+        target=$(current_target) || die "the retained store current link is invalid; refusing to touch it" 77
+        if [[ ! $target =~ ^[0-9a-f]{40}$ ]]; then
+          die "the retained store current link points to an unexpected name; refusing to touch it" 77
+        fi
+        marker="$folder/config/$target/proof-sync/marker.txt"
+        if [[ ! -f $marker || -L $marker || ! -r $marker ]]; then
+          die "the retained sync store is not from tests/prove-sync; refusing to touch it" 77
+        fi
+        if ! /usr/bin/grep -Eq '^proof-sync-marker [0-9a-f]{32}$' "$marker"; then
+          die "the retained sync store has no valid proof marker; refusing to touch it" 77
+        fi
+        manifest="$folder/owner/places/$target.json"
+        if [[ ! -f $manifest || -L $manifest ]]; then
+          die "the retained proof store manifest is missing; refusing to touch it" 77
+        fi
+        if ! "$RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+ok = d["format"] == 1 && d["commit"] == ARGV[1] && d["links"].is_a?(Hash) && d["source_id"].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(d["source_id"])
+exit(ok ? 0 : 1)
+' "$manifest" "$target" 2>/dev/null; then
+          die "the retained proof store manifest is not valid; refusing to touch it" 77
+        fi
+        prior_proof=1
+      elif [[ -e $folder/config/current || -L $folder/config/current ]]; then
+        die "the retained store current path is not a symlink; refusing to touch it" 77
+      else
+        while IFS= read -r entry; do
+          [[ -n $entry ]] || continue
+          if [[ $entry == keys ]]; then continue; fi
+          if [[ ! $entry =~ ^[0-9a-f]{40}$ ]]; then
+            die "the retained sync store holds $entry without a proof marker; refusing to touch it" 77
+          fi
+          cdir="$folder/config/$entry"
+          cmarker="$cdir/proof-sync/marker.txt"
+          if [[ ! -d $cdir || -L $cdir || ! -f $cmarker || -L $cmarker || ! -r $cmarker ]]; then
+            die "the retained sync store commit $entry is not from tests/prove-sync; refusing to touch it" 77
+          fi
+          if ! /usr/bin/grep -Eq '^proof-sync-marker [0-9a-f]{32}$' "$cmarker"; then
+            die "the retained sync store commit $entry has no valid proof marker; refusing to touch it" 77
+          fi
+        done < <(/bin/ls -A "$folder/config" 2>/dev/null || true)
+        if [[ -d $folder/owner/places ]]; then
+          while IFS= read -r entry; do
+            [[ -n $entry ]] || continue
+            if [[ $entry != *.json ]]; then
+              die "the retained sync manifests hold $entry without a proof marker; refusing to touch it" 77
+            fi
+            mbase=${entry%.json}
+            if [[ ! $mbase =~ ^[0-9a-f]{40}$ || ! -d $folder/config/$mbase || ! -f $folder/config/$mbase/proof-sync/marker.txt ]]; then
+              die "the retained sync manifest $entry has no proof-marked commit; refusing to touch it" 77
+            fi
+            if ! "$RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+ok = d["format"] == 1 && d["commit"] == ARGV[1] && d["links"].is_a?(Hash) && d["source_id"].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(d["source_id"])
+exit(ok ? 0 : 1)
+' "$folder/owner/places/$entry" "$mbase" 2>/dev/null; then
+              die "the retained sync manifest $entry is not valid; refusing to touch it" 77
+            fi
+          done < <(/bin/ls -A "$folder/owner/places" 2>/dev/null || true)
+        fi
+        prior_proof=1
+      fi
+    else
+      # No store folder: either the proof store is empty or a partial install.
+      prior_proof=1
+    fi
+    for entry in "syncowner:$folder/owner" "syncconfig:$folder/config" "syncstatus:$status_dir" "synchost:$installed_host" "syncbin:$folder/bin" "synclib:$folder/lib" "syncagent:$plist"; do
+      marker=${entry%%:*}
+      target=${entry#*:}
+      if [[ -e $target || -L $target ]]; then
+        if ! record_has_kind "$marker"; then
+          die "existing path $target is not named by the proof record; refusing to touch it" 77
+        fi
+      fi
+    done
+    return 0
+  fi
+  for entry in "$folder/owner" "$folder/config" "$status_dir" "$installed_host" "$folder/bin" "$folder/lib" "$plist"; do
+    if [[ -e $entry || -L $entry ]]; then
+      die "existing path $entry is not named in the step1 record; refusing to touch it" 77
+    fi
+  done
+}
+
+cleanup() {
+  local rc=$?
+  local need_undo=0
+  trap - EXIT INT TERM HUP
+  set +e
+  ssh_close
+  if (( sync_runtime_present )); then
+    need_undo=1
+  elif (( prove_started && ! sync_undo_done )); then
+    if runtime_exists; then need_undo=1; fi
+  fi
+  if (( need_undo )); then
+    printf '\n== cleanup: stopping the sync runtime ==\n' >&2
+    if [[ -n ${sync_config:-} && -f $sync_config ]]; then
+      if "$repo/core/bin/ug-setup" --config "$sync_config" --remove-sync; then
+        sync_runtime_present=0
+        sync_undo_done=1
+        printf 'ok: sync runtime removed during cleanup\n' >&2
+      else
+        keep_work=1
+      fi
+    else
+      keep_work=1
+    fi
+    if (( keep_work )); then
+      printf 'cleanup could not stop the sync; work folder kept at %s\n' "$work" >&2
+      printf 'undo with: %q --config %q --remove-sync\n' "$repo/core/bin/ug-setup" "${sync_config:-}" >&2
+    fi
+  fi
+  if (( ! keep_work )); then
+    if ! safe_remove_work; then
+      printf 'cleanup left the fresh work folder at %s\n' "${work_real:-$work}" >&2
+    fi
+  fi
+  exit "$rc"
+}
+
+g() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    "$GIT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false \
+    -c commit.gpgsign=false -c user.name=proof -c user.email=proof@example.invalid "$@"
+}
+
+mode_of() {
+  /usr/bin/stat -f '%Lp' "$1"
+}
+
+uid_of() {
+  /usr/bin/stat -f '%u' "$1"
+}
+
+file_hash() {
+  /usr/bin/shasum -a 256 "$1" | /usr/bin/awk '{ print $1 }'
+}
+
+current_target() {
+  "$RUBY" -e 'puts File.readlink(ARGV[0])' "$folder/config/current"
+}
+
+short() {
+  local s=$1
+  printf '%s' "${s:0:12}"
+}
+
+shq() {
+  local s=$1
+  case $s in
+    *"'"*|*$'\n'*|*$'\r'*) die "a path for ssh is not safe to quote" 77 ;;
+  esac
+  printf "'%s'" "$s"
+}
+
+run_setup() {
+  local log=$1
+  shift
+  local rc=0
+  set +e
+  ( umask 022; "$repo/core/bin/ug-setup" "$@" ) 2>&1 | /usr/bin/tee "$log"
+  rc=${PIPESTATUS[0]}
+  set -e
+  return "$rc"
+}
+
+parse_args() {
+  while (($#)); do
+    case $1 in
+      --config)
+        (($# >= 2)) || { usage >&2; exit 64; }
+        [[ -z $step1_config ]] || { usage >&2; exit 64; }
+        step1_config=$2
+        shift 2
+        ;;
+      --config=*)
+        [[ -z $step1_config ]] || { usage >&2; exit 64; }
+        step1_config=${1#--config=}
+        shift
+        ;;
+      --owner-alert)
+        (($# >= 2)) || { usage >&2; exit 64; }
+        have_owner_alert=1
+        shift
+        owner_alert_argv=("$@")
+        break
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        printf 'unknown argument: %s\n' "$1" >&2
+        usage >&2
+        exit 64
+        ;;
+    esac
+  done
+  [[ -n $step1_config ]] || { usage >&2; exit 64; }
+}
+
+load_step1_config() {
+  local out rc=0 tag value omitted=0 k priv
+  local -a keys=()
+  if [[ ! -f $step1_config || -L $step1_config || ! -r $step1_config ]]; then
+    die "config $step1_config is not a readable plain file" 78
+  fi
+  out=$("$RUBY" "$repo/core/lib/config.rb" "$step1_config" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    die "invalid step1 config: $out" "$rc"
+  fi
+  account_name=''
+  account_owner=''
+  folder=''
+  while IFS=$'\t' read -r tag value; do
+    case $tag in
+      name) account_name=$value ;;
+      owner) account_owner=$value ;;
+      folder) folder=$value ;;
+      login_keys_omitted) if [[ $value == 1 ]]; then omitted=1; fi ;;
+      key_file) keys+=("$value") ;;
+      sync_field)
+        if [[ $value != 0 ]]; then
+          die "step1 config must not contain sync fields; pass the account-only host.yml used for the empty account" 78
+        fi
+        ;;
+      *) die "unexpected step1 config output" 78 ;;
+    esac
+  done <<<"$out"
+  [[ -n $account_name && -n $account_owner && -n $folder ]] || die "step1 config did not give account values" 78
+  [[ $account_name =~ ^[a-z][a-z0-9_-]{0,30}$ ]] || die "step1 account.name is not a safe name" 78
+  [[ $account_owner =~ ^[A-Za-z0-9._-]+$ ]] || die "step1 account.owner is not a safe name" 78
+  [[ $folder =~ ^/[A-Za-z0-9_./-]+$ && $folder != */ ]] || die "step1 account.folder is not a safe absolute path" 78
+  owner_uid=$(/usr/bin/id -u) || die "cannot read the owner uid"
+  if [[ $(/usr/bin/id -un) != "$account_owner" ]]; then
+    die "run as $account_owner, the owner in the step1 config" 2
+  fi
+  owner_home=$(/usr/bin/dscl . -read "/Users/$account_owner" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: //p') || owner_home=''
+  if [[ $owner_home != /* || ! -d $owner_home || -L $owner_home ]]; then
+    die "cannot read the owner home folder" 77
+  fi
+  agent_home="/Users/$account_name"
+  account_uid=$(/usr/bin/id -u "$account_name" 2>/dev/null) || die "the agent user $account_name does not exist; install step 1 first" 77
+  [[ $account_uid =~ ^[0-9]+$ && $account_uid != 0 ]] || die "the agent user $account_name has an invalid uid" 77
+  if (( omitted )); then
+    for k in "$owner_home"/.ssh/id_*.pub; do
+      if [[ -f $k && ! -L $k ]]; then keys+=("$k"); fi
+    done
+  fi
+  ssh_key=''
+  for k in ${keys[@]+"${keys[@]}"}; do
+    case $k in
+      '~') k=$owner_home ;;
+      '~/'*) k=$owner_home/${k#\~/} ;;
+    esac
+    if [[ $k == *.pub && -f $k && ! -L $k && -r $k ]]; then
+      priv=${k%.pub}
+      if [[ -f $priv && ! -L $priv && -r $priv && -s $priv ]]; then
+        ssh_key=$priv
+        break
+      fi
+    fi
+  done
+  [[ -n $ssh_key ]] || die "no readable private key beside a configured .pub login key; put the private key next to the .pub file" 77
+  record="$folder/record"
+  status_dir='/Users/Shared/underground-status'
+  published="$status_dir/underground.json"
+  installed_host="$folder/owner/host.yml"
+}
+
+preflight() {
+  local p out rc=0
+  if [[ $(/usr/bin/uname -s) != Darwin ]]; then
+    die "this proof runs on macOS only" 77
+  fi
+  if [[ $(/usr/bin/id -u) == 0 ]]; then
+    die "run as the owner, not root" 77
+  fi
+  if [[ ! -x $RUBY || ! -x $GIT || ! -x $SSH || ! -x /bin/launchctl || ! -x /usr/bin/plutil || ! -x /usr/bin/dscl || ! -x /usr/bin/shasum || ! -x /usr/bin/stat || ! -x /usr/bin/mktemp ]]; then
+    die "missing a required macOS tool" 77
+  fi
+  if [[ ! -x /usr/bin/printf || ! -x /usr/bin/touch || ! -x /bin/rm || ! -x /bin/mv || ! -x /bin/ln || ! -x /bin/chmod || ! -x /usr/bin/id || ! -x /usr/bin/tr || ! -x /usr/bin/stat ]]; then
+    die "missing a required macOS tool for the read-only attack checks" 77
+  fi
+  if [[ ! -f $repo/core/bin/ug-setup || -L $repo/core/bin/ug-setup || ! -f $repo/core/lib/config.rb ]]; then
+    die "run tests/prove-sync from an Underground checkout" 77
+  fi
+  load_step1_config
+  if [[ ! -f $record || -L $record || ! -r $record ]]; then
+    die "no step1 record at $record; install the empty step1 account first" 77
+  fi
+  inspect_sync_state
+  if ! /usr/bin/grep -Fqx "folder $folder" "$record"; then
+    die "the step1 record does not match the config folder" 77
+  fi
+  if ! /usr/bin/grep -Fqx "home $agent_home" "$record"; then
+    die "the step1 record does not match the config account home" 77
+  fi
+  if ! /usr/bin/grep -Eq "^user ${account_name} [0-9]+$" "$record"; then
+    die "the step1 record does not name the agent user" 77
+  fi
+  if [[ ! -d $agent_home || -L $agent_home || ! -d $folder || -L $folder ]]; then
+    die "the step1 account home or folder is missing or unsafe" 77
+  fi
+  for p in /Library/LaunchDaemons/underground.*.plist; do
+    if [[ -e $p || -L $p ]]; then
+      die "unexpected root service file $p; refusing to touch it" 77
+    fi
+  done
+  for p in "$owner_home"/Library/LaunchAgents/underground.*.plist; do
+    if [[ -e $p || -L $p ]]; then
+      if [[ $p == "$owner_home/Library/LaunchAgents/underground.sources.plist" ]] && (( prior_sync )) && record_has_kind syncagent; then
+        continue
+      fi
+      die "unexpected service file $p; refusing to touch it" 77
+    fi
+  done
+  if /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then
+    if (( ! prior_sync )) || ! record_has_kind syncagent; then
+      die "underground.sources is loaded and not named by the proof record; refusing to touch it" 77
+    fi
+  fi
+  if (( ! prior_sync )); then
+    out=$( ( umask 022; "$repo/core/bin/ug-setup" --config "$step1_config" --check ) 2>&1 ) || rc=$?
+    if (( rc != 0 )); then
+      die "step1 check refused with exit $rc: $out" "$rc"
+    fi
+  fi
+  bundled_alert_path="$repo/tests/prove-alert"
+  bundled_secret_path="$owner_home/.local/share/underground/secrets/hark-alert-token"
+  bundled_alert=0
+  if (( have_owner_alert )); then
+    if [[ -z ${owner_alert_argv[0]:-} ]]; then
+      die "--owner-alert needs a program" 64
+    fi
+    if [[ ${owner_alert_argv[0]} != /* ]]; then
+      die "--owner-alert program must be an absolute path" 64
+    fi
+    if [[ ! -f ${owner_alert_argv[0]} || ! -x ${owner_alert_argv[0]} ]]; then
+      die "the owner alert program is not an executable file" 64
+    fi
+    for p in ${owner_alert_argv[@]+"${owner_alert_argv[@]}"}; do
+      if [[ -z $p ]]; then
+        die "owner alert arguments must not be empty" 64
+      fi
+      case $p in
+        *[[:cntrl:]]*) die "owner alert arguments must not contain control characters" 64 ;;
+      esac
+    done
+    if [[ ${owner_alert_argv[0]} == "$bundled_alert_path" ]]; then
+      bundled_alert=1
+    elif [[ -f $bundled_alert_path && ${owner_alert_argv[0]} -ef $bundled_alert_path ]]; then
+      bundled_alert=1
+    fi
+    if (( bundled_alert )) && ((${#owner_alert_argv[@]} != 1)); then
+      die "tests/prove-alert takes no alert arguments; set its token on a terminal with tests/prove-alert --store-token" 64
+    fi
+  fi
+}
+
+make_work() {
+  local p
+  p=$(/usr/bin/mktemp -d /private/tmp/ug-prove-sync.XXXXXX) || die "cannot make a fresh work folder"
+  case $p in
+    /private/tmp/ug-prove-sync.*) ;;
+    *) die "unexpected work folder $p" 77 ;;
+  esac
+  if [[ -L $p || ! -d $p || $(/usr/bin/stat -f '%u' "$p") != "$owner_uid" ]]; then
+    die "the fresh work folder is not safe" 77
+  fi
+  chmod 700 "$p" || die "cannot protect the fresh work folder"
+  work_real=$(cd "$p" && pwd -P) || die "cannot resolve the fresh work folder"
+  work=$work_real
+  work_token=$("$RUBY" -rsecurerandom -e 'print SecureRandom.hex(16)') || die "cannot make a work token"
+  printf '%s\n' "$work_token" >"$work/.prove-sync-owned" || die "cannot mark the fresh work folder"
+  chmod 600 "$work/.prove-sync-owned" || die "cannot protect the work marker"
+}
+
+prepare_repo() {
+  remote="$work/remote.git"
+  checkout="$work/checkout"
+  mkdir -p "$checkout/items" "$checkout/private" "$checkout/proof-sync" || die "cannot make the private checkout"
+  chmod 700 "$checkout" "$checkout/items" "$checkout/private" "$checkout/proof-sync" || die "cannot protect the private checkout"
+  g init -q --bare "$remote" || die "cannot make the local bare remote"
+  chmod 700 "$remote" || die "cannot protect the local bare remote"
+  g -C "$remote" symbolic-ref HEAD refs/heads/next || die "cannot set the remote branch next"
+  g init -q "$checkout" || die "cannot initialise the private checkout"
+  g -C "$checkout" symbolic-ref HEAD refs/heads/next || die "cannot set checkout branch next"
+  g -C "$checkout" remote add origin "file://$remote" || die "cannot add the local remote"
+  printf 'initial proof value\n' >"$checkout/items/appear.txt" || die "cannot write the initial proof file"
+  "$RUBY" -rsecurerandom -e 'puts SecureRandom.hex(16)' >"$work/private.token" || die "cannot write the private marker"
+  cp "$work/private.token" "$checkout/private/note.txt" || die "cannot write the owner_only file"
+  "$RUBY" -rsecurerandom -e 'puts "proof-sync-marker #{SecureRandom.hex(16)}"' >"$work/proof-marker" || die "cannot write the proof marker"
+  cp "$work/proof-marker" "$checkout/proof-sync/marker.txt" || die "cannot place the proof marker in the checkout"
+  chmod 600 "$work/private.token" "$work/proof-marker" "$checkout/private/note.txt" "$checkout/items/appear.txt" "$checkout/proof-sync/marker.txt" || die "cannot protect proof files"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write places.yml"
+places:
+  - from: proof-sync/marker.txt
+  - from: items/appear.txt
+    to: .proof-sync-appear.txt
+owner_only:
+  - private
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
+  g -C "$checkout" add -A || die "cannot stage the initial commit"
+  g -C "$checkout" commit -q -m "initial proof config" || die "cannot commit the initial config"
+  g -C "$checkout" push -q origin next || die "cannot push the initial commit"
+  initial_commit=$(g -C "$checkout" rev-parse HEAD) || die "cannot read the initial commit"
+  [[ $initial_commit =~ ^[0-9a-f]{40}$ ]] || die "unexpected initial commit id" 1
+  ok "created owner-only local remote and private checkout on branch next ($(short "$initial_commit"))"
+}
+
+prepare_alert() {
+  local secret_path=''
+  if (( bundled_alert )); then secret_path=$bundled_secret_path; fi
+  cat >"$work/alert.sh" <<'SH' || die "cannot write the local alert capture"
+#!/bin/bash
+set -u
+umask 077
+if (($# >= 2)); then capture=$1; gate=$2; shift 2; else exit 1; fi
+if [[ -z $capture ]]; then exit 1; fi
+payload=$(/bin/cat) || exit 1
+if [[ -z $payload ]]; then exit 1; fi
+if (($#)) && [[ -e $gate && ! -L $gate ]]; then
+  event=$(printf '%s\n' "$payload" | /usr/bin/ruby -rjson -e 'begin; o = JSON.parse(STDIN.read); print o["event"].to_s; rescue StandardError; end' 2>/dev/null) || event=''
+  if [[ $event == begin ]]; then
+    if /bin/mv "$gate" "$gate.claimed" 2>/dev/null; then
+      result=0
+      printf '%s\n' "$payload" | "$@" >/dev/null 2>&1 || result=$?
+      printf '%s\n' "$result" >"$gate.result" 2>/dev/null || true
+    fi
+  fi
+fi
+printf '%s\n' "$payload" >>"$capture" || exit 1
+exit 0
+SH
+  chmod 700 "$work/alert.sh" || die "cannot make the alert capture executable"
+  : >"$work/alert-capture.jsonl" || die "cannot make the alert capture file"
+  chmod 600 "$work/alert-capture.jsonl" || die "cannot protect the alert capture file"
+  sync_config="$work/host.yml"
+  PROVE_EVERY=$EVERY "$RUBY" -ryaml -e '
+require "yaml"
+src, out, remote, wrapper, capture, gate, secret_path = ARGV[0, 7]
+extra = ARGV[7..-1] || []
+doc = YAML.safe_load(File.read(src))
+raise "step1 config must hold a map" unless doc.is_a?(Hash)
+raise "step1 config must contain only account" unless (doc.keys - ["account"]).empty?
+acct = doc["account"]
+raise "step1 config must hold an account map" unless acct.is_a?(Hash)
+cfg = {
+  "account" => acct,
+  "source" => "file://" + remote,
+  "branch" => "next",
+  "every" => Integer(ENV.fetch("PROVE_EVERY")),
+  "alert" => [wrapper, capture, gate] + extra
+}
+cfg["secrets"] = { "hark-alert-token" => secret_path } unless secret_path.empty?
+File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
+  file.write(YAML.dump(cfg))
+end
+' "$step1_config" "$sync_config" "$remote" "$work/alert.sh" "$work/alert-capture.jsonl" "$work/forward.gate" "$secret_path" ${owner_alert_argv[@]+"${owner_alert_argv[@]}"} || die "cannot write the sync host.yml"
+  if [[ ! -f $sync_config || -L $sync_config || $(mode_of "$sync_config") != 600 ]]; then
+    die "the generated sync host.yml is not an owner-only plain file" 78
+  fi
+}
+
+check_sync_config() {
+  local out rc=0
+  out=$( ( umask 022; "$repo/core/bin/ug-setup" --config "$sync_config" --check ) 2>&1 ) || rc=$?
+  if (( rc != 0 )); then
+    die "sync host.yml check refused with exit $rc: $out" "$rc"
+  fi
+}
+
+check_owner_secret() {
+  local out rc=0
+  if (( ! bundled_alert )); then return 0; fi
+  out=$(/usr/bin/ruby "$repo/core/bin/ug-secret" check --config "$sync_config" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    die "owner secret check for tests/prove-alert failed: $out; run tests/prove-alert --store-token on a terminal, then retry" 1
+  fi
+  ok "owner secret check for tests/prove-alert passed"
+}
+
+refuse_interrupted_runtime() {
+  local kind
+  if (( ! prior_sync )); then return 0; fi
+  for kind in syncagent synchost syncbin synclib; do
+    if record_has_kind "$kind"; then
+      keep_work=1
+      printf 'The sync runtime from an interrupted proof is still installed; refusing to continue.\n' >&2
+      printf 'Recover with:\n  %q --config %q --remove-sync\n' "$repo/core/bin/ug-setup" "$sync_config" >&2
+      die "remove the interrupted proof runtime with the command above, then rerun tests/prove-sync" 77
+    fi
+  done
+}
+
+run_prove() {
+  local last
+  step "Run real ug-setup --prove with sync settings (you type the sudo password)"
+  prove_started=1
+  printf 'The account and sync stay installed after --prove; launchd will run every %s seconds.\n' "$EVERY"
+  local rc=0
+  run_setup "$work/prove.log" --config "$sync_config" --prove || rc=$?
+  if (( rc != 0 )); then
+    die "ug-setup --prove failed with exit $rc" "$rc"
+  fi
+  last=$(/usr/bin/awk 'NF { line=$0 } END { print line }' "$work/prove.log") || die "cannot read the prove log"
+  if [[ $last != PASS ]]; then
+    die "ug-setup --prove did not end with PASS (last line: $last)" 1
+  fi
+  sync_runtime_present=1
+  ok "ug-setup --prove passed and left the account and sync installed"
+}
+
+verify_installed() {
+  local p pj list x
+  if [[ ! -d $folder/owner || -L $folder/owner || $(mode_of "$folder/owner") != 700 || $(uid_of "$folder/owner") != "$owner_uid" ]]; then
+    die "owner data folder is not owner 700"
+  fi
+  if [[ ! -d $folder/config || -L $folder/config || $(mode_of "$folder/config") != 755 || $(uid_of "$folder/config") != "$owner_uid" ]]; then
+    die "config store folder is not owner 755"
+  fi
+  if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
+    die "installed bin folder is not root 755"
+  fi
+  for p in ug-link ug-log ug-secret ug-status ug-sync; do
+    if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
+      die "installed command $p is missing or not root 555"
+    fi
+  done
+  if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
+    die "installed lib folder is not root 755"
+  fi
+  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts; do
+    if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
+      die "installed library $p is missing or not root 444"
+    fi
+  done
+  if [[ ! -f $installed_host || -L $installed_host || $(mode_of "$installed_host") != 600 || $(uid_of "$installed_host") != "$owner_uid" ]]; then
+    die "installed host.yml is not owner 600"
+  fi
+  if [[ ! -d $status_dir || -L $status_dir || $(mode_of "$status_dir") != 755 || $(uid_of "$status_dir") != "$owner_uid" ]]; then
+    die "published status folder is not owner 755"
+  fi
+  if [[ ! -f $record || -L $record ]]; then
+    die "the account record disappeared after prove"
+  fi
+  if ! /usr/bin/grep -Fqx "folder $folder" "$record" || ! /usr/bin/grep -Fqx "home $agent_home" "$record" || ! /usr/bin/grep -Eq "^user ${account_name} [0-9]+$" "$record"; then
+    die "the account record no longer matches the installed account"
+  fi
+  p="$owner_home/Library/LaunchAgents/underground.sources.plist"
+  if [[ ! -f $p || -L $p || $(mode_of "$p") != 644 || $(uid_of "$p") != "$owner_uid" ]]; then
+    die "LaunchAgent underground.sources.plist is missing or has wrong mode"
+  fi
+  list=''
+  for x in "$owner_home"/Library/LaunchAgents/underground.*.plist; do
+    if [[ -e $x || -L $x ]]; then list="$list ${x##*/}"; fi
+  done
+  if [[ $list != ' underground.sources.plist' ]]; then
+    die "unexpected owner LaunchAgents for Underground:$list"
+  fi
+  for x in /Library/LaunchDaemons/underground.*.plist; do
+    if [[ -e $x || -L $x ]]; then
+      die "unexpected root LaunchDaemon $x; sync must use launchd owner agent only"
+    fi
+  done
+  if ! /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then
+    die "LaunchAgent underground.sources is not loaded in the owner gui domain"
+  fi
+  pj=$(/usr/bin/plutil -convert json -o - "$p") || die "cannot read the LaunchAgent plist"
+  if ! printf '%s\n' "$pj" | "$RUBY" -rjson -e '
+d = JSON.parse(STDIN.read)
+args = d["ProgramArguments"]
+ok = d["Label"] == "underground.sources" && d["RunAtLoad"] == true && d["StartInterval"] == Integer(ARGV[0])
+ok = false unless args.is_a?(Array) && args.include?(ARGV[1])
+ok = false unless args.is_a?(Array) && (0...(args.length - 1)).any? { |i| args[i] == "--config" && args[i + 1] == ARGV[2] }
+exit(ok ? 0 : 1)
+' "$EVERY" "$folder/bin/ug-sync" "$installed_host"; then
+    die "LaunchAgent underground.sources is not configured as expected"
+  fi
+  ok "installed state matches: sync dirs, root commands/libs, host.yml, launchd agent only"
+}
+
+read_status() {
+  local rc=0
+  status_raw=$("$folder/bin/ug-status" --json 2>/dev/null) || rc=$?
+  status_rc=$rc
+  if (( rc != 0 && rc != 1 )); then return 1; fi
+  if [[ -z ${status_raw:-} ]]; then return 1; fi
+  return 0
+}
+
+status_state() {
+  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e 'd = JSON.parse(STDIN.read); puts d["state"].to_s'
+}
+
+status_commit() {
+  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
+d = JSON.parse(STDIN.read)
+ fact = Array(d["facts"]).find { |f| f["name"] == "delivered commit" }
+puts(fact ? fact["text"].to_s : "")
+'
+}
+
+status_message_ids() {
+  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
+d = JSON.parse(STDIN.read)
+puts Array(d["messages"]).map { |m| m["id"].to_s }.sort.join(",")
+'
+}
+
+status_last_run() {
+  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e 'd = JSON.parse(STDIN.read); puts d["last_run"].to_s'
+}
+
+assert_status() {
+  local commit=$1 want=$2 ids=$3 st cm mid expect_rc=0
+  if ! read_status; then
+    die "published status is missing or invalid"
+  fi
+  if [[ $want == attention ]]; then expect_rc=1; fi
+  st=$(status_state) || die "cannot parse published status"
+  cm=$(status_commit) || die "cannot parse published status"
+  mid=$(status_message_ids) || die "cannot parse published status"
+  if [[ $status_rc != "$expect_rc" ]]; then
+    die "ug-status exited $status_rc, expected $expect_rc for state $want"
+  fi
+  if [[ $st != "$want" ]]; then
+    die "published status state is $st, expected $want"
+  fi
+  if [[ $cm != "$commit" ]]; then
+    die "published status delivered commit is $cm, expected $commit"
+  fi
+  if [[ $mid != "$ids" ]]; then
+    die "published status messages are [$mid], expected [$ids]"
+  fi
+}
+
+wait_status_ok() {
+  local commit=$1 deadline=$((SECONDS + WAIT_LIMIT)) st cm
+  while :; do
+    if [[ -f $published && ! -L $published ]] && read_status; then
+      st=$(status_state) || st=''
+      cm=$(status_commit) || cm=''
+      if [[ $st == ok && $cm == "$commit" && $status_rc == 0 ]]; then return 0; fi
+    fi
+    if (( SECONDS >= deadline )); then
+      die "timed out after ${WAIT_LIMIT}s waiting for launchd sync to reach ok at $(short "$commit") (last state ${st:-none}, commit ${cm:-none})" 124
+    fi
+    sleep 1
+  done
+}
+
+wait_status_problem() {
+  local commit=$1 want_id=$2 deadline=$((SECONDS + WAIT_LIMIT)) st cm ids
+  while :; do
+    if read_status; then
+      st=$(status_state) || st=''
+      cm=$(status_commit) || cm=''
+      ids=$(status_message_ids) || ids=''
+      if [[ $st == attention && $cm == "$commit" && -n $ids ]]; then
+        if [[ -z $want_id || $ids == "$want_id" ]]; then return 0; fi
+      fi
+    fi
+    if (( SECONDS >= deadline )); then
+      die "timed out after ${WAIT_LIMIT}s waiting for sync error ${want_id:-any} at $(short "$commit") (last state ${st:-none}, commit ${cm:-none}, messages ${ids:-none})" 124
+    fi
+    sleep 1
+  done
+}
+
+log_last_run() {
+  local rc=0 out
+  out=$("$folder/bin/ug-log" --config "$installed_host" --last 500 --json 2>/dev/null) || rc=$?
+  if (( rc != 0 )); then return 1; fi
+  printf '%s\n' "$out" | "$RUBY" -rjson -e '
+n = 0
+STDIN.each_line do |line|
+  begin
+    o = JSON.parse(line)
+    v = o["run"].to_s.to_i
+    n = v if v > n
+  rescue JSON::ParserError
+  end
+end
+puts n
+'
+}
+
+wait_for_runs() {
+  local base=$1 need=$2 deadline=$((SECONDS + WAIT_LIMIT)) cur=0
+  while :; do
+    cur=$(log_last_run) || cur=0
+    if (( cur >= base + need )); then return 0; fi
+    if (( SECONDS >= deadline )); then
+      die "timed out after ${WAIT_LIMIT}s waiting for launchd sync runs (last run $cur, need $((base + need)))" 124
+    fi
+    sleep 1
+  done
+}
+
+capture_lines() {
+  local n
+  n=$(/usr/bin/wc -l <"$work/alert-capture.jsonl") || return 1
+  printf '%s\n' "$n" | /usr/bin/tr -d ' '
+}
+
+alert_count_after() {
+  local event=$1 id=$2 from=$3
+  "$RUBY" -rjson -e '
+event, id, from, path = ARGV
+from = from.to_i
+n = 0
+idx = 0
+File.foreach(path) do |line|
+  idx += 1
+  next if idx <= from
+  line = line.strip
+  next if line.empty?
+  begin
+    o = JSON.parse(line)
+  rescue JSON::ParserError
+    exit 1
+  end
+  n += 1 if o["event"] == event && o["id"] == id
+end
+puts n
+' "$event" "$id" "$from" "$work/alert-capture.jsonl"
+}
+
+alert_summary() {
+  "$RUBY" -rjson -e '
+path = ARGV[0]
+counts = Hash.new(0)
+total = 0
+File.foreach(path) do |line|
+  line = line.strip
+  next if line.empty?
+  begin
+    o = JSON.parse(line)
+  rescue JSON::ParserError
+    warn "capture line is not JSON"
+    exit 1
+  end
+  valid = o["format"] == 1 && o["program"] == "underground" && %w[begin end].include?(o["event"]) && %w[id text do since].all? { |k| o[k].is_a?(String) }
+  unless valid
+    warn "capture line has wrong fields"
+    exit 1
+  end
+  ev = o["event"]
+  msg_id = o["id"]
+  counts["#{ev}:#{msg_id}"] += 1
+  total += 1
+end
+puts "#{total} events: " + counts.keys.sort.map { |k| "#{k}=#{counts[k]}" }.join(" ")
+' "$work/alert-capture.jsonl"
+}
+
+ssh_init() {
+  local rc=0 out
+  cp "$folder/lib/known_hosts" "$work/known_hosts" || die "cannot copy the pinned host key"
+  chmod 600 "$work/known_hosts" || die "cannot protect the known_hosts copy"
+  ssh_base=(
+    -F /dev/null
+    -i "$ssh_key"
+    -o IdentitiesOnly=yes
+    -o PreferredAuthentications=publickey
+    -o PasswordAuthentication=no
+    -o KbdInteractiveAuthentication=no
+    -o StrictHostKeyChecking=yes
+    -o UserKnownHostsFile="$work/known_hosts"
+    -o GlobalKnownHostsFile=/dev/null
+    -o HostKeyAlgorithms=ssh-ed25519
+    -o ConnectTimeout=15
+    -o ForwardAgent=no
+    -o ForwardX11=no
+    -o ClearAllForwardings=yes
+    -o ControlMaster=auto
+    -o ControlPath="$work/ssh.sock"
+    -o ControlPersist=600
+  )
+  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o BatchMode=yes "$account_name@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    if [[ -t 0 ]]; then
+      printf 'SSH login as %s needs your key passphrase; type it once:\n' "$account_name"
+      if ! "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o NumberOfPasswordPrompts=0 "$account_name@127.0.0.1" /usr/bin/true; then
+        die "SSH login as $account_name failed; check the step 1 login proof and key" 1
+      fi
+    else
+      die "SSH login as $account_name failed in BatchMode and no terminal is attached for a key passphrase" 1
+    fi
+  fi
+  ssh_master_open=1
+  out=$(agent_ssh "/usr/bin/id -un") || die "cannot run a command by SSH as $account_name"
+  if [[ $out != "$account_name" ]]; then
+    die "SSH command ran as unexpected user $out" 77
+  fi
+  ok "SSH login as the agent account works from the pinned host key"
+}
+
+agent_ssh() {
+  local command=$1
+  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
+}
+
+agent_read_link() {
+  local path=$1
+  agent_ssh "test -L $(shq "$path") && /bin/cat $(shq "$path")"
+}
+
+agent_absent() {
+  local path=$1 rc=0
+  agent_ssh "test ! -e $(shq "$path") && test ! -L $(shq "$path")" >/dev/null 2>&1 || rc=$?
+  if (( rc == 255 )); then
+    die "SSH login as $account_name failed while checking $path" 1
+  fi
+  return "$rc"
+}
+
+check_agent_status() {
+  local commit=$1 want=$2 ids=$3 rc=0 out expect_rc=0
+  if [[ $want == attention ]]; then expect_rc=1; fi
+  out=$(agent_ssh "$folder/bin/ug-status --json") || rc=$?
+  if (( rc != expect_rc )); then
+    die "ug-status through SSH as the agent account exited $rc, expected $expect_rc"
+  fi
+  if ! printf '%s\n' "$out" | "$RUBY" -rjson -e '
+begin
+  d = JSON.parse(STDIN.read)
+  want, commit, ids = ARGV
+  raise "format" unless d["format"] == 1 && d["program"] == "underground"
+  raise "state" unless d["state"] == want
+  fact = Array(d["facts"]).find { |f| f["name"] == "delivered commit" }
+  raise "commit" unless fact && fact["text"] == commit
+  mids = Array(d["messages"]).map { |m| m["id"].to_s }.sort.join(",")
+  raise "messages" unless mids == ids
+rescue StandardError => e
+  warn "agent status check: #{e.message}"
+  exit 1
+end
+' "$want" "$commit" "$ids"; then
+    die "status through SSH as the agent account did not match"
+  fi
+  ok "status read through SSH as the agent account: $want at $(short "$commit")${ids:+ (message $ids)}"
+}
+
+check_delivery() {
+  local value
+  step "Check initial delivery, read-only store and status"
+  ssh_init
+  if ! agent_absent "$agent_home/.proof-sync-next.txt" || ! agent_absent "$agent_home/.proof-sync-main-only.txt"; then
+    die "an unexpected proof link exists in the agent home"
+  fi
+  value=$(agent_read_link "$agent_home/.proof-sync-appear.txt") || die "the agent account cannot read the delivered link"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the delivered link has unexpected content"
+  fi
+  value=$(agent_ssh "/bin/cat $(shq "$folder/config/current/items/appear.txt")") || die "the agent account cannot read the store file"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the store file has unexpected content"
+  fi
+  if [[ $(current_target) != "$initial_commit" ]]; then
+    die "config store current link does not point to the delivered commit"
+  fi
+  if [[ ! -f $folder/config/current/proof-sync/marker.txt || -L $folder/config/current/proof-sync/marker.txt ]]; then
+    die "the proof marker is missing from the config store"
+  fi
+  if [[ $(file_hash "$folder/config/current/proof-sync/marker.txt") != $(file_hash "$work/proof-marker") ]]; then
+    die "the proof marker in the config store does not match this run"
+  fi
+  if [[ $(mode_of "$folder/config/current/proof-sync/marker.txt") != 444 || $(uid_of "$folder/config/current/proof-sync/marker.txt") != "$owner_uid" ]]; then
+    die "the proof marker is not owner-read-only 444"
+  fi
+  if [[ $(mode_of "$folder/config/current/items/appear.txt") != 444 || $(uid_of "$folder/config/current/items/appear.txt") != "$owner_uid" ]]; then
+    die "delivered store file is not owner-read-only 444"
+  fi
+  if tree_has_pattern_file "$folder/config" "$work/private.token"; then
+    die "an owner_only item appeared in the config store"
+  fi
+  for p in "$published" "$folder/owner/log.jsonl"; do
+    if [[ -f $p ]] && file_has_pattern_file "$p" "$work/private.token"; then
+      die "an owner_only item appeared in status or log"
+    fi
+  done
+  assert_status "$initial_commit" ok ""
+  check_agent_status "$initial_commit" ok ""
+  if [[ $(mode_of "$published") != 644 || $(uid_of "$published") != "$owner_uid" ]]; then
+    die "published status file is not owner 644"
+  fi
+  ok "delivery to the agent home works; store is read-only; owner_only is absent"
+}
+
+read_only_attacks() {
+  local store_file="$folder/config/current/items/appear.txt"
+  local store_hash bin_hash lib_hash host_hash current
+  step "Try read-only attacks as the agent account over SSH"
+  store_hash=$(file_hash "$store_file") || die "cannot hash the store file"
+  bin_hash=$(file_hash "$folder/bin/ug-sync") || die "cannot hash ug-sync"
+  lib_hash=$(file_hash "$folder/lib/sync.rb") || die "cannot hash sync.rb"
+  host_hash=$(file_hash "$installed_host") || die "cannot hash host.yml"
+  current=$(current_target) || die "cannot read current target"
+
+  attack() {
+    local label=$1 command=$2 rc=0 out lc
+    out=$(agent_ssh "LC_ALL=C; export LC_ALL; $command" 2>&1 >/dev/null) || rc=$?
+    if (( rc == 0 )); then
+      die "read-only attack succeeded unexpectedly: $label"
+    fi
+    if (( rc == 126 || rc == 127 || rc == 255 )); then
+      die "read-only attack did not reach a permission check: $label (exit $rc)"
+    fi
+    lc=$(printf '%s' "$out" | /usr/bin/tr '[:upper:]' '[:lower:]') || die "cannot inspect the attack error: $label"
+    case $lc in
+      *"permission denied"*|*"operation not permitted"*) ;;
+      *) die "read-only attack was not denied by permissions: $label (exit $rc)" ;;
+    esac
+    ok "refused: $label"
+  }
+
+  attack "write to a store file" "/usr/bin/printf x >> $(shq "$store_file")"
+  attack "change a store file mode" "/bin/chmod 600 $(shq "$store_file")"
+  attack "delete a store file" "/bin/rm -f $(shq "$store_file")"
+  attack "rename a store file" "/bin/mv $(shq "$store_file") $(shq "$folder/config/current/items/moved")"
+  attack "create a file in a commit folder" "/usr/bin/touch $(shq "$folder/config/current/items/new.txt")"
+  attack "remove the current link" "/bin/rm -f $(shq "$folder/config/current")"
+  attack "replace the current link" "/bin/ln -sfn /tmp $(shq "$folder/config/current")"
+  attack "write to ug-sync" "/usr/bin/printf x >> $(shq "$folder/bin/ug-sync")"
+  attack "write to sync.rb" "/usr/bin/printf x >> $(shq "$folder/lib/sync.rb")"
+  attack "write to host.yml" "/usr/bin/printf x >> $(shq "$installed_host")"
+  attack "write to published status" "/usr/bin/printf x >> $(shq "$published")"
+  attack "write through a home link" "/usr/bin/printf x >> $(shq "$agent_home/.proof-sync-appear.txt")"
+  attack "touch through a home link" "/usr/bin/touch $(shq "$agent_home/.proof-sync-appear.txt")"
+
+  if [[ $(file_hash "$store_file") != "$store_hash" || $(file_hash "$folder/bin/ug-sync") != "$bin_hash" || $(file_hash "$folder/lib/sync.rb") != "$lib_hash" || $(file_hash "$installed_host") != "$host_hash" ]]; then
+    die "a protected file changed during the read-only attacks"
+  fi
+  if [[ $(current_target) != "$current" ]]; then
+    die "the current link changed during the read-only attacks"
+  fi
+  if [[ -e $folder/config/current/items/new.txt || -e $folder/config/current/items/moved || -L $folder/config/current/items/new.txt || -L $folder/config/current/items/moved ]]; then
+    die "an attack created an unexpected store entry"
+  fi
+  if [[ $(mode_of "$store_file") != 444 || $(uid_of "$store_file") != "$owner_uid" ]]; then
+    die "store file mode changed"
+  fi
+  if [[ $(mode_of "$folder/bin/ug-sync") != 555 || $(uid_of "$folder/bin/ug-sync") != 0 ]]; then
+    die "installed command mode changed"
+  fi
+  if [[ $(mode_of "$installed_host") != 600 || $(uid_of "$installed_host") != "$owner_uid" ]]; then
+    die "installed host.yml mode changed"
+  fi
+  if [[ $(mode_of "$published") != 644 || $(uid_of "$published") != "$owner_uid" ]]; then
+    die "published status mode changed"
+  fi
+  assert_status "$initial_commit" ok ""
+  ok "all protected files and modes are unchanged; status still ok at the delivered commit"
+}
+
+commit_and_push() {
+  local message=$1 commit
+  g -C "$checkout" add -A || return 1
+  g -C "$checkout" commit -q -m "$message" || return 1
+  g -C "$checkout" push -q origin next || return 1
+  commit=$(g -C "$checkout" rev-parse HEAD) || return 1
+  printf '%s\n' "$commit"
+}
+
+push_delivery() {
+  local c1 value
+  step "Push a new placed file; launchd delivers it"
+  printf 'next proof value\n' >"$checkout/items/next.txt" || die "cannot write the next proof file"
+  chmod 600 "$checkout/items/next.txt" || die "cannot protect the next proof file"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write places.yml"
+places:
+  - from: proof-sync/marker.txt
+  - from: items/appear.txt
+    to: .proof-sync-appear.txt
+  - from: items/next.txt
+    to: .proof-sync-next.txt
+owner_only:
+  - private
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
+  c1=$(commit_and_push "add next file") || die "cannot commit and push the next file"
+  [[ $c1 =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
+  wait_status_ok "$c1"
+  value=$(agent_read_link "$agent_home/.proof-sync-next.txt") || die "the agent account cannot read the new link"
+  if [[ $value != 'next proof value' ]]; then
+    die "the new delivered link has unexpected content"
+  fi
+  value=$(agent_read_link "$agent_home/.proof-sync-appear.txt") || die "the first link is missing after push"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the first link changed after push"
+  fi
+  assert_status "$c1" ok ""
+  ok "push delivered commit $(short "$c1") to the agent home"
+}
+
+delete_delivery() {
+  local c2 value
+  step "Delete the new placed file; launchd removes its link"
+  /bin/rm -f "$checkout/items/next.txt" || die "cannot remove the next proof file"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write places.yml"
+places:
+  - from: proof-sync/marker.txt
+  - from: items/appear.txt
+    to: .proof-sync-appear.txt
+owner_only:
+  - private
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
+  c2=$(commit_and_push "remove next file") || die "cannot commit and push the deletion"
+  [[ $c2 =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
+  wait_status_ok "$c2"
+  if ! agent_absent "$agent_home/.proof-sync-next.txt"; then
+    die "the deleted item link is still in the agent home"
+  fi
+  value=$(agent_read_link "$agent_home/.proof-sync-appear.txt") || die "the remaining link is missing after deletion"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the remaining link changed after deletion"
+  fi
+  assert_status "$c2" ok ""
+  ok "deletion removed the link and kept the remaining item (commit $(short "$c2"))"
+}
+
+# The previous commit is tracked in a global set by push/delete helpers.
+previous_commit=''
+
+invalid_yaml_step() {
+  local c2=$previous_commit base first_last begin_n ids st cm forward_rc capture_mark
+  step "Invalid YAML: two launchd runs produce exactly one begin alert"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write invalid places.yml"
+places: [
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
+  capture_mark=$(capture_lines) || die "cannot read the local alert capture"
+  if (( have_owner_alert )); then
+    printf 'allow-one-invalid-yaml-begin\n' >"$work/forward.gate" || die "cannot write the owner alert forward gate"
+    chmod 600 "$work/forward.gate" || die "cannot protect the owner alert forward gate"
+  fi
+  commit_and_push "invalid places yaml" >/dev/null || die "cannot commit and push invalid YAML"
+  wait_status_problem "$c2" ""
+  read_status || die "cannot read status after invalid YAML"
+  st=$(status_state) || die "cannot parse status"
+  cm=$(status_commit) || die "cannot parse status"
+  ids=$(status_message_ids) || die "cannot parse status"
+  if [[ $st != attention || $cm != "$c2" || -z $ids || $ids == *,* ]]; then
+    die "expected one status message and the previous commit after invalid YAML (state $st, commit $cm, messages $ids)"
+  fi
+  if [[ $ids != settings ]]; then
+    die "invalid places.yml did not produce the UG.yaml error id settings (got $ids)" 1
+  fi
+  invalid_id=$ids
+  if [[ $(current_target) != "$c2" ]]; then
+    die "invalid YAML changed the store current link"
+  fi
+  begin_n=$(alert_count_after begin "$invalid_id" "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $begin_n != 1 ]]; then
+    die "expected one begin alert for $invalid_id, got $begin_n"
+  fi
+  if (( have_owner_alert )); then
+    if [[ ! -f $work/forward.gate.claimed || -e $work/forward.gate || -L $work/forward.gate ]]; then
+      die "the owner alert program did not receive exactly one test event"
+    fi
+    if [[ ! -f $work/forward.gate.result || -L $work/forward.gate.result ]]; then
+      die "the owner alert program did not finish for the test event"
+    fi
+    forward_rc=$(<"$work/forward.gate.result") || die "cannot read the owner alert result"
+    if [[ $forward_rc != 0 ]]; then
+      die "the owner alert program exited $forward_rc for the test event" 1
+    fi
+    ok "owner alert program received only the invalid-YAML begin event, once"
+  fi
+  first_last=$(status_last_run) || die "cannot read status last_run"
+  base=$(log_last_run) || base=0
+  wait_for_runs "$base" 1
+  sleep 1
+  read_status || die "cannot read status after the second invalid run"
+  st=$(status_state) || die "cannot parse status"
+  cm=$(status_commit) || die "cannot parse status"
+  ids=$(status_message_ids) || die "cannot parse status"
+  if [[ $st != attention || $cm != "$c2" || $ids != "$invalid_id" ]]; then
+    die "the invalid message did not persist over the second run"
+  fi
+  begin_n=$(alert_count_after begin "$invalid_id" "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $begin_n != 1 ]]; then
+    die "expected one begin alert after two invalid runs, got $begin_n"
+  fi
+  before_run=$(status_last_run) || die "cannot read status last_run"
+  if [[ -z $first_last || -z $before_run || $before_run == "$first_last" ]]; then
+    die "the second invalid run did not publish a new status"
+  fi
+  check_agent_status "$c2" attention "$invalid_id"
+  ok "invalid YAML refused as $invalid_id; old commit kept; one begin alert persisted over two runs"
+}
+
+recover_invalid() {
+  local c4 value end_n capture_mark
+  step "Recover from invalid YAML: one end alert and delivery again"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write valid places.yml"
+places:
+  - from: proof-sync/marker.txt
+  - from: items/appear.txt
+    to: .proof-sync-appear.txt
+owner_only:
+  - private
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
+  capture_mark=$(capture_lines) || die "cannot read the local alert capture"
+  c4=$(commit_and_push "recover valid places") || die "cannot commit and push recovery"
+  [[ $c4 =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
+  previous_commit=$c4
+  wait_status_ok "$c4"
+  end_n=$(alert_count_after end "$invalid_id" "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $end_n != 1 ]]; then
+    die "expected one end alert for $invalid_id, got $end_n"
+  fi
+  value=$(agent_read_link "$agent_home/.proof-sync-appear.txt") || die "the link is missing after recovery"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the link has unexpected content after recovery"
+  fi
+  assert_status "$c4" ok ""
+  ok "recovered at commit $(short "$c4"); one end alert and status ok"
+}
+
+make_bad_config() {
+  local out=$1 branch=$2
+  "$RUBY" -ryaml -e '
+require "yaml"
+src, out, branch = ARGV
+doc = YAML.safe_load(File.read(src))
+if branch == "omit"
+  doc.delete("branch")
+else
+  doc["branch"] = branch
+end
+File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAML.dump(doc)) }
+' "$sync_config" "$out" "$branch" || die "cannot write a branch test config"
+}
+
+branch_fallback_refusal() {
+  local bad out rc
+  step "Branch fallback is refused (branch next is required)"
+  make_bad_config "$work/no-branch.yml" omit
+  make_bad_config "$work/main-branch.yml" main
+  for bad in no-branch main-branch; do
+    rc=0
+    out=$( ( umask 022; "$repo/core/bin/ug-setup" --config "$work/$bad.yml" --check ) 2>&1 ) || rc=$?
+    if [[ $rc != 78 ]]; then
+      die "branch test $bad expected exit 78, got $rc: $out" 1
+    fi
+    case $out in
+      *branch*) ;;
+      *) die "branch test $bad did not name the branch refusal" 1 ;;
+    esac
+  done
+  assert_status "$previous_commit" ok ""
+  if [[ $(current_target) != "$previous_commit" ]]; then
+    die "a refused branch config changed the current link"
+  fi
+  if [[ $(mode_of "$published") != 644 || $(uid_of "$published") != "$owner_uid" ]]; then
+    die "a refused branch config changed the status file ownership or mode"
+  fi
+  if [[ $(mode_of "$status_dir") != 755 || $(uid_of "$status_dir") != "$owner_uid" ]]; then
+    die "a refused branch config changed the status folder ownership or mode"
+  fi
+  ok "configs without branch or branch main refused with exit 78; status stays ok at the previous commit"
+}
+
+missing_branch() {
+  local saved c_main value begin_n end_n capture_mark
+  step "Missing branch next is refused, even when branch main exists"
+  saved=$previous_commit
+  g -C "$checkout" checkout -q -b main "$saved" || die "cannot make the main branch test"
+  printf 'main branch fallback value\n' >"$checkout/items/main-only.txt" || die "cannot write the main fallback file"
+  chmod 600 "$checkout/items/main-only.txt" || die "cannot protect the main fallback file"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write main branch places.yml"
+places:
+  - from: proof-sync/marker.txt
+  - from: items/appear.txt
+    to: .proof-sync-appear.txt
+  - from: items/main-only.txt
+    to: .proof-sync-main-only.txt
+owner_only:
+  - private
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect main branch places.yml"
+  g -C "$checkout" add -A || die "cannot stage the main branch test"
+  g -C "$checkout" commit -q -m "main branch fallback marker" || die "cannot commit the main branch test"
+  c_main=$(g -C "$checkout" rev-parse HEAD) || die "cannot read the main branch commit"
+  g -C "$checkout" push -q origin main || die "cannot push the main branch test"
+  g -C "$checkout" checkout -q next || die "cannot return to branch next"
+  capture_mark=$(capture_lines) || die "cannot read the local alert capture"
+  g -C "$remote" update-ref -d refs/heads/next || die "cannot remove branch next from the local remote"
+  wait_status_problem "$saved" source-branch-missing
+  begin_n=$(alert_count_after begin source-branch-missing "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $begin_n != 1 ]]; then
+    die "expected one begin alert for source-branch-missing, got $begin_n"
+  fi
+  assert_status "$saved" attention source-branch-missing
+  if [[ $(current_target) != "$saved" ]]; then
+    die "missing branch changed the store current link"
+  fi
+  if ! agent_absent "$agent_home/.proof-sync-main-only.txt"; then
+    die "sync fell back to branch main and delivered its file"
+  fi
+  value=$(agent_read_link "$agent_home/.proof-sync-appear.txt") || die "the link is missing after missing branch"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the link changed after missing branch"
+  fi
+  ok "missing branch refused; branch main was not used (main commit $(short "$c_main"))"
+  capture_mark=$(capture_lines) || die "cannot read the local alert capture"
+  g -C "$checkout" push -q --force origin next || die "cannot restore branch next"
+  wait_status_ok "$saved"
+  end_n=$(alert_count_after end source-branch-missing "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $end_n != 1 ]]; then
+    die "expected one end alert for source-branch-missing, got $end_n"
+  fi
+  if ! agent_absent "$agent_home/.proof-sync-main-only.txt"; then
+    die "the main fallback file appeared after restoring next"
+  fi
+  assert_status "$saved" ok ""
+  ok "branch next restored at $(short "$saved"); one end alert and status ok"
+}
+
+rewritten_history() {
+  local saved rewrite value begin_n end_n capture_mark
+  step "Rewritten history is refused and the old commit stays"
+  saved=$previous_commit
+  g -C "$checkout" commit -q --amend -m "rewritten history proof" || die "cannot create the rewritten commit"
+  rewrite=$(g -C "$checkout" rev-parse HEAD) || die "cannot read the rewritten commit"
+  if [[ $rewrite == "$saved" ]]; then
+    die "the rewritten commit has the same id as the old commit"
+  fi
+  capture_mark=$(capture_lines) || die "cannot read the local alert capture"
+  g -C "$checkout" push -q --force origin next || die "cannot push the rewritten history"
+  wait_status_problem "$saved" source-rewritten
+  begin_n=$(alert_count_after begin source-rewritten "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $begin_n != 1 ]]; then
+    die "expected one begin alert for source-rewritten, got $begin_n"
+  fi
+  assert_status "$saved" attention source-rewritten
+  if [[ $(current_target) != "$saved" ]]; then
+    die "rewritten history changed the store current link"
+  fi
+  value=$(agent_read_link "$agent_home/.proof-sync-appear.txt") || die "the link is missing after rewritten history"
+  if [[ $value != 'initial proof value' ]]; then
+    die "the link changed after rewritten history"
+  fi
+  ok "rewritten history refused; previous commit $(short "$saved") kept"
+  capture_mark=$(capture_lines) || die "cannot read the local alert capture"
+  g -C "$checkout" reset -q --hard "$saved" || die "cannot restore the old checkout commit"
+  g -C "$checkout" push -q --force origin next || die "cannot restore branch next"
+  wait_status_ok "$saved"
+  end_n=$(alert_count_after end source-rewritten "$capture_mark") || die "cannot read the local alert capture"
+  if [[ $end_n != 1 ]]; then
+    die "expected one end alert for source-rewritten, got $end_n"
+  fi
+  assert_status "$saved" ok ""
+  ok "history restored at $(short "$saved"); one end alert and status ok"
+}
+
+empty_places() {
+  local c6
+  step "Push the empty-link proof places.yml (proof marker only); links are removed"
+  cat >"$checkout/places.yml" <<'YAML' || die "cannot write the empty-link places.yml"
+places:
+  - from: proof-sync/marker.txt
+owner_only:
+  - private
+YAML
+  chmod 600 "$checkout/places.yml" || die "cannot protect the empty-link places.yml"
+  c6=$(commit_and_push "remove all home links") || die "cannot commit and push the empty-link places"
+  [[ $c6 =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
+  previous_commit=$c6
+  wait_status_ok "$c6"
+  if ! agent_absent "$agent_home/.proof-sync-appear.txt" || ! agent_absent "$agent_home/.proof-sync-next.txt" || ! agent_absent "$agent_home/.proof-sync-main-only.txt"; then
+    die "a proof link remains in the agent home after the empty-link places.yml"
+  fi
+  if [[ $(current_target) != "$c6" ]]; then
+    die "the empty-link commit did not switch the current link"
+  fi
+  if [[ $(/bin/ls -A "$folder/config/current") != 'proof-sync' ]]; then
+    die "the empty-link commit still holds unexpected store files"
+  fi
+  if [[ $(/bin/ls -A "$folder/config/current/proof-sync") != 'marker.txt' ]]; then
+    die "the empty-link commit holds unexpected proof files"
+  fi
+  if [[ ! -f $folder/config/current/proof-sync/marker.txt || -L $folder/config/current/proof-sync/marker.txt ]]; then
+    die "the proof marker is missing from the empty-link commit"
+  fi
+  if [[ $(file_hash "$folder/config/current/proof-sync/marker.txt") != $(file_hash "$work/proof-marker") ]]; then
+    die "the proof marker changed in the empty-link commit"
+  fi
+  assert_status "$c6" ok ""
+  ok "links removed; empty-link proof commit $(short "$c6") delivered; status ok"
+}
+
+remove_sync() {
+  local rc last p expected manifest want_sid
+  step "Undo sync with ug-setup --remove-sync"
+  rc=0
+  run_setup "$work/remove-sync.log" --config "$sync_config" --remove-sync || rc=$?
+  if (( rc != 0 )); then
+    die "ug-setup --remove-sync failed with exit $rc" "$rc"
+  fi
+  last=$(/usr/bin/awk 'NF { line=$0 } END { print line }' "$work/remove-sync.log") || die "cannot read the remove-sync log"
+  if [[ $last != PASS ]]; then
+    die "ug-setup --remove-sync did not end with PASS (last line: $last)" 1
+  fi
+  sync_runtime_present=0
+  sync_undo_done=1
+  if [[ -e $installed_host || -L $installed_host || -e $folder/bin || -L $folder/bin || -e $folder/lib || -L $folder/lib ]]; then
+    die "sync runtime files remain after --remove-sync"
+  fi
+  p="$owner_home/Library/LaunchAgents/underground.sources.plist"
+  if [[ -e $p || -L $p ]]; then
+    die "the LaunchAgent plist remains after --remove-sync"
+  fi
+  if /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then
+    die "underground.sources is still loaded after --remove-sync"
+  fi
+  if [[ ! -d $agent_home || ! -d $folder || ! -f $record ]]; then
+    die "the account home, folder or record was removed by --remove-sync"
+  fi
+  if [[ $(/usr/bin/id -u "$account_name" 2>/dev/null) != "$account_uid" ]]; then
+    die "the agent user was removed by --remove-sync"
+  fi
+  if ! /usr/bin/grep -Fqx "folder $folder" "$record" || ! /usr/bin/grep -Fqx "home $agent_home" "$record" || ! /usr/bin/grep -Eq "^user ${account_name} [0-9]+$" "$record"; then
+    die "the account record lines were lost by --remove-sync"
+  fi
+  for p in "$folder/owner" "$folder/config" "$status_dir" "$published"; do
+    if [[ ! -e $p ]]; then
+      die "retained setup state $p is missing after --remove-sync"
+    fi
+  done
+  if [[ ! -f $folder/owner/log.jsonl || -L $folder/config ]]; then
+    die "retained owner data or config store is not intact after --remove-sync"
+  fi
+  expected=$previous_commit
+  if [[ ! -L $folder/config/current ]]; then
+    die "the current link was not kept at the last empty-link proof commit after --remove-sync"
+  fi
+  if [[ $(current_target) != "$expected" ]]; then
+    die "the kept current link does not point to the last empty-link proof commit"
+  fi
+  if [[ $(/bin/ls -A "$folder/config/current") != 'proof-sync' || $(/bin/ls -A "$folder/config/current/proof-sync") != 'marker.txt' ]]; then
+    die "the kept current commit is not the empty-link proof commit"
+  fi
+  if [[ ! -f $folder/config/current/proof-sync/marker.txt || -L $folder/config/current/proof-sync/marker.txt ]]; then
+    die "the kept proof marker is missing after --remove-sync"
+  fi
+  if [[ $(file_hash "$folder/config/current/proof-sync/marker.txt") != $(file_hash "$work/proof-marker") ]]; then
+    die "the kept proof marker does not match this run"
+  fi
+  manifest="$folder/owner/places/$expected.json"
+  want_sid=$("$RUBY" -rdigest -rjson -e 'puts Digest::SHA256.hexdigest(JSON.generate(["file://" + ARGV[0], "next"]))' "$remote") || die "cannot compute the source id"
+  if [[ ! -f $manifest || -L $manifest ]]; then
+    die "the kept proof manifest is missing after --remove-sync"
+  fi
+  if ! "$RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+ok = d["format"] == 1 && d["commit"] == ARGV[1] && d["links"] == {} && d["source_id"] == ARGV[2]
+exit(ok ? 0 : 1)
+' "$manifest" "$expected" "$want_sid" 2>/dev/null; then
+    die "the kept proof manifest is not the empty-link commit with its source id"
+  fi
+  for p in syncowner syncconfig syncstatus; do
+    if ! record_has_kind "$p"; then
+      die "retained record marker $p is missing after --remove-sync"
+    fi
+  done
+  for p in syncagent synchost syncbin synclib; do
+    if record_has_kind "$p"; then
+      die "runtime record marker $p remains after --remove-sync"
+    fi
+  done
+  if ! agent_absent "$agent_home/.proof-sync-appear.txt" || ! agent_absent "$agent_home/.proof-sync-next.txt" || ! agent_absent "$agent_home/.proof-sync-main-only.txt"; then
+    die "a proof link remains in the agent home after --remove-sync"
+  fi
+  ok "sync runtime removed; current kept at empty-link proof commit; account, record, owner data, store and status retained"
+
+  step "A second --remove-sync is a safe no-op"
+  rc=0
+  run_setup "$work/remove-sync-2.log" --config "$sync_config" --remove-sync || rc=$?
+  if (( rc != 0 )); then
+    die "second ug-setup --remove-sync failed with exit $rc" "$rc"
+  fi
+  last=$(/usr/bin/awk 'NF { line=$0 } END { print line }' "$work/remove-sync-2.log") || die "cannot read the second remove-sync log"
+  if [[ $last != PASS ]]; then
+    die "second ug-setup --remove-sync did not end with PASS (last line: $last)" 1
+  fi
+  if [[ ! -d $folder/owner || ! -d $folder/config || ! -f $published || ! -f $record ]]; then
+    die "second --remove-sync changed retained state"
+  fi
+  if [[ ! -L $folder/config/current || $(current_target) != "$expected" ]]; then
+    die "second --remove-sync changed the kept current link"
+  fi
+  if [[ -e $installed_host || -L $installed_host || -e $folder/bin || -L $folder/bin || -e $folder/lib || -L $folder/lib ]]; then
+    die "second --remove-sync changed runtime state"
+  fi
+  if [[ $(/bin/ls -A "$folder/config/current") != 'proof-sync' || $(/bin/ls -A "$folder/config/current/proof-sync") != 'marker.txt' ]]; then
+    die "second --remove-sync changed the kept proof commit"
+  fi
+  if [[ ! -f $manifest || -L $manifest ]]; then
+    die "second --remove-sync removed the kept proof manifest"
+  fi
+  ok "second --remove-sync passed and left the same retained state"
+}
+
+main() {
+  local summary base_after_prove
+  repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || die "cannot find the repository root"
+  parse_args "$@"
+  preflight
+  make_work
+  prepare_repo
+  prepare_alert
+  refuse_interrupted_runtime
+  check_sync_config
+  check_owner_secret
+  run_prove
+  verify_installed
+  base_after_prove=$(log_last_run) || base_after_prove=0
+  wait_for_runs "$base_after_prove" 1
+  wait_status_ok "$initial_commit"
+  check_delivery
+  read_only_attacks
+  push_delivery
+  # Record the last good commit before deletion.
+  previous_commit=$(g -C "$checkout" rev-parse HEAD) || die "cannot read the current commit"
+  delete_delivery
+  previous_commit=$(g -C "$checkout" rev-parse HEAD) || die "cannot read the current commit"
+  invalid_yaml_step
+  recover_invalid
+  branch_fallback_refusal
+  missing_branch
+  rewritten_history
+  empty_places
+  remove_sync
+  step "Local alert capture summary"
+  summary=$(alert_summary) || die "the local alert capture is not valid JSON"
+  printf '%s\n' "$summary"
+  ok "local capture JSON has format 1 begin/end events"
+  printf '\nPASS\n'
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+main "$@"

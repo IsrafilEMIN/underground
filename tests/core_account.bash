@@ -390,7 +390,13 @@ ca_source() {
 ca_cli_copy() {
   local dst=$1 path=$2
   cp -R -- "$UG_REPO_ROOT/core" "$dst" || fail 'cannot copy core'
-  /usr/bin/ruby -e 'p,t=ARGV; s=File.read(p); s.sub!("PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH", "PATH=\"#{t}:/usr/bin:/bin:/usr/sbin:/sbin\"; export PATH") or abort "no PATH line"; File.write(p,s)' "$dst/bin/ug-setup" "$path" || fail 'cannot patch copied CLI PATH'
+  /usr/bin/ruby -rshellwords -e '
+    file, path, root = ARGV
+    cli = File.read(file)
+    cli.sub!("PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH") { "PATH=#{Shellwords.escape(path)}:/usr/bin:/bin:/usr/sbin:/sbin; export PATH" } or abort "no PATH line"
+    cli.gsub!("ug_root_prefix=\x27\x27; ug_trusted_owner=root") { "ug_root_prefix=#{Shellwords.escape(root)}; ug_trusted_owner=$(id -un)" } or abort "no root prefix"
+    File.write(file, cli)
+  ' "$dst/bin/ug-setup" "$path" "$CA_FS" || fail 'cannot isolate copied CLI'
 }
 ca_config_default() {
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
@@ -447,12 +453,8 @@ t_40_1() {
 
 t_40_2() {
   ca_fixture
-  printf 'account:\n  name: underground\n  owner: %s\n  login_keys: [%s]\nsource: /tmp/x\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   local rc=0
-  ug_config_load "$CA_CONFIG" || rc=$?
-  assert_eq 78 "$rc" 'a later field is refused'
-  assert_contains 'source: not built yet' "$ug_config_error" 'a later field says not built yet'
-  for v in modules guard_extra alert proxy_port branch every git_auth env_keys; do
+  for v in modules guard_extra proxy_port env_keys; do
     printf 'account:\n  owner: %s\n  login_keys: [%s]\n%s: x\n' "$CA_USER" "$CA_KEY" "$v" >"$CA_CONFIG"
     rc=0
     ug_config_load "$CA_CONFIG" || rc=$?
@@ -843,12 +845,14 @@ t_40_17() {
   assert_contains 'live side: same' "$(<"$out")" 'the comparison says same'
   printf 'changed\n' >"$CA_FS$CA_HOME/.local/share/underground/notes.txt"
   printf 'newsecret\n' >"$CA_FS$CA_HOME/.local/share/underground/password"
+  printf 'newsecret\n' >"$CA_FS$CA_HOME/.local/share/underground/hark-alert-token"
   printf 'newlog\n' >>"$CA_FS$CA_HOME/.local/share/underground/logs/a.log"
   ug_live_snapshot "$CA_T/snap2" || fail 'the second live snapshot failed'
   rc=0
   ug_live_compare "$snap" "$CA_T/snap2" >"$out" || rc=$?
   assert_eq 1 "$rc" 'a changed live file is detected'
   assert_contains 'live secret password: changed' "$(<"$out")" 'a password change is reported only as changed'
+  assert_contains 'live secret hark-alert-token: changed' "$(<"$out")" 'a new alert token is reported without its digest'
   local newhash
   newhash=$(shasum -a 256 < <(printf 'newsecret\n') | cut -d' ' -f1)
   [[ $(<"$out") != *"$newhash"* ]] || fail 'the password hash must not be printed'
