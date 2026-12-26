@@ -171,7 +171,7 @@ lock=$store/.install.lock
 must chmod 600 "$lock"
 exec 9>>"$lock" || stop failed "cannot open $lock"
 rc=0
-ruby -e 'exit(IO.for_fd(9, autoclose: false).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 75)' || rc=$?
+ruby -e 'exit(File.for_fd(9, autoclose: false).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 75)' || rc=$?
 (( rc != ug_exit_busy )) || stop busy "another installation uses $store"
 (( rc == 0 )) || stop crashed "cannot lock $lock (exit $rc)"
 
