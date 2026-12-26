@@ -1,0 +1,14 @@
+#!/bin/bash
+set -uo pipefail
+if [[ $# -ne 2 ]]; then printf 'usage: ug-setup-root DIR install|prove|remove\n' >&2; exit 64; fi
+dir=$1; mode=$2
+if [[ $(id -u) -ne 0 ]]; then
+  printf 'ug-setup: refused by a rule: ug-setup-root must run as root; run core/bin/ug-setup as the owner\n' >&2
+  exit 77
+fi
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+ug_core_src=$dir/core
+for f in base config account ssh firewall walls plan live root; do source "$ug_core_src/lib/$f.bash" || exit 70; done
+ug_root_prefix=''; ug_trusted_owner=root; ug_compare_retry=5; ug_root_dir=$dir
+ug_root_main "$mode"

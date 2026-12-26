@@ -1,0 +1,50 @@
+#!/usr/bin/env ruby
+require 'yaml'
+require 'etc'
+LATER = %w[source branch every git_auth modules guard_extra alert proxy_port env_keys].freeze
+ACCOUNT = %w[name owner folder login_keys].freeze
+class Bad < StandardError; end
+def bad!(t); raise Bad, t; end
+def str!(v, f)
+  bad!("#{f} is missing") if v.nil?
+  bad!("#{f} must be text") unless v.is_a?(String)
+  bad!("#{f} is empty") if v.strip.empty?
+  bad!("#{f} holds a control character") if v =~ /[\x00-\x1f\x7f]/
+  v
+end
+begin
+  path = ARGV[0]
+  bad!('missing --config <path>') if path.nil? || path.empty?
+  bad!("#{path} is not a readable file") unless File.file?(path) && File.readable?(path)
+  begin
+    doc = YAML.safe_load(File.read(path))
+  rescue Psych::Exception => e
+    bad!("#{path} is not valid YAML: #{e.message.lines.first.to_s.strip}")
+  end
+  doc = {} if doc.nil?
+  bad!("#{path} must hold a map") unless doc.is_a?(Hash)
+  doc.each_key do |k|
+    next if k == 'account'
+    bad!("#{k}: not built yet") if LATER.include?(k)
+    bad!("unknown field #{k.inspect}")
+  end
+  a = doc.key?('account') ? doc['account'] : {}
+  bad!('account must be a map of name, owner, folder, login_keys') unless a.is_a?(Hash)
+  a.each_key { |k| bad!("unknown field account.#{k}") unless ACCOUNT.include?(k) }
+  me = Etc.getpwuid(Process.uid).name
+  name = a.key?('name') ? str!(a['name'], 'account.name') : 'underground'
+  owner = a.key?('owner') ? str!(a['owner'], 'account.owner') : me
+  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
+  puts "name\t#{name}", "owner\t#{owner}", "folder\t#{folder}"
+  unless a.key?('login_keys')
+    puts "login_keys_omitted\t1"
+  else
+    keys = a['login_keys']; keys = [keys] if keys.is_a?(String)
+    bad!('account.login_keys must be a list of public key files') unless keys.is_a?(Array)
+    bad!('account.login_keys is missing') if keys.empty?
+    keys.each { |e| bad!('account.login_keys must list public key files as text') unless e.is_a?(String); puts "key_file\t#{str!(e, 'account.login_keys entry')}" }
+  end
+rescue Bad => e
+  warn e.message
+  exit 78
+end

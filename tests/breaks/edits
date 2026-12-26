@@ -1475,3 +1475,280 @@
 +  exec "$@"
 +fi
 +exec flock -E 75 -w "$seconds" "$file" "$@"
+
+
+@ 40.1 core/lib/config.rb
+-  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
++  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/wrong'
+
+@ 40.2 core/lib/config.rb
+-    bad!("#{k}: not built yet") if LATER.include?(k)
++    next if LATER.include?(k)
+
+@ 40.2 core/lib/config.rb
+-    bad!("unknown field #{k.inspect}")
++    next
+
+@ 40.3 core/lib/config.bash
+-    [[ -f $file && ! -L $file && -r $file ]] || { ug_config_error="account.login_keys cannot read $file as a plain file"; ug_config_rc=78; return 78; }
++    :
+
+@ 40.4 core/lib/live.bash
+-  for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"; done; done
++  for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && :; done; done
+
+@ 40.5 core/lib/base.bash
+-  [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]
++  return 1
+
+@ 40.5 core/lib/base.bash
+-  local a b; a=$(ug_canon "$1") || a=$1; b=$(ug_canon "$2") || b=$2; a=${a%/}; b=${b%/}; [[ -n $a ]] || a=/; [[ -n $b ]] || b=/
++  local a=$1 b=$2; a=${a%/}; b=${b%/}; [[ -n $a ]] || a=/; [[ -n $b ]] || b=/
+
+@ 40.5 core/lib/base.bash
+-ug_names_conflict() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
++ug_names_conflict() { return 1; }
+
+@ 40.5 core/lib/live.bash
+-  [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
++  :
+
+@ 40.6 core/lib/base.bash
+-    [[ $owner == "$ug_trusted_owner" ]] || return 1
+-    (( (8#$mode & 022) == 0 )) || return 1
++    :
++    :
+
+@ 40.7 core/lib/live.bash
+-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
++  if [[ -e $folder || -L $folder ]]; then :; fi
+
+@ 40.7 core/lib/plan.bash
+-    *) return 1 ;;
++    *) return 0 ;;
+
+@ 40.8 core/lib/live.bash
+-  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
++  :
+
+@ 40.8 core/lib/live.bash
+-  ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
++  :
+
+@ 40.8 core/bin/ug-setup
+-[[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
++:
+
+@ 40.9 core/lib/hash-tree
+-    shasum -a 256 "$f"
++    printf 'none %s\n' "$f"
+
+@ 40.9 core/lib/root-path
+-  if [[ $owner != root ]]; then
++  if false; then
+
+@ 40.9 core/bin/ug-setup
+-tar -cf - -C "$stage" . | sudo /bin/bash -p -c "$bootstrap" ug-setup-root "$mode"
++tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
+
+@ 40.10 core/lib/account.bash
+-    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*'
++    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 0 && dscl . -create "/Users/$1" Password 'pw'
+
+@ 40.10 core/lib/account.bash
+-  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
++  if ! chmod 700 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
+
+@ 40.11 core/lib/ssh.bash
+-  if ! settings=$(sshd -t -f "$tmp/sshd_config" 2>&1); then printf 'sshd -t rejects the new ssh file in a copy of the configuration: %s\n' "$settings" >&2; return 1; fi
++  if false; then printf 'sshd -t rejects the new ssh file in a copy of the configuration: %s\n' "$settings" >&2; return 1; fi
+
+@ 40.12 core/lib/ssh.bash
+-  if ! ug_ssh_other "$(ug_sshd_config_path)" >"$after" || ! cmp -s "$before" "$after"; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
++  if false; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
+
+@ 40.13 core/lib/live.bash
+-  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
++  :
+
+@ 40.13 core/lib/ssh.bash
+-  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || return 1; added=1; fi
++  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || return 1; added=1; fi
+
+@ 40.14 core/lib/firewall.bash
+-ug_pf_port=8378
++ug_pf_port=8377
+
+@ 40.14 core/lib/firewall.bash
+-  if ! err=$(pfctl -q -a "$ug_anchor" -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
++  if ! err=$(pfctl -q -E -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+
+@ 40.14 core/lib/root.bash
+-  if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
++  :
+
+@ 40.15 core/lib/firewall.bash
+-  ug_firewall_verify || return 1
++  :
+
+@ 40.16 core/lib/walls.bash
+-    if ug_user_can_list "$user" "$(ug_path "$target")"; then extra+="$user can list $target; "; bad=1; fi
++    :
+
+@ 40.16 core/lib/live.bash
+-  for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done
++  :
+
+@ 40.17 core/lib/live.bash
+-ug_data_secret() { case ${1##*/} in *password*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
++ug_data_secret() { return 1; }
+
+@ 40.18 core/lib/root.bash
+-  if ! ug_root_look "$ug_root_work/before" 'live after install'; then ug_fail_step live-compare; return 1; fi
++  :
+
+@ 40.19 core/lib/root.bash
+-    ug_record_add "$kind $value" || return 1
++    :
+
+@ 40.20 core/lib/account.bash
+-  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
++  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then :; return 1; fi
+
+@ 40.21 core/lib/root.bash
+-  trap '' INT TERM HUP
+-  ug_takeback || true
++  trap '' INT TERM HUP
++  :
+
+@ 40.22 core/lib/firewall.bash
+-ug_firewall_conf_undo() { ug_rm_exact "$(ug_pf_conf_path)" || return 1; }
++ug_firewall_conf_undo() { return 0; }
+
+@ 40.23 core/lib/root.bash
+-  if ! ug_root_proof; then ug_fail_step proof; return 1; fi
++  if ! ug_root_proof; then return 1; fi
+
+@ 40.24 core/lib/plan.bash
+-    ug_item_undo "$kind" "$value" || return 1
++    :
+
+@ 40.25 core/lib/plan.bash
+-    *) return 1 ;;
++    *) return 0 ;;
+
+@ 40.26 core/bin/ug-setup
+-if ! mkdir -m 700 -- "$lock_dir" 2>/dev/null; then
++if false; then
+
+@ 40.26 core/lib/root.bash
+-        open=1; open_key=$priv; open_reason="key needs a passphrase"
++        open=0; open_key=$priv; open_reason="key needs a passphrase"
+
+@ 40.26 core/lib/root.bash
+-    if ug_open_line; then return "$ug_exit_open"; fi
++    if ug_open_line; then return 0; fi
+
+@ 40.27 core/lib/root.bash
+-  if ! ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work"; then printf 'FAIL live-side\n'; return 1; fi
++  printf 'FAIL live-side\n'; return 1
+
+@ 40.28 core/lib/root.bash
+-  printf '%-20s %-44s %-44s %s\n' STEP EXPECTED REAL RESULT
++  printf '%-20s %-44s %-44s %s\n' step expected real result
+
+@ 40.29 core/lib/root.bash
+-  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
++  if false; then
+
+@ 40.30 core/lib/root.bash
+-  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+-  ug_takeback || true
++  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+
+@ 40.31 core/lib/plan.bash
+-  ug_record_load || return 1
++  ug_record_load || return 1
++  ((${#ug_record_all[@]} == ${#ug_kinds[@]})) || { ug_record_error="incomplete record"; return 1; }
+
+@ 40.32 core/lib/account.bash
+-  mv -- "$h" "$m" && chown root:wheel "$m" && chmod 700 "$m" || { printf 'cannot move %s to %s\n' "$h" "$m" >&2; return 1; }
++  return 1
+
+@ 40.33 core/lib/live.bash
+-    if grep -q '<key>KeepAlive</key>' "$f" 2>/dev/null; then printf 'keep %s\n' "$logical" >>"$out"; keeps+="${logical}"$'\n'; fi
++    :
+
+@ 40.33 core/lib/live.bash
+-  if ((${#owner_labels[@]})); then if [[ -z $owner_uid ]] || ! launchctl print "gui/$owner_uid" >/dev/null 2>&1; then printf 'svc (unreadable)\n' >>"$out"; rc=1; gui_ok=0; fi; fi
++  :
+
+@ 40.34 core/lib/live.bash
+-  printf '  %s look 2:\n%s\n' "$label" "$out2"; return "$rc2"
++  printf '  %s look 2:\n%s\n' "$label" "$out2"; return 1
+
+@ 40.35 core/lib/firewall.bash
+-  if (( status == 1 )); then [[ ${ug_prove:-0} == 1 ]] || printf 'pf is disabled; anchor %s still shows: %s\n' "$ug_anchor" "${rules//$'\n'/; }"; return 0; fi
++  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$ug_anchor"; return 0; fi
+
+@ 40.36 core/bin/ug-setup
+-  if [[ -S $sock && ! -L $sock && $(ug_owner_of "$sock") == "$cfg_owner":* ]]; then :; else sock=''; fi
++  :
+
+@ 40.36 core/lib/root.bash
+-    kg_rc=0; kg_out=$(sudo -n -u "$cfg_owner" -H /usr/bin/ssh-keygen -y -P '' -f "$priv" 2>&1) || kg_rc=$?
++    kg_rc=0; kg_out='ssh-ed25519 AAAA'
+
+@ 40.37 core/lib/root.bash
+-      if ug_has_tty; then
++      if false; then
+
+@ 40.38 core/lib/base.bash
+-ug_has_tty() { [[ -t 0 || -t 1 || -t 2 ]]; }
++ug_has_tty() { [[ -t 0 || -t 1 || -t 2 ]]; }
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
++:
+
+@ 40.38 core/lib/live.bash
+-# This file holds only what exists because the live installation stands beside the new one; it leaves after the switch.
++# This file stays.
+
+@ 40.38 core/lib/exit-codes
+-open|76|a proof step is still open|finish the printed step, then run ug-setup again
++open|0|a proof step is still open|finish the printed step, then run ug-setup again
+
+@ 40.38 core/lib/plan.bash
+-ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
++ug_kinds=(user home keys sshfile groupmember pfconf anchor)
+
+@ 40.39 core/lib/root.bash
+-  if ug_open_line; then return "$ug_exit_open"; fi
++  if ug_open_line; then return 0; fi

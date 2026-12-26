@@ -1,0 +1,13 @@
+done|0|finished|nothing to do
+failed|1|a check failed|read the failures and fix them
+refused|2|refused by a rule|read the reason; do not blindly retry
+usage|64|wrong command syntax|call it as the message shows
+unreachable|69|no answer from network or remote target|check network and address, then retry
+crashed|70|unexpected internal error|read the log and fix the program
+busy|75|another run holds the lock, or not ready yet|try again later
+open|76|a proof step is still open|finish the printed step, then run ug-setup again
+unsafe|77|refused because it could open a security wall|fix what the message names; nothing was changed
+settings|78|missing, invalid, or unknown setting|correct the named setting
+timeout|124|time limit passed|read the log, then retry
+interrupted|130|stopped from the keyboard|run it again
+stopped|143|stopped by another program|run it again

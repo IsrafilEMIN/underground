@@ -1,0 +1,11 @@
+#!/bin/bash
+set -u
+dir=${1:?}
+cd "$dir" || exit 70
+while IFS= read -r f; do
+  if [[ -L $f ]]; then
+    printf 'link %s %s\n' "$f" "$(readlink -- "$f")"
+  elif [[ -f $f ]]; then
+    shasum -a 256 "$f"
+  fi
+done < <(find . -type f -o -type l | LC_ALL=C sort)
