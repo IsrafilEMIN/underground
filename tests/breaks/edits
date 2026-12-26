@@ -1534,15 +1534,15 @@
 +      File.chmod(0o644, dst)
 
 @ 42.2 core/lib/places.rb
--      File.symlink(commit, tmp)
-+      File.symlink(old_commit.to_s, tmp)
+-        switch_current(commit)
++        switch_current(old_commit || commit)
 
 @ 42.3 core/lib/places.rb
 -      if !exists_lstat?(path)
 +      if false
 
 @ 42.4 core/lib/places.rb
--        call_links(old_links, new_links, true)
+-        make_link_readable(File.join(@store, 'current')) if old_commit
 +        nil
 
 @ 42.5 core/lib/places.rb

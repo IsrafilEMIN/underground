@@ -156,6 +156,7 @@ module UG
           manifest_old = File.open(mpath, 'rb') { |f| f.read }
         end
 
+        make_link_readable(File.join(@store, 'current')) if old_commit
         moved = call_links(old_links, new_links, false)
         links_applied = true
 
@@ -177,7 +178,7 @@ module UG
           created_target = target
         end
 
-        switch_current(old_commit, commit)
+        switch_current(commit)
         switched = true
 
         remove_stale_keys!(keys_dir, stale_keys)
@@ -191,7 +192,7 @@ module UG
         rollback_failed = false
         if switched
           begin
-            restore_current(old_commit)
+            switch_current(old_commit)
           rescue StandardError
             rollback_failed = true
           end
@@ -1410,35 +1411,29 @@ module UG
                           'check the config store and run the sync again')
     end
 
-    def switch_current(old_commit, commit)
-      current = File.join(@store, 'current')
-      tmp = File.join(@store, ".current-#{Process.pid}-#{rand(1_000_000)}")
-      File.symlink(commit, tmp)
-      begin
-        File.rename(tmp, current)
-      rescue StandardError => error
-        File.unlink(tmp) if exists_lstat?(tmp) rescue nil
-        restore_current(old_commit) rescue nil
-        raise error if error.is_a?(UG::Error)
-        raise UG::Error.new(77, 'places-unsafe', 'the config store current link could not be switched',
-                            'fix the config store and run the sync again')
-      end
-      true
+    # macOS checks the link's own read bits on readlink, even for a public target.
+    def make_link_readable(path)
+      return unless RUBY_PLATFORM.include?('darwin')
+      File.lchmod(0o755, path) unless (File.lstat(path).mode & 0o777) == 0o755
+    rescue SystemCallError
+      unsafe!('cannot make the current link readable by the agent')
     end
 
-    def restore_current(old_commit)
+    def switch_current(commit)
       current = File.join(@store, 'current')
-      if old_commit.nil?
+      if commit.nil?
         File.unlink(current) if exists_lstat?(current)
         return
       end
       tmp = File.join(@store, ".current-#{Process.pid}-#{rand(1_000_000)}")
-      File.symlink(old_commit, tmp)
+      File.symlink(commit, tmp)
       begin
+        make_link_readable(tmp)
         File.rename(tmp, current)
-      rescue StandardError
-        File.unlink(tmp) if exists_lstat?(tmp) rescue nil
-        raise
+      rescue SystemCallError
+        unsafe!('the config store current link could not be switched')
+      ensure
+        File.unlink(tmp) if exists_lstat?(tmp)
       end
     end
 

@@ -13,7 +13,9 @@ module UG
       calls = ENV['CP_CALLS']
       if calls
         list = File.exist?(calls) ? JSON.parse(File.read(calls)) : []
-        list << { 'old' => old_links, 'new' => new_links, 'check' => check ? true : false }
+        current = File.join(ENV.fetch('CP_STORE'), 'current')
+        mode = (File.lstat(current).mode & 0o777).to_s(8) if File.symlink?(current)
+        list << { 'old' => old_links, 'new' => new_links, 'check' => check ? true : false, 'current' => mode }
         File.write(calls, JSON.generate(list))
       end
       if ENV['CP_LINKS_FAIL'] == '1'
@@ -70,7 +72,7 @@ cp_fixture() {
   chmod 755 "$CP_ROOT" "$CP_STORE"
   chmod 700 "$CP_DATA" "$CP_KEYS"
   cp_write_harness
-  export CP_CALLS
+  export CP_CALLS CP_STORE
 }
 
 cp_run() {
@@ -208,10 +210,12 @@ t_42_4() {
   cp_fixture
   printf 'v1\n' >"$CP_SRC/a.txt"
   printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
-  cp_run 0
+  ( umask 077; cp_run 0 )
   cp_ok
+  assert_eq 755 "$(stat -f '%Lp' "$CP_STORE/current")" 'current link is readable under umask 077'
   local before_manifest before_tree
   before_manifest=$(<"$CP_DATA/places/$CP_COMMIT.json")
+  chmod -h 700 "$CP_STORE/current" || fail 'cannot lower the current link mode'
   before_tree=$(tree_digest "$CP_ROOT")
   printf 'v1\n' >"$CP_SRC2/a.txt"
   printf 'n\n' >"$CP_SRC2/b.txt"
@@ -222,6 +226,7 @@ t_42_4() {
   assert_eq '' "$(cp_list moved)" 'check has no backups to report'
   assert_eq true "$(cp_call_field 0 check)" 'check passes check true to Links'
   assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'check keeps current'
+  assert_eq 700 "$(stat -f '%Lp' "$CP_STORE/current")" 'check leaves the current link mode unchanged'
   [[ ! -e $CP_STORE/$CP_COMMIT2 ]] || fail 'check made no commit folder'
   [[ ! -e $CP_DATA/places/$CP_COMMIT2.json ]] || fail 'check made no manifest'
   assert_eq "$before_manifest" "$(<"$CP_DATA/places/$CP_COMMIT.json")" 'check leaves the manifest'
@@ -231,6 +236,10 @@ t_42_4() {
   assert_eq '.config/a.txt|.config/b.txt' "$(cp_list placed)" 'real Links check plans placed names'
   assert_eq '' "$(cp_list moved)" 'real Links check reports no moved backups'
   assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'real Links check changes nothing'
+  ( umask 077; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2" )
+  cp_ok
+  assert_eq 755 "$(stat -f '%Lp' "$CP_STORE/current")" 'delivery repairs the current link mode under umask 077'
+  assert_eq 755 "$(cp_call_field 0 current)" 'the receiver sees the readable current link'
 }
 
 t_42_5() {
