@@ -1,0 +1,282 @@
+# shellcheck shell=bash
+ug_root_dir=''; ug_root_work=''; ug_step_name=''; ug_open_steps=(); ug_rows=(); ug_prove=0
+ug_root_load_values() {
+  local file=$ug_root_dir/values keysfile=$ug_root_dir/keys k v line count=0 sock=''
+  cfg_name=''; cfg_owner=''; cfg_owner_home=''; cfg_folder=''; cfg_ssh_auth_sock=''
+  cfg_key_files=(); cfg_key_lines=()
+  [[ -f $file && ! -L $file ]] || { printf 'values file is missing\n' >&2; return 1; }
+  while IFS=$'\t' read -r k v || [[ -n $k ]]; do
+    [[ -n $k ]] || continue
+    [[ $v != *$'\t'* ]] || { printf 'values line %s holds a tab\n' "$k" >&2; return 1; }
+    case $k in
+      name) [[ -z $cfg_name ]] || return 1; cfg_name=$v ;; owner) [[ -z $cfg_owner ]] || return 1; cfg_owner=$v ;;
+      owner_home) [[ -z $cfg_owner_home ]] || return 1; cfg_owner_home=$v ;; folder) [[ -z $cfg_folder ]] || return 1; cfg_folder=$v ;;
+      ssh_auth_sock) cfg_ssh_auth_sock=$v ;; key_file) cfg_key_files+=("$v") ;;
+      *) printf 'unknown value %s\n' "$k" >&2; return 1 ;;
+    esac
+  done <"$file"
+  [[ $cfg_name =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { printf 'bad account name\n' >&2; return 1; }
+  case $cfg_name in root|daemon|nobody|operator|_*) printf 'system account name %s\n' "$cfg_name" >&2; return 1 ;; esac
+  [[ $cfg_owner =~ ^[A-Za-z0-9._-]+$ && $cfg_owner_home == /* && $cfg_folder == /* && $cfg_folder != / && $cfg_folder != */ ]] || { printf 'bad values\n' >&2; return 1; }
+  case /$cfg_folder/ in */./*|*/../*) printf 'bad folder in values\n' >&2; return 1 ;; esac
+  [[ -f $keysfile && ! -L $keysfile ]] || { printf 'keys file is missing\n' >&2; return 1; }
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -n $line ]] || continue
+    [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
+    cfg_key_lines+=("$line"); count=$((count + 1))
+  done <"$keysfile"
+  (( count > 0 )) || { printf 'no public key\n' >&2; return 1; }
+  ((${#cfg_key_files[@]})) || { printf 'no key file name\n' >&2; return 1; }
+  for line in "${cfg_key_files[@]}"; do [[ $line == /* && -f $line && ! -L $line ]] || { printf 'key file %s is not a plain file\n' "$line" >&2; return 1; }; done
+  if [[ -n $cfg_ssh_auth_sock ]]; then ug_sock_ok "$cfg_ssh_auth_sock" || { printf 'ssh_auth_sock is not a safe socket of %s\n' "$cfg_owner" >&2; return 1; }; fi
+  return 0
+}
+ug_root_make_work() { ug_root_work=$ug_root_dir/work; rm -rf -- "$ug_root_work"; mkdir -m 700 -- "$ug_root_work"; }
+ug_live_before() {
+  ug_live_snapshot "$ug_root_work/before" && return 0
+  printf 'the live side cannot be read completely:\n' >&2
+  grep -E '\((unreadable|failed|missing)\)|(hash|secret)=$' "$ug_root_work/before" >&2
+  printf 'FAIL live-before\n'; return 1
+}
+ug_root_preflight() {
+  local owner_home_dscl status=0
+  owner_home_dscl=$(dscl . -read "/Users/$cfg_owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || owner_home_dscl=''
+  if [[ $owner_home_dscl != "$cfg_owner_home" ]]; then
+    printf 'ug-setup: %s: owner home %s does not match %s; %s\n' "$ug_what_settings" "$owner_home_dscl" "$cfg_owner_home" "$ug_todo_settings" >&2
+    printf 'FAIL preflight\n'; return "$ug_exit_settings"
+  fi
+  ug_plan_build
+  if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; printf 'FAIL preflight\n'; return "$(ug_plan_code)"; fi
+  ug_pf_status || status=$?
+  if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
+  if (( status != 0 )); then printf 'cannot read pf status\n' >&2; printf 'FAIL preflight\n'; return 1; fi
+  ug_pf_anchors >/dev/null || { printf 'cannot read the pf anchors\n' >&2; printf 'FAIL preflight\n'; return 1; }
+  return 0
+}
+ug_stage_row() {
+  local step=$1 exp=$2 real=$3 res=$4
+  (( ug_prove )) && ug_rows+=("$step|$exp|$real|$res")
+  [[ $res == PASS ]] || printf '%s: expected %s; real %s [%s]\n' "$step" "$exp" "$real" "$res" >&2
+}
+ug_root_look() {
+  local out
+  if (( ug_prove )); then
+    if ! out=$(ug_live_look "$1" "$2" "$ug_root_work"); then ug_stage_row "$2" same changed FAIL; return 1; fi
+    ug_stage_row "$2" same same PASS
+  else ug_live_look "$1" "$2" "$ug_root_work" || return 1; fi
+}
+ug_fail_step() {
+  local step=$1 rc=${2:-1} before=${ug_root_work:+$ug_root_work/before}
+  trap '' INT TERM HUP
+  ug_takeback || true
+  if [[ -n ${before:-} && -s $before ]]; then ug_live_look "$before" 'live side after take-back' "$ug_root_work" || true; fi
+  if (( ug_prove )) && ((${#ug_rows[@]})); then ug_table; fi
+  printf 'FAIL %s\n' "$step"
+  return "$rc"
+}
+ug_signal() {
+  local sig=$1 code=$2
+  trap '' INT TERM HUP
+  if (( ${ug_in_remove:-0} )); then
+    printf '\nug-setup: stopped by %s, finishing the removal\n' "$sig" >&2
+    ug_remove_all || true
+    if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work" || true; fi
+    printf 'FAIL remove\n'; exit "$code"
+  fi
+  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+  ug_takeback || true
+  if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" 'live side after take-back' "$ug_root_work" || true; fi
+  printf 'FAIL %s\n' "${ug_step_name:-signal}"
+  exit "$code"
+}
+ug_table() {
+  local row a b c d
+  printf '%-20s %-44s %-44s %s\n' STEP EXPECTED REAL RESULT
+  for row in ${ug_rows[@]+"${ug_rows[@]}"}; do
+    IFS='|' read -r a b c d <<<"$row"
+    printf '%-20s %-44s %-44s %s\n' "$a" "$b" "$c" "$d"
+  done
+}
+ug_install_steps() {
+  local kind value first=1
+  for kind in "${ug_kinds[@]}"; do
+    value=$(ug_item_value "$kind")
+    case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; esac
+    ug_record_add "$kind $value" || return 1
+    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
+    if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; continue; fi
+    ug_item_make "$kind" "$value" || return 1
+  done
+}
+ug_walls_step() {
+  ug_step_name=walls
+  ug_walls_check
+}
+ug_ssh_login_proof() {
+  local key priv rc out kg_rc kg_out pass=0 open=0 open_key='' open_reason='' sock=$cfg_ssh_auth_sock name=$cfg_name
+  local -a opts=() senv=()
+  for key in "${cfg_key_files[@]}"; do
+    priv=${key%.pub}
+    if [[ ! -f $priv || -L $priv ]]; then open=1; open_key=$priv; open_reason="no private key $priv beside the public key"; continue; fi
+    kg_rc=0; kg_out=$(sudo -n -u "$cfg_owner" -H /usr/bin/ssh-keygen -y -P '' -f "$priv" 2>&1) || kg_rc=$?
+    local needs=0
+    if (( kg_rc != 0 )); then
+      case $kg_out in *passphrase*|*Passphrase*|*PASSPHRASE*) needs=1 ;; *) ug_proof "ssh login" "login as $name from $cfg_owner with $priv" "failed: $kg_out" FAIL; bad=1; continue ;; esac
+    fi
+    opts=(-i "$priv" -o IdentitiesOnly=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15)
+    if [[ -n $sock ]]; then opts+=(-o "IdentityAgent=$sock");     senv=(/usr/bin/env SSH_AUTH_SOCK="$sock" HOME="$cfg_owner_home"); else senv=(); fi
+    rc=0; out=$(sudo -n -u "$cfg_owner" -H ${senv[@]+"${senv[@]}"} /usr/bin/ssh -o BatchMode=yes "${opts[@]}" "$name@127.0.0.1" /usr/bin/true 2>&1) || rc=$?
+    if (( rc == 0 )); then pass=1; ug_proof "ssh login" "login as $name from $cfg_owner with $priv (BatchMode)" "login ok" PASS; break; fi
+    if (( needs )); then
+      if ug_has_tty; then
+        printf '  ssh login needs your passphrase for %s; type it once on this terminal:\n' "$priv" >&2
+        local tin=/dev/null; ( : </dev/tty ) 2>/dev/null && tin=/dev/tty
+        rc=0
+        sudo -n -u "$cfg_owner" -H ${senv[@]+"${senv[@]}"} /usr/bin/ssh "${opts[@]}" "$name@127.0.0.1" /usr/bin/true <"$tin" >&2 || rc=$?
+        if (( rc == 0 )); then pass=1; ug_proof "ssh login" "login as $name from $cfg_owner with $priv (typed passphrase)" "login ok" PASS; break; fi
+        open=1; open_key=$priv; open_reason="interactive login failed"
+      else
+        open=1; open_key=$priv; open_reason="key needs a passphrase"
+      fi
+    fi
+  done
+  if (( pass )); then return 0; fi
+  if (( open )); then
+    local exact="ssh -i $open_key $name@localhost /usr/bin/true"
+    ug_proof "ssh login" "login as $name from $cfg_owner with $open_key (BatchMode)" "open: $open_reason; run: $exact" OPEN
+    ug_open_steps+=("ssh-login")
+    return 0
+  fi
+  ug_proof "ssh login" "login as $name from $cfg_owner with the configured key (BatchMode)" "failed: ${out:-no answer}" FAIL
+  return 1
+}
+ug_root_proof() {
+  local name=$cfg_name home folder uid hidden pw pw_state shell group_real status bad=0 before_ssh current_ssh port_ok=0 port_real live_rules new_rules anchor_real
+  home=$(ug_home_path); folder=$(ug_folder_path)
+  uid=$(ug_user_uid "$name"); hidden=$(ug_user_attr "$name" IsHidden); pw=$(ug_user_attr "$name" Password)
+  case $pw in '*') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
+  shell=$(ug_user_attr "$name" UserShell)
+  status=FAIL; if [[ -n $uid && $uid != 0 && $hidden == 1 && $pw_state == locked && -n $shell && -d $home && $(ug_mode_of "$home") == 700 && -d $folder && $(ug_mode_of "$folder") == 755 ]]; then status=PASS; else bad=1; fi
+  ug_proof "user" "standard, hidden, no usable password, home /Users/$name mode 700" \
+    "uid=${uid:-none} hidden=${hidden:-none} password=$pw_state shell=${shell:-none} home_mode=$(ug_mode_of "$home" 2>/dev/null || printf none) folder_mode=$(ug_mode_of "$folder" 2>/dev/null || printf none)" "$status"
+  group_real="primary_gid=$(ug_user_attr "$name" PrimaryGroupID)"
+  status=FAIL; if ug_ssh_group_member "$name" && ! ug_is_admin "$name" && [[ $(ug_user_attr "$name" PrimaryGroupID) == 20 ]]; then status=PASS; else bad=1; fi
+  ug_proof "groups" "staff and $ug_ssh_group, not admin" "$group_real ssh_group_member=$(ug_ssh_group_member "$name" && printf yes || printf no) admin=$(ug_is_admin "$name" && printf yes || printf no)" "$status"
+  local wuser wtarget wreal wstatus
+  while IFS=$'\t' read -r wuser wtarget; do
+    [[ -n $wuser ]] || continue
+    if ! ug_user_runs "$wuser"; then wreal="not tested, no command runs as $wuser"; wstatus=FAIL; bad=1
+    elif ug_user_can_list "$wuser" "$(ug_path "$wtarget")"; then wreal=open; wstatus=FAIL; bad=1; else wreal=refused; wstatus=PASS; fi
+    ug_proof "wall $wuser" "cannot list $wtarget" "$wreal" "$wstatus"
+  done < <(ug_wall_pairs)
+  ug_ssh_login_proof || bad=1
+  before_ssh=$(grep '^sshd ' "$ug_root_work/before" 2>/dev/null | LC_ALL=C sort)
+  current_ssh=$(ug_ssh_settings_all "$(ug_sshd_config_path)" | LC_ALL=C sort)
+  if [[ -n $before_ssh && $before_ssh == "$current_ssh" ]]; then status=PASS; else status=FAIL; bad=1; fi
+  port_real=$(ssh-keyscan -T 5 127.0.0.1 2>/dev/null) || port_real=''
+  [[ $port_real == *ssh-* && $port_real == *127.0.0.1* ]] && port_ok=1 || bad=1
+  ug_proof "ssh other users" "owner $cfg_owner and $ug_live_user have the same ssh settings; port 22 answers" \
+    "settings=$status port22=$( ((port_ok)) && printf answers || printf no-answer )" "$( [[ $status == PASS && $port_ok == 1 ]] && printf PASS || printf FAIL )"
+  live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
+  new_rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || new_rules=''
+  if (( ug_prove )); then
+    anchor_real="live=[${live_rules//$'\n'/; }] new=[${new_rules//$'\n'/; }]"
+  else
+    printf '  anchors side by side:\n'
+    printf '    %-48s | %s\n' "$ug_live_anchor (live)" "$ug_anchor (new)"
+    paste -d '|' <(printf '%s\n' "${live_rules:-(none)}") <(printf '%s\n' "${new_rules:-(none)}") | sed 's/^/    /'
+    anchor_real="live_lines=$(printf '%s\n' "${live_rules:-(none)}" | wc -l | tr -d ' ') new_lines=$(printf '%s\n' "${new_rules:-(none)}" | wc -l | tr -d ' ')"
+  fi
+  if ug_firewall_verify >/dev/null 2>&1; then status=PASS; else status=FAIL; bad=1; fi
+  ug_proof "pf anchors" "live and new anchors shown side by side; new anchor rules match" "$anchor_real" "$status"
+  return "$bad"
+}
+ug_open_line() {
+  if ((${#ug_open_steps[@]})); then
+    local IFS=,
+    printf 'OPEN %s\n' "${ug_open_steps[*]}"
+    return 0
+  fi
+  return 1
+}
+ug_root_install() {
+  local prove=${1:-0} status=0 step
+  ug_root_load_values || { printf 'FAIL values\n'; return 1; }
+  ug_root_make_work || { printf 'FAIL work\n'; return 1; }
+  ug_made=(); ug_record_all=(); ug_rows=(); ug_open_steps=(); ug_prove=$prove
+  trap 'ug_signal INT 130' INT; trap 'ug_signal TERM 143' TERM; trap 'ug_signal HUP 143' HUP
+  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
+    printf 'ug-setup: %s: prove needs an empty install; run --remove first; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2
+    printf 'FAIL prove\n'; return "$ug_exit_unsafe"
+  fi
+  ug_root_preflight || return $?
+  ug_stage_row check 'no refusal' 'ok' PASS
+  ug_live_before || return 1
+  ug_stage_row 'live before' 'readable' 'readable' PASS
+  ug_step_name=install
+  if ! ug_install_steps || ! ug_walls_step; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
+  ug_step_name=proof
+  if ! ug_root_proof; then ug_fail_step proof; return 1; fi
+  ug_step_name=live-compare
+  if ! ug_root_look "$ug_root_work/before" 'live after install'; then ug_fail_step live-compare; return 1; fi
+  if (( ! prove )); then
+    if ug_open_line; then return "$ug_exit_open"; fi
+    printf 'PASS\n'; return 0
+  fi
+  ug_step_name=remove
+  if ! ug_remove_all; then ug_fail_step remove; return 1; fi
+  ug_stage_row remove 'taken back' 'ok' PASS
+  if ! ug_root_look "$ug_root_work/before" 'live after remove'; then ug_fail_step live-compare; return 1; fi
+  ug_step_name=install-again
+  ug_record_all=(); ug_made=()
+  if ! ug_install_steps || ! ug_walls_step; then ug_fail_step install-again; return 1; fi
+  if ! ug_root_look "$ug_root_work/before" 'live after second install'; then ug_fail_step live-compare; return 1; fi
+  ug_table
+  if ug_open_line; then return "$ug_exit_open"; fi
+  printf 'PASS\n'; return 0
+}
+ug_in_remove=0
+ug_root_remove() {
+  local status=0 rc=0 line
+  ug_root_load_values || { printf 'FAIL values\n'; return 1; }
+  ug_root_make_work || { printf 'FAIL work\n'; return 1; }
+  ug_remove_prepare || status=$?
+  if (( status != 0 )); then
+    if (( status == 2 )); then
+      printf 'ug-setup: %s: %s; %s\n' "$ug_what_refused" "$ug_record_error" "$ug_todo_refused" >&2
+      rc=$ug_exit_refused
+    else
+      printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$ug_record_error" "$ug_todo_unsafe" >&2
+      rc=$ug_exit_unsafe
+    fi
+    printf 'FAIL remove\n'; return "$rc"
+  fi
+  ug_live_before || return 1
+  printf 'ug-setup remove will take back exactly what %s/record names:\n' "$(ug_folder_path)"
+  for line in "${ug_record_all[@]}"; do ug_plan_line "$line"; done
+  ug_in_remove=1
+  trap 'ug_signal INT 130' INT; trap 'ug_signal TERM 143' TERM; trap 'ug_signal HUP 143' HUP
+  if ! ug_remove_all; then ug_in_remove=0; printf 'FAIL remove\n'; return 1; fi
+  ug_in_remove=0
+  if ! ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work"; then printf 'FAIL live-side\n'; return 1; fi
+  printf 'PASS\n'; return 0
+}
+# The root part holds the lock on open file 9 until it ends, also when the terminal of the owner is gone.
+# Only root can write in this folder; mode 600 keeps other users from taking the lock.
+ug_root_lock() {
+  local lock; lock=$(ug_path /private/var/run/ug-setup-second.lock)
+  umask 077
+  exec 9>>"$lock" || { printf 'FAIL lock\n'; ug_stop ug-setup crashed "cannot open $lock"; }
+  umask 022
+  /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' && return 0
+  printf 'FAIL lock\n'; ug_stop ug-setup busy 'another ug-setup run is still active; nothing was changed'
+}
+ug_root_main() {
+  case ${1:-} in install|prove|remove) ug_root_lock ;; esac
+  case ${1:-} in
+    install) ug_root_install 0 ;;
+    prove) ug_root_install 1 ;;
+    remove) ug_root_remove ;;
+    *) printf 'usage: ug-setup-root DIR install|prove|remove\n' >&2; return 64 ;;
+  esac
+}
