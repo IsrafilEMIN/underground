@@ -122,9 +122,9 @@ check_folders() {
   fi
   while :; do
     read -r mode _ _ _ owner _ < <(/bin/bash "$src/host/agent/ug-file-info" "$folder") || mode=
-    if [[ -z $mode || $owner != root ]] ||
-      (( (8#$mode & 8#022) != 0 )) && [[ $folder == "$1" || $mode != 1* ]]; then
-      stop unsafe "$folder must belong to root and be writable by root only"
+    [[ -n $mode && $owner == root ]] || stop unsafe "$folder must belong to root"
+    if (( (8#$mode & 8#022) != 0 )) && [[ $folder == "$1" || $mode != 1* ]]; then
+      stop unsafe "$folder must be writable by root only"
     fi
     if [[ $OSTYPE == darwin* && $(/bin/ls -lde "$folder") == *' allow '* ]]; then
       stop unsafe "$folder has an access list that gives extra rights"
@@ -144,6 +144,12 @@ fi
 check_folders "$store"
 must mkdir -p "$tool_dir"
 check_folders "$tool_dir"
+if [[ $(id -u) -eq 0 ]]; then
+  # A closed folder would install fine and then be useless for the agent.
+  must chmod 755 "$tool_dir"
+  read -r mode _ < <(/bin/bash "$src/host/agent/ug-file-info" "$store")
+  (( (8#$mode & 8#005) == 5 )) || stop settings "other users cannot open the store $store; give it mode 755"
+fi
 
 # One installation at a time: run this program again under the lock.
 if [[ -z ${UG_INSTALL_LOCKED:-} ]]; then
@@ -159,6 +165,7 @@ if [[ -z ${UG_INSTALL_LOCKED:-} ]]; then
   rc=0
   "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}" || rc=$?
   (( rc != ug_exit_busy )) || stop busy "another installation uses $store"
+  ug_exit_name "$rc" >/dev/null || stop crashed "the locked run ended with exit $rc"
   exit "$rc"
 fi
 
@@ -188,11 +195,14 @@ must cd /
 
 # A process that foreign code left behind could still change files of _ugstage.
 end_stage_processes() {
-  local try
+  local try rc
   [[ $stage_user != none ]] || return 0
   for try in 1 2 3 4 5 6 7 8 9 10; do
     pkill -KILL -U "$stage_uid"
-    pgrep -U "$stage_uid" >/dev/null || return 0
+    # 1 means "no process"; anything higher is an error of pgrep itself.
+    rc=0
+    pgrep -U "$stage_uid" >/dev/null || rc=$?
+    (( rc != 1 )) || return 0
     sleep 0.1
   done
   return 1
@@ -307,13 +317,20 @@ if [[ $got != "$sha256" ]]; then
   stop unsafe "sha256 mismatch for $name@$version (got $got, want $sha256); the version in use stays"
 fi
 
+unpack_tar() {
+  local entries
+  entries=$(run_as_stage /usr/bin/tar -tf "$1" 2>/dev/null | head -n "$((max_files + 1))" | wc -l)
+  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
+  must run_as_stage /usr/bin/tar -xf "$1" -C "$stage/unpack"
+}
+
 case $kind in
   bin)
     must mkdir -p "$stage/unpack/$(dirname "$program")"
     must cp "$verified" "$stage/unpack/$program"
     must chmod 555 "$stage/unpack/$program"
     ;;
-  tar) must run_as_stage /usr/bin/tar -xf "$verified" -C "$stage/unpack" ;;
+  tar) unpack_tar "$verified" ;;
   tar.gz)
     # Expand up to the limit only, so a small archive cannot fill the disk.
     run_as_stage /usr/bin/gzip -dc <"$verified" 2>/dev/null | head -c "$((max_bytes + 1))" >"$stage/plain"
@@ -321,7 +338,7 @@ case $kind in
     size=$(wc -c <"$stage/plain") || stop failed 'cannot read the expanded archive'
     (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
     (( expanded[0] == 0 && expanded[1] == 0 )) || stop failed 'cannot expand the archive'
-    must run_as_stage /usr/bin/tar -xf "$stage/plain" -C "$stage/unpack"
+    unpack_tar "$stage/plain"
     ;;
 esac
 take_back "$stage/unpack"

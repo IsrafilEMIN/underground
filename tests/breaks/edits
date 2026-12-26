@@ -1119,6 +1119,9 @@
 @ 12.55 host/bin/ug-install-tool
 -  for left in "$store"/.stage.* "$tool_dir"/.new-* "$tool_dir"/.current.* "$tool_dir"/.manifest.*; do
 +  for left in "$tool_dir"/.manifest.*; do
+@ 12.56 host/bin/ug-install-tool
+-  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
++  :
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"

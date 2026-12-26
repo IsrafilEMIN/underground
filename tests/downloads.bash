@@ -594,6 +594,17 @@ t_12_54() {
   assert_contains 'expanded archive is too large' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
 }
 
+t_12_56() {
+  versions_setup
+  mkdir "$UG_TMPDIR/tree"
+  (cd "$UG_TMPDIR/tree" && seq 1 5001 | xargs touch)
+  COPYFILE_DISABLE=1 tar -cf "$UG_TMPDIR/1.0.0" -C "$UG_TMPDIR/tree" .
+  versions_install 1.0.0 '' --kind tar
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive with too many files is refused'
+  assert_contains 'lists more than 5000 entries' "$(cat "$UG_TMPDIR/err")" 'it is refused before it is unpacked'
+  assert_contains '"reason":"the archive lists more than' "$(cat "$vs_store/install.log")" 'the log has the reason'
+}
+
 t_12_55() {
   versions_setup
   mkdir -p "$vs_store/.stage.old/x" "$vs_store/demo/.new-1.0.0-1"
