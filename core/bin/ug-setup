@@ -1,0 +1,90 @@
+#!/bin/bash
+set -uo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
+src=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+tree_bad() { printf 'ug-setup: refused because it could open a security wall: the program tree %s is not safe: %s; fix ownership and modes; nothing was changed\n' "$src" "$1" >&2; exit 77; }
+[[ -d $src && ! -L $src ]] || tree_bad 'not a plain folder'
+me=$(/usr/bin/id -u)
+p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || { [[ $p != "$src" && $((bits & 01000)) != 0 ]] || tree_bad "$p is writable by group or others"; }; [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/; done
+files=$(/usr/bin/find "$src" -print) || tree_bad 'find failed'
+while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
+ug_core_src=$src
+for f in base config account ssh firewall walls plan live root; do source "$src/lib/$f.bash" || exit 70; done
+usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--prove] | ug-setup help exits'; }
+config=''; check=0; remove=0; prove=0
+while (($#)); do
+  case $1 in
+    --config) (($# >= 2)) || usage; [[ -z $config ]] || usage; config=$2; shift 2 ;;
+    --config=*) [[ -z $config ]] || usage; config=${1#*=}; shift ;;
+    --check) (( check == 0 )) || usage; check=1; shift ;;
+    --remove) (( remove == 0 )) || usage; remove=1; shift ;;
+    --prove) (( prove == 0 )) || usage; prove=1; shift ;;
+    help) [[ ${2:-} == exits && $# == 2 ]] && { ug_codes; exit 0; }; usage ;;
+    *) usage ;;
+  esac
+done
+(( check + remove + prove <= 1 )) || usage
+[[ -n $config ]] || ug_stop ug-setup settings 'missing --config <path>'
+[[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
+[[ $(id -u) != 0 ]] || ug_stop ug-setup refused 'run as the owner, not root'
+if ! ug_config_load "$config"; then
+  case $ug_config_rc in 78) ug_stop ug-setup settings "$ug_config_error" ;; 2) ug_stop ug-setup refused "$ug_config_error" ;; *) ug_stop ug-setup crashed "$ug_config_error" ;; esac
+fi
+if (( check )); then
+  ug_root_prefix=''; ug_trusted_owner=root
+  ug_plan_build; ug_plan_print
+  if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
+  printf 'check: no refusal visible without root; nothing was changed\n'; exit 0
+fi
+if (( remove == 0 )); then
+  ug_root_prefix=''; ug_trusted_owner=root
+  ug_plan_build; ug_plan_print
+  if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
+fi
+stage=''
+cleanup() {
+  trap - EXIT HUP INT TERM
+  [[ -n $stage && -d $stage ]] && rm -rf -- "$stage"
+}
+trap cleanup EXIT HUP INT TERM
+stage=$(mktemp -d "${TMPDIR:-/tmp}/ug-setup-stage.XXXXXX") || ug_stop ug-setup crashed 'cannot make a staging folder'
+chmod 700 "$stage"
+cp -R -- "$src" "$stage/core" || ug_stop ug-setup crashed 'cannot copy the program into the staging folder'
+sock=${SSH_AUTH_SOCK:-}
+if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
+{
+  printf 'name\t%s\n' "$cfg_name"; printf 'owner\t%s\n' "$cfg_owner"
+  printf 'owner_home\t%s\n' "$cfg_owner_home"; printf 'folder\t%s\n' "$cfg_folder"
+  [[ -z $sock ]] || printf 'ssh_auth_sock\t%s\n' "$sock"
+  local_key=''; for local_key in "${cfg_key_files[@]}"; do printf 'key_file\t%s\n' "$local_key"; done
+} >"$stage/values" || ug_stop ug-setup crashed 'cannot write the staging values'
+printf '%s\n' "${cfg_key_lines[@]}" >"$stage/keys" || ug_stop ug-setup crashed 'cannot write the staging keys'
+chmod 600 "$stage/values" "$stage/keys"
+mode=install; (( remove )) && mode=remove; (( prove )) && mode=prove
+bootstrap=$(cat <<'BOOT'
+set -eu
+umask 077
+d=$(/usr/bin/mktemp -d /tmp/ug-setup-root.XXXXXX) || exit 70
+child=0
+cleanup() { /bin/rm -rf -- "$d"; }
+fwd() { if [ "${child:-0}" -gt 0 ]; then kill -s "$1" "$child" 2>/dev/null || true; fi; }
+trap cleanup EXIT
+trap 'fwd INT' INT
+trap 'fwd TERM' TERM
+trap 'fwd HUP' HUP; trap 'fwd QUIT' QUIT
+/usr/bin/tar --no-same-owner --no-same-permissions -xf - -C "$d" || exit 70
+[ "$(/usr/bin/id -u)" = 0 ] || exit 77
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+/bin/bash "$d/core/lib/hash-tree" "$d" || exit 70
+/bin/bash "$d/core/lib/root-path" || exit 70
+/bin/bash -p "$d/core/bin/ug-setup-root" "$d" "$1" &
+child=$!
+wait "$child" || rc=$?
+rc=${rc:-0}
+while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+exit "$rc"
+BOOT
+)
+tar -cf - -C "$stage" . | sudo /bin/bash -p -c "$bootstrap" ug-setup-root "$mode"
+exit "${PIPESTATUS[1]}"

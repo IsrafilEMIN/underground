@@ -1,0 +1,26 @@
+#!/bin/bash
+set -u
+os=$(uname -s)
+IFS=:
+for p in $PATH; do
+  if [[ -z $p || ! -d $p || -L $p ]]; then
+    printf 'PATH entry [%s] is not a plain folder\n' "$p" >&2
+    exit 77
+  fi
+  if [[ $os == Darwin ]]; then
+    owner=$(/usr/bin/stat -f '%Su' "$p") || exit 77
+    mode=$(/usr/bin/stat -f '%Lp' "$p") || exit 77
+  else
+    owner=$(stat -c '%U' "$p") || exit 77
+    mode=$(stat -c '%a' "$p") || exit 77
+  fi
+  if [[ $owner != root ]]; then
+    printf 'PATH entry %s belongs to %s, not root\n' "$p" "$owner" >&2
+    exit 77
+  fi
+  if (( (8#$mode & 022) != 0 )); then
+    printf 'PATH entry %s can be written by group or others\n' "$p" >&2
+    exit 77
+  fi
+done
+exit 0

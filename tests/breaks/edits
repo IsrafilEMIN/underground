@@ -1475,3 +1475,364 @@
 +  exec "$@"
 +fi
 +exec flock -E 75 -w "$seconds" "$file" "$@"
+
+
+@ 40.1 core/lib/config.rb
+-  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
++  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/wrong'
+
+@ 40.2 core/lib/config.rb
+-    bad!("#{k}: not built yet") if LATER.include?(k)
++    next if LATER.include?(k)
+
+@ 40.2 core/lib/config.rb
+-    bad!("unknown field #{k.inspect}")
++    next
+
+@ 40.3 core/lib/config.bash
+-    [[ -f $file && ! -L $file && -r $file ]] || { ug_config_error="account.login_keys cannot read $file as a plain file"; ug_config_rc=78; return 78; }
++    :
+
+@ 40.4 core/lib/live.bash
+-  for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"; done; done
++  for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && :; done; done
+
+@ 40.5 core/lib/base.bash
+-  [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]
++  return 1
+
+@ 40.5 core/lib/base.bash
+-  local a b; a=$(ug_canon "$1") || a=$1; b=$(ug_canon "$2") || b=$2; a=${a%/}; b=${b%/}; [[ -n $a ]] || a=/; [[ -n $b ]] || b=/
++  local a=$1 b=$2; a=${a%/}; b=${b%/}; [[ -n $a ]] || a=/; [[ -n $b ]] || b=/
+
+@ 40.5 core/lib/base.bash
+-ug_names_conflict() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
++ug_names_conflict() { return 1; }
+
+@ 40.5 core/lib/live.bash
+-  [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
++  :
+
+@ 40.47 core/lib/live.bash
+-    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
++    [[ -n $line && $line != "$ug_anchor" ]] || continue
+
+@ 40.47 core/lib/firewall.bash
+-ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
++ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//' | sed '/^[[:space:]]*$/d'; }
+
+@ 40.47 core/lib/firewall.bash
+-  ! grep -qxF -- "$1" <<<"$all"
++  return 1
+
+@ 40.48 core/lib/account.bash
+-  until [[ $(id -u "$1" 2>/dev/null) == "$2" ]]; do
++  until true; do
+
+@ 40.48 core/lib/walls.bash
+-    ug_user_runs "$user" || { extra+="cannot run a command as $user; "; bad=1; continue; }
++    :
+
+@ 40.10 core/lib/account.bash
+-ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$2: //p"; }
++ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -n "s/^$2: //p"; }
+
+@ 40.47 core/lib/root.bash
+-  ug_pf_anchors >/dev/null || { printf 'cannot read the pf anchors\n' >&2; printf 'FAIL preflight\n'; return 1; }
++  :
+
+@ 40.5 core/lib/firewall.bash
+-  out=$(pfctl -v -s Anchors 2>/dev/null) || return 1
++  out=$(pfctl -s Anchors 2>/dev/null) || return 1
+
+@ 40.6 core/lib/base.bash
+-    [[ $owner == "$ug_trusted_owner" ]] || return 1
+-    (( (8#$mode & 022) == 0 )) || return 1
++    :
++    :
+
+@ 40.7 core/lib/live.bash
+-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
++  if [[ -e $folder || -L $folder ]]; then :; fi
+
+@ 40.7 core/lib/plan.bash
+-    *) return 1 ;;
++    *) return 0 ;;
+
+@ 40.8 core/lib/live.bash
+-  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
++  :
+
+@ 40.8 core/lib/live.bash
+-  ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
++  :
+
+@ 40.8 core/bin/ug-setup
+-[[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
++:
+
+@ 40.9 core/lib/hash-tree
+-    shasum -a 256 "$f"
++    printf 'none %s\n' "$f"
+
+@ 40.9 core/lib/root-path
+-  if [[ $owner != root ]]; then
++  if false; then
+
+@ 40.9 core/bin/ug-setup
+-tar -cf - -C "$stage" . | sudo /bin/bash -p -c "$bootstrap" ug-setup-root "$mode"
++tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
+
+@ 40.10 core/lib/account.bash
+-    ug_user_create "$1" Password '*' || return 1
++    ug_user_create "$1" Password '*' && ug_user_create "$1" GeneratedUID replacement || return 1
+
+@ 40.10 core/lib/account.bash
+-    ug_user_create "$1" IsHidden 1 &&
++    ug_user_create "$1" IsHidden 0 &&
+
+@ 40.10 core/lib/account.bash
+-  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
++  if ! chmod 700 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
+
+@ 40.11 core/lib/ssh.bash
+-  if ! settings=$(sshd -t -f "$tmp/sshd_config" 2>&1); then printf 'sshd -t rejects the new ssh file in a copy of the configuration: %s\n' "$settings" >&2; return 1; fi
++  if false; then printf 'sshd -t rejects the new ssh file in a copy of the configuration: %s\n' "$settings" >&2; return 1; fi
+
+@ 40.12 core/lib/ssh.bash
+-  if ! ug_ssh_other "$(ug_sshd_config_path)" >"$after" || ! cmp -s "$before" "$after"; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
++  if false; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
+
+@ 40.13 core/lib/live.bash
+-  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
++  :
+
+@ 40.13 core/lib/ssh.bash
+-  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
++  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
+
+@ 40.14 core/lib/firewall.bash
+-ug_pf_port=8378
++ug_pf_port=8377
+
+@ 40.14 core/lib/firewall.bash
+-  if ! err=$(pfctl -q -a "$ug_anchor" -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
++  if ! err=$(pfctl -q -E -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+
+@ 40.14 core/lib/root.bash
+-  if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
++  :
+
+@ 40.15 core/lib/firewall.bash
+-  ug_firewall_verify || return 1
++  :
+
+@ 40.16 core/lib/walls.bash
+-    if ug_user_can_list "$user" "$(ug_path "$target")"; then extra+="$user can list $target; "; bad=1; fi
++    :
+
+@ 40.16 core/lib/live.bash
+-  for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done
++  :
+
+@ 40.17 core/lib/live.bash
+-ug_data_secret() { case ${1##*/} in *password*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
++ug_data_secret() { return 1; }
+
+@ 40.18 core/lib/root.bash
+-  if ! ug_root_look "$ug_root_work/before" 'live after install'; then ug_fail_step live-compare; return 1; fi
++  :
+
+@ 40.19 core/lib/root.bash
+-    ug_record_add "$kind $value" || return 1
++    :
+
+@ 40.20 core/lib/account.bash
+-  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
++  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then return 1; fi
+
+@ 40.21 core/lib/root.bash
+-  trap '' INT TERM HUP
+-  ug_takeback || true
++  trap '' INT TERM HUP
++  :
+
+@ 40.22 core/lib/firewall.bash
+-ug_firewall_conf_undo() { ug_rm_exact "$(ug_pf_conf_path)" || return 1; }
++ug_firewall_conf_undo() { return 0; }
+
+@ 40.23 core/lib/root.bash
+-  if ! ug_root_proof; then ug_fail_step proof; return 1; fi
++  if ! ug_root_proof; then return 1; fi
+
+@ 40.24 core/lib/plan.bash
+-    ug_item_undo "$kind" "$value" || return 1
++    :
+
+@ 40.25 core/lib/plan.bash
+-    *) return 1 ;;
++    *) return 0 ;;
+
+@ 40.26 core/lib/root.bash
+-  /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' && return 0
++  return 0
+
+@ 40.26 core/lib/root.bash
+-        open=1; open_key=$priv; open_reason="key needs a passphrase"
++        open=0; open_key=$priv; open_reason="key needs a passphrase"
+
+@ 40.26 core/lib/root.bash
+-    if ug_open_line; then return "$ug_exit_open"; fi
++    if ug_open_line; then return 0; fi
+
+@ 40.27 core/lib/root.bash
+-  if ! ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work"; then printf 'FAIL live-side\n'; return 1; fi
++  printf 'FAIL live-side\n'; return 1
+
+@ 40.28 core/lib/root.bash
+-  printf '%-20s %-44s %-44s %s\n' STEP EXPECTED REAL RESULT
++  printf '%-20s %-44s %-44s %s\n' step expected real result
+
+@ 40.29 core/lib/root.bash
+-  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
++  if false; then
+
+@ 40.30 core/lib/root.bash
+-  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+-  ug_takeback || true
++  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+
+@ 40.31 core/lib/plan.bash
+-  ug_record_load || return 1
++  ug_record_load || return 1
++  ((${#ug_record_all[@]} == ${#ug_kinds[@]})) || { ug_record_error="incomplete record"; return 1; }
+
+@ 40.32 core/lib/account.bash
+-  mv -- "$h" "$m" && chown root:wheel "$m" && chmod 700 "$m" || { printf 'cannot move %s to %s\n' "$h" "$m" >&2; return 1; }
++  return 1
+
+@ 40.33 core/lib/live.bash
+-    if grep -q '<key>KeepAlive</key>' "$f" 2>/dev/null; then printf 'keep %s\n' "$logical" >>"$out"; keeps+="${logical}"$'\n'; fi
++    :
+
+@ 40.33 core/lib/live.bash
+-  if ((${#owner_labels[@]})); then if [[ -z $owner_uid ]] || ! launchctl print "gui/$owner_uid" >/dev/null 2>&1; then printf 'svc (unreadable)\n' >>"$out"; rc=1; gui_ok=0; fi; fi
++  :
+
+@ 40.34 core/lib/live.bash
+-  printf '  %s look 2:\n%s\n' "$label" "$out2"; return "$rc2"
++  printf '  %s look 2:\n%s\n' "$label" "$out2"; return 1
+
+@ 40.35 core/lib/firewall.bash
+-  if (( status == 1 )); then [[ ${ug_prove:-0} == 1 ]] || printf 'pf is disabled; anchor %s still shows: %s\n' "$ug_anchor" "${rules//$'\n'/; }"; return 0; fi
++  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$ug_anchor"; return 0; fi
+
+@ 40.36 core/bin/ug-setup
+-if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
++if [[ -n $sock ]]; then :; fi
+
+@ 40.36 core/lib/root.bash
+-    kg_rc=0; kg_out=$(sudo -n -u "$cfg_owner" -H /usr/bin/ssh-keygen -y -P '' -f "$priv" 2>&1) || kg_rc=$?
++    kg_rc=0; kg_out='ssh-ed25519 AAAA'
+
+@ 40.37 core/lib/root.bash
+-      if ug_has_tty; then
++      if false; then
+
+@ 40.38 core/lib/live.bash
+-# shellcheck shell=bash
+-ug_live_root_logical=/Library/Underground
++# not the directive
++ug_live_root_logical=/Library/Underground
+
+@ 40.38 core/lib/exit-codes
+-open|76|a proof step is still open|finish the printed step, then run ug-setup again
++open|0|a proof step is still open|finish the printed step, then run ug-setup again
+
+@ 40.38 core/lib/plan.bash
+-ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
++ug_kinds=(user home keys sshfile groupmember pfconf anchor)
+
+@ 40.39 core/lib/root.bash
+-  if ug_open_line; then return "$ug_exit_open"; fi
++  if ug_open_line; then return 0; fi
+
+@ 40.40 core/lib/root.bash
+-  case $pw in '*') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
++  case $pw in '*'|'********') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
+
+@ 40.40 core/lib/plan.bash
+-  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
++  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && { ug_made+=("$line"); return 0; }; done
+
+@ 40.41 core/lib/ssh.bash
+-  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
++  :
+
+@ 40.41 core/lib/ssh.bash
+-  ug_ssh_group_member "$ug_live_user" && lb=1
++  :
+
+@ 40.49 core/lib/ssh.bash
+-  ug_ng=$(ug_group_value NestedGroups) || return 1
++  ug_ng=$(ug_group_value NestedGroups) || ug_ng=''
+
+@ 40.41 core/lib/live.bash
+-ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v skipu="userguid $cfg_name " -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / { next } index($0, skipu) == 1 { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
++ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / || /^userguid / { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
+
+@ 40.41 core/lib/live.bash
+-  if ug_group_exists "$ug_ssh_group"; then ug_snap_group_attr group GroupMembership "$out"; ug_snap_group_attr nested NestedGroups "$out"; ug_snap_group_attr gmember GroupMembers "$out"; local ug; ug=$(ug_user_attr "$cfg_name" GeneratedUID 2>/dev/null || true); [[ -z $ug ]] || printf 'userguid %s %s\n' "$cfg_name" "$ug" >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
++  if ug_group_exists "$ug_ssh_group"; then ug_snap_group_attr group GroupMembership "$out"; ug_snap_group_attr gmember GroupMembers "$out"; local ug; ug=$(ug_user_attr "$cfg_name" GeneratedUID 2>/dev/null || true); [[ -z $ug ]] || printf 'userguid %s %s\n' "$cfg_name" "$ug" >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
+
+@ 40.42 core/lib/live.bash
+-  case $rel in carly|carly/*|fetched|fetched/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*|delivered|config-checked|tools-69-since) return 0 ;; esac
++  case $rel in carly|carly/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*|delivered|config-checked|tools-69-since) return 0 ;; esac
+
+@ 40.42 core/lib/live.bash
+-  for spec in "code:$ug_live_root_logical/code" "bin:$cfg_owner_home/.local/bin" "ssh:$ug_live_root_logical/ssh"; do pref=${spec%%:*}; dir=$(ug_path "${spec#*:}"); if [[ -d $dir ]]; then any=0; while IFS= read -r rel; do [[ -n $rel ]] || continue; any=1; f=$dir/$rel; if [[ -L $f ]]; then printf '%s %s link=%s\n' "$pref" "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -f $f ]]; then sum=$(ug_hash_file "$f") || rc=1; printf '%s %s hash=%s\n' "$pref" "$rel" "$sum" >>"$out"; else printf '%s %s special\n' "$pref" "$rel" >>"$out"; fi; done < <(cd "$dir" && find . -type f -o -type l | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf '%s (empty)\n' "$pref" >>"$out"; else printf '%s (absent)\n' "$pref" >>"$out"; fi; done
++  for spec in "code:$ug_live_root_logical/code"; do pref=${spec%%:*}; dir=$(ug_path "${spec#*:}"); if [[ -d $dir ]]; then any=0; while IFS= read -r rel; do [[ -n $rel ]] || continue; any=1; f=$dir/$rel; if [[ -L $f ]]; then printf '%s %s link=%s\n' "$pref" "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -f $f ]]; then sum=$(ug_hash_file "$f") || rc=1; printf '%s %s hash=%s\n' "$pref" "$rel" "$sum" >>"$out"; else printf '%s %s special\n' "$pref" "$rel" >>"$out"; fi; done < <(cd "$dir" && find . -type f -o -type l | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf '%s (empty)\n' "$pref" >>"$out"; else printf '%s (absent)\n' "$pref" >>"$out"; fi; done
+
+@ 40.43 core/lib/account.bash
+-  mv -- "$t" "$d" || { ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; }
++  mkdir -- "$d" || { ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; }
+
+@ 40.44 core/bin/ug-setup
+-while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
++while IFS= read -r p; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; done <<<"$files"
+
+@ 40.44 core/bin/ug-setup
+-p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || { [[ $p != "$src" && $((bits & 01000)) != 0 ]] || tree_bad "$p is writable by group or others"; }; [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/; done
++p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/; done
+
+@ 40.44 core/lib/base.bash
+-ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *=* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
++ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
+
+@ 40.44 core/lib/config.rb
+-  bad!("#{f} holds a control character") if v =~ /[\p{Cc}\p{Cf}]/
++  bad!("#{f} holds a control character") if v =~ /[\x00-\x1f\x7f]/
+
+@ 40.44 core/lib/config.bash
+-      [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
++      [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
+
+@ 40.44 core/lib/root.bash
+-    [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
++    [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
+
+@ 40.44 core/bin/ug-setup
+-PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
++PATH=$PATH; export PATH
+
+@ 40.44 core/bin/ug-setup
+-trap 'fwd HUP' HUP; trap 'fwd QUIT' QUIT
++trap 'fwd HUP' HUP
+
+@ 40.45 core/lib/ssh.bash
+-  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
++  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
+
+@ 40.46 core/lib/root.bash
+-    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
++    :

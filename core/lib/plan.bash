@@ -1,0 +1,225 @@
+# shellcheck shell=bash
+ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
+ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_made=(); ug_record_error=''
+ug_refuse() {
+  local e="$1|$2" old
+  for old in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ $old == "$e" ]] && return 0; done
+  ug_plan_refusals+=("$e")
+}
+ug_item_value() {
+  case $1 in
+    folder) printf '%s\n' "$cfg_folder" ;;
+    user) if ug_user_exists "$cfg_name"; then printf '%s %s\n' "$cfg_name" "$(ug_user_uid "$cfg_name")"; else printf '%s %s\n' "$cfg_name" "$(ug_next_uid)"; fi ;;
+    home) ug_home_logical ;;
+    keys) printf '%s/authorized_keys/%s\n' "$cfg_folder" "$cfg_name" ;;
+    sshfile) printf '%s\n' "$ug_ssh_file_logical" ;;
+    groupmember) printf '%s\n' "$cfg_name" ;;
+    pfconf) printf '%s/pf.conf\n' "$cfg_folder" ;;
+    anchor) printf '%s\n' "$ug_anchor" ;;
+  esac
+}
+ug_item_plan() {
+  local k=$1 v=$2
+  case $k in
+    folder) printf 'create folder %s (root, mode 755) with authorized_keys/%s (%s public key(s))\n' "$v" "$cfg_name" "${#cfg_key_lines[@]}" ;;
+    user) printf 'create user %s (standard, hidden, no usable password, home /Users/%s mode 700)\n' "$cfg_name" "$cfg_name" ;;
+    home) printf 'create home %s mode 700\n' "$v" ;;
+    keys) printf 'write %s from the owner public keys\n' "$v" ;;
+    sshfile) printf 'write %s (Match User %s, closed by Match all)\n' "$v" "$cfg_name" ;;
+    groupmember) printf 'add %s to %s\n' "$v" "$ug_ssh_group" ;;
+    pfconf) printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port" ;;
+    anchor) printf 'load pf anchor %s once; no service, gone after a restart\n' "$v" ;;
+  esac
+}
+ug_item_make() {
+  local k=$1 v=$2 n u
+  case $k in
+    folder) ug_folder_make "$v" ;;
+    user) set -- $v; ug_user_make "$1" "$2" && ug_user_visible "$1" "$2" ;;
+    home) ug_home_make ;;
+    keys) ug_keys_make ;;
+    sshfile) ug_ssh_make "$ug_root_work" ;;
+    groupmember) ug_ssh_group_add "$v" && ug_flush_users ;;
+    pfconf) ug_firewall_write_conf ;;
+    anchor) ug_firewall_make ;;
+  esac
+}
+ug_item_undo() {
+  local k=$1 v=$2
+  case $k in
+    folder) ug_folder_undo "$v" ;;
+    user) set -- $v; ug_user_undo "$1" "${2:-}" ;;
+    home) ug_home_undo ;;
+    keys) ug_keys_undo ;;
+    sshfile) ug_ssh_undo ;;
+    groupmember) ug_ssh_group_remove "$v" ;;
+    pfconf) ug_firewall_conf_undo ;;
+    anchor) ug_firewall_clear ;;
+  esac
+}
+ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; esac; }
+ug_item_check() {
+  local k=$1 v=$2
+  case $k in
+    folder) ug_folder_check "$v" ;;
+    user) set -- $v; ug_user_check "$1" "$2" ;;
+    home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") && $(ug_mode_of "$(ug_path "$v")") == 700 ]] ;;
+    keys) ug_keys_check ;;
+    sshfile) ug_ssh_check ;;
+    groupmember) ug_ssh_group_member "$v" ;;
+    pfconf) ug_firewall_check_conf ;;
+    anchor) ug_firewall_verify ;;
+  esac
+}
+ug_record_valid() {
+  local line=$1 kind value expected
+  kind=${line%% *}; value=${line#"$kind"}; value=${value# }
+  [[ $kind != "$line" ]] || return 1
+  case $kind in
+    user) [[ $value =~ ^$cfg_name\ [0-9]+$ ]] ;;
+    folder) [[ $value == "$cfg_folder" ]] ;;
+    home) [[ $value == "/Users/$cfg_name" ]] ;;
+    keys) [[ $value == "$cfg_folder/authorized_keys/$cfg_name" ]] ;;
+    sshfile) [[ $value == /etc/ssh/sshd_config.d/021-opt-underground.conf ]] ;;
+    groupmember) [[ $value == "$cfg_name" ]] ;;
+    pfconf) [[ $value == "$cfg_folder/pf.conf" ]] ;;
+    anchor) [[ $value == com.apple/opt-underground ]] ;;
+    *) return 1 ;;
+  esac
+}
+ug_record_load() {
+  local path line old
+  ug_record_all=(); ug_record_error=''
+  path=$(ug_record_path)
+  [[ -e $path || -L $path ]] || return 1
+  [[ -f $path && ! -L $path ]] || { ug_record_error="record $path is not a plain file"; return 2; }
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ -z $line ]]; then ug_record_error="record $path holds an empty line"; return 2; fi
+    if ! ug_record_valid "$line"; then ug_record_error="record $path holds a line ug-setup does not own: $line"; return 2; fi
+    for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
+      [[ ${old%% *} == "${line%% *}" ]] && { ug_record_error="record $path names ${line%% *} twice"; return 2; }
+    done
+    ug_record_all+=("$line")
+  done <"$path"
+  return 0
+}
+ug_record_has() {
+  local want=$1 line
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $line == "$want" ]] && return 0; done
+  return 1
+}
+ug_record_value() {
+  local kind=$1 line
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ ${line%% *} == "$kind" ]] && { printf '%s\n' "${line#"$kind" }"; return 0; }; done
+  return 1
+}
+ug_record_write() {
+  local folder record content='' line
+  folder=$(ug_folder_path); [[ -d $folder ]] || return 0
+  record=$(ug_record_path)
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do content+="$line"$'\n'; done
+  ug_put_file "$record" 444 root:wheel "$content"
+}
+ug_record_add() {
+  local line=$1 old
+  ug_record_valid "$line" || { printf 'not a record line: %s\n' "$line" >&2; return 1; }
+  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
+  ug_record_all+=("$line"); ug_made+=("$line")
+  ug_record_write
+}
+ug_takeback() {
+  local i line kind value failures=0 shown=''
+  i=$((${#ug_made[@]} - 1))
+  while (( i >= 0 )); do
+    line=${ug_made[i]}; i=$((i - 1)); kind=${line%% *}; value=${line#"$kind" }; value=${value# }
+    if ! ug_item_undo "$kind" "$value"; then printf 'takeback: cannot undo %s\n' "$line" >&2; failures=1; fi
+    shown+="$kind; "
+  done
+  ug_made=()
+  if [[ -n $shown ]]; then printf 'taken back: %s\n' "${shown%; }"; else printf 'taken back: nothing\n'; fi
+  return "$failures"
+}
+ug_remove_prepare() {
+  local kind value folder keys_dir keys_file pfconf record home extra
+  ug_record_error=''
+  if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then ug_record_error="no record at $(ug_record_path)"; return 2; fi
+  ug_record_load || return 1
+  folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); home=$(ug_home_path)
+  if [[ ! -d $folder || -L $folder ]]; then ug_record_error="folder $folder is not a plain folder"; return 1; fi
+  for extra in $(ls -A "$folder"); do
+    case $extra in record|pf.conf|authorized_keys) ;; *) ug_record_error="folder $folder holds $extra, which ug-setup did not make"; return 1 ;; esac
+  done
+  if [[ -e $keys_dir || -L $keys_dir ]]; then
+    for extra in $(ls -A "$keys_dir"); do [[ $extra == "$cfg_name" ]] || { ug_record_error="$keys_dir holds $extra, which ug-setup did not make"; return 1; }; done
+  fi
+  for kind in "${ug_kinds[@]}"; do
+    value=$(ug_record_value "$kind") || value=''
+    case $kind in
+      folder) ;;
+      user) if ug_user_exists "$cfg_name"; then
+              [[ -n $value && ${value#* } == "$(ug_user_uid "$cfg_name")" ]] || { ug_record_error="user $cfg_name has a different uid or no record line"; return 1; }
+              ! ug_is_admin "$cfg_name" || { ug_record_error="user $cfg_name is in group admin"; return 1; }
+            fi ;;
+      home) if [[ -e $home || -L $home ]]; then
+              [[ -n $value ]] || { ug_record_error="home $home exists and the record does not name it"; return 1; }
+              [[ -d $home && ! -L $home ]] || { ug_record_error="home $home is not a plain folder"; return 1; }
+            fi ;;
+      keys) if [[ -e $keys_file || -L $keys_file ]]; then
+              [[ -n $value ]] || { ug_record_error="keys file $keys_file exists and the record does not name it"; return 1; }
+              ug_item_check keys "$value" || { ug_record_error="keys file $keys_file does not hold what ug-setup wrote"; return 1; }
+            fi ;;
+      sshfile) if [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]]; then
+              [[ -n $value ]] || { ug_record_error="ssh file $(ug_ssh_file_logical) exists and the record does not name it"; return 1; }
+              ug_item_check sshfile "$value" || { ug_record_error="ssh file $(ug_ssh_file_logical) does not hold what ug-setup wrote"; return 1; }
+            fi ;;
+      pfconf) if [[ -e $pfconf || -L $pfconf ]]; then
+              [[ -n $value ]] || { ug_record_error="file $pfconf exists and the record does not name it"; return 1; }
+              ug_item_check pfconf "$value" || { ug_record_error="file $pfconf does not hold what ug-setup wrote"; return 1; }
+            fi ;;
+      groupmember) if ug_ssh_group_member "$cfg_name"; then [[ -n $value ]] || { ug_record_error="user $cfg_name is in $ug_ssh_group and the record does not name it"; return 1; }; fi ;;
+      anchor) if [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]]; then [[ -n $value ]] || { ug_record_error="anchor $ug_anchor holds rules and the record does not name it"; return 1; }; fi ;;
+    esac
+  done
+  return 0
+}
+ug_remove_all() {
+  local i line kind value
+  for (( i = ${#ug_record_all[@]} - 1; i >= 0; i-- )); do
+    line=${ug_record_all[i]}; kind=${line%% *}; value=${line#"$kind" }; value=${value# }
+    ug_item_undo "$kind" "$value" || return 1
+    [[ ${ug_prove:-0} == 1 ]] || printf 'removed %s\n' "$line"
+  done
+  return 0
+}
+ug_plan_build() {
+  local kind value
+  ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_record_error=''
+  ug_plan_refusal_checks
+  for kind in "${ug_kinds[@]}"; do
+    value=$(ug_item_value "$kind")
+    if (( ug_record_present )); then value=$(ug_record_value "$kind") || value=$(ug_item_value "$kind"); fi
+    ug_plan_items+=("$(ug_item_plan "$kind" "$value")")
+  done
+  if [[ $cfg_owner == "$ug_live_user" ]]; then ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name")
+  else ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"); fi
+  ug_plan_items+=("write record $(ug_folder_path)/record")
+}
+ug_plan_print() {
+  local item
+  ug_say "ug-setup plan for $cfg_folder (user $cfg_name, owner $cfg_owner):"
+  for item in ${ug_plan_items[@]+"${ug_plan_items[@]}"}; do ug_plan_line "$item"; done
+}
+ug_plan_code() {
+  local e
+  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 77 ]] && { printf '77\n'; return; }; done
+  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 2 ]] && { printf '2\n'; return; }; done
+  printf '0\n'
+}
+ug_plan_print_refusals() {
+  local e c d w t
+  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
+    c=${e%%|*}; d=${e#*|}
+    case $c in 77) w=$ug_what_unsafe; t=$ug_todo_unsafe ;; 2) w=$ug_what_refused; t=$ug_todo_refused ;; *) w=$ug_what_settings; t=$ug_todo_settings ;; esac
+    printf 'ug-setup: %s: %s; %s\n' "$w" "$d" "$t" >&2
+  done
+}
