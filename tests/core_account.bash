@@ -390,7 +390,13 @@ ca_source() {
 ca_cli_copy() {
   local dst=$1 path=$2
   cp -R -- "$UG_REPO_ROOT/core" "$dst" || fail 'cannot copy core'
-  /usr/bin/ruby -e 'p,t=ARGV; s=File.read(p); s.sub!("PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH", "PATH=\"#{t}:/usr/bin:/bin:/usr/sbin:/sbin\"; export PATH") or abort "no PATH line"; File.write(p,s)' "$dst/bin/ug-setup" "$path" || fail 'cannot patch copied CLI PATH'
+  /usr/bin/ruby -rshellwords -e '
+    file, path, root = ARGV
+    cli = File.read(file)
+    cli.sub!("PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH") { "PATH=#{Shellwords.escape(path)}:/usr/bin:/bin:/usr/sbin:/sbin; export PATH" } or abort "no PATH line"
+    cli.gsub!("ug_root_prefix=\x27\x27; ug_trusted_owner=root") { "ug_root_prefix=#{Shellwords.escape(root)}; ug_trusted_owner=$(id -un)" } or abort "no root prefix"
+    File.write(file, cli)
+  ' "$dst/bin/ug-setup" "$path" "$CA_FS" || fail 'cannot isolate copied CLI'
 }
 ca_config_default() {
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
