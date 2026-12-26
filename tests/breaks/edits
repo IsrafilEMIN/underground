@@ -1513,6 +1513,38 @@
 -  [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
 +  :
 
+@ 40.47 core/lib/live.bash
+-    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
++    [[ -n $line && $line != "$ug_anchor" ]] || continue
+
+@ 40.47 core/lib/firewall.bash
+-ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
++ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//' | sed '/^[[:space:]]*$/d'; }
+
+@ 40.47 core/lib/firewall.bash
+-  ! grep -qxF -- "$1" <<<"$all"
++  return 1
+
+@ 40.48 core/lib/account.bash
+-  until [[ $(id -u "$1" 2>/dev/null) == "$2" ]]; do
++  until true; do
+
+@ 40.48 core/lib/walls.bash
+-    ug_user_runs "$user" || { extra+="cannot run a command as $user; "; bad=1; continue; }
++    :
+
+@ 40.10 core/lib/account.bash
+-ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$2: //p"; }
++ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -n "s/^$2: //p"; }
+
+@ 40.47 core/lib/root.bash
+-  ug_pf_anchors >/dev/null || { printf 'cannot read the pf anchors\n' >&2; printf 'FAIL preflight\n'; return 1; }
++  :
+
+@ 40.5 core/lib/firewall.bash
+-  out=$(pfctl -v -s Anchors 2>/dev/null) || return 1
++  out=$(pfctl -s Anchors 2>/dev/null) || return 1
+
 @ 40.6 core/lib/base.bash
 -    [[ $owner == "$ug_trusted_owner" ]] || return 1
 -    (( (8#$mode & 022) == 0 )) || return 1

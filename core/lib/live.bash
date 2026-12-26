@@ -7,6 +7,7 @@ ug_live_data_logical() { printf '%s/.local/share/underground\n' "$cfg_owner_home
 ug_data_moving() {
   local rel=$1 base=${1##*/}
   case $rel in carly|carly/*|fetched|fetched/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*|delivered|config-checked|tools-69-since) return 0 ;; esac
+  case $rel in .tools-69.*) return 0 ;; esac
   case $base in *.log|*.log.jsonl|*.db|*.db-wal|*.db-shm|*.sqlite|*.sqlite3|*.sqlite3-wal|*.sqlite3-shm|*.lock) return 0 ;; esac
   return 1
 }
@@ -30,7 +31,11 @@ ug_plan_refusal_checks() {
   for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"; done; done
   ug_names_conflict "$ug_anchor" "$ug_live_anchor" && ug_refuse 77 "anchor $ug_anchor conflicts with live anchor $ug_live_anchor"
   anchors=$(ug_pf_anchors 2>/dev/null) || anchors=''
-  if [[ -n $anchors ]]; then while IFS= read -r line; do line=${line#"${line%%[![:space:]]*}"}; line=${line%"${line##*[![:space:]]}"}; [[ -n $line && $line != "$ug_anchor" ]] || continue; ug_names_conflict "$ug_anchor" "$line" && ug_refuse 77 "anchor $ug_anchor conflicts with existing anchor $line"; done <<<"$anchors"; fi
+  # The parent com.apple belongs to macOS: /etc/pf.conf reads every anchor below it.
+  while IFS= read -r line; do
+    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
+    ug_names_conflict "$ug_anchor" "$line" && ug_refuse 77 "anchor $ug_anchor conflicts with existing anchor $line"
+  done <<<"$anchors"
   live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
   [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
   for port in $ug_live_ports; do [[ $port == "$ug_pf_port" ]] && ug_refuse 77 "port $ug_pf_port is a live port"; done

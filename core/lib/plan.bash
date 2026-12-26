@@ -35,11 +35,11 @@ ug_item_make() {
   local k=$1 v=$2 n u
   case $k in
     folder) ug_folder_make "$v" ;;
-    user) set -- $v; ug_user_make "$1" "$2" ;;
+    user) set -- $v; ug_user_make "$1" "$2" && ug_user_visible "$1" "$2" ;;
     home) ug_home_make ;;
     keys) ug_keys_make ;;
     sshfile) ug_ssh_make "$ug_root_work" ;;
-    groupmember) ug_ssh_group_add "$v" ;;
+    groupmember) ug_ssh_group_add "$v" && ug_flush_users ;;
     pfconf) ug_firewall_write_conf ;;
     anchor) ug_firewall_make ;;
   esac

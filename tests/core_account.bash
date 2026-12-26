@@ -90,8 +90,8 @@ when '-read'
   if path =~ %r{\A/Users/(.+)\z}
     u=db['users'][$1] or exit 1
     if attr
-      v=u[attr]; exit 1 if v.nil?
-      puts "#{attr}: #{v}"
+      v=u[attr]; if v.nil? then puts "No such key: #{attr}"; exit 0 end
+      puts "#{'dsAttrTypeNative:' if attr=='IsHidden'}#{attr}: #{v}"
     else
       u.each{|k,v| puts "#{k}: #{v}"}
     end
@@ -100,7 +100,8 @@ when '-read'
     if attr == 'GroupMembership' || attr.nil?
       puts "GroupMembership: #{g['members'].join(' ')}"
     elsif attr
-      v=g[attr]; exit 1 if v.nil?; puts "#{attr}: #{v.is_a?(Array) ? v.join(' ') : v}"
+      v=g[attr]; if v.nil? then puts "No such key: #{attr}"; exit 0 end
+      puts "#{attr}: #{v.is_a?(Array) ? v.join(' ') : v}"
     else exit 1
     end
   else exit 1
@@ -127,7 +128,7 @@ when '-create'
     g=db['groups'][$1] or exit 1
     exit 1 if File.exist?("#{st}/dscl_fail_group_restore")
     exit 1 if a[3].nil?
-    v=a[4].to_s
+    v=a[4..-1].join(' ')
     if a[3]=='GroupMembership'; g['members']=v.split(' ')
     else; g[a[3]]=v.split(' ')
     end
@@ -240,16 +241,21 @@ File.open("#{st}/pfctl.log","a"){|f| f.puts ARGV.join(" ")}
 a=ARGV
 if a[0]=='-s' && a[1]=='info'
   puts(File.exist?("#{st}/pf_off") ? 'Status: Disabled' : 'Status: Enabled'); exit 0
-elsif a[0]=='-s' && a[1]=='Anchors'
-  db['anchors'].each_key{|k| puts k}; exit 0
+elsif a==['-s','Anchors']
+  puts '  com.apple'; exit 0
+elsif a==['-v','-s','Anchors']
+  exit 1 if File.exist?("#{st}/pf_list_fail")
+  (['com.apple','com.apple/200.AirDrop','com.apple/250.ApplicationFirewall'] | db['anchors'].keys).each{|k| puts "  #{k}"}; exit 0
 elsif a[0]=='-q' && a[1]=='-a' && a[3]=='-f'
   exit 1 if File.exist?("#{st}/pf_load_fail")
   lines=File.read(a[4]).lines.map(&:chomp).reject(&:empty?)
   lines.pop if File.exist?("#{st}/pf_verify_fail")
-  db['anchors'][a[2]]=lines
+  lines=lines.map{|l| l=l.sub(/port (\d+)/,'port = \1'); l.start_with?('pass') ? "#{l} keep state" : l}
+  if lines.empty? then db['anchors'].delete(a[2]) else db['anchors'][a[2]]=lines end
   File.write("#{st}/pf.json", JSON.generate(db)); exit 0
 elsif a[0]=='-a' && a[2]=='-sr'
-  (db['anchors'][a[1]] || []).each{|l| puts l}; exit 0
+  exit 1 unless db['anchors'].key?(a[1])
+  db['anchors'][a[1]].each{|l| puts l}; exit 0
 end
 exit 1
 RUBY
@@ -263,7 +269,9 @@ if a[0]=='-n' && a[1]=='-u' && a[3]=='-H'
   if cmd[0]=='/usr/bin/env'
     cmd=cmd.drop_while{|x| x.include?('=') || x=='/usr/bin/env'}
   end
-  if cmd[0]=='/bin/ls'
+  if cmd==['/usr/bin/true']
+    exit(File.exist?("#{st}/sudo_fail") ? 1 : 0)
+  elsif cmd[0]=='/bin/ls'
     target=cmd[cmd.index('--')+1] rescue ''
     allow=File.exist?("#{st}/wall_allow") ? File.read("#{st}/wall_allow").lines.map(&:strip) : []
     exit(allow.include?("#{user}\t#{target}") ? 0 : 1)
@@ -316,6 +324,17 @@ end
 exit 0
 RUBY
   printf '#!/bin/sh\nprintf "GUID-NEW-USER\\n"\n' >"$CA_B/uuidgen"
+  printf '#!/bin/sh\nexit 0\n' >"$CA_B/dscacheutil"
+  printf '#!/bin/sh\nexit 0\n' >"$CA_B/dsmemberutil"
+  cat >"$CA_B/id" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+exec '/usr/bin/id', *ARGV unless ARGV==['-u','underground']
+st=ENV['CA_STATE']
+u=JSON.parse(File.read("#{st}/dscl.json"))['users']['underground']
+exit 1 if u.nil? || u['UniqueID'].nil? || File.exist?("#{st}/id_late")
+puts u['UniqueID']
+RUBY
   cat >"$CA_B/launchctl" <<'SH'
 #!/bin/sh
 case "$1" in
@@ -336,7 +355,8 @@ SH
 printf '127.0.0.1 ssh-ed25519 AAAA\n'
 SH
   chmod +x "$CA_B/dscl" "$CA_B/dseditgroup" "$CA_B/sshd" "$CA_B/pfctl" "$CA_B/sudo" \
-    "$CA_B/chown" "$CA_B/launchctl" "$CA_B/ssh-keyscan" "$CA_B/uuidgen" || fail 'cannot make stubs executable'
+    "$CA_B/chown" "$CA_B/launchctl" "$CA_B/ssh-keyscan" "$CA_B/uuidgen" \
+    "$CA_B/id" "$CA_B/dscacheutil" "$CA_B/dsmemberutil" || fail 'cannot make stubs executable'
 }
 
 ca_source() {
@@ -516,9 +536,9 @@ t_40_5() {
   assert_contains 'conflicts with live path' "$all" 'the linked path refusal names the conflict'
   ca_fixture
   ca_load_config
-  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["anchors"]["com.apple"]=["x"]; File.write(p,JSON.generate(d))' "$CA_ST/pf.json"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["anchors"]["com.apple/opt-underground/x"]=["x"]; File.write(p,JSON.generate(d))' "$CA_ST/pf.json"
   ug_plan_build
-  assert_eq 77 "$(ug_plan_code)" 'an anchor that holds the new anchor is refused'
+  assert_eq 77 "$(ug_plan_code)" 'an anchor inside the new anchor is refused'
   all=$(printf '%s\n' "${ug_plan_refusals[@]}")
   assert_contains 'conflicts with existing anchor' "$all" 'the anchor refusal names the conflict'
   ca_write_pf
@@ -1311,6 +1331,43 @@ t_40_43() {
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
   assert_eq 'folder /opt/underground' "$(awk 'NR==1 { print }' "$CA_FS/opt/underground/record")" 'the record starts with folder'
   assert_eq underground "$(ls -A "$CA_FS/opt")" 'install leaves no temporary sibling'
+}
+
+t_40_48() {
+  local rc=0 ug_user_wait=1
+  ca_fixture
+  ca_load_config
+  : >"$CA_ST/id_late"
+  ug_user_make underground 505 || fail 'the user is made'
+  ug_user_visible underground 505 2>"$CA_T/late.err" || rc=$?
+  assert_eq 1 "$rc" 'a user that the system never shows is a failure'
+  assert_contains 'does not show the new user underground' "$(<"$CA_T/late.err")" 'the message names the user'
+  rm -f -- "$CA_ST/id_late"
+  ug_user_visible underground 505 || fail 'a visible user passes'
+  ug_walls_check || fail 'closed walls pass'
+  : >"$CA_ST/sudo_fail"
+  rc=0; ug_walls_check 2>"$CA_T/wall.err" || rc=$?
+  assert_eq 1 "$rc" 'a wall that could not be tested does not pass'
+  assert_contains 'cannot run a command as underground' "$(<"$CA_T/wall.err")" 'the message says that the wall was not tested'
+}
+
+# The real pfctl lists the parent com.apple, prints "keep state", and may fail on a missing anchor.
+t_40_47() {
+  local all rc=0
+  ca_fixture
+  ca_load_config
+  ug_plan_build
+  assert_contains 'com.apple' "$(ug_pf_anchors)" 'the parent of macOS is listed'
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  [[ $all != *'existing anchor'* ]] || fail "the parent anchor of macOS is no conflict: $all"
+  assert_eq '' "$(ug_pf_anchor_rules com.apple/missing)" 'a missing anchor holds no rules'
+  ug_pf_anchor_rules com.apple/missing || fail 'a missing anchor is no read failure'
+  assert_eq 'pass in quick proto udp from any to any port 8378' "$(printf 'pass in quick proto udp from any to any port = 8378 keep state\n' | ug_pf_normalize)" 'the form of the real pfctl equals our rule'
+  : >"$CA_ST/pf_list_fail"
+  if ug_pf_anchor_rules com.apple/missing; then fail 'an unreadable list is a read failure'; fi
+  ug_root_preflight >"$CA_T/list.out" 2>&1 || rc=$?
+  assert_eq 1 "$rc" 'an unreadable anchor list stops the run'
+  assert_contains 'cannot read the pf anchors' "$(<"$CA_T/list.out")" 'the message names the anchor list'
 }
 
 t_40_44() {

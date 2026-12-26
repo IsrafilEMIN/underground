@@ -32,6 +32,12 @@ ug_root_load_values() {
   return 0
 }
 ug_root_make_work() { ug_root_work=$ug_root_dir/work; rm -rf -- "$ug_root_work"; mkdir -m 700 -- "$ug_root_work"; }
+ug_live_before() {
+  ug_live_snapshot "$ug_root_work/before" && return 0
+  printf 'the live side cannot be read completely:\n' >&2
+  grep -E '\((unreadable|failed|missing)\)|hash=$' "$ug_root_work/before" >&2
+  printf 'FAIL live-before\n'; return 1
+}
 ug_root_preflight() {
   local owner_home_dscl status=0
   owner_home_dscl=$(dscl . -read "/Users/$cfg_owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || owner_home_dscl=''
@@ -44,6 +50,7 @@ ug_root_preflight() {
   ug_pf_status || status=$?
   if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
   if (( status != 0 )); then printf 'cannot read pf status\n' >&2; printf 'FAIL preflight\n'; return 1; fi
+  ug_pf_anchors >/dev/null || { printf 'cannot read the pf anchors\n' >&2; printf 'FAIL preflight\n'; return 1; }
   return 0
 }
 ug_stage_row() {
@@ -158,7 +165,8 @@ ug_root_proof() {
   local wuser wtarget wreal wstatus
   while IFS=$'\t' read -r wuser wtarget; do
     [[ -n $wuser ]] || continue
-    if ug_user_can_list "$wuser" "$(ug_path "$wtarget")"; then wreal=open; wstatus=FAIL; bad=1; else wreal=refused; wstatus=PASS; fi
+    if ! ug_user_runs "$wuser"; then wreal="not tested, no command runs as $wuser"; wstatus=FAIL; bad=1
+    elif ug_user_can_list "$wuser" "$(ug_path "$wtarget")"; then wreal=open; wstatus=FAIL; bad=1; else wreal=refused; wstatus=PASS; fi
     ug_proof "wall $wuser" "cannot list $wtarget" "$wreal" "$wstatus"
   done < <(ug_wall_pairs)
   ug_ssh_login_proof || bad=1
@@ -203,7 +211,7 @@ ug_root_install() {
   fi
   ug_root_preflight || return $?
   ug_stage_row check 'no refusal' 'ok' PASS
-  ug_live_snapshot "$ug_root_work/before" || { printf 'FAIL live-before\n'; return 1; }
+  ug_live_before || return 1
   ug_stage_row 'live before' 'readable' 'readable' PASS
   ug_step_name=install
   if ! ug_install_steps || ! ug_walls_step; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
@@ -243,7 +251,7 @@ ug_root_remove() {
     fi
     printf 'FAIL remove\n'; return "$rc"
   fi
-  ug_live_snapshot "$ug_root_work/before" || { printf 'FAIL live-before\n'; return 1; }
+  ug_live_before || return 1
   printf 'ug-setup remove will take back exactly what %s/record names:\n' "$(ug_folder_path)"
   for line in "${ug_record_all[@]}"; do ug_plan_line "$line"; done
   ug_in_remove=1

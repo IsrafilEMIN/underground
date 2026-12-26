@@ -9,12 +9,24 @@ ug_keys_file_logical() { printf '%s/authorized_keys/%s\n' "$cfg_folder" "$cfg_na
 ug_pf_conf_path() { printf '%s/pf.conf\n' "$(ug_folder_path)"; }
 ug_record_path() { printf '%s/record\n' "$(ug_folder_path)"; }
 ug_user_exists() { dscl . -read "/Users/$1" UniqueID >/dev/null 2>&1; }
-ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -n "s/^$2: //p"; }
+# dscl prints IsHidden as "dsAttrTypeNative:IsHidden: 1".
+ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$2: //p"; }
 ug_user_uid() { ug_user_attr "$1" UniqueID; }
 ug_next_uid() {
   local u; u=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $2 > m { m=$2 } END { print m+1 }') || u=0; (( u < 501 )) && u=501; printf '%s\n' "$u"
 }
 ug_is_admin() { dseditgroup -o checkmember -m "$1" admin >/dev/null 2>&1; }
+ug_user_wait=10
+ug_flush_users() { dscacheutil -flushcache || true; dsmemberutil flushcache || true; }
+# The system can answer "no such user" from its cache for some seconds after dscl made the user.
+ug_user_visible() {
+  local n=0
+  ug_flush_users
+  until [[ $(id -u "$1" 2>/dev/null) == "$2" ]]; do
+    n=$((n + 1)); (( n <= ug_user_wait )) || { printf 'the system does not show the new user %s after %s seconds\n' "$1" "$ug_user_wait" >&2; return 1; }
+    sleep 1
+  done
+}
 ug_user_make() {
   if ug_user_exists "$1"; then return 0; fi
   dscl . -create "/Users/$1" && dscl . -create "/Users/$1" UniqueID "$2" && dscl . -create "/Users/$1" PrimaryGroupID 20 &&

@@ -18,9 +18,21 @@ ug_pf_status() {
   case $out in *'Status: Enabled'*) return 0 ;; *'Status: Disabled'*) return 1 ;; esac
   return 2
 }
-ug_pf_anchor_rules() { pfctl -a "$1" -sr 2>/dev/null; }
-ug_pf_anchors() { pfctl -s Anchors 2>/dev/null; }
-ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//' | sed '/^[[:space:]]*$/d'; }
+# Without -v, pfctl lists only the top level and hides every anchor below com.apple.
+ug_pf_anchors() {
+  local out
+  out=$(pfctl -v -s Anchors 2>/dev/null) || return 1
+  printf '%s\n' "$out" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d'
+}
+# pfctl can fail on an anchor that does not exist; that counts as no rules, any other failure does not.
+ug_pf_anchor_rules() {
+  local out all
+  if out=$(pfctl -a "$1" -sr 2>/dev/null); then [[ -z $out ]] || printf '%s\n' "$out"; return 0; fi
+  all=$(ug_pf_anchors) || return 1
+  ! grep -qxF -- "$1" <<<"$all"
+}
+# pfctl prints "port = N" and adds "keep state" to each pass rule.
+ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
 ug_pf_rules_cover() {
   printf '%s\n' "$1" | awk -v p="$2" '{ line=$0; while (match(line, /port [=]*[ ]*[0-9]+(:[0-9]+)?/)) { s=substr(line,RSTART,RLENGTH); sub(/^port [=]*[ ]*/,"",s); if (s ~ /:/) { split(s,a,":"); if (p>=a[1] && p<=a[2]) f=1 } else if (s==p) f=1; line=substr(line,RSTART+RLENGTH) } } END { exit !f }'
 }
