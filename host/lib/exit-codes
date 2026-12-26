@@ -4,8 +4,10 @@ refused|2|not allowed here|run it where the message says
 usage|64|wrong use|call it as the message shows
 missed|65|a break was not caught|make its test fail when the behavior is broken
 missing|66|a result is missing|read the errors, then run it again
+unreachable|69|cannot reach the other side|check the address and the network, then run it again
 crashed|70|stopped by an error of its own|read the errors and fix the program
 busy|75|running already or not ready yet|try again later
+unsafe|77|stopped for safety|do not use this file; find out why it is different
 settings|78|wrong settings|correct the setting that the message names
 timeout|124|the time limit passed|read the log, then run it again
 interrupted|130|stopped from the keyboard|run it again

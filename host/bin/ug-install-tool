@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
+# Installs one pinned tool version into a store, or goes back to a stored one:
+#   STORE/NAME/VERSION/            the files, read-only
+#   STORE/NAME/.manifest-VERSION   what was installed: archive hash, file hashes
+#   STORE/NAME/current             link to the version in use
+#   STORE/install.log              one JSON line for each run that changed or failed
+# As root, foreign data is downloaded, unpacked and started only by _ugstage.
 set -uo pipefail
 
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source=host/lib/ug.bash disable=SC1091
 source "$src/host/lib/ug.bash"
+# shellcheck source=host/lib/exit.bash disable=SC1091
+source "$src/host/lib/exit.bash"
 # shellcheck source=host/lib/downloads.bash disable=SC1091
 source "$src/host/lib/downloads.bash"
 
@@ -15,38 +23,40 @@ kind=bin
 program=
 store=
 stage_user=_ugstage
-test_timeout=15
+test_seconds=15
 max_files=5000
 max_bytes=$((512 * 1024 * 1024))
 test_args=(--version)
 has_test_args=0
 
+stop() { ug_stop ug-install-tool "$1" "$2"; }
+
+must() { "$@" || stop failed "this step failed: $*"; }
+
 usage() {
-  printf 'usage: ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz] [--program RELPATH] [--stage-user USER|none] [--test ARG]...\n' >&2
-  exit 64
+  stop usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]...'
 }
 
 while (( $# )); do
+  (( $# >= 2 )) || usage
   case $1 in
-    --name) (( $# >= 2 )) || usage; name=$2; shift 2 ;;
-    --version) (( $# >= 2 )) || usage; version=$2; shift 2 ;;
-    --url) (( $# >= 2 )) || usage; url=$2; shift 2 ;;
-    --sha256) (( $# >= 2 )) || usage; sha256=$2; shift 2 ;;
-    --kind) (( $# >= 2 )) || usage; kind=$2; shift 2 ;;
-    --program) (( $# >= 2 )) || usage; program=$2; shift 2 ;;
-    --store) (( $# >= 2 )) || usage; store=$2; shift 2 ;;
-    --stage-user) (( $# >= 2 )) || usage; stage_user=$2; shift 2 ;;
+    --name) name=$2 ;;
+    --version) version=$2 ;;
+    --url) url=$2 ;;
+    --sha256) sha256=$2 ;;
+    --kind) kind=$2 ;;
+    --program) program=$2 ;;
+    --store) store=$2 ;;
+    --stage-user) stage_user=$2 ;;
+    --test-seconds) test_seconds=$2 ;;
     --test)
-      (( $# >= 2 )) || usage
-      if (( ! has_test_args )); then
-        test_args=()
-        has_test_args=1
-      fi
+      (( has_test_args )) || test_args=()
+      has_test_args=1
       test_args+=("$2")
-      shift 2
       ;;
     *) usage ;;
   esac
+  shift 2
 done
 
 [[ -n $name && -n $version && -n $url && -n $sha256 && -n $store ]] || usage
@@ -58,88 +68,96 @@ ver_re='^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
 hex_re='^[0-9a-f]{64}$'
 prog_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
 
-if [[ ! $name =~ $name_re ]]; then
-  printf 'ug-install-tool: wrong settings: invalid tool name %s; use lowercase letters, digits, ., _, -\n' "$name" >&2
-  exit 78
-fi
-if [[ ! $version =~ $ver_re || $version == latest ]]; then
-  printf 'ug-install-tool: wrong settings: invalid version %s; pin an exact version, never latest\n' "$version" >&2
-  exit 78
+[[ $name =~ $name_re ]] || stop settings "invalid tool name $name; use lowercase letters, digits, ., _, -"
+if [[ ! $version =~ $ver_re || $version == latest || $version == current ]]; then
+  stop settings "invalid version $version; pin an exact version, never latest"
 fi
 if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
-  printf 'ug-install-tool: refused: URL must use https:// (%s); fix the URL in tools.yml\n' "$url" >&2
-  exit 77
+  stop unsafe "the URL must use https:// ($url)"
 fi
-if [[ ! $sha256 =~ $hex_re ]]; then
-  printf 'ug-install-tool: wrong settings: sha256 must be 64 lowercase hex digits\n' >&2
-  exit 78
+[[ $sha256 =~ $hex_re ]] || stop settings 'sha256 must be 64 lowercase hex digits'
+[[ $kind == bin || $kind == tar || $kind == tar.gz ]] || stop settings "unknown kind $kind; use bin, tar, or tar.gz"
+if [[ ! $program =~ $prog_re || /$program/ == */./* || /$program/ == */../* ]]; then
+  stop settings "invalid program path $program; use a plain relative path"
 fi
-case $kind in
-  bin|tar|tar.gz) ;;
-  *)
-    printf 'ug-install-tool: wrong settings: unknown kind %s; use bin, tar, or tar.gz\n' "$kind" >&2
-    exit 78
-    ;;
-esac
-if [[ ! $program =~ $prog_re ]] || [[ /$program/ == */./* || /$program/ == */../* ]]; then
-  printf 'ug-install-tool: wrong settings: invalid program path %s; use a plain relative path\n' "$program" >&2
-  exit 78
+[[ $store == /* ]] || stop settings "the store must be an absolute path ($store)"
+[[ $test_seconds =~ ^[1-9][0-9]{0,2}$ ]] || stop settings "--test-seconds must be 1 to 999, not $test_seconds"
+if ! timeout_bin=$(command -v timeout); then
+  stop settings 'this system has no timeout program, so the start test would have no limit; nothing changed'
 fi
-if [[ $store != /* ]]; then
-  printf 'ug-install-tool: wrong settings: store must be an absolute path (%s)\n' "$store" >&2
-  exit 78
-fi
+
 stage_base=${TMPDIR:-/tmp}
 if [[ $(id -u) -eq 0 ]]; then
   if [[ $stage_user != _ugstage ]]; then
-    printf 'ug-install-tool: unsafe: as root only the staging user _ugstage is accepted, not %s; nothing changed\n' "$stage_user" >&2
-    exit 77
+    stop unsafe "as root only the staging user _ugstage is accepted, not $stage_user; nothing changed"
   fi
   stage_uid=$(id -u _ugstage 2>/dev/null) || stage_uid=
   if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
-    printf 'ug-install-tool: unsafe: _ugstage must exist and must not have user number 0 (got "%s"); nothing changed\n' "$stage_uid" >&2
-    exit 77
+    stop unsafe "_ugstage must exist and must not have user number 0 (got \"$stage_uid\"); nothing changed"
   fi
   # Root's own TMPDIR is closed to other users, so _ugstage could not reach a stage in it.
   stage_base=/tmp
+elif [[ $stage_user != none ]]; then
+  stop refused "the staging user $stage_user needs root"
 fi
 
 tool_dir=$store/$name
 dest=$tool_dir/$version
 current_link=$tool_dir/current
+manifest=$tool_dir/.manifest-$version
 
-mkdir -p "$tool_dir" || exit 1
-lock_bin=$src/host/agent/ug-lock
-if [[ -z ${UG_INSTALL_LOCKED:-} && -x $lock_bin ]]; then
-  export UG_INSTALL_LOCKED=1
-  reexec=("$0" --name "$name" --version "$version" --url "$url" --sha256 "$sha256" --store "$store" --kind "$kind" --program "$program" --stage-user "$stage_user")
-  for arg in "${test_args[@]}"; do
-    reexec+=(--test "$arg")
+# As root: every folder from $1 up to / belongs to root and nobody else can write
+# in it. A sticky folder such as /private/var/tmp is safe: others cannot rename in it.
+check_folders() {
+  local folder=$1 mode owner
+  [[ $(id -u) -eq 0 ]] || return 0
+  if [[ $(cd "$folder" 2>/dev/null && pwd -P) != "$folder" ]]; then
+    stop unsafe "$folder must be an existing folder with no link in its path"
+  fi
+  while :; do
+    read -r mode _ _ _ owner _ < <(/bin/bash "$src/host/agent/ug-file-info" "$folder") || mode=
+    if [[ -z $mode || $owner != root ]] || (( (8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0 )); then
+      stop unsafe "$folder must belong to root and be writable by root only"
+    fi
+    [[ $folder != / ]] || return 0
+    folder=${folder%/*}
+    folder=${folder:-/}
   done
-  exec "$lock_bin" 0 "$store/.install.lock" "${reexec[@]}"
+}
+
+check_folders "$store"
+must mkdir -p "$tool_dir"
+check_folders "$tool_dir"
+
+# One installation at a time: run this program again under the lock.
+if [[ -z ${UG_INSTALL_LOCKED:-} ]]; then
+  export UG_INSTALL_LOCKED=1
+  again=("$src/host/bin/ug-install-tool" --name "$name" --version "$version" --url "$url" --sha256 "$sha256"
+    --store "$store" --kind "$kind" --program "$program" --stage-user "$stage_user" --test-seconds "$test_seconds")
+  for arg in "${test_args[@]}"; do
+    again+=(--test "$arg")
+  done
+  exec "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}"
 fi
 
-if [[ -e $dest ]]; then
-  printf 'ug-install-tool: refused: %s already exists and will not be overwritten\n' "$dest" >&2
-  exit 2
-fi
-
-stage=$(mktemp -d "$stage_base/ug-install.XXXXXX") || exit 1
+stage=
 tmp_dest=
-trap 'chmod -R u+w -- "$stage" 2>/dev/null || true; rm -rf -- "$stage"; [[ -z $tmp_dest ]] || { chmod -R u+w -- "$tmp_dest" 2>/dev/null || true; rm -rf -- "$tmp_dest"; }' EXIT
-mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy" || exit 1
+event=failed
+finish() {
+  local rc=$? folder
+  for folder in "$stage" "$tmp_dest"; do
+    [[ -n $folder ]] || continue
+    chmod -R u+w -- "$folder" 2>/dev/null || true
+    rm -rf -- "$folder"
+  done
+  rm -f -- "$tool_dir/.current.$$" "$tool_dir/.manifest.$$"
+  [[ $event == unchanged ]] || printf '{"at":"%s","tool":"%s","version":"%s","archive":"%s","event":"%s","exit":%s}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$version" "$sha256" "$event" "$rc" >>"$store/install.log"
+}
+trap finish EXIT
 
-if [[ $(id -u) -eq 0 ]]; then
-  # _ugstage may not be able to read the caller's working directory.
-  cd / || exit 1
-  # Traverse-only parent so _ugstage can reach its own 0700 subdirs without listing siblings.
-  chmod 711 "$stage" || exit 1
-  chown "$stage_user" "$stage/dl" || exit 1
-  # For a single file root writes into unpack itself, so _ugstage must not own it.
-  [[ $kind == bin ]] || chown "$stage_user" "$stage/unpack" || exit 1
-  chmod 700 "$stage/dl" "$stage/unpack" || exit 1
-  chmod 755 "$stage/copy" || exit 1
-fi
+# _ugstage may not be able to read the caller's working directory.
+must cd /
 
 # A process left over from foreign code could change files that _ugstage unpacks later.
 end_stage_processes() {
@@ -150,136 +168,145 @@ end_stage_processes
 run_as_stage() {
   if [[ $stage_user == none ]]; then
     "$@"
-  elif id -u "$stage_user" >/dev/null 2>&1 && [[ $(id -u) -eq 0 ]]; then
-    sudo -n -u "$stage_user" -- "$@"
   else
-    printf 'ug-install-tool: refused: staging user %s requires root; run via the root installer\n' "$stage_user" >&2
-    exit 77
+    sudo -n -u "$stage_user" -- "$@"
   fi
 }
 
+# Everything that must stay the same in an installed version: the wish it came
+# from, each folder, each file with its hash, and anything with a wrong type,
+# mode or owner.
+describe() {
+  printf 'archive %s\nkind %s\nprogram %s\n' "$sha256" "$kind" "$program"
+  (
+    cd "$1" || exit 1
+    find . -type d | LC_ALL=C sort | sed 's/^/folder /' &&
+      find . -type f -perm 555 | LC_ALL=C sort | sed 's/^/runs /' &&
+      find . ! -type d ! -type f | LC_ALL=C sort | sed 's/^/special /' &&
+      find . ! -perm 555 ! -perm 444 | LC_ALL=C sort | sed 's/^/mode /' &&
+      find . -type d ! -perm 555 | LC_ALL=C sort | sed 's/^/mode /' &&
+      find . ! -user "$(id -u)" | LC_ALL=C sort | sed 's/^/owner /' &&
+      find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
+  )
+}
+
+# Makes a tree read-only: 555 for folders and programs, 444 for other files.
+lock_down() {
+  find "$1" -type f \( -perm -100 -o -perm -010 -o -perm -001 \) -exec chmod 555 {} + &&
+    find "$1" -type f ! -perm 555 -exec chmod 444 {} + &&
+    find "$1" -type d -exec chmod 555 {} +
+}
+
+smoke_test() {
+  local rc=0
+  run_as_stage env -i PATH=/usr/bin:/bin "$timeout_bin" -k 5 "$test_seconds" "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
+  end_stage_processes
+  if (( rc == 124 || rc == 137 )); then
+    stop timeout "the start test of $name@$version took more than $test_seconds seconds; the version in use stays"
+  elif (( rc != 0 )); then
+    stop failed "the start test of $name@$version ended with exit $rc; the version in use stays"
+  fi
+}
+
+# One rename(2) replaces the link itself, so "current" is never missing.
+switch_current() {
+  local new_link=$tool_dir/.current.$$
+  must ln -s "$version" "$new_link"
+  ruby -e 'File.rename(ARGV[0], ARGV[1])' "$new_link" "$current_link" 2>/dev/null ||
+    stop failed "cannot switch $name to $version; the version in use stays"
+}
+
+if [[ -e $dest || -L $dest ]]; then
+  if [[ -L $dest || ! -d $dest || -L $manifest || ! -f $manifest ]] ||
+    ! found=$(describe "$dest") || [[ $found != "$(cat "$manifest")" ]]; then
+    stop unsafe "the stored $name@$version is not what was installed or not what is asked for; the version in use stays"
+  fi
+  if [[ $(readlink "$current_link") == "$version" ]]; then
+    event=unchanged
+  else
+    smoke_test "$dest"
+    switch_current
+    event=switched
+  fi
+  printf '%s@%s\n' "$name" "$version"
+  exit 0
+fi
+
+stage=$(mktemp -d "$stage_base/ug-install.XXXXXX") || stop failed "cannot make a staging folder in $stage_base"
+must mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy"
+
+if [[ $stage_user != none ]]; then
+  # Traverse-only parent so _ugstage can reach its own 0700 subdirs without listing siblings.
+  must chmod 711 "$stage"
+  must chown "$stage_user" "$stage/dl"
+  # For a single file root writes into unpack itself, so _ugstage must not own it.
+  [[ $kind == bin ]] || must chown "$stage_user" "$stage/unpack"
+  must chmod 700 "$stage/dl" "$stage/unpack"
+  must chmod 755 "$stage/copy"
+fi
+
 archive=$stage/dl/payload
-if ! run_as_stage env -i PATH="${PATH:-/usr/bin:/bin}" curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 -o "$archive" "$url"; then
-  printf 'ug-install-tool: unreachable: download failed for %s\n' "$url" >&2
-  exit 69
+if ! run_as_stage env -i PATH="${PATH:-/usr/bin:/bin}" curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -o "$archive" "$url"; then
+  stop unreachable "the download failed: $url; the version in use stays"
 fi
+[[ -f $archive && ! -L $archive ]] || stop unsafe 'the downloaded archive is not a regular file'
 
-if [[ ! -f $archive || -L $archive ]]; then
-  printf 'ug-install-tool: unsafe: downloaded payload is not a regular file\n' >&2
-  exit 77
-fi
-
-# Copy to a root-owned file before hashing/unpacking so _ugstage cannot swap it (no TOCTOU).
+# Copy to a root-owned file before hashing and unpacking, so _ugstage cannot swap it.
 verified=$stage/verified
-cp -- "$archive" "$verified" || exit 1
-chmod 444 "$verified" || exit 1
+must cp -- "$archive" "$verified"
+must chmod 444 "$verified"
 
-got=$(ug_checksum 256 "$verified") || exit 1
+got=$(ug_checksum 256 "$verified") || stop failed 'cannot read the downloaded archive'
 if [[ $got != "$sha256" ]]; then
-  printf 'ug-install-tool: unsafe: sha256 mismatch for %s@%s (got %s, want %s); nothing changed\n' "$name" "$version" "$got" "$sha256" >&2
-  exit 77
+  stop unsafe "sha256 mismatch for $name@$version (got $got, want $sha256); the version in use stays"
 fi
 
 case $kind in
   bin)
-    install -d "$stage/unpack/$(dirname "$program")" || exit 1
-    cp "$verified" "$stage/unpack/$program" || exit 1
-    chmod 555 "$stage/unpack/$program" || exit 1
+    must mkdir -p "$stage/unpack/$(dirname "$program")"
+    must cp "$verified" "$stage/unpack/$program"
+    must chmod 555 "$stage/unpack/$program"
     ;;
-  tar)
-    run_as_stage /usr/bin/tar -xf "$verified" -C "$stage/unpack" || {
-      printf 'ug-install-tool: failed: cannot unpack tar archive\n' >&2
-      exit 1
-    }
-    ;;
-  tar.gz)
-    run_as_stage /usr/bin/tar -xzf "$verified" -C "$stage/unpack" || {
-      printf 'ug-install-tool: failed: cannot unpack tar.gz archive\n' >&2
-      exit 1
-    }
-    ;;
+  tar) must run_as_stage /usr/bin/tar -xf "$verified" -C "$stage/unpack" ;;
+  tar.gz) must run_as_stage /usr/bin/tar -xzf "$verified" -C "$stage/unpack" ;;
 esac
 
-# Validate unpacked tree: no symlinks, no special files, no setuid/setgid, bounded count/size.
+# Validate the unpacked tree: no links, no special files, no setuid/setgid, bounded count and size.
 count=0
 total_bytes=0
 while IFS= read -r -d '' entry; do
+  shown=${entry#"$stage/unpack/"}
   count=$((count + 1))
-  if (( count > max_files )); then
-    printf 'ug-install-tool: unsafe: archive exceeds file count limit (%s)\n' "$max_files" >&2
-    exit 77
-  fi
-  if [[ -L $entry ]]; then
-    printf 'ug-install-tool: unsafe: archive contains symlink %s\n' "${entry#"$stage/unpack/"}" >&2
-    exit 77
-  fi
-  if [[ ! -f $entry && ! -d $entry ]]; then
-    printf 'ug-install-tool: unsafe: archive contains special file %s\n' "${entry#"$stage/unpack/"}" >&2
-    exit 77
-  fi
-  if [[ -u $entry || -g $entry ]]; then
-    printf 'ug-install-tool: unsafe: archive contains setuid/setgid file %s\n' "${entry#"$stage/unpack/"}" >&2
-    exit 77
-  fi
+  (( count <= max_files )) || stop unsafe "the archive has more than $max_files entries"
+  [[ ! -L $entry ]] || stop unsafe "the archive contains the link $shown"
+  [[ -f $entry || -d $entry ]] || stop unsafe "the archive contains the special file $shown"
+  [[ ! -u $entry && ! -g $entry ]] || stop unsafe "the archive contains the setuid/setgid file $shown"
   if [[ -f $entry ]]; then
-    sz=$(wc -c <"$entry" | tr -d ' ')
-    total_bytes=$((total_bytes + sz))
-    if (( total_bytes > max_bytes )); then
-      printf 'ug-install-tool: unsafe: archive exceeds size limit\n' >&2
-      exit 77
-    fi
+    size=$(wc -c <"$entry") || stop failed "cannot read $shown"
+    total_bytes=$((total_bytes + size))
+    (( total_bytes <= max_bytes )) || stop unsafe 'the archive is too large'
   fi
 done < <(find "$stage/unpack" -mindepth 1 -print0)
+[[ -f $stage/unpack/$program ]] || stop failed "the archive has no program $program"
 
-if [[ ! -f $stage/unpack/$program || -L $stage/unpack/$program ]]; then
-  printf 'ug-install-tool: failed: unpacked archive has no regular program %s\n' "$program" >&2
-  exit 1
-fi
+# The start test runs on a copy that _ugstage cannot change.
+must cp -R "$stage/unpack/." "$stage/copy/"
+must lock_down "$stage/copy"
+tested=$(describe "$stage/copy") || stop failed 'cannot read the unpacked files'
+smoke_test "$stage/copy"
 
-# Copy into a fresh staging directory with locked-down modes before smoke testing.
-cp -R "$stage/unpack/." "$stage/copy/" || exit 1
-while IFS= read -r -d '' f; do
-  if [[ -x $f ]]; then
-    chmod 555 "$f" || exit 1
-  else
-    chmod 444 "$f" || exit 1
-  fi
-done < <(find "$stage/copy" -type f -print0)
-find "$stage/copy" -type d -exec chmod 555 {} + || exit 1
-
-test_cmd=("$stage/copy/$program" "${test_args[@]}")
-if command -v timeout >/dev/null 2>&1; then
-  test_cmd=(timeout "$test_timeout" "${test_cmd[@]}")
-fi
-test_rc=0
-run_as_stage env -i PATH=/usr/bin:/bin "${test_cmd[@]}" >/dev/null 2>&1 || test_rc=$?
-end_stage_processes
-if (( test_rc == 124 )); then
-  printf 'ug-install-tool: timeout: smoke test timed out for %s@%s\n' "$name" "$version" >&2
-  exit 124
-elif (( test_rc != 0 )); then
-  printf 'ug-install-tool: failed: smoke test failed for %s@%s (exit %s); nothing changed\n' "$name" "$version" "$test_rc" >&2
-  exit 1
-fi
-
-# Promote atomically on the store filesystem.
+# Build the version on the store's own disk, compare it with what was tested, then switch.
 tmp_dest=$tool_dir/.new-$version-$$
-mkdir -p "$tmp_dest" || exit 1
-cp -R "$stage/copy/." "$tmp_dest/" || exit 1
-while IFS= read -r -d '' f; do
-  if [[ -x $f ]]; then
-    chmod 555 "$f" || exit 1
-  else
-    chmod 444 "$f" || exit 1
-  fi
-done < <(find "$tmp_dest" -type f -print0)
-find "$tmp_dest" -type d -exec chmod 555 {} + || exit 1
-mv "$tmp_dest" "$dest" || exit 1
+must mkdir "$tmp_dest"
+must cp -R "$stage/copy/." "$tmp_dest/"
+must lock_down "$tmp_dest"
+[[ $(describe "$tmp_dest") == "$tested" ]] || stop unsafe "$name@$version changed after its start test; the version in use stays"
+printf '%s\n' "$tested" >"$tool_dir/.manifest.$$" || stop failed 'cannot write the manifest'
+must chmod 444 "$tool_dir/.manifest.$$"
+must mv -f "$tool_dir/.manifest.$$" "$manifest"
+must mv "$tmp_dest" "$dest"
 tmp_dest=
-tmp_link=$tool_dir/.current.$$
-ln -s "$version" "$tmp_link" || exit 1
-# GNU mv needs -T and macOS mv needs -h to replace a link to a folder in one step.
-mv -Tf "$tmp_link" "$current_link" 2>/dev/null || mv -fh "$tmp_link" "$current_link" || exit 1
+switch_current
+event=installed
 
 printf '%s@%s\n' "$name" "$version"
-exit 0

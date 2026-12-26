@@ -1045,8 +1045,8 @@
 +    awk '$1 == "ssh-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 
 @ 12.36 host/bin/ug-install-tool
--    chmod 555 "$stage/unpack/$program" || exit 1
-+    chmod 644 "$stage/unpack/$program" || exit 1
+-    must chmod 555 "$stage/unpack/$program"
++    must chmod 644 "$stage/unpack/$program"
 
 @ 12.37 host/bin/ug-install-tool
 -if [[ $got != "$sha256" ]]; then
@@ -1074,6 +1074,32 @@
 @ 12.43 host/bin/ug-install-tool
 -  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
 +  if [[ $stage_uid == 0 ]]; then
+@ 12.44 host/bin/ug-install-tool
+-if [[ -e $dest || -L $dest ]]; then
++if false; then
+
+@ 12.45 host/bin/ug-install-tool
+-    ! found=$(describe "$dest") || [[ $found != "$(cat "$manifest")" ]]; then
++    ! found=$(describe "$dest"); then
+
+@ 12.46 host/bin/ug-install-tool
+-  must ln -s "$version" "$new_link"
++  must ln -s "$version" "$new_link"; rm -f "$current_link"
+
+@ 12.47 host/bin/ug-install-tool
+-  must ln -s "$version" "$new_link"
++  must ln -s "$version" "$new_link"; rm -f "$current_link"; sleep 0.2
+
+@ 12.48 host/bin/ug-install-tool
+-    smoke_test "$dest"
++    :
+@ 12.49 host/bin/ug-install-tool
+-  run_as_stage env -i PATH=/usr/bin:/bin "$timeout_bin" -k 5 "$test_seconds" "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
++  run_as_stage env -i PATH=/usr/bin:/bin "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
+
+@ 12.50 host/bin/ug-install-tool
+-if ! timeout_bin=$(command -v timeout); then
++if ! timeout_bin=$(command -v timeout || echo missing); then
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"

@@ -409,3 +409,141 @@ t_12_41() { stage_user_refused ugagent 450 'only the staging user _ugstage is ac
 t_12_42() { stage_user_refused _ugstage 0 'must not have user number 0'; }
 
 t_12_43() { stage_user_refused _ugstage '' '_ugstage must exist'; }
+
+# A tool with versions 1.0.0 and 2.0.0 and a curl stub that writes down each download.
+versions_setup() {
+  ug_mktemp_dir
+  vs_store=$UG_TMPDIR/store
+  local version
+  mkdir -p "$UG_TMPDIR/stubs" "$vs_store"
+  for version in 1.0.0 2.0.0; do
+    printf '#!/bin/sh\n[ ! -e "%s" ] || exit 9\necho demo-%s\n' "$UG_TMPDIR/broken" "$version" >"$UG_TMPDIR/$version"
+  done
+  cat >"$UG_TMPDIR/stubs/curl" <<EOF
+#!/bin/sh
+out=""
+while [ "\$#" -gt 0 ]; do
+  case \$1 in -o) out=\$2; shift 2 ;; https://*) url=\$1; shift ;; *) shift ;; esac
+done
+echo "\$url" >>"$UG_TMPDIR/downloads"
+cp "$UG_TMPDIR/\${url##*/}" "\$out"
+EOF
+  chmod +x "$UG_TMPDIR/stubs/curl"
+}
+
+# Installs version $1 and sets vs_rc. $2 may name another archive hash; further
+# words go to the installer.
+versions_install() {
+  local version=$1 sha=${2:-}
+  shift; (($# == 0)) || shift
+  [[ -n $sha ]] || sha=$(shasum -a 256 "$UG_TMPDIR/$version" | awk '{print $1}')
+  vs_rc=0
+  PATH=$UG_TMPDIR/stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version "$version" --url "https://example.invalid/$version" --sha256 "$sha" \
+    --store "$vs_store" --stage-user none "$@" >/dev/null 2>"$UG_TMPDIR/err" || vs_rc=$?
+}
+
+versions_in_use() { "$vs_store/demo/current/demo"; }
+
+t_12_44() {
+  versions_setup
+  versions_install 1.0.0
+  versions_install 2.0.0
+  assert_eq demo-2.0.0 "$(versions_in_use)" "2.0.0 is in use after the update ($(cat "$UG_TMPDIR/err"))"
+  versions_install 1.0.0
+  assert_eq 0 "$vs_rc" "going back to 1.0.0 works ($(cat "$UG_TMPDIR/err"))"
+  assert_eq demo-1.0.0 "$(versions_in_use)" '1.0.0 is in use again'
+  versions_install 1.0.0
+  assert_eq 0 "$vs_rc" 'the version in use is accepted again'
+  assert_eq 2 "$(wc -l <"$UG_TMPDIR/downloads" | tr -d ' ')" 'each version was downloaded only once'
+  assert_eq 'installed installed switched' \
+    "$(sed 's/.*"event":"\([a-z]*\)".*/\1/' "$vs_store/install.log" | tr '\n' ' ' | sed 's/ $//')" \
+    'the log has one line per change and none for the unchanged run'
+}
+
+t_12_45() {
+  versions_setup
+  versions_install 1.0.0
+  versions_install 2.0.0
+  versions_install 1.0.0 "$(printf 'a%.0s' {1..64})"
+  assert_eq 77 "$vs_rc" 'the stored 1.0.0 is refused when another archive is asked for'
+  chmod 755 "$vs_store/demo/1.0.0" "$vs_store/demo/1.0.0/demo"
+  printf 'echo changed\n' >>"$vs_store/demo/1.0.0/demo"
+  chmod 555 "$vs_store/demo/1.0.0" "$vs_store/demo/1.0.0/demo"
+  versions_install 1.0.0
+  assert_eq 77 "$vs_rc" 'a changed stored file is refused'
+  assert_eq demo-2.0.0 "$(versions_in_use)" '2.0.0 stays in use'
+}
+
+t_12_46() {
+  versions_setup
+  versions_install 1.0.0
+  printf '#!/bin/sh\nexit 1\n' >"$UG_TMPDIR/stubs/ruby"
+  chmod +x "$UG_TMPDIR/stubs/ruby"
+  versions_install 2.0.0
+  assert_eq 1 "$vs_rc" 'a failed switch is a failed install'
+  assert_contains 'cannot switch' "$(cat "$UG_TMPDIR/err")" 'stderr names the failed switch'
+  assert_eq demo-1.0.0 "$(versions_in_use)" 'the old version still works'
+  rm "$UG_TMPDIR/stubs/ruby"
+  versions_install 2.0.0
+  assert_eq demo-2.0.0 "$(versions_in_use)" 'the next try switches'
+}
+
+t_12_47() {
+  versions_setup
+  versions_install 1.0.0
+  versions_install 2.0.0
+  local i watcher
+  (
+    while [[ ! -e $UG_TMPDIR/stop ]]; do
+      [[ -e $vs_store/demo/current ]] || printf 'missing\n' >>"$UG_TMPDIR/missing"
+    done
+  ) &
+  watcher=$!
+  for i in 1 2 3 4; do
+    versions_install 1.0.0
+    versions_install 2.0.0
+  done
+  : >"$UG_TMPDIR/stop"
+  wait "$watcher"
+  assert_eq 10 "$(wc -l <"$vs_store/install.log" | tr -d ' ')" 'two installs and eight switches ran'
+  assert_eq no "$([[ -e $UG_TMPDIR/missing ]] && echo yes || echo no)" 'current was never missing while switching'
+}
+
+t_12_48() {
+  versions_setup
+  versions_install 1.0.0
+  versions_install 2.0.0
+  : >"$UG_TMPDIR/broken"
+  versions_install 1.0.0
+  assert_eq 1 "$vs_rc" 'a stored version that does not start is refused'
+  rm "$UG_TMPDIR/broken"
+  assert_eq demo-2.0.0 "$(versions_in_use)" '2.0.0 stays in use'
+}
+
+t_12_49() {
+  versions_setup
+  versions_install 1.0.0
+  printf '#!/bin/sh\nsleep 20 &\nsleep 20\n' >"$UG_TMPDIR/2.0.0"
+  mkdir "$UG_TMPDIR/stages"
+  TMPDIR=$UG_TMPDIR/stages versions_install 2.0.0 '' --test-seconds 1
+  assert_eq 124 "$vs_rc" "a tool that hangs is stopped with exit 124 ($(cat "$UG_TMPDIR/err"))"
+  assert_eq '' "$(ls -A "$UG_TMPDIR/stages")" 'the staging folder is gone'
+  assert_eq no "$([[ -e $vs_store/demo/2.0.0 ]] && echo yes || echo no)" 'the hanging version is not in the store'
+  assert_eq demo-1.0.0 "$(versions_in_use)" '1.0.0 stays in use'
+}
+
+t_12_50() {
+  versions_setup
+  local file bin=$UG_TMPDIR/no-timeout rc=0
+  mkdir "$bin"
+  for file in /bin/* /usr/bin/*; do
+    [[ ${file##*/} == timeout || -e $bin/${file##*/} ]] || ln -s "$file" "$bin/${file##*/}"
+  done
+  PATH=$UG_TMPDIR/stubs:$bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version 1.0.0 --url https://example.invalid/1.0.0 \
+    --sha256 "$(printf 'a%.0s' {1..64})" --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 78 "$rc" 'without a timeout program the install is refused with exit 78'
+  assert_contains 'no timeout program' "$(cat "$UG_TMPDIR/err")" 'stderr names the missing program'
+  assert_eq no "$([[ -e $UG_TMPDIR/downloads ]] && echo yes || echo no)" 'nothing is downloaded'
+}
