@@ -123,8 +123,25 @@
 +  :
 
 @ 6.42 host/bin/ug-sync
--    history-rewritten:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" ;;
-+    history-rewritten:*) return 1 ;;
+-    history-rewritten:* | branch-changed:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" || has "branch-unknown:${1#*:}" ||
++    history-rewritten:* | branch-changed:*) false && has "branch-unknown:${1#*:}" ||
+
+@ 6.45 host/lib/sources.bash
+-    if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
++    [[ -z $known ]] || branch=$known
++    if false; then
+
+@ 6.46 host/lib/sources.bash
+-    branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
++    branch=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || branch=origin/main; branch=${branch#origin/}
+
+@ 6.47 host/lib/sources.bash
+-  [[ -n $branch ]] || return 66
++  [[ -n $branch ]] || branch=main
+
+@ 6.48 host/lib/sources.bash
+-        if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
++        if false; then
 
 @ 6.43 host/bin/ug-status
 -  [[ ! -L $self ]] || self=$(readlink "$self")
@@ -350,8 +367,8 @@
 +      wake-not-sent) why='the backup host did not answer' ;;
 
 @ 6.1 host/bin/ug-sync
--if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems"; then
-+if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems"; then
+-if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts"; then
++if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems" "$work/facts"; then
 
 @ 6.2 host/bin/ug-sync
 -  exit 1

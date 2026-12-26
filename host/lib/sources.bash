@@ -548,6 +548,22 @@ ug_sync_refused() {
   grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
 }
 
+# Prints the main branch as the server names it now. A local note about it can be
+# old, so there is no fallback: 66 means that the server names none.
+ug_sync_server_branch() {
+  local url=$1 timeout_sec=$2 err=$3 out rc=0 branch
+  command -v timeout >/dev/null || return 78
+  out=$(GIT_TERMINAL_PROMPT=0 timeout -k 5 "$timeout_sec" git ls-remote --symref "$url" HEAD 2>"$err") || rc=$?
+  (( rc != 124 && rc != 137 )) || return 124
+  if (( rc != 0 )); then
+    ug_sync_refused "$err" && return 68
+    return 69
+  fi
+  branch=$(awk '$1 == "ref:" && $3 == "HEAD" { sub("^refs/heads/", "", $2); print $2; exit }' <<<"$out")
+  [[ -n $branch ]] || return 66
+  printf '%s\n' "$branch"
+}
+
 ug_sync_fetch_remote() {
   local repo_url=$1 mirror=$2 timeout_sec=${3:-60} tool=${4:-ug-sync} branch=${5:-main}
   local old_head= new_head= rc=0
@@ -600,10 +616,12 @@ ug_sync_fetch_remote() {
 
 # Writes to $5 the source list to deliver from: a source whose origin is on a
 # server is replaced by our own fetched copy, any other source stays as it is.
-# Adds "<problem id><TAB><text>" lines to $6. The owner's folder is never changed.
+# Adds "<problem id><TAB><text>" lines to $6 and "<name><TAB><text>" facts to $7.
+# The owner's folder is never changed.
 ug_sync_fetch_sources() {
-  local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6
-  local pairs path target url branch mirror rc stays old used=$'\n'
+  local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6 facts=$7
+  local pairs path target url branch known mirror rc stays old head seconds used=$'\n'
+  seconds=$(ug_fact fetch_seconds 2>/dev/null) || seconds=60
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   : >"$out" || return 1
   while IFS=$'\t' read -r path target; do
@@ -613,16 +631,30 @@ ug_sync_fetch_sources() {
       https://* | ssh://* | file://* | git@*:*) ;;
       *) printf '%s %s\n' "$path" "$target" >>"$out"; continue ;;
     esac
-    branch=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || branch=origin/main
-    branch=${branch#origin/}
-    mirror=$data/fetched/$(printf '%s %s' "$url" "$branch" | shasum -a 256 | cut -c 1-16)
+    mirror=$data/fetched/$(printf '%s' "$url" | shasum -a 256 | cut -c 1-16)
+    mkdir -p "$data/fetched" || return 1
     used+=$mirror$'\n'
     stays='the last good version stays'
     [[ -d $mirror ]] || stays='it was never fetched, so nothing of it is delivered'
     rc=0
-    ug_sync_fetch_remote "$url" "$mirror" 60 "$tool" "$branch" || rc=$?
+    known=
+    [[ ! -d $mirror ]] || known=$(git -C "$mirror" symbolic-ref --quiet --short HEAD) || known=
+    branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
+    if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
+      printf 'branch-changed:%s\tthe main branch of %s on the server is now %s, before it was %s; %s\n' \
+        "$target" "$target" "$branch" "$known" "$stays" >>"$problems"
+      printf '%s %s\n' "$mirror" "$target" >>"$out"
+      continue
+    fi
+    (( rc != 0 )) || ug_sync_fetch_remote "$url" "$mirror" "$seconds" "$tool" "$branch" || rc=$?
     case $rc in
-      0) ;;
+      0)
+        head=$(git -C "$path" rev-parse --verify --quiet HEAD) || head=
+        if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
+          printf 'not pushed\t%s has commits that are not on %s of the server; the agent does not get them\n' "$path" "$branch" >>"$facts"
+        fi
+        ;;
+      66) printf 'branch-unknown:%s\tthe server names no main branch for %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
       2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
       68) printf 'no-access:%s\tthe server refused the login or does not have the source of %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
       69 | 124) printf 'unreachable:%s\tcannot fetch the source of %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
@@ -708,16 +740,19 @@ ug_sync_alert() {
 
 ug_sync_write_status() {
   # $5: a file with one line per message: id, text and what to do, with tabs between.
-  local status_file=$1 state=$2 commit=$3 checked_at=$4 messages=${5:-}
+  # $6: a file with one line per further fact: name and text, with a tab between.
+  local status_file=$1 state=$2 commit=$3 checked_at=$4 messages=${5:-} facts=${6:-}
   local dir tmp payload
   dir=${status_file%/*}
   [[ -d $dir ]] || mkdir -p "$dir" || return 1
   [[ ! -L $status_file ]] || return 1
   [[ -n $messages && -e $messages ]] || messages=/dev/null
+  [[ -n $facts && -e $facts ]] || facts=/dev/null
   payload=$(jq -c -R -s \
-    --arg state "$state" --arg commit "$commit" --arg checked_at "$checked_at" \
+    --arg state "$state" --arg commit "$commit" --arg checked_at "$checked_at" --arg more "$(<"$facts")" \
     '{format: 1, program: "underground", state: $state,
-      facts: [{name: "delivered commit", text: $commit}, {name: "last look", text: $checked_at}],
+      facts: ([{name: "delivered commit", text: $commit}, {name: "last look", text: $checked_at}]
+        + [$more | split("\n")[] | select(. != "") | split("\t") | {name: .[0], text: .[1]}]),
       messages: [split("\n")[] | select(. != "") | split("\t") | {id: .[0], text: .[1], do: .[2], since: $checked_at}]}' \
     <"$messages") || return 1
   tmp=$(mktemp "$dir/.status.XXXXXX") || return 1

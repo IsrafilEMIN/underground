@@ -106,7 +106,7 @@ EOF
 t_6_2() {
   us_fixture
   us_run
-  assert_eq 1 "$us_rc" 'ug-sync with no sources file exits 1'
+  assert_eq "$ug_exit_settings" "$us_rc" 'ug-sync with no sources file ends with wrong settings'
   assert_contains "no $US_SOURCES; run host/bin/ug-setup" "$us_err" 'the log names the missing sources file'
   assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'nothing is unpacked'
   : >"$US_SOURCES"
@@ -945,6 +945,63 @@ t_6_40() {
   printf '1\n' >"${US_SOURCES%/*}/unreachable-since"
   goal_10_sync
   assert_eq 'begin unreachable:.omp/agent ' "$(goal_10_alerts)" 'a long loss sends one alert'
+}
+
+goal_10_rename() { # the server gets the main branch "trunk"; main stays there as an old branch
+  us_git -C "$G_WORK" checkout -q -b trunk && printf 'trunk\n' >"$G_WORK/skills/one/SKILL.md" &&
+    us_git -C "$G_WORK" commit -q -a -m 'on trunk' && us_git -C "$G_WORK" push -q origin trunk &&
+    us_git --git-dir="$G_REMOTE" symbolic-ref HEAD refs/heads/trunk || fail 'cannot rename the main branch'
+}
+
+t_6_45() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  goal_10_rename
+  goal_10_sync
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'a changed main branch stops the sync of this source'
+  assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
+  assert_eq 'begin branch-changed:.omp/agent ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+  rm -rf "${US_SOURCES%/*}/fetched"
+  goal_10_sync
+  assert_eq trunk "$(cat "$US_AGENT/.omp/agent/skills/one/SKILL.md")" "after the owner confirmed it, the new branch arrives ($us_err)"
+  assert_eq 'begin branch-changed:.omp/agent end branch-changed:.omp/agent ' "$(goal_10_alerts)" 'one message says that it is solved'
+}
+
+t_6_46() {
+  goal_10_setup
+  goal_10_rename
+  local owner=$US_HOME/repos/agent-config
+  assert_eq origin/main "$(us_git -C "$owner" symbolic-ref --short refs/remotes/origin/HEAD)" 'the local note is old'
+  goal_10_sync
+  assert_eq trunk "$(cat "$US_AGENT/.omp/agent/skills/one/SKILL.md" 2>/dev/null)" "the branch comes from the server, not from an old note ($us_err)"
+  us_git -C "$owner" remote set-head origin -d || fail 'cannot remove the local note'
+  rm -rf "${US_SOURCES%/*}/fetched"
+  goal_10_sync
+  assert_eq 0 "$us_rc" "a missing local note does not matter ($us_err)"
+}
+
+t_6_47() {
+  goal_10_setup
+  goal_10_sync
+  us_git --git-dir="$G_REMOTE" symbolic-ref HEAD refs/heads/nowhere || fail 'cannot break the main branch'
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'without a main branch on the server the sync stops'
+  assert_eq 'begin branch-unknown:.omp/agent ' "$(goal_10_alerts)" 'it alerts and does not guess a branch'
+}
+
+t_6_48() {
+  goal_10_setup
+  local owner=$US_HOME/repos/agent-config
+  printf 'local\n' >"$owner/skills/one/SKILL.md"
+  us_git -C "$owner" commit -q -a -m 'not pushed' || fail 'cannot commit in the folder of the owner'
+  goal_10_sync
+  assert_eq 0 "$us_rc" "the sync works ($us_err)"
+  assert_eq first "$(cat "$US_AGENT/.omp/agent/skills/one/SKILL.md")" 'the agent gets only what is pushed'
+  assert_contains 'has commits that are not on main of the server' \
+    "$("$UG_REPO_ROOT/host/bin/ug-status" --status-file "$G_STATUS")" 'ug-status says so'
 }
 
 t_6_42() {

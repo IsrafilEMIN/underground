@@ -1,6 +1,7 @@
 root=/Library/Underground
 owner_data=.local/share/underground
 status_dir=/Library/Underground/status
+fetch_seconds=60
 agent_user=ugagent
 agent_home=/Users/ugagent
 agent_config=/Users/kutluk/Developer/Projects/agent-config

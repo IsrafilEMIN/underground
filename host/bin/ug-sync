@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
+# Brings the listed sources from the server to the agent. docs/sync.md describes
+# the status file, the alerts and the exit codes.
 set -uo pipefail
+
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source=host/lib/exit.bash disable=SC1091
+source "$src/host/lib/exit.bash"
+usage() { ug_stop ug-sync usage 'ug-sync [--check] [--alert CMD] [--status-file PATH]'; }
 
 check_only=0
 alert_cmd=${UG_ALERT_CMD:-}
@@ -8,21 +15,17 @@ while (( $# )); do
   case $1 in
     --check) check_only=1; shift ;;
     --alert)
-      (( $# >= 2 )) || { printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2; exit 64; }
+      (( $# >= 2 )) || usage
       alert_cmd=$2; shift 2
       ;;
     --status-file)
-      (( $# >= 2 )) || { printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2; exit 64; }
+      (( $# >= 2 )) || usage
       status_file=$2; shift 2
       ;;
-    *)
-      printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2
-      exit 64
-      ;;
+    *) usage ;;
   esac
 done
 
-src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source=host/lib/ug.bash disable=SC1091
 source "$src/host/lib/ug.bash"
 # shellcheck source=host/lib/sources.bash disable=SC1091
@@ -68,18 +71,17 @@ fi
 log() { printf '%s ug-sync: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 if [[ ! -f $sources ]]; then
-  log "no $sources; run host/bin/ug-setup"
   [[ ! -d $data ]] ||
     ug_sync_write_status "$status_file" attention none "$now" <(printf 'missing-sources\tno %s\trun host/bin/ug-setup\n' "$sources") || true
-  exit 1
+  ug_stop ug-sync settings "no $sources; run host/bin/ug-setup"
 fi
 
 if (( check_only )); then
-  ug_read_sources "$sources" "$HOME" ug-sync >/dev/null || exit 1
+  ug_read_sources "$sources" "$HOME" ug-sync >/dev/null || ug_stop ug-sync settings "cannot use $sources"
   exit 0
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync.XXXXXX") || exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync.XXXXXX") || ug_stop ug-sync failed 'cannot make a temporary folder'
 trap 'rm -rf -- "$work"' EXIT
 fetched=$work/sources
 problems=$work/problems
@@ -90,7 +92,7 @@ config_of() { ug_read_sources "$1" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2
 # The commit that the agent really has; it changes only after a full delivery.
 delivered=none
 [[ ! -f $data/delivered ]] || delivered=$(<"$data/delivered")
-if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems"; then
+if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts"; then
   problem sources-invalid "cannot use the source list $sources"
 else
   config=$(config_of "$fetched")
@@ -123,6 +125,8 @@ fi
 todo_for() {
   case $1 in
     history-rewritten*) printf 'find out who rewrote it; to accept the new history, delete %s\n' "$data/fetched" ;;
+    branch-changed*) printf 'find out who changed it; to accept the new branch, delete %s\n' "$data/fetched" ;;
+    branch-unknown*) printf 'set the default branch of the repo on the server\n' ;;
     config-invalid) printf 'correct the file in the config repo and push\n' ;;
     unreachable*) printf 'check the network\n' ;;
     no-access*) printf 'check the login of this Mac for GitHub\n' ;;
@@ -136,7 +140,8 @@ unknown() {
   has sources-invalid && [[ $1 != sources-invalid ]] && return 0
   case $1 in
     delivery-failed) has config-invalid ;;
-    history-rewritten:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" ;;
+    history-rewritten:* | branch-changed:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" || has "branch-unknown:${1#*:}" ||
+      has "fetch-failed:${1#*:}" || { [[ $1 == history* ]] && has "branch-changed:${1#*:}"; } ;;
     *) return 1 ;;
   esac
 }
@@ -169,5 +174,6 @@ done <"$problems"
 
 state=ok
 [[ ! -s $problems ]] || state=attention
-ug_sync_write_status "$status_file" "$state" "$delivered" "$now" "$work/messages" || log "cannot write $status_file"
+ug_sync_write_status "$status_file" "$state" "$delivered" "$now" "$work/messages" "$work/facts" ||
+  ug_stop ug-sync failed "cannot write $status_file"
 [[ $state == ok ]]
