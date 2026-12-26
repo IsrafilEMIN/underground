@@ -148,6 +148,7 @@ tmp_dest=
 event=failed
 finish() {
   local rc=$? folder
+  end_stage_processes
   for folder in "$stage" "$tmp_dest"; do
     [[ -n $folder ]] || continue
     chmod -R u+w -- "$folder" 2>/dev/null || true
