@@ -19,9 +19,11 @@ while (( $# )); do
 done
 
 if [[ -z $file ]]; then
+  self=${BASH_SOURCE[0]}
+  [[ ! -L $self ]] || self=$(readlink "$self")
   while IFS='=' read -r name value; do
     [[ $name != status_dir ]] || file=$value/underground.json
-  done <"${BASH_SOURCE[0]%/*}/../facts"
+  done <"${self%/*}/../facts"
 fi
 if [[ ! -f $file || -L $file || ! -r $file ]]; then
   printf 'ug-status: wrong settings: there is no status in %s; run host/bin/ug-setup, then ug-sync\n' "${file:-host/facts}" >&2

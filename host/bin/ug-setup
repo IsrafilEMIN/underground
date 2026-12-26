@@ -291,14 +291,7 @@ start_services() {
 }
 
 sync_sources() {
-  local out status_dir
-  status_dir=$(ug_fact status_dir)
-  [[ -e $status_dir || -L $status_dir ]] || mkdir -m 755 "$status_dir" || true
-  if [[ -d $status_dir && ! -L $status_dir && -O $status_dir ]]; then
-    chmod 755 "$status_dir"
-  else
-    ug_say warn status "$status_dir is not a folder of yours; ug-status cannot show the sync to the agent"
-  fi
+  local out
   [[ -f $data/alert-command ]] ||
     later+=("write the command that sends an alert as one line into $data/alert-command; it gets one JSON object; until then a failed sync alerts nobody")
   if out=$("$data/services/host/bin/ug-sync" 2>&1); then

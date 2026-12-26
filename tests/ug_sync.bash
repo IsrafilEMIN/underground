@@ -929,7 +929,7 @@ t_6_39() {
   goal_10_sync
   assert_eq 1 "$us_rc" 'the sync stops'
   assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
-  assert_eq 'begin history-rewritten ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+  assert_eq 'begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" 'exactly one alert after two runs'
 }
 
 t_6_40() {
@@ -944,7 +944,47 @@ t_6_40() {
   assert_eq '' "$(goal_10_alerts)" 'a short loss of the network sends no alert'
   printf '1\n' >"${US_SOURCES%/*}/unreachable-since"
   goal_10_sync
-  assert_eq 'begin unreachable ' "$(goal_10_alerts)" 'a long loss sends one alert'
+  assert_eq 'begin unreachable:.omp/agent ' "$(goal_10_alerts)" 'a long loss sends one alert'
+}
+
+t_6_42() {
+  goal_10_setup
+  goal_10_sync
+  printf 'rewritten\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
+    fail 'cannot rewrite the history'
+  goal_10_sync
+  mv "$G_REMOTE" "$G_REMOTE.away"
+  goal_10_sync
+  assert_eq 'begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" 'no "solved" while the server cannot be asked'
+}
+
+t_6_43() {
+  ug_mktemp_dir
+  local rc=0
+  mkdir -p "$UG_TMPDIR/host/bin" "$UG_TMPDIR/shared" "$UG_TMPDIR/bin"
+  cp "$UG_REPO_ROOT/host/bin/ug-status" "$UG_TMPDIR/host/bin/"
+  printf 'status_dir=%s\n' "$UG_TMPDIR/shared" >"$UG_TMPDIR/host/facts"
+  ln -s "$UG_TMPDIR/host/bin/ug-status" "$UG_TMPDIR/bin/ug-status"
+  printf '{"format":1,"program":"underground","state":"ok","facts":[{"name":"last look","text":"%s"}],"messages":[]}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$UG_TMPDIR/shared/underground.json"
+  "$UG_TMPDIR/bin/ug-status" >"$UG_TMPDIR/out" 2>&1 || rc=$?
+  assert_eq 0 "$rc" "ug-status works through its link ($(cat "$UG_TMPDIR/out"))"
+}
+
+t_6_44() {
+  goal_10_setup
+  goal_10_sync
+  cat >"$US_STUBS/git" <<'EOF'
+#!/bin/sh
+case " $* " in
+  *' fetch '*) echo 'remote: Repository not found.' >&2; exit 128 ;;
+esac
+exec /usr/bin/git "$@"
+EOF
+  chmod +x "$US_STUBS/git"
+  goal_10_sync
+  assert_eq 'begin no-access:.omp/agent ' "$(goal_10_alerts)" 'a refused login alerts at once'
 }
 
 t_6_41() {

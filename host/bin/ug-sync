@@ -43,8 +43,15 @@ if [[ -z $status_file ]]; then
   [[ -n $status_dir && -d $status_dir && ! -L $status_dir && -O $status_dir ]] || status_dir=$data
   status_file=$status_dir/underground.json
 fi
-if [[ -z $alert_cmd && -f $data/alert-command && ! -L $data/alert-command && -O $data/alert-command ]]; then
-  IFS= read -r alert_cmd <"$data/alert-command" || true
+alert_file=$data/alert-command
+if [[ -z $alert_cmd && -e $alert_file ]]; then
+  # This line runs as the owner, so nobody else may be able to write it.
+  if [[ -f $alert_file && ! -L $alert_file && -O $alert_file &&
+    -z $(find "$alert_file" "$data" -maxdepth 0 \( -perm -020 -o -perm -002 \)) ]]; then
+    IFS= read -r alert_cmd <"$alert_file" || true
+  else
+    printf 'ug-sync: %s is ignored: only its owner may be able to write it and its folder\n' "$alert_file" >&2
+  fi
 fi
 alert_state=$data/alerts-active
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -62,7 +69,8 @@ log() { printf '%s ug-sync: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 if [[ ! -f $sources ]]; then
   log "no $sources; run host/bin/ug-setup"
-  [[ ! -d $data ]] || ug_sync_write_status "$status_file" attention none "$now" missing-sources "no $sources" "run host/bin/ug-setup" >/dev/null 2>&1 || true
+  [[ ! -d $data ]] ||
+    ug_sync_write_status "$status_file" attention none "$now" <(printf 'missing-sources\tno %s\trun host/bin/ug-setup\n' "$sources") || true
   exit 1
 fi
 
@@ -83,7 +91,7 @@ config_of() { ug_read_sources "$1" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2
 delivered=none
 [[ ! -f $data/delivered ]] || delivered=$(<"$data/delivered")
 if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems"; then
-  problem sync-failed "cannot use the source list $sources"
+  problem sources-invalid "cannot use the source list $sources"
 else
   config=$(config_of "$fetched")
   broken= rev=
@@ -96,7 +104,7 @@ else
     if synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json"); then
       [[ -z $rev ]] || { delivered=${rev:0:7} && printf '%s\n' "$delivered" >"$data/delivered"; }
     else
-      problem sync-failed "one or more sources in $sources did not sync"
+      problem delivery-failed "one or more sources in $sources did not reach the agent"
     fi
     while IFS= read -r target; do
       [[ -z $target ]] || log "synced $agent_user:$target"
@@ -106,48 +114,60 @@ fi
 # Carly's files go both ways, so this part works in the owner's own folder.
 config=$(config_of "$sources")
 if [[ -n $config ]]; then
-  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync) || problem sync-failed "Carly's files did not sync"
+  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync) || problem carly-failed "Carly's files did not sync"
   while IFS= read -r line; do
     [[ -z $line ]] || log "$line"
   done <<<"$carly"
 fi
 
+todo_for() {
+  case $1 in
+    history-rewritten*) printf 'find out who rewrote it; to accept the new history, delete %s\n' "$data/fetched" ;;
+    config-invalid) printf 'correct the file in the config repo and push\n' ;;
+    unreachable*) printf 'check the network\n' ;;
+    no-access*) printf 'check the login of this Mac for GitHub\n' ;;
+    sources-invalid) printf 'correct the list\n' ;;
+    *) printf 'read %s\n' "$data/sources.log" ;;
+  esac
+}
+has() { awk -F '\t' -v start="$1" 'index($1, start) == 1 { found = 1 } END { exit !found }' "$problems"; }
+# A problem that this run could not look for is not solved.
+unknown() {
+  has sources-invalid && [[ $1 != sources-invalid ]] && return 0
+  case $1 in
+    delivery-failed) has config-invalid ;;
+    history-rewritten:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" ;;
+    *) return 1 ;;
+  esac
+}
+
 # A short loss of the network is no news: alert only after 15 minutes without a fetch.
 since=$data/unreachable-since
-if [[ -n $(awk -F '\t' '$1 == "unreachable"' "$problems") ]]; then
+short_loss=0
+if has unreachable; then
   [[ -f $since ]] || date +%s >"$since"
-  quiet_id=unreachable
-  (( $(date +%s) - $(<"$since") < 900 )) || quiet_id=
+  (( $(date +%s) - $(<"$since") >= 900 )) || short_loss=1
 else
   rm -f -- "$since"
-  quiet_id=
 fi
 
-first_id= first_text= first_do=
-for id in history-rewritten config-invalid sync-failed unreachable; do
-  text=$(awk -F '\t' -v id="$id" '$1 == id { print $2; exit }' "$problems")
-  case $id in
-    history-rewritten) todo="find out who rewrote it; to accept the new history, delete $data/fetched" ;;
-    config-invalid) todo='correct the file in the config repo and push' ;;
-    unreachable) todo='check the network and the login for GitHub' ;;
-    *) todo='run ug-sync and read the log' ;;
-  esac
-  if [[ -z $text ]]; then
-    # A broken config stops the run before the delivery, so nothing is known about that.
-    [[ $id != sync-failed || $first_id != config-invalid ]] || continue
+if [[ -f $alert_state ]]; then
+  while IFS= read -r id; do
+    [[ -n $id ]] && ! has "$id" && ! unknown "$id" || continue
     ug_sync_alert "$alert_cmd" underground end "$id" 'solved' 'nothing to do' "$now" "$alert_state" "$pattern_file" ||
       log "cannot send the alert that $id is solved"
-    continue
-  fi
+  done <<<"$(<"$alert_state")"
+fi
+while IFS=$'\t' read -r id text; do
+  todo=$(todo_for "$id")
   log "$text; $todo"
-  [[ -n $first_id ]] || { first_id=$id first_text=$text first_do=$todo; }
-  [[ $id != "$quiet_id" ]] || continue
+  printf '%s\t%s\t%s\n' "$id" "$text" "$todo" >>"$work/messages"
+  [[ $id != unreachable:* || $short_loss == 0 ]] || continue
   ug_sync_alert "$alert_cmd" underground begin "$id" "$text" "$todo" "$now" "$alert_state" "$pattern_file" ||
     log "cannot send the alert for $id"
-done
-if [[ -z $first_id ]]; then
-  ug_sync_write_status "$status_file" ok "$delivered" "$now" || log "cannot write $status_file"
-  exit 0
-fi
-ug_sync_write_status "$status_file" attention "$delivered" "$now" "$first_id" "$first_text" "$first_do" || log "cannot write $status_file"
-exit 1
+done <"$problems"
+
+state=ok
+[[ ! -s $problems ]] || state=attention
+ug_sync_write_status "$status_file" "$state" "$delivered" "$now" "$work/messages" || log "cannot write $status_file"
+[[ $state == ok ]]

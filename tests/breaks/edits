@@ -115,12 +115,24 @@
 +    true ||
 
 @ 6.39 host/lib/sources.bash
--      2) printf 'history-rewritten\tthe history of %s on the server was rewritten; the last good version stays\n' "$target" >>"$problems" ;;
+-      2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
 +      2) ;;
 
 @ 6.40 host/bin/ug-sync
--  [[ $id != "$quiet_id" ]] || continue
+-  [[ $id != unreachable:* || $short_loss == 0 ]] || continue
 +  :
+
+@ 6.42 host/bin/ug-sync
+-    history-rewritten:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" ;;
++    history-rewritten:*) return 1 ;;
+
+@ 6.43 host/bin/ug-status
+-  [[ ! -L $self ]] || self=$(readlink "$self")
++  :
+
+@ 6.44 host/lib/sources.bash
+-  grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
++  false
 
 @ 6.41 host/bin/ug-status
 -    | if now - $look > $after then "yes" else "no" end' <<<"$text" 2>/dev/null); then

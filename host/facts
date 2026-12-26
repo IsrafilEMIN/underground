@@ -1,6 +1,6 @@
 root=/Library/Underground
 owner_data=.local/share/underground
-status_dir=/Users/Shared/underground-status
+status_dir=/Library/Underground/status
 agent_user=ugagent
 agent_home=/Users/ugagent
 agent_config=/Users/kutluk/Developer/Projects/agent-config

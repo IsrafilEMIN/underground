@@ -543,6 +543,11 @@ ug_sync_secret_check() {
   return 0
 }
 
+# True when the server answered and said no: waiting does not help then.
+ug_sync_refused() {
+  grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
+}
+
 ug_sync_fetch_remote() {
   local repo_url=$1 mirror=$2 timeout_sec=${3:-60} tool=${4:-ug-sync} branch=${5:-main}
   local old_head= new_head= rc=0
@@ -553,24 +558,26 @@ ug_sync_fetch_remote() {
   if [[ ! -d $mirror/.git && ! -f $mirror/HEAD ]]; then
     mkdir -p "$(dirname "$mirror")" || return 1
     rm -rf -- "$mirror.new"
-    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror.new" >/dev/null 2>&1 || rc=$?
+    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror.new" >/dev/null 2>"$mirror.err" || rc=$?
     if (( rc == 124 )); then
       ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
       return 124
     elif (( rc != 0 )); then
       ug_err "$tool" "cannot clone $repo_url (exit $rc)"
+      ug_sync_refused "$mirror.err" && return 68
       return 69
     fi
     mv -- "$mirror.new" "$mirror"
     return
   fi
   old_head=$(git -C "$mirror" rev-parse --verify --quiet HEAD 2>/dev/null) || old_head=
-  "${run[@]}" git -C "$mirror" fetch --quiet origin "$branch" >/dev/null 2>&1 || rc=$?
+  "${run[@]}" git -C "$mirror" fetch --quiet origin "$branch" >/dev/null 2>"$mirror.err" || rc=$?
   if (( rc == 124 )); then
     ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
     return 124
   elif (( rc != 0 )); then
     ug_err "$tool" "cannot fetch $repo_url (exit $rc)"
+    ug_sync_refused "$mirror.err" && return 68
     return 69
   fi
   new_head=$(git -C "$mirror" rev-parse --verify --quiet FETCH_HEAD 2>/dev/null) || new_head=
@@ -596,7 +603,7 @@ ug_sync_fetch_remote() {
 # Adds "<problem id><TAB><text>" lines to $6. The owner's folder is never changed.
 ug_sync_fetch_sources() {
   local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6
-  local pairs path target url branch mirror rc
+  local pairs path target url branch mirror rc stays old used=$'\n'
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
   : >"$out" || return 1
   while IFS=$'\t' read -r path target; do
@@ -609,16 +616,25 @@ ug_sync_fetch_sources() {
     branch=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || branch=origin/main
     branch=${branch#origin/}
     mirror=$data/fetched/$(printf '%s %s' "$url" "$branch" | shasum -a 256 | cut -c 1-16)
+    used+=$mirror$'\n'
+    stays='the last good version stays'
+    [[ -d $mirror ]] || stays='it was never fetched, so nothing of it is delivered'
     rc=0
     ug_sync_fetch_remote "$url" "$mirror" 60 "$tool" "$branch" || rc=$?
     case $rc in
       0) ;;
-      2) printf 'history-rewritten\tthe history of %s on the server was rewritten; the last good version stays\n' "$target" >>"$problems" ;;
-      69 | 124) printf 'unreachable\tcannot fetch the source of %s; the last good version stays\n' "$target" >>"$problems" ;;
-      *) printf 'sync-failed\tcannot fetch the source of %s (exit %s); the last good version stays\n' "$target" "$rc" >>"$problems" ;;
+      2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      68) printf 'no-access:%s\tthe server refused the login or does not have the source of %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      69 | 124) printf 'unreachable:%s\tcannot fetch the source of %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      *) printf 'fetch-failed:%s\tcannot fetch the source of %s (exit %s); %s\n' "$target" "$target" "$rc" "$stays" >>"$problems" ;;
     esac
     [[ ! -d $mirror ]] || printf '%s %s\n' "$mirror" "$target" >>"$out"
   done <<<"$pairs"
+  # Copies of sources that are no longer in the list.
+  for old in "$data"/fetched/*; do
+    [[ -d $old && $used != *$'\n'"${old%.new}"$'\n'* ]] || continue
+    rm -rf -- "$old" "$old.err"
+  done
 }
 
 # Every YAML and JSON file of the config repo must parse before anything of it is
@@ -691,31 +707,19 @@ ug_sync_alert() {
 }
 
 ug_sync_write_status() {
-  local status_file=$1 state=$2 commit=$3 checked_at=$4 msg_id=${5:-} msg_text=${6:-} msg_do=${7:-}
+  # $5: a file with one line per message: id, text and what to do, with tabs between.
+  local status_file=$1 state=$2 commit=$3 checked_at=$4 messages=${5:-}
   local dir tmp payload
   dir=${status_file%/*}
   [[ -d $dir ]] || mkdir -p "$dir" || return 1
   [[ ! -L $status_file ]] || return 1
-  if [[ -n $msg_id ]]; then
-    payload=$(jq -c -n \
-      --argjson format 1 \
-      --arg program underground \
-      --arg state "$state" \
-      --arg commit "$commit" \
-      --arg checked_at "$checked_at" \
-      --arg id "$msg_id" \
-      --arg text "$msg_text" \
-      --arg do "$msg_do" \
-      '{format:$format,program:$program,state:$state,facts:[{name:"delivered commit",text:$commit},{name:"last look",text:$checked_at}],messages:[{id:$id,text:$text,do:$do,since:$checked_at}]}') || return 1
-  else
-    payload=$(jq -c -n \
-      --argjson format 1 \
-      --arg program underground \
-      --arg state "$state" \
-      --arg commit "$commit" \
-      --arg checked_at "$checked_at" \
-      '{format:$format,program:$program,state:$state,facts:[{name:"delivered commit",text:$commit},{name:"last look",text:$checked_at}],messages:[]}') || return 1
-  fi
+  [[ -n $messages && -e $messages ]] || messages=/dev/null
+  payload=$(jq -c -R -s \
+    --arg state "$state" --arg commit "$commit" --arg checked_at "$checked_at" \
+    '{format: 1, program: "underground", state: $state,
+      facts: [{name: "delivered commit", text: $commit}, {name: "last look", text: $checked_at}],
+      messages: [split("\n")[] | select(. != "") | split("\t") | {id: .[0], text: .[1], do: .[2], since: $checked_at}]}' \
+    <"$messages") || return 1
   tmp=$(mktemp "$dir/.status.XXXXXX") || return 1
   if printf '%s\n' "$payload" >"$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$status_file"; then
     return 0
