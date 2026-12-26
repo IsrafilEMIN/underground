@@ -39,6 +39,7 @@ core/bin/ug-setup --config ~/.config/underground/host.yml --remove
 - Folder `/opt/underground`: root, mode `755`, with `authorized_keys/underground` and `record`.
 - `/etc/ssh/sshd_config.d/021-opt-underground.conf`: one `Match User underground` block, closed by `Match all`; tested in a copy of the whole SSH configuration before it is placed, and again after.
 - Group `com.apple.access_ssh`: adds only `underground`. The group is not created if it is missing. Its `NestedGroups` and `GroupMembers` are compared before and after (except the new user's own UUID), and the owner and live user membership are checked after add and remove.
+- `/private/var/run/ug-setup-second.lock`: an empty file, so that only one run is active. It stays after `--remove` and is gone after a restart.
 - pf anchor `com.apple/opt-underground`: UDP `8378` only from and to the Tailscale networks, block the rest. Loaded once with `pfctl -a`; there is no service, so it is gone after a restart.
 - Walls: `underground` cannot list the owner home or `/Users/ugagent`, and `ugagent` cannot list `/Users/underground`.
 - Every record line is written before its step. Ctrl-C, TERM or HUP takes back this run and compares the live side again.

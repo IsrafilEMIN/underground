@@ -261,7 +261,18 @@ ug_root_remove() {
   if ! ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work"; then printf 'FAIL live-side\n'; return 1; fi
   printf 'PASS\n'; return 0
 }
+# The root part holds the lock on open file 9 until it ends, also when the terminal of the owner is gone.
+# Only root can write in this folder; mode 600 keeps other users from taking the lock.
+ug_root_lock() {
+  local lock; lock=$(ug_path /private/var/run/ug-setup-second.lock)
+  umask 077
+  exec 9>>"$lock" || { printf 'FAIL lock\n'; ug_stop ug-setup crashed "cannot open $lock"; }
+  umask 022
+  /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' && return 0
+  printf 'FAIL lock\n'; ug_stop ug-setup busy 'another ug-setup run is still active; nothing was changed'
+}
 ug_root_main() {
+  case ${1:-} in install|prove|remove) ug_root_lock ;; esac
   case ${1:-} in
     install) ug_root_install 0 ;;
     prove) ug_root_install 1 ;;

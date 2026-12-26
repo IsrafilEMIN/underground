@@ -1669,9 +1669,9 @@
 -    *) return 1 ;;
 +    *) return 0 ;;
 
-@ 40.26 core/bin/ug-setup
--/usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || ug_stop ug-setup busy "another ug-setup run holds $lock"
-+:
+@ 40.26 core/lib/root.bash
+-  /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' && return 0
++  return 0
 
 @ 40.26 core/lib/root.bash
 -        open=1; open_key=$priv; open_reason="key needs a passphrase"

@@ -37,6 +37,7 @@ ca_fixture() {
   printf 'name\tunderground\nowner\t%s\nowner_home\t%s\nfolder\t/opt/underground\nkey_file\t%s\n' \
     "$CA_USER" "$CA_HOME" "$CA_KEY" >"$CA_ROOT/values" || fail 'cannot write root values'
   printf '%s\n' "$CA_KEY_LINE" >"$CA_ROOT/keys" || fail 'cannot write root keys'
+  mkdir -p "$CA_FS/private/var/run" || fail 'cannot make the lock folder'
   printf 'Include /etc/ssh/sshd_config.d/*\n' >"$CA_FS/etc/ssh/sshd_config"
   printf 'live ssh\n' >"$CA_FS/etc/ssh/sshd_config.d/000-pqc.conf"
   printf 'Match User ugagent\n    AuthorizedKeysFile /Library/Underground/code/authorized_keys/ugagent\nMatch all\n' \
@@ -961,13 +962,18 @@ t_40_25() {
 
 t_40_26() {
   ca_fixture
-  local lock=${TMPDIR:-/tmp}/ug-setup-underground.lock out=$CA_T/out err=$CA_T/err rc=0
+  local lock=$CA_FS/private/var/run/ug-setup-second.lock
   exec 8>>"$lock"
   /usr/bin/ruby -e 'exit(File.for_fd(8).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'the test cannot take the lock'
-  ca_cli --config "$CA_CONFIG" >"$out" 2>"$err" || rc=$?
-  assert_eq 75 "$rc" 'a second run is busy'
-  assert_contains 'another ug-setup run holds' "$(<"$err")" 'the busy message names the lock'
-  [[ ! -e $CA_ST/sudo.args ]] || fail 'a busy run does not call sudo'
+  ca_root install
+  assert_eq 75 "$CA_RC" 'a second run is busy'
+  assert_contains 'another ug-setup run is still active' "$(<"$CA_ERR")" 'the busy message gives the reason'
+  assert_eq 'FAIL lock' "$(tail -n 1 "$CA_OUT")" 'the last line names the lock'
+  ca_assert_gone
+  exec 8>&-
+  ca_root install
+  assert_eq 0 "$CA_RC" "the lock is free when its holder is gone ($(<"$CA_ERR"))"
+  assert_eq 600 "$(ug_mode_of "$lock")" 'other users cannot open the lock'
   ca_fixture
   : >"$CA_ST/ssh_key_pass"
   printf 'pass\n' >"$CA_ST/ssh_login"

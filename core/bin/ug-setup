@@ -41,10 +41,6 @@ if (( remove == 0 )); then
   ug_plan_build; ug_plan_print
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
 fi
-# The system holds this lock on open file 9 and frees it when this shell ends, however it ends.
-lock=${TMPDIR:-/tmp}/ug-setup-$cfg_name.lock
-exec 9>>"$lock" || ug_stop ug-setup crashed "cannot open $lock"
-/usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || ug_stop ug-setup busy "another ug-setup run holds $lock"
 stage=''
 cleanup() {
   trap - EXIT HUP INT TERM
