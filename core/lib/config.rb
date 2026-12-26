@@ -9,7 +9,7 @@ def str!(v, f)
   bad!("#{f} is missing") if v.nil?
   bad!("#{f} must be text") unless v.is_a?(String)
   bad!("#{f} is empty") if v.strip.empty?
-  bad!("#{f} holds a control character") if v =~ /[\x00-\x1f\x7f]/
+  bad!("#{f} holds a control character") if v =~ /[\p{Cc}\p{Cf}]/
   v
 end
 begin

@@ -19,13 +19,13 @@ ug_user_make() {
   if ug_user_exists "$1"; then return 0; fi
   dscl . -create "/Users/$1" && dscl . -create "/Users/$1" UniqueID "$2" && dscl . -create "/Users/$1" PrimaryGroupID 20 &&
     dscl . -create "/Users/$1" RealName 'Underground agent' && dscl . -create "/Users/$1" NFSHomeDirectory "/Users/$1" &&
-    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*'
+    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*' && dscl . -create "/Users/$1" GeneratedUID "$(uuidgen)"
 }
 ug_user_check() {
   local pw state
   ug_user_exists "$1" || return 1
   [[ $(ug_user_uid "$1") == "$2" && $(ug_user_attr "$1" IsHidden) == 1 && $(ug_user_attr "$1" PrimaryGroupID) == 20 && -n $(ug_user_attr "$1" UserShell) ]] || return 1
-  pw=$(ug_user_attr "$1" Password); case $pw in '*'|'********') state=locked ;; '') state=missing ;; *) state=set ;; esac
+  pw=$(ug_user_attr "$1" Password); case $pw in '*') state=locked ;; '') state=missing ;; *) state=set ;; esac
   [[ $state == locked ]] && ! ug_is_admin "$1"
 }
 ug_user_undo() {
@@ -45,18 +45,22 @@ ug_home_undo() {
   printf 'home was not empty; moved to %s (delete it yourself)\n' "$m"
 }
 ug_folder_make() {
-  local new=0; [[ ! -L $1 ]] || { printf '%s is a symlink\n' "$1" >&2; return 1; }
-  if [[ ! -e $1 ]]; then mkdir -- "$1" || return 1; new=1; elif [[ ! -d $1 ]]; then printf '%s is not a folder\n' "$1" >&2; return 1; fi
-  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
+  local d t; d=$(ug_path "$1"); [[ ! -L $d ]] || { printf '%s is a symlink\n' "$d" >&2; return 1; }
+  if [[ -e $d ]]; then [[ -d $d ]] || { printf '%s is not a folder\n' "$d" >&2; return 1; }; chmod 755 "$d" || return 1; chown root:wheel "$d"; return; fi
+  t=$(mktemp -d "${d%/*}/.ug-folder.XXXXXX") || return 1
+  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
+  mv -- "$t" "$d" || { ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; }
 }
 ug_folder_check() {
-  [[ -d $1 && ! -L $1 && $(ug_mode_of "$1") == 755 && -f $(ug_record_path) && ! -L $(ug_record_path) && $(ug_mode_of "$(ug_record_path)") == 444 ]] || return 1
+  local d; d=$(ug_path "$1")
+  [[ -d $d && ! -L $d && $(ug_mode_of "$d") == 755 && -f $(ug_record_path) && ! -L $(ug_record_path) && $(ug_mode_of "$(ug_record_path)") == 444 ]] || return 1
   [[ ! -e $(ug_keys_dir_path) && ! -L $(ug_keys_dir_path) ]] || [[ -d $(ug_keys_dir_path) && ! -L $(ug_keys_dir_path) && $(ug_mode_of "$(ug_keys_dir_path)") == 755 ]]
 }
 ug_folder_undo() {
+  local d; d=$(ug_path "$1")
   [[ -e $(ug_record_path) || -L $(ug_record_path) ]] && ug_rm_exact "$(ug_record_path)" || true
   [[ -d $(ug_keys_dir_path) ]] && rmdir -- "$(ug_keys_dir_path)" 2>/dev/null || true
-  [[ ! -e $1 && ! -L $1 ]] || ug_rm_exact "$1" || { printf 'cannot remove folder %s; it is not empty\n' "$1" >&2; return 1; }
+  [[ ! -e $d && ! -L $d ]] || ug_rm_exact "$d" || { printf 'cannot remove folder %s; it is not empty\n' "$d" >&2; return 1; }
 }
 ug_keys_make() {
   local d f c='' l; d=$(ug_keys_dir_path); f=$(ug_keys_file_path); [[ ! -L $d ]] || { printf '%s is a symlink\n' "$d" >&2; return 1; }

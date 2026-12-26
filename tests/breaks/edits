@@ -1520,7 +1520,7 @@
 +    :
 
 @ 40.7 core/lib/live.bash
--  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
+-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
 +  if [[ -e $folder || -L $folder ]]; then :; fi
 
 @ 40.7 core/lib/plan.bash
@@ -1552,12 +1552,12 @@
 +tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
 
 @ 40.10 core/lib/account.bash
--    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*'
-+    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 0 && dscl . -create "/Users/$1" Password 'pw'
+-    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 1 && dscl . -create "/Users/$1" Password '*' && dscl . -create "/Users/$1" GeneratedUID "$(uuidgen)"
++    dscl . -create "/Users/$1" UserShell /bin/zsh && dscl . -create "/Users/$1" IsHidden 0 && dscl . -create "/Users/$1" Password 'pw' && dscl . -create "/Users/$1" GeneratedUID "$(uuidgen)"
 
 @ 40.10 core/lib/account.bash
--  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
-+  if ! chmod 700 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
+-  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
++  if ! chmod 700 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
 
 @ 40.11 core/lib/ssh.bash
 -  if ! settings=$(sshd -t -f "$tmp/sshd_config" 2>&1); then printf 'sshd -t rejects the new ssh file in a copy of the configuration: %s\n' "$settings" >&2; return 1; fi
@@ -1612,8 +1612,8 @@
 +    :
 
 @ 40.20 core/lib/account.bash
--  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then (( new )) && rmdir -- "$1" 2>/dev/null || true; return 1; fi
-+  if ! chmod 755 "$1" || ! chown root:wheel "$1"; then :; return 1; fi
+-  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
++  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then return 1; fi
 
 @ 40.21 core/lib/root.bash
 -  trap '' INT TERM HUP
@@ -1692,8 +1692,8 @@
 +  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$ug_anchor"; return 0; fi
 
 @ 40.36 core/bin/ug-setup
--  if [[ -S $sock && ! -L $sock && $(ug_owner_of "$sock") == "$cfg_owner":* ]]; then :; else sock=''; fi
-+  :
+-if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
++if [[ -n $sock ]]; then :; fi
 
 @ 40.36 core/lib/root.bash
 -    kg_rc=0; kg_out=$(sudo -n -u "$cfg_owner" -H /usr/bin/ssh-keygen -y -P '' -f "$priv" 2>&1) || kg_rc=$?
@@ -1738,8 +1738,10 @@
 +:
 
 @ 40.38 core/lib/live.bash
--# This file holds only what exists because the live installation stands beside the new one; it leaves after the switch.
-+# This file stays.
+-# shellcheck shell=bash
+-ug_live_root_logical=/Library/Underground
++# not the directive
++ug_live_root_logical=/Library/Underground
 
 @ 40.38 core/lib/exit-codes
 -open|76|a proof step is still open|finish the printed step, then run ug-setup again
@@ -1752,3 +1754,63 @@
 @ 40.39 core/lib/root.bash
 -  if ug_open_line; then return "$ug_exit_open"; fi
 +  if ug_open_line; then return 0; fi
+
+@ 40.40 core/lib/root.bash
+-  case $pw in '*') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
++  case $pw in '*'|'********') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
+
+@ 40.40 core/lib/plan.bash
+-  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do if [[ $old == "$line" ]]; then case ${line%% *} in keys|sshfile|pfconf|anchor) case " ${ug_made[*]} " in *" $line "*) ;; *) ug_made+=("$line") ;; esac ;; esac; return 0; fi; done
++  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
+
+@ 40.41 core/lib/ssh.bash
+-  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
++  :
+
+@ 40.41 core/lib/ssh.bash
+-  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; fi
++  if ug_ssh_group_exists; then :; fi
+
+@ 40.41 core/lib/live.bash
+-  if ug_group_exists "$ug_ssh_group"; then ug_snap_group_attr group GroupMembership "$out"; ug_snap_group_attr nested NestedGroups "$out"; ug_snap_group_attr gmember GroupMembers "$out"; local ug; ug=$(ug_user_attr "$cfg_name" GeneratedUID 2>/dev/null || true); [[ -z $ug ]] || printf 'userguid %s %s\n' "$cfg_name" "$ug" >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
++  if ug_group_exists "$ug_ssh_group"; then ug_snap_group_attr group GroupMembership "$out"; ug_snap_group_attr gmember GroupMembers "$out"; local ug; ug=$(ug_user_attr "$cfg_name" GeneratedUID 2>/dev/null || true); [[ -z $ug ]] || printf 'userguid %s %s\n' "$cfg_name" "$ug" >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
+
+@ 40.42 core/lib/live.bash
+-  case $rel in carly|carly/*|fetched|fetched/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*|delivered|config-checked|tools-69-since) return 0 ;; esac
++  case $rel in carly|carly/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*|delivered|config-checked|tools-69-since) return 0 ;; esac
+
+@ 40.42 core/lib/live.bash
+-  for spec in "code:$ug_live_root_logical/code" "bin:$cfg_owner_home/.local/bin" "ssh:$ug_live_root_logical/ssh"; do pref=${spec%%:*}; dir=$(ug_path "${spec#*:}"); if [[ -d $dir ]]; then any=0; while IFS= read -r rel; do [[ -n $rel ]] || continue; any=1; f=$dir/$rel; if [[ -L $f ]]; then printf '%s %s link=%s\n' "$pref" "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -f $f ]]; then sum=$(ug_hash_file "$f") || rc=1; printf '%s %s hash=%s\n' "$pref" "$rel" "$sum" >>"$out"; else printf '%s %s special\n' "$pref" "$rel" >>"$out"; fi; done < <(cd "$dir" && find . -type f -o -type l | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf '%s (empty)\n' "$pref" >>"$out"; else printf '%s (absent)\n' "$pref" >>"$out"; fi; done
++  for spec in "code:$ug_live_root_logical/code"; do pref=${spec%%:*}; dir=$(ug_path "${spec#*:}"); if [[ -d $dir ]]; then any=0; while IFS= read -r rel; do [[ -n $rel ]] || continue; any=1; f=$dir/$rel; if [[ -L $f ]]; then printf '%s %s link=%s\n' "$pref" "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -f $f ]]; then sum=$(ug_hash_file "$f") || rc=1; printf '%s %s hash=%s\n' "$pref" "$rel" "$sum" >>"$out"; else printf '%s %s special\n' "$pref" "$rel" >>"$out"; fi; done < <(cd "$dir" && find . -type f -o -type l | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf '%s (empty)\n' "$pref" >>"$out"; else printf '%s (absent)\n' "$pref" >>"$out"; fi; done
+
+@ 40.43 core/lib/account.bash
+-  mv -- "$t" "$d" || { ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; }
++  mkdir -- "$d" || { ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; }
+
+@ 40.44 core/bin/ug-setup
+-ug_tree_safe "$src" || ug_stop ug-setup unsafe "the program tree $src is owned by someone other than the owner or root, or writable by group or others"
++:
+
+@ 40.44 core/lib/base.bash
+-ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *=* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
++ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
+
+@ 40.44 core/lib/config.rb
+-  bad!("#{f} holds a control character") if v =~ /[\p{Cc}\p{Cf}]/
++  bad!("#{f} holds a control character") if v =~ /[\x00-\x1f\x7f]/
+
+@ 40.44 core/lib/config.bash
+-      [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
++      [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
+
+@ 40.44 core/lib/root.bash
+-    [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
++    [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
+
+@ 40.44 core/bin/ug-setup
+-PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
++PATH=$PATH; export PATH
+
+@ 40.44 core/bin/ug-setup
+-trap 'fwd HUP' HUP; trap 'fwd QUIT' QUIT
++trap 'fwd HUP' HUP

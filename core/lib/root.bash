@@ -22,16 +22,13 @@ ug_root_load_values() {
   [[ -f $keysfile && ! -L $keysfile ]] || { printf 'keys file is missing\n' >&2; return 1; }
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -n $line ]] || continue
-    [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
+    [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
     cfg_key_lines+=("$line"); count=$((count + 1))
   done <"$keysfile"
   (( count > 0 )) || { printf 'no public key\n' >&2; return 1; }
   ((${#cfg_key_files[@]})) || { printf 'no key file name\n' >&2; return 1; }
   for line in "${cfg_key_files[@]}"; do [[ $line == /* && -f $line && ! -L $line ]] || { printf 'key file %s is not a plain file\n' "$line" >&2; return 1; }; done
-  if [[ -n $cfg_ssh_auth_sock ]]; then
-    [[ -S $cfg_ssh_auth_sock && ! -L $cfg_ssh_auth_sock && ${cfg_ssh_auth_sock#/} != "$cfg_ssh_auth_sock" ]] || { printf 'ssh_auth_sock is not a socket\n' >&2; return 1; }
-    [[ $(ug_owner_of "$cfg_ssh_auth_sock") == "$cfg_owner":* ]] || { printf 'ssh_auth_sock is not owned by %s\n' "$cfg_owner" >&2; return 1; }
-  fi
+  if [[ -n $cfg_ssh_auth_sock ]]; then ug_sock_ok "$cfg_ssh_auth_sock" || { printf 'ssh_auth_sock is not a safe socket of %s\n' "$cfg_owner" >&2; return 1; }; fi
   return 0
 }
 ug_root_make_work() { ug_root_work=$ug_root_dir/work; rm -rf -- "$ug_root_work"; mkdir -m 700 -- "$ug_root_work"; }
@@ -98,7 +95,7 @@ ug_install_steps() {
   for kind in "${ug_kinds[@]}"; do
     value=$(ug_item_value "$kind")
     case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; esac
-    if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; ug_record_add "folder $value" || return 1; continue; fi
+    if [[ $kind == folder ]]; then ug_record_add "folder $value" || return 1; ug_item_make folder "$value" || return 1; continue; fi
     ug_record_add "$kind $value" || return 1
     ug_item_make "$kind" "$value" || return 1
   done
@@ -149,7 +146,7 @@ ug_root_proof() {
   local name=$cfg_name home folder uid hidden pw pw_state shell group_real status bad=0 before_ssh current_ssh port_ok=0 port_real live_rules new_rules anchor_real
   home=$(ug_home_path); folder=$(ug_folder_path)
   uid=$(ug_user_uid "$name"); hidden=$(ug_user_attr "$name" IsHidden); pw=$(ug_user_attr "$name" Password)
-  case $pw in '*'|'********') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
+  case $pw in '*') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
   shell=$(ug_user_attr "$name" UserShell)
   status=FAIL; if [[ -n $uid && $uid != 0 && $hidden == 1 && $pw_state == locked && -n $shell && -d $home && $(ug_mode_of "$home") == 700 && -d $folder && $(ug_mode_of "$folder") == 755 ]]; then status=PASS; else bad=1; fi
   ug_proof "user" "standard, hidden, no usable password, home /Users/$name mode 700" \

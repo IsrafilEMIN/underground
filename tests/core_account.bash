@@ -67,9 +67,9 @@ ca_fixture() {
 
 ca_write_dscl() {
   local extra=''
-  if [[ $CA_USER != ugagent ]]; then extra=",\"ugagent\":{\"UniqueID\":\"502\",\"NFSHomeDirectory\":\"/Users/ugagent\",\"PrimaryGroupID\":\"20\",\"UserShell\":\"/bin/zsh\",\"Password\":\"*\",\"IsHidden\":\"1\"}"; fi
-  printf '{"users":{"%s":{"UniqueID":"502","NFSHomeDirectory":"%s","PrimaryGroupID":"20","UserShell":"/bin/zsh","Password":"*","IsHidden":"1"}%s},"groups":{"admin":{"members":["root","%s","kutluk"]},"com.apple.access_ssh":{"members":["ugagent"]}}}\n' \
-    "$CA_USER" "$CA_HOME" "$extra" "$CA_USER" >"$CA_ST/dscl.json" || fail 'cannot seed dscl'
+  if [[ $CA_USER != ugagent ]]; then extra=",\"ugagent\":{\"UniqueID\":\"502\",\"NFSHomeDirectory\":\"/Users/ugagent\",\"PrimaryGroupID\":\"20\",\"UserShell\":\"/bin/zsh\",\"Password\":\"*\",\"IsHidden\":\"1\",\"GeneratedUID\":\"GUID-ugagent\"}"; fi
+  printf '{"users":{"%s":{"UniqueID":"502","NFSHomeDirectory":"%s","PrimaryGroupID":"20","UserShell":"/bin/zsh","Password":"*","IsHidden":"1","GeneratedUID":"GUID-%s"}%s},"groups":{"admin":{"members":["root","%s","kutluk"]},"com.apple.access_ssh":{"members":["ugagent"],"NestedGroups":["NESTED-UUID"],"GroupMembers":["GUID-ugagent"]}}}\n' \
+    "$CA_USER" "$CA_HOME" "$CA_USER" "$extra" "$CA_USER" >"$CA_ST/dscl.json" || fail 'cannot seed dscl'
 }
 
 ca_write_pf() {
@@ -100,7 +100,7 @@ when '-read'
     if attr == 'GroupMembership' || attr.nil?
       puts "GroupMembership: #{g['members'].join(' ')}"
     elsif attr
-      v=g[attr]; exit 1 if v.nil?; puts "#{attr}: #{v}"
+      v=g[attr]; exit 1 if v.nil?; puts "#{attr}: #{v.is_a?(Array) ? v.join(' ') : v}"
     else exit 1
     end
   else exit 1
@@ -149,10 +149,15 @@ if a[0]=='-o' && a[1]=='checkmember' && a[2]=='-m'
 elsif a[0]=='-o' && a[1]=='edit'
   exit 1 if File.exist?("#{st}/dseditgroup_fail_edit")
   g=db['groups'][a[6]] or exit 1
+  u=db['users'][a[3]]
+  guid=u && u['GeneratedUID']
+  g['GroupMembers'] ||= []
   if a[2]=='-a'
     g['members'] << a[3] unless g['members'].include?(a[3])
+    g['GroupMembers'] << guid if guid && !g['GroupMembers'].include?(guid)
   elsif a[2]=='-d'
     g['members'].delete(a[3])
+    g['GroupMembers'].delete(guid) if guid
   else exit 1
   end
   File.write("#{st}/dscl.json", JSON.generate(db))
@@ -290,6 +295,7 @@ if File.exist?("#{st}/chown_fail_match")
 end
 exit 0
 RUBY
+  printf '#!/bin/sh\nprintf "GUID-NEW-USER\\n"\n' >"$CA_B/uuidgen"
   cat >"$CA_B/launchctl" <<'SH'
 #!/bin/sh
 case "$1" in
@@ -310,7 +316,7 @@ SH
 printf '127.0.0.1 ssh-ed25519 AAAA\n'
 SH
   chmod +x "$CA_B/dscl" "$CA_B/dseditgroup" "$CA_B/sshd" "$CA_B/pfctl" "$CA_B/sudo" \
-    "$CA_B/chown" "$CA_B/launchctl" "$CA_B/ssh-keyscan" || fail 'cannot make stubs executable'
+    "$CA_B/chown" "$CA_B/launchctl" "$CA_B/ssh-keyscan" "$CA_B/uuidgen" || fail 'cannot make stubs executable'
 }
 
 ca_source() {
@@ -326,6 +332,11 @@ ca_source() {
   export PATH
 }
 
+ca_cli_copy() {
+  local dst=$1 path=$2
+  cp -R -- "$UG_REPO_ROOT/core" "$dst" || fail 'cannot copy core'
+  /usr/bin/ruby -e 'p,t=ARGV; s=File.read(p); s.sub!("PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH", "PATH=\"#{t}:/usr/bin:/bin:/usr/sbin:/sbin\"; export PATH") or abort "no PATH line"; File.write(p,s)' "$dst/bin/ug-setup" "$path" || fail 'cannot patch copied CLI PATH'
+}
 ca_config_default() {
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
     "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
@@ -589,9 +600,10 @@ printf 'PASS\n'
 exit 0
 SH
   chmod +x "$sbin/sudo"
+  ca_cli_copy "$CA_T/core" "$sbin:$CA_B"
   out=$CA_T/cli.out
   local err=$CA_T/cli.err
-  PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" >"$out" 2>"$err" || rc=$?
+  PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/core/bin/ug-setup" --config "$CA_CONFIG" >"$out" 2>"$err" || rc=$?
   assert_eq 0 "$rc" "install reaches the root part through sudo ($(<"$err"))"
   assert_contains 'PASS' "$(<"$out")" 'the CLI prints the root part result'
   grep -qx -- '-p' "$CA_ST/sudo.args" || fail 'the root part runs bash -p'
@@ -808,11 +820,12 @@ t_40_20() {
   assert_eq "FAIL account-home" "$(tail -n 1 "$CA_OUT")" 'the last line names the home step'
   ca_assert_gone
   ca_fixture
-  printf '/opt/underground\n' >"$CA_ST/chown_fail_match"
+  printf '/opt/.ug-folder\n' >"$CA_ST/chown_fail_match"
   ca_root install
   [[ $CA_RC == 1 ]] || fail 'a failed folder creation must fail the run'
   assert_eq "FAIL account-folder" "$(tail -n 1 "$CA_OUT")" 'the last line names the folder step'
   ca_assert_gone
+  [[ -z $(ls -A "$CA_FS/opt") ]] || fail 'a failed folder step leaves no temporary sibling'
   ca_fixture
   printf 'authorized_keys\n' >"$CA_ST/chown_fail_match"
   ca_root install
@@ -974,7 +987,8 @@ t_40_30() {
 t_40_31() {
   ca_fixture
   ca_load_config
-  ug_folder_make "$(ug_folder_path)" || fail 'cannot make the folder'
+  ug_folder_make "$cfg_folder" || fail 'cannot make the folder'
+  rm -f -- "$(ug_record_path)"
   printf 'folder /opt/underground\nuser underground 503\nhome /Users/underground\n' >"$(ug_record_path)"
   chmod 444 "$(ug_record_path)"
   ca_root remove
@@ -1104,12 +1118,13 @@ printf 'PASS\n'
 exit 0
 SH
   chmod +x "$sbin/sudo"
+  ca_cli_copy "$CA_T/core" "$sbin:$CA_B"
   printf 'not a socket\n' >"$CA_T/not.sock"
-  SSH_AUTH_SOCK=$CA_T/not.sock PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" >/dev/null 2>&1 || true
+  SSH_AUTH_SOCK=$CA_T/not.sock PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/core/bin/ug-setup" --config "$CA_CONFIG" >/dev/null 2>&1 || true
   tar -xf "$CA_STATE/stdin.tar" -C "$arch" || fail 'cannot read the staged archive'
   [[ $(<"$arch/values") != *ssh_auth_sock* ]] || fail 'a regular file is not passed as SSH_AUTH_SOCK'
   rm -rf -- "$arch"; mkdir "$arch"
-  SSH_AUTH_SOCK=$sock PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CA_CONFIG" >/dev/null 2>&1 || true
+  SSH_AUTH_SOCK=$sock PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/core/bin/ug-setup" --config "$CA_CONFIG" >/dev/null 2>&1 || true
   tar -xf "$CA_STATE/stdin.tar" -C "$arch" || fail 'cannot read the second staged archive'
   assert_contains "ssh_auth_sock	$sock" "$(<"$arch/values")" 'a socket of the owner is passed through'
   rm -f -- "$sock"
@@ -1132,7 +1147,7 @@ t_40_38() {
   local n
   n=$(wc -l "$UG_REPO_ROOT"/core/bin/* "$UG_REPO_ROOT"/core/lib/* | awk 'END { print $1 }')
   (( n <= 1200 )) || fail "program is $n lines, more than 1200"
-  assert_contains 'leaves after the switch' "$(head -1 "$UG_REPO_ROOT/core/lib/live.bash")" 'live.bash says it leaves after the switch'
+  assert_eq '# shellcheck shell=bash' "$(head -1 "$UG_REPO_ROOT/core/lib/live.bash")" 'live.bash starts with the shellcheck directive'
   assert_contains 'ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)' "$(<"$UG_REPO_ROOT/core/lib/plan.bash")" 'one list drives plan, record, take-back and removal'
   local out rc=0
   out=$(PATH="$CA_B:/usr/bin:/bin" "$UG_REPO_ROOT/core/bin/ug-setup" help exits 2>&1) || rc=$?
@@ -1151,4 +1166,119 @@ t_40_39() {
   assert_eq 'OPEN ssh-login' "$(tail -n 1 "$CA_OUT")" 'prove ends with OPEN and the step'
   [[ $(<"$CA_OUT") == *'ssh login'*'OPEN'* ]] || fail 'the table marks the ssh login step open'
   [[ -d $CA_FS/Users/underground && -f $CA_FS/opt/underground/record ]] || fail 'an open prove leaves the second install in place'
+}
+
+t_40_40() {
+  ca_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["users"]["underground"]["Password"]="********"; File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a real password shown as ******** fails the proof'
+  assert_eq 'FAIL proof' "$(tail -n 1 "$CA_OUT")" 'the last line names the proof'
+  assert_contains 'password=set' "$(<"$CA_OUT")" 'the masked password is not treated as locked'
+  [[ -d $CA_FS/Users/underground && -d $CA_FS/opt/underground ]] || fail 'a failed remake keeps the existing account folder'
+  [[ ! -e $CA_FS/opt/underground/authorized_keys/underground && ! -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && ! -e $CA_FS/opt/underground/pf.conf ]] || fail 'a failed remake takes back the files it remade'
+  [[ -z $(ug_pf_anchor_rules "$ug_anchor") ]] || fail 'a failed remake clears the remade anchor'
+}
+
+t_40_41() {
+  ca_fixture
+  ca_load_config
+  ug_live_snapshot "$CA_T/before" || fail 'cannot snapshot before install'
+  assert_contains 'nested NESTED-UUID' "$(<"$CA_T/before")" 'the snapshot has NestedGroups'
+  assert_contains 'gmember GUID-ugagent' "$(<"$CA_T/before")" 'the snapshot has GroupMembers'
+  ca_root install
+  assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
+  ug_live_snapshot "$CA_T/after" || fail 'cannot snapshot after install'
+  assert_contains 'gmember GUID-NEW-USER' "$(<"$CA_T/after")" 'the new user UUID is in GroupMembers'
+  assert_contains 'userguid underground GUID-NEW-USER' "$(<"$CA_T/after")" 'the snapshot records the new GUID'
+  local out rc=0
+  out=$(ug_live_compare "$CA_T/before" "$CA_T/after") || rc=$?
+  assert_eq 0 "$rc" "only the new user UUID is ignored ($out)"
+  ca_root remove
+  assert_eq 0 "$CA_RC" "remove succeeds ($(<"$CA_ERR"))"
+  local count
+  count=$(awk '/checkmember -m ugagent com.apple.access_ssh/ { n++ } END { print n+0 }' "$CA_ST/dscl.log")
+  if [[ $CA_USER == ugagent ]]; then (( count >= 8 )) || fail "owner/live membership was not checked after add and remove ($count)"; else
+    (( count >= 4 )) || fail "live membership was not checked after add and remove ($count)"
+    awk -v u="$CA_USER" '$0 ~ ("checkmember -m " u " com.apple.access_ssh") { n++ } END { exit !(n >= 4) }' "$CA_ST/dscl.log" || fail 'owner membership was not checked after add and remove'
+  fi
+}
+
+t_40_42() {
+  ca_fixture
+  ca_load_config
+  local data=$CA_FS$CA_HOME/.local/share/underground
+  mkdir -p "$data/fetched" "$CA_FS$CA_HOME/.local/bin" "$CA_FS/Library/Underground/ssh"
+  printf 'f\n' >"$data/fetched/a"; printf 'd\n' >"$data/delivered"; printf 'c\n' >"$data/config-checked"; printf 't\n' >"$data/tools-69-since"
+  printf 'bin\n' >"$CA_FS$CA_HOME/.local/bin/tool"; printf 'ssh\n' >"$CA_FS/Library/Underground/ssh/file"
+  mkfifo "$data/pipe" || fail 'cannot make a fifo'
+  ug_live_snapshot "$CA_T/s" || fail 'snapshot with a fifo must not fail'
+  local text; text=$(<"$CA_T/s")
+  assert_contains "moving	fetched/a" "$text" 'fetched files are moving'
+  assert_contains "moving	delivered" "$text" 'delivered is moving'
+  assert_contains "moving	config-checked" "$text" 'config-checked is moving'
+  assert_contains "moving	tools-69-since" "$text" 'tools-69-since is moving'
+  assert_contains 'bin tool hash=' "$text" 'the owner .local/bin is included'
+  assert_contains 'ssh file hash=' "$text" 'the live ssh folder is included'
+  assert_contains "special	pipe	-" "$text" 'a fifo is recorded without hashing it'
+}
+
+t_40_43() {
+  ca_fixture
+  ca_load_config
+  ug_folder_make "$cfg_folder" || fail 'cannot make the atomic folder'
+  [[ -d $CA_FS/opt/underground && ! -L $CA_FS/opt/underground ]] || fail 'the folder is not a plain folder'
+  assert_eq 'folder /opt/underground' "$(<"$CA_FS/opt/underground/record")" 'the folder starts with its record'
+  assert_eq 444 "$(ug_mode_of "$CA_FS/opt/underground/record")" 'the initial record is root-read-only mode 444'
+  assert_eq underground "$(ls -A "$CA_FS/opt")" 'the atomic rename leaves no temporary sibling'
+  ug_folder_undo "$cfg_folder" || fail 'cannot undo the folder'
+  [[ ! -e $CA_FS/opt/underground ]] || fail 'folder undo removes the folder'
+  ca_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
+  assert_eq 'folder /opt/underground' "$(awk 'NR==1 { print }' "$CA_FS/opt/underground/record")" 'the record starts with folder'
+  assert_eq underground "$(ls -A "$CA_FS/opt")" 'install leaves no temporary sibling'
+}
+
+t_40_44() {
+  ca_fixture
+  ca_load_config
+  local zw rc=0 out err
+  zw=$(printf '\342\200\213')
+  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/under%sground\n  login_keys:\n    - %s\n' "$CA_USER" "$zw" "$CA_KEY" >"$CA_CONFIG"
+  ug_config_load "$CA_CONFIG" || rc=$?
+  assert_eq 78 "$rc" 'a Unicode format character in a setting is refused'
+  assert_contains 'control character' "$ug_config_error" 'the Unicode format character message is clear'
+  printf 'ssh-ed25519 AAAA\001 test@example\n' >"$CA_T/badkey"
+  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' "$CA_USER" "$CA_T/badkey" >"$CA_CONFIG"
+  rc=0; ug_config_load "$CA_CONFIG" 2>/dev/null || rc=$?
+  assert_eq 78 "$rc" 'a control character on a public key line is refused'
+  assert_contains 'not an ssh public key' "$ug_config_error" 'the public key control message is clear'
+  printf 'ssh-ed25519 AAAA\001 test@example\n' >"$CA_ROOT/keys"
+  rc=0; ug_root_load_values 2>"$CA_T/rootkey.err" || rc=$?
+  assert_eq 1 "$rc" 'root values refuse a control character in the key file'
+  ca_config_default
+  ca_load_config
+  local pd=/tmp/ug44-$$ s1=/tmp/ug44=$$.sock s2="/tmp/ug44 $$.sock"
+  rm -rf -- "$pd" "$s1" "$s2"
+  mkdir "$pd"; chmod 777 "$pd"
+  /usr/bin/ruby -rsocket -e 's=UNIXServer.new(ARGV[0]); s.close' "$pd/sock" || fail 'cannot make a socket'
+  ug_sock_ok "$pd/sock" && fail 'a non-sticky writable parent is refused'
+  chmod 1777 "$pd"; ug_sock_ok "$pd/sock" || fail 'a sticky writable parent is accepted'
+  chmod 755 "$pd"; ug_sock_ok "$pd/sock" || fail 'an owner directory is accepted'
+  /usr/bin/ruby -rsocket -e 's=UNIXServer.new(ARGV[0]); s.close' "$s1" || fail 'cannot make the = socket'
+  ug_sock_ok "$s1" && fail 'a socket path with = is refused'
+  /usr/bin/ruby -rsocket -e 's=UNIXServer.new(ARGV[0]); s.close' "$s2" || fail 'cannot make the space socket'
+  ug_sock_ok "$s2" && fail 'a socket path with whitespace is refused'
+  rm -rf -- "$pd" "$s1" "$s2"
+  mkdir -p "$CA_T/treewrap"
+  ca_cli_copy "$CA_T/treewrap/core" "$CA_B"
+  chmod g+w "$CA_T/treewrap/core/lib/config.rb"
+  rc=0; PATH="$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$CA_T/treewrap/core/bin/ug-setup" --config "$CA_CONFIG" --check >/dev/null 2>"$CA_T/tree.err" || rc=$?
+  assert_eq 77 "$rc" 'a group-writable core tree is refused'
+  assert_contains 'writable by group or others' "$(<"$CA_T/tree.err")" 'the writable tree refusal is clear'
+  assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH' "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'owner PATH is fixed before staging'
+  assert_contains "trap 'fwd QUIT' QUIT" "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'bootstrap traps QUIT'
 }

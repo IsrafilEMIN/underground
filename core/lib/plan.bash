@@ -34,7 +34,7 @@ ug_item_plan() {
 ug_item_make() {
   local k=$1 v=$2 n u
   case $k in
-    folder) ug_folder_make "$(ug_path "$v")" ;;
+    folder) ug_folder_make "$v" ;;
     user) set -- $v; ug_user_make "$1" "$2" ;;
     home) ug_home_make ;;
     keys) ug_keys_make ;;
@@ -47,7 +47,7 @@ ug_item_make() {
 ug_item_undo() {
   local k=$1 v=$2
   case $k in
-    folder) ug_folder_undo "$(ug_path "$v")" ;;
+    folder) ug_folder_undo "$v" ;;
     user) set -- $v; ug_user_undo "$1" "${2:-}" ;;
     home) ug_home_undo ;;
     keys) ug_keys_undo ;;
@@ -60,7 +60,7 @@ ug_item_undo() {
 ug_item_check() {
   local k=$1 v=$2
   case $k in
-    folder) ug_folder_check "$(ug_path "$v")" ;;
+    folder) ug_folder_check "$v" ;;
     user) set -- $v; ug_user_check "$1" "$2" ;;
     home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") && $(ug_mode_of "$(ug_path "$v")") == 700 ]] ;;
     keys) ug_keys_check ;;
@@ -122,7 +122,7 @@ ug_record_write() {
 ug_record_add() {
   local line=$1 old
   ug_record_valid "$line" || { printf 'not a record line: %s\n' "$line" >&2; return 1; }
-  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
+  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do if [[ $old == "$line" ]]; then case ${line%% *} in keys|sshfile|pfconf|anchor) case " ${ug_made[*]} " in *" $line "*) ;; *) ug_made+=("$line") ;; esac ;; esac; return 0; fi; done
   ug_record_all+=("$line"); ug_made+=("$line")
   ug_record_write
 }

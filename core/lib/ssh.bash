@@ -6,11 +6,9 @@ ug_sshd_config_path() { ug_path /etc/ssh/sshd_config; }
 ug_sshd_dir_path() { ug_path /etc/ssh/sshd_config.d; }
 ug_group_exists() { dscl . -read "/Groups/$1" >/dev/null 2>&1; }
 ug_ssh_group_exists() { ug_group_exists "$ug_ssh_group"; }
-ug_group_members() {
-  local raw
-  raw=$(dscl . -read "/Groups/$1" GroupMembership 2>/dev/null) || raw=$(dscl . -read "/Groups/$1" 2>/dev/null) || return 1
-  printf '%s\n' "$raw" | sed -n 's/^GroupMembership: //p' | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort
-}
+ug_group_attr_list() { local raw; raw=$(dscl . -read "/Groups/$1" "$2" 2>/dev/null) || return 1; printf '%s\n' "$raw" | sed -n "s/^$2: //p" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort; }
+ug_group_members() { ug_group_attr_list "$1" GroupMembership; }
+ug_snap_group_attr() { local t=$1 a=$2 o=$3 l any=0; while IFS= read -r l; do [[ -n $l ]] && { any=1; printf '%s %s\n' "$t" "$l" >>"$o"; }; done < <(ug_group_attr_list "$ug_ssh_group" "$a" 2>/dev/null); (( any )) || printf '%s (none)\n' "$t" >>"$o"; }
 ug_ssh_group_member() { dseditgroup -o checkmember -m "$1" "$ug_ssh_group" >/dev/null 2>&1; }
 ug_ssh_render() { printf 'Match User %s\n    AuthorizedKeysFile %s\nMatch all\n' "$cfg_name" "$(ug_keys_file_logical)"; }
 ug_sshd_users() { printf '%s\n' "$cfg_owner"; [[ $ug_live_user == "$cfg_owner" ]] || printf '%s\n' "$ug_live_user"; }
@@ -32,7 +30,7 @@ ug_ssh_precheck() {
   local work=$1 tmp=$1/sshd new=$1/new-ssh-file f settings
   rm -rf -- "$tmp"; mkdir -p "$tmp/sshd_config.d" || return 1
   cp -- "$(ug_sshd_config_path)" "$tmp/sshd_config" || return 1
-  for f in "$(ug_sshd_dir_path)"/*; do [[ -e $f || -L $f ]] && { cp -- "$f" "$tmp/sshd_config.d/${f##*/}" || return 1; }; done
+  for f in "$(ug_sshd_dir_path)"/*; do [[ -e $f || -L $f ]] || continue; [[ ${f##*/} == "${ug_ssh_file_logical##*/}" ]] && continue; cp -- "$f" "$tmp/sshd_config.d/${f##*/}" || return 1; done
   sed "s|^[[:space:]]*Include[[:space:]][[:space:]]*/etc/ssh/sshd_config.d/.*|Include $tmp/sshd_config.d/*|" "$tmp/sshd_config" >"$tmp/sshd_config.new" || return 1
   mv -f -- "$tmp/sshd_config.new" "$tmp/sshd_config" || return 1
   ug_ssh_render >"$new" || return 1
@@ -71,13 +69,18 @@ ug_ssh_undo() {
   ug_rm_exact "$file"
 }
 ug_ssh_group_add() {
-  local name=$1 added=0
+  local name=$1 added=0 ob=0 lb=0 oa=0 la=0
   if ! ug_ssh_group_exists; then printf 'group %s does not exist; it is not created because that would lock other users out\n' "$ug_ssh_group" >&2; return 1; fi
+  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
   if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || return 1; added=1; fi
   if ! ug_ssh_group_member "$name"; then (( added )) && dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" >/dev/null 2>&1 || true; return 1; fi
+  ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1
+  [[ $oa == "$ob" && $la == "$lb" ]] || { printf 'ssh group membership of %s or %s changed\n' "$cfg_owner" "$ug_live_user" >&2; return 1; }
 }
 ug_ssh_group_remove() {
-  local name=$1
+  local name=$1 ob=0 lb=0 oa=0 la=0
+  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; fi
   if ug_ssh_group_exists && ug_ssh_group_member "$name"; then dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" || return 1; fi
   if ug_ssh_group_exists && ug_ssh_group_member "$name"; then printf '%s is still in %s\n' "$name" "$ug_ssh_group" >&2; return 1; fi
+  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1; [[ $oa == "$ob" && $la == "$lb" ]] || { printf 'ssh group membership of %s or %s changed\n' "$cfg_owner" "$ug_live_user" >&2; return 1; }; fi
 }

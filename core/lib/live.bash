@@ -1,4 +1,3 @@
-# This file holds only what exists because the live installation stands beside the new one; it leaves after the switch.
 # shellcheck shell=bash
 ug_live_root_logical=/Library/Underground
 ug_live_sudo_logical=/etc/sudoers.d/underground
@@ -7,7 +6,7 @@ ug_live_ssh_pqc_logical=/etc/ssh/ssh_config.d/000-pqc.conf
 ug_live_data_logical() { printf '%s/.local/share/underground\n' "$cfg_owner_home"; }
 ug_data_moving() {
   local rel=$1 base=${1##*/}
-  case $rel in carly|carly/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*) return 0 ;; esac
+  case $rel in carly|carly/*|fetched|fetched/*|logs|logs/*|status|status/*|backup/last|backup/.last.*|backup/.config.*|status.json|alerts-active|ug-sync.lock|engine-models.json|.engine-models.*|delivered|config-checked|tools-69-since) return 0 ;; esac
   case $base in *.log|*.log.jsonl|*.db|*.db-wal|*.db-shm|*.sqlite|*.sqlite3|*.sqlite3-wal|*.sqlite3-shm|*.lock) return 0 ;; esac
   return 1
 }
@@ -42,7 +41,7 @@ ug_plan_refusal_checks() {
   if ug_user_exists "$cfg_name"; then uid=$(ug_user_uid "$cfg_name"); (( ug_record_present )) && ug_record_has "user $cfg_name $uid" || ug_refuse 77 "user $cfg_name already exists and the record does not name it"; fi
   home=$(ug_home_path); folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); sshfile=$(ug_ssh_file_path)
   if [[ -e $home || -L $home ]]; then if (( ug_record_present )) && ug_record_has "home /Users/$cfg_name"; then [[ -d $home && ! -L $home && $(ug_mode_of "$home") == 700 ]] || ug_refuse 77 "home $home exists but is not a plain folder mode 700"; else ug_refuse 77 "home $home already exists and the record does not name it"; fi; fi
-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
+  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
   for logical_fs in "$keys_dir" "$keys_file" "$pfconf" "$record"; do
     [[ -e $logical_fs || -L $logical_fs ]] || continue
     [[ $logical_fs == "$record" ]] && { (( ug_record_present )) && continue; }
@@ -62,8 +61,7 @@ ug_live_snapshot() {
   local out=$1 data rel f logical line size sum any domain label kept pid rc=0 rules settings code syncp owner_uid gui_ok=1 keeps=$'\n' listed=''
   local -a sys_labels=() owner_labels=()
   : >"$out" || return 1
-  code=$(ug_path "$ug_live_root_logical/code")
-  if [[ -d $code ]]; then any=0; while IFS= read -r rel; do [[ -n $rel ]] || continue; any=1; f=$code/$rel; if [[ -L $f ]]; then printf 'code %s link=%s\n' "$rel" "$(readlink -- "$f")" >>"$out"; else sum=$(ug_hash_file "$f") || rc=1; printf 'code %s hash=%s\n' "$rel" "$sum" >>"$out"; fi; done < <(cd "$code" && find . -type f -o -type l | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf 'code (empty)\n' >>"$out"; else printf 'code (absent)\n' >>"$out"; fi
+  for spec in "code:$ug_live_root_logical/code" "bin:$cfg_owner_home/.local/bin" "ssh:$ug_live_root_logical/ssh"; do pref=${spec%%:*}; dir=$(ug_path "${spec#*:}"); if [[ -d $dir ]]; then any=0; while IFS= read -r rel; do [[ -n $rel ]] || continue; any=1; f=$dir/$rel; if [[ -L $f ]]; then printf '%s %s link=%s\n' "$pref" "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -f $f ]]; then sum=$(ug_hash_file "$f") || rc=1; printf '%s %s hash=%s\n' "$pref" "$rel" "$sum" >>"$out"; else printf '%s %s special\n' "$pref" "$rel" >>"$out"; fi; done < <(cd "$dir" && find . -type f -o -type l | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf '%s (empty)\n' "$pref" >>"$out"; else printf '%s (absent)\n' "$pref" >>"$out"; fi; done
   syncp=$(ug_live_data_logical)/services/host/bin/ug-sync; if [[ -f $(ug_path "$syncp") ]]; then sum=$(ug_hash_file "$(ug_path "$syncp")") || rc=1; printf 'sync %s hash=%s\n' "$syncp" "$sum" >>"$out"; else printf 'sync %s absent\n' "$syncp" >>"$out"; fi
   for f in "$(ug_path /Library/LaunchDaemons)"/com.underground.*.plist "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/com.underground.*.plist; do
     [[ -f $f && ! -L $f ]] || continue
@@ -79,7 +77,7 @@ ug_live_snapshot() {
   if [[ -d $data ]]; then any=0; while IFS= read -r rel; do
     [[ -n $rel ]] || continue; any=1; f=$data/$rel
     if ug_data_moving "$rel"; then printf 'moving\t%s\n' "$rel" >>"$out"; continue; fi
-    if [[ -L $f ]]; then printf 'data\t%s\tlink=%s\t-\n' "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -d $f ]]; then printf 'dir\t%s\t-\t-\n' "$rel" >>"$out"; else size=$(ug_size_of "$f"); sum=$(ug_hash_file "$f") || rc=1; if ug_data_secret "$rel"; then printf 'data\t%s\tsize=%s\tsecret=%s\n' "$rel" "$size" "$sum" >>"$out"; else printf 'data\t%s\tsize=%s\thash=%s\n' "$rel" "$size" "$sum" >>"$out"; fi; fi
+    if [[ -L $f ]]; then printf 'data\t%s\tlink=%s\t-\n' "$rel" "$(readlink -- "$f")" >>"$out"; elif [[ -d $f ]]; then printf 'dir\t%s\t-\t-\n' "$rel" >>"$out"; elif [[ -f $f ]]; then size=$(ug_size_of "$f"); sum=$(ug_hash_file "$f") || rc=1; if ug_data_secret "$rel"; then printf 'data\t%s\tsize=%s\tsecret=%s\n' "$rel" "$size" "$sum" >>"$out"; else printf 'data\t%s\tsize=%s\thash=%s\n' "$rel" "$size" "$sum" >>"$out"; fi; else printf 'special\t%s\t-\t-\n' "$rel" >>"$out"; fi
   done < <(cd "$data" && find . -mindepth 1 -print | LC_ALL=C sort | sed 's|^\./||'); (( any )) || printf 'data\t(empty)\t-\t-\n' >>"$out"; else printf 'data\t(absent)\t-\t-\n' >>"$out"; fi
   listed=$(launchctl list 2>/dev/null) || { printf 'svc (unreadable)\n' >>"$out"; rc=1; listed=''; }
   owner_uid=$(ug_user_uid "$cfg_owner")
@@ -87,12 +85,12 @@ ug_live_snapshot() {
   for label in ${sys_labels[@]+"${sys_labels[@]}"}; do line=$(printf '%s\n' "$listed" | awk -v l="$label" '$3 == l { print $1; exit }'); pid=${line:-none}; [[ $pid == '-' ]] && pid=none; case $keeps in *$'\n'"$label"$'\n'*) printf 'svc system %s pid=%s\n' "$label" "$pid" >>"$out" ;; *) if [[ -n $line ]]; then printf 'svc system %s loaded=yes\n' "$label" >>"$out"; else printf 'svc system %s loaded=no\n' "$label" >>"$out"; fi ;; esac; done
   if (( gui_ok )); then for label in ${owner_labels[@]+"${owner_labels[@]}"}; do local gp ldd=no; gp=$(launchctl print "gui/$owner_uid/$label" 2>/dev/null) && ldd=yes; pid=''; if [[ $ldd == yes ]]; then pid=$(printf '%s\n' "$gp" | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -1); [[ -n $pid ]] || pid=none; fi; case $keeps in *$'\n'"$label"$'\n'*) printf 'svc gui %s pid=%s\n' "$label" "${pid:-none}" >>"$out" ;; *) printf 'svc gui %s loaded=%s\n' "$label" "$ldd" >>"$out" ;; esac; done; fi
   if rules=$(ug_pf_anchor_rules "$ug_live_anchor"); then if [[ -z $(printf '%s\n' "$rules" | sed '/^[[:space:]]*$/d') ]]; then printf 'anchor (empty)\n' >>"$out"; else while IFS= read -r line; do [[ -n ${line//[[:space:]]/} ]] && printf 'anchor %s\n' "$line" >>"$out"; done <<<"$rules"; fi; else printf 'anchor (unreadable)\n' >>"$out"; rc=1; fi
-  if ug_group_exists "$ug_ssh_group"; then any=0; while IFS= read -r line; do [[ -n $line ]] && { any=1; printf 'group %s\n' "$line" >>"$out"; }; done < <(ug_group_members "$ug_ssh_group"); (( any )) || printf 'group (empty)\n' >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
+  if ug_group_exists "$ug_ssh_group"; then ug_snap_group_attr group GroupMembership "$out"; ug_snap_group_attr nested NestedGroups "$out"; ug_snap_group_attr gmember GroupMembers "$out"; local ug; ug=$(ug_user_attr "$cfg_name" GeneratedUID 2>/dev/null || true); [[ -z $ug ]] || printf 'userguid %s %s\n' "$cfg_name" "$ug" >>"$out"; else printf 'group (missing)\n' >>"$out"; fi
   if settings=$(ug_ssh_settings_all "$(ug_sshd_config_path)"); then printf '%s\n' "$settings" >>"$out"; else printf 'sshd (failed)\n' >>"$out"; rc=1; fi
   local sorted; sorted=$(mktemp "${TMPDIR:-/tmp}/ug-live.XXXXXX") || return 1; LC_ALL=C sort "$out" >"$sorted" && mv -f -- "$sorted" "$out" || { rm -f -- "$sorted"; return 1; }
   return "$rc"
 }
-ug_live_filter() { awk -v skip="group $cfg_name" '/^moving\t/ || /\tsecret=/ || /^keep / { next } $0 == skip { next } /^group / { g=1 } { print } END { if (!g) print "group (empty)" }' "$1"; }
+ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / || /^userguid / { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
 ug_live_compare() {
   local before=$1 after=$2 diff secret_changed=0 moving rel h1 h2 seen s
   local -a secrets=()

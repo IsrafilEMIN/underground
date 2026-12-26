@@ -20,6 +20,7 @@ done
 [[ -n $config ]] || ug_stop ug-setup settings 'missing --config <path>'
 [[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
 [[ $(id -u) != 0 ]] || ug_stop ug-setup refused 'run as the owner, not root'
+ug_tree_safe "$src" || ug_stop ug-setup unsafe "the program tree $src is owned by someone other than the owner or root, or writable by group or others"
 if ! ug_config_load "$config"; then
   case $ug_config_rc in 78) ug_stop ug-setup settings "$ug_config_error" ;; 2) ug_stop ug-setup refused "$ug_config_error" ;; *) ug_stop ug-setup crashed "$ug_config_error" ;; esac
 fi
@@ -42,6 +43,7 @@ if ! mkdir -m 700 -- "$lock_dir" 2>/dev/null; then
   else ug_stop ug-setup busy "another ug-setup run holds $lock_dir"; fi
 fi
 printf '%s\n' "$$" >"$lock_dir/pid"
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 stage=''
 cleanup() {
   trap - EXIT HUP INT TERM
@@ -53,9 +55,7 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/ug-setup-stage.XXXXXX") || ug_stop ug-setup c
 chmod 700 "$stage"
 cp -R -- "$src" "$stage/core" || ug_stop ug-setup crashed 'cannot copy the program into the staging folder'
 sock=${SSH_AUTH_SOCK:-}
-if [[ -n $sock ]]; then
-  if [[ -S $sock && ! -L $sock && $(ug_owner_of "$sock") == "$cfg_owner":* ]]; then :; else sock=''; fi
-fi
+if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
 {
   printf 'name\t%s\n' "$cfg_name"; printf 'owner\t%s\n' "$cfg_owner"
   printf 'owner_home\t%s\n' "$cfg_owner_home"; printf 'folder\t%s\n' "$cfg_folder"
@@ -75,7 +75,7 @@ fwd() { if [ "${child:-0}" -gt 0 ]; then kill -s "$1" "$child" 2>/dev/null || tr
 trap cleanup EXIT
 trap 'fwd INT' INT
 trap 'fwd TERM' TERM
-trap 'fwd HUP' HUP
+trap 'fwd HUP' HUP; trap 'fwd QUIT' QUIT
 /usr/bin/tar --no-same-owner --no-same-permissions -xf - -C "$d" || exit 70
 [ "$(/usr/bin/id -u)" = 0 ] || exit 77
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
