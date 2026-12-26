@@ -1192,8 +1192,8 @@
 +  [[ ! -L $entry ]] || continue
 
 @ 12.54 host/lib/install-tool.bash
--    (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
-+    :
+-  (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
++  :
 
 @ 12.55 host/lib/install-tool.bash
 -  for left in "$store"/.stage.* "$tool_dir"/.new-* "$tool_dir"/.current.* "$tool_dir"/.manifest.*; do
@@ -1726,11 +1726,11 @@
 +if false; then
 
 @ 35.15 host/agent/agent-tools
--      raise "tool #{name}: result.json is reserved for the service result" if name == 'result.json'
+-      raise "tool #{name}: the store has a file with that name" if %w[result.json install.log].include?(name)
 +      nil
 
 @ 35.16 host/lib/install-tool.bash
--[[ $name != result.json ]] || stop settings "invalid tool name result.json; that name is kept for the service result"
+-[[ $name != result.json && $name != install.log ]] || stop settings "invalid tool name $name; the store has a file with that name"
 +true
 
 @ 36.1 host/lib/sources.bash
@@ -1814,5 +1814,5 @@
 +      false
 
 @ 36.21 host/lib/tools.rb
--  invalid!("#{label}: field name is reserved") if name == 'result.json'
+-  invalid!("#{label}: field name is reserved") if %w[result.json install.log].include?(name)
 +  :

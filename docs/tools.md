@@ -20,9 +20,9 @@ tools:
 
 | Field | Rule | Default |
 |---|---|---|
-| `name` | `^[a-z0-9][a-z0-9._-]{0,63}$`, once in the list, not `result.json` (the root service writes `<tools_dir>/result.json`) | must be given |
+| `name` | `^[a-z0-9][a-z0-9._-]{0,63}$`, once in the list, not `result.json` or `install.log` (the store has files with these names) | must be given |
 | `version` | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`, not `latest`, not `current`; text, so quote `"1.10"` | must be given |
-| `kind` | `bin`, `tar`, `tar.gz`, `zip` | `bin` |
+| `kind` | `bin`, `tar`, `tar.gz`, `zip` (macOS only) | `bin` |
 | `url` | starts with `https://`, no spaces or control characters, at most 2000 characters | must be given |
 | `sha256` | 64 lowercase hex digits | must be given |
 | `program` | plain relative path, no `.` or `..` part | the name |

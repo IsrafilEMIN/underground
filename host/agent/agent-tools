@@ -121,6 +121,8 @@ cleanup_files() {
   done
 }
 trap cleanup_files EXIT
+# What a look left that was killed. Only the look with the lock gets here.
+rm -f -- "$tools_dir"/.wish.?????? "$tools_dir"/.err.?????? "$tools_dir"/.*.tmp.*
 
 # The Ruby helper keeps JSON work, the safe wish read, validation and the
 # two-file state in one place. It sees only the copy, never the wish file again.
@@ -288,7 +290,7 @@ when 'validate'
       raise "missing field #{missing.first} in tool #{index + 1}" unless missing.empty?
       name = tool['name']
       raise "tool #{index + 1}: invalid name" unless name.is_a?(String) && name =~ NAME_RE
-      raise "tool #{name}: result.json is reserved for the service result" if name == 'result.json'
+      raise "tool #{name}: the store has a file with that name" if %w[result.json install.log].include?(name)
       raise "tool #{name}: name appears twice" if seen[name]
       seen[name] = true
       version = tool['version']
@@ -475,6 +477,8 @@ while IFS= read -r line; do
   : >"$err_file"
   rc=0
   "$installer" "${args[@]}" 9>&- </dev/null >/dev/null 2>"$err_file" || rc=$?
+  # Set-up was exchanging the code: not an answer about the tool, so try again.
+  (( rc != 126 && rc != 127 )) || rc=75
   text=$(tail -n 1 "$err_file" 2>/dev/null | LC_ALL=C tr -cd '\040-\176' | head -c 300)
   ruby_tool record "$state_file" "$result_file" "$wish_hash" "$commit" "$now" "$total" "$name" "$version" "$rc" "$text" >/dev/null ||
     ug_stop "$tool" crashed "cannot write the result for $name"

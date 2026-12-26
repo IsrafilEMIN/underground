@@ -32,7 +32,7 @@ def validate_entry(entry, index, seen)
     invalid!("entry #{index}: field name must match ^[a-z0-9][a-z0-9._-]{0,63}$")
   end
   label = "entry #{index} (#{name})"
-  invalid!("#{label}: field name is reserved") if name == 'result.json'
+  invalid!("#{label}: field name is reserved") if %w[result.json install.log].include?(name)
   invalid!("#{label}: field name is used more than once") if seen[name]
   seen[name] = true
   entry.each_key do |key|

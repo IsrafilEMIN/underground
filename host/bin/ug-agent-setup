@@ -322,6 +322,15 @@ check_stage_user() {
     ug_die ug-agent-setup "user $name has user number [${uid:-none}], not a nonzero number; fix or remove it, then run host/bin/ug-setup again"
   [[ $value =~ ^[1-9][0-9]*$ && -n $group_gid && $value == "$group_gid" ]] ||
     ug_die ug-agent-setup "user $name is not in its own group $name; fix or remove it, then run host/bin/ug-setup again"
+  # A number shared with another account would give foreign programs its rights.
+  (( uid >= 400 && value >= 400 )) ||
+    ug_die ug-agent-setup "user $name has the number $uid and the group $value; both must be 400 or higher; fix or remove it, then run host/bin/ug-setup again"
+  [[ $(dscl . -list /Users UniqueID | awk -v id="$uid" '$NF == id' | wc -l | tr -d ' ') == 1 ]] ||
+    ug_die ug-agent-setup "another user has the same number $uid as $name; fix or remove $name, then run host/bin/ug-setup again"
+  [[ $(dscl . -list /Groups PrimaryGroupID | awk -v id="$value" '$NF == id' | wc -l | tr -d ' ') == 1 ]] ||
+    ug_die ug-agent-setup "another group has the same number $value as the group $name; fix or remove $name, then run host/bin/ug-setup again"
+  [[ -z $(dscl . -list /Groups GroupMembership | awk -v name="$name" '{ for (i = 2; i <= NF; i++) if ($i == name || ($1 == name && $i != "")) print $1 }') ]] ||
+    ug_die ug-agent-setup "user $name is a member of a group, or its own group has members; remove them, then run host/bin/ug-setup again"
   dscl . -read "/Users/$name" UserShell 2>/dev/null | grep -qxF "UserShell: $shell" ||
     ug_die ug-agent-setup "user $name has the wrong shell; set it to $shell, then run host/bin/ug-setup again"
   dscl . -read "/Users/$name" NFSHomeDirectory 2>/dev/null | grep -qxF "NFSHomeDirectory: $home" ||

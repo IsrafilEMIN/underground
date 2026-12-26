@@ -46,6 +46,7 @@ stage_user=_ugstage
 test_seconds=15
 max_files=5000
 max_bytes=$((512 * 1024 * 1024))
+unpack_seconds=300
 test_args=(--version)
 has_test_args=0
 tools=
@@ -101,7 +102,7 @@ hex_re='^[0-9a-f]{64}$'
 prog_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
 
 [[ $name =~ $name_re ]] || stop settings "invalid tool name $name; use lowercase letters, digits, ., _, -"
-[[ $name != result.json ]] || stop settings "invalid tool name result.json; that name is kept for the service result"
+[[ $name != result.json && $name != install.log ]] || stop settings "invalid tool name $name; the store has a file with that name"
 if [[ ! $version =~ $ver_re || $version == latest || $version == current ]]; then
   stop settings "invalid version $version; pin an exact version, never latest"
 fi
@@ -325,7 +326,8 @@ fi
 
 archive=$stage/dl/payload
 if ! run_as_stage env -i PATH="$PATH" curl -q -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -o "$archive" "$url"; then
-  stop unreachable "the download failed: $url; the version in use stays"
+  # Without what follows a question mark: that part can hold a key.
+  stop unreachable "the download failed: ${url%%\?*}; the version in use stays"
 fi
 take_back "$stage/dl"
 [[ -f $archive && ! -L $archive ]] || stop unsafe 'the downloaded archive is not a regular file'
@@ -345,39 +347,35 @@ unpack_tar() {
   entries=$(run_as_stage /usr/bin/tar -tf "$1" 2>/dev/null | head -n "$((max_files + 1))" | wc -l)
   (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
   # tar's own messages can carry names from the archive, so they are not shown.
-  run_as_stage /usr/bin/tar -xf "$1" -C "$stage/unpack" 2>/dev/null || stop failed 'cannot unpack the archive'
+  run_as_stage "$timeout_bin" -k 5 "$unpack_seconds" /usr/bin/tar -xf "$1" -C "$stage/unpack" 2>/dev/null || stop failed 'cannot unpack the archive'
 }
 
-unpack_zip() {
-  local entries bytes
-  entries=$(run_as_stage /usr/bin/unzip -Z1 "$1" 2>/dev/null | head -n "$((max_files + 1))" | wc -l)
-  (( entries <= max_files )) || stop unsafe "the zip archive lists more than $max_files entries"
-  bytes=$(run_as_stage /usr/bin/unzip -Zt "$1" 2>/dev/null | awk '{ print $3 }')
-  [[ $bytes =~ ^[0-9]+$ ]] || stop failed 'cannot read the archive'
-  (( bytes <= max_bytes )) || stop unsafe 'the expanded archive is too large'
-  # The archive could lie about its size, so no single file may pass the limit either.
-  # shellcheck disable=SC2016
-  run_as_stage /bin/sh -c 'ulimit -f "$1"; exec /usr/bin/unzip -qq -o "$2" -d "$3"' sh "$((max_bytes / 512))" "$1" "$stage/unpack" \
-    </dev/null >/dev/null 2>&1 || stop failed 'cannot unpack the archive'
+# Expands into one file of root, up to the limit only, so a small archive cannot
+# fill the disk, whatever it says about its own size.
+unpack_expanded() {
+  local size
+  local -a ended
+  run_as_stage "$timeout_bin" -k 5 "$unpack_seconds" "$@" <"$verified" 2>/dev/null | head -c "$((max_bytes + 1))" >"$stage/plain"
+  ended=("${PIPESTATUS[@]}")
+  size=$(wc -c <"$stage/plain") || stop failed 'cannot read the expanded archive'
+  (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
+  (( ended[0] == 0 && ended[1] == 0 )) || stop failed 'cannot expand the archive'
+  unpack_tar "$stage/plain"
 }
 
 case $kind in
-  zip) unpack_zip "$verified" ;;
+  zip)
+    # The tar of macOS turns a zip into a tar stream; other systems have no such tar.
+    [[ $OSTYPE == darwin* ]] || stop settings 'the kind zip works on macOS only'
+    unpack_expanded /usr/bin/tar -cf - "@$verified"
+    ;;
   bin)
     must mkdir -p "$stage/unpack/$(dirname "$program")"
     must cp "$verified" "$stage/unpack/$program"
     must chmod 555 "$stage/unpack/$program"
     ;;
   tar) unpack_tar "$verified" ;;
-  tar.gz)
-    # Expand up to the limit only, so a small archive cannot fill the disk.
-    run_as_stage /usr/bin/gzip -dc <"$verified" 2>/dev/null | head -c "$((max_bytes + 1))" >"$stage/plain"
-    expanded=("${PIPESTATUS[@]}")
-    size=$(wc -c <"$stage/plain") || stop failed 'cannot read the expanded archive'
-    (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
-    (( expanded[0] == 0 && expanded[1] == 0 )) || stop failed 'cannot expand the archive'
-    unpack_tar "$stage/plain"
-    ;;
+  tar.gz) unpack_expanded /usr/bin/gzip -dc ;;
 esac
 take_back "$stage/unpack"
 # A hard link could bring a file into the store that only root may read.
