@@ -3,9 +3,13 @@
 #   STORE/NAME/VERSION/            the files, read-only
 #   STORE/NAME/.manifest-VERSION   what was installed: archive hash, file hashes
 #   STORE/NAME/current             link to the version in use
-#   STORE/install.log              one JSON line for each run that changed or failed
-# As root, foreign data is downloaded, unpacked and started only by _ugstage.
+#   STORE/install.log              one JSON line for each run that got the lock and
+#                                  changed or failed: at, tool, version, archive,
+#                                  event (installed, switched, failed), exit, reason
+# As root, foreign data is downloaded, unpacked and started only by _ugstage, and
+# root reads what _ugstage wrote only after every process of _ugstage has ended.
 set -uo pipefail
+umask 022
 
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source=host/lib/ug.bash disable=SC1091
@@ -29,7 +33,11 @@ max_bytes=$((512 * 1024 * 1024))
 test_args=(--version)
 has_test_args=0
 
-stop() { ug_stop ug-install-tool "$1" "$2"; }
+reason=
+stop() {
+  reason=$2
+  ug_stop ug-install-tool "$1" "$2"
+}
 
 must() { "$@" || stop failed "this step failed: $*"; }
 
@@ -86,7 +94,6 @@ if ! timeout_bin=$(command -v timeout); then
   stop settings 'this system has no timeout program, so the start test would have no limit; nothing changed'
 fi
 
-stage_base=${TMPDIR:-/tmp}
 if [[ $(id -u) -eq 0 ]]; then
   if [[ $stage_user != _ugstage ]]; then
     stop unsafe "as root only the staging user _ugstage is accepted, not $stage_user; nothing changed"
@@ -95,8 +102,6 @@ if [[ $(id -u) -eq 0 ]]; then
   if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
     stop unsafe "_ugstage must exist and must not have user number 0 (got \"$stage_uid\"); nothing changed"
   fi
-  # Root's own TMPDIR is closed to other users, so _ugstage could not reach a stage in it.
-  stage_base=/tmp
 elif [[ $stage_user != none ]]; then
   stop refused "the staging user $stage_user needs root"
 fi
@@ -106,8 +111,9 @@ dest=$tool_dir/$version
 current_link=$tool_dir/current
 manifest=$tool_dir/.manifest-$version
 
-# As root: every folder from $1 up to / belongs to root and nobody else can write
-# in it. A sticky folder such as /private/var/tmp is safe: others cannot rename in it.
+# As root: $1 and every folder above it belong to root and nobody else can write
+# in them. Above $1 a sticky folder such as /private/var/tmp is safe too, because
+# others cannot rename in it.
 check_folders() {
   local folder=$1 mode owner
   [[ $(id -u) -eq 0 ]] || return 0
@@ -116,8 +122,12 @@ check_folders() {
   fi
   while :; do
     read -r mode _ _ _ owner _ < <(/bin/bash "$src/host/agent/ug-file-info" "$folder") || mode=
-    if [[ -z $mode || $owner != root ]] || (( (8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0 )); then
+    if [[ -z $mode || $owner != root ]] ||
+      (( (8#$mode & 8#022) != 0 )) && [[ $folder == "$1" || $mode != 1* ]]; then
       stop unsafe "$folder must belong to root and be writable by root only"
+    fi
+    if [[ $OSTYPE == darwin* && $(/bin/ls -lde "$folder") == *' allow '* ]]; then
+      stop unsafe "$folder has an access list that gives extra rights"
     fi
     [[ $folder != / ]] || return 0
     folder=${folder%/*}
@@ -125,6 +135,12 @@ check_folders() {
   done
 }
 
+if [[ $(id -u) -eq 0 ]]; then
+  # Root starts programs by name, so only root may be able to put programs there.
+  while IFS= read -r folder; do
+    check_folders "$folder"
+  done < <(printf '%s\n' "$PATH" | tr ':' '\n')
+fi
 check_folders "$store"
 must mkdir -p "$tool_dir"
 check_folders "$tool_dir"
@@ -140,34 +156,59 @@ if [[ -z ${UG_INSTALL_LOCKED:-} ]]; then
   # Another account that could open the lock file could hold it and block every update.
   (umask 077 && : >>"$store/.install.lock") || stop failed "cannot write $store/.install.lock"
   must chmod 600 "$store/.install.lock"
-  exec "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}"
+  rc=0
+  "$src/host/agent/ug-lock" 0 "$store/.install.lock" "${again[@]}" || rc=$?
+  (( rc != ug_exit_busy )) || stop busy "another installation uses $store"
+  exit "$rc"
 fi
 
-stage=
-tmp_dest=
 event=failed
-finish() {
-  local rc=$? folder
-  end_stage_processes
-  for folder in "$stage" "$tmp_dest"; do
-    [[ -n $folder ]] || continue
-    chmod -R u+w -- "$folder" 2>/dev/null || true
-    rm -rf -- "$folder"
+# Removes what this run, or a run that lost power, left half done. Only the run
+# that holds the lock gets here.
+sweep() {
+  local left
+  for left in "$store"/.stage.* "$tool_dir"/.new-* "$tool_dir"/.current.* "$tool_dir"/.manifest.*; do
+    [[ -e $left || -L $left ]] || continue
+    [[ -L $left ]] || chmod -R u+w -- "$left" 2>/dev/null || true
+    rm -rf -- "$left"
   done
-  rm -f -- "$tool_dir/.current.$$" "$tool_dir/.manifest.$$"
-  [[ $event == unchanged ]] || printf '{"at":"%s","tool":"%s","version":"%s","archive":"%s","event":"%s","exit":%s}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$version" "$sha256" "$event" "$rc" >>"$store/install.log"
+}
+finish() {
+  local rc=$?
+  end_stage_processes || true
+  sweep
+  reason=${reason//[^A-Za-z0-9 .,:;\/_@()-]/ }
+  [[ $event == unchanged ]] || printf '{"at":"%s","tool":"%s","version":"%s","archive":"%s","event":"%s","exit":%s,"reason":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$version" "$sha256" "$event" "$rc" "$reason" >>"$store/install.log"
 }
 trap finish EXIT
 
 # _ugstage may not be able to read the caller's working directory.
 must cd /
 
-# A process left over from foreign code could change files that _ugstage unpacks later.
+# A process that foreign code left behind could still change files of _ugstage.
 end_stage_processes() {
-  [[ $stage_user == none ]] || pkill -KILL -U "$stage_uid" || true
+  local try
+  [[ $stage_user != none ]] || return 0
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    pkill -KILL -U "$stage_uid"
+    pgrep -U "$stage_uid" >/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
 }
-end_stage_processes
+clear_stage_user() {
+  end_stage_processes || stop unsafe 'cannot end the processes of _ugstage'
+}
+# Takes a folder away from _ugstage: closed first, then no process is left in it.
+take_back() {
+  [[ $stage_user != none ]] || return 0
+  must chown root "$1"
+  must chmod 700 "$1"
+  clear_stage_user
+}
+clear_stage_user
+sweep
 
 run_as_stage() {
   if [[ $stage_user == none ]]; then
@@ -204,7 +245,7 @@ lock_down() {
 smoke_test() {
   local rc=0
   run_as_stage env -i PATH=/usr/bin:/bin "$timeout_bin" -k 5 "$test_seconds" "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
-  end_stage_processes
+  clear_stage_user
   if (( rc == 124 || rc == 137 )); then
     stop timeout "the start test of $name@$version took more than $test_seconds seconds; the version in use stays"
   elif (( rc != 0 )); then
@@ -236,7 +277,7 @@ if [[ -e $dest || -L $dest ]]; then
   exit 0
 fi
 
-stage=$(mktemp -d "$stage_base/ug-install.XXXXXX") || stop failed "cannot make a staging folder in $stage_base"
+stage=$(mktemp -d "$store/.stage.XXXXXX") || stop failed "cannot make a staging folder in $store"
 must mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy"
 
 if [[ $stage_user != none ]]; then
@@ -253,9 +294,10 @@ archive=$stage/dl/payload
 if ! run_as_stage env -i PATH="${PATH:-/usr/bin:/bin}" curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -o "$archive" "$url"; then
   stop unreachable "the download failed: $url; the version in use stays"
 fi
+take_back "$stage/dl"
 [[ -f $archive && ! -L $archive ]] || stop unsafe 'the downloaded archive is not a regular file'
 
-# Copy to a root-owned file before hashing and unpacking, so _ugstage cannot swap it.
+# Hash and unpack a file that belongs to root, so _ugstage cannot swap it.
 verified=$stage/verified
 must cp -- "$archive" "$verified"
 must chmod 444 "$verified"
@@ -272,8 +314,17 @@ case $kind in
     must chmod 555 "$stage/unpack/$program"
     ;;
   tar) must run_as_stage /usr/bin/tar -xf "$verified" -C "$stage/unpack" ;;
-  tar.gz) must run_as_stage /usr/bin/tar -xzf "$verified" -C "$stage/unpack" ;;
+  tar.gz)
+    # Expand up to the limit only, so a small archive cannot fill the disk.
+    run_as_stage /usr/bin/gzip -dc <"$verified" 2>/dev/null | head -c "$((max_bytes + 1))" >"$stage/plain"
+    expanded=("${PIPESTATUS[@]}")
+    size=$(wc -c <"$stage/plain") || stop failed 'cannot read the expanded archive'
+    (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
+    (( expanded[0] == 0 && expanded[1] == 0 )) || stop failed 'cannot expand the archive'
+    must run_as_stage /usr/bin/tar -xf "$stage/plain" -C "$stage/unpack"
+    ;;
 esac
+take_back "$stage/unpack"
 
 # Validate the unpacked tree: no links, no special files, no setuid/setgid, bounded count and size.
 count=0
@@ -308,8 +359,8 @@ must lock_down "$tmp_dest"
 printf '%s\n' "$tested" >"$tool_dir/.manifest.$$" || stop failed 'cannot write the manifest'
 must chmod 444 "$tool_dir/.manifest.$$"
 must mv -f "$tool_dir/.manifest.$$" "$manifest"
+sync
 must mv "$tmp_dest" "$dest"
-tmp_dest=
 switch_current
 event=installed
 

@@ -351,7 +351,7 @@ EOF
   PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
     --name demo --version 1.0.0 --url https://example.invalid/demo \
     --sha256 "$bad_sha" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
-  assert_eq 77 "$rc" 'sha256 mismatch is refused with exit 77'
+  assert_eq "$ug_exit_unsafe" "$rc" 'sha256 mismatch is refused'
   assert_contains 'sha256 mismatch' "$(cat "$UG_TMPDIR/err")" 'stderr names sha256 mismatch'
   assert_eq no "$([[ -e $store/demo/1.0.0 ]] && echo yes || echo no)" 'nothing is promoted on mismatch'
 }
@@ -363,12 +363,12 @@ t_12_38() {
   "$UG_REPO_ROOT/host/bin/ug-install-tool" \
     --name demo --version latest --url https://example.invalid/demo \
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
-  assert_eq 78 "$rc" 'version latest is refused with exit 78'
+  assert_eq "$ug_exit_settings" "$rc" 'version latest is refused'
   rc=0
   "$UG_REPO_ROOT/host/bin/ug-install-tool" \
     --name demo --version 1.0.0 --url http://example.invalid/demo \
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
-  assert_eq 77 "$rc" 'plain http URL is refused with exit 77'
+  assert_eq "$ug_exit_unsafe" "$rc" 'plain http URL is refused'
 }
 
 # Runs the installer with an id stub that answers 0 for the caller. $1 is the
@@ -393,7 +393,7 @@ EOF
   PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
     --name demo --version 1.0.0 --url https://example.invalid/demo \
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user "$1" 2>"$UG_TMPDIR/err" || rc=$?
-  assert_eq 77 "$rc" "root refuses staging user $1 with exit 77 ($(cat "$UG_TMPDIR/err"))"
+  assert_eq "$ug_exit_unsafe" "$rc" "root refuses staging user $1 ($(cat "$UG_TMPDIR/err"))"
   assert_contains "$3" "$(cat "$UG_TMPDIR/err")" 'stderr names the reason'
   assert_eq '' "$(ls -A "$store")" 'the store is untouched'
   assert_eq no "$([[ -e $UG_TMPDIR/staged ]] && echo yes || echo no)" 'no staging folder is made'
@@ -466,12 +466,12 @@ t_12_45() {
   versions_install 1.0.0
   versions_install 2.0.0
   versions_install 1.0.0 "$(printf 'a%.0s' {1..64})"
-  assert_eq 77 "$vs_rc" 'the stored 1.0.0 is refused when another archive is asked for'
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'the stored 1.0.0 is refused when another archive is asked for'
   chmod 755 "$vs_store/demo/1.0.0" "$vs_store/demo/1.0.0/demo"
   printf 'echo changed\n' >>"$vs_store/demo/1.0.0/demo"
   chmod 555 "$vs_store/demo/1.0.0" "$vs_store/demo/1.0.0/demo"
   versions_install 1.0.0
-  assert_eq 77 "$vs_rc" 'a changed stored file is refused'
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'a changed stored file is refused'
   assert_eq demo-2.0.0 "$(versions_in_use)" '2.0.0 stays in use'
 }
 
@@ -481,7 +481,7 @@ t_12_46() {
   printf '#!/bin/sh\nexit 1\n' >"$UG_TMPDIR/stubs/ruby"
   chmod +x "$UG_TMPDIR/stubs/ruby"
   versions_install 2.0.0
-  assert_eq 1 "$vs_rc" 'a failed switch is a failed install'
+  assert_eq "$ug_exit_failed" "$vs_rc" 'a failed switch is a failed install'
   assert_contains 'cannot switch' "$(cat "$UG_TMPDIR/err")" 'stderr names the failed switch'
   assert_eq demo-1.0.0 "$(versions_in_use)" 'the old version still works'
   rm "$UG_TMPDIR/stubs/ruby"
@@ -516,7 +516,7 @@ t_12_48() {
   versions_install 2.0.0
   : >"$UG_TMPDIR/broken"
   versions_install 1.0.0
-  assert_eq 1 "$vs_rc" 'a stored version that does not start is refused'
+  assert_eq "$ug_exit_failed" "$vs_rc" 'a stored version that does not start is refused'
   rm "$UG_TMPDIR/broken"
   assert_eq demo-2.0.0 "$(versions_in_use)" '2.0.0 stays in use'
 }
@@ -525,10 +525,9 @@ t_12_49() {
   versions_setup
   versions_install 1.0.0
   printf '#!/bin/sh\nsleep 20 &\nsleep 20\n' >"$UG_TMPDIR/2.0.0"
-  mkdir "$UG_TMPDIR/stages"
-  TMPDIR=$UG_TMPDIR/stages versions_install 2.0.0 '' --test-seconds 1
-  assert_eq 124 "$vs_rc" "a tool that hangs is stopped with exit 124 ($(cat "$UG_TMPDIR/err"))"
-  assert_eq '' "$(ls -A "$UG_TMPDIR/stages")" 'the staging folder is gone'
+  versions_install 2.0.0 '' --test-seconds 1
+  assert_eq "$ug_exit_timeout" "$vs_rc" "a tool that hangs is stopped ($(cat "$UG_TMPDIR/err"))"
+  assert_eq '' "$(find "$vs_store" -maxdepth 1 -name '.stage.*')" 'the staging folder is gone'
   assert_eq no "$([[ -e $vs_store/demo/2.0.0 ]] && echo yes || echo no)" 'the hanging version is not in the store'
   assert_eq demo-1.0.0 "$(versions_in_use)" '1.0.0 stays in use'
 }
@@ -543,7 +542,63 @@ t_12_50() {
   PATH=$UG_TMPDIR/stubs:$bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
     --name demo --version 1.0.0 --url https://example.invalid/1.0.0 \
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
-  assert_eq 78 "$rc" 'without a timeout program the install is refused with exit 78'
+  assert_eq "$ug_exit_settings" "$rc" 'without a timeout program the install is refused'
   assert_contains 'no timeout program' "$(cat "$UG_TMPDIR/err")" 'stderr names the missing program'
   assert_eq no "$([[ -e $UG_TMPDIR/downloads ]] && echo yes || echo no)" 'nothing is downloaded'
+}
+
+t_12_51() {
+  versions_setup
+  versions_install 1.0.0
+  assert_eq 600 "$(ug_mode "$vs_store/.install.lock")" 'no other account can open the lock and block updates'
+}
+
+t_12_52() {
+  versions_setup
+  local holder n
+  /bin/bash "$UG_REPO_ROOT/host/agent/ug-lock" 0 "$vs_store/.install.lock" \
+    /bin/sh -c ': >"$1"; while [ ! -e "$2" ]; do sleep 0.1; done' sh "$UG_TMPDIR/held" "$UG_TMPDIR/release" &
+  holder=$!
+  for ((n = 0; n < 50; n++)); do
+    [[ ! -e $UG_TMPDIR/held ]] || break
+    sleep 0.1
+  done
+  versions_install 1.0.0
+  : >"$UG_TMPDIR/release"
+  wait "$holder"
+  assert_eq "$ug_exit_busy" "$vs_rc" 'a second installation at the same time is refused'
+  assert_contains 'another installation uses' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
+}
+
+t_12_53() {
+  versions_setup
+  mkdir "$UG_TMPDIR/tree"
+  cp "$UG_TMPDIR/1.0.0" "$UG_TMPDIR/tree/demo"
+  chmod 755 "$UG_TMPDIR/tree/demo"
+  COPYFILE_DISABLE=1 tar -czf "$UG_TMPDIR/1.0.0" -C "$UG_TMPDIR/tree" .
+  versions_install 1.0.0 '' --kind tar.gz
+  assert_eq demo-1.0.0 "$(versions_in_use)" "a tar.gz installs ($(cat "$UG_TMPDIR/err"))"
+  cp "$UG_TMPDIR/2.0.0" "$UG_TMPDIR/tree/demo"
+  ln -s /etc/passwd "$UG_TMPDIR/tree/link"
+  COPYFILE_DISABLE=1 tar -czf "$UG_TMPDIR/2.0.0" -C "$UG_TMPDIR/tree" .
+  versions_install 2.0.0 '' --kind tar.gz
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive with a link in it is refused'
+  assert_eq demo-1.0.0 "$(versions_in_use)" '1.0.0 stays in use'
+}
+
+t_12_54() {
+  versions_setup
+  head -c $((513 * 1024 * 1024)) /dev/zero | gzip -1 >"$UG_TMPDIR/1.0.0"
+  versions_install 1.0.0 '' --kind tar.gz
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive that expands over the limit is refused'
+  assert_contains 'expanded archive is too large' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
+}
+
+t_12_55() {
+  versions_setup
+  mkdir -p "$vs_store/.stage.old/x" "$vs_store/demo/.new-1.0.0-1"
+  ln -s nowhere "$vs_store/demo/.current.1"
+  versions_install 1.0.0
+  assert_eq demo-1.0.0 "$(versions_in_use)" 'an install works after a crash'
+  assert_eq '' "$(find "$vs_store" -name '.stage.*' -o -name '.new-*' -o -name '.current.*')" 'what the crash left is gone'
 }

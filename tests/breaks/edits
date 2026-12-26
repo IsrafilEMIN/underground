@@ -1100,6 +1100,25 @@
 @ 12.50 host/bin/ug-install-tool
 -if ! timeout_bin=$(command -v timeout); then
 +if ! timeout_bin=$(command -v timeout || echo missing); then
+@ 12.51 host/bin/ug-install-tool
+-  must chmod 600 "$store/.install.lock"
++  must chmod 644 "$store/.install.lock"
+
+@ 12.52 host/bin/ug-install-tool
+-  (( rc != ug_exit_busy )) || stop busy "another installation uses $store"
++  (( rc != ug_exit_busy )) || exit 1
+
+@ 12.53 host/bin/ug-install-tool
+-  [[ ! -L $entry ]] || stop unsafe "the archive contains the link $shown"
++  [[ ! -L $entry ]] || continue
+
+@ 12.54 host/bin/ug-install-tool
+-    (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
++    :
+
+@ 12.55 host/bin/ug-install-tool
+-  for left in "$store"/.stage.* "$tool_dir"/.new-* "$tool_dir"/.current.* "$tool_dir"/.manifest.*; do
++  for left in "$tool_dir"/.manifest.*; do
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"
