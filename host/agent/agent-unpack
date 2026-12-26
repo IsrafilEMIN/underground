@@ -3,6 +3,7 @@ set -euo pipefail
 
 home=@AGENT_HOME@
 target_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
+placed_re='^[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*$'
 self_dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd -P) || exit 1
 
 die() {
@@ -43,9 +44,10 @@ case $# in
 
 placed_path_ok() {
   local rel=$1 part
-  [[ $rel =~ $target_re ]] || return 1
+  [[ $rel =~ $placed_re ]] || return 1
   IFS=/ read -r -a parts <<<"$rel"
   for part in "${parts[@]}"; do
+    [[ -n $part && $part != ' '* && $part != *' ' ]] || return 1
     [[ $part != . && $part != .. && $part != .git && $part != .ug-* ]] || return 1
   done
 }

@@ -533,3 +533,132 @@ ug_sync_sources() {
   fi
   return $failed
 }
+
+ug_sync_secret_check() {
+  local text=$1 pattern_file=$2
+  [[ -r $pattern_file ]] || return 0
+  if printf '%s\n' "$text" | grep -qEf "$pattern_file"; then
+    return 1
+  fi
+  return 0
+}
+
+ug_sync_fetch_remote() {
+  local repo_url=$1 mirror=$2 timeout_sec=${3:-60} tool=${4:-ug-sync} branch=${5:-main}
+  local old_head= new_head= rc=0
+  local -a run=()
+  if command -v timeout >/dev/null 2>&1; then
+    run=(timeout "$timeout_sec")
+  fi
+  if [[ ! -d $mirror/.git && ! -f $mirror/HEAD ]]; then
+    mkdir -p "$(dirname "$mirror")" || return 1
+    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror" >/dev/null 2>&1 || rc=$?
+    if (( rc == 124 )); then
+      ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
+      return 124
+    elif (( rc != 0 )); then
+      ug_err "$tool" "cannot clone $repo_url (exit $rc)"
+      return 69
+    fi
+    return 0
+  fi
+  old_head=$(git -C "$mirror" rev-parse --verify --quiet HEAD 2>/dev/null) || old_head=
+  "${run[@]}" git -C "$mirror" fetch --quiet origin "$branch" >/dev/null 2>&1 || rc=$?
+  if (( rc == 124 )); then
+    ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
+    return 124
+  elif (( rc != 0 )); then
+    ug_err "$tool" "cannot fetch $repo_url (exit $rc)"
+    return 69
+  fi
+  new_head=$(git -C "$mirror" rev-parse --verify --quiet FETCH_HEAD 2>/dev/null) || new_head=
+  if [[ -z $new_head ]]; then
+    ug_err "$tool" "missing FETCH_HEAD after fetching $repo_url"
+    return 69
+  fi
+  if [[ -n $old_head && $old_head != "$new_head" ]]; then
+    if ! git -C "$mirror" merge-base --is-ancestor "$old_head" "$new_head" >/dev/null 2>&1; then
+      ug_err "$tool" "refused rewritten history for $repo_url ($old_head is not an ancestor of $new_head)"
+      return 2
+    fi
+  fi
+  git -C "$mirror" merge --ff-only --quiet "$new_head" >/dev/null 2>&1 || {
+    ug_err "$tool" "cannot fast-forward $mirror to $new_head"
+    return 2
+  }
+  return 0
+}
+
+ug_sync_alert() {
+  local alert_cmd=$1 program=$2 event=$3 id=$4 text=$5 do_hint=$6 since=$7 state_file=$8 pattern_file=$9
+  local payload tmp safe_text=$text active=0 state_dir
+  [[ -n $alert_cmd ]] || return 0
+  [[ $event == begin || $event == end ]] || return 64
+  state_dir=${state_file%/*}
+  [[ -d $state_dir ]] || mkdir -p "$state_dir" || return 1
+  if [[ -f $state_file ]] && grep -qxF "$id" "$state_file" 2>/dev/null; then
+    active=1
+  fi
+  if [[ $event == begin && $active == 1 ]]; then
+    return 0
+  fi
+  if [[ $event == end && $active == 0 ]]; then
+    return 0
+  fi
+  if ! ug_sync_secret_check "$safe_text" "$pattern_file"; then
+    safe_text='message redacted: matched secret pattern'
+  fi
+  payload=$(jq -c -n \
+    --argjson format 1 \
+    --arg program "$program" \
+    --arg event "$event" \
+    --arg id "$id" \
+    --arg text "$safe_text" \
+    --arg do "$do_hint" \
+    --arg since "$since" \
+    '{format:$format,program:$program,event:$event,id:$id,text:$text,do:$do,since:$since}') || return 1
+  if ! printf '%s\n' "$payload" | bash -c "$alert_cmd" >/dev/null 2>&1; then
+    return 1
+  fi
+  tmp=$(mktemp "$state_dir/.alerts.XXXXXX") || return 1
+  if [[ $event == begin ]]; then
+    { [[ ! -f $state_file ]] || cat "$state_file"; printf '%s\n' "$id"; } | sort -u >"$tmp"
+  else
+    { [[ ! -f $state_file ]] || grep -vxF "$id" "$state_file" || true; } >"$tmp"
+  fi
+  chmod 600 "$tmp" && mv -f -- "$tmp" "$state_file"
+}
+
+ug_sync_write_status() {
+  local status_file=$1 state=$2 commit=$3 checked_at=$4 msg_id=${5:-} msg_text=${6:-} msg_do=${7:-}
+  local dir tmp payload
+  dir=${status_file%/*}
+  [[ -d $dir ]] || mkdir -p "$dir" || return 1
+  [[ ! -L $status_file ]] || return 1
+  if [[ -n $msg_id ]]; then
+    payload=$(jq -c -n \
+      --argjson format 1 \
+      --arg program underground \
+      --arg state "$state" \
+      --arg commit "$commit" \
+      --arg checked_at "$checked_at" \
+      --arg id "$msg_id" \
+      --arg text "$msg_text" \
+      --arg do "$msg_do" \
+      '{format:$format,program:$program,state:$state,facts:[{name:"delivered commit",text:$commit},{name:"last look",text:$checked_at}],messages:[{id:$id,text:$text,do:$do,since:$checked_at}]}') || return 1
+  else
+    payload=$(jq -c -n \
+      --argjson format 1 \
+      --arg program underground \
+      --arg state "$state" \
+      --arg commit "$commit" \
+      --arg checked_at "$checked_at" \
+      '{format:$format,program:$program,state:$state,facts:[{name:"delivered commit",text:$commit},{name:"last look",text:$checked_at}],messages:[]}') || return 1
+  fi
+  tmp=$(mktemp "$dir/.status.XXXXXX") || return 1
+  if printf '%s\n' "$payload" >"$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$status_file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
