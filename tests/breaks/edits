@@ -111,8 +111,8 @@
 +    printf '%s %s\n' "$path" "$target" >>"$out"
 
 @ 6.38 host/bin/ug-sync
--    broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked") ||
-+    true ||
+-    if broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked"); then
++    if true; then
 
 @ 6.39 host/lib/sources.bash
 -      2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
@@ -123,8 +123,20 @@
 +  :
 
 @ 6.42 host/bin/ug-sync
--    history-rewritten:* | branch-changed:*) has "unreachable:${1#*:}" || has "no-access:${1#*:}" || has "branch-unknown:${1#*:}" ||
-+    history-rewritten:* | branch-changed:*) false && has "branch-unknown:${1#*:}" ||
+-  grep -qxF -- "$1" "$good" && return 0
++  return 0
+
+@ 6.49 host/bin/ug-sync
+-      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched"
++      : >"$fetched"
+
+@ 6.50 host/lib/sources.bash
+-  return 70
++  return 69
+
+@ 6.51 host/bin/ug-sync
+-command -v timeout >/dev/null ||
++true ||
 
 @ 6.45 host/lib/sources.bash
 -    if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
@@ -367,8 +379,8 @@
 +      wake-not-sent) why='the backup host did not answer' ;;
 
 @ 6.1 host/bin/ug-sync
--if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts"; then
-+if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems" "$work/facts"; then
+-if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
++if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
 
 @ 6.2 host/bin/ug-sync
 -  ug_stop ug-sync settings "no $sources; run host/bin/ug-setup"

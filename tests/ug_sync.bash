@@ -876,6 +876,10 @@ goal_10_sync() {
   HOME=$US_HOME PATH=$US_STUBS:/usr/bin:/bin "$US_SRC/host/bin/ug-sync" --status-file "$G_STATUS" 2>"$UG_TMPDIR/err" || us_rc=$?
   us_err=$(cat "$UG_TMPDIR/err")
 }
+goal_10_git_says() { # git cannot ask the server: $1 is its message
+  printf '#!/bin/sh\ncase " $* " in *" ls-remote "*) echo "fatal: %s" >&2; exit 128 ;; esac\nexec /usr/bin/git "$@"\n' "$1" >"$US_STUBS/git"
+  chmod +x "$US_STUBS/git"
+}
 goal_10_alerts() { jq -r '"\(.event) \(.id)"' "$G_ALERTS" | tr '\n' ' '; }
 goal_10_tree() { (cd "$US_AGENT/.omp/agent" && find . -type f ! -name '.ug-*' -exec shasum -a 256 {} + | LC_ALL=C sort); }
 
@@ -937,7 +941,7 @@ t_6_40() {
   goal_10_sync
   local before
   before=$(goal_10_tree)
-  mv "$G_REMOTE" "$G_REMOTE.away"
+  goal_10_git_says 'Could not resolve host: example.invalid'
   goal_10_sync
   assert_eq 1 "$us_rc" 'the sync reports that it cannot fetch'
   assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
@@ -1011,9 +1015,52 @@ t_6_42() {
   us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
     fail 'cannot rewrite the history'
   goal_10_sync
-  mv "$G_REMOTE" "$G_REMOTE.away"
+  goal_10_git_says 'Could not resolve host: example.invalid'
   goal_10_sync
   assert_eq 'begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" 'no "solved" while the server cannot be asked'
+  rm "$US_STUBS/git"
+  rm -rf "${US_SOURCES%/*}/fetched"
+  printf 'theme: [dark\n' >"$G_WORK/config.yml"
+  goal_10_push 'invalid YAML'
+  goal_10_sync
+  goal_10_git_says 'Could not resolve host: example.invalid'
+  rm -rf "${US_SOURCES%/*}/fetched"
+  goal_10_sync
+  assert_eq 'begin history-rewritten:.omp/agent end history-rewritten:.omp/agent begin config-invalid ' "$(goal_10_alerts)" \
+    'no "solved" for a config that this run could not read'
+}
+
+t_6_49() {
+  goal_10_setup
+  us_repo
+  printf '~/repos/alpha .agents/alpha\n' >>"$US_SOURCES"
+  printf 'theme: [dark\n' >"$G_WORK/config.yml"
+  goal_10_push 'invalid YAML'
+  goal_10_sync
+  assert_eq committed "$(cat "$US_AGENT/.agents/alpha/a.txt" 2>/dev/null)" "another source still arrives ($us_err)"
+  assert_eq no "$([[ -e $US_AGENT/.omp/agent/config.yml ]] && echo yes || echo no)" 'nothing of the broken config arrives'
+}
+
+t_6_50() {
+  goal_10_setup
+  goal_10_sync
+  goal_10_git_says 'SSL certificate problem: unable to get local issuer certificate'
+  goal_10_sync
+  assert_eq 'begin fetch-failed:.omp/agent ' "$(goal_10_alerts)" 'an error that does not pass by itself alerts at once'
+}
+
+t_6_51() {
+  goal_10_setup
+  local file bin=$UG_TMPDIR/no-timeout
+  mkdir "$bin"
+  for file in /bin/* /usr/bin/*; do
+    [[ ${file##*/} == timeout || -e $bin/${file##*/} ]] || ln -s "$file" "$bin/${file##*/}"
+  done
+  us_rc=0
+  HOME=$US_HOME PATH=$US_STUBS:$bin "$US_SRC/host/bin/ug-sync" --status-file "$G_STATUS" 2>"$UG_TMPDIR/err" || us_rc=$?
+  assert_eq "$ug_exit_settings" "$us_rc" "without a timeout program the sync refuses ($(cat "$UG_TMPDIR/err"))"
+  assert_contains 'no timeout program' "$(cat "$UG_TMPDIR/err")" 'the message says why'
+  assert_eq no "$([[ -e ${US_SOURCES%/*}/fetched ]] && echo yes || echo no)" 'nothing is fetched'
 }
 
 t_6_43() {

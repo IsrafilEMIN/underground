@@ -544,6 +544,15 @@ ug_sync_secret_check() {
 }
 
 # True when the server answered and said no: waiting does not help then.
+# Sorts a failed git call by its message: 68 the server said no, 69 the server
+# cannot be reached, 70 anything else. Only 69 can pass by itself.
+ug_sync_git_error() {
+  ug_sync_refused "$1" && return 68
+  grep -qiE 'could not resolve|timed out|timeout|connection (refused|reset|closed)|network is (unreachable|down)|no route to host|failed to connect|couldn.t connect' "$1" &&
+    return 69
+  return 70
+}
+
 ug_sync_refused() {
   grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
 }
@@ -551,15 +560,12 @@ ug_sync_refused() {
 # Prints the main branch as the server names it now. A local note about it can be
 # old, so there is no fallback: 66 means that the server names none.
 ug_sync_server_branch() {
-  local url=$1 timeout_sec=$2 err=$3 out rc=0 branch
-  command -v timeout >/dev/null || return 78
-  out=$(GIT_TERMINAL_PROMPT=0 timeout -k 5 "$timeout_sec" git ls-remote --symref "$url" HEAD 2>"$err") || rc=$?
+  local url=$1 timeout_sec=$2 err=$3 rc=0 branch
+  # Into a file: a child that outlives the limit could keep a pipe open.
+  GIT_TERMINAL_PROMPT=0 timeout -k 5 "$timeout_sec" git ls-remote --symref "$url" HEAD >"$err.out" 2>"$err" </dev/null || rc=$?
   (( rc != 124 && rc != 137 )) || return 124
-  if (( rc != 0 )); then
-    ug_sync_refused "$err" && return 68
-    return 69
-  fi
-  branch=$(awk '$1 == "ref:" && $3 == "HEAD" { sub("^refs/heads/", "", $2); print $2; exit }' <<<"$out")
+  (( rc == 0 )) || { ug_sync_git_error "$err"; return; }
+  branch=$(awk '$1 == "ref:" && $3 == "HEAD" { sub("^refs/heads/", "", $2); print $2; exit }' "$err.out")
   [[ -n $branch ]] || return 66
   printf '%s\n' "$branch"
 }
@@ -580,8 +586,8 @@ ug_sync_fetch_remote() {
       return 124
     elif (( rc != 0 )); then
       ug_err "$tool" "cannot clone $repo_url (exit $rc)"
-      ug_sync_refused "$mirror.err" && return 68
-      return 69
+      ug_sync_git_error "$mirror.err"
+      return
     fi
     mv -- "$mirror.new" "$mirror"
     return
@@ -593,8 +599,8 @@ ug_sync_fetch_remote() {
     return 124
   elif (( rc != 0 )); then
     ug_err "$tool" "cannot fetch $repo_url (exit $rc)"
-    ug_sync_refused "$mirror.err" && return 68
-    return 69
+    ug_sync_git_error "$mirror.err"
+    return
   fi
   new_head=$(git -C "$mirror" rev-parse --verify --quiet FETCH_HEAD 2>/dev/null) || new_head=
   if [[ -z $new_head ]]; then
@@ -616,10 +622,11 @@ ug_sync_fetch_remote() {
 
 # Writes to $5 the source list to deliver from: a source whose origin is on a
 # server is replaced by our own fetched copy, any other source stays as it is.
-# Adds "<problem id><TAB><text>" lines to $6 and "<name><TAB><text>" facts to $7.
+# Adds "<problem id><TAB><text>" lines to $6, "<name><TAB><text>" facts to $7, and
+# to $8 the id of each problem that it looked for and did not find.
 # The owner's folder is never changed.
 ug_sync_fetch_sources() {
-  local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6 facts=$7
+  local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6 facts=$7 good=$8
   local pairs path target url branch known mirror rc stays old head seconds used=$'\n'
   seconds=$(ug_fact fetch_seconds 2>/dev/null) || seconds=60
   pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
@@ -640,6 +647,9 @@ ug_sync_fetch_sources() {
     known=
     [[ ! -d $mirror ]] || known=$(git -C "$mirror" symbolic-ref --quiet --short HEAD) || known=
     branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
+    case $rc in 0 | 66 | 68) printf 'unreachable:%s\n' "$target" >>"$good" ;; esac
+    case $rc in 0 | 66) printf 'no-access:%s\n' "$target" >>"$good" ;; esac
+    (( rc != 0 )) || printf 'branch-unknown:%s\n' "$target" >>"$good"
     if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
       printf 'branch-changed:%s\tthe main branch of %s on the server is now %s, before it was %s; %s\n' \
         "$target" "$target" "$branch" "$known" "$stays" >>"$problems"
@@ -649,6 +659,7 @@ ug_sync_fetch_sources() {
     (( rc != 0 )) || ug_sync_fetch_remote "$url" "$mirror" "$seconds" "$tool" "$branch" || rc=$?
     case $rc in
       0)
+        printf '%s\n' "branch-changed:$target" "history-rewritten:$target" "fetch-failed:$target" >>"$good"
         head=$(git -C "$path" rev-parse --verify --quiet HEAD) || head=
         if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
           printf 'not pushed\t%s has commits that are not on %s of the server; the agent does not get them\n' "$path" "$branch" >>"$facts"
@@ -664,8 +675,9 @@ ug_sync_fetch_sources() {
   done <<<"$pairs"
   # Copies of sources that are no longer in the list.
   for old in "$data"/fetched/*; do
-    [[ -d $old && $used != *$'\n'"${old%.new}"$'\n'* ]] || continue
-    rm -rf -- "$old" "$old.err"
+    known=${old##*/}
+    [[ -e $old && $used != *$'\n'"$data/fetched/${known%%.*}"$'\n'* ]] || continue
+    rm -rf -- "$old"
   done
 }
 

@@ -429,10 +429,6 @@ fi
 install -d -m 755 -o "$owner" -g staff "$root/status"
 ug_ensure_owner_mode "$root/status" "$owner:staff" 0755 ||
   ug_die ug-agent-setup "cannot make $root/status $owner mode 0755"
-# Only root can make a folder here, so the agent cannot put its own status in this place.
-install -d -m 755 -o "$owner" -g staff "$root/status"
-ug_ensure_owner_mode "$root/status" "$owner:staff" 0755 ||
-  ug_die ug-agent-setup "cannot make $root/status $owner mode 0755"
 install -d -m 755 -o "$owner" -g staff "$root/dream"
 ug_ensure_owner_mode "$root/dream" "$owner:staff" 0755 ||
   ug_die ug-agent-setup "cannot make $root/dream $owner mode 0755"
