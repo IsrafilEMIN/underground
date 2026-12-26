@@ -25,49 +25,70 @@ source = nil
 result = {}
 yielded_dir = nil
 begin
-  source = UG::Source.new(request['config'], request['data'])
   mode = request['mode'] || 'capture'
-  value = source.with_snapshot(request['previous']) do |dir, commit|
-    yielded_dir = dir
-    info = { 'dir' => dir, 'commit' => commit, 'exists' => File.directory?(dir) }
-    if request['capture']
-      entries = []
-      walk = lambda do |root, rel|
-        Dir.entries(root).sort.each do |name|
-          next if name == '.' || name == '..'
-          path = File.join(root, name)
-          rel_path = rel.empty? ? name : rel + '/' + name
-          st = File.lstat(path)
-          entry = { 'path' => rel_path, 'mode' => (st.mode & 0777).to_s(8) }
-          if st.symlink?
-            entry['kind'] = 'symlink'
-          elsif st.directory?
-            entry['kind'] = 'dir'
-            entries << entry
-            walk.call(path, rel_path)
-            next
-          elsif st.file?
-            entry['kind'] = 'file'
-            entry['data'] = Base64.strict_encode64(File.binread(path))
-          else
-            entry['kind'] = 'other'
-          end
-          entries << entry
-        end
+  if mode == 'validate_batch'
+    batch = { 'good' => [], 'bad' => [] }
+    request['good'].each do |source_string|
+      begin
+        value = UG::Source.validate_source!(source_string)
+        batch['good'] << { 'source' => source_string, 'ok' => true, 'value' => value }
+      rescue UG::Error => e
+        batch['good'] << { 'source' => source_string, 'ok' => false, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'action' => e.action }
       end
-      walk.call(dir, '')
-      info['entries'] = entries
     end
-    File.write(request['ready'], '1') if request['ready']
-    sleep request['hold'].to_f if request['hold']
-    raise 'block-boom' if mode == 'raise'
-    if request['return'].is_a?(String)
-      request['return']
-    else
-      info
+    request['bad'].each do |source_string|
+      begin
+        value = UG::Source.validate_source!(source_string)
+        batch['bad'] << { 'source' => source_string, 'ok' => true, 'value' => value }
+      rescue UG::Error => e
+        batch['bad'] << { 'source' => source_string, 'ok' => false, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'action' => e.action }
+      end
     end
+    result['value'] = batch
+  else
+    source = UG::Source.new(request['config'], request['data'])
+    value = source.with_snapshot(request['previous']) do |dir, commit|
+      yielded_dir = dir
+      info = { 'dir' => dir, 'commit' => commit, 'exists' => File.directory?(dir) }
+      if request['capture']
+        entries = []
+        walk = lambda do |root, rel|
+          Dir.entries(root).sort.each do |name|
+            next if name == '.' || name == '..'
+            path = File.join(root, name)
+            rel_path = rel.empty? ? name : rel + '/' + name
+            st = File.lstat(path)
+            entry = { 'path' => rel_path, 'mode' => (st.mode & 0777).to_s(8) }
+            if st.symlink?
+              entry['kind'] = 'symlink'
+            elsif st.directory?
+              entry['kind'] = 'dir'
+              entries << entry
+              walk.call(path, rel_path)
+              next
+            elsif st.file?
+              entry['kind'] = 'file'
+              entry['data'] = Base64.strict_encode64(File.binread(path))
+            else
+              entry['kind'] = 'other'
+            end
+            entries << entry
+          end
+        end
+        walk.call(dir, '')
+        info['entries'] = entries
+      end
+      File.write(request['ready'], '1') if request['ready']
+      sleep request['hold'].to_f if request['hold']
+      raise 'block-boom' if mode == 'raise'
+      if request['return'].is_a?(String)
+        request['return']
+      else
+        info
+      end
+    end
+    result['value'] = value
   end
-  result['value'] = value
 rescue UG::Error => e
   result['error'] = { 'code' => e.code, 'id' => e.id, 'text' => e.message, 'action' => e.action }
 rescue StandardError => e
@@ -507,10 +528,9 @@ t_41_9() {
   cs_error_safe "$CS_BASE"
   cs_error_safe example.invalid
   cs_check_env "$log" "$auth" "$CS_BASE/agent.sock"
-  cs_request capture 'https://user:SECRET@example.invalid/x.git' main "$CS_DATA" nil "$auth" "$fake" 1
+  cs_request capture 'https://example.invalid/x.git' main "$CS_DATA" nil "$auth" "$fake" 1
   cs_run
   unset SSH_AUTH_SOCK
-  cs_error_safe SECRET
   cs_error_safe example.invalid
   cs_check_env "$log" "$auth" ''
 }
@@ -589,4 +609,82 @@ t_41_11() {
   cs_request capture "file://$CS_REMOTE" main "$CS_DATA" nil
   cs_run
   assert_eq 'false' "$(cs_field unpushed)" 'a URL source has no unpushed checkout'
+}
+
+t_41_12() {
+  cs_fixture
+  CS_DATA=$CS_DATA /usr/bin/ruby -rjson -e '
+    good = [
+      "/definitely/not/here/secret-location",
+      "file:///definitely/not/here/secret.git",
+      "https://github.com/owner/repo.git",
+      "HTTPS://GitHub.com/owner/repo.git",
+      "ssh://git@github.com:22/owner/repo.git",
+      "git@github.com:owner/repo.git"
+    ]
+    bad = [
+      "banana",
+      "../repo",
+      "http://user:SECRET@example.invalid/repo.git",
+      "https://user:SECRET@example.invalid/repo.git",
+      "https://user@example.invalid/repo.git",
+      "https://",
+      "https:///repo.git",
+      "https://host:bad/repo",
+      "https://host:99999/repo",
+      "https://example.invalid/repo with space",
+      "ssh://",
+      "ssh://user:pass@example.invalid/repo.git",
+      "file://host/tmp/repo.git",
+      "file:///",
+      "file:////tmp/repo.git",
+      "git://example.invalid/repo.git",
+      "ext::sh -c touch /tmp/nope",
+      ""
+    ]
+    STDOUT.write(JSON.generate({ "mode" => "validate_batch", "good" => good, "bad" => bad, "data" => ENV["CS_DATA"] }))
+  ' >"$CS_REQ" || fail 'cannot build the validation request'
+  cs_run
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(File.read(ARGV[0]))
+    abort("runner error") if d["error"] || d["raised"] || d["raised_message"]
+    v = d["value"]
+    abort("wrong shape") unless v.is_a?(Hash) && v["good"].is_a?(Array) && v["bad"].is_a?(Array)
+    abort("wrong good count") unless v["good"].length == 6
+    v["good"].each do |row|
+      abort("valid source refused: #{row.inspect}") unless row["ok"] == true && row["value"] == row["source"]
+    end
+    abort("wrong bad count") unless v["bad"].length == 18
+    v["bad"].each do |row|
+      abort("invalid source accepted: #{row["source"].inspect}") unless row["ok"] == false
+      abort("bad code: #{row.inspect}") unless row["code"] == 78 && row["id"] == "source-settings"
+      text = row["text"].to_s + row["action"].to_s
+      ["SECRET", "example.invalid", "banana", "/repo", "/tmp"].each do |bad|
+        abort("leaked #{bad}") if text.include?(bad)
+      end
+    end
+  ' "$CS_OUT" || fail 'source syntax validation is wrong'
+}
+
+t_41_13() {
+  cs_fixture
+  local blob inner outer commit
+  blob=$(printf '%s' 'bad' | cs_git -C "$CS_WORK" hash-object -w --stdin) || fail 'cannot write the first blob'
+  inner=$(printf '100644 blob %s\tconfig\n' "$blob" | cs_git -C "$CS_WORK" mktree) || fail 'cannot make the .GIT inner tree'
+  outer=$(printf '040000 tree %s\t.GIT\n' "$inner" | cs_git -C "$CS_WORK" mktree) || fail 'cannot make the .GIT tree'
+  commit=$(cs_git -C "$CS_WORK" commit-tree "$outer" -m casegit) || fail 'cannot make the .GIT commit'
+  cs_git -C "$CS_WORK" push -q "$CS_REMOTE" "$commit:refs/heads/casegit" || fail 'cannot push .GIT'
+  cs_request capture "file://$CS_REMOTE" casegit "$CS_DATA" nil
+  cs_run
+  assert_eq '77' "$(cs_error_field code)" 'an uppercase .GIT segment is unsafe'
+  assert_eq 'source-unsafe' "$(cs_error_field id)" 'the uppercase .GIT error is named'
+  blob=$(printf '%s' 'bad' | cs_git -C "$CS_WORK" hash-object -w --stdin) || fail 'cannot write the second blob'
+  inner=$(printf '100644 blob %s\tfile\n' "$blob" | cs_git -C "$CS_WORK" mktree) || fail 'cannot make the .UG- inner tree'
+  outer=$(printf '040000 tree %s\t.UG-cache\n' "$inner" | cs_git -C "$CS_WORK" mktree) || fail 'cannot make the .UG- tree'
+  commit=$(cs_git -C "$CS_WORK" commit-tree "$outer" -m caseug) || fail 'cannot make the .UG- commit'
+  cs_git -C "$CS_WORK" push -q "$CS_REMOTE" "$commit:refs/heads/caseug" || fail 'cannot push .UG-'
+  cs_request capture "file://$CS_REMOTE" caseug "$CS_DATA" nil
+  cs_run
+  assert_eq '77' "$(cs_error_field code)" 'an uppercase .UG- segment is unsafe'
+  assert_eq 'source-unsafe' "$(cs_error_field id)" 'the uppercase .UG- error is named'
 }

@@ -1,21 +1,125 @@
-require_relative 'sync'
+require_relative 'sync' unless defined?(UG::Error)
 require 'digest'
 require 'fileutils'
 require 'shellwords'
 require 'tmpdir'
+require 'uri'
 
 module UG
   class Source
     FETCH_TIMEOUT = 60
     GIT_BIN = '/usr/bin/git'
     SSH_BIN = '/usr/bin/ssh'
-    URL_SCHEME = %r{\A(?:https://|ssh://)}.freeze
-    FILE_SCHEME = %r{\Afile:///}.freeze
-    SCP_LIKE = %r{\A[A-Za-z0-9._-]+@[A-Za-z0-9._\[\]:-]+:[^\s]+\z}.freeze
+    HTTPS_SCHEME = %r{\Ahttps://}i.freeze
+    SSH_SCHEME = %r{\Assh://}i.freeze
+    FILE_SCHEME = %r{\Afile:///}i.freeze
+    SCP_LIKE = %r{\A[A-Za-z0-9._-]+@(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):[^\s]+\z}.freeze
+    HOST_PORT = /\A(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?::([0-9]{1,5}))?\z/.freeze
     OUT_LIMIT = 16 * 1024 * 1024
     ERR_LIMIT = 8192
 
     attr_reader :unpushed
+
+    def self.settings_error(text)
+      UG::Error.new(78, 'source-settings', text, 'correct the source settings in host.yml')
+    end
+
+    def self.validate_source!(source)
+      unless source.is_a?(String) && source.valid_encoding? && !source.empty? && source !~ /[\x00-\x1f\x7f]/ && !source.start_with?('-')
+        raise settings_error('source is missing or invalid')
+      end
+      return source if source.start_with?('/') && source.length > 1
+      if source =~ FILE_SCHEME
+        raise settings_error('source URL is not valid') unless valid_file_url?(source)
+        return source
+      end
+      if source.include?('://')
+        if source =~ HTTPS_SCHEME
+          raise settings_error('source URL cannot contain credentials') if url_credentials?(source, HTTPS_SCHEME)
+          raise settings_error('source URL is not valid') unless valid_https_url?(source)
+          return source
+        elsif source =~ SSH_SCHEME
+          raise settings_error('source URL cannot contain credentials') if ssh_url_credentials?(source)
+          raise settings_error('source URL is not valid') unless valid_ssh_url?(source)
+          return source
+        end
+        raise settings_error('source must be an absolute path or an SSH or HTTPS git URL')
+      end
+      return source if SCP_LIKE.match(source)
+      raise settings_error('source must be an absolute path or an SSH or HTTPS git URL')
+    end
+
+    def self.valid_file_url?(url)
+      return false unless url =~ FILE_SCHEME
+      rest = url.sub(/\Afile:/i, '')
+      rest.start_with?('///') && !rest.start_with?('////') && rest.length > 3 && url !~ /[\x00-\x20\x7f]/
+    end
+
+    def self.authority(url, scheme)
+      url.sub(scheme, '').split(%r{[/?#]}, 2).first.to_s
+    end
+
+    def self.url_credentials?(url, scheme)
+      authority(url, scheme).include?('@')
+    end
+
+    def self.ssh_url_credentials?(url)
+      authority = authority(url, SSH_SCHEME)
+      authority.include?('@') && authority.split('@', 2).first.to_s.include?(':')
+    end
+
+    def self.host_port?(text)
+      match = HOST_PORT.match(text)
+      return false unless match
+      port = match[1]
+      return true if port.nil?
+      number = port.to_i
+      number >= 1 && number <= 65_535
+    end
+
+    def self.valid_https_url?(url)
+      return false unless url =~ HTTPS_SCHEME
+      return false if url =~ /[\x00-\x20\x7f]/
+      auth = authority(url, HTTPS_SCHEME)
+      return false if auth.empty? || auth.include?('@') || !host_port?(auth)
+      uri = begin
+        URI.parse(url)
+      rescue URI::InvalidURIError, ArgumentError
+        return false
+      end
+      return false unless uri.scheme && uri.scheme.downcase == 'https'
+      return false unless uri.host && !uri.host.empty?
+      return false if uri.userinfo || uri.password || uri.user
+      true
+    rescue URI::InvalidURIError, ArgumentError
+      false
+    end
+
+    def self.valid_ssh_url?(url)
+      return false unless url =~ SSH_SCHEME
+      return false if url =~ /[\x00-\x20\x7f]/
+      auth = authority(url, SSH_SCHEME)
+      return false if auth.empty?
+      hostport = auth
+      if auth.include?('@')
+        return false if auth.count('@') != 1
+        userinfo, hostport = auth.split('@', 2)
+        return false if userinfo.empty? || userinfo.include?(':')
+        return false unless userinfo =~ /\A[A-Za-z0-9._-]+\z/
+      end
+      return false unless host_port?(hostport)
+      uri = begin
+        URI.parse(url)
+      rescue URI::InvalidURIError, ArgumentError
+        return false
+      end
+      return false unless uri.scheme && uri.scheme.downcase == 'ssh'
+      return false unless uri.host && !uri.host.empty?
+      return false if uri.password || uri.userinfo.to_s.include?(':')
+      true
+    rescue URI::InvalidURIError, ArgumentError
+      false
+    end
 
     def self.monotonic
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -79,7 +183,7 @@ module UG
     private
 
     def settings_error(text)
-      UG::Error.new(78, 'source-settings', text, 'correct the source settings in host.yml')
+      self.class.settings_error(text)
     end
 
     def unsafe_error(text = 'the source contains a link or special file')
@@ -113,8 +217,7 @@ module UG
     def validate_config
       raise settings_error('the source settings are missing') unless @config.is_a?(Hash)
       source = @config['source']
-      raise settings_error('source is missing') unless source.is_a?(String) && !source.empty?
-      raise settings_error('source has a control character') if source =~ /[\x00-\x1f\x7f]/
+      Source.validate_source!(source)
 
       raw_branch = @config['branch']
       branch = raw_branch.nil? ? 'main' : raw_branch
@@ -137,18 +240,12 @@ module UG
       kind =
         if source.start_with?('/')
           classify_local(source, auth)
-        elsif source.include?('://')
-          if FILE_SCHEME.match(source)
-            raise settings_error('source must be a local file URL') unless valid_file_url?(source)
-            { kind: :git, url: source, protocols: 'file', ssh: false }
-          else
-            raise settings_error('source must be an SSH or HTTPS git URL') unless URL_SCHEME.match(source) && valid_remote_url?(source)
-            { kind: :git, url: source, protocols: 'https:ssh', ssh: source.start_with?('ssh://') }
-          end
-        elsif SCP_LIKE.match(source)
-          { kind: :git, url: source, protocols: 'https:ssh', ssh: true }
+        elsif source =~ FILE_SCHEME
+          { kind: :git, url: source, protocols: 'file', ssh: false }
+        elsif source =~ HTTPS_SCHEME
+          { kind: :git, url: source, protocols: 'https:ssh', ssh: false }
         else
-          raise settings_error('source must be an absolute local path or an SSH or HTTPS git URL')
+          { kind: :git, url: source, protocols: 'https:ssh', ssh: true }
         end
 
       if kind[:kind] == :folder && @config.key?('branch')
@@ -163,16 +260,6 @@ module UG
       return false if branch.include?('..') || branch.include?('//') || branch.include?('@{')
       return false if branch =~ /[\x00-\x20\x7f~^:?*\[\\]/
       branch.split('/').none? { |part| part.empty? || part.start_with?('.') || part.end_with?('.lock') || part == '@' }
-    end
-
-    def valid_remote_url?(url)
-      rest = url.sub(URL_SCHEME, '')
-      !rest.empty? && !rest.start_with?('/') && !(url =~ /[\x00-\x20\x7f]/)
-    end
-
-    def valid_file_url?(url)
-      rest = url.sub('file://', '')
-      rest.start_with?('/') && rest.length > 1 && !(url =~ /[\x00-\x20\x7f]/)
     end
 
     def classify_local(source, auth)
@@ -220,7 +307,7 @@ module UG
     end
 
     def ssh_url?(url)
-      url.start_with?('ssh://') || SCP_LIKE.match(url)
+      url =~ SSH_SCHEME || SCP_LIKE.match(url)
     end
 
     def resolve_local_remote(url, source)
@@ -231,14 +318,9 @@ module UG
     end
 
     def local_protocols(url)
-      if url.start_with?('/')
-        return 'file'
-      elsif url.include?('://')
-        raise settings_error('the local source remote is not supported') unless FILE_SCHEME.match(url) && valid_file_url?(url)
-        return 'file'
-      end
-      return 'https:ssh' if URL_SCHEME.match(url) || SCP_LIKE.match(url)
-      raise settings_error('the local source remote is not supported')
+      Source.validate_source!(url)
+      return 'file' if url.start_with?('/') || url =~ FILE_SCHEME
+      'https:ssh'
     end
 
     def prepare_fetched_dir
@@ -581,7 +663,8 @@ module UG
       parts = raw_path.split('/'.b, -1)
       raise unsafe_error('the source contains an unsafe path') if parts.empty?
       parts.each do |seg|
-        if seg.empty? || seg == '.'.b || seg == '..'.b || seg == '.git'.b
+        down = seg.downcase
+        if seg.empty? || seg == '.'.b || seg == '..'.b || down == '.git'.b || down.start_with?('.ug-'.b)
           raise unsafe_error('the source contains an unsafe path')
         end
       end

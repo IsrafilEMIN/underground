@@ -4,10 +4,10 @@
 
 ## Link maps
 
-`old_links` and `new_links` are hashes from a home-relative target path (for example `.config/app`, spaces allowed) to an absolute path inside the protected store (`<folder>/config/current/<path>` for commit entries or `<folder>/config/keys/<name>` for keys). Targets are relative, without `.` or `..`, control characters or overlapping paths. Values must stay inside the store's `current` or `keys` folders; targets may not exist yet when `apply` runs before the `current` switch. `nil` old links mean an empty map.
+`old_links` and `new_links` are hashes from a home-relative target path (for example `.config/app`, spaces allowed) to an absolute path inside the protected store (`<folder>/config/current/<path>` for commit entries or `<folder>/config/keys/<name>` for keys). Targets and store paths are relative, without `.` or `..`, control characters, `.git` or `.ug-` segments in any case, and without overlap or duplicate paths after case folding. Values must stay inside the store's `current` or `keys` folders; targets may not exist yet when `apply` runs before the `current` switch. `nil` old links mean an empty map.
 
 - `check: true` validates the maps and returns the sorted keys where `old_links[k] != new_links[k]`. It starts no ssh and changes nothing.
-- `apply` runs the receiver over ssh on every call, including empty maps. It returns the sorted home-relative names whose links changed, including `<target>.before-underground` when an unmanaged file or symlink was moved aside.
+- `apply` runs the receiver over ssh on every call, including empty maps. It returns only genuine backup names, `<target>.before-underground`, that this call actually created when an unmanaged file or symlink was moved aside; link creations, repairs, retargets, removals and empty-folder replacements are not returned.
 - If an error happens after some links changed, the receiver puts those links back. Places calls `apply(new_links, old_links)` when the `current` switch fails.
 
 ## Owner transport
@@ -16,9 +16,9 @@ The owner connects only with `BatchMode=yes` to `127.0.0.1` as `account.name`, u
 
 ## Receiver checks and behaviour
 
-`ug-link` checks that it runs with real and effective uid equal and not root, that the passwd name and home match the request, that the account owner exists, and that neither the owner home nor an existing `/Users/ugagent` home can be listed from the agent account. It also checks the store/root folders are real folders the agent cannot write, that `<store>/current` (when present) is a relative symlink staying in the store and that `<store>/keys` is a plain folder.
+`ug-link` checks that it runs with real and effective uid equal and not root, that the passwd name and home match the request, that the account owner exists, and that neither the owner home nor an existing `/Users/ugagent` home can be listed from the agent account. It also checks the store root, store and keys folder are real plain folders not owned by the agent and not writable by the agent's effective access (`File.writable?`, which includes ACL checks) or group/other write bits, and that `<store>/current` (when present) is a relative symlink staying in the store and `<store>/keys` is readable and searchable.
 
-In the home it refuses parent symlinks, non-folders, foreign-owned or group/other-writable parents (code `77`), creates missing parent folders `0700`, repairs missing or wrong links, retargets old managed links, removes old managed links that are gone from the map, replaces empty folders with links, and moves an unmanaged file or symlink once to `<target>.before-underground` (refusing if that backup path already exists or collides with a target). Old targets that now hold unmanaged entries are left untouched. All paths are resolved without following symlinks, and temporary symlinks use rename for replacement. Unexpected failures roll back and report `io_error` (exit `1`).
+In the home it refuses parent symlinks, non-folders, foreign-owned or group/other-writable parents (code `77`), creates missing parent folders `0700`, repairs missing or wrong links, retargets old managed links, removes old managed links that are gone from the map, replaces empty folders with links, and moves an unmanaged file or symlink once to `<target>.before-underground` (refusing if that backup path already exists or collides with a target). Old targets that now hold unmanaged entries are left untouched. All paths are resolved without following symlinks, and temporary symlinks use rename for replacement. Unexpected failures roll back and report `io_error` (exit `1`). The returned `moved` list contains only `<target>.before-underground` names actually created by that call.
 
 ## Settings errors and limits
 

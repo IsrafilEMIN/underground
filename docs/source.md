@@ -2,6 +2,8 @@
 
 `UG::Source` gives the sync one clean copy of the configured source at a commit. It runs as the owner and never checks out a working tree or runs repository hooks.
 
+`UG::Source.validate_source!(source)` checks source syntax without touching the filesystem, for settings validation in `UG.config`. It accepts an absolute path, `file:///absolute/path`, an SSH or HTTPS URL, or an SCP-style `user@host:path`. Malformed URLs and credentials in HTTP or SSH URLs are refused with a generic message; hostnames and paths are never echoed.
+
 ## Settings
 
 ```yaml
@@ -44,7 +46,7 @@ end
 
 Every Git call is non-interactive (`BatchMode`, no terminal prompt, no SSH config, no forwarded agent, host-key checking on) and limited to 60 seconds; a timed-out process group is killed. SSH sources inherit the owner's `SSH_AUTH_SOCK` so a passphrase key in the login keychain works, with `ForwardAgent=no`; HTTPS and file sources do not receive it. Git hooks are disabled, global and system Git config are ignored, and only the needed protocols are allowed. Secret and private paths are never placed in error text.
 
-Git trees with symlinks, submodules, `.git` components or unsafe paths are refused. Plain folders with symlinks or special files are refused.
+Git trees with symlinks, submodules, `.git` or `.ug-` path components (matched case-insensitively) or unsafe paths are refused. Plain folders with symlinks or special files are refused.
 
 | Code | id | When |
 |---:|---|---|

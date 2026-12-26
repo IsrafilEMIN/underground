@@ -221,7 +221,7 @@ ug_open_line() {
   return 1
 }
 ug_root_install() {
-  local prove=${1:-0} status=0 step
+  local prove=${1:-0} status=0 step sync_rc=1
   ug_root_load_values || { printf 'FAIL values\n'; return 1; }
   ug_root_make_work || { printf 'FAIL work\n'; return 1; }
   ug_made=(); ug_record_all=(); ug_rows=(); ug_open_steps=(); ug_prove=$prove
@@ -242,7 +242,7 @@ ug_root_install() {
   fi
   ug_step_name=install
   if (( ${cfg_sync:-0} )); then
-    if ! ug_sync_install_steps; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
+    if ! ug_sync_install_steps; then sync_rc=$(ug_sync_fail_rc); ug_fail_step "${ug_step_name:-install}" "$sync_rc"; return "$sync_rc"; fi
   else
     if ! ug_install_steps || ! ug_walls_step; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
   fi

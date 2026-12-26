@@ -93,7 +93,8 @@ module UG
     keys = [keys] if keys.is_a?(String)
     invalid('account.login_keys') unless keys.is_a?(Array) && !keys.empty?
     a['login_keys'] = keys.map { |key| absolute(key, home, 'account.login_keys') }
-    invalid('source') unless text?(c['source']) && !c['source'].start_with?('-')
+    require_relative 'source'
+    Source.validate_source!(c['source'])
     invalid('branch (expected next)') unless c['branch'] == 'next'
     {'every' => 60, 'log_days' => 30}.each do |key, default|
       c[key] = c.fetch(key, default)
@@ -107,7 +108,7 @@ module UG
     if c.key?('secrets')
       invalid('secrets') unless c['secrets'].is_a?(Hash)
       c['secrets'].each do |key, file|
-        invalid('secrets') unless text?(key) && key.match?(/\A[a-zA-Z0-9_.-]+\z/)
+        invalid('secrets') unless text?(key) && key.match?(/\A[a-zA-Z0-9_.-]{1,64}\z/)
         c['secrets'][key] = absolute(file, home, 'secrets')
       end
     end

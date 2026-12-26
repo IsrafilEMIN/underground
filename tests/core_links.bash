@@ -43,6 +43,12 @@ cl_mode() {
   /usr/bin/ruby -e 'printf("%o\n", File.lstat(ARGV[0]).mode & 07777)' "$1"
 }
 
+cl_kh_write() {
+  chmod 644 "$CL_STORE_ROOT/lib/known_hosts" 2>/dev/null || true
+  printf '%s\n' "$1" >"$CL_STORE_ROOT/lib/known_hosts"
+  chmod "${2:-444}" "$CL_STORE_ROOT/lib/known_hosts"
+}
+
 cl_write_ssh() {
   cat >"$CL_T/ssh.tmpl" <<'RUBY'
 #!/usr/bin/ruby
@@ -58,18 +64,11 @@ rc = File.exist?(rc_file) ? File.read(rc_file).strip.to_i : 0
 if File.exist?(out_file)
   STDOUT.write(File.read(out_file))
 else
-  begin
-    req = JSON.parse(input)
-    old = req['old'] || {}
-    newm = req['new'] || {}
-    keys = (old.keys | newm.keys).select { |k| old[k] != newm[k] }
-    STDOUT.write(JSON.generate('format' => 1, 'ok' => true, 'moved' => keys.sort))
-  rescue StandardError
-  end
+  STDOUT.write(JSON.generate('format' => 1, 'ok' => true, 'moved' => []))
 end
 exit rc
 RUBY
-  render "$CL_T/ssh.tmpl" "$CL_T/ssh" "LOG=$CL_T/ssh.log" "OUT=$CL_T/ssh.out" "RC=$CL_T/ssh.rc"
+  render "$CL_T/ssh.tmpl" "$CL_B/ssh" "LOG=$CL_T/ssh.log" "OUT=$CL_T/ssh.out" "RC=$CL_T/ssh.rc"
   chmod 755 "$CL_B/ssh"
 }
 
@@ -91,9 +90,51 @@ module Etc
     end
   end
 end
+CL_HOME = '@HOME@'
+CL_ROOT = '@ROOT@'
+CL_AGENT_UID = @AGENT_UID@
+class CLStat
+  def initialize(stat, uid)
+    @stat = stat
+    @uid = uid
+  end
+  def uid
+    @uid
+  end
+  def directory?
+    @stat.directory?
+  end
+  def symlink?
+    @stat.symlink?
+  end
+  def file?
+    @stat.file?
+  end
+  def mode
+    @stat.mode
+  end
+  def size
+    @stat.size
+  end
+end
+Process.define_singleton_method(:uid) { CL_AGENT_UID }
+Process.define_singleton_method(:euid) { CL_AGENT_UID }
+CL_REAL_LSTAT = File.method(:lstat)
+File.define_singleton_method(:lstat) do |path|
+  stat = CL_REAL_LSTAT.call(path)
+  p = path.to_s
+  if p == CL_HOME || p.start_with?(CL_HOME + '/')
+    CLStat.new(stat, CL_AGENT_UID)
+  elsif p == CL_ROOT || p.start_with?(CL_ROOT + '/')
+    CLStat.new(stat, ENV['CL_PROTECTED_UID'] ? ENV['CL_PROTECTED_UID'].to_i : 0)
+  else
+    stat
+  end
+end
 RUBY
   render "$CL_T/etc_stub.tmpl" "$CL_T/etc_stub.rb" \
-    "HOME=$CL_HOME" "OWNER=$CL_OWNER_HOME" "LIVE=$CL_LIVE_HOME"
+    "HOME=$CL_HOME" "ROOT=$CL_STORE_ROOT" "AGENT_UID=4242" \
+    "OWNER=$CL_OWNER_HOME" "LIVE=$CL_LIVE_HOME"
 }
 
 CL_DRIVER='require "json"
@@ -177,7 +218,7 @@ t_43_1() {
   cl_apply "$CL_CFG" '{}' "$new" 0
   assert_eq 0 "$CL_RC" "owner apply succeeds ($CL_OUT)"
   assert_eq true "$(printf '%s' "$CL_OUT" | cl_jget ok)" 'owner apply reports ok'
-  assert_eq '.agents/AGENTS.md,.config/app' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'owner returns sorted moved paths'
+  assert_eq '' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'link changes are not reported as moved'
   assert_eq 1 "$(cl_ssh_count)" 'one ssh call is made'
   last=$(cl_last_ssh)
   input=$(printf '%s' "$last" | cl_jget input)
@@ -312,10 +353,10 @@ t_43_6() {
   input=$(printf '%s' "$last" | cl_jget input)
   assert_contains '"old":{}' "$input" 'null old links are sent as an empty map'
   assert_contains "\"$CL_STORE/keys/token\"" "$input" 'key store links are sent'
-  cl_ssh_reply '{"format":1,"ok":true,"moved":[".k.before-underground",".k"]}' 0
+  cl_ssh_reply '{"format":1,"ok":true,"moved":[".k.before-underground"]}' 0
   cl_apply "$CL_CFG" '{}' "$new" 0
   assert_eq 0 "$CL_RC" "backup moved names are accepted ($CL_OUT)"
-  assert_eq '.k,.k.before-underground' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'moved keeps backup names'
+  assert_eq '.k.before-underground' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'moved keeps backup names'
   cl_ssh_clear
 }
 
@@ -324,32 +365,25 @@ t_43_7() {
   local new valid alt cfg
   new=$(cl_map '.x' "$CL_STORE/current/x")
   valid='127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
-  printf '127.0.0.1 ssh-rsa AAAA\n' >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write '127.0.0.1 ssh-rsa AAAA'
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'a known_hosts with another key type'
-  printf '* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write '* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'a wildcard host entry'
-  printf '|1|abc|def ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write '|1|abc|def ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'a hashed host entry'
-  printf '[127.0.0.1]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write '[127.0.0.1]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'a host entry with a port'
-  printf '%s\nlocalhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$valid" >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write "$valid"$'\n''localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'a second host entry'
-  : >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write ''
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'an empty known_hosts'
-  printf '%s\n' "$valid" >"$CL_STORE_ROOT/lib/known_hosts"
-  chmod 666 "$CL_STORE_ROOT/lib/known_hosts"
+  cl_kh_write "$valid" 666
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 77 link_host_key 'a writable known_hosts'
   chmod 444 "$CL_STORE_ROOT/lib/known_hosts"
@@ -387,12 +421,16 @@ t_43_8() {
   cl_ssh_reply '{"format":1,"ok":true,"moved":["/etc/passwd"]}' 0
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 69 link_reply 'a moved path outside the requested maps'
-  cl_ssh_reply '{"format":1,"ok":true,"moved":[".x",".x"]}' 0
+  cl_ssh_reply '{"format":1,"ok":true,"moved":[".x"]}' 0
+  cl_apply "$CL_CFG" '{}' "$new" 0
+  cl_refuse 69 link_reply 'a plain link change in moved'
+  cl_ssh_reply '{"format":1,"ok":true,"moved":[".x.before-underground",".x.before-underground"]}' 0
   cl_apply "$CL_CFG" '{}' "$new" 0
   cl_refuse 69 link_reply 'duplicate moved names'
-  cl_ssh_reply '{"format":1,"ok":true,"moved":[".x"],"extra":1}' 0
+  cl_ssh_reply '{"format":1,"ok":true,"moved":[".x.before-underground"],"extra":1}' 0
   cl_apply "$CL_CFG" '{}' "$new" 0
   assert_eq 0 "$CL_RC" "added reply fields are accepted ($CL_OUT)"
+  assert_eq '.x.before-underground' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'only backup names are kept'
   cl_ssh_reply '' 127
   cl_apply "$CL_CFG" '{}' "$new" 0
   assert_eq 69 "$CL_RC" 'a missing remote command is unreachable'
@@ -462,7 +500,7 @@ t_43_11() {
   m1=$(cl_map '.config/app' "$v1" '.nested/x' "$vn" '.key' "$vk")
   cl_send '{}' "$m1"
   assert_eq 0 "$CL_RC" "receiver creates links ($CL_OUT)"
-  assert_eq '.config/app,.key,.nested/x' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'receiver reports created links sorted'
+  assert_eq '' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'created links are not reported as moved'
   assert_eq "$v1" "$(readlink "$CL_HOME/.config/app")" 'app link points into current'
   assert_eq "$vk" "$(readlink "$CL_HOME/.key")" 'key link points into keys'
   assert_eq 700 "$(cl_mode "$CL_HOME/.config")" 'missing parent folder is created private'
@@ -474,12 +512,12 @@ t_43_11() {
   rm -f "$CL_HOME/.key"
   cl_send "$m1" "$m1"
   assert_eq 0 "$CL_RC" 'repairing a missing link succeeds'
-  assert_eq '.key' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'a missing link is repaired and reported'
+  assert_eq '' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'a repaired link is not reported as moved'
   assert_eq "$vk" "$(readlink "$CL_HOME/.key")" 'repaired link points to keys'
   m2=$(cl_map '.config/app' "$v2" '.nested/x' "$vn")
   cl_send "$m1" "$m2"
   assert_eq 0 "$CL_RC" 'retarget succeeds'
-  assert_eq '.config/app,.key' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'retarget and removal are reported'
+  assert_eq '' "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'retarget and removal are not reported as moved'
   assert_eq "$v2" "$(readlink "$CL_HOME/.config/app")" 'retargeted link points at the new value'
   [[ ! -e $CL_HOME/.key && ! -L $CL_HOME/.key ]] || fail 'removed link is unlinked'
 }
@@ -496,8 +534,8 @@ t_43_12() {
   m=$(cl_map '.file' "$v" '.oldlink' "$v" '.emptydir' "$v")
   cl_send '{}' "$m"
   assert_eq 0 "$CL_RC" "backup and empty folder replacement succeed ($CL_OUT)"
-  assert_eq '.emptydir,.file,.file.before-underground,.oldlink,.oldlink.before-underground' \
-    "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'moved includes targets and backup names'
+  assert_eq '.file.before-underground,.oldlink.before-underground' \
+    "$(printf '%s' "$CL_OUT" | cl_jget moved)" 'moved returns only genuine backup names'
   assert_eq "$v" "$(readlink "$CL_HOME/.file")" 'unmanaged file target is now a link'
   assert_eq 'keep me' "$(cat "$CL_HOME/.file.before-underground")" 'unmanaged file is kept once'
   assert_eq "$v" "$(readlink "$CL_HOME/.oldlink")" 'unmanaged symlink target is now a link'
@@ -546,6 +584,19 @@ t_43_13() {
   cl_run_input "$(cl_req '{}' '{}')" unlocked
   cl_refuse_recv 77 unsafe_store 'a writable store folder'
   chmod 0755 "$CL_STORE_ROOT" "$CL_STORE"
+  export CL_PROTECTED_UID=4242
+  cl_send '{}' '{}'
+  cl_refuse_recv 77 unsafe_store 'an own-owned protected root'
+  unset CL_PROTECTED_UID
+  mkdir "$CL_STORE/keys"
+  chmod 0755 "$CL_STORE/keys"
+  cl_send '{}' '{}'
+  cl_refuse_recv 77 unsafe_store 'a writable keys folder'
+  chmod 0555 "$CL_STORE/keys"
+  cl_send '{}' '{}'
+  assert_eq 0 "$CL_RC" "a protected keys folder is accepted ($CL_OUT)"
+  chmod 0755 "$CL_STORE/keys"
+  rmdir "$CL_STORE/keys"
   ln -s commit "$CL_STORE/current"
   mkdir "$CL_STORE/commit"
   cl_send '{}' '{}'
@@ -630,4 +681,22 @@ t_43_16() {
   end=$(date +%s)
   cl_refuse 124 link_timeout 'a hanging ssh'
   (( end - start >= 4 && end - start <= 7 )) || fail "timeout should be about 5s, took $((end - start))s"
+}
+
+t_43_17() {
+  cl_fixture
+  local v="$CL_STORE/current/home/x"
+  cl_apply "$CL_CFG" '{}' "$(cl_map '.GIT/config' "$v")" 0
+  cl_refuse 77 link_path 'a .GIT target'
+  cl_apply "$CL_CFG" '{}' "$(cl_map 'dir/.UG-hooks/x' "$v")" 0
+  cl_refuse 77 link_path 'a .ug- target in any case'
+  cl_apply "$CL_CFG" '{}' "$(cl_map 'Dir/File' "$v" 'dir/File' "$v")" 0
+  cl_refuse 77 link_path 'two targets that differ only by case'
+  cl_apply "$CL_CFG" '{}' "$(cl_map 'Dir' "$v" 'dir/sub' "$v")" 0
+  cl_refuse 77 link_path 'targets that overlap after folding case'
+  cl_apply "$CL_CFG" '{}' "$(cl_map 'x' "$CL_STORE/current/.GIT/config")" 0
+  cl_refuse 77 link_path 'a value with a .GIT segment'
+  cl_send '{}' "$(cl_map 'A' "$v" 'a/b' "$v")"
+  cl_refuse_recv 77 unsafe_path 'folded overlap in the receiver'
+  assert_eq 0 "$(cl_ssh_count)" 'folded path refusals never start ssh'
 }

@@ -5,6 +5,8 @@ ug_sync_kept_kinds=(syncowner syncconfig syncstatus)
 ug_sync_runtime_order=(syncagent synchost synclib syncbin)
 ug_sync_kinds=(syncowner syncconfig syncstatus synchost syncbin synclib syncagent)
 ug_sync_lib_files=("${ug_sync_libs[@]}" known_hosts)
+ug_sync_created_dirs=()
+ug_sync_created_files=()
 
 ug_sync_is_kind() {
   case $1 in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
@@ -158,6 +160,14 @@ ug_sync_shared_parent_ok() {
   (( (8#$mode & 01000) != 0 ))
 }
 
+ug_sync_record_active() {
+  local line
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
+    case ${line%% *} in syncagent|synchost|syncbin|synclib) return 0 ;; esac
+  done
+  return 1
+}
+
 ug_sync_account_ready() {
   local kind value
   (( ${ug_record_present:-0} == 1 )) || return 1
@@ -187,40 +197,142 @@ ug_sync_render_agent() {
   every=${cfg_every:-}
   [[ $every =~ ^[1-9][0-9]*$ ]] || return 1
   while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line == '  <integer>60</integer>' ]]; then
+      printf '  <integer>%s</integer>\n' "$every"
+      continue
+    fi
     line=${line//@BIN@/$bin}
     line=${line//@CONFIG@/$conf}
     line=${line//@LOG@/$log}
-    line=${line//@EVERY@/$every}
     printf '%s\n' "$line"
   done <"$tpl"
 }
 
-ug_sync_agent_loaded() {
+ug_sync_agent_print() {
   local uid
   uid=$(ug_sync_owner_uid) || return 1
-  launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1
+  launchctl print "gui/$uid/underground.sources" 2>/dev/null
+}
+ug_sync_agent_loaded() {
+  ug_sync_agent_print >/dev/null
+}
+ug_sync_agent_running_out() { printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; }
+ug_sync_agent_last_exit_out() {
+  printf '%s\n' "$1" | sed -nE 's/^[[:space:]]*last exit (code|status) = ([0-9]+)$/\2/p' | head -1
+}
+ug_sync_agent_runs_out() {
+  printf '%s\n' "$1" | sed -nE 's/^[[:space:]]*runs = ([0-9]+)$/\1/p' | head -1
+}
+ug_sync_published_path() { printf '%s/underground.json\n' "$(ug_sync_status_path)"; }
+ug_sync_status_mark() {
+  local pub
+  pub=$(ug_sync_published_path)
+  if [[ -f $pub && ! -L $pub ]]; then
+    /usr/bin/ruby -e 'begin; print File.lstat(ARGV[0]).ino; rescue StandardError; print "absent"; end' "$pub" 2>/dev/null || printf absent
+  else
+    printf absent
+  fi
+}
+ug_sync_published_ok() {
+  local pub=$1
+  [[ -f $pub && ! -L $pub && -r $pub ]] || return 1
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+ok = d.is_a?(Hash) && d["format"] == 1 && d["program"] == "underground" && d["state"] == "ok" &&
+  d["facts"].is_a?(Array) && d["messages"].is_a?(Array) && d["messages"].empty? &&
+  d["facts"].any? { |f| f.is_a?(Hash) && f["name"] == "delivered commit" && f["text"].is_a?(String) && f["text"].match?(/\A[0-9a-f]{40}\z/) }
+exit(ok ? 0 : 1)
+' "$pub" >/dev/null 2>&1
+}
+ug_sync_agent_status_ok() {
+  local out code runs pub
+  out=$(ug_sync_agent_print) || return 1
+  code=$(ug_sync_agent_last_exit_out "$out")
+  runs=$(ug_sync_agent_runs_out "$out")
+  [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 ]] || return 1
+  pub=$(ug_sync_published_path)
+  ug_sync_published_ok "$pub"
 }
 ug_sync_agent_wait_idle() {
-  local uid out i=0 tries=${ug_sync_idle_wait:-10}
-  uid=$(ug_sync_owner_uid) || return 1
+  local out i=0 tries=${ug_sync_idle_wait:-180}
   while :; do
-    if ! launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1; then return 0; fi
-    out=$(launchctl print "gui/$uid/underground.sources" 2>/dev/null) || out=''
-    if ! printf '%s\n' "$out" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; then return 0; fi
+    out=$(ug_sync_agent_print) || return 0
+    if ! ug_sync_agent_running_out "$out"; then return 0; fi
     (( i < tries )) || { printf 'the underground.sources LaunchAgent is still running; not booted out\n' >&2; return 1; }
     i=$((i + 1)); sleep 1
   done
 }
+ug_sync_agent_wait_initial_success() {
+  local mark=$1 pub out code runs now status_ok i=0 tries=${ug_sync_run_wait:-${ug_sync_idle_wait:-180}}
+  ug_sync_launch_rc=''
+  pub=$(ug_sync_published_path)
+  while :; do
+    out=$(ug_sync_agent_print) || { printf 'LaunchAgent underground.sources is not loaded after launch\n' >&2; return 1; }
+    if ug_sync_agent_running_out "$out"; then
+      if (( i >= tries )); then printf 'the first sync run did not finish within %s s\n' "$tries" >&2; return 1; fi
+      i=$((i + 1)); sleep 1; continue
+    fi
+    code=$(ug_sync_agent_last_exit_out "$out")
+    runs=$(ug_sync_agent_runs_out "$out")
+    if [[ -n $code && $code != 0 ]]; then
+      ug_sync_launch_rc=$code
+      printf 'the first sync run failed with exit code %s\n' "$code" >&2
+      return 1
+    fi
+    status_ok=0
+    now=$(ug_sync_status_mark)
+    if [[ $now != "$mark" ]]; then
+      if ug_sync_published_ok "$pub"; then status_ok=1
+      else
+        printf 'the first sync run did not publish a valid ok status with a delivered commit\n' >&2
+        return 1
+      fi
+    fi
+    if [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 && $status_ok == 1 ]]; then
+      return 0
+    fi
+    if (( i >= tries )); then
+      if [[ $now == "$mark" ]]; then
+        printf 'the first sync run did not publish a new valid status within %s s\n' "$tries" >&2
+      else
+        printf 'the first sync run did not finish within %s s\n' "$tries" >&2
+      fi
+      return 1
+    fi
+    i=$((i + 1)); sleep 1
+  done
+}
+ug_sync_fail_rc() {
+  case ${ug_sync_launch_rc:-} in
+    69|75|77|78) printf '%s\n' "$ug_sync_launch_rc" ;;
+    *) printf '1\n' ;;
+  esac
+}
 
+ug_sync_dir_created() {
+  local p=$1 x
+  for x in ${ug_sync_created_dirs[@]+"${ug_sync_created_dirs[@]}"}; do [[ $x == "$p" ]] && return 0; done
+  return 1
+}
+ug_sync_file_created() {
+  local p=$1 x
+  for x in ${ug_sync_created_files[@]+"${ug_sync_created_files[@]}"}; do [[ $x == "$p" ]] && return 0; done
+  return 1
+}
 ug_sync_make_dir() {
-  local p=$1 owner=$2 mode=$3
+  local p=$1 owner=$2 mode=$3 user=${2%%:*}
   [[ ! -L $p ]] || return 1
   if [[ -e $p ]]; then
-    [[ -d $p ]] || return 1
-    chmod "$mode" "$p" && chown "$owner" "$p"
-    return
+    ug_sync_dir_is "$p" "$user" "$mode" || return 1
+    return 0
   fi
-  mkdir -- "$p" && chmod "$mode" "$p" && chown "$owner" "$p"
+  mkdir -- "$p" || return 1
+  if ! chmod "$mode" "$p" || ! chown "$owner" "$p"; then
+    rmdir -- "$p" 2>/dev/null || true
+    return 1
+  fi
+  ug_sync_created_dirs+=("$p")
+  return 0
 }
 ug_sync_copy_file() {
   local src=$1 dest=$2 mode=$3 owner=$4 dir=${2%/*} tmp
@@ -250,7 +362,8 @@ ug_sync_item_exists() {
 }
 
 ug_sync_agent_make() {
-  local p agents uid rendered tmp i tries
+  local p agents uid rendered tmp i tries before_mark
+  ug_sync_launch_rc=''
   p=$(ug_sync_agent_path); agents=$(ug_sync_agent_dir_path)
   ug_sync_launch_parent_ensure || { printf 'owner LaunchAgents folder %s is not safe\n' "$(ug_sync_agent_dir_logical)" >&2; return 1; }
   uid=$(ug_sync_owner_uid) || { printf 'cannot read the real uid of owner %s\n' "$cfg_owner" >&2; return 1; }
@@ -270,6 +383,8 @@ ug_sync_agent_make() {
     rm -f -- "$tmp" "$rendered"; return 1
   fi
   rm -f -- "$rendered"
+  ug_sync_created_files+=("$p")
+  before_mark=$(ug_sync_status_mark)
   launchctl enable "gui/$uid/underground.sources" >/dev/null 2>&1 || true
   tries=${ug_sync_bootstrap_tries:-5}; i=0
   while (( i < tries )); do
@@ -277,7 +392,7 @@ ug_sync_agent_make() {
     i=$((i + 1)); (( i < tries )) && sleep 1
   done
   (( i < tries )) || { printf 'launchctl bootstrap of underground.sources failed\n' >&2; return 1; }
-  launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1 || { printf 'LaunchAgent underground.sources is not loaded after bootstrap\n' >&2; return 1; }
+  ug_sync_agent_wait_initial_success "$before_mark" || return 1
   return 0
 }
 
@@ -292,7 +407,8 @@ ug_sync_item_make() {
     synchost)
       [[ -n ${cfg_sync_json:-} ]] || return 1
       [[ -d $(ug_sync_owner_dir_path) && ! -L $(ug_sync_owner_dir_path) ]] || return 1
-      ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' ;;
+      if ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n'; then ug_sync_created_files+=("$(ug_sync_host_path)"); return 0; fi
+      return 1 ;;
     syncbin)
       p=$(ug_sync_bin_path)
       ug_sync_make_dir "$p" "$ug_trusted_owner:wheel" 755 || return 1
@@ -354,7 +470,7 @@ ug_sync_item_check() {
       p=$(ug_sync_agent_path)
       ug_sync_file_is "$p" "$cfg_owner" 644 || return 1
       [[ $(<"$p") == "$rendered" ]] || return 1
-      ug_sync_agent_loaded ;;
+      ug_sync_agent_status_ok ;;
     *) return 1 ;;
   esac
 }
@@ -371,18 +487,21 @@ ug_sync_item_undo() {
         if ug_sync_agent_loaded; then printf 'LaunchAgent underground.sources is still loaded\n' >&2; return 1; fi
       fi
       if [[ -e $p || -L $p ]]; then
+        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_file_created "$p"; then return 0; fi
         [[ -f $p && ! -L $p ]] || { printf '%s is not a plain file\n' "$(ug_sync_agent_logical)" >&2; return 1; }
         rm -f -- "$p" || return 1
       fi ;;
     synchost)
       p=$(ug_sync_host_path)
       if [[ -e $p || -L $p ]]; then
+        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_file_created "$p"; then return 0; fi
         [[ -f $p && ! -L $p ]] || { printf '%s is not a plain file\n' "$(ug_sync_host_logical)" >&2; return 1; }
         rm -f -- "$p" || return 1
       fi ;;
     syncbin)
       p=$(ug_sync_bin_path)
       if [[ -e $p || -L $p ]]; then
+        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_dir_created "$p"; then return 0; fi
         [[ -d $p && ! -L $p ]] || return 1
         ug_sync_entries_only "$p" "${ug_sync_commands[@]}" || { printf '%s holds files ug-setup did not make\n' "$(ug_sync_bin_logical)" >&2; return 1; }
         for file in "${ug_sync_commands[@]}"; do
@@ -396,6 +515,7 @@ ug_sync_item_undo() {
     synclib)
       p=$(ug_sync_lib_path)
       if [[ -e $p || -L $p ]]; then
+        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_dir_created "$p"; then return 0; fi
         [[ -d $p && ! -L $p ]] || return 1
         ug_sync_entries_only "$p" "${ug_sync_lib_files[@]}" || { printf '%s holds files ug-setup did not make\n' "$(ug_sync_lib_logical)" >&2; return 1; }
         for file in "${ug_sync_lib_files[@]}"; do
@@ -409,6 +529,7 @@ ug_sync_item_undo() {
     syncowner|syncconfig|syncstatus)
       p=$(ug_sync_item_path "$kind") || return 1
       if [[ -e $p || -L $p ]]; then
+        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_dir_created "$p"; then return 0; fi
         [[ -d $p && ! -L $p ]] || return 1
         rmdir -- "$p" 2>/dev/null || { printf 'retained data stays in %s\n' "$(ug_sync_item_value "$kind")" >&2; return 1; }
       fi ;;
@@ -422,6 +543,10 @@ ug_sync_plan_refusals() {
   local -a live=()
   if ! ug_sync_account_ready; then
     ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
+    return 0
+  fi
+  if ug_sync_record_active; then
+    ug_refuse 2 "sync is installed and active; run ug-setup --remove-sync before installing again"
     return 0
   fi
   ug_sync_known_hosts_content >/dev/null || ug_refuse 77 "cannot read the Mac public ed25519 SSH host key /etc/ssh/ssh_host_ed25519_key.pub"
@@ -503,7 +628,7 @@ ug_sync_install_steps() {
       synchost) ug_step_name=sync-config ;; syncbin) ug_step_name=sync-bin ;; synclib) ug_step_name=sync-lib ;; syncagent) ug_step_name=sync-agent ;;
     esac
     if ! ug_record_add "$kind $value"; then return 1; fi
-    if ! ug_sync_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
+    if ! ug_sync_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
     ug_sync_item_make "$kind" "$value" || return 1
   done
   return 0
@@ -519,14 +644,16 @@ ug_sync_runtime_gone() {
 }
 
 ug_sync_remove_runtime() {
-  local kind value line
+  local kind value line prev=${ug_sync_explicit_undo:-0}
+  ug_sync_explicit_undo=1
   for kind in "${ug_sync_runtime_order[@]}"; do
-    value=$(ug_sync_item_value "$kind") || return 1
+    value=$(ug_sync_item_value "$kind") || { ug_sync_explicit_undo=$prev; return 1; }
     line="$kind $value"
     ug_record_has "$line" || continue
-    ug_sync_item_undo "$kind" "$value" || return 1
-    ug_record_drop "$kind" || return 1
+    if ! ug_sync_item_undo "$kind" "$value"; then ug_sync_explicit_undo=$prev; return 1; fi
+    if ! ug_record_drop "$kind"; then ug_sync_explicit_undo=$prev; return 1; fi
   done
+  ug_sync_explicit_undo=$prev
   return 0
 }
 
@@ -549,9 +676,9 @@ ug_sync_proof() {
 }
 
 ug_sync_prove_body() {
-  local before=$1
+  local before=$1 fail_rc=1
   ug_step_name=sync-install
-  if ! ug_sync_install_steps; then ug_fail_step "${ug_step_name:-sync-install}"; return 1; fi
+  if ! ug_sync_install_steps; then fail_rc=$(ug_sync_fail_rc); ug_fail_step "${ug_step_name:-sync-install}" "$fail_rc"; return "$fail_rc"; fi
   if ! ug_root_proof; then ug_fail_step proof; return 1; fi
   if ! ug_sync_proof; then ug_fail_step proof; return 1; fi
   ug_stage_row 'sync install' 'installed' 'ok' PASS
@@ -564,7 +691,7 @@ ug_sync_prove_body() {
   ug_step_name=live-compare
   if ! ug_root_look "$before" 'live after remove'; then ug_fail_step live-compare; return 1; fi
   ug_step_name=sync-install-again
-  if ! ug_sync_install_steps; then ug_fail_step "${ug_step_name:-sync-install-again}"; return 1; fi
+  if ! ug_sync_install_steps; then fail_rc=$(ug_sync_fail_rc); ug_fail_step "${ug_step_name:-sync-install-again}" "$fail_rc"; return "$fail_rc"; fi
   if ! ug_sync_proof; then ug_fail_step proof; return 1; fi
   ug_step_name=live-compare
   if ! ug_root_look "$before" 'live after second install'; then ug_fail_step live-compare; return 1; fi
@@ -587,7 +714,11 @@ ug_sync_remove_prepare() {
     esac
   done
   if (( ! any )); then ug_record_error="the record does not name a sync installation"; return 2; fi
-  if (( ! runtime )); then return 3; fi
+  if (( ! runtime )); then
+    if ug_sync_runtime_gone; then return 3; fi
+    ug_record_error="sync runtime files or the LaunchAgent remain without record lines; remove them before remove-sync"
+    return 1
+  fi
   for kind in "${ug_sync_runtime_order[@]}"; do
     p=$(ug_sync_item_path "$kind") || return 1
     [[ -e $p || -L $p ]] || continue

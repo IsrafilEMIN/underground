@@ -164,17 +164,27 @@ ug_record_has_sync() {
   return 1
 }
 ug_takeback() {
-  local i line kind value failures=0 shown='' kept p
+  local i line kind value failures=0 shown='' kept p sync_blocked=0
   local -a kept_lines=()
   i=$((${#ug_made[@]} - 1))
   while (( i >= 0 )); do
     line=${ug_made[i]}; i=$((i - 1)); kind=${line%% *}; value=${line#"$kind" }; value=${value# }
     case $kind in
+      syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent)
+        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
+    esac
+    case $kind in
       syncowner|syncconfig|syncstatus)
         p=$(ug_path "$value")
         if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
     esac
-    if ! ug_item_undo "$kind" "$value"; then printf 'takeback: cannot undo %s\n' "$line" >&2; failures=1; fi
+    if ! ug_item_undo "$kind" "$value"; then
+      printf 'takeback: cannot undo %s\n' "$line" >&2
+      failures=1
+      kept_lines+=("$line")
+      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
+      continue
+    fi
     shown+="$kind; "
   done
   ug_made=()

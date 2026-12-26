@@ -14,7 +14,7 @@
   <key>RunAtLoad</key>
   <true/>
   <key>StartInterval</key>
-  <integer>@EVERY@</integer>
+  <integer>60</integer>
   <key>LowPriorityIO</key>
   <true/>
   <key>Nice</key>

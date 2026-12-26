@@ -71,6 +71,7 @@ module UG
       validate_sources!(source, groups, owner_only, owner_real)
 
       plans = plan_groups(groups)
+      resolve_placements!(plans, old['placements'], old_links, old_keys)
       new_links = build_links(plans, old_links)
       placed_names = []
       held_names = []
@@ -92,14 +93,20 @@ module UG
         return { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
       end
 
-      keep_keys = desired_key_names(plans, old_keys)
-      stale_keys = ((old_keys | old_drop) - keep_keys).sort.uniq
+      preserved_keys = plans.select { |plan| plan[:held] }
+                             .flat_map { |plan| plan[:preserved] }
+                             .select { |p| p['kind'] == 'key' }
+                             .map { |p| p['store'] }.uniq
       prepare_keys = {}
       plans.each do |plan|
         if plan[:kind] == :key && !plan[:held]
           prepare_keys[plan[:name]] = read_key(plan[:name])
         end
       end
+      keep_keys = (prepare_keys.keys + preserved_keys).sort.uniq
+      keep_folds = keep_keys.map { |name| fold_path(name) }
+      stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
+      placements = build_placements(plans)
 
       stage = nil
       created_target = nil
@@ -125,7 +132,7 @@ module UG
             end
             reuse = true
           else
-            stage = build_stage!(source, plans, old_links, old_commit, old_keys, owner_only)
+            stage = build_stage!(source, plans, old_commit, owner_only)
             unless same_tree?(stage, target)
               settings_error!('the store already holds different content for this commit')
             end
@@ -134,7 +141,7 @@ module UG
             stage = nil
           end
         else
-          stage = build_stage!(source, plans, old_links, old_commit, old_keys, owner_only)
+          stage = build_stage!(source, plans, old_commit, owner_only)
         end
 
         keys_dir = File.join(@store, KEYS_DIR)
@@ -159,7 +166,7 @@ module UG
           write_key_file!(path, prepare_keys[name])
         end
 
-        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys)
+        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements)
         manifest_written = true
 
         if reuse
@@ -175,7 +182,7 @@ module UG
 
         remove_stale_keys!(keys_dir, stale_keys)
         unless stale_keys.empty? && old_drop.empty?
-          write_manifest!(mpath, commit, new_links, keep_keys, [])
+          write_manifest!(mpath, commit, new_links, keep_keys, [], placements)
         end
         prune_commits(commit)
         links_applied = false
@@ -384,7 +391,7 @@ module UG
     end
 
     def load_manifest(commit)
-      empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'source_id' => nil }
+      empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil }
       return empty if commit.nil?
       path = manifest_path(commit)
       unless exists_lstat?(path)
@@ -415,7 +422,7 @@ module UG
       end
       keys = []
       doc['keys'].each do |name|
-        unless name.is_a?(String) && KEY_RE =~ name && !keys.include?(name)
+        unless name.is_a?(String) && KEY_RE =~ name && keys.none? { |k| fold_path(k) == fold_path(name) }
           settings_error!('the places manifest holds an invalid key name')
         end
         keys << name
@@ -426,7 +433,7 @@ module UG
         settings_error!('the places manifest holds an invalid drop list')
       end
       raw_drop.each do |name|
-        unless name.is_a?(String) && KEY_RE =~ name && !drop.include?(name)
+        unless name.is_a?(String) && KEY_RE =~ name && drop.none? { |k| fold_path(k) == fold_path(name) }
           settings_error!('the places manifest holds an invalid drop key name')
         end
         drop << name
@@ -435,12 +442,65 @@ module UG
       unless source.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(source)
         settings_error!('the places manifest holds an invalid source id')
       end
-      { 'links' => links, 'keys' => keys, 'drop' => drop, 'source_id' => source }
+      placements = load_placements(doc, links, keys)
+      { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source }
     end
 
-    def write_manifest!(path, commit, links, keys, drop)
+    def load_placements(doc, links, keys)
+      raw = doc.key?('placements') ? doc['placements'] : legacy_placements(links, keys)
+      unless raw.is_a?(Array) && raw.length <= 10_000
+        settings_error!('the places manifest holds invalid placements')
+      end
+      out = []
+      raw.each do |p|
+        settings_error!('the places manifest holds an invalid placement') unless p.is_a?(Hash)
+        p.each_key do |k|
+          unless %w[kind store to].include?(k)
+            settings_error!('the places manifest holds an invalid placement field')
+          end
+        end
+        kind = p['kind']
+        store = p['store']
+        to = p['to']
+        ok_store = if kind == 'path'
+                     store.is_a?(String) && relative_name?(store)
+                   elsif kind == 'key'
+                     store.is_a?(String) && KEY_RE =~ store
+                   else
+                     false
+                   end
+        unless ok_store && (to.nil? || (to.is_a?(String) && relative_name?(to)))
+          settings_error!('the places manifest holds an invalid placement')
+        end
+        out << { 'kind' => kind, 'store' => store, 'to' => to }
+      end
+      out
+    end
+
+    def legacy_placements(links, keys)
+      out = []
+      linked_keys = {}
+      current_prefix = "#{@store}/current/"
+      keys_prefix = "#{@store}/#{KEYS_DIR}/"
+      links.each do |to, value|
+        if value.start_with?(current_prefix)
+          out << { 'kind' => 'path', 'store' => value[current_prefix.length..-1], 'to' => to }
+        elsif value.start_with?(keys_prefix)
+          name = value[keys_prefix.length..-1]
+          linked_keys[name] = true
+          out << { 'kind' => 'key', 'store' => name, 'to' => to }
+        end
+      end
+      keys.each do |name|
+        out << { 'kind' => 'key', 'store' => name, 'to' => nil } unless linked_keys[name]
+      end
+      out
+    end
+
+    def write_manifest!(path, commit, links, keys, drop, placements)
       doc = { 'format' => 1, 'commit' => commit, 'source_id' => configured_source_id,
-              'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq }
+              'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq,
+              'placements' => placements }
       UG.atomic(path, JSON.generate(doc), 0o600)
     rescue UG::Error
       raise
@@ -468,6 +528,15 @@ module UG
       end
     end
 
+    def fold_path(value)
+      value.downcase.unicode_normalize(:nfc)
+    end
+
+    def reserved_segment?(name)
+      folded = fold_path(name)
+      folded == '.git' || folded.start_with?('.ug-')
+    end
+
     def relative_name?(value)
       return false unless value.is_a?(String) && !value.empty?
       return false unless PRINTABLE_RE =~ value
@@ -475,7 +544,7 @@ module UG
       return false if value.start_with?(' ') || value.end_with?(' ')
       parts = value.split('/', -1)
       return false if parts.any? { |p| p.empty? || p == '.' || p == '..' }
-      return false if parts.any? { |p| p == '.git' || p.start_with?('.ug-') }
+      return false if parts.any? { |p| reserved_segment?(p) }
       true
     end
 
@@ -511,7 +580,7 @@ module UG
       doc = {} if doc.nil?
       settings_error!("#{name} must hold a map") unless doc.is_a?(Hash)
       doc.each_key do |k|
-        unless %w[format #{list_key}].include?(k)
+        unless ['format', list_key].include?(k)
           settings_error!("#{name}: unknown field #{safe_field(k)}")
         end
       end
@@ -639,28 +708,40 @@ module UG
     end
 
     def under_any?(rel, names)
-      folded = rel.downcase
+      folded = fold_path(rel)
       names.any? do |name|
-        other = name.downcase
+        other = fold_path(name)
         folded == other || folded.start_with?(other + '/')
       end
     end
 
-    def check_entry_conflicts!(entries)
-      tos = entries.map { |e| e[:to] }.compact.map { |v| v.downcase }.sort
-      tos.each_with_index do |value, index|
-        next if index == 0
-        if value == tos[index - 1] || value.start_with?(tos[index - 1] + '/')
-          settings_error!('places.yml: two entries share or nest a to path')
+    def check_path_set!(values, message, allow_exact_duplicate)
+      seen = {}
+      exact = {}
+      values.each do |value|
+        if allow_exact_duplicate
+          next if exact[value]
+          exact[value] = true
         end
+        folded = fold_path(value)
+        parts = folded.split('/')
+        bad = seen[folded]
+        (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
+        settings_error!(message) if bad
+        seen[folded] = true
       end
-      paths = entries.select { |e| e[:kind] == :path }.map { |e| e[:from_rel] }.uniq
-      folded = paths.map { |p| [p.downcase, p] }.sort_by { |item| item[0] }
-      folded.each_with_index do |item, index|
-        next if index == 0
-        if item[0] == folded[index - 1][0] || item[0].start_with?(folded[index - 1][0] + '/')
-          settings_error!('places.yml: two places overlap in the store')
-        end
+    end
+
+    def check_entry_conflicts!(entries)
+      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
+      check_path_set!(entries.select { |e| e[:kind] == :path }.map { |e| e[:from_rel] },
+                      'places.yml: two places overlap in the store', true)
+      key_names = entries.select { |e| e[:kind] == :key }.map { |e| e[:key] }.uniq
+      seen = {}
+      key_names.each do |name|
+        folded = fold_path(name)
+        settings_error!('places.yml: two key names differ only by case or normalization') if seen[folded]
+        seen[folded] = true
       end
     end
 
@@ -770,6 +851,9 @@ module UG
         if CONTROL_RE.match?(name)
           unsafe!("places.yml: from #{rel} holds a name with a control character")
         end
+        if reserved_segment?(name)
+          unsafe!("places.yml: from #{rel} holds a reserved name")
+        end
         path = File.join(dir, name)
         child_rel = "#{rel}/#{name}"
         if under_any?(child_rel, owner_only)
@@ -877,21 +961,82 @@ module UG
       end
     end
 
+    def placement_matches?(placement, plan)
+      kind = plan[:kind] == :key ? 'key' : 'path'
+      return false unless placement['kind'] == kind
+      return true if fold_path(placement['store']) == fold_path(plan[:name])
+      return false unless placement['to']
+      folded = fold_path(placement['to'])
+      plan[:entries].any? { |e| e[:to] && fold_path(e[:to]) == folded }
+    end
+
+    def resolve_placements!(plans, old_placements, old_links, old_keys)
+      claimed = {}
+      plans.each do |plan|
+        next if plan[:held]
+        old_placements.each_with_index do |p, i|
+          claimed[i] = true if !claimed[i] && placement_matches?(p, plan)
+        end
+      end
+      pending = []
+      plans.each do |plan|
+        next unless plan[:held]
+        candidates = []
+        old_placements.each_with_index do |p, i|
+          candidates << [i, p] if placement_matches?(p, plan)
+        end
+        if candidates.empty?
+          pending << plan
+          next
+        end
+        if candidates.map { |_i, p| fold_path(p['store']) }.uniq.length > 1
+          settings_error!('places.yml: a held entry matches more than one previous placement')
+        end
+        candidates.each do |i, p|
+          if claimed[i]
+            settings_error!('places.yml: a held entry matches a previous placement already in use')
+          end
+          claimed[i] = true
+        end
+        plan[:preserved] = candidates.map { |_i, p| p }
+        plan[:preserved].each do |p|
+          if p['kind'] == 'key' && old_keys.none? { |k| fold_path(k) == fold_path(p['store']) }
+            settings_error!('places.yml: a held key is not in the previous manifest')
+          end
+          if p['to'] && !old_links.key?(p['to'])
+            settings_error!('places.yml: a held link is not in the previous manifest')
+          end
+        end
+      end
+      unless pending.empty?
+        if old_placements.each_with_index.any? { |_p, i| !claimed[i] }
+          settings_error!('places.yml: a held entry cannot be matched to its previous placement')
+        end
+        pending.each { |plan| plan[:preserved] = [] }
+      end
+    end
+
     def build_links(plans, old_links)
       links = {}
       plans.each do |plan|
+        if plan[:held]
+          plan[:preserved].each do |p|
+            next unless p['to']
+            value = old_links[p['to']]
+            unless value
+              settings_error!('a held link is not in the previous manifest')
+            end
+            prefix = p['kind'] == 'key' ? "#{@store}/#{KEYS_DIR}/" : "#{@store}/current/"
+            unless value.start_with?(prefix)
+              settings_error!('a held entry does not match its previous link')
+            end
+            links[p['to']] = value
+          end
+          next
+        end
         plan[:entries].each do |entry|
           next unless entry[:to]
-          if plan[:held]
-            if old_links.key?(entry[:to])
-              value = old_links[entry[:to]]
-              prefix = plan[:kind] == :key ? "#{@store}/#{KEYS_DIR}/" : "#{@store}/current/"
-              unless value.start_with?(prefix)
-                settings_error!('a held entry does not match its previous link')
-              end
-              links[entry[:to]] = value
-            end
-          elsif entry[:kind] == :key
+          if entry[:kind] == :key
             links[entry[:to]] = "#{@store}/#{KEYS_DIR}/#{entry[:key]}"
           else
             links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
@@ -901,6 +1046,26 @@ module UG
       links
     end
 
+    def build_placements(plans)
+      out = []
+      plans.each do |plan|
+        if plan[:held]
+          plan[:preserved].each do |p|
+            out << { 'kind' => p['kind'], 'store' => p['store'], 'to' => p['to'] }
+          end
+        else
+          plan[:entries].each do |entry|
+            out << {
+              'kind' => plan[:kind] == :key ? 'key' : 'path',
+              'store' => plan[:name],
+              'to' => entry[:to]
+            }
+          end
+        end
+      end
+      out
+    end
+
     def entry_name(entry)
       return entry[:to] if entry[:to]
       return "key:#{entry[:key]}" if entry[:kind] == :key
@@ -908,9 +1073,9 @@ module UG
     end
 
     def add_dest!(dests, rel)
-      folded = rel.downcase
+      folded = fold_path(rel)
       dests.each do |other|
-        low = other.downcase
+        low = fold_path(other)
         if folded == low || folded.start_with?(low + '/') || low.start_with?(folded + '/')
           settings_error!('places.yml: two placed paths overlap in the store')
         end
@@ -918,14 +1083,14 @@ module UG
       dests << rel
     end
 
-    def build_stage!(source, plans, old_links, old_commit, old_keys, owner_only)
+    def build_stage!(source, plans, old_commit, owner_only)
       stage = Dir.mktmpdir('.places-', @store)
       begin
         File.chmod(0o700, stage)
         dests = []
         plans.each do |plan|
           if plan[:held]
-            preserve_held(plan, stage, dests, old_links, old_commit, old_keys)
+            preserve_held(plan, stage, dests, old_commit)
           elsif plan[:kind] == :path
             add_dest!(dests, plan[:name])
             copy_tree_item(source, plan[:name], stage, plan[:name])
@@ -949,9 +1114,9 @@ module UG
         rel = plan[:name]
         leaves << rel
         parts = rel.split('/')
-        parts.each_index { |i| allowed[parts[0..i].join('/')] = true }
+        parts.each_index { |i| allowed[fold_path(parts[0..i].join('/'))] = true }
         st = File.lstat(File.join(source, rel)) rescue nil
-        leaf_dirs[rel] = true if st && st.directory?
+        leaf_dirs[fold_path(rel)] = true if st && st.directory?
       end
       return false unless tree_allowed?(target, '', allowed, leaf_dirs)
       leaves.all? { |rel| same_stored_item?(File.join(source, rel), File.join(target, rel)) }
@@ -961,13 +1126,14 @@ module UG
       Dir.entries(dir).sort.each do |name|
         next if name == '.' || name == '..'
         rel = prefix.empty? ? name : "#{prefix}/#{name}"
-        return false unless allowed[rel]
+        folded = fold_path(rel)
+        return false unless allowed[folded]
         path = File.join(dir, name)
         st = File.lstat(path) rescue nil
         return false unless st && !st.symlink?
         if st.directory?
           return false unless (st.mode & 0o777) == 0o755
-          return false unless leaf_dirs[rel] || tree_allowed?(path, rel, allowed, leaf_dirs)
+          return false unless leaf_dirs[folded] || tree_allowed?(path, rel, allowed, leaf_dirs)
         elsif st.file?
           return false unless [0o444, 0o555].include?(st.mode & 0o777)
         else
@@ -981,37 +1147,21 @@ module UG
       same_item?(src, dst, true)
     end
 
-    def preserve_held(plan, stage, dests, old_links, old_commit, old_keys)
+    def preserve_held(plan, stage, dests, old_commit)
       return if plan[:kind] == :key
-      rels = []
-      prefix = "#{@store}/current/"
-      plan[:entries].each do |entry|
-        next unless entry[:to] && old_links.key?(entry[:to])
-        value = old_links[entry[:to]]
-        rels << value[prefix.length..-1] if value.start_with?(prefix)
-      end
-      rels << plan[:name] if rels.empty? && old_commit
-      return unless old_commit
-      rels.uniq.each do |old_rel|
-        next unless relative_name?(old_rel)
+      plan[:preserved].each do |p|
+        next unless p['kind'] == 'path'
+        old_rel = p['store']
+        unless old_commit
+          settings_error!('places.yml: a held entry has no previous commit')
+        end
         old_path = File.join(@store, old_commit, old_rel)
-        next unless exists_lstat?(old_path)
+        unless exists_lstat?(old_path)
+          settings_error!('places.yml: the previous content for a held entry is missing')
+        end
         add_dest!(dests, old_rel)
         copy_tree_item(File.join(@store, old_commit), old_rel, stage, old_rel)
       end
-    end
-
-    def desired_key_names(plans, old_keys)
-      names = []
-      plans.each do |plan|
-        next unless plan[:kind] == :key
-        if plan[:held]
-          names << plan[:name] if old_keys.include?(plan[:name])
-        else
-          names << plan[:name]
-        end
-      end
-      names.sort.uniq
     end
 
     def copy_tree_item(root, rel, dest_root, dest_rel)
@@ -1038,6 +1188,9 @@ module UG
         next if name == '.' || name == '..'
         if CONTROL_RE.match?(name)
           unsafe!('places.yml: a source holds a name with a control character')
+        end
+        if reserved_segment?(name)
+          unsafe!('places.yml: a source holds a reserved name')
         end
         src = File.join(src_dir, name)
         dst = File.join(dst_dir, name)

@@ -58,7 +58,7 @@ if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
   printf 'owner_home\t%s\n' "$cfg_owner_home"; printf 'folder\t%s\n' "$cfg_folder"
   [[ -z $sock ]] || printf 'ssh_auth_sock\t%s\n' "$sock"
   local_key=''; for local_key in "${cfg_key_files[@]}"; do printf 'key_file\t%s\n' "$local_key"; done
-  (( ${cfg_sync:-0} )) && printf 'sync\t1\n'
+  if (( ${cfg_sync:-0} )); then printf 'sync\t1\n'; fi
 } >"$stage/values" || ug_stop ug-setup crashed 'cannot write the staging values'
 printf '%s\n' "${cfg_key_lines[@]}" >"$stage/keys" || ug_stop ug-setup crashed 'cannot write the staging keys'
 if (( ${cfg_sync:-0} )); then

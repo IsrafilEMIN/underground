@@ -1,14 +1,29 @@
-cs_sync_config() {
+csetup_sync_config() {
   local every=${1:-30}
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nevery: %s\nlog_days: 14\n' \
     "$CA_USER" "$CA_KEY" "$every" >"$CS_SYNC" || fail 'cannot write the sync config'
 }
 
-cs_write_launchctl() {
+csetup_write_launchctl() {
   cat >"$CA_B/launchctl" <<'SH'
 #!/bin/bash
 st=$CA_STATE
 printf '%s\n' "$*" >>"$st/launchctl.log"
+write_status() {
+  dir="$CA_FS/Users/Shared/underground-status"
+  mkdir -p "$dir"
+  case $1 in
+    ok)
+      printf '{"format":1,"program":"underground","state":"ok","facts":[{"name":"delivered commit","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"name":"last look","text":"2026-12-26T00:00:00Z"}],"messages":[],"last_run":"2026-12-26T00:00:00Z","stale_after":"2026-12-27T00:00:00Z"}\n' >"$dir/.underground.$$" ;;
+    no_commit)
+      printf '{"format":1,"program":"underground","state":"ok","facts":[],"messages":[],"last_run":"2026-12-26T00:00:00Z","stale_after":"2026-12-27T00:00:00Z"}\n' >"$dir/.underground.$$" ;;
+    invalid)
+      printf '{not valid json\n' >"$dir/.underground.$$" ;;
+    *)
+      printf '{"format":1,"program":"underground","state":"attention","facts":[{"name":"delivered commit","text":"none"}],"messages":[{"id":"sync-failed","text":"the sync failed","do":"check the log","since":"2026-12-26T00:00:00Z"}],"last_run":"2026-12-26T00:00:00Z","stale_after":"2026-12-27T00:00:00Z"}\n' >"$dir/.underground.$$" ;;
+  esac
+  mv -f -- "$dir/.underground.$$" "$dir/underground.json"
+}
 case $1 in
   list) cat "$st/launchctl"; exit 0 ;;
   print)
@@ -16,7 +31,18 @@ case $1 in
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_print_fail" ] || exit 1
         [ -e "$st/sync_agent_loaded" ] || exit 1
-        if [ -e "$st/sync_agent_running" ]; then printf 'state = running\n\tpid = 999\n'; else printf 'state = waiting\n'; fi
+        printf 'print\n' >>"$st/launchctl_print_count"
+        if [ -e "$st/sync_agent_running" ]; then printf 'state = running\n\tpid = 999\n'; exit 0; fi
+        if [ -e "$st/launchctl_no_fields" ]; then printf 'state = waiting\n'; exit 0; fi
+        if [ -e "$st/launchctl_run_pending" ]; then
+          rm -f "$st/launchctl_run_pending"
+          printf '1' >"$st/launchctl_runs"
+          printf '0' >"$st/launchctl_exit"
+          write_status ok
+          printf 'state = running\n\tpid = 999\n'
+          exit 0
+        fi
+        printf 'state = waiting\n\truns = %s\n\tlast exit code = %s\n' "$(cat "$st/launchctl_runs" 2>/dev/null || printf 1)" "$(cat "$st/launchctl_exit" 2>/dev/null || printf 0)"
         exit 0 ;;
       gui/*/*)
         [ ! -e "$st/launchctl_gui_fail" ] || exit 1
@@ -34,7 +60,7 @@ case $1 in
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_bootout_fail" ] || exit 1
         if [ -e "$st/sync_agent_running" ]; then printf 'still running\n' >&2; exit 1; fi
-        if [ -e "$st/sync_agent_loaded" ]; then rm -f "$st/sync_agent_loaded"; exit 0; fi
+        if [ -e "$st/sync_agent_loaded" ]; then rm -f "$st/sync_agent_loaded" "$st/launchctl_runs" "$st/launchctl_exit"; exit 0; fi
         exit 3 ;;
       *) exit 0 ;;
     esac ;;
@@ -51,6 +77,24 @@ case $1 in
     fi
     [ -f "$3" ] || exit 1
     touch "$st/sync_agent_loaded"
+    if [ -e "$st/launchctl_run_pending" ]; then
+      printf '0' >"$st/launchctl_runs"
+      printf '0' >"$st/launchctl_exit"
+      exit 0
+    fi
+    code=0
+    if [ -e "$st/launchctl_run_fail" ]; then
+      code=$(cat "$st/launchctl_run_fail" 2>/dev/null || printf 1)
+      [ -n "$code" ] || code=1
+    fi
+    printf '1' >"$st/launchctl_runs"
+    printf '%s' "$code" >"$st/launchctl_exit"
+    if [ -e "$st/launchctl_skip_status_write" ]; then exit 0; fi
+    if [ -e "$st/launchctl_bad_status_json" ]; then write_status invalid
+    elif [ -e "$st/launchctl_missing_commit" ]; then write_status no_commit
+    elif [ -e "$st/launchctl_attention_status" ]; then write_status attention
+    elif [ "$code" = 0 ]; then write_status ok
+    else write_status attention; fi
     exit 0 ;;
   *) exit 1 ;;
 esac
@@ -58,12 +102,13 @@ SH
   chmod +x "$CA_B/launchctl" || fail 'cannot make the launchctl stub executable'
 }
 
-cs_fixture() {
+csetup_fixture() {
   ca_fixture
   source "$UG_REPO_ROOT/core/lib/sync-setup.bash" || fail 'cannot read sync-setup.bash'
   cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
   ug_sync_bootstrap_tries=1
   ug_sync_idle_wait=1
+  ug_sync_run_wait=3
   CS_SYNC=$CA_T/host-sync.yml
   mkdir -p "$CA_FS/Users/Shared" "$CA_FS/etc/ssh" "$CA_FS$CA_HOME/Library" "$CA_FS$CA_HOME/Library/LaunchAgents" || fail 'cannot make sync fixture folders'
   chmod 1777 "$CA_FS/Users/Shared" || fail 'cannot set Shared mode'
@@ -71,17 +116,18 @@ cs_fixture() {
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHOSTKEY root@test\n' >"$CA_FS/etc/ssh/ssh_host_ed25519_key.pub" || fail 'cannot write the test host key'
   chmod 644 "$CA_FS/etc/ssh/ssh_host_ed25519_key.pub" || fail 'cannot set the host key mode'
   : >"$CA_ST/launchctl.log"
-  cs_write_launchctl
-  cs_sync_config 30
+  : >"$CA_ST/launchctl_print_count"
+  csetup_write_launchctl
+  csetup_sync_config 30
 }
 
-cs_install_account() {
+csetup_install_account() {
   ca_root install
   assert_eq 0 "$CA_RC" "step1 install succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'step1 install ends PASS'
 }
 
-cs_stage_sync() {
+csetup_stage_sync() {
   local rc=0
   ug_config_load "$CS_SYNC" || rc=$?
   assert_eq 0 "$rc" "sync config loads ($ug_config_error)"
@@ -93,29 +139,29 @@ cs_stage_sync() {
   fi
 }
 
-cs_stage_account() {
+csetup_stage_account() {
   /bin/rm -f "$CA_ROOT/host.json"
   printf 'name\tunderground\nowner\t%s\nowner_home\t%s\nfolder\t/opt/underground\nkey_file\t%s\n' \
     "$CA_USER" "$CA_HOME" "$CA_KEY" >"$CA_ROOT/values" || fail 'cannot stage the account values'
 }
 
-cs_install_sync() {
-  cs_stage_sync
+csetup_install_sync() {
+  csetup_stage_sync
   ca_root install
   assert_eq 0 "$CA_RC" "sync install succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'sync install ends PASS'
 }
 
-cs_seed_data() {
+csetup_seed_data() {
   mkdir -p "$CA_FS/opt/underground/owner/fetched" "$CA_FS/opt/underground/config/commit1" || fail 'cannot make retained folders'
   printf 'data\n' >"$CA_FS/opt/underground/owner/fetched/blob" || fail 'cannot write retained data'
   printf 'store\n' >"$CA_FS/opt/underground/config/commit1/keep" || fail 'cannot write retained store'
   ln -s commit1 "$CA_FS/opt/underground/config/current" || fail 'cannot make the store current link'
-  printf '{"format":1}\n' >"$CA_FS/Users/Shared/underground-status/underground.json" || fail 'cannot write published status'
+  printf '{"format":1,"program":"underground","state":"ok","facts":[{"name":"delivered commit","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"messages":[],"last_run":"2026-12-26T00:00:00Z","stale_after":"2026-12-27T00:00:00Z"}\n' >"$CA_FS/Users/Shared/underground-status/underground.json" || fail 'cannot write published status'
   ln -s /opt/underground/config/current "$CA_FS/Users/underground/current" || fail 'cannot make the agent link'
 }
 
-cs_assert_sync_runtime_gone() {
+csetup_assert_sync_runtime_gone() {
   [[ ! -e $CA_FS/opt/underground/bin && ! -L $CA_FS/opt/underground/bin ]] || fail 'bin folder remains'
   [[ ! -e $CA_FS/opt/underground/lib && ! -L $CA_FS/opt/underground/lib ]] || fail 'lib folder remains'
   [[ ! -e $CA_FS/opt/underground/owner/host.yml && ! -L $CA_FS/opt/underground/owner/host.yml ]] || fail 'installed host.yml remains'
@@ -124,7 +170,7 @@ cs_assert_sync_runtime_gone() {
 }
 
 t_45_1() {
-  cs_fixture
+  csetup_fixture
   local rc=0
   ug_config_load "$CS_SYNC" || rc=$?
   assert_eq 0 "$rc" "sync config loads ($ug_config_error)"
@@ -151,7 +197,7 @@ t_45_1() {
 }
 
 t_45_2() {
-  cs_fixture
+  csetup_fixture
   local rc=0
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: main\n' "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?
@@ -186,8 +232,8 @@ t_45_2() {
 }
 
 t_45_3() {
-  cs_fixture
-  cs_stage_sync
+  csetup_fixture
+  csetup_stage_sync
   ug_plan_build
   assert_eq 2 "$(ug_plan_code)" 'a source plan without an account is refused with 2'
   assert_contains 'account installed first' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the refusal says to install the account first'
@@ -200,15 +246,15 @@ t_45_3() {
 }
 
 t_45_4() {
-  cs_fixture
-  cs_install_account
+  csetup_fixture
+  csetup_install_account
   local before_record before_ssh before_group uid log plist rec before_dscl before_pf
   before_record=$(<"$CA_FS/opt/underground/record")
   before_ssh=$(<"$CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf")
   before_group=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); puts JSON.generate(d["groups"]["com.apple.access_ssh"])' "$CA_ST/dscl.json")
   before_dscl=$(wc -l <"$CA_ST/dscl.log")
   before_pf=$(wc -l <"$CA_ST/pfctl.log")
-  cs_install_sync
+  csetup_install_sync
   uid=$(ug_user_uid "$CA_USER")
   assert_eq 700 "$(ug_mode_of "$CA_FS/opt/underground/owner")" 'owner folder mode is 700'
   assert_eq 755 "$(ug_mode_of "$CA_FS/opt/underground/config")" 'store folder mode is 755'
@@ -250,43 +296,58 @@ t_45_4() {
   local after_group
   after_group=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); puts JSON.generate(d["groups"]["com.apple.access_ssh"])' "$CA_ST/dscl.json")
   assert_eq "$before_group" "$after_group" 'the ssh group stays unchanged'
-  if tail -n +"$((before_dscl + 1))" "$CA_ST/dscl.log" | grep -Eq ' (|-)(create|delete) /Users/underground|dseditgroup -o edit'; then fail 'adding sync does not edit the account or ssh group'; fi
+  if tail -n +"$((before_dscl + 1))" "$CA_ST/dscl.log" | grep -Eq ' -?(create|delete) /Users/underground|dseditgroup -o edit'; then fail 'adding sync does not edit the account or ssh group'; fi
   if tail -n +"$((before_pf + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a com.apple/opt-underground'; then fail 'adding sync does not reload the firewall'; fi
 }
 
 t_45_5() {
-  cs_fixture
-  cs_install_account
-  cs_install_sync
-  cs_seed_data
-  cs_sync_config 45
-  cs_stage_sync
-  ca_root install
-  assert_eq 0 "$CA_RC" "sync update succeeds ($(<"$CA_ERR"))"
-  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'sync update ends PASS'
-  local plist host rec uid
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  csetup_seed_data
+  csetup_sync_config 45
+  csetup_stage_sync
+  local plist host before_plist before_host rec uid k
   plist=$CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist
+  before_plist=$(<"$plist")
+  before_host=$(<"$CA_FS/opt/underground/owner/host.yml")
+  ca_root install
+  assert_eq 2 "$CA_RC" 'an active sync refuses an in-place update with 2'
+  assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the refused update ends with FAIL preflight'
+  assert_contains 'remove-sync' "$(<"$CA_ERR")" 'the refusal says to remove sync first'
+  assert_eq "$before_plist" "$(<"$plist")" 'the active plist stays unchanged on refusal'
+  assert_eq "$before_host" "$(<"$CA_FS/opt/underground/owner/host.yml")" 'the active host.yml stays unchanged on refusal'
+  assert_eq data "$(<"$CA_FS/opt/underground/owner/fetched/blob")" 'owner data stays on refused update'
+  assert_eq store "$(<"$CA_FS/opt/underground/config/commit1/keep")" 'store data stays on refused update'
+  [[ -L $CA_FS/opt/underground/config/current && $(readlink "$CA_FS/opt/underground/config/current") == commit1 ]] || fail 'the store current link stays on refused update'
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync before update succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove-sync before update ends PASS'
+  [[ -L $CA_FS/opt/underground/config/current && $(readlink "$CA_FS/opt/underground/config/current") == commit1 ]] || fail 'remove-sync keeps the store current link'
+  csetup_stage_sync
+  ca_root install
+  assert_eq 0 "$CA_RC" "re-enable with the new interval succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 're-enable with the new interval ends PASS'
   assert_contains '<integer>45</integer>' "$(<"$plist")" 'the updated interval is in the plist'
   host=$(<"$CA_FS/opt/underground/owner/host.yml")
   assert_contains '"every":45' "$host" 'the updated interval is in host.yml'
   assert_eq data "$(<"$CA_FS/opt/underground/owner/fetched/blob")" 'owner data stays on update'
   assert_eq store "$(<"$CA_FS/opt/underground/config/commit1/keep")" 'store data stays on update'
-  [[ -L $CA_FS/opt/underground/config/current ]] || fail 'the store current link stays on update'
+  [[ -L $CA_FS/opt/underground/config/current && $(readlink "$CA_FS/opt/underground/config/current") == commit1 ]] || fail 'the store current link stays on update'
   [[ -e $CA_FS/Users/Shared/underground-status/underground.json && -L $CA_FS/Users/underground/current ]] || fail 'published status and link stay on update'
   rec=$(<"$CA_FS/opt/underground/record")
-  local k
   for k in syncowner syncconfig syncstatus synchost syncbin synclib syncagent; do
     awk -v k="$k" '$1 == k { n++ } END { exit !(n == 1) }' "$CA_FS/opt/underground/record" || fail "the record names $k once"
   done
   uid=$(ug_user_uid "$CA_USER")
-  [[ $(grep -c "bootstrap gui/$uid " "$CA_ST/launchctl.log") -ge 2 ]] || fail 'the update bootstraps the LaunchAgent again'
-  [[ $(grep -c "bootout gui/$uid/underground.sources" "$CA_ST/launchctl.log") -ge 1 ]] || fail 'the update unloads the loaded LaunchAgent first'
+  [[ $(grep -c "bootstrap gui/$uid " "$CA_ST/launchctl.log") -ge 2 ]] || fail 're-enable bootstraps the LaunchAgent again'
+  [[ $(grep -c "bootout gui/$uid/underground.sources" "$CA_ST/launchctl.log") -ge 1 ]] || fail 'remove-sync unloads the LaunchAgent first'
 }
 
 t_45_6() {
-  cs_fixture
-  cs_install_account
-  cs_stage_sync
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
   local before out
   before=$(tree_digest "$CA_FS/opt/underground")
   ug_plan_build
@@ -297,7 +358,7 @@ t_45_6() {
   assert_contains 'install libraries under /opt/underground/lib' "$out" 'the plan lists libraries'
   assert_contains 'install LaunchAgent underground.sources' "$out" 'the plan lists the LaunchAgent'
   assert_eq "$before" "$(tree_digest "$CA_FS/opt/underground")" 'planning changes nothing'
-  cs_fixture
+  csetup_fixture
   local rc=0
   ca_cli --config "$CS_SYNC" --check >"$CA_T/out" 2>"$CA_T/err" || rc=$?
   assert_eq 2 "$rc" 'check with source on a fresh host exits refused'
@@ -307,16 +368,16 @@ t_45_6() {
 }
 
 t_45_7() {
-  cs_fixture
-  cs_install_account
-  cs_install_sync
-  cs_seed_data
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  csetup_seed_data
   local before_account
   before_account=$(grep -v '^sync' "$CA_FS/opt/underground/record")
   ca_root remove-sync
   assert_eq 0 "$CA_RC" "remove-sync succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove-sync ends PASS'
-  cs_assert_sync_runtime_gone
+  csetup_assert_sync_runtime_gone
   assert_contains 'live side: same' "$(<"$CA_OUT")" 'remove-sync compares the live side'
   [[ $(<"$CA_FS/opt/underground/owner/fetched/blob") == data ]] || fail 'owner data stays after remove-sync'
   [[ $(<"$CA_FS/opt/underground/config/commit1/keep") == store ]] || fail 'store commits stay after remove-sync'
@@ -335,13 +396,13 @@ t_45_7() {
 }
 
 t_45_8() {
-  cs_fixture
-  cs_install_account
-  cs_install_sync
-  cs_seed_data
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  csetup_seed_data
   ca_root remove-sync
   assert_eq 0 "$CA_RC" "remove-sync succeeds ($(<"$CA_ERR"))"
-  cs_stage_sync
+  csetup_stage_sync
   ca_root install
   assert_eq 0 "$CA_RC" "re-enable succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 're-enable ends PASS'
@@ -357,9 +418,9 @@ t_45_8() {
 }
 
 t_45_9() {
-  cs_fixture
-  cs_install_account
-  cs_install_sync
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
   ca_root remove
   assert_eq 77 "$CA_RC" 'remove refuses while sync is installed'
   assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the refusal ends with FAIL remove'
@@ -377,15 +438,15 @@ t_45_9() {
 }
 
 t_45_10() {
-  cs_fixture
-  cs_install_account
-  cs_install_sync
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
   ug_config_load "$CA_CONFIG" || fail "account-only config loads ($ug_config_error)"
   assert_eq 0 "$cfg_sync" 'the account-only config clears the sync flag'
   ug_plan_build
   assert_eq 2 "$(ug_plan_code)" 'an account-only plan with sync markers is refused with 2'
   assert_contains 'sync is installed' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the refusal names the sync marker'
-  cs_stage_account
+  csetup_stage_account
   ca_root install
   assert_eq 2 "$CA_RC" 'an account-only install with sync markers exits refused'
   assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the refused install ends with FAIL preflight'
@@ -394,13 +455,13 @@ t_45_10() {
 }
 
 t_45_11() {
-  cs_fixture
-  cs_install_account
+  csetup_fixture
+  csetup_install_account
   local before_record before_ssh lines
   before_record=$(<"$CA_FS/opt/underground/record")
   before_ssh=$(<"$CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf")
   lines=$(wc -l <"$CA_ST/dscl.log")
-  cs_stage_sync
+  csetup_stage_sync
   ca_root prove
   assert_eq 0 "$CA_RC" "sync prove succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'sync prove ends PASS'
@@ -426,12 +487,12 @@ t_45_11() {
   local uid; uid=$(ug_user_uid "$CA_USER")
   [[ $(grep -c "bootout gui/$uid/underground.sources" "$CA_ST/launchctl.log") -ge 1 ]] || fail 'prove unloads the agent for the undo step'
   [[ $(grep -c "bootstrap gui/$uid " "$CA_ST/launchctl.log") -ge 2 ]] || fail 'prove loads the agent again'
-  if tail -n +"$((lines + 1))" "$CA_ST/dscl.log" | grep -Eq ' (|-)(create|delete) /Users/underground|dseditgroup -o edit'; then fail 'prove does not edit the account or ssh group'; fi
+  if tail -n +"$((lines + 1))" "$CA_ST/dscl.log" | grep -Eq ' -?(create|delete) /Users/underground|dseditgroup -o edit'; then fail 'prove does not edit the account or ssh group'; fi
 }
 
 t_45_12() {
-  cs_fixture
-  cs_stage_sync
+  csetup_fixture
+  csetup_stage_sync
   ca_root prove
   assert_eq 2 "$CA_RC" 'prove with source and no account exits refused'
   assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the refused prove ends with FAIL preflight'
@@ -441,11 +502,11 @@ t_45_12() {
 }
 
 t_45_13() {
-  cs_fixture
-  cs_install_account
+  csetup_fixture
+  csetup_install_account
   local before_record
   before_record=$(<"$CA_FS/opt/underground/record")
-  cs_stage_sync
+  csetup_stage_sync
   : >"$CA_ST/launchctl_bootstrap_fail"
   ca_root install
   assert_eq 1 "$CA_RC" 'a failed LaunchAgent bootstrap fails the install'
@@ -455,16 +516,16 @@ t_45_13() {
   ug_user_exists underground || fail 'the account user stays after a failed sync install'
   [[ -f $CA_FS/opt/underground/record && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -d $CA_FS/Users/underground ]] || fail 'the step1 account stays after a failed sync install'
   assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the record returns to the step1 account lines'
-  cs_assert_sync_runtime_gone
+  csetup_assert_sync_runtime_gone
   [[ ! -e $CA_FS/opt/underground/owner && ! -e $CA_FS/opt/underground/config && ! -e $CA_FS/Users/Shared/underground-status ]] || fail 'empty sync folders are taken back'
 }
 
 t_45_14() {
-  cs_fixture
-  cs_install_account
+  csetup_fixture
+  csetup_install_account
   local before_record
   before_record=$(<"$CA_FS/opt/underground/record")
-  cs_stage_sync
+  csetup_stage_sync
   : >"$CA_ST/launchctl_bootstrap_fail"
   : >"$CA_ST/launchctl_sync_writes"
   ca_root install
@@ -474,7 +535,7 @@ t_45_14() {
   [[ -d $CA_FS/opt/underground/config && -e $CA_FS/opt/underground/config/commit0/keep ]] || fail 'retained store stays after rollback'
   [[ -L $CA_FS/opt/underground/config/current && $(readlink "$CA_FS/opt/underground/config/current") == commit0 ]] || fail 'rollback keeps the store current link'
   [[ -d $CA_FS/Users/Shared/underground-status && -e $CA_FS/Users/Shared/underground-status/underground.json ]] || fail 'published status stays after rollback'
-  cs_assert_sync_runtime_gone
+  csetup_assert_sync_runtime_gone
   local rec; rec=$(<"$CA_FS/opt/underground/record")
   assert_contains "$before_record" "$rec" 'the account record lines stay after rollback'
   local k
@@ -484,9 +545,9 @@ t_45_14() {
 }
 
 t_45_15() {
-  cs_fixture
-  cs_install_account
-  cs_stage_sync
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
   mkdir -p "$CA_FS/opt/underground/bin" || fail 'cannot make the conflicting bin folder'
   ug_plan_build
   assert_eq 77 "$(ug_plan_code)" 'an existing bin folder without a record is refused'
@@ -520,16 +581,16 @@ t_45_15() {
 }
 
 t_45_16() {
-  cs_fixture
+  csetup_fixture
   ca_root remove-sync
   assert_eq 2 "$CA_RC" 'remove-sync with no record is refused'
   assert_eq 'FAIL remove-sync' "$(tail -n 1 "$CA_OUT")" 'the refused remove-sync ends FAIL remove-sync'
   assert_contains 'no record' "$(<"$CA_ERR")" 'the refusal names the missing record'
-  cs_install_account
+  csetup_install_account
   ca_root remove-sync
   assert_eq 2 "$CA_RC" 'remove-sync without sync lines is refused'
   assert_contains 'does not name a sync' "$(<"$CA_ERR")" 'the refusal names the missing sync record'
-  cs_install_sync
+  csetup_install_sync
   printf 'evil\n' >"$CA_FS/opt/underground/bin/evil" || fail 'cannot write the extra bin file'
   ca_root remove-sync
   assert_eq 77 "$CA_RC" 'remove-sync with an extra bin file exits unsafe'
@@ -546,17 +607,17 @@ t_45_16() {
   ca_root remove-sync
   assert_eq 0 "$CA_RC" "remove-sync succeeds after the failure clears ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the successful remove-sync ends PASS'
-  cs_assert_sync_runtime_gone
+  csetup_assert_sync_runtime_gone
   ca_root remove-sync
   assert_eq 0 "$CA_RC" 'a second remove-sync with only markers exits 0'
   assert_contains 'not installed' "$(<"$CA_OUT")" 'the second remove-sync says sync is not installed'
 }
 
 t_45_17() {
-  cs_fixture
+  csetup_fixture
   ug_config_load "$CA_CONFIG" || fail "account-only config loads ($ug_config_error)"
   assert_eq 0 "$cfg_sync" 'the account-only config leaves the sync flag clear'
-  cs_install_account
+  csetup_install_account
   local rec
   rec=$(<"$CA_FS/opt/underground/record")
   [[ $rec != *'sync'* ]] || fail 'the account-only record has no sync lines'
@@ -567,4 +628,193 @@ t_45_17() {
   ca_root remove
   assert_eq 0 "$CA_RC" "account-only remove still succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'account-only remove ends PASS'
+}
+
+t_45_18() {
+  csetup_fixture
+  csetup_install_account
+  local before_record
+  before_record=$(<"$CA_FS/opt/underground/record")
+  csetup_stage_sync
+  printf '69\n' >"$CA_ST/launchctl_run_fail"
+  ca_root install
+  assert_eq 69 "$CA_RC" 'a failed first sync run exits with its code'
+  assert_eq 'FAIL sync-agent' "$(tail -n 1 "$CA_OUT")" 'the failed initial run names the sync agent step'
+  assert_contains 'first sync run failed with exit code 69' "$(<"$CA_ERR")" 'the error names the failed first run'
+  ug_user_exists underground || fail 'the account user stays after a failed first sync run'
+  [[ -f $CA_FS/opt/underground/record && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -d $CA_FS/Users/underground ]] || fail 'the step1 account stays after a failed first sync run'
+  csetup_assert_sync_runtime_gone
+  local rec
+  rec=$(<"$CA_FS/opt/underground/record")
+  assert_contains "$before_record" "$rec" 'the account record lines stay after a failed first run'
+  [[ $rec == *'syncstatus '* ]] || fail 'the published failed status keeps the syncstatus marker'
+  assert_contains 'taken back:' "$(<"$CA_OUT")" 'the failed run reports the take-back'
+  [[ ! -e $CA_FS/opt/underground/bin && ! -e $CA_FS/opt/underground/lib && ! -e $CA_FS/opt/underground/owner/host.yml ]] || fail 'runtime files are taken back after a failed first run'
+}
+
+t_45_19() {
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
+  : >"$CA_ST/launchctl_run_pending"
+  ca_root install
+  assert_eq 0 "$CA_RC" "install waits for a running first sync ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'install ends PASS after the first run finishes'
+  [[ ! -e $CA_ST/launchctl_run_pending ]] || fail 'the running first sync completed'
+  local prints
+  prints=$(wc -l <"$CA_ST/launchctl_print_count")
+  [[ $prints -ge 3 ]] || fail "setup waited for the running job before success (prints=$prints)"
+}
+
+t_45_20() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync succeeds ($(<"$CA_ERR"))"
+  mkdir -p "$CA_FS/opt/underground/bin" || fail 'cannot make the leftover bin folder'
+  ca_root remove-sync
+  assert_eq 77 "$CA_RC" 'remove-sync refuses runtime leftovers with markers only'
+  assert_eq 'FAIL remove-sync' "$(tail -n 1 "$CA_OUT")" 'the leftover refusal ends FAIL remove-sync'
+  assert_contains 'remain without record lines' "$(<"$CA_ERR")" 'the refusal names the leftover runtime'
+  [[ -d $CA_FS/opt/underground/bin ]] || fail 'the leftover bin folder stays on refusal'
+  local rec
+  rec=$(<"$CA_FS/opt/underground/record")
+  [[ $rec == *'syncowner '* && $rec == *'syncconfig '* && $rec == *'syncstatus '* ]] || fail 'the retained markers stay on refusal'
+}
+
+t_45_21() {
+  csetup_fixture
+  csetup_install_account
+  local before_record
+  before_record=$(<"$CA_FS/opt/underground/record")
+  csetup_stage_sync
+  : >"$CA_ST/mutate_live"
+  : >"$CA_ST/launchctl_bootout_fail"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a live change fails the sync install'
+  assert_eq 'FAIL live-compare' "$(tail -n 1 "$CA_OUT")" 'the live change failure is named'
+  assert_contains 'cannot undo syncagent' "$(<"$CA_ERR")" 'the failed agent unload is named'
+  [[ -x $CA_FS/opt/underground/bin/ug-sync && -f $CA_FS/opt/underground/lib/sync.rb && -f $CA_FS/opt/underground/owner/host.yml ]] || fail 'the runtime files stay when the agent cannot be unloaded'
+  [[ -f $CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist && -e $CA_ST/sync_agent_loaded ]] || fail 'the plist and loaded agent stay when unload fails'
+  local rec k
+  rec=$(<"$CA_FS/opt/underground/record")
+  assert_contains "$before_record" "$rec" 'the account record lines stay after a failed undo'
+  for k in syncowner syncconfig syncstatus synchost syncbin synclib syncagent; do [[ $rec == *"$k "* ]] || fail "the record keeps $k when undo fails"; done
+  /bin/rm -f "$CA_ST/mutate_live" "$CA_ST/launchctl_bootout_fail"
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync recovers the kept sync ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'recovery remove-sync ends PASS'
+  csetup_assert_sync_runtime_gone
+}
+
+t_45_22() {
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
+  : >"$CA_ST/launchctl_bootstrap_fail"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a failed bootstrap fails the sync install'
+  local out list k n
+  out=$(<"$CA_OUT")
+  assert_contains 'taken back:' "$out" 'the failed install reports the take-back'
+  list=$(printf '%s\n' "$out" | sed -n 's/^taken back: //p')
+  for k in syncowner syncconfig syncstatus synchost syncbin synclib syncagent; do
+    n=$(printf '%s\n' "$list" | tr ';' '\n' | sed 's/^ *//;s/ *$//' | grep -cx "$k")
+    assert_eq 1 "$n" "take-back lists $k once"
+  done
+}
+
+t_45_23() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync succeeds ($(<"$CA_ERR"))"
+  chmod 700 "$CA_FS/Users/Shared/underground-status" || fail 'cannot narrow the status folder mode'
+  csetup_stage_sync
+  ca_root install
+  assert_eq 77 "$CA_RC" 'an existing insecure sync folder is refused'
+  assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the insecure folder refusal ends FAIL preflight'
+  assert_contains 'status' "$(<"$CA_ERR")" 'the refusal names the insecure folder'
+  assert_eq 700 "$(ug_mode_of "$CA_FS/Users/Shared/underground-status")" 'the existing status folder mode is not changed'
+  [[ ! -e $CA_FS/opt/underground/bin && ! -e $CA_FS/opt/underground/lib && ! -e $CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist ]] || fail 'no runtime is installed into an insecure folder'
+  chmod 755 "$CA_FS/Users/Shared/underground-status"
+  csetup_stage_sync
+  ca_root install
+  assert_eq 0 "$CA_RC" "re-enable succeeds after the mode is fixed ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 're-enable ends PASS after the mode fix'
+}
+
+t_45_24() {
+  csetup_fixture
+  ug_config_load "$CA_CONFIG" || fail "account config loads ($ug_config_error)"
+  local owner store rc=0
+  owner=$(ug_sync_owner_dir_path)
+  store=$(ug_sync_store_path)
+  mkdir -p "$owner" "$store" || fail 'cannot make the test folders'
+  chmod 700 "$owner" || fail 'cannot set owner folder mode'
+  chmod 700 "$store" || fail 'cannot set store folder mode'
+  ug_sync_item_undo syncowner "$(ug_sync_owner_dir_logical)" || rc=$?
+  assert_eq 0 "$rc" 'undo succeeds on a folder setup did not create'
+  [[ -d $owner && ! -L $owner ]] || fail 'undo leaves a directory it did not create'
+  rc=0
+  ug_sync_make_dir "$store" "$cfg_owner:staff" 755 || rc=$?
+  assert_eq 1 "$rc" 'make_dir refuses an existing folder with the wrong mode'
+  assert_eq 700 "$(ug_mode_of "$store")" 'make_dir does not change an existing folder mode'
+  rmdir "$owner" "$store" || fail 'cannot clean up the test folders'
+}
+
+t_45_25() {
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
+  ug_sync_run_wait=1
+  : >"$CA_ST/launchctl_no_fields"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'missing launchctl run fields are refused'
+  assert_eq 'FAIL sync-agent' "$(tail -n 1 "$CA_OUT")" 'the missing-fields failure names the sync agent'
+  assert_contains 'did not finish' "$(<"$CA_ERR")" 'the missing fields end in a timeout refusal'
+  csetup_assert_sync_runtime_gone
+  local rec
+  rec=$(<"$CA_FS/opt/underground/record")
+  [[ $rec == *'syncstatus '* ]] || fail 'the fresh status keeps the syncstatus marker'
+}
+
+t_45_26() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync succeeds ($(<"$CA_ERR"))"
+  local old_status
+  old_status=$(<"$CA_FS/Users/Shared/underground-status/underground.json")
+  : >"$CA_ST/launchctl_skip_status_write"
+  ug_sync_run_wait=1
+  csetup_stage_sync
+  ca_root install
+  assert_eq 1 "$CA_RC" 'an unchanged stale status is not accepted'
+  assert_eq 'FAIL sync-agent' "$(tail -n 1 "$CA_OUT")" 'the stale status failure names the sync agent'
+  assert_contains 'did not publish a new valid status' "$(<"$CA_ERR")" 'the stale status refusal names the missing new status'
+  assert_eq "$old_status" "$(<"$CA_FS/Users/Shared/underground-status/underground.json")" 'the old status stays unchanged'
+  csetup_assert_sync_runtime_gone
+  local rec
+  rec=$(<"$CA_FS/opt/underground/record")
+  [[ $rec == *'syncowner '* && $rec == *'syncconfig '* && $rec == *'syncstatus '* ]] || fail 'the retained markers stay after a stale status refusal'
+}
+
+t_45_27() {
+  local marker
+  for marker in launchctl_bad_status_json launchctl_missing_commit launchctl_attention_status; do
+    csetup_fixture
+    csetup_install_account
+    csetup_stage_sync
+    ug_sync_run_wait=1
+    : >"$CA_ST/$marker"
+    ca_root install
+    assert_eq 1 "$CA_RC" "$marker status is refused"
+    assert_eq 'FAIL sync-agent' "$(tail -n 1 "$CA_OUT")" "$marker failure names the sync agent"
+    assert_contains 'valid ok status with a delivered commit' "$(<"$CA_ERR")" "$marker names the status rule"
+    csetup_assert_sync_runtime_gone
+  done
 }

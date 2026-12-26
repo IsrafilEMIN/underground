@@ -21,11 +21,8 @@ module UG
       if ENV['CP_LINKS_CURRENT_DIR'] == '1' && !check && calls && JSON.parse(File.read(calls)).length == 1
         Dir.mkdir(ENV['CP_CURRENT_DIR'])
       end
-      keys = (old_links.keys | new_links.keys)
-      return keys.select { |k| old_links[k] != new_links[k] }.sort if check
-      moved = ENV['CP_LINKS_REPAIR'] == '1' ? keys : keys.select { |k| old_links[k] != new_links[k] }
-      moved += ENV['CP_LINKS_MOVED'].split(',') if ENV['CP_LINKS_MOVED']
-      moved.sort.uniq
+      return [] if check
+      ENV['CP_LINKS_MOVED'].to_s.split(',').sort.uniq
     end
   end
 end
@@ -65,6 +62,7 @@ cp_fixture() {
   CP_COMMIT=0123456789abcdef0123456789abcdef01234567
   CP_COMMIT2=89abcdef0123456789abcdef0123456789abcdef
   CP_COMMIT3=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  CP_COMMIT4=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   CP_ME=$(id -un)
   mkdir -p "$CP_ROOT" "$CP_STORE" "$CP_DATA" "$CP_SRC" "$CP_SRC2" "$CP_SRC3" "$CP_KEYS" "$CP_ROOT/origin" || fail 'cannot make fixture folders'
   chmod 755 "$CP_ROOT" "$CP_STORE"
@@ -150,7 +148,7 @@ YAML
   cp_ok
   assert_eq '.agents/AGENTS.md|.local/bin/run|.omp/agent/AGENTS.md|Library/Application Support/Tern/settings.json|skills' "$(cp_list placed)" 'placed names are relative names for the owner'
   assert_eq '' "$(cp_list held)" 'nothing is held'
-  assert_eq '.agents/AGENTS.md|.local/bin/run|.omp/agent/AGENTS.md|Library/Application Support/Tern/settings.json' "$(cp_list moved)" 'moved lists the changed link targets'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
   assert_eq 444 "$(stat -f '%Lp' "$CP_STORE/$CP_COMMIT/AGENTS.md")" 'store file is read only'
   assert_eq 555 "$(stat -f '%Lp' "$CP_STORE/$CP_COMMIT/bin/run")" 'executable stays executable and read only'
   assert_eq 755 "$(stat -f '%Lp' "$CP_STORE/$CP_COMMIT/skills")" 'store folder is readable'
@@ -178,7 +176,7 @@ t_42_2() {
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
   cp_ok
   assert_eq '.config/a.txt|.config/c.txt' "$(cp_list placed)" 'second commit places its entries'
-  assert_eq '.config/b.txt|.config/c.txt' "$(cp_list moved)" 'moved has removed and added targets'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
   assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves to the second commit'
   assert_eq a2 "$(<"$CP_STORE/$CP_COMMIT2/a.txt")" 'new commit holds the new bytes'
   [[ -d $CP_STORE/$CP_COMMIT ]] || fail 'previous commit folder stays'
@@ -197,7 +195,7 @@ t_42_3() {
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
   cp_ok
   assert_eq '' "$(cp_list placed)" 'no places means nothing is placed'
-  assert_eq '.config/a.txt' "$(cp_list moved)" 'removing an entry unlinks its target'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
   assert_eq '' "$(cp_map 0 new)" 'desired links are empty'
   assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves to the commit without places'
   [[ -d $CP_STORE/$CP_COMMIT ]] || fail 'old commit folder is kept'
@@ -219,7 +217,7 @@ t_42_4() {
   cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
   cp_ok
   assert_eq '.config/a.txt|.config/b.txt' "$(cp_list placed)" 'check plans placed names'
-  assert_eq '.config/b.txt' "$(cp_list moved)" 'check returns the planned link diff'
+  assert_eq '' "$(cp_list moved)" 'check has no backups to report'
   assert_eq true "$(cp_call_field 0 check)" 'check passes check true to Links'
   assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'check keeps current'
   [[ ! -e $CP_STORE/$CP_COMMIT2 ]] || fail 'check made no commit folder'
@@ -389,7 +387,7 @@ t_42_11() {
   cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT2"
   cp_ok
   assert_eq '.config/two' "$(cp_list placed)" 'only the kept key is placed'
-  assert_eq '.config/one' "$(cp_list moved)" 'the removed key link is moved'
+  assert_eq '' "$(cp_list moved)" 'moved holds only backups'
   [[ ! -e $CP_STORE/keys/one ]] || fail 'the removed key file is gone'
   assert_eq 'two-b' "$(<"$CP_STORE/keys/two")" 'the kept key is rotated'
   assert_eq 'unlisted-store' "$(<"$CP_STORE/keys/unlisted")" 'an unlisted store file is kept'
@@ -569,9 +567,9 @@ t_42_18() {
   assert_eq v2 "$(<"$CP_STORE/$CP_COMMIT2/a.txt")" 'content changes through current'
   printf 'v3\n' >"$CP_SRC3/a.txt"
   cp "$CP_SRC/places.yml" "$CP_SRC3/places.yml" || fail 'cannot copy places.yml'
-  ( export CP_LINKS_REPAIR=1; export CP_LINKS_MOVED='.config/a.txt.before-underground'; cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3" )
+  ( export CP_LINKS_MOVED='.config/a.txt.before-underground'; cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3" )
   cp_ok
-  assert_eq '.config/a.txt|.config/a.txt.before-underground' "$(cp_list moved)" 'moved passes Links results through'
+  assert_eq '.config/a.txt.before-underground' "$(cp_list moved)" 'moved passes backups through'
   assert_eq v3 "$(<"$CP_STORE/$CP_COMMIT3/a.txt")" 'third content is placed'
 }
 
@@ -649,4 +647,123 @@ t_42_22() {
     fail 'a failed grant writes no key, current or manifest'
   assert_eq 2 "$(cp_calls)" 'links roll back after the grant failure'
   assert_eq '' "$(ls -A "$CP_STORE/keys")" 'no temporary key file is left behind'
+}
+
+t_42_23() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .GIT/hooks/post-checkout\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a case-variant git to path is refused'
+  printf 'places:\n  - from: a.txt\n    to: .UG-lock\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a case-variant ug to path is refused'
+  mkdir -p "$CP_SRC/dir/.GIT"
+  printf 'x\n' >"$CP_SRC/dir/.GIT/config"
+  printf 'places:\n  - from: dir\n    to: .config/d\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a source tree with a case-variant git folder is refused'
+  mkdir -p "$CP_SRC/other"
+  printf 'x\n' >"$CP_SRC/other/.Ug-private"
+  printf 'places:\n  - from: other\n    to: .config/o\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 77 'a source tree with a case-variant ug name is refused'
+  /usr/bin/ruby -e 'd=ARGV[0]; s=File.join(d, "cafe\u0301"); Dir.mkdir(s); File.write(File.join(s, "secret"), "x"); File.write(File.join(d, "places.yml"), "owner_only:\n  - \"" + "caf\u00e9" + "\"\nplaces:\n  - from: \"" + "cafe\u0301/secret" + "\"\n    to: .config/s\n")' "$CP_SRC"
+  cp_run 0; cp_err 77 'a normalization-variant owner_only path is refused'
+  printf 'K\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:K\n    to: .config/k1\n  - from: key:k\n    to: .config/k2\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"; cp_err 78 'key names differing only by case are refused'
+  [[ ! -e $CP_STORE/current ]] || fail 'case and normalization refusals changed current'
+}
+
+t_42_24() {
+  cp_fixture
+  mkdir -p "$CP_SRC/a" "$CP_SRC/a-b" "$CP_SRC/a/c"
+  printf '1\n' >"$CP_SRC/a/f"
+  printf '2\n' >"$CP_SRC/a-b/f"
+  printf '3\n' >"$CP_SRC/a/c/f"
+  printf 'places:\n  - from: a\n  - from: a-b\n  - from: a/c\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'non-adjacent from overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses non-adjacent from overlap'
+  printf 'x\n' >"$CP_SRC/x"
+  printf 'y\n' >"$CP_SRC/y"
+  printf 'z\n' >"$CP_SRC/z"
+  printf 'places:\n  - from: x\n    to: .config/a\n  - from: y\n    to: .config/a-b\n  - from: z\n    to: .config/a/c\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'non-adjacent to overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses non-adjacent to overlap'
+  [[ ! -e $CP_STORE/current ]] || fail 'overlap refusals changed current'
+}
+
+t_42_25() {
+  cp_fixture
+  printf 'old\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/old.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'places:\n  - from: settings.yml\n    to: .config/new.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list placed)" 'held rename is not placed'
+  assert_eq '.config/new.yml' "$(cp_list held)" 'held rename is reported by its new target'
+  assert_eq '' "$(cp_list moved)" 'held rename moves nothing aside'
+  assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous content is kept'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves for the held rename'
+  assert_eq 'path settings.yml .config/old.yml' "$(/usr/bin/ruby -rjson -e 'p=JSON.parse(File.read(ARGV[0]))["placements"][0]; print [p["kind"],p["store"],p["to"]].join(" ")' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest records the preserved placement'
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT3"
+  cp_ok
+  assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays on a second held commit'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT3/settings.yml")" 'the previous content stays on a second held commit'
+  mkdir -p "$CP_ROOT/tools/backup"
+  ln -s 2.0 "$CP_ROOT/tools/backup/current"
+  printf 'new\n' >"$CP_SRC/settings.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT4"
+  cp_ok
+  assert_eq '.config/new.yml' "$(cp_list placed)" 'the renamed target is placed when the tool matches'
+  assert_eq '' "$(cp_list held)" 'nothing is held after the tool matches'
+  assert_eq ".config/new.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'only the new target is linked'
+  assert_eq new "$(<"$CP_STORE/$CP_COMMIT4/settings.yml")" 'new content is placed after the tool matches'
+}
+
+t_42_26() {
+  cp_fixture
+  printf 'old\n' >"$CP_SRC/old.yml"
+  printf 'places:\n  - from: old.yml\n    to: .config/x.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'new\n' >"$CP_SRC/new.yml"
+  printf 'places:\n  - from: new.yml\n    to: .config/x.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/x.yml' "$(cp_list held)" 'the held entry is reported'
+  assert_eq ".config/x.yml>$CP_STORE/current/old.yml" "$(cp_map 0 new)" 'the previous link and content path stay'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/old.yml")" 'the previous file is kept under its old store path'
+  [[ ! -e $CP_STORE/$CP_COMMIT2/new.yml ]] || fail 'the held new source is not copied'
+  printf 'other\n' >"$CP_SRC/other.yml"
+  printf 'places:\n  - from: other.yml\n    to: .config/other.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT3"
+  cp_err 78 'an ambiguous held rename is refused'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'an ambiguous refusal keeps current'
+  [[ ! -e $CP_DATA/places/$CP_COMMIT3.json && ! -e $CP_STORE/$CP_COMMIT3 ]] || fail 'an ambiguous refusal writes nothing'
+  assert_eq old "$(<"$CP_STORE/current/old.yml")" 'the previous content stays reachable through current'
+}
+
+t_42_27() {
+  cp_fixture
+  printf 'K1\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  printf 'K2\n' >"$CP_KEYS/k"
+  printf 'places:\n  - from: key:k\n    to: .config/kk\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/kk' "$(cp_list held)" 'the held key rename is reported'
+  assert_eq ".config/k>$CP_STORE/keys/k" "$(cp_map 0 new)" 'the previous key link stays'
+  assert_eq K1 "$(<"$CP_STORE/keys/k")" 'the previous key stays until the tool matches'
+  mkdir -p "$CP_ROOT/tools/backup"
+  ln -s 2.0 "$CP_ROOT/tools/backup/current"
+  cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT3"
+  cp_ok
+  assert_eq '.config/kk' "$(cp_list placed)" 'the renamed key target is placed'
+  assert_eq ".config/kk>$CP_STORE/keys/k" "$(cp_map 0 new)" 'the key link moves to the new target'
+  assert_eq K2 "$(<"$CP_STORE/keys/k")" 'the key content rotates when the tool matches'
 }

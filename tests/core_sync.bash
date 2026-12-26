@@ -1,9 +1,9 @@
-cs_run() {
+csy_run() {
   CS_RC=0
   CS_OUT=$("$CS_BIN" --config "$CS_CONFIG" "$@" 2>&1) || CS_RC=$?
 }
 
-cs_fixture() {
+csy_fixture() {
   ug_mktemp_dir
   CS_DIR=$(cd "$UG_TMPDIR" && pwd -P)
   CS_BIN=$UG_REPO_ROOT/core/bin/ug-sync
@@ -13,9 +13,9 @@ cs_fixture() {
 }
 
 t_46_1() {
-  cs_fixture
+  csy_fixture
   printf 'account: {}\n' >"$CS_CONFIG"
-  cs_run --json
+  csy_run --json
   assert_eq 0 "$CS_RC" 'an account without a source works'
   assert_contains '"connected":false' "$CS_OUT" 'no source means nothing connected'
   local rc=0
@@ -24,18 +24,18 @@ t_46_1() {
 }
 
 t_46_2() {
-  cs_fixture
+  csy_fixture
   printf 'branch: next\n' >>"$CS_CONFIG"
-  cs_run
+  csy_run
   assert_eq 78 "$CS_RC" 'duplicate keys are refused'
   assert_contains 'YAML field' "$CS_OUT" 'duplicate keys reported before normalization'
   printf 'account: {}\n---\nsource: /tmp/second\n' >"$CS_CONFIG"
-  cs_run
+  csy_run
   assert_eq 78 "$CS_RC" 'a second document cannot hide settings'
 }
 
 t_46_3() {
-  cs_fixture
+  csy_fixture
   local rc=0
   /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_CONFIG" >"$CS_DIR/normalized" || fail 'named branch refused'
   /usr/bin/ruby -rjson -e 'h=JSON.parse(File.read(ARGV.first)); exit(h["branch"]=="next" && h["every"]==60 && h["account"]["folder"]==ARGV.last)' "$CS_DIR/normalized" "$CS_ROOT" || fail 'wrong launch settings'
@@ -44,8 +44,8 @@ t_46_3() {
   assert_eq 78 "$rc" 'the second installation must not follow the live branch'
 }
 
-cs_install() {
-  cs_fixture
+csy_install() {
+  csy_fixture
   export CS_PUBLISHED=$CS_DIR/status
   mkdir -m 755 "$CS_ROOT" "$CS_ROOT/config" "$CS_DIR/status" || fail 'create installation'
   mkdir -m 700 "$CS_ROOT/owner" || fail 'create private data'
@@ -55,17 +55,17 @@ cs_install() {
 }
 
 t_46_4() {
-  cs_install
+  csy_install
   exec 8>>"$CS_ROOT/owner/sync.lock"
   /usr/bin/ruby -e 'exit(File.for_fd(8).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'hold sync lock'
-  cs_run
+  csy_run
   exec 8>&-
   assert_eq 75 "$CS_RC" "a second sync cannot start: $CS_OUT"
   [[ ! -e $CS_ROOT/owner/fetched ]] || fail 'a busy sync fetched'
 }
 
 t_46_5() {
-  cs_install
+  csy_install
   printf '%s\n' 'module UG' '  class Links' '    def initialize(config); end' '    def apply(old, fresh, check:); raise unless old.empty? && fresh.empty?; []; end' '  end' 'end' >"$CS_ROOT/lib/links.rb"
   local repo=$CS_DIR/input current=$CS_ROOT/config/current
   export GIT_AUTHOR_NAME=example GIT_AUTHOR_EMAIL=example@example.org GIT_COMMITTER_NAME=example GIT_COMMITTER_EMAIL=example@example.org
@@ -73,24 +73,24 @@ t_46_5() {
   printf 'places: [{from: item.txt}]\n' >"$repo/places.yml"
   printf 'good\n' >"$repo/item.txt"
   git -C "$repo" add . && git -C "$repo" commit -qm first && git -C "$repo" push -q "$CS_DIR/server.git" next || fail 'publish initial config'
-  cs_run --check
+  csy_run --check
   assert_eq 0 "$CS_RC" "check config: $CS_OUT"
   [[ ! -L $current && ! -e $CS_PUBLISHED/underground.json ]] || fail 'check changed delivery or status'
-  cs_run
+  csy_run
   assert_eq 0 "$CS_RC" "deliver config: $CS_OUT"
   assert_eq good "$(<"$current/item.txt")" 'content reached store'
   local first
   first=$(readlink "$current")
   printf 'places: [\n' >"$repo/places.yml"
   git -C "$repo" commit -qam invalid && git -C "$repo" push -q "$CS_DIR/server.git" next || fail 'publish invalid config'
-  cs_run --json
+  csy_run --json
   assert_eq 78 "$CS_RC" "reject invalid config: $CS_OUT"
   assert_eq "$first" "$(readlink "$current")" 'bad push retained good config'
   assert_contains '"attention"' "$(<"$CS_PUBLISHED/underground.json")" 'bad push reached status'
   assert_contains "$first" "$(<"$CS_PUBLISHED/underground.json")" 'status names last delivered commit'
   printf 'places: []\n' >"$repo/places.yml"
   git -C "$repo" commit -qam remove && git -C "$repo" push -q "$CS_DIR/server.git" next || fail 'publish removal'
-  cs_run
+  csy_run
   assert_eq 0 "$CS_RC" "resume delivery: $CS_OUT"
   [[ ! -e $current/item.txt && -f $CS_ROOT/config/$first/item.txt ]] || fail 'removed item is active or old copy gone'
 }

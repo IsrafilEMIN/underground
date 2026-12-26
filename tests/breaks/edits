@@ -1521,6 +1521,14 @@
 -      return true unless status == 0
 +      return false unless status == 0
 
+@ 41.12 core/lib/source.rb
+-      return source if SCP_LIKE.match(source)
++      return source
+
+@ 41.13 core/lib/source.rb
+-        down = seg.downcase
++        down = seg
+
 @ 42.1 core/lib/places.rb
 -      File.chmod(executable ? 0o555 : 0o444, dst)
 +      File.chmod(0o644, dst)
@@ -1538,8 +1546,8 @@
 +        moved = call_links(old_links, new_links, false)
 
 @ 42.5 core/lib/places.rb
--          settings_error!('places.yml: two entries share or nest a to path')
-+          nil
+-      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
++      nil
 
 @ 42.6 core/lib/places.rb
 -      raise UG::Error.new(2, 'places-unsupported', text, action)
@@ -1570,7 +1578,7 @@
 +      false
 
 @ 42.13 core/lib/places.rb
--      stale_keys = ((old_keys | old_drop) - keep_keys).sort.uniq
+-      stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
 +      stale_keys = (old_keys - keep_keys).sort.uniq
 
 @ 42.14 core/lib/places.rb
@@ -1608,6 +1616,26 @@
 @ 42.22 core/lib/places.rb
 -      unless ok && key_acl_safe?(path)
 +      if false
+
+@ 42.23 core/lib/places.rb
+-      return false if parts.any? { |p| reserved_segment?(p) }
++      nil
+
+@ 42.24 core/lib/places.rb
+-        (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
++        nil
+
+@ 42.25 core/lib/places.rb
+-        plan[:preserved] = candidates.map { |_i, p| p }
++        plan[:preserved] = []
+
+@ 42.26 core/lib/places.rb
+-      folded = fold_path(placement['to'])
++      return false
+
+@ 42.27 core/lib/places.rb
+-      return true if fold_path(placement['store']) == fold_path(plan[:name])
++      return false
 
 @ 43.1 core/lib/links.rb
 -      argv << '127.0.0.1'
@@ -1654,7 +1682,7 @@
 +            if false
 
 @ 43.12 core/lib/links.rb
--              moved << backup_key << key
+-              moved << backup_key
 +              moved << key
 
 @ 43.13 core/lib/links.rb
@@ -1672,6 +1700,10 @@
 @ 43.16 core/lib/links.rb
 -    SSH_TIMEOUT = 5
 +    SSH_TIMEOUT = 50
+
+@ 43.17 core/lib/links.rb
+-        folded != '.git' && !folded.start_with?('.ug-')
++        true
 
 @ 44.1 core/lib/messages.rb
 -        'state' => messages.empty? ? 'ok' : 'attention',
@@ -1760,8 +1792,8 @@
 +  printf 'localhost %s\n' "$line"
 
 @ 45.5 core/lib/sync-setup.bash
--    line=${line//@EVERY@/$every}
-+    line=${line//@EVERY@/60}
+-      printf '  <integer>%s</integer>\n' "$every"
++      printf '  <integer>60</integer>\n'
 
 @ 45.6 core/lib/plan.bash
 -    ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
@@ -1772,8 +1804,8 @@
 +  :
 
 @ 45.8 core/lib/sync-setup.bash
--    chmod "$mode" "$p" && chown "$owner" "$p"
-+    return 1
+-      if ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n'; then ug_sync_created_files+=("$(ug_sync_host_path)"); return 0; fi
++      return 1
 
 @ 45.9 core/lib/plan.bash
 -  if ug_record_has_sync; then ug_record_error="sync is installed or its retained data remains; run ug-setup --remove-sync first; removing the account is refused"; return 1; fi
@@ -1810,6 +1842,46 @@
 @ 45.17 core/lib/config.bash
 -  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
 +  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+
+@ 45.18 core/lib/sync-setup.bash
+-      printf 'the first sync run failed with exit code %s\n' "$code" >&2
++      return 0
+
+@ 45.19 core/lib/sync-setup.bash
+-    if ug_sync_agent_running_out "$out"; then
++    if false; then
+
+@ 45.20 core/lib/sync-setup.bash
+-    if ug_sync_runtime_gone; then return 3; fi
++    return 3
+
+@ 45.21 core/lib/plan.bash
+-      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
++      :
+
+@ 45.22 core/lib/sync-setup.bash
+-    if ! ug_sync_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
++    if ! ug_sync_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
+
+@ 45.23 core/lib/sync-setup.bash
+-      ug_sync_dir_is "$p" "$cfg_owner" "$mode" || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote"
++      :
+
+@ 45.24 core/lib/sync-setup.bash
+-    ug_sync_dir_is "$p" "$user" "$mode" || return 1
++    :
+
+@ 45.25 core/lib/sync-setup.bash
+-    if [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 && $status_ok == 1 ]]; then
++    if [[ $status_ok == 1 ]]; then
+
+@ 45.26 core/lib/sync-setup.bash
+-    if [[ $now != "$mark" ]]; then
++    if true; then
+
+@ 45.27 core/lib/sync-setup.bash
+-      if ug_sync_published_ok "$pub"; then status_ok=1
++      if true; then status_ok=1
 
 @ 46.1 core/bin/ug-sync
 -    puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')

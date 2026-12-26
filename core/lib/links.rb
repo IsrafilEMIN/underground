@@ -68,7 +68,15 @@ module UG
       return false if path.start_with?('/') || path.end_with?('/')
       parts = path.split('/', -1)
       return false if parts.empty?
-      parts.all? { |p| !p.empty? && p != '.' && p != '..' && p.bytesize <= 255 }
+      parts.all? do |p|
+        next false if p.empty? || p == '.' || p == '..' || p.bytesize > 255
+        folded = p.downcase
+        folded != '.git' && !folded.start_with?('.ug-')
+      end
+    end
+
+    def self.fold_path(path)
+      path.split('/').map(&:downcase).join('/')
     end
 
     def self.safe_absolute?(path)
@@ -95,14 +103,18 @@ module UG
         raise failure('unsafe_path') unless relative_path?(source[prefix.length..-1])
         out[target] = source
       end
-      set = {}
-      out.each_key { |k| set[k] = true }
+      folded = {}
       out.each_key do |k|
-        parts = k.split('/')
+        fk = fold_path(k)
+        raise failure('unsafe_path') if folded.key?(fk)
+        folded[fk] = true
+      end
+      folded.each_key do |fk|
+        parts = fk.split('/')
         acc = ''
         parts[0...-1].each do |part|
           acc = acc.empty? ? part : "#{acc}/#{part}"
-          raise failure('unsafe_path') if set[acc]
+          raise failure('unsafe_path') if folded.key?(acc)
         end
       end
       out
@@ -150,7 +162,7 @@ module UG
         'new' => new_map
       }
       raw, code = transport(local, request)
-      read_reply(raw, code, old_map, new_map)
+      read_reply(raw, code, new_map)
     end
 
     private
@@ -363,16 +375,13 @@ module UG
       nil
     end
 
-    def read_reply(raw, exit_code, old_map, new_map)
+    def read_reply(raw, exit_code, new_map)
       data = parse_json(raw)
       if exit_code == 0
         valid = data.is_a?(Hash) && data['format'] == FORMAT && data['ok'] == true && data['moved'].is_a?(Array)
         raise self.class.failure('reply') unless valid
         allowed = {}
-        (old_map.keys | new_map.keys).each do |key|
-          allowed[key] = true
-          allowed[key + BACKUP_SUFFIX] = true
-        end
+        new_map.each_key { |key| allowed[key + BACKUP_SUFFIX] = true }
         moved = []
         seen = {}
         data['moved'].each do |name|
@@ -445,17 +454,9 @@ module UG
         raise Refused.new('unsafe_path')
       end
 
-      def writable_by_agent?(stat)
-        mode = stat.mode & 0777
-        uid = Process.uid
-        return true if stat.uid == uid && (mode & 0200) != 0
-        groups = begin
-          Process.groups
-        rescue StandardError
-          [Process.gid]
-        end
-        return true if (stat.gid == Process.gid || groups.include?(stat.gid)) && (mode & 0020) != 0
-        (mode & 0002) != 0
+      def protected_dir?(path, stat)
+        stat && stat.directory? && !stat.symlink? && stat.uid != Process.uid &&
+          (stat.mode & 022) == 0 && !File.writable?(path)
       end
 
       def directory_listable?(path)
@@ -532,11 +533,9 @@ module UG
           end
         end
         rst = Links.lstat(root)
-        root_ok = rst && rst.directory? && !rst.symlink? && (rst.mode & 022) == 0 && !writable_by_agent?(rst)
-        raise Refused.new('unsafe_store') unless root_ok
+        raise Refused.new('unsafe_store') unless protected_dir?(root, rst)
         sst = Links.lstat(store)
-        store_ok = sst && sst.directory? && !sst.symlink? && (sst.mode & 022) == 0 &&
-                   !writable_by_agent?(sst) && File.readable?(store) && File.executable?(store)
+        store_ok = protected_dir?(store, sst) && File.readable?(store) && File.executable?(store)
         raise Refused.new('unsafe_store') unless store_ok
         store_real = begin
           File.realpath(store)
@@ -570,7 +569,8 @@ module UG
         keys_dir = File.join(store, 'keys')
         kst = Links.lstat(keys_dir)
         if kst
-          raise Refused.new('unsafe_store') unless kst.directory? && !kst.symlink?
+          keys_ok = protected_dir?(keys_dir, kst) && File.readable?(keys_dir) && File.executable?(keys_dir)
+          raise Refused.new('unsafe_store') unless keys_ok
           kreal = begin
             File.realpath(keys_dir)
           rescue StandardError
@@ -690,7 +690,6 @@ module UG
             raise Refused.new('unsafe_conflict') unless st.symlink? && File.readlink(path) == old_value
             File.unlink(path)
             undo << [:restore_unlinked, path, old_value]
-            moved << key
           end
           placements.each do |op, key, path, desired, extra|
             case op
@@ -699,7 +698,6 @@ module UG
               if st.nil?
                 File.symlink(desired, path)
                 undo << [:remove_created, path, desired]
-                moved << key
               elsif st.symlink? && File.readlink(path) == desired
                 next
               else
@@ -710,7 +708,6 @@ module UG
               raise Refused.new('unsafe_conflict') unless st && st.symlink? && File.readlink(path) == extra
               put_symlink(path, desired)
               undo << [:restore_link, path, extra]
-              moved << key
             when :replace_dir
               st = Links.lstat(path)
               raise Refused.new('unsafe_conflict') unless st && st.directory?
@@ -724,7 +721,6 @@ module UG
               undo << [:restore_dir, path, extra]
               File.symlink(desired, path)
               undo << [:remove_created, path, desired]
-              moved << key
             when :backup_file, :backup_symlink
               backup_key = extra
               backup_path = File.join(@home, backup_key)
@@ -733,7 +729,7 @@ module UG
               undo << [:restore_backup, path, backup_path]
               File.symlink(desired, path)
               undo << [:remove_created, path, desired]
-              moved << backup_key << key
+              moved << backup_key
             end
           end
         rescue Refused
@@ -756,10 +752,14 @@ module UG
         backup_key = key + BACKUP_SUFFIX
         backup_path = File.join(@home, backup_key)
         raise Refused.new('unsafe_path') unless Links.relative_path?(backup_key)
-        conflict = target_keys.any? { |k| k == backup_key || k.start_with?(backup_key + '/') || backup_key.start_with?(k + '/') }
-        raise Refused.new('unsafe_path') if conflict || backup_set[backup_key]
+        folded_backup = Links.fold_path(backup_key)
+        conflict = target_keys.any? do |k|
+          fk = Links.fold_path(k)
+          fk == folded_backup || fk.start_with?(folded_backup + '/') || folded_backup.start_with?(fk + '/')
+        end
+        raise Refused.new('unsafe_path') if conflict || backup_set[folded_backup]
         raise Refused.new('unsafe_conflict') unless Links.lstat(backup_path).nil?
-        backup_set[backup_key] = true
+        backup_set[folded_backup] = true
         backup_key
       end
 

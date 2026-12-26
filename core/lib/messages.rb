@@ -307,12 +307,15 @@ module UG
         pending << event('end', prev) if alert_argv && prev['alerted'] == true
       end
 
+      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending }
+      save_state(state_out)
       alert_failed = false
       alert_held = false
       if alert_argv && secrets_ok
         until pending.empty?
           break unless run_alert(pending.first, alert_argv)
           pending.shift
+          save_state(state_out)
         end
         alert_failed = !pending.empty?
       elsif alert_argv && !pending.empty?
@@ -344,14 +347,14 @@ module UG
         parts << "held #{held.length}" unless held.empty?
         parts << 'local commits not pushed' if unpushed
         base = 'sync finished'
-        given = commit.nil? ? '' : scrub(commit.to_s, 64)
+        given = commit.nil? ? '' : scrub(commit.to_s, 70)
         base = "sync finished at #{given}" unless given.empty?
         base = "#{base}: #{parts.join(', ')}" unless parts.empty?
         log << log_line(run, stamp, 'sync', 'info', base)
       end
 
       prev_commit = previous_commit
-      given_commit = commit.nil? ? '' : scrub(commit.to_s, 64)
+      given_commit = commit.nil? ? '' : scrub(commit.to_s, 70)
       delivered = given_commit.empty? ? (prev_commit || 'none') : given_commit
       facts = [
         { 'name' => 'delivered commit', 'text' => delivered },
@@ -361,17 +364,6 @@ module UG
         facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
       end
 
-      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending }
-      begin
-        save_state(state_out)
-      rescue StandardError
-        nil
-      end
-      begin
-        write_log(log, now)
-      rescue StandardError
-        nil
-      end
       status = {
         'format' => 1,
         'program' => PROGRAM,
@@ -382,6 +374,7 @@ module UG
         'stale_after' => iso(now + stale_after_seconds)
       }
       publish(status)
+      write_log(log, now)
       status
     end
 
