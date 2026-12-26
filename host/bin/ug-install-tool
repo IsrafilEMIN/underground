@@ -335,7 +335,8 @@ unpack_tar() {
   local entries
   entries=$(run_as_stage /usr/bin/tar -tf "$1" 2>/dev/null | head -n "$((max_files + 1))" | wc -l)
   (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
-  must run_as_stage /usr/bin/tar -xf "$1" -C "$stage/unpack"
+  # tar's own messages can carry names from the archive, so they are not shown.
+  run_as_stage /usr/bin/tar -xf "$1" -C "$stage/unpack" 2>/dev/null || stop failed 'cannot unpack the archive'
 }
 
 case $kind in
