@@ -1,0 +1,34 @@
+#!/bin/sh
+# Part of the root test of ug-install-tool; runs as _ugstage.
+#   attack file LABEL FILE EVIDENCE   tries to change FILE in five ways
+#   attack wait STORE EVIDENCE        waits for an installation and attacks its files
+mode=$1
+shift
+case $mode in
+  file)
+    label=$1 file=$2 evidence=$3
+    try() {
+      what=$1
+      shift
+      if "$@" </dev/null >/dev/null 2>&1; then result=CHANGED; else result=refused; fi
+      echo "$label $what $result" >>"$evidence/attacks"
+    }
+    echo evil >"$evidence/evil.$$"
+    try write sh -c 'echo evil >>"$1"' sh "$file"
+    try mode chmod 777 "$file"
+    try replace mv -f "$evidence/evil.$$" "$file"
+    try move mv -f "$file" "$evidence/stolen.$$"
+    try delete rm -f "$file"
+    ;;
+  wait)
+    store=$1 evidence=$2 n=0
+    echo alive >"$evidence/left-behind"
+    while [ "$n" -lt 6000 ]; do
+      for file in "$store"/.stage.*/dl/payload "$store"/.stage.*/verified; do
+        [ ! -e "$file" ] || "$0" file race "$file" "$evidence"
+      done
+      n=$((n + 1))
+      sleep 0.01
+    done
+    ;;
+esac

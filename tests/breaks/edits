@@ -1123,6 +1123,119 @@
 -    awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 +    awk '$1 == "ssh-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 
+@ 12.36 host/lib/install-tool.bash
+-    must chmod 555 "$stage/unpack/$program"
++    must chmod 644 "$stage/unpack/$program"
+
+@ 12.37 host/lib/install-tool.bash
+-if [[ $got != "$sha256" ]]; then
++if false; then
+
+@ 12.38 host/lib/install-tool.bash
+-if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
++if false; then
+@ 12.39 host/lib/install-tool.bash
+-  if [[ $stage_user != _ugstage ]]; then
++  if [[ $stage_user != _ugstage && $stage_user != root ]]; then
+
+@ 12.40 host/lib/install-tool.bash
+-  if [[ $stage_user != _ugstage ]]; then
++  if [[ $stage_user != _ugstage && $stage_user != 0 ]]; then
+
+@ 12.41 host/lib/install-tool.bash
+-  if [[ $stage_user != _ugstage ]]; then
++  if [[ $stage_user != _ugstage && $stage_user != ugagent ]]; then
+
+@ 12.42 host/lib/install-tool.bash
+-  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
++  if [[ ! $stage_uid =~ ^[0-9]+$ ]]; then
+
+@ 12.43 host/lib/install-tool.bash
+-  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
++  if [[ $stage_uid == 0 ]]; then
+@ 12.44 host/lib/install-tool.bash
+-if [[ -e $dest || -L $dest ]]; then
++if false; then
+
+@ 12.45 host/lib/install-tool.bash
+-    ! found=$(describe "$dest") || [[ $found != "$(cat "$manifest")" ]]; then
++    ! found=$(describe "$dest"); then
+
+@ 12.46 host/lib/install-tool.bash
+-  must ln -s "$version" "$new_link"
++  must ln -s "$version" "$new_link"; rm -f "$current_link"
+
+@ 12.47 host/lib/install-tool.bash
+-  must ln -s "$version" "$new_link"
++  must ln -s "$version" "$new_link"; rm -f "$current_link"; sleep 0.2
+
+@ 12.48 host/lib/install-tool.bash
+-    smoke_test "$dest"
++    :
+@ 12.49 host/lib/install-tool.bash
+-  run_as_stage env -i PATH=/usr/bin:/bin "$timeout_bin" -k 5 "$test_seconds" "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
++  run_as_stage env -i PATH=/usr/bin:/bin "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
+
+@ 12.50 host/lib/install-tool.bash
+-if ! timeout_bin=$(command -v timeout); then
++if ! timeout_bin=$(command -v timeout || echo missing); then
+@ 12.51 host/lib/install-tool.bash
+-must chmod 600 "$lock"
++must chmod 644 "$lock"
+
+@ 12.52 host/lib/install-tool.bash
+-(( rc != ug_exit_busy )) || stop busy "another installation uses $store"
++(( rc != ug_exit_busy )) || exit 1
+
+@ 12.53 host/lib/install-tool.bash
+-  [[ ! -L $entry ]] || stop unsafe "the archive contains the link $shown"
++  [[ ! -L $entry ]] || continue
+
+@ 12.54 host/lib/install-tool.bash
+-  (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
++  :
+
+@ 12.55 host/lib/install-tool.bash
+-  for left in "$store"/.stage.* "$tool_dir"/.new-* "$tool_dir"/.current.* "$tool_dir"/.manifest.*; do
++  for left in "$tool_dir"/.manifest.*; do
+@ 12.56 host/lib/install-tool.bash
+-  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
++  :
+@ 12.57 host/bin/ug-install-tool
+-exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
++exec /usr/bin/env -i PATH="$PATH" HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
+
+@ 12.62 host/lib/install-tool.bash
+-    *) usage ;;
++    *) shift; continue ;;
+
+@ 12.64 host/lib/install-tool.bash
+-if [[ $PATH != /usr/bin:/bin:/usr/sbin:/sbin || $HOME != /var/empty ]]; then
++if false; then
+@ 12.66 host/lib/install-tool.bash
+-  [[ $answer != 4[0-9][0-9] ]] || stop failed "the server answers $answer for $shown_url; the version in use stays"
++  :
+@ 12.65 host/lib/install-tool.bash
+-  [[ -n $top && $top != *$'\n'* && -d $top ]] || stop unsafe 'the archive does not have exactly one folder at its top'
++  top=${top%%$'\n'*}; [[ -d $top ]] || top=$stage/unpack/demo_$version
+@ 12.63 host/lib/install-tool.bash
+-    PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
++    PATH | HOME | PWD | OLDPWD | SHLVL | _ | RUBYOPT) ;;
+
+@ 12.58 host/bin/ug-install-tool
+-#!/bin/bash -p
++#!/bin/bash
+
+@ 12.59 host/bin/ug-install-tool
+-exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
++exec /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
+
+@ 12.60 host/lib/install-tool.bash
+-[[ -z $linked ]] || stop unsafe 'the archive contains a hard link'
++:
+@ 12.61 host/lib/install-tool.bash
+-  [[ $shown != *[[:cntrl:]]* ]] || stop unsafe 'a file name in the archive has a control character'
++  :
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"
@@ -1554,3 +1667,155 @@
 +  exec "$@"
 +fi
 +exec flock -E 75 -w "$seconds" "$file" "$@"
+
+@ 35.1 host/agent/agent-tools
+-  args=(--name "$name" --version "$version" --kind "$kind" --url "$url" --sha256 "$sha" --program "$program" --strip "$strip" --test-seconds "$seconds" --store "$tools_dir" --stage-user "$stage_user")
++  args=(--name "$name" --version "$version" --kind "$kind" --url "$url" --sha256 "$sha" --program "$program" --strip "$strip" --test-seconds "$seconds" --store "$tools_dir" --stage-user _ugstage)
+
+@ 35.2 host/agent/agent-tools
+-    fd = File.open(src, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
++    fd = File.open(src, File::RDONLY | File::NONBLOCK)
+
+@ 35.3 host/agent/agent-tools
+-MAX_WISH = 256 * 1024
++MAX_WISH = 512 * 1024
+
+@ 35.4 host/agent/agent-tools
+-    refused('', 'the wish is not valid JSON')
++    refused('', 'the wish could not be read')
+
+@ 35.5 host/agent/agent-tools
+-    raise 'format must be 1' unless doc['format'].is_a?(Integer) && doc['format'] == 1
++    raise 'format must be 1' unless doc['format'].is_a?(Integer) && doc['format'] >= 1
+
+@ 35.6 host/agent/agent-tools
+-    raise "unknown field #{unknown.first}" unless unknown.empty?
++    nil
+
+@ 35.7 host/agent/agent-tools
+-      raise "tool #{name}: invalid version" unless version.is_a?(String) && version =~ VERSION_RE && version != 'latest' && version != 'current'
++      raise "tool #{name}: invalid version" unless version.is_a?(String) && version =~ VERSION_RE && version != 'current'
+
+@ 35.8 host/agent/agent-tools
+-  "$installer" "${args[@]}" 9>&- </dev/null >/dev/null 2>"$err_file" || rc=$?
++  "$installer" "${args[@]}" 9>&- </dev/null >/dev/null 2>"$err_file" || rc=0
+
+@ 35.9 host/agent/agent-tools
+-    when 0 then puts 'skip'
++    when 0 then puts 'run'
+
+@ 35.10 host/agent/agent-tools
+-  entry['retry_at'] = code == 69 ? now + 300 : 0
++  entry['retry_at'] = code == 69 ? now + 30 : 0
+
+@ 35.11 host/agent/agent-tools
+-    when 75 then puts 'run'
++    when 75 then puts 'skip'
+
+@ 35.12 host/agent/agent-tools
+-    when 75 then puts 'run'
+-    else puts 'skip'
++    when 75 then puts 'run'
++    else puts 'run'
+
+@ 35.13 host/agent/agent-tools
+-  result = result_text(commit, at, new_state, '', tools)
+-  atomic_write(result_path, result, 0644)
++  result = result_text(commit, at, new_state, '', tools)
++  atomic_write(result_path, result, 0644) if new_state == 'done'
+
+@ 35.14 host/agent/gh
+-if [[ -x "@TOOLS_DIR@/gh/current/bin/gh" ]]; then
++if false; then
+
+@ 35.15 host/agent/agent-tools
+-      raise "tool #{name}: the store has a file with that name" if %w[result.json install.log].include?(name)
++      nil
+
+@ 35.16 host/lib/install-tool.bash
+-[[ $name != result.json && $name != install.log ]] || stop settings "invalid tool name $name; the store has a file with that name"
++true
+
+@ 36.1 host/lib/sources.bash
+-      rm -f "$tmp/tools.yml" &&
++      true &&
+
+@ 36.2 host/lib/tools.rb
+-  unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
++  unless name.is_a?(String) && name.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/)
+
+@ 36.3 host/lib/tools.rb
+-  invalid!("#{label}: field name is used more than once") if seen[name]
++  :
+
+@ 36.4 host/lib/tools.rb
+-      version != 'latest' && version != 'current'
++      true
+
+@ 36.5 host/lib/tools.rb
+-  unless %w[bin tar tar.gz zip].include?(kind)
++  unless false
+
+@ 36.6 host/lib/tools.rb
+-  unless url.is_a?(String) && url.start_with?('https://') && url.length <= 2000 &&
++  unless url.is_a?(String) && url.length <= 2000 &&
+
+@ 36.7 host/lib/tools.rb
+-  unless sha256.is_a?(String) && sha256.match?(/\A[0-9a-f]{64}\z/)
++  unless sha256.is_a?(String) && sha256.match?(/\A[0-9a-fA-F]{64}\z/)
+
+@ 36.8 host/lib/tools.rb
+-  unless plain_relative_path?(program)
++  unless false
+
+@ 36.9 host/lib/tools.rb
+-  if strip == 1 && kind == 'bin'
++  if false
+
+@ 36.10 host/lib/tools.rb
+-  unless test.is_a?(Array) && test.length >= 1 && test.length <= 20
++  unless test.is_a?(Array) && test.length <= 20
+
+@ 36.11 host/lib/tools.rb
+-  unless test_seconds.is_a?(Integer) && test_seconds >= 1 && test_seconds <= 120
++  unless test_seconds.is_a?(Integer) && test_seconds >= 1
+
+@ 36.12 host/lib/tools.rb
+-invalid!('field format must be 1') unless doc['format'] == 1
++:
+
+@ 36.13 host/lib/sources.bash
+-        ug_sync_tools_problem tools-invalid "commit ${rev:0:7}: ${msg:-tools.yml is not valid}" "$problems"
++        :
+
+@ 36.14 host/lib/sources.bash
+-    elif git -C "$config" log -1 --format=%H "$rev" -- tools.yml 2>/dev/null | grep -q .; then
++    elif false; then
+
+@ 36.15 host/lib/sources.bash
+-  [[ -n $dir && -d $dir && ! -L $dir && -O $dir ]] || return 1
++  return 1
+
+@ 36.16 host/lib/sources.bash
+-            ug_sync_tools_problem "tool-failed:$name" "tool $name failed with exit $exit_code at commit ${wish_commit:0:7}: $text" "$problems"
++            :
+
+@ 36.17 host/lib/sources.bash
+-          if (( now_epoch - start >= 900 )); then
++          if false; then
+
+@ 36.18 host/lib/sources.bash
+-      working) printf 'tools-refused\n' >>"$good" ;;
++      working) ;;
+
+@ 36.19 host/lib/sources.bash
+-  if (( ! wish_done )) && [[ $wish_at =~ ^[0-9]+$ ]] && (( now_epoch - wish_at >= 900 )); then
++  if false; then
+
+@ 36.20 host/bin/ug-sync
+-      ! grep -qxF -- "$name" "$work/tools-names"
++      false
+
+@ 36.21 host/lib/tools.rb
+-  invalid!("#{label}: field name is reserved") if %w[result.json install.log].include?(name)
++  :

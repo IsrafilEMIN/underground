@@ -1,0 +1,6 @@
+#!/bin/sh
+# Test tool that hangs, ignores a polite stop and leaves a child behind.
+trap '' TERM HUP
+nohup sleep 120 </dev/null >/dev/null 2>&1 &
+sleep 120
+sleep 120

@@ -244,7 +244,7 @@ install_service_code() {
   local dir="$data/services" new="$data/services.new" old="$data/services.old" f
   rm -rf "$new" "$old"
   install -d -m 700 "$new" "$new/host/bin" "$new/host/lib"
-  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-status host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/exit-codes host/lib/exit.bash host/lib/hex-stt.py host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
+  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-status host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/exit-codes host/lib/exit.bash host/lib/hex-stt.py host/lib/sources.bash host/lib/tools.rb host/lib/ug.bash host/facts host/services VERSIONS; do
     put "$src/$f" "$new/$f" 444
   done
   chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-status" "$new/host/bin/ug-sync"

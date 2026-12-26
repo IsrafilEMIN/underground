@@ -302,6 +302,7 @@ ug_sync_one() {
       /usr/bin/tar -xf "$tar" -C "$tmp" &&
       [[ -x /usr/bin/ruby && -f $src/host/lib/config-format.rb ]] &&
       /usr/bin/ruby "$src/host/lib/config-format.rb" --root "$tmp" --discovered "$discovered" --harness omp &&
+      rm -f "$tmp/tools.yml" &&
       rm -rf "$tmp/harnesses" "$tmp/home" "$tmp/dream" "$tmp/carly" &&
       ug_sync_pack "$tmp" "$tar" &&
       ug_sync_deliver "$agent" "$unpack" "$target" "$key" "$tar" || rc=$?
@@ -786,4 +787,192 @@ ug_sync_write_status() {
   fi
   rm -f -- "$tmp"
   return 1
+}
+
+ug_sync_tools_wish_dir_ok() {
+  local dir=$1
+  [[ -n $dir && -d $dir && ! -L $dir && -O $dir ]] || return 1
+  [[ -z $(find "$dir" -maxdepth 0 \( -perm -020 -o -perm -002 \) 2>/dev/null) ]]
+}
+
+ug_sync_tools_write_wish() {
+  local dir=$1 file=$2 src=$3 tmp
+  ug_sync_tools_wish_dir_ok "$dir" || return 1
+  if [[ -f $file && ! -L $file ]] && cmp -s "$src" "$file"; then
+    return 0
+  fi
+  tmp=$(mktemp "$dir/.tools.json.XXXXXX") || return 1
+  if ! { cat "$src" >"$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$file"; }; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+ug_sync_tools_time() {
+  local value=$1
+  [[ $value =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  /usr/bin/ruby -rtime -e 'begin; print Time.iso8601(ARGV[0]).to_i; rescue ArgumentError; exit 1; end' -- "$value" 2>/dev/null
+}
+
+ug_sync_tools_mtime() {
+  /usr/bin/ruby -e 'print File.mtime(ARGV[0]).to_i' -- "$1" 2>/dev/null
+}
+
+ug_sync_tools_problem() {
+  local id=$1 text=$2 problems=$3
+  text=$(printf '%s' "$text" | tr -d '\000-\037\177')
+  printf '%s\t%s\n' "$id" "$text" >>"$problems"
+}
+
+ug_sync_tools_wish() {
+  local src=$1 config=$2 rev=$3 sources_ok=$4 config_in_sources=$5 wish_dir=$6 problems=$7 good=$8 work=$9
+  local list=$work/tools.yml msg wish=$wish_dir/tools.json
+  if [[ -n $config && -n $rev ]]; then
+    if git -C "$config" cat-file -e "$rev:tools.yml" 2>/dev/null; then
+      : >"$list"
+      if ! git -C "$config" show "$rev:tools.yml" >"$list" 2>/dev/null; then
+        ug_sync_tools_problem tools-invalid "commit ${rev:0:7}: tools.yml cannot be read" "$problems"
+      elif ! /usr/bin/ruby "$src/host/lib/tools.rb" "$list" "$rev" >"$work/wish.json" 2>"$work/tools.err"; then
+        msg=$(tr '\n\t' '  ' <"$work/tools.err")
+        ug_sync_tools_problem tools-invalid "commit ${rev:0:7}: ${msg:-tools.yml is not valid}" "$problems"
+        if [[ -f $wish && ! -L $wish ]]; then
+          jq -r '.tools[]? | select(type == "object") | .name // empty' "$wish" 2>/dev/null >"$work/tools-names" || :
+        fi
+        if ug_sync_tools_wish_dir_ok "$wish_dir"; then
+          printf 'wish-missing\n' >>"$good"
+        else
+          ug_sync_tools_problem wish-missing "the wish folder ${wish_dir:-?} is missing or cannot be used" "$problems"
+        fi
+      else
+        printf 'tools-invalid\n' >>"$good"
+        jq -r '.tools[]? | select(type == "object") | .name // empty' "$work/wish.json" 2>/dev/null >"$work/tools-names" || :
+        if ! ug_sync_tools_wish_dir_ok "$wish_dir"; then
+          ug_sync_tools_problem wish-missing "the wish folder ${wish_dir:-?} is missing or cannot be used; the wish was not written" "$problems"
+        elif ! ug_sync_tools_write_wish "$wish_dir" "$wish" "$work/wish.json"; then
+          ug_sync_tools_problem wish-missing "the wish in $wish_dir cannot be written" "$problems"
+        else
+          printf 'wish-missing\n' >>"$good"
+        fi
+      fi
+    elif git -C "$config" log -1 --format=%H "$rev" -- tools.yml 2>/dev/null | grep -q .; then
+      printf 'tools-invalid\n' >>"$good"
+      : >"$work/tools-names"
+      printf '{"format":1,"commit":"%s","tools":[]}\n' "$rev" >"$work/wish.json"
+      if ! ug_sync_tools_wish_dir_ok "$wish_dir"; then
+        ug_sync_tools_problem wish-missing "the wish folder ${wish_dir:-?} is missing or cannot be used; the wish was not written" "$problems"
+      elif ! ug_sync_tools_write_wish "$wish_dir" "$wish" "$work/wish.json"; then
+        ug_sync_tools_problem wish-missing "the wish in $wish_dir cannot be written" "$problems"
+      else
+        printf 'wish-missing\n' >>"$good"
+      fi
+    else
+      printf 'tools-invalid\n' >>"$good"
+      printf 'wish-missing\n' >>"$good"
+      : >"$work/tools-names"
+    fi
+  elif (( sources_ok )) && [[ -z $config_in_sources ]]; then
+    printf 'tools-invalid\n' >>"$good"
+    printf 'wish-missing\n' >>"$good"
+    : >"$work/tools-names"
+  fi
+}
+
+ug_sync_tools_result() {
+  local wish_dir=$1 tools_dir=$2 data=$3 problems=$4 good=$5 facts=$6 work=$7 now_epoch=$8
+  local wish=$wish_dir/tools.json result=$tools_dir/result.json state_file=$data/tools-69-since
+  local wish_commit= result_commit= result_state= result_text= result_at= result_at_epoch=
+  local wish_at= wish_done=0 tools= name exit_code version text start existing tmp
+  if ! ug_sync_tools_wish_dir_ok "$wish_dir" || [[ ! -f $wish || -L $wish ]]; then
+    return 0
+  fi
+  wish_commit=$(jq -r 'if .format == 1 and ((.commit | type) == "string") and (.commit | test("^[0-9a-f]{40}$")) and ((.tools | type) == "array") then .commit else empty end' "$wish" 2>/dev/null) || wish_commit=
+  [[ -n $wish_commit ]] || return 0
+  jq -r '.tools[]? | select(type == "object") | .name // empty' "$wish" 2>/dev/null >"$work/wish-names" || :
+  wish_at=$(ug_sync_tools_mtime "$wish") || wish_at=
+  if [[ -n $tools_dir && -f $result && ! -L $result ]]; then
+    result_commit=$(jq -r 'if .format == 1 and ((.commit | type) == "string") then .commit else empty end' "$result" 2>/dev/null) || result_commit=
+  fi
+  if [[ -n $result_commit && $result_commit == "$wish_commit" ]]; then
+    result_state=$(jq -r 'if (.state | type) == "string" then .state else empty end' "$result" 2>/dev/null) || result_state=
+    result_text=$(jq -r 'if (.text | type) == "string" then .text[0:300] else "" end' "$result" 2>/dev/null) || result_text=
+    result_at=$(jq -r 'if (.at | type) == "string" then .at else empty end' "$result" 2>/dev/null) || result_at=
+    result_at_epoch=$(ug_sync_tools_time "$result_at") || result_at_epoch=
+    case $result_state in
+      done | working | refused) ;;
+      *) result_state= ;;
+    esac
+  fi
+  if [[ -n $result_state ]]; then
+    case $result_state in
+      done)
+        printf 'tools-late\n' >>"$good"
+        printf 'tools-refused\n' >>"$good"
+        wish_done=1
+        ;;
+      working) printf 'tools-refused\n' >>"$good" ;;
+      refused)
+        if [[ -n $result_text ]]; then
+          ug_sync_tools_problem tools-refused "the root service refused the wish of commit ${wish_commit:0:7}: $result_text" "$problems"
+        else
+          ug_sync_tools_problem tools-refused "the root service refused the wish of commit ${wish_commit:0:7}" "$problems"
+        fi
+        ;;
+    esac
+    if [[ $result_state == refused ]]; then
+      rm -f -- "$state_file"
+    else
+      tools=$(jq -r '
+        if (.tools | type) == "array" then
+          .tools[] |
+          select((.name | type) == "string") |
+          select(.name | test("^[a-z0-9][a-z0-9._-]{0,63}$")) |
+          select((.exit | type) == "number") |
+          select(.exit == (.exit | floor)) |
+          select((.version | type) == "string") |
+          select(.version | test("^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")) |
+          [.name, (.exit | tostring), .version, (if (.text | type) == "string" then .text[0:300] else "" end)] | @tsv
+        else empty end' "$result" 2>/dev/null) || tools=
+      : >"$work/tools-69-current"
+      while IFS=$'\t' read -r name exit_code version text; do
+        [[ -n $name ]] || continue
+        grep -qxF -- "$name" "$work/wish-names" || continue
+        if [[ $exit_code == 0 ]]; then
+          printf 'tool-failed:%s\n' "$name" >>"$good"
+          printf 'tool %s\t%s\n' "$name" "$version" >>"$facts"
+        elif [[ $exit_code == 69 ]]; then
+          start=$now_epoch
+          existing=$(awk -F '\t' -v c="$wish_commit" -v n="$name" '$1 == c && $2 == n { print $3; exit }' "$state_file" 2>/dev/null) || existing=
+          if [[ $existing =~ ^[0-9]+$ ]] && (( existing < start )); then start=$existing; fi
+          if [[ $result_at_epoch =~ ^[0-9]+$ ]] && (( result_at_epoch < start )); then start=$result_at_epoch; fi
+          printf '%s\t%s\t%s\n' "$wish_commit" "$name" "$start" >>"$work/tools-69-current"
+          if (( now_epoch - start >= 900 )); then
+            if [[ -n $text ]]; then
+              ug_sync_tools_problem "tool-failed:$name" "tool $name cannot be reached (exit 69) at commit ${wish_commit:0:7}: $text" "$problems"
+            else
+              ug_sync_tools_problem "tool-failed:$name" "tool $name cannot be reached (exit 69) at commit ${wish_commit:0:7}" "$problems"
+            fi
+          fi
+        else
+          if [[ -n $text ]]; then
+            ug_sync_tools_problem "tool-failed:$name" "tool $name failed with exit $exit_code at commit ${wish_commit:0:7}: $text" "$problems"
+          else
+            ug_sync_tools_problem "tool-failed:$name" "tool $name failed with exit $exit_code at commit ${wish_commit:0:7}" "$problems"
+          fi
+        fi
+      done <<<"$tools"
+      if [[ -s $work/tools-69-current ]]; then
+        tmp=$(mktemp "$data/.tools-69.XXXXXX") || tmp=
+        if [[ -n $tmp ]] && cat "$work/tools-69-current" >"$tmp" && chmod 600 "$tmp" && mv -f -- "$tmp" "$state_file"; then
+          :
+        else
+          [[ -z $tmp ]] || rm -f -- "$tmp"
+        fi
+      else
+        rm -f -- "$state_file"
+      fi
+    fi
+  fi
+  if (( ! wish_done )) && [[ $wish_at =~ ^[0-9]+$ ]] && (( now_epoch - wish_at >= 900 )); then
+    ug_sync_tools_problem tools-late "no done result for the wish of commit ${wish_commit:0:7} 15 minutes after it was written" "$problems"
+  fi
 }
