@@ -252,3 +252,13 @@ t_2_10() {
   assert_eq 555 "$(ug_mode "$UP_HOME/scripts/other.sh")" 'a file that gained its executable bit is placed mode 555'
   assert_eq 444 "$(ug_mode "$UP_HOME/scripts/lib.sh")" 'an updated ordinary file stays mode 444'
 }
+
+t_2_11() {
+  up_setup
+  up_put 'Library/My Notes/info.txt' 'spaced file'
+  up_commit spaced
+  place "$UG_TMPDIR/spaced.tar"
+  assert_eq 0 "$up_rc" "agent-unpack --place accepts spaces inside names ($up_err)"
+  assert_eq 'spaced file' "$(cat "$UP_HOME/Library/My Notes/info.txt" 2>/dev/null)" 'the file with a space in its path is placed'
+  assert_eq 444 "$(ug_mode "$UP_HOME/Library/My Notes/info.txt")" 'the spaced file is placed read-only'
+}
