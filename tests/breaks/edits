@@ -1040,6 +1040,25 @@
 @ 12.38 host/bin/ug-install-tool
 -if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
 +if false; then
+@ 12.39 host/bin/ug-install-tool
+-  if [[ $stage_user != _ugstage ]]; then
++  if [[ $stage_user != _ugstage && $stage_user != root ]]; then
+
+@ 12.40 host/bin/ug-install-tool
+-  if [[ $stage_user != _ugstage ]]; then
++  if [[ $stage_user != _ugstage && $stage_user != 0 ]]; then
+
+@ 12.41 host/bin/ug-install-tool
+-  if [[ $stage_user != _ugstage ]]; then
++  if [[ $stage_user != _ugstage && $stage_user != ugagent ]]; then
+
+@ 12.42 host/bin/ug-install-tool
+-  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
++  if [[ ! $stage_uid =~ ^[0-9]+$ ]]; then
+
+@ 12.43 host/bin/ug-install-tool
+-  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
++  if [[ $stage_uid == 0 ]]; then
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"

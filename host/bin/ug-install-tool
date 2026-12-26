@@ -89,9 +89,19 @@ if [[ $store != /* ]]; then
   printf 'ug-install-tool: wrong settings: store must be an absolute path (%s)\n' "$store" >&2
   exit 78
 fi
-if [[ $(id -u) -eq 0 && $stage_user == none ]]; then
-  printf 'ug-install-tool: unsafe: --stage-user none is refused when running as root; use _ugstage\n' >&2
-  exit 77
+stage_base=${TMPDIR:-/tmp}
+if [[ $(id -u) -eq 0 ]]; then
+  if [[ $stage_user != _ugstage ]]; then
+    printf 'ug-install-tool: unsafe: as root only the staging user _ugstage is accepted, not %s; nothing changed\n' "$stage_user" >&2
+    exit 77
+  fi
+  stage_uid=$(id -u _ugstage 2>/dev/null) || stage_uid=
+  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
+    printf 'ug-install-tool: unsafe: _ugstage must exist and must not have user number 0 (got "%s"); nothing changed\n' "$stage_uid" >&2
+    exit 77
+  fi
+  # Root's own TMPDIR is closed to other users, so _ugstage could not reach a stage in it.
+  stage_base=/tmp
 fi
 
 tool_dir=$store/$name
@@ -114,19 +124,19 @@ if [[ -e $dest ]]; then
   exit 2
 fi
 
-stage=$(mktemp -d "${TMPDIR:-/tmp}/ug-install.XXXXXX") || exit 1
+stage=$(mktemp -d "$stage_base/ug-install.XXXXXX") || exit 1
 tmp_dest=
 trap 'chmod -R u+w -- "$stage" 2>/dev/null || true; rm -rf -- "$stage"; [[ -z $tmp_dest ]] || { chmod -R u+w -- "$tmp_dest" 2>/dev/null || true; rm -rf -- "$tmp_dest"; }' EXIT
 mkdir -p "$stage/dl" "$stage/unpack" "$stage/copy" || exit 1
 
 if [[ $(id -u) -eq 0 ]]; then
-  id -u "$stage_user" >/dev/null 2>&1 || {
-    printf 'ug-install-tool: unsafe: staging user %s does not exist\n' "$stage_user" >&2
-    exit 77
-  }
+  # _ugstage may not be able to read the caller's working directory.
+  cd / || exit 1
   # Traverse-only parent so _ugstage can reach its own 0700 subdirs without listing siblings.
   chmod 711 "$stage" || exit 1
-  chown "$stage_user" "$stage/dl" "$stage/unpack" || exit 1
+  chown "$stage_user" "$stage/dl" || exit 1
+  # For a single file root writes into unpack itself, so _ugstage must not own it.
+  [[ $kind == bin ]] || chown "$stage_user" "$stage/unpack" || exit 1
   chmod 700 "$stage/dl" "$stage/unpack" || exit 1
   chmod 755 "$stage/copy" || exit 1
 fi

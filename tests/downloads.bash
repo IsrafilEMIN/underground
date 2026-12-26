@@ -370,3 +370,42 @@ t_12_38() {
     --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq 77 "$rc" 'plain http URL is refused with exit 77'
 }
+
+# Runs the installer with an id stub that answers 0 for the caller. $1 is the
+# staging user, $2 the user number of _ugstage (empty: no such user), $3 the
+# words that the refusal must contain.
+stage_user_refused() {
+  ug_mktemp_dir
+  local stubs=$UG_TMPDIR/stubs store=$UG_TMPDIR/store rc=0
+  mkdir -p "$stubs" "$store"
+  cat >"$stubs/id" <<EOF
+#!/bin/sh
+[ "\$#" -gt 1 ] || { echo 0; exit 0; }
+case \$2 in
+  root | 0) echo 0 ;;
+  _ugstage) [ -n "$2" ] || exit 1; echo "$2" ;;
+  *) echo 502 ;;
+esac
+EOF
+  printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$UG_TMPDIR/staged" >"$stubs/mktemp"
+  printf '#!/bin/sh\n: >"%s"\nexit 22\n' "$UG_TMPDIR/downloaded" >"$stubs/curl"
+  chmod +x "$stubs/id" "$stubs/mktemp" "$stubs/curl"
+  PATH=$stubs:/usr/bin:/bin "$UG_REPO_ROOT/host/bin/ug-install-tool" \
+    --name demo --version 1.0.0 --url https://example.invalid/demo \
+    --sha256 "$(printf 'a%.0s' {1..64})" --store "$store" --stage-user "$1" 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq 77 "$rc" "root refuses staging user $1 with exit 77 ($(cat "$UG_TMPDIR/err"))"
+  assert_contains "$3" "$(cat "$UG_TMPDIR/err")" 'stderr names the reason'
+  assert_eq '' "$(ls -A "$store")" 'the store is untouched'
+  assert_eq no "$([[ -e $UG_TMPDIR/staged ]] && echo yes || echo no)" 'no staging folder is made'
+  assert_eq no "$([[ -e $UG_TMPDIR/downloaded ]] && echo yes || echo no)" 'nothing is downloaded'
+}
+
+t_12_39() { stage_user_refused root 450 'only the staging user _ugstage is accepted, not root'; }
+
+t_12_40() { stage_user_refused 0 450 'only the staging user _ugstage is accepted, not 0'; }
+
+t_12_41() { stage_user_refused ugagent 450 'only the staging user _ugstage is accepted, not ugagent'; }
+
+t_12_42() { stage_user_refused _ugstage 0 'must not have user number 0'; }
+
+t_12_43() { stage_user_refused _ugstage '' '_ugstage must exist'; }
