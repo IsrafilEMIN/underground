@@ -856,6 +856,14 @@ t_40_19() {
   [[ $CA_RC == 1 ]] || fail 'a failed user creation must fail the run'
   assert_eq "FAIL account-user" "$(tail -n 1 "$CA_OUT")" 'the last line names the account step'
   ca_assert_gone
+  # A killed run takes nothing back; only the record on disk is left for --remove.
+  ug_takeback() { return 0; }
+  ca_root install
+  ug_user_exists underground || fail 'the killed run leaves a half-made user'
+  assert_contains 'user underground' "$(<"$CA_FS/opt/underground/record")" 'the record names the user before the step is done'
+  ca_root remove
+  assert_eq 0 "$CA_RC" "remove takes back a killed run ($(<"$CA_ERR"))"
+  ca_assert_gone
 }
 
 t_40_20() {
