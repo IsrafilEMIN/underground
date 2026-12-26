@@ -244,14 +244,15 @@ install_service_code() {
   local dir="$data/services" new="$data/services.new" old="$data/services.old" f
   rm -rf "$new" "$old"
   install -d -m 700 "$new" "$new/host/bin" "$new/host/lib"
-  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/hex-stt.py host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do
+  for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-status host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/exit-codes host/lib/exit.bash host/lib/hex-stt.py host/lib/sources.bash host/lib/tools.rb host/lib/ug.bash host/facts host/services VERSIONS; do
     put "$src/$f" "$new/$f" 444
   done
-  chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-sync"
+  chmod 555 "$new/host/bin/ug-backup" "$new/host/bin/ug-omp" "$new/host/bin/ug-status" "$new/host/bin/ug-sync"
   [[ ! -e $dir ]] || mv "$dir" "$old"
   mv "$new" "$dir"
   rm -rf "$old"
   link "$dir/host/bin/ug-omp" "$bin_dir/omp"
+  link "$dir/host/bin/ug-status" "$bin_dir/ug-status"
   ug_say ok "service code" "installed in $dir, omp (Carly) in $bin_dir"
 }
 
@@ -291,6 +292,8 @@ start_services() {
 
 sync_sources() {
   local out
+  [[ -f $data/alert-command ]] ||
+    later+=("write the command that sends an alert as one line into $data/alert-command; it gets one JSON object; until then a failed sync alerts nobody")
   if out=$("$data/services/host/bin/ug-sync" 2>&1); then
     ug_say ok sources "synced $data/sources into the agent home"
   else

@@ -106,7 +106,7 @@ EOF
 t_6_2() {
   us_fixture
   us_run
-  assert_eq 1 "$us_rc" 'ug-sync with no sources file exits 1'
+  assert_eq "$ug_exit_settings" "$us_rc" 'ug-sync with no sources file ends with wrong settings'
   assert_contains "no $US_SOURCES; run host/bin/ug-setup" "$us_err" 'the log names the missing sources file'
   assert_eq no "$([[ -e $UG_TMPDIR/sudo.users ]] && echo yes || echo no)" 'nothing is unpacked'
   : >"$US_SOURCES"
@@ -846,6 +846,361 @@ t_6_34() {
   assert_eq "$old_head" "$(us_git -C "$mirror" rev-parse HEAD)" 'mirror stays at old commit after refused rewrite'
 }
 
+# Goal 10 through the whole program: the owner's folder is never pulled, so
+# everything that arrives came from the server.
+goal_10_setup() {
+  us_fixture
+  us_unpack
+  G_REMOTE=$UG_TMPDIR/remote.git
+  G_WORK=$UG_TMPDIR/work
+  G_ALERTS=$UG_TMPDIR/alerts
+  G_STATUS=$UG_TMPDIR/status.json
+  local owner=$US_HOME/repos/agent-config
+  mkdir -p "$G_WORK/skills/one" "${owner%/*}"
+  printf 'theme: dark\n' >"$G_WORK/config.yml"
+  printf 'first\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git init -q --bare -b main "$G_REMOTE" && us_git -C "$G_WORK" init -q -b main &&
+    us_git -C "$G_WORK" remote add origin "file://$G_REMOTE" || fail 'cannot make the server'
+  goal_10_push first
+  us_git clone -q "file://$G_REMOTE" "$owner" || fail 'cannot make the folder of the owner'
+  printf '~/repos/agent-config .omp/agent\n' >"$US_SOURCES"
+  printf 'cat >>"%s"\n' "$G_ALERTS" >"${US_SOURCES%/*}/alert-command"
+  : >"$G_ALERTS"
+}
+goal_10_push() {
+  us_git -C "$G_WORK" add -A && us_git -C "$G_WORK" commit -q -m "$1" && us_git -C "$G_WORK" push -q origin main ||
+    fail "cannot push: $1"
+}
+goal_10_sync() {
+  us_rc=0
+  HOME=$US_HOME PATH=$US_STUBS:/usr/bin:/bin "$US_SRC/host/bin/ug-sync" --status-file "$G_STATUS" 2>"$UG_TMPDIR/err" || us_rc=$?
+  us_err=$(cat "$UG_TMPDIR/err")
+}
+goal_10_git_says() { # git cannot ask the server: $1 is its message
+  printf '#!/bin/sh\ncase " $* " in *" ls-remote "*) echo "fatal: %s" >&2; exit 128 ;; esac\nexec /usr/bin/git "$@"\n' "$1" >"$US_STUBS/git"
+  chmod +x "$US_STUBS/git"
+}
+goal_10_alerts() { jq -r '"\(.event) \(.id)"' "$G_ALERTS" | tr '\n' ' '; }
+goal_10_tree() { (cd "$US_AGENT/.omp/agent" && find . -type f ! -name '.ug-*' -exec shasum -a 256 {} + | LC_ALL=C sort); }
+
+t_6_37() {
+  goal_10_setup
+  goal_10_sync
+  assert_eq 0 "$us_rc" "the first sync works ($us_err)"
+  printf 'second\n' >"$G_WORK/skills/one/extra.md"
+  goal_10_push 'add a file'
+  goal_10_sync
+  assert_eq second "$(cat "$US_AGENT/.omp/agent/skills/one/extra.md" 2>/dev/null)" "a pushed file appears ($us_err)"
+  rm "$G_WORK/skills/one/extra.md"
+  goal_10_push 'remove the file'
+  goal_10_sync
+  assert_eq no "$([[ -e $US_AGENT/.omp/agent/skills/one/extra.md ]] && echo yes || echo no)" 'a deleted file goes away'
+  assert_eq ok "$(jq -r .state "$G_STATUS")" 'the status is ok'
+  assert_eq '' "$(goal_10_alerts)" 'no alert was sent'
+}
+
+t_6_38() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  printf 'theme: [dark\n' >"$G_WORK/config.yml"
+  printf 'new\n' >"$G_WORK/skills/one/SKILL.md"
+  goal_10_push 'invalid YAML'
+  goal_10_sync
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'the sync reports the failure'
+  assert_eq "$before" "$(goal_10_tree)" 'nothing changed on the agent side'
+  assert_eq 'begin config-invalid ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+  assert_contains 'config.yml is not valid YAML' "$(cat "$G_ALERTS")" 'the alert names the file'
+  assert_eq attention "$(jq -r .state "$G_STATUS")" 'the status asks for attention'
+  printf 'theme: light\n' >"$G_WORK/config.yml"
+  goal_10_push 'correct it'
+  goal_10_sync
+  assert_eq 0 "$us_rc" "the corrected push is delivered ($us_err)"
+  assert_eq 'begin config-invalid end config-invalid ' "$(goal_10_alerts)" 'one message says that it is solved'
+}
+
+t_6_39() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  printf 'rewritten\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
+    fail 'cannot rewrite the history'
+  goal_10_sync
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'the sync stops'
+  assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
+  assert_eq 'begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+}
+
+t_6_40() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  goal_10_git_says 'Could not resolve host: example.invalid'
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'the sync reports that it cannot fetch'
+  assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
+  assert_eq '' "$(goal_10_alerts)" 'a short loss of the network sends no alert'
+  printf '1\n' >"${US_SOURCES%/*}/unreachable-since"
+  goal_10_sync
+  assert_eq 'begin unreachable:.omp/agent ' "$(goal_10_alerts)" 'a long loss sends one alert'
+}
+
+goal_10_rename() { # the server gets the main branch "trunk"; main stays there as an old branch
+  us_git -C "$G_WORK" checkout -q -b trunk && printf 'trunk\n' >"$G_WORK/skills/one/SKILL.md" &&
+    us_git -C "$G_WORK" commit -q -a -m 'on trunk' && us_git -C "$G_WORK" push -q origin trunk &&
+    us_git --git-dir="$G_REMOTE" symbolic-ref HEAD refs/heads/trunk || fail 'cannot rename the main branch'
+}
+
+t_6_45() {
+  goal_10_setup
+  goal_10_sync
+  local before
+  before=$(goal_10_tree)
+  goal_10_rename
+  goal_10_sync
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'a changed main branch stops the sync of this source'
+  assert_eq "$before" "$(goal_10_tree)" 'the last good version stays'
+  assert_eq 'begin branch-changed:.omp/agent ' "$(goal_10_alerts)" 'exactly one alert after two runs'
+  rm -rf "${US_SOURCES%/*}/fetched"
+  goal_10_sync
+  assert_eq trunk "$(cat "$US_AGENT/.omp/agent/skills/one/SKILL.md")" "after the owner confirmed it, the new branch arrives ($us_err)"
+  assert_eq 'begin branch-changed:.omp/agent end branch-changed:.omp/agent ' "$(goal_10_alerts)" 'one message says that it is solved'
+}
+
+t_6_46() {
+  goal_10_setup
+  goal_10_rename
+  local owner=$US_HOME/repos/agent-config
+  assert_eq origin/main "$(us_git -C "$owner" symbolic-ref --short refs/remotes/origin/HEAD)" 'the local note is old'
+  goal_10_sync
+  assert_eq trunk "$(cat "$US_AGENT/.omp/agent/skills/one/SKILL.md" 2>/dev/null)" "the branch comes from the server, not from an old note ($us_err)"
+  us_git -C "$owner" remote set-head origin -d || fail 'cannot remove the local note'
+  rm -rf "${US_SOURCES%/*}/fetched"
+  goal_10_sync
+  assert_eq 0 "$us_rc" "a missing local note does not matter ($us_err)"
+}
+
+t_6_47() {
+  goal_10_setup
+  goal_10_sync
+  us_git --git-dir="$G_REMOTE" symbolic-ref HEAD refs/heads/nowhere || fail 'cannot break the main branch'
+  goal_10_sync
+  assert_eq 1 "$us_rc" 'without a main branch on the server the sync stops'
+  assert_eq 'begin branch-unknown:.omp/agent ' "$(goal_10_alerts)" 'it alerts and does not guess a branch'
+}
+
+t_6_48() {
+  goal_10_setup
+  local owner=$US_HOME/repos/agent-config
+  printf 'local\n' >"$owner/skills/one/SKILL.md"
+  us_git -C "$owner" commit -q -a -m 'not pushed' || fail 'cannot commit in the folder of the owner'
+  goal_10_sync
+  assert_eq 0 "$us_rc" "the sync works ($us_err)"
+  assert_eq first "$(cat "$US_AGENT/.omp/agent/skills/one/SKILL.md")" 'the agent gets only what is pushed'
+  assert_contains 'has commits that are not on main of the server' \
+    "$("$UG_REPO_ROOT/host/bin/ug-status" --status-file "$G_STATUS")" 'ug-status says so'
+}
+
+t_6_42() {
+  goal_10_setup
+  goal_10_sync
+  printf 'rewritten\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
+    fail 'cannot rewrite the history'
+  goal_10_sync
+  goal_10_git_says 'Could not resolve host: example.invalid'
+  goal_10_sync
+  assert_eq 'begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" 'no "solved" while the server cannot be asked'
+  rm "$US_STUBS/git"
+  rm -rf "${US_SOURCES%/*}/fetched"
+  printf 'theme: [dark\n' >"$G_WORK/config.yml"
+  goal_10_push 'invalid YAML'
+  goal_10_sync
+  goal_10_git_says 'Could not resolve host: example.invalid'
+  rm -rf "${US_SOURCES%/*}/fetched"
+  goal_10_sync
+  assert_eq 'begin history-rewritten:.omp/agent end history-rewritten:.omp/agent begin config-invalid ' "$(goal_10_alerts)" \
+    'no "solved" for a config that this run could not read'
+}
+
+t_6_49() {
+  goal_10_setup
+  us_repo
+  printf '~/repos/alpha .agents/alpha\n' >>"$US_SOURCES"
+  printf 'theme: [dark\n' >"$G_WORK/config.yml"
+  goal_10_push 'invalid YAML'
+  goal_10_sync
+  assert_eq committed "$(cat "$US_AGENT/.agents/alpha/a.txt" 2>/dev/null)" "another source still arrives ($us_err)"
+  assert_eq no "$([[ -e $US_AGENT/.omp/agent/config.yml ]] && echo yes || echo no)" 'nothing of the broken config arrives'
+}
+
+t_6_52() {
+  goal_10_setup
+  goal_10_sync
+  goal_10_rename
+  goal_10_sync
+  us_git --git-dir="$G_REMOTE" symbolic-ref HEAD refs/heads/main || fail 'cannot name the old branch again'
+  printf '#!/bin/sh\ncase " $* " in *" fetch "*) echo "fatal: SSL certificate problem" >&2; exit 128 ;; esac\nexec /usr/bin/git "$@"\n' >"$US_STUBS/git"
+  chmod +x "$US_STUBS/git"
+  goal_10_sync
+  assert_eq 'begin branch-changed:.omp/agent end branch-changed:.omp/agent begin fetch-failed:.omp/agent ' "$(goal_10_alerts)" \
+    'a solved problem ends, also when a later step fails'
+}
+
+t_6_55() {
+  goal_10_setup
+  goal_10_sync
+  goal_10_git_says 'SSL certificate problem'
+  goal_10_sync
+  goal_10_git_says 'Could not resolve host: example.invalid'
+  goal_10_sync
+  assert_eq 'begin fetch-failed:.omp/agent ' "$(goal_10_alerts)" 'without a connection nothing is called solved'
+  rm "$US_STUBS/git"
+  printf 'rewritten\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
+    fail 'cannot rewrite the history'
+  goal_10_sync
+  assert_eq 'begin fetch-failed:.omp/agent end fetch-failed:.omp/agent begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" \
+    'the old error ends when git works again, also if the answer is a new problem'
+}
+
+# What each result of a run proves to be in order, from the meaning of the ids:
+# a later step can only be reached when the earlier ones worked.
+fetch_result_proves() {
+  case $1 in
+    fetch-failed) printf 'unreachable\n' ;;
+    no-access) printf 'fetch-failed unreachable\n' ;;
+    branch-unknown) printf 'fetch-failed no-access unreachable\n' ;;
+    branch-changed) printf 'branch-unknown fetch-failed no-access unreachable\n' ;;
+    history-rewritten) printf 'branch-changed branch-unknown fetch-failed no-access unreachable\n' ;;
+  esac
+}
+
+t_6_56() {
+  goal_10_setup
+  goal_10_sync
+  local good_commit other_commit now id active=' ' expected='' answer
+  good_commit=$(us_git --git-dir="$G_REMOTE" rev-parse main)
+  other_commit=$(us_git --git-dir="$G_REMOTE" commit-tree "$good_commit^{tree}" -m 'another history') || fail 'cannot make another history'
+  # The stub answers the question for the main branch as the file "answer" says.
+  cat >"$US_STUBS/git" <<EOF
+#!/bin/sh
+case " \$* " in *" ls-remote "*) . "$UG_TMPDIR/answer" ;; esac
+exec /usr/bin/git "\$@"
+EOF
+  chmod +x "$US_STUBS/git"
+  # This order has each of the 20 changes between two of the five results once.
+  for now in fetch-failed no-access fetch-failed branch-unknown fetch-failed branch-changed fetch-failed history-rewritten \
+    no-access branch-unknown no-access branch-changed no-access history-rewritten \
+    branch-unknown branch-changed branch-unknown history-rewritten branch-changed history-rewritten fetch-failed; do
+    us_git --git-dir="$G_REMOTE" update-ref refs/heads/main "$good_commit"
+    case $now in
+      fetch-failed) answer='echo "fatal: SSL certificate problem" >&2; exit 128' ;;
+      no-access) answer='echo "remote: Repository not found." >&2; exit 128' ;;
+      branch-unknown) answer="echo '$good_commit	HEAD'; exit 0" ;;
+      branch-changed) answer="printf 'ref: refs/heads/trunk\tHEAD\n'; exit 0" ;;
+      history-rewritten)
+        answer=:
+        us_git --git-dir="$G_REMOTE" update-ref refs/heads/main "$other_commit"
+        ;;
+    esac
+    printf '%s\n' "$answer" >"$UG_TMPDIR/answer"
+    goal_10_sync
+    for id in $(printf '%s\n' $active | sort); do
+      [[ $id != "$now" && " $(fetch_result_proves "$now") " == *" $id "* ]] || continue
+      expected+="end $id:.omp/agent "
+      active=${active/ $id / }
+    done
+    [[ $active == *" $now "* ]] || { expected+="begin $now:.omp/agent " && active+="$now "; }
+    assert_eq "$expected" "$(goal_10_alerts)" "the alerts after the result $now"
+  done
+}
+
+t_6_53() {
+  goal_10_setup
+  us_repo
+  printf '~/repos/alpha .agents/alpha\n' >"$US_SOURCES"
+  mv "$US_HOME/repos/alpha/.git" "$US_HOME/repos/alpha/.git-away"
+  goal_10_sync
+  mv "$US_HOME/repos/alpha/.git-away" "$US_HOME/repos/alpha/.git"
+  goal_10_sync
+  assert_eq 'begin delivery-failed end delivery-failed ' "$(goal_10_alerts)" "it ends without a config repo too ($us_err)"
+}
+
+t_6_54() {
+  goal_10_setup
+  us_rc=0
+  HOME=$US_HOME PATH=$US_STUBS:/usr/bin:/bin "$US_SRC/host/bin/ug-sync" --wrong 2>"$UG_TMPDIR/err" || us_rc=$?
+  assert_eq "$ug_exit_usage" "$us_rc" "a wrong word is refused ($(cat "$UG_TMPDIR/err"))"
+  assert_eq no "$([[ -e $G_STATUS ]] && echo yes || echo no)" 'nothing is done'
+}
+
+t_6_50() {
+  goal_10_setup
+  goal_10_sync
+  goal_10_git_says 'SSL certificate problem: unable to get local issuer certificate'
+  goal_10_sync
+  assert_eq 'begin fetch-failed:.omp/agent ' "$(goal_10_alerts)" 'an error that does not pass by itself alerts at once'
+}
+
+t_6_51() {
+  goal_10_setup
+  local file bin=$UG_TMPDIR/no-timeout
+  mkdir "$bin"
+  for file in /bin/* /usr/bin/*; do
+    [[ ${file##*/} == timeout || -e $bin/${file##*/} ]] || ln -s "$file" "$bin/${file##*/}"
+  done
+  us_rc=0
+  HOME=$US_HOME PATH=$US_STUBS:$bin "$US_SRC/host/bin/ug-sync" --status-file "$G_STATUS" 2>"$UG_TMPDIR/err" || us_rc=$?
+  assert_eq "$ug_exit_settings" "$us_rc" "without a timeout program the sync refuses ($(cat "$UG_TMPDIR/err"))"
+  assert_contains 'no timeout program' "$(cat "$UG_TMPDIR/err")" 'the message says why'
+  assert_eq no "$([[ -e ${US_SOURCES%/*}/fetched ]] && echo yes || echo no)" 'nothing is fetched'
+}
+
+t_6_43() {
+  ug_mktemp_dir
+  local rc=0
+  mkdir -p "$UG_TMPDIR/host/bin" "$UG_TMPDIR/shared" "$UG_TMPDIR/bin"
+  cp "$UG_REPO_ROOT/host/bin/ug-status" "$UG_TMPDIR/host/bin/"
+  printf 'status_dir=%s\n' "$UG_TMPDIR/shared" >"$UG_TMPDIR/host/facts"
+  ln -s "$UG_TMPDIR/host/bin/ug-status" "$UG_TMPDIR/bin/ug-status"
+  printf '{"format":1,"program":"underground","state":"ok","facts":[{"name":"last look","text":"%s"}],"messages":[]}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$UG_TMPDIR/shared/underground.json"
+  "$UG_TMPDIR/bin/ug-status" >"$UG_TMPDIR/out" 2>&1 || rc=$?
+  assert_eq 0 "$rc" "ug-status works through its link ($(cat "$UG_TMPDIR/out"))"
+}
+
+t_6_44() {
+  goal_10_setup
+  goal_10_sync
+  cat >"$US_STUBS/git" <<'EOF'
+#!/bin/sh
+case " $* " in
+  *' fetch '*) echo 'remote: Repository not found.' >&2; exit 128 ;;
+esac
+exec /usr/bin/git "$@"
+EOF
+  chmod +x "$US_STUBS/git"
+  goal_10_sync
+  assert_eq 'begin no-access:.omp/agent ' "$(goal_10_alerts)" 'a refused login alerts at once'
+}
+
+t_6_41() {
+  ug_mktemp_dir
+  local sf=$UG_TMPDIR/status.json rc=0 out
+  printf '{"format":1,"program":"underground","state":"ok","facts":[{"name":"last look","text":"2026-01-01T00:00:00Z"}],"messages":[]}\n' >"$sf"
+  out=$("$UG_REPO_ROOT/host/bin/ug-status" --status-file "$sf" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'an old status needs attention, also when it says ok'
+  assert_contains 'has not run for more than 10 minutes' "$out" 'ug-status says why'
+}
+
 t_6_35() {
   us_fixture
   local log=$UG_TMPDIR/alerts.jsonl state=$UG_TMPDIR/alerts-active pat=$UG_REPO_ROOT/host/agent/secret-pattern rc=0
@@ -871,7 +1226,7 @@ t_6_36() {
     # shellcheck disable=SC1091
     source "$UG_REPO_ROOT/host/lib/ug.bash" &&
       source "$UG_REPO_ROOT/host/lib/sources.bash" &&
-      ug_sync_write_status "$sf" ok abc1234 '2026-12-25T17:00:00Z'
+      ug_sync_write_status "$sf" ok abc1234 "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   ) || rc=$?
   assert_eq 0 "$rc" 'ug_sync_write_status writes ok status'
   out=$("$UG_REPO_ROOT/host/bin/ug-status" --json --status-file "$sf" 2>&1) || rc=$?

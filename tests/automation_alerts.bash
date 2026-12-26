@@ -89,7 +89,8 @@ const sql = (text, ...args) => {
     db.close();
   }
 };
-const alerts = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
+// Only finished lines: the stand-in opens the file before it writes, and ends each alert with a new line.
+const alerts = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map((line) => JSON.parse(line)) : []);
 const settle = async (done = () => false, rounds = 12) => {
   for (let i = 0; i < rounds && !done(); i++) {
     for (const fn of timers) fn();

@@ -103,8 +103,87 @@
 +  if false; then
 
 @ 6.36 host/bin/ug-status
--if [[ $state == ok ]]; then
-+if true; then
+-[[ $state == ok && $late == no ]]
++true
+
+@ 6.37 host/lib/sources.bash
+-    [[ ! -d $mirror ]] || printf '%s %s\n' "$mirror" "$target" >>"$out"
++    printf '%s %s\n' "$path" "$target" >>"$out"
+
+@ 6.38 host/bin/ug-sync
+-    if broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked"); then
++    if true; then
+
+@ 6.39 host/lib/sources.bash
+-      2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
++      2) ;;
+
+@ 6.40 host/bin/ug-sync
+-  [[ $id != unreachable:* || $short_loss == 0 ]] || continue
++  :
+
+@ 6.42 host/bin/ug-sync
+-  grep -qxF -- "$1" "$good" && return 0
++  return 0
+
+@ 6.49 host/bin/ug-sync
+-      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched" || : >"$fetched"
++      : >"$fetched"
+
+@ 6.52 host/lib/sources.bash
+-    (( rc != 0 )) || printf 'branch-changed:%s\n' "$target" >>"$good"
++    :
+
+@ 6.55 host/lib/sources.bash
+-    case $rc in 0 | 2 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
++    case $rc in 0 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
+@ 6.56 host/lib/sources.bash
+-      printf 'fetch-failed:%s\n' "$target" >>"$good"
++      :
+@ 6.53 host/bin/ug-sync
+-      printf 'delivery-failed\n' >>"$good"
++      [[ -z $rev ]] || printf 'delivery-failed\n' >>"$good"
+
+@ 6.54 host/bin/ug-sync
+-    *) usage ;;
++    *) shift ;;
+
+@ 6.50 host/lib/sources.bash
+-  return 70
++  return 69
+
+@ 6.51 host/bin/ug-sync
+-command -v timeout >/dev/null ||
++true ||
+
+@ 6.45 host/lib/sources.bash
+-    if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
++    [[ -z $known ]] || branch=$known
++    if false; then
+
+@ 6.46 host/lib/sources.bash
+-    branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
++    branch=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || branch=origin/main; branch=${branch#origin/}
+
+@ 6.47 host/lib/sources.bash
+-  [[ -n $branch ]] || return 66
++  [[ -n $branch ]] || branch=main
+
+@ 6.48 host/lib/sources.bash
+-        if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
++        if false; then
+
+@ 6.43 host/bin/ug-status
+-  [[ ! -L $self ]] || self=$(readlink "$self")
++  :
+
+@ 6.44 host/lib/sources.bash
+-  grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
++  false
+
+@ 6.41 host/bin/ug-status
+-    | if now - $look > $after then "yes" else "no" end' <<<"$text" 2>/dev/null); then
++    | "no"' <<<"$text" 2>/dev/null); then
 @ 2.10 host/agent/agent-unpack
 -    if [[ -x $tmp/$rel ]]; then
 -      chmod 555 "$tmp/$rel"
@@ -318,11 +397,11 @@
 +      wake-not-sent) why='the backup host did not answer' ;;
 
 @ 6.1 host/bin/ug-sync
--synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
-+synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
+-if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
++if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
 
 @ 6.2 host/bin/ug-sync
--  exit 1
+-  ug_stop ug-sync settings "no $sources; run host/bin/ug-setup"
 +  exit 0
 
 @ 6.9 host/lib/sources.bash
@@ -1653,3 +1732,87 @@
 @ 35.16 host/lib/install-tool.bash
 -[[ $name != result.json ]] || stop settings "invalid tool name result.json; that name is kept for the service result"
 +true
+
+@ 36.1 host/lib/sources.bash
+-      rm -f "$tmp/tools.yml" &&
++      true &&
+
+@ 36.2 host/lib/tools.rb
+-  unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
++  unless name.is_a?(String) && name.match?(/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/)
+
+@ 36.3 host/lib/tools.rb
+-  invalid!("#{label}: field name is used more than once") if seen[name]
++  :
+
+@ 36.4 host/lib/tools.rb
+-      version != 'latest' && version != 'current'
++      true
+
+@ 36.5 host/lib/tools.rb
+-  unless %w[bin tar tar.gz zip].include?(kind)
++  unless false
+
+@ 36.6 host/lib/tools.rb
+-  unless url.is_a?(String) && url.start_with?('https://') && url.length <= 2000 &&
++  unless url.is_a?(String) && url.length <= 2000 &&
+
+@ 36.7 host/lib/tools.rb
+-  unless sha256.is_a?(String) && sha256.match?(/\A[0-9a-f]{64}\z/)
++  unless sha256.is_a?(String) && sha256.match?(/\A[0-9a-fA-F]{64}\z/)
+
+@ 36.8 host/lib/tools.rb
+-  unless plain_relative_path?(program)
++  unless false
+
+@ 36.9 host/lib/tools.rb
+-  if strip == 1 && kind == 'bin'
++  if false
+
+@ 36.10 host/lib/tools.rb
+-  unless test.is_a?(Array) && test.length >= 1 && test.length <= 20
++  unless test.is_a?(Array) && test.length <= 20
+
+@ 36.11 host/lib/tools.rb
+-  unless test_seconds.is_a?(Integer) && test_seconds >= 1 && test_seconds <= 120
++  unless test_seconds.is_a?(Integer) && test_seconds >= 1
+
+@ 36.12 host/lib/tools.rb
+-invalid!('field format must be 1') unless doc['format'] == 1
++:
+
+@ 36.13 host/lib/sources.bash
+-        ug_sync_tools_problem tools-invalid "commit ${rev:0:7}: ${msg:-tools.yml is not valid}" "$problems"
++        :
+
+@ 36.14 host/lib/sources.bash
+-    elif git -C "$config" log -1 --format=%H "$rev" -- tools.yml 2>/dev/null | grep -q .; then
++    elif false; then
+
+@ 36.15 host/lib/sources.bash
+-  [[ -n $dir && -d $dir && ! -L $dir && -O $dir ]] || return 1
++  return 1
+
+@ 36.16 host/lib/sources.bash
+-            ug_sync_tools_problem "tool-failed:$name" "tool $name failed with exit $exit_code at commit ${wish_commit:0:7}: $text" "$problems"
++            :
+
+@ 36.17 host/lib/sources.bash
+-          if (( now_epoch - start >= 900 )); then
++          if false; then
+
+@ 36.18 host/lib/sources.bash
+-      working) printf 'tools-refused\n' >>"$good" ;;
++      working) ;;
+
+@ 36.19 host/lib/sources.bash
+-  if (( ! wish_done )) && [[ $wish_at =~ ^[0-9]+$ ]] && (( now_epoch - wish_at >= 900 )); then
++  if false; then
+
+@ 36.20 host/bin/ug-sync
+-      ! grep -qxF -- "$name" "$work/tools-names"
++      false
+
+@ 36.21 host/lib/tools.rb
+-  invalid!("#{label}: field name is reserved") if name == 'result.json'
++  :
