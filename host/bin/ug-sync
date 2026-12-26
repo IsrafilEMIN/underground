@@ -79,21 +79,25 @@ problems=$work/problems
 problem() { printf '%s\t%s\n' "$1" "$2" >>"$problems"; }
 config_of() { ug_read_sources "$1" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }'; }
 
+# The commit that the agent really has; it changes only after a full delivery.
 delivered=none
+[[ ! -f $data/delivered ]] || delivered=$(<"$data/delivered")
 if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems"; then
   problem sync-failed "cannot use the source list $sources"
 else
   config=$(config_of "$fetched")
-  broken=
+  broken= rev=
   if [[ -n $config ]] && rev=$(git -C "$config" rev-parse --verify --quiet HEAD); then
-    delivered=${rev:0:7}
     broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked") ||
-      problem config-invalid "commit $delivered of the config repo: ${broken:-cannot be read}; nothing of it was placed"
+      problem config-invalid "commit ${rev:0:7} of the config repo: ${broken:-cannot be read}; nothing of it was placed"
   fi
   if [[ -z $(awk -F '\t' '$1 == "config-invalid"' "$problems") ]]; then
     ug_engine_discover "$fetched" "$HOME" "$data" ug-sync
-    synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") ||
+    if synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json"); then
+      [[ -z $rev ]] || { delivered=${rev:0:7} && printf '%s\n' "$delivered" >"$data/delivered"; }
+    else
       problem sync-failed "one or more sources in $sources did not sync"
+    fi
     while IFS= read -r target; do
       [[ -z $target ]] || log "synced $agent_user:$target"
     done <<<"$synced"
@@ -129,6 +133,8 @@ for id in history-rewritten config-invalid sync-failed unreachable; do
     *) todo='run ug-sync and read the log' ;;
   esac
   if [[ -z $text ]]; then
+    # A broken config stops the run before the delivery, so nothing is known about that.
+    [[ $id != sync-failed || $first_id != config-invalid ]] || continue
     ug_sync_alert "$alert_cmd" underground end "$id" 'solved' 'nothing to do' "$now" "$alert_state" "$pattern_file" ||
       log "cannot send the alert that $id is solved"
     continue
