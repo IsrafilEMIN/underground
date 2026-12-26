@@ -1071,6 +1071,58 @@ t_6_55() {
     'the old error ends when git works again, also if the answer is a new problem'
 }
 
+# What each result of a run proves to be in order, from the meaning of the ids:
+# a later step can only be reached when the earlier ones worked.
+fetch_result_proves() {
+  case $1 in
+    fetch-failed) printf 'unreachable\n' ;;
+    no-access) printf 'fetch-failed unreachable\n' ;;
+    branch-unknown) printf 'fetch-failed no-access unreachable\n' ;;
+    branch-changed) printf 'branch-unknown fetch-failed no-access unreachable\n' ;;
+    history-rewritten) printf 'branch-changed branch-unknown fetch-failed no-access unreachable\n' ;;
+  esac
+}
+
+t_6_56() {
+  goal_10_setup
+  goal_10_sync
+  local good_commit other_commit now id active=' ' expected='' answer
+  good_commit=$(us_git --git-dir="$G_REMOTE" rev-parse main)
+  other_commit=$(us_git --git-dir="$G_REMOTE" commit-tree "$good_commit^{tree}" -m 'another history') || fail 'cannot make another history'
+  # The stub answers the question for the main branch as the file "answer" says.
+  cat >"$US_STUBS/git" <<EOF
+#!/bin/sh
+case " \$* " in *" ls-remote "*) . "$UG_TMPDIR/answer" ;; esac
+exec /usr/bin/git "\$@"
+EOF
+  chmod +x "$US_STUBS/git"
+  # This order has each of the 20 changes between two of the five results once.
+  for now in fetch-failed no-access fetch-failed branch-unknown fetch-failed branch-changed fetch-failed history-rewritten \
+    no-access branch-unknown no-access branch-changed no-access history-rewritten \
+    branch-unknown branch-changed branch-unknown history-rewritten branch-changed history-rewritten fetch-failed; do
+    us_git --git-dir="$G_REMOTE" update-ref refs/heads/main "$good_commit"
+    case $now in
+      fetch-failed) answer='echo "fatal: SSL certificate problem" >&2; exit 128' ;;
+      no-access) answer='echo "remote: Repository not found." >&2; exit 128' ;;
+      branch-unknown) answer="echo '$good_commit	HEAD'; exit 0" ;;
+      branch-changed) answer="printf 'ref: refs/heads/trunk\tHEAD\n'; exit 0" ;;
+      history-rewritten)
+        answer=:
+        us_git --git-dir="$G_REMOTE" update-ref refs/heads/main "$other_commit"
+        ;;
+    esac
+    printf '%s\n' "$answer" >"$UG_TMPDIR/answer"
+    goal_10_sync
+    for id in $(printf '%s\n' $active | sort); do
+      [[ $id != "$now" && " $(fetch_result_proves "$now") " == *" $id "* ]] || continue
+      expected+="end $id:.omp/agent "
+      active=${active/ $id / }
+    done
+    [[ $active == *" $now "* ]] || { expected+="begin $now:.omp/agent " && active+="$now "; }
+    assert_eq "$expected" "$(goal_10_alerts)" "the alerts after the result $now"
+  done
+}
+
 t_6_53() {
   goal_10_setup
   us_repo

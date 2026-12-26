@@ -137,6 +137,9 @@
 @ 6.55 host/lib/sources.bash
 -    case $rc in 0 | 2 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
 +    case $rc in 0 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
+@ 6.56 host/lib/sources.bash
+-      printf 'fetch-failed:%s\n' "$target" >>"$good"
++      :
 @ 6.53 host/bin/ug-sync
 -      printf 'delivery-failed\n' >>"$good"
 +      [[ -z $rev ]] || printf 'delivery-failed\n' >>"$good"

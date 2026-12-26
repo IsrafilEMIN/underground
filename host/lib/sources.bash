@@ -661,6 +661,7 @@ ug_sync_fetch_sources() {
     if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
       printf 'branch-changed:%s\tthe main branch of %s on the server is now %s, before it was %s; %s\n' \
         "$target" "$target" "$branch" "$known" "$stays" >>"$problems"
+      printf 'fetch-failed:%s\n' "$target" >>"$good"
       printf '%s %s\n' "$mirror" "$target" >>"$out"
       continue
     fi
