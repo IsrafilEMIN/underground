@@ -58,6 +58,7 @@ if [[ -z $alert_cmd && -e $alert_file ]]; then
 fi
 alert_state=$data/alerts-active
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+now_epoch=$(date +%s)
 
 if [[ -z ${UG_SYNC_LOCKED:-} && -x $lock_bin && -d $data ]]; then
   export UG_SYNC_LOCKED=1
@@ -98,9 +99,11 @@ config_of() { ug_read_sources "$1" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2
 # The commit that the agent really has; it changes only after a full delivery.
 delivered=none
 [[ ! -f $data/delivered ]] || delivered=$(<"$data/delivered")
+sources_ok=0 config_in_sources= tools_config= tools_rev=
 if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
   problem sources-invalid "cannot use the source list $sources"
 else
+  sources_ok=1
   printf 'sources-invalid\n' >>"$good"
   config=$(config_of "$fetched")
   broken= rev=
@@ -112,6 +115,11 @@ else
       # Only the config repo waits; the other sources go on.
       awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched" || : >"$fetched"
     fi
+  fi
+  config_in_sources=$(config_of "$sources")
+  tools_config=$(config_of "$fetched")
+  if [[ -n $tools_config ]]; then
+    tools_rev=$(git -C "$tools_config" rev-parse --verify --quiet HEAD) || tools_rev=
   fi
   ug_engine_discover "$fetched" "$HOME" "$data" ug-sync
   if synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json"); then
@@ -126,6 +134,10 @@ else
     [[ -z $target ]] || log "synced $agent_user:$target"
   done <<<"$synced"
 fi
+wish_dir=$(ug_fact wish_dir 2>/dev/null) || wish_dir=
+tools_dir=$(ug_fact tools_dir 2>/dev/null) || tools_dir=
+ug_sync_tools_wish "$src" "$tools_config" "$tools_rev" "$sources_ok" "$config_in_sources" "$wish_dir" "$problems" "$good" "$work"
+ug_sync_tools_result "$wish_dir" "$tools_dir" "$data" "$problems" "$good" "$work/facts" "$work" "$now_epoch"
 # Carly's files go both ways, so this part works in the owner's own folder.
 config=$(config_of "$sources")
 if [[ -n $config ]]; then
@@ -144,7 +156,10 @@ todo_for() {
     history-rewritten*) printf 'find out who rewrote it; to accept the new history, delete %s\n' "$data/fetched" ;;
     branch-changed*) printf 'find out who changed it; to accept the new branch, delete %s\n' "$data/fetched" ;;
     branch-unknown*) printf 'set the default branch of the repo on the server\n' ;;
-    config-invalid) printf 'correct the file in the config repo and push\n' ;;
+    config-invalid | tools-invalid | tools-refused) printf 'correct the file in the config repo and push\n' ;;
+    tool-failed:*) printf 'read %s/logs/agent-tools.log; fix the entry in tools.yml and push\n' "$(ug_fact root 2>/dev/null)" ;;
+    tools-late) printf 'read %s/logs/agent-tools.log; check that the root service runs\n' "$(ug_fact root 2>/dev/null)" ;;
+    wish-missing) printf 'run host/bin/ug-setup\n' ;;
     unreachable*) printf 'check the network\n' ;;
     no-access*) printf 'check the login of this Mac for GitHub\n' ;;
     sources-invalid) printf 'correct the list\n' ;;
@@ -155,6 +170,15 @@ todo_for() {
 # that is no longer in the list.
 solved() {
   grep -qxF -- "$1" "$good" && return 0
+  case $1 in
+    tool-failed:*)
+      local name=${1#tool-failed:}
+      [[ -f $work/tools-names ]] || return 1
+      ! grep -qxF -- "$name" "$work/tools-names"
+      return
+      ;;
+    tools-invalid | tools-refused | tools-late | wish-missing) return 1 ;;
+  esac
   grep -qxF sources-invalid "$good" || return 1
   local targets
   targets=$(ug_read_sources "$sources" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '{ print $2 }')

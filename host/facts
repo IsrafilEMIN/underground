@@ -1,6 +1,8 @@
 root=/Library/Underground
 owner_data=.local/share/underground
 status_dir=/Library/Underground/status
+wish_dir=/Library/Underground/wish
+tools_dir=/Library/Underground/tools
 fetch_seconds=60
 agent_user=ugagent
 agent_home=/Users/ugagent

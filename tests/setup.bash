@@ -826,7 +826,7 @@ t_12_31() {
     'the setup target prompt names the supported agent home targets'
   assert_contains '.agents/<name> holds shared files' \
     "$body" 'the setup sources reminder describes shared targets'
-  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-status host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/exit-codes host/lib/exit.bash host/lib/hex-stt.py host/lib/sources.bash host/lib/ug.bash host/facts host/services VERSIONS; do' \
+  assert_contains 'for f in host/bin/ug-backup host/bin/ug-omp host/bin/ug-status host/bin/ug-sync host/lib/backup-target.bash host/lib/carly.bash host/lib/config-format.rb host/lib/engine-binding.rb host/lib/exit-codes host/lib/exit.bash host/lib/hex-stt.py host/lib/sources.bash host/lib/tools.rb host/lib/ug.bash host/facts host/services VERSIONS; do' \
     "$(cat "$script")" 'the service code copies the sync libraries'
 }
 

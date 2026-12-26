@@ -24,6 +24,7 @@ The file is `underground.json` in the folder that `status_dir` in `host/facts` n
 - `state` is `ok` or `attention`.
 - `delivered commit` is the last commit of the config repo with which all sources arrived.
 - `not pushed` is there once for each source folder with commits that the server's main branch does not have. It is only there when the fetch of that source worked. It is no problem, so `state` stays `ok`.
+- `tool <name>` is there once for each tool of the wish whose result has exit 0, with its version as the text.
 - `since` in a message is the start of the look that wrote the file, not the start of the problem.
 
 ## Alerts
@@ -49,6 +50,13 @@ The command is the first line of `~/.local/share/underground/alert-command`. It 
 | `fetch-failed:<target>` | any other error of git | the last good version |
 | `delivery-failed` | at least one source did not reach the agent; the log names it | what was there |
 | `carly-failed` | Carly's files did not sync | what was there |
+| `tools-invalid` | `tools.yml` of the config repo breaks a rule; the message names the entry and the field, never a value | the list is valid, or there is none |
+| `tool-failed:<name>` | the result has a nonzero `exit` for this tool (exit 69 only after 15 minutes) | the result has exit 0, or the tool is not in the list |
+| `tools-refused` | the result says `state` is `refused` | a result that is not refused |
+| `tools-late` | no result with `state` `done` for this wish 15 minutes after it was written | a result with `state` `done` |
+| `wish-missing` | the wish folder is missing or cannot be used while a list has to be handed over | the wish folder can be used, or no wish is needed |
+
+The result is used only when its `commit` is the commit of the wish. `docs/tools.md` describes `tools.yml`, the wish and the result.
 
 `missing-sources` is only in the status, not in an alert: there is no list yet.
 
