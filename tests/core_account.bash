@@ -98,10 +98,21 @@ when '-read'
     end
   elsif path =~ %r{\A/Groups/(.+)\z}
     g=db['groups'][$1] or exit 1
+    if attr
+      if File.exist?("#{st}/dscl_fail_read") && File.read("#{st}/dscl_fail_read").strip == attr
+        File.delete("#{st}/dscl_fail_read")
+        exit 1
+      end
+      if File.exist?("#{st}/dscl_malformed_read") && File.read("#{st}/dscl_malformed_read").strip == attr
+        File.delete("#{st}/dscl_malformed_read")
+        puts 'unexpected dscl answer'
+        exit 0
+      end
+    end
     if attr == 'GroupMembership' || attr.nil?
       puts "GroupMembership: #{g['members'].join(' ')}"
     elsif attr
-      v=g[attr]; if v.nil? then puts "No such key: #{attr}"; exit 0 end
+      v=g[attr]; if v.nil? then warn "No such key: #{attr}"; exit 0 end
       puts "#{attr}: #{v.is_a?(Array) ? v.join(' ') : v}"
     else exit 1
     end
@@ -1365,6 +1376,63 @@ t_40_48() {
   rc=0; ug_walls_check 2>"$CA_T/wall.err" || rc=$?
   assert_eq 1 "$rc" 'a wall that could not be tested does not pass'
   assert_contains 'cannot run a command as underground' "$(<"$CA_T/wall.err")" 'the message says that the wall was not tested'
+}
+
+t_40_49() {
+  local rc=0 out
+  ca_fixture
+  ca_load_config
+  printf 'NestedGroups\n' >"$CA_ST/dscl_fail_read"
+  rc=0; ug_ssh_group_add underground 2>"$CA_T/read.err" || rc=$?
+  assert_eq 1 "$rc" 'a one-shot failed dscl attribute read stops the group add'
+  [[ ! -e $CA_ST/dscl_fail_read ]] || fail 'the one-shot read failure was not used during add'
+  if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a failed group add read makes no group edits'; fi
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed add read'
+
+  ca_fixture
+  ca_load_config
+  ug_user_make underground 505 || fail 'the user is made for the remove test'
+  ug_ssh_group_add underground || fail 'the group add before the remove test works'
+  ug_ssh_group_member underground || fail 'underground is in the group before remove'
+  : >"$CA_ST/dscl.log"
+  printf 'NestedGroups\n' >"$CA_ST/dscl_fail_read"
+  rc=0; ug_ssh_group_remove underground 2>"$CA_T/read.err" || rc=$?
+  assert_eq 1 "$rc" 'a one-shot failed dscl attribute read stops the group remove'
+  [[ ! -e $CA_ST/dscl_fail_read ]] || fail 'the one-shot read failure was not used during remove'
+  if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a failed group remove read makes no group edits'; fi
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-NEW-USER","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
+
+  ca_fixture
+  ca_load_config
+  ug_user_make underground 505 || fail 'the user is made for the missing attribute test'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["groups"]["com.apple.access_ssh"].delete("NestedGroups"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json" || fail 'cannot remove NestedGroups from the group fixture'
+  rc=0; out=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'reading a missing group attribute exits 0'
+  assert_eq 'No such key: NestedGroups' "$out" 'the missing attribute read says no such key'
+  ug_ssh_group_add underground || fail 'group add works when NestedGroups is missing'
+  ug_ssh_group_remove underground || fail 'group remove works when NestedGroups is missing'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && !g.key?("NestedGroups") && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'a missing NestedGroups stays missing after add and remove'
+
+  ca_fixture
+  ca_load_config
+  printf 'NestedGroups\n' >"$CA_ST/dscl_malformed_read"
+  rc=0; ug_ssh_group_add underground 2>"$CA_T/read.err" || rc=$?
+  assert_eq 1 "$rc" 'a malformed dscl attribute read stops the group add'
+  [[ ! -e $CA_ST/dscl_malformed_read ]] || fail 'the malformed read was not used during add'
+  if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a malformed add read makes no group edits'; fi
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed add read'
+
+  ca_fixture
+  ca_load_config
+  ug_user_make underground 505 || fail 'the user is made for the malformed remove test'
+  ug_ssh_group_add underground || fail 'the group add before the malformed remove test works'
+  : >"$CA_ST/dscl.log"
+  printf 'NestedGroups\n' >"$CA_ST/dscl_malformed_read"
+  rc=0; ug_ssh_group_remove underground 2>"$CA_T/read.err" || rc=$?
+  assert_eq 1 "$rc" 'a malformed dscl attribute read stops the group remove'
+  [[ ! -e $CA_ST/dscl_malformed_read ]] || fail 'the malformed read was not used during remove'
+  if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a malformed remove read makes no group edits'; fi
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-NEW-USER","GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
 }
 
 # The real pfctl lists the parent com.apple, prints "keep state", and may fail on a missing anchor.

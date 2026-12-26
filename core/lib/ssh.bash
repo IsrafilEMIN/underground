@@ -7,10 +7,30 @@ ug_sshd_dir_path() { ug_path /etc/ssh/sshd_config.d; }
 ug_group_exists() { dscl . -read "/Groups/$1" >/dev/null 2>&1; }
 ug_ssh_group_exists() { ug_group_exists "$ug_ssh_group"; }
 ug_group_attr_list() { local raw; raw=$(dscl . -read "/Groups/$1" "$2" 2>/dev/null) || return 1; printf '%s\n' "$raw" | sed -n "s/^$2: //p" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort; }
-ug_group_value() { local v; v=$(dscl . -read "/Groups/$ug_ssh_group" "$1" 2>/dev/null) || return 1; printf '%s\n' "$v" | sed -n "s/^$1: //p"; }
+ug_group_value() {
+  local raw value
+  if raw=$(dscl . -read "/Groups/$ug_ssh_group" "$1" 2>&1); then
+    # Only this explicit answer permits rollback to delete an attribute.
+    [[ $raw != "No such key: $1" ]] || return 0
+    value=${raw#"$1: "}
+    if [[ $value != "$raw" && $value =~ ^[[:alnum:]_.-]+(\ [[:alnum:]_.-]+)*$ ]]; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+  fi
+  printf 'cannot read %s of %s safely\n' "$1" "$ug_ssh_group" >&2
+  return 1
+}
 ug_group_tokens() { printf '%s\n' "$1" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort; }
 ug_group_expect() { local b=$1 op=$2 t=$3; if [[ $op == add ]]; then { ug_group_tokens "$b"; [[ -z $t ]] || printf '%s\n' "$t"; } | sed '/^$/d' | LC_ALL=C sort -u; else ug_group_tokens "$b" | awk -v x="$t" 'x=="" || $0 != x'; fi; }
-ug_group_snap() { local v; ug_gm_has=0; ug_ng_has=0; ug_gm2_has=0; ug_gm=''; ug_ng=''; ug_gm2=''; if ug_gm=$(ug_group_value GroupMembership); then ug_gm_has=1; fi; if ug_ng=$(ug_group_value NestedGroups); then ug_ng_has=1; fi; if ug_gm2=$(ug_group_value GroupMembers); then ug_gm2_has=1; fi; }
+ug_group_snap() {
+  ug_gm=$(ug_group_value GroupMembership) || return 1
+  ug_ng=$(ug_group_value NestedGroups) || return 1
+  ug_gm2=$(ug_group_value GroupMembers) || return 1
+  ug_gm_has=${#ug_gm}
+  ug_ng_has=${#ug_ng}
+  ug_gm2_has=${#ug_gm2}
+}
 ug_group_restore_attr() {
   local g=$1 attr=$2 has=$3 val=$4
   local -a vals=()
@@ -105,7 +125,8 @@ ug_ssh_undo() {
 ug_ssh_group_add() {
   local name=$1 added=0 ob=0 lb=0 oa=0 la=0
   if ! ug_ssh_group_exists; then printf 'group %s does not exist; it is not created because that would lock other users out\n' "$ug_ssh_group" >&2; return 1; fi
-  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; ug_group_snap
+  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
+  ug_group_snap || return 1
   if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
   if ! ug_ssh_group_member "$name"; then (( added )) && dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" >/dev/null 2>&1 || true; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
   ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1
@@ -113,7 +134,10 @@ ug_ssh_group_add() {
 }
 ug_ssh_group_remove() {
   local name=$1 ob=0 lb=0 oa=0 la=0
-  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; ug_group_snap; fi
+  ug_ssh_group_exists || return 1
+  ug_ssh_group_member "$cfg_owner" && ob=1
+  ug_ssh_group_member "$ug_live_user" && lb=1
+  ug_group_snap || return 1
   if ug_ssh_group_exists && ug_ssh_group_member "$name"; then dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; fi
   if ug_ssh_group_exists && ug_ssh_group_member "$name"; then printf '%s is still in %s\n' "$name" "$ug_ssh_group" >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
   if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1; if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify remove "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi; fi

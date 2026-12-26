@@ -1762,12 +1762,16 @@
 +  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && { ug_made+=("$line"); return 0; }; done
 
 @ 40.41 core/lib/ssh.bash
--  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; ug_group_snap
-+  ug_group_snap
+-  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
++  :
 
 @ 40.41 core/lib/ssh.bash
--  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1; ug_group_snap; fi
-+  if ug_ssh_group_exists; then ug_group_snap; fi
+-  ug_ssh_group_member "$ug_live_user" && lb=1
++  :
+
+@ 40.49 core/lib/ssh.bash
+-  ug_ng=$(ug_group_value NestedGroups) || return 1
++  ug_ng=$(ug_group_value NestedGroups) || ug_ng=''
 
 @ 40.41 core/lib/live.bash
 -ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v skipu="userguid $cfg_name " -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / { next } index($0, skipu) == 1 { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
