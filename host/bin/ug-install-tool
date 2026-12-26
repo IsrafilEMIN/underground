@@ -116,7 +116,7 @@ if [[ -z ${UG_INSTALL_LOCKED:-} && -x $lock_bin ]]; then
   for arg in "${test_args[@]}"; do
     reexec+=(--test "$arg")
   done
-  exec "$lock_bin" 0 "$tool_dir/.install.lock" "${reexec[@]}"
+  exec "$lock_bin" 0 "$store/.install.lock" "${reexec[@]}"
 fi
 
 if [[ -e $dest ]]; then
@@ -140,6 +140,12 @@ if [[ $(id -u) -eq 0 ]]; then
   chmod 700 "$stage/dl" "$stage/unpack" || exit 1
   chmod 755 "$stage/copy" || exit 1
 fi
+
+# A process left over from foreign code could change files that _ugstage unpacks later.
+end_stage_processes() {
+  [[ $stage_user == none ]] || pkill -KILL -U "$stage_uid" || true
+}
+end_stage_processes
 
 run_as_stage() {
   if [[ $stage_user == none ]]; then
@@ -247,6 +253,7 @@ if command -v timeout >/dev/null 2>&1; then
 fi
 test_rc=0
 run_as_stage env -i PATH=/usr/bin:/bin "${test_cmd[@]}" >/dev/null 2>&1 || test_rc=$?
+end_stage_processes
 if (( test_rc == 124 )); then
   printf 'ug-install-tool: timeout: smoke test timed out for %s@%s\n' "$name" "$version" >&2
   exit 124
@@ -271,10 +278,8 @@ mv "$tmp_dest" "$dest" || exit 1
 tmp_dest=
 tmp_link=$tool_dir/.current.$$
 ln -s "$version" "$tmp_link" || exit 1
-mv -Tf "$tmp_link" "$current_link" 2>/dev/null || {
-  rm -f "$current_link"
-  mv -f "$tmp_link" "$current_link"
-} || exit 1
+# GNU mv needs -T and macOS mv needs -h to replace a link to a folder in one step.
+mv -Tf "$tmp_link" "$current_link" 2>/dev/null || mv -fh "$tmp_link" "$current_link" || exit 1
 
 printf '%s@%s\n' "$name" "$version"
 exit 0
