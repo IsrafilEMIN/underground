@@ -743,7 +743,7 @@ t_40_13() {
 
 t_40_14() {
   ca_fixture
-  local rules
+  local rules pf_out
   rules=$(ug_firewall_rules)
   assert_eq 'pass in quick on lo0 proto udp from any to any port 8378
 pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8378
@@ -752,6 +752,9 @@ block return in quick proto udp from any to any port 8378' "$rules" 'the anchor 
   [[ $rules != *8377* && $rules != *'port 22'* ]] || fail 'the new rules must not hold a live port'
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
+  if ! pf_out=$(/sbin/pfctl -n -a com.apple/opt-underground -f "$CA_FS/opt/underground/pf.conf" 2>&1); then
+    fail "the real pfctl rejects the saved pf.conf: $pf_out"
+  fi
   assert_contains '-q -a com.apple/opt-underground -f ' "$(<"$CA_ST/pfctl.log")" 'pfctl loads only the new anchor'
   local line
   while IFS= read -r line; do

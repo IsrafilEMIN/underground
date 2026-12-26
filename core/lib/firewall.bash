@@ -36,7 +36,8 @@ ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//'
 ug_pf_rules_cover() {
   printf '%s\n' "$1" | awk -v p="$2" '{ line=$0; while (match(line, /port [=]*[ ]*[0-9]+(:[0-9]+)?/)) { s=substr(line,RSTART,RLENGTH); sub(/^port [=]*[ ]*/,"",s); if (s ~ /:/) { split(s,a,":"); if (p>=a[1] && p<=a[2]) f=1 } else if (s==p) f=1; line=substr(line,RSTART+RLENGTH) } } END { exit !f }'
 }
-ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"; }
+# Command substitution strips the newline that pfctl requires after the last rule.
+ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"$'\n'; }
 ug_firewall_check_conf() {
   local f; f=$(ug_pf_conf_path)
   [[ -f $f && ! -L $f && $(ug_mode_of "$f") == 444 && $(<"$f") == "$(ug_firewall_rules)" ]]
@@ -56,7 +57,6 @@ ug_firewall_make() {
   ug_pf_status || status=$?
   if (( status == 1 )); then printf 'pf is disabled; the firewall is off, so nothing is loaded\n' >&2; return 2; fi
   (( status == 0 )) || { printf 'cannot read the pf status\n' >&2; return 1; }
-  ug_firewall_write_conf || return 1
   if ! err=$(pfctl -q -a "$ug_anchor" -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
   ug_firewall_verify || return 1
   [[ ${ug_prove:-0} == 1 ]] || printf 'anchor %s loaded once; no service keeps it, so it is gone after a restart\n' "$ug_anchor"

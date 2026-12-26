@@ -1612,6 +1612,10 @@
 +  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
 
 @ 40.14 core/lib/firewall.bash
+-ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"$'\n'; }
++ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"; }
+
+@ 40.14 core/lib/firewall.bash
 -ug_pf_port=8378
 +ug_pf_port=8377
 
