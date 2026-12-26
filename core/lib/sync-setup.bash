@@ -1,19 +1,19 @@
 # shellcheck shell=bash
-ug_sync_commands=(ug-sync ug-status ug-log ug-secret ug-link)
-ug_sync_libs=(sync.rb source.rb places.rb links.rb messages.rb exit-codes)
-ug_sync_kept_kinds=(syncowner syncconfig syncstatus)
-ug_sync_runtime_order=(syncagent synchost synclib syncbin)
-ug_sync_kinds=(syncowner syncconfig syncstatus synchost syncbin synclib syncagent)
+ug_sync_commands=(ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-install-tool)
+ug_sync_libs=(sync.rb source.rb places.rb links.rb messages.rb exit-codes base.bash tools.rb tools-service.rb install-tool.bash)
+ug_sync_kept_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog)
+ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
+ug_sync_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog synchost syncbin synclib syncagent toolsdaemon)
 ug_sync_lib_files=("${ug_sync_libs[@]}" known_hosts)
 ug_sync_created_dirs=()
 ug_sync_created_files=()
 
 ug_sync_is_kind() {
-  case $1 in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
+  case $1 in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
   return 1
 }
 ug_sync_is_kept_kind() {
-  case $1 in syncowner|syncconfig|syncstatus) return 0 ;; esac
+  case $1 in syncowner|syncconfig|syncstatus|toolswish|toolstools|toolslog) return 0 ;; esac
   return 1
 }
 ug_sync_owner_dir_logical() { printf '%s/owner\n' "$cfg_folder"; }
@@ -43,6 +43,7 @@ ug_sync_item_value() {
     syncbin) ug_sync_bin_logical ;;
     synclib) ug_sync_lib_logical ;;
     syncagent) ug_sync_agent_logical ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_value "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -55,6 +56,7 @@ ug_sync_item_path() {
     syncbin) ug_sync_bin_path ;;
     synclib) ug_sync_lib_path ;;
     syncagent) ug_sync_agent_path ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_path "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -163,7 +165,7 @@ ug_sync_shared_parent_ok() {
 ug_sync_record_active() {
   local line
   for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
-    case ${line%% *} in syncagent|synchost|syncbin|synclib) return 0 ;; esac
+    case ${line%% *} in syncagent|synchost|syncbin|synclib|toolsdaemon) return 0 ;; esac
   done
   return 1
 }
@@ -238,9 +240,22 @@ ug_sync_published_ok() {
   [[ -f $pub && ! -L $pub && -r $pub ]] || return 1
   /usr/bin/ruby -rjson -e '
 d = JSON.parse(File.read(ARGV[0]))
-ok = d.is_a?(Hash) && d["format"] == 1 && d["program"] == "underground" && d["state"] == "ok" &&
-  d["facts"].is_a?(Array) && d["messages"].is_a?(Array) && d["messages"].empty? &&
-  d["facts"].any? { |f| f.is_a?(Hash) && f["name"] == "delivered commit" && f["text"].is_a?(String) && f["text"].match?(/\A[0-9a-f]{40}\z/) }
+ok = false
+if d.is_a?(Hash) && d["format"] == 1 && d["program"] == "underground" &&
+   d["facts"].is_a?(Array) && d["messages"].is_a?(Array) &&
+   d["facts"].any? { |f| f.is_a?(Hash) && f["name"] == "delivered commit" && f["text"].is_a?(String) && f["text"].match?(/\A[0-9a-f]{40}\z/) }
+  if d["state"] == "ok" && d["messages"].empty?
+    ok = true
+  elsif d["state"] == "attention" && d["messages"].length == 1
+    m = d["messages"].first
+    if m.is_a?(Hash) && m["id"] == "held" && m["text"].is_a?(String) &&
+       m["text"].match?(/\Athe sync held back [0-9]+ item\(s\)\z/) &&
+       m["do"].is_a?(String) && m["do"] == "install the required tool or fix places.yml, then run: ug-sync" &&
+       m["since"].is_a?(String) && !m["since"].empty?
+      ok = true
+    end
+  end
+end
 exit(ok ? 0 : 1)
 ' "$pub" >/dev/null 2>&1
 }
@@ -352,6 +367,7 @@ ug_sync_item_plan() {
     syncbin) printf 'install commands under %s (root-owned, mode 555): %s\n' "$(ug_sync_bin_logical)" "${ug_sync_commands[*]}" ;;
     synclib) printf 'install libraries under %s (root-owned, mode 444): %s, known_hosts\n' "$(ug_sync_lib_logical)" "${ug_sync_libs[*]}" ;;
     syncagent) printf 'install LaunchAgent underground.sources for %s (every %s s, --config %s)\n' "$cfg_owner" "${cfg_every:-60}" "$(ug_sync_host_logical)" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_plan "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -428,6 +444,7 @@ ug_sync_item_make() {
       kh=$(ug_sync_known_hosts_content) || { printf 'cannot read the Mac public ed25519 SSH host key\n' >&2; return 1; }
       ug_put_file "$p/known_hosts" 444 "$ug_trusted_owner:wheel" "$kh"$'\n' || return 1 ;;
     syncagent) ug_sync_agent_make ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_make "$kind" ;;
     *) return 1 ;;
   esac
 }
@@ -471,6 +488,7 @@ ug_sync_item_check() {
       ug_sync_file_is "$p" "$cfg_owner" 644 || return 1
       [[ $(<"$p") == "$rendered" ]] || return 1
       ug_sync_agent_status_ok ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_check "$kind" ;;
     *) return 1 ;;
   esac
 }
@@ -478,6 +496,7 @@ ug_sync_item_check() {
 ug_sync_item_undo() {
   local kind=$1 p file uid
   case $kind in
+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" ;;
     syncagent)
       p=$(ug_sync_agent_path)
       if ug_sync_agent_loaded; then
@@ -545,6 +564,10 @@ ug_sync_plan_refusals() {
     ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
     return 0
   fi
+  for kind in stagegroup stageuser; do
+    value=$(ug_record_value "$kind" 2>/dev/null) || continue
+    ug_item_check "$kind" "$value" || ug_refuse 77 "staging account $ug_stage_name does not match the record; fix it by hand or remove _ugstage and its stagegroup/stageuser record lines, then run ug-setup with the source config again"
+  done
   if ug_sync_record_active; then
     ug_refuse 2 "sync is installed and active; run ug-setup --remove-sync before installing again"
     return 0
@@ -615,17 +638,21 @@ ug_sync_plan_refusals() {
       ug_refuse 77 "LaunchAgent underground.sources is loaded and the record does not name it"
     fi
   fi
+  ug_tools_plan_refusals
   return 0
 }
 
 ug_sync_install_steps() {
   local kind value
   ug_record_snapshot_prior
+  ug_made=(); ug_sync_created_dirs=(); ug_sync_created_files=()
+  ug_tools_stage_install_steps || return 1
   for kind in "${ug_sync_kinds[@]}"; do
     value=$(ug_sync_item_value "$kind") || return 1
     case $kind in
       syncowner) ug_step_name=sync-owner ;; syncconfig) ug_step_name=sync-store ;; syncstatus) ug_step_name=sync-status ;;
       synchost) ug_step_name=sync-config ;; syncbin) ug_step_name=sync-bin ;; synclib) ug_step_name=sync-lib ;; syncagent) ug_step_name=sync-agent ;;
+      toolswish) ug_step_name=tools-wish ;; toolstools) ug_step_name=tools-store ;; toolslog) ug_step_name=tools-log ;; toolsdaemon) ug_step_name=tools-daemon ;;
     esac
     if ! ug_record_add "$kind $value"; then return 1; fi
     if ! ug_sync_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
@@ -637,6 +664,8 @@ ug_sync_install_steps() {
 ug_sync_runtime_gone() {
   [[ ! -e $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
   ! ug_sync_agent_loaded || return 1
+  [[ ! -e $(ug_tools_daemon_path) && ! -L $(ug_tools_daemon_path) ]] || return 1
+  ! ug_tools_daemon_loaded || return 1
   [[ ! -e $(ug_sync_host_path) && ! -L $(ug_sync_host_path) ]] || return 1
   [[ ! -e $(ug_sync_bin_path) && ! -L $(ug_sync_bin_path) ]] || return 1
   [[ ! -e $(ug_sync_lib_path) && ! -L $(ug_sync_lib_path) ]] || return 1
@@ -658,20 +687,22 @@ ug_sync_remove_runtime() {
 }
 
 ug_sync_proof() {
-  local kind ok bad=0 uid
+  local kind ok bad=0 uid cmd_count lib_count
+  cmd_count=${#ug_sync_commands[@]}; lib_count=${#ug_sync_libs[@]}
   ok=1
   for kind in syncowner syncconfig syncstatus; do ug_sync_item_check "$kind" "$(ug_sync_item_value "$kind")" || ok=0; done
   if (( ok )); then ug_proof "sync dirs" "owner 700, store 755, status 755" "ok" PASS; else ug_proof "sync dirs" "owner 700, store 755, status 755" "missing or wrong" FAIL; bad=1; fi
   ok=1; ug_sync_item_check synchost "$(ug_sync_host_logical)" || ok=0
   if (( ok )); then ug_proof "sync config" "host.yml owner 600 with normalized settings" "matches" PASS; else ug_proof "sync config" "host.yml owner 600 with normalized settings" "missing or different" FAIL; bad=1; fi
   ok=1; ug_sync_item_check syncbin "$(ug_sync_bin_logical)" || ok=0
-  if (( ok )); then ug_proof "sync commands" "5 commands root-owned 555" "ok" PASS; else ug_proof "sync commands" "5 commands root-owned 555" "missing or different" FAIL; bad=1; fi
+  if (( ok )); then ug_proof "sync commands" "$cmd_count commands root-owned 555" "ok" PASS; else ug_proof "sync commands" "$cmd_count commands root-owned 555" "missing or different" FAIL; bad=1; fi
   ok=1; ug_sync_item_check synclib "$(ug_sync_lib_logical)" || ok=0
-  if (( ok )); then ug_proof "sync libraries" "6 libraries and known_hosts pinned from the host key" "ok" PASS; else ug_proof "sync libraries" "6 libraries and known_hosts pinned from the host key" "missing or different" FAIL; bad=1; fi
+  if (( ok )); then ug_proof "sync libraries" "$lib_count libraries and known_hosts pinned from the host key" "ok" PASS; else ug_proof "sync libraries" "$lib_count libraries and known_hosts pinned from the host key" "missing or different" FAIL; bad=1; fi
   ok=1; ug_sync_item_check syncagent "$(ug_sync_agent_logical)" || ok=0
   uid=$(ug_sync_owner_uid 2>/dev/null) || uid=none
   if (( ok )); then ug_proof "sync agent" "underground.sources loaded in gui/$uid every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "loaded" PASS
   else ug_proof "sync agent" "underground.sources loaded in gui/$uid every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "not loaded" FAIL; bad=1; fi
+  ug_tools_proof || bad=1
   return "$bad"
 }
 
@@ -709,8 +740,8 @@ ug_sync_remove_prepare() {
   for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
     kind=${line%% *}
     case $kind in
-      syncowner|syncconfig|syncstatus) any=1 ;;
-      syncagent|synchost|syncbin|synclib) any=1; runtime=1 ;;
+      syncowner|syncconfig|syncstatus|toolswish|toolstools|toolslog) any=1 ;;
+      syncagent|synchost|syncbin|synclib|toolsdaemon) any=1; runtime=1 ;;
     esac
   done
   if (( ! any )); then ug_record_error="the record does not name a sync installation"; return 2; fi
@@ -727,6 +758,8 @@ ug_sync_remove_prepare() {
         [[ -f $p && ! -L $p ]] || { ug_record_error="$(ug_sync_agent_logical) is not a plain file"; return 1; } ;;
       synchost)
         [[ -f $p && ! -L $p ]] || { ug_record_error="$(ug_sync_host_logical) is not a plain file"; return 1; } ;;
+      toolsdaemon)
+        [[ -f $p && ! -L $p ]] || { ug_record_error="$(ug_tools_daemon_logical) is not a plain file"; return 1; } ;;
       syncbin)
         [[ -d $p && ! -L $p ]] || { ug_record_error="$(ug_sync_bin_logical) is not a plain folder"; return 1; }
         ug_sync_entries_only "$p" "${ug_sync_commands[@]}" || { ug_record_error="$(ug_sync_bin_logical) holds files ug-setup did not make"; return 1; }
@@ -738,6 +771,7 @@ ug_sync_remove_prepare() {
     esac
   done
   if ug_sync_agent_loaded; then ug_sync_agent_wait_idle || { ug_record_error="LaunchAgent underground.sources is still running"; return 1; }; fi
+  if ug_tools_daemon_loaded; then ug_tools_daemon_wait_idle || { ug_record_error="LaunchDaemon underground.tools is still running"; return 1; }; fi
   return 0
 }
 
@@ -795,9 +829,9 @@ ug_sync_root_remove_sync() {
   ug_live_before || return 1
   printf 'ug-setup remove-sync will take back:\n'
   for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
-    case ${line%% *} in syncagent|synchost|syncbin|synclib) ug_plan_line "$line" ;; esac
+    case ${line%% *} in syncagent|synchost|syncbin|synclib|toolsdaemon) ug_plan_line "$line" ;; esac
   done
-  printf '  keep owner data, store and current link, published status and links; record markers stay\n'
+  printf '  keep owner data, store and current link, wish, tools store, logs, published status and links; record markers stay\n'
   ug_in_remove_sync=1
   trap 'ug_signal INT 130' INT; trap 'ug_signal TERM 143' TERM; trap 'ug_signal HUP 143' HUP
   if ! ug_sync_remove_runtime; then ug_in_remove_sync=0; printf 'FAIL remove-sync\n'; return 1; fi

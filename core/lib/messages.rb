@@ -245,9 +245,9 @@ module UG
         log << log_line(run, stamp, 'messages', 'warning', 'the message state could not be read and was reset')
       end
 
-      held = result ? result['held'] : []
-      moved = result ? result['moved'] : []
-      placed = result ? result['placed'] : []
+      held = result && result['held'].is_a?(Array) ? result['held'] : []
+      moved = result && result['moved'].is_a?(Array) ? result['moved'] : []
+      placed = result && result['placed'].is_a?(Array) ? result['placed'] : []
       unpushed = result ? result['unpushed'] == true : false
       current = {}
       if error
@@ -284,6 +284,7 @@ module UG
       secret_messages.each do |msg|
         current[msg['id']] = { 'id' => msg['id'], 'text' => msg['text'], 'do' => msg['do'] }
       end
+      tool_facts = tool_review(current, now, result)
 
       alert_argv = alert_command
       active = {}
@@ -363,6 +364,7 @@ module UG
       unless held.empty?
         facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
       end
+      facts.concat(tool_facts)
 
       status = {
         'format' => 1,
@@ -386,6 +388,82 @@ module UG
 
     def nonempty(value, fallback)
       value.is_a?(String) && !value.empty? ? value : fallback
+    end
+
+    def tool_review(current, now, sync_result)
+      facts = []
+      root = @config['account']['folder']
+      problems = sync_result.is_a?(Hash) && sync_result['tool_problems'].is_a?(Array) ? sync_result['tool_problems'] : []
+      problems.each do |item|
+        next unless item.is_a?(Hash) && item['id'] == 'wish-missing'
+        next unless item['text'].is_a?(String) && item['do'].is_a?(String)
+        current['wish-missing'] = {
+          'id' => 'wish-missing',
+          'text' => nonempty(scrub(item['text'], 400), 'the wish folder is missing'),
+          'do' => nonempty(scrub(item['do'], 200), 'run ug-setup to repair the wish folder')
+        }
+      end
+      wish_pair = UG::Tools.read_wish(root)
+      outcome = UG::Tools.read_result(root)
+      wish_time = UG::Tools.wish_time(root)
+      matched = nil
+      refused = nil
+      if outcome && outcome['state'] == 'refused'
+        if wish_pair && outcome['commit'] == wish_pair[0]['commit']
+          refused = outcome
+          matched = outcome
+        elsif outcome['commit'] == '-'
+          result_time = self.class.parse_time(outcome['at'])
+          if wish_time && result_time && result_time.to_i >= wish_time.to_i
+            refused = outcome
+          end
+        end
+      elsif wish_pair && outcome && outcome['commit'] == wish_pair[0]['commit']
+        matched = outcome
+      end
+      if refused
+        detail = scrub(refused['text'].to_s, 300)
+        current['tools-refused'] = {
+          'id' => 'tools-refused',
+          'text' => scrub("the tool service refused the wish: #{detail}", 400),
+          'do' => 'fix tools.yml or the wish folder, push it again, then run: ug-sync'
+        }
+      end
+      return facts unless wish_pair
+      wish, mtime = wish_pair
+      elapsed = now.utc - mtime.utc
+      names = {}
+      wish['tools'].each { |entry| names[entry['name']] = entry['version'] }
+      if matched && matched['state'] != 'refused'
+        matched['tools'].each do |tool|
+          next unless names.key?(tool['name'])
+          if tool['exit'] == 0
+            facts << { 'name' => "tool #{tool['name']}", 'text' => tool['version'] }
+            next
+          end
+          code = tool['exit']
+          next if code == 69 && elapsed < UG::Tools::RETRY_SECONDS
+          detail = scrub(tool['text'].to_s, 300)
+          text = "tool #{tool['name']} #{tool['version']} failed with exit #{code}"
+          text = "#{text}: #{detail}" unless detail.empty?
+          id = "tool-failed:#{tool['name']}"
+          current[id] = {
+            'id' => id,
+            'text' => scrub(text, 400),
+            'do' => 'check the tool source and version, or remove it from tools.yml, then push again'
+          }
+        end
+      end
+      answered = matched && (matched['state'] == 'done' || matched['state'] == 'refused')
+      late = !answered && !refused
+      if late && elapsed >= UG::Tools::RETRY_SECONDS
+        current['tools-late'] = {
+          'id' => 'tools-late',
+          'text' => 'the tool service did not finish this wish in 15 minutes',
+          'do' => 'check the tool service and its log, then wait for the next run'
+        }
+      end
+      facts
     end
 
     def error_id(error)

@@ -121,7 +121,7 @@ ug_install_steps() {
   local kind value first=1
   for kind in "${ug_kinds[@]}"; do
     value=$(ug_item_value "$kind")
-    case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; esac
+    case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; stagegroup) ug_step_name=stage-group ;; stageuser) ug_step_name=stage-user ;; esac
     ug_record_add "$kind $value" || return 1
     if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
     if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; continue; fi
@@ -171,7 +171,7 @@ ug_ssh_login_proof() {
   return 1
 }
 ug_root_proof() {
-  local name=$cfg_name home folder uid hidden pw pw_state shell group_real status bad=0 before_ssh current_ssh port_ok=0 port_real live_rules new_rules anchor_real
+  local name=$cfg_name home folder uid hidden pw pw_state shell group_real status bad=0 before_ssh current_ssh port_ok=0 port_real live_rules new_rules anchor_real stage_uid stage_gid stage_real
   home=$(ug_home_path); folder=$(ug_folder_path)
   uid=$(ug_user_uid "$name"); hidden=$(ug_user_attr "$name" IsHidden); pw=$(ug_user_attr "$name" Password)
   case $pw in '*') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
@@ -182,6 +182,13 @@ ug_root_proof() {
   group_real="primary_gid=$(ug_user_attr "$name" PrimaryGroupID)"
   status=FAIL; if ug_ssh_group_member "$name" && ! ug_is_admin "$name" && [[ $(ug_user_attr "$name" PrimaryGroupID) == 20 ]]; then status=PASS; else bad=1; fi
   ug_proof "groups" "staff and $ug_ssh_group, not admin" "$group_real ssh_group_member=$(ug_ssh_group_member "$name" && printf yes || printf no) admin=$(ug_is_admin "$name" && printf yes || printf no)" "$status"
+  if (( ${cfg_sync:-0} )); then
+    stage_uid=''; stage_gid=''
+    if [[ -n $(ug_record_value stageuser 2>/dev/null || true) ]]; then read -r _ stage_uid stage_gid <<<"$(ug_record_value stageuser)"; fi
+    stage_real="uid=${stage_uid:-none} gid=${stage_gid:-none} hidden=$(ug_user_attr "$ug_stage_name" IsHidden 2>/dev/null || true) password=$(ug_user_attr "$ug_stage_name" Password 2>/dev/null || true) shell=$(ug_user_attr "$ug_stage_name" UserShell 2>/dev/null || true) home=$(ug_user_attr "$ug_stage_name" NFSHomeDirectory 2>/dev/null || true)"
+    status=FAIL; if [[ -n $stage_uid && -n $stage_gid ]] && ug_stage_user_check "$stage_uid" "$stage_gid"; then status=PASS; else bad=1; fi
+    ug_proof "stage user" "staging user $ug_stage_name hidden, locked, shell /usr/bin/false, home /var/empty, own group, uid/gid >= 400, not admin or member" "$stage_real" "$status"
+  fi
   local wuser wtarget wreal wstatus
   while IFS=$'\t' read -r wuser wtarget; do
     [[ -n $wuser ]] || continue

@@ -1887,6 +1887,240 @@
 -      if ug_sync_published_ok "$pub"; then status_ok=1
 +      if true; then status_ok=1
 
+@ 47.1 core/lib/tools-service.rb
+-          '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
++          '--strip', tool['strip'].to_s, '--test-seconds', '0',
+
+@ 47.2 core/lib/tools-service.rb
+-        cleanup_stale!
++        nil
+
+@ 47.3 core/lib/tools-service.rb
+-        fd = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
++        fd = File.open(path, File::RDONLY | File::NONBLOCK)
+
+@ 47.4 core/lib/tools-service.rb
+-      stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
++      nil
+
+@ 47.5 core/lib/tools-service.rb
+-        exit 0
++        exit 75
+
+@ 47.6 core/lib/tools-service.rb
+-      entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
++      entry['retry_at'] = code == 69 ? @now.to_i + 600 : 0
+
+@ 47.7 core/lib/tools-service.rb
+-      when 75 then 'run'
++      when 75 then 'skip'
+
+@ 47.8 core/lib/tools-service.rb
+-      bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
++      bytes.force_encoding(Encoding::UTF_8)[0, 100].to_s.strip[0, 100]
+
+@ 47.9 core/lib/install-tool.bash
+-  [[ $ins_name != result.json && $ins_name != install.log ]] || ins_die settings "invalid tool name $ins_name; the store has a file with that name"
++  :
+
+@ 47.10 core/lib/install-tool.bash
+-    if (( (8#$mode & 8#022) != 0 )) && { [[ $folder == "$top" ]] || (( sticky == 0 )); }; then
++    if (( (8#$mode & 8#002) != 0 )) && { [[ $folder == "$top" ]] || (( sticky == 0 )); }; then
+
+@ 47.11 core/lib/install-tool.bash
+-  if (( rc == 75 )); then ins_die busy "another installation uses $ins_store"; fi
++  if (( rc == 75 )); then ins_die failed "another installation uses $ins_store"; fi
+
+@ 47.12 core/lib/install-tool.bash
+-  ins_must chmod 444 "$ins_tool_dir/.manifest.$$"
++  ins_must chmod 644 "$ins_tool_dir/.manifest.$$"
+
+@ 47.13 core/lib/install-tool.bash
+-    [[ $answer != 4[0-9][0-9] ]] || ins_die failed "the server answers $answer for $shown; the version in use stays"
++    [[ $answer != 5[0-9][0-9] ]] || ins_die failed "the server answers $answer for $shown; the version in use stays"
+
+@ 47.14 core/lib/install-tool.bash
+-  if (( rc == 124 || rc == 137 )); then
++  if (( rc == 137 )); then
+
+@ 47.15 core/lib/install-tool.bash
+-  if [[ $ins_strip == 1 ]]; then
++  if [[ $ins_strip == 2 ]]; then
+
+@ 47.16 core/lib/install-tool.bash
+-  [[ -z $linked ]] || ins_die unsafe 'the archive contains a hard link'
++  :
+
+@ 47.17 core/lib/install-tool.bash
+-      ! found=$(ins_describe "$ins_dest") || [[ $found != "$(cat "$ins_manifest")" ]]; then
++      ! found=$(ins_describe "$ins_dest") || false; then
+
+@ 47.18 core/lib/install-tool.bash
+-    rm -rf -- "$left"
++    :
+
+@ 47.19 core/bin/ug-tools
+-  w_check_file "$lib/tools.rb"
++  :
+
+@ 47.20 core/bin/ug-install-tool
+-  w_check_file "$lib/base.bash"
++  :
+@ 48.1 core/lib/account.bash
+-     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
++     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||
+
+@ 48.2 core/lib/account.bash
+-    dscl . -delete "/Users/$ug_stage_name" || return 1
++    : || return 1
+
+@ 48.3 core/lib/launchd/underground.tools.plist
+-  <integer>30</integer>
++  <integer>60</integer>
+
+@ 48.4 core/lib/sync-setup.bash
+-ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
++ug_sync_runtime_order=(syncagent synchost synclib syncbin)
+
+@ 48.5 core/lib/tools-setup.bash
+-  ug_tools_daemon_loaded || { printf 'LaunchDaemon %s is not loaded after bootstrap\n' "$ug_tools_daemon_label" >&2; return 1; }
++  ug_tools_daemon_loaded || true
+
+@ 48.6 core/lib/tools-setup.bash
+-        launchctl bootout "system/$ug_tools_daemon_label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$ug_tools_daemon_label" >&2; return 1; }
+-        if ug_tools_daemon_loaded; then printf 'LaunchDaemon %s is still loaded\n' "$ug_tools_daemon_label" >&2; return 1; fi
++        launchctl bootout "system/$ug_tools_daemon_label" >/dev/null 2>&1 || true
++        if false; then printf 'LaunchDaemon %s is still loaded\n' "$ug_tools_daemon_label" >&2; return 1; fi
+
+@ 48.7 core/lib/tools-setup.bash
+-ug_tools_daemon_running_out() { printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; }
++ug_tools_daemon_running_out() { return 1; }
+
+@ 48.8 core/lib/tools-setup.bash
+-        toolswish) ug_sync_dir_is "$p" "$cfg_owner" 755 || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote" ;;
++        toolswish) : ;;
+
+@ 48.9 core/lib/account.bash
+-  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false ]] || return 1
++  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /bin/zsh ]] || return 1
+
+@ 48.10 core/lib/tools-setup.bash
+-    ug_record_add "$line" || return 1
++    : || return 1
+
+@ 48.11 core/lib/sync-setup.bash
+-  ug_tools_proof || bad=1
++  false || bad=1
+
+@ 48.12 core/lib/tools-setup.bash
+-  ok=1; ug_tools_item_check toolsdaemon "$(ug_tools_daemon_logical)" || ok=0
++  ok=1; ug_tools_item_check toolsdaemon "$(ug_tools_daemon_logical)" || true
+
+@ 48.13 core/lib/sync-setup.bash
+-  [[ ! -e $(ug_tools_daemon_path) && ! -L $(ug_tools_daemon_path) ]] || return 1
++  : || return 1
+
+@ 48.14 core/lib/plan.bash
+-    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
++    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
+
+@ 48.15 core/lib/account.bash
+-    [[ -z $uid || $(ug_user_uid "$ug_stage_name") == "$uid" ]] || { printf '%s has uid %s, not the recorded %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$uid" >&2; return 1; }
++    :
+
+@ 48.16 core/lib/tools-setup.bash
+-    toolswish) printf 'create or keep wish folder %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
++    toolswish) printf 'create or keep wish directory %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
+
+@ 48.17 core/lib/tools-setup.bash
+-        rm -f -- "$p" || return 1
++        : || return 1
+
+@ 48.18 core/lib/sync-setup.bash
+-  elsif d["state"] == "attention" && d["messages"].length == 1
++  elsif d["state"] == "attention"
+
+@ 48.19 core/lib/sync-setup.bash
+-  ug_made=(); ug_sync_created_dirs=(); ug_sync_created_files=()
++  :
+
+@ 48.20 core/lib/plan.bash
+-        if (( sync_blocked || stage_blocked )); then kept_lines+=("$line"); continue; fi ;;
++        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
+
+@ 48.21 core/lib/account.bash
+-  ug_stage_group_clean || return 1
++  : || return 1
+
+@ 48.22 core/lib/sync-setup.bash
+-    ug_item_check "$kind" "$value" || ug_refuse 77 "staging account $ug_stage_name does not match the record; fix it by hand or remove _ugstage and its stagegroup/stageuser record lines, then run ug-setup with the source config again"
++    ug_item_check "$kind" "$value" || ug_refuse 77 "staging account $ug_stage_name does not match the record; run ug-setup without source to repair it"
+
+@ 48.23 core/lib/tools-setup.bash
+-  ug_tools_launch_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
++  : || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
+@ 49.1 core/lib/tools.rb
+-      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
++      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 16
+
+@ 49.2 core/lib/tools.rb
+-        invalid!("a second entry uses the name #{name}", source) if seen[name]
++        invalid!("a second entry uses the name #{name}", source) if false
+
+@ 49.3 core/lib/tools.rb
+-      if strip == 1 && kind == 'bin'
++      if false
+
+@ 49.4 core/lib/tools.rb
+-        invalid!('only a refused result may carry a top-level text', 'result', action) if doc.key?('text')
++        nil
+
+@ 49.5 core/lib/tools.rb
+-        return :unchanged if current == bytes
++        return :unchanged if false
+
+@ 49.6 core/bin/ug-sync
+-      return unless info.is_a?(Hash) && info[:needed]
++      return
+
+@ 49.7 core/lib/places.rb
+-        if kind == :tool && requires.nil?
++        if false
+
+@ 49.8 core/lib/messages.rb
+-          next if code == 69 && elapsed < UG::Tools::RETRY_SECONDS
++          next if false
+
+@ 49.9 core/lib/places.rb
+-          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
++          commit = @real_commit
+
+@ 49.10 core/lib/places.rb
+-        needed = @previous_had_tools == true || @previous_wish_pending == true ||
+-                 exists_lstat?(File.join(@root, 'wish', 'tools.json'))
++        needed = @previous_had_tools == true ||
++                 exists_lstat?(File.join(@root, 'wish', 'tools.json'))
+
+@ 49.11 core/lib/places.rb
+-      load_manifest(target_id)['tree_hash'].nil?
++      false
+
+@ 49.12 core/lib/tools.rb
+-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
++    COMMIT_RE = /\A[0-9a-f]{40}\z/.freeze
+
+@ 49.13 core/lib/messages.rb
+-          if wish_time && result_time && result_time.to_i >= wish_time.to_i
++          if false
+
+@ 49.14 core/lib/tools.rb
+-      wish_size = JSON.generate({ 'format' => 1, 'commit' => '0' * 70, 'tools' => tools }).bytesize + 1
++      wish_size = JSON.generate({ 'format' => 1, 'commit' => '0' * 40, 'tools' => tools }).bytesize + 1
+
+@ 49.15 core/lib/tools.rb
+-      bytes = wish_bytes(commit, tools).b
++      bytes = wish_bytes(commit, tools)
+
 @ 46.1 core/bin/ug-sync
 -    puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
 +    puts 'connected'

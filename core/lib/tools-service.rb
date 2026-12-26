@@ -1,0 +1,704 @@
+#!/usr/bin/ruby
+require 'json'
+require 'digest'
+require 'etc'
+require 'time'
+require 'rbconfig'
+require_relative 'tools'
+
+module UG
+  class ToolsService
+    PROGRAM = 'ug-tools'
+    MAX_WISH = 262_144
+    MAX_STATE = 1_048_576
+    MAX_ERR = 1_048_576
+    DARWIN = RbConfig::CONFIG['host_os'].to_s.include?('darwin')
+
+    def self.stop(code_name, detail)
+      code = 70
+      what = 'unexpected internal error'
+      todo = 'read the log and fix the program'
+      path = File.join(__dir__, 'exit-codes')
+      if File.file?(path) && !File.symlink?(path)
+        File.foreach(path) do |line|
+          name, c, w, t = line.chomp.split('|', 4)
+          next unless name == code_name
+          code = c.to_i
+          what = w.to_s
+          todo = t.to_s
+          break
+        end
+      end
+      warn "#{PROGRAM}: #{what}: #{detail}; #{todo}"
+      exit code
+    end
+
+    def self.usage
+      stop('usage', 'usage: ug-tools --root DIR')
+    end
+
+    def initialize(root:, stage_user:, now:, root_mode:)
+      @root = root
+      @stage_user = stage_user
+      @now = now
+      @root_mode = root_mode
+      @wish_dir = File.join(@root, 'wish')
+      @tools_dir = File.join(@root, 'tools')
+      @result_file = File.join(@tools_dir, 'result.json')
+      @state_file = File.join(@tools_dir, '.tools-state.json')
+      @lock_file = File.join(@tools_dir, '.tools.lock')
+      @installer = File.join(@root, 'bin', 'ug-install-tool')
+      @temps = []
+    end
+
+    def stop(code_name, detail)
+      self.class.stop(code_name, detail)
+    end
+
+    def lstat_or_nil(path)
+      File.lstat(path)
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      nil
+    end
+
+    def acl_allow?(path)
+      return false unless DARWIN
+      out = IO.popen(['/bin/ls', '-lde', path], err: File::NULL, &:read)
+      return true unless $? && $?.success?
+      return true if out.to_s.empty?
+      out.include?(' allow ')
+    rescue SystemCallError, StandardError
+      true
+    end
+
+    def check_root_paths_root_mode!
+      unless @root.start_with?('/') && @root != '/' && File.expand_path(@root) == @root
+        stop('unsafe', 'the root must be an absolute path without a link or trailing slash')
+      end
+      real = begin
+        File.realpath(@root)
+      rescue SystemCallError
+        nil
+      end
+      stop('unsafe', "#{@root} must be an existing folder with no link in its path") unless real == @root
+      folder = @root
+      top = true
+      loop do
+        st = lstat_or_nil(folder)
+        stop('unsafe', "#{folder} must be an existing folder") unless st && st.directory?
+        stop('unsafe', "#{folder} must belong to root") unless st.uid == 0
+        mode = st.mode & 0o7777
+        if (mode & 0o022) != 0 && (top || (mode & 0o1000) == 0)
+          stop('unsafe', "#{folder} must be writable by root only")
+        end
+        stop('unsafe', "#{folder} has an access list that gives extra rights") if acl_allow?(folder)
+        break if folder == '/'
+        folder = File.dirname(folder)
+        top = false
+      end
+      %w[bin lib tools].each do |leaf|
+        path = File.join(@root, leaf)
+        st = lstat_or_nil(path)
+        stop('unsafe', "#{path} must be an existing folder") unless st && st.directory?
+        real = begin
+          File.realpath(path)
+        rescue SystemCallError
+          nil
+        end
+        stop('unsafe', "#{path} must have no link in its path") unless real == path
+        stop('unsafe', "#{path} must belong to root") unless st.uid == 0
+        stop('unsafe', "#{path} must be writable by root only") if ((st.mode & 0o7777) & 0o022) != 0
+        stop('unsafe', "#{path} has an access list that gives extra rights") if acl_allow?(path)
+      end
+      tools = File.join(@root, 'tools')
+      tst = File.lstat(tools)
+      unless ((tst.mode & 0o7777) & 0o005) == 0o005
+        stop('settings', "other users cannot open #{tools}; give it mode 755")
+      end
+      code_files = [
+        File.join(@root, 'bin', 'ug-install-tool'),
+        File.join(@root, 'bin', 'ug-tools'),
+        File.join(@root, 'lib', 'tools-service.rb'),
+        File.join(@root, 'lib', 'tools.rb'),
+        File.join(@root, 'lib', 'install-tool.bash'),
+        File.join(@root, 'lib', 'base.bash'),
+        File.join(@root, 'lib', 'exit-codes')
+      ]
+      code_files.each do |path|
+        st = lstat_or_nil(path)
+        stop('unsafe', "#{path} must be a plain file") unless st && st.file?
+        stop('unsafe', "#{path} must belong to root") unless st.uid == 0
+        stop('unsafe', "#{path} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
+        stop('unsafe', "#{path} has an access list that gives extra rights") if acl_allow?(path)
+      end
+    end
+
+    def check_root_paths_test_mode!
+      st = lstat_or_nil(@root)
+      stop('unsafe', "#{@root} must be an existing folder") unless st && st.directory? && st.uid == Process.uid
+      stop('unsafe', "#{@root} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
+      tst = lstat_or_nil(@tools_dir)
+      stop('unsafe', "#{@tools_dir} must be an existing folder") unless tst && tst.directory? && tst.uid == Process.uid
+      stop('unsafe', "#{@tools_dir} must not be writable by group or others") if ((tst.mode & 0o7777) & 0o022) != 0
+      ist = lstat_or_nil(@installer)
+      stop('unsafe', "#{@installer} must be an executable plain file") unless ist && ist.file? && ist.uid == Process.uid && File.executable?(@installer)
+      stop('unsafe', "#{@installer} must not be writable by group or others") if ((ist.mode & 0o7777) & 0o022) != 0
+    end
+
+    def load_account_owner!
+      owner_dir = File.join(@root, 'owner')
+      ost = lstat_or_nil(owner_dir)
+      stop('settings', "#{owner_dir} is missing; run ug-setup") unless ost
+      stop('unsafe', "#{owner_dir} must be a plain folder") unless ost.directory?
+      real = begin
+        File.realpath(owner_dir)
+      rescue SystemCallError
+        nil
+      end
+      stop('unsafe', "#{owner_dir} must have no link in its path") unless real == owner_dir
+      stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
+      stop('unsafe', "#{owner_dir} has an access list that gives extra rights") if acl_allow?(owner_dir)
+      uid = ost.uid
+      stop('unsafe', "#{owner_dir} must belong to the owner of the Mac") if uid == 0
+      pw = begin
+        Etc.getpwuid(uid)
+      rescue ArgumentError
+        nil
+      end
+      stop('settings', "#{owner_dir} belongs to a user that does not exist") unless pw
+      stage_pw = begin
+        Etc.getpwnam('_ugstage')
+      rescue ArgumentError
+        nil
+      end
+      if pw.name == 'root' || pw.name == '_ugstage' || pw.uid == 0 || (stage_pw && pw.uid == stage_pw.uid)
+        stop('unsafe', "#{owner_dir} must belong to the owner of the Mac")
+      end
+      home = lstat_or_nil(pw.dir)
+      stop('unsafe', "#{owner_dir} does not belong to a regular account") unless home && home.directory? && home.uid == pw.uid
+      record = File.join(@root, 'record')
+      rst = lstat_or_nil(record)
+      if rst && rst.file? && rst.uid == 0 && ((rst.mode & 0o7777) & 0o022) == 0 && rst.size <= 65_536
+        text = begin
+          File.open(record, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) { |f| f.read(65_537) } || ''
+        rescue SystemCallError
+          ''
+        end
+        if text.bytesize <= 65_536
+          text.each_line do |line|
+            parts = line.split
+            if (parts[0] == 'user' || parts[0] == 'stageuser') && parts[2] == uid.to_s
+              stop('unsafe', "#{owner_dir} must belong to the owner of the Mac")
+            end
+          end
+        end
+      end
+      uid
+    end
+
+    def acquire_lock!
+      st = lstat_or_nil(@lock_file)
+      if st && !st.file?
+        stop('unsafe', "#{@lock_file} must be a plain file")
+      end
+      file = File.open(@lock_file, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+      File.chmod(0o600, @lock_file)
+      unless file.flock(File::LOCK_EX | File::LOCK_NB)
+        file.close
+        exit 0
+      end
+      file
+    rescue Errno::ELOOP
+      stop('unsafe', "#{@lock_file} must be a plain file")
+    rescue SystemCallError => e
+      stop('failed', "cannot open #{@lock_file}: #{e.message}")
+    end
+
+    def cleanup_stale!
+      ['.wish.*', '.err.*', '.*.tmp.*'].each do |pat|
+        Dir.glob(File.join(@tools_dir, pat)).each do |path|
+          begin
+            st = File.lstat(path)
+            next if st.directory?
+            File.unlink(path)
+          rescue SystemCallError
+            nil
+          end
+        end
+      end
+    end
+
+    def temp_file(prefix)
+      path = nil
+      loop do
+        path = File.join(@tools_dir, "#{prefix}#{format('%06d', rand(1_000_000))}")
+        begin
+          f = File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600)
+          f.close
+          return path
+        rescue Errno::EEXIST
+          next
+        end
+      end
+    end
+
+    def at_time(now)
+      Time.at(now).utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+    end
+
+    def clean_reason(raw)
+      bytes = raw.to_s.b.bytes.map { |b| (b >= 0x20 && b <= 0x7e) ? b : 0x20 }.pack('C*')
+      bytes.force_encoding(Encoding::UTF_8).strip[0, 300].to_s
+    end
+
+    def printable_text(raw)
+      bytes = raw.to_s.b.bytes.select { |b| b >= 0x20 && b <= 0x7e }.pack('C*')
+      bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
+    end
+
+    def atomic_write(path, text, mode)
+      dir = File.dirname(path)
+      base = File.basename(path)
+      tmp = nil
+      begin
+        f = nil
+        loop do
+          tmp = File.join(dir, ".#{base}.tmp.#{Process.pid}.#{rand(1_000_000)}")
+          begin
+            f = File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600)
+            break
+          rescue Errno::EEXIST
+            next
+          end
+        end
+        begin
+          f.write(text)
+          f.flush
+          f.fsync
+        ensure
+          f.close
+        end
+        File.chmod(mode, tmp)
+        File.rename(tmp, path)
+        tmp = nil
+      ensure
+        File.unlink(tmp) if tmp && File.exist?(tmp)
+      end
+    end
+
+    def safe_read_plain(path, max)
+      st = File.lstat(path)
+      return nil unless st.file?
+      return nil if st.size > max
+      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
+        data = f.read(max + 1) || ''
+        return nil if data.bytesize > max
+        data
+      end
+    rescue SystemCallError
+      nil
+    end
+
+    def parse_state
+      raw = safe_read_plain(@state_file, MAX_STATE)
+      return nil unless raw
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        return nil
+      end
+      return nil unless doc.is_a?(Hash) && doc['format'] == 1
+      return nil unless doc['tools'].is_a?(Array)
+      doc['tools'] = doc['tools'].select do |t|
+        t.is_a?(Hash) && t['name'].is_a?(String) && t['version'].is_a?(String) &&
+          t['exit'].is_a?(Integer) && t['exit'].between?(0, 255)
+      end
+      doc['state'] = doc['state'].to_s
+      doc['text'] = doc['text'].to_s
+      doc
+    end
+
+    def load_state(key, commit)
+      doc = parse_state
+      return nil unless doc && doc['wish'] == key && doc['commit'] == commit
+      doc
+    end
+
+    def tool_digest(tool)
+      Digest::SHA256.hexdigest(JSON.generate(tool))
+    end
+
+    def state_text(key, commit, at, state, text, tools)
+      JSON.generate(
+        'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at,
+        'state' => state, 'text' => text, 'tools' => tools
+      ) + "\n"
+    end
+
+    def result_tools(state_tools, wish_tools)
+      wish_tools.map do |w|
+        t = state_tools.find { |e| e['name'] == w['name'] && e['version'] == w['version'] }
+        t && { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
+      end.compact
+    end
+
+    def result_text(commit, at, state, text, state_tools, wish_tools)
+      result = { 'format' => 1, 'commit' => commit, 'at' => at, 'state' => state }
+      result['text'] = text if state == 'refused'
+      list = state == 'refused' ? [] : result_tools(state_tools, wish_tools)
+      result['tools'] = list.map do |t|
+        { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
+      end
+      JSON.generate(result) + "\n"
+    end
+
+    def plain_result_ok?
+      st = lstat_or_nil(@result_file)
+      !!(st && st.file? && st.size > 0)
+    end
+
+    def refuse(commit, reason)
+      at = at_time(@now)
+      result_commit = commit.to_s.empty? ? '-' : commit
+      text = clean_reason(reason)
+      text = 'the wish was refused' if text.empty?
+      key = "refused:#{Digest::SHA256.hexdigest(text)}"
+      state = load_state(key, result_commit)
+      return if state && state['state'] == 'refused' && plain_result_ok?
+      result = result_text(result_commit, at, 'refused', text, [], [])
+      state_doc = state_text(key, result_commit, at, 'refused', text, [])
+      atomic_write(@result_file, result, 0o644)
+      atomic_write(@state_file, state_doc, 0o600)
+      warn "#{PROGRAM}: refused: #{text}"
+    end
+
+    def seed(key, commit)
+      at = at_time(@now)
+      result = result_text(commit, at, 'done', '', [], [])
+      state_doc = state_text(key, commit, at, 'done', '', [])
+      atomic_write(@result_file, result, 0o644)
+      atomic_write(@state_file, state_doc, 0o600)
+    end
+
+    def decide(state, tool, exact, prior)
+      unless exact
+        entry = prior.find { |t| t['key'] == tool_digest(tool) }
+        return entry && entry['exit'] == 0 ? 'carry' : 'run'
+      end
+      return 'run' if state.nil? || state['state'] == 'refused'
+      entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
+      return 'run' if entry.nil?
+      case entry['exit']
+      when 0 then 'skip'
+      when 69 then @now.to_i < entry['retry_at'].to_i ? 'wait' : 'run'
+      when 75 then 'run'
+      else 'skip'
+      end
+    end
+
+    def run_installer(tool)
+      err_path = temp_file('.err.')
+      begin
+        args = [
+          @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
+          '--url', tool['url'], '--sha256', tool['sha256'], '--program', tool['program'],
+          '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
+          '--store', @tools_dir, '--stage-user', @stage_user
+        ]
+        tool['test'].each { |word| args << '--test'; args << word }
+        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => '/var/empty' }
+        pid = Process.spawn(env, *args, unsetenv_others: true, chdir: '/', in: File::NULL, out: File::NULL, err: err_path)
+        _, status = Process.wait2(pid)
+        rc = status.exitstatus || (128 + status.termsig.to_i)
+        rc = 75 if rc == 126 || rc == 127
+        raw = begin
+          File.open(err_path, 'rb') { |f| f.read(MAX_ERR) } || ''
+        rescue SystemCallError
+          ''
+        end
+        line = raw.to_s.lines.last.to_s
+        [rc, printable_text(line)]
+      ensure
+        begin
+          File.unlink(err_path)
+        rescue SystemCallError
+          nil
+        end
+      end
+    end
+
+    def record(state, key, commit, wish_tools, tool, code, text)
+      at = at_time(@now)
+      if state.nil? || state['state'] == 'refused'
+        state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
+      end
+      tools_state = state['tools']
+      entry = tools_state.find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
+      if entry.nil?
+        entry = {}
+        tools_state << entry
+      end
+      entry['name'] = tool['name']
+      entry['version'] = tool['version']
+      entry['key'] = tool_digest(tool)
+      entry['exit'] = code
+      entry['text'] = printable_text(text)
+      entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
+      included = result_tools(tools_state, wish_tools)
+      new_state = included.length >= wish_tools.length ? 'done' : 'working'
+      state['state'] = new_state
+      state['at'] = at
+      result = result_text(commit, at, new_state, '', tools_state, wish_tools)
+      atomic_write(@result_file, result, 0o644)
+      atomic_write(@state_file, state_text(key, commit, at, new_state, '', tools_state), 0o600)
+      state
+    end
+
+    def wish_dir_state(owner_uid)
+      st = lstat_or_nil(@wish_dir)
+      return [:missing, nil] unless st
+      return [:unsafe, 'the wish folder is not a plain folder'] unless st.directory?
+      return [:unsafe, 'the wish folder is not owned by the owner of the Mac'] unless st.uid == owner_uid
+      return [:unsafe, 'the wish folder must have mode 755'] unless (st.mode & 0o7777) == 0o755
+      return [:unsafe, 'the wish folder has an access list that gives extra rights'] if acl_allow?(@wish_dir)
+      if @root_mode
+        real = begin
+          File.realpath(@wish_dir)
+        rescue SystemCallError
+          nil
+        end
+        return [:unsafe, 'the wish folder must have no link in its path'] unless real == @wish_dir
+      end
+      [:ok, nil]
+    end
+
+    def read_wish(owner_uid)
+      path = File.join(@wish_dir, 'tools.json')
+      before = lstat_or_nil(path)
+      begin
+        fd = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
+      rescue Errno::ENOENT
+        return [:missing, nil]
+      rescue Errno::ELOOP
+        return [:refused, '', 'the wish is a link']
+      rescue SystemCallError => e
+        return [:refused, '', "cannot open the wish: #{e.message}"]
+      end
+      begin
+        st = fd.stat
+        return [:refused, '', 'the wish is not a regular file'] unless st.file?
+        return [:refused, '', 'the wish is not owned by the owner of the wish folder'] unless st.uid == owner_uid
+        return [:refused, '', 'the wish is larger than 256 KB'] if st.size > MAX_WISH
+        return [:refused, '', 'the wish is writable by group or others'] if ((st.mode & 0o7777) & 0o022) != 0
+        unless before && before.file? && before.dev == st.dev && before.ino == st.ino &&
+               before.uid == st.uid && before.mode == st.mode && before.size == st.size &&
+               before.mtime == st.mtime && before.ctime == st.ctime
+          return [:changed, nil]
+        end
+        dir_before = lstat_or_nil(@wish_dir)
+        bad_acl = acl_allow?(path)
+        after = lstat_or_nil(path)
+        dir_after = lstat_or_nil(@wish_dir)
+        unless after && after.file? && after.dev == st.dev && after.ino == st.ino &&
+               after.uid == st.uid && after.mode == st.mode && after.size == st.size &&
+               after.mtime == st.mtime && after.ctime == st.ctime &&
+               dir_before && dir_after && dir_before.dev == dir_after.dev && dir_before.ino == dir_after.ino &&
+               dir_before.ctime == dir_after.ctime && dir_before.mtime == dir_after.mtime
+          return [:changed, nil]
+        end
+        return [:refused, '', 'the wish has an access list that gives extra rights'] if bad_acl
+        data = fd.read(MAX_WISH + 1) || ''
+        return [:refused, '', 'the wish is larger than 256 KB'] if data.bytesize > MAX_WISH
+      ensure
+        begin
+          fd.close
+        rescue StandardError
+          nil
+        end
+      end
+      copy = temp_file('.wish.')
+      File.open(copy, File::WRONLY | File::TRUNC, 0o600) do |out|
+        out.write(data)
+        out.flush
+        out.fsync
+      end
+      @temps << copy
+      bytes = begin
+        File.open(copy, 'rb') { |f| f.read(MAX_WISH + 1) } || ''
+      rescue SystemCallError
+        return [:refused, '', 'cannot read the wish copy']
+      end
+      return [:refused, '', 'the wish is larger than 256 KB'] if bytes.bytesize > MAX_WISH
+      commit = ''
+      begin
+        doc = JSON.parse(bytes)
+        if doc.is_a?(Hash) && doc['commit'].is_a?(String) && UG::Tools::COMMIT_RE.match?(doc['commit'])
+          commit = doc['commit']
+        end
+      rescue JSON::ParserError
+        commit = ''
+      end
+      begun = begin
+        UG::Tools.parse_wish_bytes(bytes, max_bytes: MAX_WISH)
+      rescue UG::Error => e
+        return [:refused, commit, e.message.to_s]
+      rescue StandardError => e
+        return [:refused, commit, "the wish cannot be checked: #{e.class}"]
+      end
+      [:ok, begun, Digest::SHA256.hexdigest(bytes)]
+    end
+
+    def run!
+      if @root_mode
+        check_root_paths_root_mode!
+      else
+        check_root_paths_test_mode!
+      end
+      owner_uid = load_account_owner!
+      File.umask(0o022)
+      lock = acquire_lock!
+      @lock = lock
+      begin
+        cleanup_stale!
+        kind, reason = wish_dir_state(owner_uid)
+        if kind == :missing
+          return
+        elsif kind == :unsafe
+          refuse('', reason)
+          return
+        end
+        got = read_wish(owner_uid)
+        status = got[0]
+        if status == :missing || status == :changed
+          return
+        elsif status == :refused
+          refuse(got[1], got[2])
+          return
+        end
+        wish = got[1]
+        key = got[2]
+        commit = wish['commit']
+        tools = wish['tools']
+        if tools.empty?
+          seed(key, commit)
+          return
+        end
+        raw_state = parse_state
+        exact = raw_state.is_a?(Hash) && raw_state['wish'] == key && raw_state['commit'] == commit
+        prior = raw_state.is_a?(Hash) && raw_state['tools'].is_a?(Array) ? raw_state['tools'] : []
+        if exact
+          state = raw_state
+        else
+          at0 = at_time(@now)
+          state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at0, 'state' => 'working', 'text' => '', 'tools' => [] }
+          tools.each do |tool|
+            entry = prior.find { |t| t['key'] == tool_digest(tool) && t['exit'] == 0 }
+            next unless entry
+            state['tools'] << entry.dup
+          end
+        end
+        ran_any = false
+        tools.each do |tool|
+          decision = decide(state, tool, exact, prior)
+          next if decision == 'skip' || decision == 'wait' || decision == 'carry'
+          rc, text = run_installer(tool)
+          state = record(state, key, commit, tools, tool, rc, text)
+          ran_any = true
+          printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")
+        end
+        if exact
+          unless plain_result_ok?
+            if state && %w[working done].include?(state['state'].to_s)
+              at = state['at'].to_s.empty? ? at_time(@now) : state['at'].to_s
+              result = result_text(commit, at, state['state'], '', state['tools'], tools)
+              atomic_write(@result_file, result, 0o644)
+            end
+          end
+        elsif !ran_any
+          at = at_time(@now)
+          included = result_tools(state['tools'], tools)
+          new_state = included.length >= tools.length ? 'done' : 'working'
+          state['state'] = new_state
+          state['at'] = at
+          result = result_text(commit, at, new_state, '', state['tools'], tools)
+          atomic_write(@result_file, result, 0o644)
+          atomic_write(@state_file, state_text(key, commit, at, new_state, '', state['tools']), 0o600)
+        end
+      ensure
+        @temps.each do |t|
+          begin
+            File.unlink(t)
+          rescue SystemCallError
+            nil
+          end
+        end
+      end
+    end
+  end
+end
+
+allowed = %w[PATH HOME PWD OLDPWD SHLVL _ __CF_USER_TEXT_ENCODING]
+extra = ENV.keys - allowed
+unless extra.empty?
+  warn "ug-tools: stopped for safety: start ug-tools directly; the environment has #{extra.first}"
+  exit 77
+end
+unless ENV['PATH'] == '/usr/bin:/bin:/usr/sbin:/sbin' && ENV['HOME'] == '/var/empty'
+  warn 'ug-tools: stopped for safety: start ug-tools directly; PATH or HOME is not the fixed one'
+  exit 77
+end
+
+root = nil
+stage_user = '_ugstage'
+now = nil
+test_given = false
+args = ARGV.dup
+until args.empty?
+  opt = args.shift
+  case opt
+  when '--root'
+    UG::ToolsService.usage if args.empty?
+    root = args.shift
+  when '--stage-user'
+    UG::ToolsService.usage if args.empty?
+    stage_user = args.shift
+    test_given = true
+  when '--now'
+    UG::ToolsService.usage if args.empty?
+    now = args.shift
+    test_given = true
+  else
+    UG::ToolsService.usage
+  end
+end
+UG::ToolsService.usage if root.nil? || root.empty?
+root_mode = Process.uid == 0
+if root_mode
+  if test_given
+    UG::ToolsService.stop('unsafe', '--stage-user and --now are for tests and are refused as root; nothing changed')
+  end
+  stage_user = '_ugstage'
+  stage_pw = begin
+    Etc.getpwnam('_ugstage')
+  rescue ArgumentError
+    nil
+  end
+  if stage_pw.nil? || stage_pw.uid == 0
+    UG::ToolsService.stop('unsafe', "_ugstage must exist and must not have user number 0 (got \"#{stage_pw ? stage_pw.uid : ''}\"); nothing changed")
+  end
+else
+  unless stage_user == 'none'
+    UG::ToolsService.stop('refused', "the staging user #{stage_user} needs root; run as a normal user with --stage-user none")
+  end
+end
+if now.nil?
+  now_i = Time.now.to_i
+else
+  now_i = begin
+    Integer(now, 10)
+  rescue ArgumentError, TypeError
+    UG::ToolsService.stop('usage', "--now must be a time in seconds, not #{now}")
+  end
+  UG::ToolsService.stop('usage', "--now must be a time in seconds, not #{now}") if now_i < 0
+end
+UG::ToolsService.new(root: root, stage_user: stage_user, now: now_i, root_mode: root_mode).run!

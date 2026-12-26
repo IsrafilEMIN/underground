@@ -38,9 +38,10 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 
 - `state` is `attention` when `messages` is not empty, otherwise `ok`.
 - `commit` replaces the `delivered commit` fact; a nil commit keeps the previous one.
-- `result` is a map that may hold `placed`, `moved`, `held` arrays and an `unpushed` boolean. Non-empty `moved` or `held` add messages with counts only (no file names or relative paths), `unpushed: true` adds a message (`unpushed`), and each makes the state `attention`. A non-empty `held` array also adds a `held back` fact with the count only.
+- `result` is a map that may hold `placed`, `moved`, `held` arrays, an `unpushed` boolean and a `tool_problems` array (`id`, `text`, `do`; currently `wish-missing`). Non-empty `moved` or `held` add messages with counts only (no file names or relative paths), `unpushed: true` adds a message (`unpushed`), and each makes the state `attention`. A non-empty `held` array also adds a `held back` fact with the count only.
 - `error` is a `UG::Error`. Its `id`, raw `message` and optional `action` become a message. Without an action the advice is `run: ug-sync and read the log`.
 - Secret check problems become messages named `secret:<name>`.
+- Tool state is read from `<account.folder>/wish/tools.json` and `<account.folder>/tools/result.json`: `tools-invalid`, `tool-failed:<name>`, `wish-missing`, `tools-refused` and `tools-late` become messages, and every result tool with exit 0 adds the fact `tool <name>` with its version. See [tools](tools.md).
 - `since` stays at the first time a message id appeared while that message stays active.
 - `last_run` and `stale_after` are added fields; existing format-1 fields keep their names.
 

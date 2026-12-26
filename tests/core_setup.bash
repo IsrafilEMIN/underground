@@ -28,6 +28,11 @@ case $1 in
   list) cat "$st/launchctl"; exit 0 ;;
   print)
     case $2 in
+      system/underground.tools)
+        [ ! -e "$st/launchctl_system_print_fail" ] || exit 1
+        [ -e "$st/tools_daemon_loaded" ] || exit 1
+        if [ -e "$st/tools_daemon_running" ]; then printf 'state = running\n\tpid = 999\n'; exit 0; fi
+        printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'; exit 0 ;;
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_print_fail" ] || exit 1
         [ -e "$st/sync_agent_loaded" ] || exit 1
@@ -61,6 +66,11 @@ case $1 in
   enable) exit 0 ;;
   bootout)
     case $2 in
+      system/underground.tools)
+        [ ! -e "$st/launchctl_system_bootout_fail" ] || exit 1
+        if [ -e "$st/tools_daemon_running" ]; then printf 'still running\n' >&2; exit 1; fi
+        if [ -e "$st/tools_daemon_loaded" ]; then rm -f "$st/tools_daemon_loaded"; exit 0; fi
+        exit 3 ;;
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_bootout_fail" ] || exit 1
         if [ -e "$st/sync_agent_running" ]; then printf 'still running\n' >&2; exit 1; fi
@@ -69,6 +79,13 @@ case $1 in
       *) exit 0 ;;
     esac ;;
   bootstrap)
+    case $2 in
+      system)
+        [ ! -e "$st/launchctl_system_bootstrap_fail" ] || exit 1
+        [ -f "$3" ] || exit 1
+        touch "$st/tools_daemon_loaded"
+        exit 0 ;;
+    esac
     if [ -e "$st/launchctl_bootstrap_fail" ]; then
       if [ -e "$st/launchctl_sync_writes" ] && [ -d "$CA_FS/opt/underground/owner" ]; then
         mkdir -p "$CA_FS/opt/underground/owner/fetched" "$CA_FS/opt/underground/config/commit0" "$CA_FS/Users/Shared/underground-status"
@@ -108,6 +125,7 @@ SH
 
 csetup_fixture() {
   ca_fixture
+  source "$UG_REPO_ROOT/core/lib/tools-setup.bash" || fail 'cannot read tools-setup.bash'
   source "$UG_REPO_ROOT/core/lib/sync-setup.bash" || fail 'cannot read sync-setup.bash'
   cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
   ug_sync_bootstrap_tries=1
@@ -171,6 +189,8 @@ csetup_assert_sync_runtime_gone() {
   [[ ! -e $CA_FS/opt/underground/owner/host.yml && ! -L $CA_FS/opt/underground/owner/host.yml ]] || fail 'installed host.yml remains'
   [[ ! -e $CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist ]] || fail 'LaunchAgent plist remains'
   [[ ! -e $CA_ST/sync_agent_loaded ]] || fail 'LaunchAgent is still loaded'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'tools LaunchDaemon plist remains'
+  [[ ! -e $CA_ST/tools_daemon_loaded ]] || fail 'tools LaunchDaemon is still loaded'
 }
 
 t_45_1() {
@@ -387,7 +407,7 @@ t_45_7() {
   csetup_install_sync
   csetup_seed_data
   local before_account
-  before_account=$(grep -v '^sync' "$CA_FS/opt/underground/record")
+  before_account=$(grep -vE '^(sync|tool)' "$CA_FS/opt/underground/record")
   ca_root remove-sync
   assert_eq 0 "$CA_RC" "remove-sync succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove-sync ends PASS'

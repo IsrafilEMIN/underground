@@ -1,0 +1,147 @@
+# Tools: list, wish, result and placement
+
+The tool block has two sides. `ug-sync` runs as the owner, checks `tools.yml` and writes a wish. A root service runs `<root>/bin/ug-tools --root <root>` every 30 seconds, installs the requested versions and writes a result. The same file `core/lib/tools.rb` validates the list on both sides, so the owner never hands over a list the root side would refuse.
+
+`<root>` is `account.folder`, for example `/opt/underground`.
+
+## Layout
+
+| Path | Owner and mode | Meaning |
+|---|---|---|
+| `<root>/wish` | owner, `0755` | only the owner writes here |
+| `<root>/wish/tools.json` | owner, `0644` | the wish: one atomic rename, at most 256 KB, rewritten only when its content changes |
+| `<root>/tools` | root, `0755` | the tool store |
+| `<root>/tools/result.json` | root, `0644` | the result of the root service, one atomic rename |
+| `<root>/tools/<name>/<version>/` | root | one installed version, kept for way back |
+| `<root>/tools/<name>/current` | root, symlink | points to the installed `<version>` |
+| `<root>/lib/tools.rb` | root, `0444` | the shared validator |
+| `<root>/bin/ug-tools` | root, `0555` | the service entry, run as root |
+| `<root>/logs/ug-tools.log` | root | service log |
+
+The LaunchDaemon is `underground.tools`, user root, `RunAtLoad`, `StartInterval` 30. It runs `<root>/bin/ug-tools --root <root>` with a fixed environment and system Ruby. The staging user is `_ugstage`. No notification provider is needed; status is readable from the published status file and `ug-status`.
+
+## The list: `tools.yml`
+
+```yaml
+format: 1
+tools:
+  - name: gh
+    version: "2.103.3"
+    kind: zip
+    url: https://example.invalid/gh_2.103.3_macOS_arm64.zip
+    sha256: 64 lowercase hex digits
+    program: bin/gh
+    strip: 1
+    test: [--version]
+    test_seconds: 15
+```
+
+| Field | Rule | Default |
+|---|---|---|
+| `name` | `^[a-z0-9][a-z0-9._-]{0,63}$`, once in the list, not `result.json` or `install.log` | must be given |
+| `version` | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`, not `latest`, not `current`; text, so quote `"1.10"` | must be given |
+| `kind` | `bin`, `tar`, `tar.gz`, `zip` | `bin` |
+| `url` | starts with `https://`, no spaces or control characters, at most 2000 characters | must be given |
+| `sha256` | 64 lowercase hex digits | must be given |
+| `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part | the name |
+| `strip` | 0 or 1; 1 not with `bin` | 0 |
+| `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters | `[--version]` |
+| `test_seconds` | 1 to 120 | 15 |
+
+`format` must be `1` and `tools` must be a list of at most 100 entries; the normalized list must fit the 256 KB wish, measured with the longest accepted commit form (`local-<64 lowercase hex>`), so an oversized list is refused before delivery and in `--check`. An unknown field, a wrong type or a second entry with the same name makes the whole list invalid. `latest` and `current` are refused in any letter case because macOS is case-insensitive. A `url` must parse as HTTPS with a valid host and no user name, password or other credentials. `ug-sync` checks the whole list before switching anything: an invalid list exits `78` with id `tools-invalid`, switches neither config nor a tool, and leaves the old wish in place. The problem reaches the published status.
+
+## The wish: `<root>/wish/tools.json`
+
+Every field is present with defaults filled in, tools in list order:
+
+```json
+{"format":1,"commit":"40 or 64 lowercase hex digits, or local-<64 lowercase hex>","tools":[{"name":"gh","version":"2.103.3","kind":"zip","url":"https://...","sha256":"...","program":"bin/gh","strip":1,"test":["--version"],"test_seconds":15}]}
+```
+
+- `ug-sync` writes the wish only when its bytes change; the comparison is byte-for-byte, so unchanged non-ASCII test words keep the file and its mtime.
+- A config repo that never had `tools.yml` and has no wish file writes no wish.
+- Deleting `tools.yml` writes a wish with an empty list; nothing is removed or switched. If a wish file already exists while the current config has no `tools.yml` (a deleted list, setup's retained wish, or a source switch), sync reconciles it to an empty-list wish under the new commit and replaces stale content atomically; it never deletes the wish file.
+- A failed empty-wish write stays pending in the places manifest (`wish_pending`) and retries on every later sync and commit until written.
+- `--check` validates the list but writes no wish.
+- If there is a valid list (or a pending/retained empty wish) and `<root>/wish` is missing, a symlink, not owned by the owner, or not mode `0755`, or the wish file is not a plain owner file, the config is still delivered and status shows `wish-missing`. Once repaired, the next sync writes the wish, clears the pending flag and the message.
+- Wish JSON is parsed strictly: duplicate JSON fields and unknown fields are refused by the root service with state `refused`.
+- `ug-sync --json` reports a `tool_problems` list (currently the `wish-missing` message) when a handover could not be written.
+- Wish and result commit ids use the shared `UG::Tools::COMMIT_RE`: 40 or 64 lowercase hex digits, or `local-<64 lowercase hex>` for a local snapshot.
+
+The root service trusts nothing in the wish: it opens the file without following a link, reads at most 256 KB, validates it again with `UG::Tools.parse_wish_bytes`, and refuses a broken wish with state `refused`.
+
+## The result: `<root>/tools/result.json`
+
+```json
+{"format":1,"commit":"the commit of the wish","at":"2026-12-26T04:00:00Z","state":"done",
+ "tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""}]}
+```
+
+- `format` is `1`; `commit` is 40 or 64 lowercase hex digits (or `local-<64 lowercase hex>` for a local snapshot), echoed from the wish; a refused result may instead use `-` when no valid commit could be read; `at` is a UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`.
+- `state` is `working` until every tool of the wish had its turn, then `done`, or `refused` when the wish itself breaks a rule.
+- A refused result has an empty `tools` list and a top-level `text` with the reason (printable ASCII, at most 300 characters). No other state may carry top-level `text`.
+- Each tool entry has exactly `name`, `version`, `exit` and `text`: `exit` is 0 to 255, `text` is printable ASCII at most 300 characters (empty allowed). Names are unique and at most 100 entries.
+- The owner reads the result as data from root: only a regular file, not a symlink, not writable by group or others, at most 1 MB; under a root-owned protected `<root>/tools` folder the result file must also belong to root. Duplicate JSON fields, wrong shapes and unreadable files are ignored as data.
+- A result whose `commit` is not the wish commit is ignored. A refused result with commit `-` is attributed to the current wish only when its `at` is not older than the wish file's write time; a newer wish (recovery) makes an old `-` refusal stale and clears `tools-refused`. A fresh `-` refusal is reported even when the wish file itself cannot be parsed, and no refused result (matching commit or fresh `-`) is reported as `tools-late`.
+
+## Generations and held snapshots
+
+A normal delivery keeps the config store folder and manifest at the real git commit: `<root>/config/<commit>` and `<root>/owner/places/<commit>.json`.
+
+A delivery with any held entry does not take the commit folder. It builds the preserved tree and names a 64-hex generation from the real commit and the tree digest. The manifest for that generation records `real_commit`, `tree_hash` and `wish_pending`; `commit` is still the folder name (the generation). The wish, status and source ancestry always use the real git commit, read from the current manifest.
+
+- Repeating the same held state for the same commit derives the same generation and reuses its folder; it does not create a new one.
+- When the installed tool version catches up on the same source commit (no push needed), the held plans clear and sync switches `current` to the real commit folder with the new content. The earlier generation folder stays until the usual 30-day prune.
+- A new commit delivered while `current` points at a generation uses `real_commit` for the git ancestry check and for the wish and status.
+- Before reusing preserved content (held plans, or a current generation) the old tree digest is checked against the manifest `tree_hash`. Stale or corrupt commit/generation folders are refused (`settings`, `78`) without overwriting them. Existing real-commit folders are also compared against the source tree as before.
+- A legacy step-2 held snapshot (manifest without `tree_hash`/`real_commit`, preserved tree still at `<root>/config/<commit>`) is never renamed or overwritten on release: the legacy directory and manifest stay exactly as-is for current or other readers. Release applies only when the legacy manifest's preserved placement matches a plan whose `requires_tool` is now satisfied; unrelated legacy-looking corruption, folders without paired requirements, or a conflicting generation target are refused. The released tree is published under the normal deterministic generation hash (`sha256` of the generation tag, real commit and released tree digest), its manifest records `real_commit`, and `current` moves to that generation. The same commit releases without a new push, including after an upgrade sync ran while the tool was still missing; repeating the sync reuses the same generation, and older folders stay until the 30-day prune. Ordinary non-held config without a legacy snapshot still uses the proof-compatible `<root>/config/<commit>` path.
+
+## What `ug-sync` reports
+
+The owner does not wait for root. Each sync run reads the wish and the result and puts these problems in the published status (readable with `ug-status`, no notification provider needed):
+
+| Problem id | When | Solved |
+|---|---|---|
+| `tools-invalid` | the list breaks a rule (sync exits `78`, no switch) | the list is valid, or there is none |
+| `tool-failed:<name>` | result entry `exit` is not 0, for exit `69` only after 15 minutes from the wish write | `exit` is 0, or the tool is not in the list |
+| `wish-missing` | a wish handover failed: list present with a missing/wrong wish folder or file, or an empty (deletion/retained) wish is still pending | the wish is written, or nothing needs handover anymore |
+| `tools-refused` | a refused result matches the wish commit, or is a `-` refusal not older than the wish file | a result that is not refused, or a newer wish rewrote the refusal |
+| `tools-late` | no `done` result for this wish 15 minutes after the wish was written | `done` |
+
+- A held entry is a safe pending state, not an install failure: status is `attention` with message id `held` (count only, advice to install the required tool or fix `places.yml`) and optional fact `held back`; other message ids mean a real problem.
+- One failed tool does not stop the others on the root side; each failed tool has its own `tool-failed:<name>` message with its exit code and last text line.
+- `ug-status` shows one fact per tool whose result exit is 0: name `tool <name>`, text `<version>`.
+- Problems stay active with their first `since` time while they last and disappear (including the optional alert `end` event) on the next good result or list.
+- If the result file is missing, malformed or from another commit, status stays readable and safe: nothing is invented, and a wish older than 15 minutes without a `done` or `refused` result (or fresh `-` refusal) shows `tools-late`.
+
+## Tool placement in `places.yml`
+
+A place may take a file or folder from an installed tool instead of the config repo:
+
+```yaml
+places:
+  - from: tool:gh/bin/gh
+    to: .local/bin/gh
+  - from: settings.yml
+    to: .config/settings.yml
+    requires_tool: gh@2.0
+```
+
+- `from: tool:<name>/<path>` reads `<root>/tools/<name>/current/<path>` (the stable current path) and copies it read-only into the config store at `tool/<name>/<path>` in the commit folder. The home link points through `<root>/config/current/tool/<name>/<path>`. Store conflicts with ordinary places are refused like any other place.
+- The tool name must match the `tools.yml` name rule and not be reserved (`result.json`, `install.log`), and `<path>` is a plain relative path. A missing slash, a bad or reserved name, a `.` or `..` part or a reserved segment is a settings error (`78`).
+- The place waits (held) when its tool is not installed, or when `tools.yml` lists the tool at a version other than the installed one. While held, the previous stored content and previous home links stay in the new commit folder. Once the matching version is installed, the next sync places the new tool file and releases the held entry.
+- The source must be a plain file or folder: symlinks, hard links and special files anywhere under the tool path are unsafe (`77`), as is a broken current link or a non-plain installed version folder.
+- `requires_tool: <name>@<version>` checks the version installed at `<root>/tools/<name>/current`; `requires_tool: <name>` is bound to the version declared in `tools.yml`. The same hold-back keeps the previous paired file and link across commits until the required version is installed.
+
+## Stable path per caller
+
+Every caller uses `<root>/tools/<name>/current/<program>`. For `gh` with `program: bin/gh`: `<root>/tools/gh/current/bin/gh`. A wrapper uses it when it exists and otherwise keeps its old fallback. `UG::Tools` exposes the path helpers `wish_path(root)`, `result_path(root)`, `tool_current(root, name)` and `tool_current_path(root, name, program)`.
+
+## Way back and recovery
+
+- Revert a version in `tools.yml` and push: the old version is still in `<root>/tools/<name>/<old>/`, and only `current` moves back after the root service checks it; no new download is needed when the version folder is still there.
+- Remove a tool from the list: it is no longer started or switched, its held settings clear, and its store folder stays.
+- Fix an invalid list and push: the new valid wish replaces the old one, `tools-invalid` clears, and the root service continues.
+- Remove a failed tool or fix its URL/sha and push: the new wish gives the tool a new turn; other tools are not repeated.
+- Delete `tools.yml` while the wish folder is broken: config still delivers, `wish_pending` stays set, status shows `wish-missing`, and any later sync writes the empty wish for the active real commit once the folder is usable.
+- Removing the sync runtime stops the daemon and leaves `<root>/wish`, `<root>/tools` and `<root>/logs` in place without use.

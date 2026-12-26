@@ -23,7 +23,7 @@ ug_live_paths() {
   while read -r u home; do [[ -n $u && -n $home && $u != "$cfg_name" && $home == /* ]] && printf '%s\n' "$home"; done < <(dscl . -list /Users NFSHomeDirectory 2>/dev/null)
 }
 ug_plan_refusal_checks() {
-  local logical rel parent canon_code entry uid logical_fs f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0
+  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0
   local -a live=()
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   ug_record_present=0
@@ -44,6 +44,24 @@ ug_plan_refusal_checks() {
     ug_is_root_owned_path "$canon_code" || ug_refuse 77 "parent folder $parent of $logical can be written by someone other than root"
   done
   if ug_user_exists "$cfg_name"; then uid=$(ug_user_uid "$cfg_name"); (( ug_record_present )) && ug_record_has "user $cfg_name $uid" || ug_refuse 77 "user $cfg_name already exists and the record does not name it"; fi
+  if (( ${cfg_sync:-0} )); then
+    if ug_group_exists "$ug_stage_name"; then
+      gid=$(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) || gid=''
+      if (( ug_record_present )) && [[ -n $gid ]] && ug_record_has "stagegroup $ug_stage_name $gid"; then
+        ug_stage_group_check "$gid" || ug_refuse 77 "staging group $ug_stage_name exists but is not safe"
+      else
+        ug_refuse 77 "staging group $ug_stage_name already exists and the record does not name it"
+      fi
+    fi
+    if ug_user_exists "$ug_stage_name"; then
+      uid=$(ug_user_uid "$ug_stage_name"); gid=$(ug_user_attr "$ug_stage_name" PrimaryGroupID 2>/dev/null || true)
+      if (( ug_record_present )) && [[ -n $uid && -n $gid ]] && ug_record_has "stageuser $ug_stage_name $uid $gid"; then
+        ug_stage_user_check "$uid" "$gid" || ug_refuse 77 "staging user $ug_stage_name exists but is not safe"
+      else
+        ug_refuse 77 "staging user $ug_stage_name already exists and the record does not name it"
+      fi
+    fi
+  fi
   home=$(ug_home_path); folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); sshfile=$(ug_ssh_file_path)
   if [[ -e $home || -L $home ]]; then if (( ug_record_present )) && ug_record_has "home /Users/$cfg_name"; then [[ -d $home && ! -L $home && $(ug_mode_of "$home") == 700 ]] || ug_refuse 77 "home $home exists but is not a plain folder mode 700"; else ug_refuse 77 "home $home already exists and the record does not name it"; fi; fi
   if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
@@ -56,7 +74,14 @@ ug_plan_refusal_checks() {
   done
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_ssh_check || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
-  for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do [[ -e $f || -L $f ]] && ug_refuse 77 "service file $f exists and ug-setup does not make services"; done
+  for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
+    [[ -e $f || -L $f ]] || continue
+    if [[ ${f##*/} == underground.tools.plist ]]; then
+      if (( ${cfg_sync:-0} )); then continue; fi
+      if (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist"; then continue; fi
+    fi
+    ug_refuse 77 "service file $f exists and ug-setup does not make services"
+  done
   for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
     if [[ ${f##*/} == underground.sources.plist ]]; then
