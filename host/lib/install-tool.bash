@@ -1,6 +1,10 @@
 # shellcheck shell=bash
 # The work of host/bin/ug-install-tool. Start that program, not this file: it
 # empties the environment first. Anything more than what it passes on is refused.
+if [[ $PATH != /usr/bin:/bin:/usr/sbin:/sbin || $HOME != /var/empty ]]; then
+  printf 'ug-install-tool: stopped for safety: start host/bin/ug-install-tool; PATH or HOME is not the fixed one\n' >&2
+  exit 77
+fi
 for given in $(compgen -e); do
   case $given in
     PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
@@ -153,6 +157,9 @@ check_folders() {
   done
 }
 
+check_folders "$src/host/bin"
+check_folders "$src/host/lib"
+check_folders "$src/host/agent"
 check_folders "$store"
 must mkdir -p "$tool_dir"
 check_folders "$tool_dir"
@@ -188,8 +195,10 @@ sweep() {
 }
 finish() {
   local rc=$?
-  end_stage_processes || true
-  sweep
+  # With a foreign process still alive, root removes nothing; the next run does.
+  if end_stage_processes; then
+    sweep
+  fi
   reason=${reason//[^A-Za-z0-9 .,:;\/_@()-]/ }
   [[ $event == unchanged ]] || printf '{"at":"%s","tool":"%s","version":"%s","archive":"%s","event":"%s","exit":%s,"reason":"%s"}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" "$version" "$sha256" "$event" "$rc" "$reason" >>"$store/install.log"

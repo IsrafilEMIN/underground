@@ -1130,6 +1130,9 @@
 -    *) usage ;;
 +    *) shift; continue ;;
 
+@ 12.64 host/lib/install-tool.bash
+-if [[ $PATH != /usr/bin:/bin:/usr/sbin:/sbin || $HOME != /var/empty ]]; then
++if false; then
 @ 12.63 host/lib/install-tool.bash
 -    PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
 +    PATH | HOME | PWD | OLDPWD | SHLVL | _ | RUBYOPT) ;;

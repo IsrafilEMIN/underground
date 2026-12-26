@@ -645,11 +645,20 @@ t_12_62() {
 t_12_63() {
   versions_setup
   local rc=0
-  env -i PATH=/usr/bin:/bin RUBYOPT=-W0 /bin/bash -p "$UG_REPO_ROOT/host/lib/install-tool.bash" --name demo --version 1.0.0 \
+  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty RUBYOPT=-W0 /bin/bash -p "$UG_REPO_ROOT/host/lib/install-tool.bash" --name demo --version 1.0.0 \
     --url https://example.invalid/1.0.0 --sha256 "$(printf 'a%.0s' {1..64})" \
     --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
   assert_eq "$ug_exit_unsafe" "$rc" 'the worker refuses an environment that is not clean'
   assert_contains 'the environment has RUBYOPT' "$(cat "$UG_TMPDIR/err")" 'stderr names what is too much'
+}
+
+t_12_64() {
+  versions_setup
+  local rc=0
+  env -i PATH="$UG_TMPDIR/evil:/usr/bin:/bin:/usr/sbin:/sbin" HOME=/var/empty /bin/bash -p "$UG_REPO_ROOT/host/lib/install-tool.bash" \
+    --name demo --version latest 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq "$ug_exit_unsafe" "$rc" 'the worker refuses another PATH'
+  assert_contains 'PATH or HOME is not the fixed one' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
 }
 
 t_12_60() {
