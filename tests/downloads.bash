@@ -478,7 +478,7 @@ t_12_45() {
 t_12_46() {
   versions_setup
   versions_install 1.0.0
-  printf '#!/bin/sh\nexit 1\n' >"$UG_TMPDIR/stubs/ruby"
+  printf '#!/bin/sh\ncase "$*" in *File.rename*) exit 1 ;; esac\nexec /usr/bin/ruby "$@"\n' >"$UG_TMPDIR/stubs/ruby"
   chmod +x "$UG_TMPDIR/stubs/ruby"
   versions_install 2.0.0
   assert_eq "$ug_exit_failed" "$vs_rc" 'a failed switch is a failed install'
@@ -624,6 +624,32 @@ t_12_59() {
   RUBYOPT=-r$UG_TMPDIR/evil.rb versions_install 1.0.0
   assert_eq 0 "$vs_rc" "the install works ($(cat "$UG_TMPDIR/err"))"
   assert_eq no "$([[ -e $UG_TMPDIR/taken ]] && echo yes || echo no)" "the caller's ruby options were not used"
+}
+
+# No word of the caller skips the empty environment or the lock.
+t_12_62() {
+  versions_setup
+  local word rc
+  printf 'File.write("%s", "")\n' "$UG_TMPDIR/taken" >"$UG_TMPDIR/evil.rb"
+  for word in --clean --locked; do
+    rc=0
+    RUBYOPT=-r$UG_TMPDIR/evil.rb "$UG_REPO_ROOT/host/bin/ug-install-tool" "$word" --name demo --version 1.0.0 \
+      --url https://example.invalid/1.0.0 --sha256 "$(printf 'a%.0s' {1..64})" \
+      --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+    assert_eq "$ug_exit_usage" "$rc" "$word is not a word of the installer ($(cat "$UG_TMPDIR/err"))"
+  done
+  assert_eq no "$([[ -e $UG_TMPDIR/taken ]] && echo yes || echo no)" "the caller's ruby options were not used"
+  assert_eq '' "$(ls -A "$vs_store")" 'the store is untouched'
+}
+
+t_12_63() {
+  versions_setup
+  local rc=0
+  env -i PATH=/usr/bin:/bin RUBYOPT=-W0 /bin/bash -p "$UG_REPO_ROOT/host/lib/install-tool.bash" --name demo --version 1.0.0 \
+    --url https://example.invalid/1.0.0 --sha256 "$(printf 'a%.0s' {1..64})" \
+    --store "$vs_store" --stage-user none 2>"$UG_TMPDIR/err" || rc=$?
+  assert_eq "$ug_exit_unsafe" "$rc" 'the worker refuses an environment that is not clean'
+  assert_contains 'the environment has RUBYOPT' "$(cat "$UG_TMPDIR/err")" 'stderr names what is too much'
 }
 
 t_12_60() {

@@ -1044,100 +1044,108 @@
 -    awk '$1 == "ssh-mldsa44-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 +    awk '$1 == "ssh-ed25519" { found = 1 } END { exit !found }' "$pub" || continue
 
-@ 12.36 host/bin/ug-install-tool
+@ 12.36 host/lib/install-tool.bash
 -    must chmod 555 "$stage/unpack/$program"
 +    must chmod 644 "$stage/unpack/$program"
 
-@ 12.37 host/bin/ug-install-tool
+@ 12.37 host/lib/install-tool.bash
 -if [[ $got != "$sha256" ]]; then
 +if false; then
 
-@ 12.38 host/bin/ug-install-tool
+@ 12.38 host/lib/install-tool.bash
 -if [[ ! $url =~ ^https://[^[:space:]]+$ ]]; then
 +if false; then
-@ 12.39 host/bin/ug-install-tool
+@ 12.39 host/lib/install-tool.bash
 -  if [[ $stage_user != _ugstage ]]; then
 +  if [[ $stage_user != _ugstage && $stage_user != root ]]; then
 
-@ 12.40 host/bin/ug-install-tool
+@ 12.40 host/lib/install-tool.bash
 -  if [[ $stage_user != _ugstage ]]; then
 +  if [[ $stage_user != _ugstage && $stage_user != 0 ]]; then
 
-@ 12.41 host/bin/ug-install-tool
+@ 12.41 host/lib/install-tool.bash
 -  if [[ $stage_user != _ugstage ]]; then
 +  if [[ $stage_user != _ugstage && $stage_user != ugagent ]]; then
 
-@ 12.42 host/bin/ug-install-tool
+@ 12.42 host/lib/install-tool.bash
 -  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
 +  if [[ ! $stage_uid =~ ^[0-9]+$ ]]; then
 
-@ 12.43 host/bin/ug-install-tool
+@ 12.43 host/lib/install-tool.bash
 -  if [[ ! $stage_uid =~ ^[1-9][0-9]*$ ]]; then
 +  if [[ $stage_uid == 0 ]]; then
-@ 12.44 host/bin/ug-install-tool
+@ 12.44 host/lib/install-tool.bash
 -if [[ -e $dest || -L $dest ]]; then
 +if false; then
 
-@ 12.45 host/bin/ug-install-tool
+@ 12.45 host/lib/install-tool.bash
 -    ! found=$(describe "$dest") || [[ $found != "$(cat "$manifest")" ]]; then
 +    ! found=$(describe "$dest"); then
 
-@ 12.46 host/bin/ug-install-tool
+@ 12.46 host/lib/install-tool.bash
 -  must ln -s "$version" "$new_link"
 +  must ln -s "$version" "$new_link"; rm -f "$current_link"
 
-@ 12.47 host/bin/ug-install-tool
+@ 12.47 host/lib/install-tool.bash
 -  must ln -s "$version" "$new_link"
 +  must ln -s "$version" "$new_link"; rm -f "$current_link"; sleep 0.2
 
-@ 12.48 host/bin/ug-install-tool
+@ 12.48 host/lib/install-tool.bash
 -    smoke_test "$dest"
 +    :
-@ 12.49 host/bin/ug-install-tool
+@ 12.49 host/lib/install-tool.bash
 -  run_as_stage env -i PATH=/usr/bin:/bin "$timeout_bin" -k 5 "$test_seconds" "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
 +  run_as_stage env -i PATH=/usr/bin:/bin "$1/$program" "${test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
 
-@ 12.50 host/bin/ug-install-tool
+@ 12.50 host/lib/install-tool.bash
 -if ! timeout_bin=$(command -v timeout); then
 +if ! timeout_bin=$(command -v timeout || echo missing); then
-@ 12.51 host/bin/ug-install-tool
--  must chmod 600 "$store/.install.lock"
-+  must chmod 644 "$store/.install.lock"
+@ 12.51 host/lib/install-tool.bash
+-must chmod 600 "$lock"
++must chmod 644 "$lock"
 
-@ 12.52 host/bin/ug-install-tool
--  (( rc != ug_exit_busy )) || stop busy "another installation uses $store"
-+  (( rc != ug_exit_busy )) || exit 1
+@ 12.52 host/lib/install-tool.bash
+-(( rc != ug_exit_busy )) || stop busy "another installation uses $store"
++(( rc != ug_exit_busy )) || exit 1
 
-@ 12.53 host/bin/ug-install-tool
+@ 12.53 host/lib/install-tool.bash
 -  [[ ! -L $entry ]] || stop unsafe "the archive contains the link $shown"
 +  [[ ! -L $entry ]] || continue
 
-@ 12.54 host/bin/ug-install-tool
+@ 12.54 host/lib/install-tool.bash
 -    (( size <= max_bytes )) || stop unsafe 'the expanded archive is too large'
 +    :
 
-@ 12.55 host/bin/ug-install-tool
+@ 12.55 host/lib/install-tool.bash
 -  for left in "$store"/.stage.* "$tool_dir"/.new-* "$tool_dir"/.current.* "$tool_dir"/.manifest.*; do
 +  for left in "$tool_dir"/.manifest.*; do
-@ 12.56 host/bin/ug-install-tool
+@ 12.56 host/lib/install-tool.bash
 -  (( entries <= max_files )) || stop unsafe "the archive lists more than $max_files entries"
 +  :
 @ 12.57 host/bin/ug-install-tool
--PATH=/usr/bin:/bin:/usr/sbin:/sbin
-+PATH=$PATH
+-exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
++exec /usr/bin/env -i PATH="$PATH" HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
+
+@ 12.62 host/lib/install-tool.bash
+-    *) usage ;;
++    *) set -- --kind bin ;;
+
+@ 12.63 host/lib/install-tool.bash
+-    PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
++    PATH | HOME | PWD | OLDPWD | SHLVL | _ | RUBYOPT) ;;
 
 @ 12.58 host/bin/ug-install-tool
 -#!/bin/bash -p
 +#!/bin/bash
 
 @ 12.59 host/bin/ug-install-tool
--  exec /usr/bin/env -i PATH="$PATH" HOME=/var/empty /bin/bash -p "${BASH_SOURCE[0]}" --clean "$@"
-+  exec /usr/bin/env PATH="$PATH" HOME=/var/empty /bin/bash -p "${BASH_SOURCE[0]}" --clean "$@"
+-exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
++exec /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "${self%/*}/../lib/install-tool.bash" "$@"
 
-@ 12.60 host/bin/ug-install-tool
+@ 12.60 host/lib/install-tool.bash
 -[[ -z $linked ]] || stop unsafe 'the archive contains a hard link'
 +:
-@ 12.61 host/bin/ug-install-tool
+@ 12.61 host/lib/install-tool.bash
 -  [[ $shown != *[[:cntrl:]]* ]] || stop unsafe 'a file name in the archive has a control character'
 +  :
 @ 12.35 host/bin/ug-setup
