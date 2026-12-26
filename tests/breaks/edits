@@ -1670,6 +1670,9 @@
 +    *) return 0 ;;
 
 @ 40.26 core/bin/ug-setup
+-  lock_pid=''; [[ ! -f $lock_dir/pid ]] || read -r lock_pid <"$lock_dir/pid"
++  lock_pid=''
+@ 40.26 core/bin/ug-setup
 -if ! mkdir -m 700 -- "$lock_dir" 2>/dev/null; then
 +if false; then
 
