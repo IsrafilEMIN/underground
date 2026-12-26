@@ -24,10 +24,19 @@ rn_ci() {
   rn_out=$(env -u GITHUB_ACTIONS -u RUNNER_TEMP -u UG_RUN_DIR -u UG_SHARD HOME="$UG_TMPDIR/home" LINUX_RESULT="${RN_LINUX:-}" \
     /bin/bash "$RN_TREE/tests/ci" "$1" "$RN_BASE" 2>&1) || rn_rc=$?
   rn_run=${rn_out##*results: }
+  rn_run=${rn_run%%$'\n'*}
   [[ -d $rn_run ]] || fail "the end of the run names its folder: [$rn_out]"
 }
 
 rn_file() { printf '%s' "$(<"$rn_run/$1")"; }
+
+rn_counted() {
+  printf '#!/bin/bash\ntouch "%s"\n' "$UG_TMPDIR/report-called" >"$RN_TREE/tests/report"
+  rn_ci counted
+  [[ ! -e $UG_TMPDIR/report-called ]] || fail 'counted runs must not call tests/report'
+  assert_eq "$1" "$rn_rc" "counted exit code ($rn_out)"
+  assert_eq "$2" "${rn_out##*$'\n'}" 'last line contains the test and break counts'
+}
 
 t_25_12() {
   rn_fixture
@@ -167,4 +176,37 @@ t_25_11() {
   rn_ci local-mac
   assert_eq 65 "$rn_rc" "a break that fits two places is a missed break ($rn_out)"
   assert_contains 'the old text is 2 times in value, not once' "$(rn_file failures)" 'the failures file says that the text is not unique'
+}
+
+t_25_14() {
+  rn_fixture
+  rn_counted 0 '{"planned":2,"passed":2,"failed":0}'
+}
+
+t_25_15() {
+  rn_fixture
+  printf 'bad\n' >"$RN_TREE/value"
+  rn_counted 1 '{"planned":2,"passed":0,"failed":1}'
+  [[ ! -s $rn_run/breaks ]] || fail 'a failed test stops the run before breaks'
+}
+
+t_25_16() {
+  rn_fixture
+  rn_test ':'
+  rn_counted 65 '{"planned":2,"passed":1,"failed":1}'
+}
+
+t_25_17() {
+  rn_fixture
+  printf 'linux|small|1.1\n' >"$RN_TREE/tests/places"
+  rn_ci counted
+  [[ $rn_rc != 0 ]] || fail 'an empty Mac plan must fail'
+  assert_contains 'tests/places plans no tests for mac' "$(rn_file errors)" 'the empty plan is reported'
+  printf 'mac|small|1.1\n' >"$RN_TREE/tests/places"
+  mkdir "$UG_TMPDIR/bin" || fail 'cannot make a fake id folder'
+  printf '#!/bin/bash\necho 0\n' >"$UG_TMPDIR/bin/id"
+  chmod +x "$UG_TMPDIR/bin/id"
+  PATH="$UG_TMPDIR/bin:$PATH" rn_ci counted
+  [[ $rn_rc != 0 ]] || fail 'counted mode must refuse root'
+  assert_contains 'does not run as root' "$(rn_file errors)" 'root cannot run the test command'
 }
