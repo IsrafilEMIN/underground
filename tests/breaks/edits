@@ -1970,9 +1970,9 @@
 -     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
 +     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||
 
-@ 48.2 core/lib/account.bash
--    dscl . -delete "/Users/$ug_stage_name" || return 1
-+    : || return 1
+@ 48.2 core/lib/plan.bash
+-ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
++ug_kinds=(folder user home keys sshfile groupmember pfconf anchor stagegroup stageuser)
 
 @ 48.3 core/lib/launchd/underground.tools.plist
 -  <integer>30</integer>
@@ -1982,9 +1982,9 @@
 -ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 +ug_sync_runtime_order=(syncagent synchost synclib syncbin)
 
-@ 48.5 core/lib/tools-setup.bash
--  ug_tools_daemon_loaded || { printf 'LaunchDaemon %s is not loaded after bootstrap\n' "$ug_tools_daemon_label" >&2; return 1; }
-+  ug_tools_daemon_loaded || true
+@ 48.5 core/lib/account.bash
+-    dscl . -delete "/Users/$ug_stage_name" || return 1
++    : || return 1
 
 @ 48.6 core/lib/sync-setup.bash
 -    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" || return 1 ;;
