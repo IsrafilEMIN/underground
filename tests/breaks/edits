@@ -1128,7 +1128,7 @@
 
 @ 12.62 host/lib/install-tool.bash
 -    *) usage ;;
-+    *) set -- --kind bin ;;
++    *) shift; continue ;;
 
 @ 12.63 host/lib/install-tool.bash
 -    PATH | HOME | PWD | OLDPWD | SHLVL | _) ;;
