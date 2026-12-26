@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 ug_root_dir=''; ug_root_work=''; ug_step_name=''; ug_open_steps=(); ug_rows=(); ug_prove=0
 ug_root_load_values() {
-  local file=$ug_root_dir/values keysfile=$ug_root_dir/keys k v line count=0 sock=''
+  local file=$ug_root_dir/values keysfile=$ug_root_dir/keys k v line count=0 sock='' sync_flag=0 hostfile
   cfg_name=''; cfg_owner=''; cfg_owner_home=''; cfg_folder=''; cfg_ssh_auth_sock=''
   cfg_key_files=(); cfg_key_lines=()
+  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
   [[ -f $file && ! -L $file ]] || { printf 'values file is missing\n' >&2; return 1; }
   while IFS=$'\t' read -r k v || [[ -n $k ]]; do
     [[ -n $k ]] || continue
@@ -12,6 +13,7 @@ ug_root_load_values() {
       name) [[ -z $cfg_name ]] || return 1; cfg_name=$v ;; owner) [[ -z $cfg_owner ]] || return 1; cfg_owner=$v ;;
       owner_home) [[ -z $cfg_owner_home ]] || return 1; cfg_owner_home=$v ;; folder) [[ -z $cfg_folder ]] || return 1; cfg_folder=$v ;;
       ssh_auth_sock) cfg_ssh_auth_sock=$v ;; key_file) cfg_key_files+=("$v") ;;
+      sync) sync_flag=$v ;;
       *) printf 'unknown value %s\n' "$k" >&2; return 1 ;;
     esac
   done <"$file"
@@ -29,6 +31,17 @@ ug_root_load_values() {
   ((${#cfg_key_files[@]})) || { printf 'no key file name\n' >&2; return 1; }
   for line in "${cfg_key_files[@]}"; do [[ $line == /* && -f $line && ! -L $line ]] || { printf 'key file %s is not a plain file\n' "$line" >&2; return 1; }; done
   if [[ -n $cfg_ssh_auth_sock ]]; then ug_sock_ok "$cfg_ssh_auth_sock" || { printf 'ssh_auth_sock is not a safe socket of %s\n' "$cfg_owner" >&2; return 1; }; fi
+  [[ $sync_flag == 0 || $sync_flag == 1 ]] || { printf 'bad sync value\n' >&2; return 1; }
+  hostfile=$ug_root_dir/host.json
+  if (( sync_flag )); then
+    [[ -f $hostfile && ! -L $hostfile ]] || { printf 'sync settings file is missing\n' >&2; return 1; }
+    cfg_sync_json=$(/usr/bin/ruby "$ug_core_src/lib/sync.rb" --validate "$hostfile" 2>/dev/null) || { printf 'sync settings are not valid\n' >&2; return 1; }
+    [[ -n $cfg_sync_json ]] || { printf 'sync settings gave no values\n' >&2; return 1; }
+    ug_sync_normalize_root_config "$cfg_sync_json" || { printf 'sync settings do not match the account values\n' >&2; return 1; }
+    cfg_sync=1
+  elif [[ -e $hostfile || -L $hostfile ]]; then
+    printf 'unexpected sync settings\n' >&2; return 1
+  fi
   return 0
 }
 ug_root_make_work() { ug_root_work=$ug_root_dir/work; rm -rf -- "$ug_root_work"; mkdir -m 700 -- "$ug_root_work"; }
@@ -47,6 +60,7 @@ ug_root_preflight() {
   fi
   ug_plan_build
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; printf 'FAIL preflight\n'; return "$(ug_plan_code)"; fi
+  if (( ${cfg_sync:-0} )); then return 0; fi
   ug_pf_status || status=$?
   if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
   if (( status != 0 )); then printf 'cannot read pf status\n' >&2; printf 'FAIL preflight\n'; return 1; fi
@@ -77,6 +91,12 @@ ug_fail_step() {
 ug_signal() {
   local sig=$1 code=$2
   trap '' INT TERM HUP
+  if (( ${ug_in_remove_sync:-0} )); then
+    printf '\nug-setup: stopped by %s, finishing the sync removal\n' "$sig" >&2
+    ug_sync_remove_runtime || true
+    if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work" || true; fi
+    printf 'FAIL remove-sync\n'; exit "$code"
+  fi
   if (( ${ug_in_remove:-0} )); then
     printf '\nug-setup: stopped by %s, finishing the removal\n' "$sig" >&2
     ug_remove_all || true
@@ -187,7 +207,8 @@ ug_root_proof() {
     paste -d '|' <(printf '%s\n' "${live_rules:-(none)}") <(printf '%s\n' "${new_rules:-(none)}") | sed 's/^/    /'
     anchor_real="live_lines=$(printf '%s\n' "${live_rules:-(none)}" | wc -l | tr -d ' ') new_lines=$(printf '%s\n' "${new_rules:-(none)}" | wc -l | tr -d ' ')"
   fi
-  if ug_firewall_verify >/dev/null 2>&1; then status=PASS; else status=FAIL; bad=1; fi
+  if (( ${cfg_sync:-0} == 1 )) && [[ -z ${new_rules//[[:space:]]/} ]]; then status=PASS
+  elif ug_firewall_verify >/dev/null 2>&1; then status=PASS; else status=FAIL; bad=1; fi
   ug_proof "pf anchors" "live and new anchors shown side by side; new anchor rules match" "$anchor_real" "$status"
   return "$bad"
 }
@@ -206,17 +227,28 @@ ug_root_install() {
   ug_made=(); ug_record_all=(); ug_rows=(); ug_open_steps=(); ug_prove=$prove
   trap 'ug_signal INT 130' INT; trap 'ug_signal TERM 143' TERM; trap 'ug_signal HUP 143' HUP
   if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
-    printf 'ug-setup: %s: prove needs an empty install; run --remove first; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2
-    printf 'FAIL prove\n'; return "$ug_exit_unsafe"
+    if (( ! ${cfg_sync:-0} )); then
+      printf 'ug-setup: %s: prove needs an empty install; run --remove first; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2
+      printf 'FAIL prove\n'; return "$ug_exit_unsafe"
+    fi
   fi
   ug_root_preflight || return $?
   ug_stage_row check 'no refusal' 'ok' PASS
   ug_live_before || return 1
   ug_stage_row 'live before' 'readable' 'readable' PASS
+  if (( prove )) && (( ${cfg_sync:-0} )); then
+    ug_sync_prove_body "$ug_root_work/before"
+    return $?
+  fi
   ug_step_name=install
-  if ! ug_install_steps || ! ug_walls_step; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
+  if (( ${cfg_sync:-0} )); then
+    if ! ug_sync_install_steps; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
+  else
+    if ! ug_install_steps || ! ug_walls_step; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
+  fi
   ug_step_name=proof
   if ! ug_root_proof; then ug_fail_step proof; return 1; fi
+  if (( ${cfg_sync:-0} )); then if ! ug_sync_proof; then ug_fail_step proof; return 1; fi; fi
   ug_step_name=live-compare
   if ! ug_root_look "$ug_root_work/before" 'live after install'; then ug_fail_step live-compare; return 1; fi
   if (( ! prove )); then
@@ -272,11 +304,12 @@ ug_root_lock() {
   printf 'FAIL lock\n'; ug_stop ug-setup busy 'another ug-setup run is still active; nothing was changed'
 }
 ug_root_main() {
-  case ${1:-} in install|prove|remove) ug_root_lock ;; esac
+  case ${1:-} in install|prove|remove|remove-sync) ug_root_lock ;; esac
   case ${1:-} in
     install) ug_root_install 0 ;;
     prove) ug_root_install 1 ;;
     remove) ug_root_remove ;;
-    *) printf 'usage: ug-setup-root DIR install|prove|remove\n' >&2; return 64 ;;
+    remove-sync) ug_sync_root_remove_sync ;;
+    *) printf 'usage: ug-setup-root DIR install|prove|remove|remove-sync\n' >&2; return 64 ;;
   esac
 }

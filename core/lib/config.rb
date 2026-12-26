@@ -1,7 +1,8 @@
 #!/usr/bin/env ruby
 require 'yaml'
 require 'etc'
-LATER = %w[source branch every git_auth modules guard_extra alert proxy_port env_keys].freeze
+LATER = %w[modules guard_extra proxy_port env_keys].freeze
+SYNC = %w[source branch every git_auth alert secrets key_dir log_days].freeze
 ACCOUNT = %w[name owner folder login_keys].freeze
 class Bad < StandardError; end
 def bad!(t); raise Bad, t; end
@@ -23,10 +24,23 @@ begin
   end
   doc = {} if doc.nil?
   bad!("#{path} must hold a map") unless doc.is_a?(Hash)
+  sync_field = false
   doc.each_key do |k|
     next if k == 'account'
     bad!("#{k}: not built yet") if LATER.include?(k)
+    if SYNC.include?(k)
+      sync_field = true
+      next
+    end
     bad!("unknown field #{k.inspect}")
+  end
+  if sync_field
+    begin
+      require_relative 'sync'
+      UG.config(path)
+    rescue StandardError, LoadError => e
+      bad!(e.is_a?(LoadError) ? 'sync validation is missing' : e.message)
+    end
   end
   a = doc.key?('account') ? doc['account'] : {}
   bad!('account must be a map of name, owner, folder, login_keys') unless a.is_a?(Hash)
@@ -36,6 +50,7 @@ begin
   owner = a.key?('owner') ? str!(a['owner'], 'account.owner') : me
   folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
   puts "name\t#{name}", "owner\t#{owner}", "folder\t#{folder}"
+  puts "sync_field\t#{sync_field ? 1 : 0}"
   unless a.key?('login_keys')
     puts "login_keys_omitted\t1"
   else

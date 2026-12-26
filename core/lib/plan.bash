@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
 ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_made=(); ug_record_error=''
+ug_record_prior_set=0; ug_record_prior_had=0; ug_record_prior_lines=()
 ug_refuse() {
   local e="$1|$2" old
   for old in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ $old == "$e" ]] && return 0; done
@@ -16,6 +17,7 @@ ug_item_value() {
     groupmember) printf '%s\n' "$cfg_name" ;;
     pfconf) printf '%s/pf.conf\n' "$cfg_folder" ;;
     anchor) printf '%s\n' "$ug_anchor" ;;
+    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_value "$1" ;;
   esac
 }
 ug_item_plan() {
@@ -29,6 +31,7 @@ ug_item_plan() {
     groupmember) printf 'add %s to %s\n' "$v" "$ug_ssh_group" ;;
     pfconf) printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port" ;;
     anchor) printf 'load pf anchor %s once; no service, gone after a restart\n' "$v" ;;
+    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_plan "$k" ;;
   esac
 }
 ug_item_make() {
@@ -42,6 +45,7 @@ ug_item_make() {
     groupmember) ug_ssh_group_add "$v" && ug_flush_users ;;
     pfconf) ug_firewall_write_conf ;;
     anchor) ug_firewall_make ;;
+    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_make "$k" "$v" ;;
   esac
 }
 ug_item_undo() {
@@ -55,9 +59,10 @@ ug_item_undo() {
     groupmember) ug_ssh_group_remove "$v" ;;
     pfconf) ug_firewall_conf_undo ;;
     anchor) ug_firewall_clear ;;
+    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_undo "$k" "$v" ;;
   esac
 }
-ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; esac; }
+ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_exists "$k" "$v" ;; esac; }
 ug_item_check() {
   local k=$1 v=$2
   case $k in
@@ -69,6 +74,7 @@ ug_item_check() {
     groupmember) ug_ssh_group_member "$v" ;;
     pfconf) ug_firewall_check_conf ;;
     anchor) ug_firewall_verify ;;
+    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_check "$k" "$v" ;;
   esac
 }
 ug_record_valid() {
@@ -84,6 +90,13 @@ ug_record_valid() {
     groupmember) [[ $value == "$cfg_name" ]] ;;
     pfconf) [[ $value == "$cfg_folder/pf.conf" ]] ;;
     anchor) [[ $value == com.apple/opt-underground ]] ;;
+    syncowner) [[ $value == "$cfg_folder/owner" ]] ;;
+    syncconfig) [[ $value == "$cfg_folder/config" ]] ;;
+    syncstatus) [[ $value == /Users/Shared/underground-status ]] ;;
+    synchost) [[ $value == "$cfg_folder/owner/host.yml" ]] ;;
+    syncbin) [[ $value == "$cfg_folder/bin" ]] ;;
+    synclib) [[ $value == "$cfg_folder/lib" ]] ;;
+    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" ]] ;;
     *) return 1 ;;
   esac
 }
@@ -127,15 +140,50 @@ ug_record_add() {
   ug_record_all+=("$line"); ug_made+=("$line")
   ug_record_write
 }
+ug_record_drop() {
+  local kind=$1 line
+  local -a kept=()
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ ${line%% *} == "$kind" ]] || kept+=("$line"); done
+  ug_record_all=(${kept[@]+"${kept[@]}"})
+  ug_record_write
+}
+ug_record_snapshot_prior() {
+  local line
+  ug_record_prior_set=1
+  ug_record_prior_had=0
+  [[ -e $(ug_record_path) && ! -L $(ug_record_path) ]] && ug_record_prior_had=1
+  ug_record_prior_lines=()
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do ug_record_prior_lines+=("$line"); done
+  return 0
+}
+ug_record_has_sync() {
+  local line
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
+    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
+  done
+  return 1
+}
 ug_takeback() {
-  local i line kind value failures=0 shown=''
+  local i line kind value failures=0 shown='' kept p
+  local -a kept_lines=()
   i=$((${#ug_made[@]} - 1))
   while (( i >= 0 )); do
     line=${ug_made[i]}; i=$((i - 1)); kind=${line%% *}; value=${line#"$kind" }; value=${value# }
+    case $kind in
+      syncowner|syncconfig|syncstatus)
+        p=$(ug_path "$value")
+        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
+    esac
     if ! ug_item_undo "$kind" "$value"; then printf 'takeback: cannot undo %s\n' "$line" >&2; failures=1; fi
     shown+="$kind; "
   done
   ug_made=()
+  if (( ${ug_record_prior_set:-0} )); then
+    ug_record_all=(${ug_record_prior_lines[@]+"${ug_record_prior_lines[@]}"})
+    for kept in ${kept_lines[@]+"${kept_lines[@]}"}; do ug_record_has "$kept" || ug_record_all+=("$kept"); done
+    if [[ -d $(ug_folder_path) ]] && { (( ${ug_record_prior_had:-0} )) || ((${#kept_lines[@]})); }; then ug_record_write || failures=1; fi
+    ug_record_prior_set=0
+  fi
   if [[ -n $shown ]]; then printf 'taken back: %s\n' "${shown%; }"; else printf 'taken back: nothing\n'; fi
   return "$failures"
 }
@@ -144,6 +192,7 @@ ug_remove_prepare() {
   ug_record_error=''
   if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then ug_record_error="no record at $(ug_record_path)"; return 2; fi
   ug_record_load || return 1
+  if ug_record_has_sync; then ug_record_error="sync is installed or its retained data remains; run ug-setup --remove-sync first; removing the account is refused"; return 1; fi
   folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); home=$(ug_home_path)
   if [[ ! -d $folder || -L $folder ]]; then ug_record_error="folder $folder is not a plain folder"; return 1; fi
   for extra in $(ls -A "$folder"); do
@@ -195,13 +244,23 @@ ug_plan_build() {
   local kind value
   ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_record_error=''
   ug_plan_refusal_checks
-  for kind in "${ug_kinds[@]}"; do
-    value=$(ug_item_value "$kind")
-    if (( ug_record_present )); then value=$(ug_record_value "$kind") || value=$(ug_item_value "$kind"); fi
-    ug_plan_items+=("$(ug_item_plan "$kind" "$value")")
-  done
-  if [[ $cfg_owner == "$ug_live_user" ]]; then ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name")
-  else ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"); fi
+  if (( ${cfg_sync:-0} )); then
+    ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
+    for kind in "${ug_sync_kinds[@]}"; do
+      value=$(ug_sync_item_value "$kind") || continue
+      ug_plan_items+=("$(ug_sync_item_plan "$kind" "$value")")
+    done
+    if [[ $cfg_owner == "$ug_live_user" ]]; then ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name")
+    else ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"); fi
+  else
+    for kind in "${ug_kinds[@]}"; do
+      value=$(ug_item_value "$kind")
+      if (( ug_record_present )); then value=$(ug_record_value "$kind") || value=$(ug_item_value "$kind"); fi
+      ug_plan_items+=("$(ug_item_plan "$kind" "$value")")
+    done
+    if [[ $cfg_owner == "$ug_live_user" ]]; then ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name")
+    else ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"); fi
+  fi
   ug_plan_items+=("write record $(ug_folder_path)/record")
 }
 ug_plan_print() {

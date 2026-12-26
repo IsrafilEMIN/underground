@@ -1,0 +1,172 @@
+#!/usr/bin/ruby
+require 'json'
+require 'etc'
+require_relative '../lib/messages'
+
+program = 'ug-log'
+if ARGV == ['help', 'exits']
+  print UG::Messages.codes_text
+  exit 0
+end
+config_path = nil
+name = nil
+last = nil
+run_filter = nil
+follow = false
+json_out = false
+args = ARGV.dup
+until args.empty?
+  arg = args.shift
+  case arg
+  when '--config'
+    if args.empty?
+      UG::Messages.stop(program, 'usage', 'usage: ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]')
+    end
+    config_path = args.shift
+  when /\A--config=(.*)\z/
+    config_path = Regexp.last_match(1)
+  when '--last'
+    value = args.shift
+    if value.nil? || value !~ /\A[0-9]+\z/ || value.to_i < 1
+      UG::Messages.stop(program, 'usage', '--last needs a positive number')
+    end
+    last = value.to_i
+  when /\A--last=(.*)\z/
+    value = Regexp.last_match(1)
+    if value !~ /\A[0-9]+\z/ || value.to_i < 1
+      UG::Messages.stop(program, 'usage', '--last needs a positive number')
+    end
+    last = value.to_i
+  when '--run'
+    value = args.shift
+    if value.nil? || value.empty?
+      UG::Messages.stop(program, 'usage', '--run needs a run id')
+    end
+    run_filter = value
+  when /\A--run=(.*)\z/
+    run_filter = Regexp.last_match(1)
+  when '--follow'
+    follow = true
+  when '--json'
+    json_out = true
+  when /\A-/
+    UG::Messages.stop(program, 'usage', "unknown option #{arg}")
+  else
+    if name.nil?
+      name = arg
+    else
+      UG::Messages.stop(program, 'usage', 'only one block or service name is allowed')
+    end
+  end
+end
+if config_path.nil? || config_path.empty?
+  UG::Messages.stop(program, 'settings', 'missing --config <path>')
+end
+
+def log_parse(line, name, run_filter)
+  return nil if line.nil? || line.empty?
+  obj = begin
+    JSON.parse(line)
+  rescue JSON::ParserError
+    nil
+  end
+  return nil unless obj.is_a?(Hash) && obj['format'] == 1
+  return nil unless obj['time'].is_a?(String) && obj['level'].is_a?(String)
+  return nil unless obj['text'].is_a?(String) && obj['run'].is_a?(String) && obj['block'].is_a?(String)
+  return nil if name && obj['block'] != name
+  return nil if run_filter && obj['run'] != run_filter
+  [obj, line]
+end
+
+def log_emit(obj, line, json_out)
+  if json_out
+    puts line
+  else
+    puts "#{obj['time']} #{obj['level']} #{obj['block']} [run #{obj['run']}] #{obj['text']}"
+  end
+end
+
+begin
+  config = UG.config(config_path)
+  owner = config['account'].is_a?(Hash) ? config['account']['owner'].to_s : ''
+  owner_uid = begin
+    Etc.getpwnam(owner).uid
+  rescue ArgumentError
+    nil
+  end
+  if owner_uid.nil?
+    UG::Messages.stop(program, 'settings', 'account.owner is not a known user')
+  end
+  if Process.uid != owner_uid
+    UG::Messages.stop(program, 'refused', "this command runs as the owner #{owner} only")
+  end
+  folder = config['account'].is_a?(Hash) ? config['account']['folder'].to_s : ''
+  folder = '/opt/underground' if folder.empty?
+  log_path = File.join(folder, 'owner', 'log.jsonl')
+  limit = last || 50
+  initial = []
+  offset = 0
+  seen_ino = nil
+  if follow
+    st = begin
+      File.lstat(log_path)
+    rescue SystemCallError
+      nil
+    end
+    if st && st.file? && !st.symlink?
+      seen_ino = st.ino
+      offset = st.size
+      begin
+        File.open(log_path, 'r') do |file|
+          data = file.read(offset)
+          data.to_s.each_line { |line| initial << line.chomp }
+        end
+      rescue SystemCallError
+        initial = []
+      end
+    end
+  elsif File.file?(log_path) && !File.symlink?(log_path)
+    begin
+      File.foreach(log_path) { |line| initial << line.chomp }
+    rescue SystemCallError
+      UG::Messages.stop(program, 'settings', 'the log file cannot be read')
+    end
+  end
+  selected = []
+  initial.each do |line|
+    parsed = log_parse(line, name, run_filter)
+    selected << parsed if parsed
+  end
+  selected = selected.last(limit) unless selected.empty?
+  selected.each { |obj, line| log_emit(obj, line, json_out) }
+  if follow
+    $stdout.sync = true
+    loop do
+      begin
+        st = File.stat(log_path)
+        if seen_ino != st.ino || st.size < offset
+          seen_ino = st.ino
+          offset = 0
+        end
+        if st.size > offset
+          File.open(log_path, 'r') do |file|
+            file.seek(offset)
+            data = file.read
+            offset = file.pos
+            data.to_s.each_line do |raw|
+              parsed = log_parse(raw.chomp, name, run_filter)
+              log_emit(parsed[0], parsed[1], json_out) if parsed
+            end
+          end
+        end
+      rescue SystemCallError
+        nil
+      end
+      sleep 0.5
+    end
+  end
+rescue UG::Error => error
+  UG::Messages.fail_with(program, error)
+rescue StandardError
+  UG::Messages.stop(program, 'crashed', 'the log could not be read')
+end

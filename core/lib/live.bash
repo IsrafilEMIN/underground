@@ -56,11 +56,23 @@ ug_plan_refusal_checks() {
   done
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_ssh_check || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
-  for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do [[ -e $f || -L $f ]] && ug_refuse 77 "service file $f exists and ug-setup does not make services"; done
+  for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do [[ -e $f || -L $f ]] && ug_refuse 77 "service file $f exists and ug-setup does not make services"; done
+  for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
+    [[ -e $f || -L $f ]] || continue
+    if [[ ${f##*/} == underground.sources.plist ]]; then
+      if (( ${cfg_sync:-0} )); then continue; fi
+      if (( ug_record_present )) && ug_record_has "syncagent $cfg_owner_home/Library/LaunchAgents/underground.sources.plist"; then continue; fi
+    fi
+    ug_refuse 77 "service file $f exists and ug-setup does not make services"
+  done
   if ug_user_exists "$cfg_name" && ug_ssh_group_member "$cfg_name"; then (( ug_record_present )) && ug_record_has "groupmember $cfg_name" || ug_refuse 77 "user $cfg_name is in $ug_ssh_group and the record does not name it"; fi
   ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
   ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
   for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done
+  if (( ug_record_present )) && (( ${cfg_sync:-0} == 0 )) && ug_record_has_sync; then
+    ug_refuse 2 "sync is installed or its data is retained; use a host.yml with source and run ug-setup, or run ug-setup --remove-sync"
+  fi
+  if (( ${cfg_sync:-0} )); then ug_sync_plan_refusals; fi
 }
 ug_live_snapshot() {
   local out=$1 data rel f logical line size sum any domain label kept pid rc=0 rules settings code syncp owner_uid gui_ok=1 keeps=$'\n' listed=''

@@ -447,12 +447,8 @@ t_40_1() {
 
 t_40_2() {
   ca_fixture
-  printf 'account:\n  name: underground\n  owner: %s\n  login_keys: [%s]\nsource: /tmp/x\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   local rc=0
-  ug_config_load "$CA_CONFIG" || rc=$?
-  assert_eq 78 "$rc" 'a later field is refused'
-  assert_contains 'source: not built yet' "$ug_config_error" 'a later field says not built yet'
-  for v in modules guard_extra alert proxy_port branch every git_auth env_keys; do
+  for v in modules guard_extra proxy_port env_keys; do
     printf 'account:\n  owner: %s\n  login_keys: [%s]\n%s: x\n' "$CA_USER" "$CA_KEY" "$v" >"$CA_CONFIG"
     rc=0
     ug_config_load "$CA_CONFIG" || rc=$?

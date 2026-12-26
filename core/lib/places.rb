@@ -1,0 +1,1326 @@
+require 'fileutils'
+require 'json'
+require 'tmpdir'
+require_relative 'sync'
+require_relative 'links'
+
+module UG
+  class Places
+    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
+    IDENT_RE = /\A[a-z_][a-z0-9_-]{0,30}\z/.freeze
+    SYSTEM_USERS = %w[root daemon nobody operator].freeze
+    CHMOD_BIN = '/bin/chmod'.freeze
+    LS_BIN = '/bin/ls'.freeze
+    VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
+    KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
+    PLACE_FIELDS = %w[from to prepare requires_tool].freeze
+    CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
+    PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
+    KEYS_DIR = 'keys'.freeze
+    MANIFEST_DIR = 'places'.freeze
+    PRIOR_SECONDS = 30 * 24 * 60 * 60
+
+    def initialize(config, data, store)
+      unless config.is_a?(Hash)
+        settings_error!('host settings must be a map')
+      end
+      account = config['account']
+      unless account.is_a?(Hash)
+        settings_error!('account settings are missing')
+      end
+      @config = config
+      @agent = account['name']
+      @owner = account['owner']
+      [@agent, @owner].each do |name|
+        unless name.is_a?(String) && IDENT_RE =~ name && !SYSTEM_USERS.include?(name)
+          settings_error!('account.name and account.owner must be plain lower-case account names')
+        end
+      end
+      @root = absolute_path(account['folder'], 'account.folder')
+      @data = absolute_path(data, 'data folder')
+      @store = absolute_path(store, 'config store')
+      @key_dir = nil
+      unless config['key_dir'].nil?
+        @key_dir = absolute_path(config['key_dir'], 'key_dir')
+      end
+    end
+
+    def deliver(dir, commit, check: false)
+      check = check ? true : false
+      commit = commit.to_s
+      unless COMMIT_RE =~ commit
+        settings_error!('the commit id is not a valid lowercase hex commit')
+      end
+      source = existing_directory(dir, 'source snapshot')
+      validate_store!(false)
+      old_commit = current_commit
+      old = load_manifest(old_commit)
+      old_links = old['links']
+      old_keys = old['keys']
+      old_drop = old['drop']
+
+      tools = parse_tools(source)
+      parse_services(source)
+      manifest = parse_places(source, tools)
+      entries = manifest[:entries]
+      owner_only = manifest[:owner_only]
+      owner_real = owner_only_realpaths(source, owner_only)
+
+      groups = group_entries(entries)
+      validate_store_groups!(groups)
+      validate_sources!(source, groups, owner_only, owner_real)
+
+      plans = plan_groups(groups)
+      new_links = build_links(plans, old_links)
+      placed_names = []
+      held_names = []
+      plans.each do |plan|
+        plan[:entries].each do |entry|
+          name = entry_name(entry)
+          if plan[:held]
+            held_names << name
+          else
+            placed_names << name
+          end
+        end
+      end
+      placed_names = placed_names.sort.uniq
+      held_names = held_names.sort.uniq
+
+      if check
+        moved = call_links(old_links, new_links, true)
+        return { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
+      end
+
+      keep_keys = desired_key_names(plans, old_keys)
+      stale_keys = ((old_keys | old_drop) - keep_keys).sort.uniq
+      prepare_keys = {}
+      plans.each do |plan|
+        if plan[:kind] == :key && !plan[:held]
+          prepare_keys[plan[:name]] = read_key(plan[:name])
+        end
+      end
+
+      stage = nil
+      created_target = nil
+      key_snapshot = {}
+      manifest_old = nil
+      manifest_existed = false
+      manifest_written = false
+      links_applied = false
+      switched = false
+      begin
+        validate_store!(true)
+        target = File.join(@store, commit)
+        reuse = false
+        if exists_lstat?(target)
+          st = File.lstat(target)
+          unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o755
+            unsafe!('the store commit path is not a plain folder')
+          end
+          if plans.none? { |plan| plan[:requires] }
+            check_stage_owner_only!(target, owner_only)
+            unless target_matches_plans?(source, plans, target)
+              settings_error!('the store already holds different content for this commit')
+            end
+            reuse = true
+          else
+            stage = build_stage!(source, plans, old_links, old_commit, old_keys, owner_only)
+            unless same_tree?(stage, target)
+              settings_error!('the store already holds different content for this commit')
+            end
+            reuse = true
+            FileUtils.rm_rf(stage)
+            stage = nil
+          end
+        else
+          stage = build_stage!(source, plans, old_links, old_commit, old_keys, owner_only)
+        end
+
+        keys_dir = File.join(@store, KEYS_DIR)
+        snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
+        mpath = manifest_path(commit)
+        if exists_lstat?(mpath)
+          st = File.lstat(mpath)
+          unless st.file? && !st.symlink? && st.uid == Process.euid
+            unsafe!('the places manifest path is not a plain owner file')
+          end
+          manifest_existed = true
+          manifest_old = File.open(mpath, 'rb') { |f| f.read }
+        end
+
+        moved = call_links(old_links, new_links, false)
+        links_applied = true
+
+        ensure_keys_dir!(keys_dir)
+        prepare_keys.keys.sort.each do |name|
+          path = File.join(keys_dir, name)
+          next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
+          write_key_file!(path, prepare_keys[name])
+        end
+
+        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys)
+        manifest_written = true
+
+        if reuse
+          target = nil
+        else
+          File.rename(stage, target)
+          stage = nil
+          created_target = target
+        end
+
+        switch_current(old_commit, commit)
+        switched = true
+
+        remove_stale_keys!(keys_dir, stale_keys)
+        unless stale_keys.empty? && old_drop.empty?
+          write_manifest!(mpath, commit, new_links, keep_keys, [])
+        end
+        prune_commits(commit)
+        links_applied = false
+        { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
+      rescue StandardError
+        rollback_failed = false
+        if switched
+          begin
+            restore_current(old_commit)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        if links_applied
+          begin
+            call_links(new_links, old_links, false)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        unless key_snapshot.empty?
+          begin
+            restore_keys!(key_snapshot)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        if manifest_written
+          begin
+            restore_manifest!(mpath, manifest_existed, manifest_old)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        if created_target
+          begin
+            FileUtils.rm_rf(created_target)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        if rollback_failed
+          raise UG::Error.new(70, 'places-rollback',
+                              'the places step failed and could not be rolled back',
+                              'read the log and check the agent home links')
+        end
+        raise
+      ensure
+        if stage && exists_lstat?(stage)
+          FileUtils.rm_rf(stage) rescue nil
+        end
+      end
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(70, 'places-failed',
+                          'the places step failed',
+                          'read the log and fix the program')
+    end
+
+    def source_id(commit = nil)
+      return nil if commit.nil? || commit.to_s.empty?
+      commit = commit.to_s
+      unless COMMIT_RE =~ commit
+        settings_error!('the active commit is not valid')
+      end
+      dir = File.join(@store, commit)
+      begin
+        st = File.lstat(dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!('the active commit folder is missing')
+      end
+      unless st.directory? && !st.symlink?
+        unsafe!('the active commit folder is not a plain folder')
+      end
+      load_manifest(commit)['source_id']
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(70, 'places-source-id', 'the source id could not be read',
+                          'check the config store')
+    end
+
+    private
+
+    def settings_error!(text, action = 'correct the named file and run the sync again')
+      raise UG::Error.new(78, 'places-invalid', text, action)
+    end
+
+    def unsafe!(text, action = 'fix what the message names; nothing was changed')
+      raise UG::Error.new(77, 'places-unsafe', text, action)
+    end
+
+    def refused!(text, action = 'read the reason; do not blindly retry')
+      raise UG::Error.new(2, 'places-unsupported', text, action)
+    end
+
+    def absolute_path(value, field)
+      unless value.is_a?(String) && PRINTABLE_RE =~ value
+        settings_error!("#{field} must be an absolute path")
+      end
+      unless value.start_with?('/') && value.length > 1 && !value.end_with?('/')
+        settings_error!("#{field} must be an absolute path without a trailing slash")
+      end
+      value.split('/').each do |part|
+        if part == '.' || part == '..'
+          settings_error!("#{field} has a . or .. part")
+        end
+      end
+      value
+    end
+
+    def existing_directory(path, what)
+      unless path.is_a?(String) && path.start_with?('/')
+        settings_error!("#{what} is not an absolute folder")
+      end
+      begin
+        st = File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!("#{what} is missing")
+      end
+      unless st.directory? && !st.symlink?
+        unsafe!("#{what} is not a plain folder")
+      end
+      path
+    end
+
+    def exists_lstat?(path)
+      File.lstat(path)
+      true
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      false
+    end
+
+    def validate_store!(create)
+      validate_owner_dir!(@data, 0o077, 'the owner data folder', create, 0o700)
+      validate_owner_dir!(@store, 0o022, 'the config store', create, 0o755)
+      manifest_dir = File.join(@data, MANIFEST_DIR)
+      validate_owner_dir!(manifest_dir, 0o077, 'the places manifest folder', create, 0o700)
+      keys = File.join(@store, KEYS_DIR)
+      if exists_lstat?(keys)
+        st = File.lstat(keys)
+        unless st.directory? && !st.symlink? && st.uid == Process.euid
+          unsafe!('the store keys path is not a plain folder owned by the owner')
+        end
+        if (st.mode & 0o022) != 0
+          unsafe!('the store keys folder is writable by group or others')
+        end
+      elsif create
+        Dir.mkdir(keys, 0o755)
+        File.chmod(0o755, keys)
+      end
+      current_commit
+    end
+
+    def validate_owner_dir!(path, forbidden_mask, what, create, mode)
+      if exists_lstat?(path)
+        st = File.lstat(path)
+        unless st.directory? && !st.symlink?
+          unsafe!("#{what} is not a plain folder")
+        end
+        unless st.uid == Process.euid
+          unsafe!("#{what} is not owned by the owner")
+        end
+        if (st.mode & forbidden_mask) != 0
+          unsafe!("#{what} is open to group or others")
+        end
+      elsif create
+        begin
+          Dir.mkdir(path, mode)
+          File.chmod(mode, path)
+        rescue Errno::EACCES, Errno::ENOENT
+          unsafe!("#{what} cannot be made")
+        end
+      end
+    end
+
+    def current_commit
+      current = File.join(@store, 'current')
+      begin
+        st = File.lstat(current)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return nil
+      end
+      unless st.symlink?
+        unsafe!('the config store current path is not a symlink')
+      end
+      target = File.readlink(current)
+      unless COMMIT_RE =~ target
+        unsafe!('the config store current link points to an unexpected name')
+      end
+      dir = File.join(@store, target)
+      begin
+        dst = File.lstat(dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        unsafe!('the config store current link points to a missing folder')
+      end
+      unless dst.directory? && !dst.symlink?
+        unsafe!('the config store current link points to a non-folder')
+      end
+      target
+    end
+
+    def manifest_path(commit)
+      File.join(@data, MANIFEST_DIR, "#{commit}.json")
+    end
+
+    def load_manifest(commit)
+      empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'source_id' => nil }
+      return empty if commit.nil?
+      path = manifest_path(commit)
+      unless exists_lstat?(path)
+        settings_error!('the places manifest for the current commit is missing')
+      end
+      st = File.lstat(path)
+      unless st.file? && !st.symlink? && st.uid == Process.euid
+        unsafe!('the places manifest is not a plain owner file')
+      end
+      if st.size > 1_048_576
+        settings_error!('the places manifest is too large')
+      end
+      begin
+        doc = JSON.parse(File.open(path, 'rb') { |f| f.read })
+      rescue StandardError
+        settings_error!('the places manifest is unreadable')
+      end
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit &&
+             doc['links'].is_a?(Hash) && doc['keys'].is_a?(Array)
+        settings_error!('the places manifest is invalid')
+      end
+      links = {}
+      doc['links'].each do |k, v|
+        unless relative_name?(k) && valid_link_value?(v)
+          settings_error!('the places manifest holds an invalid link')
+        end
+        links[k] = v
+      end
+      keys = []
+      doc['keys'].each do |name|
+        unless name.is_a?(String) && KEY_RE =~ name && !keys.include?(name)
+          settings_error!('the places manifest holds an invalid key name')
+        end
+        keys << name
+      end
+      drop = []
+      raw_drop = doc.key?('drop') ? doc['drop'] : []
+      unless raw_drop.is_a?(Array)
+        settings_error!('the places manifest holds an invalid drop list')
+      end
+      raw_drop.each do |name|
+        unless name.is_a?(String) && KEY_RE =~ name && !drop.include?(name)
+          settings_error!('the places manifest holds an invalid drop key name')
+        end
+        drop << name
+      end
+      source = doc.key?('source_id') ? doc['source_id'] : nil
+      unless source.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(source)
+        settings_error!('the places manifest holds an invalid source id')
+      end
+      { 'links' => links, 'keys' => keys, 'drop' => drop, 'source_id' => source }
+    end
+
+    def write_manifest!(path, commit, links, keys, drop)
+      doc = { 'format' => 1, 'commit' => commit, 'source_id' => configured_source_id,
+              'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq }
+      UG.atomic(path, JSON.generate(doc), 0o600)
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(1, 'places-manifest', 'the places manifest cannot be written',
+                          'check the owner data folder and run the sync again')
+    end
+
+    def configured_source_id
+      unless UG.respond_to?(:source_id)
+        settings_error!('the host settings have no source id helper')
+      end
+      value = UG.source_id(@config)
+      unless value.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(value)
+        settings_error!('the host settings have no valid source id')
+      end
+      value
+    end
+
+    def restore_manifest!(path, existed, bytes)
+      if existed
+        UG.atomic(path, bytes, 0o600)
+      elsif exists_lstat?(path)
+        File.unlink(path)
+      end
+    end
+
+    def relative_name?(value)
+      return false unless value.is_a?(String) && !value.empty?
+      return false unless PRINTABLE_RE =~ value
+      return false if value.start_with?('/') || value.end_with?('/')
+      return false if value.start_with?(' ') || value.end_with?(' ')
+      parts = value.split('/', -1)
+      return false if parts.any? { |p| p.empty? || p == '.' || p == '..' }
+      return false if parts.any? { |p| p == '.git' || p.start_with?('.ug-') }
+      true
+    end
+
+    def valid_link_value?(value)
+      return false unless value.is_a?(String) && PRINTABLE_RE =~ value
+      prefix = nil
+      if value.start_with?("#{@store}/current/")
+        prefix = "#{@store}/current/"
+      elsif value.start_with?("#{@store}/#{KEYS_DIR}/")
+        prefix = "#{@store}/#{KEYS_DIR}/"
+      else
+        return false
+      end
+      rel = value[prefix.length..-1]
+      relative_name?(rel)
+    end
+
+    def parse_tools(source)
+      parse_empty_list(source, 'tools.yml', 'tools')
+      {}
+    end
+
+    def parse_services(source)
+      parse_empty_list(source, 'services.yml', 'services')
+    end
+
+    def parse_empty_list(source, name, list_key)
+      path = File.join(source, name)
+      return unless exists_lstat?(path)
+      st = File.lstat(path)
+      unsafe!("#{name} is not a plain file") unless st.file? && !st.symlink?
+      doc = UG.yaml(path)
+      doc = {} if doc.nil?
+      settings_error!("#{name} must hold a map") unless doc.is_a?(Hash)
+      doc.each_key do |k|
+        unless %w[format #{list_key}].include?(k)
+          settings_error!("#{name}: unknown field #{safe_field(k)}")
+        end
+      end
+      settings_error!("#{name}: format must be 1") if doc.key?('format') && doc['format'] != 1
+      list = doc.key?(list_key) ? doc[list_key] : []
+      settings_error!("#{name}: #{list_key} must be a list") unless list.is_a?(Array)
+      refused!("#{name} lists #{list_key}, which are not supported in this step") unless list.empty?
+      nil
+    end
+
+    def parse_places(source, tools)
+      path = File.join(source, 'places.yml')
+      if !exists_lstat?(path)
+        return { entries: [], owner_only: [] }
+      end
+      st = File.lstat(path)
+      unless st.file? && !st.symlink?
+        unsafe!('places.yml is not a plain file')
+      end
+      doc = UG.yaml(path)
+      unless doc.is_a?(Hash)
+        settings_error!('places.yml must hold a map')
+      end
+      doc.each_key do |k|
+        unless %w[places owner_only].include?(k)
+          settings_error!("places.yml: unknown field #{safe_field(k)}")
+        end
+      end
+      owner_only = []
+      if doc.key?('owner_only')
+        raw_owner = doc['owner_only']
+        unless raw_owner.is_a?(Array)
+          settings_error!('places.yml: owner_only must be a list')
+        end
+        raw_owner.each do |item|
+          unless item.is_a?(String) && relative_name?(item)
+            settings_error!('places.yml: owner_only entries must be plain relative names')
+          end
+          owner_only << item
+        end
+        owner_only = owner_only.uniq.sort
+      end
+      raw_places = doc.key?('places') ? doc['places'] : []
+      unless raw_places.is_a?(Array)
+        settings_error!('places.yml: places must be a list')
+      end
+      entries = []
+      raw_places.each_with_index do |item, index|
+        where = "places.yml item #{index + 1}"
+        unless item.is_a?(Hash)
+          settings_error!("#{where} must be a map")
+        end
+        item.each_key do |k|
+          unless PLACE_FIELDS.include?(k) && k.is_a?(String)
+            settings_error!("#{where}: unknown field #{safe_field(k)}")
+          end
+        end
+        if item.key?('prepare')
+          refused!("#{where}: prepare is not supported in this step")
+        end
+        from_raw = item['from']
+        unless from_raw.is_a?(String) && !from_raw.empty? && PRINTABLE_RE =~ from_raw
+          settings_error!("#{where}: from must be given as text")
+        end
+        kind = :path
+        from_rel = nil
+        key_name = nil
+        display_from = from_raw
+        if from_raw.start_with?('key:')
+          kind = :key
+          key_name = from_raw['key:'.length..-1]
+          unless KEY_RE =~ key_name
+            settings_error!("#{where}: key name is not valid")
+          end
+          if @key_dir.nil?
+            settings_error!("#{where}: a key place needs key_dir in the host settings")
+          end
+          display_from = "key:#{key_name}"
+        elsif from_raw.start_with?('tool:')
+          refused!("#{where}: tool places are not supported in this step")
+        else
+          unless relative_name?(from_raw)
+            settings_error!("#{where}: from must be a plain relative path")
+          end
+          from_rel = from_raw
+        end
+        to = nil
+        if item.key?('to')
+          to = item['to']
+          unless relative_name?(to)
+            settings_error!("#{where}: to must be a plain relative path inside the agent home")
+          end
+        end
+        requires = nil
+        if item.key?('requires_tool')
+          requires = parse_requires(item['requires_tool'], tools, where)
+        end
+        entries << {
+          from: from_raw,
+          display_from: display_from,
+          kind: kind,
+          from_rel: from_rel,
+          key: key_name,
+          to: to,
+          requires: requires
+        }
+      end
+      check_owner_only!(entries, owner_only)
+      check_entry_conflicts!(entries)
+      { entries: entries, owner_only: owner_only }
+    end
+
+    def safe_field(key)
+      text = key.to_s.gsub(CONTROL_RE, '?')
+      text.length > 60 ? text[0, 60] + '...' : text
+    end
+
+    def check_owner_only!(entries, owner_only)
+      return if owner_only.empty?
+      entries.each do |entry|
+        if entry[:kind] == :path && under_any?(entry[:from_rel], owner_only)
+          unsafe!('places.yml: a place names an owner_only item')
+        end
+      end
+    end
+
+    def under_any?(rel, names)
+      folded = rel.downcase
+      names.any? do |name|
+        other = name.downcase
+        folded == other || folded.start_with?(other + '/')
+      end
+    end
+
+    def check_entry_conflicts!(entries)
+      tos = entries.map { |e| e[:to] }.compact.map { |v| v.downcase }.sort
+      tos.each_with_index do |value, index|
+        next if index == 0
+        if value == tos[index - 1] || value.start_with?(tos[index - 1] + '/')
+          settings_error!('places.yml: two entries share or nest a to path')
+        end
+      end
+      paths = entries.select { |e| e[:kind] == :path }.map { |e| e[:from_rel] }.uniq
+      folded = paths.map { |p| [p.downcase, p] }.sort_by { |item| item[0] }
+      folded.each_with_index do |item, index|
+        next if index == 0
+        if item[0] == folded[index - 1][0] || item[0].start_with?(folded[index - 1][0] + '/')
+          settings_error!('places.yml: two places overlap in the store')
+        end
+      end
+    end
+
+    def parse_requires(value, tools, where)
+      unless value.is_a?(String) && PRINTABLE_RE =~ value
+        settings_error!("#{where}: requires_tool must be given as text")
+      end
+      match = /\A([a-z0-9][a-z0-9._-]{0,63})(?:@([A-Za-z0-9][A-Za-z0-9._+-]{0,63}))?\z/.match(value)
+      unless match
+        settings_error!("#{where}: requires_tool must be name or name@version")
+      end
+      name = match[1]
+      version = match[2]
+      if version.nil?
+        unless tools.key?(name)
+          settings_error!("#{where}: requires_tool without a version needs a tools.yml entry")
+        end
+        version = tools[name]
+      elsif version == 'latest' || version == 'current'
+        settings_error!("#{where}: requires_tool version is not exact")
+      end
+      { name: name, version: version }
+    end
+
+    def group_entries(entries)
+      groups = {}
+      entries.each do |entry|
+        key = entry[:kind] == :key ? [:key, entry[:key]] : [:path, entry[:from_rel]]
+        groups[key] ||= []
+        groups[key] << entry
+      end
+      groups
+    end
+
+    def validate_store_groups!(groups)
+      groups.each_value do |list|
+        first = list.first
+        list.each do |entry|
+          if entry[:requires] != first[:requires]
+            settings_error!('places.yml: two entries for the same source differ in requires_tool')
+          end
+        end
+      end
+    end
+
+    def validate_sources!(source, groups, owner_only, owner_real)
+      groups.each do |key, list|
+        first = list.first
+        if key[0] == :key
+          key_file(first[:key]) unless held?(first)
+          next
+        end
+        check_source_tree(source, first[:from_rel], owner_only, owner_real)
+      end
+    end
+
+    def owner_only_realpaths(source, owner_only)
+      result = []
+      owner_only.each do |name|
+        path = File.join(source, name)
+        next unless exists_lstat?(path)
+        begin
+          result << File.realpath(path)
+        rescue SystemCallError
+          next
+        end
+      end
+      result
+    end
+
+    def check_source_tree(source, rel, owner_only, owner_real)
+      parts = rel.split('/')
+      current = source
+      parts.each_with_index do |part, index|
+        current = File.join(current, part)
+        begin
+          st = File.lstat(current)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          settings_error!("places.yml: from #{rel} is missing in the commit")
+        end
+        if st.symlink?
+          unsafe!("places.yml: from #{rel} contains a link")
+        end
+        last = index == parts.length - 1
+        if !last
+          unless st.directory?
+            settings_error!("places.yml: from #{rel} is not a plain path")
+          end
+          next
+        end
+        unless st.directory? || st.file?
+          unsafe!("places.yml: from #{rel} is not a plain file or folder")
+        end
+        check_real_under_owner!(current, owner_real)
+        if st.directory?
+          walk_check_tree(current, rel, owner_only, owner_real)
+        elsif st.file? && st.nlink > 1
+          unsafe!("places.yml: from #{rel} holds a hard-linked file")
+        end
+      end
+      true
+    end
+
+    def walk_check_tree(dir, rel, owner_only, owner_real)
+      Dir.entries(dir).sort.each do |name|
+        next if name == '.' || name == '..'
+        if CONTROL_RE.match?(name)
+          unsafe!("places.yml: from #{rel} holds a name with a control character")
+        end
+        path = File.join(dir, name)
+        child_rel = "#{rel}/#{name}"
+        if under_any?(child_rel, owner_only)
+          unsafe!("places.yml: from #{rel} contains an owner_only item")
+        end
+        st = File.lstat(path)
+        if st.symlink?
+          unsafe!("places.yml: from #{rel} contains a link")
+        elsif st.directory?
+          check_real_under_owner!(path, owner_real)
+          walk_check_tree(path, child_rel, owner_only, owner_real)
+        elsif st.file?
+          check_real_under_owner!(path, owner_real)
+          if st.nlink > 1
+            unsafe!("places.yml: from #{rel} holds a hard-linked file")
+          end
+        else
+          unsafe!("places.yml: from #{rel} holds a special file")
+        end
+      end
+    end
+
+    def check_real_under_owner!(path, owner_real)
+      return if owner_real.empty?
+      real = File.realpath(path)
+      owner_real.each do |owner|
+        if real == owner || real.start_with?(owner + '/')
+          unsafe!('places.yml: a place reaches an owner_only item')
+        end
+      end
+    end
+
+    def key_file(name)
+      if @key_dir.nil?
+        settings_error!('places.yml: a key place needs key_dir in the host settings')
+      end
+      begin
+        dir_st = File.lstat(@key_dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!('key_dir is missing')
+      end
+      unless dir_st.directory? && !dir_st.symlink?
+        unsafe!('key_dir is not a plain folder')
+      end
+      if (dir_st.mode & 0o077) != 0
+        unsafe!('key_dir is open to group or others')
+      end
+      path = File.join(@key_dir, name)
+      begin
+        st = File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!("places.yml: key #{name} is missing in key_dir")
+      end
+      unless st.file? && !st.symlink?
+        unsafe!('a key file is not a plain file')
+      end
+      if (st.mode & 0o077) != 0
+        unsafe!('a key file is open to group or others')
+      end
+      real_dir = File.realpath(@key_dir)
+      real = File.realpath(path)
+      unless File.dirname(real) == real_dir
+        unsafe!('a key file escapes key_dir')
+      end
+      path
+    end
+
+    def read_key(name)
+      path = key_file(name)
+      bytes = File.open(path, 'rb') { |f| f.read }
+      if bytes.empty?
+        settings_error!('places.yml: a key file is empty')
+      end
+      bytes
+    end
+
+    def installed_version(name)
+      path = File.join(@root, 'tools', name, 'current')
+      begin
+        st = File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return nil
+      end
+      return nil unless st.symlink?
+      target = File.readlink(path)
+      base = File.basename(target.sub(%r{/+\z}, ''))
+      VERSION_RE =~ base ? base : nil
+    end
+
+    def held?(entry)
+      return false unless entry[:requires]
+      installed_version(entry[:requires][:name]) != entry[:requires][:version]
+    end
+
+    def plan_groups(groups)
+      groups.map do |key, list|
+        first = list.first
+        {
+          kind: key[0],
+          name: key[1],
+          entries: list,
+          requires: first[:requires],
+          held: held?(first)
+        }
+      end
+    end
+
+    def build_links(plans, old_links)
+      links = {}
+      plans.each do |plan|
+        plan[:entries].each do |entry|
+          next unless entry[:to]
+          if plan[:held]
+            if old_links.key?(entry[:to])
+              value = old_links[entry[:to]]
+              prefix = plan[:kind] == :key ? "#{@store}/#{KEYS_DIR}/" : "#{@store}/current/"
+              unless value.start_with?(prefix)
+                settings_error!('a held entry does not match its previous link')
+              end
+              links[entry[:to]] = value
+            end
+          elsif entry[:kind] == :key
+            links[entry[:to]] = "#{@store}/#{KEYS_DIR}/#{entry[:key]}"
+          else
+            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
+          end
+        end
+      end
+      links
+    end
+
+    def entry_name(entry)
+      return entry[:to] if entry[:to]
+      return "key:#{entry[:key]}" if entry[:kind] == :key
+      entry[:from_rel]
+    end
+
+    def add_dest!(dests, rel)
+      folded = rel.downcase
+      dests.each do |other|
+        low = other.downcase
+        if folded == low || folded.start_with?(low + '/') || low.start_with?(folded + '/')
+          settings_error!('places.yml: two placed paths overlap in the store')
+        end
+      end
+      dests << rel
+    end
+
+    def build_stage!(source, plans, old_links, old_commit, old_keys, owner_only)
+      stage = Dir.mktmpdir('.places-', @store)
+      begin
+        File.chmod(0o700, stage)
+        dests = []
+        plans.each do |plan|
+          if plan[:held]
+            preserve_held(plan, stage, dests, old_links, old_commit, old_keys)
+          elsif plan[:kind] == :path
+            add_dest!(dests, plan[:name])
+            copy_tree_item(source, plan[:name], stage, plan[:name])
+          end
+        end
+        check_stage_owner_only!(stage, owner_only)
+        File.chmod(0o755, stage)
+      rescue StandardError
+        FileUtils.rm_rf(stage) rescue nil
+        raise
+      end
+      stage
+    end
+
+    def target_matches_plans?(source, plans, target)
+      allowed = {}
+      leaf_dirs = {}
+      leaves = []
+      plans.each do |plan|
+        next unless plan[:kind] == :path
+        rel = plan[:name]
+        leaves << rel
+        parts = rel.split('/')
+        parts.each_index { |i| allowed[parts[0..i].join('/')] = true }
+        st = File.lstat(File.join(source, rel)) rescue nil
+        leaf_dirs[rel] = true if st && st.directory?
+      end
+      return false unless tree_allowed?(target, '', allowed, leaf_dirs)
+      leaves.all? { |rel| same_stored_item?(File.join(source, rel), File.join(target, rel)) }
+    end
+
+    def tree_allowed?(dir, prefix, allowed, leaf_dirs)
+      Dir.entries(dir).sort.each do |name|
+        next if name == '.' || name == '..'
+        rel = prefix.empty? ? name : "#{prefix}/#{name}"
+        return false unless allowed[rel]
+        path = File.join(dir, name)
+        st = File.lstat(path) rescue nil
+        return false unless st && !st.symlink?
+        if st.directory?
+          return false unless (st.mode & 0o777) == 0o755
+          return false unless leaf_dirs[rel] || tree_allowed?(path, rel, allowed, leaf_dirs)
+        elsif st.file?
+          return false unless [0o444, 0o555].include?(st.mode & 0o777)
+        else
+          return false
+        end
+      end
+      true
+    end
+
+    def same_stored_item?(src, dst)
+      same_item?(src, dst, true)
+    end
+
+    def preserve_held(plan, stage, dests, old_links, old_commit, old_keys)
+      return if plan[:kind] == :key
+      rels = []
+      prefix = "#{@store}/current/"
+      plan[:entries].each do |entry|
+        next unless entry[:to] && old_links.key?(entry[:to])
+        value = old_links[entry[:to]]
+        rels << value[prefix.length..-1] if value.start_with?(prefix)
+      end
+      rels << plan[:name] if rels.empty? && old_commit
+      return unless old_commit
+      rels.uniq.each do |old_rel|
+        next unless relative_name?(old_rel)
+        old_path = File.join(@store, old_commit, old_rel)
+        next unless exists_lstat?(old_path)
+        add_dest!(dests, old_rel)
+        copy_tree_item(File.join(@store, old_commit), old_rel, stage, old_rel)
+      end
+    end
+
+    def desired_key_names(plans, old_keys)
+      names = []
+      plans.each do |plan|
+        next unless plan[:kind] == :key
+        if plan[:held]
+          names << plan[:name] if old_keys.include?(plan[:name])
+        else
+          names << plan[:name]
+        end
+      end
+      names.sort.uniq
+    end
+
+    def copy_tree_item(root, rel, dest_root, dest_rel)
+      src_abs = File.join(root, rel)
+      st = File.lstat(src_abs)
+      dst_abs = File.join(dest_root, dest_rel)
+      make_parent_dirs(dest_root, dest_rel)
+      if st.directory?
+        Dir.mkdir(dst_abs, 0o755) unless exists_lstat?(dst_abs)
+        File.chmod(0o755, dst_abs)
+        copy_children(src_abs, dst_abs)
+      elsif st.file?
+        if st.symlink? || st.nlink > 1
+          unsafe!('places.yml: a source holds a link or hard link')
+        end
+        copy_file(src_abs, dst_abs, (st.mode & 0o111) != 0)
+      else
+        unsafe!('places.yml: a source is not a plain file or folder')
+      end
+    end
+
+    def copy_children(src_dir, dst_dir)
+      Dir.entries(src_dir).sort.each do |name|
+        next if name == '.' || name == '..'
+        if CONTROL_RE.match?(name)
+          unsafe!('places.yml: a source holds a name with a control character')
+        end
+        src = File.join(src_dir, name)
+        dst = File.join(dst_dir, name)
+        st = File.lstat(src)
+        if st.symlink?
+          unsafe!('places.yml: a source holds a link')
+        elsif st.directory?
+          Dir.mkdir(dst, 0o755) unless exists_lstat?(dst)
+          File.chmod(0o755, dst)
+          copy_children(src, dst)
+        elsif st.file?
+          if st.nlink > 1
+            unsafe!('places.yml: a source holds a hard-linked file')
+          end
+          copy_file(src, dst, (st.mode & 0o111) != 0)
+        else
+          unsafe!('places.yml: a source holds a special file')
+        end
+      end
+    end
+
+    def copy_file(src, dst, executable)
+      File.open(src, 'rb') do |input|
+        File.open(dst, 'wb', 0o600) do |out|
+          IO.copy_stream(input, out)
+          out.flush
+          out.fsync
+        end
+      end
+      File.chmod(executable ? 0o555 : 0o444, dst)
+    end
+
+    def make_parent_dirs(root, rel)
+      parts = rel.split('/')
+      parts[0...-1].each_with_index do |part, index|
+        path = File.join(root, parts[0..index].join('/'))
+        if exists_lstat?(path)
+          st = File.lstat(path)
+          unless st.directory? && !st.symlink?
+            unsafe!('places.yml: a placed parent path is not a folder')
+          end
+        else
+          Dir.mkdir(path, 0o755)
+          File.chmod(0o755, path)
+        end
+      end
+    end
+
+    def check_stage_owner_only!(stage, owner_only)
+      return if owner_only.empty?
+      walk_stage(stage, '', owner_only)
+    end
+
+    def walk_stage(dir, rel, owner_only)
+      Dir.entries(dir).sort.each do |name|
+        next if name == '.' || name == '..'
+        child = rel.empty? ? name : "#{rel}/#{name}"
+        if under_any?(child, owner_only)
+          unsafe!('the prepared package contains an owner_only item')
+        end
+        path = File.join(dir, name)
+        st = File.lstat(path)
+        if st.symlink?
+          unsafe!('the prepared package contains a link')
+        elsif st.directory?
+          walk_stage(path, child, owner_only)
+        elsif !st.file?
+          unsafe!('the prepared package contains a special file')
+        end
+      end
+    end
+
+    def same_tree?(a, b)
+      same_item?(a, b, false)
+    end
+
+    def same_item?(a, b, from_source)
+      sa = File.lstat(a) rescue nil
+      sb = File.lstat(b) rescue nil
+      return false unless sa && sb
+      if sa.directory?
+        return false unless sb.directory?
+        expected = from_source ? 0o755 : (sa.mode & 0o777)
+        return false unless (sb.mode & 0o777) == expected
+        ea = Dir.entries(a).sort.reject { |n| n == '.' || n == '..' }
+        eb = Dir.entries(b).sort.reject { |n| n == '.' || n == '..' }
+        return false unless ea == eb
+        ea.all? { |n| same_item?(File.join(a, n), File.join(b, n), from_source) }
+      elsif sa.file?
+        return false unless sb.file?
+        expected = if from_source
+                     (sa.mode & 0o111) != 0 ? 0o555 : 0o444
+                   else
+                     sa.mode & 0o777
+                   end
+        return false unless (sb.mode & 0o777) == expected
+        File.open(a, 'rb') { |f| f.read } == File.open(b, 'rb') { |f| f.read }
+      else
+        false
+      end
+    end
+
+    def call_links(old_links, new_links, check)
+      moved = UG::Links.new(@config).apply(old_links, new_links, check: check)
+      unless moved.is_a?(Array)
+        raise UG::Error.new(70, 'places-links', 'the links helper gave an unexpected answer',
+                            'read the log and fix the program')
+      end
+      moved.map { |x| x.to_s }.sort.uniq
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(70, 'places-links', 'the links helper failed',
+                          'read the log and fix the program')
+    end
+
+    def ensure_keys_dir!(keys)
+      unless exists_lstat?(keys)
+        Dir.mkdir(keys, 0o755)
+        File.chmod(0o755, keys)
+      end
+    end
+
+    def write_key_file!(path, bytes)
+      dir = File.dirname(path)
+      tmp = File.join(dir, ".key-#{Process.pid}-#{rand(1_000_000)}")
+      begin
+        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |f|
+          f.binmode
+          f.write(bytes)
+          f.flush
+          f.fsync
+        end
+        File.chmod(0o600, tmp)
+        secure_key_file!(tmp)
+        File.rename(tmp, path)
+        tmp = nil
+      rescue UG::Error
+        raise
+      rescue StandardError
+        unsafe!('the key file could not be written safely')
+      ensure
+        if tmp && exists_lstat?(tmp)
+          File.unlink(tmp) rescue nil
+        end
+      end
+    end
+
+    def secure_key_file!(path)
+      ok = begin
+        system(CHMOD_BIN, '+a', "user:#{@agent} allow read", path, out: File::NULL, err: File::NULL)
+      rescue SystemCallError
+        false
+      end
+      unless ok && key_acl_safe?(path)
+        unsafe!('the key read grant failed')
+      end
+    end
+
+    def key_acl_safe?(path)
+      st = File.lstat(path) rescue nil
+      return false unless st && st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600
+      out = nil
+      status = nil
+      begin
+        IO.popen([LS_BIN, '-led', path], 'rb') { |io| out = io.read }
+        status = $?
+      rescue SystemCallError
+        return false
+      end
+      return false unless status && status.success? && out.is_a?(String)
+      lines = out.split("\n")
+      aces = lines[1..-1].to_a.map(&:strip).reject(&:empty?)
+      aces == ["0: user:#{@agent} allow read"]
+    end
+
+    def snapshot_keys!(keys_dir, stale_keys, new_names, snapshot)
+      names = (new_names + stale_keys).uniq
+      names.each do |name|
+        path = File.join(keys_dir, name)
+        if exists_lstat?(path)
+          st = File.lstat(path)
+          if st.symlink?
+            unsafe!('the store keys folder holds a link')
+          end
+          snapshot[name] = File.open(path, 'rb') { |f| f.read } if st.file?
+        else
+          snapshot[name] = nil
+        end
+      end
+    end
+
+    def restore_keys!(snapshot)
+      keys_dir = File.join(@store, KEYS_DIR)
+      snapshot.each do |name, bytes|
+        path = File.join(keys_dir, name)
+        if bytes.nil?
+          File.unlink(path) if exists_lstat?(path)
+        else
+          ensure_keys_dir!(keys_dir)
+          write_key_file!(path, bytes)
+        end
+      end
+    end
+
+    def remove_stale_keys!(keys_dir, stale_names)
+      stale_names.sort.each do |name|
+        path = File.join(keys_dir, name)
+        next unless exists_lstat?(path)
+        st = File.lstat(path)
+        if st.symlink?
+          unsafe!('the store keys folder holds a link')
+        end
+        File.unlink(path) if st.file?
+      end
+    rescue SystemCallError
+      raise UG::Error.new(1, 'places-manifest', 'an old key file could not be removed',
+                          'check the config store and run the sync again')
+    end
+
+    def switch_current(old_commit, commit)
+      current = File.join(@store, 'current')
+      tmp = File.join(@store, ".current-#{Process.pid}-#{rand(1_000_000)}")
+      File.symlink(commit, tmp)
+      begin
+        File.rename(tmp, current)
+      rescue StandardError => error
+        File.unlink(tmp) if exists_lstat?(tmp) rescue nil
+        restore_current(old_commit) rescue nil
+        raise error if error.is_a?(UG::Error)
+        raise UG::Error.new(77, 'places-unsafe', 'the config store current link could not be switched',
+                            'fix the config store and run the sync again')
+      end
+      true
+    end
+
+    def restore_current(old_commit)
+      current = File.join(@store, 'current')
+      if old_commit.nil?
+        File.unlink(current) if exists_lstat?(current)
+        return
+      end
+      tmp = File.join(@store, ".current-#{Process.pid}-#{rand(1_000_000)}")
+      File.symlink(old_commit, tmp)
+      begin
+        File.rename(tmp, current)
+      rescue StandardError
+        File.unlink(tmp) if exists_lstat?(tmp) rescue nil
+        raise
+      end
+    end
+
+    def prune_commits(keep_commit)
+      cutoff = Time.now - PRIOR_SECONDS
+      mdir = File.join(@data, MANIFEST_DIR)
+      return unless exists_lstat?(mdir)
+      Dir.entries(mdir).sort.each do |name|
+        match = /\A([0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\.json\z/.match(name)
+        next unless match
+        old = match[1]
+        next if old == keep_commit
+        mpath = File.join(mdir, name)
+        begin
+          mst = File.lstat(mpath)
+          next unless mst.file? && !mst.symlink?
+        rescue SystemCallError
+          next
+        end
+        cdir = File.join(@store, old)
+        if exists_lstat?(cdir)
+          begin
+            cst = File.lstat(cdir)
+            next unless cst.directory? && !cst.symlink?
+            next unless cst.mtime < cutoff
+            FileUtils.rm_rf(cdir)
+          rescue SystemCallError
+            next
+          end
+          File.unlink(mpath) rescue nil
+        elsif mst.mtime < cutoff
+          File.unlink(mpath) rescue nil
+        end
+      end
+    end
+  end
+end
