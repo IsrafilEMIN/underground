@@ -325,9 +325,12 @@ if [[ $stage_user != none ]]; then
 fi
 
 archive=$stage/dl/payload
-if ! run_as_stage env -i PATH="$PATH" curl -q -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -o "$archive" "$url"; then
+if ! answer=$(run_as_stage env -i PATH="$PATH" curl -q -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$max_bytes" -w '%{http_code}' -o "$archive" "$url"); then
   # Without what follows a question mark: that part can hold a key.
-  stop unreachable "the download failed: ${url%%\?*}; the version in use stays"
+  shown_url=${url%%\?*}
+  # The server answered that the file is not there or not for us: waiting does not help.
+  [[ $answer != 4[0-9][0-9] ]] || stop failed "the server answers $answer for $shown_url; the version in use stays"
+  stop unreachable "the download failed: $shown_url; the version in use stays"
 fi
 take_back "$stage/dl"
 [[ -f $archive && ! -L $archive ]] || stop unsafe 'the downloaded archive is not a regular file'

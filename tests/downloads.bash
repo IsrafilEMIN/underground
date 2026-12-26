@@ -661,6 +661,19 @@ t_12_64() {
   assert_contains 'PATH or HOME is not the fixed one' "$(cat "$UG_TMPDIR/err")" 'stderr says why'
 }
 
+t_12_66() {
+  versions_setup
+  versions_install 1.0.0
+  printf '#!/bin/sh\nprintf 404\nexit 22\n' >"$UG_TMPDIR/stubs/curl"
+  versions_install 2.0.0
+  assert_eq "$ug_exit_failed" "$vs_rc" 'a file that is not on the server is a failure, not a lost network'
+  assert_contains 'the server answers 404' "$(cat "$UG_TMPDIR/err")" 'stderr says what the server said'
+  printf '#!/bin/sh\nprintf 503\nexit 22\n' >"$UG_TMPDIR/stubs/curl"
+  versions_install 2.0.0
+  assert_eq "$ug_exit_unreachable" "$vs_rc" 'a server with a fault of its own can be tried again'
+  assert_eq demo-1.0.0 "$(versions_in_use)" '1.0.0 stays in use'
+}
+
 t_12_65() {
   versions_setup
   command -v zip >/dev/null || fail 'the test needs zip'
