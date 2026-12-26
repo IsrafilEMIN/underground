@@ -1,0 +1,138 @@
+#!/bin/bash
+# Private helper for tests/prove-tools; runs as the agent account only.
+# The placeholder key is not a real credential and no prompt is sent.
+#   start DIR OMP | alive DIR | binary DIR | stop DIR | remove DIR
+set -uo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+
+mode=${1:-}
+dir=${2:-}
+omp=${3:-}
+[[ -n $dir && $dir == /private/tmp/ug-prove-tools-run.* && $dir != *..* ]] || {
+  printf 'prove-tools-agent: bad run folder\n' >&2
+  exit 64
+}
+
+identity() {
+  local pid=$1
+  /bin/ps -ww -p "$pid" -o lstart=,args= 2>/dev/null | /usr/bin/sed -n '1s/^[[:space:]]*//p'
+}
+
+record_identity() {
+  local name=$1 pid=$2 id='' prev='' i=0
+  while (( i < 10 )); do
+    id=$(identity "$pid") || id=''
+    if [[ -n $id && $id == "$prev" ]]; then
+      printf '%s\n' "$id" >"$dir/$name.id" || return 1
+      /bin/chmod 600 "$dir/$name.id" || return 1
+      return 0
+    fi
+    prev=$id
+    /bin/sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+check_pid() {
+  local name=$1 pidfile="$dir/$1.pid" idfile="$dir/$1.id" pid saved cur
+  [[ -f $pidfile && ! -L $pidfile && -f $idfile && ! -L $idfile ]] || return 1
+  pid=$(<"$pidfile") || return 1
+  saved=$(<"$idfile") || return 1
+  [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)) && [[ -n $saved ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  cur=$(identity "$pid") || cur=''
+  [[ -n $cur && $cur == "$saved" ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+stop_one() {
+  local name=$1 pid saved cur i=0
+  pid=$(check_pid "$name") || return 0
+  saved=$(<"$dir/$name.id")
+  cur=$(identity "$pid") || cur=''
+  if [[ -z $cur || $cur != "$saved" ]]; then return 0; fi
+  kill "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && (( i < 20 )); do
+    /bin/sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    cur=$(identity "$pid") || cur=''
+    if [[ -n $cur && $cur == "$saved" ]]; then
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  fi
+}
+
+stop_run() {
+  stop_one omp
+  stop_one writer
+}
+
+case $mode in
+  start)
+    [[ -n $omp && -x $omp ]] || { printf 'prove-tools-agent: omp program is missing\n' >&2; exit 64; }
+    [[ ! -e $dir && ! -L $dir ]] || { printf 'prove-tools-agent: run folder exists\n' >&2; exit 64; }
+    /bin/mkdir -m 700 "$dir" || exit 1
+    /bin/mkdir -m 700 "$dir/home" || exit 1
+    /usr/bin/mkfifo "$dir/in" || exit 1
+    /bin/chmod 600 "$dir/in" || exit 1
+    /usr/bin/nohup /bin/sleep 900 >"$dir/in" 2>/dev/null &
+    writer=$!
+    printf '%s\n' "$writer" >"$dir/writer.pid" || exit 1
+    /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$dir/home" \
+      OPENAI_API_KEY=offline-proof-placeholder \
+      /usr/bin/nohup "$omp" --mode rpc --offline --no-session --no-lsp --cwd "$dir" \
+      <"$dir/in" >"$dir/out.jsonl" 2>"$dir/err" &
+    child=$!
+    printf '%s\n' "$child" >"$dir/omp.pid" || exit 1
+    /bin/chmod 600 "$dir/writer.pid" "$dir/omp.pid" || exit 1
+    i=0
+    while (( i < 300 )); do
+      if [[ -f $dir/out.jsonl ]] && /usr/bin/grep -q '"type":"ready"' "$dir/out.jsonl" 2>/dev/null; then
+        if record_identity omp "$child" && record_identity writer "$writer"; then
+          exit 0
+        fi
+        stop_run
+        printf 'prove-tools-agent: cannot record process identity\n' >&2
+        exit 1
+      fi
+      if ! kill -0 "$child" 2>/dev/null; then
+        record_identity writer "$writer" || true
+        stop_run
+        printf 'prove-tools-agent: omp exited before ready\n' >&2
+        exit 1
+      fi
+      /bin/sleep 0.1
+      i=$((i + 1))
+    done
+    record_identity omp "$child" || true
+    record_identity writer "$writer" || true
+    stop_run
+    printf 'prove-tools-agent: omp did not become ready\n' >&2
+    exit 1
+    ;;
+  alive)
+    check_pid omp >/dev/null || exit 1
+    printf 'alive\n'
+    ;;
+  binary)
+    pid=$(check_pid omp) || exit 1
+    /usr/sbin/lsof -a -p "$pid" -d txt -Fn 2>/dev/null | /usr/bin/sed -n 's/^n//p'
+    ;;
+  stop)
+    stop_run
+    ;;
+  remove)
+    stop_run
+    /bin/sleep 0.2
+    /bin/rm -rf -- "$dir" 2>/dev/null || true
+    ;;
+  *)
+    printf 'usage: prove-tools-agent start|alive|binary|stop|remove DIR [OMP]\n' >&2
+    exit 64
+    ;;
+esac

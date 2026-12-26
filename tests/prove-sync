@@ -134,6 +134,7 @@ ok() {
 }
 
 runtime_exists() {
+  if [[ -e /Library/LaunchDaemons/underground.tools.plist || -L /Library/LaunchDaemons/underground.tools.plist ]] || /bin/launchctl print system/underground.tools >/dev/null 2>&1; then return 0; fi
   if [[ -n ${installed_host:-} && ( -e $installed_host || -L $installed_host ) ]]; then return 0; fi
   if [[ -n ${folder:-} ]]; then
     if [[ -e $folder/bin || -L $folder/bin || -e $folder/lib || -L $folder/lib ]]; then return 0; fi
@@ -572,6 +573,12 @@ preflight() {
   if [[ ! -d $agent_home || -L $agent_home || ! -d $folder || -L $folder ]]; then
     die "the step1 account home or folder is missing or unsafe" 77
   fi
+  if /bin/launchctl print system/underground.tools >/dev/null 2>&1; then
+    die "the tools daemon is already loaded; refusing to touch it" 77
+  fi
+  if [[ -e $folder/wish/tools.json || -L $folder/wish/tools.json ]]; then
+    die "the sync-only proof cannot start with an existing tool wish" 77
+  fi
   for p in /Library/LaunchDaemons/underground.*.plist; do
     if [[ -e $p || -L $p ]]; then
       die "unexpected root service file $p; refusing to touch it" 77
@@ -755,7 +762,7 @@ check_owner_secret() {
 refuse_interrupted_runtime() {
   local kind
   if (( ! prior_sync )); then return 0; fi
-  for kind in syncagent synchost syncbin synclib; do
+  for kind in syncagent synchost syncbin synclib toolsdaemon; do
     if record_has_kind "$kind"; then
       keep_work=1
       printf 'The sync runtime from an interrupted proof is still installed; refusing to continue.\n' >&2
@@ -794,7 +801,7 @@ verify_installed() {
   if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
     die "installed bin folder is not root 755"
   fi
-  for p in ug-link ug-log ug-secret ug-status ug-sync; do
+  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool; do
     if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
       die "installed command $p is missing or not root 555"
     fi
@@ -802,7 +809,7 @@ verify_installed() {
   if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
     die "installed lib folder is not root 755"
   fi
-  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts; do
+  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash; do
     if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
       die "installed library $p is missing or not root 444"
     fi
@@ -830,11 +837,15 @@ verify_installed() {
   if [[ $list != ' underground.sources.plist' ]]; then
     die "unexpected owner LaunchAgents for Underground:$list"
   fi
+  local daemon=/Library/LaunchDaemons/underground.tools.plist
   for x in /Library/LaunchDaemons/underground.*.plist; do
-    if [[ -e $x || -L $x ]]; then
-      die "unexpected root LaunchDaemon $x; sync must use launchd owner agent only"
+    if [[ $x != "$daemon" && ( -e $x || -L $x ) ]]; then
+      die "unexpected root LaunchDaemon $x"
     fi
   done
+  [[ -f $daemon && ! -L $daemon && $(uid_of "$daemon") == 0 && $(mode_of "$daemon") == 644 ]] || die "tools daemon plist missing or unsafe"
+  /bin/launchctl print system/underground.tools >/dev/null 2>&1 || die "tools daemon is not loaded"
+  [[ ! -e $folder/wish/tools.json && ! -L $folder/wish/tools.json ]] || die "sync without tools created a wish"
   if ! /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then
     die "LaunchAgent underground.sources is not loaded in the owner gui domain"
   fi
@@ -849,7 +860,7 @@ exit(ok ? 0 : 1)
 ' "$EVERY" "$folder/bin/ug-sync" "$installed_host"; then
     die "LaunchAgent underground.sources is not configured as expected"
   fi
-  ok "installed state matches: sync dirs, root commands/libs, host.yml, launchd agent only"
+  ok "installed state matches: owner sync, protected commands and libraries, tools daemon without a wish"
 }
 
 read_status() {
@@ -1636,12 +1647,13 @@ exit(ok ? 0 : 1)
 ' "$manifest" "$expected" "$want_sid" 2>/dev/null; then
     die "the kept proof manifest is not the empty-link commit with its source id"
   fi
-  for p in syncowner syncconfig syncstatus; do
+  if runtime_exists; then die "a runtime remains after --remove-sync"; fi
+  for p in syncowner syncconfig syncstatus toolswish toolstools toolslog; do
     if ! record_has_kind "$p"; then
       die "retained record marker $p is missing after --remove-sync"
     fi
   done
-  for p in syncagent synchost syncbin synclib; do
+  for p in syncagent synchost syncbin synclib toolsdaemon; do
     if record_has_kind "$p"; then
       die "runtime record marker $p remains after --remove-sync"
     fi
