@@ -365,6 +365,8 @@ count=0
 total_bytes=0
 while IFS= read -r -d '' entry; do
   shown=${entry#"$stage/unpack/"}
+  # Such a name could control the terminal that shows the message.
+  [[ $shown != *[[:cntrl:]]* ]] || stop unsafe 'a file name in the archive has a control character'
   count=$((count + 1))
   (( count <= max_files )) || stop unsafe "the archive has more than $max_files entries"
   [[ ! -L $entry ]] || stop unsafe "the archive contains the link $shown"

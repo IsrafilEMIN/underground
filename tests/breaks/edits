@@ -1137,6 +1137,9 @@
 @ 12.60 host/bin/ug-install-tool
 -[[ -z $linked ]] || stop unsafe 'the archive contains a hard link'
 +:
+@ 12.61 host/bin/ug-install-tool
+-  [[ $shown != *[[:cntrl:]]* ]] || stop unsafe 'a file name in the archive has a control character'
++  :
 @ 12.35 host/bin/ug-setup
 -  chmod 600 "$key"
 +  chmod 644 "$key"

@@ -637,6 +637,16 @@ t_12_60() {
   assert_eq "$ug_exit_unsafe" "$vs_rc" 'an archive with a hard link is refused'
 }
 
+t_12_61() {
+  versions_setup
+  mkdir "$UG_TMPDIR/tree"
+  ln -s nowhere "$UG_TMPDIR/tree/"$'a\033]0;evil\a'
+  COPYFILE_DISABLE=1 tar -cf "$UG_TMPDIR/1.0.0" -C "$UG_TMPDIR/tree" .
+  versions_install 1.0.0 '' --kind tar
+  assert_eq "$ug_exit_unsafe" "$vs_rc" 'a name with a control character is refused'
+  assert_eq no "$(grep -q $'\033' "$UG_TMPDIR/err" && echo yes || echo no)" 'the message does not carry the character to the terminal'
+}
+
 t_12_56() {
   versions_setup
   mkdir "$UG_TMPDIR/tree"
