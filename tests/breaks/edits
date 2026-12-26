@@ -371,7 +371,7 @@
 +if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems" "$work/facts"; then
 
 @ 6.2 host/bin/ug-sync
--  exit 1
+-  ug_stop ug-sync settings "no $sources; run host/bin/ug-setup"
 +  exit 0
 
 @ 6.9 host/lib/sources.bash
