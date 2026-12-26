@@ -1,54 +1,52 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
+# Shows how the sync of Underground is. Works for the owner and for the agent,
+# with no other file than the shared facts. --json prints the file as it is
+# (format 1: program, state, facts[name, text], messages[id, text, do, since]).
+# Exit: 0 all is well, 1 something needs attention, 64 wrong use, 78 no status.
 set -uo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
-json_out=0
-status_file=${UG_STATUS_FILE:-}
+late_after=600
+json=0
+file=
 while (( $# )); do
   case $1 in
-    --json) json_out=1; shift ;;
-    --status-file)
-      (( $# >= 2 )) || { printf 'usage: ug-status [--json] [--status-file PATH]\n' >&2; exit 64; }
-      status_file=$2; shift 2
-      ;;
-    *)
-      printf 'usage: ug-status [--json] [--status-file PATH]\n' >&2
-      exit 64
-      ;;
+    --json) json=1; shift ;;
+    --status-file) (( $# >= 2 )) || { set -- --help; continue; }; file=$2; shift 2 ;;
+    *) printf 'ug-status: wrong use: ug-status [--json] [--status-file PATH]\n' >&2; exit 64 ;;
   esac
 done
 
-src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-# shellcheck source=host/lib/ug.bash disable=SC1091
-source "$src/host/lib/ug.bash"
-
-if [[ -z $status_file ]]; then
-  if [[ -r /Users/Shared/underground-status/underground.json ]]; then
-    status_file=/Users/Shared/underground-status/underground.json
-  else
-    status_file=$HOME/$(ug_fact owner_data)/status.json
-  fi
+if [[ -z $file ]]; then
+  self=${BASH_SOURCE[0]}
+  [[ ! -L $self ]] || self=$(readlink "$self")
+  while IFS='=' read -r name value; do
+    [[ $name != status_dir ]] || file=$value/underground.json
+  done <"${self%/*}/../facts"
 fi
-
-if [[ ! -r $status_file || -L $status_file ]]; then
-  printf 'ug-status: wrong settings: status file %s is missing or unreadable; run ug-sync or pass --status-file\n' "$status_file" >&2
+if [[ ! -f $file || -L $file || ! -r $file ]]; then
+  printf 'ug-status: wrong settings: there is no status in %s; run host/bin/ug-setup, then ug-sync\n' "${file:-host/facts}" >&2
+  exit 78
+fi
+# One read, so a new status cannot arrive between two questions.
+if ! text=$(head -c 65536 "$file") ||
+  ! late=$(jq -er --argjson after "$late_after" '
+    if .format != 1 or .program != "underground" or (.state | IN("ok", "attention") | not) then error("format") else . end
+    | (.facts[] | select(.name == "last look") | .text | fromdateiso8601) as $look
+    | if now - $look > $after then "yes" else "no" end' <<<"$text" 2>/dev/null); then
+  printf 'ug-status: wrong settings: %s is not a status of format 1; run ug-sync\n' "$file" >&2
   exit 78
 fi
 
-if ! jq -e '.format == 1 and .program == "underground" and (.state == "ok" or .state == "attention")' "$status_file" >/dev/null 2>&1; then
-  printf 'ug-status: wrong settings: status file %s is not valid format-1 JSON; run ug-sync to regenerate it\n' "$status_file" >&2
-  exit 78
-fi
-
-state=$(jq -r '.state' "$status_file")
-if (( json_out )); then
-  cat "$status_file"
+state=$(jq -r .state <<<"$text")
+if (( json )); then
+  printf '%s\n' "$text"
 else
-  printf 'underground: %s\n' "$state"
-  jq -r '.facts[]? | "  \(.name): \(.text)"' "$status_file"
-  jq -r '.messages[]? | "  ! \(.text) (\(.do))"' "$status_file"
+  {
+    [[ $late == no ]] && printf 'underground: %s\n' "$state" || printf 'underground: attention\n'
+    jq -r '(.facts[] | "  \(.name): \(.text)"), (.messages[] | "  ! \(.text); \(.do)")' <<<"$text"
+    [[ $late == no ]] || printf '  ! the sync has not run for more than %s minutes; run ug-setup\n' "$((late_after / 60))"
+  } | LC_ALL=C tr -d '\000-\010\013-\037\177'
 fi
-
-if [[ $state == ok ]]; then
-  exit 0
-fi
-exit 1
+[[ $state == ok && $late == no ]]

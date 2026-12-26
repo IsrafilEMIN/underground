@@ -543,33 +543,64 @@ ug_sync_secret_check() {
   return 0
 }
 
+# True when the server answered and said no: waiting does not help then.
+# Sorts a failed git call by its message: 68 the server said no, 69 the server
+# cannot be reached, 70 anything else. Only 69 can pass by itself.
+ug_sync_git_error() {
+  ug_sync_refused "$1" && return 68
+  grep -qiE 'could not resolve|timed out|timeout|connection (refused|reset|closed)|network is (unreachable|down)|no route to host|failed to connect|couldn.t connect' "$1" &&
+    return 69
+  return 70
+}
+
+ug_sync_refused() {
+  grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
+}
+
+# Prints the main branch as the server names it now. A local note about it can be
+# old, so there is no fallback: 66 means that the server names none.
+ug_sync_server_branch() {
+  local url=$1 timeout_sec=$2 err=$3 rc=0 branch
+  # Into a file: a child that outlives the limit could keep a pipe open.
+  GIT_TERMINAL_PROMPT=0 timeout -k 5 "$timeout_sec" git ls-remote --symref "$url" HEAD >"$err.out" 2>"$err" </dev/null || rc=$?
+  (( rc != 124 && rc != 137 )) || return 124
+  (( rc == 0 )) || { ug_sync_git_error "$err"; return; }
+  branch=$(awk '$1 == "ref:" && $3 == "HEAD" { sub("^refs/heads/", "", $2); print $2; exit }' "$err.out")
+  [[ -n $branch ]] || return 66
+  printf '%s\n' "$branch"
+}
+
 ug_sync_fetch_remote() {
   local repo_url=$1 mirror=$2 timeout_sec=${3:-60} tool=${4:-ug-sync} branch=${5:-main}
   local old_head= new_head= rc=0
-  local -a run=()
-  if command -v timeout >/dev/null 2>&1; then
-    run=(timeout "$timeout_sec")
-  fi
+  local -a run=(timeout -k 5 "$timeout_sec")
+  local -x GIT_TERMINAL_PROMPT=0
+  command -v timeout >/dev/null ||
+    { ug_err "$tool" 'this system has no timeout program, so a fetch would have no limit; nothing fetched'; return 78; }
   if [[ ! -d $mirror/.git && ! -f $mirror/HEAD ]]; then
     mkdir -p "$(dirname "$mirror")" || return 1
-    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror" >/dev/null 2>&1 || rc=$?
+    rm -rf -- "$mirror.new"
+    "${run[@]}" git clone --quiet --branch "$branch" --single-branch "$repo_url" "$mirror.new" >/dev/null 2>"$mirror.err" || rc=$?
     if (( rc == 124 )); then
       ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
       return 124
     elif (( rc != 0 )); then
       ug_err "$tool" "cannot clone $repo_url (exit $rc)"
-      return 69
+      ug_sync_git_error "$mirror.err"
+      return
     fi
-    return 0
+    mv -- "$mirror.new" "$mirror"
+    return
   fi
   old_head=$(git -C "$mirror" rev-parse --verify --quiet HEAD 2>/dev/null) || old_head=
-  "${run[@]}" git -C "$mirror" fetch --quiet origin "$branch" >/dev/null 2>&1 || rc=$?
+  "${run[@]}" git -C "$mirror" fetch --quiet origin "$branch" >/dev/null 2>"$mirror.err" || rc=$?
   if (( rc == 124 )); then
     ug_err "$tool" "fetch timed out after ${timeout_sec}s for $repo_url"
     return 124
   elif (( rc != 0 )); then
     ug_err "$tool" "cannot fetch $repo_url (exit $rc)"
-    return 69
+    ug_sync_git_error "$mirror.err"
+    return
   fi
   new_head=$(git -C "$mirror" rev-parse --verify --quiet FETCH_HEAD 2>/dev/null) || new_head=
   if [[ -z $new_head ]]; then
@@ -587,6 +618,109 @@ ug_sync_fetch_remote() {
     return 2
   }
   return 0
+}
+
+# Writes to $5 the source list to deliver from: a source whose origin is on a
+# server is replaced by our own fetched copy, any other source stays as it is.
+# Adds "<problem id><TAB><text>" lines to $6, "<name><TAB><text>" facts to $7, and
+# to $8 the id of each problem that it looked for and did not find.
+# The owner's folder is never changed.
+ug_sync_fetch_sources() {
+  local sources=$1 owner_home=$2 data=$3 tool=$4 out=$5 problems=$6 facts=$7 good=$8
+  local pairs path target url branch known mirror rc stays old head seconds used=$'\n'
+  seconds=$(ug_fact fetch_seconds 2>/dev/null) || seconds=60
+  pairs=$(ug_read_sources "$sources" "$owner_home" "$tool") || return 1
+  : >"$out" || return 1
+  while IFS=$'\t' read -r path target; do
+    [[ -n $path ]] || continue
+    url=$(git -C "$path" config --get remote.origin.url 2>/dev/null) || url=
+    case $url in
+      https://* | ssh://* | file://* | git@*:*) ;;
+      *)
+        # Read from its folder, so no problem of a server can be left.
+        for known in unreachable no-access branch-unknown branch-changed history-rewritten fetch-failed; do
+          printf '%s:%s\n' "$known" "$target" >>"$good"
+        done
+        printf '%s %s\n' "$path" "$target" >>"$out"
+        continue
+        ;;
+    esac
+    mirror=$data/fetched/$(printf '%s' "$url" | shasum -a 256 | cut -c 1-16)
+    mkdir -p "$data/fetched" || return 1
+    used+=$mirror$'\n'
+    stays='the last good version stays'
+    [[ -d $mirror ]] || stays='it was never fetched, so nothing of it is delivered'
+    rc=0
+    known=
+    [[ ! -d $mirror ]] || known=$(git -C "$mirror" symbolic-ref --quiet --short HEAD) || known=
+    branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
+    # Any answer but "no connection" means that the server can be reached again.
+    case $rc in 0 | 66 | 68 | 70) printf 'unreachable:%s\n' "$target" >>"$good" ;; esac
+    case $rc in 0 | 66) printf 'no-access:%s\n' "$target" >>"$good" ;; esac
+    (( rc != 0 )) || printf 'branch-unknown:%s\n' "$target" >>"$good"
+    if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
+      printf 'branch-changed:%s\tthe main branch of %s on the server is now %s, before it was %s; %s\n' \
+        "$target" "$target" "$branch" "$known" "$stays" >>"$problems"
+      printf 'fetch-failed:%s\n' "$target" >>"$good"
+      printf '%s %s\n' "$mirror" "$target" >>"$out"
+      continue
+    fi
+    (( rc != 0 )) || printf 'branch-changed:%s\n' "$target" >>"$good"
+    (( rc != 0 )) || ug_sync_fetch_remote "$url" "$mirror" "$seconds" "$tool" "$branch" || rc=$?
+    # git works again when the server gave a clear answer, also a bad one. Without a
+    # connection nobody knows, so then an earlier error does not count as solved.
+    case $rc in 0 | 2 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
+    case $rc in
+      0)
+        printf 'history-rewritten:%s\n' "$target" >>"$good"
+        head=$(git -C "$path" rev-parse --verify --quiet HEAD) || head=
+        if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
+          printf 'not pushed\t%s has commits that are not on %s of the server; the agent does not get them\n' "$path" "$branch" >>"$facts"
+        fi
+        ;;
+      66) printf 'branch-unknown:%s\tthe server names no main branch for %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      68) printf 'no-access:%s\tthe server refused the login or does not have the source of %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      69 | 124) printf 'unreachable:%s\tcannot fetch the source of %s; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
+      *) printf 'fetch-failed:%s\tcannot fetch the source of %s (exit %s); %s\n' "$target" "$target" "$rc" "$stays" >>"$problems" ;;
+    esac
+    [[ ! -d $mirror ]] || printf '%s %s\n' "$mirror" "$target" >>"$out"
+  done <<<"$pairs"
+  # Copies of sources that are no longer in the list.
+  for old in "$data"/fetched/*; do
+    known=${old##*/}
+    [[ -e $old && $used != *$'\n'"$data/fetched/${known%%.*}"$'\n'* ]] || continue
+    rm -rf -- "$old"
+  done
+}
+
+# Every YAML and JSON file of the config repo must parse before anything of it is
+# delivered. Prints the first broken file. $3 remembers the last good commit.
+ug_sync_check_config() {
+  local repo=$1 rev=$2 checked=$3 tmp rc=0
+  [[ ! -f $checked || $(<"$checked") != "$rev" ]] || return 0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync-check.XXXXXX") || return 1
+  # The messages name the file only: a parser could quote a secret from it.
+  git -C "$repo" archive --format=tar "$rev" | /usr/bin/tar -xf - -C "$tmp" &&
+    /usr/bin/ruby -ryaml -rjson -e '
+      Dir.chdir(ARGV[0])
+      Dir.glob("**/*.{yml,yaml,json}", File::FNM_DOTMATCH).sort.each do |file|
+        next if File.symlink?(file) || !File.file?(file)
+        text = File.read(file, encoding: "UTF-8")
+        begin
+          file.end_with?(".json") ? JSON.parse(text) : YAML.parse_stream(text)
+        rescue Psych::SyntaxError => e
+          puts "#{file} is not valid YAML (line #{e.line})"
+          exit 1
+        rescue JSON::ParserError, ArgumentError, EncodingError
+          puts "#{file} is not valid"
+          exit 1
+        end
+      end
+    ' "$tmp" || rc=1
+  rm -rf -- "$tmp"
+  (( rc == 0 )) || return 1
+  printf '%s\n' "$rev" >"$checked"
 }
 
 ug_sync_alert() {
@@ -617,7 +751,7 @@ ug_sync_alert() {
     --arg do "$do_hint" \
     --arg since "$since" \
     '{format:$format,program:$program,event:$event,id:$id,text:$text,do:$do,since:$since}') || return 1
-  if ! printf '%s\n' "$payload" | bash -c "$alert_cmd" >/dev/null 2>&1; then
+  if ! printf '%s\n' "$payload" | timeout -k 5 30 bash -c "$alert_cmd" >/dev/null 2>&1; then
     return 1
   fi
   tmp=$(mktemp "$state_dir/.alerts.XXXXXX") || return 1
@@ -630,31 +764,22 @@ ug_sync_alert() {
 }
 
 ug_sync_write_status() {
-  local status_file=$1 state=$2 commit=$3 checked_at=$4 msg_id=${5:-} msg_text=${6:-} msg_do=${7:-}
+  # $5: a file with one line per message: id, text and what to do, with tabs between.
+  # $6: a file with one line per further fact: name and text, with a tab between.
+  local status_file=$1 state=$2 commit=$3 checked_at=$4 messages=${5:-} facts=${6:-}
   local dir tmp payload
   dir=${status_file%/*}
   [[ -d $dir ]] || mkdir -p "$dir" || return 1
   [[ ! -L $status_file ]] || return 1
-  if [[ -n $msg_id ]]; then
-    payload=$(jq -c -n \
-      --argjson format 1 \
-      --arg program underground \
-      --arg state "$state" \
-      --arg commit "$commit" \
-      --arg checked_at "$checked_at" \
-      --arg id "$msg_id" \
-      --arg text "$msg_text" \
-      --arg do "$msg_do" \
-      '{format:$format,program:$program,state:$state,facts:[{name:"delivered commit",text:$commit},{name:"last look",text:$checked_at}],messages:[{id:$id,text:$text,do:$do,since:$checked_at}]}') || return 1
-  else
-    payload=$(jq -c -n \
-      --argjson format 1 \
-      --arg program underground \
-      --arg state "$state" \
-      --arg commit "$commit" \
-      --arg checked_at "$checked_at" \
-      '{format:$format,program:$program,state:$state,facts:[{name:"delivered commit",text:$commit},{name:"last look",text:$checked_at}],messages:[]}') || return 1
-  fi
+  [[ -n $messages && -e $messages ]] || messages=/dev/null
+  [[ -n $facts && -e $facts ]] || facts=/dev/null
+  payload=$(jq -c -R -s \
+    --arg state "$state" --arg commit "$commit" --arg checked_at "$checked_at" --arg more "$(<"$facts")" \
+    '{format: 1, program: "underground", state: $state,
+      facts: ([{name: "delivered commit", text: $commit}, {name: "last look", text: $checked_at}]
+        + [$more | split("\n")[] | select(. != "") | split("\t") | {name: .[0], text: .[1]}]),
+      messages: [split("\n")[] | select(. != "") | split("\t") | {id: .[0], text: .[1], do: .[2], since: $checked_at}]}' \
+    <"$messages") || return 1
   tmp=$(mktemp "$dir/.status.XXXXXX") || return 1
   if printf '%s\n' "$payload" >"$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$status_file"; then
     return 0

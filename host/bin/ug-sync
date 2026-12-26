@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
+# Brings the listed sources from the server to the agent. docs/sync.md describes
+# the status file, the alerts and the exit codes.
 set -uo pipefail
+
+src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# shellcheck source=host/lib/exit.bash disable=SC1091
+source "$src/host/lib/exit.bash"
+usage() { ug_stop ug-sync usage 'ug-sync [--check] [--alert CMD] [--status-file PATH]'; }
 
 check_only=0
 alert_cmd=${UG_ALERT_CMD:-}
@@ -8,21 +15,17 @@ while (( $# )); do
   case $1 in
     --check) check_only=1; shift ;;
     --alert)
-      (( $# >= 2 )) || { printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2; exit 64; }
+      (( $# >= 2 )) || usage
       alert_cmd=$2; shift 2
       ;;
     --status-file)
-      (( $# >= 2 )) || { printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2; exit 64; }
+      (( $# >= 2 )) || usage
       status_file=$2; shift 2
       ;;
-    *)
-      printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2
-      exit 64
-      ;;
+    *) usage ;;
   esac
 done
 
-src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source=host/lib/ug.bash disable=SC1091
 source "$src/host/lib/ug.bash"
 # shellcheck source=host/lib/sources.bash disable=SC1091
@@ -37,7 +40,22 @@ lock_bin=$(ug_fact root)/code/bin/ug-lock
 [[ -x $lock_bin ]] || lock_bin=$src/host/agent/ug-lock
 pattern_file=$(ug_fact root)/code/secret-pattern
 [[ -r $pattern_file ]] || pattern_file=$src/host/agent/secret-pattern
-[[ -n $status_file ]] || status_file=$data/status.json
+if [[ -z $status_file ]]; then
+  # The agent may read this folder; ug-setup makes it, and only the owner writes in it.
+  status_dir=$(ug_fact status_dir 2>/dev/null) || status_dir=
+  [[ -n $status_dir && -d $status_dir && ! -L $status_dir && -O $status_dir ]] || status_dir=$data
+  status_file=$status_dir/underground.json
+fi
+alert_file=$data/alert-command
+if [[ -z $alert_cmd && -e $alert_file ]]; then
+  # This line runs as the owner, so nobody else may be able to write it.
+  if [[ -f $alert_file && ! -L $alert_file && -O $alert_file &&
+    -z $(find "$alert_file" "$data" -maxdepth 0 \( -perm -020 -o -perm -002 \)) ]]; then
+    IFS= read -r alert_cmd <"$alert_file" || true
+  else
+    printf 'ug-sync: %s is ignored: only its owner may be able to write it and its folder\n' "$alert_file" >&2
+  fi
+fi
 alert_state=$data/alerts-active
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -46,47 +64,135 @@ if [[ -z ${UG_SYNC_LOCKED:-} && -x $lock_bin && -d $data ]]; then
   args=("$0")
   (( check_only == 0 )) || args+=(--check)
   [[ -z $alert_cmd ]] || args+=(--alert "$alert_cmd")
-  [[ -z ${UG_STATUS_FILE:-} && $status_file == "$data/status.json" ]] || args+=(--status-file "$status_file")
+  args+=(--status-file "$status_file")
   exec "$lock_bin" 0 "$data/ug-sync.lock" "${args[@]}"
 fi
 
 log() { printf '%s ug-sync: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 if [[ ! -f $sources ]]; then
-  log "no $sources; run host/bin/ug-setup"
-  [[ ! -d $data ]] || ug_sync_write_status "$status_file" attention none "$now" missing-sources "no $sources" "run host/bin/ug-setup" >/dev/null 2>&1 || true
-  exit 1
+  [[ ! -d $data ]] ||
+    ug_sync_write_status "$status_file" attention none "$now" <(printf 'missing-sources\tno %s\trun host/bin/ug-setup\n' "$sources") || true
+  ug_stop ug-sync settings "no $sources; run host/bin/ug-setup"
 fi
 
 if (( check_only )); then
-  ug_read_sources "$sources" "$HOME" ug-sync >/dev/null || exit 1
+  ug_read_sources "$sources" "$HOME" ug-sync >/dev/null || ug_stop ug-sync settings "cannot use $sources"
   exit 0
 fi
 
-ug_engine_discover "$sources" "$HOME" "$data" ug-sync
+command -v timeout >/dev/null ||
+  ug_stop ug-sync settings 'this system has no timeout program, so a fetch would have no limit; nothing changed'
+work=$(mktemp -d "${TMPDIR:-/tmp}/ug-sync.XXXXXX") || ug_stop ug-sync failed 'cannot make a temporary folder'
+trap 'rm -rf -- "$work"' EXIT
+fetched=$work/sources
+problems=$work/problems
+# What this run looked at and found in order: one problem id per line.
+good=$work/good
+: >"$problems"
+: >"$good"
+problem() { printf '%s\t%s\n' "$1" "$2" >>"$problems"; }
+has() { awk -F '\t' -v id="$1" '$1 == id { found = 1 } END { exit !found }' "$problems"; }
+config_of() { ug_read_sources "$1" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }'; }
 
-status=0
-synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
-while IFS= read -r target; do
-  [[ -z $target ]] || log "synced $agent_user:$target"
-done <<<"$synced"
-[[ $status -eq 0 ]] || log "one or more sources in $sources did not sync"
-config=$(ug_read_sources "$sources" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }')
+# The commit that the agent really has; it changes only after a full delivery.
+delivered=none
+[[ ! -f $data/delivered ]] || delivered=$(<"$data/delivered")
+if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
+  problem sources-invalid "cannot use the source list $sources"
+else
+  printf 'sources-invalid\n' >>"$good"
+  config=$(config_of "$fetched")
+  broken= rev=
+  if [[ -n $config ]] && rev=$(git -C "$config" rev-parse --verify --quiet HEAD); then
+    if broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked"); then
+      printf 'config-invalid\n' >>"$good"
+    else
+      problem config-invalid "commit ${rev:0:7} of the config repo: ${broken:-cannot be read}; nothing of it was placed"
+      # Only the config repo waits; the other sources go on.
+      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched" || : >"$fetched"
+    fi
+  fi
+  ug_engine_discover "$fetched" "$HOME" "$data" ug-sync
+  if synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json"); then
+    if ! has config-invalid; then
+      printf 'delivery-failed\n' >>"$good"
+      [[ -z $rev ]] || { delivered=${rev:0:7} && printf '%s\n' "$delivered" >"$data/delivered"; }
+    fi
+  else
+    problem delivery-failed "one or more sources in $sources did not reach the agent"
+  fi
+  while IFS= read -r target; do
+    [[ -z $target ]] || log "synced $agent_user:$target"
+  done <<<"$synced"
+fi
+# Carly's files go both ways, so this part works in the owner's own folder.
+config=$(config_of "$sources")
 if [[ -n $config ]]; then
-  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync) || status=1
+  if carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync); then
+    printf 'carly-failed\n' >>"$good"
+  else
+    problem carly-failed "Carly's files did not sync"
+  fi
   while IFS= read -r line; do
     [[ -z $line ]] || log "$line"
   done <<<"$carly"
 fi
-delivered=none
-if [[ -n $config && -d $config/.git ]]; then
-  delivered=$(git -C "$config" rev-parse --short HEAD 2>/dev/null) || delivered=none
-fi
-if (( status == 0 )); then
-  ug_sync_write_status "$status_file" ok "$delivered" "$now" >/dev/null 2>&1 || true
-  ug_sync_alert "$alert_cmd" underground end sync-failed "sync recovered" "nothing to do" "$now" "$alert_state" "$pattern_file" || true
+
+todo_for() {
+  case $1 in
+    history-rewritten*) printf 'find out who rewrote it; to accept the new history, delete %s\n' "$data/fetched" ;;
+    branch-changed*) printf 'find out who changed it; to accept the new branch, delete %s\n' "$data/fetched" ;;
+    branch-unknown*) printf 'set the default branch of the repo on the server\n' ;;
+    config-invalid) printf 'correct the file in the config repo and push\n' ;;
+    unreachable*) printf 'check the network\n' ;;
+    no-access*) printf 'check the login of this Mac for GitHub\n' ;;
+    sources-invalid) printf 'correct the list\n' ;;
+    *) printf 'read %s\n' "$data/sources.log" ;;
+  esac
+}
+# Solved means: this run looked and found it in order, or it is about something
+# that is no longer in the list.
+solved() {
+  grep -qxF -- "$1" "$good" && return 0
+  grep -qxF sources-invalid "$good" || return 1
+  local targets
+  targets=$(ug_read_sources "$sources" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '{ print $2 }')
+  case $1 in
+    *:*) ! grep -qxF -- "${1#*:}" <<<"$targets" ;;
+    config-invalid | carly-failed) ! grep -qxF .omp/agent <<<"$targets" ;;
+    *) return 1 ;;
+  esac
+}
+
+# A short loss of the network is no news: alert only after 15 minutes without a fetch.
+since=$data/unreachable-since
+short_loss=0
+if grep -q '^unreachable:' "$problems"; then
+  [[ -f $since ]] || date +%s >"$since"
+  (( $(date +%s) - $(<"$since") >= 900 )) || short_loss=1
 else
-  ug_sync_write_status "$status_file" attention "$delivered" "$now" sync-failed "one or more sources in $sources did not sync" "run ug-sync and read the log" >/dev/null 2>&1 || true
-  ug_sync_alert "$alert_cmd" underground begin sync-failed "one or more sources in $sources did not sync" "run ug-sync and read the log" "$now" "$alert_state" "$pattern_file" || true
+  rm -f -- "$since"
 fi
-exit $status
+
+if [[ -f $alert_state ]]; then
+  while IFS= read -r id; do
+    [[ -n $id ]] && ! has "$id" && solved "$id" || continue
+    ug_sync_alert "$alert_cmd" underground end "$id" 'solved' 'nothing to do' "$now" "$alert_state" "$pattern_file" ||
+      log "cannot send the alert that $id is solved"
+  done <<<"$(<"$alert_state")"
+fi
+while IFS=$'\t' read -r id text; do
+  todo=$(todo_for "$id")
+  log "$text; $todo"
+  printf '%s\t%s\t%s\n' "$id" "$text" "$todo" >>"$work/messages"
+  [[ $id != unreachable:* || $short_loss == 0 ]] || continue
+  ug_sync_alert "$alert_cmd" underground begin "$id" "$text" "$todo" "$now" "$alert_state" "$pattern_file" ||
+    log "cannot send the alert for $id"
+done <"$problems"
+
+state=ok
+[[ ! -s $problems ]] || state=attention
+ug_sync_write_status "$status_file" "$state" "$delivered" "$now" "$work/messages" "$work/facts" ||
+  ug_stop ug-sync failed "cannot write $status_file"
+[[ $state == ok ]]

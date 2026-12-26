@@ -103,8 +103,87 @@
 +  if false; then
 
 @ 6.36 host/bin/ug-status
--if [[ $state == ok ]]; then
-+if true; then
+-[[ $state == ok && $late == no ]]
++true
+
+@ 6.37 host/lib/sources.bash
+-    [[ ! -d $mirror ]] || printf '%s %s\n' "$mirror" "$target" >>"$out"
++    printf '%s %s\n' "$path" "$target" >>"$out"
+
+@ 6.38 host/bin/ug-sync
+-    if broken=$(ug_sync_check_config "$config" "$rev" "$data/config-checked"); then
++    if true; then
+
+@ 6.39 host/lib/sources.bash
+-      2) printf 'history-rewritten:%s\tthe history of %s on the server was rewritten; %s\n' "$target" "$target" "$stays" >>"$problems" ;;
++      2) ;;
+
+@ 6.40 host/bin/ug-sync
+-  [[ $id != unreachable:* || $short_loss == 0 ]] || continue
++  :
+
+@ 6.42 host/bin/ug-sync
+-  grep -qxF -- "$1" "$good" && return 0
++  return 0
+
+@ 6.49 host/bin/ug-sync
+-      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched" || : >"$fetched"
++      : >"$fetched"
+
+@ 6.52 host/lib/sources.bash
+-    (( rc != 0 )) || printf 'branch-changed:%s\n' "$target" >>"$good"
++    :
+
+@ 6.55 host/lib/sources.bash
+-    case $rc in 0 | 2 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
++    case $rc in 0 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
+@ 6.56 host/lib/sources.bash
+-      printf 'fetch-failed:%s\n' "$target" >>"$good"
++      :
+@ 6.53 host/bin/ug-sync
+-      printf 'delivery-failed\n' >>"$good"
++      [[ -z $rev ]] || printf 'delivery-failed\n' >>"$good"
+
+@ 6.54 host/bin/ug-sync
+-    *) usage ;;
++    *) shift ;;
+
+@ 6.50 host/lib/sources.bash
+-  return 70
++  return 69
+
+@ 6.51 host/bin/ug-sync
+-command -v timeout >/dev/null ||
++true ||
+
+@ 6.45 host/lib/sources.bash
+-    if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
++    [[ -z $known ]] || branch=$known
++    if false; then
+
+@ 6.46 host/lib/sources.bash
+-    branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
++    branch=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || branch=origin/main; branch=${branch#origin/}
+
+@ 6.47 host/lib/sources.bash
+-  [[ -n $branch ]] || return 66
++  [[ -n $branch ]] || branch=main
+
+@ 6.48 host/lib/sources.bash
+-        if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
++        if false; then
+
+@ 6.43 host/bin/ug-status
+-  [[ ! -L $self ]] || self=$(readlink "$self")
++  :
+
+@ 6.44 host/lib/sources.bash
+-  grep -qiE 'authentication failed|permission denied|could not read username|repository not found|access denied|remote branch .* not found' "$1"
++  false
+
+@ 6.41 host/bin/ug-status
+-    | if now - $look > $after then "yes" else "no" end' <<<"$text" 2>/dev/null); then
++    | "no"' <<<"$text" 2>/dev/null); then
 @ 2.10 host/agent/agent-unpack
 -    if [[ -x $tmp/$rel ]]; then
 -      chmod 555 "$tmp/$rel"
@@ -318,11 +397,11 @@
 +      wake-not-sent) why='the backup host did not answer' ;;
 
 @ 6.1 host/bin/ug-sync
--synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
-+synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
+-if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
++if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems" "$work/facts" "$good"; then
 
 @ 6.2 host/bin/ug-sync
--  exit 1
+-  ug_stop ug-sync settings "no $sources; run host/bin/ug-setup"
 +  exit 0
 
 @ 6.9 host/lib/sources.bash
