@@ -314,7 +314,7 @@ next_gid() {
 }
 
 check_stage_user() {
-  local name=_ugstage shell=/usr/bin/false home=/var/empty uid value group_gid
+  local name=_ugstage shell=/usr/bin/false home=/var/empty uid value group_gid members
   uid=$(dscl . -read "/Users/$name" UniqueID 2>/dev/null | sed -n 's/^UniqueID: //p')
   group_gid=$(dscl . -read "/Groups/$name" PrimaryGroupID 2>/dev/null | sed -n 's/^PrimaryGroupID: //p')
   value=$(dscl . -read "/Users/$name" PrimaryGroupID 2>/dev/null | sed -n 's/^PrimaryGroupID: //p')
@@ -329,7 +329,9 @@ check_stage_user() {
     ug_die ug-agent-setup "another user has the same number $uid as $name; fix or remove $name, then run host/bin/ug-setup again"
   [[ $(dscl . -list /Groups PrimaryGroupID | awk -v id="$value" '$NF == id' | wc -l | tr -d ' ') == 1 ]] ||
     ug_die ug-agent-setup "another group has the same number $value as the group $name; fix or remove $name, then run host/bin/ug-setup again"
-  [[ -z $(dscl . -list /Groups GroupMembership | awk -v name="$name" '{ for (i = 2; i <= NF; i++) if ($i == name || ($1 == name && $i != "")) print $1 }') ]] ||
+  members=$(dscl . -list /Groups GroupMembership) && [[ -n $members ]] ||
+    ug_die ug-agent-setup "cannot read the members of the groups; run host/bin/ug-setup again"
+  [[ -z $(awk -v name="$name" '{ for (i = 2; i <= NF; i++) if ($i == name || ($1 == name && $i != "")) print $1 }' <<<"$members") ]] ||
     ug_die ug-agent-setup "user $name is a member of a group, or its own group has members; remove them, then run host/bin/ug-setup again"
   dscl . -read "/Users/$name" UserShell 2>/dev/null | grep -qxF "UserShell: $shell" ||
     ug_die ug-agent-setup "user $name has the wrong shell; set it to $shell, then run host/bin/ug-setup again"

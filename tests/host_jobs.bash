@@ -46,17 +46,18 @@ t_17_2() {
 
 t_17_5() {
   local services=$UG_REPO_ROOT/host/services labels
-  assert_eq 8 "$(wc -l <"$services" | tr -d ' ')" 'the services table lists eight jobs'
+  assert_eq 9 "$(wc -l <"$services" | tr -d ' ')" 'the services table lists nine jobs'
   labels=$(cut -d '|' -f 1 "$services" | sort)
   assert_eq "com.underground.agent-automation
 com.underground.agent-dream
 com.underground.agent-herdr
 com.underground.agent-pf
+com.underground.agent-tools
 com.underground.backup
 com.underground.hex-stt
 com.underground.mac-ci
 com.underground.sources" "$labels" 'the services table lists only the installed jobs'
-  assert_eq 8 "$(grep -c '|host/.*\.plist|' "$services")" 'every service row names a plist template'
+  assert_eq 9 "$(grep -c '|host/.*\.plist|' "$services")" 'every service row names a plist template'
 }
 
 t_17_8() {

@@ -47,7 +47,8 @@ YAML
 tw_commit() { us_git -C "$G_WORK" rev-parse HEAD; }
 
 tw_mtime() {
-  stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"
+  # Its number in the file system: a rewrite by rename changes it, also within the same second.
+  ls -i "$1" | awk '{ print $1 }'
 }
 
 tw_result() {
