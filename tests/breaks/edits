@@ -338,8 +338,8 @@
 +      wake-not-sent) why='the backup host did not answer' ;;
 
 @ 6.1 host/bin/ug-sync
--synced=$(ug_sync_sources "$sources" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
-+synced=$(ug_sync_sources "$sources" "$data" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json") || status=1
+-if ! ug_sync_fetch_sources "$sources" "$HOME" "$data" ug-sync "$fetched" "$problems"; then
++if ! ug_sync_fetch_sources "$sources" "$data" "$data" ug-sync "$fetched" "$problems"; then
 
 @ 6.2 host/bin/ug-sync
 -  exit 1
