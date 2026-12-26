@@ -110,15 +110,14 @@ else
     else
       problem config-invalid "commit ${rev:0:7} of the config repo: ${broken:-cannot be read}; nothing of it was placed"
       # Only the config repo waits; the other sources go on.
-      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched"
+      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched" || : >"$fetched"
     fi
   fi
   ug_engine_discover "$fetched" "$HOME" "$data" ug-sync
   if synced=$(ug_sync_sources "$fetched" "$HOME" "$agent_user" "$unpack" ug-sync "$src" "$data/engine-models.json"); then
-    if [[ -n $rev ]] && ! has config-invalid; then
-      delivered=${rev:0:7}
-      printf '%s\n' "$delivered" >"$data/delivered"
+    if ! has config-invalid; then
       printf 'delivery-failed\n' >>"$good"
+      [[ -z $rev ]] || { delivered=${rev:0:7} && printf '%s\n' "$delivered" >"$data/delivered"; }
     fi
   else
     problem delivery-failed "one or more sources in $sources did not reach the agent"

@@ -636,7 +636,14 @@ ug_sync_fetch_sources() {
     url=$(git -C "$path" config --get remote.origin.url 2>/dev/null) || url=
     case $url in
       https://* | ssh://* | file://* | git@*:*) ;;
-      *) printf '%s %s\n' "$path" "$target" >>"$out"; continue ;;
+      *)
+        # Read from its folder, so no problem of a server can be left.
+        for known in unreachable no-access branch-unknown branch-changed history-rewritten fetch-failed; do
+          printf '%s:%s\n' "$known" "$target" >>"$good"
+        done
+        printf '%s %s\n' "$path" "$target" >>"$out"
+        continue
+        ;;
     esac
     mirror=$data/fetched/$(printf '%s' "$url" | shasum -a 256 | cut -c 1-16)
     mkdir -p "$data/fetched" || return 1
@@ -647,7 +654,9 @@ ug_sync_fetch_sources() {
     known=
     [[ ! -d $mirror ]] || known=$(git -C "$mirror" symbolic-ref --quiet --short HEAD) || known=
     branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
-    case $rc in 0 | 66 | 68) printf 'unreachable:%s\n' "$target" >>"$good" ;; esac
+    # Any answer but "no connection" means that the server can be reached again.
+    case $rc in 0 | 66 | 68 | 70) printf 'unreachable:%s\n' "$target" >>"$good" ;; esac
+    case $rc in 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
     case $rc in 0 | 66) printf 'no-access:%s\n' "$target" >>"$good" ;; esac
     (( rc != 0 )) || printf 'branch-unknown:%s\n' "$target" >>"$good"
     if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
@@ -656,10 +665,11 @@ ug_sync_fetch_sources() {
       printf '%s %s\n' "$mirror" "$target" >>"$out"
       continue
     fi
+    (( rc != 0 )) || printf 'branch-changed:%s\n' "$target" >>"$good"
     (( rc != 0 )) || ug_sync_fetch_remote "$url" "$mirror" "$seconds" "$tool" "$branch" || rc=$?
     case $rc in
       0)
-        printf '%s\n' "branch-changed:$target" "history-rewritten:$target" "fetch-failed:$target" >>"$good"
+        printf '%s\n' "history-rewritten:$target" "fetch-failed:$target" >>"$good"
         head=$(git -C "$path" rev-parse --verify --quiet HEAD) || head=
         if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
           printf 'not pushed\t%s has commits that are not on %s of the server; the agent does not get them\n' "$path" "$branch" >>"$facts"

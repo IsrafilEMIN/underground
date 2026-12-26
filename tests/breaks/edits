@@ -127,8 +127,20 @@
 +  return 0
 
 @ 6.49 host/bin/ug-sync
--      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched"
+-      awk '$2 != ".omp/agent"' "$fetched" >"$work/rest" && mv -f "$work/rest" "$fetched" || : >"$fetched"
 +      : >"$fetched"
+
+@ 6.52 host/lib/sources.bash
+-    (( rc != 0 )) || printf 'branch-changed:%s\n' "$target" >>"$good"
++    :
+
+@ 6.53 host/bin/ug-sync
+-      printf 'delivery-failed\n' >>"$good"
++      [[ -z $rev ]] || printf 'delivery-failed\n' >>"$good"
+
+@ 6.54 host/bin/ug-sync
+-    *) usage ;;
++    *) shift ;;
 
 @ 6.50 host/lib/sources.bash
 -  return 70

@@ -1041,6 +1041,38 @@ t_6_49() {
   assert_eq no "$([[ -e $US_AGENT/.omp/agent/config.yml ]] && echo yes || echo no)" 'nothing of the broken config arrives'
 }
 
+t_6_52() {
+  goal_10_setup
+  goal_10_sync
+  goal_10_rename
+  goal_10_sync
+  us_git --git-dir="$G_REMOTE" symbolic-ref HEAD refs/heads/main || fail 'cannot name the old branch again'
+  printf '#!/bin/sh\ncase " $* " in *" fetch "*) echo "fatal: SSL certificate problem" >&2; exit 128 ;; esac\nexec /usr/bin/git "$@"\n' >"$US_STUBS/git"
+  chmod +x "$US_STUBS/git"
+  goal_10_sync
+  assert_eq 'begin branch-changed:.omp/agent end branch-changed:.omp/agent begin fetch-failed:.omp/agent ' "$(goal_10_alerts)" \
+    'a solved problem ends, also when a later step fails'
+}
+
+t_6_53() {
+  goal_10_setup
+  us_repo
+  printf '~/repos/alpha .agents/alpha\n' >"$US_SOURCES"
+  mv "$US_HOME/repos/alpha/.git" "$US_HOME/repos/alpha/.git-away"
+  goal_10_sync
+  mv "$US_HOME/repos/alpha/.git-away" "$US_HOME/repos/alpha/.git"
+  goal_10_sync
+  assert_eq 'begin delivery-failed end delivery-failed ' "$(goal_10_alerts)" "it ends without a config repo too ($us_err)"
+}
+
+t_6_54() {
+  goal_10_setup
+  us_rc=0
+  HOME=$US_HOME PATH=$US_STUBS:/usr/bin:/bin "$US_SRC/host/bin/ug-sync" --wrong 2>"$UG_TMPDIR/err" || us_rc=$?
+  assert_eq "$ug_exit_usage" "$us_rc" "a wrong word is refused ($(cat "$UG_TMPDIR/err"))"
+  assert_eq no "$([[ -e $G_STATUS ]] && echo yes || echo no)" 'nothing is done'
+}
+
 t_6_50() {
   goal_10_setup
   goal_10_sync
