@@ -1670,11 +1670,8 @@
 +    *) return 0 ;;
 
 @ 40.26 core/bin/ug-setup
--  lock_pid=''; [[ ! -f $lock_dir/pid ]] || read -r lock_pid <"$lock_dir/pid"
-+  lock_pid=''
-@ 40.26 core/bin/ug-setup
--if ! mkdir -m 700 -- "$lock_dir" 2>/dev/null; then
-+if false; then
+-/usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || ug_stop ug-setup busy "another ug-setup run holds $lock"
++:
 
 @ 40.26 core/lib/root.bash
 -        open=1; open_key=$priv; open_reason="key needs a passphrase"

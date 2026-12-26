@@ -962,8 +962,8 @@ t_40_25() {
 t_40_26() {
   ca_fixture
   local lock=${TMPDIR:-/tmp}/ug-setup-underground.lock out=$CA_T/out err=$CA_T/err rc=0
-  mkdir -m 700 "$lock"
-  printf '%s\n' "$$" >"$lock/pid"
+  exec 8>>"$lock"
+  /usr/bin/ruby -e 'exit(File.for_fd(8).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'the test cannot take the lock'
   ca_cli --config "$CA_CONFIG" >"$out" 2>"$err" || rc=$?
   assert_eq 75 "$rc" 'a second run is busy'
   assert_contains 'another ug-setup run holds' "$(<"$err")" 'the busy message names the lock'
