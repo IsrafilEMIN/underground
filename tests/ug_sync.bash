@@ -1054,6 +1054,23 @@ t_6_52() {
     'a solved problem ends, also when a later step fails'
 }
 
+t_6_55() {
+  goal_10_setup
+  goal_10_sync
+  goal_10_git_says 'SSL certificate problem'
+  goal_10_sync
+  goal_10_git_says 'Could not resolve host: example.invalid'
+  goal_10_sync
+  assert_eq 'begin fetch-failed:.omp/agent ' "$(goal_10_alerts)" 'without a connection nothing is called solved'
+  rm "$US_STUBS/git"
+  printf 'rewritten\n' >"$G_WORK/skills/one/SKILL.md"
+  us_git -C "$G_WORK" commit -q -a --amend -m rewritten && us_git -C "$G_WORK" push -q --force origin main ||
+    fail 'cannot rewrite the history'
+  goal_10_sync
+  assert_eq 'begin fetch-failed:.omp/agent end fetch-failed:.omp/agent begin history-rewritten:.omp/agent ' "$(goal_10_alerts)" \
+    'the old error ends when git works again, also if the answer is a new problem'
+}
+
 t_6_53() {
   goal_10_setup
   us_repo

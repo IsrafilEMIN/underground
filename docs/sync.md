@@ -23,7 +23,7 @@ The file is `underground.json` in the folder that `status_dir` in `host/facts` n
 
 - `state` is `ok` or `attention`.
 - `delivered commit` is the last commit of the config repo with which all sources arrived.
-- `not pushed` is there once for each source folder with commits that the server's main branch does not have, if the server could be asked. It is no problem, so `state` stays `ok`.
+- `not pushed` is there once for each source folder with commits that the server's main branch does not have. It is only there when the fetch of that source worked. It is no problem, so `state` stays `ok`.
 - `since` in a message is the start of the look that wrote the file, not the start of the problem.
 
 ## Alerts
@@ -35,7 +35,7 @@ The command is the first line of `~/.local/share/underground/alert-command`. It 
  "text": "what is wrong", "do": "what to do", "since": "2026-12-26T03:25:26Z"}
 ```
 
-`event` is `begin` once when a problem starts. It is `end` once when a later run looked at the same point again and found it in order, or when the source is no longer in the list. `since` is the start of the run that sends it. A text that looks like a secret is replaced.
+`event` is `begin` once when a problem starts. It is `end` once when a later run looked at the same point again and found it in order, or when the source is no longer in the list. While a server cannot be reached, nothing about it counts as solved. `since` is the start of the run that sends it. A text that looks like a secret is replaced.
 
 | `id` | Meaning | What the agent keeps |
 |---|---|---|
@@ -62,7 +62,7 @@ From `host/lib/exit-codes`:
 | 1 | at least one problem from the table above, or the status cannot be written |
 | 64 | wrong use |
 | 75 | another run is active |
-| 78 | there is no list, `--check` finds a mistake in it, or the system has no `timeout` program |
+| 78 | there is no list, `--check` finds a mistake in it, or a normal run finds no `timeout` program |
 
 `ug-sync --check` only checks the list and changes nothing.
 

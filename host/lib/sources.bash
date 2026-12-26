@@ -656,7 +656,6 @@ ug_sync_fetch_sources() {
     branch=$(ug_sync_server_branch "$url" "$seconds" "$mirror.err") || rc=$?
     # Any answer but "no connection" means that the server can be reached again.
     case $rc in 0 | 66 | 68 | 70) printf 'unreachable:%s\n' "$target" >>"$good" ;; esac
-    case $rc in 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
     case $rc in 0 | 66) printf 'no-access:%s\n' "$target" >>"$good" ;; esac
     (( rc != 0 )) || printf 'branch-unknown:%s\n' "$target" >>"$good"
     if (( rc == 0 )) && [[ -n $known && $known != "$branch" ]]; then
@@ -667,9 +666,12 @@ ug_sync_fetch_sources() {
     fi
     (( rc != 0 )) || printf 'branch-changed:%s\n' "$target" >>"$good"
     (( rc != 0 )) || ug_sync_fetch_remote "$url" "$mirror" "$seconds" "$tool" "$branch" || rc=$?
+    # git works again when the server gave a clear answer, also a bad one. Without a
+    # connection nobody knows, so then an earlier error does not count as solved.
+    case $rc in 0 | 2 | 66 | 68) printf 'fetch-failed:%s\n' "$target" >>"$good" ;; esac
     case $rc in
       0)
-        printf '%s\n' "history-rewritten:$target" "fetch-failed:$target" >>"$good"
+        printf 'history-rewritten:%s\n' "$target" >>"$good"
         head=$(git -C "$path" rev-parse --verify --quiet HEAD) || head=
         if [[ -n $head ]] && ! git -C "$mirror" merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
           printf 'not pushed\t%s has commits that are not on %s of the server; the agent does not get them\n' "$path" "$branch" >>"$facts"
