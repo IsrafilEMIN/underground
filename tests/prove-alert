@@ -1,0 +1,62 @@
+#!/usr/bin/ruby
+require 'etc'
+require 'io/console'
+require 'json'
+require 'open3'
+require_relative '../core/lib/messages'
+
+NAME = 'hark-alert-token'
+URL = 'https://sidetone.page/api/agent/notifications'
+
+def validate(token)
+  abort 'Invalid Sidetone token' unless token && token.ascii_only? && token.match?(/\Ahark_[^[:space:][:cntrl:]"\\]{1,4091}\z/)
+  token
+end
+
+def store_token(path)
+  abort 'Run --store-token in a private terminal' unless STDIN.tty? && STDERR.tty?
+  abort 'Token already exists; nothing changed' if File.exist?(path) || File.symlink?(path)
+  warn 'Enter a new Sidetone token with notifications:send only (input hidden):'
+  token = validate(STDIN.noecho(&:gets)&.chomp)
+  File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0600) do |file|
+    abort 'Unsafe token permissions' if file.stat.mode & 077 != 0 || UG::Messages.acl_allows?(path)
+    file.write(token)
+    file.fsync
+  end
+end
+
+def notify(path)
+  event = JSON.parse(STDIN.read(65_537).to_s)
+  unless event.is_a?(Hash) && event.values_at('format', 'program', 'event', 'id') == [1, 'underground', 'begin', 'settings'] &&
+         event['text'].to_s.include?('invalid YAML')
+    abort 'Not the invalid YAML test event'
+  end
+  token = validate(File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(4097)&.chomp })
+  body = JSON.generate(project: 'Personal Agent', title: 'Underground proof TEST',
+                       body: 'TEST: Sync rejected invalid YAML and kept the previous configuration.')
+  output, _, status = Open3.capture3('/usr/bin/curl', '-q', '-fsS', '--connect-timeout', '4', '--max-time', '8',
+                                     '-K', '-', '-H', 'Content-Type: application/json', '--data-binary', body, URL,
+                                     stdin_data: "header = \"Authorization: Bearer #{token}\"\n")
+  abort 'Sidetone did not accept the test notification' unless status.success? && JSON.parse(output).fetch('accepted', 0).positive?
+end
+
+begin
+  abort 'Run as the owner' if Process.uid.zero? || Process.uid != Process.euid
+  store = ARGV == ['--store-token']
+  abort 'usage: prove-alert [--store-token]' unless store || ARGV.empty?
+  dir = Etc.getpwuid.dir
+  %w[.local share underground secrets].each do |part|
+    dir = File.join(dir, part)
+    Dir.mkdir(dir, 0700) if store && !File.exist?(dir)
+    st = File.lstat(dir)
+    abort 'Unsafe token folder' unless st.directory? && st.uid == Process.uid && (st.mode & 022).zero?
+  end
+  abort 'Token folder must be private' unless (File.stat(dir).mode & 077).zero? && !UG::Messages.acl_allows?(dir)
+  path = File.join(dir, NAME)
+  store_token(path) if store
+  problem = UG::Messages.secret_check(path, NAME, Process.uid)
+  abort problem['text'] if problem
+  store ? puts('Token stored and checked') : notify(path)
+rescue SystemCallError, JSON::ParserError, IOError
+  abort 'Cannot complete the Sidetone test; check the token file and the connection'
+end

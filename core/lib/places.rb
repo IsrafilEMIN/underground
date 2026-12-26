@@ -89,8 +89,8 @@ module UG
       held_names = held_names.sort.uniq
 
       if check
-        moved = call_links(old_links, new_links, true)
-        return { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
+        call_links(old_links, new_links, true)
+        return { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
       end
 
       preserved_keys = plans.select { |plan| plan[:held] }
@@ -716,14 +716,14 @@ module UG
     end
 
     def check_path_set!(values, message, allow_exact_duplicate)
-      seen = {}
       exact = {}
-      values.each do |value|
-        if allow_exact_duplicate
-          next if exact[value]
-          exact[value] = true
-        end
-        folded = fold_path(value)
+      chosen = values.select do |value|
+        next false if allow_exact_duplicate && exact[value]
+        exact[value] = true
+        true
+      end
+      seen = {}
+      chosen.map { |value| fold_path(value) }.sort.each do |folded|
         parts = folded.split('/')
         bad = seen[folded]
         (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
@@ -1149,9 +1149,8 @@ module UG
 
     def preserve_held(plan, stage, dests, old_commit)
       return if plan[:kind] == :key
-      plan[:preserved].each do |p|
-        next unless p['kind'] == 'path'
-        old_rel = p['store']
+      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
+      rels.each do |old_rel|
         unless old_commit
           settings_error!('places.yml: a held entry has no previous commit')
         end

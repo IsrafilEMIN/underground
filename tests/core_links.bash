@@ -402,7 +402,7 @@ t_43_7() {
   alt="$CL_T/altroot"
   ln -s "$CL_STORE_ROOT" "$alt"
   cfg=$(cl_cfg_json underground owner "$alt" "$CL_T/id_test.pub")
-  cl_apply "$cfg" '{}' "$new" 0
+  cl_apply "$cfg" '{}' "$(cl_map '.x' "$alt/config/current/x")" 0
   cl_refuse 77 link_root 'a symlink root folder'
   assert_eq 0 "$(cl_ssh_count)" 'local refusals never start ssh'
 }

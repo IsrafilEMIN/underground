@@ -11,7 +11,7 @@ ug_data_moving() {
   case $base in *.log|*.log.jsonl|*.db|*.db-wal|*.db-shm|*.sqlite|*.sqlite3|*.sqlite3-wal|*.sqlite3-shm|*.lock) return 0 ;; esac
   return 1
 }
-ug_data_secret() { case ${1##*/} in *password*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
+ug_data_secret() { case ${1##*/} in *password*|*token*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
 ug_live_paths() {
   local u home f
   printf '%s\n' "$ug_live_root_logical" "$ug_live_sudo_logical" "$ug_live_ssh_keys_logical" "$ug_live_ssh_pqc_logical" "$cfg_owner_home/.local/share/underground" "$cfg_owner_home/.local/bin" "/Users/$ug_live_user"

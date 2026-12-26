@@ -839,12 +839,14 @@ t_40_17() {
   assert_contains 'live side: same' "$(<"$out")" 'the comparison says same'
   printf 'changed\n' >"$CA_FS$CA_HOME/.local/share/underground/notes.txt"
   printf 'newsecret\n' >"$CA_FS$CA_HOME/.local/share/underground/password"
+  printf 'newsecret\n' >"$CA_FS$CA_HOME/.local/share/underground/hark-alert-token"
   printf 'newlog\n' >>"$CA_FS$CA_HOME/.local/share/underground/logs/a.log"
   ug_live_snapshot "$CA_T/snap2" || fail 'the second live snapshot failed'
   rc=0
   ug_live_compare "$snap" "$CA_T/snap2" >"$out" || rc=$?
   assert_eq 1 "$rc" 'a changed live file is detected'
   assert_contains 'live secret password: changed' "$(<"$out")" 'a password change is reported only as changed'
+  assert_contains 'live secret hark-alert-token: changed' "$(<"$out")" 'a new alert token is reported without its digest'
   local newhash
   newhash=$(shasum -a 256 < <(printf 'newsecret\n') | cut -d' ' -f1)
   [[ $(<"$out") != *"$newhash"* ]] || fail 'the password hash must not be printed'

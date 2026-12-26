@@ -3,6 +3,7 @@ cp_write_harness() {
 require 'json'
 require 'etc'
 require 'places'
+unless ENV['CP_REAL_LINKS'] == '1'
 module UG
   class Links
     def initialize(config)
@@ -26,12 +27,13 @@ module UG
     end
   end
 end
+end
 root, store, data, src, commit, check, key_dir = ARGV
 origin = File.join(root, 'origin')
 Dir.mkdir(origin) unless File.exist?(origin)
 me = Etc.getpwuid(Process.uid).name
 agent = ENV['CP_AGENT'].to_s.empty? ? me : ENV['CP_AGENT']
-config = { 'account' => { 'name' => agent, 'owner' => me, 'folder' => root, 'login_keys' => ['/dev/null'] }, 'source' => origin, 'branch' => 'next' }
+config = { 'account' => { 'name' => agent, 'owner' => me, 'folder' => root, 'login_keys' => [File.join(root, 'id_test.pub')] }, 'source' => origin, 'branch' => 'next' }
 config['key_dir'] = key_dir if key_dir && !key_dir.empty?
 begin
   if ENV['CP_MODE'] == 'source_id'
@@ -224,6 +226,11 @@ t_42_4() {
   [[ ! -e $CP_DATA/places/$CP_COMMIT2.json ]] || fail 'check made no manifest'
   assert_eq "$before_manifest" "$(<"$CP_DATA/places/$CP_COMMIT.json")" 'check leaves the manifest'
   assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'check changes nothing under the owner and store folders'
+  ( export CP_REAL_LINKS=1; export CP_AGENT=zz_other_agent; cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2" )
+  cp_ok
+  assert_eq '.config/a.txt|.config/b.txt' "$(cp_list placed)" 'real Links check plans placed names'
+  assert_eq '' "$(cp_list moved)" 'real Links check reports no moved backups'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'real Links check changes nothing'
 }
 
 t_42_5() {
@@ -682,12 +689,18 @@ t_42_24() {
   printf 'places:\n  - from: a\n  - from: a-b\n  - from: a/c\n' >"$CP_SRC/places.yml"
   cp_run 0; cp_err 78 'non-adjacent from overlap is refused'
   cp_run 1; cp_err 78 'check mode refuses non-adjacent from overlap'
+  printf 'places:\n  - from: a/c\n  - from: a\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'reversed from overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses reversed from overlap'
   printf 'x\n' >"$CP_SRC/x"
   printf 'y\n' >"$CP_SRC/y"
   printf 'z\n' >"$CP_SRC/z"
   printf 'places:\n  - from: x\n    to: .config/a\n  - from: y\n    to: .config/a-b\n  - from: z\n    to: .config/a/c\n' >"$CP_SRC/places.yml"
   cp_run 0; cp_err 78 'non-adjacent to overlap is refused'
   cp_run 1; cp_err 78 'check mode refuses non-adjacent to overlap'
+  printf 'places:\n  - from: x\n    to: .config/a/c\n  - from: y\n    to: .config/a\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'reversed to overlap is refused'
+  cp_run 1; cp_err 78 'check mode refuses reversed to overlap'
   [[ ! -e $CP_STORE/current ]] || fail 'overlap refusals changed current'
 }
 
@@ -766,4 +779,21 @@ t_42_27() {
   assert_eq '.config/kk' "$(cp_list placed)" 'the renamed key target is placed'
   assert_eq ".config/kk>$CP_STORE/keys/k" "$(cp_map 0 new)" 'the key link moves to the new target'
   assert_eq K2 "$(<"$CP_STORE/keys/k")" 'the key content rotates when the tool matches'
+}
+
+t_42_28() {
+  cp_fixture
+  printf 'old\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/one.yml\n  - from: settings.yml\n    to: .config/two.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  assert_eq '.config/one.yml|.config/two.yml' "$(cp_list placed)" 'one source is placed to two targets'
+  printf 'places:\n  - from: settings.yml\n    to: .config/one.yml\n    requires_tool: backup@2.0\n  - from: settings.yml\n    to: .config/two.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '' "$(cp_list placed)" 'the held multi-target source is not placed'
+  assert_eq '.config/one.yml|.config/two.yml' "$(cp_list held)" 'both held targets are reported'
+  assert_eq ".config/one.yml>$CP_STORE/current/settings.yml|.config/two.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'both previous links stay'
+  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous content is kept once'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["placements"].length' "$CP_DATA/places/$CP_COMMIT2.json")" 'both preserved placements stay in the manifest'
 }

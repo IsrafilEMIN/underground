@@ -1542,8 +1542,8 @@
 +      if false
 
 @ 42.4 core/lib/places.rb
--        moved = call_links(old_links, new_links, true)
-+        moved = call_links(old_links, new_links, false)
+-        call_links(old_links, new_links, true)
++        nil
 
 @ 42.5 core/lib/places.rb
 -      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
@@ -1636,6 +1636,10 @@
 @ 42.27 core/lib/places.rb
 -      return true if fold_path(placement['store']) == fold_path(plan[:name])
 +      return false
+
+@ 42.28 core/lib/places.rb
+-      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
++      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }
 
 @ 43.1 core/lib/links.rb
 -      argv << '127.0.0.1'
@@ -2066,7 +2070,7 @@
 +  :
 
 @ 40.17 core/lib/live.bash
--ug_data_secret() { case ${1##*/} in *password*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
+-ug_data_secret() { case ${1##*/} in *password*|*token*|*key*|*.pem|id_*|authorized_keys) return 0 ;; esac; return 1; }
 +ug_data_secret() { return 1; }
 
 @ 40.18 core/lib/root.bash
