@@ -1136,8 +1136,8 @@
 +            b'Bearer ' + key, b'Bearer ' + key
 
 @ 25.1 tests/ci
--  printf 'tests passed: %s\n' "$(lines ok tests)"
-+  printf 'tests passed: %s\n' "$(lines ok breaks)"
+-tests_passed=$(lines ok tests)
++tests_passed=$(lines ok breaks)
 
 @ 25.2 tests/lib.bash
 -    failed | missed) file=failures ;;
@@ -1156,8 +1156,8 @@
 +  [[ $want == "$got" ]] || stop failed "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
 
 @ 25.6 tests/ci
--    *) stop usage 'tests/ci linux|local-mac|install|final [results folder]' ;;
-+    *) stop refused 'tests/ci linux|local-mac|install|final [results folder]' ;;
+-    *) stop usage 'tests/ci linux|local-mac|counted|install|final [results folder]' ;;
++    *) stop refused 'tests/ci linux|local-mac|counted|install|final [results folder]' ;;
 
 @ 25.7 tests/ci
 -) 2>&1 | ug_redact | tee "$run/log"
@@ -1179,6 +1179,22 @@
 @ 25.11 tests/breaks/edit
 -        if len(found) != 1:
 +        if len(found) < 1:
+
+@ 25.14 tests/ci
+-    local-mac | counted)
++    local-mac)
+
+@ 25.15 tests/ci
+-  printf '{"planned":%s,"passed":%s,"failed":%s}\n' "$planned_count" "$passed_count" "$failed_count"
++  printf '{"planned":%s,"passed":%s,"failed":%s}\n' "$planned_count" "$failed_count" "$failed_count"
+
+@ 25.16 tests/ci
+-  printf '{"planned":%s,"passed":%s,"failed":%s}\n' "$planned_count" "$passed_count" "$failed_count"
++  printf '{"planned":%s,"passed":%s,"failed":%s}\n' "$planned_count" "$planned_count" "$failed_count"
+
+@ 25.17 tests/ci
+-      [[ $(id -u) -ne 0 ]] || stop refused "$mode does not run as root"
++      :
 
 @ 26.1 tests/report
 -    comment "**Mac tests: $result** for commit $commit.
