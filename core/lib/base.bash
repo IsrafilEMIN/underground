@@ -94,13 +94,11 @@ ug_stage_service_pids() {
     [[ -n $pid && $'\n'$rows == *$'\n1 '"$pid "* ]] || continue
     job=$(ug_stage_domain "$uid/$label") || return 1
     # A user can choose an Apple-looking label but not install a system plist.
-    if /usr/bin/awk -v pid="$pid" '
-      /^\tpath = \/System\/Library\/LaunchAgents\/[^/]+[.]plist$/ { system_plist = 1 }
+    /usr/bin/awk -v pid="$pid" '
+      /^\tpath = \/System\/Library\/LaunchAgents\/[a-zA-Z0-9_.-]+[.]plist$/ { system_plist = 1 }
       /^\tpid = / && $3 == pid { same_pid = 1 }
-      END { exit !(system_plist && same_pid) }
-    ' <<<"$job"; then
-      printf '%s\n' "$pid"
-    fi
+      END { if (system_plist && same_pid) print pid }
+    ' <<<"$job" || return 1
   done <<<"$entries"
 }
 

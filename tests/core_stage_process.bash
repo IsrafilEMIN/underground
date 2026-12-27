@@ -34,6 +34,7 @@ t_48_99() {
     printf '%s\n' "${1-}" >>"$CSP_T/services.args"
     if [[ -f $CSP_T/services.rc ]]; then
       IFS= read -r rc <"$CSP_T/services.rc" || return 1
+      if [[ $rc == 113 ]]; then printf 'Could not print domain: 113: Could not find specified service\n' >&2; fi
       [[ $rc == 0 ]] || return "$rc"
     fi
     if [[ -f $CSP_T/services ]]; then /bin/cat "$CSP_T/services"; fi
@@ -121,6 +122,9 @@ EOF
   out=$(ug_stage_leftovers 900) || rc=$?
   [[ $rc != 0 ]] || fail 'a failed service PID lookup is an inspection failure'
   assert_eq '' "$out" 'a failed service PID lookup prints no leftovers'
+  printf '113\n' >"$CSP_T/services.rc"
+  out=$(ug_stage_leftovers 900) || fail 'missing user domain has no managed services'
+  assert_contains '101 /usr/libexec/helper-one' "$out" 'a system path alone does not exempt a detached process'
   /bin/rm -f "$CSP_T/services.rc"
   printf 'services = {\n 101 - com.apple.fixture\n' >"$CSP_T/services"
   if ug_stage_leftovers 900; then fail 'a truncated launchd table is not proof of ownership'; fi
