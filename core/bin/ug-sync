@@ -12,6 +12,7 @@ module UG
       root = config['account']['folder']
       @data = File.join(root, 'owner')
       @store = File.join(root, 'config')
+      @root = root
       @published = '/Users/Shared/underground-status/underground.json'
     end
 
@@ -44,22 +45,28 @@ module UG
       begin
         safe_dir(@store, Process.uid, 0755)
         current = File.join(@store, 'current')
+        source = Source.new(@config, @data)
+        places = Places.new(@config, @data, @store)
+        current_target = nil
         if File.symlink?(current)
           target = File.readlink(current)
           unless Places::COMMIT_RE.match?(target) && File.directory?(current)
             raise Error.new(77, 'unsafe', 'invalid active version', 'check the protected store')
           end
-          commit = target
+          current_target = target
         elsif File.exist?(current)
           raise Error.new(77, 'unsafe', 'active version is not a link', 'check the protected store')
         end
-        source = Source.new(@config, @data)
-        places = Places.new(@config, @data, @store)
-        previous = commit if commit && places.source_id(commit) == UG.source_id(@config)
+        previous = nil
+        if current_target
+          commit = places.source_commit(current_target)
+          previous = commit if places.source_id(current_target) == UG.source_id(@config)
+        end
         source.with_snapshot(previous) do |dir, version|
           result = places.deliver(dir, version, check: check)
           result['unpushed'] = source.unpushed
           commit = version
+          handoff_tools(version, places, result) unless check
         end
       rescue Error => e
         failure = e
@@ -71,6 +78,22 @@ module UG
       end
       raise failure if failure
       result.merge('commit' => commit, 'check' => check)
+    end
+
+    def handoff_tools(commit, places, result)
+      info = places.tools_info
+      return unless info.is_a?(Hash) && info[:needed]
+      list = info[:present] ? info[:list] : []
+      UG::Tools.write_wish(@root, commit, list)
+      places.clear_wish_pending
+    rescue UG::Error => e
+      raise unless e.id == 'wish-missing'
+      result['tool_problems'] ||= []
+      result['tool_problems'] << {
+        'id' => 'wish-missing',
+        'text' => e.message,
+        'do' => e.action || 'run ug-setup to repair the wish folder, then run ug-sync'
+      }
     end
   end
 end

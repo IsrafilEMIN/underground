@@ -90,13 +90,50 @@ ca_write_pf() {
 
 ca_write_stubs() {
   cat >"$CA_B/dscl" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 st=ENV['CA_STATE']
 db=JSON.parse(File.read("#{st}/dscl.json"))
 File.open("#{st}/dscl.log","a"){|f| f.puts ARGV.join(" ")}
-a=ARGV
+plist = ARGV.first == '-plist'
+a = ARGV.dup
+a.shift if plist
 case a[1]
+when '-readall'
+  exit 1 unless plist && a[2] == '/Groups'
+  attrs = a[3..-1] || []
+  xe = lambda { |s| s.to_s.gsub('&','&amp;').gsub('<','&lt;').gsub('>','&gt;') }
+  recs = db['groups'].map do |name,g|
+    d = {}
+    attrs.each do |attr|
+      vals = case attr
+        when 'RecordName' then [name]
+        when 'GroupMembership' then g['members'] || []
+        when 'GroupMembers' then g['GroupMembers'] || []
+        when 'NestedGroups' then g['NestedGroups'] || []
+        when 'GeneratedUID' then g['GeneratedUID'] ? [g['GeneratedUID']] : []
+        else []
+      end
+      vals = [vals] if vals.is_a?(String)
+      next if vals.empty?
+      d["dsAttrTypeStandard:#{attr}"] = vals
+    end
+    d
+  end
+  puts '<?xml version="1.0" encoding="UTF-8"?>'
+  puts '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+  puts '<plist version="1.0"><array>'
+  recs.each do |d|
+    puts '<dict>'
+    d.each do |k,vals|
+      puts "<key>#{xe.call(k)}</key><array>"
+      vals.each { |v| puts "<string>#{xe.call(v)}</string>" }
+      puts '</array>'
+    end
+    puts '</dict>'
+  end
+  puts '</array></plist>'
+  exit 0
 when '-read'
   path=a[2]; attr=a[3]
   if path =~ %r{\A/Users/(.+)\z}
@@ -134,6 +171,12 @@ when '-list'
     db['users'].each{|n,u| puts "#{n} #{u['UniqueID']}"}
   elsif a[2]=='/Users' && a[3]=='NFSHomeDirectory'
     db['users'].each{|n,u| puts "#{n} #{u['NFSHomeDirectory']}"}
+  elsif a[2]=='/Groups' && a[3].nil?
+    db['groups'].each_key{|n| puts n}
+  elsif a[2]=='/Groups' && a[3]=='PrimaryGroupID'
+    db['groups'].each{|n,g| puts "#{n} #{g['PrimaryGroupID']}" if g['PrimaryGroupID']}
+  elsif a[2]=='/Groups' && a[3]=='GroupMembership'
+    db['groups'].each{|n,g| puts ([n] + (g['members']||[])).join(' ')}
   else exit 1
   end
 when '-create'
@@ -152,12 +195,17 @@ when '-create'
       db['users'][name][a[3]]=a[4]
     end
   elsif path =~ %r{\A/Groups/(.+)\z}
-    g=db['groups'][$1] or exit 1
+    name=$1
     exit 1 if File.exist?("#{st}/dscl_fail_group_restore")
-    exit 1 if a[3].nil?
-    v=a[4..-1].join(' ')
-    if a[3]=='GroupMembership'; g['members']=v.split(' ')
-    else; g[a[3]]=v.split(' ')
+    if a[3].nil?
+      db['groups'][name] ||= {'members'=>[], 'GroupMembers'=>[], 'GeneratedUID'=>"GUID-#{name}"}
+    else
+      g=db['groups'][name] or exit 1
+      v=a[4..-1].join(' ')
+      if a[3]=='GroupMembership'; g['members']=v.split(' ')
+      elsif a[3]=='GroupMembers' || a[3]=='NestedGroups'; g[a[3]]=v.split(' ')
+      else; g[a[3]]=v
+      end
     end
   else exit 1
   end
@@ -169,7 +217,7 @@ when '-delete'
     g=db['groups'][$1] or exit 1
     if a[3]=='GroupMembership'; g['members']=[]
     elsif a[3]; g.delete(a[3])
-    else exit 1
+    else db['groups'].delete($1)
     end
   else exit 1
   end
@@ -178,7 +226,7 @@ end
 File.write("#{st}/dscl.json", JSON.generate(db))
 RUBY
   cat >"$CA_B/dseditgroup" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 st=ENV['CA_STATE']
 db=JSON.parse(File.read("#{st}/dscl.json"))
@@ -214,7 +262,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/sshd" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 st=ENV['CA_STATE']; fs=ENV['CA_FS']
 File.open("#{st}/sshd.log","a"){|f| f.puts ARGV.join(" ")}
 def expand(cfg)
@@ -260,7 +308,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/pfctl" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 st=ENV['CA_STATE']
 db=JSON.parse(File.read("#{st}/pf.json"))
@@ -287,7 +335,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/sudo" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 st=ENV['CA_STATE']; fs=ENV['CA_FS']
 File.open("#{st}/sudo.log","a"){|f| f.puts ARGV.join(" ")}
 a=ARGV
@@ -341,7 +389,7 @@ end
 exit 1
 RUBY
   cat >"$CA_B/chown" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 st=ENV['CA_STATE']
 File.open("#{st}/chown.log","a"){|f| f.puts ARGV.join(" ")}
 if File.exist?("#{st}/chown_fail_match")
@@ -353,12 +401,12 @@ RUBY
   printf '#!/bin/sh\nexit 0\n' >"$CA_B/dscacheutil"
   printf '#!/bin/sh\nexit 0\n' >"$CA_B/dsmemberutil"
   cat >"$CA_B/id" <<'RUBY'
-#!/usr/bin/ruby
+#!/usr/bin/ruby --disable-gems
 require 'json'
 name=ENV.fetch('CA_NAME')
-exec '/usr/bin/id', *ARGV unless ARGV==['-u',name]
+exec '/usr/bin/id', *ARGV unless ARGV.length == 2 && ARGV[0] == '-u' && [name, '_ugstage'].include?(ARGV[1])
 st=ENV['CA_STATE']
-u=JSON.parse(File.read("#{st}/dscl.json"))['users'][name]
+u=JSON.parse(File.read("#{st}/dscl.json"))['users'][ARGV[1]]
 exit 1 if u.nil? || u['UniqueID'].nil? || File.exist?("#{st}/id_late")
 puts u['UniqueID']
 RUBY
@@ -440,6 +488,8 @@ ca_assert_gone() {
   [[ ! -e $CA_FS/Users/$CA_NAME && ! -L $CA_FS/Users/$CA_NAME ]] || fail "home was left behind"
   [[ ! -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf ]] || fail "ssh file was left behind"
   ug_user_exists "$CA_NAME" && fail "user $CA_NAME was left behind"
+  ug_user_exists _ugstage && fail "staging user _ugstage was left behind"
+  if /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d["groups"].key?("_ugstage") ? 0 : 1)' "$CA_ST/dscl.json"; then fail "staging group _ugstage was left behind"; fi
   if ug_ssh_group_member "$CA_NAME"; then fail "user $CA_NAME was left in the ssh group"; fi
   local rules
   rules=$(CA_STATE=$CA_ST CA_FS=$CA_FS "$CA_B/pfctl" -a com.apple/opt-underground -sr 2>/dev/null)

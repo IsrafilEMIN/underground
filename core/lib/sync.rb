@@ -3,15 +3,9 @@ require 'digest'
 require 'json'
 require 'yaml'
 require 'tempfile'
+require_relative 'tools'
 
 module UG
-  class Error < StandardError
-    attr_reader :code, :id, :action
-    def initialize(code, id, text, action = nil)
-      @code, @id, @action = code, id, action
-      super(text)
-    end
-  end
 
   def self.source_id(config)
     Digest::SHA256.hexdigest(JSON.generate(config.values_at('source', 'branch')))

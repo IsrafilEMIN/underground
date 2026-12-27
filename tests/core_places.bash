@@ -282,15 +282,20 @@ t_42_6() {
   printf 'a\n' >"$CP_SRC/a.txt"
   printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n    prepare: {run: a.txt}\n' >"$CP_SRC/places.yml"
   cp_run 0; cp_err 2 'prepare is refused'
-  printf 'places:\n  - from: tool:gh/bin/gh\n    to: .config/gh\n' >"$CP_SRC/places.yml"
-  cp_run 0; cp_err 2 'tool place is refused'
   printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
   printf 'format: 1\ntools:\n  - name: gh\n    version: 1.0\n' >"$CP_SRC/tools.yml"
-  cp_run 0; cp_err 2 'nonempty tools are refused'
+  cp_run 0; cp_err 78 'an invalid tools list is refused'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d.fetch("error")["id"]=="tools-invalid")' "$CP_OUT" || fail 'invalid tools list uses tools-invalid'
   rm "$CP_SRC/tools.yml"
   printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
   cp_run 0; cp_err 2 'nonempty services are refused'
+  [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places ]] || fail 'a refused list changed the store'
   rm "$CP_SRC/services.yml"
+  printf 'places:\n  - from: tool:gh/bin/gh\n    to: .config/gh\n' >"$CP_SRC/places.yml"
+  cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"; cp_ok
+  assert_eq '' "$(cp_list placed)" 'a tool place waits for its tool'
+  assert_eq '.config/gh' "$(cp_list held)" 'a missing tool holds its place'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
   printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
   printf 'format: 1\nservices: []\n' >"$CP_SRC/services.yml"
   cp_run 0; cp_ok
@@ -425,8 +430,12 @@ t_42_12() {
   assert_eq '' "$(cp_list placed)" 'a held entry is not placed'
   assert_eq '.config/settings.yml' "$(cp_list held)" 'the held entry is reported'
   assert_eq '' "$(cp_list moved)" 'the held entry keeps its link'
-  assert_eq 'old settings' "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous file is preserved in the new commit'
-  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves even when an entry is held'
+  local gen2
+  gen2=$(readlink "$CP_STORE/current")
+  [[ $gen2 =~ ^[0-9a-f]{64}$ && $gen2 != "$CP_COMMIT2" ]] || fail 'a held snapshot uses a 64 hex generation'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 ]] || fail 'a held snapshot does not take the commit folder'
+  assert_eq 'old settings' "$(<"$CP_STORE/$gen2/settings.yml")" 'the previous file is preserved in the held generation'
+  assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CP_DATA/places/$gen2.json")" 'the held manifest keeps the real commit'
   assert_eq ".config/settings.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the held link target is unchanged'
   mkdir -p "$CP_ROOT/tools/backup"
   ln -s 2.0 "$CP_ROOT/tools/backup/current"
@@ -437,6 +446,8 @@ t_42_12() {
   assert_eq '.config/settings.yml' "$(cp_list placed)" 'the entry is placed when the tool version matches'
   assert_eq '' "$(cp_list held)" 'nothing is held after the tool version matches'
   assert_eq 'v3 settings' "$(<"$CP_STORE/$CP_COMMIT3/settings.yml")" 'the new file is placed after the tool version matches'
+  assert_eq "$CP_COMMIT3" "$(readlink "$CP_STORE/current")" 'current moves to the real commit when the tool matches'
+  [[ -d $CP_STORE/$gen2 ]] || fail 'the held generation folder stays after the switch'
   printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: backup\n' >"$CP_SRC3/places.yml"
   cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
   cp_err 78 'a bare requires_tool without tools.yml is refused'
@@ -726,13 +737,19 @@ t_42_25() {
   assert_eq '.config/new.yml' "$(cp_list held)" 'held rename is reported by its new target'
   assert_eq '' "$(cp_list moved)" 'held rename moves nothing aside'
   assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays'
-  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous content is kept'
-  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'current moves for the held rename'
-  assert_eq 'path settings.yml .config/old.yml' "$(/usr/bin/ruby -rjson -e 'p=JSON.parse(File.read(ARGV[0]))["placements"][0]; print [p["kind"],p["store"],p["to"]].join(" ")' "$CP_DATA/places/$CP_COMMIT2.json")" 'manifest records the preserved placement'
+  local gen2 gen3
+  gen2=$(readlink "$CP_STORE/current")
+  [[ $gen2 =~ ^[0-9a-f]{64}$ && $gen2 != "$CP_COMMIT2" ]] || fail 'a held rename uses a generation'
+  assert_eq old "$(<"$CP_STORE/$gen2/settings.yml")" 'the previous content is kept in the held generation'
+  assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CP_DATA/places/$gen2.json")" 'the held rename manifest keeps the real commit'
+  assert_eq 'path settings.yml .config/old.yml' "$(/usr/bin/ruby -rjson -e 'p=JSON.parse(File.read(ARGV[0]))["placements"][0]; print [p["kind"],p["store"],p["to"]].join(" ")' "$CP_DATA/places/$gen2.json")" 'manifest records the preserved placement'
   cp_run 0 '' "$CP_SRC" "$CP_COMMIT3"
   cp_ok
+  gen3=$(readlink "$CP_STORE/current")
+  [[ $gen3 =~ ^[0-9a-f]{64}$ && $gen3 != "$CP_COMMIT2" && $gen3 != "$gen2" ]] || fail 'a second held commit uses a new generation'
   assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays on a second held commit'
-  assert_eq old "$(<"$CP_STORE/$CP_COMMIT3/settings.yml")" 'the previous content stays on a second held commit'
+  assert_eq old "$(<"$CP_STORE/$gen3/settings.yml")" 'the previous content stays on a second held commit'
+  [[ -d $CP_STORE/$gen2 ]] || fail 'the first held generation stays'
   mkdir -p "$CP_ROOT/tools/backup"
   ln -s 2.0 "$CP_ROOT/tools/backup/current"
   printf 'new\n' >"$CP_SRC/settings.yml"
@@ -756,13 +773,16 @@ t_42_26() {
   cp_ok
   assert_eq '.config/x.yml' "$(cp_list held)" 'the held entry is reported'
   assert_eq ".config/x.yml>$CP_STORE/current/old.yml" "$(cp_map 0 new)" 'the previous link and content path stay'
-  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/old.yml")" 'the previous file is kept under its old store path'
-  [[ ! -e $CP_STORE/$CP_COMMIT2/new.yml ]] || fail 'the held new source is not copied'
+  local gen2
+  gen2=$(readlink "$CP_STORE/current")
+  [[ $gen2 =~ ^[0-9a-f]{64}$ && $gen2 != "$CP_COMMIT2" ]] || fail 'a held rename uses a generation'
+  assert_eq old "$(<"$CP_STORE/$gen2/old.yml")" 'the previous file is kept under its old store path'
+  [[ ! -e $CP_STORE/$gen2/new.yml ]] || fail 'the held new source is not copied'
   printf 'other\n' >"$CP_SRC/other.yml"
   printf 'places:\n  - from: other.yml\n    to: .config/other.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC/places.yml"
   cp_run 0 '' "$CP_SRC" "$CP_COMMIT3"
   cp_err 78 'an ambiguous held rename is refused'
-  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'an ambiguous refusal keeps current'
+  assert_eq "$gen2" "$(readlink "$CP_STORE/current")" 'an ambiguous refusal keeps current'
   [[ ! -e $CP_DATA/places/$CP_COMMIT3.json && ! -e $CP_STORE/$CP_COMMIT3 ]] || fail 'an ambiguous refusal writes nothing'
   assert_eq old "$(<"$CP_STORE/current/old.yml")" 'the previous content stays reachable through current'
 }
@@ -803,6 +823,10 @@ t_42_28() {
   assert_eq '' "$(cp_list placed)" 'the held multi-target source is not placed'
   assert_eq '.config/one.yml|.config/two.yml' "$(cp_list held)" 'both held targets are reported'
   assert_eq ".config/one.yml>$CP_STORE/current/settings.yml|.config/two.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'both previous links stay'
-  assert_eq old "$(<"$CP_STORE/$CP_COMMIT2/settings.yml")" 'the previous content is kept once'
-  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["placements"].length' "$CP_DATA/places/$CP_COMMIT2.json")" 'both preserved placements stay in the manifest'
+  local gen2
+  gen2=$(readlink "$CP_STORE/current")
+  [[ $gen2 =~ ^[0-9a-f]{64}$ && $gen2 != "$CP_COMMIT2" ]] || fail 'a held multi-target source uses a generation'
+  assert_eq old "$(<"$CP_STORE/$gen2/settings.yml")" 'the previous content is kept once'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["placements"].length' "$CP_DATA/places/$gen2.json")" 'both preserved placements stay in the manifest'
+  assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CP_DATA/places/$gen2.json")" 'the held manifest keeps the real commit'
 }

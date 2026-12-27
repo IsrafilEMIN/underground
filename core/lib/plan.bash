@@ -8,6 +8,7 @@ ug_refuse() {
   ug_plan_refusals+=("$e")
 }
 ug_item_value() {
+  local v sg sgid
   case $1 in
     folder) printf '%s\n' "$cfg_folder" ;;
     user) if ug_user_exists "$cfg_name"; then printf '%s %s\n' "$cfg_name" "$(ug_user_uid "$cfg_name")"; else printf '%s %s\n' "$cfg_name" "$(ug_next_uid)"; fi ;;
@@ -17,7 +18,18 @@ ug_item_value() {
     groupmember) printf '%s\n' "$cfg_name" ;;
     pfconf) printf '%s/pf.conf\n' "$cfg_folder" ;;
     anchor) printf '%s\n' "$ug_anchor" ;;
+    stagegroup)
+      v=$(ug_record_value stagegroup 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
+      if ug_group_exists "$ug_stage_name"; then printf '%s %s\n' "$ug_stage_name" "$(ug_group_primary_gid "$ug_stage_name")"; return 0; fi
+      printf '%s %s\n' "$ug_stage_name" "$(ug_next_gid)" ;;
+    stageuser)
+      v=$(ug_record_value stageuser 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
+      if ug_user_exists "$ug_stage_name"; then printf '%s %s %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$(ug_user_attr "$ug_stage_name" PrimaryGroupID)"; return 0; fi
+      sgid=''; sg=$(ug_record_value stagegroup 2>/dev/null) || sg=''
+      if [[ -n $sg ]]; then sgid=${sg##* }; elif ug_group_exists "$ug_stage_name"; then sgid=$(ug_group_primary_gid "$ug_stage_name"); else sgid=$(ug_next_gid); fi
+      printf '%s %s %s\n' "$ug_stage_name" "$(ug_next_uid)" "$sgid" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_value "$1" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_value "$1" ;;
   esac
 }
 ug_item_plan() {
@@ -31,7 +43,10 @@ ug_item_plan() {
     groupmember) printf 'add %s to %s\n' "$v" "$ug_ssh_group" ;;
     pfconf) printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port" ;;
     anchor) printf 'load pf anchor %s once; no service, gone after a restart\n' "$v" ;;
+    stagegroup) set -- $v; printf 'create staging group %s (gid %s, no members)\n' "$1" "$2" ;;
+    stageuser) set -- $v; printf 'create staging user %s (uid %s, group %s, shell /usr/bin/false, home /var/empty, hidden, locked, no admin)\n' "$1" "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_plan "$k" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_plan "$k" ;;
   esac
 }
 ug_item_make() {
@@ -45,7 +60,10 @@ ug_item_make() {
     groupmember) ug_ssh_group_add "$v" && ug_flush_users ;;
     pfconf) ug_firewall_write_conf ;;
     anchor) ug_firewall_make ;;
+    stagegroup) set -- $v; ug_stage_group_make "$2" ;;
+    stageuser) set -- $v; ug_stage_user_make "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_make "$k" "$v" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_make "$k" "$v" ;;
   esac
 }
 ug_item_undo() {
@@ -59,10 +77,13 @@ ug_item_undo() {
     groupmember) ug_ssh_group_remove "$v" ;;
     pfconf) ug_firewall_conf_undo ;;
     anchor) ug_firewall_clear ;;
+    stagegroup) set -- $v; ug_stage_group_undo "$2" ;;
+    stageuser) set -- $v; ug_stage_user_undo "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_undo "$k" "$v" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_undo "$k" "$v" ;;
   esac
 }
-ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_exists "$k" "$v" ;; esac; }
+ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_exists "$k" "$v" ;; toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_exists "$k" "$v" ;; stagegroup) ug_group_exists "$ug_stage_name" ;; stageuser) ug_user_exists "$ug_stage_name" ;; esac; }
 ug_item_check() {
   local k=$1 v=$2
   case $k in
@@ -74,7 +95,10 @@ ug_item_check() {
     groupmember) ug_ssh_group_member "$v" ;;
     pfconf) ug_firewall_check_conf ;;
     anchor) ug_firewall_verify ;;
+    stagegroup) set -- $v; ug_stage_group_check "$2" ;;
+    stageuser) set -- $v; ug_stage_user_check "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_check "$k" "$v" ;;
+    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_check "$k" "$v" ;;
   esac
 }
 ug_record_valid() {
@@ -97,6 +121,12 @@ ug_record_valid() {
     syncbin) [[ $value == "$cfg_folder/bin" ]] ;;
     synclib) [[ $value == "$cfg_folder/lib" ]] ;;
     syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" ]] ;;
+    stagegroup) [[ $value =~ ^_ugstage\ [0-9]+$ ]] ;;
+    stageuser) [[ $value =~ ^_ugstage\ [0-9]+\ [0-9]+$ ]] ;;
+    toolswish) [[ $value == "$cfg_folder/wish" ]] ;;
+    toolstools) [[ $value == "$cfg_folder/tools" ]] ;;
+    toolslog) [[ $value == "$cfg_folder/logs" ]] ;;
+    toolsdaemon) [[ $value == /Library/LaunchDaemons/underground.tools.plist ]] ;;
     *) return 1 ;;
   esac
 }
@@ -159,12 +189,12 @@ ug_record_snapshot_prior() {
 ug_record_has_sync() {
   local line
   for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
-    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
+    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
   done
   return 1
 }
 ug_takeback() {
-  local i line kind value failures=0 shown='' kept p sync_blocked=0
+  local i line kind value failures=0 shown='' kept p sync_blocked=0 stage_blocked=0
   local -a kept_lines=()
   i=$((${#ug_made[@]} - 1))
   while (( i >= 0 )); do
@@ -174,15 +204,30 @@ ug_takeback() {
         if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
     esac
     case $kind in
+      toolswish|toolstools|toolslog|toolsdaemon)
+        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
+      stageuser)
+        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
+      stagegroup)
+        if (( sync_blocked || stage_blocked )); then kept_lines+=("$line"); continue; fi ;;
+    esac
+    case $kind in
       syncowner|syncconfig|syncstatus)
         p=$(ug_path "$value")
         if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
+    esac
+    case $kind in
+      toolswish|toolstools|toolslog)
+        p=$(ug_path "$value")
+        if [[ -d $p && ! -L $p ]] && [[ -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
     esac
     if ! ug_item_undo "$kind" "$value"; then
       printf 'takeback: cannot undo %s\n' "$line" >&2
       failures=1
       kept_lines+=("$line")
       case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
+      case $kind in toolswish|toolstools|toolslog|toolsdaemon) sync_blocked=1 ;; esac
+      case $kind in stageuser) stage_blocked=1 ;; esac
       continue
     fi
     shown+="$kind; "
@@ -259,6 +304,11 @@ ug_plan_build() {
     for kind in "${ug_sync_kinds[@]}"; do
       value=$(ug_sync_item_value "$kind") || continue
       ug_plan_items+=("$(ug_sync_item_plan "$kind" "$value")")
+    done
+    for kind in stagegroup stageuser; do
+      value=$(ug_item_value "$kind") || continue
+      if (( ug_record_present )) && ug_record_has "$kind $value"; then continue; fi
+      ug_plan_items+=("$(ug_item_plan "$kind" "$value")")
     done
     if [[ $cfg_owner == "$ug_live_user" ]]; then ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name")
     else ug_plan_items+=("check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"); fi

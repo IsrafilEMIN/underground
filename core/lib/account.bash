@@ -103,3 +103,150 @@ ug_keys_check() {
   for l in "${cfg_key_lines[@]}"; do c+="$l"$'\n'; done; [[ $(<"$f") == "${c%$'\n'}" ]]
 }
 ug_keys_undo() { ug_rm_exact "$(ug_keys_file_path)" || return 1; }
+ug_stage_name=_ugstage
+ug_group_primary_gid() {
+  local raw v
+  raw=$(dscl . -read "/Groups/$1" PrimaryGroupID 2>/dev/null) || return 1
+  v=$(printf '%s\n' "$raw" | sed -n 's/^PrimaryGroupID: //p' | head -1)
+  [[ $v =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$v"
+}
+ug_next_gid() {
+  local g
+  g=$(dscl . -list /Groups PrimaryGroupID 2>/dev/null | awk '$NF ~ /^[0-9]+$/ && $NF > m { m = $NF } END { print m + 1 }') || g=0
+  (( g < 400 )) && g=400
+  printf '%s\n' "$g"
+}
+ug_stage_group_dump() {
+  local raw
+  raw=$(dscl -plist . -readall /Groups RecordName GroupMembership GroupMembers NestedGroups GeneratedUID 2>/dev/null) || return 1
+  [[ -n $raw ]] || return 1
+  printf '%s\n' "$raw" | /usr/bin/plutil -convert json -o - -- - 2>/dev/null
+}
+ug_stage_group_clean() {
+  local user_guid='' json
+  if ug_user_exists "$ug_stage_name"; then
+    user_guid=$(ug_user_attr "$ug_stage_name" GeneratedUID 2>/dev/null) || return 1
+    [[ -n $user_guid ]] || return 1
+  fi
+  json=$(ug_stage_group_dump) || return 1
+  [[ -n $json ]] || return 1
+  printf '%s\n' "$json" | /usr/bin/ruby -rjson -e '
+data = JSON.parse(STDIN.read)
+exit(1) unless data.is_a?(Array)
+key = "dsAttrTypeStandard:"
+ug = ARGV[0].to_s
+user_guid = ARGV[1].to_s
+own = data.select { |r| r.is_a?(Hash) && (r[key + "RecordName"] || []).include?(ug) }
+exit(1) unless own.length == 1
+own = own[0]
+names = own[key + "RecordName"] || []
+exit(1) unless names.length == 1 && names[0] == ug
+g_guid = (own[key + "GeneratedUID"] || []).first.to_s
+exit(1) if g_guid.empty?
+exit(1) unless (own[key + "GroupMembership"] || []).all? { |m| m == ug }
+exit(1) unless (own[key + "NestedGroups"] || []).empty?
+exit(1) unless (own[key + "GroupMembers"] || []).all? { |m| !user_guid.empty? && m == user_guid }
+data.each do |r|
+  next unless r.is_a?(Hash)
+  next if r.equal?(own)
+  (r[key + "GroupMembership"] || []).each { |m| exit(1) if m == ug }
+  (r[key + "GroupMembers"] || []).each { |m| exit(1) if (!user_guid.empty? && m == user_guid) || m == g_guid }
+  (r[key + "NestedGroups"] || []).each { |n| exit(1) if n == g_guid }
+end
+exit(0)
+' "$ug_stage_name" "$user_guid" >/dev/null 2>&1
+}
+ug_stage_group_check() {
+  local gid=$1 cur count
+  [[ $gid =~ ^[0-9]+$ ]] && (( gid >= 400 )) || return 1
+  ug_group_exists "$ug_stage_name" || return 1
+  cur=$(ug_group_primary_gid "$ug_stage_name") || return 1
+  [[ $cur == "$gid" ]] || return 1
+  count=$(dscl . -list /Groups PrimaryGroupID 2>/dev/null | awk -v id="$gid" '$NF == id { n++ } END { print n + 0 }') || return 1
+  [[ $count == 1 ]] || return 1
+  ug_stage_group_clean || return 1
+  return 0
+}
+ug_stage_user_check() {
+  local uid=$1 gid=$2 hidden pw count
+  [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] && (( uid >= 400 && gid >= 400 )) || return 1
+  ug_stage_group_check "$gid" || return 1
+  ug_user_exists "$ug_stage_name" || return 1
+  [[ $(ug_user_uid "$ug_stage_name") == "$uid" ]] || return 1
+  [[ $(ug_user_attr "$ug_stage_name" PrimaryGroupID) == "$gid" ]] || return 1
+  [[ $(ug_user_attr "$ug_stage_name" NFSHomeDirectory) == /var/empty ]] || return 1
+  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false ]] || return 1
+  hidden=$(ug_user_attr "$ug_stage_name" IsHidden)
+  case $hidden in 1|true|yes) ;; *) return 1 ;; esac
+  pw=$(ug_user_attr "$ug_stage_name" Password)
+  [[ $pw == '*' ]] || return 1
+  ! ug_is_admin "$ug_stage_name" || return 1
+  count=$(dscl . -list /Users UniqueID 2>/dev/null | awk -v id="$uid" '$NF == id { n++ } END { print n + 0 }') || return 1
+  [[ $count == 1 ]] || return 1
+  return 0
+}
+ug_stage_group_make() {
+  local gid=$1
+  [[ $gid =~ ^[0-9]+$ ]] && (( gid >= 400 )) || { printf 'bad staging group id %s\n' "$gid" >&2; return 1; }
+  if ug_group_exists "$ug_stage_name"; then ug_stage_group_check "$gid"; return; fi
+  dscl . -create "/Groups/$ug_stage_name" || { printf 'cannot create group %s\n' "$ug_stage_name" >&2; return 1; }
+  if ! dscl . -create "/Groups/$ug_stage_name" PrimaryGroupID "$gid" ||
+     ! dscl . -create "/Groups/$ug_stage_name" RealName 'Underground staging' ||
+     ! dscl . -create "/Groups/$ug_stage_name" Password '*'; then
+    dscl . -delete "/Groups/$ug_stage_name" >/dev/null 2>&1 || true
+    printf 'cannot set the attributes of group %s\n' "$ug_stage_name" >&2
+    return 1
+  fi
+  ug_flush_users
+  ug_stage_group_check "$gid"
+}
+ug_stage_user_make() {
+  local uid=$1 gid=$2 out=''
+  [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] && (( uid >= 400 && gid >= 400 )) || { printf 'bad staging user ids %s %s\n' "$uid" "$gid" >&2; return 1; }
+  ug_stage_group_check "$gid" || { printf 'staging group %s is not ready for gid %s\n' "$ug_stage_name" "$gid" >&2; return 1; }
+  if ug_user_exists "$ug_stage_name"; then ug_stage_user_check "$uid" "$gid"; return; fi
+  ug_user_create "$ug_stage_name" || { printf 'cannot create user %s\n' "$ug_stage_name" >&2; return 1; }
+  if ! ug_user_create "$ug_stage_name" UniqueID "$uid"; then
+    if out=$(dscl . -read "/Users/$ug_stage_name" UniqueID 2>&1) && [[ $out == 'No such key: UniqueID' ]]; then
+      dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true
+    fi
+    printf 'cannot set the user number of %s\n' "$ug_stage_name" >&2
+    return 1
+  fi
+  if ! ug_user_create "$ug_stage_name" PrimaryGroupID "$gid" ||
+     ! ug_user_create "$ug_stage_name" RealName 'Underground staging' ||
+     ! ug_user_create "$ug_stage_name" NFSHomeDirectory /var/empty ||
+     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
+     ! ug_user_create "$ug_stage_name" IsHidden 1 ||
+     ! ug_user_create "$ug_stage_name" Password '*'; then
+    dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true
+    printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2
+    return 1
+  fi
+  ug_flush_users
+  if ! ug_user_visible "$ug_stage_name" "$uid"; then
+    dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true
+    return 1
+  fi
+  ug_stage_user_check "$uid" "$gid"
+}
+ug_stage_user_undo() {
+  local uid=$1
+  if ug_user_exists "$ug_stage_name"; then
+    [[ -z $uid || $(ug_user_uid "$ug_stage_name") == "$uid" ]] || { printf '%s has uid %s, not the recorded %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$uid" >&2; return 1; }
+    dscl . -delete "/Users/$ug_stage_name" || return 1
+  fi
+  ! ug_user_exists "$ug_stage_name"
+}
+ug_stage_group_undo() {
+  local gid=$1 cur
+  if ug_group_exists "$ug_stage_name"; then
+    cur=$(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) || cur=''
+    [[ -z $gid || -z $cur || $cur == "$gid" ]] || { printf '%s has gid %s, not the recorded %s\n' "$ug_stage_name" "$cur" "$gid" >&2; return 1; }
+    if ug_user_exists "$ug_stage_name"; then printf 'staging user %s still exists; remove it before group %s\n' "$ug_stage_name" "$ug_stage_name" >&2; return 1; fi
+    ug_stage_group_clean || { printf 'group %s still has members or group references, or has no GeneratedUID\n' "$ug_stage_name" >&2; return 1; }
+    dscl . -delete "/Groups/$ug_stage_name" || return 1
+  fi
+  ! ug_group_exists "$ug_stage_name"
+}

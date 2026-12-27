@@ -1,7 +1,9 @@
+require 'digest'
 require 'fileutils'
 require 'json'
 require 'tmpdir'
 require_relative 'sync'
+require_relative 'tools'
 require_relative 'links'
 
 module UG
@@ -19,6 +21,8 @@ module UG
     KEYS_DIR = 'keys'.freeze
     MANIFEST_DIR = 'places'.freeze
     PRIOR_SECONDS = 30 * 24 * 60 * 60
+
+    attr_reader :tools_info
 
     def initialize(config, data, store)
       unless config.is_a?(Hash)
@@ -43,6 +47,13 @@ module UG
       unless config['key_dir'].nil?
         @key_dir = absolute_path(config['key_dir'], 'key_dir')
       end
+      @previous_had_tools = false
+      @previous_wish_pending = false
+      @had_tools = false
+      @wish_pending = false
+      @tree_hash = nil
+      @real_commit = nil
+      @tools_info = { present: false, list: [], needed: false }
     end
 
     def deliver(dir, commit, check: false)
@@ -51,6 +62,7 @@ module UG
       unless COMMIT_RE =~ commit
         settings_error!('the commit id is not a valid lowercase hex commit')
       end
+      @real_commit = commit
       source = existing_directory(dir, 'source snapshot')
       validate_store!(false)
       old_commit = current_commit
@@ -58,9 +70,13 @@ module UG
       old_links = old['links']
       old_keys = old['keys']
       old_drop = old['drop']
+      @previous_had_tools = old['had_tools'] == true
+      @previous_wish_pending = old['wish_pending'] == true
 
       tools = parse_tools(source)
-      parse_services(source)
+      @had_tools = @tools_info[:present]
+      @wish_pending = !@tools_info[:present] && @tools_info[:needed]
+      parse_services(source, tools)
       manifest = parse_places(source, tools)
       entries = manifest[:entries]
       owner_only = manifest[:owner_only]
@@ -108,6 +124,19 @@ module UG
       stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
       placements = build_placements(plans)
 
+      if old_commit && old['tree_hash'] &&
+         (plans.any? { |plan| plan[:held] } || (old['real_commit'] && old_commit != old['real_commit']))
+        current_hash = begin
+          tree_digest(File.join(@store, old_commit))
+        rescue SystemCallError
+          settings_error!('the store already holds different content for this commit')
+        end
+        if current_hash != old['tree_hash']
+          settings_error!('the store already holds different content for this commit')
+        end
+      end
+
+      @tree_hash = nil
       stage = nil
       created_target = nil
       key_snapshot = {}
@@ -118,14 +147,27 @@ module UG
       switched = false
       begin
         validate_store!(true)
+        legacy_release = false
+        if plans.any? { |plan| plan[:held] }
+          stage = build_stage!(source, plans, old_commit, owner_only)
+          stage_hash = tree_digest(stage)
+          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
+          @tree_hash = stage_hash
+        else
+          commit = @real_commit
+        end
         target = File.join(@store, commit)
         reuse = false
         if exists_lstat?(target)
-          st = File.lstat(target)
-          unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o755
-            unsafe!('the store commit path is not a plain folder')
-          end
-          if plans.none? { |plan| plan[:requires] }
+          check_plain_target!(target)
+          if stage
+            unless same_tree?(stage, target)
+              settings_error!('the store already holds different content for this commit')
+            end
+            reuse = true
+            FileUtils.rm_rf(stage)
+            stage = nil
+          elsif plans.none? { |plan| plan[:requires] }
             check_stage_owner_only!(target, owner_only)
             unless target_matches_plans?(source, plans, target)
               settings_error!('the store already holds different content for this commit')
@@ -133,6 +175,28 @@ module UG
             reuse = true
           else
             stage = build_stage!(source, plans, old_commit, owner_only)
+            @tree_hash = tree_digest(stage)
+            unless same_tree?(stage, target)
+              if legacy_release?(commit, plans)
+                legacy_release = true
+              else
+                settings_error!('the store already holds different content for this commit')
+              end
+            end
+            unless legacy_release
+              reuse = true
+              FileUtils.rm_rf(stage)
+              stage = nil
+            end
+          end
+        elsif stage.nil?
+          stage = build_stage!(source, plans, old_commit, owner_only)
+        end
+        if legacy_release
+          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
+          target = File.join(@store, commit)
+          if exists_lstat?(target)
+            check_plain_target!(target)
             unless same_tree?(stage, target)
               settings_error!('the store already holds different content for this commit')
             end
@@ -140,9 +204,8 @@ module UG
             FileUtils.rm_rf(stage)
             stage = nil
           end
-        else
-          stage = build_stage!(source, plans, old_commit, owner_only)
         end
+        @tree_hash = tree_digest(stage || target) if @tree_hash.nil?
 
         keys_dir = File.join(@store, KEYS_DIR)
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
@@ -265,6 +328,53 @@ module UG
     rescue StandardError
       raise UG::Error.new(70, 'places-source-id', 'the source id could not be read',
                           'check the config store')
+    end
+
+    def source_commit(commit = nil)
+      return nil if commit.nil? || commit.to_s.empty?
+      commit = commit.to_s
+      unless COMMIT_RE =~ commit
+        settings_error!('the active commit is not valid')
+      end
+      dir = File.join(@store, commit)
+      begin
+        st = File.lstat(dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!('the active commit folder is missing')
+      end
+      unless st.directory? && !st.symlink?
+        unsafe!('the active commit folder is not a plain folder')
+      end
+      load_manifest(commit)['real_commit']
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(70, 'places-source-commit', 'the source commit could not be read',
+                          'check the config store')
+    end
+
+    def clear_wish_pending
+      target = current_commit
+      return if target.nil?
+      path = manifest_path(target)
+      st = begin
+        File.lstat(path)
+      rescue SystemCallError
+        return
+      end
+      return unless st.file? && !st.symlink? && st.uid == Process.euid
+      doc = begin
+        JSON.parse(File.open(path, 'rb') { |f| f.read })
+      rescue SystemCallError, JSON::ParserError
+        return
+      end
+      return unless doc.is_a?(Hash) && doc['wish_pending'] == true
+      doc['wish_pending'] = false
+      begin
+        UG.atomic(path, JSON.generate(doc), 0o600)
+      rescue UG::Error, SystemCallError
+        nil
+      end
     end
 
     private
@@ -392,7 +502,8 @@ module UG
     end
 
     def load_manifest(commit)
-      empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil }
+      empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil,
+                'had_tools' => false, 'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil }
       return empty if commit.nil?
       path = manifest_path(commit)
       unless exists_lstat?(path)
@@ -407,7 +518,7 @@ module UG
       end
       begin
         doc = JSON.parse(File.open(path, 'rb') { |f| f.read })
-      rescue StandardError
+      rescue JSON::ParserError
         settings_error!('the places manifest is unreadable')
       end
       unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit &&
@@ -444,7 +555,36 @@ module UG
         settings_error!('the places manifest holds an invalid source id')
       end
       placements = load_placements(doc, links, keys)
-      { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source }
+      had_tools = false
+      if doc.key?('had_tools')
+        unless doc['had_tools'] == true || doc['had_tools'] == false
+          settings_error!('the places manifest holds an invalid tools flag')
+        end
+        had_tools = doc['had_tools']
+      end
+      wish_pending = false
+      if doc.key?('wish_pending')
+        unless doc['wish_pending'] == true || doc['wish_pending'] == false
+          settings_error!('the places manifest holds an invalid wish flag')
+        end
+        wish_pending = doc['wish_pending']
+      end
+      real_commit = commit
+      if doc.key?('real_commit')
+        unless doc['real_commit'].is_a?(String) && COMMIT_RE =~ doc['real_commit']
+          settings_error!('the places manifest holds an invalid real commit')
+        end
+        real_commit = doc['real_commit']
+      end
+      tree_hash = nil
+      if doc.key?('tree_hash') && !doc['tree_hash'].nil?
+        unless doc['tree_hash'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['tree_hash'])
+          settings_error!('the places manifest holds an invalid tree hash')
+        end
+        tree_hash = doc['tree_hash']
+      end
+      { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
+        'had_tools' => had_tools, 'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash }
     end
 
     def load_placements(doc, links, keys)
@@ -501,7 +641,9 @@ module UG
     def write_manifest!(path, commit, links, keys, drop, placements)
       doc = { 'format' => 1, 'commit' => commit, 'source_id' => configured_source_id,
               'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq,
-              'placements' => placements }
+              'placements' => placements, 'had_tools' => @had_tools == true,
+              'wish_pending' => @wish_pending == true, 'real_commit' => @real_commit,
+              'tree_hash' => @tree_hash }
       UG.atomic(path, JSON.generate(doc), 0o600)
     rescue UG::Error
       raise
@@ -564,11 +706,30 @@ module UG
     end
 
     def parse_tools(source)
-      parse_empty_list(source, 'tools.yml', 'tools')
-      {}
+      path = File.join(source, 'tools.yml')
+      unless exists_lstat?(path)
+        needed = @previous_had_tools == true || @previous_wish_pending == true ||
+                 exists_lstat?(File.join(@root, 'wish', 'tools.json'))
+        @tools_info = { present: false, list: [], needed: needed }
+        return {}
+      end
+      st = File.lstat(path)
+      unsafe!('tools.yml is not a plain file') unless st.file? && !st.symlink?
+      begin
+        doc = UG.yaml(path)
+        normalized = UG::Tools.validate_list(doc, source: 'tools.yml')
+      rescue UG::Error => e
+        raise e if e.code != 78 || e.id == 'tools-invalid'
+        raise UG::Error.new(78, 'tools-invalid', "tools.yml: #{e.message}", 'correct tools.yml and push it again')
+      end
+      list = normalized['tools']
+      @tools_info = { present: true, list: list, needed: true }
+      map = {}
+      list.each { |entry| map[entry['name']] = entry['version'] }
+      map
     end
 
-    def parse_services(source)
+    def parse_services(source, _tools = nil)
       parse_empty_list(source, 'services.yml', 'services')
     end
 
@@ -649,6 +810,8 @@ module UG
         kind = :path
         from_rel = nil
         key_name = nil
+        tool_name = nil
+        tool_path = nil
         display_from = from_raw
         if from_raw.start_with?('key:')
           kind = :key
@@ -661,7 +824,14 @@ module UG
           end
           display_from = "key:#{key_name}"
         elsif from_raw.start_with?('tool:')
-          refused!("#{where}: tool places are not supported in this step")
+          kind = :tool
+          rest = from_raw['tool:'.length..-1]
+          tool_name, tool_path = rest.split('/', 2)
+          unless tool_name && tool_path && UG::Tools.valid_name?(tool_name) && relative_name?(tool_path)
+            settings_error!("#{where}: a tool place must be tool:<name>/<path>")
+          end
+          display_from = "tool:#{tool_name}/#{tool_path}"
+          from_rel = "tool/#{tool_name}/#{tool_path}"
         else
           unless relative_name?(from_raw)
             settings_error!("#{where}: from must be a plain relative path")
@@ -679,12 +849,17 @@ module UG
         if item.key?('requires_tool')
           requires = parse_requires(item['requires_tool'], tools, where)
         end
+        if kind == :tool && requires.nil?
+          requires = { name: tool_name, version: tools[tool_name] }
+        end
         entries << {
           from: from_raw,
           display_from: display_from,
           kind: kind,
           from_rel: from_rel,
           key: key_name,
+          tool_name: tool_name,
+          tool_path: tool_path,
           to: to,
           requires: requires
         }
@@ -735,7 +910,16 @@ module UG
 
     def check_entry_conflicts!(entries)
       check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
-      check_path_set!(entries.select { |e| e[:kind] == :path }.map { |e| e[:from_rel] },
+      seen_store = {}
+      entries.each do |entry|
+        next unless entry[:kind] == :path || entry[:kind] == :tool
+        folded = fold_path(entry[:from_rel])
+        if seen_store[folded] && seen_store[folded] != entry[:kind]
+          settings_error!('places.yml: two places overlap in the store')
+        end
+        seen_store[folded] = entry[:kind]
+      end
+      check_path_set!(entries.select { |e| e[:kind] == :path || e[:kind] == :tool }.map { |e| e[:from_rel] },
                       'places.yml: two places overlap in the store', true)
       key_names = entries.select { |e| e[:kind] == :key }.map { |e| e[:key] }.uniq
       seen = {}
@@ -770,7 +954,13 @@ module UG
     def group_entries(entries)
       groups = {}
       entries.each do |entry|
-        key = entry[:kind] == :key ? [:key, entry[:key]] : [:path, entry[:from_rel]]
+        key = if entry[:kind] == :key
+                [:key, entry[:key]]
+              elsif entry[:kind] == :tool
+                [:tool, entry[:from_rel]]
+              else
+                [:path, entry[:from_rel]]
+              end
         groups[key] ||= []
         groups[key] << entry
       end
@@ -795,7 +985,79 @@ module UG
           key_file(first[:key]) unless held?(first)
           next
         end
+        if key[0] == :tool
+          check_tool_source!(first) unless held?(first)
+          next
+        end
         check_source_tree(source, first[:from_rel], owner_only, owner_real)
+      end
+    end
+
+    def tool_source_dir(entry)
+      dir = File.join(@root, 'tools', entry[:tool_name])
+      begin
+        dst = File.lstat(dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!("places.yml: from #{entry[:display_from]} needs the tool #{entry[:tool_name]} installed")
+      end
+      unless dst.directory? && !dst.symlink?
+        unsafe!('a tool folder is not a plain folder')
+      end
+      current = File.join(dir, 'current')
+      begin
+        st = File.lstat(current)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!("places.yml: from #{entry[:display_from]} needs the tool #{entry[:tool_name]} installed")
+      end
+      unless st.symlink?
+        unsafe!('a tool current path is not a link')
+      end
+      target = File.readlink(current)
+      unless VERSION_RE =~ target
+        settings_error!('a tool current link does not point to a version folder')
+      end
+      vdir = File.join(dir, target)
+      begin
+        vst = File.lstat(vdir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!("places.yml: from #{entry[:display_from]} needs the tool #{entry[:tool_name]} installed")
+      end
+      unless vst.directory? && !vst.symlink?
+        unsafe!('an installed tool path is not a plain folder')
+      end
+      vdir
+    end
+
+    def check_tool_source!(entry)
+      root = tool_source_dir(entry)
+      rel = entry[:tool_path]
+      parts = rel.split('/')
+      current = root
+      parts.each_with_index do |part, index|
+        current = File.join(current, part)
+        begin
+          st = File.lstat(current)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
+        end
+        if st.symlink?
+          unsafe!("places.yml: from #{entry[:display_from]} contains a link")
+        end
+        last = index == parts.length - 1
+        if !last
+          unless st.directory?
+            settings_error!("places.yml: from #{entry[:display_from]} is not a plain path")
+          end
+          next
+        end
+        unless st.directory? || st.file?
+          unsafe!("places.yml: from #{entry[:display_from]} is not a plain file or folder")
+        end
+        if st.directory?
+          walk_check_tree(current, rel, [], [])
+        elsif st.file? && st.nlink > 1
+          unsafe!("places.yml: from #{entry[:display_from]} holds a hard-linked file")
+        end
       end
     end
 
@@ -946,6 +1208,9 @@ module UG
 
     def held?(entry)
       return false unless entry[:requires]
+      if entry[:requires][:version].nil?
+        return installed_version(entry[:requires][:name]).nil?
+      end
       installed_version(entry[:requires][:name]) != entry[:requires][:version]
     end
 
@@ -1070,6 +1335,7 @@ module UG
     def entry_name(entry)
       return entry[:to] if entry[:to]
       return "key:#{entry[:key]}" if entry[:kind] == :key
+      return entry[:display_from] if entry[:kind] == :tool
       entry[:from_rel]
     end
 
@@ -1095,6 +1361,10 @@ module UG
           elsif plan[:kind] == :path
             add_dest!(dests, plan[:name])
             copy_tree_item(source, plan[:name], stage, plan[:name])
+          elsif plan[:kind] == :tool
+            add_dest!(dests, plan[:name])
+            entry = plan[:entries].first
+            copy_tree_item(tool_source_dir(entry), entry[:tool_path], stage, plan[:name])
           end
         end
         check_stage_owner_only!(stage, owner_only)
@@ -1109,18 +1379,24 @@ module UG
     def target_matches_plans?(source, plans, target)
       allowed = {}
       leaf_dirs = {}
-      leaves = []
+      checks = []
       plans.each do |plan|
-        next unless plan[:kind] == :path
+        next unless plan[:kind] == :path || plan[:kind] == :tool
         rel = plan[:name]
-        leaves << rel
         parts = rel.split('/')
         parts.each_index { |i| allowed[fold_path(parts[0..i].join('/'))] = true }
-        st = File.lstat(File.join(source, rel)) rescue nil
+        if plan[:kind] == :path
+          src = File.join(source, rel)
+        else
+          entry = plan[:entries].first
+          src = File.join(tool_source_dir(entry), entry[:tool_path])
+        end
+        st = File.lstat(src) rescue nil
         leaf_dirs[fold_path(rel)] = true if st && st.directory?
+        checks << [rel, src]
       end
       return false unless tree_allowed?(target, '', allowed, leaf_dirs)
-      leaves.all? { |rel| same_stored_item?(File.join(source, rel), File.join(target, rel)) }
+      checks.all? { |rel, src| same_stored_item?(src, File.join(target, rel)) }
     end
 
     def tree_allowed?(dir, prefix, allowed, leaf_dirs)
@@ -1259,6 +1535,61 @@ module UG
           walk_stage(path, child, owner_only)
         elsif !st.file?
           unsafe!('the prepared package contains a special file')
+        end
+      end
+    end
+
+    def check_plain_target!(target)
+      st = File.lstat(target)
+      unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o755
+        unsafe!('the store commit path is not a plain folder')
+      end
+    end
+
+    def legacy_target?(target_id)
+      return false unless target_id == @real_commit
+      path = manifest_path(target_id)
+      return false unless exists_lstat?(path)
+      st = File.lstat(path)
+      return false unless st.file? && !st.symlink? && st.uid == Process.euid
+      load_manifest(target_id)['tree_hash'].nil?
+    end
+
+    def legacy_release?(target_id, plans)
+      return false unless legacy_target?(target_id)
+      legacy = load_manifest(target_id)
+      plans.any? do |plan|
+        next false unless plan[:requires] && !plan[:held]
+        legacy['placements'].any? { |placement| placement_matches?(placement, plan) }
+      end
+    end
+
+    def tree_digest(root)
+      digest = Digest::SHA256.new
+      feed_tree_digest(digest, root, '')
+      digest.hexdigest
+    end
+
+    def feed_tree_digest(digest, dir, rel)
+      Dir.entries(dir).sort.each do |name|
+        next if name == '.' || name == '..'
+        child = rel.empty? ? name : "#{rel}/#{name}"
+        path = File.join(dir, name)
+        st = File.lstat(path)
+        if st.symlink?
+          unsafe!('the store stage holds a link')
+        elsif st.directory?
+          digest.update("d #{child.bytesize}:#{child} #{st.mode & 0o777}\n")
+          feed_tree_digest(digest, path, child)
+        elsif st.file?
+          file_digest = Digest::SHA256.new
+          File.open(path, 'rb') do |file|
+            buffer = ''
+            file_digest.update(buffer) while file.read(65_536, buffer)
+          end
+          digest.update("f #{child.bytesize}:#{child} #{st.mode & 0o777} #{st.size} #{file_digest.hexdigest}\n")
+        else
+          unsafe!('the store stage holds a special file')
         end
       end
     end

@@ -1,0 +1,95 @@
+#!/bin/bash -p
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
+unset CDPATH
+self=${BASH_SOURCE[0]}
+[[ $self == */* ]] || self=./$self
+w_canon() { ( CDPATH=''; builtin cd -P "$1" 2>/dev/null && builtin pwd -P ); }
+w_fail() { printf 'ug-install-tool: stopped for safety: %s\n' "$1" >&2; exit 77; }
+if ((EUID == 0)); then
+  [[ $self == /* && ! -L $self ]] || w_fail 'as root, start it by its full path with no link in it'
+  d=$(w_canon "${self%/*}") || w_fail 'as root, start it by its full path with no link in it'
+  [[ $d == "${self%/*}" ]] || w_fail 'as root, start it by its full path with no link in it'
+fi
+exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+expected_uid=0
+w_meta() {
+  if [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]]; then
+    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+  else
+    /usr/bin/stat -c '%u %a' -- "$1" 2>/dev/null
+  fi
+}
+w_acl() {
+  local out os
+  os=$(/usr/bin/uname -s 2>/dev/null) || w_fail "cannot tell the system for $1"
+  [[ $os == Darwin ]] || return 0
+  out=$(/bin/ls -lde "$1" 2>/dev/null) || w_fail "cannot check the access list of $1"
+  [[ -n $out ]] || w_fail "cannot check the access list of $1"
+  [[ $out != *' allow '* ]] || w_fail "$1 has an access list that gives extra rights"
+}
+w_check_dir() {
+  local p=$1 meta uid mode
+  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
+  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+  meta=$(w_meta "$p") || w_fail "cannot read $p"
+  read -r uid mode <<<"$meta"
+  [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
+  [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
+  (( (8#$mode & 8#022) == 0 )) || w_fail "$p must be writable by its owner only"
+  w_acl "$p"
+}
+w_check_ancestor() {
+  local p=$1 meta uid mode
+  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
+  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+  meta=$(w_meta "$p") || w_fail "cannot read $p"
+  read -r uid mode <<<"$meta"
+  [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
+  [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
+  if (( (8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0 )); then
+    w_fail "$p must be writable by its owner only"
+  fi
+  w_acl "$p"
+}
+w_check_ancestors() {
+  local p=$1
+  while :; do
+    w_check_ancestor "$p"
+    [[ $p == / ]] && break
+    p=${p%/*}
+    p=${p:-/}
+  done
+}
+w_check_file() {
+  local p=$1 meta uid mode
+  [[ -f $p && ! -L $p ]] || w_fail "$p must be a plain file"
+  meta=$(w_meta "$p") || w_fail "cannot read $p"
+  read -r uid mode <<<"$meta"
+  [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
+  [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
+  (( (8#$mode & 8#022) == 0 )) || w_fail "$p must not be writable by group or others"
+  w_acl "$p"
+}
+if (( EUID == 0 )); then
+  bin=$(w_canon "${self%/*}") || w_fail "cannot resolve the folder of $self"
+  root=$(w_canon "${bin%/*}") || w_fail "cannot resolve the root folder of $self"
+  [[ $root == "${bin%/*}" ]] || w_fail "the root folder must have no link in its path"
+  parent=${root%/*}
+  [[ -n $parent ]] || parent=/
+  lib=$root/lib
+  w_check_ancestors "$parent"
+  w_check_dir "$root"
+  w_check_dir "$bin"
+  w_check_dir "$lib"
+  w_check_file "$self"
+  w_check_file "$lib/install-tool.bash"
+  w_check_file "$lib/base.bash"
+  w_check_file "$lib/exit-codes"
+  exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "$lib/install-tool.bash" "$@"
+fi
+lib=${self%/*}/../lib/install-tool.bash
+if [[ ! -f $lib || -L $lib ]]; then
+  printf 'ug-install-tool: stopped for safety: cannot read %s\n' "$lib" >&2
+  exit 77
+fi
+exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "$lib" "$@"
