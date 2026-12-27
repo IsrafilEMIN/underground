@@ -1,26 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-check_only=0
-alert_cmd=${UG_ALERT_CMD:-}
-status_file=${UG_STATUS_FILE:-}
-while (( $# )); do
-  case $1 in
-    --check) check_only=1; shift ;;
-    --alert)
-      (( $# >= 2 )) || { printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2; exit 64; }
-      alert_cmd=$2; shift 2
-      ;;
-    --status-file)
-      (( $# >= 2 )) || { printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2; exit 64; }
-      status_file=$2; shift 2
-      ;;
-    *)
-      printf 'usage: ug-sync [--check] [--alert CMD] [--status-file PATH]\n' >&2
-      exit 64
-      ;;
-  esac
-done
+if (( $# )); then
+  printf 'usage: ug-sync\n' >&2
+  exit 64
+fi
 
 src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source=host/lib/ug.bash disable=SC1091
@@ -33,34 +17,12 @@ data=$HOME/$(ug_fact owner_data)
 sources="$data/sources"
 unpack=$(ug_fact root)/code/bin/agent-unpack
 agent_user=$(ug_fact agent_user)
-lock_bin=$(ug_fact root)/code/bin/ug-lock
-[[ -x $lock_bin ]] || lock_bin=$src/host/agent/ug-lock
-pattern_file=$(ug_fact root)/code/secret-pattern
-[[ -r $pattern_file ]] || pattern_file=$src/host/agent/secret-pattern
-[[ -n $status_file ]] || status_file=$data/status.json
-alert_state=$data/alerts-active
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-if [[ -z ${UG_SYNC_LOCKED:-} && -x $lock_bin && -d $data ]]; then
-  export UG_SYNC_LOCKED=1
-  args=("$0")
-  (( check_only == 0 )) || args+=(--check)
-  [[ -z $alert_cmd ]] || args+=(--alert "$alert_cmd")
-  [[ -z ${UG_STATUS_FILE:-} && $status_file == "$data/status.json" ]] || args+=(--status-file "$status_file")
-  exec "$lock_bin" 0 "$data/ug-sync.lock" "${args[@]}"
-fi
 
 log() { printf '%s ug-sync: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 if [[ ! -f $sources ]]; then
   log "no $sources; run host/bin/ug-setup"
-  [[ ! -d $data ]] || ug_sync_write_status "$status_file" attention none "$now" missing-sources "no $sources" "run host/bin/ug-setup" >/dev/null 2>&1 || true
   exit 1
-fi
-
-if (( check_only )); then
-  ug_read_sources "$sources" "$HOME" ug-sync >/dev/null || exit 1
-  exit 0
 fi
 
 ug_engine_discover "$sources" "$HOME" "$data" ug-sync
@@ -73,20 +35,9 @@ done <<<"$synced"
 [[ $status -eq 0 ]] || log "one or more sources in $sources did not sync"
 config=$(ug_read_sources "$sources" "$HOME" ug-sync 2>/dev/null | awk -F '\t' '$2 == ".omp/agent" { print $1 }')
 if [[ -n $config ]]; then
-  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$pattern_file" ug-sync) || status=1
+  carly=$(ug_carly_sync "$config" "$HOME" "$data" "$(ug_fact root)/code/secret-pattern" ug-sync) || status=1
   while IFS= read -r line; do
     [[ -z $line ]] || log "$line"
   done <<<"$carly"
-fi
-delivered=none
-if [[ -n $config && -d $config/.git ]]; then
-  delivered=$(git -C "$config" rev-parse --short HEAD 2>/dev/null) || delivered=none
-fi
-if (( status == 0 )); then
-  ug_sync_write_status "$status_file" ok "$delivered" "$now" >/dev/null 2>&1 || true
-  ug_sync_alert "$alert_cmd" underground end sync-failed "sync recovered" "nothing to do" "$now" "$alert_state" "$pattern_file" || true
-else
-  ug_sync_write_status "$status_file" attention "$delivered" "$now" sync-failed "one or more sources in $sources did not sync" "run ug-sync and read the log" >/dev/null 2>&1 || true
-  ug_sync_alert "$alert_cmd" underground begin sync-failed "one or more sources in $sources did not sync" "run ug-sync and read the log" "$now" "$alert_state" "$pattern_file" || true
 fi
 exit $status
