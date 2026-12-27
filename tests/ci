@@ -58,6 +58,10 @@ save() {
 }
 
 run_tests() {
+  # Count each test and its break before either phase can stop the run.
+  if [[ $mode == counted ]]; then
+    printf '%s\n' "$((2 * $#))" >"$run/planned"
+  fi
   save tests tests/run "$@"
   save breaks tests/breaks/run "$@"
 }
@@ -83,8 +87,8 @@ work() {
       # shellcheck disable=SC2086
       run_tests $ids
       ;;
-    local-mac)
-      [[ $(id -u) -ne 0 ]] || stop refused 'local-mac does not run as root'
+    local-mac | counted)
+      [[ $(id -u) -ne 0 ]] || stop refused "$mode does not run as root"
       check_places
       ids=$(planned mac)
       ug_note warning tests/install-mac 'not run here: it needs root and a throwaway Mac'
@@ -117,7 +121,7 @@ work() {
       ((${#dirs[@]} == 1)) || stop missing "expected one Linux result folder, found ${#dirs[@]}"
       complete linux "$ids" "${dirs[0]%/}"
       ;;
-    *) stop usage 'tests/ci linux|local-mac|install|final [results folder]' ;;
+    *) stop usage 'tests/ci linux|local-mac|counted|install|final [results folder]' ;;
   esac
 }
 
@@ -167,20 +171,30 @@ case $name in
     ;;
 esac
 touch "$run/tests" "$run/breaks"
+tests_passed=$(lines ok tests)
+tests_failed=$(lines failed failures)
+breaks_caught=$(lines caught breaks)
+breaks_missed=$(lines missed failures)
 {
   printf 'command: tests/ci %s\n' "$mode"
   printf 'commit: %s\n' "$commit"
   printf 'files changed after the commit: %s\n' "$changed"
   printf 'seconds: %s\n' "$(($(date +%s) - started))"
   printf 'exit code: %s (%s)\n' "$code" "$name"
-  printf 'tests passed: %s\n' "$(lines ok tests)"
-  printf 'tests failed: %s\n' "$(lines failed failures)"
-  printf 'breaks caught: %s\n' "$(lines caught breaks)"
-  printf 'breaks missed: %s\n' "$(lines missed failures)"
+  printf 'tests passed: %s\n' "$tests_passed"
+  printf 'tests failed: %s\n' "$tests_failed"
+  printf 'breaks caught: %s\n' "$breaks_caught"
+  printf 'breaks missed: %s\n' "$breaks_missed"
   printf 'crashed: %s\n' "$(lines crashed errors)"
   printf 'results missing: %s\n' "$(lines missing errors)"
   printf 'warnings: %s\n' "$(lines warning warnings)"
 } | ug_redact | tee "$run/summary"
 [[ $mode != local-mac ]] || tests/report finish "$run" || true
 printf 'results: %s\n' "$run"
+if [[ $mode == counted && -s $run/planned ]]; then
+  planned_count=$(<"$run/planned")
+  passed_count=$((tests_passed + breaks_caught))
+  failed_count=$((tests_failed + breaks_missed))
+  printf '{"planned":%s,"passed":%s,"failed":%s}\n' "$planned_count" "$passed_count" "$failed_count"
+fi
 exit "$code"
