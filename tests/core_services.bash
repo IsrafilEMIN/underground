@@ -195,6 +195,10 @@ SH
 require 'json'
 st = '@ST@'
 host = 'mac.example.ts.net'
+if ENV['SHLVL'].to_s.empty? && ENV['TAILSCALE_BE_CLI'] != '1'
+  puts 'The Tailscale GUI failed to start'
+  exit 0
+end
 File.open(File.join(st, 'tailscale.log'), 'a') { |f| f.puts(ARGV.join(' ')) }
 state_path = File.join(st, 'tailscale_serve.json')
 def load_serve(path)
@@ -1758,4 +1762,19 @@ t_50_50() {
   assert_eq '' "$(sv_ts_paths 8443)" 'a set that leaves no handler keeps no handler'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a set that leaves no handler records no route'
   rm -f "$SV_ST/tailscale_nochange"
+}
+
+t_50_51() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  unset SHLVL TAILSCALE_BE_CLI
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq false "$(sv_has_problem service-route:web)" "setting a route without a shell has no problem ($sv_engine_out)"
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'setting a route without a shell creates the handler'
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:web)" "removing a route without a shell has no problem ($sv_engine_out)"
+  assert_eq '' "$(sv_ts_paths 8443)" 'removing a route without a shell clears the handler'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removing a route without a shell clears applied routes'
 }

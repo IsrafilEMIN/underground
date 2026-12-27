@@ -1476,7 +1476,8 @@ module UG
           Timeout.timeout(20) do
             out_r, out_w = IO.pipe if capture
             target = capture ? out_w : File::NULL
-            pid = Process.spawn({ 'PATH' => ENV['PATH'].to_s }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+            # Without a shell, the macOS app can start its GUI instead of the CLI.
+            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
             if capture
               out_w.close
               out_w = nil

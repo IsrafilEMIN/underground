@@ -2713,6 +2713,10 @@
 -          post, post_error = read_port_status(bin, route['port'])
 +          post, post_error = state, nil
 
+@ 50.51 core/lib/services.rb
+-            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
++            pid = Process.spawn(bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
 +  while false; do
