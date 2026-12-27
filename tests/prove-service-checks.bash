@@ -12,6 +12,44 @@ ps_proof_serve_live_check() {
   ps_ok 'the installed guard refused an unowned port; the test page and existing routes are unchanged'
 }
 
+ps_proof_locked_sync() {
+  # The helper holds services.lock. Wait for a complete automatic sync attempt.
+  "$PS_RUBY" -rjson -ropen3 -e '
+    root, host, published, target = ARGV
+    snapshot = File.read(published)
+    job = lambda do
+      text, status = Open3.capture2("/bin/launchctl", "print", target)
+      abort "cannot read sync job" unless status.success?
+      [Integer(text[/^\s*runs = (\d+)/, 1]), text[/^\s*last exit code = (\d+)/, 1]]
+    end
+    before = job.call.first
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+    loop do
+      runs, code = job.call
+      break if runs > before && code == "75"
+      abort "no busy sync exit" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      sleep 0.5
+    end
+    abort "busy sync changed status" unless File.read(published) == snapshot
+    %w[services.state.json services.applied.json].each do |name|
+      File.open("#{root}/owner/#{name}", File::RDONLY | File::NOFOLLOW) do |f|
+        st = f.stat
+        abort "unexpected proof state" unless st.file? && st.uid == Process.uid && st.nlink == 1 && (st.mode & 07777) == 0600
+        begin
+          f.chmod(0000)
+          out, status = Open3.capture2("#{root}/bin/ug-switch", "--config", host, "--json", "status")
+          abort "unreadable #{name} was not refused" unless status.exitstatus == 77 && JSON.parse(out)["id"] == "services-unsafe"
+        ensure
+          f.chmod(0600)
+        end
+      end
+    end
+  ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$PS_PUBLISHED" "gui/$PS_OWNER_UID/underground.sources" ||
+    ps_die 'busy sync or unreadable service state check failed' 1
+  ps_owner_loaded ptick || ps_die 'ptick stopped during the state checks' 1
+  ps_ok 'busy sync returned 75 without changing status; unreadable state files were refused and ptick stayed loaded'
+}
+
 ps_proof_invalid_push() {
   ps_step 'Proof: invalid services.yml keeps the previous delivery and reports the cause'
   local path=$PS_CHECKOUT/services.yml

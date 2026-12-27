@@ -529,3 +529,133 @@ t_50_44() {
     fi
   done
 }
+
+cj53_restore() {
+  local state=$1 applied=$2
+  rm -f "$state" "$applied"
+  cp "$SV_T/state.keep" "$state"
+  cp "$SV_T/applied.keep" "$applied"
+  chmod 600 "$state" "$applied"
+}
+
+cj53_refuse() {
+  local label=$1 file=$2 uid
+  uid=$(id -u)
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq 77 "$(printf '%s' "$sv_engine_out" | sv_jget error code)" "$label is refused as unsafe"
+  assert_eq services-unsafe "$(printf '%s' "$sv_engine_out" | sv_jget error id)" "$label refusal id"
+  assert_contains "$file" "$(printf '%s' "$sv_engine_out" | sv_jget error message)" "$label refusal names the file"
+  cmp -s "$SV_T/plist.keep" "$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist" || fail "$label changed the running plist"
+  [[ -f $SV_ST/loaded/user_${uid}_underground_svc_web ]] || fail "$label unloaded the running job"
+  assert_eq 0 "$(sv_launch_count 'bootout ')" "$label did not boot out the job"
+  assert_eq 0 "$(sv_launch_count 'disable ')" "$label did not disable the job"
+  assert_eq 0 "$(sv_launch_count 'bootstrap ')" "$label did not bootstrap a job"
+  [[ ! -s $SV_ST/tailscale.log ]] || fail "$label changed Tailscale Serve"
+}
+
+t_50_53() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"'"$SV_COMMIT"'","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"owner","when":"always","when_kind":"always","interval":null,"calendar":null,"requires":null,"route":"/web","upstream":"http://127.0.0.1:8123","allowed_args":[],"limit":null}]}'
+  local state=$SV_DATA/services.state.json applied=$SV_DATA/services.applied.json
+  local plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist
+  export SV_KEEP_STATE=1
+  rm -f "$state" "$applied"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq '' "$(printf '%s' "$sv_engine_out" | sv_jget error)" "missing state and applied are allowed as fresh ($sv_engine_out)"
+  assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].length')" 'fresh reconciliation has no problems'
+  [[ ! -e $state && ! -L $state ]] || fail 'fresh reconciliation created a state file'
+  assert_eq '{}' "$(/usr/bin/ruby -rjson -e 'puts JSON.generate(JSON.parse(File.read(ARGV[0]))["jobs"])' "$applied")" 'fresh reconciliation recorded no applied jobs'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$applied")" 'fresh reconciliation recorded no applied routes'
+  unset SV_KEEP_STATE
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '' "$(printf '%s' "$sv_engine_out" | sv_jget error)" "baseline service starts ($sv_engine_out)"
+  [[ -f $plist ]] || fail 'baseline service wrote no plist'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$applied")" 'baseline applied the route'
+  cp "$state" "$SV_T/state.keep"
+  cp "$applied" "$SV_T/applied.keep"
+  cp "$plist" "$SV_T/plist.keep"
+  chmod 600 "$SV_T/state.keep" "$SV_T/applied.keep"
+
+  local bodies=(
+    '{not json'
+    '{"format":2,"enabled":["web"]}'
+    '{"format":1,"enabled":["web","Bad Name"]}'
+  )
+  local abodies=(
+    '{not json'
+    '{"format":2,"commit":"'"$SV_COMMIT"'","jobs":{},"routes":[]}'
+    '{"format":1,"commit":"'"$SV_COMMIT"'","jobs":{"web":"bad"},"routes":[]}'
+    '{"format":1,"commit":"'"$SV_COMMIT"'","jobs":{},"routes":["bad"]}'
+  )
+  local i
+  export SV_KEEP_STATE=1
+  for i in "${!bodies[@]}"; do
+    cj53_restore "$state" "$applied"
+    printf '%s\n' "${bodies[i]}" >"$state"
+    chmod 600 "$state"
+    cp "$state" "$SV_T/state.before"
+    cp "$applied" "$SV_T/applied.before"
+    cj53_refuse "state case $((i + 1))" services.state.json
+    cmp -s "$state" "$SV_T/state.before" || fail "state case $((i + 1)) changed the state file"
+    cmp -s "$applied" "$SV_T/applied.before" || fail "state case $((i + 1)) changed the applied file"
+  done
+  cj53_restore "$state" "$applied"
+  cp "$state" "$SV_T/state.before"
+  cp "$applied" "$SV_T/applied.before"
+  chmod 000 "$state"
+  cj53_refuse 'unreadable state' services.state.json
+  assert_eq 0 "$(stat -f '%Lp' "$state")" 'unreadable state kept its mode'
+  chmod 600 "$state"
+  cmp -s "$state" "$SV_T/state.before" || fail 'unreadable state changed the state file'
+  cmp -s "$applied" "$SV_T/applied.before" || fail 'unreadable state changed the applied file'
+  cj53_restore "$state" "$applied"
+  cp "$state" "$SV_T/state.link"
+  cp "$applied" "$SV_T/applied.before"
+  rm -f "$state"
+  ln -s "$SV_T/state.link" "$state"
+  cj53_refuse 'symlink state' services.state.json
+  [[ -L $state && $(readlink "$state") == "$SV_T/state.link" ]] || fail 'symlink state was replaced on refusal'
+  cmp -s "$applied" "$SV_T/applied.before" || fail 'symlink state changed the applied file'
+
+  for i in "${!abodies[@]}"; do
+    cj53_restore "$state" "$applied"
+    printf '%s\n' "${abodies[i]}" >"$applied"
+    chmod 600 "$applied"
+    cp "$state" "$SV_T/state.before"
+    cp "$applied" "$SV_T/applied.before"
+    cj53_refuse "applied case $((i + 1))" services.applied.json
+    cmp -s "$state" "$SV_T/state.before" || fail "applied case $((i + 1)) changed the state file"
+    cmp -s "$applied" "$SV_T/applied.before" || fail "applied case $((i + 1)) changed the applied file"
+  done
+  cj53_restore "$state" "$applied"
+  cp "$state" "$SV_T/state.before"
+  cp "$applied" "$SV_T/applied.before"
+  chmod 000 "$applied"
+  cj53_refuse 'unreadable applied' services.applied.json
+  assert_eq 0 "$(stat -f '%Lp' "$applied")" 'unreadable applied kept its mode'
+  chmod 600 "$applied"
+  cmp -s "$state" "$SV_T/state.before" || fail 'unreadable applied changed the state file'
+  cmp -s "$applied" "$SV_T/applied.before" || fail 'unreadable applied changed the applied file'
+  cj53_restore "$state" "$applied"
+  cp "$state" "$SV_T/state.before"
+  cp "$applied" "$SV_T/applied.link"
+  rm -f "$applied"
+  ln -s "$SV_T/applied.link" "$applied"
+  cj53_refuse 'symlink applied' services.applied.json
+  [[ -L $applied && $(readlink "$applied") == "$SV_T/applied.link" ]] || fail 'symlink applied was replaced on refusal'
+  cmp -s "$state" "$SV_T/state.before" || fail 'symlink applied changed the state file'
+
+  cj53_restore "$state" "$applied"
+  unset SV_KEEP_STATE
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '' "$(printf '%s' "$sv_engine_out" | sv_jget error)" "valid files recover reconciliation ($sv_engine_out)"
+  assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].length')" 'recovered reconciliation has no problems'
+  assert_eq on "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["states"]["web"]["state"]')" 'recovered reconciliation keeps web on'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$state")" 'recovered reconciliation keeps the enabled state'
+}

@@ -40,6 +40,12 @@ module UG
       end
     end
 
+    def validate_owner_files!
+      enabled = @engine.enabled_names
+      @engine.read_applied
+      enabled
+    end
+
     def validate_old_args!
       @old_keepalive = false
       @old_disabled = false
@@ -458,10 +464,10 @@ module UG
     def on(name)
       validate_old_args!
       with_lock do
+        enabled = validate_owner_files!
         commit = @engine.current_commit
         raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
         entry = entry_for(commit, name)
-        enabled = @engine.enabled_names
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
         validate_old_migration!(name, entry)
         new_phase = false
@@ -519,10 +525,10 @@ module UG
     def off(name)
       validate_old_args!
       with_lock do
+        enabled = validate_owner_files!
         commit = @engine.current_commit
         raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
         entry = entry_for(commit, name)
-        enabled = @engine.enabled_names
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already off", 'nothing was changed') unless enabled.include?(name)
         validate_old_migration!(name, entry)
         idle = begin

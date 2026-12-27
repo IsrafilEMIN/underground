@@ -29,8 +29,28 @@ module UG
       raise UG::Error.new(78, 'services-invalid', text, 'correct services.yml and run the sync again')
     end
 
-    def self.unsafe!(text)
-      raise UG::Error.new(77, 'services-unsafe', text, 'fix what the message names; nothing was changed')
+    def self.unsafe!(text, action = 'fix what the message names; nothing was changed')
+      raise UG::Error.new(77, 'services-unsafe', text, action)
+    end
+
+    def self.owner_unsafe!(label, text)
+      unsafe!(text, "restore #{label} from a known good copy in the owner folder, then run ug-sync again")
+    end
+
+    def self.read_owner_json!(path, max, label)
+      st = File.lstat(path)
+      owner_unsafe!(label, "#{label} is not a plain file") unless st.file?
+      owner_unsafe!(label, "#{label} is not readable") if (st.mode & 0o444) == 0
+      raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(max + 1) }
+      owner_unsafe!(label, "#{label} is too large") if raw && raw.bytesize > max
+      JSON.parse(raw.to_s)
+    rescue Errno::ENOENT
+      return :missing unless st
+      owner_unsafe!(label, "#{label} disappeared while reading")
+    rescue SystemCallError, IOError
+      owner_unsafe!(label, "#{label} could not be read")
+    rescue JSON::ParserError
+      owner_unsafe!(label, "#{label} is not valid JSON")
     end
 
     def self.lstat(path)
@@ -592,12 +612,118 @@ module UG
         File.join(@data, 'services.applied.json')
       end
 
+      STATE_FIELDS = %w[format enabled].freeze
+      APPLIED_FIELDS = %w[format commit jobs routes].freeze
+      ROUTE_FIELDS = %w[name path upstream port].freeze
+      JOB_FIELDS = %w[
+        name as when_kind when interval calendar argv paths limit
+        allowed_args requires route upstream log commit enabled held error job_digest
+      ].freeze
+
+      def load_state!
+        label = 'services.state.json'
+        doc = Services.read_owner_json!(state_path, 262_144, label)
+        return nil if doc == :missing
+        validate_header!(doc, label, STATE_FIELDS)
+        names = doc['enabled']
+        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
+          Services.owner_unsafe!(label, "#{label} needs a list of unique service names")
+        end
+        doc
+      end
+
+      def validate_header!(doc, label, fields)
+        return if doc.is_a?(Hash) && doc['format'].eql?(FORMAT) && doc.keys.sort == fields.sort
+        Services.owner_unsafe!(label, "#{label} has invalid fields or format")
+      end
+
+      def load_applied!
+        label = 'services.applied.json'
+        doc = Services.read_owner_json!(applied_path, 1_048_576, label)
+        return nil if doc == :missing
+        validate_header!(doc, label, APPLIED_FIELDS)
+        unless doc['commit'].is_a?(String) && Services::COMMIT_RE =~ doc['commit']
+          Services.owner_unsafe!(label, 'services.applied.json commit must be a commit id')
+        end
+        jobs = doc['jobs']
+        Services.owner_unsafe!(label, 'services.applied.json jobs must be an object') unless jobs.is_a?(Hash)
+        jobs.each do |name, spec|
+          unless name.is_a?(String) && Services::NAME_RE =~ name
+            Services.owner_unsafe!(label, 'services.applied.json has an invalid job name')
+          end
+          unless spec.is_a?(Hash) && valid_applied_job?(name, spec)
+            Services.owner_unsafe!(label, "services.applied.json job #{name} is invalid")
+          end
+        end
+        routes = doc['routes']
+        Services.owner_unsafe!(label, 'services.applied.json routes must be a list') unless routes.is_a?(Array)
+        routes.each do |route|
+          Services.owner_unsafe!(label, 'services.applied.json has an invalid route') unless valid_applied_route?(route)
+        end
+        doc
+      end
+
+      def valid_applied_job?(name, spec)
+        spec.each do |key, value|
+          return false unless key.is_a?(String) && JOB_FIELDS.include?(key)
+          ok = case key
+               when 'name' then value.is_a?(String) && Services::NAME_RE =~ value && value == name
+               when 'as' then value == 'owner' || value == 'agent'
+               when 'when_kind' then %w[always every at on_call].include?(value)
+               when 'when' then value.is_a?(String) && Services::PRINTABLE_RE =~ value
+               when 'interval' then value.nil? || (value.is_a?(Integer) && value.between?(1, 86_400))
+               when 'calendar'
+                 value.nil? || (value.is_a?(Array) && value.length == 2 &&
+                   value[0].is_a?(Integer) && value[0].between?(0, 23) &&
+                   value[1].is_a?(Integer) && value[1].between?(0, 59))
+               when 'argv'
+                 value.is_a?(Array) &&
+                   value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x }
+               when 'paths'
+                 value.is_a?(Array) && value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x }
+               when 'limit' then value.nil? || (value.is_a?(Integer) && value.between?(1, Services::MAX_LIMIT))
+               when 'allowed_args'
+                 value.is_a?(Array) &&
+                   value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x && x.length.between?(1, 200) }
+               when 'requires'
+                 value.nil? ||
+                   (value.is_a?(Hash) &&
+                    value.keys.all? { |k| k.is_a?(String) && %w[name version].include?(k) } &&
+                    value['name'].is_a?(String) && Services::NAME_RE =~ value['name'] &&
+                    value['version'].is_a?(String) && Services::VERSION_RE =~ value['version'])
+               when 'route' then value.nil? || (value.is_a?(String) && Services.valid_route?(value))
+               when 'upstream' then value.nil? || (value.is_a?(String) && Services.valid_upstream?(value))
+               when 'log' then value.nil? || (value.is_a?(String) && Services::PRINTABLE_RE =~ value)
+               when 'commit' then value.is_a?(String) && Services::COMMIT_RE =~ value
+               when 'enabled', 'held' then value == true || value == false
+               when 'error' then value.nil? || (value.is_a?(String) && Services::PRINTABLE_RE =~ value)
+               when 'job_digest'
+                 value.nil? || (value.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(value))
+               else false
+               end
+          return false unless ok
+        end
+        spec['name'] == name && spec['as'] && spec['when_kind'] && spec['commit'] &&
+          spec['argv'] && !spec['argv'].empty? && spec['paths'] && spec['enabled'] == true
+      end
+
+      def valid_applied_route?(route)
+        return false unless route.is_a?(Hash)
+        return false unless route.keys.all? { |k| k.is_a?(String) && ROUTE_FIELDS.include?(k) }
+        name = route['name']
+        path = route['path']
+        upstream = route['upstream']
+        port = route['port']
+        name.is_a?(String) && Services::NAME_RE =~ name &&
+          path.is_a?(String) && Services.valid_route?(path) &&
+          upstream.is_a?(String) && Services.valid_upstream?(upstream) &&
+          port.is_a?(Integer) && port.between?(1, 65_535)
+      end
+
       def enabled_names
-        doc = Services.read_json(state_path, 262_144)
-        return [] unless doc.is_a?(Hash) && doc['format'] == FORMAT && doc['enabled'].is_a?(Array)
-        doc['enabled'].select { |n| n.is_a?(String) && Services::NAME_RE =~ n }.uniq.sort
-      rescue StandardError
-        []
+        doc = load_state!
+        return [] unless doc
+        doc['enabled'].sort
       end
 
       def set_enabled(names)
@@ -606,13 +732,9 @@ module UG
       end
 
       def read_applied
-        doc = Services.read_json(applied_path, 1_048_576)
-        return { 'jobs' => {}, 'routes' => [] } unless doc.is_a?(Hash) && doc['format'] == FORMAT
-        jobs = doc['jobs'].is_a?(Hash) ? doc['jobs'] : {}
-        routes = doc['routes'].is_a?(Array) ? doc['routes'] : []
-        { 'jobs' => jobs, 'routes' => routes, 'commit' => doc['commit'] }
-      rescue StandardError
-        { 'jobs' => {}, 'routes' => [] }
+        doc = load_applied!
+        return { 'jobs' => {}, 'routes' => [] } unless doc
+        { 'jobs' => doc['jobs'], 'routes' => doc['routes'], 'commit' => doc['commit'] }
       end
 
       def manifest_for(commit)
@@ -637,12 +759,13 @@ module UG
       end
 
       def apply_inner(commit:, check:)
+        enabled = enabled_names
+        prev_applied = read_applied
         commit = current_commit if commit.nil?
         raise UG::Error.new(78, 'services-manifest', 'no delivered config for services', 'run ug-sync first') if commit.nil?
         manifest = manifest_for(commit)
         entries = manifest['services']
-        enabled = enabled_names
-        prev_jobs = read_applied['jobs']
+        prev_jobs = prev_applied['jobs']
         # Permission to run in one account does not transfer to another.
         kept_enabled = entries.each_with_object([]) do |entry, kept|
           name = entry['name']
@@ -753,7 +876,7 @@ module UG
           end
           status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names)
           problems.concat(status_problems)
-          routes, route_problems = apply_routes(desired, error_names)
+          routes, route_problems = apply_routes(desired, error_names, prev_applied['routes'])
           problems.concat(route_problems)
           applied = {
             'format' => FORMAT, 'commit' => commit, 'jobs' => desired.merge(retained), 'routes' => routes
@@ -1320,7 +1443,7 @@ module UG
         problems
       end
 
-      def apply_routes(desired, excluded = {})
+      def apply_routes(desired, excluded = {}, previous_routes = nil)
         declared = []
         routes = []
         problems = []
@@ -1343,7 +1466,7 @@ module UG
           end
         end
         previous = {}
-        read_applied['routes'].each do |r|
+        (previous_routes || read_applied['routes']).each do |r|
           next unless r.is_a?(Hash)
           name, path, upstream, port = r.values_at('name', 'path', 'upstream', 'port')
           next unless name.is_a?(String) && Services::NAME_RE =~ name && path.is_a?(String) && Services.valid_route?(path)

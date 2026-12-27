@@ -115,6 +115,10 @@ core/bin/ug-run --root /opt/underground --json ask --status
 
 ## Logs, status and hold-back
 
+If a switch holds the service lock, `ug-sync` returns `75` without replacing the published status or sending an alert. The next scheduled sync tries again. Delivery can already have completed.
+
+Missing state files mean no saved state. If an existing `services.state.json` or `services.applied.json` is unreadable or invalid, the runner refuses to change jobs or routes. Restore the affected file from a known good copy before trying again.
+
 - `ug-sync` calls the service step after delivery. A service problem does not undo the delivered config; it adds a message `service:<name>` (or `service-route:<name>`) to the published status and a fact `service <name>` with `on`, `off`, `held: needs <tool>@<version>` or `error: ...`.
 - Service lifecycle lines go to the account log in format 1 with `block` equal to the service name, so `ug-log <service>` shows them. Owner service lines are in `<folder>/owner/log.jsonl`; agent service lines are in the agent-owned `~/.local/state/underground/log.jsonl`, read by the agent with `ug-log --config <folder>/config/services-agent.json <service>`. The agent reader accepts only a plain agent-owned `0600` file in the agent state folder.
 - A failure to start, a timeout or three consecutive failed runs produce a `service:<name>` message. A removal that cannot unload, disable, read launchd state, or reach the agent receiver becomes a `service:<name>` (or `services-agent`) message and keeps the previous job for retry.

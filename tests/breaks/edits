@@ -2713,6 +2713,15 @@
 -          post, post_error = read_port_status(bin, route['port'])
 +          post, post_error = state, nil
 
+@ 50.52 core/bin/ug-sync
+-          raise e if e.code == 75 && e.id == 'services-busy'
++          nil
+@ 50.53 core/lib/services.rb
+-        doc = Services.read_owner_json!(state_path, 262_144, label)
++        doc = Services.read_json(state_path, 262_144) || :missing
+@ 50.54 core/lib/switch.rb
+-      enabled = @engine.enabled_names
++      enabled = []
 @ 50.51 core/lib/services.rb
 -            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
 +            pid = Process.spawn(bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)

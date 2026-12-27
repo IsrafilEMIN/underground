@@ -265,3 +265,195 @@ t_50_34() {
   [[ ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the restored old job stays disabled'
   sv_sw_line "bootstrap gui/501 $plist" >/dev/null || fail 'the failed new proof did not bootstrap the old job again'
 }
+
+sw54_reset_off() {
+  local uid
+  uid=$(id -u)
+  sv_sw_old_fixture "$SV_T/old/old.plist" com.old.one at
+  rm -f "$SV_ST/disabled/gui_501_com_old_one"
+  rm -f "$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist"
+  rm -f "$SV_ST/loaded/user_${uid}_underground_svc_one" "$SV_ST/mode/user_${uid}_underground_svc_one" \
+    "$SV_ST/disabled/user_${uid}_underground_svc_one"
+  rm -f "$SV_OWNER_HOME/.local/state/underground/services/one.json"
+  rm -f "$SV_DATA/services.switch.json" "$SV_DATA/services.state.json" "$SV_DATA/services.applied.json"
+  cp "$SV_T/state.off" "$SV_DATA/services.state.json"
+  cp "$SV_T/applied.off" "$SV_DATA/services.applied.json"
+  chmod 600 "$SV_DATA/services.state.json" "$SV_DATA/services.applied.json"
+}
+
+sw54_reset_on() {
+  rm -f "$SV_DATA/services.state.json" "$SV_DATA/services.applied.json"
+  cp "$SV_T/state.on" "$SV_DATA/services.state.json"
+  cp "$SV_T/applied.on" "$SV_DATA/services.applied.json"
+  chmod 600 "$SV_DATA/services.state.json" "$SV_DATA/services.applied.json"
+}
+
+sw54_refuse() {
+  local label=$1 file=$2 action=$3
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/sudo.log"
+  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" "$action" one
+  assert_eq 77 "$(sv_sw_field code)" "$label is refused as unsafe"
+  assert_eq services-unsafe "$(sv_sw_field id)" "$label refusal id"
+  assert_contains "$file" "$(sv_sw_field message)" "$label refusal names the file"
+  assert_contains "$file" "$(sv_sw_field action)" "$label refusal action names the file"
+  if grep -q -E '^(disable|bootout|bootstrap|enable) ' "$SV_ST/launchctl.log"; then
+    fail "$label changed launchd"
+  fi
+  [[ ! -s $SV_ST/sudo.log ]] || fail "$label used sudo"
+}
+
+t_50_54() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  local state=$SV_DATA/services.state.json applied=$SV_DATA/services.applied.json
+  local plist=$SV_T/old/old.plist new_plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  local old_loaded=$SV_ST/loaded/gui_501_com_old_one old_disabled=$SV_ST/disabled/gui_501_com_old_one
+  local uid new_loaded
+  uid=$(id -u)
+  new_loaded=$SV_ST/loaded/user_${uid}_underground_svc_one
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  cp "$state" "$SV_T/state.off"
+  cp "$applied" "$SV_T/applied.off"
+  chmod 600 "$SV_T/state.off" "$SV_T/applied.off"
+
+  sw54_reset_off
+  rm -f "$state" "$applied"
+  : >"$SV_ST/launchctl.log"
+  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  assert_eq true "$(sv_sw_field ok)" "missing fresh state files allow switch on ($SV_SW_OUT)"
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$state")" 'fresh switch on records one enabled'
+  [[ -f $new_plist ]] || fail 'fresh switch on did not write the new plist'
+  [[ ! -e $old_loaded && -f $old_disabled ]] || fail 'fresh switch on did not replace the old job'
+
+  local sb=(
+    '{not json'
+    '{"format":2,"enabled":[]}'
+    '{"format":1,"enabled":["Bad Name"]}'
+  )
+  local ab=(
+    '{not json'
+    '{"format":2,"commit":"'"$SV_COMMIT"'","jobs":{},"routes":[]}'
+    '{"format":1,"commit":"'"$SV_COMMIT"'","jobs":{"one":"bad"},"routes":[]}'
+  )
+  local i
+  for i in "${!sb[@]}"; do
+    sw54_reset_off
+    printf '%s\n' "${sb[i]}" >"$state"
+    chmod 600 "$state"
+    cp "$state" "$SV_T/state.before"
+    cp "$applied" "$SV_T/applied.before"
+    sw54_refuse "on state case $((i + 1))" services.state.json on
+    cmp -s "$state" "$SV_T/state.before" || fail "on state case $((i + 1)) changed the state file"
+    cmp -s "$applied" "$SV_T/applied.before" || fail "on state case $((i + 1)) changed the applied file"
+    [[ ! -e $new_plist ]] || fail "on state case $((i + 1)) started the new service"
+    [[ -f $old_loaded && ! -e $old_disabled ]] || fail "on state case $((i + 1)) changed the old job"
+    [[ ! -e $SV_DATA/services.switch.json ]] || fail "on state case $((i + 1)) recorded a switch"
+  done
+  sw54_reset_off
+  cp "$state" "$SV_T/state.before"
+  cp "$applied" "$SV_T/applied.before"
+  chmod 000 "$state"
+  sw54_refuse 'on unreadable state' services.state.json on
+  assert_eq 0 "$(stat -f '%Lp' "$state")" 'unreadable switch state kept its mode'
+  chmod 600 "$state"
+  cmp -s "$state" "$SV_T/state.before" || fail 'on unreadable state changed the state file'
+  cmp -s "$applied" "$SV_T/applied.before" || fail 'on unreadable state changed the applied file'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'on unreadable state changed the services'
+  sw54_reset_off
+  cp "$state" "$SV_T/state.link"
+  cp "$applied" "$SV_T/applied.before"
+  rm -f "$state"
+  ln -s "$SV_T/state.link" "$state"
+  sw54_refuse 'on symlink state' services.state.json on
+  [[ -L $state && $(readlink "$state") == "$SV_T/state.link" ]] || fail 'on symlink state was replaced on refusal'
+  cmp -s "$applied" "$SV_T/applied.before" || fail 'on symlink state changed the applied file'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'on symlink state changed the services'
+
+  for i in "${!ab[@]}"; do
+    sw54_reset_off
+    printf '%s\n' "${ab[i]}" >"$applied"
+    chmod 600 "$applied"
+    cp "$state" "$SV_T/state.before"
+    cp "$applied" "$SV_T/applied.before"
+    sw54_refuse "on applied case $((i + 1))" services.applied.json on
+    cmp -s "$state" "$SV_T/state.before" || fail "on applied case $((i + 1)) changed the state file"
+    cmp -s "$applied" "$SV_T/applied.before" || fail "on applied case $((i + 1)) changed the applied file"
+    [[ ! -e $new_plist ]] || fail "on applied case $((i + 1)) started the new service"
+    [[ -f $old_loaded && ! -e $old_disabled ]] || fail "on applied case $((i + 1)) changed the old job"
+    [[ ! -e $SV_DATA/services.switch.json ]] || fail "on applied case $((i + 1)) recorded a switch"
+  done
+  sw54_reset_off
+  cp "$state" "$SV_T/state.before"
+  cp "$applied" "$SV_T/applied.before"
+  chmod 000 "$applied"
+  sw54_refuse 'on unreadable applied' services.applied.json on
+  assert_eq 0 "$(stat -f '%Lp' "$applied")" 'unreadable switch applied kept its mode'
+  chmod 600 "$applied"
+  cmp -s "$state" "$SV_T/state.before" || fail 'on unreadable applied changed the state file'
+  cmp -s "$applied" "$SV_T/applied.before" || fail 'on unreadable applied changed the applied file'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'on unreadable applied changed the services'
+  sw54_reset_off
+  cp "$state" "$SV_T/state.before"
+  cp "$applied" "$SV_T/applied.link"
+  rm -f "$applied"
+  ln -s "$SV_T/applied.link" "$applied"
+  sw54_refuse 'on symlink applied' services.applied.json on
+  [[ -L $applied && $(readlink "$applied") == "$SV_T/applied.link" ]] || fail 'on symlink applied was replaced on refusal'
+  cmp -s "$state" "$SV_T/state.before" || fail 'on symlink applied changed the state file'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'on symlink applied changed the services'
+
+  sw54_reset_off
+  : >"$SV_ST/launchctl.log"
+  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  assert_eq true "$(sv_sw_field ok)" "valid files recover the switch on ($SV_SW_OUT)"
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$state")" 'recovered switch on records one enabled'
+  [[ -f $new_plist && -e $new_loaded && ! -e $old_loaded && -f $old_disabled ]] ||
+    fail 'recovered switch on did not replace the old job'
+  cp "$state" "$SV_T/state.on"
+  cp "$applied" "$SV_T/applied.on"
+  cp "$SV_DATA/services.switch.json" "$SV_T/switch.keep"
+  chmod 600 "$SV_T/state.on" "$SV_T/applied.on" "$SV_T/switch.keep"
+
+  for i in "${!sb[@]}"; do
+    sw54_reset_on
+    printf '%s\n' "${sb[i]}" >"$state"
+    chmod 600 "$state"
+    cp "$state" "$SV_T/state.before"
+    cp "$applied" "$SV_T/applied.before"
+    sw54_refuse "off state case $((i + 1))" services.state.json off
+    cmp -s "$state" "$SV_T/state.before" || fail "off state case $((i + 1)) changed the state file"
+    cmp -s "$applied" "$SV_T/applied.before" || fail "off state case $((i + 1)) changed the applied file"
+    [[ -e $new_plist && -f $new_loaded && ! -e $old_loaded && -f $old_disabled ]] ||
+      fail "off state case $((i + 1)) changed the jobs"
+    cmp -s "$SV_DATA/services.switch.json" "$SV_T/switch.keep" || fail "off state case $((i + 1)) recorded a switch"
+  done
+
+  for i in "${!ab[@]}"; do
+    sw54_reset_on
+    printf '%s\n' "${ab[i]}" >"$applied"
+    chmod 600 "$applied"
+    cp "$state" "$SV_T/state.before"
+    cp "$applied" "$SV_T/applied.before"
+    sw54_refuse "off applied case $((i + 1))" services.applied.json off
+    cmp -s "$state" "$SV_T/state.before" || fail "off applied case $((i + 1)) changed the state file"
+    cmp -s "$applied" "$SV_T/applied.before" || fail "off applied case $((i + 1)) changed the applied file"
+    [[ -e $new_plist && -f $new_loaded && ! -e $old_loaded && -f $old_disabled ]] ||
+      fail "off applied case $((i + 1)) changed the jobs"
+    cmp -s "$SV_DATA/services.switch.json" "$SV_T/switch.keep" || fail "off applied case $((i + 1)) recorded a switch"
+  done
+
+  sw54_reset_on
+  : >"$SV_ST/launchctl.log"
+  sv_sw_run --old gui/501/com.old.one "$plist" off one
+  assert_eq true "$(sv_sw_field ok)" "valid files recover the switch off ($SV_SW_OUT)"
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$state")" 'recovered switch off clears the enabled state'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'recovered switch off did not restore the old job'
+}

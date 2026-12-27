@@ -162,3 +162,83 @@ t_50_46() {
     assert_eq 75 "$PS_SWITCH_RC" 'lock contention past the deadline remains a failure'
   ) || fail 'service switch contention check failed'
 }
+
+t_50_52() {
+  csy_install
+  local name repo=$CS_DIR/repo alert=$CS_DIR/bin/alert alerts=$CS_DIR/alerts.jsonl status=$CS_PUBLISHED/underground.json
+  name=$(ca_test_name "$(id -un)")
+  mkdir -p "$CS_DIR/bin" "$CS_DIR/agent_home" || fail 'cannot create sync fixture dirs'
+  printf '#!/bin/sh\n[ ! -e "$2" ] || exit 1\ncat >> "$1"\n' >"$alert" || fail 'cannot write alert command'
+  chmod +x "$alert"
+  cat >>"$CS_CONFIG" <<EOF
+alert:
+  - $alert
+  - $alerts
+  - $CS_DIR/alert.fail
+EOF
+  cat >"$CS_ROOT/lib/cs52_etc.rb" <<RUBY
+require 'etc'
+module Etc
+  class << self
+    alias_method :__cs52_getpwnam, :getpwnam
+    def getpwnam(name)
+      return Struct.new(:name, :dir, :uid).new(name, "$CS_DIR/agent_home", 1000) if name == "$name"
+      __cs52_getpwnam(name)
+    end
+  end
+end
+RUBY
+  /usr/bin/ruby -e 'p=ARGV[0]; s=File.read(p); File.write(p, s.sub(/\A#!.*\n/) { |h| h + "require_relative \x27../lib/cs52_etc\x27\n" })' "$CS_BIN" ||
+    fail 'cannot add the test account stub'
+  export GIT_AUTHOR_NAME=example GIT_AUTHOR_EMAIL=example@example.org GIT_COMMITTER_NAME=example GIT_COMMITTER_EMAIL=example@example.org
+  git init -q --bare "$CS_DIR/server.git" && git init -q -b next "$repo" || fail 'cannot create the sync source'
+  printf 'places: [{from: item.txt}]\n' >"$repo/places.yml"
+  printf 'good\n' >"$repo/item.txt"
+  cat >"$repo/services.yml" <<'YAML'
+format: 1
+services:
+  - name: pfail
+    run: ["store:bin/missing"]
+    as: owner
+    when: always
+    limit: none
+YAML
+  printf '%s\n' '{"format":1,"enabled":["pfail"]}' >"$CS_ROOT/owner/services.state.json" || fail 'cannot enable the failing service'
+  git -C "$repo" add . && git -C "$repo" commit -qm first && git -C "$repo" push -q "$CS_DIR/server.git" next ||
+    fail 'cannot publish the sync source'
+
+  csy_run --json
+  assert_eq 0 "$CS_RC" "first sync with a failing service succeeds: $CS_OUT"
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["state"]=="attention" && d["messages"].any?{|m| m["id"]=="service:pfail"} && d["facts"].any?{|f| f["name"]=="service pfail" && f["text"].include?("missing")}' "$status" ||
+    fail 'first sync publishes the service problem and fact'
+  /usr/bin/ruby -rjson -e 'ls=File.read(ARGV[0]).lines.map{|l| JSON.parse(l)}; exit 1 unless ls.length==1 && ls[0]["event"]=="begin" && ls[0]["id"]=="service:pfail"' "$alerts" ||
+    fail 'first sync sends one begin alert'
+
+  cp "$status" "$CS_DIR/before.json" && cp "$CS_ROOT/owner/messages.json" "$CS_DIR/before-messages.json" &&
+    cp "$CS_ROOT/owner/log.jsonl" "$CS_DIR/before-log" || fail 'cannot snapshot the published status'
+  exec 8>>"$CS_ROOT/owner/services.lock"
+  /usr/bin/ruby -e 'exit(File.for_fd(8).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold services.lock'
+  csy_run --json
+  exec 8>&-
+  assert_eq 75 "$CS_RC" "sync during a service switch exits 75: $CS_OUT"
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); exit 1 unless d["format"]==1 && d["code"]==75 && d["id"]=="services-busy"' <<<"$CS_OUT" ||
+    fail "busy sync does not report services-busy: $CS_OUT"
+  cmp -s "$CS_DIR/before.json" "$status" || fail 'busy sync changed the published status'
+  cmp -s "$CS_DIR/before-messages.json" "$CS_ROOT/owner/messages.json" || fail 'busy sync changed the message state'
+  cmp -s "$CS_DIR/before-log" "$CS_ROOT/owner/log.jsonl" || fail 'busy sync wrote the log'
+  assert_eq 1 "$(wc -l <"$alerts" | tr -d ' ')" 'busy sync sends no alert'
+
+  csy_run --json
+  assert_eq 0 "$CS_RC" "sync after release succeeds: $CS_OUT"
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); s=JSON.parse(File.read(ARGV[1])); exit 1 unless d["state"]=="attention" && d["messages"].any?{|m| m["id"]=="service:pfail"} && d["facts"].any?{|f| f["name"]=="service pfail"} && s["run"]==2' "$status" "$CS_ROOT/owner/messages.json" ||
+    fail 'sync after release keeps the service problem and skips the busy run'
+  assert_eq 1 "$(wc -l <"$alerts" | tr -d ' ')" 'sync after release does not alert again'
+
+  printf '%s\n' '{"format":1,"enabled":[]}' >"$CS_ROOT/owner/services.state.json" || fail 'cannot disable the failing service'
+  csy_run --json
+  assert_eq 0 "$CS_RC" "sync after the service turns off succeeds: $CS_OUT"
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["state"]=="ok" && d["messages"].empty? && d["facts"].any?{|f| f["name"]=="service pfail" && f["text"]=="off"}' "$status" ||
+    fail 'sync after recovery clears the service problem'
+  /usr/bin/ruby -rjson -e 'ls=File.read(ARGV[0]).lines.map{|l| JSON.parse(l)}; exit 1 unless ls.length==2 && ls[0]["event"]=="begin" && ls[1]["event"]=="end" && ls[1]["id"]=="service:pfail"' "$alerts" ||
+    fail 'sync after recovery ends the service alert'
+}

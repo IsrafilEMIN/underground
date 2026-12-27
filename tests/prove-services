@@ -2275,7 +2275,7 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq switch-refused "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'duplicate ptick switch id'
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list stays single'
   # concurrent services.lock refuses without starting anything
-  "$PS_RUBY" -e 'f=File.open(ARGV[0], File::RDWR|File::CREAT, 0o600); f.flock(File::LOCK_EX); STDOUT.write("locked\n"); STDOUT.flush; sleep 8' \
+  "$PS_RUBY" -e 'f=File.open(ARGV[0], File::RDWR|File::CREAT, 0o600); f.flock(File::LOCK_EX); STDOUT.write("locked\n"); STDOUT.flush; sleep 60' \
     "$PS_FOLDER/owner/services.lock" >"$PS_WORK/lock.out" 2>/dev/null &
   PS_LOCK_PID=$!
   i=0
@@ -2290,6 +2290,7 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list unchanged while lock is busy'
   ps_agent_capture "/bin/test ! -e $(ps_shq "$(ps_agent_plist atick)") && /bin/test ! -L $(ps_shq "$(ps_agent_plist atick)")"
   ps_expect_eq 0 "$PS_AGENT_RC" 'busy switch did not write an agent plist'
+  ps_proof_locked_sync
   ps_stop_lock_helper
   # remove-sync refuses while ptick is on
   rc=0

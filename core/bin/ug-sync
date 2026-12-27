@@ -79,6 +79,7 @@ module UG
           svc = Services::Engine.new(@config, @data, @store).apply(lock: true)
           result = result.merge('services' => svc)
         rescue Error => e
+          raise e if e.code == 75 && e.id == 'services-busy'
           id = e.id.to_s.empty? ? 'services-error' : e.id.to_s
           result = result.merge('services' => {
             'facts' => [], 'held' => [],
