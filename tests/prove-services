@@ -2809,9 +2809,19 @@ ps_proof_timed_timeout_rollback() {
 }
 
 ps_proof_final_cleanup() {
-  ps_step 'Proof: final sync with no services and ug-setup --remove-sync'
-  # all switch tests left the enabled list empty; remove services.yml for a clean derived state
-  [[ $(ps_owner_enabled_list) == '' ]] || ps_die 'a proof service is still enabled before the final commit' 1
+  ps_step 'Proof: deleting services.yml stops enabled services through sync alone'
+  local before expected=ptick
+  before=$(ps_owner_marker_count ptick)
+  ps_switch_capture --wait 20 on ptick
+  ps_expect_eq 0 "$PS_SWITCH_RC" 'enable ptick before deletion'
+  ps_wait_owner_marker ptick "$((before + 1))" 20
+  ps_owner_loaded ptick || ps_die 'ptick was not loaded before deletion' 1
+  [[ -f $(ps_owner_plist ptick) ]] || ps_die 'ptick plist missing before deletion' 1
+  if (( PS_SERVE )); then
+    expected=proute,ptick
+    ps_serve_route_on_ok || ps_die 'test route missing before deletion' 1
+  fi
+  ps_expect_eq "$expected" "$(ps_owner_enabled_list)" 'enabled services before deletion'
   /bin/rm -f -- "$PS_CHECKOUT/services.yml" || ps_die 'cannot remove services.yml in the proof checkout' 1
   ps_commit_push 'proof final: no services'
   ps_wait_status_ok "$PS_LAST_COMMIT"
@@ -2819,6 +2829,15 @@ ps_proof_final_cleanup() {
   ps_check_no_fixture_plists
   ps_check_no_agent_plists_any
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list at final commit'
+  if ps_owner_loaded ptick; then ps_die 'ptick still loaded after deletion' 1; fi
+  if (( PS_SERVE )); then
+    ps_serve_route_absent || ps_die 'deletion did not restore the original Serve settings' 1
+    PS_SERVE_STARTED=0
+    ps_serve_stop_page || ps_die 'the proof loopback page server is still alive' 1
+    ps_ok 'sync removed the active route and restored Serve before setup removal'
+  fi
+  ps_ok 'sync unloaded ptick, removed its plist and cleared enabled and applied state'
+  ps_step 'Proof: ug-setup --remove-sync'
   local rc=0 last
   ps_run_setup "$PS_WORK/remove-sync.log" --config "$PS_SYNC_CONFIG" --remove-sync || rc=$?
   (( rc == 0 )) || ps_die "final ug-setup --remove-sync failed with exit $rc" "$rc"

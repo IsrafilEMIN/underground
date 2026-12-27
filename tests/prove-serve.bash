@@ -217,7 +217,23 @@ ps_proof_serve() {
   ps_serve_route_fixture || ps_die 'cannot point proute at the proof page' 1; ps_validate_services
   ps_commit_push 'proof serve: route proute to the proof page'
   ps_wait_status_ok "$PS_LAST_COMMIT"
-  ps_serve_start_page; ps_serve_baseline_matches || ps_die 'Tailscale Serve config changed before switching proute on' 1
+  ps_serve_start_page
+  ps_serve_enable
+  ps_serve_check_https
+  ps_proof_serve_live_check
+  ps_switch_capture --wait 20 off proute
+  ps_expect_eq 0 "$PS_SWITCH_RC" 'switching proute off'
+  ps_expect_eq off "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'proute switch off state'
+  ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after proute off'
+  ps_serve_route_absent || ps_die 'Serve was not restored after switching proute off' 1
+  PS_SERVE_STARTED=0
+  ps_ok 'proute on served the unique marker page only under one scoped subpath over tailnet HTTPS; proute off restored the Serve baseline exactly'
+  # Keep the same loopback server bound for the deletion-by-push check.
+  ps_serve_enable
+}
+
+ps_serve_enable() {
+  ps_serve_baseline_matches || ps_die 'Tailscale Serve config changed before switching proute on' 1
   ps_serve_page_alive || ps_die 'the proof loopback page server stopped before switching proute on' 1
   local listeners
   listeners=$(ps_serve_listener_addrs "$PS_SERVE_PORT") || ps_die 'cannot check for TCP listeners' 1
@@ -227,14 +243,6 @@ ps_proof_serve() {
   if (( PS_SWITCH_RC != 0 )); then if ps_serve_route_absent; then ps_serve_stop_page; fi; ps_die "switching proute on for the Serve proof failed (exit $PS_SWITCH_RC)" 1; fi
   ps_expect_eq on "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'proute switch state'; ps_expect_eq proute "$(ps_owner_enabled_list)" 'enabled list after proute on'
   ps_serve_route_on_ok || ps_die 'the applied route or Serve config does not hold exactly the one scoped proof route' 1
-  ps_serve_check_https; ps_proof_serve_live_check
-  ps_switch_capture --wait 20 off proute
-  if (( PS_SWITCH_RC != 0 )); then if ps_serve_route_absent; then ps_serve_stop_page; fi; ps_die "switching proute off after the Serve proof failed (exit $PS_SWITCH_RC)" 1; fi
-  ps_expect_eq off "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'proute switch off state'; ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after proute off'
-  ps_serve_route_absent || ps_die 'the Serve baseline, applied routes or proof Serve port listener was not restored' 1
-  PS_SERVE_STARTED=0
-  ps_serve_stop_page || ps_die 'the proof loopback page server is still alive' 1
-  ps_ok 'proute on served the unique marker page only under one scoped subpath over tailnet HTTPS; proute off restored the Serve baseline exactly'
 }
 ps_serve_verify_restored() {
   [[ ${PS_SERVE:-0} == 1 ]] || return 0; [[ ${PS_SERVE_PREFLIGHT_DONE:-0} == 1 ]] || ps_die 'Serve preflight did not complete' 1
