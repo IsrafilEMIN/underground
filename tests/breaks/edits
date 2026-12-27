@@ -2696,3 +2696,7 @@
 @ 50.42 core/lib/services.rb
 -        line << "  <!-- underground job digest: #{digest} -->"
 +        nil
+
+@ 50.43 tests/prove-services
+-exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
++exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)

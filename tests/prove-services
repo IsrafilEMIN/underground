@@ -446,7 +446,7 @@ ps_preflight_owner_state() {
 }
 
 ps_preflight_retained_state() {
-  local f target mpath real committed
+  local f target mpath
   /usr/bin/grep -Fqx "syncowner $PS_FOLDER/owner" "$PS_RECORD" ||
     ps_die "the record does not name the retained owner folder $PS_FOLDER/owner" 77
   /usr/bin/grep -Fqx "syncconfig $PS_FOLDER/config" "$PS_RECORD" ||
@@ -495,10 +495,15 @@ ps_preflight_retained_state() {
   [[ -f $mpath && ! -L $mpath && $(ps_uid_of "$mpath") == "$PS_OWNER_UID" ]] &&
     (( (8#$(ps_mode_of "$mpath") & 022) == 0 )) ||
     ps_die "retained places manifest $mpath is missing or not a plain owner file" 77
+  ps_check_proof_status "$mpath" "$f"
+}
+
+ps_check_proof_status() {
+  local mpath=$1 marker=$2 real committed
   real=$("$PS_RUBY" -rjson -e '
 d = JSON.parse(File.read(ARGV[0]))
 v = d.is_a?(Hash) ? d["real_commit"].to_s : ""
-exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)
+exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
 print v
 ' "$mpath" 2>/dev/null) || ps_die "retained places manifest $mpath has no valid real_commit" 77
   if [[ -f $PS_PUBLISHED && ! -L $PS_PUBLISHED ]]; then
@@ -510,8 +515,8 @@ print(f && f["text"].is_a?(String) ? f["text"] : "")
     if [[ $committed != "$real" ]]; then
       # Cleanup can advance current before the last status write. Both
       # commits must belong to the same randomly marked service proof.
-      [[ $committed =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $f == */proof-services/marker.txt ]] &&
-        /usr/bin/cmp -s "$f" "$PS_FOLDER/config/$committed/proof-services/marker.txt" ||
+      [[ $committed =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $marker == */proof-services/marker.txt ]] &&
+        /usr/bin/cmp -s "$marker" "$PS_FOLDER/config/$committed/proof-services/marker.txt" ||
         ps_die 'published status does not belong to the retained proof' 77
     fi
   fi
@@ -1008,8 +1013,8 @@ ps_owner_enabled_list() {
 d = JSON.parse(File.read(ARGV[0]))
 ok = d.is_a?(Hash) && d["format"] == 1 && d["enabled"].is_a?(Array) &&
      d["enabled"].all? { |x| x.is_a?(String) }
-exit(ok ? 0 : 1)
-puts d["enabled"].map(&:to_s).sort.join(",")
+exit 1 unless ok
+puts d["enabled"].sort.join(",")
 ' "$f" 2>/dev/null || { printf '<unreadable>\n'; return 0; }
 }
 
