@@ -2697,6 +2697,10 @@
 -        line << "  <!-- underground job digest: #{digest} -->"
 +        nil
 
+@ 50.46 tests/prove-services
+-  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
++  while false; do
+
 @ 50.45 tests/prove-services
 -    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
 +    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]

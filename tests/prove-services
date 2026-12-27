@@ -907,7 +907,7 @@ ps_agent_sh() {
   ps_agent_capture '/bin/sh -s' <<<"$1"
 }
 
-ps_switch_capture() {
+ps_switch_once() {
   local rc=0
   [[ -x $PS_FOLDER/bin/ug-switch && -f $PS_INSTALLED_HOST ]] ||
     ps_die 'installed ug-switch or host.yml is missing' 1
@@ -915,6 +915,23 @@ ps_switch_capture() {
   PS_SWITCH_RC=$rc
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")
   PS_SWITCH_ERR=$(<"$PS_WORK/switch.err")
+  return 0
+}
+
+# The periodic sync takes the same lock. Only this refusal precedes all changes.
+ps_switch_capture() {
+  local deadline=$((SECONDS + 10))
+  ps_switch_once "$@"
+  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
+    "$PS_RUBY" -rjson -e '
+      reply = JSON.parse(File.read(ARGV[0]))
+      exit(reply.is_a?(Hash) && reply["format"] == 1 && reply["code"] == 75 &&
+           reply["id"] == "switch-busy" && reply["text"] == "another service update is running" ? 0 : 1)
+    ' "$PS_WORK/switch.json" 2>/dev/null || break
+    sleep 0.2
+    (( SECONDS < deadline )) || break
+    ps_switch_once "$@"
+  done
   return 0
 }
 
@@ -2254,7 +2271,7 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
     i=$((i + 1))
     sleep 0.2
   done
-  ps_switch_capture on atick
+  ps_switch_once on atick
   ps_expect_eq 75 "$PS_SWITCH_RC" 'a concurrent service switch is refused busy'
   ps_expect_eq switch-busy "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'busy switch error id'
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list unchanged while lock is busy'

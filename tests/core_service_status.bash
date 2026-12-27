@@ -125,3 +125,40 @@ RUBY
     fail "aone parser check failed: $out"
   assert_eq ok "$out" 'proof aone allowed argument boundaries'
 }
+
+t_50_46() {
+  ug_mktemp_dir
+  (
+    source "$UG_REPO_ROOT/tests/prove-services" || exit 90
+    PS_WORK=$UG_TMPDIR
+    local attempts text lock='another service update is running'
+    ps_switch_once() {
+      attempts=$((attempts + 1))
+      if (( attempts == 1 )); then
+        PS_SWITCH_RC=75
+        PS_SWITCH_OUT="{\"format\":1,\"code\":75,\"id\":\"switch-busy\",\"text\":\"$text\"}"
+      else
+        PS_SWITCH_RC=2
+        PS_SWITCH_OUT='{"format":1,"code":2,"id":"switch-refused","text":"service atick is already on"}'
+      fi
+      printf '%s\n' "$PS_SWITCH_OUT" >"$PS_WORK/switch.json"
+    }
+
+    attempts=0
+    text=$lock
+    ps_switch_capture on atick
+    assert_eq 2 "$PS_SWITCH_RC" 'duplicate start is still refused after sync releases the lock'
+    assert_contains 'already on' "$PS_SWITCH_OUT" 'duplicate refusal replaces the lock message'
+
+    attempts=0
+    text='service pslow is still running'
+    ps_switch_capture off pslow
+    assert_eq 75 "$PS_SWITCH_RC" 'a running service is not retried'
+
+    attempts=0
+    text=$lock
+    sleep() { SECONDS=$((SECONDS + 11)); }
+    ps_switch_capture on atick
+    assert_eq 75 "$PS_SWITCH_RC" 'lock contention past the deadline remains a failure'
+  ) || fail 'service switch contention check failed'
+}
