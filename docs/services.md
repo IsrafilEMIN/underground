@@ -87,6 +87,8 @@ The owner controls `<folder>/owner/services.state.json` (`0600`). Removing a nam
 
 An `always` job reloads when its command, delivered commit or selected tool version changes. A held job keeps its previous command and the store files it uses. The switch checks that the running wrapper has started its child, not just that launchd has assigned a process ID.
 
+A successful `bootout` can return before the job stops. For removal or replacement, the runner waits up to three seconds for launchd to confirm that the job is gone. When moving an old job with `--old`, the switch uses `--wait` for this check. A timeout or unreadable state stops the change.
+
 The owner-side sync reconciles services after it switches `current`:
 
 - Owner services (`as: owner`): plists under `<owner home>/Library/LaunchAgents/underground.svc.<name>.plist`, loaded in `user/<owner uid>` with `LimitLoadToSessionType Background` (the domain available to a headless account).

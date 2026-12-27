@@ -148,7 +148,10 @@ t_50_32() {
   fi
   rm -f "$SV_ST/disable_old_fail"
   : >"$SV_ST/launchctl.log"
+  printf '1\n' >"$SV_ST/bootout_delay"
+  : >"$SV_ST/bootout_in_progress"
   sv_sw_run --old gui/501/com.old.one "$plist" on one
+  rm -f "$SV_ST/bootout_delay" "$SV_ST/bootout_in_progress"
   assert_eq true "$(sv_sw_field ok)" "the switched service succeeds after disable works ($SV_SW_OUT)"
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the switched service is recorded on'
   [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the switched service plist is missing'

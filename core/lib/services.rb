@@ -732,7 +732,7 @@ module UG
             end
             error_names[name] = true
             prev = prev_jobs[name]
-            retained[name] = prev if !desired.key?(name) && prev.is_a?(Hash)
+            retained[name] = prev if prev.is_a?(Hash)
             problems << service_problem(name, text)
             if facts.any? { |f| f['name'] == "service #{name}" }
               facts.map! { |f| f['name'] == "service #{name}" ? { 'name' => f['name'], 'text' => "error: #{text}" } : f }
@@ -886,6 +886,10 @@ module UG
       module Launchd
         class Unsafe < StandardError; end
 
+        # Keep the agent receiver wait inside Links::SSH_TIMEOUT (5 seconds).
+        BOOTOUT_WAIT = 3.0
+        BOOTOUT_POLL = 0.05
+
         module_function
 
         def run(*args)
@@ -927,7 +931,7 @@ module UG
         def info(uid, name)
           ok, out = run('print', target(uid, name))
           return parse(out) if ok
-          return missing(false) if out =~ /Could not find/i
+          return missing(false) if out =~ /Could not find service\b/i
           missing(nil)
         end
 
@@ -936,6 +940,38 @@ module UG
           return :loaded if loaded == true
           return :absent if loaded == false
           :error
+        end
+
+        def wait_until_absent(timeout = BOOTOUT_WAIT)
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+          loop do
+            current = yield
+            return current unless current == :loaded
+            return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            sleep BOOTOUT_POLL
+          end
+        end
+
+        def bootout(uid, name, timeout = BOOTOUT_WAIT)
+          ok, = run('bootout', target(uid, name))
+          after = wait_until_absent(timeout) { state(uid, name) }
+          return after unless after == :loaded
+          ok ? :loaded : :failed
+        end
+
+        def bootout_budget(deadline)
+          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          return [now + BOOTOUT_WAIT, BOOTOUT_WAIT] if deadline.nil?
+          left = deadline - now
+          [deadline, left > 0 ? left : 0.0]
+        end
+
+        def unload_text(status)
+          case status
+          when :failed then 'the service job could not be unloaded'
+          when :loaded then 'the service job is still loaded'
+          else 'the launchd state could not be read'
+          end
         end
 
         def clean_status(item)
@@ -1058,14 +1094,14 @@ module UG
           rescue SystemCallError
             raise Unsafe.new('the LaunchAgents folder is not safe')
           end
+          bootout_deadline = nil
           (existing - desired_names).sort.each do |name|
             next unless Services::NAME_RE =~ name
             job_target = target(uid, name)
-            run('bootout', job_target)
-            current = state(uid, name)
-            unless current == :absent
-              results[name] = { 'state' => 'error',
-                                'text' => current == :loaded ? 'the service job is still loaded' : 'the launchd state could not be read' }
+            bootout_deadline, timeout = bootout_budget(bootout_deadline)
+            status = bootout(uid, name, timeout)
+            unless status == :absent
+              results[name] = { 'state' => 'error', 'text' => unload_text(status) }
               next
             end
             disabled, = run('disable', job_target)
@@ -1106,10 +1142,11 @@ module UG
               begin
                 Services.atomic_write(path, content, 0o644)
                 if loaded
-                  booted, = run('bootout', target(uid, name))
-                  unless booted
+                  bootout_deadline, timeout = bootout_budget(bootout_deadline)
+                  status = bootout(uid, name, timeout)
+                  unless status == :absent
                     restore_plist(path, old_bytes, uid, false)
-                    results[name] = { 'state' => 'error', 'text' => 'the service job could not be unloaded' }
+                    results[name] = { 'state' => 'error', 'text' => unload_text(status) }
                     next
                   end
                 end

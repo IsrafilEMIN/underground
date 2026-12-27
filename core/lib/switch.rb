@@ -192,9 +192,15 @@ module UG
       @old_disabled = true
       @old_changed = true
       run_cmd(old_cmd('bootout', @old_target)) if @old_was_loaded
-      after = old_state
-      return true if after == 'absent'
-      if after == 'unknown'
+      after = Services::Engine::Launchd.wait_until_absent(@old_was_loaded ? @wait : 0) do
+        case old_state
+        when 'absent' then :absent
+        when 'unknown' then :error
+        else :loaded
+        end
+      end
+      return true if after == :absent
+      if after == :error
         raise UG::Error.new(77, 'switch-old', 'the old service state could not be read after the stop', 'the new service was not started; check the old service as its owner')
       end
       raise UG::Error.new(77, 'switch-old', 'the old service could not be stopped', 'the new service was not started; the old service is still loaded')
@@ -500,7 +506,7 @@ module UG
           end
           restored = recover_old_before_new!
           if restored
-            action = @old_target && @old_changed ? 'nothing else was started; the old service was restored' : 'nothing was changed'
+            action = @old_changed ? 'the new service was not started; the old service was re-enabled; check its launchd state' : 'nothing was changed'
             raise UG::Error.new(original.code, original.id, original.message, action)
           end
           raise rollback_error('the old service could not be restored')

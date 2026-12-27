@@ -2615,8 +2615,8 @@
 +          if false
 
 @ 50.22 core/lib/services.rb
--            current = state(uid, name)
-+            current = :absent
+-            status = bootout(uid, name, timeout)
++            status = :absent
 
 @ 50.22 core/lib/services.rb
 -          results['@agent'] = { 'state' => 'error', 'text' => text }
@@ -2696,6 +2696,10 @@
 @ 50.42 core/lib/services.rb
 -        line << "  <!-- underground job digest: #{digest} -->"
 +        nil
+
+@ 50.44 core/lib/services.rb
+-            return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
++            return :loaded
 
 @ 50.43 tests/prove-services
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)

@@ -79,6 +79,14 @@ case $1 in
   print)
     if [[ -f $st/print_error ]]; then echo "Operation not permitted"; exit 1; fi
     k=$(key "$2")
+    if [[ -f $st/lingering/$k ]]; then
+      left=$(<"$st/lingering/$k")
+      if ((left > 0)); then
+        printf '%s\n' "$((left - 1))" >"$st/lingering/$k"
+      else
+        rm -f "$st/lingering/$k" "$st/loaded/$k" "$st/mode/$k"
+      fi
+    fi
     [[ -f $st/loaded/$k ]] || { echo "Could not find service"; exit 113; }
     if [[ -f $st/mode/$k ]]; then mode=$(<"$st/mode/$k"); else mode=always; fi
     case $mode in
@@ -110,6 +118,7 @@ case $1 in
     [[ -n $label ]] || label=$(basename "$plist" .plist)
     if [[ -f $st/bootstrap_fail ]] && grep -qxF "$label" "$st/bootstrap_fail"; then exit 1; fi
     k=$(key "$2/$label")
+    if [[ -f $st/lingering/$k ]]; then echo "service is already loaded"; exit 1; fi
     if [[ -f $st/disabled/$k ]]; then echo "service is disabled"; exit 1; fi
     mkdir -p "$st/loaded" "$st/mode"
     : >"$st/loaded/$k"
@@ -141,6 +150,18 @@ case $1 in
       [[ -f $st/bootout_old_fail ]] && exit 1
     fi
     k=$(key "$2")
+    if [[ -f $st/bootout_stuck ]]; then exit 0; fi
+    if [[ -f $st/bootout_unreadable ]]; then
+      : >"$st/print_error"
+      exit 0
+    fi
+    if [[ -f $st/bootout_delay && -f $st/loaded/$k ]]; then
+      delay=$(<"$st/bootout_delay")
+      mkdir -p "$st/lingering"
+      printf '%s\n' "$delay" >"$st/lingering/$k"
+      [[ -e $st/bootout_in_progress ]] && exit 36
+      exit 0
+    fi
     rm -f "$st/loaded/$k" "$st/mode/$k"
     exit 0 ;;
   disable)
@@ -149,11 +170,15 @@ case $1 in
     else
       [[ -f $st/disable_old_fail ]] && exit 1
     fi
+    k=$(key "$2")
+    if [[ -f $st/lingering/$k ]]; then echo "service is still loaded"; exit 1; fi
     mkdir -p "$st/disabled"
-    : >"$st/disabled/$(key "$2")"
+    : >"$st/disabled/$k"
     exit 0 ;;
   enable)
-    rm -f "$st/disabled/$(key "$2")"
+    k=$(key "$2")
+    if [[ -f $st/lingering/$k ]]; then echo "service is still loaded"; exit 1; fi
+    rm -f "$st/disabled/$k"
     exit 0 ;;
   kickstart)
     exit 0 ;;

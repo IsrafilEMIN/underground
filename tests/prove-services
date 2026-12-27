@@ -1022,7 +1022,28 @@ ps_owner_plist() { printf '%s\n' "$PS_OWNER_HOME/Library/LaunchAgents/undergroun
 ps_agent_plist() { printf '%s\n' "$PS_AGENT_HOME/Library/LaunchAgents/underground.svc.$1.plist"; }
 
 ps_owner_loaded() {
-  /bin/launchctl print "user/$PS_OWNER_UID/underground.svc.$1" >/dev/null 2>&1
+  local err
+  if err=$(/bin/launchctl print "user/$PS_OWNER_UID/underground.svc.$1" 2>&1 >/dev/null); then return 0; fi
+  [[ $err == *"Could not find service"* ]] || ps_die "cannot check the owner launchd job $1" 1
+  return 1
+}
+
+ps_wait_unloaded() {
+  local role=$1 label=$2 deadline=$((SECONDS + $3)) err
+  while :; do
+    if [[ $role == agent ]]; then
+      ps_agent_capture "/bin/launchctl print user/$PS_ACCOUNT_UID/$label"
+      if (( PS_AGENT_RC != 0 )); then
+        [[ $PS_AGENT_RC != 255 && $PS_AGENT_ERR == *"Could not find service"* ]]
+        return
+      fi
+    elif ! err=$(/bin/launchctl print "user/$PS_OWNER_UID/$label" 2>&1 >/dev/null); then
+      [[ $err == *"Could not find service"* ]]
+      return
+    fi
+    if (( SECONDS >= deadline )); then return 1; fi
+    sleep 0.2
+  done
 }
 
 ps_agent_loaded() {
@@ -1090,6 +1111,34 @@ ps_wait_agent_marker() {
     fi
     sleep 1
   done
+}
+ps_pid_alive() {
+  local pid=$1 info uid stat rest
+  [[ -n ${PS_OWNER_UID:-} && $pid =~ ^[0-9]+$ ]] || return 1
+  info=$(/bin/ps -p "$pid" -o uid= -o stat= 2>/dev/null) || return 1
+  [[ -n $info ]] || return 1
+  read -r uid stat rest <<<"$info" || return 1
+  [[ $uid == "$PS_OWNER_UID" && $stat != *Z* ]]
+}
+
+ps_wait_pid_gone() {
+  local pid=$1 deadline=$((SECONDS + ${2:-15}))
+  while ps_pid_alive "$pid"; do
+    if (( SECONDS >= deadline )); then return 1; fi
+    sleep 1
+  done
+  return 0
+}
+
+ps_always_diagnostics() {
+  local pid=${1:-} ps_state='gone' job='not-loaded'
+  if [[ $pid =~ ^[0-9]+$ ]]; then
+    ps_state=$(/bin/ps -p "$pid" -o stat= 2>/dev/null | /usr/bin/awk '{ print $1 }') || ps_state=''
+    ps_state=${ps_state:-gone}
+  fi
+  if ps_owner_loaded palways; then job='loaded'; fi
+  printf 'palways diagnostics: starts=%s pid=%s process=%s job=%s\n' \
+    "$(ps_owner_marker_count always)" "${pid:-none}" "$ps_state" "$job" >&2
 }
 
 ps_plist_to_json() {
@@ -1207,8 +1256,9 @@ ps_stop_old_job() {
      /usr/bin/grep -Fq 'proof-services-old.marker' "$PS_OLD_PLIST"; then
     # The proof owns only the dummy job, never a production label.
     /bin/launchctl bootout "user/$PS_OWNER_UID/local.proof-services.old" >/dev/null 2>&1 || true
-    /bin/launchctl enable "user/$PS_OWNER_UID/local.proof-services.old" >/dev/null 2>&1 || true
-    /bin/rm -f -- "$PS_OLD_PLIST" || true
+    ps_wait_unloaded owner local.proof-services.old 10 || return 1
+    /bin/launchctl enable "user/$PS_OWNER_UID/local.proof-services.old" >/dev/null 2>&1 || return 1
+    /bin/rm -f -- "$PS_OLD_PLIST" || return 1
   fi
   PS_OLD_JOB_OWNED=0
 }
@@ -1255,14 +1305,18 @@ ps_stop_fixture_jobs() {
     p=$(ps_owner_plist "$name")
     if ps_owner_plist_is_ours "$p" "$name"; then
       /bin/launchctl bootout "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 || true
-      /bin/launchctl disable "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 || true
-      /bin/rm -f -- "$p" || true
+      ps_wait_unloaded owner "underground.svc.$name" 10 || return 1
+      /bin/launchctl disable "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 || return 1
+      /bin/rm -f -- "$p" || return 1
       owned=1
     fi
     if (( PS_SSH_OPEN )); then
       pa=$(ps_agent_plist "$name")
       if ps_agent_plist_is_ours "$pa" "$name"; then
-        ps_agent_capture "/bin/launchctl bootout user/\$(/usr/bin/id -u)/underground.svc.$name >/dev/null 2>&1 || true; /bin/launchctl disable user/\$(/usr/bin/id -u)/underground.svc.$name >/dev/null 2>&1 || true; /bin/rm -f -- $(ps_shq "$pa")" || true
+        ps_agent_capture "/bin/launchctl bootout user/$PS_ACCOUNT_UID/underground.svc.$name"
+        ps_wait_unloaded agent "underground.svc.$name" 10 || return 1
+        ps_agent_capture "/bin/launchctl disable user/$PS_ACCOUNT_UID/underground.svc.$name && /bin/rm -f -- $(ps_shq "$pa")"
+        (( PS_AGENT_RC == 0 )) || return 1
         owned=1
       fi
     fi
@@ -1278,7 +1332,7 @@ ps_stop_fixture_jobs() {
       fi
     fi
   done
-  ps_stop_old_job
+  ps_stop_old_job || return 1
   if [[ -d $PS_OWNER_HOME/.local/state/underground/services && ! -L $PS_OWNER_HOME/.local/state/underground/services ]]; then
     /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services"/proof-services-*.marker 2>/dev/null || true
   fi
@@ -1317,7 +1371,8 @@ ps_verify_no_services() {
     return 1
   fi
   for name in "${PS_FIXTURE_NAMES[@]}"; do
-    if ps_owner_loaded "$name"; then printf 'owner job underground.svc.%s remains loaded\n' "$name" >&2; return 1; fi
+    ps_wait_unloaded owner "underground.svc.$name" 5 ||
+      { printf 'cannot confirm removal of owner job %s\n' "$name" >&2; return 1; }
     p=$(ps_owner_plist "$name")
     if [[ -e $p || -L $p ]]; then printf 'owner plist %s remains\n' "$p" >&2; return 1; fi
   done
@@ -1346,14 +1401,13 @@ exit(bad ? 1 : 0)
   if (( PS_SSH_OPEN )); then
     ps_check_no_agent_plists_any
     for name in "${PS_FIXTURE_NAMES[@]}"; do
-      if ps_agent_loaded "$name"; then printf 'agent job underground.svc.%s remains loaded\n' "$name" >&2; return 1; fi
+      ps_wait_unloaded agent "underground.svc.$name" 5 ||
+        { printf 'cannot confirm removal of agent job %s\n' "$name" >&2; return 1; }
     done
   fi
   if [[ -e $PS_OLD_PLIST || -L $PS_OLD_PLIST ]]; then printf 'old proof test job plist remains\n' >&2; return 1; fi
-  if /bin/launchctl print "user/$PS_OWNER_UID/local.proof-services.old" >/dev/null 2>&1; then
-    printf 'old proof test job remains loaded\n' >&2
-    return 1
-  fi
+  ps_wait_unloaded owner local.proof-services.old 5 ||
+    { printf 'cannot confirm removal of old proof test job\n' >&2; return 1; }
   local base="$PS_OWNER_HOME/.local/state/underground/services"
   for p in "$base"/proof-services-*.marker; do
     if [[ -e $p || -L $p ]]; then printf 'owner proof marker %s remains\n' "${p##*/}" >&2; return 1; fi
@@ -1400,12 +1454,13 @@ ps_remove_runtime() {
   for kind in syncagent synchost syncbin synclib toolsdaemon; do
     if /usr/bin/grep -Eq "^$kind " "$PS_RECORD"; then printf 'runtime record marker %s remains\n' "$kind" >&2; return 1; fi
   done
-  for kind in syncowner syncconfig syncstatus; do
+  for kind in syncowner syncconfig syncstatus toolswish toolstools toolslog; do
     if ! /usr/bin/grep -Eq "^$kind " "$PS_RECORD"; then printf 'retained record marker %s is missing\n' "$kind" >&2; return 1; fi
   done
   target=$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null) || target=''
   [[ $target =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { printf 'kept current link is missing or invalid\n' >&2; return 1; }
   ps_store_marker "$PS_FOLDER/config/$target" >/dev/null || { printf 'kept current commit has no proof marker\n' >&2; return 1; }
+  ps_check_retained_tools_after_remove || return 1
   ps_verify_no_services || return 1
   PS_RUNTIME_INSTALLED=0
   PS_UNDO_DONE=1
@@ -1523,6 +1578,26 @@ exit 1 unless found && !all_tools.empty?
 found["tools"] = all_tools
 puts JSON.generate(found)
 ' "$PS_FOLDER"
+}
+
+ps_check_retained_tools_after_remove() {
+  [[ -d $PS_FOLDER/wish && ! -L $PS_FOLDER/wish &&
+     -f $PS_FOLDER/wish/tools.json && ! -L $PS_FOLDER/wish/tools.json ]] ||
+    { printf 'retained wish folder or tools.json is missing after --remove-sync\n' >&2; return 1; }
+  [[ -d $PS_FOLDER/tools && ! -L $PS_FOLDER/tools ]] ||
+    { printf 'retained tools folder is missing after --remove-sync\n' >&2; return 1; }
+  if [[ -n ${PS_TOOL_NAME:-} && -n ${PS_TOOL_CURRENT:-} && -n ${PS_TOOL_ALT:-} ]]; then
+    [[ $(/usr/bin/readlink "$PS_FOLDER/tools/$PS_TOOL_NAME/current" 2>/dev/null) == "$PS_TOOL_CURRENT" ]] ||
+      { printf 'retained tool %s current is not %s after --remove-sync\n' "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" >&2; return 1; }
+    [[ $(ps_wish_tool_version "$PS_TOOL_NAME") == "$PS_TOOL_CURRENT" ]] ||
+      { printf 'retained wish does not select %s@%s after --remove-sync\n' "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" >&2; return 1; }
+    [[ -d $PS_FOLDER/tools/$PS_TOOL_NAME/$PS_TOOL_ALT && ! -L $PS_FOLDER/tools/$PS_TOOL_NAME/$PS_TOOL_ALT &&
+       -f $PS_FOLDER/tools/$PS_TOOL_NAME/.manifest-$PS_TOOL_ALT ]] ||
+      { printf 'retained alternate tool %s@%s is missing after --remove-sync\n' "$PS_TOOL_NAME" "$PS_TOOL_ALT" >&2; return 1; }
+  fi
+  ps_discover_retained_tool >/dev/null ||
+    { printf 'retained tool store or wish is not usable after --remove-sync\n' >&2; return 1; }
+  return 0
 }
 
 ps_live_jobs_snapshot() {
@@ -1679,8 +1754,12 @@ umask 077
 out="$HOME/.local/state/underground/services/proof-services-always.marker"
 mkdir -p "${out%/*}"
 printf 'start %s\n' "$$" >>"$out"
-sleep 2
-exit 0
+n=$(/usr/bin/awk 'END { print NR + 0 }' "$out")
+if [ "$n" -eq 1 ]; then
+  sleep 2
+  exit 0
+fi
+exec sleep 60
 SH
   cat >"$c/proof-services/flaky.sh" <<'SH' || ps_die 'cannot write flaky.sh' 1
 #!/bin/sh
@@ -2242,31 +2321,73 @@ ps_proof_service_error_status() {
 }
 
 ps_proof_always_keepalive() {
-  local plist before after
+  local plist before after marker line pid want deadline args
   ps_step 'Proof: always service stays running and KeepAlive restarts it'
   before=$(ps_owner_marker_count always)
   ps_switch_capture --wait 15 on palways
-  [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching palways on failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+  if [[ $PS_SWITCH_RC != 0 ]]; then
+    ps_always_diagnostics
+    ps_die "switching palways on failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+  fi
   ps_expect_eq palways "$(ps_owner_enabled_list)" 'enabled list after palways on'
   plist=$(ps_owner_plist palways)
-  [[ -f $plist && ! -L $plist ]] || ps_die 'owner palways plist is missing' 1
-  ps_owner_loaded palways || ps_die 'owner palways job is not loaded' 1
+  if [[ ! -f $plist || -L $plist ]]; then ps_always_diagnostics; ps_die 'owner palways plist is missing' 1; fi
+  if ! ps_owner_loaded palways; then ps_always_diagnostics; ps_die 'owner palways job is not loaded' 1; fi
   ps_plist_to_json "$plist" "$PS_WORK/plist.json" || ps_die 'cannot parse the owner palways plist' 1
   ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" KeepAlive)" 'always plist KeepAlive'
   ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'always plist RunAtLoad'
   ps_expect_eq 10 "$(ps_json_scalar "$PS_WORK/plist.json" ThrottleInterval)" 'always plist ThrottleInterval'
   ps_expect_eq '' "$(ps_json_scalar "$PS_WORK/plist.json" StartInterval)" 'always plist has no StartInterval'
-  ps_wait_owner_marker always $((before + 1)) 15 || ps_die 'palways did not start' 1
-  ps_wait_owner_marker always $((before + 2)) 30 || ps_die 'KeepAlive did not restart palways after it exited' 1
+  ps_wait_owner_marker always $((before + 1)) 15 || { ps_always_diagnostics; ps_die 'palways did not start' 1; }
+  ps_wait_owner_marker always $((before + 2)) 30 || {
+    ps_always_diagnostics
+    ps_die 'KeepAlive did not restart palways after it exited' 1
+  }
+  marker=$(ps_owner_marker_path always)
+  want=$((before + 2))
+  line=$(/usr/bin/awk -v n="$want" 'NR == n { print; exit }' "$marker" 2>/dev/null) || line=''
+  if [[ ! $line =~ ^start\ ([0-9]+)$ ]]; then
+    ps_always_diagnostics
+    ps_die "palways second start marker line is invalid: ${line:-missing}" 1
+  fi
+  pid=${BASH_REMATCH[1]}
+  deadline=$((SECONDS + 5))
+  while :; do
+    args=$(/bin/ps -p "$pid" -o args= 2>/dev/null) || args=''
+    if [[ $args =~ ^([^[:space:]]*/)?sleep[[:space:]]+60$ ]]; then break; fi
+    if (( SECONDS >= deadline )); then
+      ps_always_diagnostics "$pid"
+      ps_die "palways second PID $pid did not start sleep before off" 1
+    fi
+    sleep 1
+  done
   ps_switch_capture --wait 20 off palways
-  [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching palways off failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+  if [[ $PS_SWITCH_RC != 0 ]]; then
+    ps_always_diagnostics "$pid"
+    ps_die "switching palways off failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+  fi
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after palways off'
-  [[ ! -e $plist && ! -L $plist ]] || ps_die 'palways plist remains after off' 1
-  if ps_owner_loaded palways; then ps_die 'palways job remains loaded after off' 1; fi
+  if [[ -e $plist || -L $plist ]]; then ps_always_diagnostics "$pid"; ps_die 'palways plist remains after off' 1; fi
+  if ps_owner_loaded palways; then
+    ps_always_diagnostics "$pid"
+    ps_die 'palways job remains loaded after off' 1
+  fi
+  if ! ps_wait_pid_gone "$pid" 15; then
+    ps_always_diagnostics "$pid"
+    ps_die "palways second PID $pid is still alive after off" 1
+  fi
   after=$(ps_owner_marker_count always)
-  sleep 2
-  ps_expect_eq "$after" "$(ps_owner_marker_count always)" 'palways restarted after off'
-  ps_ok 'always job ran, KeepAlive restarted it after exit, and off stopped it'
+  if [[ $after != "$want" ]]; then
+    ps_always_diagnostics "$pid"
+    ps_die "palways ran again during off: expected $want starts, saw $after" 1
+  fi
+  sleep 11
+  if [[ $(ps_owner_marker_count always) != "$after" ]]; then
+    ps_always_diagnostics "$pid"
+    ps_die 'palways restarted after off beyond ThrottleInterval' 1
+  fi
+  if ps_owner_loaded palways; then ps_always_diagnostics "$pid"; ps_die 'palways job loaded again after off' 1; fi
+  ps_ok 'always job ran, KeepAlive restarted it, off stopped the exec sleep process, and it did not restart past ThrottleInterval'
 }
 
 ps_write_tools_yml() {
@@ -2306,8 +2427,28 @@ end
   /bin/chmod 600 "$PS_CHECKOUT/tools.yml"
 }
 
+ps_wish_tool_version() {
+  local name=$1 file
+  [[ -n ${PS_FOLDER:-} ]] || return 1
+  file="$PS_FOLDER/wish/tools.json"
+  [[ -f $file && ! -L $file ]] || return 1
+  "$PS_RUBY" -rjson -e '
+name = ARGV[1]
+d = JSON.parse(File.read(ARGV[0], 262_144))
+tool = d.is_a?(Hash) && d["tools"].is_a?(Array) ? d["tools"].find { |t| t.is_a?(Hash) && t["name"] == name } : nil
+exit 1 unless d.is_a?(Hash) && d["format"] == 1 && tool.is_a?(Hash) && tool["version"].is_a?(String)
+print tool["version"]
+' "$file" "$name" 2>/dev/null
+}
+
+ps_tool_restore_done() {
+  [[ -n ${PS_FOLDER:-} && -n ${PS_TOOL_NAME:-} && -n ${PS_TOOL_CURRENT:-} ]] || return 1
+  [[ $(/usr/bin/readlink "$PS_FOLDER/tools/$PS_TOOL_NAME/current" 2>/dev/null) == "$PS_TOOL_CURRENT" ]] || return 1
+  [[ $(ps_wish_tool_version "$PS_TOOL_NAME") == "$PS_TOOL_CURRENT" ]]
+}
+
 ps_tool_restore_best_effort() {
-  local timeout=${1:-75} deadline cur got
+  local timeout=${1:-75} deadline cur got wish
   (( PS_TOOL_SWITCHED )) || return 0
   if [[ -z ${PS_TOOL_NAME:-} || -z ${PS_TOOL_CURRENT:-} || -z ${PS_TOOL_CURRENT_SHA:-} ||
         -z ${PS_WORK_REAL:-} || -z ${PS_CHECKOUT:-} ]]; then
@@ -2325,11 +2466,6 @@ ps_tool_restore_best_effort() {
     return 1
   fi
   cur="$PS_FOLDER/tools/$PS_TOOL_NAME/current"
-  got=$(/usr/bin/readlink "$cur" 2>/dev/null) || got=''
-  if [[ $got == "$PS_TOOL_CURRENT" ]]; then
-    PS_TOOL_SWITCHED=0
-    return 0
-  fi
   if ! ps_write_tools_yml "$PS_TOOL_CURRENT" "$PS_TOOL_CURRENT_SHA" "$PS_TOOL_CURRENT_KIND" \
        "$PS_TOOL_CURRENT_STRIP" "$PS_TOOL_CURRENT_PROGRAM"; then
     printf 'tool restore: cannot write tools.yml for %s@%s\n' "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" >&2
@@ -2344,16 +2480,16 @@ ps_tool_restore_best_effort() {
   fi
   if ! /bin/launchctl print system/underground.tools >/dev/null 2>&1; then
     got=$(/usr/bin/readlink "$cur" 2>/dev/null) || got=''
-    if [[ $got != "$PS_TOOL_CURRENT" ]]; then
-      printf 'tool restore: tools daemon is not loaded; manual restore needed: proof tool %s current is %s, expected %s; tools.yml in kept checkout %s names %s@%s (push it to its local remote if needed); restore it in proof root %s without touching /Library/Underground or ugagent\n' \
-        "$PS_TOOL_NAME" "${got:-missing}" "$PS_TOOL_CURRENT" "$PS_CHECKOUT" "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" "$PS_FOLDER" >&2
+    wish=$(ps_wish_tool_version "$PS_TOOL_NAME" 2>/dev/null) || wish=''
+    if [[ $got != "$PS_TOOL_CURRENT" || $wish != "$PS_TOOL_CURRENT" ]]; then
+      printf 'tool restore: tools daemon is not loaded; manual restore needed: proof tool %s current is %s, wish version is %s, expected %s; tools.yml in kept checkout %s names %s@%s (push it to its local remote if needed); restore it in proof root %s without touching /Library/Underground or ugagent\n' \
+        "$PS_TOOL_NAME" "${got:-missing}" "${wish:-missing}" "$PS_TOOL_CURRENT" "$PS_CHECKOUT" "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" "$PS_FOLDER" >&2
       return 1
     fi
   fi
   deadline=$((SECONDS + timeout))
   while :; do
-    got=$(/usr/bin/readlink "$cur" 2>/dev/null) || got=''
-    if [[ $got == "$PS_TOOL_CURRENT" ]]; then
+    if ps_tool_restore_done; then
       PS_TOOL_SWITCHED=0
       printf 'tool restore: restored proof tool %s@%s\n' "$PS_TOOL_NAME" "$PS_TOOL_CURRENT"
       return 0
@@ -2361,8 +2497,10 @@ ps_tool_restore_best_effort() {
     if (( SECONDS >= deadline )); then break; fi
     sleep 1
   done
-  printf 'tool restore: NOT restored in %ss; manual restore needed: proof tool %s current is %s, expected %s; tools.yml in kept checkout %s names %s@%s (push it to its local remote if needed); let ug-sync/underground.tools finish in proof root %s (do not touch /Library/Underground or ugagent)\n' \
-    "$timeout" "$PS_TOOL_NAME" "${got:-missing}" "$PS_TOOL_CURRENT" "$PS_CHECKOUT" "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" "$PS_FOLDER" >&2
+  got=$(/usr/bin/readlink "$cur" 2>/dev/null) || got=''
+  wish=$(ps_wish_tool_version "$PS_TOOL_NAME" 2>/dev/null) || wish=''
+  printf 'tool restore: NOT restored in %ss; manual restore needed: proof tool %s current is %s, wish version is %s, expected %s; tools.yml in kept checkout %s names %s@%s (push it to its local remote if needed); let ug-sync/underground.tools finish in proof root %s (do not touch /Library/Underground or ugagent)\n' \
+    "$timeout" "$PS_TOOL_NAME" "${got:-missing}" "${wish:-missing}" "$PS_TOOL_CURRENT" "$PS_CHECKOUT" "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" "$PS_FOLDER" >&2
   return 1
 }
 
@@ -2415,6 +2553,10 @@ exit(s.is_a?(Hash) && s["enabled"]==true && s["held"]==false ? 0 : 1)
   ps_tool_restore_best_effort 120 ||
     ps_die "proof tool $PS_TOOL_NAME did not return to $PS_TOOL_CURRENT" 124
   ps_expect_eq "$PS_TOOL_CURRENT" "$(/usr/bin/readlink "$PS_FOLDER/tools/$PS_TOOL_NAME/current" 2>/dev/null)" 'tool current link restored'
+  ps_expect_eq "$PS_TOOL_CURRENT" "$(ps_wish_tool_version "$PS_TOOL_NAME")" 'retained wish restored to current tool version'
+  [[ -d $PS_FOLDER/tools/$PS_TOOL_NAME/$PS_TOOL_ALT && ! -L $PS_FOLDER/tools/$PS_TOOL_NAME/$PS_TOOL_ALT &&
+     -f $PS_FOLDER/tools/$PS_TOOL_NAME/.manifest-$PS_TOOL_ALT ]] ||
+    ps_die "retained alternate tool $PS_TOOL_NAME@$PS_TOOL_ALT is missing after restore" 1
   ps_switch_capture --wait 10 on prequire
   ps_expect_eq 1 "$PS_SWITCH_RC" 'restored tool version holds prequire again'
   ps_expect_eq switch-failed "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'held again switch error id'
@@ -2659,9 +2801,10 @@ ps_proof_final_cleanup() {
   for kind in syncagent synchost syncbin synclib toolsdaemon; do
     if /usr/bin/grep -Eq "^$kind " "$PS_RECORD"; then ps_die "runtime record marker $kind remains after --remove-sync" 1; fi
   done
-  for kind in syncowner syncconfig syncstatus; do
+  for kind in syncowner syncconfig syncstatus toolswish toolstools toolslog; do
     if ! /usr/bin/grep -Eq "^$kind " "$PS_RECORD"; then ps_die "retained record marker $kind is missing" 1; fi
   done
+  ps_check_retained_tools_after_remove || ps_die 'retained tool store or wish changed after final --remove-sync' 1
   local target
   target=$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null) || target=''
   ps_expect_eq "$PS_LAST_COMMIT" "$target" 'kept current link at final proof commit'
@@ -2727,8 +2870,7 @@ ps_on_exit() {
        [[ -x $PS_FOLDER/bin/ug-switch || -f ${PS_INSTALLED_HOST:-} ]]; then
       ps_cleanup_services >/dev/null 2>&1 || true
     fi
-    if (( PS_TOOL_SWITCHED )) && [[ -n ${PS_FOLDER:-} && -n ${PS_TOOL_NAME:-} && -n ${PS_TOOL_CURRENT:-} ]] &&
-       [[ $(/usr/bin/readlink "$PS_FOLDER/tools/$PS_TOOL_NAME/current" 2>/dev/null) == "$PS_TOOL_CURRENT" ]]; then
+    if (( PS_TOOL_SWITCHED )) && ps_tool_restore_done; then
       PS_TOOL_SWITCHED=0
       printf 'tool restore: restored proof tool %s@%s after cleanup\n' "$PS_TOOL_NAME" "$PS_TOOL_CURRENT" >&2
     fi
@@ -2751,7 +2893,9 @@ ps_on_exit() {
       printf 'work folder kept: %s\n' "$PS_WORK" >&2
       if (( PS_TOOL_SWITCHED )); then
         printf 'tool restore pending: finish restoring the proof tool version in %s before running --remove-sync; never touch /Library/Underground or ugagent\n' "${PS_FOLDER:-}" >&2
-      elif (( PS_RUNTIME_OWNED )) && [[ -f ${PS_SYNC_CONFIG:-} ]]; then
+      elif (( PS_RUNTIME_OWNED && PS_UNDO_DONE == 0 )) && [[ -f ${PS_SYNC_CONFIG:-} ]] &&
+           [[ -n ${PS_FOLDER:-} ]] &&
+           [[ -e ${PS_INSTALLED_HOST:-} || -L ${PS_INSTALLED_HOST:-} || -e ${PS_SYNC_PLIST:-} || -L ${PS_SYNC_PLIST:-} || -e $PS_FOLDER/bin || -L $PS_FOLDER/bin ]]; then
         printf 'undo after stopping proof services: %q --config %q --remove-sync\n' "$PS_REPO/core/bin/ug-setup" "$PS_SYNC_CONFIG" >&2
       fi
     fi

@@ -448,3 +448,84 @@ RUBY
   if grep -q 'underground job digest' "$plist"; then fail 'a non-always plist carries a digest'; fi
   cj_receiver_walls_done
 }
+
+cj44_schedule() {
+  /usr/bin/ruby -rjson -e 'p,inter=ARGV; d=JSON.parse(File.read(p)); d["services"][0]["when"]="every #{inter}s"; d["services"][0]["interval"]=inter.to_i; File.write(p, JSON.generate(d))' "$1" "$2"
+}
+
+t_50_44() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  sv_place_prog "$SV_COMMIT" bin/run
+  local manifest=$SV_DATA/services/$SV_COMMIT.json
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  local uid plist applied loaded disabled
+  uid=$(id -u)
+  plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  loaded=$SV_ST/loaded/user_${uid}_underground_svc_one
+  disabled=$SV_ST/disabled/user_${uid}_underground_svc_one
+  applied=$SV_DATA/services.applied.json
+  local has_problem='d=JSON.parse(STDIN.read); puts d["problems"].any?{|p| p["id"]=="service:one" && p["text"].include?(ARGV[0])}.to_s'
+  local problems='puts JSON.parse(STDIN.read)["problems"].length'
+  local keys='puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.join(",")'
+  local interval='puts JSON.parse(File.read(ARGV[0]))["jobs"]["one"]["interval"]'
+  local actions=(remove remove replace replace)
+  local kinds=(stuck unreadable stuck unreadable)
+  local texts=('still loaded' 'state could not be read' 'still loaded' 'state could not be read')
+  local nexts=(0 0 180 240)
+  local i action kind text next enabled old=120
+
+  sv_engine_run "$SV_COMMIT" 'one'
+  [[ -f $plist && -f $loaded ]] || fail 'initial owner job did not load'
+
+  printf '1\n' >"$SV_ST/bootout_delay"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e "$problems")" 'delayed removal has no problem'
+  [[ ! -e $plist && ! -e $loaded && -f $disabled ]] || fail 'delayed removal did not clear the plist and disable the job'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.inspect' "$applied")" 'delayed removal cleared the applied job'
+  rm -f "$SV_ST/bootout_delay"
+
+  sv_engine_run "$SV_COMMIT" 'one'
+  cj44_schedule "$manifest" 120
+  printf '2\n' >"$SV_ST/bootout_delay"
+  : >"$SV_ST/bootout_in_progress"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e "$problems")" 'delayed replacement has no problem'
+  grep -q '<integer>120</integer>' "$plist" || fail 'delayed replacement did not write the new schedule'
+  [[ -f $loaded ]] || fail 'delayed replacement did not load the new job'
+  assert_eq 120 "$(/usr/bin/ruby -rjson -e "$interval" "$applied")" 'delayed replacement recorded the new interval'
+  rm -f "$SV_ST/bootout_delay" "$SV_ST/bootout_in_progress"
+
+  for i in 0 1 2 3; do
+    action=${actions[i]}
+    kind=${kinds[i]}
+    text=${texts[i]}
+    next=${nexts[i]}
+    enabled=''
+    [[ $action == remove ]] || enabled=one
+    sv_engine_run "$SV_COMMIT" 'one'
+    cp "$plist" "$SV_T/one.keep.plist"
+    [[ $action == remove ]] || cj44_schedule "$manifest" "$next"
+    : >"$SV_ST/bootout_$kind"
+    sv_engine_run "$SV_COMMIT" "$enabled"
+    assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e "$has_problem" "$text")" "failed $action reports $text"
+    cmp -s "$plist" "$SV_T/one.keep.plist" || fail "failed $action did not keep the old plist ($kind)"
+    [[ -f $loaded && ! -e $disabled ]] || fail "failed $action lost the loaded job or disabled it ($kind)"
+    assert_eq one "$(/usr/bin/ruby -rjson -e "$keys" "$applied")" "failed $action kept the applied job ($kind)"
+    assert_eq "$old" "$(/usr/bin/ruby -rjson -e "$interval" "$applied")" "failed $action kept the previous applied interval ($kind)"
+    rm -f "$SV_ST/bootout_$kind" "$SV_ST/print_error"
+    sv_engine_run "$SV_COMMIT" "$enabled"
+    assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e "$problems")" "retried $action after $kind has no problem"
+    if [[ $action == remove ]]; then
+      [[ ! -e $plist && ! -e $loaded && -f $disabled ]] || fail "retried removal after $kind did not clear the plist and disable the job"
+      assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.inspect' "$applied")" "retried removal after $kind cleared the applied job"
+    else
+      grep -q "<integer>$next</integer>" "$plist" || fail "retried replacement after $kind did not write the new schedule"
+      [[ -f $loaded ]] || fail "retried replacement after $kind did not load the new job"
+      assert_eq "$next" "$(/usr/bin/ruby -rjson -e "$interval" "$applied")" "retried replacement after $kind recorded the new interval"
+      old=$next
+    fi
+  done
+}
