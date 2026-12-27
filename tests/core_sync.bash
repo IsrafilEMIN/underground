@@ -66,9 +66,13 @@ t_46_4() {
   [[ ! -e $CS_ROOT/owner/fetched ]] || fail 'a busy sync fetched'
 }
 
-t_46_5() {
+csy_install_without_links() {
   csy_install
   printf '%s\n' 'module UG' '  class Links' '    def initialize(config); end' '    def apply(old, fresh, check:); raise unless old.empty? && fresh.empty?; []; end' '  end' 'end' >"$CS_ROOT/lib/links.rb"
+}
+
+t_46_5() {
+  csy_install_without_links
   local repo=$CS_DIR/input current=$CS_ROOT/config/current
   export GIT_AUTHOR_NAME=example GIT_AUTHOR_EMAIL=example@example.org GIT_COMMITTER_NAME=example GIT_COMMITTER_EMAIL=example@example.org
   git init -q --bare "$CS_DIR/server.git" && git init -q -b next "$repo" || fail 'create repository'

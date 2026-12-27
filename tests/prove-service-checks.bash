@@ -20,13 +20,14 @@ ps_proof_locked_sync() {
     job = lambda do
       text, status = Open3.capture2("/bin/launchctl", "print", target)
       abort "cannot read sync job" unless status.success?
-      [Integer(text[/^\s*runs = (\d+)/, 1]), text[/^\s*last exit code = (\d+)/, 1]]
+      running = text.match?(/^\s*(?:state = running|pid = [1-9]\d*)$/)
+      [Integer(text[/^\s*runs = (\d+)/, 1]), running, text[/^\s*last exit (?:code|status) = (\d+)/, 1]]
     end
     before = job.call.first
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
     loop do
-      runs, code = job.call
-      break if runs > before && code == "75"
+      runs, running, code = job.call
+      break if runs > before && !running && code == "75"
       abort "no busy sync exit" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
       sleep 0.5
     end

@@ -164,7 +164,7 @@ t_50_46() {
 }
 
 t_50_52() {
-  csy_install
+  csy_install_without_links
   local name repo=$CS_DIR/repo alert=$CS_DIR/bin/alert alerts=$CS_DIR/alerts.jsonl status=$CS_PUBLISHED/underground.json
   name=$(ca_test_name "$(id -un)")
   mkdir -p "$CS_DIR/bin" "$CS_DIR/agent_home" || fail 'cannot create sync fixture dirs'
