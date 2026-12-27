@@ -11,7 +11,7 @@ services:
     run: ["store:bin/ask", --config, "store:ask.yml"]
     as: agent
     when: on call
-    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]
+    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
     limit: 30m
   - name: report
     run: ["tool:report/bin/report", --config, "store:report.yml"]
@@ -38,7 +38,7 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `requires_tool` | Optional `<name>@<version>` or `<name>` bound to `tools.yml`. An enabled service whose required version is not installed is held back; its previous launcher and arguments stay active until the version is installed. |
 | `route` | Optional URL subpath such as `/report` (no trailing slash, no `.` or `..` segment, unique). It needs `upstream`. |
 | `upstream` | Required with `route`: a loopback port (`8080`, `127.0.0.1:8080`, `localhost:8080`) or `unix:/absolute/path`. Other hosts are refused. |
-| `allowed_args` | For `when: on call` only: up to 50 regular expressions. Every extra argument passed to `ug-run` must match one expression in full. |
+| `allowed_args` | For `when: on call` only: up to 50 regular expressions. Each extra argument must match one expression in full, regardless of position. In the example, job names must start with a letter or digit so an unknown flag cannot match a name. |
 | `limit` | `none` or `<N>s|m|h` (at most 7 days). Default `none` for `always`, `30m` otherwise. The `ug-run` wrapper enforces it and returns `124` on timeout. |
 
 ### Run tokens

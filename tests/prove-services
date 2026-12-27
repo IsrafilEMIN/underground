@@ -1798,7 +1798,12 @@ places:
 owner_only:
   - proof-services/owner
 YAML
-  cat >"$c/services.yml" <<YAML || ps_die 'cannot write services.yml' 1
+  ps_write_services_yml
+  ps_validate_services
+}
+
+ps_write_services_yml() {
+  cat >"$PS_CHECKOUT/services.yml" <<YAML || ps_die 'cannot write services.yml' 1
 format: 1
 services:
   - name: ptick
@@ -1837,7 +1842,7 @@ services:
     run: ["store:proof-services/oncall.sh", --config, "store:proof-services/config.txt"]
     as: agent
     when: on call
-    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]
+    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
     limit: 5s
   - name: pown
     run: ["source:proof-services/owner/own.sh"]
@@ -1863,6 +1868,10 @@ services:
     route: /proof-services
     upstream: 127.0.0.1:9
 YAML
+}
+
+ps_validate_services() {
+  local c=$PS_CHECKOUT
   /bin/chmod 600 "$c/places.yml" "$c/services.yml" || ps_die 'cannot protect fixture files' 1
   "$PS_RUBY" -I "$PS_REPO/core/lib" -rservices -e '
 source = ARGV[0]
@@ -2661,6 +2670,7 @@ exit(c.is_a?(Hash) && c["Hour"] == ARGV[1].to_i && c["Minute"] == ARGV[2].to_i &
   ps_expect_contains 'argument is not allowed' "$PS_AGENT_OUT" 'arg refusal text'
   ps_agent_ug_run --json aone --evil
   ps_expect_eq 2 "$PS_AGENT_RC" 'unknown aone flag is refused'
+  ps_expect_contains 'argument is not allowed' "$PS_AGENT_OUT" 'unknown flag refusal text'
   ps_agent_state_file aone || ps_die 'cannot read agent aone state after refusals' 1
   ps_expect_eq $((aone_base + 2)) "$(ps_json_scalar "$PS_WORK/agent-state.json" runs)" 'refused aone calls did not run the child'
   ps_agent_capture "$(ps_shq "$PS_FOLDER/bin/ug-log") --config $(ps_shq "$PS_FOLDER/config/services-agent.json") aone --last 20 --json"

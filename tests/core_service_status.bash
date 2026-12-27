@@ -88,3 +88,40 @@ t_50_43() {
     assert_eq '<unreadable>' "$(svs_run ps_owner_enabled_list)" "invalid enabled state is unreadable: $body"
   done
 }
+
+t_50_45() {
+  ug_mktemp_dir
+  local t=$UG_TMPDIR c=$UG_TMPDIR/checkout out tool=proof-tool alt=1.0.0
+  mkdir -p "$c/proof-services/owner" || fail 'cannot create proof checkout fixture'
+  printf 'owner_only:\n  - proof-services/owner\n' >"$c/places.yml"
+  : >"$c/proof-services/owner/own.sh"
+  (
+    source "$UG_REPO_ROOT/tests/prove-services" || exit 90
+    PS_CHECKOUT=$c
+    PS_TOOL_NAME=$tool
+    PS_TOOL_ALT=$alt
+    ps_write_services_yml
+  ) 2>"$t/yml.err" || fail "cannot write proof services.yml: $(<"$t/yml.err")"
+  cat >"$t/aone.rb" <<'RUBY'
+require 'services'
+root, tool, alt = ARGV
+entry = UG::Services.parse_services(root, { tool => alt }).find { |s| s['name'] == 'aone' }
+abort 'proof services.yml has no aone service' unless entry
+runner = UG::Services::Runner.new(root, {}, 'agent')
+[%w[--status], %w[--job job-5], %w[--job 1], ['--job', 'a' * 40]].each do |args|
+  runner.check_args!(entry, args)
+end
+[%w[--evil], %w[-x], %w[--job BAD], ['--job', 'a' * 41]].each do |args|
+  begin
+    runner.check_args!(entry, args)
+    abort "aone accepted #{args.inspect}"
+  rescue UG::Error => e
+    raise unless e.code == 2 && e.id == 'service-refused'
+  end
+end
+puts 'ok'
+RUBY
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" "$t/aone.rb" "$c" "$tool" "$alt" 2>&1) ||
+    fail "aone parser check failed: $out"
+  assert_eq ok "$out" 'proof aone allowed argument boundaries'
+}
