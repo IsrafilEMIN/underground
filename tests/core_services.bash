@@ -814,6 +814,9 @@ t_50_10() {
   : >"$SV_ST/tailscale.log"
   sv_engine_run "$SV_COMMIT" 'web'
   assert_eq 0 "$(sv_ts_mutations)" 'unchanged route is not set again'
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'sync restores a missing route on a free port'
   : >"$SV_ST/tailscale.log"
   sv_engine_run "$SV_COMMIT" ''
   grep -q -- 'set-path=/web off' "$SV_ST/tailscale.log" || fail 'removed route was not turned off'
@@ -1641,6 +1644,7 @@ t_50_48() {
   sv_place_prog "$SV_COMMIT" bin/run
   sv_route_manifest "$SV_COMMIT" alpha /alpha http://127.0.0.1:8123 beta /beta http://127.0.0.1:8124
   sv_ts_add 9443 /other http://127.0.0.1:8123
+  sv_ts_funnel 9443 on
   local foreign
   foreign=$(sv_ts_paths 9443)
   : >"$SV_ST/tailscale.log"

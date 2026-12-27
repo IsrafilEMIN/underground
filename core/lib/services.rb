@@ -1368,11 +1368,12 @@ module UG
         current = previous.dup
         unless applied.empty?
           state, conflict = route_port_check(bin, @proxy_port, current)
-          applied.each_value do |route|
+          applied.each do |key, route|
             if conflict
               problems << route_problem(route['name'], conflict)
-            elsif !proxy_handler_matches?(route_handler_at(state, route['path']), route['upstream'])
-              problems << route_problem(route['name'], "the route #{route['path']} could not be verified")
+            elsif !route_handler_at(state, route['path'])
+              # An off command can succeed before its status check fails.
+              set_keys << key
             end
           end
         end
@@ -1511,8 +1512,9 @@ module UG
         web, tcp, funnel, services, foreground = %w[Web TCP AllowFunnel Services Foreground].map { |k| doc[k].nil? ? {} : doc[k] }
         raise 'status' unless [web, tcp, funnel, services, foreground].all? { |v| v.is_a?(Hash) }
         funnel.each do |key, value|
-          raise 'status' unless status_port(key, true) && (value == true || value == false)
-          return [nil, 'funnel is enabled; refusing to change serve routes'] if value == true
+          funnel_port = status_port(key, true)
+          raise 'status' unless funnel_port && (value == true || value == false)
+          return [nil, 'funnel is enabled on this port; refusing to change serve routes'] if value && funnel_port == port
         end
         entries = web.each_with_object([]) do |(hp, cfg), list|
           wp = status_port(hp, true)
