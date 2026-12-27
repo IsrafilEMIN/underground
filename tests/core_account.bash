@@ -1,3 +1,8 @@
+# The suite can run as the default agent. Never install a test account over its owner.
+ca_test_name() {
+  if [[ $1 == underground-test ]]; then printf 'underground-alt\n'; else printf 'underground-test\n'; fi
+}
+
 ca_fixture() {
   ug_mktemp_dir
   CA_T=$UG_TMPDIR
@@ -8,6 +13,8 @@ ca_fixture() {
   CA_TMP=$CA_T/tmp
   CA_USER=$(id -un)
   CA_GROUP=$(id -gn)
+  CA_NAME=$(ca_test_name "$CA_USER")
+  export CA_USER CA_NAME
   CA_HOME=/Users/$CA_USER
   CA_KEY=$CA_T/id_test.pub
   CA_CONFIG=$CA_T/host.yml
@@ -32,10 +39,10 @@ ca_fixture() {
     "$CA_FS/etc/ssh/ssh_config.d" "$CA_FS/opt" "$CA_FS/Users" || fail 'cannot set fixture modes'
   CA_KEY_LINE='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example'
   printf '%s\n' "$CA_KEY_LINE" >"$CA_KEY" || fail 'cannot write the test key'
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
-    "$CA_USER" "$CA_KEY" >"$CA_CONFIG" || fail 'cannot write host.yml'
-  printf 'name\tunderground\nowner\t%s\nowner_home\t%s\nfolder\t/opt/underground\nkey_file\t%s\n' \
-    "$CA_USER" "$CA_HOME" "$CA_KEY" >"$CA_ROOT/values" || fail 'cannot write root values'
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
+    "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG" || fail 'cannot write host.yml'
+  printf 'name\t%s\nowner\t%s\nowner_home\t%s\nfolder\t/opt/underground\nkey_file\t%s\n' \
+    "$CA_NAME" "$CA_USER" "$CA_HOME" "$CA_KEY" >"$CA_ROOT/values" || fail 'cannot write root values'
   printf '%s\n' "$CA_KEY_LINE" >"$CA_ROOT/keys" || fail 'cannot write root keys'
   mkdir -p "$CA_FS/private/var/run" || fail 'cannot make the lock folder'
   printf 'Include /etc/ssh/sshd_config.d/*\n' >"$CA_FS/etc/ssh/sshd_config"
@@ -67,10 +74,14 @@ ca_fixture() {
 }
 
 ca_write_dscl() {
-  local extra=''
-  if [[ $CA_USER != ugagent ]]; then extra=",\"ugagent\":{\"UniqueID\":\"502\",\"NFSHomeDirectory\":\"/Users/ugagent\",\"PrimaryGroupID\":\"20\",\"UserShell\":\"/bin/zsh\",\"Password\":\"*\",\"IsHidden\":\"1\",\"GeneratedUID\":\"GUID-ugagent\"}"; fi
-  printf '{"users":{"%s":{"UniqueID":"502","NFSHomeDirectory":"%s","PrimaryGroupID":"20","UserShell":"/bin/zsh","Password":"*","IsHidden":"1","GeneratedUID":"GUID-%s"}%s},"groups":{"admin":{"members":["root","%s","kutluk"]},"com.apple.access_ssh":{"members":["ugagent"],"NestedGroups":["NESTED-UUID"],"GroupMembers":["GUID-ugagent"]}}}\n' \
-    "$CA_USER" "$CA_HOME" "$CA_USER" "$extra" "$CA_USER" >"$CA_ST/dscl.json" || fail 'cannot seed dscl'
+  local extra='' members='"ugagent"' member_guids='"GUID-ugagent"'
+  if [[ $CA_USER != ugagent ]]; then
+    extra=",\"ugagent\":{\"UniqueID\":\"502\",\"NFSHomeDirectory\":\"/Users/ugagent\",\"PrimaryGroupID\":\"20\",\"UserShell\":\"/bin/zsh\",\"Password\":\"*\",\"IsHidden\":\"1\",\"GeneratedUID\":\"GUID-ugagent\"}"
+    members+=",\"$CA_USER\""
+    member_guids+=",\"GUID-$CA_USER\""
+  fi
+  printf '{"users":{"%s":{"UniqueID":"502","NFSHomeDirectory":"%s","PrimaryGroupID":"20","UserShell":"/bin/zsh","Password":"*","IsHidden":"1","GeneratedUID":"GUID-%s"}%s},"groups":{"admin":{"members":["root","%s","kutluk"]},"com.apple.access_ssh":{"members":[%s],"NestedGroups":["NESTED-UUID"],"GroupMembers":[%s]}}}\n' \
+    "$CA_USER" "$CA_HOME" "$CA_USER" "$extra" "$CA_USER" "$members" "$member_guids" >"$CA_ST/dscl.json" || fail 'cannot seed dscl'
 }
 
 ca_write_pf() {
@@ -344,9 +355,10 @@ RUBY
   cat >"$CA_B/id" <<'RUBY'
 #!/usr/bin/ruby
 require 'json'
-exec '/usr/bin/id', *ARGV unless ARGV==['-u','underground']
+name=ENV.fetch('CA_NAME')
+exec '/usr/bin/id', *ARGV unless ARGV==['-u',name]
 st=ENV['CA_STATE']
-u=JSON.parse(File.read("#{st}/dscl.json"))['users']['underground']
+u=JSON.parse(File.read("#{st}/dscl.json"))['users'][name]
 exit 1 if u.nil? || u['UniqueID'].nil? || File.exist?("#{st}/id_late")
 puts u['UniqueID']
 RUBY
@@ -399,8 +411,8 @@ ca_cli_copy() {
   ' "$dst/bin/ug-setup" "$path" "$CA_FS" || fail 'cannot isolate copied CLI'
 }
 ca_config_default() {
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
-    "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' \
+    "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
 }
 
 # The program sets its own PATH, so only this copy meets the stand-ins; the original would call the real sudo.
@@ -425,10 +437,10 @@ ca_root() {
 
 ca_assert_gone() {
   [[ ! -e $CA_FS/opt/underground ]] || fail "folder was left behind"
-  [[ ! -e $CA_FS/Users/underground && ! -L $CA_FS/Users/underground ]] || fail "home was left behind"
+  [[ ! -e $CA_FS/Users/$CA_NAME && ! -L $CA_FS/Users/$CA_NAME ]] || fail "home was left behind"
   [[ ! -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf ]] || fail "ssh file was left behind"
-  ug_user_exists underground && fail "user underground was left behind"
-  if ug_ssh_group_member underground; then fail 'user underground was left in the ssh group'; fi
+  ug_user_exists "$CA_NAME" && fail "user $CA_NAME was left behind"
+  if ug_ssh_group_member "$CA_NAME"; then fail "user $CA_NAME was left in the ssh group"; fi
   local rules
   rules=$(CA_STATE=$CA_ST CA_FS=$CA_FS "$CA_B/pfctl" -a com.apple/opt-underground -sr 2>/dev/null)
   assert_eq '' "$rules" 'the new anchor has no rules after take-back'
@@ -438,7 +450,7 @@ ca_assert_gone() {
 t_40_1() {
   ca_fixture
   ca_load_config
-  assert_eq underground "$cfg_name" 'name is read'
+  assert_eq "$CA_NAME" "$cfg_name" 'name is read'
   assert_eq "$CA_USER" "$cfg_owner" 'owner is read'
   assert_eq /opt/underground "$cfg_folder" 'folder is read'
   assert_eq "$CA_HOME" "$cfg_owner_home" 'owner home comes from dscl'
@@ -455,18 +467,18 @@ t_40_2() {
   ca_fixture
   local rc=0
   for v in modules guard_extra proxy_port env_keys; do
-    printf 'account:\n  owner: %s\n  login_keys: [%s]\n%s: x\n' "$CA_USER" "$CA_KEY" "$v" >"$CA_CONFIG"
+    printf 'account:\n  name: %s\n  owner: %s\n  login_keys: [%s]\n%s: x\n' "$CA_NAME" "$CA_USER" "$CA_KEY" "$v" >"$CA_CONFIG"
     rc=0
     ug_config_load "$CA_CONFIG" || rc=$?
     assert_eq 78 "$rc" "later field $v is refused"
     assert_contains "$v: not built yet" "$ug_config_error" "later field $v says not built yet"
   done
-  printf 'account:\n  name: underground\n  owner: %s\n  login_keys: [%s]\nweird: 1\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  login_keys: [%s]\nweird: 1\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   rc=0
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'an unknown top field is refused'
   assert_contains 'weird' "$ug_config_error" 'the unknown top field is named'
-  printf 'account:\n  name: underground\n  owner: %s\n  login_keys: [%s]\n  bogus: 1\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  login_keys: [%s]\n  bogus: 1\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   rc=0
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'an unknown account field is refused'
@@ -476,7 +488,7 @@ t_40_2() {
 t_40_3() {
   ca_fixture
   local rc=0
-  printf 'account:\n  owner: %s\n  login_keys: []\n' "$CA_USER" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  login_keys: []\n' "$CA_NAME" "$CA_USER" >"$CA_CONFIG"
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'empty login_keys is refused'
   assert_contains 'login_keys' "$ug_config_error" 'empty login_keys is named'
@@ -486,18 +498,18 @@ t_40_3() {
   assert_eq 78 "$rc" 'an empty value is refused'
   assert_contains 'account.name' "$ug_config_error" 'the empty value is named'
   rc=0
-  printf 'account:\n  owner: %s\n  login_keys: [%s]\n' "$CA_USER" "$CA_T/nope.pub" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  login_keys: [%s]\n' "$CA_NAME" "$CA_USER" "$CA_T/nope.pub" >"$CA_CONFIG"
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'a missing key file is refused'
   assert_contains 'cannot read' "$ug_config_error" 'the missing key file is named'
   printf 'not a key\n' >"$CA_T/bad.pub"
   rc=0
-  printf 'account:\n  owner: %s\n  login_keys: [%s]\n' "$CA_USER" "$CA_T/bad.pub" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  login_keys: [%s]\n' "$CA_NAME" "$CA_USER" "$CA_T/bad.pub" >"$CA_CONFIG"
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'an invalid public key is refused'
   assert_contains 'not an ssh public key' "$ug_config_error" 'the invalid key is named'
   rc=0
-  printf 'account:\n  owner: %s\n' "$CA_USER" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n' "$CA_NAME" "$CA_USER" >"$CA_CONFIG"
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'missing login_keys with no default key is refused'
   assert_contains 'login_keys is missing' "$ug_config_error" 'default login_keys is named'
@@ -511,12 +523,12 @@ t_40_4() {
   ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
   assert_eq 0 "$rc" "check with a good config exits 0 ($(<"$err"))"
   assert_contains 'ug-setup plan for /opt/underground' "$(<"$out")" 'check prints the plan'
-  assert_contains 'create user underground' "$(<"$out")" 'check lists the user'
+  assert_contains "create user $CA_NAME" "$(<"$out")" 'check lists the user'
   assert_contains 'load pf anchor com.apple/opt-underground' "$(<"$out")" 'check lists the anchor'
   assert_contains 'no refusal visible without root' "$(<"$out")" 'check says no visible refusal'
   [[ -z $(ls -A "$CA_TMP") ]] || fail 'check created files in TMPDIR'
   [[ ! -e $CA_ST/sudo.args ]] || fail 'check called sudo'
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /Library/Underground\n  login_keys: [%s]\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /Library/Underground\n  login_keys: [%s]\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   rc=0
   : >"$err"
   ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
@@ -544,7 +556,7 @@ t_40_5() {
   local all
   all=$(printf '%s\n' "${ug_plan_refusals[@]}")
   assert_contains 'already exists' "$all" 'the live user refusal names the user'
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /Library/Underground\n  login_keys: [%s]\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /Library/Underground\n  login_keys: [%s]\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   ca_load_config
   ug_plan_build
   assert_eq 77 "$(ug_plan_code)" 'a live folder is refused'
@@ -676,7 +688,7 @@ SH
   tar -xf "$CA_ST/stdin.tar" -C "$CA_T/arch" || fail 'the staged archive cannot be read'
   [[ -f $CA_T/arch/core/bin/ug-setup-root ]] || fail 'the staged archive lacks ug-setup-root'
   [[ -f $CA_T/arch/core/lib/root.bash ]] || fail 'the staged archive lacks the libs'
-  assert_contains 'name	underground' "$(<"$CA_T/arch/values")" 'the staged values carry the name'
+  assert_contains "$(printf 'name\t%s' "$CA_NAME")" "$(<"$CA_T/arch/values")" 'the staged values carry the name'
   assert_contains 'key_file	' "$(<"$CA_T/arch/values")" 'the staged values carry the key file'
   assert_eq "$CA_KEY_LINE" "$(<"$CA_T/arch/keys")" 'the staged keys carry the public key'
 }
@@ -686,16 +698,16 @@ t_40_10() {
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the last line is PASS'
-  assert_eq 1 "$(ug_user_attr underground IsHidden)" 'the user is hidden'
-  assert_eq '*' "$(ug_user_attr underground Password)" 'the user has no usable password'
-  assert_eq 20 "$(ug_user_attr underground PrimaryGroupID)" 'the user has the staff group'
-  [[ $(ug_user_uid underground) != 0 && -n $(ug_user_attr underground NFSHomeDirectory) ]] || fail 'the user has a uid and home'
-  if ug_is_admin underground; then fail 'the user is not admin'; fi
-  assert_eq 700 "$(ug_mode_of "$CA_FS/Users/underground")" 'the home is mode 700'
+  assert_eq 1 "$(ug_user_attr "$CA_NAME" IsHidden)" 'the user is hidden'
+  assert_eq '*' "$(ug_user_attr "$CA_NAME" Password)" 'the user has no usable password'
+  assert_eq 20 "$(ug_user_attr "$CA_NAME" PrimaryGroupID)" 'the user has the staff group'
+  [[ $(ug_user_uid "$CA_NAME") != 0 && -n $(ug_user_attr "$CA_NAME" NFSHomeDirectory) ]] || fail 'the user has a uid and home'
+  if ug_is_admin "$CA_NAME"; then fail 'the user is not admin'; fi
+  assert_eq 700 "$(ug_mode_of "$CA_FS/Users/$CA_NAME")" 'the home is mode 700'
   assert_eq 755 "$(ug_mode_of "$CA_FS/opt/underground")" 'the folder is mode 755'
-  assert_eq 444 "$(ug_mode_of "$CA_FS/opt/underground/authorized_keys/underground")" 'the key file is mode 444'
-  assert_eq "$CA_KEY_LINE" "$(<"$CA_FS/opt/underground/authorized_keys/underground")" 'the key file holds the public key'
-  assert_contains 'user underground ' "$(<"$CA_FS/opt/underground/record")" 'the record names the user'
+  assert_eq 444 "$(ug_mode_of "$CA_FS/opt/underground/authorized_keys/$CA_NAME")" 'the key file is mode 444'
+  assert_eq "$CA_KEY_LINE" "$(<"$CA_FS/opt/underground/authorized_keys/$CA_NAME")" 'the key file holds the public key'
+  assert_contains "user $CA_NAME " "$(<"$CA_FS/opt/underground/record")" 'the record names the user'
 }
 
 t_40_11() {
@@ -735,12 +747,12 @@ t_40_13() {
   ca_fixture
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
-  ug_ssh_group_member underground || fail 'underground is in the ssh group'
+  ug_ssh_group_member "$CA_NAME" || fail "$CA_NAME is in the ssh group"
   ug_ssh_group_member ugagent || fail 'ugagent stays in the ssh group'
-  assert_contains '-o edit -a underground -t user com.apple.access_ssh' "$(<"$CA_ST/dscl.log")" 'the add names only underground'
-  ug_ssh_group_remove underground || fail 'removing underground from the group works'
-  if ug_ssh_group_member underground; then fail 'underground left the group'; fi
-  ug_ssh_group_member ugagent || fail 'removing underground keeps ugagent in the group'
+  assert_contains "-o edit -a $CA_NAME -t user com.apple.access_ssh" "$(<"$CA_ST/dscl.log")" "the add names only $CA_NAME"
+  ug_ssh_group_remove "$CA_NAME" || fail "removing $CA_NAME from the group works"
+  if ug_ssh_group_member "$CA_NAME"; then fail "$CA_NAME left the group"; fi
+  ug_ssh_group_member ugagent || fail "removing $CA_NAME keeps ugagent in the group"
 }
 
 t_40_14() {
@@ -806,14 +818,14 @@ t_40_16() {
   assert_eq 77 "$(ug_plan_code)" 'a home readable by others is refused before changes'
   assert_contains 'walls need it mode 700' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the open home is named'
   ca_fixture
-  printf 'underground\t%s\n' "$CA_FS$CA_HOME" >"$CA_ST/wall_allow"
+  printf '%s\t%s\n' "$CA_NAME" "$CA_FS$CA_HOME" >"$CA_ST/wall_allow"
   ca_root install
   [[ $CA_RC == 1 ]] || fail 'an open wall must fail the run'
   assert_eq "FAIL walls" "$(tail -n 1 "$CA_OUT")" 'the last line names the walls step'
   assert_contains 'taken back:' "$(<"$CA_OUT")" 'the take-back is reported'
   ca_assert_gone
   assert_contains 'ugagent' "$(<"$CA_ST/sudo.log")" 'walls check runs as ugagent'
-  assert_contains 'underground' "$(<"$CA_ST/sudo.log")" 'walls check runs as underground'
+  assert_contains "$CA_NAME" "$(<"$CA_ST/sudo.log")" 'walls check runs as the target user'
 }
 
 t_40_17() {
@@ -884,14 +896,14 @@ t_40_19() {
   ca_root install
   [[ $CA_RC == 1 ]] || fail 'a failed uid write must fail the run'
   assert_eq "FAIL account-user" "$(tail -n 1 "$CA_OUT")" 'the last line names the account step after a uid failure'
-  if dscl . -read /Users/underground >/dev/null 2>&1; then fail 'the incomplete user record was left behind'; fi
+  if dscl . -read "/Users/$CA_NAME" >/dev/null 2>&1; then fail 'the incomplete user record was left behind'; fi
   ca_assert_gone
   printf 'IsHidden\n' >"$CA_ST/dscl_fail_attr"
   # A killed run takes nothing back; only the record on disk is left for --remove.
   ug_takeback() { return 0; }
   ca_root install
-  ug_user_exists underground || fail 'the killed run leaves a half-made user'
-  assert_contains 'user underground' "$(<"$CA_FS/opt/underground/record")" 'the record names the user before the step is done'
+  ug_user_exists "$CA_NAME" || fail 'the killed run leaves a half-made user'
+  assert_contains "user $CA_NAME" "$(<"$CA_FS/opt/underground/record")" 'the record names the user before the step is done'
   ca_root remove
   assert_eq 0 "$CA_RC" "remove takes back a killed run ($(<"$CA_ERR"))"
   ca_assert_gone
@@ -899,7 +911,7 @@ t_40_19() {
 
 t_40_20() {
   ca_fixture
-  printf '/Users/underground\n' >"$CA_ST/chown_fail_match"
+  printf '/Users/%s\n' "$CA_NAME" >"$CA_ST/chown_fail_match"
   ca_root install
   [[ $CA_RC == 1 ]] || fail 'a failed home creation must fail the run'
   assert_eq "FAIL account-home" "$(tail -n 1 "$CA_OUT")" 'the last line names the home step'
@@ -977,7 +989,7 @@ t_40_25() {
   assert_eq 77 "$CA_RC" 'a tampered record is refused'
   assert_eq "FAIL remove" "$(tail -n 1 "$CA_OUT")" 'the tampered record ends with FAIL remove'
   assert_contains 'does not own' "$(<"$CA_ERR")" 'the tampered line is named'
-  ug_user_exists underground || fail 'nothing is removed from a tampered record'
+  ug_user_exists "$CA_NAME" || fail 'nothing is removed from a tampered record'
   [[ -f $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf ]] || fail 'the ssh file stays on a tampered record'
   ca_fixture
   ca_root install
@@ -986,7 +998,7 @@ t_40_25() {
   ca_root remove
   assert_eq 77 "$CA_RC" 'an extra folder file is refused before removal'
   assert_contains 'which ug-setup did not make' "$(<"$CA_ERR")" 'the extra folder file is named'
-  ug_user_exists underground || fail 'the user stays when the folder holds extra files'
+  ug_user_exists "$CA_NAME" || fail 'the user stays when the folder holds extra files'
   [[ -f $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf ]] || fail 'the ssh file stays when removal is refused'
 }
 
@@ -1011,9 +1023,9 @@ t_40_26() {
   assert_eq 'OPEN ssh-login' "$(tail -n 1 "$CA_OUT")" 'the last line is OPEN with the open step'
   assert_contains 'key needs a passphrase' "$(<"$CA_OUT")" 'the passphrase step is reported open'
   assert_contains '[OPEN]' "$(<"$CA_OUT")" 'the passphrase login step is marked open'
-  local exact="ssh -i ${CA_KEY%.pub} underground@localhost /usr/bin/true"
+  local exact="ssh -i ${CA_KEY%.pub} $CA_NAME@localhost /usr/bin/true"
   assert_contains "$exact" "$(<"$CA_OUT")" 'the exact command is printed for the owner'
-  [[ -d $CA_FS/Users/underground && -f $CA_FS/opt/underground/record ]] || fail 'the installation stays when a step is open'
+  [[ -d $CA_FS/Users/$CA_NAME && -f $CA_FS/opt/underground/record ]] || fail 'the installation stays when a step is open'
 }
 
 t_40_27() {
@@ -1040,7 +1052,7 @@ t_40_28() {
   assert_contains 'remove' "$out" 'the prove table has a remove row'
   [[ $out != *'anchor com.apple/opt-underground loaded once'* ]] || fail 'prove must print only the table'
   [[ $out != *'live after install:'* ]] || fail 'prove must not print the live look outside the table'
-  [[ -d $CA_FS/Users/underground && -f $CA_FS/opt/underground/record ]] || fail 'prove leaves the second install in place'
+  [[ -d $CA_FS/Users/$CA_NAME && -f $CA_FS/opt/underground/record ]] || fail 'prove leaves the second install in place'
 }
 
 t_40_29() {
@@ -1052,7 +1064,7 @@ t_40_29() {
   assert_eq 77 "$CA_RC" 'prove refuses an existing installation'
   assert_eq 'FAIL prove' "$(tail -n 1 "$CA_OUT")" 'the refused prove ends with FAIL prove'
   assert_contains 'prove needs an empty install' "$(<"$CA_ERR")" 'the existing installation is named'
-  [[ -d $CA_FS/Users/underground && -f $CA_FS/opt/underground/record ]] || fail 'a refused prove keeps the installation'
+  [[ -d $CA_FS/Users/$CA_NAME && -f $CA_FS/opt/underground/record ]] || fail 'a refused prove keeps the installation'
 }
 
 t_40_30() {
@@ -1078,7 +1090,7 @@ t_40_31() {
   ca_load_config
   ug_folder_make "$cfg_folder" || fail 'cannot make the folder'
   rm -f -- "$(ug_record_path)"
-  printf 'folder /opt/underground\nuser underground 503\nhome /Users/underground\n' >"$(ug_record_path)"
+  printf 'folder /opt/underground\nuser %s 503\nhome /Users/%s\n' "$CA_NAME" "$CA_NAME" >"$(ug_record_path)"
   chmod 444 "$(ug_record_path)"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove accepts an incomplete record ($(<"$CA_ERR"))"
@@ -1090,17 +1102,17 @@ t_40_32() {
   ca_fixture
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
-  printf 'keep me\n' >"$CA_FS/Users/underground/keep-me"
+  printf 'keep me\n' >"$CA_FS/Users/$CA_NAME/keep-me"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove with a non-empty home succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove with a non-empty home ends PASS'
   assert_contains 'home was not empty; moved to ' "$(<"$CA_OUT")" 'the moved home path is printed'
-  [[ ! -e $CA_FS/Users/underground ]] || fail 'the old home is gone'
+  [[ ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the old home is gone'
   local moved
-  moved=$(ls -d "$CA_FS/Users"/underground.removed-* 2>/dev/null | head -1)
+  moved=$(ls -d "$CA_FS/Users"/$CA_NAME.removed-* 2>/dev/null | head -1)
   [[ -n $moved && -f $moved/keep-me ]] || fail 'the moved home keeps its file'
   assert_eq 700 "$(ug_mode_of "$moved")" 'the moved home is mode 700'
-  ug_user_exists underground && fail 'the user is removed'
+  ug_user_exists "$CA_NAME" && fail 'the user is removed'
   [[ ! -e $CA_FS/opt/underground ]] || fail 'the folder is removed'
 }
 
@@ -1141,7 +1153,7 @@ t_40_33() {
   ca_root install
   assert_eq 1 "$CA_RC" 'an unreadable owner domain stops the run'
   assert_eq 'FAIL live-before' "$(tail -n 1 "$CA_OUT")" 'an unreadable snapshot stops before changes'
-  [[ ! -e $CA_FS/Users/underground && ! -e $CA_FS/opt/underground ]] || fail 'an unreadable snapshot creates nothing'
+  [[ ! -e $CA_FS/Users/$CA_NAME && ! -e $CA_FS/opt/underground ]] || fail 'an unreadable snapshot creates nothing'
 }
 
 t_40_34() {
@@ -1226,7 +1238,7 @@ t_40_45() {
   assert_eq 1 "$CA_RC" 'a corrupted group edit fails the install'
   assert_eq 'FAIL ssh-group' "$(tail -n 1 "$CA_OUT")" 'the last line names the ssh group step'
   assert_contains 'unexpected membership or attributes' "$(<"$CA_ERR")" 'the group change refusal is clear'
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt add'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u].uniq.sort && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}"].uniq.sort' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt add'
   assert_contains '-create /Groups/com.apple.access_ssh GroupMembership ugagent' "$(<"$CA_ST/dscl.log")" 'restore uses dscl -create'
   ca_assert_gone
   ca_fixture
@@ -1242,7 +1254,7 @@ t_40_45() {
   ca_root remove
   assert_eq 1 "$CA_RC" 'a corrupted group edit during remove fails'
   assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the remove failure is named'
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-underground"] && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); n=ENV.fetch("CA_NAME"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u,n].uniq.sort && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}","GUID-#{n}"].uniq.sort && g["NestedGroups"]==["NESTED-UUID"]' "$CA_ST/dscl.json" || fail 'the group attributes are restored after a corrupt remove'
   rm -f -- "$CA_ST/dseditgroup_corrupt_group"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove succeeds after the restored group ($(<"$CA_ERR"))"
@@ -1253,16 +1265,16 @@ t_40_46() {
   ca_fixture
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds before the restore test ($(<"$CA_ERR"))"
-  rmdir "$CA_FS/Users/underground" || fail 'cannot remove the empty home'
-  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["users"].delete("underground"); g=d["groups"]["com.apple.access_ssh"]; g["members"].delete("underground"); (g["GroupMembers"]||=[]).delete("GUID-underground"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
+  rmdir "$CA_FS/Users/$CA_NAME" || fail 'cannot remove the empty home'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; n=ENV.fetch("CA_NAME"); d=JSON.parse(File.read(p)); d["users"].delete(n); g=d["groups"]["com.apple.access_ssh"]; g["members"].delete(n); (g["GroupMembers"]||=[]).delete("GUID-#{n}"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
   printf 'fail\n' >"$CA_ST/ssh_login"
   ca_root install
   assert_eq 1 "$CA_RC" 'a failed restore fails the run'
   assert_eq 'FAIL proof' "$(tail -n 1 "$CA_OUT")" 'the last line names the proof'
-  ug_user_exists underground && fail 'the restored user is taken back'
-  [[ ! -e $CA_FS/Users/underground ]] || fail 'the restored home is taken back'
-  ug_ssh_group_member underground && fail 'the restored group member is taken back'
-  [[ -e $CA_FS/opt/underground/authorized_keys/underground && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -e $CA_FS/opt/underground/pf.conf ]] || fail 'pre-existing files stay after a failed restore'
+  ug_user_exists "$CA_NAME" && fail 'the restored user is taken back'
+  [[ ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the restored home is taken back'
+  ug_ssh_group_member "$CA_NAME" && fail 'the restored group member is taken back'
+  [[ -e $CA_FS/opt/underground/authorized_keys/$CA_NAME && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -e $CA_FS/opt/underground/pf.conf ]] || fail 'pre-existing files stay after a failed restore'
   [[ -n $(ug_pf_anchor_rules "$ug_anchor") ]] || fail 'the pre-existing anchor stays after a failed restore'
 }
 
@@ -1298,20 +1310,20 @@ t_40_39() {
   assert_eq STEP "$(awk 'NR==1 { print $1 }' "$CA_OUT")" 'prove still prints the table'
   assert_eq 'OPEN ssh-login' "$(tail -n 1 "$CA_OUT")" 'prove ends with OPEN and the step'
   [[ $(<"$CA_OUT") == *'ssh login'*'OPEN'* ]] || fail 'the table marks the ssh login step open'
-  [[ -d $CA_FS/Users/underground && -f $CA_FS/opt/underground/record ]] || fail 'an open prove leaves the second install in place'
+  [[ -d $CA_FS/Users/$CA_NAME && -f $CA_FS/opt/underground/record ]] || fail 'an open prove leaves the second install in place'
 }
 
 t_40_40() {
   ca_fixture
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
-  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["users"]["underground"]["Password"]="********"; File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; n=ENV.fetch("CA_NAME"); d=JSON.parse(File.read(p)); d["users"][n]["Password"]="********"; File.write(p,JSON.generate(d))' "$CA_ST/dscl.json"
   ca_root install
   assert_eq 1 "$CA_RC" 'a real password shown as ******** fails the proof'
   assert_eq 'FAIL proof' "$(tail -n 1 "$CA_OUT")" 'the last line names the proof'
   assert_contains 'password=set' "$(<"$CA_OUT")" 'the masked password is not treated as locked'
-  [[ -d $CA_FS/Users/underground && -d $CA_FS/opt/underground ]] || fail 'a failed reinstall keeps the existing account folder'
-  [[ -e $CA_FS/opt/underground/authorized_keys/underground && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -e $CA_FS/opt/underground/pf.conf ]] || fail 'a failed reinstall keeps pre-existing files'
+  [[ -d $CA_FS/Users/$CA_NAME && -d $CA_FS/opt/underground ]] || fail 'a failed reinstall keeps the existing account folder'
+  [[ -e $CA_FS/opt/underground/authorized_keys/$CA_NAME && -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf && -e $CA_FS/opt/underground/pf.conf ]] || fail 'a failed reinstall keeps pre-existing files'
   [[ -n $(ug_pf_anchor_rules "$ug_anchor") ]] || fail 'a failed reinstall keeps the pre-existing anchor'
 }
 
@@ -1324,8 +1336,8 @@ t_40_41() {
   ca_root install
   assert_eq 0 "$CA_RC" "install succeeds ($(<"$CA_ERR"))"
   ug_live_snapshot "$CA_T/after" || fail 'cannot snapshot after install'
-  assert_contains 'gmember GUID-underground' "$(<"$CA_T/after")" 'the new user UUID is in GroupMembers'
-  assert_contains 'userguid underground GUID-underground' "$(<"$CA_T/after")" 'the snapshot records the new GUID'
+  assert_contains "gmember GUID-$CA_NAME" "$(<"$CA_T/after")" 'the new user UUID is in GroupMembers'
+  assert_contains "userguid $CA_NAME GUID-$CA_NAME" "$(<"$CA_T/after")" 'the snapshot records the new GUID'
   local out rc=0
   out=$(ug_live_compare "$CA_T/before" "$CA_T/after") || rc=$?
   assert_eq 0 "$rc" "only the new user UUID is ignored ($out)"
@@ -1384,17 +1396,17 @@ t_40_48() {
   ca_fixture
   ca_load_config
   : >"$CA_ST/id_late"
-  ug_user_make underground 505 || fail 'the user is made'
-  ug_user_visible underground 505 2>"$CA_T/late.err" || rc=$?
+  ug_user_make "$CA_NAME" 505 || fail 'the user is made'
+  ug_user_visible "$CA_NAME" 505 2>"$CA_T/late.err" || rc=$?
   assert_eq 1 "$rc" 'a user that the system never shows is a failure'
-  assert_contains 'does not show the new user underground' "$(<"$CA_T/late.err")" 'the message names the user'
+  assert_contains "does not show the new user $CA_NAME" "$(<"$CA_T/late.err")" 'the message names the user'
   rm -f -- "$CA_ST/id_late"
-  ug_user_visible underground 505 || fail 'a visible user passes'
+  ug_user_visible "$CA_NAME" 505 || fail 'a visible user passes'
   ug_walls_check || fail 'closed walls pass'
   : >"$CA_ST/sudo_fail"
   rc=0; ug_walls_check 2>"$CA_T/wall.err" || rc=$?
   assert_eq 1 "$rc" 'a wall that could not be tested does not pass'
-  assert_contains 'cannot run a command as underground' "$(<"$CA_T/wall.err")" 'the message says that the wall was not tested'
+  assert_contains "cannot run a command as $CA_NAME" "$(<"$CA_T/wall.err")" 'the message says that the wall was not tested'
 }
 
 t_40_49() {
@@ -1402,56 +1414,56 @@ t_40_49() {
   ca_fixture
   ca_load_config
   printf 'NestedGroups\n' >"$CA_ST/dscl_fail_read"
-  rc=0; ug_ssh_group_add underground 2>"$CA_T/read.err" || rc=$?
+  rc=0; ug_ssh_group_add "$CA_NAME" 2>"$CA_T/read.err" || rc=$?
   assert_eq 1 "$rc" 'a one-shot failed dscl attribute read stops the group add'
   [[ ! -e $CA_ST/dscl_fail_read ]] || fail 'the one-shot read failure was not used during add'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a failed group add read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed add read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u].uniq.sort && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}"].uniq.sort' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed add read'
 
   ca_fixture
   ca_load_config
-  ug_user_make underground 505 || fail 'the user is made for the remove test'
-  ug_ssh_group_add underground || fail 'the group add before the remove test works'
-  ug_ssh_group_member underground || fail 'underground is in the group before remove'
+  ug_user_make "$CA_NAME" 505 || fail 'the user is made for the remove test'
+  ug_ssh_group_add "$CA_NAME" || fail 'the group add before the remove test works'
+  ug_ssh_group_member "$CA_NAME" || fail "$CA_NAME is in the group before remove"
   : >"$CA_ST/dscl.log"
   printf 'NestedGroups\n' >"$CA_ST/dscl_fail_read"
-  rc=0; ug_ssh_group_remove underground 2>"$CA_T/read.err" || rc=$?
+  rc=0; ug_ssh_group_remove "$CA_NAME" 2>"$CA_T/read.err" || rc=$?
   assert_eq 1 "$rc" 'a one-shot failed dscl attribute read stops the group remove'
   [[ ! -e $CA_ST/dscl_fail_read ]] || fail 'the one-shot read failure was not used during remove'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a failed group remove read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-underground"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); n=ENV.fetch("CA_NAME"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u,n].uniq.sort && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}","GUID-#{n}"].uniq.sort' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a failed remove read'
 
   ca_fixture
   ca_load_config
-  ug_user_make underground 505 || fail 'the user is made for the missing attribute test'
+  ug_user_make "$CA_NAME" 505 || fail 'the user is made for the missing attribute test'
   /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["groups"]["com.apple.access_ssh"].delete("NestedGroups"); File.write(p,JSON.generate(d))' "$CA_ST/dscl.json" || fail 'cannot remove NestedGroups from the group fixture'
   rc=0; out=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>&1) || rc=$?
   assert_eq 0 "$rc" 'reading a missing group attribute exits 0'
   assert_eq 'No such key: NestedGroups' "$out" 'the missing attribute read says no such key'
-  ug_ssh_group_add underground || fail 'group add works when NestedGroups is missing'
-  ug_ssh_group_remove underground || fail 'group remove works when NestedGroups is missing'
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && !g.key?("NestedGroups") && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'a missing NestedGroups stays missing after add and remove'
+  ug_ssh_group_add "$CA_NAME" || fail 'group add works when NestedGroups is missing'
+  ug_ssh_group_remove "$CA_NAME" || fail 'group remove works when NestedGroups is missing'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u].uniq.sort && !g.key?("NestedGroups") && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}"].uniq.sort' "$CA_ST/dscl.json" || fail 'a missing NestedGroups stays missing after add and remove'
 
   ca_fixture
   ca_load_config
   printf 'NestedGroups\n' >"$CA_ST/dscl_malformed_read"
-  rc=0; ug_ssh_group_add underground 2>"$CA_T/read.err" || rc=$?
+  rc=0; ug_ssh_group_add "$CA_NAME" 2>"$CA_T/read.err" || rc=$?
   assert_eq 1 "$rc" 'a malformed dscl attribute read stops the group add'
   [[ ! -e $CA_ST/dscl_malformed_read ]] || fail 'the malformed read was not used during add'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a malformed add read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"]==["ugagent"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"]==["GUID-ugagent"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed add read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u].uniq.sort && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}"].uniq.sort' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed add read'
 
   ca_fixture
   ca_load_config
-  ug_user_make underground 505 || fail 'the user is made for the malformed remove test'
-  ug_ssh_group_add underground || fail 'the group add before the malformed remove test works'
+  ug_user_make "$CA_NAME" 505 || fail 'the user is made for the malformed remove test'
+  ug_ssh_group_add "$CA_NAME" || fail 'the group add before the malformed remove test works'
   : >"$CA_ST/dscl.log"
   printf 'NestedGroups\n' >"$CA_ST/dscl_malformed_read"
-  rc=0; ug_ssh_group_remove underground 2>"$CA_T/read.err" || rc=$?
+  rc=0; ug_ssh_group_remove "$CA_NAME" 2>"$CA_T/read.err" || rc=$?
   assert_eq 1 "$rc" 'a malformed dscl attribute read stops the group remove'
   [[ ! -e $CA_ST/dscl_malformed_read ]] || fail 'the malformed read was not used during remove'
   if grep -Eq '^(\. -(create|delete) /Groups/|dseditgroup -o edit)' "$CA_ST/dscl.log"; then fail 'a malformed remove read makes no group edits'; fi
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent","underground"] && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-underground"]' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); u=ENV.fetch("CA_USER"); n=ENV.fetch("CA_NAME"); g=d["groups"]["com.apple.access_ssh"]; exit 1 unless g["members"].sort==["ugagent",u,n].uniq.sort && g["NestedGroups"]==["NESTED-UUID"] && g["GroupMembers"].sort==["GUID-ugagent","GUID-#{u}","GUID-#{n}"].uniq.sort' "$CA_ST/dscl.json" || fail 'all three group attributes remain intact after a malformed remove read'
 }
 
 # The real pfctl lists the parent com.apple, prints "keep state", and may fail on a missing anchor.
@@ -1478,12 +1490,12 @@ t_40_44() {
   ca_load_config
   local zw rc=0 out err
   zw=$(printf '\342\200\213')
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/under%sground\n  login_keys:\n    - %s\n' "$CA_USER" "$zw" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/under%sground\n  login_keys:\n    - %s\n' "$CA_NAME" "$CA_USER" "$zw" "$CA_KEY" >"$CA_CONFIG"
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'a Unicode format character in a setting is refused'
   assert_contains 'control character' "$ug_config_error" 'the Unicode format character message is clear'
   printf 'ssh-ed25519 AAAA\001 test@example\n' >"$CA_T/badkey"
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' "$CA_USER" "$CA_T/badkey" >"$CA_CONFIG"
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n' "$CA_NAME" "$CA_USER" "$CA_T/badkey" >"$CA_CONFIG"
   rc=0; ug_config_load "$CA_CONFIG" 2>/dev/null || rc=$?
   assert_eq 78 "$rc" 'a control character on a public key line is refused'
   assert_contains 'not an ssh public key' "$ug_config_error" 'the public key control message is clear'

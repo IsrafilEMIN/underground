@@ -24,10 +24,11 @@ cm_fixture() {
 }
 
 cm_write_config() {
-  local owner=${1:-$CM_USER}
+  local owner=${1:-$CM_USER} name
+  name=$(ca_test_name "$owner")
   cat >"$CM_CONFIG" <<EOF
 account:
-  name: underground
+  name: $name
   owner: $owner
   folder: $CM_FOLDER
   login_keys:

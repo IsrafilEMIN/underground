@@ -9,7 +9,9 @@ csy_fixture() {
   CS_BIN=$UG_REPO_ROOT/core/bin/ug-sync
   CS_CONFIG=$CS_DIR/host.yml
   CS_ROOT=$CS_DIR/installation
-  printf 'account:\n  folder: %s\n  login_keys: [/tmp/example.pub]\nsource: file://%s/server.git\nbranch: next\n' "$CS_ROOT" "$CS_DIR" >"$CS_CONFIG"
+  local name
+  name=$(ca_test_name "$(id -un)")
+  printf 'account:\n  name: %s\n  folder: %s\n  login_keys: [/tmp/example.pub]\nsource: file://%s/server.git\nbranch: next\n' "$name" "$CS_ROOT" "$CS_DIR" >"$CS_CONFIG"
 }
 
 t_46_1() {

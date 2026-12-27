@@ -234,6 +234,7 @@ t_12_6() {
 
   home=$UG_TMPDIR/home
   mkdir "$home" || fail 'cannot make the home'
+  chgrp "${owner#*:}" "$home" || fail 'cannot set the agent home group'
   calls=$UG_TMPDIR/as.calls
   AS_LOG=$calls run_link "$home" "$user" "$target" || fail 'a real home must get the herdr-core link'
   [[ -d $home/.local && ! -L $home/.local ]] || fail '.local must become a real folder'
@@ -508,6 +509,7 @@ t_12_15() {
 
   home=$UG_TMPDIR/home
   mkdir "$home" || fail 'cannot make the home'
+  chgrp "${owner#*:}" "$home" || fail 'cannot set the agent home group'
   run_install "$home" "$user" "$source" || fail 'a home must get .zshenv'
   dest=$home/.zshenv
   assert_eq "$(cat "$source")" "$(cat "$dest")" '.zshenv has the rendered content'
