@@ -122,8 +122,9 @@ ug_stage_leftovers() {
   if [[ $rows == "1 "* || $rows == *$'\n1 '* ]]; then
     services=$(ug_stage_service_pids "$uid" "$rows") || return 1
   fi
-  /usr/bin/awk -v services="$services" '
-    BEGIN { n = split(services, ids, "\n"); for (i = 1; i <= n; ++i) managed[ids[i]] = 1 }
+  /usr/bin/awk '
+    NF == 0 { next }
+    NF == 1 { managed[$1] = 1; next }
     !($1 && ($2 in managed)) { print $2, $3 }
-  ' <<<"$rows"
+  ' <<<"$services"$'\n'"$rows"
 }
