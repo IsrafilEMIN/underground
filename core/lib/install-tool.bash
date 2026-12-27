@@ -26,8 +26,8 @@ fi
 #   STORE/install.log              one JSON line for each run that got the lock and
 #                                  changed or failed: at, tool, version, archive,
 #                                  event (installed, switched, failed), exit, reason
-# As root, foreign data is downloaded, unpacked and started only by _ugstage, and
-# root reads what _ugstage wrote only after every process of _ugstage has ended.
+# Only _ugstage downloads, unpacks and starts tools for the root installer.
+# Root reads staged files only after all non-system staging processes have ended.
 
 ins_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=core/lib/base.bash disable=SC1091
@@ -126,17 +126,18 @@ ins_check_file() {
 
 # A process that foreign code left behind could still change files of _ugstage.
 ins_end_stage_processes() {
-  local try rc
+  local try rows pid name
   [[ $ins_stage_user != none ]] || return 0
   for try in 1 2 3 4 5 6 7 8 9 10; do
-    pkill -KILL -U "$ins_stage_uid" >/dev/null 2>&1 || true
-    # 1 means "no process"; anything higher is an error of pgrep itself.
-    rc=0
-    pgrep -U "$ins_stage_uid" >/dev/null 2>&1 || rc=$?
-    (( rc != 1 )) || return 0
+    rows=$(ug_stage_leftovers "$ins_stage_uid") || return 1
+    [[ -n $rows ]] || return 0
+    while read -r pid name; do
+      # Signal as the staging user, never as root against a possibly reused PID.
+      ins_run_as_stage /bin/kill -KILL "$pid" 2>/dev/null || true
+    done <<<"$rows"
     sleep 0.1
   done
-  return 1
+  rows=$(ug_stage_leftovers "$ins_stage_uid") && [[ -z $rows ]]
 }
 
 ins_clear_stage_user() {

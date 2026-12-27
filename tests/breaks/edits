@@ -1974,6 +1974,10 @@
 -ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
 +ug_kinds=(folder user home keys sshfile groupmember pfconf anchor stagegroup stageuser)
 
+@ 48.99 core/lib/base.bash
+-    !($1 && ($2 in managed)) { print $2, $3 }
++    !$1 { print $2, $3 }
+
 @ 48.3 core/lib/launchd/underground.tools.plist
 -  <integer>30</integer>
 +  <integer>60</integer>

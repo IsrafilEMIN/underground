@@ -122,11 +122,12 @@ version without a download; missing version, wrong checksum, a tool that does
 not start and a missing release each keep the current version with one local
 alert and recover; a symlink wish and a bad owner-written wish are refused by
 the root service; agent write attacks on protected paths fail; _ugstage has no
-login, admin/extra groups or live process, and protected folders/ACLs grant it
+login, admin/extra groups or leftover tool process, and protected folders/ACLs grant it
 no write; ug-setup --remove-sync removes the runtime and keeps the account,
 _ugstage, wish, store, result, logs and status.
 
-You type the sudo password for ug-setup. SSH as the agent account uses the
+sudo runs ug-setup and reads the staging user's launchd service table.
+SSH as the agent account uses the
 private key next to a configured login key (or your key passphrase / SSH
 agent, prompted once). Requires macOS, a scratch step 3 account and network
 access to the pinned GitHub releases.
@@ -1325,7 +1326,7 @@ verify_tool_result() {
 }
 
 check_no_stage_leftovers() {
-  local p uid
+  local p rows
   for p in "$folder/tools"/.stage.* "$folder/tools"/*/.new-* "$folder/tools"/*/.current.* \
            "$folder/tools"/*/.manifest.* "$folder/tools"/.wish.* "$folder/tools"/.err.* \
            "$folder/tools"/.*.tmp.*; do
@@ -1333,8 +1334,8 @@ check_no_stage_leftovers() {
       die "a temporary path was left behind: $p"
     fi
   done
-  uid=$(/bin/ps -axo uid= | /usr/bin/awk -v u="$stage_uid" '$1 == u { n++ } END { print n + 0 }') || uid=0
-  [[ $uid == 0 ]] || die "$uid process(es) of $STAGE remain"
+  rows=$(ug_stage_leftovers "$stage_uid") || die "cannot inspect processes of $STAGE"
+  [[ -z $rows ]] || die "unexpected processes of $STAGE (PID and executable): $rows"
 }
 
 check_tree_readonly() {
@@ -1585,7 +1586,7 @@ tools:
   - name: gh
     version: "2.103.6"
     kind: zip
-    url: $GH_RELEASE/v2.103.6/gh_2.103.6_macOS_arm64.zip
+    url: $GH_RELEASE/v$GH_NEW/proof-missing-$work_token.zip
     sha256: $ZERO_SHA
     program: bin/gh
     strip: 1
@@ -1980,9 +1981,9 @@ bad_start_case() {
 
 missing_release_case() {
   local mark commit begin_n
-  step "Missing release (gh 2.103.6 URL): current gh $GH_SECOND stays, one alert, recovery"
+  step "Missing release asset: current gh $GH_SECOND stays, one alert, recovery"
   mark=$(capture_lines) || die "cannot read the local alert capture"
-  commit=$(push_tools missing-release "missing gh 2.103.6 release") || die "cannot push missing release tools.yml"
+  commit=$(push_tools missing-release "missing gh release asset") || die "cannot push missing release tools.yml"
   wait_result_commit "$commit" done
   verify_result_shape "$commit" done
   verify_tool_result omp "$OMP_OLD" 0
@@ -2130,7 +2131,7 @@ snapshot_hashes() {
 }
 
 root_protection_checks() {
-  local h before after p target current_omp current_gh bad_uid
+  local h before after p target current_omp current_gh
   step "Root protection: protected files and modes as the agent account"
   current_omp=$(readlink "$folder/tools/omp/current") || die "cannot read omp current"
   current_gh=$(readlink "$folder/tools/gh/current") || die "cannot read gh current"
@@ -2229,8 +2230,7 @@ root_protection_checks() {
   if [[ -n $(/usr/bin/dscl . -read /Groups/admin GroupMembership 2>/dev/null | /usr/bin/awk -v n="$STAGE" '{ for (i = 2; i <= NF; i++) if ($i == n) print $i }') ]]; then
     die "$STAGE is in the admin group"
   fi
-  bad_uid=$(/bin/ps -axo uid= | /usr/bin/awk -v u="$stage_uid" '$1 == u { n++ } END { print n + 0 }') || bad_uid=1
-  [[ $bad_uid == 0 ]] || die "$bad_uid process(es) of $STAGE are still running after the tool runs"
+  check_no_stage_leftovers
   local login_rc=0
   "$SSH" -F /dev/null -i "$ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$STAGE@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || login_rc=$?
@@ -2250,7 +2250,7 @@ root_protection_checks() {
        "$folder/tools/gh/$GH_SECOND/bin/gh" 2>/dev/null | /usr/bin/grep -q ' allow '; then
     die "a protected file has an ACL that grants extra rights"
   fi
-  ok "_ugstage is hidden, locked, shell-less, non-admin, has no supplementary groups or live process, no login, and protected folders/ACLs give it no write"
+  ok "_ugstage is hidden, locked, shell-less, non-admin, has no supplementary groups or leftover tool process, no login, and protected folders/ACLs give it no write"
 }
 
 remove_runtime() {
@@ -2367,6 +2367,8 @@ final_checks() {
 main() {
   repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || die "cannot find the repository root"
   parse_args "$@"
+  source "$repo/core/lib/base.bash" || die "cannot load process checks"
+  ug_stage_domain() { /usr/bin/sudo /bin/launchctl print "user/$1"; }
   preflight
   make_work
   prepare_repo

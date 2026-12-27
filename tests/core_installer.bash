@@ -136,18 +136,8 @@ EOF
 #!/bin/sh
 printf '%s\n' "\$*" >>'$IN47_FS/sudo.log'
 shift 4
+if [ "\$1" = /bin/kill ]; then exit 0; fi
 exec "\$@"
-EOF
-  cat >"$IN47_STUBS/pkill" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >>'$IN47_FS/pkill.log'
-exit 0
-EOF
-  cat >"$IN47_STUBS/pgrep" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >>'$IN47_FS/pgrep.log'
-if [ -f '$IN47_FS/pgrep.rc' ]; then read rc <'$IN47_FS/pgrep.rc'; exit "\$rc"; fi
-exit 1
 EOF
   cat >"$IN47_STUBS/curl" <<EOF
 #!/bin/sh
@@ -181,12 +171,11 @@ case "\$*" in
   *) printf '0\n' ;;
 esac
 EOF
-  chmod 755 "$IN47_STUBS/chown" "$IN47_STUBS/sudo" "$IN47_STUBS/pkill" "$IN47_STUBS/pgrep" \
+  chmod 755 "$IN47_STUBS/chown" "$IN47_STUBS/sudo" \
     "$IN47_STUBS/curl" "$IN47_STUBS/rootbin/id" || fail 'cannot make installer stubs executable'
   : >"$IN47_FS/chown.log"
   : >"$IN47_FS/sudo.log"
-  : >"$IN47_FS/pkill.log"
-  : >"$IN47_FS/pgrep.log"
+  printf '0 1 0 /sbin/launchd\n' >"$IN47_FS/processes"
   : >"$IN47_FS/curl.log"
 }
 
@@ -202,6 +191,14 @@ in47_install() {
     ug_trusted_owner=$owner
     # shellcheck disable=SC1091
     source "$IN47_CORE/lib/install-tool.bash" || exit 70
+    ug_stage_ps() { /bin/cat "$IN47_FS/processes"; }
+    ug_stage_domain() {
+      case $1 in
+        900) printf 'services = {\n  413 - com.apple.fixture\n}\n' ;;
+        900/com.apple.fixture) printf '\tpath = /System/Library/LaunchAgents/fixture.plist\n\tpid = 413\n' ;;
+        *) return 1 ;;
+      esac
+    }
     ug_install_main "$@"
   ) >"$IN47_FS/out" 2>"$IN47_FS/err" || rc=$?
   IN47_RC=$rc
@@ -737,7 +734,6 @@ t_47_12() {
   assert_contains '_ugstage' "$(<"$IN47_FS/chown.log")" 'stage folders given to _ugstage'
   assert_contains "$IN47_ME" "$(<"$IN47_FS/chown.log")" 'staged folders taken back'
   assert_contains '_ugstage' "$(<"$IN47_FS/sudo.log")" 'foreign work runs as _ugstage'
-  assert_contains '-U 900' "$(<"$IN47_FS/pgrep.log")" 'stage processes are checked'
   local f
   for f in "$IN47_STORE"/.stage.* "$IN47_STORE/demo"/.new-* "$IN47_STORE/demo"/.current.* "$IN47_STORE/demo"/.manifest.*; do
     [[ ! -e $f && ! -L $f ]] || fail "a temp path was left behind: $f"
@@ -934,12 +930,14 @@ t_47_18() {
   mkdir -p "$IN47_STORE/.stage.old/dl" "$IN47_STORE/demo/.new-old" || fail 'cannot make leftover stage folders'
   printf 'attack\n' >"$IN47_STORE/.stage.old/dl/x"
   chmod 755 "$IN47_STORE/.stage.old/dl/x"
-  printf '0\n' >"$IN47_FS/pgrep.rc"
+  printf '900 413 1 /usr/libexec/fixture\n900 417 1 /tmp/tool-child\n' >"$IN47_FS/processes"
   in47_do_install 1.0.0 "$sha" "" bin demo _ugstage 15 0
   assert_eq 77 "$IN47_RC" 'a stuck stage process is unsafe'
   assert_contains 'cannot end the processes of _ugstage' "$IN47_ERR" 'the stuck process is named'
   [[ -e $IN47_STORE/.stage.old ]] || fail 'leftovers were swept while a stage process stayed'
-  printf '1\n' >"$IN47_FS/pgrep.rc"
+  assert_contains '-n -u _ugstage -- /bin/kill -KILL 417' "$(<"$IN47_FS/sudo.log")" 'a detached child is stopped as the staging user'
+  [[ $(<"$IN47_FS/sudo.log") != *'KILL 413'* ]] || fail 'cleanup targeted a macOS service'
+  printf '900 413 1 /usr/libexec/fixture\n' >"$IN47_FS/processes"
   in47_do_install 1.0.0 "$sha" "" bin demo _ugstage 15 0
   assert_eq 0 "$IN47_RC" "after the stage process ends install succeeds ($IN47_ERR)"
   [[ ! -e $IN47_STORE/.stage.old && ! -e $IN47_STORE/demo/.new-old ]] || fail 'old stage leftovers were not swept'

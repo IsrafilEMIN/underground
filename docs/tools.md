@@ -114,6 +114,8 @@ The owner does not wait for root. Each sync run reads the wish and the result an
 - Problems stay active with their first `since` time while they last and disappear (including the optional alert `end` event) on the next good result or list.
 - If the result file is missing, malformed or from another commit, status stays readable and safe: nothing is invented, and a wish older than 15 minutes without a `done` or `refused` result (or fresh `-` refusal) shows `tools-late`.
 
+macOS can start its own services under `_ugstage`. Cleanup leaves them running only when the system path, parent and Apple service PID in the user's launchd table agree. It stops other staging processes as `_ugstage`, including detached children. If it cannot check the processes or stop them, the installer refuses to use the staged files.
+
 ## Tool placement in `places.yml`
 
 A place may take a file or folder from an installed tool instead of the config repo:
