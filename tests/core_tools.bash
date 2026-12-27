@@ -683,7 +683,7 @@ RUBY
   local extra
   extra=$(/usr/bin/ruby - "$CT_ROOT/config" "$A" "$P" "$gen1" "$gen2" <<'RUBY'
 root, a, p, g1, g2 = ARGV
-puts Dir.children(root).reject { |n| n == 'current' || n == 'keys' || [a, p, g1, g2].include?(n) }.join('|')
+puts (Dir.children(root) - %w[current keys services.json services-agent.json] - [a, p, g1, g2]).join('|')
 RUBY
 )
   assert_eq '' "$extra" 'legacy release adds no archive folder'

@@ -259,6 +259,7 @@ RUBY
   [[ -f $SV_ST/loaded/user_${uid}_underground_svc_one ]] || fail 'reload did not load the service'
   assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].length')" 'good reload has no service problem'
   sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' agent)"
+  sv_engine_run "$SV_COMMIT" ''
   sed "s|@ST@|$SV_ST|g" >"$SV_B/ssh" <<'RUBY'
 #!/usr/bin/ruby
 require 'json'

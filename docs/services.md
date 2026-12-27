@@ -8,20 +8,20 @@
 format: 1
 services:
   - name: ask
-    run: [store:bin/ask, --config, store:ask.yml]
+    run: ["store:bin/ask", --config, "store:ask.yml"]
     as: agent
     when: on call
     allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]
     limit: 30m
   - name: report
-    run: [tool:report/bin/report, --config, store:report.yml]
+    run: ["tool:report/bin/report", --config, "store:report.yml"]
     as: agent
     when: every 3600s
     requires_tool: report@2.1.0
     route: /report
     upstream: 127.0.0.1:8123
   - name: backup
-    run: [source:owner/backup.sh, --config, source:owner/backup.yml]
+    run: ["source:owner/backup.sh", --config, "source:owner/backup.yml"]
     as: owner
     when: at 20:00
     limit: 4h

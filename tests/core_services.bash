@@ -90,7 +90,23 @@ case $1 in
     exit 0 ;;
   bootstrap)
     plist=$3
-    label=$(sed -n 's|.*<key>Label</key><string>\(.*\)</string>.*|\1|p' "$plist" | head -1)
+    label=$(awk '
+      /<key>[[:space:]]*Label[[:space:]]*<\/key>[[:space:]]*<string>/ {
+        s=$0
+        sub(/.*<key>[[:space:]]*Label[[:space:]]*<\/key>[[:space:]]*<string>/, "", s)
+        sub(/<\/string>.*/, "", s)
+        print s
+        exit
+      }
+      /<key>[[:space:]]*Label[[:space:]]*<\/key>/ { want=1; next }
+      want && /<string>/ {
+        s=$0
+        sub(/.*<string>/, "", s)
+        sub(/<\/string>.*/, "", s)
+        print s
+        exit
+      }
+    ' "$plist")
     [[ -n $label ]] || label=$(basename "$plist" .plist)
     if [[ -f $st/bootstrap_fail ]] && grep -qxF "$label" "$st/bootstrap_fail"; then exit 1; fi
     k=$(key "$2/$label")
@@ -331,63 +347,63 @@ sv_fact() {
 
 t_50_1() {
   sv_fixture
-  sv_parse_services $'format: 1\nservices:\n  - name: one\n    run: [store:bin/one]\n    when: always\n  - name: two\n    run: [store:bin/two]\n    as: owner\n    when: at 20:00\n    limit: 4h\n'
+  sv_parse_services $'format: 1\nservices:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n  - name: two\n    run: ["store:bin/two"]\n    as: owner\n    when: at 20:00\n    limit: 4h\n'
   sv_parse_ok 'a valid services list'
   assert_eq one,two "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"].map{|s| s["name"]}.join(",")')" 'two services parse'
   assert_eq 14400 "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][1]["limit"]')" 'limit is converted to seconds'
-  sv_parse_services $'services:\n  - name: Bad\n    run: [store:bin/x]\n    when: always\n'
+  sv_parse_services $'services:\n  - name: Bad\n    run: ["store:bin/x"]\n    when: always\n'
   sv_parse_bad 78 'an invalid name'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/x]\n    when: always\n  - name: one\n    run: [store:bin/y]\n    when: on call\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/x"]\n    when: always\n  - name: one\n    run: ["store:bin/y"]\n    when: on call\n'
   sv_parse_bad 78 'a repeated name'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/x]\n    when: always\n    extra: 1\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/x"]\n    when: always\n    extra: 1\n'
   sv_parse_bad 78 'an unknown field'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/x]\n    when: always\n    when: on call\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/x"]\n    when: always\n    when: on call\n'
   sv_parse_bad 78 'a duplicate YAML field'
 }
 
 t_50_2() {
   sv_fixture
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one, --config, store:one.yml]\n    when: on call\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one", --config, "store:one.yml"]\n    when: on call\n'
   sv_parse_ok 'a store program with a store config'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: always\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n'
   sv_parse_ok 'a store program without a config'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one, --config, /etc/passwd]\n    when: always\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one", --config, /etc/passwd]\n    when: always\n'
   sv_parse_bad 78 'a --config outside the store'
-  sv_parse_services $'services:\n  - name: one\n    run: [tool:demo/bin/demo]\n    when: always\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["tool:demo/bin/demo"]\n    when: always\n'
   sv_parse_bad 78 'a tool run without --config'
-  sv_parse_services $'services:\n  - name: one\n    run: [tool:demo/bin/demo, --config, store:demo.yml]\n    when: always\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["tool:demo/bin/demo", --config, "store:demo.yml"]\n    when: always\n'
   sv_parse_ok 'a tool run with a store config'
-  sv_parse_services $'services:\n  - name: one\n    run: [source:owner/run.sh]\n    as: agent\n    when: always\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:owner/run.sh"]\n    as: agent\n    when: always\n'
   sv_parse_bad 78 'source: for the agent'
   mkdir -p "$SV_T/svc/owner"
   printf '#!/bin/sh\n' >"$SV_T/svc/owner/run.sh"
-  sv_parse_services $'services:\n  - name: one\n    run: [source:owner/run.sh]\n    as: owner\n    when: always\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:owner/run.sh"]\n    as: owner\n    when: always\n'
   sv_parse_bad 78 'source: without an owner_only list'
-  sv_parse_services $'services:\n  - name: one\n    run: [source:owner/run.sh]\n    as: owner\n    when: always\n' '{}' '["owner"]'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:owner/run.sh"]\n    as: owner\n    when: always\n' '{}' '["owner"]'
   sv_parse_ok 'source: for the owner inside owner_only'
-  sv_parse_services $'services:\n  - name: one\n    run: [source:other/run.sh]\n    as: owner\n    when: always\n' '{}' '["owner"]'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:other/run.sh"]\n    as: owner\n    when: always\n' '{}' '["owner"]'
   sv_parse_bad 78 'source: outside owner_only'
 }
 
 t_50_3() {
   sv_fixture
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: every 0s\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: every 0s\n'
   sv_parse_bad 78 'every zero seconds'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: at 24:00\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: at 24:00\n'
   sv_parse_bad 78 'an invalid time'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: on call\n    allowed_args: ["[unclosed"]\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: on call\n    allowed_args: ["[unclosed"]\n'
   sv_parse_bad 78 'an invalid allowed argument pattern'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: always\n    allowed_args: [ok]\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    allowed_args: [ok]\n'
   sv_parse_bad 78 'allowed_args without on call'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: always\n    route: /one\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    route: /one\n'
   sv_parse_bad 78 'a route without upstream'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: always\n    upstream: 8080\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    upstream: 8080\n'
   sv_parse_bad 78 'an upstream without route'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: always\n    route: /one\n    upstream: 10.0.0.5:8080\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    route: /one\n    upstream: 10.0.0.5:8080\n'
   sv_parse_bad 78 'a non-loopback upstream'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: always\n    route: /same\n    upstream: 8080\n  - name: two\n    run: [store:bin/two]\n    when: always\n    route: /same\n    upstream: 8081\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    route: /same\n    upstream: 8080\n  - name: two\n    run: ["store:bin/two"]\n    when: always\n    route: /same\n    upstream: 8081\n'
   sv_parse_bad 78 'a repeated route'
-  sv_parse_services $'services:\n  - name: one\n    run: [store:bin/one]\n    when: every 10s\n    route: /one/two\n    upstream: unix:/tmp/one.sock\n    limit: 5m\n  - name: two\n    run: [store:bin/two]\n    when: every 5s\n'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: every 10s\n    route: /one/two\n    upstream: unix:/tmp/one.sock\n    limit: 5m\n  - name: two\n    run: ["store:bin/two"]\n    when: every 5s\n'
   sv_parse_ok 'a nested route with a unix upstream'
   assert_eq 300 "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][0]["limit"]')" 'limit is seconds'
   assert_eq 1800 "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][1]["limit"]')" 'default limit is 30m'
@@ -395,7 +411,7 @@ t_50_3() {
 
 t_50_4() {
   cp_fixture
-  printf 'services:\n  - name: one\n    run: [store:bin/run]\n    when: always\n' >"$CP_SRC/services.yml"
+  printf 'services:\n  - name: one\n    run: ["store:bin/run"]\n    when: always\n' >"$CP_SRC/services.yml"
   mkdir -p "$CP_SRC/bin" "$CP_SRC/owner/sub"
   printf '#!/bin/sh\n' >"$CP_SRC/bin/run"
   printf 'secret\n' >"$CP_SRC/owner/conf.yml"
@@ -419,7 +435,7 @@ t_50_4() {
   assert_eq secret "$(<"$copy/owner/conf.yml")" 'owner_only file is in the closed copy'
   assert_eq 'nested secret' "$(<"$copy/owner/sub/note.txt")" 'nested owner_only file is in the closed copy'
   [[ ! -e $CP_STORE/$CP_COMMIT/owner ]] || fail 'owner_only file reached the agent store'
-  printf 'services:\n  - name: one\n    run: [store:bin/run]\n    when: nonsense\n' >"$CP_SRC2/services.yml"
+  printf 'services:\n  - name: one\n    run: ["store:bin/run"]\n    when: nonsense\n' >"$CP_SRC2/services.yml"
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
   cp_err 78 'invalid services stop the delivery'
   assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'bad services kept the old current'
@@ -954,8 +970,11 @@ t_50_18() {
   sv_place_prog "$SV_COMMIT" bin/run
   chmod 755 "$SV_STORE/$SV_COMMIT" "$SV_STORE/$SV_COMMIT/bin"
   local prog=$SV_STORE/$SV_COMMIT/bin/run
+  local sdir=$SV_STORE/$SV_COMMIT/bin/data
+  mkdir -p "$sdir"
+  chmod 755 "$sdir"
   cat >"$SV_STORE/services-agent.json" <<JSON
-{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","interval":null,"calendar":null,"argv":["$prog"],"paths":["$prog"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
+{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","interval":null,"calendar":null,"argv":["$prog","$sdir"],"paths":["$prog","$sdir"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
 JSON
   chmod 444 "$SV_STORE/services-agent.json"
   local out rc
@@ -968,13 +987,6 @@ JSON
   assert_eq 77 "$rc" 'the real guard refuses a writable store program'
   assert_contains 'writable' "$(<"$SV_T/run2.err")" 'the guard names the unsafe store file'
   chmod 555 "$prog"
-  local sdir=$SV_STORE/$SV_COMMIT/bin/data
-  mkdir -p "$sdir"
-  chmod 755 "$sdir"
-  cat >"$SV_STORE/services-agent.json" <<JSON
-{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","interval":null,"calendar":null,"argv":["$prog","$sdir"],"paths":["$prog","$sdir"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
-JSON
-  chmod 444 "$SV_STORE/services-agent.json"
   rc=0
   /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run_data.err" || rc=$?
   assert_eq 0 "$rc" "the real guard permits a directory store path ($(<"$SV_T/run_data.err"))"
