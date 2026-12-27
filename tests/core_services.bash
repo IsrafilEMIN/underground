@@ -455,7 +455,6 @@ t_50_5() {
   assert_eq 444 "$(stat -f '%Lp' "$SV_STORE/services-agent.json")" 'agent runtime manifest is read only'
   assert_eq '' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"].map{|s| s["name"]}.join(",")' "$SV_STORE/services-agent.json")" 'owner service is not in the agent manifest'
   sv_manifest "$SV_COMMIT" "$(sv_service_json one always agent)"
-  sv_place_prog "$SV_COMMIT" bin/run
   sv_engine_run "$SV_COMMIT" ''
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"].map{|s| s["name"]}.join(",")' "$SV_STORE/services-agent.json")" 'agent service is in the agent manifest'
   assert_eq false "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"][0]["enabled"].to_s' "$SV_STORE/services-agent.json")" 'agent manifest says off by default'
@@ -1030,7 +1029,7 @@ JSON
 }
 
 t_50_19() {
-  ca_fixture
+  csetup_fixture
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nproxy_port: 443\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   ca_load_config
   assert_eq 443 "$cfg_proxy_port" 'proxy_port is loaded'
