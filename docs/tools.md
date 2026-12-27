@@ -29,7 +29,7 @@ tools:
     version: "2.103.3"
     kind: zip
     url: https://example.invalid/gh_2.103.3_macOS_arm64.zip
-    sha256: 64 lowercase hex digits
+    sha256: "64 lowercase hex digits"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -42,7 +42,7 @@ tools:
 | `version` | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`, not `latest`, not `current`; text, so quote `"1.10"` | must be given |
 | `kind` | `bin`, `tar`, `tar.gz`, `zip` | `bin` |
 | `url` | starts with `https://`, no spaces or control characters, at most 2000 characters | must be given |
-| `sha256` | 64 lowercase hex digits | must be given |
+| `sha256` | 64 lowercase hex digits in quotes so YAML reads even an all-digit hash as text | must be given |
 | `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part | the name |
 | `strip` | 0 or 1; 1 not with `bin` | 0 |
 | `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters | `[--version]` |

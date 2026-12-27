@@ -2119,6 +2119,20 @@
 -      wish_size = JSON.generate({ 'format' => 1, 'commit' => '0' * 70, 'tools' => tools }).bytesize + 1
 +      wish_size = JSON.generate({ 'format' => 1, 'commit' => '0' * 40, 'tools' => tools }).bytesize + 1
 
+@ 49.16 tests/prove-tools
+-    version: "2.103.4"
+-    kind: zip
+-    url: $GH_RELEASE/v$GH_NEW/gh_${GH_NEW}_macOS_arm64.zip
+-    sha256: "$ZERO_SHA"
++    version: "2.103.4"
++    kind: zip
++    url: $GH_RELEASE/v$GH_NEW/gh_${GH_NEW}_macOS_arm64.zip
++    sha256: $ZERO_SHA
+
+@ 49.17 tests/prove-tools
+-          next unless %w[tools-invalid settings wish-missing].include?(m["id"])
++          next unless %w[settings wish-missing].include?(m["id"])
+
 @ 49.15 core/lib/tools.rb
 -      bytes = wish_bytes(commit, tools).b
 +      bytes = wish_bytes(commit, tools)

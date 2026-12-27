@@ -81,6 +81,7 @@ remote=''
 checkout=''
 sync_config=''
 initial_commit=''
+setup_alerts=0
 stage_uid=''
 stage_gid=''
 prove_started=0
@@ -1207,12 +1208,28 @@ puts n
 ' "$event" "$id" "$from" "$work/alert-capture.jsonl"
 }
 
+# A retry can close alerts left by the previous proof. Verify those separately.
+check_setup_alerts() {
+  local captured
+  captured=$("$RUBY" -rjson -e '
+    events = File.readlines(ARGV[0]).map { |line| JSON.parse(line) }
+    closed = events.map do |e|
+      abort "unexpected setup alert" unless e["format"] == 1 && e["program"] == "underground" && e["event"] == "end"
+      e.fetch("id")
+    end
+    abort "setup did not close exactly the retained alerts" unless closed.sort == JSON.parse(ARGV[1])
+    puts closed.size
+  ' "$work/alert-capture.jsonl" "$1") || die "invalid alert history at setup"
+  setup_alerts=$captured
+  ok "setup closed $setup_alerts retained alerts; new proof starts with status ok"
+}
+
 alert_summary() {
   "$RUBY" -rjson -e '
 path = ARGV[0]
 counts = Hash.new(0)
 total = 0
-File.foreach(path) do |line|
+File.foreach(path).drop(Integer(ARGV[1])).each do |line|
   line = line.strip
   next if line.empty?
   begin
@@ -1231,7 +1248,7 @@ File.foreach(path) do |line|
   total += 1
 end
 puts "#{total} events: " + counts.keys.sort.map { |k| "#{k}=#{counts[k]}" }.join(" ")
-' "$work/alert-capture.jsonl"
+' "$work/alert-capture.jsonl" "$setup_alerts"
 }
 
 commit_and_push() {
@@ -1270,12 +1287,23 @@ end
 }
 
 wait_result_commit() {
-  local commit=$1 want_state=$2 deadline=$((SECONDS + TOOLS_WAIT)) st cm
+  local commit=$1 want_state=$2 deadline=$((SECONDS + TOOLS_WAIT)) st cm problem previous=${3:-}
   while :; do
     if [[ -f $folder/tools/result.json && ! -L $folder/tools/result.json ]]; then
       st=$(result_get 'd["state"]') || st=''
       cm=$(result_get 'd["commit"]') || cm=''
       if [[ $st == "$want_state" && $cm == "$commit" ]]; then return 0; fi
+    fi
+    if [[ -f $published && ! -L $published ]]; then
+      problem=$("$RUBY" -rjson -e '
+        messages = JSON.parse(File.read(ARGV[0])).fetch("messages")
+        messages.each do |m|
+          next unless %w[tools-invalid settings wish-missing].include?(m["id"])
+          next if m["since"] == ARGV[1] && m["id"] == "tools-invalid"
+          puts "#{m["id"]}: #{m["text"]} (#{m["do"]})"
+        end
+      ' "$published" "$previous") || die "cannot read sync errors while waiting for the installer"
+      [[ -z $problem ]] || die "sync blocked the request at $(short "$commit"): $problem"
     fi
     if (( SECONDS >= deadline )); then
       die "timed out after ${TOOLS_WAIT}s waiting for tool result $want_state at $(short "$commit") (last ${st:-none} at ${cm:-none}); log: $(daemon_log_tail)" 124
@@ -1452,7 +1480,7 @@ tools:
     version: "$OMP_OLD"
     kind: bin
     url: $OMP_RELEASE/v$OMP_OLD/omp-darwin-arm64
-    sha256: $OMP_OLD_SHA
+    sha256: "$OMP_OLD_SHA"
     program: omp
     test: [--version]
     test_seconds: 30
@@ -1460,7 +1488,7 @@ tools:
     version: "$GH_FIRST"
     kind: zip
     url: $GH_RELEASE/v$GH_FIRST/gh_${GH_FIRST}_macOS_arm64.zip
-    sha256: $GH_FIRST_SHA
+    sha256: "$GH_FIRST_SHA"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -1475,7 +1503,7 @@ tools:
     version: "$OMP_NEW"
     kind: bin
     url: $OMP_RELEASE/v$OMP_NEW/omp-darwin-arm64
-    sha256: $OMP_NEW_SHA
+    sha256: "$OMP_NEW_SHA"
     program: omp
     test: [--version]
     test_seconds: 30
@@ -1483,7 +1511,7 @@ tools:
     version: "$GH_SECOND"
     kind: zip
     url: $GH_RELEASE/v$GH_SECOND/gh_${GH_SECOND}_macOS_arm64.zip
-    sha256: $GH_SECOND_SHA
+    sha256: "$GH_SECOND_SHA"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -1498,7 +1526,7 @@ tools:
     version: "$OMP_OLD"
     kind: bin
     url: $NOWHERE
-    sha256: $OMP_OLD_SHA
+    sha256: "$OMP_OLD_SHA"
     program: omp
     test: [--version]
     test_seconds: 30
@@ -1506,7 +1534,7 @@ tools:
     version: "$GH_SECOND"
     kind: zip
     url: $GH_RELEASE/v$GH_SECOND/gh_${GH_SECOND}_macOS_arm64.zip
-    sha256: $GH_SECOND_SHA
+    sha256: "$GH_SECOND_SHA"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -1521,12 +1549,12 @@ tools:
     version: "$OMP_OLD"
     kind: bin
     url: $NOWHERE
-    sha256: $OMP_OLD_SHA
+    sha256: "$OMP_OLD_SHA"
     program: omp
   - name: gh
     kind: zip
     url: $GH_RELEASE/v$GH_NEW/gh_${GH_NEW}_macOS_arm64.zip
-    sha256: $GH_NEW_SHA
+    sha256: "$GH_NEW_SHA"
     program: bin/gh
     strip: 1
 YAML
@@ -1539,13 +1567,13 @@ tools:
     version: "$OMP_OLD"
     kind: bin
     url: $NOWHERE
-    sha256: $OMP_OLD_SHA
+    sha256: "$OMP_OLD_SHA"
     program: omp
   - name: gh
     version: "2.103.4"
     kind: zip
     url: $GH_RELEASE/v$GH_NEW/gh_${GH_NEW}_macOS_arm64.zip
-    sha256: $ZERO_SHA
+    sha256: "$ZERO_SHA"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -1560,13 +1588,13 @@ tools:
     version: "$OMP_OLD"
     kind: bin
     url: $NOWHERE
-    sha256: $OMP_OLD_SHA
+    sha256: "$OMP_OLD_SHA"
     program: omp
   - name: gh
     version: "2.103.5"
     kind: zip
     url: $GH_RELEASE/v$GH_NEW/gh_${GH_NEW}_macOS_arm64.zip
-    sha256: $GH_NEW_SHA
+    sha256: "$GH_NEW_SHA"
     program: bin/gh
     strip: 1
     test: [--proof-not-a-real-flag]
@@ -1581,13 +1609,13 @@ tools:
     version: "$OMP_OLD"
     kind: bin
     url: $NOWHERE
-    sha256: $OMP_OLD_SHA
+    sha256: "$OMP_OLD_SHA"
     program: omp
   - name: gh
     version: "2.103.6"
     kind: zip
     url: $GH_RELEASE/v$GH_NEW/proof-missing-$work_token.zip
-    sha256: $ZERO_SHA
+    sha256: "$ZERO_SHA"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -1710,8 +1738,8 @@ check_no_tools_yet() {
     [[ ! -e $folder/tools/gh && ! -L $folder/tools/gh ]] || die "gh was installed without tools.yml"
   fi
   nac=$(capture_lines) || die "cannot read the local alert capture"
-  [[ $nac == 1 ]] || die "expected one held alert without tools.yml, got $nac capture lines"
-  begin_n=$(alert_count_after begin held 0) || die "cannot read the local alert capture"
+  (( nac == setup_alerts + 1 )) || die "expected one new held alert without tools.yml, got $((nac - setup_alerts))"
+  begin_n=$(alert_count_after begin held "$setup_alerts") || die "cannot read the local alert capture"
   [[ $begin_n == 1 ]] || die "expected one begin held alert, got $begin_n"
   check_agent_status "$commit" attention held "" ""
   ok "no tool was requested or installed without tools.yml; the held placement was reported with one alert"
@@ -1915,8 +1943,10 @@ invalid_tools_list() {
   check_agent_status "$run_commit" attention tools-invalid "" ""
   agent_omp_ok "$OMP_OLD" || die "invalid tools.yml broke omp"
   ok "invalid tools.yml was refused as tools-invalid; old wish stayed; one begin alert over two runs"
+  local prior_since
+  prior_since=$("$RUBY" -rjson -e 'print JSON.parse(STDIN.read).fetch("messages").first.fetch("since")' <<<"$status_raw") || die "missing validation error timestamp"
   recover_commit=$(push_tools recover "recover after invalid tools.yml") || die "cannot push recovery after invalid list"
-  wait_result_commit "$recover_commit" done
+  wait_result_commit "$recover_commit" done "$prior_since"
   wait_status_ok "$recover_commit" "$OMP_OLD" "$GH_SECOND"
   end_n=$(alert_count_after end tools-invalid "$mark") || die "cannot read the local alert capture"
   [[ $end_n == 1 ]] || die "expected one end alert for tools-invalid, got $end_n"
@@ -2374,8 +2404,17 @@ main() {
   prepare_repo
   prepare_alert
   check_config
+  local retained='[]'
+  if [[ -f $folder/owner/messages.json && ! -L $folder/owner/messages.json ]]; then
+    retained=$("$RUBY" -rjson -e '
+      active = JSON.parse(File.read(ARGV[0])).fetch("active")
+      print JSON.generate(active.select { |_, m| m["alerted"] }.keys.sort)
+    ' "$folder/owner/messages.json") || die "cannot read retained alert state"
+  fi
   run_prove
   verify_installed
+  wait_status_ok "$initial_commit" "" ""
+  check_setup_alerts "$retained"
   ssh_init
   agent_run_base="/private/tmp/ug-prove-tools-run.$work_token"
   agent_helper="$agent_run_base/helper"
@@ -2405,7 +2444,9 @@ main() {
   printf '\nPASS\n'
 }
 
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  main "$@"
+fi
