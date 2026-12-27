@@ -72,11 +72,13 @@ t_49_17() {
     work=$UG_TMPDIR
     folder=$work
     published=$work/status.json
-    printf '%s\n' '{"format":1,"program":"underground","event":"end","id":"tools-invalid"}' >"$work/alert-capture.jsonl"
-    check_setup_alerts '["tools-invalid"]'
+    mkdir "$folder/owner"
+    printf '%s\n' '{"active":{"held":{"alerted":true}},"pending":[{"event":"begin","id":"held"}]}' >"$folder/owner/messages.json"
+    printf '%s\n' '{"format":1,"program":"underground","event":"begin","id":"held"}' '{"format":1,"program":"underground","event":"end","id":"held"}' >"$work/alert-capture.jsonl"
+    check_setup_alerts "$(retained_alerts)"
     printf '%s\n' '{"format":1,"program":"underground","event":"begin","id":"held","text":"waiting","do":"install","since":"now"}' >>"$work/alert-capture.jsonl"
     alert_summary
-    printf '%s\n' '{"messages":[{"id":"tools-invalid","since":"now","text":"invalid checksum","do":"fix the hash"}]}' >"$published"
+    printf '%s\n' '{"last_run":"now","messages":[{"id":"tools-invalid","since":"earlier","text":"invalid checksum","do":"fix the hash"}]}' >"$published"
     TOOLS_WAIT=0
     wait_result_commit new done earlier 2>&1
   ) || rc=$?

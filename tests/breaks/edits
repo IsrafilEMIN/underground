@@ -2112,7 +2112,9 @@
 +    COMMIT_RE = /\A[0-9a-f]{40}\z/.freeze
 
 @ 49.13 core/lib/messages.rb
--          if wish_time && result_time && result_time.to_i >= wish_time.to_i
+-          if wish_time && result_time &&
+-             (result_time.to_i > wish_time.to_i ||
+-              (result_time.to_i == wish_time.to_i && result_mtime && result_mtime >= wish_time))
 +          if false
 
 @ 49.14 core/lib/tools.rb
@@ -2130,8 +2132,8 @@
 +    sha256: $ZERO_SHA
 
 @ 49.17 tests/prove-tools
--          next unless %w[tools-invalid settings wish-missing].include?(m["id"])
-+          next unless %w[settings wish-missing].include?(m["id"])
+-          next if m["id"] == "tools-invalid" && status["last_run"] == ARGV[1]
++          next if m["id"] == "tools-invalid" && m["since"] == ARGV[1]
 
 @ 49.15 core/lib/tools.rb
 -      bytes = wish_bytes(commit, tools).b

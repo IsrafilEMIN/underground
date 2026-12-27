@@ -360,7 +360,7 @@ module UG
       [bytes, st.mtime.utc]
     end
 
-    def self.read_result(root)
+    def self.read_result(root, with_time: false)
       dir_st = begin
         File.lstat(tools_dir(root))
       rescue SystemCallError
@@ -373,7 +373,8 @@ module UG
       end
       read = read_bytes(result_path(root), MAX_RESULT, expected)
       return nil unless read.is_a?(Array)
-      parse_result_bytes(read[0])
+      parsed = parse_result_bytes(read[0])
+      with_time ? [parsed, read[1]] : parsed
     rescue UG::Error
       nil
     end

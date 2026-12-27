@@ -404,7 +404,7 @@ module UG
         }
       end
       wish_pair = UG::Tools.read_wish(root)
-      outcome = UG::Tools.read_result(root)
+      outcome, result_mtime = UG::Tools.read_result(root, with_time: true)
       wish_time = UG::Tools.wish_time(root)
       matched = nil
       refused = nil
@@ -414,7 +414,9 @@ module UG
           matched = outcome
         elsif outcome['commit'] == '-'
           result_time = self.class.parse_time(outcome['at'])
-          if wish_time && result_time && result_time.to_i >= wish_time.to_i
+          if wish_time && result_time &&
+             (result_time.to_i > wish_time.to_i ||
+              (result_time.to_i == wish_time.to_i && result_mtime && result_mtime >= wish_time))
             refused = outcome
           end
         end

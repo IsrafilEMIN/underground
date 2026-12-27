@@ -1208,20 +1208,32 @@ puts n
 ' "$event" "$id" "$from" "$work/alert-capture.jsonl"
 }
 
+retained_alerts() {
+  local state=$folder/owner/messages.json
+  if [[ ! -e $state ]]; then printf '[]'; return; fi
+  [[ -f $state && ! -L $state ]] || return 1
+  "$RUBY" -rjson -e '
+    state = JSON.parse(File.read(ARGV[0]))
+    expected = state.fetch("pending").map { |e| e.values_at("event", "id") }
+    state.fetch("active").sort.each { |id, m| expected << ["end", id] if m["alerted"] }
+    print JSON.generate(expected)
+  ' "$state"
+}
+
 # A retry can close alerts left by the previous proof. Verify those separately.
 check_setup_alerts() {
   local captured
   captured=$("$RUBY" -rjson -e '
     events = File.readlines(ARGV[0]).map { |line| JSON.parse(line) }
-    closed = events.map do |e|
-      abort "unexpected setup alert" unless e["format"] == 1 && e["program"] == "underground" && e["event"] == "end"
-      e.fetch("id")
+    actual = events.map do |e|
+      abort "unexpected setup alert" unless e["format"] == 1 && e["program"] == "underground"
+      e.values_at("event", "id")
     end
-    abort "setup did not close exactly the retained alerts" unless closed.sort == JSON.parse(ARGV[1])
-    puts closed.size
+    abort "unexpected retained alert sequence" unless actual == JSON.parse(ARGV[1])
+    puts actual.size
   ' "$work/alert-capture.jsonl" "$1") || die "invalid alert history at setup"
   setup_alerts=$captured
-  ok "setup closed $setup_alerts retained alerts; new proof starts with status ok"
+  ok "verified $setup_alerts retained alert events; new proof starts with status ok"
 }
 
 alert_summary() {
@@ -1296,10 +1308,10 @@ wait_result_commit() {
     fi
     if [[ -f $published && ! -L $published ]]; then
       problem=$("$RUBY" -rjson -e '
-        messages = JSON.parse(File.read(ARGV[0])).fetch("messages")
-        messages.each do |m|
-          next unless %w[tools-invalid settings wish-missing].include?(m["id"])
-          next if m["since"] == ARGV[1] && m["id"] == "tools-invalid"
+        status = JSON.parse(File.read(ARGV[0]))
+        status.fetch("messages").each do |m|
+          next if m["id"] == "held" || m["id"].start_with?("tool-failed:")
+          next if m["id"] == "tools-invalid" && status["last_run"] == ARGV[1]
           puts "#{m["id"]}: #{m["text"]} (#{m["do"]})"
         end
       ' "$published" "$previous") || die "cannot read sync errors while waiting for the installer"
@@ -1817,7 +1829,7 @@ start_tools_flow() {
     fi
   done
   [[ $found == 1 ]] || die "held commit $c1 did not leave a 64-hex generation snapshot before release"
-  held_end=$(alert_count_after end held 0) || die "cannot read the local alert capture"
+  held_end=$(alert_count_after end held "$setup_alerts") || die "cannot read the local alert capture"
   [[ $held_end == 1 ]] || die "expected one end held alert after tool installation, got $held_end"
   check_tools_installed "$c1" "$OMP_OLD" "$GH_FIRST"
   agent_omp_ok "$OMP_OLD" || die "new omp invocation does not report $OMP_OLD"
@@ -1943,10 +1955,9 @@ invalid_tools_list() {
   check_agent_status "$run_commit" attention tools-invalid "" ""
   agent_omp_ok "$OMP_OLD" || die "invalid tools.yml broke omp"
   ok "invalid tools.yml was refused as tools-invalid; old wish stayed; one begin alert over two runs"
-  local prior_since
-  prior_since=$("$RUBY" -rjson -e 'print JSON.parse(STDIN.read).fetch("messages").first.fetch("since")' <<<"$status_raw") || die "missing validation error timestamp"
   recover_commit=$(push_tools recover "recover after invalid tools.yml") || die "cannot push recovery after invalid list"
-  wait_result_commit "$recover_commit" done "$prior_since"
+  read_status || die "cannot read status at recovery push"
+  wait_result_commit "$recover_commit" done "$(status_last_run)"
   wait_status_ok "$recover_commit" "$OMP_OLD" "$GH_SECOND"
   end_n=$(alert_count_after end tools-invalid "$mark") || die "cannot read the local alert capture"
   [[ $end_n == 1 ]] || die "expected one end alert for tools-invalid, got $end_n"
@@ -2404,13 +2415,8 @@ main() {
   prepare_repo
   prepare_alert
   check_config
-  local retained='[]'
-  if [[ -f $folder/owner/messages.json && ! -L $folder/owner/messages.json ]]; then
-    retained=$("$RUBY" -rjson -e '
-      active = JSON.parse(File.read(ARGV[0])).fetch("active")
-      print JSON.generate(active.select { |_, m| m["alerted"] }.keys.sort)
-    ' "$folder/owner/messages.json") || die "cannot read retained alert state"
-  fi
+  local retained
+  retained=$(retained_alerts) || die "cannot read retained alert state"
   run_prove
   verify_installed
   wait_status_ok "$initial_commit" "" ""

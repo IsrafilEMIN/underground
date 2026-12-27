@@ -804,6 +804,18 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a fresh dash refusal reaches the status'
   assert_contains 'unsafe wish folder' "$CT_REC" 'the dash refusal gives the reason'
   [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a fresh refusal does not become late'
+  /usr/bin/ruby -e 't=Time.utc(2100,1,1,0,0,0,700000); File.utime(t,t,ARGV[0])' "$wish" || fail 'set same-second wish time'
+  ct_status_result '{"format":1,"commit":"-","at":"2100-01-01T00:00:00Z","state":"refused","tools":[],"text":"earlier same-second refusal"}'
+  /usr/bin/ruby -e 't=Time.utc(2100,1,1,0,0,0,300000); File.utime(t,t,ARGV[0])' "$CT_STATUS_ROOT/tools/result.json" || fail 'set earlier same-second result time'
+  ct_status_record
+  [[ $CT_REC != *'"id":"tools-refused"'* ]] || fail 'an earlier same-second refusal is ignored'
+  assert_contains '"state":"ok"' "$CT_REC" 'an earlier same-second refusal leaves the status clear'
+  ct_status_result '{"format":1,"commit":"-","at":"2100-01-01T00:00:00Z","state":"refused","tools":[],"text":"later same-second refusal"}'
+  /usr/bin/ruby -e 't=Time.utc(2100,1,1,0,0,0,900000); File.utime(t,t,ARGV[0])' "$CT_STATUS_ROOT/tools/result.json" || fail 'set later same-second result time'
+  ct_status_record
+  assert_contains '"id":"tools-refused"' "$CT_REC" 'a later same-second refusal reaches the status'
+  assert_contains 'later same-second refusal' "$CT_REC" 'a later same-second refusal gives the reason'
+  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a later same-second refusal does not become late'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"bad field"}'
   touch -t 202001010000 "$wish" || fail 'age the wish before matched refusal'
   ct_status_record
