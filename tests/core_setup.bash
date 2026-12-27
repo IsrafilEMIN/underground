@@ -125,6 +125,7 @@ SH
 
 csetup_fixture() {
   ca_fixture
+  source "$UG_REPO_ROOT/core/lib/tools-setup.bash" || fail 'cannot read tools-setup.bash'
   CS_HOME=/Users/$CA_NAME
   source "$UG_REPO_ROOT/core/lib/sync-setup.bash" || fail 'cannot read sync-setup.bash'
   cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''

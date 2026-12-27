@@ -404,9 +404,9 @@ RUBY
 #!/usr/bin/ruby --disable-gems
 require 'json'
 name=ENV.fetch('CA_NAME')
-exec '/usr/bin/id', *ARGV unless ARGV==['-u',name]
+exec '/usr/bin/id', *ARGV unless ARGV.length == 2 && ARGV[0] == '-u' && [name, '_ugstage'].include?(ARGV[1])
 st=ENV['CA_STATE']
-u=JSON.parse(File.read("#{st}/dscl.json"))['users'][name]
+u=JSON.parse(File.read("#{st}/dscl.json"))['users'][ARGV[1]]
 exit 1 if u.nil? || u['UniqueID'].nil? || File.exist?("#{st}/id_late")
 puts u['UniqueID']
 RUBY
@@ -488,6 +488,8 @@ ca_assert_gone() {
   [[ ! -e $CA_FS/Users/$CA_NAME && ! -L $CA_FS/Users/$CA_NAME ]] || fail "home was left behind"
   [[ ! -e $CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf ]] || fail "ssh file was left behind"
   ug_user_exists "$CA_NAME" && fail "user $CA_NAME was left behind"
+  ug_user_exists _ugstage && fail "staging user _ugstage was left behind"
+  if /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d["groups"].key?("_ugstage") ? 0 : 1)' "$CA_ST/dscl.json"; then fail "staging group _ugstage was left behind"; fi
   if ug_ssh_group_member "$CA_NAME"; then fail "user $CA_NAME was left in the ssh group"; fi
   local rules
   rules=$(CA_STATE=$CA_ST CA_FS=$CA_FS "$CA_B/pfctl" -a com.apple/opt-underground -sr 2>/dev/null)

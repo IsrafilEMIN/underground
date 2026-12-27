@@ -114,7 +114,7 @@ t_48_4() {
   assert_eq 1 "$(ctsetup_json_format "$CA_FS/opt/underground/wish/tools.json")" 'the wish stays'
   assert_eq 1 "$(ctsetup_json_format "$CA_FS/opt/underground/tools/result.json")" 'the result stays'
   [[ -d $CA_FS/opt/underground/tools/demo/current/bin ]] || fail 'the tool store stays'
-  ug_user_exists underground || fail 'the account user stays'
+  ug_user_exists "$CA_NAME" || fail 'the account user stays'
   ug_user_exists _ugstage || fail 'the staging user stays'
   ca_root remove-sync
   assert_eq 0 "$CA_RC" 'a second remove-sync with only markers succeeds'
@@ -148,7 +148,7 @@ t_48_5() {
   assert_contains 'syncstatus ' "$rec" 'the published status marker stays'
   csetup_assert_sync_runtime_gone
   [[ ! -e $CA_FS/opt/underground/wish && ! -e $CA_FS/opt/underground/tools && ! -e $CA_FS/opt/underground/logs ]] || fail 'empty tool folders are taken back'
-  ug_user_exists underground || fail 'the account user stays after the failed tools install'
+  ug_user_exists "$CA_NAME" || fail 'the account user stays after the failed tools install'
   if ug_user_exists _ugstage; then fail 'the staging user created in the failed run is taken back'; fi
   if ug_group_exists _ugstage; then fail 'the staging group created in the failed run is taken back'; fi
 }
@@ -368,7 +368,7 @@ t_48_14() {
   assert_eq 77 "$CA_RC" 'retained tool markers refuse account removal'
   assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the retained tool marker refusal ends FAIL remove'
   assert_contains 'remove-sync' "$(<"$CA_ERR")" 'the retained tool marker refusal names remove-sync'
-  ug_user_exists underground || fail 'the account user stays when tool markers remain'
+  ug_user_exists "$CA_NAME" || fail 'the account user stays when tool markers remain'
   [[ -d $CA_FS/opt/underground/wish && -d $CA_FS/opt/underground/tools && -d $CA_FS/opt/underground/logs ]] || fail 'the retained tool folders stay'
   ug_config_load "$CA_CONFIG" || fail "account-only config loads ($ug_config_error)"
   ug_plan_build
