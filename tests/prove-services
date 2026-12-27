@@ -899,7 +899,7 @@ ps_agent_capture() {
 }
 
 ps_agent_sh() {
-  ps_agent_capture "/bin/sh -c $(ps_shq "$1")"
+  ps_agent_capture '/bin/sh -s' <<<"$1"
 }
 
 ps_switch_capture() {
@@ -1021,8 +1021,12 @@ ps_owner_loaded() {
 }
 
 ps_agent_loaded() {
-  ps_agent_capture "/bin/launchctl print user/\$(/usr/bin/id -u)/underground.svc.$1 >/dev/null 2>&1"
-  [[ $PS_AGENT_RC == 0 ]]
+  ps_agent_capture "/bin/launchctl print user/$PS_ACCOUNT_UID/underground.svc.$1"
+  [[ $PS_AGENT_RC == 0 ]] && return 0
+  if [[ $PS_AGENT_RC == 255 || $PS_AGENT_ERR != *"Could not find service"* ]]; then
+    ps_die "cannot check the agent launchd job $1 (exit $PS_AGENT_RC)" 1
+  fi
+  return 1
 }
 
 ps_owner_plist_any() {
@@ -1335,11 +1339,9 @@ exit(bad ? 1 : 0)
     fi
   done
   if (( PS_SSH_OPEN )); then
-    ps_agent_sh '/bin/ls "$HOME/Library/LaunchAgents"/underground.svc.*.plist >/dev/null 2>&1'
-    if [[ $PS_AGENT_RC == 0 ]]; then printf 'agent underground.svc.*.plist remains\n' >&2; return 1; fi
+    ps_check_no_agent_plists_any
     for name in "${PS_FIXTURE_NAMES[@]}"; do
-      ps_agent_capture "/bin/launchctl print user/\$(/usr/bin/id -u)/underground.svc.$name >/dev/null 2>&1"
-      if [[ $PS_AGENT_RC == 0 ]]; then printf 'agent job underground.svc.%s remains loaded\n' "$name" >&2; return 1; fi
+      if ps_agent_loaded "$name"; then printf 'agent job underground.svc.%s remains loaded\n' "$name" >&2; return 1; fi
     done
   fi
   if [[ -e $PS_OLD_PLIST || -L $PS_OLD_PLIST ]]; then printf 'old proof test job plist remains\n' >&2; return 1; fi
