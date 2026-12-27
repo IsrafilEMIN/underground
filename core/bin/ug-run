@@ -1,0 +1,120 @@
+#!/usr/bin/ruby
+require 'json'
+require 'etc'
+require_relative '../lib/services'
+
+def run_fail(program, json, code, message, action)
+  if json
+    puts JSON.generate('runner_exit' => code, 'child_exit' => nil, 'stdout' => '', 'stderr' => message.to_s)
+  else
+    warn "#{program}: #{message}; #{action}"
+  end
+  exit code
+end
+
+if ARGV == ['help', 'exits']
+  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  exit 0
+end
+
+program = 'ug-run'
+json_out = false
+runner_code = false
+root = nil
+config_path = nil
+job_name = nil
+args = ARGV.dup
+positional = []
+stop_options = false
+until args.empty?
+  arg = args.shift
+  if stop_options
+    positional << arg
+    next
+  end
+  case arg
+  when '--json' then json_out = true
+  when '--runner-code' then runner_code = true
+  when '--root'
+    root = args.shift
+    run_fail(program, json_out, 64, '--root needs a path', 'call it as the message shows') if root.nil? || root.empty?
+  when '--config'
+    config_path = args.shift
+    run_fail(program, json_out, 64, '--config needs a path', 'call it as the message shows') if config_path.nil? || config_path.empty?
+  when '--job'
+    job_name = args.shift
+    run_fail(program, json_out, 64, '--job needs a service name', 'call it as the message shows') if job_name.nil? || job_name.empty?
+  when /\A--/
+    run_fail(program, json_out, 64, "unknown option #{arg}", 'call it as the message shows')
+  else
+    positional << arg
+    stop_options = true
+  end
+end
+
+begin
+  if config_path
+    config = UG.config(config_path)
+    root = config['account']['folder'] if root.nil?
+  end
+  root = File.expand_path('..', File.dirname(File.realpath(__FILE__))) if root.nil?
+  root = File.expand_path(root)
+  pw = Etc.getpwuid(Process.uid)
+  role = nil
+  manifest = nil
+  begin
+    agent_doc = UG::Services::Runner.load_manifest(root, 'agent')
+    role = 'agent' if agent_doc['account'].is_a?(Hash) && agent_doc['account']['name'] == pw.name
+    manifest = agent_doc if role == 'agent'
+  rescue UG::Error
+    nil
+  end
+  if role.nil?
+    begin
+      owner_doc = UG::Services::Runner.load_manifest(root, 'owner')
+      if owner_doc['account'].is_a?(Hash) && owner_doc['account']['owner'] == pw.name
+        role = 'owner'
+        manifest = owner_doc
+      end
+    rescue UG::Error
+      nil
+    end
+  end
+  if role.nil? || manifest.nil?
+    run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')
+  end
+  runner = UG::Services::Runner.new(root, manifest, role)
+  home = pw.dir
+  if job_name
+    entry = runner.find(job_name)
+    runner.check_role!(entry)
+    runner.check_enabled!(entry)
+    unless %w[every at always].include?(entry['when_kind']) && positional.empty?
+      run_fail(program, json_out, 2, 'invalid scheduled service or arguments', 'use --job with a scheduled service name only')
+    end
+    started = UG::Services.now_iso
+    res = runner.execute(entry, [], home, false, job: true)
+    exit(res['child_exit'].to_i)
+  end
+  name = positional.shift
+  run_fail(program, json_out, 64, 'usage: ug-run [--json] [--runner-code] [--root PATH] <name> [args...]', 'call it as the message shows') if name.nil?
+  entry = runner.find(name)
+  runner.check_role!(entry)
+  runner.check_enabled!(entry)
+  unless entry['when_kind'] == 'on_call'
+    run_fail(program, json_out, 2, "service #{name} is not an on-call service", 'use its scheduled service or a service with when: on call')
+  end
+  runner.check_args!(entry, positional)
+  res = runner.execute(entry, positional, home, json_out, job: false)
+  if json_out
+    puts JSON.generate('runner_exit' => res['runner_exit'], 'child_exit' => res['child_exit'],
+                       'stdout' => res['stdout'], 'stderr' => res['stderr'])
+    exit(res['runner_exit'].to_i)
+  end
+  exit(runner_code ? res['runner_exit'].to_i : res['child_exit'].to_i)
+rescue UG::Error => e
+  runner.record_state(entry, home, started, e.code, false, entry['limit'], start_failed: true) if started
+  run_fail(program, json_out, e.code, e.message, e.action || 'read the reason')
+rescue StandardError
+  run_fail(program, json_out, 70, 'the service runner failed unexpectedly', 'read the log and fix the program')
+end

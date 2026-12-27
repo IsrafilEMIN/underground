@@ -285,6 +285,26 @@ module UG
         current[msg['id']] = { 'id' => msg['id'], 'text' => msg['text'], 'do' => msg['do'] }
       end
       tool_facts = tool_review(current, now, result)
+      svc = result && result['services'].is_a?(Hash) ? result['services'] : nil
+      svc_held = svc && svc['held'].is_a?(Array) ? svc['held'].select { |n| n.is_a?(String) } : []
+      unless svc_held.empty?
+        current['service-held'] = {
+          'id' => 'service-held',
+          'text' => "#{svc_held.length} service(s) wait for a required tool",
+          'do' => 'install the required tool version or change services.yml, then run: ug-sync'
+        }
+      end
+      if svc && svc['problems'].is_a?(Array)
+        svc['problems'].each do |problem|
+          next unless problem.is_a?(Hash) && problem['id'].is_a?(String) && problem['text'].is_a?(String)
+          id = error_id_for(problem['id'])
+          current[id] = {
+            'id' => id,
+            'text' => nonempty(scrub(problem['text'], 400), 'a service failed'),
+            'do' => nonempty(scrub(problem['do'], 200), 'read the log and run: ug-sync')
+          }
+        end
+      end
 
       alert_argv = alert_command
       active = {}
@@ -365,6 +385,15 @@ module UG
         facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
       end
       facts.concat(tool_facts)
+      unless svc_held.empty?
+        facts << { 'name' => 'services held', 'text' => "#{svc_held.length} service(s)" }
+      end
+      if svc && svc['facts'].is_a?(Array)
+        svc['facts'].each do |fact|
+          next unless fact.is_a?(Hash) && fact['name'].is_a?(String) && fact['text'].is_a?(String)
+          facts << { 'name' => scrub(fact['name'], 80), 'text' => scrub(fact['text'], 300) }
+        end
+      end
 
       status = {
         'format' => 1,
@@ -469,7 +498,11 @@ module UG
     end
 
     def error_id(error)
-      value = error.id.to_s
+      error_id_for(error.id.to_s)
+    end
+
+    def error_id_for(value)
+      value = value.to_s
       value = 'sync-failed' if value.empty?
       if %w[held moved unpushed stale].include?(value) || value.start_with?('secret:')
         value = "sync:#{value}"

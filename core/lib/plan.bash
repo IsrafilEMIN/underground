@@ -248,6 +248,9 @@ ug_remove_prepare() {
   if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then ug_record_error="no record at $(ug_record_path)"; return 2; fi
   ug_record_load || return 1
   if ug_record_has_sync; then ug_record_error="sync is installed or its retained data remains; run ug-setup --remove-sync first; removing the account is refused"; return 1; fi
+  if declare -F ug_sync_services_refusal >/dev/null 2>&1; then
+    if ! ug_sync_services_refusal; then return 1; fi
+  fi
   folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); home=$(ug_home_path)
   if [[ ! -d $folder || -L $folder ]]; then ug_record_error="folder $folder is not a plain folder"; return 1; fi
   for extra in $(ls -A "$folder"); do

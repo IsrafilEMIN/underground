@@ -1,6 +1,6 @@
 csetup_sync_config() {
   local every=${1:-30}
-  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nevery: %s\nlog_days: 14\n' \
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nevery: %s\nlog_days: 14\nproxy_port: 8443\n' \
     "$CA_NAME" "$CA_USER" "$CA_KEY" "$every" >"$CS_SYNC" || fail 'cannot write the sync config'
 }
 
@@ -128,7 +128,7 @@ csetup_fixture() {
   source "$UG_REPO_ROOT/core/lib/tools-setup.bash" || fail 'cannot read tools-setup.bash'
   CS_HOME=/Users/$CA_NAME
   source "$UG_REPO_ROOT/core/lib/sync-setup.bash" || fail 'cannot read sync-setup.bash'
-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
   ug_sync_bootstrap_tries=1
   ug_sync_idle_wait=1
   ug_sync_run_wait=3

@@ -39,6 +39,7 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 - `state` is `attention` when `messages` is not empty, otherwise `ok`.
 - `commit` replaces the `delivered commit` fact; a nil commit keeps the previous one.
 - `result` is a map that may hold `placed`, `moved`, `held` arrays, an `unpushed` boolean and a `tool_problems` array (`id`, `text`, `do`; currently `wish-missing`). Non-empty `moved` or `held` add messages with counts only (no file names or relative paths), `unpushed: true` adds a message (`unpushed`), and each makes the state `attention`. A non-empty `held` array also adds a `held back` fact with the count only.
+- `result['services']` from the service runner adds one fact per service (`service <name>`, text `off`, `on (...)`, `held: needs ...` or `error: ...`), a `services held` fact and `service-held` message when a required tool is missing, and one message per problem (`service:<name>`, `service-route:<name>`). These are plain text in `status` and never need a notification service.
 - `error` is a `UG::Error`. Its `id`, raw `message` and optional `action` become a message. Without an action the advice is `run: ug-sync and read the log`.
 - Secret check problems become messages named `secret:<name>`.
 - Tool state is read from `<account.folder>/wish/tools.json` and `<account.folder>/tools/result.json`: `tools-invalid`, `tool-failed:<name>`, `wish-missing`, `tools-refused` and `tools-late` become messages, and every result tool with exit 0 adds the fact `tool <name>` with its version. See [tools](tools.md).
@@ -73,11 +74,11 @@ When `alert` is configured, `record` sends one JSON object per message change on
 
 `ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]`
 
-- Runs only as `account.owner` (exit `2` otherwise). It reads `<account.folder>/owner/log.jsonl`.
+- As `account.owner` it reads `<account.folder>/owner/log.jsonl`. As `account.name` (the agent) it reads only its own log at `<agent home>/.local/state/underground/log.jsonl`; the agent passes `--config <account.folder>/config/services-agent.json` because the owner settings file is closed to it. The agent log must be a plain agent-owned file mode `0600` in the agent-owned state folder; a link or a file with group/other bits is refused with `78`. Any other user is refused with `2`.
 - `NAME` keeps lines whose `block` equals that name. `--last N` keeps the newest N matching lines (default 50). `--run ID` keeps one run.
 - `--json` prints the stored objects; plain output is `time level block [run N] text`.
-- `--follow` prints the selected lines and then waits for new lines, including after the log file is replaced.
-- Exit codes: `0` done, `2` refused (not the owner), `64` usage, `78` settings, `70` crashed.
+- `--follow` prints the selected lines and then waits for new lines, including after the log file is replaced. For the agent log it ignores a path that is not a plain agent-owned file.
+- Exit codes: `0` done, `2` refused (not the owner, or neither owner nor agent), `64` usage, `78` settings, `70` crashed.
 
 ## Secret check
 
@@ -92,4 +93,5 @@ When `alert` is configured, `record` sends one JSON object per message change on
 
 - A file that is too open is reported, not repaired: the advice is to make a new value in a closed file, because the value may already have been read. Output never contains a secret value or a private path; secret problems enter the published status as `secret:<name>`, fire begin and end alerts like other messages (held while any secret is bad), and are logged only when they begin or end.
 
-`ug-secret check --config PATH [--json]` runs as `account.owner` (exit `2` otherwise), prints each name, problem and repair step, and exits `0` when all secrets pass, `1` when any fails, `64` for usage and `78` for bad settings. `UG::Messages.read_status(path)` is the status reader used by `ug-status`. All three commands accept `help exits` to print the shared exit-code table.
+- `ug-secret check --config PATH [--json]` runs as `account.owner` (exit `2` otherwise), prints each name, problem and repair step, and exits `0` when all secrets pass, `1` when any fails, `64` for usage and `78` for bad settings. `UG::Messages.read_status(path)` is the status reader used by `ug-status`. All three commands accept `help exits` to print the shared exit-code table.
+- Agent service lines are written by `ug-run` to the agent-owned log; `ug-log --config <account.folder>/config/services-agent.json <service>` shows them without giving the agent access to the owner log.

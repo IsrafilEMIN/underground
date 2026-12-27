@@ -165,6 +165,17 @@ module UG
       read_reply(raw, code, new_map)
     end
 
+    # Sends one request to a root-installed receiver command in <root>/bin and
+    # returns the raw reply and exit code. The caller validates the reply shape.
+    def call_receiver(command_name, request)
+      unless %w[ug-link ug-service].include?(command_name)
+        raise self.class.failure('unsafe_command')
+      end
+      s = settings
+      local = local_checks(s, command_name)
+      transport(local, request)
+    end
+
     private
 
     def settings
@@ -199,7 +210,7 @@ module UG
       keys.sort
     end
 
-    def local_checks(s)
+    def local_checks(s, command_name = 'ug-link')
       root = s[:root]
       rst = self.class.lstat(root)
       raise self.class.failure('unsafe_root') unless rst && rst.directory? && !rst.symlink? && (rst.mode & 022) == 0
@@ -220,7 +231,7 @@ module UG
       bindir = File.join(root, 'bin')
       bst = self.class.lstat(bindir)
       raise self.class.failure('unsafe_command') unless bst && bst.directory? && !bst.symlink? && bst.uid == uid && (bst.mode & 022) == 0
-      command = File.join(bindir, 'ug-link')
+      command = File.join(bindir, command_name)
       cst = self.class.lstat(command)
       safe_cmd = cst && cst.file? && !cst.symlink? && cst.uid == uid && (cst.mode & 022) == 0 && (cst.mode & 0111) != 0
       raise self.class.failure('unsafe_command') unless safe_cmd

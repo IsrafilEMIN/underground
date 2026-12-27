@@ -5,7 +5,7 @@ ug_config_load() {
   local path=$1 out rc=0 tag value file line key seen added name owner folder omitted=0 sync_field=0 sync_out sync_rc=0 meta tag2 val2
   local -a files=()
   cfg_key_files=(); cfg_key_lines=(); cfg_name=''; cfg_owner=''; cfg_folder=''; cfg_owner_home=''
-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
   ug_config_error=''; ug_config_rc=0
   [[ -n $path ]] || { ug_config_error='missing --config <path>'; ug_config_rc=78; return 78; }
   out=$(/usr/bin/ruby "$ug_core_src/lib/config.rb" "$path" 2>&1) || rc=$?
@@ -50,14 +50,14 @@ ug_config_load() {
     if (( sync_rc != 0 )); then ug_config_error=${sync_out:-"cannot validate $path"}; ug_config_rc=$sync_rc; return "$sync_rc"; fi
     [[ -n $sync_out ]] || { ug_config_error='sync settings gave no normalized values'; ug_config_rc=78; return 78; }
     cfg_sync=1; cfg_sync_json=$sync_out
-    meta=$(printf '%s\n' "$sync_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); %w[source branch every log_days].each { |k| puts "#{k}\t#{d[k]}" }' 2>&1) || { ug_config_error='sync settings are not valid JSON'; ug_config_rc=78; return 78; }
+    meta=$(printf '%s\n' "$sync_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); %w[source branch every log_days].each { |k| puts "#{k}\t#{d[k]}" }; puts "proxy_port\t#{d["proxy_port"]}" if d.key?("proxy_port")' 2>&1) || { ug_config_error='sync settings are not valid JSON'; ug_config_rc=78; return 78; }
     while IFS=$'\t' read -r tag2 val2; do
       case $tag2 in
-        source) cfg_source=$val2 ;; branch) cfg_branch=$val2 ;; every) cfg_every=$val2 ;; log_days) cfg_log_days=$val2 ;;
+        source) cfg_source=$val2 ;; branch) cfg_branch=$val2 ;; every) cfg_every=$val2 ;; log_days) cfg_log_days=$val2 ;; proxy_port) cfg_proxy_port=$val2 ;;
         *) ug_config_error='sync settings gave an unknown value'; ug_config_rc=78; return 78 ;;
       esac
     done <<<"$meta"
-    [[ $cfg_branch == next && $cfg_every =~ ^[0-9]+$ && $cfg_log_days =~ ^[0-9]+$ ]] || { ug_config_error='sync settings are not valid'; ug_config_rc=78; return 78; }
+    [[ $cfg_branch == next && $cfg_every =~ ^[0-9]+$ && $cfg_log_days =~ ^[0-9]+$ && ( -z $cfg_proxy_port || $cfg_proxy_port =~ ^[1-9][0-9]*$ ) ]] || { ug_config_error='sync settings are not valid'; ug_config_rc=78; return 78; }
   fi
   return 0
 }

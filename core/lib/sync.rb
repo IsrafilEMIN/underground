@@ -70,7 +70,7 @@ module UG
   end
 
   def self.config(path, c = yaml(path))
-    fields(c, %w[account source branch every git_auth alert secrets key_dir log_days], 'host')
+    fields(c, %w[account source branch every git_auth alert secrets key_dir log_days proxy_port], 'host')
     a = c.fetch('account', {})
     fields(a, %w[name owner folder login_keys], 'account')
     c['account'] = a
@@ -93,6 +93,9 @@ module UG
     {'every' => 60, 'log_days' => 30}.each do |key, default|
       c[key] = c.fetch(key, default)
       invalid(key) unless c[key].is_a?(Integer) && c[key].between?(1, 2_147_483_647)
+    end
+    if c.key?('proxy_port')
+      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
     end
     %w[git_auth key_dir].each { |key| c[key] = absolute(c[key], home, key) if c.key?(key) }
     if c.key?('alert')

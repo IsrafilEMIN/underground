@@ -1845,8 +1845,8 @@
 +        :
 
 @ 45.17 core/lib/config.bash
--  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
-+  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
++  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
 
 @ 45.18 core/lib/sync-setup.bash
 -      printf 'the first sync run failed with exit code %s\n' "$code" >&2
@@ -2523,3 +2523,176 @@
 @ 40.46 core/lib/root.bash
 -    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
 +    :
+
+@ 50.1 core/lib/services.rb
+-        invalid!("#{where}: name #{name} repeats") if names.key?(folded)
++        invalid!("#{where}: name #{name} repeats") if false
+
+@ 50.2 core/lib/services.rb
+-        invalid!("#{where}: a tool run needs --config with a store file")
++        nil
+
+@ 50.3 core/lib/services.rb
+-          invalid!("#{where}: route needs upstream") unless raw.key?('upstream')
++          nil
+
+@ 50.4 core/lib/places.rb
+-          copy_private_item(source, rel, stage, rel)
++          copy_tree_item(source, rel, stage, rel)
+
+@ 50.5 core/lib/services.rb
+-          enabled_now = enabled.include?(name)
++          enabled_now = true
+
+@ 50.6 core/lib/services.rb
+-                enabled, = run('enable', target(uid, name))
++                enabled = true
+
+@ 50.7 core/lib/services.rb
+-        return false unless log.is_a?(String) && log.start_with?(base + '/')
++        return false unless log.is_a?(String)
+
+@ 50.8 core/lib/services.rb
+-          request['jobs'][name] = plist_filter(spec, home)
++          nil
+
+@ 50.9 core/lib/services.rb
+-          if entry['requires'].is_a?(Hash) &&
+-             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
++          if false &&
++             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
+
+@ 50.10 core/lib/services.rb
+-          if bin && tailscale_ok?(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
++          if bin
+
+@ 50.11 core/lib/messages.rb
+-      if svc && svc['problems'].is_a?(Array)
++      if false
+
+@ 50.12 core/lib/services.rb
+-          unless ok
+-            raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
+-          end
++          unless ok
++            nil
++          end
+
+@ 50.13 core/lib/switch.rb
+-          @engine.set_enabled(enabled + [name])
++          @engine.set_enabled(enabled)
+
+@ 50.14 core/lib/switch.rb
+-          stop_old! if @old_target
++          nil
+
+@ 50.15 core/lib/sync.rb
+-      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
++      nil
+
+@ 50.16 core/bin/ug-log
+-      log_path = File.join(home, '.local/state/underground/log.jsonl')
++      log_path = File.join(folder, 'owner', 'log.jsonl')
+
+@ 50.17 core/lib/services.rb
+-        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
++        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : 443
+
+@ 50.18 core/lib/services.rb
+-        UG::Guard.new(guard_config).check_start!(paths: paths)
++        true
+
+@ 50.19 core/lib/live.bash
+-    for port in $ug_live_ports; do [[ $port == "$cfg_proxy_port" ]] && ug_refuse 77 "proxy_port $cfg_proxy_port is a live port; choose another port until the live installation is off"; done
++    :
+
+@ 50.20 core/lib/switch.rb
+-      unless new_stopped?(name, entry)
++      if false
+
+@ 50.21 core/lib/switch.rb
+-          unless !blocked && !route_left && new_stopped?(name, entry)
++          if false
+
+@ 50.22 core/lib/services.rb
+-            current = state(uid, name)
++            current = :absent
+
+@ 50.22 core/lib/services.rb
+-          results['@agent'] = { 'state' => 'error', 'text' => text }
++          results['@agent'] = { 'state' => 'error', 'text' => text } if jobs.empty?
+
+@ 50.23 core/lib/switch.rb
+-      return true if entry['when_kind'] == 'always' || entry['when_kind'] == 'on_call'
++      return true if entry['when_kind'] == 'on_call'
+
+@ 50.24 core/lib/switch.rb
+-      return false unless last_end.is_a?(String) && !last_end.empty?
+-      return false if started_at.is_a?(String) && last_end < started_at
+-      return false if baseline_runs.is_a?(Integer) && runs <= baseline_runs
++      true
+
+@ 50.25 core/lib/services.rb
+-            built['held'] = held_set[name] == true || missing_tool
++            built['held'] = false
+
+@ 50.26 core/lib/services.rb
+-          set_enabled(kept_enabled) unless check
++          nil
+
+@ 50.27 core/lib/services.rb
+-          next if excluded.is_a?(Hash) && excluded[name] == true
++          nil
+
+@ 50.28 core/lib/sync-setup.bash
+-  if [[ -n $out ]]; then ug_record_error=$out; return 1; fi
++  if false; then ug_record_error=$out; return 1; fi
+
+@ 50.29 core/lib/switch.rb
+-            unless start_old!
++            if false
+
+@ 50.30 core/lib/switch.rb
+-      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
+-      'unknown'
++      'absent'
+
+@ 50.31 core/lib/switch.rb
+-      unless raw == label
++      unless true
+
+@ 50.32 core/lib/switch.rb
+-      ok, = run_cmd(old_cmd('disable', @old_target))
++      ok = true
+
+@ 50.33 core/lib/switch.rb
+-        return true unless @old_target
++        return true
+
+@ 50.34 core/lib/switch.rb
+-        return true if start_old!
++        return true
+
+@ 50.35 core/lib/services.rb
+-          desired_names.sort.each do |name|
+-            spec = jobs[name]
+-            log = spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
+-            ensure_log_parent!(home, uid, log)
+-          end
++          nil
+
+@ 50.36 core/lib/services.rb
+-            unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
++            unless st.directory? && st.uid == uid
+
+@ 50.37 core/lib/services.rb
+-          missing(nil)
++          missing(false)
+
+@ 50.41 core/lib/places.rb
+-        next if old == keep_commit || referenced.nil? || referenced.include?(old)
++        next if old == keep_commit
+
+@ 50.42 core/lib/services.rb
+-        line << "  <!-- underground job digest: #{digest} -->"
++        nil
