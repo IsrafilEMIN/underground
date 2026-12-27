@@ -280,6 +280,16 @@ module UG
       "http://127.0.0.1:#{port}"
     end
 
+    def self.valid_upstream?(value)
+      return false unless value.is_a?(String) && PRINTABLE_RE =~ value && value.length <= 310
+      if (m = /\Ahttp:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\z/.match(value))
+        return m[1].to_i.between?(1, 65_535)
+      end
+      path = value[5..-1].to_s
+      value.start_with?('unix:') && path.start_with?('/') && path.length.between?(2, 300) &&
+        !path.include?(' ') && !path.include?(':') && path.split('/').none? { |part| part == '.' || part == '..' }
+    end
+
     def self.token_kind(token, where)
       if token.start_with?('store:')
         rel = token[6..-1]
@@ -1316,8 +1326,11 @@ module UG
         problems = []
         desired.each do |name, spec|
           next if excluded.is_a?(Hash) && excluded[name] == true
-          next unless spec['enabled'] == true || spec['enabled'].nil?
-          next unless spec['route'].is_a?(String) && spec['upstream'].is_a?(String)
+          next unless (spec['enabled'] == true || spec['enabled'].nil?) && spec['route'].is_a?(String) && spec['upstream'].is_a?(String)
+          unless Services.valid_route?(spec['route']) && Services.valid_upstream?(spec['upstream'])
+            problems << route_problem(name.to_s, "the route for #{name} in the manifest is not valid")
+            next
+          end
           declared << { 'name' => name, 'path' => spec['route'], 'upstream' => spec['upstream'] }
         end
         bin = Services.find_in_path('tailscale', ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'])
@@ -1329,41 +1342,272 @@ module UG
                                       'set proxy_port in host.yml to an explicit port that is not a live port, then run: ug-sync')
           end
         end
-        previous = read_applied['routes'].select { |r| r.is_a?(Hash) && r['path'].is_a?(String) }
-        old_by_key = {}
-        previous.each { |r| old_by_key[[r['port'].to_i, r['path'].to_s]] = r }
+        previous = {}
+        read_applied['routes'].each do |r|
+          next unless r.is_a?(Hash)
+          name, path, upstream, port = r.values_at('name', 'path', 'upstream', 'port')
+          next unless name.is_a?(String) && Services::NAME_RE =~ name && path.is_a?(String) && Services.valid_route?(path)
+          next unless Services.valid_upstream?(upstream) && port.is_a?(Integer) && port.between?(1, 65_535)
+          previous[[port, path]] = { 'name' => name, 'path' => path, 'upstream' => upstream, 'port' => port }
+        end
         new_by_key = {}
         routes.each { |r| new_by_key[[r['port'], r['path']]] = r }
-        applied = []
-        old_by_key.keys.sort.each do |key|
-          next if new_by_key.key?(key)
-          old = old_by_key[key]
-          if bin && tailscale_ok?(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
-            next
-          end
-          applied << old
-          problems << route_problem(old['name'].to_s, "the route #{old['path']} could not be removed")
-        end
+        removed = previous.keys.reject { |k| new_by_key.key?(k) }.sort
+        applied = {}
+        set_keys = []
         routes.each do |route|
           key = [route['port'], route['path']]
-          old = old_by_key[key]
+          old = previous[key]
           if old && old['upstream'] == route['upstream'] && old['name'] == route['name']
-            applied << route
-            next
-          end
-          if bin.nil?
-            problems << route_problem(route['name'], 'the tailscale command was not found')
-            applied << old if old
-            next
-          end
-          if tailscale_ok?(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
-            applied << route
+            applied[key] = route
           else
-            problems << route_problem(route['name'], "the route #{route['path']} could not be set")
-            applied << old if old
+            set_keys << key
           end
         end
-        [applied, problems]
+        return [[], problems] if routes.empty? && previous.empty?
+        current = previous.dup
+        unless applied.empty?
+          state, conflict = route_port_check(bin, @proxy_port, current)
+          applied.each_value do |route|
+            if conflict
+              problems << route_problem(route['name'], conflict)
+            elsif !proxy_handler_matches?(route_handler_at(state, route['path']), route['upstream'])
+              problems << route_problem(route['name'], "the route #{route['path']} could not be verified")
+            end
+          end
+        end
+        removed.each do |key|
+          old = previous[key]
+          fail = lambda { |text| route_error(problems, applied, key, old['name'], text, old) }
+          if bin.nil?
+            fail.call("the route #{old['path']} could not be removed")
+            next
+          end
+          state, conflict = route_port_check(bin, key[0], current)
+          if conflict
+            fail.call(conflict)
+            next
+          end
+          unless route_handler_at(state, key[1])
+            current.delete(key)
+            next
+          end
+          unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
+            fail.call("the route #{old['path']} could not be removed")
+            next
+          end
+          post, post_error = read_port_status(bin, key[0])
+          if post_error
+            fail.call("the route #{old['path']} could not be verified: #{post_error}")
+            next
+          end
+          if route_handler_at(post, key[1])
+            fail.call("the route #{old['path']} could not be removed")
+            next
+          end
+          current.delete(key)
+          conflict = route_port_conflict(post, key[0], current.select { |k, _r| k[0] == key[0] }.values)
+          problems << route_problem(old['name'], conflict) if conflict
+        end
+        set_keys.each do |key|
+          route = new_by_key[key]
+          old = previous[key]
+          fail = lambda { |text| route_error(problems, applied, key, route['name'], text, old) }
+          if bin.nil?
+            fail.call('the tailscale command was not found')
+            next
+          end
+          state, conflict = route_port_check(bin, route['port'], current)
+          if conflict
+            fail.call(conflict)
+            next
+          end
+          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
+          post, post_error = read_port_status(bin, route['port'])
+          if post_error
+            problems << route_problem(route['name'], "the route #{route['path']} could not be verified: #{post_error}")
+            if ok
+              applied[key] = route
+              current[key] = route
+            elsif old
+              applied[key] = old
+            end
+            next
+          end
+          handler = route_handler_at(post, route['path'])
+          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
+            applied[key] = route
+            current[key] = route
+            problems << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
+            conflict = route_port_conflict(post, route['port'], current.select { |k, _r| k[0] == route['port'] }.values)
+            problems << route_problem(route['name'], conflict) if conflict
+          else
+            fail.call("the route #{route['path']} could not be set")
+          end
+        end
+        [applied.values_at(*new_by_key.keys, *removed).compact, problems]
+      end
+
+      def route_error(problems, applied, key, name, text, old = nil)
+        problems << route_problem(name, text)
+        applied[key] = old if old
+      end
+
+      def route_port_check(bin, port, current)
+        state, error = read_port_status(bin, port)
+        return [nil, error] if error
+        [state, route_port_conflict(state, port, current.select { |k, _r| k[0] == port }.values)]
+      end
+
+      def read_port_status(bin, port)
+        ok, out = tailscale_run(bin, ['serve', 'status', '--json'], true)
+        return [nil, 'the tailscale serve status could not be read'] unless ok
+        parse_port_status(out, port)
+      end
+
+      def tailscale_run(bin, args, capture = false)
+        return capture ? [false, ''] : false if bin.nil?
+        pid = nil
+        out_r = out_w = nil
+        out = ''.b
+        ok = false
+        begin
+          Timeout.timeout(20) do
+            out_r, out_w = IO.pipe if capture
+            target = capture ? out_w : File::NULL
+            pid = Process.spawn({ 'PATH' => ENV['PATH'].to_s }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+            if capture
+              out_w.close
+              out_w = nil
+              out = out_r.read(1_048_577).to_s
+              raise 'oversize' if out.bytesize > 1_048_576
+              out_r.close
+              out_r = nil
+            end
+            _pid, status = Process.wait2(pid)
+            pid = nil
+            ok = status.success?
+          end
+        rescue StandardError
+          if pid
+            Process.kill('KILL', -pid) rescue nil
+            Process.waitpid(pid) rescue nil
+            pid = nil
+          end
+          ok = false
+        ensure
+          [out_r, out_w].each do |io|
+            io.close if io && !io.closed? rescue nil
+          end
+        end
+        capture ? [ok, out] : ok
+      end
+
+      def parse_port_status(text, port)
+        bad = [nil, 'the tailscale serve status is malformed']
+        doc = JSON.parse(text)
+        doc = {} if doc.nil?
+        raise 'status' unless doc.is_a?(Hash)
+        web, tcp, funnel, services, foreground = %w[Web TCP AllowFunnel Services Foreground].map { |k| doc[k].nil? ? {} : doc[k] }
+        raise 'status' unless [web, tcp, funnel, services, foreground].all? { |v| v.is_a?(Hash) }
+        funnel.each do |key, value|
+          raise 'status' unless status_port(key, true) && (value == true || value == false)
+          return [nil, 'funnel is enabled; refusing to change serve routes'] if value == true
+        end
+        entries = web.each_with_object([]) do |(hp, cfg), list|
+          wp = status_port(hp, true)
+          handlers = cfg.is_a?(Hash) ? (cfg['Handlers'] || {}) : nil
+          raise 'status' unless wp && handlers.is_a?(Hash) && handlers.all? { |path, handler| status_handler?(path, handler) }
+          list << handlers if wp == port
+        end
+        tcp_map = {}
+        tcp.each do |key, handler|
+          tcp_port = status_port(key)
+          parsed = parse_tcp_handler(handler)
+          raise 'status' unless tcp_port && parsed
+          tcp_map[tcp_port] = parsed
+        end
+        foreign = [services, foreground].any? do |group|
+          group.values.any? do |cfg|
+            cfg.is_a?(Hash) && %w[TCP Web].any? do |field|
+              map = cfg[field]
+              map.is_a?(Hash) && map.keys.any? { |key| status_port(key, field == 'Web') == port }
+            end
+          end
+        end
+        [{ 'web' => entries, 'tcp' => tcp_map, 'foreign' => foreign }, nil]
+      rescue StandardError
+        bad
+      end
+
+      def status_port(value, host = false)
+        return nil unless value.is_a?(String)
+        if host
+          name, sep, port_s = value.rpartition(':')
+          return nil if sep.empty? || name.empty?
+        else
+          port_s = value
+        end
+        return nil unless /\A[1-9][0-9]{0,4}\z/.match?(port_s)
+        port = port_s.to_i
+        port.between?(1, 65_535) ? port : nil
+      end
+
+      def status_handler?(path, handler)
+        return false unless path.is_a?(String) && handler.is_a?(Hash)
+        return false unless %w[Proxy Path Text Redirect].all? { |f| handler[f].nil? || handler[f].is_a?(String) }
+        !handler.key?('AcceptAppCaps') || handler['AcceptAppCaps'].nil? || handler['AcceptAppCaps'].is_a?(Array)
+      end
+
+      def parse_tcp_handler(handler)
+        return {} if handler.nil?
+        return nil unless handler.is_a?(Hash)
+        return nil unless %w[HTTPS HTTP].all? { |f| handler[f].nil? || handler[f] == true || handler[f] == false }
+        return nil unless %w[TCPForward TerminateTLS].all? { |f| handler[f].nil? || handler[f].is_a?(String) }
+        return nil if handler.key?('ProxyProtocol') && !handler['ProxyProtocol'].nil? && !handler['ProxyProtocol'].is_a?(Integer)
+        handler
+      end
+
+      def route_port_conflict(state, port, old_routes)
+        return "port #{port} has other serve handlers" if state['foreign']
+        entries = state['web'] || []
+        has_tcp = state['tcp'].key?(port)
+        return nil if entries.empty? && !has_tcp
+        return "port #{port} has other serve handlers" if entries.length != 1 || entries[0].empty?
+        old_by_path = {}
+        old_routes.each { |r| old_by_path[r['path']] = r['upstream'] }
+        entries[0].each do |path, handler|
+          expected = old_by_path[path]
+          return "port #{port} has other serve handlers" if expected.nil?
+          return "the route #{path} was changed outside underground" unless proxy_handler_matches?(handler, expected)
+        end
+        return "port #{port} has other serve handlers" unless has_tcp && tcp_serves_https?(state['tcp'][port])
+        nil
+      end
+
+      def route_handler_at(state, path)
+        found = nil
+        (state['web'] || []).each do |handlers|
+          next unless handlers.key?(path)
+          return :ambiguous if found
+          found = handlers[path]
+        end
+        found
+      end
+
+      def proxy_handler_matches?(handler, upstream)
+        return false unless handler.is_a?(Hash) && handler['Proxy'].is_a?(String) && handler['Proxy'] == upstream
+        return false unless (handler.keys - %w[Proxy Path Text Redirect AcceptAppCaps]).empty?
+        return false unless %w[Path Text Redirect].all? { |f| handler[f].nil? || handler[f] == '' }
+        caps = handler['AcceptAppCaps']
+        caps.nil? || (caps.is_a?(Array) && caps.empty?)
+      end
+
+      def tcp_serves_https?(handler)
+        return false unless handler.is_a?(Hash) && handler['HTTPS'] == true && handler['HTTP'] != true
+        return false unless %w[TCPForward TerminateTLS].all? { |f| handler[f].nil? || handler[f] == '' }
+        protocol = handler['ProxyProtocol']
+        protocol.nil? || protocol == 0
       end
 
       def route_problem(name, text, action = nil)
@@ -1372,34 +1616,6 @@ module UG
           'text' => text.to_s.gsub(Services::CONTROL_RE, ' ')[0, 300],
           'do' => action || 'check tailscale serve and run ug-sync again'
         }
-      end
-
-      def tailscale_ok?(bin, args)
-        pid = nil
-        ok = false
-        begin
-          Timeout.timeout(20) do
-            pid = Process.spawn({ 'PATH' => ENV['PATH'].to_s }, bin, *args, in: File::NULL, out: File::NULL, err: File::NULL, pgroup: true)
-            _pid, status = Process.wait2(pid)
-            pid = nil
-            ok = status.success?
-          end
-        rescue StandardError
-          if pid
-            begin
-              Process.kill('KILL', -pid)
-            rescue StandardError
-              nil
-            end
-            begin
-              Process.waitpid(pid)
-            rescue StandardError
-              nil
-            end
-          end
-          ok = false
-        end
-        ok
       end
 
       def live_job_loaded?(name, as)

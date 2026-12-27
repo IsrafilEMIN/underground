@@ -190,13 +190,93 @@ SH
 printf 'sudo %s\n' "$*" >>"$SV_STATE/sudo.log"
 exec "$@"
 SH
-  cat >"$SV_B/tailscale" <<'SH'
-#!/bin/bash
-printf '%s\n' "$*" >>"$SV_STATE/tailscale.log"
-[[ -f $SV_STATE/tailscale_fail ]] && exit 1
-if [[ -f $SV_STATE/tailscale_off_fail && " $* " == *" off "* ]]; then exit 1; fi
+  sed "s|@ST@|$SV_ST|g" >"$SV_B/tailscale" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+st = '@ST@'
+host = 'mac.example.ts.net'
+File.open(File.join(st, 'tailscale.log'), 'a') { |f| f.puts(ARGV.join(' ')) }
+state_path = File.join(st, 'tailscale_serve.json')
+def load_serve(path)
+  doc = (JSON.parse(File.read(path)) rescue nil)
+  doc = {} unless doc.is_a?(Hash)
+  doc['TCP'] = {} unless doc['TCP'].is_a?(Hash)
+  doc['Web'] = {} unless doc['Web'].is_a?(Hash)
+  doc
+end
+def save_serve(path, doc)
+  File.write(path, JSON.generate(doc) + "\n")
+end
+def serve_status_output(doc)
+  out = {}
+  out['TCP'] = doc['TCP'] unless doc['TCP'].empty?
+  out['Web'] = doc['Web'] unless doc['Web'].empty?
+  out['AllowFunnel'] = doc['AllowFunnel'] if doc['AllowFunnel'].is_a?(Hash) && !doc['AllowFunnel'].empty?
+  out
+end
+if ARGV == %w[serve status --json]
+  if File.exist?(File.join(st, 'tailscale_fail')) || File.exist?(File.join(st, 'tailscale_status_fail'))
+    STDERR.puts 'failed to get serve config'
+    exit 1
+  end
+  if File.exist?(File.join(st, 'tailscale_status_malformed'))
+    puts '{not json'
+    exit 0
+  end
+  puts JSON.generate(serve_status_output(load_serve(state_path)))
+  exit 0
+end
+exit 1 if File.exist?(File.join(st, 'tailscale_fail'))
+exit 1 unless ARGV[0] == 'serve'
+port = nil
+path = nil
+rest = []
+i = 1
+while i < ARGV.length
+  arg = ARGV[i]
+  case arg
+  when '--bg', '--yes' then nil
+  when /\A--https=(.+)\z/ then port = Regexp.last_match(1)
+  when '--https' then i += 1; port = ARGV[i]
+  when /\A--set-path=(.+)\z/ then path = Regexp.last_match(1)
+  when '--set-path' then i += 1; path = ARGV[i]
+  else rest << arg
+  end
+  i += 1
+end
+target = rest.last
+if target == 'off'
+  exit 1 if File.exist?(File.join(st, 'tailscale_off_fail'))
+  exit 0 if File.exist?(File.join(st, 'tailscale_nochange'))
+  doc = load_serve(state_path)
+  web = "#{host}:#{port}"
+  handlers = doc['Web'][web].is_a?(Hash) && doc['Web'][web]['Handlers'].is_a?(Hash) ? doc['Web'][web]['Handlers'] : {}
+  if path
+    handlers.delete(path)
+  else
+    handlers = {}
+  end
+  if handlers.empty?
+    doc['Web'].delete(web)
+    doc['TCP'].delete(port.to_s)
+  else
+    doc['Web'][web]['Handlers'] = handlers
+  end
+  save_serve(state_path, doc)
+  exit 0
+end
+exit 1 if target.nil? || port.nil?
+exit 0 if File.exist?(File.join(st, 'tailscale_nochange'))
+path ||= '/'
+doc = load_serve(state_path)
+web = "#{host}:#{port}"
+doc['TCP'][port.to_s] = { 'HTTPS' => true }
+doc['Web'][web] = { 'Handlers' => {} } unless doc['Web'][web].is_a?(Hash) && doc['Web'][web]['Handlers'].is_a?(Hash)
+proxy = target.start_with?('http://', 'https://', 'unix:') ? target : "http://#{target}"
+doc['Web'][web]['Handlers'][path] = { 'Proxy' => proxy }
+save_serve(state_path, doc)
 exit 0
-SH
+RUBY
   sed "s|@ST@|$SV_ST|g" >"$SV_B/ssh" <<'RUBY'
 #!/usr/bin/ruby
 require 'json'
@@ -297,6 +377,26 @@ sv_service_json() {
     "$SV_COMMIT" "$name" "$program" "$as" "$when" "$kind" "$interval" "$cal"
 }
 
+sv_route_manifest() {
+  local commit=$1 file=$SV_DATA/services/$1.json
+  shift
+  /usr/bin/ruby -rjson -e '
+    path, commit, *rest = ARGV
+    services = []
+    until rest.empty?
+      name, route, upstream = rest.shift(3)
+      services << {
+        "name" => name, "run" => ["store:bin/run"], "as" => "owner",
+        "when" => "always", "when_kind" => "always", "interval" => nil,
+        "calendar" => nil, "requires" => nil, "route" => route,
+        "upstream" => upstream, "allowed_args" => [], "limit" => nil
+      }
+    end
+    File.write(path, JSON.generate("format" => 1, "commit" => commit, "owner_only" => [], "tools" => {}, "services" => services))
+  ' "$file" "$commit" "$@"
+  chmod 600 "$file"
+}
+
 sv_engine_rb() {
   cat >"$SV_T/engine.rb" <<'RUBY'
 require 'json'
@@ -368,6 +468,73 @@ sv_launch_count() {
 
 sv_fact() {
   printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); f=d["facts"].find{|x| x["name"]=="service "+ARGV[0]}; puts f ? f["text"].to_s : ""' "$1"
+}
+
+sv_ts_host=mac.example.ts.net
+
+sv_ts_add() {
+  local port=$1 path=$2 upstream=$3
+  SV_TSP=$SV_ST/tailscale_serve.json SV_TPORT=$port SV_TPATH=$path SV_TUP=$upstream SV_THOST=$sv_ts_host \
+    /usr/bin/ruby -rjson -e '
+      p, port, path, upstream, host = ENV.values_at("SV_TSP", "SV_TPORT", "SV_TPATH", "SV_TUP", "SV_THOST")
+      doc = (JSON.parse(File.read(p)) rescue nil)
+      doc = {} unless doc.is_a?(Hash)
+      doc["TCP"] = {} unless doc["TCP"].is_a?(Hash)
+      doc["Web"] = {} unless doc["Web"].is_a?(Hash)
+      doc["TCP"][port] = { "HTTPS" => true }
+      web = host + ":" + port
+      doc["Web"][web] = { "Handlers" => {} } unless doc["Web"][web].is_a?(Hash)
+      doc["Web"][web]["Handlers"][path] = { "Proxy" => upstream.start_with?("http://", "https://", "unix:") ? upstream : "http://" + upstream }
+      File.write(p, JSON.generate(doc) + "\n")
+    '
+}
+
+sv_ts_paths() {
+  local port=$1
+  SV_TSP=$SV_ST/tailscale_serve.json SV_TPORT=$port SV_THOST=$sv_ts_host \
+    /usr/bin/ruby -rjson -e '
+      p, port, host = ENV.values_at("SV_TSP", "SV_TPORT", "SV_THOST")
+      doc = (JSON.parse(File.read(p)) rescue nil)
+      doc = {} unless doc.is_a?(Hash)
+      web = doc["Web"].is_a?(Hash) ? doc["Web"][host + ":" + port] : nil
+      h = web.is_a?(Hash) && web["Handlers"].is_a?(Hash) ? web["Handlers"] : {}
+      puts h.keys.sort.map { |k| "#{k}=#{h[k]["Proxy"]}" }.join(",")
+    '
+}
+
+sv_ts_funnel() {
+  local port=$1 on=${2:-on}
+  SV_TSP=$SV_ST/tailscale_serve.json SV_TPORT=$port SV_TON=$on SV_THOST=$sv_ts_host \
+    /usr/bin/ruby -rjson -e '
+      p, port, on, host = ENV.values_at("SV_TSP", "SV_TPORT", "SV_TON", "SV_THOST")
+      doc = (JSON.parse(File.read(p)) rescue nil)
+      doc = {} unless doc.is_a?(Hash)
+      doc["AllowFunnel"] = {} unless doc["AllowFunnel"].is_a?(Hash)
+      key = host + ":" + port
+      if on == "on"
+        doc["AllowFunnel"][key] = true
+      else
+        doc["AllowFunnel"].delete(key)
+      end
+      File.write(p, JSON.generate(doc) + "\n")
+    '
+}
+
+sv_ts_line() {
+  [[ -f $SV_ST/tailscale.log ]] || return 1
+  local line
+  line=$(grep -n -F -- "$1" "$SV_ST/tailscale.log" | head -1 | cut -d: -f1)
+  [[ -n $line ]] || return 1
+  printf '%s\n' "$line"
+}
+
+sv_ts_mutations() {
+  [[ -f $SV_ST/tailscale.log ]] || { printf 0; return 0; }
+  grep -c -E '^serve .*--bg' "$SV_ST/tailscale.log" || true
+}
+
+sv_has_problem() {
+  printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].to_a.any?{|p| p["id"]==ARGV[0]}.to_s' "$1"
 }
 
 t_50_1() {
@@ -646,7 +813,7 @@ t_50_10() {
   assert_eq 8443 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"][0]["port"]' "$SV_DATA/services.applied.json")" 'applied route remembers the port'
   : >"$SV_ST/tailscale.log"
   sv_engine_run "$SV_COMMIT" 'web'
-  assert_eq 0 "$(grep -c 'serve' "$SV_ST/tailscale.log" 2>/dev/null || true)" 'unchanged route is not set again'
+  assert_eq 0 "$(sv_ts_mutations)" 'unchanged route is not set again'
   : >"$SV_ST/tailscale.log"
   sv_engine_run "$SV_COMMIT" ''
   grep -q -- 'set-path=/web off' "$SV_ST/tailscale.log" || fail 'removed route was not turned off'
@@ -1425,4 +1592,166 @@ t_50_29() {
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the retried switch off cleared enabled'
   [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the retried switch off left the new plist'
   [[ -f $SV_ST/loaded/gui_501_com_old_fail ]] || fail 'the retried switch off did not start the old service'
+}
+
+t_50_47() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  local before status_line mutation_line
+  sv_ts_add 8443 /other http://127.0.0.1:8123
+  before=$(sv_ts_paths 8443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a foreign handler on the port refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a refused route is not recorded'
+  assert_eq "$before" "$(sv_ts_paths 8443)" 'refusing the route left the foreign handler unchanged'
+  assert_eq 0 "$(sv_ts_mutations)" 'refusing the route did not change tailscale'
+  status_line=$(sv_ts_line 'serve status') || fail 'the route check did not read serve status'
+  [[ $status_line -ge 1 ]] || fail 'the status query line is invalid'
+
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_ts_add 8443 /web http://127.0.0.1:8123
+  before=$(sv_ts_paths 8443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a foreign handler at the desired path and upstream refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a matching foreign handler is not claimed'
+  assert_eq "$before" "$(sv_ts_paths 8443)" 'a matching foreign handler is left unchanged'
+  assert_eq 0 "$(sv_ts_mutations)" 'a matching foreign handler is not overwritten or removed'
+
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_ts_add 9443 /other http://127.0.0.1:8123
+  before=$(sv_ts_paths 9443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq false "$(sv_has_problem service-route:web)" "a foreign handler on another port does not refuse the route ($sv_engine_out)"
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the route on the free port is recorded'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the route is set on its port'
+  assert_eq "$before" "$(sv_ts_paths 9443)" 'a foreign handler on another port is preserved'
+  status_line=$(sv_ts_line 'serve status') || fail 'applying a route did not query serve status'
+  mutation_line=$(grep -n -E '^serve .*--bg' "$SV_ST/tailscale.log" | head -1 | cut -d: -f1)
+  [[ -n $mutation_line && $status_line -lt $mutation_line ]] || fail 'the route changed before serve status was read'
+}
+
+t_50_48() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" alpha /alpha http://127.0.0.1:8123 beta /beta http://127.0.0.1:8124
+  sv_ts_add 9443 /other http://127.0.0.1:8123
+  local foreign
+  foreign=$(sv_ts_paths 9443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'alpha,beta'
+  assert_eq false "$(sv_has_problem service-route:alpha)" "alpha applies on a shared managed port ($sv_engine_out)"
+  assert_eq false "$(sv_has_problem service-route:beta)" "beta applies on a shared managed port ($sv_engine_out)"
+  assert_eq '/alpha=http://127.0.0.1:8123,/beta=http://127.0.0.1:8124' "$(sv_ts_paths 8443)" 'both managed paths exist on one port'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'both managed routes are recorded'
+  assert_eq "$foreign" "$(sv_ts_paths 9443)" 'the foreign handler on another port is preserved'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'alpha'
+  assert_eq false "$(sv_has_problem service-route:beta)" "removing one shared path has no route problem ($sv_engine_out)"
+  assert_eq '/alpha=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'removing beta keeps the shared alpha path'
+  assert_eq alpha "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'removing beta keeps only the alpha route recorded'
+  assert_eq "$foreign" "$(sv_ts_paths 9443)" 'removing a shared path keeps the foreign handler'
+  if ! grep -q -F -- '--https=8443 --set-path=/beta off' "$SV_ST/tailscale.log"; then
+    fail 'removing a shared path did not turn off only that path'
+  fi
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:alpha)" "removing the last managed path has no route problem ($sv_engine_out)"
+  assert_eq '' "$(sv_ts_paths 8443)" 'removing the last managed path clears the port'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removing the last managed path clears recorded routes'
+  assert_eq "$foreign" "$(sv_ts_paths 9443)" 'removing managed paths keeps the foreign handler'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq '' "$(<"$SV_ST/tailscale.log")" 'no tailscale command runs when there are no routes'
+}
+
+t_50_49() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the initial route is set'
+  sv_ts_add 8443 /web http://127.0.0.1:9999
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a changed upstream refuses route removal'
+  assert_eq '/web=http://127.0.0.1:9999' "$(sv_ts_paths 8443)" 'a changed upstream is preserved'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'a refused removal keeps the applied route recorded'
+  assert_eq 0 "$(sv_ts_mutations)" 'a changed upstream is not turned off'
+  local status_line
+  status_line=$(sv_ts_line 'serve status') || fail 'route removal did not query serve status'
+  [[ $status_line -ge 1 ]] || fail 'the status query line is invalid'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'the changed upstream still refuses a retried removal'
+  assert_eq '/web=http://127.0.0.1:9999' "$(sv_ts_paths 8443)" 'the retried removal preserves the changed upstream'
+}
+
+t_50_50() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  : >"$SV_ST/tailscale_status_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'an unreadable serve status refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'an unreadable status records no route'
+  assert_eq 0 "$(sv_ts_mutations)" 'an unreadable status does not change tailscale'
+  assert_eq '' "$(sv_ts_paths 8443)" 'an unreadable status leaves no handler'
+  rm -f "$SV_ST/tailscale_status_fail"
+  : >"$SV_ST/tailscale_status_malformed"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a malformed serve status refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a malformed status records no route'
+  assert_eq 0 "$(sv_ts_mutations)" 'a malformed status does not change tailscale'
+  assert_eq '' "$(sv_ts_paths 8443)" 'a malformed status leaves no handler'
+  rm -f "$SV_ST/tailscale_status_malformed"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq false "$(sv_has_problem service-route:web)" "a readable status sets the route ($sv_engine_out)"
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the readable status route is set'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the readable status route is recorded'
+  : >"$SV_ST/tailscale_status_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'an unreadable status refuses route removal'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'an unreadable status preserves the handler'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'an unreadable status keeps the applied route'
+  assert_eq 0 "$(sv_ts_mutations)" 'an unreadable status does not turn off the route'
+  rm -f "$SV_ST/tailscale_status_fail"
+  sv_ts_funnel 8443 on
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a Funnel on the port refuses route removal'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'a Funnel preserves the handler'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'a Funnel keeps the applied route'
+  assert_eq 0 "$(sv_ts_mutations)" 'a Funnel is not turned off'
+  assert_eq true "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); puts d["AllowFunnel"].to_a.any?{|k,v| k.end_with?(":8443") && v==true}.to_s' "$SV_ST/tailscale_serve.json")" 'the Funnel setting is preserved'
+  sv_ts_funnel 8443 off
+  : >"$SV_ST/tailscale_nochange"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a removal that leaves the handler refuses the off'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'a removal that leaves the handler keeps it'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'a removal that leaves the handler keeps the applied route'
+  rm -f "$SV_ST/tailscale_nochange"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:web)" "a verified removal clears the route ($sv_engine_out)"
+  assert_eq '' "$(sv_ts_paths 8443)" 'the verified removal clears the handler'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'the verified removal clears applied routes'
+  rm -f "$SV_ST/tailscale_serve.json"
+  : >"$SV_ST/tailscale_nochange"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a set that leaves no handler refuses the route'
+  assert_eq '' "$(sv_ts_paths 8443)" 'a set that leaves no handler keeps no handler'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a set that leaves no handler records no route'
+  rm -f "$SV_ST/tailscale_nochange"
 }

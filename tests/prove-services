@@ -28,11 +28,11 @@
 #   services are off it removes the runtime and leaves no service plist, job,
 #   route or enabled state;
 # - route without proxy_port is refused by ug-switch and no route is applied;
-#   real Tailscale Serve execution is not proven by this proof;
+#   --serve also checks a temporary HTTPS page on a separate port;
 # - live LaunchDaemon/LaunchAgent com.underground.* plists and loaded state are
 #   snapshotted before and after and must match.
 #
-# It changes only setup-managed state for that proof account, asks for sudo
+# Apart from the optional Serve page it changes only proof state, asks for sudo
 # through ug-setup, uses a local bare Git remote and a local JSON alert
 # capture, never edits setup-owned files, and never touches the live account
 # (/Library/Underground, ugagent) or a real config.
@@ -57,7 +57,7 @@
 # applied route remains, enabled list is empty, work folder is removed.
 #
 # Not proven by this live run (reported explicitly by the CLI at the end):
-# Tailscale Serve apply/remove, removal of the old live
+# Removal of the old live
 # installation, real config/alerts/secrets, and tool failure/retry paths.
 
 PS_REPO=${PS_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)}
@@ -68,6 +68,8 @@ PS_LIVE_ROOT=/Library/Underground
 PS_LIVE_USER=ugagent
 PS_WAIT_LIMIT=120
 PS_PROVE_EVERY=5
+PS_SERVE=0
+PS_SERVE_PORT=''
 PS_FIXTURE_NAMES=(ptick atick pat aone pown pslow pslowtick proute palways pfail prequire)
 PS_CLEANUP_SERVICE_NAMES=(${PS_CLEANUP_SERVICE_NAMES[@]+"${PS_CLEANUP_SERVICE_NAMES[@]}"})
 
@@ -135,7 +137,11 @@ PS_TOOL_SWITCHED=0
 
 ps_usage() {
   cat <<'TEXT'
-usage: tests/prove-services --config <host.yml>
+usage: tests/prove-services --config <host.yml> [--serve]
+
+--serve temporarily publishes a test page to the tailnet on an unused HTTPS
+port and checks that the previous Serve settings are restored. Without this
+option no route is published.
 
 Run as the Mac owner. <host.yml> is the owner's host file for an existing
 proof-only account after step 3 removal: the account, home, folder, record
@@ -147,7 +153,7 @@ The real input file is never modified.
 The proof creates a fresh owner-only work folder under /private/tmp with a
 local bare Git remote on branch next, a private checkout of safe dummy scripts
 and services.yml, and a local JSON alert capture (no outbound alert, no secret,
-no proxy_port). It generates a private host.yml pointing at that local remote
+no proxy_port by default). It generates a private host.yml for that remote
 and installs the real sync and service runtime with:
 
   core/bin/ug-setup --config <generated>
@@ -627,7 +633,8 @@ ps_remove_work() {
       /bin/rm -rf -- "$p" || return 1
     fi
   done
-  for name in host.yml alert.sh alert-capture.jsonl proof-marker known_hosts ssh.sock \
+  for name in host.yml no-proxy.yml alert.sh alert-capture.jsonl proof-marker known_hosts ssh.sock \
+              serve-baseline.json \
               out err agent.out agent.err owner-run.out owner-run.err owner-log.out \
               owner-log.err switch.json switch.err agent-run.json agent-state.json \
               status.json plist.json agent-plist.xml agent-plist-after.xml \
@@ -766,7 +773,7 @@ ps_check_host_config() {
   [[ -f ${PS_SYNC_CONFIG:-} ]] || ps_die 'call ps_prepare_alert first' 70
   out=$( ( umask 022; "$PS_REPO/core/bin/ug-setup" --config "$PS_SYNC_CONFIG" --check ) 2>&1 ) || rc=$?
   (( rc == 0 )) || ps_die "proof host.yml check refused with exit $rc: $out" "$rc"
-  ps_ok 'proof host.yml passes ug-setup --check (local remote, local alerts, no proxy_port, no secret)'
+  ps_ok 'proof host.yml passes ug-setup --check (local remote and local alerts)'
 }
 
 ps_commit_push() {
@@ -1952,6 +1959,11 @@ ps_init() {
   ps_prepare_remote "$PS_MARKER_NAME"
   ps_prepare_services_fixture
   ps_prepare_alert
+  if (( PS_SERVE )); then
+    ps_serve_preflight
+    /bin/cp "$PS_SYNC_CONFIG" "$PS_WORK/no-proxy.yml"
+    printf 'proxy_port: %s\n' "$PS_SERVE_PORT" >>"$PS_SYNC_CONFIG"
+  fi
   ps_commit_push 'initial proof config'
   PS_INITIAL_COMMIT=$PS_LAST_COMMIT
   ps_check_host_config
@@ -1968,6 +1980,7 @@ ps_parse_args() {
   PS_STEP_CONFIG=''
   while (($#)); do
     case $1 in
+      --serve) PS_SERVE=1; shift ;;
       --config)
         if (($# < 2)) || [[ -z ${2:-} || -n $PS_STEP_CONFIG ]]; then ps_usage >&2; exit 64; fi
         PS_STEP_CONFIG=$2
@@ -2742,8 +2755,10 @@ ps_proof_oncall_timeout_and_route() {
   ps_switch_capture --wait 20 off pslow
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching pslow off failed" 1
   # route declared without proxy_port is refused and no route is recorded
-  if /usr/bin/grep -q '^proxy_port:' "$PS_SYNC_CONFIG"; then ps_die 'proof host.yml unexpectedly sets proxy_port' 1; fi
-  ps_switch_capture --wait 10 on proute
+  local no_proxy=$PS_INSTALLED_HOST
+  if (( PS_SERVE )); then no_proxy=$PS_WORK/no-proxy.yml; fi
+  if /usr/bin/grep -q '^proxy_port:' "$no_proxy"; then ps_die 'refusal check unexpectedly sets proxy_port' 1; fi
+  PS_INSTALLED_HOST=$no_proxy ps_switch_capture --wait 10 on proute
   ps_expect_eq 1 "$PS_SWITCH_RC" 'route service without proxy_port is refused'
   ps_expect_eq switch-failed "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'route refusal error id'
   ps_expect_contains 'proxy_port is not set' "$PS_SWITCH_OUT" 'route refusal names missing proxy_port'
@@ -2848,7 +2863,7 @@ ps_proof_final_cleanup() {
 
 ps_proof_live_unchanged() {
   local before="$PS_WORK/live-jobs-before.txt" after="$PS_WORK/live-jobs-after.txt"
-  ps_step 'Proof: live installation snapshot unchanged and no proof route applied'
+  ps_step 'Proof: live installation snapshot unchanged and no proof route remains'
   case $PS_FOLDER in
     "$PS_LIVE_ROOT"|"$PS_LIVE_ROOT"/*|"/Users/$PS_LIVE_USER"|"/Users/$PS_LIVE_USER"/*)
       ps_die "proof root $PS_FOLDER is not distinct from the live installation" 1 ;;
@@ -2858,22 +2873,19 @@ ps_proof_live_unchanged() {
     /usr/bin/diff -u "$before" "$after" >&2 || true
     ps_die 'live launchd job plists or loaded state changed during the proof' 1
   fi
-  if /usr/bin/grep -q '^proxy_port:' "$PS_SYNC_CONFIG"; then
-    ps_die 'proof host.yml unexpectedly sets proxy_port' 1
-  fi
+  if (( PS_SERVE )); then ps_serve_verify_restored; fi
   if [[ ! -f $PS_FOLDER/owner/services.applied.json ]] ||
      ! "$PS_RUBY" -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d["routes"].is_a?(Array) && d["routes"].empty? ? 0 : 1)' "$PS_FOLDER/owner/services.applied.json" >/dev/null 2>&1; then
     ps_die 'applied route table is not empty after the proof' 1
   fi
-  ps_ok 'proof root distinct; com.underground.* live launchd plists/loaded state and live tool/wish snapshot unchanged; proof host has no proxy_port and applied routes stay empty'
+  ps_ok 'proof root distinct; live launchd and tool/wish snapshots unchanged; no applied routes remain'
 }
 
 ps_report_unproven() {
   cat <<'TEXT'
 
 Not proven by this live run (explicit coverage limit):
-- Tailscale Serve apply/remove and real tailscale execution are not proven; the
-  proof host sets no proxy_port and no route is applied.
+- Production network access and isolation from outside the tailnet.
 - A real old live job/system target (the old test job was a proof-only user-domain dummy).
 - Removing or migrating the live installation (/Library/Underground, ugagent).
 - Tool install failure/retry paths, and early failure of unit tests outside this harness.
@@ -2912,6 +2924,7 @@ ps_on_exit() {
   if (( PS_OLD_JOB_OWNED )); then
     ps_stop_old_job >/dev/null 2>&1 || true
   fi
+  if (( PS_SERVE )) && [[ -n ${PS_WORK:-} && -d $PS_WORK ]]; then ps_serve_on_exit; fi
   ps_ssh_close
   if [[ -n ${PS_WORK:-} && -e $PS_WORK ]]; then
     if (( PS_MAIN_OK == 1 )); then
@@ -2935,9 +2948,16 @@ ps_main() {
   PATH=/usr/bin:/bin:/usr/sbin:/sbin
   export PATH
   umask 077
+  # shellcheck source=tests/prove-service-checks.bash
+  source "$PS_REPO/tests/prove-service-checks.bash"
+  # shellcheck source=tests/prove-serve.bash
+  source "$PS_REPO/tests/prove-serve.bash"
+  PS_HOST_EXTRA_YAML=''
   ps_init "$@"
   ps_proof_disabled_default
   ps_proof_boundaries_base
+  ps_proof_protection
+  ps_proof_invalid_push
   ps_proof_agent_timed
   ps_proof_owner_timed_switch
   ps_proof_service_error_status
@@ -2946,12 +2966,14 @@ ps_main() {
   ps_proof_oncall_timeout_and_route
   ps_proof_requires_tool
   ps_proof_timed_timeout_rollback
+  if (( PS_SERVE )); then ps_proof_serve; fi
   ps_proof_final_cleanup
   ps_teardown || ps_die 'teardown verification failed after the proof' 1
   ps_proof_live_unchanged
   ps_remove_work || ps_die 'could not remove the proof work folder' 1
   PS_MAIN_OK=1
   ps_report_unproven
+  if (( ! PS_SERVE )); then printf '%s\n' '- Tailscale Serve creation and removal (requires --serve).'; fi
   printf '\nPASS\n'
 }
 

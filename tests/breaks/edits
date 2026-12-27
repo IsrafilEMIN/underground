@@ -2563,8 +2563,8 @@
 +             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
 
 @ 50.10 core/lib/services.rb
--          if bin && tailscale_ok?(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
-+          if bin
+-          unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
++          unless true
 
 @ 50.11 core/lib/messages.rb
 -      if svc && svc['problems'].is_a?(Array)
@@ -2696,6 +2696,22 @@
 @ 50.42 core/lib/services.rb
 -        line << "  <!-- underground job digest: #{digest} -->"
 +        nil
+
+@ 50.47 core/lib/services.rb
+-          return "port #{port} has other serve handlers" if expected.nil?
++          return nil if expected.nil?
+
+@ 50.48 core/lib/services.rb
+-          post, post_error = read_port_status(bin, key[0])
++          post, post_error = state, nil
+
+@ 50.49 core/lib/services.rb
+-          return "the route #{path} was changed outside underground" unless proxy_handler_matches?(handler, expected)
++          nil
+
+@ 50.50 core/lib/services.rb
+-          post, post_error = read_port_status(bin, route['port'])
++          post, post_error = state, nil
 
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do

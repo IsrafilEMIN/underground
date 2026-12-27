@@ -94,9 +94,12 @@ The owner-side sync reconciles services after it switches `current`:
 - Owner services (`as: owner`): plists under `<owner home>/Library/LaunchAgents/underground.svc.<name>.plist`, loaded in `user/<owner uid>` with `LimitLoadToSessionType Background` (the domain available to a headless account).
 - Agent services (`as: agent`): the owner sends the desired schedules to `<folder>/bin/ug-service` over the pinned owner SSH connection, like `ug-link`. The receiver runs as the agent account, validates the request and the walls, writes plists only under `/Users/<agent>/Library/LaunchAgents/underground.svc.*.plist`, and loads them in `user/<agent uid>`. It never runs a declared program. The agent never runs a root command.
 - A removed or switched-off service is unloaded and its plist is removed only after `bootout`, a `launchctl print` that proves the job is not loaded, and `disable` succeed. A failure keeps the plist and the previous job in the applied state, reports a `service:<name>` problem, and is retried on the next sync; an unreachable agent receiver during removal is reported the same way and keeps the previous agent job for retry. Only files with the `underground.svc.` prefix are touched.
-- Routes are applied on the owner side with `tailscale serve --bg --yes --https=<proxy_port> --set-path=<route> <upstream>`; a removed or changed route is turned off with `tailscale serve ... off`. If tailscale does not answer, the old route stays recorded and the problem is reported for the next sync. `proxy_port` has no implicit default during coexistence: when it is not set in `host.yml`, no route is applied, any previous route is turned off, and each declared route gets a `service-route:<name>` problem. A service with `route:` needs an explicit `proxy_port` that is not a live port. A service whose start or reconcile failed has no route applied; only a held service with a previous job keeps its previous route.
+- Owner sync checks `tailscale serve status --json` before and after each change. It refuses a port with handlers it does not manage, even if the path and upstream match. If someone changes an upstream, sync reports `service-route:<name>` instead of replacing or removing that handler. Sync uses `--set-path` for both setup and removal. Other services can share the port on separate managed paths.
+- Without `proxy_port`, sync removes previous managed routes and reports each enabled route that needs a port. A failed start does not open a route. A held job keeps its previous route. If removal cannot be confirmed, sync keeps the record for retry.
 
 Every launchd job runs `/usr/bin/ruby <folder>/bin/ug-run --job <name> --root <folder>`. The wrapper reads the protected runtime manifest, checks the guard (`UG::Guard#check_start!`) before it starts the program, enforces `limit`, writes its stdout/stderr to `<account home>/.local/state/underground/services/<name>.log`, and keeps a small state file with exit code, run count, timeout and consecutive failures.
+
+Use a dedicated HTTPS port for these routes. Do not edit that port with another client while sync is running. The owner account needs access to Tailscale Serve. A route can make its upstream available to other users on the tailnet.
 
 ## `ug-run`
 
@@ -117,6 +120,12 @@ core/bin/ug-run --root /opt/underground --json ask --status
 - A failure to start, a timeout or three consecutive failed runs produce a `service:<name>` message. A removal that cannot unload, disable, read launchd state, or reach the agent receiver becomes a `service:<name>` (or `services-agent`) message and keeps the previous job for retry.
 - A service whose `requires_tool` is not installed yet is held: its previous launcher stays active only when a previous job exists; otherwise the runtime manifest marks it `enabled: false` and `held: true` and `ug-run` refuses it. A `service-held` message is published and the service appears under `held`; switching it on fails and rolls back.
 - Removing an entry from `services.yml` stops its job, removes its route, and prunes it from the enabled list on the next sync. Removing `services.yml` stops all enabled services.
+
+## Installed service checks
+
+Run `tests/prove-services --config <host.yml>` only on the separate proof installation after the tools proof. It tests a rejected service update, file protections, scheduling, rollback and refusal of a route without a proxy port. It removes the test runtime and retains the proof account and stores.
+
+Add `--serve` to publish a temporary HTTPS test page on an otherwise unused port. Do not change Serve during the run. The proof compares Serve settings before and after removal. Tailscale can request a certificate for the node. Its name can appear in public certificate logs, and the certificate can stay cached after removal. This is not a test of external firewall access or a production switch.
 
 ## Setup and exit codes
 
