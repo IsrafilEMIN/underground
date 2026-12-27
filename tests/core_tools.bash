@@ -211,7 +211,7 @@ ct_sync_fixture() {
   CT_CONFIG=$CT_DIR/host.yml
   CT_PUBLISHED=$CT_DIR/status
   export CT_PUBLISHED
-  printf 'account:\n  folder: %s\n  login_keys: [/tmp/example.pub]\nsource: file://%s/server.git\nbranch: next\n' "$CT_ROOT" "$CT_DIR" >"$CT_CONFIG"
+  printf 'account:\n  name: %s\n  folder: %s\n  login_keys: [/tmp/example.pub]\nsource: file://%s/server.git\nbranch: next\n' "$(ca_test_name "$(id -un)")" "$CT_ROOT" "$CT_DIR" >"$CT_CONFIG"
   mkdir -m 755 "$CT_ROOT" "$CT_ROOT/config" "$CT_PUBLISHED" "$CT_ROOT/wish" || fail 'create installation'
   mkdir -m 700 "$CT_ROOT/owner" || fail 'create private data'
   cp -R "$UG_REPO_ROOT/core/bin" "$UG_REPO_ROOT/core/lib" "$CT_ROOT/" || fail 'stage commands'
@@ -475,7 +475,7 @@ t_49_8() {
   mkdir -p "$CT_STATUS_ROOT/owner" "$CT_STATUS_ROOT/wish" "$CT_STATUS_ROOT/tools" "$UG_TMPDIR/status" || fail 'make status fixture'
   chmod 700 "$CT_STATUS_DATA"
   chmod 755 "$CT_STATUS_ROOT" "$CT_STATUS_ROOT/wish" "$CT_STATUS_ROOT/tools" "$UG_TMPDIR/status"
-  printf 'account:\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' "$CT_STATUS_ROOT" >"$CT_STATUS_CONFIG"
+  printf 'account:\n  name: %s\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' "$(ca_test_name "$(id -un)")" "$CT_STATUS_ROOT" >"$CT_STATUS_CONFIG"
   local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222
   /usr/bin/ruby -rjson -e '
 sha="a"*64
@@ -790,7 +790,7 @@ t_49_13() {
   mkdir -p "$CT_STATUS_ROOT/owner" "$CT_STATUS_ROOT/wish" "$CT_STATUS_ROOT/tools" "$UG_TMPDIR/status" || fail 'make refusal fixture'
   chmod 700 "$CT_STATUS_DATA"
   chmod 755 "$CT_STATUS_ROOT" "$CT_STATUS_ROOT/wish" "$CT_STATUS_ROOT/tools" "$UG_TMPDIR/status"
-  printf 'account:\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' "$CT_STATUS_ROOT" >"$CT_STATUS_CONFIG"
+  printf 'account:\n  name: %s\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' "$(ca_test_name "$(id -un)")" "$CT_STATUS_ROOT" >"$CT_STATUS_CONFIG"
   local c1=1111111111111111111111111111111111111111 wish=$CT_STATUS_ROOT/wish/tools.json
   /usr/bin/ruby -rjson -e '
 sha="a"*64
