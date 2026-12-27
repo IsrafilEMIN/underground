@@ -525,11 +525,12 @@ RUBY
   local shell_req='{"format":1,"user":"underground","owner":"owner","home":"'$SV_AGENT_HOME'","root":"'$SV_ROOT'","store":"'$SV_STORE'","action":"status","names":["one"]}'
   out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$shell_req" 2>/dev/null) || fail 'receiver status crashed'
   local status_out=$out
-  req=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["log"]="/tmp/x.log"; puts JSON.generate(d)' <<<"$req")
+  local valid_req=$req
+  req=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["log"]="/tmp/x.log"; puts JSON.generate(d)' <<<"$valid_req")
   out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req" 2>/dev/null) || fail 'receiver crashed on a bad job'
   assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a log outside the agent state folder is refused'
   assert_eq unsafe_job "$(printf '%s' "$out" | sv_jget reason)" 'bad job reason is unsafe_job'
-  req=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["name"]="two"; puts JSON.generate(d)' <<<"$req")
+  req=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["name"]="two"; puts JSON.generate(d)' <<<"$valid_req")
   out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req" 2>/dev/null) || fail 'receiver crashed on a mismatched name'
   assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a job spec with another name is refused'
   assert_eq unsafe_job "$(printf '%s' "$out" | sv_jget reason)" 'a mismatched job name is unsafe_job'

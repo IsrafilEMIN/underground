@@ -104,7 +104,6 @@ PS_RUNTIME_OWNED=0
 PS_FIXTURE_OWNED=0
 PS_OLD_JOB_OWNED=0
 PS_START_UTC=''
-PS_LOGS_SNAPSHOT=0
 PS_UNDO_DONE=0
 PS_TEARDOWN_DONE=0
 PS_MAIN_OK=0
@@ -140,10 +139,10 @@ usage: tests/prove-services --config <host.yml>
 
 Run as the Mac owner. <host.yml> is the owner's host file for an existing
 proof-only account after step 3 removal: the account, home, folder, record
-and a retained, marked proof store (proof-services, proof-tools, proof-sync
-or proof-guard marker) exist; no sync/tools/service runtime is installed and
-no service plist, job, enabled entry or route is left behind. The real input
-file is never modified.
+and a retained proof-tools marked store from the step 3 proof (proof-tools
+marker, retained tools store and wish) exist; no sync/tools/service runtime is
+installed and no service plist, job, enabled entry or route is left behind.
+The real input file is never modified.
 
 The proof creates a fresh owner-only work folder under /private/tmp with a
 local bare Git remote on branch next, a private checkout of safe dummy scripts
@@ -414,14 +413,23 @@ ps_preflight_owner_state() {
   local d base f name
   for d in "$PS_OWNER_HOME/.local" "$PS_OWNER_HOME/.local/state" "$PS_OWNER_HOME/.local/state/underground"; do
     if [[ -e $d || -L $d ]]; then
-      [[ -d $d && ! -L $d && $(ps_uid_of "$d") == "$PS_OWNER_UID" ]] ||
-        ps_die "owner state path $d is not a plain owner folder" 77
+      [[ -d $d && ! -L $d && $(ps_uid_of "$d") == "$PS_OWNER_UID" ]] &&
+        (( (8#$(ps_mode_of "$d") & 022) == 0 )) ||
+        ps_die "owner state path $d is not a plain private owner folder" 77
+    fi
+  done
+  for f in "$PS_FOLDER/owner/log.jsonl" "$PS_FOLDER/owner/sources.log"; do
+    if [[ -e $f || -L $f ]]; then
+      [[ -f $f && ! -L $f && $(ps_uid_of "$f") == "$PS_OWNER_UID" ]] &&
+        (( (8#$(ps_mode_of "$f") & 022) == 0 )) ||
+        ps_die "owner log path $f is not a plain private owner file" 77
     fi
   done
   base="$PS_OWNER_HOME/.local/state/underground/services"
   if [[ -e $base || -L $base ]]; then
-    [[ -d $base && ! -L $base && $(ps_uid_of "$base") == "$PS_OWNER_UID" ]] ||
-      ps_die "owner service state folder $base is not a plain owner folder" 77
+    [[ -d $base && ! -L $base && $(ps_uid_of "$base") == "$PS_OWNER_UID" ]] &&
+      (( (8#$(ps_mode_of "$base") & 022) == 0 )) ||
+      ps_die "owner service state folder $base is not a plain private owner folder" 77
     for f in "$base"/proof-services-*.marker; do
       if [[ -e $f || -L $f ]]; then
         ps_die "proof service marker ${f##*/} remains in the owner service state; resolve it before the proof" 77
@@ -438,7 +446,7 @@ ps_preflight_owner_state() {
 }
 
 ps_preflight_retained_state() {
-  local f
+  local f target mpath real committed
   /usr/bin/grep -Fqx "syncowner $PS_FOLDER/owner" "$PS_RECORD" ||
     ps_die "the record does not name the retained owner folder $PS_FOLDER/owner" 77
   /usr/bin/grep -Fqx "syncconfig $PS_FOLDER/config" "$PS_RECORD" ||
@@ -475,6 +483,38 @@ ps_preflight_retained_state() {
       [[ -f $f && ! -L $f ]] || ps_die "retained tool state $f is not a plain file" 77
     fi
   done
+  target=$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null) || target=''
+  [[ $target =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
+    ps_die "the retained config current link is missing or invalid" 77
+  f=$(ps_store_marker "$PS_FOLDER/config/$target") || ps_die 'missing proof marker' 77
+  case $f in
+    */proof-tools/marker.txt|*/proof-services/marker.txt) ;;
+    *) ps_die 'run tests/prove-tools before the service proof' 77 ;;
+  esac
+  mpath="$PS_FOLDER/owner/places/$target.json"
+  [[ -f $mpath && ! -L $mpath && $(ps_uid_of "$mpath") == "$PS_OWNER_UID" ]] &&
+    (( (8#$(ps_mode_of "$mpath") & 022) == 0 )) ||
+    ps_die "retained places manifest $mpath is missing or not a plain owner file" 77
+  real=$("$PS_RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+v = d.is_a?(Hash) ? d["real_commit"].to_s : ""
+exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)
+print v
+' "$mpath" 2>/dev/null) || ps_die "retained places manifest $mpath has no valid real_commit" 77
+  if [[ -f $PS_PUBLISHED && ! -L $PS_PUBLISHED ]]; then
+    committed=$("$PS_RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+f = Array(d["facts"]).find { |x| x.is_a?(Hash) && x["name"] == "delivered commit" }
+print(f && f["text"].is_a?(String) ? f["text"] : "")
+' "$PS_PUBLISHED" 2>/dev/null) || ps_die "published status $PS_PUBLISHED is unreadable" 77
+    if [[ $committed != "$real" ]]; then
+      # Cleanup can advance current before the last status write. Both
+      # commits must belong to the same randomly marked service proof.
+      [[ $committed =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $f == */proof-services/marker.txt ]] &&
+        /usr/bin/cmp -s "$f" "$PS_FOLDER/config/$committed/proof-services/marker.txt" ||
+        ps_die 'published status does not belong to the retained proof' 77
+    fi
+  fi
 }
 
 ps_preflight_state() {
@@ -588,7 +628,6 @@ ps_remove_work() {
               status.json plist.json agent-plist.xml agent-plist-after.xml \
               owner-print.out retained-tool.json live-jobs-before.txt \
               live-jobs-after.txt install.log remove-sync.log remove-sync-refuse.log \
-              owner-log.saved owner-log.absent agent-log.saved agent-log.absent \
               lock.out lock.pid .prove-services-owned; do
     p="$real/$name"
     if [[ -e $p || -L $p || -S $p ]]; then
@@ -823,7 +862,11 @@ ps_ssh_init() {
   PS_SSH_OPEN=1
   out=$(ps_agent_ssh '/usr/bin/id -un') || ps_die "cannot run a command by SSH as $PS_ACCOUNT_NAME" 1
   [[ $out == "$PS_ACCOUNT_NAME" ]] || ps_die "SSH command ran as unexpected user $out" 77
-  ps_ok 'SSH login as the agent account works from the pinned host key'
+  out=$(ps_agent_ssh '/usr/bin/id -u') || ps_die "cannot read the agent uid by SSH" 1
+  [[ $out == "$PS_ACCOUNT_UID" ]] || ps_die "SSH command ran as unexpected uid $out" 77
+  out=$(ps_agent_ssh 'printf "%s\n" "$HOME"') || ps_die "cannot read the agent home by SSH" 1
+  [[ $out == "$PS_AGENT_HOME" ]] || ps_die "agent SSH home $out is not $PS_AGENT_HOME" 77
+  ps_ok 'SSH login as the agent account works from the pinned host key with the expected uid and home'
 }
 
 ps_ssh_close() {
@@ -853,6 +896,10 @@ ps_agent_capture() {
   PS_AGENT_OUT=$(<"$PS_WORK/agent.out")
   PS_AGENT_ERR=$(<"$PS_WORK/agent.err")
   return 0
+}
+
+ps_agent_sh() {
+  ps_agent_capture "/bin/sh -c $(ps_shq "$1")"
 }
 
 ps_switch_capture() {
@@ -1095,8 +1142,14 @@ ps_check_no_fixture_plists() {
 }
 
 ps_check_no_agent_plists_any() {
-  ps_agent_capture '/bin/ls "$HOME/Library/LaunchAgents"/underground.svc.*.plist >/dev/null 2>&1'
-  if [[ $PS_AGENT_RC == 0 ]]; then ps_die 'an agent underground.svc.*.plist remains in the agent LaunchAgents folder' 1; fi
+  ps_agent_sh 'd="$HOME/Library/LaunchAgents"
+    if [ -e "$d" ] || [ -L "$d" ]; then
+      [ -d "$d" ] && [ ! -L "$d" ] && [ -r "$d" ] && [ -x "$d" ] || exit 1
+      for p in "$d"/underground.svc.*.plist; do
+        [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
+      done
+    fi'
+  [[ $PS_AGENT_RC == 0 ]] || ps_die 'cannot confirm the agent LaunchAgents folder is clear of service plists' "${1:-1}"
 }
 
 ps_ensure_owner_state_dir() {
@@ -1221,7 +1274,7 @@ ps_stop_fixture_jobs() {
     /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services"/proof-services-*.marker 2>/dev/null || true
   fi
   if (( PS_SSH_OPEN )); then
-    ps_agent_capture '/bin/rm -f -- "$HOME/.local/state/underground/services"/proof-services-*.marker 2>/dev/null || true' || true
+    ps_agent_sh '/bin/rm -f -- "$HOME/.local/state/underground/services"/proof-services-*.marker 2>/dev/null || true' || true
   fi
   return 0
 }
@@ -1282,7 +1335,7 @@ exit(bad ? 1 : 0)
     fi
   done
   if (( PS_SSH_OPEN )); then
-    ps_agent_capture '/bin/ls "$HOME/Library/LaunchAgents"/underground.svc.*.plist >/dev/null 2>&1'
+    ps_agent_sh '/bin/ls "$HOME/Library/LaunchAgents"/underground.svc.*.plist >/dev/null 2>&1'
     if [[ $PS_AGENT_RC == 0 ]]; then printf 'agent underground.svc.*.plist remains\n' >&2; return 1; fi
     for name in "${PS_FIXTURE_NAMES[@]}"; do
       ps_agent_capture "/bin/launchctl print user/\$(/usr/bin/id -u)/underground.svc.$name >/dev/null 2>&1"
@@ -1310,7 +1363,7 @@ exit(bad ? 1 : 0)
       cmd="$cmd [ ! -e \"\$d/$name.log\" ] && [ ! -L \"\$d/$name.log\" ] || exit 43;"
     done
     cmd="$cmd /bin/ls \"\$d\"/proof-services-*.marker >/dev/null 2>&1 && exit 44; fi; exit 0"
-    ps_agent_capture "$cmd"
+    ps_agent_sh "$cmd"
     if [[ $PS_AGENT_RC != 0 ]]; then printf 'agent service state or marker remains\n' >&2; return 1; fi
   fi
   return 0
@@ -1360,7 +1413,6 @@ ps_teardown() {
     ps_remove_runtime || bad=1
   fi
   ps_verify_no_services || bad=1
-  ps_restore_shared_logs || bad=1
   ps_ssh_close
   if (( bad == 0 )); then PS_TEARDOWN_DONE=1; fi
   return "$bad"
@@ -1754,10 +1806,7 @@ puts "fixture services validated: #{names.length} services"
 
 ps_agent_leftover_check() {
   local name p cmd
-  ps_agent_capture '/bin/ls "$HOME/Library/LaunchAgents"/underground.svc.*.plist >/dev/null 2>&1'
-  if [[ $PS_AGENT_RC == 0 ]]; then
-    ps_die 'an agent underground.svc.*.plist already exists; resolve services before the proof' 77
-  fi
+  ps_check_no_agent_plists_any 77
   for name in "${PS_FIXTURE_NAMES[@]}"; do
     p=$(ps_agent_plist "$name")
     ps_agent_capture "/bin/test ! -e $(ps_shq "$p") && /bin/test ! -L $(ps_shq "$p")"
@@ -1766,59 +1815,19 @@ ps_agent_leftover_check() {
       ps_die "agent service job underground.svc.$name is already loaded; resolve services before the proof" 77
     fi
   done
-  cmd='d="$HOME/.local/state/underground/services"; if [ -e "$d" ] || [ -L "$d" ]; then [ -d "$d" ] && [ ! -L "$d" ] || exit 42;'
+  cmd='for x in "$HOME/.local" "$HOME/.local/state" "$HOME/.local/state/underground"; do if [ -e "$x" ] || [ -L "$x" ]; then [ -d "$x" ] && [ ! -L "$x" ] || exit 45; fi; done;'
+  cmd+='l="$HOME/.local/state/underground/log.jsonl"; if [ -e "$l" ] || [ -L "$l" ]; then
+    [ -f "$l" ] && [ ! -L "$l" ] && [ "$(/usr/bin/stat -f "%u:%Lp:%l" "$l")" = "$(/usr/bin/id -u):600:1" ] || exit 46
+  fi;'
+  cmd="$cmd d=\"\$HOME/.local/state/underground/services\"; if [ -e \"\$d\" ] || [ -L \"\$d\" ]; then [ -d \"\$d\" ] && [ ! -L \"\$d\" ] || exit 42;"
   for name in "${PS_FIXTURE_NAMES[@]}"; do
     cmd="$cmd [ ! -e \"\$d/$name.json\" ] && [ ! -L \"\$d/$name.json\" ] || exit 43;"
     cmd="$cmd [ ! -e \"\$d/$name.log\" ] && [ ! -L \"\$d/$name.log\" ] || exit 43;"
   done
   cmd="$cmd /bin/ls \"\$d\"/proof-services-*.marker >/dev/null 2>&1 && exit 44; fi; exit 0"
-  ps_agent_capture "$cmd"
+  ps_agent_sh "$cmd"
   [[ $PS_AGENT_RC == 0 ]] ||
-    ps_die "agent service state or marker leftovers exist under $PS_AGENT_HOME/.local/state/underground/services; resolve them before the proof" 77
-}
-
-ps_snapshot_shared_logs() {
-  local ap="$PS_AGENT_HOME/.local/state/underground/log.jsonl"
-  if [[ -f $PS_FOLDER/owner/log.jsonl && ! -L $PS_FOLDER/owner/log.jsonl ]]; then
-    /bin/cp -p "$PS_FOLDER/owner/log.jsonl" "$PS_WORK/owner-log.saved" ||
-      ps_die 'cannot snapshot the owner service log' 1
-  elif [[ -e $PS_FOLDER/owner/log.jsonl || -L $PS_FOLDER/owner/log.jsonl ]]; then
-    ps_die 'the owner service log is not a plain file' 1
-  else
-    : >"$PS_WORK/owner-log.absent" || ps_die 'cannot mark the owner service log absent' 1
-  fi
-  if ps_agent_capture "/bin/test -f $(ps_shq "$ap") && /bin/test ! -L $(ps_shq "$ap")"; [[ $PS_AGENT_RC == 0 ]]; then
-    ps_agent_ssh "/bin/cat $(ps_shq "$ap")" >"$PS_WORK/agent-log.saved" ||
-      ps_die 'cannot snapshot the agent service log' 1
-  else
-    : >"$PS_WORK/agent-log.absent" || ps_die 'cannot mark the agent service log absent' 1
-  fi
-  PS_LOGS_SNAPSHOT=1
-}
-
-ps_restore_shared_logs() {
-  local tmp ap="$PS_AGENT_HOME/.local/state/underground/log.jsonl"
-  (( PS_LOGS_SNAPSHOT )) || return 0
-  if [[ -f $PS_WORK/owner-log.saved ]]; then
-    tmp="$PS_FOLDER/owner/.ug-proof-log.$$"
-    if /bin/cp -p "$PS_WORK/owner-log.saved" "$tmp" && /bin/mv -f "$tmp" "$PS_FOLDER/owner/log.jsonl"; then
-      :
-    else
-      /bin/rm -f -- "$tmp" 2>/dev/null || true
-      return 1
-    fi
-  elif [[ -f $PS_WORK/owner-log.absent ]]; then
-    /bin/rm -f -- "$PS_FOLDER/owner/log.jsonl" || return 1
-  fi
-  if (( PS_SSH_OPEN )); then
-    if [[ -f $PS_WORK/agent-log.saved ]]; then
-      ps_agent_ssh_in "tmp=\$(mktemp \"\$HOME/.local/state/underground/.log.XXXXXX\") && /bin/cat > \"\$tmp\" && /bin/chmod 600 \"\$tmp\" && /bin/mv -f \"\$tmp\" $(ps_shq "$ap")" "$PS_WORK/agent-log.saved" || return 1
-    elif [[ -f $PS_WORK/agent-log.absent ]]; then
-      ps_agent_ssh "/bin/rm -f -- $(ps_shq "$ap")" || return 1
-    fi
-  fi
-  PS_LOGS_SNAPSHOT=0
-  return 0
+    ps_die "agent service state, log or marker leftovers exist under $PS_AGENT_HOME/.local/state/underground; resolve them before the proof" 77
 }
 
 ps_init() {
@@ -1838,7 +1847,6 @@ ps_init() {
   ps_ssh_preflight
   ps_ssh_init
   ps_agent_leftover_check
-  ps_snapshot_shared_logs
   ps_install_runtime
   ps_wait_status_ok "$PS_INITIAL_COMMIT"
   PS_FIXTURE_OWNED=1
@@ -2728,7 +2736,6 @@ ps_on_exit() {
   if (( PS_OLD_JOB_OWNED )); then
     ps_stop_old_job >/dev/null 2>&1 || true
   fi
-  ps_restore_shared_logs >/dev/null 2>&1 || true
   ps_ssh_close
   if [[ -n ${PS_WORK:-} && -e $PS_WORK ]]; then
     if (( PS_MAIN_OK == 1 )); then

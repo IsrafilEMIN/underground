@@ -2533,7 +2533,7 @@
 +        nil
 
 @ 50.3 core/lib/services.rb
--          invalid!("#{where}: route needs upstream") unless raw.key?('upstream')
+-          invalid!("#{where}: upstream needs route")
 +          nil
 
 @ 50.4 core/lib/places.rb
@@ -2549,8 +2549,8 @@
 +                enabled = true
 
 @ 50.7 core/lib/services.rb
--        return false unless log.is_a?(String) && log.start_with?(base + '/')
-+        return false unless log.is_a?(String)
+-          raise Refused.new('unsafe_job') unless valid_spec?(name, spec)
++          nil
 
 @ 50.8 core/lib/services.rb
 -          request['jobs'][name] = plist_filter(spec, home)
