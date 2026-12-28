@@ -2076,4 +2076,253 @@ if wanted?("maintenance")
   puts "ok maintenance"
 end
 
+if wanted?("torn_journal")
+  Dir.mktmpdir("ug-inventory-journal.") do |work|
+    original = File.join(work, "original")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(original)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(original)
+    journal = File.join(original, "data", "journal.jsonl")
+    write_file(journal, "{\"op\":\"begin\"}\n", 0o600)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(original, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    File.binwrite(evidence_path, JSON.generate(base_evidence(manifest, inactive)))
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+
+    out, err, status = run_tool("verify", "--manifest", manifest_path, "--root", original,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "valid journal")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "verify",
+           "a valid journal did not pass the restore gate: #{out} #{err}")
+
+    write_file(journal, "{\"op\":\"begin\"}\n{\"op\":\"write\"}\n{\"op\":\"partial\"", 0o600)
+    torn_tree = tree_state(original)
+    out, err, status = run_tool("verify", "--manifest", manifest_path, "--root", original,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    detail = parse_json!(out, "torn journal")
+    check!(status.exitstatus == 1 && err.empty? && detail["ok"] == false &&
+           detail["code"] == 1 && detail["id"] == "torn_journal" &&
+           detail["text"] == "torn journal" &&
+           detail["action"] == "recopy at a consistent boundary",
+           "a torn copied journal line was not refused: #{out} #{err}")
+    check!(tree_state(original) == torn_tree,
+           "torn journal refusal changed the copied tree")
+
+    restored = File.join(work, "restored")
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", original,
+                                "--target", restored, "--evidence", evidence_path,
+                                "--now", NOW.to_s, "--json")
+    detail = parse_json!(out, "torn journal restore")
+    check!(status.exitstatus == 1 && err.empty? && detail["ok"] == false &&
+           detail["code"] == 1 && detail["id"] == "torn_journal" &&
+           detail["text"] == "torn journal" &&
+           detail["action"] == "recopy at a consistent boundary",
+           "restore accepted a torn journal: #{out} #{err}")
+    check!(!File.exist?(restored) && !File.symlink?(restored),
+           "refused torn journal restore created a target")
+    check!(Dir.children(work).sort == ["original", "private"],
+           "torn journal gate created, moved or removed a work item")
+    check!([Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest] == before_private,
+           "torn journal gate changed the manifest or evidence")
+  end
+  puts "ok torn_journal"
+end
+
+if wanted?("newer_work")
+  Dir.mktmpdir("ug-inventory-newer.") do |work|
+    old = File.join(work, "old")
+    fresh = File.join(work, "new")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(old)
+    FileUtils.mkdir_p(fresh)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(old)
+    build_tree(fresh)
+    write_file(File.join(fresh, "data", "newer.txt"), "new work\n", 0o600)
+    write_file(File.join(fresh, "data", "notes.txt"), "alpha-new\n", 0o600)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(old, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    evidence = base_evidence(manifest, inactive)
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    unpreserved = deep_copy(evidence)
+    unpreserved["restore"]["newer_work"] = {
+      "present" => true, "preserved_separately" => false, "merged" => false
+    }
+    unpreserved_path = File.join(private_dir, "newer-unpreserved.json")
+    File.binwrite(unpreserved_path, JSON.generate(unpreserved))
+    before_trees = [tree_state(old), tree_state(fresh)]
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest,
+                      Digest::SHA256.file(unpreserved_path).hexdigest]
+    before_children = Dir.children(work).sort
+    target = File.join(work, "restored")
+
+    out, err, status = run_tool("return", "--manifest", manifest_path, "--source", old,
+                                "--newer", fresh, "--target", target, "--evidence", evidence_path,
+                                "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "newer_work", "return newer work",
+                   "newer work", "ug-inventory")
+    detail = parse_json!(out, "return newer work")
+    check!(detail["action"] == "copy newer work separately before return",
+           "newer work refusal has the wrong action: #{out}")
+    check!(!File.exist?(target) && !File.symlink?(target) &&
+           Dir.children(work).sort == before_children,
+           "refused return created a target or work item")
+    check!([tree_state(old), tree_state(fresh)] == before_trees,
+           "refused return changed the old snapshot or new account")
+
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", old,
+                                "--newer", fresh, "--target", target, "--evidence", evidence_path,
+                                "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "newer_work", "restore newer work",
+                   "newer work", "ug-inventory")
+    check!(!File.exist?(target) && !File.symlink?(target) &&
+           Dir.children(work).sort == before_children,
+           "refused newer-work restore created a target or work item")
+
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", old,
+                                "--target", target, "--evidence", unpreserved_path,
+                                "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "newer_work", "unpreserved evidence restore",
+                   "newer work", "ug-inventory")
+    check!(!File.exist?(target) && !File.symlink?(target),
+           "refused unpreserved-evidence restore created a target")
+
+    observe = host_inventory
+    observe["backup"] = evidence["backup"]
+    observe["restore"] = unpreserved["restore"]
+    out, err, status = run_retire("restore", observe)
+    check!(status.exitstatus == 76 && out.empty? &&
+           err.include?("ug-retire-check: newer work"),
+           "observer accepted newer work without separate preservation: #{out.inspect} #{err.inspect}")
+    check!([tree_state(old), tree_state(fresh)] == before_trees &&
+           [Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest,
+            Digest::SHA256.file(unpreserved_path).hexdigest] == before_private &&
+           Dir.children(work).sort == before_children,
+           "newer work gate changed a tree, evidence file or work item")
+  end
+  puts "ok newer_work"
+end
+
+if wanted?("return_keeps_both")
+  Dir.mktmpdir("ug-inventory-return.") do |work|
+    old = File.join(work, "old")
+    fresh = File.join(work, "new")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(old)
+    FileUtils.mkdir_p(fresh)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(old)
+    write_file(File.join(old, "data", "journal.jsonl"), "{\"op\":\"begin\"}\n", 0o600)
+    build_tree(fresh)
+    write_file(File.join(fresh, "data", "journal.jsonl"),
+               "{\"op\":\"begin\"}\n{\"op\":\"commit\",\"row\":2}\n", 0o600)
+    write_file(File.join(fresh, "data", "newer.txt"), "new work\n", 0o600)
+    write_file(File.join(fresh, "data", "notes.txt"), "alpha-new\n", 0o600)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(old, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    evidence = base_evidence(manifest, inactive)
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    held_existing = File.join(work, "held-existing")
+    FileUtils.cp_r(fresh, held_existing)
+    before_trees = [tree_state(old), tree_state(fresh), tree_state(held_existing)]
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+    before_children = Dir.children(work).sort
+    target1 = File.join(work, "restored-old")
+
+    out, err, status = run_tool("return", "--manifest", manifest_path, "--source", old,
+                                "--newer", fresh, "--held", held_existing, "--target", target1,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "return keeps both")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "return" && result["return_gate"] == true &&
+           result["restored"] == true && result["restore_accepted"] == true &&
+           result["target_verified"] == true && result["source_preserved"] == true &&
+           result["restored_old_copy"] == true && result["old_copy_verified"] == true &&
+           result["newer_work"] == true && result["newer_work_present"] == true &&
+           result["newer_work_preserved"] == true &&
+           result["newer_work_preserved_separately"] == true &&
+           result["held_newer_copy"] == true && result["held_copy_verified"] == true &&
+           result["newer_source_preserved"] == true && result["no_merge"] == true &&
+           result["merged"] == false && result["merge"] == false &&
+           result["preserve"] == true && result["remove"] == false &&
+           result["manifest_sha256"] == manifest["manifest_sha256"] &&
+           result["backup_sha256"] == BACKUP_SHA,
+           "return gate did not keep both copies separately: #{out} #{err}")
+    check!(tree_shape(target1) == tree_shape(old),
+           "restored old copy differs from the old snapshot")
+    check!(File.binread(File.join(target1, "data", "notes.txt")) == "alpha\n" &&
+           !File.exist?(File.join(target1, "data", "newer.txt")) &&
+           File.binread(File.join(target1, "data", "journal.jsonl")) == "{\"op\":\"begin\"}\n",
+           "restored old copy was merged with newer work")
+    check!([tree_state(old), tree_state(fresh), tree_state(held_existing)] == before_trees,
+           "return gate changed the old snapshot, new account or held copy")
+
+    target2 = File.join(work, "restored-old-2")
+    held_new = File.join(work, "held-new")
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", old,
+                                "--newer", fresh, "--held", held_new, "--target", target2,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "restore keeps both")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "restore" && result["return_gate"] == true &&
+           result["restored_old_copy"] == true && result["old_copy_verified"] == true &&
+           result["newer_work_preserved"] == true && result["newer_work_preserved_separately"] == true &&
+           result["held_newer_copy"] == true && result["held_copy_verified"] == true &&
+           result["newer_source_preserved"] == true && result["no_merge"] == true &&
+           result["merged"] == false && result["preserve"] == true && result["remove"] == false,
+           "return gate via restore did not keep both copies separately: #{out} #{err}")
+    check!(tree_shape(target2) == tree_shape(old) &&
+           !File.exist?(File.join(target2, "data", "newer.txt")),
+           "restore return old copy differs from old snapshot or was merged")
+    check!(tree_shape(held_new) == tree_shape(fresh) &&
+           File.binread(File.join(held_new, "data", "newer.txt")) == "new work\n" &&
+           File.binread(File.join(held_new, "data", "journal.jsonl")) ==
+             "{\"op\":\"begin\"}\n{\"op\":\"commit\",\"row\":2}\n",
+           "held newer copy differs from the newer account")
+    check!([tree_state(old), tree_state(fresh), tree_state(held_existing)] == before_trees,
+           "restore return gate changed the old snapshot, new account or held copy")
+    check!(Dir.children(work).sort == (before_children + ["restored-old", "restored-old-2", "held-new"]).sort,
+           "return gate removed or created unexpected work items")
+
+    observe = host_inventory
+    observe["backup"] = evidence["backup"]
+    preserved = deep_copy(evidence["restore"])
+    preserved["newer_work"] = {
+      "present" => true, "preserved_separately" => true, "merged" => false
+    }
+    observe["restore"] = preserved
+    out, err, status = run_retire("restore", observe)
+    check!(status.exitstatus == 0 && err.empty? && out == "restore: passed\n",
+           "observer rejected separately preserved newer work: #{out.inspect} #{err.inspect}")
+    merged = deep_copy(preserved)
+    merged["newer_work"]["merged"] = true
+    observe["restore"] = merged
+    out, err, status = run_retire("restore", observe)
+    check!(status.exitstatus == 76 && out.empty? &&
+           err.include?("ug-retire-check: unsafe restore"),
+           "observer accepted merged newer work: #{out.inspect} #{err.inspect}")
+    check!([tree_state(old), tree_state(fresh), tree_state(held_existing)] == before_trees &&
+           [Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest] == before_private,
+           "return gate changed a tree or evidence file")
+  end
+  puts "ok return_keeps_both"
+end
+
 abort "unknown case: #{ARGV.join(', ')}" unless ARGV.empty?

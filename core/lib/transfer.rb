@@ -22,8 +22,10 @@ module UG
     BACKUP_FIELDS = %w[sha256 verified_at independent encrypted protected].freeze
     RESTORE_FIELDS = %w[sha256 accepted_at fresh_root original_absent launches_disabled reauthorization_required
                         stores_reopened metadata_matches workflow_passed free_bytes required_bytes target_owner
-                        reauthorization credential_references credential_values_copied session_copied old_account_preserved].freeze
+                        reauthorization credential_references credential_values_copied session_copied old_account_preserved
+                        newer_work].freeze
     REAUTH_FIELDS = %w[credential_references credential_values_copied session_copied old_account_preserved].freeze
+    NEWER_WORK_FIELDS = %w[present preserved_separately merged].freeze
     APPROVAL_FIELDS = %w[action account sha256 approved_at].freeze
     ARCHIVE_META = '.ug-compact-meta.json'
     MAX_JSON = 8 * 1024 * 1024
@@ -145,6 +147,19 @@ module UG
         fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(drill['credential_references']) &&
           drill['credential_values_copied'] == false && drill['session_copied'] == false &&
           drill['old_account_preserved'] == true
+      end
+      if drill.key?('newer_work')
+        newer = drill['newer_work']
+        fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return') unless newer.is_a?(Hash)
+        only_fields(newer, NEWER_WORK_FIELDS)
+        if newer.key?('present') && ![true, false].include?(newer['present'])
+          fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
+        end
+        present = newer.key?('present') ? newer['present'] : true
+        if present && newer['preserved_separately'] != true
+          fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
+        end
+        fail!(76, 'unsafe_restore', 'unsafe restore') if newer['merged'] == true
       end
       fail!(76, 'free_space', 'free space') unless bytes?(drill['free_bytes']) && bytes?(drill['required_bytes']) &&
         drill['required_bytes'] > 0 && drill['free_bytes'] >= drill['required_bytes']
@@ -428,9 +443,54 @@ module UG
       result
     end
 
+    def self.journal_item?(item)
+      return false unless item['kind'] == 'file'
+      base = File.basename(item['name'])
+      base == 'journal.jsonl' || base.end_with?('.journal.jsonl')
+    end
+
+    def self.check_journal!(path)
+      torn = false
+      File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+        file.binmode
+        file.each_line("\n".b) do |line|
+          unless line.end_with?("\n".b)
+            torn = true
+            break
+          end
+          text = line.byteslice(0, line.bytesize - 1)
+          text = text.byteslice(0, text.bytesize - 1) if text.end_with?("\r".b)
+          text = text.force_encoding(Encoding::UTF_8)
+          if !text.valid_encoding? || text.empty?
+            torn = true
+            break
+          end
+          begin
+            JSON.parse(text)
+          rescue JSON::ParserError
+            torn = true
+            break
+          end
+        end
+      end
+      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if torn
+    rescue Error
+      raise
+    rescue SystemCallError
+      fail!(76, 'incomplete', 'restore location is not accessible', 'check the isolated restore and retry')
+    end
+
+    def self.check_journals!(roots, items)
+      items.each do |item|
+        next unless journal_item?(item)
+        check_journal!(File.join(roots.fetch(item['category']), item['name']))
+      end
+    end
+
     def self.verify_tree(manifest, roots, target_owner: nil)
       expected = manifest['items']
       actual = collect_items(roots)
+      check_journals!(roots, actual)
       expected_map = {}
       expected.each { |item| expected_map[[item['category'], item['name']]] = item }
       actual_map = {}
@@ -1465,6 +1525,260 @@ module UG
       true
     end
 
+    def self.item_key(item)
+      [item['category'], item['name']]
+    end
+
+    def self.same_item_content?(left, right)
+      %w[kind bytes sha256 target].all? { |field| left[field] == right[field] }
+    end
+
+    def self.same_item?(left, right)
+      same_item_content?(left, right) && %w[mode uid gid].all? { |field| left[field] == right[field] }
+    end
+
+    def self.items_by_key(items)
+      items.each_with_object({}) { |item, map| map[item_key(item)] = item }
+    end
+
+    def self.account_items(root)
+      collect_items(category_roots(File.expand_path(root)))
+    end
+
+    def self.account_items_equal?(left, right)
+      left_map = items_by_key(left)
+      right_map = items_by_key(right)
+      return false unless left_map.keys.sort == right_map.keys.sort
+      left_map.keys.all? { |key| same_item?(left_map[key], right_map[key]) }
+    end
+
+    def self.newer_items_between(old_items, new_items)
+      old_map = items_by_key(old_items)
+      new_items.reject do |item|
+        old = old_map[item_key(item)]
+        old && same_item?(old, item)
+      end
+    end
+
+    def self.held_item_matches?(held_root, item)
+      path = File.join(held_root, item['category'], item['name'])
+      st = File.lstat(path)
+      case item['kind']
+      when 'dir'
+        st.directory? && !st.symlink?
+      when 'symlink'
+        st.symlink? && File.readlink(path).force_encoding(Encoding::UTF_8) == item['target']
+      when 'file'
+        return false unless st.file? && !st.symlink? && st.size == item['bytes']
+        digest = Digest::SHA256.new
+        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+          buf = String.new
+          digest.update(buf) while file.read(READ_CHUNK, buf)
+        end
+        digest.hexdigest == item['sha256']
+      else
+        false
+      end
+    rescue SystemCallError, Error
+      false
+    end
+
+    def self.held_preserves_newer?(held_root, newer_items)
+      held_map = items_by_key(account_items(held_root))
+      newer_items.all? do |item|
+        got = held_map[item_key(item)]
+        got && same_item_content?(got, item)
+      end
+    rescue Error
+      newer_items.all? { |item| held_item_matches?(held_root, item) }
+    end
+
+    def self.path_exists?(path)
+      File.lstat(path)
+      true
+    rescue Errno::ENOENT
+      false
+    rescue SystemCallError
+      restore_target_inaccessible!
+    end
+
+    def self.copy_account_tree!(source_root, target_root)
+      source = File.expand_path(source_root)
+      target = File.expand_path(target_root)
+      items = account_items(source)
+      category_meta = {}
+      CATEGORIES.each do |category|
+        st = begin
+          File.lstat(File.join(source, category))
+        rescue SystemCallError
+          restore_source_changed!
+        end
+        restore_source_changed! unless st.directory? && !st.symlink?
+        category_meta[category] = { 'mode' => st.mode & 0o7777, 'uid' => st.uid, 'gid' => st.gid }
+      end
+      ensure_target_absent!(target)
+      ensure_parent_plain!(target)
+      stage = staging_sibling(target)
+      renamed = false
+      begin
+        CATEGORIES.each do |category|
+          begin
+            Dir.mkdir(File.join(stage, category), 0o700)
+          rescue SystemCallError
+            restore_target_inaccessible!
+          end
+        end
+        items.select { |item| item['kind'] == 'dir' }
+             .sort_by { |item| [item['name'].count('/'), item['category'], item['name']] }
+             .each do |item|
+          begin
+            Dir.mkdir(File.join(stage, item['category'], item['name']), 0o700)
+          rescue SystemCallError
+            restore_target_inaccessible!
+          end
+        end
+        items.each do |item|
+          next if item['kind'] == 'dir'
+          src = File.join(source, item['category'], item['name'])
+          dst = File.join(stage, item['category'], item['name'])
+          if item['kind'] == 'file'
+            restore_file_item!(item, src, dst)
+          else
+            restore_symlink_item!(item, src, dst)
+          end
+        end
+        CATEGORIES.each do |category|
+          meta = category_meta[category]
+          restore_owner!(File.join(stage, category), meta['uid'], meta['gid'])
+        end
+        items.each do |item|
+          path = File.join(stage, item['category'], item['name'])
+          restore_owner!(path, item['uid'], item['gid'])
+        end
+        items.each do |item|
+          next unless item['kind'] == 'file'
+          restore_mode!(File.join(stage, item['category'], item['name']), item['mode'].to_i(8))
+        end
+        dirs = items.select { |item| item['kind'] == 'dir' }.map do |item|
+          [item['name'].count('/') + 1, File.join(stage, item['category'], item['name']), item['mode'].to_i(8)]
+        end
+        CATEGORIES.each do |category|
+          dirs << [0, File.join(stage, category), category_meta[category]['mode']]
+        end
+        dirs.sort_by { |depth, path, _mode| [-depth, path] }.each do |_depth, path, mode|
+          restore_mode!(path, mode)
+        end
+        restore_content_mismatch! unless account_items_equal?(items, account_items(stage))
+        restore_source_changed! unless account_items_equal?(items, account_items(source))
+        ensure_target_absent!(target)
+        begin
+          Dir.rename(stage, target)
+        rescue Errno::EEXIST, Errno::ENOTEMPTY
+          fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
+        rescue SystemCallError
+          restore_target_inaccessible!
+        end
+        renamed = true
+      ensure
+        remove_created_tree(stage) unless renamed
+      end
+      restore_content_mismatch! unless account_items_equal?(items, account_items(target))
+      true
+    end
+
+    def self.return_copy(manifest, source_root, target_root, newer_root, held_root, evidence, now)
+      validate_restore_evidence(manifest, evidence, now)
+      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+      if evidence['restore']['required_bytes'] < total
+        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
+      end
+      old_source = File.expand_path(source_root)
+      fresh = File.expand_path(newer_root)
+      target = File.expand_path(target_root)
+      held = held_root ? File.expand_path(held_root) : nil
+      verify_tree(manifest, category_roots(old_source))
+      new_items = account_items(fresh)
+      newer_items = newer_items_between(manifest['items'], new_items)
+      has_newer = !account_items_equal?(manifest['items'], new_items)
+      held_exists = false
+      if has_newer
+        fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return') unless held
+        if paths_overlap?(held, old_source) || paths_overlap?(held, fresh) || paths_overlap?(held, target)
+          fail!(76, 'unsafe_restore', 'restore target overlaps the source', 'choose a separate isolated target')
+        end
+        held_exists = path_exists?(held)
+        if held_exists
+          st = begin
+            File.lstat(held)
+          rescue SystemCallError
+            restore_target_inaccessible!
+          end
+          fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry') unless st.directory? && !st.symlink?
+          unless held_preserves_newer?(held, newer_items)
+            fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
+          end
+        else
+          ensure_parent_plain!(held)
+        end
+      end
+      ensure_target_absent!(target)
+      ensure_parent_plain!(target)
+      if paths_overlap?(target, old_source) || paths_overlap?(target, fresh) ||
+         (held && paths_overlap?(target, held))
+        fail!(76, 'unsafe_restore', 'restore target overlaps the source', 'choose a separate isolated target')
+      end
+      created_held = false
+      begin
+        if has_newer && !held_exists
+          copy_account_tree!(fresh, held)
+          created_held = true
+        end
+        restore_copy(manifest, old_source, target, evidence, now)
+        if has_newer && !held_preserves_newer?(held, newer_items)
+          fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
+        end
+      rescue StandardError
+        remove_created_tree(held) if created_held && path_exists?(held)
+        raise
+      end
+      [has_newer, has_newer && !held.nil?]
+    end
+
+    def self.return_account(manifest, source_root, target_root, newer_root, held_root, evidence, now, command)
+      has_newer, held_newer = return_copy(manifest, source_root, target_root, newer_root, held_root, evidence, now)
+      result = restore_result(manifest, evidence, now)
+      result['command'] = command
+      result.merge(
+        'return_gate' => true,
+        'restored_old_copy' => true,
+        'old_copy_verified' => true,
+        'newer_work' => has_newer,
+        'newer_work_present' => has_newer,
+        'newer_work_preserved' => has_newer,
+        'newer_work_preserved_separately' => has_newer,
+        'held_newer_copy' => held_newer,
+        'held_copy_verified' => held_newer,
+        'newer_source_preserved' => true,
+        'no_merge' => true,
+        'merged' => false,
+        'merge' => false,
+        'remove' => false
+      )
+    end
+
+    def self.newer_work_result_fields(evidence)
+      drill = evidence['restore']
+      return {} unless drill.is_a?(Hash) && drill['newer_work'].is_a?(Hash)
+      newer = drill['newer_work']
+      present = newer.key?('present') ? newer['present'] : true
+      {
+        'newer_work' => present,
+        'newer_work_present' => present,
+        'newer_work_preserved' => present,
+        'merged' => false
+      }
+    end
+
     def self.restore_result(manifest, evidence, now, archive: false)
       total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
       {
@@ -1489,7 +1803,7 @@ module UG
         'inactive_since' => manifest['inactive_since'],
         'hold_until' => manifest['hold_until'],
         'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
-      }.merge(reauthorization_result_fields(evidence))
+      }.merge(reauthorization_result_fields(evidence)).merge(newer_work_result_fields(evidence))
     end
 
     def self.restore(manifest, source_root, target_root, evidence, now)

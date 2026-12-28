@@ -65,3 +65,15 @@ t_54_14() {
 t_54_15() {
   ic_run maintenance
 }
+
+t_54_16() {
+  ic_run torn_journal
+}
+
+t_54_17() {
+  ic_run newer_work
+}
+
+t_54_18() {
+  ic_run return_keeps_both
+}

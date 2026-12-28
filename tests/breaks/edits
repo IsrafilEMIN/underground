@@ -3516,6 +3516,18 @@
 +        File.unlink(path) if File.file?(path)
 +        st = File.lstat(path)
 
+@ 54.16 core/lib/transfer.rb
+-      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if torn
++      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if false
+
+@ 54.17 core/lib/transfer.rb
+-      has_newer = !account_items_equal?(manifest['items'], new_items)
++      has_newer = false
+
+@ 54.18 core/lib/transfer.rb
+-        'merged' => false,
++        'merged' => true,
+
 @ 25.24 core/lib/evidence.rb
 -      if missing || shared
 +      if false

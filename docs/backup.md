@@ -84,6 +84,10 @@ core/bin/ug-inventory verify --manifest private/inventory.json \
 core/bin/ug-inventory restore --manifest private/inventory.json \
   --source /path/to/account-export --target /path/to/new-isolated-restored \
   --evidence private/restore.json --json
+core/bin/ug-inventory return --manifest private/inventory.json \
+  --source /path/to/old-snapshot --newer /path/to/new-account \
+  --held /path/to/held-newer --target /path/to/restored-old \
+  --evidence private/restore.json --json
 core/bin/ug-inventory retire --manifest private/inventory.json \
   --root /path/to/isolated-restored --evidence private/restore.json --json
 ```
@@ -181,6 +185,30 @@ reactivated; missing flags or copied values/sessions refuse `unsafe_restore`
 for an archive, `reauthorization_required: true` and the reference count,
 never credential values or sessions. `ug-retire-check restore` applies the
 same rule.
+
+Restore gate commands inspect copied `journal.jsonl` files in the restored
+or source tree (including `*.journal.jsonl`) as UTF-8 JSON lines. An
+unterminated last line, a line without its newline, a blank or non-JSON line
+refuses `torn_journal` (`torn journal`, exit `1`, action `recopy at a
+consistent boundary`); a valid journal is unchanged.
+
+`return` (also `restore --newer <new-account> --held <copy>`) compares the
+new account with the old snapshot manifest before restoring the old snapshot
+into a new absent `--target`. If newer work exists and no separate `--held`
+copy is supplied or already preserves it, it refuses `newer_work` (`newer
+work`, exit `76`, action `copy newer work separately before return`) without
+creating anything. When `--held` is a new path, return copies the newer
+account there separately and verifies it; an existing preserved held copy is
+left untouched. Return then restores and verifies the old copy and verifies
+the held newer copy, reporting `return_gate`, `restored_old_copy`,
+`held_newer_copy`, `newer_work_preserved`, `newer_work_preserved_separately`,
+`newer_source_preserved`, `no_merge`, `merged: false` and `remove: false`.
+It never merges the newer copy into the old copy and never removes either
+copy or the sources. Restore evidence may include optional
+`restore.newer_work` with `present`, `preserved_separately` and `merged`
+booleans; `ug-inventory` and `ug-retire-check restore` refuse unpreserved
+newer work (`newer_work`, exit `76`) and merged newer work (`unsafe_restore`,
+exit `76`).
 
 `maintenance` installs no live timer. `prepare` and `request` only report
 `timer_prepared`, `timer_requested`, `timer_installed: false`,
