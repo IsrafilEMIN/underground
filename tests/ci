@@ -217,7 +217,6 @@ missing_count=$(lines missing errors)
     printf 'plan:\n'
     sed 's/^/  /' "$run/plan"
   fi
-  local_input
   for local_input in tests/*.bash tests/places tests/breaks/edits host/lib/exit-codes host/lib/exit.bash host/agent/secret-pattern; do
     [[ -f $local_input ]] || continue
     printf 'input %s %s\n' "$local_input" "$(_ug_sha256 <"$local_input")"
