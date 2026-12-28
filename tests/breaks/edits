@@ -1841,8 +1841,8 @@
 +      records = history.select { |row| row['cursor'] >= cursor_filter }
 
 @ 44.24 core/lib/messages.rb
--        time && time >= cutoff
-+        time
+-        protected_row || (time && time >= cutoff)
++        protected_row || time
 
 @ 45.1 core/lib/config.bash
 -    cfg_sync=1; cfg_sync_json=$sync_out
@@ -3355,7 +3355,7 @@
 +            fail_set.call("the route #{route['path']} could not be set")
 
 @ 44.28 core/lib/messages.rb
--        return false if seen[occurrence] || active[id] != occurrence || ended.include?(occurrence)
+-        return false if seen[occurrence] || ended[occurrence]
 +        next
 
 @ 44.29 core/lib/messages.rb
