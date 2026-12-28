@@ -79,6 +79,18 @@ in47_tools_raw() {
   in47_err=$(<"$IN47_T/err")
 }
 
+in47_status_record() {
+  IN47_STATUS_OUT=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$IN47_STATUS_CONFIG" "$IN47_STATUS_DATA" "$IN47_STATUS_PUB" <<'RUBY'
+require 'json'
+core, cfg_path, data, pub = ARGV
+require File.join(core, 'lib', 'messages')
+cfg = UG.config(cfg_path)
+status = UG::Messages.new(cfg, data, pub).record(commit: nil, result: nil, error: nil)
+puts JSON.generate(status)
+RUBY
+  ) || fail 'messages record failed'
+  printf '%s' "$IN47_STATUS_OUT" >"$IN47_STATUS_JSON" || fail 'cannot write status json'
+}
 in47_result() { /usr/bin/jq -r "$1" "$IN47_TOOLS/result.json" 2>/dev/null; }
 
 in47_calls() {
@@ -565,6 +577,63 @@ t_47_6() {
   assert_eq "$c3" "$(in47_result .commit)" 'the retried result keeps the current commit'
   assert_eq 0 "$(in47_result '.tools[0].exit')" 'the retry replaces exit 69'
   assert_eq done "$(in47_result .state)" 'result is done after retry'
+}
+
+t_47_63() {
+  in47_daemon_fixture
+  local c1=1111111111111111111111111111111111111111
+  in47_write_wish "$c1"
+  in47_reply demo 69 'try later'
+  IN47_NOW=1000000
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "69 starts the tool ($in47_err)"
+  assert_eq 1 "$(in47_calls)" '69 starts the tool once'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" '69 is recorded'
+  IN47_STATUS_CONFIG=$IN47_T/host.yml
+  IN47_STATUS_DATA=$IN47_T/status-data
+  IN47_STATUS_PUB=$IN47_T/status/underground.json
+  IN47_STATUS_JSON=$IN47_T/status.json
+  mkdir -p "$IN47_T/status" "$IN47_STATUS_DATA" || fail 'cannot make status folders'
+  chmod 700 "$IN47_STATUS_DATA" || fail 'cannot protect status data'
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' \
+    "$(ca_test_name "$(id -un)")" "$(id -un)" "$IN47_ROOT" >"$IN47_STATUS_CONFIG" ||
+    fail 'cannot write status config'
+  in47_status_record
+  assert_contains '"state":"attention"' "$IN47_STATUS_OUT" 'a 69 failure needs attention'
+  assert_contains '"id":"tool-failed:demo"' "$IN47_STATUS_OUT" 'a 69 failure reaches status'
+  IN47_NOW=1000299
+  in47_tools_run
+  assert_eq 1 "$(in47_calls)" 'no attempt before 300 seconds'
+  IN47_NOW=1000300
+  in47_reply demo 0
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "recovery retries at 300 seconds ($in47_err)"
+  assert_eq 2 "$(in47_calls)" 'recovery retries at 300 seconds'
+  assert_eq 0 "$(in47_result '.tools[0].exit')" 'recovery replaces exit 69'
+  assert_eq done "$(in47_result .state)" 'recovery finishes the wish'
+  in47_status_record
+  assert_contains '"state":"ok"' "$IN47_STATUS_OUT" 'recovery clears the tool failure'
+  local status rc=0
+  status=$("$UG_REPO_ROOT/core/bin/ug-status" --json --published "$IN47_STATUS_PUB" 2>&1) || rc=$?
+  assert_eq 0 "$rc" "ug-status reads the published status ($status)"
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV[0])
+    abort unless d["state"] == "ok"
+    ends = Array(d["events"]).select { |row| row["event"] == "end" && row["id"] == "tool-failed:demo" }
+    abort unless ends.length == 1
+    history = Array(d["event_history"]).select { |row| row["event"] == "end" && row["id"] == "tool-failed:demo" }
+    abort unless history.length == 1
+  ' "$status" || fail 'recovery publishes exactly one status end event'
+  in47_status_record
+  rc=0
+  status=$("$UG_REPO_ROOT/core/bin/ug-status" --json --published "$IN47_STATUS_PUB" 2>&1) || rc=$?
+  assert_eq 0 "$rc" "ug-status reads the published status again ($status)"
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV[0])
+    history = Array(d["event_history"]).select { |row| row["event"] == "end" && row["id"] == "tool-failed:demo" }
+    abort unless history.length == 1
+    abort unless Array(d["events"]).empty?
+  ' "$status" || fail 'a second status look adds no end event'
 }
 
 t_47_7() {

@@ -465,3 +465,24 @@ t_25_27() {
   assert_eq 66 "$RN_EVIDENCE_RC" "a break that changes another case is refused ($RN_EVIDENCE_OUT)"
   assert_contains '"id":"break_not_isolated"' "$RN_EVIDENCE_OUT" 'the cross-case effect names its check'
 }
+
+t_25_31() {
+  rn_fixture
+  printf 'mac|small|1.1 1.2\n' >"$RN_TREE/tests/places"
+  printf 'right\n' >"$RN_TREE/other"
+  printf 't_1_1() { assert_eq good "$(<"$UG_REPO_ROOT/value")" "the value is good"; }\nt_1_2() { assert_eq right "$(<"$UG_REPO_ROOT/other")" "the other is right"; }\n' >"$RN_TREE/tests/small.bash"
+  printf '%s\n' '@ 1.1 value' '-good' '+bad' '' '@ 1.2 other' '-right' '+wrong' >"$RN_TREE/tests/breaks/edits"
+  rn_ci local-mac
+  assert_eq 0 "$rn_rc" "a two-test run with two breaks passes ($rn_out)"
+  assert_eq $'ok 1.1\nok 1.2' "$(sort "$rn_run/tests")" 'each test passes once'
+  assert_eq $'caught 1.1\ncaught 1.2' "$(sort "$rn_run/breaks")" 'each break is caught once'
+  assert_contains 'tests passed: 2' "$(rn_file summary)" 'the summary counts both tests'
+  assert_contains 'breaks caught: 2' "$(rn_file summary)" 'the summary counts both breaks'
+  assert_contains 'tests start ' "$(rn_file phases)" 'the phase ledger records the test phase start'
+  assert_contains 'tests end 0 ' "$(rn_file phases)" 'the phase ledger records the test phase end'
+  assert_contains 'breaks start ' "$(rn_file phases)" 'the phase ledger records the break phase start'
+  assert_contains 'breaks end 0 ' "$(rn_file phases)" 'the phase ledger records the break phase end'
+  assert_eq complete "$(rn_file complete)" 'the run records that it completed'
+  assert_contains 'mac: 2 tests passed and 2 breaks were caught' "$rn_out" 'the run reports both tests and both breaks'
+  assert_eq '' "$(rn_file failures)$(rn_file errors)" 'a good run has no failures and no errors'
+}

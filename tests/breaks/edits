@@ -3706,3 +3706,11 @@
 -        raise UG::Error.new(77, 'recovery-store-denied',
 +      if false
 +        raise UG::Error.new(77, 'recovery-store-denied',
+
+@ 25.31 tests/ci
+-      complete mac "$ids" "$run"
++      complete mac "${ids%% *}" "$run"
+
+@ 47.63 core/lib/messages.rb
+-        event = public_event(run, stamp, 'end', prev, cursor)
++        event = public_event(run, stamp, 'begin', prev, cursor)
