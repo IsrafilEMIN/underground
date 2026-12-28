@@ -65,20 +65,25 @@ Use integer Unix seconds for times and JSON `true` for confirmed checks.
  Exit 0 means passed, 64 means incorrect usage, 76 means insufficient
  evidence, 77 means a metadata mismatch and 1 means a failed workflow.
 
-## Read-only inventory and isolated restore check
+## Offline inventory, isolated restore copy and retirement review
 
-`core/bin/ug-inventory` reads supplied locations without writing, moving,
-copying or removing anything. It records data, jobs and customizations with
-their SHA-256 hashes, modes, sizes and owners. A root contains `data/`,
-`jobs/` and `customizations/` folders, or pass all three with `--data`,
-`--jobs` and `--customizations`. Hidden items and links are included; links
-are hashed by their target text and never followed. Keep the output private.
+`core/bin/ug-inventory` never removes or overwrites data. It reads supplied
+locations and records data, jobs and customizations with their SHA-256
+hashes, modes, sizes and owners. A root contains `data/`, `jobs/` and
+`customizations/` folders, or pass all three with `--data`, `--jobs` and
+`--customizations`. Hidden items and links are included; links are hashed by
+their target text and never followed. `scan`, `verify` and `retire` only
+read; `restore` copies into a brand-new absent target and never changes the
+source. Keep the output private.
 
 ```bash
 core/bin/ug-inventory scan --root /path/to/account-export \
   --inactive-since 1780000000 --now 1781000000 --json > private/inventory.json
 core/bin/ug-inventory verify --manifest private/inventory.json \
   --root /path/to/isolated-restored --evidence private/restore.json --json
+core/bin/ug-inventory restore --manifest private/inventory.json \
+  --source /path/to/account-export --target /path/to/new-isolated-restored \
+  --evidence private/restore.json --json
 core/bin/ug-inventory retire --manifest private/inventory.json \
   --root /path/to/isolated-restored --evidence private/restore.json --json
 ```
@@ -100,6 +105,24 @@ mapping and link target with the manifest. Use `restore.target_owner`
 (`"uid:gid"`) when ownership is mapped to the intended user. Missing or
 changed restored content is `metadata mismatch` (exit `77`). It never
 restores, copies or writes the target.
+
+`restore` copies the manifest content from a matching `--source` root into a
+brand-new absent `--target` root; `--now` defaults to the current time. It
+validates the manifest and restore evidence, requires `required_bytes` to
+cover the manifest's file bytes, checks free space and preflights the source
+against the manifest before creating the target. It then creates every item
+from the manifest on the new target, verifies the restored target in
+isolation and re-verifies the source. It refuses an existing target
+(`target_exists`, exit `76`), overlapping source and target paths
+(`unsafe_restore`, exit `76`), insufficient space (`free_space`, exit `76`),
+a changed source or metadata mismatch (`metadata_mismatch`, exit `77`) and
+inaccessible locations (`incomplete`, exit `76`). It never moves, deletes or
+overwrites the source or an existing target. A pass exits `0` with
+`restored: true`, `restore_accepted: true`, `target_verified: true`,
+`source_preserved: true`, `preserve: true`, `remove: false`,
+`manifest_sha256`, `backup_sha256`, `items`, `bytes` and `hold_until` /
+`hold_active` for the 30-day inactive hold. After the hold it is still
+review only and never removes anything.
 
 `retire` performs the same manifest and isolated restore checks, then applies
 the 30-day hold from the later of `inactive_since` and the last handover,

@@ -1,5 +1,5 @@
 #!/usr/bin/ruby
-# Read-only inventory and isolated restore verification. Never move, copy or remove data.
+# Inventory, verified copy restore and retirement gate; never move or remove data.
 require 'json'
 require_relative '../lib/transfer'
 
@@ -11,7 +11,7 @@ if ARGV == ['help', 'exits']
 end
 
 def usage!
-  raise UG::Transfer::Error.new(64, 'usage', 'usage: ug-inventory scan|verify|retire [options]', 'call it as the message shows')
+  raise UG::Transfer::Error.new(64, 'usage', 'usage: ug-inventory scan|verify|restore|retire [options]', 'call it as the message shows')
 end
 
 def positive_int!(value)
@@ -50,7 +50,7 @@ command = nil
 begin
   args = ARGV.dup
   command = args.shift
-  usage! unless %w[scan verify retire].include?(command)
+  usage! unless %w[scan verify restore retire].include?(command)
   opts = {}
   now = Time.now.to_i
   inactive_since = nil
@@ -59,7 +59,7 @@ begin
     case arg
     when '--json'
       json_out = true
-    when '--root', '--data', '--jobs', '--customizations', '--manifest', '--evidence', '--inactive-since', '--now'
+    when '--root', '--data', '--jobs', '--customizations', '--source', '--target', '--manifest', '--evidence', '--inactive-since', '--now'
       usage! if args.empty?
       value = args.shift
       case arg
@@ -67,12 +67,14 @@ begin
       when '--data' then opts[:data] = value
       when '--jobs' then opts[:jobs] = value
       when '--customizations' then opts[:customizations] = value
+      when '--source' then opts[:source] = value
+      when '--target' then opts[:target] = value
       when '--manifest' then opts[:manifest] = value
       when '--evidence' then opts[:evidence] = value
       when '--inactive-since' then inactive_since = positive_int!(value)
       when '--now' then now = positive_int!(value)
       end
-    when /\A--(root|data|jobs|customizations|manifest|evidence|inactive-since|now)=(.*)\z/
+    when /\A--(root|data|jobs|customizations|source|target|manifest|evidence|inactive-since|now)=(.*)\z/
       key = Regexp.last_match(1)
       value = Regexp.last_match(2)
       case key
@@ -80,6 +82,8 @@ begin
       when 'data' then opts[:data] = value
       when 'jobs' then opts[:jobs] = value
       when 'customizations' then opts[:customizations] = value
+      when 'source' then opts[:source] = value
+      when 'target' then opts[:target] = value
       when 'manifest' then opts[:manifest] = value
       when 'evidence' then opts[:evidence] = value
       when 'inactive-since' then inactive_since = positive_int!(value)
@@ -89,23 +93,36 @@ begin
       usage!
     end
   end
-  roots = roots_for(opts)
   result = nil
-  if command == 'scan'
-    usage! if opts.key?(:manifest) || opts.key?(:evidence)
-    result = UG::Transfer.build_manifest(roots, inactive_since: inactive_since, now: now)
-  else
-    usage! if inactive_since
-    usage! unless opts.key?(:manifest) && opts.key?(:evidence)
+  if command == 'restore'
+    usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) || inactive_since
+    usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:source) && opts.key?(:target)
+    usage! unless opts[:source].is_a?(String) && !opts[:source].empty? &&
+      opts[:target].is_a?(String) && !opts[:target].empty?
     raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
     manifest = UG::Transfer.parse_manifest(raw)
     evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
     evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
-    if command == 'verify'
-      UG::Transfer.verify_restore(manifest, roots, evidence, now)
-      result = UG::Transfer.verify_result(manifest, evidence)
+    result = UG::Transfer.restore(manifest, opts[:source], opts[:target], evidence, now)
+  else
+    usage! if opts.key?(:source) || opts.key?(:target)
+    roots = roots_for(opts)
+    if command == 'scan'
+      usage! if opts.key?(:manifest) || opts.key?(:evidence)
+      result = UG::Transfer.build_manifest(roots, inactive_since: inactive_since, now: now)
     else
-      result = UG::Transfer.retire_result(manifest, roots, evidence, now)
+      usage! if inactive_since
+      usage! unless opts.key?(:manifest) && opts.key?(:evidence)
+      raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+      manifest = UG::Transfer.parse_manifest(raw)
+      evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+      evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+      if command == 'verify'
+        UG::Transfer.verify_restore(manifest, roots, evidence, now)
+        result = UG::Transfer.verify_result(manifest, evidence)
+      else
+        result = UG::Transfer.retire_result(manifest, roots, evidence, now)
+      end
     end
   end
   if json_out
@@ -115,6 +132,8 @@ begin
     puts "ug-inventory: #{result['summary']['items']} items; preserve=#{hold}; nothing was changed"
   elsif command == 'verify'
     puts "ug-inventory: restored content matches the manifest; nothing was changed"
+  elsif command == 'restore'
+    puts "ug-inventory: restored content matches the manifest on the new target; nothing was removed"
   else
     puts "ug-inventory: owner review ready; nothing was removed or changed"
   end

@@ -17,3 +17,15 @@ t_54_2() {
 t_54_3() {
   ic_run retire
 }
+
+t_54_4() {
+  ic_run restore
+}
+
+t_54_5() {
+  ic_run preserve
+}
+
+t_54_6() {
+  ic_run evidence
+}

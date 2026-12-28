@@ -3278,3 +3278,15 @@
 @ 51.22 core/lib/firewall.bash
 -ug_prod_anchor=com.apple/opt-underground-prod
 +ug_prod_anchor=com.apple/opt-underground
+
+@ 54.4 core/lib/transfer.rb
+-                outfile.write(chunk)
++                outfile.write('')
+
+@ 54.5 core/lib/transfer.rb
+-        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
++        'hold_active' => false
+
+@ 54.6 core/lib/evidence.rb
+-      unless proof['class'] == 'installed'
++      if false

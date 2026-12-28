@@ -78,6 +78,10 @@ module UG
       keys.all? { |key| record[key] == true }
     end
 
+    def self.category_roots(root)
+      CATEGORIES.each_with_object({}) { |category, roots| roots[category] = File.join(root, category) }
+    end
+
     def self.check_inventory(data)
       only_fields(data, OLD_EVIDENCE_FIELDS)
       observed = data['observed']
@@ -439,7 +443,7 @@ module UG
       fail!(76, 'incomplete', 'restore location is not accessible', 'check the isolated restore and retry')
     end
 
-    def self.verify_restore(manifest, roots, evidence, now)
+    def self.validate_restore_evidence(manifest, evidence, now)
       fail!(76, 'restore_not_accepted', 'restore not accepted', 'supply restore evidence for this manifest') unless evidence.is_a?(Hash)
       only_fields(evidence, VERIFY_FIELDS)
       check_restore(evidence, now)
@@ -449,6 +453,11 @@ module UG
       if manifest['inactive_since'] && evidence['inactive_since'] != manifest['inactive_since']
         fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use the inventory inactive time and verify again')
       end
+      true
+    end
+
+    def self.verify_restore(manifest, roots, evidence, now)
+      validate_restore_evidence(manifest, evidence, now)
       target_owner = evidence['restore']['target_owner']
       verify_tree(manifest, roots, target_owner: target_owner)
       total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
@@ -501,6 +510,269 @@ module UG
         'hold_until' => review,
         'hold_active' => false
       }
+    end
+
+    def self.restore_source_changed!
+      fail!(76, 'incomplete', 'restore source changed', 'stop writers and restore from a consistent backup again')
+    end
+
+    def self.restore_target_inaccessible!
+      fail!(76, 'incomplete', 'restore target is not accessible', 'check the isolated target and retry')
+    end
+
+    def self.restore_metadata_failed!
+      fail!(77, 'metadata_mismatch', 'restore metadata does not match', 'map owners to the intended user and restore again')
+    end
+
+    def self.restore_owner!(path, uid, gid)
+      st = File.lstat(path)
+      File.lchown(uid, gid, path) unless st.uid == uid && st.gid == gid
+    rescue SystemCallError
+      restore_metadata_failed!
+    end
+
+    def self.restore_mode!(path, mode)
+      File.chmod(mode, path)
+    rescue SystemCallError
+      restore_metadata_failed!
+    end
+
+    def self.restore_file_item!(item, source, target)
+      first = begin
+        File.lstat(source)
+      rescue SystemCallError
+        restore_source_changed!
+      end
+      unless first.file? && !first.symlink? && first.size == item['bytes'] &&
+             first.uid == item['uid'] && first.gid == item['gid'] && format_mode(first) == item['mode']
+        restore_source_changed!
+      end
+      digest = Digest::SHA256.new
+      total = 0
+      begin
+        File.open(source, File::RDONLY | File::NOFOLLOW) do |infile|
+          infile.binmode
+          current = begin
+            infile.stat
+          rescue SystemCallError
+            restore_source_changed!
+          end
+          unless current.file? && current.dev == first.dev && current.ino == first.ino &&
+                 current.size == first.size
+            restore_source_changed!
+          end
+          begin
+            File.open(target, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |outfile|
+              outfile.binmode
+              buf = String.new
+              loop do
+                chunk = begin
+                  infile.read(READ_CHUNK, buf)
+                rescue SystemCallError
+                  restore_source_changed!
+                end
+                break unless chunk
+                digest.update(chunk)
+                total += chunk.bytesize
+                outfile.write(chunk)
+              end
+              outfile.flush
+            end
+          rescue Error
+            raise
+          rescue SystemCallError
+            restore_target_inaccessible!
+          end
+        end
+      rescue Error
+        raise
+      rescue SystemCallError
+        restore_source_changed!
+      end
+      after = begin
+        File.lstat(source)
+      rescue SystemCallError
+        restore_source_changed!
+      end
+      unless after.file? && !after.symlink? && after.dev == first.dev && after.ino == first.ino &&
+             after.size == total && after.uid == item['uid'] && after.gid == item['gid'] &&
+             format_mode(after) == item['mode']
+        restore_source_changed!
+      end
+      unless total == item['bytes'] && digest.hexdigest == item['sha256']
+        restore_source_changed!
+      end
+      true
+    end
+
+    def self.restore_symlink_item!(item, source, target)
+      st = begin
+        File.lstat(source)
+      rescue SystemCallError
+        restore_source_changed!
+      end
+      restore_source_changed! unless st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
+        format_mode(st) == item['mode']
+      link = begin
+        File.readlink(source)
+      rescue SystemCallError
+        restore_source_changed!
+      end
+      restore_source_changed! unless link.force_encoding(Encoding::UTF_8) == item['target']
+      begin
+        File.symlink(item['target'], target)
+      rescue SystemCallError
+        restore_target_inaccessible!
+      end
+      true
+    end
+
+    def self.restore_copy(manifest, source_root, target_root, evidence, now)
+      validate_restore_evidence(manifest, evidence, now)
+      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+      if evidence['restore']['required_bytes'] < total
+        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
+      end
+      source = File.expand_path(source_root)
+      target = File.expand_path(target_root)
+      verify_tree(manifest, category_roots(source))
+      exists = begin
+        File.lstat(target)
+        true
+      rescue Errno::ENOENT
+        false
+      rescue SystemCallError
+        restore_target_inaccessible!
+      end
+      if exists
+        fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
+      end
+      overlap = lambda do |child, parent|
+        child == parent || child.start_with?(parent.end_with?('/') ? parent : "#{parent}/")
+      end
+      if overlap.call(target, source) || overlap.call(source, target)
+        fail!(76, 'unsafe_restore', 'restore target overlaps the source', 'choose a separate isolated target')
+      end
+      parent_st = begin
+        File.lstat(File.dirname(target))
+      rescue SystemCallError
+        nil
+      end
+      restore_target_inaccessible! unless parent_st && parent_st.directory? && !parent_st.symlink?
+      begin
+        Dir.mkdir(target, 0o700)
+      rescue Errno::EEXIST
+        fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
+      rescue SystemCallError
+        restore_target_inaccessible!
+      end
+      category_meta = {}
+      CATEGORIES.each do |category|
+        st = begin
+          File.lstat(File.join(source, category))
+        rescue SystemCallError
+          restore_source_changed!
+        end
+        restore_source_changed! unless st.directory? && !st.symlink?
+        category_meta[category] = { 'mode' => st.mode & 0o7777, 'uid' => st.uid, 'gid' => st.gid }
+      end
+      CATEGORIES.each do |category|
+        begin
+          Dir.mkdir(File.join(target, category), 0o700)
+        rescue SystemCallError
+          restore_target_inaccessible!
+        end
+      end
+      CATEGORIES.each do |category|
+        items = manifest['items'].select { |item| item['category'] == category }
+        src_base = File.join(source, category)
+        dst_base = File.join(target, category)
+        items.select { |item| item['kind'] == 'dir' }
+             .sort_by { |item| [item['name'].count('/'), item['name']] }
+             .each do |item|
+          st = begin
+            File.lstat(File.join(src_base, item['name']))
+          rescue SystemCallError
+            restore_source_changed!
+          end
+          unless st.directory? && !st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
+                 format_mode(st) == item['mode']
+            restore_source_changed!
+          end
+          begin
+            Dir.mkdir(File.join(dst_base, item['name']), 0o700)
+          rescue SystemCallError
+            restore_target_inaccessible!
+          end
+        end
+        items.each do |item|
+          case item['kind']
+          when 'file'
+            restore_file_item!(item, File.join(src_base, item['name']), File.join(dst_base, item['name']))
+          when 'symlink'
+            restore_symlink_item!(item, File.join(src_base, item['name']), File.join(dst_base, item['name']))
+          end
+        end
+      end
+      target_owner = evidence['restore']['target_owner']
+      owner = target_owner ? target_owner.split(':', 2).map { |part| part.to_i } : nil
+      restore_owner!(target, owner[0], owner[1]) if owner
+      CATEGORIES.each do |category|
+        meta = category_meta[category]
+        uid, gid = owner || [meta['uid'], meta['gid']]
+        restore_owner!(File.join(target, category), uid, gid)
+      end
+      manifest['items'].each do |item|
+        uid, gid = owner || [item['uid'], item['gid']]
+        restore_owner!(File.join(target, item['category'], item['name']), uid, gid)
+      end
+      manifest['items'].each do |item|
+        next unless item['kind'] == 'file'
+        restore_mode!(File.join(target, item['category'], item['name']), item['mode'].to_i(8))
+      end
+      dirs = []
+      manifest['items'].each do |item|
+        next unless item['kind'] == 'dir'
+        dirs << [item['name'].count('/') + 1, File.join(target, item['category'], item['name']), item['mode'].to_i(8)]
+      end
+      CATEGORIES.each do |category|
+        dirs << [0, File.join(target, category), category_meta[category]['mode']]
+      end
+      dirs.sort_by { |depth, path, _mode| [-depth, path] }.each do |_depth, path, mode|
+        restore_mode!(path, mode)
+      end
+      verify_tree(manifest, category_roots(target), target_owner: target_owner)
+      verify_tree(manifest, category_roots(source))
+      true
+    end
+
+    def self.restore_result(manifest, evidence, now)
+      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+      {
+        'format' => FORMAT,
+        'program' => 'ug-inventory',
+        'command' => 'restore',
+        'ok' => true,
+        'state' => 'ok',
+        'restored' => true,
+        'restore_accepted' => true,
+        'target_verified' => true,
+        'source_preserved' => true,
+        'preserve' => true,
+        'remove' => false,
+        'manifest_sha256' => manifest['manifest_sha256'],
+        'backup_sha256' => evidence['backup']['sha256'],
+        'items' => manifest['items'].length,
+        'bytes' => total,
+        'inactive_since' => manifest['inactive_since'],
+        'hold_until' => manifest['hold_until'],
+        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
+      }
+    end
+
+    def self.restore(manifest, source_root, target_root, evidence, now)
+      restore_copy(manifest, source_root, target_root, evidence, now)
+      restore_result(manifest, evidence, now)
     end
   end
 end
