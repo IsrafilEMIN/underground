@@ -3,6 +3,7 @@ require 'json'
 require 'etc'
 require 'time'
 require 'fileutils'
+require 'securerandom'
 require_relative 'sync'
 
 module UG
@@ -11,6 +12,7 @@ module UG
     DEFAULT_PUBLISHED = '/Users/Shared/underground-status/underground.json'
     ALERT_TIMEOUT = 10
     MAX_STATUS = 1_048_576
+    UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
 
     SECRET_PATTERN = Regexp.new(
       'gh[pousr]_[A-Za-z0-9]{20,}' \
@@ -316,7 +318,8 @@ module UG
         prev = old_active[id]
         since = prev ? prev['since'] : stamp
         alerted = prev ? prev['alerted'] == true : false
-        entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since }
+        occurrence_id = prev ? prev['occurrence_id'] : SecureRandom.uuid
+        entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since, 'occurrence_id' => occurrence_id }
         events << public_event(run, stamp, 'begin', entry) unless prev
         if alert_argv && (!prev || !alerted)
           pending << event('begin', entry)
@@ -523,12 +526,19 @@ module UG
     end
 
     def public_event(run, stamp, kind, msg)
-      { 'format' => 1, 'time' => stamp, 'run' => run.to_s, 'event' => kind,
-        'id' => msg['id'], 'since' => msg['since'] }
+      event = { 'format' => 1, 'time' => stamp, 'run' => run.to_s, 'event' => kind,
+                'id' => msg['id'], 'since' => msg['since'] }
+      event['occurrence_id'] = msg['occurrence_id'] if msg['occurrence_id'].is_a?(String)
+      event
+    end
+
+    def occurrence_for(msg)
+      value = msg['occurrence_id']
+      UUID === value ? value : SecureRandom.uuid
     end
 
     def event(name, msg)
-      { 'event' => name, 'id' => msg['id'], 'text' => msg['text'], 'do' => msg['do'], 'since' => msg['since'] }
+      msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge('event' => name, 'event_id' => SecureRandom.uuid)
     end
 
     def scrub(text, limit = 400)
@@ -610,6 +620,7 @@ module UG
             'text' => scrub(msg['text'], 400),
             'do' => scrub(msg['do'], 200),
             'since' => msg['since'],
+            'occurrence_id' => occurrence_for(msg),
             'alerted' => false
           }
         end
@@ -637,6 +648,7 @@ module UG
               'text' => msg['text'],
               'do' => msg['do'],
               'since' => msg['since'],
+              'occurrence_id' => occurrence_for(msg),
               'alerted' => msg['alerted'] == true
             }
           end
@@ -647,13 +659,11 @@ module UG
             next unless item.is_a?(Hash)
             next unless item['event'] == 'begin' || item['event'] == 'end'
             next unless item['id'].is_a?(String) && item['text'].is_a?(String) && item['do'].is_a?(String) && item['since'].is_a?(String)
-            pending << {
-              'event' => item['event'],
-              'id' => item['id'],
-              'text' => item['text'],
-              'do' => item['do'],
-              'since' => item['since']
-            }
+            # A pre-upgrade delivery may already have taken effect without IDs.
+            if item.key?('occurrence_id') || item.key?('event_id')
+              next unless UUID === item['occurrence_id'] && UUID === item['event_id']
+            end
+            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id', 'event_id')
           end
         end
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
@@ -748,7 +758,7 @@ module UG
         'text' => ev['text'],
         'do' => ev['do'],
         'since' => ev['since']
-      }) + "\n"
+      }.merge(ev.slice('occurrence_id', 'event_id'))) + "\n"
       IO.pipe do |reader, writer|
         writer.write(payload)
         writer.close

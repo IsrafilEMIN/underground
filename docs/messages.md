@@ -13,7 +13,7 @@ The owner settings file (`host.yml`, mode 0600) has these fields for this block:
 | `alert` | optional argv list of strings; the program runs directly, without a shell, and its first entry must be an absolute path | none |
 | `secrets` | optional map from a plain name to an absolute secret file path; values are never put in the settings | none |
 
-The owner data folder is `<account.folder>/owner` (mode 0700). It holds `messages.json` (active messages and pending alert events), `log.jsonl` and the run counter inside `messages.json`. The published status file is `/Users/Shared/underground-status/underground.json` (folder mode 0755, file mode 0644), replaced atomically.
+The owner data folder is `<account.folder>/owner` (mode 0700). It holds `messages.json` (active messages with their occurrence IDs and pending alert events with their event IDs), `log.jsonl` and the run counter inside `messages.json`. The published status file is `/Users/Shared/underground-status/underground.json` (folder mode 0755, file mode 0644), replaced atomically.
 
 ## Published status
 
@@ -23,13 +23,13 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 {
   "format": 1,
   "program": "underground",
-  "state": "ok",
+  "state": "attention",
   "facts": [
     {"name": "delivered commit", "text": "abc1234"},
     {"name": "last look", "text": "2027-01-04T20:00:00Z"}
   ],
   "messages": [
-    {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z"}
+    {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
   ],
   "last_run": "2027-01-04T20:00:00Z",
   "stale_after": "2027-01-04T20:03:00Z"
@@ -44,22 +44,28 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 - Secret check problems become messages named `secret:<name>`.
 - Tool state is read from `<account.folder>/wish/tools.json` and `<account.folder>/tools/result.json`: `tools-invalid`, `tool-failed:<name>`, `wish-missing`, `tools-refused` and `tools-late` become messages, and every result tool with exit 0 adds the fact `tool <name>` with its version. See [tools](tools.md).
 - `since` stays at the first time a message id appeared while that message stays active.
+- `occurrence_id` is a UUID assigned once when a problem id becomes active, even when no alert is configured. It stays the same while that problem remains active, including in `messages.json` and when the active state is seeded from the published status after the state file is missing or corrupt. A problem that ends and later starts again gets a new `occurrence_id`.
+- Active problems saved before `occurrence_id` existed acquire one on the next `record`; there is no retroactive link to alerts sent earlier.
 - `last_run` and `stale_after` are added fields; existing format-1 fields keep their names.
 - Public terminal records `run` (decimal string), `log` (the one-line sync summary) and `events` (that sync's message transitions, no text) are added fields; older snapshots may omit them. See [clients](clients.md).
 
-`ug-status [--json] [--published PATH]` needs no settings file. It reads the published status (default `/Users/Shared/underground-status/underground.json`) and exits `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large, or not valid format-1 JSON. If `stale_after` is in the past, `ug-status` adds the message `stale` ("the last sync is too old") and reports `attention` without rewriting the published file. Plain output is unchanged; `--json` includes `run`, `log` and `events` when the published snapshot has them. See [clients](clients.md).
+`ug-status [--json] [--published PATH]` needs no settings file. It reads the published status (default `/Users/Shared/underground-status/underground.json`) and exits `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large, or not valid format-1 JSON. If `stale_after` is in the past, `ug-status` adds the message `stale` ("the last sync is too old") without `occurrence_id` and reports `attention` without rewriting the published file. The reader-added message has no IDs and never triggers an alert. Plain output is unchanged; `--json` includes `run`, `log` and `events` when the published snapshot has them. See [clients](clients.md).
 
 ## Alerts
 
-When `alert` is configured, `record` sends one JSON object per message change on the command's standard input (one line, then end of input):
+When `alert` is configured, `record` sends one JSON object per message change on the command's standard input (one line, then end of input). This example shows `begin` and `end` for one occurrence:
 
 ```json
-{"format":1,"program":"underground","event":"begin","id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z"}
+{"format":1,"program":"underground","event":"begin","id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","event_id":"9a7e6c52-1b84-4f30-b2d7-5c8e0a1f3b64"}
+{"format":1,"program":"underground","event":"end","id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","event_id":"c41d2b70-6f93-4a15-9e2c-0b7d8a3e5f19"}
 ```
 
-- `event` is `begin` when a message id starts and `end` when it ends. Events are stored per message id, so each begin and each end fires once.
+- `event` is `begin` when a message id starts and `end` when it ends. Events are stored per message id, so each begin and each end is queued once.
+- `begin` and `end` for the same active problem share its `occurrence_id`. Each event has its own `event_id` UUID, assigned when the event is queued.
 - The command runs as an argv list (no shell), its output is discarded and it has a 10-second time limit.
-- Events wait in `messages.json` in order. If the command fails or times out, the event stays queued and is tried again on the next run. A recovered run still publishes `ok` while the end event waits.
+- An event is acknowledged only when the command exits `0`. A failed command or a timeout leaves that event at the front of the queue; the next run retries it with the same `event_id` and identical JSON, including across a restart. Later events wait behind it, so delivery is at least once and a receiver can ignore a repeated `event_id`.
+- Events wait in `messages.json` in order, and a recovered run still publishes `ok` while an end event waits.
+- Queued events saved before IDs existed stay unchanged and are sent without `occurrence_id` or `event_id`; they are not given IDs retroactively.
 - While any secret check problem exists, the alert command does not run and all events stay queued; once every secret passes, the queued events are delivered in their order. Holding is logged as a warning.
 - Text, advice and alert payloads are checked for secret patterns and configured secret paths; matches become `[removed]`. A failed alert never stops the status or log write.
 

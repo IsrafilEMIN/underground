@@ -1784,6 +1784,22 @@
 -      if alert_argv && secrets_ok
 +      if alert_argv
 
+@ 44.16 core/lib/messages.rb
+-        occurrence_id = prev ? prev['occurrence_id'] : SecureRandom.uuid
++        occurrence_id = SecureRandom.uuid
+
+@ 44.17 core/lib/messages.rb
+-      msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge('event' => name, 'event_id' => SecureRandom.uuid)
++      msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge('event' => name, 'event_id' => msg['occurrence_id'])
+
+@ 44.18 core/lib/messages.rb
+-            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id', 'event_id')
++            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id')
+
+@ 44.19 core/lib/messages.rb
+-            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id', 'event_id')
++            pending << item.merge('occurrence_id' => occurrence_for(item), 'event_id' => SecureRandom.uuid)
+
 @ 45.1 core/lib/config.bash
 -    cfg_sync=1; cfg_sync_json=$sync_out
 +    cfg_sync=0; cfg_sync_json=$sync_out
