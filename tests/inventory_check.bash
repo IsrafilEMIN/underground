@@ -29,3 +29,15 @@ t_54_5() {
 t_54_6() {
   ic_run evidence
 }
+
+t_54_7() {
+  ic_run manifest
+}
+
+t_54_8() {
+  ic_run restore_gate
+}
+
+t_54_9() {
+  ic_run evidence_gate
+}

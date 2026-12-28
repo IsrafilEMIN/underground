@@ -3391,3 +3391,16 @@
 @ 47.46 core/lib/recovery.rb
 -      return file if file.flock(File::LOCK_EX | File::LOCK_NB)
 +      return file if true
+
+@ 54.7 core/lib/transfer.rb
+-      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
++      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
+
+@ 54.8 core/lib/transfer.rb
+-    def self.remove_created_tree(path)
++    def self.remove_created_tree(path)
++      return
+
+@ 54.9 core/lib/evidence.rb
+-          unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
++          unless record['caught'] == true && record['observed'] == true

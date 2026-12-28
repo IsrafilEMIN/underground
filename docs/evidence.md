@@ -31,9 +31,11 @@ The document has exactly the top-level keys `format`, `plan`, `breaks` and
 
 Every baseline record must exit `0` with `observed: true`, and every
 baseline must pass before any break record runs. Every break record must
-have `observed: true` and `caught: true`. Each planned test must appear
-exactly once as a baseline and once as a break. A pass exits `0` with
-`ok: true`, `command: "baseline"`, `planned`, `passed` and `breaks_caught`.
+exit nonzero with `observed: true` and `caught: true`; a break record that
+still exits `0` is an escaped break. A crashed or skipped baseline or break
+record cannot count as a pass. Each planned test must appear exactly once as
+a baseline and once as a break. A pass exits `0` with `ok: true`,
+`command: "baseline"`, `planned`, `passed` and `breaks_caught`.
 
 Exit codes and ids:
 
@@ -42,10 +44,10 @@ Exit codes and ids:
 - `66` `baseline_incomplete`: a break ran before every baseline passed.
 - `66` `missing_isolated_break`: planned cases share one break description.
 - `66` `incomplete_results`: a planned baseline or break record is missing
-  or repeated; `skipped_case` when a baseline record exits `66`.
+  or repeated; `skipped_case` when a baseline or break record exits `66`.
 - `65` `escaped_break`: a break still passes.
-- `70` `crashed_test` when a baseline record exits `70`, or `crashed` for
-  an unexpected internal error.
+- `70` `crashed_test` when a baseline or break record exits `70`, or
+  `crashed` for an unexpected internal error.
 - `78` `invalid_evidence`: malformed, non-JSON, symlinked, oversized or
   wrong-shaped evidence.
 - `64` `usage`: wrong command syntax.
@@ -73,13 +75,16 @@ The document has exactly the top-level keys `format`, `build`, `proof`,
 - `reviewer`: nonempty string.
 
 `review` accepts optional `--head REV` and `--build-digest HEX` to pin the
-current revision and build. A pass requires `class` to be `"installed"`,
-the proof revision, digest and environment to match the build (and the
-pinned values when given), `exit: 0` with `observed: true`, `leak_free:
-true`, `diff_comparison: true` and `cleanup: "completed"`. A pass exits
-`0` with `ok: true`, `command: "review"`, `revision`, `digest`,
-`environment`, `attempt`, `class: "installed"`, `diff_comparison: true`
-and `cleanup: "completed"`.
+current revision and build. Each build revision, digest and environment
+uses its own review document and proof; the gate compares them as a build
+matrix, accepts each matching document separately and refuses a proof from
+another build or revision (`another_build` / `another_revision`). A pass
+requires `class` to be `"installed"`, the proof revision, digest and
+environment to match the build (and the pinned values when given), `exit:
+0` with `observed: true`, `leak_free: true`, `diff_comparison: true` and
+`cleanup: "completed"`. A pass exits `0` with `ok: true`, `command:
+"review"`, `revision`, `digest`, `environment`, `attempt`, `class:
+"installed"`, `diff_comparison: true` and `cleanup: "completed"`.
 
 Exit codes and ids:
 
@@ -105,4 +110,7 @@ Exit codes and ids:
 
 Errors with `--json` print `ok: false`, `program`, `command`, `code`,
 `id`, `text`, `action` and `exit`; document content and paths are left
-out. A file must be a regular non-symlink file of at most 8 MiB.
+out. A file must be a regular non-symlink file of at most 8 MiB; duplicate
+JSON fields, symlinks, missing files and oversized input are refused as
+`invalid_evidence`. Standard input works when `--file` is omitted, and all
+reads leave every evidence and result file unchanged.

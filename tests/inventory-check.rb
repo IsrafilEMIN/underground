@@ -5,11 +5,13 @@ require "fileutils"
 require "json"
 require "open3"
 require "rbconfig"
+require "socket"
 require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
 TOOL = File.join(ROOT, "core", "bin", "ug-inventory")
 EVIDENCE_TOOL = File.join(ROOT, "core", "bin", "ug-evidence")
+RETIRE_TOOL = File.join(ROOT, "core", "bin", "ug-retire-check")
 NOW = Time.now.to_i
 DAY = 86_400
 HOLD = 30 * DAY
@@ -31,6 +33,135 @@ end
 
 def run_evidence(*args)
   Open3.capture3(RbConfig.ruby, EVIDENCE_TOOL, *args)
+end
+
+def run_evidence_stdin(args, stdin_data)
+  Open3.capture3(RbConfig.ruby, EVIDENCE_TOOL, *args, stdin_data: stdin_data)
+end
+
+def run_retire(stage, payload)
+  Open3.capture3(RbConfig.ruby, RETIRE_TOOL, stage, stdin_data: JSON.generate(payload))
+end
+
+def deep_copy(value)
+  JSON.parse(JSON.generate(value))
+end
+
+def check_refusal!(out, err, status, code, id, label, text = nil, program = nil)
+  detail = parse_json!(out, label)
+  keys = %w[format program command ok code id text action exit]
+  check!(detail.keys.sort == keys.sort, "#{label} refusal keys are wrong: #{detail.keys.inspect}")
+  check!(status.exitstatus == code && err.empty? && detail["ok"] == false &&
+         detail["code"] == code && detail["id"] == id && detail["exit"] == code &&
+         (program.nil? || detail["program"] == program) &&
+         (text.nil? || detail["text"] == text),
+         "#{label} refusal is wrong: #{out} #{err}")
+  check!(!out.include?("ghp_") && !out.include?("/private/synthetic") &&
+         !out.include?("independent observer"),
+         "#{label} refusal leaked input evidence")
+  detail
+end
+
+def evidence_refusal_case!(work, command, doc, label, code, id, text)
+  path = File.join(work, "#{label}.json")
+  File.binwrite(path, JSON.generate(doc))
+  before = Digest::SHA256.file(path).hexdigest
+  out, err, status = run_evidence(command, "--file", path, "--json")
+  check_refusal!(out, err, status, code, id, label, text, "ug-evidence")
+  check!(Digest::SHA256.file(path).hexdigest == before, "#{label} changed its evidence file")
+  path
+end
+
+def host_inventory
+  methods = {
+    "identity" => "copy",
+    "installation" => "recreate",
+    "files" => "copy",
+    "clients" => "exclude",
+    "workflows" => "copy"
+  }
+  items = methods.each_with_index.map do |(group, method_name), index|
+    name = "#{group}-item"
+    item = {
+      "name" => name,
+      "group" => group,
+      "owner" => "owner-#{group}",
+      "source" => "/srv/#{name}",
+      "destination" => "/backup/#{name}",
+      "bytes" => 10 + index,
+      "sha256" => format("%064x", index + 1),
+      "mode" => "0600",
+      "consumers" => ["consumer-#{group}"],
+      "method" => method_name,
+      "verification" => "verified #{name}",
+      "rollback" => "rollback #{name}"
+    }
+    if method_name == "exclude"
+      item["reason"] = "rebuildable"
+      item["replacement"] = "rebuilt from source"
+      item["replacement_verified"] = true
+    end
+    item
+  end
+  {
+    "observed" => items.map { |item| item["name"] },
+    "items" => items,
+    "census_complete" => true,
+    "consistent_copy" => true,
+    "originals_intact" => true,
+    "separate_logins" => true,
+    "single_writer" => true
+  }
+end
+
+def sample_baseline
+  {
+    "format" => 1,
+    "plan" => ["1.1", "1.2"],
+    "breaks" => {
+      "1.1" => "break for case 1.1",
+      "1.2" => "break for case 1.2"
+    },
+    "records" => [
+      {"id" => "1.1", "phase" => "baseline", "exit" => 0, "observed" => true},
+      {"id" => "1.2", "phase" => "baseline", "exit" => 0, "observed" => true},
+      {"id" => "1.1", "phase" => "break", "exit" => 1, "observed" => true, "caught" => true},
+      {"id" => "1.2", "phase" => "break", "exit" => 1, "observed" => true, "caught" => true}
+    ]
+  }
+end
+
+def sample_review
+  {
+    "format" => 1,
+    "build" => {
+      "revision" => "rev-1",
+      "digest" => "c" * 64,
+      "environment" => "darwin-arm64 bash 3.2",
+      "inputs_digest" => "d" * 64
+    },
+    "proof" => {
+      "class" => "installed",
+      "revision" => "rev-1",
+      "digest" => "c" * 64,
+      "environment" => "darwin-arm64 bash 3.2",
+      "attempt" => 2,
+      "exit" => 0,
+      "cause" => "none",
+      "action" => "none",
+      "effect" => "receiver saw one marker /private/synthetic/ghp_1234567890",
+      "observer" => "independent observer ghp_1234567890 /private/synthetic/file",
+      "cleanup" => "completed",
+      "observed" => true,
+      "leak_free" => true,
+      "diff_comparison" => true
+    },
+    "attempts" => [
+      {"attempt" => 1, "exit" => 1},
+      {"attempt" => 2, "exit" => 0}
+    ],
+    "reviewer" => "independent reviewer"
+  }
 end
 
 def parse_json!(text, label)
@@ -741,6 +872,652 @@ if wanted?("evidence")
            "baseline refusals changed the evidence file")
   end
   puts "ok evidence"
+end
+
+if wanted?("manifest")
+  Dir.mktmpdir("ug-man.") do |work|
+    root = File.join(work, "root")
+    FileUtils.mkdir_p(root)
+    build_tree(root)
+    before_root = tree_state(root)
+    data = File.join(root, "data")
+    jobs = File.join(root, "jobs")
+    custom = File.join(root, "customizations")
+
+    out, err, status = run_tool("scan", "--data", data, "--jobs", jobs,
+                                "--customizations", custom, "--now", NOW.to_s, "--json")
+    manifest = parse_json!(out, "explicit scan")
+    check!(status.exitstatus == 0 && err.empty? && manifest["ok"] == true &&
+           manifest["command"] == "scan" && manifest["complete"] == true &&
+           manifest["preserve"] == true,
+           "explicit root scan failed: #{out} #{err}")
+    fields = %w[format program command ok state complete categories items summary inactive_since
+                hold_until hold_active preserve manifest_sha256].sort
+    check!(manifest.keys.sort == fields,
+           "manifest does not have the exact fields: #{manifest.keys.inspect}")
+    check!(manifest["inactive_since"].nil? && manifest["hold_until"].nil? &&
+           manifest["hold_active"].nil?, "scan without inactive_since reported a hold")
+    items = manifest["items"]
+    files = items.select { |i| i["kind"] == "file" }
+    categories = {}
+    %w[data jobs customizations].each do |category|
+      own = items.select { |i| i["category"] == category }
+      categories[category] = {
+        "items" => own.length,
+        "files" => own.count { |i| i["kind"] == "file" },
+        "dirs" => own.count { |i| i["kind"] == "dir" },
+        "symlinks" => own.count { |i| i["kind"] == "symlink" },
+        "bytes" => own.select { |i| i["kind"] == "file" }.sum { |i| i["bytes"] }
+      }
+    end
+    expected_summary = {
+      "items" => items.length,
+      "files" => files.length,
+      "dirs" => items.count { |i| i["kind"] == "dir" },
+      "symlinks" => items.count { |i| i["kind"] == "symlink" },
+      "bytes" => files.sum { |i| i["bytes"] },
+      "categories" => categories
+    }
+    check!(manifest["summary"] == expected_summary,
+           "manifest summary does not match the scanned items")
+    check!(manifest["manifest_sha256"].match?(/\A[0-9a-f]{64}\z/),
+           "manifest has no sha256 digest")
+    out, err, status = run_tool("scan", "--root", root, "--now", NOW.to_s, "--json")
+    root_manifest = parse_json!(out, "root scan")
+    check!(status.exitstatus == 0 && err.empty? && root_manifest == manifest,
+           "explicit roots and --root produced different manifests")
+    check!(tree_state(root) == before_root, "scan changed the host tree")
+
+    link_root = File.join(work, "link-root")
+    File.symlink(root, link_root)
+    out, err, status = run_tool("scan", "--root", link_root, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "incomplete", "symlinked root scan",
+                   "incomplete inventory", "ug-inventory")
+    check!(!out.include?(link_root) && !out.include?(root),
+           "symlinked scan refusal leaked a path")
+
+    special = File.join(work, "special")
+    FileUtils.mkdir_p(File.join(special, "data"))
+    FileUtils.mkdir_p(File.join(special, "jobs"))
+    FileUtils.mkdir_p(File.join(special, "customizations"))
+    socket_path = File.join(special, "customizations", "sock")
+    server = UNIXServer.new(socket_path)
+    server.close
+    out, err, status = run_tool("scan", "--root", special, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 77, "unsafe", "special file scan",
+                   "inventory holds an unsupported item type", "ug-inventory")
+    check!(File.lstat(socket_path).socket?, "refused scan removed the special file")
+
+    out, err, status = run_tool("scan", "--root", root, "--data", data, "--json")
+    check_refusal!(out, err, status, 64, "usage", "mixed roots", nil, "ug-inventory")
+    out, err, status = run_tool("scan", "--root", root, "--inactive-since", (NOW + DAY).to_s,
+                                "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 64, "usage", "future inactive", nil, "ug-inventory")
+
+    payload = host_inventory
+    out, err, status = run_retire("inventory", payload)
+    check!(status.exitstatus == 0 && err.empty? && out == "inventory: passed\n",
+           "valid host manifest was not accepted: #{out.inspect} #{err.inspect}")
+    unlisted = deep_copy(payload)
+    unlisted["observed"] << ".host-volume-state"
+    out, err, status = run_retire("inventory", unlisted)
+    check!(status.exitstatus == 76 && out.empty? &&
+           err.include?("ug-retire-check: unlisted item"),
+           "unlisted host data was not refused: #{out.inspect} #{err.inspect}")
+    unproven = deep_copy(payload)
+    unproven["items"].find { |item| item["method"] == "exclude" }.delete("replacement_verified")
+    out, err, status = run_retire("inventory", unproven)
+    check!(status.exitstatus == 76 && out.empty? &&
+           err.include?("ug-retire-check: exclusion not proven"),
+           "unproven exclusion was not refused: #{out.inspect} #{err.inspect}")
+
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(private_dir)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    evidence = base_evidence(manifest, nil)
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+    out, err, status = run_tool("verify", "--manifest", manifest_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "manifest verify")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "verify", "valid manifest was not accepted: #{out} #{err}")
+
+    missing_field = deep_copy(manifest)
+    missing_field.delete("hold_active")
+    missing_path = File.join(private_dir, "missing-field.json")
+    File.binwrite(missing_path, JSON.generate(missing_field))
+    out, err, status = run_tool("verify", "--manifest", missing_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 77, "metadata_mismatch", "missing manifest field",
+                   "manifest is not valid", "ug-inventory")
+
+    bad_digest = deep_copy(manifest)
+    bad_digest["manifest_sha256"] = "f" * 64
+    bad_digest_path = File.join(private_dir, "bad-digest.json")
+    File.binwrite(bad_digest_path, JSON.generate(bad_digest))
+    out, err, status = run_tool("verify", "--manifest", bad_digest_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 77, "metadata_mismatch", "bad manifest digest",
+                   "manifest digest does not match", "ug-inventory")
+
+    bad_summary = deep_copy(manifest)
+    bad_summary["summary"]["items"] += 1
+    bad_summary_path = File.join(private_dir, "bad-summary.json")
+    File.binwrite(bad_summary_path, JSON.generate(bad_summary))
+    out, err, status = run_tool("verify", "--manifest", bad_summary_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 77, "metadata_mismatch", "bad manifest summary",
+                   "manifest summary does not match", "ug-inventory")
+
+    extra_field = deep_copy(manifest)
+    extra_field["token"] = "synthetic"
+    extra_path = File.join(private_dir, "extra-field.json")
+    File.binwrite(extra_path, JSON.generate(extra_field))
+    out, err, status = run_tool("verify", "--manifest", extra_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 77, "metadata_mismatch", "extra manifest field",
+                   "manifest is not valid", "ug-inventory")
+
+    broken_path = File.join(private_dir, "broken.json")
+    File.binwrite(broken_path, "{not json")
+    out, err, status = run_tool("verify", "--manifest", broken_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "manifest", "malformed manifest",
+                   "manifest is missing or not valid", "ug-inventory")
+
+    link_manifest = File.join(private_dir, "manifest-link.json")
+    File.symlink(manifest_path, link_manifest)
+    out, err, status = run_tool("verify", "--manifest", link_manifest, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "manifest", "symlink manifest",
+                   "manifest is missing or not valid", "ug-inventory")
+    check!(File.symlink?(link_manifest), "refused symlink manifest changed the link")
+
+    absent_path = File.join(private_dir, "absent.json")
+    out, err, status = run_tool("verify", "--manifest", absent_path, "--root", root,
+                                "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "manifest", "absent manifest",
+                   "manifest is missing or not valid", "ug-inventory")
+
+    check!(tree_state(root) == before_root, "manifest checks changed the host tree")
+    check!(before_private == [Digest::SHA256.file(manifest_path).hexdigest,
+                              Digest::SHA256.file(evidence_path).hexdigest],
+           "manifest checks changed the manifest or evidence")
+    check!(Dir.children(work).sort == ["link-root", "private", "root", "special"],
+           "manifest checks created, moved or removed a work item")
+  end
+  puts "ok manifest"
+end
+
+if wanted?("restore_gate")
+  Dir.mktmpdir("ug-inventory-restore-gate.") do |work|
+    original = File.join(work, "original")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(original)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(original)
+    large = "0123456789abcdef" * 4375
+    write_file(File.join(original, "data", "large.bin"), large, 0o640)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(original, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    evidence = base_evidence(manifest, inactive)
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    before_original = tree_state(original)
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+    total = manifest["items"].select { |i| i["kind"] == "file" }.sum { |i| i["bytes"] }
+    check!(total > 65_536, "the restore fixture has no multichunk file")
+
+    restored = File.join(work, "restored")
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", original,
+                                "--target", restored, "--evidence", evidence_path,
+                                "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "restore gate")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "restore" && result["restored"] == true &&
+           result["restore_accepted"] == true && result["target_verified"] == true &&
+           result["source_preserved"] == true && result["preserve"] == true &&
+           result["remove"] == false && result["bytes"] == total &&
+           result["items"] == manifest["items"].length &&
+           result["manifest_sha256"] == manifest["manifest_sha256"] &&
+           result["backup_sha256"] == BACKUP_SHA,
+           "restore copy gate failed: #{out} #{err}")
+    check!(tree_state(original) == before_original, "restore changed the source tree")
+    check!(tree_shape(restored) == tree_shape(original), "restored shape differs from source")
+    check!(tree_owners(restored) == tree_owners(original), "restored owners differ from source")
+    check!(Digest::SHA256.file(File.join(restored, "data", "large.bin")).hexdigest ==
+           Digest::SHA256.hexdigest(large), "restored large file differs from source")
+    check!([Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest] == before_private,
+           "restore changed the manifest or evidence")
+    before_restored_tree = tree_state(restored)
+
+    held = File.join(work, "original-held")
+    File.rename(original, held)
+    begin
+      out, err, status = run_tool("verify", "--manifest", manifest_path, "--root", restored,
+                                  "--evidence", evidence_path, "--now", NOW.to_s, "--json")
+      verified = parse_json!(out, "source-free verify")
+      check!(status.exitstatus == 0 && err.empty? && verified["ok"] == true &&
+             verified["command"] == "verify",
+             "verify needed the source path: #{out} #{err}")
+      check!(tree_state(held) == before_original, "verify changed the held source tree")
+    ensure
+      File.rename(held, original)
+    end
+    check!(tree_state(original) == before_original,
+           "source was not preserved across isolation check")
+
+    mapped_evidence = deep_copy(evidence)
+    mapped_evidence["restore"]["target_owner"] = "#{Process.uid}:#{Process.gid}"
+    mapped_path = File.join(private_dir, "mapped.json")
+    File.binwrite(mapped_path, JSON.generate(mapped_evidence))
+    mapped = File.join(work, "mapped")
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", original,
+                                "--target", mapped, "--evidence", mapped_path,
+                                "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "mapped restore")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["target_verified"] == true && result["source_preserved"] == true,
+           "mapped owner restore failed: #{out} #{err}")
+    check!(tree_shape(mapped) == tree_shape(original), "mapped restore shape differs")
+    check!(tree_owners(mapped).all? { |_rel, uid, gid| uid == Process.uid && gid == Process.gid },
+           "mapped restore did not apply target_owner")
+
+    if Process.uid != 0
+      bad_owner = deep_copy(evidence)
+      bad_owner["restore"]["target_owner"] = "#{Process.uid + 1}:#{Process.gid + 1}"
+      bad_owner_path = File.join(private_dir, "bad-owner.json")
+      File.binwrite(bad_owner_path, JSON.generate(bad_owner))
+      blocked = File.join(work, "blocked")
+      children_before = Dir.children(work).sort
+      private_before = [Digest::SHA256.file(manifest_path).hexdigest,
+                        Digest::SHA256.file(evidence_path).hexdigest,
+                        Digest::SHA256.file(mapped_path).hexdigest,
+                        Digest::SHA256.file(bad_owner_path).hexdigest]
+      out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", original,
+                                  "--target", blocked, "--evidence", bad_owner_path,
+                                  "--now", NOW.to_s, "--json")
+      detail = parse_json!(out, "metadata failure restore")
+      check!(status.exitstatus == 77 && err.empty? && detail["ok"] == false &&
+             detail["code"] == 77 && detail["id"] == "metadata_mismatch" &&
+             !out.include?(blocked),
+             "failed metadata restore was not refused safely: #{out} #{err}")
+      check!(!File.exist?(blocked) && !File.symlink?(blocked),
+             "failed metadata restore left the target")
+      check!(Dir.children(work).sort == children_before,
+             "failed metadata restore left a staging folder")
+      check!(tree_state(original) == before_original,
+             "failed metadata restore changed the source")
+      check!([Digest::SHA256.file(manifest_path).hexdigest,
+              Digest::SHA256.file(evidence_path).hexdigest,
+              Digest::SHA256.file(mapped_path).hexdigest,
+              Digest::SHA256.file(bad_owner_path).hexdigest] == private_before,
+             "failed metadata restore changed private files")
+    end
+
+    space = deep_copy(evidence)
+    space["restore"]["required_bytes"] = total - 1
+    space["restore"]["free_bytes"] = total
+    space_path = File.join(private_dir, "space.json")
+    File.binwrite(space_path, JSON.generate(space))
+    no_space = File.join(work, "no-space")
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", original,
+                                "--target", no_space, "--evidence", space_path,
+                                "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "free_space", "restore space",
+                   "free space", "ug-inventory")
+    check!(!File.exist?(no_space) && !File.symlink?(no_space),
+           "space refusal created the restore target")
+    out, err, status = run_tool("verify", "--manifest", manifest_path, "--root", restored,
+                                "--evidence", space_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "free_space", "verify space",
+                   "free space", "ug-inventory")
+
+    tight = deep_copy(evidence)
+    tight["restore"]["required_bytes"] = total
+    tight["restore"]["free_bytes"] = total - 1
+    tight_path = File.join(private_dir, "tight.json")
+    File.binwrite(tight_path, JSON.generate(tight))
+    tight_target = File.join(work, "tight")
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--source", original,
+                                "--target", tight_target, "--evidence", tight_path,
+                                "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "free_space", "tight space",
+                   "free space", "ug-inventory")
+    check!(!File.exist?(tight_target) && !File.symlink?(tight_target),
+           "tight space refusal created the restore target")
+
+    old_inactive = NOW - (40 * DAY)
+    old_manifest = scan_root(original, old_inactive)
+    old_manifest_path = File.join(private_dir, "old-manifest.json")
+    File.binwrite(old_manifest_path, JSON.generate(old_manifest))
+    retired = deep_copy(base_evidence(old_manifest, old_inactive))
+    retired["old_account"] = "alice-old"
+    retired["handovers"] = [NOW - (45 * DAY)]
+    retired["switch_complete"] = true
+    retired["independent_operation"] = true
+    retired["unresolved_failures"] = []
+    retired["backup"]["verified_at"] = NOW - (35 * DAY)
+    retired["restore"]["accepted_at"] = NOW - (34 * DAY)
+    retire_path = File.join(private_dir, "retire.json")
+    File.binwrite(retire_path, JSON.generate(retired))
+
+    out, err, status = run_tool("verify", "--manifest", old_manifest_path, "--root", restored,
+                                "--evidence", retire_path, "--now", NOW.to_s, "--json")
+    expired = parse_json!(out, "expired verify")
+    check!(status.exitstatus == 0 && err.empty? && expired["ok"] == true &&
+           expired["hold_active"] == false && expired["preserve"] == true,
+           "expired hold verify failed: #{out} #{err}")
+
+    before_children = Dir.children(work).sort
+    before_retire_trees = [tree_state(original), tree_state(restored), tree_state(private_dir)]
+    out, err, status = run_tool("retire", "--manifest", old_manifest_path, "--root", restored,
+                                "--evidence", retire_path, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "owner_approval", "retire without approval",
+                   "owner approval", "ug-inventory")
+    check!([tree_state(original), tree_state(restored), tree_state(private_dir)] == before_retire_trees &&
+           Dir.children(work).sort == before_children,
+           "held retirement changed a tree or work item")
+
+    approved = deep_copy(retired)
+    approved["approval"] = {
+      "action" => "remove", "account" => "alice-old",
+      "sha256" => BACKUP_SHA, "approved_at" => NOW - (4 * DAY)
+    }
+    approved_path = File.join(private_dir, "approved.json")
+    File.binwrite(approved_path, JSON.generate(approved))
+    before_approved_private = tree_state(private_dir)
+    out, err, status = run_tool("retire", "--manifest", old_manifest_path, "--root", restored,
+                                "--evidence", approved_path, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "approved retire")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["state"] == "review" && result["owner_review"] == true &&
+           result["remove"] == false && result["preserve"] == true &&
+           result["restore_accepted"] == true && result["hold_active"] == false &&
+           result["hold_until"] == old_inactive + HOLD &&
+           result["manifest_sha256"] == old_manifest["manifest_sha256"] &&
+           result["backup_sha256"] == BACKUP_SHA &&
+           result["items"] == old_manifest["items"].length &&
+           result["bytes"] == total,
+           "approved retirement was not review only: #{out} #{err}")
+    check!(tree_state(original) == before_original &&
+           tree_state(restored) == before_restored_tree &&
+           tree_state(private_dir) == before_approved_private &&
+           Dir.children(work).sort == before_children,
+           "approved retirement changed a tree, work item or evidence file")
+
+    boundary_inactive = NOW - HOLD
+    boundary_manifest = scan_root(original, boundary_inactive)
+    boundary_manifest_path = File.join(private_dir, "boundary-manifest.json")
+    File.binwrite(boundary_manifest_path, JSON.generate(boundary_manifest))
+    boundary = deep_copy(base_evidence(boundary_manifest, boundary_inactive))
+    boundary["old_account"] = "alice-old"
+    boundary["handovers"] = [NOW - HOLD]
+    boundary["switch_complete"] = true
+    boundary["independent_operation"] = true
+    boundary["unresolved_failures"] = []
+    boundary["backup"]["verified_at"] = NOW - (20 * DAY)
+    boundary["restore"]["accepted_at"] = NOW - (15 * DAY)
+    boundary["approval"] = {
+      "action" => "remove", "account" => "alice-old",
+      "sha256" => BACKUP_SHA, "approved_at" => NOW
+    }
+    boundary_path = File.join(private_dir, "boundary.json")
+    File.binwrite(boundary_path, JSON.generate(boundary))
+    before_boundary_private = tree_state(private_dir)
+    out, err, status = run_tool("retire", "--manifest", boundary_manifest_path, "--root", restored,
+                                "--evidence", boundary_path, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "boundary retire")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["state"] == "review" && result["remove"] == false &&
+           result["hold_until"] == NOW && result["hold_active"] == false,
+           "exact hold boundary was not review only: #{out} #{err}")
+    check!(tree_state(original) == before_original &&
+           tree_state(restored) == before_restored_tree &&
+           tree_state(private_dir) == before_boundary_private,
+           "boundary retirement changed a tree or evidence file")
+    check!(Dir.children(work).sort == ["mapped", "original", "private", "restored"],
+           "restore gate created, moved or removed a work item")
+  end
+  puts "ok restore_gate"
+end
+
+if wanted?("evidence_gate")
+  Dir.mktmpdir("ug-evidence-gate.") do |work|
+    baseline = sample_baseline
+    review = sample_review
+    baseline_path = File.join(work, "baseline.json")
+    review_path = File.join(work, "review.json")
+    File.binwrite(baseline_path, JSON.generate(baseline))
+    File.binwrite(review_path, JSON.generate(review))
+    before_files = [Digest::SHA256.file(baseline_path).hexdigest,
+                    Digest::SHA256.file(review_path).hexdigest]
+
+    out, err, status = run_evidence_stdin(["baseline", "--json"], JSON.generate(baseline))
+    result = parse_json!(out, "stdin baseline")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "baseline" && result["planned"] == 2 &&
+           result["passed"] == 2 && result["breaks_caught"] == 2,
+           "baseline from stdin failed: #{out} #{err}")
+
+    d = deep_copy(baseline)
+    d["records"][0]["exit"] = 70
+    evidence_refusal_case!(work, "baseline", d, "base-crashed", 70, "crashed_test", "crashed test")
+    d = deep_copy(baseline)
+    d["records"][0]["exit"] = 66
+    evidence_refusal_case!(work, "baseline", d, "base-skipped", 66, "skipped_case",
+                           "skipped required case")
+    d = deep_copy(baseline)
+    d["records"][0]["observed"] = false
+    evidence_refusal_case!(work, "baseline", d, "base-unobserved", 1, "baseline_failed",
+                           "baseline failed")
+    d = deep_copy(baseline)
+    d["records"].delete_at(3)
+    evidence_refusal_case!(work, "baseline", d, "base-missing", 66, "incomplete_results",
+                           "did not run each planned test and break once")
+    d = deep_copy(baseline)
+    d["records"] << deep_copy(d["records"][0])
+    evidence_refusal_case!(work, "baseline", d, "base-repeat", 66, "incomplete_results",
+                           "did not run each planned test and break once")
+    d = deep_copy(baseline)
+    d["records"][3]["exit"] = 70
+    evidence_refusal_case!(work, "baseline", d, "break-crashed", 70, "crashed_test",
+                           "crashed test")
+    d = deep_copy(baseline)
+    d["records"][3]["exit"] = 66
+    evidence_refusal_case!(work, "baseline", d, "break-skipped", 66, "skipped_case",
+                           "skipped required case")
+    d = deep_copy(baseline)
+    d["records"][3]["exit"] = 0
+    evidence_refusal_case!(work, "baseline", d, "break-passed", 65, "escaped_break",
+                           "still passes with the break")
+    d = deep_copy(baseline)
+    d["records"][3]["observed"] = false
+    evidence_refusal_case!(work, "baseline", d, "break-unobserved", 65, "escaped_break",
+                           "still passes with the break")
+
+    out, err, status = run_evidence_stdin(["baseline", "--json"], "{bad")
+    check_refusal!(out, err, status, 78, "invalid_evidence", "bad stdin",
+                   "not valid evidence", "ug-evidence")
+    out, err, status = run_evidence_stdin(["baseline"], "{bad")
+    check!(status.exitstatus == 78 && out.empty? &&
+           err.include?("ug-evidence: not valid evidence"),
+           "plain malformed stdin error is wrong: #{out.inspect} #{err.inspect}")
+    duplicate_raw = JSON.generate(baseline).sub('"format":1', '"format":1,"format":1')
+    duplicate_path = File.join(work, "duplicate.json")
+    File.binwrite(duplicate_path, duplicate_raw)
+    out, err, status = run_evidence("baseline", "--file", duplicate_path, "--json")
+    check_refusal!(out, err, status, 78, "invalid_evidence", "duplicate keys",
+                   "not valid evidence", "ug-evidence")
+    symlink_path = File.join(work, "baseline-link.json")
+    File.symlink(baseline_path, symlink_path)
+    out, err, status = run_evidence("baseline", "--file", symlink_path, "--json")
+    check_refusal!(out, err, status, 78, "invalid_evidence", "symlink evidence",
+                   "not valid evidence", "ug-evidence")
+    check!(File.symlink?(symlink_path) &&
+           Digest::SHA256.file(baseline_path).hexdigest == before_files[0],
+           "refused symlink evidence changed files")
+    oversized_path = File.join(work, "oversized.json")
+    File.open(oversized_path, "wb") { |file| file.truncate((8 * 1024 * 1024) + 1) }
+    out, err, status = run_evidence("baseline", "--file", oversized_path, "--json")
+    check_refusal!(out, err, status, 78, "invalid_evidence", "oversized evidence",
+                   "not valid evidence", "ug-evidence")
+    check!(File.size(oversized_path) == (8 * 1024 * 1024) + 1,
+           "refused oversized evidence changed its size")
+    missing_path = File.join(work, "missing.json")
+    out, err, status = run_evidence("baseline", "--file", missing_path, "--json")
+    check_refusal!(out, err, status, 78, "invalid_evidence", "missing evidence",
+                   "not valid evidence", "ug-evidence")
+    out, err, status = run_evidence
+    check!(status.exitstatus == 64 && out.empty? && err.include?("ug-evidence: usage:"),
+           "no-argument usage error is wrong: #{out.inspect} #{err.inspect}")
+    out, err, status = run_evidence("baseline", "--head", "rev-1", "--json")
+    check_refusal!(out, err, status, 64, "usage", "baseline head option", nil, "ug-evidence")
+    out, err, status = run_evidence("review", "--bogus", "--json")
+    check_refusal!(out, err, status, 64, "usage", "unknown option", nil, "ug-evidence")
+
+    out, err, status = run_evidence("review", "--file", review_path, "--json")
+    result = parse_json!(out, "review without pins")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "review" && result["revision"] == "rev-1" &&
+           result["digest"] == "c" * 64 && result["attempt"] == 2 &&
+           result["cleanup"] == "completed",
+           "valid review without pins failed: #{out} #{err}")
+
+    review2 = deep_copy(review)
+    review2["build"] = {
+      "revision" => "rev-2", "digest" => "f" * 64,
+      "environment" => "linux-x86_64 bash 3.2", "inputs_digest" => "a" * 64
+    }
+    review2["proof"]["revision"] = "rev-2"
+    review2["proof"]["digest"] = "f" * 64
+    review2["proof"]["environment"] = "linux-x86_64 bash 3.2"
+    review2_path = File.join(work, "review2.json")
+    File.binwrite(review2_path, JSON.generate(review2))
+    before_files << Digest::SHA256.file(review2_path).hexdigest
+    out, err, status = run_evidence("review", "--file", review2_path, "--head", "rev-2",
+                                    "--build-digest", "f" * 64, "--json")
+    result = parse_json!(out, "second build review")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["revision"] == "rev-2" && result["digest"] == "f" * 64 &&
+           result["environment"] == "linux-x86_64 bash 3.2",
+           "second build was not accepted separately: #{out} #{err}")
+    out, err, status = run_evidence("review", "--file", review2_path, "--head", "rev-2",
+                                    "--build-digest", "c" * 64, "--json")
+    check_refusal!(out, err, status, 76, "another_build", "cross build digest",
+                   "another build", "ug-evidence")
+    out, err, status = run_evidence("review", "--file", review2_path, "--head", "rev-1",
+                                    "--build-digest", "f" * 64, "--json")
+    check_refusal!(out, err, status, 76, "another_revision", "cross build revision",
+                   "another revision", "ug-evidence")
+
+    d = deep_copy(review)
+    d["proof"]["leak_free"] = false
+    evidence_refusal_case!(work, "review", d, "review-leak", 76, "evidence_leak",
+                           "evidence not leak free")
+    d = deep_copy(review)
+    d["proof"]["cleanup"] = "pending"
+    evidence_refusal_case!(work, "review", d, "review-cleanup", 76, "missing_outcome",
+                           "missing outcome field")
+    d = deep_copy(review)
+    d["proof"]["action"] = ""
+    evidence_refusal_case!(work, "review", d, "review-empty-action", 76, "missing_outcome",
+                           "missing outcome field")
+    d = deep_copy(review)
+    d["proof"]["cause"] = 42
+    evidence_refusal_case!(work, "review", d, "review-cause-type", 78, "invalid_evidence",
+                           "not valid evidence")
+    d = deep_copy(review)
+    d["proof"]["token"] = "synthetic"
+    evidence_refusal_case!(work, "review", d, "review-extra-proof", 78, "invalid_evidence",
+                           "not valid evidence")
+    d = deep_copy(review)
+    d["proof"]["environment"] = "another-os"
+    evidence_refusal_case!(work, "review", d, "review-environment", 76, "another_build",
+                           "another build")
+    d = deep_copy(review)
+    d["proof"]["digest"] = "e" * 64
+    evidence_refusal_case!(work, "review", d, "review-digest", 76, "another_build",
+                           "another build")
+    d = deep_copy(review)
+    d["proof"]["revision"] = "rev-0"
+    evidence_refusal_case!(work, "review", d, "review-revision", 76, "another_revision",
+                           "another revision")
+    d = deep_copy(review)
+    d["attempts"] = [{"attempt" => 1, "exit" => 1}, {"attempt" => 1, "exit" => 0}]
+    evidence_refusal_case!(work, "review", d, "review-duplicate-attempt", 76, "missing_attempt",
+                           "failed attempt missing")
+    d = deep_copy(review)
+    d["proof"]["attempt"] = 1
+    d["attempts"] = [{"attempt" => 1, "exit" => 0}, {"attempt" => 2, "exit" => 1}]
+    evidence_refusal_case!(work, "review", d, "review-high-attempt", 76, "stale_attempt",
+                           "stale attempt")
+    d = deep_copy(review)
+    d["attempts"] = [{"attempt" => 1, "exit" => 1}, {"attempt" => 2, "exit" => 1}]
+    evidence_refusal_case!(work, "review", d, "review-attempt-exit", 76, "stale_attempt",
+                           "stale attempt")
+    d = deep_copy(review)
+    d["attempts"] = []
+    evidence_refusal_case!(work, "review", d, "review-empty-attempts", 78, "invalid_evidence",
+                           "not valid evidence")
+    d = deep_copy(review)
+    d["proof"]["attempt"] = 0
+    evidence_refusal_case!(work, "review", d, "review-zero-attempt", 78, "invalid_evidence",
+                           "not valid evidence")
+    d = deep_copy(review)
+    d["reviewer"] = ""
+    evidence_refusal_case!(work, "review", d, "review-no-reviewer", 78, "invalid_evidence",
+                           "not valid evidence")
+    d = deep_copy(review)
+    d["build"]["digest"] = "C" * 64
+    evidence_refusal_case!(work, "review", d, "review-build-shape", 78, "invalid_evidence",
+                           "not valid evidence")
+
+    check!(Digest::SHA256.file(baseline_path).hexdigest == before_files[0] &&
+           Digest::SHA256.file(review_path).hexdigest == before_files[1] &&
+           Digest::SHA256.file(review2_path).hexdigest == before_files[2],
+           "evidence gate refusals changed an evidence file")
+
+    Dir.mktmpdir("ug-run-gate.") do |gate|
+      %w[tests/breaks host/lib host/agent].each { |dir| FileUtils.mkdir_p(File.join(gate, dir)) }
+      %w[tests/run tests/lib.bash host/lib/exit-codes host/lib/exit.bash host/agent/secret-pattern].each do |rel|
+        FileUtils.cp(File.join(ROOT, rel), File.join(gate, rel))
+      end
+      run_gate = lambda do |*ids|
+        Dir.chdir(gate) { Open3.capture3({"HOME" => gate}, "/bin/bash", "tests/run", *ids) }
+      end
+      small = File.join(gate, "tests", "small.bash")
+      File.binwrite(small, "t_1_1() {\n  fail 'the value is bad'\n}\n")
+      out, err, status = run_gate.call("1.1")
+      check!(status.exitstatus == 1 && err.empty? &&
+             out.include?("ASSERT-FAILED 1.1: the value is bad"),
+             "tests/run did not report a failed assertion: #{out.inspect} #{err.inspect}")
+      File.binwrite(small, "t_1_1() {\n  exit 9\n}\n")
+      out, err, status = run_gate.call("1.1")
+      check!(status.exitstatus == 70 && out.empty? && err.include?("run: 1.1 exited 9"),
+             "tests/run did not report a crashed test: #{out.inspect} #{err.inspect}")
+      out, err, status = run_gate.call("9.9")
+      check!(status.exitstatus == 64 && out.empty? && err.include?("no test 9.9"),
+             "tests/run did not refuse a missing test id: #{out.inspect} #{err.inspect}")
+      File.binwrite(small, "t_1_1() {\n  :\n}\n")
+      out, err, status = run_gate.call("1.1")
+      check!(status.exitstatus == 0 && err.empty? && out == "ok 1.1\n",
+             "tests/run did not report a passing test: #{out.inspect} #{err.inspect}")
+      File.binwrite(File.join(gate, "tests", "dup.bash"), "t_1_1() {\n  :\n}\n")
+      out, err, status = run_gate.call("1.1")
+      check!(status.exitstatus == 70 && out.empty? && err.include?("duplicate test ids: 1.1"),
+             "tests/run did not refuse a duplicate test id: #{out.inspect} #{err.inspect}")
+    end
+  end
+  puts "ok evidence_gate"
 end
 
 abort "unknown case: #{ARGV.join(', ')}" unless ARGV.empty?

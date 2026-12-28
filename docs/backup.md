@@ -90,9 +90,20 @@ core/bin/ug-inventory retire --manifest private/inventory.json \
 
 `scan` returns `complete: true`, `preserve: true`, the sorted items, counts,
 `manifest_sha256`, `inactive_since`, `hold_until` (30 days after inactive)
-and `hold_active`. It never deletes an inactive item or account; after the
-hold the result is still review only. An absent or unreadable location is
-`incomplete inventory` (exit `76`).
+and `hold_active`. The manifest has exactly `format`, `program`, `command`,
+`ok`, `state`, `complete`, `categories`, `items`, `summary`,
+`inactive_since`, `hold_until`, `hold_active`, `preserve` and
+`manifest_sha256`; a missing, extra, changed or malformed manifest is
+refused before any compare (`metadata_mismatch`, exit `77`; missing or
+symlinked manifest, exit `76`). `--data`, `--jobs` and `--customizations`
+name the three roots separately and produce the same manifest as `--root`.
+A symlinked or unreadable root is `incomplete inventory` (exit `76`), a
+special file is `unsafe` (exit `77`), and bad options are `usage` (exit
+`64`). It never deletes an inactive item or account; after the hold the
+result is still review only. The host account manifest gate
+(`ug-retire-check inventory`) still requires every observed name, including
+hidden stores, links and other-volume data, to have a record and every
+exclusion a proven replacement.
 
 `verify` reads the manifest and restore evidence without changing either
 tree. The evidence object has the same `backup` and `restore` fields as
@@ -110,26 +121,36 @@ restores, copies or writes the target.
 brand-new absent `--target` root; `--now` defaults to the current time. It
 validates the manifest and restore evidence, requires `required_bytes` to
 cover the manifest's file bytes, checks free space and preflights the source
-against the manifest before creating the target. It then creates every item
-from the manifest on the new target, verifies the restored target in
-isolation and re-verifies the source. It refuses an existing target
-(`target_exists`, exit `76`), overlapping source and target paths
+against the manifest before creating anything. It copies into a private
+sibling staging folder in chunks, verifies the staged restore and the
+source, and publishes the target only after both pass; any failure removes
+the staging folder and leaves no partial target. It refuses an existing
+target (`target_exists`, exit `76`), overlapping source and target paths
 (`unsafe_restore`, exit `76`), insufficient space (`free_space`, exit `76`),
 a changed source or metadata mismatch (`metadata_mismatch`, exit `77`) and
-inaccessible locations (`incomplete`, exit `76`). It never moves, deletes or
-overwrites the source or an existing target. A pass exits `0` with
-`restored: true`, `restore_accepted: true`, `target_verified: true`,
-`source_preserved: true`, `preserve: true`, `remove: false`,
-`manifest_sha256`, `backup_sha256`, `items`, `bytes` and `hold_until` /
-`hold_active` for the 30-day inactive hold. After the hold it is still
+inaccessible locations (`incomplete`, exit `76`). `verify` applies the same
+space check. It never moves, deletes or overwrites the source or an existing
+target; the restored target verifies from the manifest and evidence alone,
+without the old source path. A pass exits `0` with `restored: true`,
+`restore_accepted: true`, `target_verified: true`, `source_preserved: true`,
+`preserve: true`, `remove: false`, `manifest_sha256`, `backup_sha256`,
+`items`, `bytes` and `hold_until` / `hold_active` for the 30-day inactive
+hold. A compact recovery copy is optional and never replaces the original
+until an isolated restore of the exact final backup is accepted; the
+original stays intact until owner approval. After the hold it is still
 review only and never removes anything.
 
 `retire` performs the same manifest and isolated restore checks, then applies
-the 30-day hold from the later of `inactive_since` and the last handover,
-requires an empty `unresolved_failures` list, a backup verified at or after
-the last handover, and explicit owner `approval` for `remove` as in
+the 30-day hold from the later of `inactive_since` and the last handover;
+the exact boundary is allowed once `now` reaches the hold time. It requires
+an empty `unresolved_failures` list, a backup verified at or after the last
+handover, and explicit owner `approval` for `remove` as in
 `ug-retire-check retire`. A complete result exits `0` with `state: "review"`,
-`owner_review: true`, `remove: false` and `preserve: true`. It reports a
-review only and never removes, moves or copies an account, file or backup.
+`owner_review: true`, `remove: false`, `preserve: true`, `hold_active: false`
+and `hold_until` as the review time. A scheduled maintenance or expiry check
+still deletes nothing: missing approval or unresolved failures keep the
+refusal and leave the old account, final backup and snapshot untouched. It
+reports a review only and never removes, moves or copies an account, file or
+backup.
 Errors with `--json` print one safe object with `ok: false`, `code`, `id`,
 `text`, `action` and `exit`; paths, contents and secrets are left out.

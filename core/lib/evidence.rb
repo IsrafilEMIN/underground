@@ -128,7 +128,12 @@ module UG
           if passed.size != plan.size
             fail!(66, 'baseline_incomplete', 'baseline incomplete', 'run every baseline before breaks')
           end
-          unless record['caught'] == true && record['observed'] == true
+          if record['exit'] == 70
+            fail!(70, 'crashed_test', 'crashed test', 'read the errors')
+          elsif record['exit'] == 66
+            fail!(66, 'skipped_case', 'skipped required case', 'run the required case')
+          end
+          unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
             fail!(65, 'escaped_break', 'still passes with the break', 'make its test fail')
           end
           breaks_caught += 1

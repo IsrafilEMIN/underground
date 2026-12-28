@@ -83,6 +83,7 @@ module UG
     end
 
     def self.check_inventory(data)
+      fail!(76, 'incomplete_census', 'incomplete census') unless data.is_a?(Hash)
       only_fields(data, OLD_EVIDENCE_FIELDS)
       observed = data['observed']
       items = data['items']
@@ -385,7 +386,7 @@ module UG
       fail!(76, 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first') if raw.nil?
       doc = parse_document(raw, 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
       fail!(77, 'metadata_mismatch', 'manifest is not valid', 'scan the inventory again') unless doc.is_a?(Hash)
-      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
+      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
         doc['program'] == 'ug-inventory' && doc['command'] == 'scan' && doc['ok'] == true &&
         doc['state'] == 'ok' && doc['complete'] == true && doc['categories'] == CATEGORIES &&
         doc['items'].is_a?(Array) && doc['preserve'] == true && digest?(doc['manifest_sha256']) &&
@@ -605,6 +606,52 @@ module UG
       true
     end
 
+    def self.staging_sibling(target)
+      parent = File.dirname(target)
+      base = File.basename(target)
+      n = 0
+      loop do
+        candidate = File.join(parent, ".#{base}.ug-restore.#{Process.pid}.#{n}")
+        begin
+          Dir.mkdir(candidate, 0o700)
+          return candidate
+        rescue Errno::EEXIST
+          n += 1
+        rescue SystemCallError
+          restore_target_inaccessible!
+        end
+      end
+    end
+
+    def self.remove_created_tree(path)
+      st = File.lstat(path)
+      if st.directory? && !st.symlink?
+        begin
+          File.chmod(0o700, path)
+        rescue SystemCallError
+          nil
+        end
+        Dir.children(path).each { |name| remove_created_tree(File.join(path, name)) }
+        Dir.rmdir(path)
+      else
+        File.unlink(path)
+      end
+    rescue SystemCallError
+      nil
+    end
+
+    def self.ensure_target_absent!(target)
+      exists = begin
+        File.lstat(target)
+        true
+      rescue Errno::ENOENT
+        false
+      rescue SystemCallError
+        restore_target_inaccessible!
+      end
+      fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry') if exists
+    end
+
     def self.restore_symlink_item!(item, source, target)
       st = begin
         File.lstat(source)
@@ -659,90 +706,99 @@ module UG
         nil
       end
       restore_target_inaccessible! unless parent_st && parent_st.directory? && !parent_st.symlink?
+      stage = staging_sibling(target)
+      renamed = false
       begin
-        Dir.mkdir(target, 0o700)
-      rescue Errno::EEXIST
-        fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
-      rescue SystemCallError
-        restore_target_inaccessible!
-      end
-      category_meta = {}
-      CATEGORIES.each do |category|
-        st = begin
-          File.lstat(File.join(source, category))
-        rescue SystemCallError
-          restore_source_changed!
-        end
-        restore_source_changed! unless st.directory? && !st.symlink?
-        category_meta[category] = { 'mode' => st.mode & 0o7777, 'uid' => st.uid, 'gid' => st.gid }
-      end
-      CATEGORIES.each do |category|
-        begin
-          Dir.mkdir(File.join(target, category), 0o700)
-        rescue SystemCallError
-          restore_target_inaccessible!
-        end
-      end
-      CATEGORIES.each do |category|
-        items = manifest['items'].select { |item| item['category'] == category }
-        src_base = File.join(source, category)
-        dst_base = File.join(target, category)
-        items.select { |item| item['kind'] == 'dir' }
-             .sort_by { |item| [item['name'].count('/'), item['name']] }
-             .each do |item|
+        category_meta = {}
+        CATEGORIES.each do |category|
           st = begin
-            File.lstat(File.join(src_base, item['name']))
+            File.lstat(File.join(source, category))
           rescue SystemCallError
             restore_source_changed!
           end
-          unless st.directory? && !st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
-                 format_mode(st) == item['mode']
-            restore_source_changed!
-          end
+          restore_source_changed! unless st.directory? && !st.symlink?
+          category_meta[category] = { 'mode' => st.mode & 0o7777, 'uid' => st.uid, 'gid' => st.gid }
+        end
+        CATEGORIES.each do |category|
           begin
-            Dir.mkdir(File.join(dst_base, item['name']), 0o700)
+            Dir.mkdir(File.join(stage, category), 0o700)
           rescue SystemCallError
             restore_target_inaccessible!
           end
         end
-        items.each do |item|
-          case item['kind']
-          when 'file'
-            restore_file_item!(item, File.join(src_base, item['name']), File.join(dst_base, item['name']))
-          when 'symlink'
-            restore_symlink_item!(item, File.join(src_base, item['name']), File.join(dst_base, item['name']))
+        CATEGORIES.each do |category|
+          items = manifest['items'].select { |item| item['category'] == category }
+          src_base = File.join(source, category)
+          dst_base = File.join(stage, category)
+          items.select { |item| item['kind'] == 'dir' }
+               .sort_by { |item| [item['name'].count('/'), item['name']] }
+               .each do |item|
+            st = begin
+              File.lstat(File.join(src_base, item['name']))
+            rescue SystemCallError
+              restore_source_changed!
+            end
+            unless st.directory? && !st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
+                   format_mode(st) == item['mode']
+              restore_source_changed!
+            end
+            begin
+              Dir.mkdir(File.join(dst_base, item['name']), 0o700)
+            rescue SystemCallError
+              restore_target_inaccessible!
+            end
+          end
+          items.each do |item|
+            case item['kind']
+            when 'file'
+              restore_file_item!(item, File.join(src_base, item['name']), File.join(dst_base, item['name']))
+            when 'symlink'
+              restore_symlink_item!(item, File.join(src_base, item['name']), File.join(dst_base, item['name']))
+            end
           end
         end
-      end
-      target_owner = evidence['restore']['target_owner']
-      owner = target_owner ? target_owner.split(':', 2).map { |part| part.to_i } : nil
-      restore_owner!(target, owner[0], owner[1]) if owner
-      CATEGORIES.each do |category|
-        meta = category_meta[category]
-        uid, gid = owner || [meta['uid'], meta['gid']]
-        restore_owner!(File.join(target, category), uid, gid)
-      end
-      manifest['items'].each do |item|
-        uid, gid = owner || [item['uid'], item['gid']]
-        restore_owner!(File.join(target, item['category'], item['name']), uid, gid)
-      end
-      manifest['items'].each do |item|
-        next unless item['kind'] == 'file'
-        restore_mode!(File.join(target, item['category'], item['name']), item['mode'].to_i(8))
-      end
-      dirs = []
-      manifest['items'].each do |item|
-        next unless item['kind'] == 'dir'
-        dirs << [item['name'].count('/') + 1, File.join(target, item['category'], item['name']), item['mode'].to_i(8)]
-      end
-      CATEGORIES.each do |category|
-        dirs << [0, File.join(target, category), category_meta[category]['mode']]
-      end
-      dirs.sort_by { |depth, path, _mode| [-depth, path] }.each do |_depth, path, mode|
-        restore_mode!(path, mode)
+        target_owner = evidence['restore']['target_owner']
+        owner = target_owner ? target_owner.split(':', 2).map { |part| part.to_i } : nil
+        restore_owner!(stage, owner[0], owner[1]) if owner
+        CATEGORIES.each do |category|
+          meta = category_meta[category]
+          uid, gid = owner || [meta['uid'], meta['gid']]
+          restore_owner!(File.join(stage, category), uid, gid)
+        end
+        manifest['items'].each do |item|
+          uid, gid = owner || [item['uid'], item['gid']]
+          restore_owner!(File.join(stage, item['category'], item['name']), uid, gid)
+        end
+        manifest['items'].each do |item|
+          next unless item['kind'] == 'file'
+          restore_mode!(File.join(stage, item['category'], item['name']), item['mode'].to_i(8))
+        end
+        dirs = []
+        manifest['items'].each do |item|
+          next unless item['kind'] == 'dir'
+          dirs << [item['name'].count('/') + 1, File.join(stage, item['category'], item['name']), item['mode'].to_i(8)]
+        end
+        CATEGORIES.each do |category|
+          dirs << [0, File.join(stage, category), category_meta[category]['mode']]
+        end
+        dirs.sort_by { |depth, path, _mode| [-depth, path] }.each do |_depth, path, mode|
+          restore_mode!(path, mode)
+        end
+        verify_tree(manifest, category_roots(stage), target_owner: target_owner)
+        verify_tree(manifest, category_roots(source))
+        ensure_target_absent!(target)
+        begin
+          Dir.rename(stage, target)
+        rescue Errno::EEXIST, Errno::ENOTEMPTY
+          fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
+        rescue SystemCallError
+          restore_target_inaccessible!
+        end
+        renamed = true
+      ensure
+        remove_created_tree(stage) unless renamed
       end
       verify_tree(manifest, category_roots(target), target_owner: target_owner)
-      verify_tree(manifest, category_roots(source))
       true
     end
 
