@@ -483,6 +483,11 @@ module UG
           next if code == 69 && elapsed < UG::Tools::RETRY_SECONDS
           detail = scrub(tool['text'].to_s, 300)
           text = "tool #{tool['name']} #{tool['version']} failed with exit #{code}"
+          if tool.key?('active_version')
+            active = tool['active_version']
+            clause = active.nil? ? 'no active version' : "active version #{active}"
+            text = "#{text}; #{clause}"
+          end
           text = "#{text}: #{detail}" unless detail.empty?
           id = "tool-failed:#{tool['name']}"
           current[id] = {

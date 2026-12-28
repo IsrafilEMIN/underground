@@ -158,6 +158,22 @@ expect_error('wish duplicate tool field') { UG::Tools.parse_wish_bytes('{"format
 base = { 'format' => 1, 'commit' => commit, 'at' => '2026-12-26T04:00:00Z', 'state' => 'done', 'tools' => [{ 'name' => 'gh', 'version' => '1.0', 'exit' => 0, 'text' => '' }] }
 r = UG::Tools.parse_result_bytes(JSON.generate(base))
 ok(r['state'] == 'done' && r['tools'][0]['exit'] == 0, 'result done')
+ok(r['tools'][0].keys == %w[name version exit text], 'a successful entry keeps exactly its fields')
+failed = { 'name' => 'gh', 'version' => '2.0', 'exit' => 1, 'text' => 'boom' }
+legacy_failed = base.merge('tools' => [failed])
+r = UG::Tools.parse_result_bytes(JSON.generate(legacy_failed))
+ok(r['tools'][0]['version'] == '2.0' && r['tools'][0]['exit'] == 1 && !r['tools'][0].key?('active_version'), 'a legacy failure keeps the requested version and omits active_version')
+r = UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [failed.merge('active_version' => '1.0')])))
+ok(r['tools'][0]['version'] == '2.0' && r['tools'][0]['active_version'] == '1.0', 'a failure preserves its requested and active versions')
+r = UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [failed.merge('active_version' => nil)])))
+ok(r['tools'][0].key?('active_version') && r['tools'][0]['active_version'].nil?, 'a failure preserves a null active version')
+expect_error('success cannot hold active_version') { UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [base['tools'][0].merge('active_version' => '1.0')]))) }
+expect_error('success cannot hold a null active_version') { UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [base['tools'][0].merge('active_version' => nil)]))) }
+['', 'latest', 'Current', '1 0', '../1.0', 'a' * 65, 1, true, ['1.0'], { 'version' => '1.0' }].each do |bad|
+  expect_error('bad active_version ' + bad.inspect) do
+    UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [failed.merge('active_version' => bad)])))
+  end
+end
 refused = { 'format' => 1, 'commit' => '-', 'at' => '2026-12-26T04:00:00Z', 'state' => 'refused', 'tools' => [], 'text' => 'bad wish' }
 ok(UG::Tools.parse_result_bytes(JSON.generate(refused))['commit'] == '-', 'refused may use dash commit')
 expect_error('refused needs text') { UG::Tools.parse_result_bytes(JSON.generate(refused.reject { |k, _| k == 'text' })) }
@@ -488,6 +504,7 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_contains '"state":"attention"' "$CT_REC" 'a failed tool needs attention'
   assert_contains '"id":"tool-failed:bad"' "$CT_REC" 'a failed tool has its own message'
   assert_contains 'failed with exit 1: boom' "$CT_REC" 'the failed tool message gives exit and text'
+  [[ $CT_REC != *'active version'* ]] || fail 'a legacy failure adds no active version clause'
   assert_contains '"name":"tool gh","text":"2.103.3"' "$CT_REC" 'a tool with exit 0 gives one fact'
   [[ $CT_REC != *'"name":"tool bad"'* ]] || fail 'a failed tool gives no fact'
   [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a done result is not late'
@@ -496,6 +513,29 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_eq 1 "$rc" 'ug-status exits 1 for attention'
   assert_contains 'tool gh: 2.103.3' "$out" 'ug-status shows the tool fact in plain text'
   assert_contains 'failed with exit 1: boom' "$out" 'ug-status shows the readonly failure reason'
+  [[ $out != *'active version'* ]] || fail 'ug-status adds no active version clause for a legacy failure'
+  ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:00:30Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.0","exit":1,"text":"boom","active_version":"0.9.7"}]}'
+  ct_status_record
+  assert_contains '"id":"tool-failed:bad"' "$CT_REC" 'a failed tool with an active version has its message'
+  assert_contains 'failed with exit 1; active version 0.9.7: boom' "$CT_REC" 'a failed tool reports its active version before the detail'
+  [[ $CT_REC != *'no active version'* ]] || fail 'a string active version is not reported as absent'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-status" --published "$CT_STATUS_PUB" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'ug-status exits 1 for a failure with an active version'
+  assert_contains 'failed with exit 1; active version 0.9.7: boom' "$out" 'ug-status shows the active version clause'
+  ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:00:40Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.0","exit":1,"text":"boom","active_version":null}]}'
+  ct_status_record
+  assert_contains '"id":"tool-failed:bad"' "$CT_REC" 'a failed tool with no active version has its message'
+  assert_contains 'failed with exit 1; no active version: boom' "$CT_REC" 'a failed tool reports no active version before the detail'
+  [[ $CT_REC != *'active version 0'* ]] || fail 'a null active version is not reported as a version'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-status" --published "$CT_STATUS_PUB" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'ug-status exits 1 for a failure with no active version'
+  assert_contains 'failed with exit 1; no active version: boom' "$out" 'ug-status shows the no active version clause'
+  ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:00:50Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.0","exit":1,"text":"boom","active_version":"latest"}]}'
+  ct_status_record
+  [[ $CT_REC != *'"id":"tool-failed:bad"'* ]] || fail 'an invalid active version ignores the whole result'
+  [[ $CT_REC != *'active version'* ]] || fail 'an invalid active version adds no status text'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:01:00Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.1","exit":0,"text":""}]}'
   ct_status_record
   assert_contains '"state":"ok"' "$CT_REC" 'a fixed result clears the tool failure'

@@ -50,6 +50,8 @@ module UG
     WISH_FIELDS = %w[format commit tools].freeze
     RESULT_FIELDS = %w[format commit at state tools text].freeze
     RESULT_TOOL_FIELDS = %w[name version exit text].freeze
+    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version].freeze
+    RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
 
     def self.wish_dir(root)
       File.join(root, 'wish')
@@ -257,7 +259,7 @@ module UG
     def self.validate_result_tool(item, index)
       where = "result tool #{index + 1}"
       invalid!("#{where} must be a map", 'result') unless item.is_a?(Hash)
-      check_map_keys!(item, RESULT_TOOL_FIELDS, 'result', where)
+      check_map_keys!(item, RESULT_TOOL_ALLOWED_FIELDS, 'result', where)
       RESULT_TOOL_FIELDS.each do |key|
         invalid!("#{where}: #{key} must be given", 'result') unless item.key?(key)
       end
@@ -271,7 +273,17 @@ module UG
       unless string_field?(text) && text.length <= 300 && PRINTABLE_ASCII_RE.match?(text)
         invalid!("#{where}: text must be printable ASCII, at most 300 characters", 'result')
       end
-      { 'name' => name, 'version' => version, 'exit' => code, 'text' => text }
+      entry = { 'name' => name, 'version' => version, 'exit' => code, 'text' => text }
+      if item.key?('active_version')
+        invalid!("#{where}: active_version is only allowed on a failed entry", 'result') if code == 0
+        active = item['active_version']
+        reserved_active = string_field?(active) && %w[latest current].include?(active.downcase)
+        unless active.nil? || (string_field?(active) && VERSION_RE.match?(active) && !reserved_active)
+          invalid!("#{where}: active_version must be an exact version or null", 'result')
+        end
+        entry['active_version'] = active
+      end
+      entry
     end
 
     def self.parse_result_bytes(bytes, max_bytes: MAX_RESULT)

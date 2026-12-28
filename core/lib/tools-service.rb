@@ -335,20 +335,43 @@ module UG
       ) + "\n"
     end
 
+    def protected_directory?(stat, path)
+      stat.directory? && stat.uid == Process.uid && (stat.mode & 0o022).zero? &&
+        !(@root_mode && acl_allow?(path))
+    end
+
+    # A missing selection is different from one we cannot safely identify.
+    def active_version(name)
+      dir = File.join(@tools_dir, name)
+      folder = lstat_or_nil(dir)
+      return nil unless folder
+      return :unknown unless protected_directory?(folder, dir)
+      path = UG::Tools.tool_current(@root, name)
+      link = lstat_or_nil(path)
+      return nil unless link
+      return :unknown unless link.symlink? && link.uid == Process.uid
+      version = File.readlink(path).b
+      return :unknown unless UG::Tools::VERSION_RE.match?(version)
+      return :unknown if %w[current latest].include?(version.downcase)
+      release = File.join(dir, version)
+      target = lstat_or_nil(release)
+      return :unknown unless target && protected_directory?(target, release)
+      version
+    rescue SystemCallError
+      :unknown
+    end
+
     def result_tools(state_tools, wish_tools)
       wish_tools.map do |w|
         t = state_tools.find { |e| e['name'] == w['name'] && e['version'] == w['version'] }
-        t && { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
+        t && t.slice('name', 'version', 'exit', 'text', 'active_version')
       end.compact
     end
 
     def result_text(commit, at, state, text, state_tools, wish_tools)
       result = { 'format' => 1, 'commit' => commit, 'at' => at, 'state' => state }
       result['text'] = text if state == 'refused'
-      list = state == 'refused' ? [] : result_tools(state_tools, wish_tools)
-      result['tools'] = list.map do |t|
-        { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
-      end
+      result['tools'] = state == 'refused' ? [] : result_tools(state_tools, wish_tools)
       JSON.generate(result) + "\n"
     end
 
@@ -435,6 +458,11 @@ module UG
       entry['version'] = tool['version']
       entry['key'] = tool_digest(tool)
       entry['exit'] = code
+      entry.delete('active_version')
+      unless code.zero?
+        active = active_version(tool['name'])
+        entry['active_version'] = active unless active == :unknown
+      end
       entry['text'] = printable_text(text)
       entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
       included = result_tools(tools_state, wish_tools)

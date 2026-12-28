@@ -1984,6 +1984,13 @@
 -  elif (( ended[1] != 0 )); then
 +  elif (( ended[1] == 1 )); then
 
+@ 47.24 core/lib/tools-service.rb
+-      return nil unless link
++      return :unknown unless link
+
+@ 47.25 core/lib/tools-service.rb
+-      return :unknown unless target && protected_directory?(target, release)
++      nil
 @ 48.1 core/lib/account.bash
 -     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
 +     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||
@@ -2095,6 +2102,10 @@
 -        invalid!('only a refused result may carry a top-level text', 'result', action) if doc.key?('text')
 +        nil
 
+@ 49.4 core/lib/tools.rb
+-        entry['active_version'] = active
++        nil
+
 @ 49.5 core/lib/tools.rb
 -        return :unchanged if current == bytes
 +        return :unchanged if false
@@ -2110,6 +2121,10 @@
 @ 49.8 core/lib/messages.rb
 -          next if code == 69 && elapsed < UG::Tools::RETRY_SECONDS
 +          next if false
+
+@ 49.8 core/lib/messages.rb
+-          if tool.key?('active_version')
++          if false
 
 @ 49.9 core/lib/places.rb
 -          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
