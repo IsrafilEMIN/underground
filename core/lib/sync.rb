@@ -23,6 +23,35 @@ module UG
   GRANT_AUDIENCE_RE = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/.freeze
   GRANT_ACCESS = %w[readable mediated owner_only].freeze
   GRANT_OPERATION_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+  VALIDATOR_NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+
+  # Owner-pinned native validators. A repo can only name one of these; it cannot
+  # add a program, timeout or grant.
+  def self.validators(config)
+    raw = config.is_a?(Hash) ? config['validators'] : nil
+    return {} if raw.nil?
+    invalid('validators') unless raw.is_a?(Hash) && raw.length <= 100
+    out = {}
+    raw.each do |name, spec|
+      invalid('validators') unless name.is_a?(String) && VALIDATOR_NAME_RE.match?(name)
+      section = "validators.#{name}"
+      invalid(section) unless spec.is_a?(Hash)
+      fields(spec, %w[tool program args seconds], section)
+      tool = spec['tool']
+      invalid(section) unless tool.is_a?(String) && UG::Tools.valid_name?(tool)
+      program = spec.key?('program') ? spec['program'] : tool
+      invalid(section) unless program.is_a?(String) && UG::Tools.valid_program_path?(program)
+      args = spec.key?('args') ? spec['args'] : []
+      invalid(section) unless args.is_a?(Array) && args.length <= 50 &&
+                              args.all? { |arg| text?(arg) && arg.length <= 200 }
+      seconds = spec.key?('seconds') ? spec['seconds'] : 15
+      invalid(section) unless seconds.is_a?(Integer) && seconds.between?(1, 120)
+      out[name] = {
+        'tool' => tool, 'program' => program, 'args' => args.map(&:dup), 'seconds' => seconds
+      }
+    end
+    out
+  end
 
   def self.secret_grant(name, spec, home, default_audience)
     invalid('secret_grants') unless name.is_a?(String) && KEY_NAME_RE.match?(name)
@@ -656,7 +685,7 @@ module UG
   end
 
   def self.config(path, c = yaml(path))
-    fields(c, %w[account source branch every git_auth alert secrets secret_grants key_dir log_days proxy_port], 'host')
+    fields(c, %w[account source branch every git_auth alert secrets secret_grants validators key_dir log_days proxy_port], 'host')
     a = c.fetch('account', {})
     fields(a, %w[name owner folder login_keys], 'account')
     c['account'] = a
@@ -706,6 +735,9 @@ module UG
     end
     if c.key?('secret_grants')
       c['secret_grants'] = secret_grants(c, home: home)
+    end
+    if c.key?('validators')
+      c['validators'] = validators(c)
     end
     c
   rescue ArgumentError

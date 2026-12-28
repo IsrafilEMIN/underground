@@ -126,6 +126,115 @@ module UG
       string_field?(name) && NAME_RE.match?(name) && !RESERVED_NAMES.include?(name)
     end
 
+    def self.fold_segment(value)
+      value.to_s.downcase.unicode_normalize(:nfc)
+    rescue ArgumentError, Encoding::CompatibilityError
+      value.to_s.downcase
+    end
+
+    def self.reserved_segment?(part)
+      folded = fold_segment(part)
+      folded == '.git' || folded.start_with?('.ug-')
+    end
+
+    def self.valid_program_path?(value)
+      return false unless string_field?(value) && PROGRAM_RE.match?(value)
+      parts = value.split('/', -1)
+      return false if parts.any? { |part| part == '.' || part == '..' }
+      return false if parts.any? { |part| reserved_segment?(part) }
+      true
+    end
+
+    def self.release_unsafe!(text, id = 'tools-unsafe', action = 'restore the protected tool release or reinstall the selected version')
+      raise UG::Error.new(77, id, text, action)
+    end
+
+    def self.release_lstat(path, id)
+      File.lstat(path)
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      nil
+    rescue SystemCallError
+      release_unsafe!('the tool release path cannot be read', id)
+    end
+
+    def self.check_release_dir!(st, what, id)
+      unless st.directory? && !st.symlink? && [0, Process.euid].include?(st.uid)
+        release_unsafe!("#{what} is not a plain protected folder", id)
+      end
+      if (st.mode & 0o022) != 0
+        release_unsafe!("#{what} is writable by group or others", id)
+      end
+      st
+    end
+
+    # Inspect the installed release without following an agent-replaceable link.
+    # Missing pieces mean "not installed"; unsafe pieces are refused.
+    def self.inspect_installed_release(root, name, id: 'tools-unsafe')
+      return { 'status' => 'missing' } unless root.is_a?(String) && root.start_with?('/') && valid_name?(name)
+      root_st = release_lstat(root, id)
+      return { 'status' => 'missing' } if root_st.nil?
+      check_release_dir!(root_st, 'the tool installation root', id)
+      tools_st = release_lstat(File.join(root, 'tools'), id)
+      return { 'status' => 'missing' } if tools_st.nil?
+      check_release_dir!(tools_st, 'the tool store', id)
+      tool_dir = File.join(root, 'tools', name)
+      name_st = release_lstat(tool_dir, id)
+      return { 'status' => 'missing' } if name_st.nil?
+      check_release_dir!(name_st, 'the tool folder', id)
+      current = File.join(tool_dir, 'current')
+      curr_st = release_lstat(current, id)
+      return { 'status' => 'missing' } if curr_st.nil?
+      release_unsafe!('an installed tool current path is not a link', id) unless curr_st.symlink?
+      target = begin
+        File.readlink(current)
+      rescue SystemCallError
+        release_unsafe!('an installed tool current link cannot be read', id)
+      end
+      unless target == File.basename(target) && VERSION_RE.match?(target) && !%w[latest current].include?(target.downcase)
+        release_unsafe!('a tool current link does not point to a version folder', id)
+      end
+      vdir = File.join(tool_dir, target)
+      vst = release_lstat(vdir, id)
+      release_unsafe!('an installed tool current link is broken', id) if vst.nil?
+      check_release_dir!(vst, 'an installed tool path', id)
+      real_tool = begin
+        File.realpath(tool_dir)
+      rescue SystemCallError
+        release_unsafe!('the tool folder cannot be resolved', id)
+      end
+      real_v = begin
+        File.realpath(vdir)
+      rescue SystemCallError
+        release_unsafe!('the tool release cannot be resolved', id)
+      end
+      release_unsafe!('an installed tool path escapes its tool folder', id) unless real_v == File.join(real_tool, target)
+      { 'status' => 'ok', 'version' => target, 'dir' => vdir, 'tool_dir' => tool_dir }
+    end
+
+    def self.release_program!(root, name, version, program, id: 'tools-unsafe')
+      info = inspect_installed_release(root, name, id: id)
+      return nil unless info['status'] == 'ok' && info['version'] == version
+      return nil unless valid_program_path?(program)
+      path = info['dir']
+      parts = program.split('/')
+      parts.each_with_index do |part, index|
+        path = File.join(path, part)
+        st = release_lstat(path, id)
+        return nil if st.nil?
+        release_unsafe!('the validator program contains a link', id) if st.symlink?
+        final = index == parts.length - 1
+        unless final
+          check_release_dir!(st, 'the validator program parent', id)
+          next
+        end
+        unless st.file? && st.nlink == 1 && [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+          release_unsafe!('the validator program is not a plain protected file', id)
+        end
+        return nil unless (st.mode & 0o111) != 0
+      end
+      path
+    end
+
     def self.valid_utc_time?(value)
       return false unless string_field?(value) && TIME_RE.match?(value)
       Time.utc(*value.scan(/\d+/).map(&:to_i)).strftime('%Y-%m-%dT%H:%M:%SZ') == value
@@ -192,9 +301,8 @@ module UG
         end
       end
       program = item.key?('program') ? item['program'] : name
-      unless string_field?(program) && PROGRAM_RE.match?(program) &&
-             program.split('/', -1).none? { |part| part == '.' || part == '..' }
-        invalid!("#{where} (#{name}): program must be a plain relative path without . or .. parts", source)
+      unless valid_program_path?(program)
+        invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source)
       end
       strip = item.key?('strip') ? item['strip'] : 0
       unless strip.is_a?(Integer) && (strip == 0 || strip == 1)

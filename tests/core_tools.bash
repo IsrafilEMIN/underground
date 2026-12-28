@@ -1175,3 +1175,153 @@ abort "wrong old version: #{t["old_version"].inspect}" unless t["old_version"]==
   assert_eq "$tool_before" "$(tree_digest "$CT_ROOT/tools/gh")" 'the omitted tool files and current link are untouched'
   assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$(readlink "$CT_ROOT/config/current")" 'omission delivers the new commit'
 }
+
+t_49_21() {
+  ct_sync_fixture
+  cp "$CT_CONFIG" "$CT_DIR/host-base.yml" || fail 'save the host config'
+  cat >>"$CT_CONFIG" <<'YAML'
+validators:
+  bad:
+    tool: gh
+    program: ../escape
+YAML
+  ct_sync_run --check
+  assert_eq 78 "$CT_RC" "an invalid host validator is refused: $CT_OUT"
+  assert_contains 'validators.bad' "$CT_OUT" 'the invalid validator is named'
+  cp "$CT_DIR/host-base.yml" "$CT_CONFIG" || fail 'restore the host config'
+  cat >>"$CT_CONFIG" <<'YAML'
+validators:
+  gh-check:
+    tool: gh
+    program: bin/gh-check
+    args: [--check]
+    seconds: 1
+YAML
+  mkdir -p "$CT_ROOT/tools/gh/2.0/bin" "$CT_REPO/owner" || fail 'make the validator fixture'
+  chmod 755 "$CT_ROOT/tools" "$CT_ROOT/tools/gh" "$CT_ROOT/tools/gh/2.0" "$CT_ROOT/tools/gh/2.0/bin" ||
+    fail 'protect the tool directories'
+  printf 'tool gh\n' >"$CT_ROOT/tools/gh/2.0/bin/gh" || fail 'write the tool program'
+  chmod 755 "$CT_ROOT/tools/gh/2.0/bin/gh"
+  printf '#!/bin/sh\nfor file in "$@" ; do :; done\nif ls "%s/owner" >/dev/null 2>&1; then exit 21; fi\nif ( : > "%s/validator-wrote" ) 2>/dev/null; then exit 22; fi\nif grep -q "^ok" "$file" 2>/dev/null; then exit 0; fi\nif grep -q "^slow" "$file" 2>/dev/null; then /bin/sleep 5; exit 0; fi\nexit 1\n' \
+    "$CT_ROOT" "$CT_DIR" >"$CT_ROOT/tools/gh/2.0/bin/gh-check" || fail 'write the validator'
+  chmod 755 "$CT_ROOT/tools/gh/2.0/bin/gh-check"
+  ln -s 2.0 "$CT_ROOT/tools/gh/current"
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: gh\n    validator: gh-check\nowner_only:\n  - owner\n' >"$CT_REPO/places.yml"
+  printf 'ok: true\n# keep comment\n' >"$CT_REPO/settings.yml"
+  printf 'OWNER-ONLY-MARKER\n' >"$CT_REPO/owner/secret.txt"
+  ct_publish validator-ok
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a pinned native validator accepts a valid setting: $CT_OUT"
+  local good
+  good=$(git -C "$CT_DIR/server.git" rev-parse next)
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'validated settings switch current'
+  assert_eq 'ok: true' "$(head -n 1 "$CT_ROOT/config/current/settings.yml")" 'the native format is preserved'
+  assert_contains '# keep comment' "$(<"$CT_ROOT/config/current/settings.yml")" 'comments survive validation'
+  [[ ! -e $CT_DIR/validator-wrote ]] || fail 'the validator could write outside its staged copy'
+  [[ ! -e $CT_ROOT/config/current/owner ]] || fail 'owner_only content is not placed'
+  printf 'bad: marker-do-not-log\n' >"$CT_REPO/settings.yml"
+  ct_publish validator-bad
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "a rejected native setting is refused: $CT_OUT"
+  assert_contains 'validation failed' "$CT_OUT" 'the rejection names validation failure'
+  [[ $CT_OUT != *'marker-do-not-log'* ]] || fail 'the validator error leaks file contents'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a rejected setting keeps current'
+  assert_contains 'ok: true' "$(<"$CT_ROOT/config/current/settings.yml")" 'a rejected setting keeps the old store content'
+  printf 'slow: true\n' >"$CT_REPO/settings.yml"
+  ct_publish validator-slow
+  ct_sync_run
+  assert_eq 124 "$CT_RC" "a slow native validator times out: $CT_OUT"
+  assert_contains 'validator timed out' "$CT_OUT" 'the timeout names the validator'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a validator timeout keeps current'
+}
+
+t_49_22() {
+  ct_sync_fixture
+  mkdir -p "$CT_ROOT/tools/gh/2.0/bin" || fail 'make the tool release'
+  chmod 755 "$CT_ROOT/tools" "$CT_ROOT/tools/gh" "$CT_ROOT/tools/gh/2.0" "$CT_ROOT/tools/gh/2.0/bin" ||
+    fail 'protect the tool release'
+  printf 'tool gh\n' >"$CT_ROOT/tools/gh/2.0/bin/gh"
+  chmod 755 "$CT_ROOT/tools/gh/2.0/bin/gh"
+  ln -s 2.0 "$CT_ROOT/tools/gh/current"
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: tool:gh/bin/gh\n    to: .local/bin/gh\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: gh\n' >"$CT_REPO/places.yml"
+  printf 'old settings\n' >"$CT_REPO/settings.yml"
+  ct_publish code-path-base
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a protected tool place syncs: $CT_OUT"
+  local good
+  good=$(readlink "$CT_ROOT/config/current")
+  assert_eq 'tool gh' "$(<"$CT_ROOT/config/current/tool/gh/bin/gh")" 'the verified release is placed'
+  chmod 775 "$CT_ROOT/tools/gh"
+  printf 'new settings\n' >"$CT_REPO/settings.yml"
+  ct_publish code-path-writable
+  ct_sync_run
+  assert_eq 77 "$CT_RC" "a writable tool release parent is refused: $CT_OUT"
+  assert_contains 'writable by group or others' "$CT_OUT" 'the writable release parent is named'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a writable release keeps current'
+  assert_eq 'old settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'a writable release keeps the old content'
+  chmod 755 "$CT_ROOT/tools/gh"
+  rm "$CT_ROOT/tools/gh/current"
+  ln -s 9.9 "$CT_ROOT/tools/gh/current"
+  ct_sync_run
+  assert_eq 77 "$CT_RC" "a broken active tool link is refused: $CT_OUT"
+  assert_contains 'broken' "$CT_OUT" 'the broken active link is named'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a broken active link keeps current'
+  rm "$CT_ROOT/tools/gh/current"
+  ln -s 2.0 "$CT_ROOT/tools/gh/current"
+  printf 'format: 1\ntools:\n  - name: gh\n    version: "2.0"\n    url: https://example.invalid/gh.zip\n    sha256: %s\n    program: bin/.git/gh\n' "$(ct_sha)" >"$CT_REPO/tools.yml"
+  ct_publish code-path-reserved
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "a reserved program path is refused: $CT_OUT"
+  assert_contains 'program must be a plain relative path' "$CT_OUT" 'the reserved program path is named'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a bad program path keeps current'
+}
+
+t_49_23() {
+  ct_sync_fixture
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
+  printf 'old settings\n' >"$CT_REPO/settings.yml"
+  ct_publish reader-base
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "the generation base syncs: $CT_OUT"
+  local base old new reader_pid tries
+  base=$(readlink "$CT_ROOT/config/current")
+  old=cccccccccccccccccccccccccccccccccccccccc
+  new=''
+  mkdir -p "$CT_ROOT/config/$old" "$CT_ROOT/owner/places" || fail 'make an old generation'
+  chmod 700 "$CT_ROOT/owner/places"
+  printf 'old generation\n' >"$CT_ROOT/config/$old/a"
+  printf '{}\n' >"$CT_ROOT/owner/places/$old.json"
+  chmod 600 "$CT_ROOT/owner/places/$old.json"
+  touch -t 202001010000 "$CT_ROOT/config/$old/a" "$CT_ROOT/config/$old" "$CT_ROOT/owner/places/$old.json" ||
+    fail 'age the old generation'
+  printf 'new settings\n' >"$CT_REPO/settings.yml"
+  ct_publish reader-new
+  new=$(git -C "$CT_DIR/server.git" rev-parse next)
+  printf 'f = File.open(ARGV[0], "r"); f.read(1); File.write(ARGV[1], "ready"); sleep 15\n' >"$CT_DIR/reader.rb" ||
+    fail 'write the reader observer'
+  /usr/bin/ruby "$CT_DIR/reader.rb" "$CT_ROOT/config/$old/a" "$CT_DIR/ready" >/dev/null 2>&1 &
+  reader_pid=$!
+  tries=0
+  while [[ ! -f $CT_DIR/ready && $tries -lt 50 ]]; do
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  [[ -f $CT_DIR/ready ]] || fail 'the observer did not open the old generation'
+  ct_sync_run
+  assert_eq 77 "$CT_RC" "an old generation in use is refused: $CT_OUT"
+  assert_contains 'generation in use' "$CT_OUT" 'the in-use generation is named'
+  assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'an in-use generation keeps current'
+  [[ -d $CT_ROOT/config/$old && -f $CT_ROOT/owner/places/$old.json ]] || fail 'the in-use generation stays'
+  assert_eq 'old settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'the in-use generation keeps the old delivery'
+  kill "$reader_pid" 2>/dev/null || true
+  wait "$reader_pid" 2>/dev/null || true
+  rm -f "$CT_DIR/ready"
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a finished reader releases the old generation: $CT_OUT"
+  assert_eq "$new" "$(readlink "$CT_ROOT/config/current")" 'the next sync switches after the reader ends'
+  [[ ! -e $CT_ROOT/config/$old && ! -e $CT_ROOT/owner/places/$old.json ]] || fail 'the unreferenced old generation is pruned'
+  assert_eq 'new settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'the next sync delivers the new content'
+}

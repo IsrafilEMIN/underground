@@ -3256,6 +3256,21 @@
 -        next unless state == 'archived' || state == 'absent'
 +        next unless false
 
+@ 49.21 core/lib/places.rb
+-        validate_native_entries!(stage || target, plans, source)
++        nil
+
+@ 49.22 core/lib/tools.rb
+-      if (st.mode & 0o022) != 0
++      if false
+
+@ 49.23 core/lib/places.rb
+-      targets = targets.select { |path| exists_lstat?(path) }
+-      return false if targets.empty?
++      return false
++      targets = targets.select { |path| exists_lstat?(path) }
++      return false if targets.empty?
+
 @ 47.40 core/lib/install-tool.bash
 -    sandbox) ins_run_as_stage "$ins_net_bin" -p "$ins_net_profile" "$@" ;;
 +    sandbox) ins_run_as_stage "$@" ;;

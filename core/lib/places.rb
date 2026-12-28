@@ -17,7 +17,7 @@ module UG
     LS_BIN = '/bin/ls'.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
-    PLACE_FIELDS = %w[from to prepare requires_tool].freeze
+    PLACE_FIELDS = %w[from to prepare requires_tool validator].freeze
     REPO_GRANT_TOP_FIELDS = %w[secret_grants grants secrets keys key_grants audience consumers access].freeze
     REPO_GRANT_ENTRY_FIELDS = %w[audience consumer consumers grant grants secret secrets key key_name access mediated as add_key].freeze
     MIN_SECRET_SCAN = 8
@@ -455,6 +455,7 @@ module UG
         @key_dir = absolute_path(config['key_dir'], 'key_dir')
       end
       @secret_grants = UG.secret_grants(config)
+      @validators = UG.validators(config)
       @owner_secret_names = config['secrets'].is_a?(Hash) ? config['secrets'].keys.select { |k| k.is_a?(String) } : []
       @secret_state = nil
       @previous_had_tools = false
@@ -856,6 +857,7 @@ module UG
           end
         end
         @tree_hash = tree_digest(stage || target) if @tree_hash.nil?
+        validate_native_entries!(stage || target, plans, source)
 
         keys_dir = File.join(@store, KEYS_DIR)
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
@@ -2205,6 +2207,136 @@ module UG
                           'check the owner data folder and run the sync again')
     end
 
+    def selected_tool_version(tool)
+      entry = @tools_info[:list].find do |item|
+        item.is_a?(Hash) && item['name'] == tool && (item['state'] || 'active') == 'active'
+      end
+      entry && entry['version']
+    end
+
+    def validate_native_entries!(content_root, plans, source)
+      specs = []
+      seen = {}
+      plans.each do |plan|
+        next if plan[:held]
+        plan[:entries].each do |entry|
+          next unless entry[:validator]
+          key = [entry[:from_rel], entry[:validator]['name']]
+          next if seen[key]
+          seen[key] = true
+          staged = File.join(content_root, plan[:name])
+          unless exists_lstat?(staged)
+            settings_error!("places.yml: validator input for #{entry[:display_from]} is missing")
+          end
+          specs << [entry, staged]
+        end
+      end
+      return if specs.empty?
+      specs.each { |entry, staged| run_native_validator!(entry, staged, source) }
+    end
+
+    def validator_sandbox!
+      UG::Services::Confinement.check_sandbox!
+    rescue UG::Error
+      unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+    end
+
+    def sandbox_quote(value)
+      unless value.is_a?(String) && PRINTABLE_RE =~ value && value.start_with?('/')
+        unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+      end
+      '"' + value.gsub(/[\\"]/) { |c| "\\#{c}" } + '"'
+    end
+
+    def validator_profile(source)
+      deny = [source, @data, @key_dir]
+      begin
+        deny << Etc.getpwuid(Process.euid).dir
+      rescue ArgumentError, SystemCallError
+        nil
+      end
+      paths = []
+      deny.compact.each do |path|
+        next unless path.is_a?(String) && path.start_with?('/') && path != '/'
+        paths << path
+        begin
+          real = File.realpath(path)
+          paths << real if real != path
+        rescue SystemCallError
+          nil
+        end
+      end
+      lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
+               '(allow file-write*', '  (literal "/dev/null")', ')']
+      paths.uniq.each do |path|
+        lines << "(deny file-read* (subpath #{sandbox_quote(path)}))"
+      end
+      lines.join("\n") + "\n"
+    end
+
+    def validator_env
+      {
+        'PATH' => '/usr/bin:/bin', 'HOME' => '/var/empty', 'TMPDIR' => '/var/empty',
+        'TMP' => '/var/empty', 'LANG' => 'C', 'LC_ALL' => 'C'
+      }
+    end
+
+    def run_bounded_command(argv, env, seconds)
+      pid = Process.spawn(env, *argv, in: File::NULL, out: File::NULL, err: File::NULL,
+                          unsetenv_others: true, pgroup: true, chdir: '/')
+      status = nil
+      begin
+        Timeout.timeout(seconds) do
+          _, status = Process.waitpid2(pid)
+        end
+      rescue Timeout::Error
+        begin
+          Process.kill('KILL', -pid)
+        rescue SystemCallError
+          nil
+        end
+        begin
+          Process.waitpid2(pid)
+        rescue SystemCallError
+          nil
+        end
+        return :timeout
+      end
+      status.exitstatus.nil? ? :failed : status.exitstatus
+    rescue SystemCallError
+      :unavailable
+    end
+
+    def run_native_validator!(entry, staged, source)
+      spec = entry[:validator]
+      version = selected_tool_version(spec['tool'])
+      unless version
+        settings_error!("places.yml: validator #{spec['name']} needs #{spec['tool']} listed in tools.yml")
+      end
+      info = UG::Tools.inspect_installed_release(@root, spec['tool'], id: 'places-unsafe')
+      unless info['status'] == 'ok' && info['version'] == version
+        settings_error!("places.yml: validator #{spec['name']} needs #{spec['tool']}@#{version} installed")
+      end
+      program = UG::Tools.release_program!(@root, spec['tool'], version, spec['program'], id: 'places-unsafe')
+      unless program
+        unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+      end
+      sandbox = validator_sandbox!
+      argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args'], staged]
+      result = run_bounded_command(argv, validator_env, spec['seconds'])
+      if result == :timeout
+        raise UG::Error.new(124, 'validator-timeout',
+                            "validator timed out for #{entry[:display_from]}",
+                            'hold the change or fix the validator')
+      elsif result == :unavailable
+        unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+      elsif result != 0
+        raise UG::Error.new(78, 'places-invalid',
+                            "validation failed for #{entry[:display_from]}",
+                            'fix the named setting')
+      end
+    end
+
     def parse_places(source, tools)
       path = File.join(source, 'places.yml')
       if !exists_lstat?(path)
@@ -2315,6 +2447,27 @@ module UG
         if kind == :tool && requires.nil?
           requires = { name: tool_name, version: tools[tool_name] }
         end
+        validator = nil
+        if item.key?('validator')
+          vname = item['validator']
+          unless vname.is_a?(String) && UG::VALIDATOR_NAME_RE.match?(vname)
+            settings_error!("#{where}: validator must be a host-pinned name")
+          end
+          if kind == :key
+            settings_error!("#{where}: validator cannot be used with a key place")
+          end
+          unless @validators.key?(vname)
+            settings_error!("#{where}: validator #{vname} is not pinned in host settings")
+          end
+          spec = @validators[vname]
+          unless tools.key?(spec['tool'])
+            settings_error!("#{where}: validator #{vname} tool is not listed in tools.yml")
+          end
+          validator = {
+            'name' => vname, 'tool' => spec['tool'], 'program' => spec['program'],
+            'args' => spec['args'], 'seconds' => spec['seconds']
+          }
+        end
         entries << {
           from: from_raw,
           display_from: display_from,
@@ -2324,7 +2477,8 @@ module UG
           tool_name: tool_name,
           tool_path: tool_path,
           to: to,
-          requires: requires
+          requires: requires,
+          validator: validator
         }
       end
       check_owner_only!(entries, owner_only)
@@ -2586,6 +2740,9 @@ module UG
           if entry[:requires] != first[:requires]
             settings_error!('places.yml: two entries for the same source differ in requires_tool')
           end
+          if entry[:validator] != first[:validator]
+            settings_error!('places.yml: two entries for the same source differ in validator')
+          end
         end
       end
     end
@@ -2606,38 +2763,15 @@ module UG
     end
 
     def tool_source_dir(entry)
-      dir = File.join(@root, 'tools', entry[:tool_name])
-      begin
-        dst = File.lstat(dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
+      info = UG::Tools.inspect_installed_release(@root, entry[:tool_name], id: 'places-unsafe')
+      unless info['status'] == 'ok'
         settings_error!("places.yml: from #{entry[:display_from]} needs the tool #{entry[:tool_name]} installed")
       end
-      unless dst.directory? && !dst.symlink?
-        unsafe!('a tool folder is not a plain folder')
-      end
-      current = File.join(dir, 'current')
-      begin
-        st = File.lstat(current)
-      rescue Errno::ENOENT, Errno::ENOTDIR
+      if entry[:requires].is_a?(Hash) && entry[:requires][:version] &&
+         info['version'] != entry[:requires][:version]
         settings_error!("places.yml: from #{entry[:display_from]} needs the tool #{entry[:tool_name]} installed")
       end
-      unless st.symlink?
-        unsafe!('a tool current path is not a link')
-      end
-      target = File.readlink(current)
-      unless VERSION_RE =~ target
-        settings_error!('a tool current link does not point to a version folder')
-      end
-      vdir = File.join(dir, target)
-      begin
-        vst = File.lstat(vdir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        settings_error!("places.yml: from #{entry[:display_from]} needs the tool #{entry[:tool_name]} installed")
-      end
-      unless vst.directory? && !vst.symlink?
-        unsafe!('an installed tool path is not a plain folder')
-      end
-      vdir
+      info['dir']
     end
 
     def check_tool_source!(entry)
@@ -2655,6 +2789,9 @@ module UG
         if st.symlink?
           unsafe!("places.yml: from #{entry[:display_from]} contains a link")
         end
+        if ![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0
+          unsafe!("places.yml: from #{entry[:display_from]} is not protected")
+        end
         last = index == parts.length - 1
         if !last
           unless st.directory?
@@ -2666,7 +2803,7 @@ module UG
           unsafe!("places.yml: from #{entry[:display_from]} is not a plain file or folder")
         end
         if st.directory?
-          walk_check_tree(current, rel, [], [])
+          walk_check_tree(current, rel, [], [], true)
         elsif st.file? && st.nlink > 1
           unsafe!("places.yml: from #{entry[:display_from]} holds a hard-linked file")
         end
@@ -2720,7 +2857,7 @@ module UG
       true
     end
 
-    def walk_check_tree(dir, rel, owner_only, owner_real)
+    def walk_check_tree(dir, rel, owner_only, owner_real, tool_release = false)
       Dir.entries(dir).sort.each do |name|
         next if name == '.' || name == '..'
         if CONTROL_RE.match?(name)
@@ -2738,9 +2875,15 @@ module UG
         if st.symlink?
           unsafe!("places.yml: from #{rel} contains a link")
         elsif st.directory?
+          if tool_release && (![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0)
+            unsafe!("places.yml: from #{rel} is not protected")
+          end
           check_real_under_owner!(path, owner_real)
-          walk_check_tree(path, child_rel, owner_only, owner_real)
+          walk_check_tree(path, child_rel, owner_only, owner_real, tool_release)
         elsif st.file?
+          if tool_release && (![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0)
+            unsafe!("places.yml: from #{rel} is not protected")
+          end
           check_real_under_owner!(path, owner_real)
           if st.nlink > 1
             unsafe!("places.yml: from #{rel} holds a hard-linked file")
@@ -3000,7 +3143,8 @@ module UG
     end
 
     def installed_version(name)
-      UG::Services.installed_version(@root, name)
+      info = UG::Tools.inspect_installed_release(@root, name, id: 'places-unsafe')
+      info['status'] == 'ok' ? info['version'] : nil
     end
 
     def held?(entry)
@@ -3732,6 +3876,11 @@ module UG
             cst = File.lstat(cdir)
             next unless cst.directory? && !cst.symlink?
             next unless cst.mtime < cutoff
+          rescue SystemCallError
+            next
+          end
+          unsafe!('generation in use', 'retain until reader finishes') if active_reader?(old)
+          begin
             FileUtils.rm_rf(cdir)
           rescue SystemCallError
             next
@@ -3739,10 +3888,82 @@ module UG
           File.unlink(mpath) rescue nil
           prune_commit_private!(old)
         elsif mst.mtime < cutoff
+          unsafe!('generation in use', 'retain until reader finishes') if active_reader?(old)
           File.unlink(mpath) rescue nil
           prune_commit_private!(old)
         end
       end
+    end
+
+    def active_reader?(commit)
+      targets = [File.join(@store, commit), File.join(@data, COMMITS_DIR, commit),
+                 manifest_path(commit), File.join(@data, SERVICES_DIR, "#{commit}.json")]
+      targets = targets.select { |path| exists_lstat?(path) }
+      return false if targets.empty?
+      if File.directory?('/proc')
+        targets.any? { |target| proc_reader?(target) }
+      else
+        lsof_reader?(targets)
+      end
+    end
+
+    def proc_reader?(target)
+      prefix = File.directory?(target) ? "#{target}/" : nil
+      match = lambda do |path|
+        next false if path.nil? || path.empty?
+        prefix ? (path == target || path.start_with?(prefix)) : path == target
+      end
+      Dir.glob('/proc/[0-9]*').sort.each do |dir|
+        pid = File.basename(dir).to_i
+        next if pid == Process.pid
+        begin
+          return true if match.call(File.readlink(File.join(dir, 'cwd')))
+          Dir.glob(File.join(dir, 'fd', '*')).sort.each do |fd|
+            begin
+              return true if match.call(File.readlink(fd))
+            rescue SystemCallError
+              next
+            end
+          end
+        rescue SystemCallError
+          next
+        end
+      end
+      false
+    end
+
+    def lsof_reader?(targets)
+      lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find do |path|
+        begin
+          st = File.lstat(path)
+          st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
+        rescue SystemCallError
+          false
+        end
+      end
+      return true if lsof.nil?
+      targets.each do |target|
+        cmd = [lsof, '-nP', '-F', 'p']
+        if File.directory?(target)
+          cmd += ['+D', target]
+        else
+          cmd += [target]
+        end
+        out = nil
+        status = nil
+        begin
+          Timeout.timeout(5) do
+            out = IO.popen(cmd, err: File::NULL, &:read)
+            status = $?
+          end
+        rescue Timeout::Error, SystemCallError
+          return true
+        end
+        text = out.to_s
+        return true if text.each_line.any? { |line| line.start_with?('p') }
+        return true if status.nil? || (!status.success? && status.exitstatus != 1)
+      end
+      false
     end
 
     def prune_commit_private!(commit)

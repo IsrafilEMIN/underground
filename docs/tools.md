@@ -46,7 +46,7 @@ tools:
 | `kind` | `bin`, `tar`, `tar.gz`, `zip` | `bin` |
 | `url` | starts with `https://`, no spaces or control characters, at most 2000 characters; required for `active`, optional for `archived` and `absent` | must be given for `active` |
 | `sha256` | 64 lowercase hex digits in quotes so YAML reads even an all-digit hash as text; required for `active`, optional for `archived` and `absent` | must be given for `active` |
-| `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part | the name |
+| `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part and no `.git` or `.ug-*` segment in any case | the name |
 | `strip` | 0 or 1; 1 not with `bin` | 0 |
 | `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters; the start test must print the release identity (see below) | `[--version]` |
 | `test_seconds` | 1 to 120 | 15 |
@@ -97,7 +97,7 @@ A stored version must also be testable while its tool folder is archived at `070
 
 ### Release identity decision (X01)
 
-The owner keeps the complete exact pinned YAML declaration in the owner commit, and new or private tools are entered directly. A reviewed recipe or index is only a copy or preparation aid: no runtime catalog, lookup or cache is required or used. Repository and platform metadata are ignored. Release identity requires digest verification plus the exact version output check above; a missing or wrong identity or digest keeps the prior release in use. A trusted publisher-authenticated record is outside format 1 (open gap).
+The owner keeps the complete exact pinned YAML declaration in the owner commit, and new or private tools are entered directly. A reviewed recipe or index is only a copy or preparation aid: no runtime catalog, lookup or cache is required or used. Repository and platform metadata are ignored. Host-pinned native validators refer to a selected tool by name and use its exact `tools.yml` version pin; they do not add a catalog or accept a repo-supplied validator. Release identity requires digest verification plus the exact version output check above; a missing or wrong identity or digest keeps the prior release in use. A trusted publisher-authenticated record is outside format 1 (open gap).
 
 ## The wish: `<root>/wish/tools.json`
 
@@ -159,6 +159,7 @@ A delivery with any held entry does not take the commit folder. It builds the pr
 - Repeating the same held state for the same commit derives the same generation and reuses its folder; it does not create a new one.
 - When the installed tool version catches up on the same source commit (no push needed), the held plans clear and sync switches `current` to the real commit folder with the new content. The earlier generation folder stays until the usual 30-day prune.
 - A new commit delivered while `current` points at a generation uses `real_commit` for the git ancestry check and for the wish and status.
+- Before an old generation is pruned, sync observes readers through `/proc` or `lsof`; a held reader refuses pruning (`77`, `generation in use`) and keeps the generation and current delivery until the reader finishes.
 - Before reusing preserved content (held plans, or a current generation) the old tree digest is checked against the manifest `tree_hash`. Stale or corrupt commit/generation folders are refused (`settings`, `78`) without overwriting them. Existing real-commit folders are also compared against the source tree as before.
 - A legacy step-2 held snapshot (manifest without `tree_hash`/`real_commit`, preserved tree still at `<root>/config/<commit>`) is never renamed or overwritten on release: the legacy directory and manifest stay exactly as-is for current or other readers. Release applies only when the legacy manifest's preserved placement matches a plan whose `requires_tool` is now satisfied; unrelated legacy-looking corruption, folders without paired requirements, or a conflicting generation target are refused. The released tree is published under the normal deterministic generation hash (`sha256` of the generation tag, real commit and released tree digest), its manifest records `real_commit`, and `current` moves to that generation. The same commit releases without a new push, including after an upgrade sync ran while the tool was still missing; repeating the sync reuses the same generation, and older folders stay until the 30-day prune. Ordinary non-held config without a legacy snapshot still uses the proof-compatible `<root>/config/<commit>` path.
 
@@ -198,7 +199,7 @@ places:
 - `from: tool:<name>/<path>` reads `<root>/tools/<name>/current/<path>` (the stable current path) and copies it read-only into the config store at `tool/<name>/<path>` in the commit folder. The home link points through `<root>/config/current/tool/<name>/<path>`. Store conflicts with ordinary places are refused like any other place.
 - The tool name must match the `tools.yml` name rule and not be reserved (`result.json`, `install.log`), and `<path>` is a plain relative path. A missing slash, a bad or reserved name, a `.` or `..` part or a reserved segment is a settings error (`78`).
 - The place waits (held) when its tool is not installed, or when `tools.yml` lists the tool at a version other than the installed one. While held, the previous stored content and previous home links stay in the new commit folder. Once the matching version is installed, the next sync places the new tool file and releases the held entry.
-- The source must be a plain file or folder: symlinks, hard links and special files anywhere under the tool path are unsafe (`77`), as is a broken current link or a non-plain installed version folder.
+- The source must be a plain file or folder: symlinks, hard links and special files anywhere under the tool path are unsafe (`77`), as is a broken or redirected current link, a non-plain installed version folder, or a tool folder/release parent owned by another user or writable by group or others. The release is resolved once through protected folders, and tool payload files must be owned by root or the owner without group/other write bits.
 - `requires_tool: <name>@<version>` checks the version installed at `<root>/tools/<name>/current`; `requires_tool: <name>` is bound to the version declared in `tools.yml`. The same hold-back keeps the previous paired file and link across commits until the required version is installed.
 
 ## Stable path per caller
