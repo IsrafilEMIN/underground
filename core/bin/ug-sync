@@ -25,6 +25,7 @@ module UG
     end
 
     def run(check)
+      UG.validate_proxy_port!(@config['proxy_port'])
       account = @config['account']
       unless Process.uid != 0 && Etc.getpwuid(Process.uid).name == account['owner']
         raise Error.new(2, 'refused', 'not the owner', 'run as the owner')

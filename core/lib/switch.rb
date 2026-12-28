@@ -905,6 +905,7 @@ module UG
                        'rolled back: the new service is off'
                      end
             action = "check the receiver; #{action}" if %w[switch-timeout switch-receipt].include?(original.id)
+            action = "#{original.action}; #{action}" if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route')
             raise UG::Error.new(original.code, original.id, original.message, action)
           end
           restored = recover_old_before_new!(name)

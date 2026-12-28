@@ -2689,7 +2689,7 @@
 +        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : 443
 
 @ 50.18 core/lib/services.rb
--        UG::Guard.new(guard_config).check_start!(paths: paths)
+-        UG::Services.guard_class!.new(guard_config).check_start!(paths: paths)
 +        true
 
 @ 50.19 core/lib/live.bash
@@ -3333,3 +3333,23 @@
 @ 47.43 core/lib/install-tool.bash
 -    *) ins_die failed 'network isolation is unavailable; no untrusted code was run' ;;
 +    *) ins_run_as_stage "$@" ;;
+
+@ 50.74 core/lib/services.rb
+-    rescue LoadError
+-      raise UG::Error.new(77, 'guard-missing', 'required guard is missing', 'run ug-setup')
++    rescue LoadError
++      raise
+
+@ 50.75 core/lib/switch.rb
+-        rescue StandardError, SignalException => original
++        rescue StandardError => original
+
+@ 50.76 core/lib/services.rb
+-              state['problems'] << route_problem(route['name'], conflict)
+-            end
+-          else
+-            fail_set.call("the route #{route['path']} could not be set")
++              nil
++            end
++          else
++            fail_set.call("the route #{route['path']} could not be set")

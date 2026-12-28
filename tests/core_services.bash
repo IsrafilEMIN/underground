@@ -1234,6 +1234,18 @@ YAML
   rc=0
   /usr/bin/ruby "$UG_REPO_ROOT/core/lib/config.rb" "$SV_T/default.yml" >/dev/null 2>"$SV_T/c2.err" || rc=$?
   assert_eq 0 "$rc" "config.rb accepts a missing proxy_port ($(<"$SV_T/c2.err"))"
+  csy_install
+  local base=$CS_DIR/base.yml port
+  cp "$CS_CONFIG" "$base"
+  for port in 22 8377 443; do
+    cp "$base" "$CS_CONFIG"
+    printf 'proxy_port: %s\n' "$port" >>"$CS_CONFIG"
+    csy_run --json
+    assert_eq 78 "$CS_RC" "ug-sync refuses the live proxy_port $port ($CS_OUT)"
+    assert_contains 'live port' "$CS_OUT" "ug-sync names the live port $port"
+    assert_contains 'choose a test port' "$CS_OUT" "ug-sync says to choose a test port for $port"
+  done
+  [[ ! -L $CS_ROOT/config/current && ! -e $CS_PUBLISHED/underground.json ]] || fail 'a refused live proxy_port changed delivery or status'
 }
 
 t_50_16() {
@@ -2497,4 +2509,24 @@ t_50_67() {
   assert_eq 77 "$SV_RUN_RC" "a missing sandbox tool is refused before starting ($(<"$SV_T/run.err"))"
   assert_contains 'service confinement is not available' "$(<"$SV_T/run.err")" 'the missing sandbox refusal names confinement'
   [[ ! -e $marker ]] || fail 'the missing sandbox still ran the service'
+}
+
+t_50_74() {
+  sv_runner_fixture
+  local svc marker=$SV_ROOT/guard-child-ran rc=0
+  svc=$(sv_agent_service 30)
+  export SV_AS=agent
+  printf '#!/bin/sh\n: > "%s"\nexit 0\n' "$marker" >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  rm -f "$SV_CORE/lib/guard.rb"
+  sv_runner_run "$svc" ask --status
+  assert_eq 77 "$SV_RUN_RC" "a missing required guard exits 77 ($(<"$SV_T/run.err"))"
+  assert_contains 'required guard is missing' "$(<"$SV_T/run.err")" 'the missing guard refusal names the required guard'
+  assert_contains 'run ug-setup' "$(<"$SV_T/run.err")" 'the missing guard refusal says to run ug-setup'
+  [[ ! -e $marker ]] || fail 'the child ran without the required guard'
+  sv_runner_run "$svc" --json ask --status
+  assert_eq 77 "$SV_RUN_RC" 'the missing required guard JSON refusal exits 77'
+  assert_eq 77 "$(sv_jget runner_exit <"$SV_T/run.out")" 'the JSON refusal reports runner_exit 77'
+  assert_contains 'required guard is missing' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["stderr"].to_s' "$SV_T/run.out")" 'the JSON refusal reports the missing guard'
+  [[ ! -e $marker ]] || fail 'the JSON child ran without the required guard'
 }

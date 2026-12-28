@@ -9,6 +9,13 @@ require 'tempfile'
 require_relative 'tools'
 
 module UG
+  LIVE_PORTS = [22, 8377, 443].freeze
+
+  def self.validate_proxy_port!(port)
+    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
+    raise Error.new(78, 'settings', "proxy_port #{port} is a live port; choose a test port until the live installation is off",
+                    'choose a test port that is not 22, 8377 or 443, then run ug-sync again')
+  end
 
   def self.source_id(config)
     binding = config.is_a?(Hash) ? config['source_binding'] : nil
@@ -748,7 +755,9 @@ end
 if __FILE__ == $PROGRAM_NAME
   begin
     UG.invalid('--validate PATH') unless ARGV.length == 2 && ARGV.first == '--validate'
-    puts JSON.generate(UG.config(ARGV.last))
+    config = UG.config(ARGV.last)
+    UG.validate_proxy_port!(config['proxy_port'])
+    puts JSON.generate(config)
   rescue UG::Error => e
     warn "ug-sync: #{e.message}; #{e.action}"
     exit e.code

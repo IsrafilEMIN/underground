@@ -7,7 +7,6 @@ require 'tmpdir'
 require 'timeout'
 require_relative 'sync'
 require_relative 'links'
-require_relative 'guard'
 
 module UG
   module Services
@@ -40,6 +39,14 @@ module UG
 
     def self.unsafe!(text, action = 'fix what the message names; nothing was changed')
       raise UG::Error.new(77, 'services-unsafe', text, action)
+    end
+
+    def self.guard_class!
+      require_relative 'guard'
+      raise UG::Error.new(77, 'guard-missing', 'required guard is missing', 'run ug-setup') unless defined?(UG::Guard)
+      UG::Guard
+    rescue LoadError
+      raise UG::Error.new(77, 'guard-missing', 'required guard is missing', 'run ug-setup')
     end
 
     def self.owner_unsafe!(label, text)
@@ -669,6 +676,7 @@ module UG
         @data = data.to_s
         @store = store.to_s
         @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
+        UG.validate_proxy_port!(@proxy_port)
       end
 
       attr_reader :root, :data, :store, :owner, :agent
@@ -1754,11 +1762,25 @@ module UG
             current[key] = route
             state['problems'] << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
             conflict = route_port_conflict(post, route['port'], current.select { |k, _r| k[0] == route['port'] }.values)
-            state['problems'] << route_problem(route['name'], conflict) if conflict
+            if conflict
+              if cleanup_route_after_conflict(bin, route)
+                applied.delete(key)
+                current.delete(key)
+              end
+              state['problems'] << route_problem(route['name'], conflict)
+            end
           else
             fail_set.call("the route #{route['path']} could not be set")
           end
         end
+      end
+
+      def cleanup_route_after_conflict(bin, route)
+        return false if bin.nil?
+        return false unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", 'off'])
+        post, error = read_port_status(bin, route['port'])
+        return false if error
+        route_handler_at(post, route['path']).nil?
       end
 
       def route_port_check(bin, port, current)
@@ -2063,7 +2085,7 @@ module UG
         end
         raise Refused.new('identity') unless agent && agent.name == user && agent.uid.is_a?(Integer) && agent.dir == home
         guard = begin
-          UG::Guard.new('account' => { 'name' => user, 'owner' => owner, 'folder' => root })
+          UG::Services.guard_class!.new('account' => { 'name' => user, 'owner' => owner, 'folder' => root })
         rescue UG::Error
           raise Refused.new('bad_request')
         end
@@ -2186,7 +2208,7 @@ module UG
 
       def guard_check!(entry)
         paths = Array(entry['paths']).select { |p| p.is_a?(String) && p.start_with?(@root + '/') }
-        UG::Guard.new(guard_config).check_start!(paths: paths)
+        UG::Services.guard_class!.new(guard_config).check_start!(paths: paths)
       end
 
       def writable_layout!(entry, home)

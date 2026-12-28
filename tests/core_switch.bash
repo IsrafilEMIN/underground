@@ -1457,3 +1457,91 @@ t_50_73() {
     fail 'the forward route rollback removed the route, stopped the new job or restored the old job in the wrong order'
   sv_tcp_listener_stop
 }
+
+t_50_75() {
+  sw6_prep
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid pid rc=0 ready=0 i out
+  uid=$(id -u)
+  sw6_mode new_receipt none
+  sw6_mode old_receipt fresh
+  : >"$SV_ST/launchctl.log"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 30 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one >"$SV_T/sw.out" 2>"$SV_T/sw.err" &
+  pid=$!
+  for ((i = 0; i < 200; i++)); do
+    if [[ -f $SW6_NEW_PLIST && -f $SV_ST/loaded/user_${uid}_underground_svc_one ]] &&
+      /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d["jobs"].is_a?(Hash) && d["jobs"]["one"].is_a?(Hash) ? 0 : 1)' "$SV_DATA/services.applied.json" 2>/dev/null; then
+      ready=1
+      break
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.05
+  done
+  if ((ready == 0)); then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "the replacement never started before SIGINT ($(<"$SV_T/sw.err"))"
+  fi
+  kill -INT "$pid"
+  wait "$pid" || rc=$?
+  out=$(<"$SV_T/sw.out")
+  assert_eq 1 "$rc" "SIGINT rolls the move back and exits 1 ($out $(<"$SV_T/sw.err"))"
+  assert_eq switch-interrupted "$(printf '%s' "$out" | sv_jget id)" 'the interrupted switch error id'
+  assert_contains 'interrupted' "$(printf '%s' "$out" | sv_jget text)" 'the interrupted switch names interruption'
+  assert_contains 'rolled back' "$(printf '%s' "$out" | sv_jget do)" 'the interrupted switch reports rollback'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the interrupted switch left the new service off'
+  [[ ! -e $SW6_NEW_PLIST ]] || fail 'the interrupted switch left the new plist'
+  [[ ! -e $SV_ST/loaded/user_${uid}_underground_svc_one ]] || fail 'the interrupted switch left the replacement loaded'
+  [[ -f $SV_ST/loaded/gui_501_com_old_one && ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the interrupted switch did not restore the old job'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$rec")" 'the interrupted rollback recorded one fresh old receipt'
+  assert_contains '"move_id":"move1"' "$(/usr/bin/ruby -rjson -e 'l=File.readlines(ARGV[0]).reject(&:empty?); puts(l.empty? ? "" : l.last)' "$rec")" 'the interrupted rollback receipt carries the move id'
+  [[ ! -e $SV_DATA/services.switch.json ]] || fail 'the interrupted switch recorded a completed switch'
+}
+
+t_50_76() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sed 's/^proxy_port: 8443$/proxy_port: 19443/' "$SV_T/host.yml" >"$SV_T/host.yml.tmp" || fail 'cannot prepare the route port'
+  mv "$SV_T/host.yml.tmp" "$SV_T/host.yml"
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_tcp_listener_start
+  local upstream="http://127.0.0.1:$SV_TCP_LISTENER_PORT" rc=0 out
+  sv_route_manifest "$SV_COMMIT" report /report "$upstream"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  mv "$SV_B/tailscale" "$SV_B/tailscale.real"
+  cat >"$SV_B/tailscale" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+st = ENV.fetch('SV_STATE')
+marker = File.join(st, 'foreign_added')
+if ARGV[0] == 'serve' && ARGV.any? { |a| a.start_with?('--set-path=/report') } && !ARGV.include?('off') && !File.exist?(marker)
+  path = File.join(st, 'tailscale_serve.json')
+  doc = (JSON.parse(File.read(path)) rescue nil)
+  doc = {} unless doc.is_a?(Hash)
+  doc['TCP'] = {} unless doc['TCP'].is_a?(Hash)
+  doc['Web'] = {} unless doc['Web'].is_a?(Hash)
+  key = 'mac.example.ts.net:19443'
+  doc['TCP']['19443'] = { 'HTTPS' => true }
+  doc['Web'][key] = { 'Handlers' => {} } unless doc['Web'][key].is_a?(Hash)
+  doc['Web'][key]['Handlers']['/beta'] = { 'Proxy' => 'http://127.0.0.1:9124' }
+  File.write(path, JSON.generate(doc) + "\n")
+  File.write(marker, "1\n")
+end
+exec(File.join(ENV.fetch('SV_B'), 'tailscale.real'), *ARGV)
+RUBY
+  chmod 755 "$SV_B/tailscale"
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  rm -f "$SV_ST/tailscale_serve.json" "$SV_ST/foreign_added"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json on report 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 1 "$rc" "a concurrent foreign handler refuses the route switch ($out $(<"$SV_T/sw.err"))"
+  assert_contains 'other serve handlers' "$(printf '%s' "$out" | sv_jget text)" 'the concurrent edit refusal names other serve handlers'
+  assert_contains 'fix the route' "$(printf '%s' "$out" | sv_jget do)" 'the concurrent edit refusal says to fix the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the concurrent edit rollback left the service off'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.report.plist ]] || fail 'the concurrent edit rollback left the new plist'
+  assert_eq '/beta=http://127.0.0.1:9124' "$(sv_ts_paths 19443)" 'the foreign handler was preserved and only the owned route was removed'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'the concurrent edit rollback recorded no route'
+  grep -q -F -- '--https=19443 --set-path=/report off' "$SV_ST/tailscale.log" || fail 'the rollback did not remove only the owned route'
+  ! grep -q -F -- '--set-path=/beta' "$SV_ST/tailscale.log" || fail 'the switch touched the foreign route'
+  sv_tcp_listener_stop
+}
