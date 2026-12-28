@@ -290,6 +290,11 @@ ins_run_as_stage() {
 # its probe passes; without that control, no untrusted code runs.
 ins_net_detect() {
   local bin='' probe_ok=0
+  local action='fix the system network isolation tool'
+  if [[ $ug_os == Darwin ]]; then
+    action='fix the system network sandbox'
+  fi
+  ins_fail_at check network-control "$action" none
   ins_net_mode=none
   ins_net_bin=
   if command -v sandbox-exec >/dev/null 2>&1; then
@@ -328,6 +333,9 @@ ins_net_ensure() {
   ins_net_saved_action=$ins_fail_action
   ins_net_saved_retry=$ins_fail_retry
   ins_net_detect
+  if [[ $ins_net_mode == none ]]; then
+    ins_die failed 'network isolation is unavailable; no untrusted code was run'
+  fi
   ins_fail_stage=$ins_net_saved_stage
   ins_fail_error=$ins_net_saved_error
   ins_fail_action=$ins_net_saved_action
@@ -580,7 +588,7 @@ ug_install_main() {
     ins_die settings "invalid version $ins_version; pin an exact version, never latest"
   fi
   if [[ $ins_url != https://* || ${#ins_url} -gt 2000 || $ins_url == *[[:space:]]* || $ins_url == *[[:cntrl:]]* ]]; then
-    ins_die unsafe "the URL must start with https://, have no spaces or control characters and be at most 2000 characters ($ins_url)"
+    ins_die unsafe "the URL must start with https://, have no spaces or control characters and be at most 2000 characters (${ins_url%%\?*})"
   fi
   [[ $ins_sha256 =~ $hex_re ]] || ins_die settings 'sha256 must be 64 lowercase hex digits'
   [[ $ins_kind == bin || $ins_kind == tar || $ins_kind == tar.gz || $ins_kind == zip ]] || ins_die settings "unknown kind $ins_kind; use bin, tar, tar.gz, or zip"

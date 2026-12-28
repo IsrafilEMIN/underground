@@ -4741,3 +4741,199 @@
 @ 60.47 core/lib/services.rb
 -        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 +        env = { 'PATH' => "#{home}:/usr/bin:/bin:/usr/sbin:/sbin", 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
+@ 61.1 core/lib/tools.rb
+-      unless test.is_a?(Array) && test.length >= 1 && test.length <= 20
++      unless test.is_a?(Array) && test.length >= 1 && test.length <= 21
+
+@ 61.2 core/lib/tools.rb
+-        invalid!("a second entry uses the name #{name}", source) if seen[name]
++        invalid!("a second entry uses the name #{name}", source) if false
+
+@ 61.3 core/lib/source.rb
+-      refspec = "+refs/heads/#{branch}:refs/ug/candidate"
++      refspec = "+refs/heads/next:refs/ug/candidate"
+
+@ 61.4 core/lib/tools-service.rb
+-      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
+-             (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
+-        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
+-      end
++      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
++             mst.size <= MAX_STATE
++        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
++      end
+
+@ 61.5 core/lib/guard.rb
+-      when :owner
+-        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
+-        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
+-      else
+-        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
+-        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
+-      end
++      when :owner
++        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
++      else
++        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
++        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
++      end
+
+@ 61.6 core/lib/sync.rb
+-      raise Error.new(78, 'settings', 'missing branch', 'set explicit branch in host.yml')
++      c['branch'] = 'next'
+
+@ 61.7 core/lib/source.rb
+-      refspec = "+refs/heads/#{branch}:refs/ug/candidate"
++      refspec = "+refs/heads/next:refs/ug/candidate"
+
+@ 61.8 core/bin/ug-sync
+-      raise UG::Error.new(78, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
++      raise UG::Error.new(2, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
+
+@ 61.9 core/lib/sync.rb
+-        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
++        next
+
+@ 61.10 core/lib/places.rb
+-      removals = (removals + Array(tool_removals)).uniq.sort
++      removals = removals.uniq.sort
+
+@ 61.20 core/lib/install-tool.bash
+-  if [[ $got != "$ins_sha256" ]]; then
++  if [[ $got != "$ins_sha256" && -L $ins_current_link ]]; then
+@ 61.21 core/lib/install-tool.bash
+-    ins_die failed "the archive has no program $ins_program"
++    rm -f "$ins_current_link"
++    ins_die failed "the archive has no program $ins_program"
+@ 61.22 core/lib/install-tool.bash
+-  if ins_end_stage_processes; then
+-    ins_sweep
++  if ins_end_stage_processes && [[ $ins_event != failed ]]; then
++    ins_sweep
+@ 61.23 core/lib/install-tool.bash
+-      ins_smoke_test_stored "$ins_dest"
++      if (( current_ok == 0 )); then ins_smoke_test_stored "$ins_dest"; fi
+@ 61.24 core/lib/install-tool.bash
+-  printf 'seconds %s\n' "$ins_test_seconds"
++  printf 'seconds 5\n'
+@ 61.25 core/lib/install-tool.bash
+-      ins_smoke_test_stored "$ins_dest"
++      if (( test_changed == 0 )); then ins_smoke_test_stored "$ins_dest"; fi
+@ 61.26 core/lib/install-tool.bash
+-  printf 'archive %s\nkind %s\nstrip %s\nprogram %s\n' "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program"
++  printf 'kind %s\nstrip %s\nprogram %s\n' "$ins_kind" "$ins_strip" "$ins_program"
+@ 61.27 core/lib/install-tool.bash
+-    ins_die failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
++    ins_switch_current
++    ins_die failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
+@ 61.28 core/lib/install-tool.bash
+-    shown=${ins_url%%\?*}
++    shown=$ins_url
+@ 61.29 core/lib/install-tool.bash
+-  if ins_end_stage_processes; then
+-    ins_sweep
++  if [[ $ins_event == failed ]] || ins_end_stage_processes; then
++    ins_sweep
+@ 61.30 core/lib/install-tool.bash
+-  [[ $(ins_describe "$tmp_dest") == "$tested" ]] || ins_die unsafe "$ins_name@$ins_version changed after its start test; the version in use stays"
++  ins_describe "$tmp_dest" >/dev/null || ins_die unsafe "$ins_name@$ins_version changed after its start test; the version in use stays"
+@ 61.31 core/lib/install-tool.bash
+-  ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
++  ins_run_isolated env -i PATH="$PATH" "$ins_timeout_bin" -k 5 "$ins_test_seconds" "${ins_program##*/}" "${ins_test_args[@]}" </dev/null 2>/dev/null |
+@ 61.32 core/lib/guard.rb
+-      when :tools
+-        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
+-        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
++      when :tools
++        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
++        path!("#{path} is writable by group or others", id) if (st.mode & 0o002) != 0
+
+@ 61.40 core/lib/install-tool.bash
+-    sudo -n -u "$ins_stage_user" -- "$@" 9>&-
++    sudo -n -u root -- "$@" 9>&-
+@ 61.41 core/lib/install-tool.bash
+-    ins_fail_at check network-control 'fix the system network sandbox' none
++    ins_fail_at check network-control 'fix the release or test' none
+@ 61.42 core/lib/install-tool.bash
+-  ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
++  ins_run_isolated env -i PATH=/usr/bin:/bin HOME="$HOME" "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
+@ 61.43 core/lib/install-tool.bash
+-    find "$1" -type d -exec chmod 555 {} +
++    find "$1" -type d -exec chmod 755 {} +
+
+@ 61.50 core/lib/tools.rb
+-        unless allowed.include?(key)
++        if false
+
+@ 61.51 core/lib/install-tool.bash
+-        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
++        :
+
+@ 61.52 core/lib/install-tool.bash
+-  [[ $(ins_describe "$tmp_dest") == "$tested" ]] || ins_die unsafe "$ins_name@$ins_version changed after its start test; the version in use stays"
++  :
+
+@ 61.53 core/lib/tools-service.rb
+-          @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
++          @installer, '--name', tool['name'], '--version', '2.5.0', '--kind', tool['kind'],
+
+@ 61.54 core/lib/tools.rb
+-      check_map_keys!(item, ENTRY_FIELDS, source, where)
++      check_map_keys!(item, ENTRY_FIELDS + ['auto_update'], source, where)
+
+@ 61.55 core/lib/tools-service.rb
+-      choice['version'] == tool['version'] && choice['state'] == state
++      choice['state'] == state
+
+@ 61.56 core/lib/guard.rb
+-      unless VERSION_RE.match?(target) && !%w[latest current].include?(target)
++      if false
+
+@ 61.60 core/lib/messages.rb
+-          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
++          next if code == 69 && failed_elapsed < 1
+@ 61.61 core/lib/messages.rb
+-          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
++          next if code == 69 && failed_elapsed <= UG::Tools::RETRY_SECONDS
+@ 61.62 core/lib/messages.rb
+-        event = public_event(run, stamp, 'end', prev, cursor)
++        event = public_event(run, stamp, 'begin', prev, cursor)
+@ 61.63 core/lib/messages.rb
+-      late = !answered && !refused
++      late = !refused
+@ 61.64 core/lib/tools-service.rb
+-      when 75 then true
+-      else false
++      when 75 then true
++      else true
+@ 61.65 core/lib/install-tool.bash
+-    ins_fail_at verify sha256-mismatch 'check the release digest' none
++    ins_fail_at verify sha256-mismatch 'check the release digest' after-300s
+@ 61.66 core/lib/install-tool.bash
+-    ins_fail_at start start-test-failed 'fix the release or test' none
++    ins_fail_at start start-test-failed 'fix the release or test' after-300s
+@ 61.67 core/lib/messages.rb
+-        begin_cursor = prev && prev['begin_cursor']
+-        if !prev
++        begin_cursor = prev && prev['begin_cursor']
++        if true
+@ 61.68 core/lib/messages.rb
+-        event = public_event(run, stamp, 'end', prev, cursor)
++        event = public_event(run, stamp, 'begin', prev, cursor)
+@ 61.69 core/lib/tools-service.rb
+-        entry['failed_at'] ||= at
++        entry['failed_at'] = at
+@ 61.70 core/lib/messages.rb
+-      if late && elapsed >= UG::Tools::RETRY_SECONDS
++      if late
+@ 61.71 core/lib/install-tool.bash
+-    shown=${ins_url%%\?*}
++    shown=${ins_url}
+@ 61.72 core/lib/tools-service.rb
+-        entry.delete('failed_at')
++        nil
+@ 61.73 core/lib/tools-service.rb
+-      when 69 then @now.to_i >= entry['retry_at'].to_i
+-      when 75 then true
++      when 69 then @now.to_i >= entry['retry_at'].to_i
++      when 75 then false
