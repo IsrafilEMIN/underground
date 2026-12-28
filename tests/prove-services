@@ -104,6 +104,7 @@ PS_INITIAL_COMMIT=''
 PS_RUNTIME_INSTALLED=0
 PS_RUNTIME_OWNED=0
 PS_MATRIX_PAUSED=0
+PS_MATRIX_RECOVERY_FAILED=0
 PS_FIXTURE_OWNED=0
 PS_OLD_JOB_OWNED=0
 PS_START_UTC=''
@@ -1010,11 +1011,18 @@ exit(ok ? 0 : 1)
 }
 
 ps_wait_next_sync() {
-  local commit=$1 prev=$2 limit=${3:-30} deadline=$((SECONDS + ${3:-30})) cur
+  local commit=$1 prev=$2 limit=${3:-30} deadline=$((SECONDS + ${3:-30}))
   while :; do
-    if ps_status_ok_check "$commit"; then
-      cur=$(ps_status_last_run) || cur=''
-      if [[ -n $cur && $cur != "$prev" ]]; then return 0; fi
+    if [[ -f $PS_PUBLISHED && ! -L $PS_PUBLISHED ]] &&
+       "$PS_RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+fact = Array(d["facts"]).find { |x| x.is_a?(Hash) && x["name"] == "delivered commit" }
+ok = d["format"] == 1 && d["state"] == "ok" && fact.is_a?(Hash) &&
+  fact["text"] == ARGV[1] && Array(d["messages"]).empty? &&
+  !d["last_run"].to_s.empty? && d["last_run"].to_s != ARGV[2]
+exit(ok ? 0 : 1)
+' "$PS_PUBLISHED" "$commit" "$prev" 2>/dev/null; then
+      return 0
     fi
     if (( SECONDS >= deadline )); then
       printf 'FAIL: timed out after %ss waiting for the next sync run at %s\n' "$limit" "$(ps_short "$commit")" >&2
@@ -1968,8 +1976,26 @@ exit(d["runner_exit"] == ARGV[1].to_i ? 0 : 1)
   fi
 }
 
+ps_matrix_restore_and_resume() {
+  local last_run
+  [[ -n ${PS_FOLDER:-} && -x $PS_FOLDER/bin/ug-sync && -f $PS_INSTALLED_HOST ]] || return 1
+  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"${PS_WORK:-/dev/null}/matrix-restore.log" 2>&1 || return 1
+  [[ -n ${PS_INITIAL_COMMIT:-} ]] || return 1
+  [[ $(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true) == "$PS_INITIAL_COMMIT" ]] || return 1
+  last_run=$(ps_status_last_run 2>/dev/null || true)
+  [[ -n $last_run ]] || return 1
+  if [[ -n ${PS_OWNER_UID:-} && -f $PS_SYNC_PLIST && ! -L $PS_SYNC_PLIST ]] &&
+     ! /bin/launchctl print "gui/$PS_OWNER_UID/underground.sources" >/dev/null 2>&1; then
+    /bin/launchctl bootstrap "gui/$PS_OWNER_UID" "$PS_SYNC_PLIST" >/dev/null 2>&1 || return 1
+  fi
+  ps_wait_next_sync "$PS_INITIAL_COMMIT" "$last_run" 30 >/dev/null 2>&1 || return 1
+  [[ $(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true) == "$PS_INITIAL_COMMIT" ]] || return 1
+  [[ $(ps_status_last_run 2>/dev/null || true) != "$last_run" ]] || return 1
+  return 0
+}
+
 ps_proof_installed_matrix() {
-  local f base root marker prog manifest tool out err rc=0 target token last_run expected
+  local f base root marker prog manifest tool out err rc=0 target token expected
   local name branch remote work cfg cur_before marker_before spec i=0
   ps_step 'Proof: installed sync explicit branches and installed tool-current guard'
   for f in sync.rb source.rb places.rb links.rb services.rb guard.rb; do
@@ -2033,9 +2059,9 @@ File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o444) { |f| f.write(JSO
   base="$PS_WORK/installed-matrix"
   /bin/mkdir -p "$base" || ps_die 'cannot make the installed source matrix folder' 1
   /bin/chmod 700 "$base" || ps_die 'cannot protect the installed source matrix folder' 1
+  PS_MATRIX_PAUSED=1
   /bin/launchctl bootout "gui/$PS_OWNER_UID/underground.sources" ||
     ps_die 'cannot pause the proof sync LaunchAgent for the source matrix' 1
-  PS_MATRIX_PAUSED=1
   while /bin/launchctl print "gui/$PS_OWNER_UID/underground.sources" >/dev/null 2>&1; do
     (( i < 50 )) || ps_die 'the proof sync LaunchAgent did not stop' 1
     /bin/sleep 0.2
@@ -2108,18 +2134,10 @@ File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAM
     'missing branch preserved the current delivery link'
   ps_expect_eq "$marker_before" "$(<"$PS_FOLDER/config/current/proof-services/marker.txt")" \
     'missing branch preserved the delivered marker'
-  rc=0
-  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"$base/restore.json" 2>"$base/restore.err" || rc=$?
-  (( rc == 0 )) || ps_die "installed sync could not restore the initial next delivery (exit $rc): $(<"$base/restore.err") $(<"$base/restore.json")" "$rc"
-  ps_expect_eq "$PS_INITIAL_COMMIT" "$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true)" \
-    'initial next delivery restored after branch matrix'
+  ps_matrix_restore_and_resume ||
+    ps_die 'could not restore the initial next delivery and resume the proof sync' 1
   ps_expect_eq "$(ps_hash_file "$PS_WORK/proof-marker")" "$(ps_hash_file "$PS_FOLDER/config/current/proof-services/marker.txt")" \
     'restored proof marker matches this run'
-  last_run=$(ps_status_last_run) || last_run=''
-  /bin/launchctl bootstrap "gui/$PS_OWNER_UID" "$PS_SYNC_PLIST" ||
-    ps_die 'cannot resume the proof sync LaunchAgent after the source matrix' 1
-  ps_wait_next_sync "$PS_INITIAL_COMMIT" "$last_run" 30 ||
-    ps_die 'the resumed proof sync LaunchAgent did not complete a fresh sync' 1
   PS_MATRIX_PAUSED=0
   ps_ok 'installed sync delivered main, custom and next; missing branch refused and preserved current; initial next restored'
 }
@@ -3090,6 +3108,7 @@ TEXT
 
 ps_on_exit() {
   local rc=$?
+  local matrix_recovery_failed=0
   set +e
   trap - EXIT
   if (( PS_MAIN_OK == 1 )); then
@@ -3098,16 +3117,16 @@ ps_on_exit() {
   fi
   ps_stop_lock_helper
   if [[ ${PS_MATRIX_PAUSED:-0} == 1 ]]; then
-    if [[ -n ${PS_FOLDER:-} && -x $PS_FOLDER/bin/ug-sync && -f $PS_INSTALLED_HOST ]]; then
-      "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >/dev/null 2>&1 || true
+    if ps_matrix_restore_and_resume; then
+      PS_MATRIX_PAUSED=0
+    else
+      matrix_recovery_failed=1
+      PS_MATRIX_RECOVERY_FAILED=1
+      rc=1
+      printf 'matrix recovery failed: the initial next delivery and a fresh resumed sync were not verified; proof runtime and work kept\n' >&2
     fi
-    if [[ -n ${PS_OWNER_UID:-} && -f $PS_SYNC_PLIST && ! -L $PS_SYNC_PLIST ]] &&
-       ! /bin/launchctl print "gui/$PS_OWNER_UID/underground.sources" >/dev/null 2>&1; then
-      /bin/launchctl bootstrap "gui/$PS_OWNER_UID" "$PS_SYNC_PLIST" >/dev/null 2>&1 || true
-    fi
-    PS_MATRIX_PAUSED=0
   fi
-  if ps_runtime_is_ours; then
+  if ps_runtime_is_ours && (( matrix_recovery_failed == 0 )); then
     if (( PS_TOOL_SWITCHED )); then
       ps_tool_restore_best_effort 75 || true
     fi
@@ -3137,7 +3156,9 @@ ps_on_exit() {
       ps_remove_work >/dev/null 2>&1 || true
     else
       printf 'work folder kept: %s\n' "$PS_WORK" >&2
-      if (( PS_TOOL_SWITCHED )); then
+      if (( matrix_recovery_failed == 1 )); then
+        printf 'matrix recovery failed: inspect %s and restore the initial proof delivery before --remove-sync; never touch /Library/Underground or ugagent\n' "${PS_FOLDER:-}" >&2
+      elif (( PS_TOOL_SWITCHED )); then
         printf 'tool restore pending: finish restoring the proof tool version in %s before running --remove-sync; never touch /Library/Underground or ugagent\n' "${PS_FOLDER:-}" >&2
       elif (( PS_RUNTIME_OWNED && PS_UNDO_DONE == 0 )) && [[ -f ${PS_SYNC_CONFIG:-} ]] &&
            [[ -n ${PS_FOLDER:-} ]] &&

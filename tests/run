@@ -120,7 +120,7 @@ cleanup() {
   for i in ${live_pids[@]+"${!live_pids[@]}"}; do
     wait "${live_pids[i]}" 2>/dev/null
   done
-  exec 3>&- 2>/dev/null || true
+  { exec 3>&-; } 2>/dev/null || true
   ug_remove "$run_dir" || clean=$?
   if ((clean != 0)) || [[ -e $run_dir || -L $run_dir ]]; then
     printf 'run: cannot delete %s\n' "$run_dir" >&2
