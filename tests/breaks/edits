@@ -2781,15 +2781,3 @@
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
 +exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)
 
-@ 51.1 core/lib/messages.rb
--        'event' => ev['event'],
-+        'event' => 'begin',
-
-@ 51.2 core/bin/ug-run
--program = 'ug-run'
-+program = 'ug-run'
-+exit 78 unless ENV.fetch('PATH').split(':').any? { |dir| File.executable?(File.join(dir, 'omp')) }
-
-@ 51.3 core/lib/switch.rb
--        'format' => Services::FORMAT, 'enabled' => @engine.enabled_names,
-+        'format' => Services::FORMAT, 'enabled' => [],

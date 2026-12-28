@@ -74,7 +74,7 @@ cleanup_tmp() {
   done
   if ((bad)); then
     printf 'run: cannot delete a test temp folder\n' >&2
-    exit "$ug_exit_crashed"
+    [[ $rc != 0 ]] || exit "$ug_exit_crashed"
   fi
   exit "$rc"
 }
@@ -124,6 +124,7 @@ cleanup() {
   ug_remove "$run_dir" || clean=$?
   if ((clean != 0)) || [[ -e $run_dir || -L $run_dir ]]; then
     printf 'run: cannot delete %s\n' "$run_dir" >&2
+    ug_note warning tests/run "cannot delete all of $run_dir"
     [[ $code != 0 ]] || code=$ug_exit_crashed
   fi
   exit "$code"

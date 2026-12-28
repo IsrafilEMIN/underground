@@ -69,7 +69,8 @@ t_25_13() {
 t_25_23() {
   rn_fixture
   rn_test "  ug_mktemp_dir
-  mkdir \"\$UG_TMPDIR/stuck\" && printf x > \"\$UG_TMPDIR/stuck/file\" && chmod 555 \"\$UG_TMPDIR/stuck\" || fail 'cannot make a read-only folder'"
+  mkdir \"\$UG_TMPDIR/stuck\" && printf x > \"\$UG_TMPDIR/stuck/file\" && chmod 555 \"\$UG_TMPDIR/stuck\" || fail \"cannot make a read-only folder\"
+  assert_eq good \"\$(<\"\$UG_REPO_ROOT/value\")\" \"the value is good\""
   mkdir "$UG_TMPDIR/tmp"
   TMPDIR=$UG_TMPDIR/tmp rn_ci local-mac
   assert_eq 0 "$rn_rc" "a run with a read-only test folder ends with 0 ($rn_out)"
