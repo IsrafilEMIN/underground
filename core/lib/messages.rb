@@ -143,6 +143,57 @@ module UG
         return false if previous && cursor != previous + 1
         previous = cursor
       end
+      valid_event_occurrences?(events)
+    end
+
+    def self.valid_event_occurrences?(events)
+      active = {}
+      started = {}
+      ended = {}
+      events.each do |row|
+        occurrence = row['occurrence_id']
+        next unless occurrence
+        id = row['id']
+        owner = started[occurrence] || ended[occurrence]
+        return false if owner && owner != id
+        if row['event'] == 'begin'
+          return false if started.key?(occurrence) || ended.key?(occurrence) || active.key?(id)
+          started[occurrence] = id
+          active[id] = occurrence
+        else
+          return false if ended.key?(occurrence)
+          return false if active.key?(id) && active[id] != occurrence
+          active.delete(id)
+          ended[occurrence] = id
+        end
+      end
+      true
+    end
+
+    def self.valid_status_occurrences?(messages, history)
+      return false unless messages.is_a?(Array) && history.is_a?(Array)
+      active = {}
+      ended = []
+      history.each do |row|
+        occurrence = row['occurrence_id']
+        next unless occurrence
+        if row['event'] == 'begin'
+          active[row['id']] = occurrence
+        else
+          active.delete(row['id']) if active[row['id']] == occurrence
+          ended << occurrence
+        end
+      end
+      seen = {}
+      messages.each do |msg|
+        next unless msg.is_a?(Hash)
+        occurrence = msg['occurrence_id']
+        next unless occurrence
+        return false unless occurrence.is_a?(String) && UUID =~ occurrence
+        id = msg['id']
+        return false if seen[occurrence] || active[id] != occurrence || ended.include?(occurrence)
+        seen[occurrence] = true
+      end
       true
     end
 
@@ -262,6 +313,9 @@ module UG
         ['id', 'text', 'do', 'since'].each do |field|
           bad.call("a message #{field} is not text") unless msg[field].is_a?(String)
         end
+        if msg.key?('occurrence_id')
+          bad.call('a message occurrence_id is not a UUID') unless msg['occurrence_id'].is_a?(String) && UUID =~ msg['occurrence_id']
+        end
       end
       data
     end
@@ -316,6 +370,28 @@ module UG
         raise UG::Error.new(78, 'status', 'the published status is not valid JSON', 'run ug-sync to publish it again')
       end
       validate_status!(data)
+      if data.key?('event_history')
+        history = data['event_history']
+        cursor = data['event_cursor']
+        history_ok = history.is_a?(Array) && valid_public_events?(history, require_cursor: true)
+        history_ok &&= valid_event_history?(history, cursor) if cursor.is_a?(Integer) && cursor >= 0
+        unless history_ok
+          raise UG::Error.new(78, 'status', 'the published status has an invalid event history', 'run ug-sync to publish it again')
+        end
+        if data.key?('events')
+          events = data['events']
+          unless valid_public_events?(events)
+            raise UG::Error.new(78, 'status', 'the published status has invalid public events', 'run ug-sync to publish it again')
+          end
+          overlap = [events.size, history.size].min
+          if !events.empty? && (overlap == 0 || history.last(overlap) != events.last(overlap))
+            raise UG::Error.new(78, 'status', 'the event history does not match the status', 'run ug-sync to publish it again')
+          end
+        end
+        unless valid_status_occurrences?(data['messages'], history)
+          raise UG::Error.new(78, 'missing-occurrence', 'the published status has a missing occurrence in the event stream', 'run ug-sync')
+        end
+      end
       apply_stale(data, now)
       data
     end

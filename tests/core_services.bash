@@ -77,6 +77,7 @@ printf '%s\n' "$*" >>"$st/launchctl.log"
 key() { printf '%s' "$1" | tr '/.' '__'; }
 case $1 in
   print)
+    if [[ -f $st/print_malformed ]]; then echo "not a launchd print"; exit 0; fi
     if [[ -f $st/print_error ]]; then echo "Operation not permitted"; exit 1; fi
     k=$(key "$2")
     if [[ -f $st/lingering/$k ]]; then

@@ -3353,3 +3353,29 @@
 +            end
 +          else
 +            fail_set.call("the route #{route['path']} could not be set")
+
+@ 44.28 core/lib/messages.rb
+-        return false if seen[occurrence] || active[id] != occurrence || ended.include?(occurrence)
++        next
+
+@ 44.29 core/lib/messages.rb
+-      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).compact) + "\n"
++      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).merge('event_id' => SecureRandom.uuid).compact) + "\n"
+
+@ 44.30 core/lib/services.rb
+-          recognized ? out : missing(nil)
++          out
+
+@ 52.9 core/lib/client_adapter.rb
+-        'view' => 'status',
+-        'scope' => 'public',
++        'view' => 'status',
++        'scope' => 'local',
+
+@ 52.10 core/lib/messages.rb
+-      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
++      return false if false
+
+@ 52.11 core/bin/ug-setup-root
+-  exit 2
++  exit 77

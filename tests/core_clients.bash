@@ -383,3 +383,205 @@ t_52_8() {
       ["services", "agent", ["ask"]]
   ' "$CM_CORE/lib/client_adapter.rb" "$raw" "$base" || fail 'adapter helper and CLI views stay compatible and neutral'
 }
+
+t_52_9() {
+  cm_fixture
+  mkdir "$CM_T/client" || fail 'create an empty client home'
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a first fault for independent readers'
+  cm_record ok abc1234 '{}'
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a second fault for independent readers'
+  local before after out rc=0
+  before=$(_ug_sha256 <"$CM_PUB")
+  mv "$CM_FOLDER" "$CM_T/private-owner" && mv "$CM_CONFIG" "$CM_T/private-host" || fail 'isolate the owner files'
+  rc=0
+  env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-status" --published "$CM_PUB" --json >"$CM_T/status.json" || rc=$?
+  assert_eq 1 "$rc" 'the independent status read sees attention'
+  env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --last 1 >"$CM_T/log.jsonl" || fail 'the independent log read failed'
+  env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 0 >"$CM_T/events.jsonl" || fail 'the independent event read failed'
+  rc=0
+  env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_PUB" >"$CM_T/adapter.json" || rc=$?
+  assert_eq 1 "$rc" 'the independent adapter status read sees attention'
+  env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" events --published "$CM_PUB" --cursor 0 >"$CM_T/adapter-events.json" || fail 'the independent adapter events read failed'
+  after=$(_ug_sha256 <"$CM_PUB")
+  assert_eq "$before" "$after" 'public reads leave the published snapshot unchanged'
+  out=$(cd "$CM_T/client" && find . -print | LC_ALL=C sort) || fail 'cannot inspect the client home'
+  assert_eq '.' "$out" 'public readers create no client files'
+  /usr/bin/ruby -rjson - "$CM_T/status.json" "$CM_T/log.jsonl" "$CM_T/events.jsonl" "$CM_T/adapter.json" "$CM_T/adapter-events.json" "$CM_PUB" <<'RUBY' || fail 'an independent reader sees the versioned public records'
+require 'json'
+status_path, log_path, events_path, adapter_path, adapter_events_path, pub_path = ARGV
+s = JSON.parse(File.read(status_path))
+p = JSON.parse(File.read(pub_path))
+l = File.read(log_path).lines.map { |line| JSON.parse(line) }
+e = File.read(events_path).lines.map { |line| JSON.parse(line) }
+a = JSON.parse(File.read(adapter_path))
+ae = JSON.parse(File.read(adapter_events_path))
+abort unless s['format'] == 1 && s['program'] == 'underground' && s['state'] == 'attention'
+%w[state facts messages run log events event_history last_run stale_after event_cursor stream_id].each do |key|
+  abort "published mismatch #{key}" unless s[key] == p[key]
+end
+abort unless s['event_cursor'] == 3 && s['event_history'] == e && e.map { |x| x['cursor'] } == [1, 2, 3]
+abort unless e.map { |x| x['event'] } == %w[begin end begin]
+abort unless e[0]['occurrence_id'] == e[1]['occurrence_id'] && e[2]['occurrence_id'] != e[0]['occurrence_id']
+abort unless e.all? { |x| x.is_a?(Hash) && x['format'] == 1 && !x.key?('text') && !x.key?('do') && x['occurrence_id'].is_a?(String) }
+abort unless l.length == 1 && l[0]['format'] == 1 && l[0]['run'] == '3' && l[0]['block'] == 'sync' && l[0]['level'] == 'error' && l[0]['text'] == 'sync failed' && l[0]['time'] == s['last_run']
+m = s['messages'].find { |x| x['id'] == 'fetch-failed' }
+abort unless m && m['text'] == 'source failed [removed]' && m['do'] == 'check the network' && m['since'].is_a?(String) && m['occurrence_id'] == e[2]['occurrence_id']
+abort unless a.values_at('format', 'program', 'view', 'scope') == [1, 'ug-client', 'status', 'public']
+abort unless a['state'] == s['state'] && a['run'] == s['run'] && a['event_cursor'] == s['event_cursor'] && a['stream_id'] == s['stream_id'] && a['events'] == e && a['log'] == l && a['facts'] == s['facts'] && a['messages'] == s['messages']
+abort unless ae.values_at('format', 'program', 'view', 'scope', 'count', 'last_cursor') == [1, 'ug-client', 'events', 'public', 3, 3] && ae['events'] == e
+abort if [s, l, e, a, ae].inspect.include?('PRIVATE52')
+puts JSON.generate('status_run' => s['run'], 'log_run' => l[0]['run'], 'events' => e.length, 'cursor' => s['event_cursor'], 'stream' => s['stream_id'].is_a?(String) && s['stream_id'].size == 36, 'occurrence_shared' => e[0]['occurrence_id'] == e[1]['occurrence_id'])
+RUBY
+  out=$(/usr/bin/python3 -I -B - "$CM_T/status.json" "$CM_T/log.jsonl" "$CM_T/events.jsonl" "$CM_PUB" <<'PY'
+import json
+import sys
+status_path, log_path, events_path, pub_path = sys.argv[1:]
+with open(status_path, encoding='utf-8') as fh:
+    s = json.load(fh)
+with open(pub_path, encoding='utf-8') as fh:
+    p = json.load(fh)
+with open(log_path, encoding='utf-8') as fh:
+    l = [json.loads(line) for line in fh if line.strip()]
+with open(events_path, encoding='utf-8') as fh:
+    e = [json.loads(line) for line in fh if line.strip()]
+assert s['format'] == 1 and s['program'] == 'underground' and s['state'] == 'attention'
+assert s['event_cursor'] == 3 and len(e) == 3 and [x['cursor'] for x in e] == [1, 2, 3]
+assert [x['event'] for x in e] == ['begin', 'end', 'begin']
+assert e[0]['occurrence_id'] == e[1]['occurrence_id'] and e[2]['occurrence_id'] != e[0]['occurrence_id']
+assert len(l) == 1 and l[0]['format'] == 1 and l[0]['run'] == s['run'] == '3'
+assert all(s[k] == p[k] for k in ('state', 'facts', 'messages', 'run', 'log', 'events', 'event_history', 'last_run', 'stale_after', 'event_cursor', 'stream_id'))
+assert 'PRIVATE52' not in json.dumps([s, l, e])
+print(json.dumps({'status_run': s['run'], 'log_run': l[0]['run'], 'events': len(e), 'cursor': s['event_cursor'], 'stream': isinstance(s['stream_id'], str) and len(s['stream_id']) == 36, 'occurrence_shared': e[0]['occurrence_id'] == e[1]['occurrence_id']}, separators=(',', ':')))
+PY
+  ) || fail 'a second independent reader sees the same public records'
+  assert_eq '{"status_run":"3","log_run":"3","events":3,"cursor":3,"stream":true,"occurrence_shared":true}' "$out" 'both independent readers agree on versioned public fields'
+}
+
+t_52_10() {
+  cm_fixture
+  mkdir "$CM_T/client" "$CM_T/homes" || fail 'create client homes'
+  local client home out rc=0 bad=$CM_T/bad-event.json base='' normalized
+  for client in terminal omp opencode hermes; do
+    home=$CM_T/homes/$client
+    mkdir -p "$home/.omp" "$home/.config/opencode" "$home/.hermes" || fail "create the $client home"
+    printf 'PRIVATE-VENDOR-52\n' >"$home/settings.txt"
+    printf '{"vendor":"PRIVATE-VENDOR-52"}\n' >"$home/.omp/config.json"
+    printf '{"vendor":"PRIVATE-VENDOR-52"}\n' >"$home/.config/opencode/config.json"
+    printf '{"vendor":"PRIVATE-VENDOR-52"}\n' >"$home/.hermes/config.json"
+  done
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  cp "$CM_PUB" "$CM_T/additive.json" || fail 'copy the status for an additive field'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["additive_field"] = "kept"
+File.write(path, JSON.generate(data))
+' "$CM_T/additive.json" || fail 'cannot add an additive status field'
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-status" --json --published "$CM_T/additive.json" 2>"$CM_T/version.err") || rc=$?
+  assert_eq 1 "$rc" 'an additive status field keeps the public exit meaning'
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(ARGV[0])
+exit 1 unless d["format"] == 1 && d["additive_field"] == "kept" && d["state"] == "attention"
+' "$out" || fail 'an additive status field stays readable'
+  cp "$CM_PUB" "$CM_T/version.json" || fail 'copy the status for an unknown format'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["format"] = 2
+File.write(path, JSON.generate(data))
+' "$CM_T/version.json" || fail 'cannot set an unknown status format'
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-status" --json --published "$CM_T/version.json" 2>"$CM_T/version.err") || rc=$?
+  assert_eq 78 "$rc" 'an unknown status format is refused'
+  assert_eq '' "$out" 'an unknown status format prints nothing'
+
+  cp "$CM_PUB" "$bad" || fail 'copy the status for a bad event'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["event_history"].first["text"] = "hidden"
+data["events"].first["text"] = "hidden"
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot add an extra event field'
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>"$CM_T/version.err") || rc=$?
+  assert_eq 78 "$rc" 'an extra event field is refused by ug-log'
+  assert_eq '' "$out" 'an extra event field prints no events'
+  rc=0
+  out=$("$CM_CORE/bin/ug-client" events --published "$bad" --cursor 0 2>"$CM_T/version.err") || rc=$?
+  assert_eq 78 "$rc" 'an extra event field is refused by the adapter'
+  assert_eq '' "$out" 'an extra event field prints no adapter events'
+  cp "$CM_PUB" "$bad" || fail 'copy the status for an unknown event kind'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["event_history"].first["event"] = "bogus"
+data["events"].first["event"] = "bogus"
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot set an unknown event kind'
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>"$CM_T/version.err") || rc=$?
+  assert_eq 78 "$rc" 'an unknown event kind is refused'
+  assert_eq '' "$out" 'an unknown event kind prints no events'
+  cp "$CM_PUB" "$bad" || fail 'copy the status for an unknown event format'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["event_history"].first["format"] = 2
+data["events"].first["format"] = 2
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot set an unknown event format'
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>"$CM_T/version.err") || rc=$?
+  assert_eq 78 "$rc" 'an unknown event format is refused'
+  assert_eq '' "$out" 'an unknown event format prints no events'
+
+  for client in terminal omp opencode hermes; do
+    home=$CM_T/homes/$client
+    rc=0
+    out=$(cc_env_client "$client" "$home" "$CM_CORE/bin/ug-client" status --published "$CM_PUB") || rc=$?
+    assert_eq 1 "$rc" "$client adapter status needs no API or MCP listener"
+    normalized=$(/usr/bin/ruby -rjson -e '
+d = JSON.parse(STDIN.read)
+d.delete("age_seconds")
+puts JSON.generate(d)
+' <<<"$out")
+    if [[ -z $base ]]; then
+      base=$normalized
+      /usr/bin/ruby -rjson -e '
+keys = %w[format program view scope state last_run stale_after age_seconds stale event_cursor stream_id last_verified_success facts messages run log events]
+d = JSON.parse(ARGV[0])
+exit 1 unless d.keys.sort == keys.sort
+' "$out" || fail 'adapter status prints only the documented public fields'
+    else
+      assert_eq "$base" "$normalized" "$client adapter output matches without vendor policy"
+    fi
+    [[ $out != *PRIVATE-VENDOR-52* && $out != *PRIVATE52* && $out != *"$CM_T/homes"* ]] ||
+      fail "$client adapter leaked vendor policy or private content"
+  done
+}
+
+t_52_11() {
+  [[ $(id -u) -ne 0 ]] || fail 'the root installer refusal test needs a non-root user'
+  ug_mktemp_dir
+  local dir=$UG_TMPDIR/root err=$UG_TMPDIR/refuse.err out rc=0 before after mode
+  mkdir -p "$dir" || fail 'create a disposable root folder'
+  printf 'marker\n' >"$dir/marker" || fail 'write a marker in the root folder'
+  before=$(tree_digest "$dir") || fail 'record the disposable root'
+  for mode in install prove remove remove-sync repair-firewall-loader; do
+    rc=0
+    out=$(env -i HOME="$UG_TMPDIR/client" PATH=/usr/bin:/bin "$UG_REPO_ROOT/core/bin/ug-setup-root" "$dir" "$mode" 2>"$err") || rc=$?
+    assert_eq 2 "$rc" "non-root ug-setup-root $mode exits refused"
+    assert_eq '' "$out" "non-root ug-setup-root $mode prints nothing on stdout"
+    assert_contains 'must run as root' "$(cat "$err")" "non-root ug-setup-root $mode names the root rule"
+    assert_contains 'run core/bin/ug-setup as the owner' "$(cat "$err")" "non-root ug-setup-root $mode names the owner path"
+  done
+  rc=0
+  out=$(env -i HOME="$UG_TMPDIR/client" PATH=/usr/bin:/bin "$UG_REPO_ROOT/core/bin/ug-setup-root" "$dir" 2>"$err") || rc=$?
+  assert_eq 64 "$rc" 'a missing mode is a usage error'
+  after=$(tree_digest "$dir") || fail 'record the disposable root after refusal'
+  assert_eq "$before" "$after" 'a refused direct root entry changes nothing'
+}

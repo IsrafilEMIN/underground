@@ -688,6 +688,13 @@ module UG
         nil
       end
 
+      def owner_uid
+        pw = Etc.getpwnam(@owner)
+        pw && pw.uid.is_a?(Integer) ? pw.uid : nil
+      rescue StandardError
+        nil
+      end
+
       def agent_home
         pw = Etc.getpwnam(@agent)
         pw && pw.dir.is_a?(String) ? pw.dir : nil
@@ -1186,18 +1193,23 @@ module UG
 
         def parse(text)
           out = { 'loaded' => true, 'pid' => nil, 'state' => nil, 'runs' => nil, 'last_exit' => nil }
+          recognized = false
           text.to_s.each_line do |line|
             if (m = /\A\s*state = (\S+)/.match(line))
               out['state'] = m[1]
+              recognized = true
             elsif (m = /\A\s*pid = ([0-9]+)/.match(line))
               out['pid'] = m[1].to_i
+              recognized = true
             elsif (m = /\A\s*runs = ([0-9]+)/.match(line))
               out['runs'] = m[1].to_i
+              recognized = true
             elsif (m = /\A\s*last exit (?:code|status) = ([0-9]+)/.match(line))
               out['last_exit'] = m[1].to_i
+              recognized = true
             end
           end
-          out
+          recognized ? out : missing(nil)
         end
 
         def missing(loaded)
@@ -1478,7 +1490,11 @@ module UG
       end
 
       def reconcile_owner(jobs, home)
-        Launchd.reconcile(jobs, home, Process.uid, @root, 'the service plist is not a plain owner file')
+        uid = owner_uid
+        unless uid && Process.uid == uid
+          raise UG::Error.new(77, 'services-unsafe', 'the service owner account does not match this process', 'run ug-sync as the account owner')
+        end
+        Launchd.reconcile(jobs, home, uid, @root, 'the service plist is not a plain owner file')
       rescue Launchd::Unsafe => e
         raise UG::Error.new(77, 'services-unsafe', e.message, 'check the home folder modes')
       end
@@ -1550,9 +1566,32 @@ module UG
         nil
       end
 
+      def owner_saved_state(home, name, uid)
+        return [nil, false] if home.nil?
+        path = File.join(home, STATE_DIR, "#{name}.json")
+        st = Services.lstat(path)
+        return [nil, false] unless st
+        bad = st.symlink? || !st.file? || st.uid != uid || (st.mode & 0o022) != 0 || st.size > 65_536
+        return [nil, true] if bad
+        raw = begin
+          File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
+        rescue StandardError
+          nil
+        end
+        return [nil, true] unless raw && raw.bytesize <= 65_536
+        doc = begin
+          JSON.parse(raw)
+        rescue JSON::ParserError
+          nil
+        end
+        return [nil, true] unless doc.is_a?(Hash)
+        return [nil, true] unless doc['format'] == FORMAT && doc['name'] == name
+        [doc, false]
+      end
+
       def collect_job_problems(desired, prev_jobs, owner_home, agent_home, known = {})
         problems = []
-        uid = Process.uid
+        uid = owner_uid
         agent_names = desired.select { |_n, s| s['as'] == 'agent' && s['when_kind'] != 'on_call' }.keys.sort
         agent_info = agent_names.empty? ? nil : agent_status(agent_names, agent_home)
         desired.keys.sort.each do |name|
@@ -1561,8 +1600,16 @@ module UG
           next if known.is_a?(Hash) && known[name] == true
           info = nil
           if spec['as'] == 'owner'
-            info = Launchd.info(uid, name)
-            saved = Services.read_json(File.join(owner_home, STATE_DIR, "#{name}.json"), 65_536)
+            unless uid && Process.uid == uid
+              problems << service_problem(name, 'its status could not be read')
+              next
+            end
+            info = Launchd.clean_status(Launchd.info(uid, name))
+            saved, saved_bad = owner_saved_state(owner_home, name, uid)
+            if saved_bad
+              problems << service_problem(name, 'its status could not be read')
+              next
+            end
             Launchd.with_saved(info, saved, false)
           elsif agent_info.is_a?(Hash)
             info = agent_info[name]
@@ -1952,7 +1999,9 @@ module UG
 
       def live_job_loaded?(name, as)
         if as == 'owner'
-          state = launchctl_service_state(Process.uid, name)
+          uid = owner_uid
+          return nil unless uid && Process.uid == uid
+          state = launchctl_service_state(uid, name)
           return true if state == :loaded
           return false if state == :absent
           return nil
@@ -1969,7 +2018,9 @@ module UG
 
       def live_job_info(name, as)
         if as == 'owner'
-          Launchd.info(Process.uid, name)
+          uid = owner_uid
+          return Launchd.missing(nil) unless uid && Process.uid == uid
+          Launchd.clean_status(Launchd.info(uid, name))
         else
           home = agent_home
           return Launchd.missing(nil) if home.nil?
@@ -1997,8 +2048,15 @@ module UG
         return { 'state' => 'off' } unless spec.is_a?(Hash)
         home = spec['as'] == 'owner' ? owner_home : agent_home
         if spec['as'] == 'owner'
-          info = Launchd.info(Process.uid, name)
-          saved = Services.read_json(File.join(home, Services::STATE_DIR, "#{name}.json"), 65_536)
+          uid = owner_uid
+          if uid && Process.uid == uid
+            info = Launchd.clean_status(Launchd.info(uid, name))
+            saved, saved_bad = owner_saved_state(home, name, uid)
+            saved = nil if saved_bad
+          else
+            info = Launchd.missing(nil)
+            saved = nil
+          end
           Launchd.with_saved(info, saved, true)
         else
           status = agent_status([name], home)

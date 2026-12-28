@@ -610,3 +610,176 @@ RUBY
   out=$("${log[@]}" --cursor 0 2>"$err") || rc=$?
   c12c_expect_resync "$out" "$err" "$rc" out_of_retention PRIVATE44 "$CM_PUB" "$sid"
 }
+
+t_44_28() {
+  cm_fixture
+  local out err=$CM_T/occ.err rc=0 bad=$CM_T/no-occ.json
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 0 "$CM_rc" 'record a fault before occurrence cross-check'
+  out=$("$CM_CORE/bin/ug-status" --json --published "$CM_PUB") || fail 'a matching occurrence history reads'
+  out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 0) || fail 'a matching occurrence history replays'
+  cp "$CM_PUB" "$bad" || fail 'copy the status for an occurrence mismatch'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+other = "00000000-0000-4000-8000-000000000000"
+data["event_history"].first["occurrence_id"] = other
+data["events"].first["occurrence_id"] = other
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot change the event occurrence'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --json --published "$bad" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-status refuses a missing occurrence record'
+  assert_eq '' "$out" 'a missing occurrence prints no status'
+  assert_contains 'missing occurrence' "$(cat "$err")" 'the missing occurrence error names the fault'
+  assert_contains 'run ug-sync' "$(cat "$err")" 'the missing occurrence error names the repair'
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-log refuses a missing occurrence record'
+  assert_eq '' "$out" 'a missing occurrence prints no events'
+  assert_contains 'missing occurrence' "$(cat "$err")" 'ug-log names the missing occurrence'
+  rc=0
+  out=$("$CM_CORE/bin/ug-client" status --published "$bad" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-client status refuses a missing occurrence record'
+  assert_eq '' "$out" 'the adapter prints no status for a missing occurrence'
+  assert_contains 'missing occurrence' "$(cat "$err")" 'the adapter names the missing occurrence'
+
+  cp "$CM_PUB" "$bad" || fail 'copy the status for a replayed occurrence'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+begin_event = data["event_history"].first
+ended = begin_event.merge("event" => "end", "cursor" => 2)
+replayed = begin_event.merge("cursor" => 3)
+data["event_history"] = [begin_event, ended, replayed]
+data["events"] = [replayed]
+data["event_cursor"] = 3
+data["messages"] = []
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot prepare a replayed begin event'
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-log refuses a replayed old begin event'
+  assert_eq '' "$out" 'a replayed old begin prints no events'
+  assert_contains 'invalid event history' "$(cat "$err")" 'the replay refusal names the event history'
+
+  cp "$CM_PUB" "$bad" || fail 'copy the status for a malformed event'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["event_history"].first["format"] = 2
+data["events"].first["format"] = 2
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot prepare a malformed event'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --json --published "$bad" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-status refuses a malformed event record'
+  assert_eq '' "$out" 'a malformed event prints no status'
+  assert_contains 'invalid event history' "$(cat "$err")" 'the malformed event refusal names the event history'
+}
+
+t_44_29() {
+  cm_fixture
+  local obs=$CM_T/observer
+  mkdir "$obs" || fail 'create the observer folder'
+  cat >"$CM_T/receiver.rb" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+dir = ARGV.fetch(0)
+raw = STDIN.read
+doc = JSON.parse(raw)
+File.open(File.join(dir, 'deliveries.jsonl'), 'a') { |file| file.puts raw }
+key = doc['event_id'].to_s
+seen_path = File.join(dir, 'seen')
+seen = File.exist?(seen_path) ? File.readlines(seen_path).map(&:chomp) : []
+if seen.include?(key)
+  File.open(File.join(dir, 'suppressed.jsonl'), 'a') { |file| file.puts raw }
+  exit 0
+end
+File.open(seen_path, 'a') { |file| file.puts key }
+File.open(File.join(dir, 'effects.jsonl'), 'a') { |file| file.puts raw }
+if File.exist?(File.join(dir, 'fail_once')) && !File.exist?(File.join(dir, 'failed_once'))
+  File.write(File.join(dir, 'failed_once'), "1\n")
+  exit 1
+end
+exit 0
+RUBY
+  chmod 755 "$CM_T/receiver.rb"
+  printf 'alert:\n  - %s\n  - %s\n' "$CM_T/receiver.rb" "$obs" >>"$CM_CONFIG"
+  : >"$obs/fail_once"
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 0 "$CM_rc" 'record returns after an uncertain alert acknowledgement'
+  assert_eq 1 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'the receiver records one begin effect before its failed acknowledgement'
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 1 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'a duplicate event id is suppressed by the consumer'
+  assert_eq 2 "$(wc -l <"$obs/deliveries.jsonl" | tr -d ' ')" 'the same begin event is delivered twice on retry'
+  assert_eq 1 "$(wc -l <"$obs/suppressed.jsonl" | tr -d ' ')" 'the consumer records the suppressed duplicate'
+  /usr/bin/ruby -rjson -e '
+ls = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
+exit 1 unless ls.length == 2 && ls[0] == ls[1] && ls[0]["event_id"].is_a?(String)
+' "$obs/deliveries.jsonl" || fail 'a retry repeats the identical event id and payload'
+  cm_record ok abc1234 ''
+  assert_eq 2 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'begin and end each cause one consumer effect'
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+effects = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
+deliveries = File.read(ARGV[1]).lines.map { |l| JSON.parse(l) }
+exit 1 unless effects.map { |x| x["event"] } == ["begin", "end"]
+exit 1 unless effects[0]["occurrence_id"] == effects[1]["occurrence_id"] && u === effects[0]["occurrence_id"]
+exit 1 unless u === effects[0]["event_id"] && u === effects[1]["event_id"] && effects[0]["event_id"] != effects[1]["event_id"]
+exit 1 unless deliveries.length == 3 && deliveries[0] == deliveries[1]
+' "$obs/effects.jsonl" "$obs/deliveries.jsonl" || fail 'consumer dedupe keeps one begin and one end effect for one occurrence'
+  /usr/bin/ruby -rjson -e '
+old = File.read(ARGV[0]).lines.first
+File.write(ARGV[1], old)
+' "$obs/effects.jsonl" "$obs/replay.jsonl" || fail 'cannot prepare an old event replay'
+  "$CM_T/receiver.rb" "$obs" <"$obs/replay.jsonl" || fail 'the old event replay was not acknowledged'
+  assert_eq 2 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'a replayed old begin adds no second effect'
+  cm_record err fetch-failed 'the server is down again' 'check the network' 1
+  assert_eq 3 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'a new occurrence produces a new begin effect'
+  "$CM_T/receiver.rb" "$obs" <"$obs/replay.jsonl" || fail 'the old replay after a new occurrence was not acknowledged'
+  assert_eq 3 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'an old replay after a new occurrence adds no effect'
+  /usr/bin/ruby -rjson -e '
+effects = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
+exit 1 unless effects.map { |x| x["event"] } == ["begin", "end", "begin"]
+exit 1 unless effects[1]["occurrence_id"] == effects[0]["occurrence_id"]
+exit 1 unless effects[2]["occurrence_id"] != effects[0]["occurrence_id"]
+exit 1 unless effects[2]["event_id"] != effects[0]["event_id"]
+' "$obs/effects.jsonl" || fail 'old replay is suppressed while a new occurrence starts'
+}
+
+t_44_30() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always owner)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].length')" 'a healthy owner service starts with no problem'
+  : >"$SV_ST/print_malformed"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].any?{|p| p["id"]=="service:one" && p["text"].include?("could not be read")}.to_s')" 'malformed native launchd output is not treated as healthy'
+  rm -f "$SV_ST/print_malformed"
+  local boots
+  boots=$(sv_launch_count 'bootstrap user/')
+  export SV_OWNER_UID=600
+  sv_engine_run "$SV_COMMIT" 'one'
+  unset SV_OWNER_UID
+  assert_eq 77 "$(printf '%s' "$sv_engine_out" | sv_jget error code)" 'an owner service refuses a mismatched owner process'
+  assert_contains 'owner account' "$(printf '%s' "$sv_engine_out" | sv_jget error message)" 'the owner refusal names the account rule'
+  assert_eq "$boots" "$(sv_launch_count 'bootstrap user/')" 'the owner refusal changes no launchd job'
+  local sdir=$SV_OWNER_HOME/.local/state/underground/services
+  mkdir -p "$sdir" || fail 'create the owner service state folder'
+  printf '{"format":1,"name":"one","start_failed":true,"runs":1,"last_exit":0}\n' >"$sdir/one.json"
+  chmod 666 "$sdir/one.json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); p=d["problems"].find{|x| x["id"]=="service:one"}; puts (p && p["text"].include?("could not be read") && !p["text"].include?("could not start")).to_s')" 'writable owner saved state is validated before trust'
+  chmod 600 "$sdir/one.json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].any?{|p| p["id"]=="service:one" && p["text"].include?("the program could not start")}.to_s')" 'a closed owner saved state reports its start failure'
+  printf '{"format":1,"name":"one","start_failed":false,"runs":1,"last_exit":0}\n' >"$sdir/one.json"
+  chmod 600 "$sdir/one.json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].length')" 'a closed healthy owner state has no problem'
+}
