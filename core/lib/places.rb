@@ -271,12 +271,15 @@ module UG
           approval = UG::Places.read_approval(@data)
         end
         approved = !approval.nil? && approval_matches?(approval, withdrawal)
-        if (missing.include?('places.yml') || missing.include?('services.yml')) && !approved
-          if missing.include?('places.yml')
-            settings_error!('missing places.yml', 'restore places.yml or approve withdrawal')
-          else
-            settings_error!('missing services.yml', 'restore services.yml or approve withdrawal')
+        if (missing.include?('places.yml') || missing.include?('services.yml'))
+          unless approved
+            if missing.include?('places.yml')
+              settings_error!('missing places.yml', 'restore places.yml or approve withdrawal')
+            else
+              settings_error!('missing services.yml', 'restore services.yml or approve withdrawal')
+            end
           end
+          approved_withdrawal = true
         end
         if !removals.empty?
           unless approved
