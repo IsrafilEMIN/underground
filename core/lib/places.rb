@@ -17,6 +17,7 @@ module UG
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
     PLACE_FIELDS = %w[from to prepare requires_tool].freeze
+    DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     KEYS_DIR = 'keys'.freeze
@@ -92,6 +93,12 @@ module UG
       plans = plan_groups(groups)
       resolve_placements!(plans, old['placements'], old_links, old_keys)
       new_links = build_links(plans, old_links)
+      writable = manifest[:writable]
+      if writable && !writable.empty?
+        # A held placement can retain a different home name from the requested one.
+        protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys
+        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
+      end
       placed_names = []
       held_names = []
       plans.each do |plan|
@@ -836,7 +843,7 @@ module UG
         settings_error!('places.yml must hold a map')
       end
       doc.each_key do |k|
-        unless %w[places owner_only].include?(k)
+        unless %w[places owner_only writes].include?(k) || DATA_ROOTS.key?(k)
           settings_error!("places.yml: unknown field #{safe_field(k)}")
         end
       end
@@ -935,7 +942,49 @@ module UG
       end
       check_owner_only!(entries, owner_only)
       check_entry_conflicts!(entries)
-      { entries: entries, owner_only: owner_only }
+      { entries: entries, owner_only: owner_only, writable: validate_writable_paths(doc, tools) }
+    end
+
+    def validate_writable_paths(doc, tools)
+      directories = {}
+      DATA_ROOTS.each do |kind, root|
+        paths = doc.fetch(kind, [])
+        settings_error!("places.yml: #{kind} must be a list") unless paths.is_a?(Array)
+        paths.each do |path|
+          if relative_name?(path) && path.start_with?(root)
+            tool, child = path.delete_prefix(root).split('/', 2)
+            if child && tools.key?(tool)
+              settings_error!("places.yml: duplicate #{kind} directory") if directories.key?(path)
+              directories[path] = [kind, tool]
+              next
+            end
+          end
+          settings_error!("places.yml: #{kind} must name a directory below #{root}<tool>/ for a listed tool")
+        end
+      end
+      writes = doc.fetch('writes', [])
+      settings_error!('places.yml: writes must be a list') unless writes.is_a?(Array)
+      writes.each_with_index do |write, index|
+        require_declared_write(write, directories, "places.yml: writes[#{index}]")
+      end
+      directories.keys
+    end
+
+    def require_declared_write(write, directories, where)
+      unless write.is_a?(Hash) && write.size == 3 && DATA_ROOTS.key?(write['kind']) &&
+             write['tool'].is_a?(String) && write['path'].is_a?(String)
+        settings_error!("#{where} must specify tool, kind (state or cache) and path")
+      end
+      path = write['path']
+      if relative_name?(path)
+        writer = [write['kind'], write['tool']]
+        until path == '.'
+          return if directories[path] == writer
+          path = File.dirname(path)
+        end
+      end
+      unsafe!("#{where} is outside the declared data directories",
+              'declare a separate state or cache directory for this tool and keep writes inside it')
     end
 
     def safe_field(key)

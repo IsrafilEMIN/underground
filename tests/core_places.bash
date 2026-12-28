@@ -75,6 +75,13 @@ cp_fixture() {
   export CP_CALLS CP_STORE
 }
 
+cp_tools() {
+  local a b
+  a=$(printf '%064d' 0 | tr '0' 'a')
+  b=$(printf '%064d' 0 | tr '0' 'b')
+  printf 'format: 1\ntools:\n  - name: alpha\n    version: "1.0"\n    url: https://example.invalid/alpha\n    sha256: %s\n  - name: beta\n    version: "1.0"\n    url: https://example.invalid/beta\n    sha256: %s\n' "$a" "$b" >"$CP_SRC/tools.yml"
+}
+
 cp_run() {
   local check=${1:-0} keydir=${2:-} src=${3:-$CP_SRC} commit=${4-$CP_COMMIT}
   : >"$CP_OUT"
@@ -888,4 +895,294 @@ File.write(out, JSON.generate(doc))
     fail 'an unreferenced old commit and its private copy are pruned'
   [[ ! -e $CP_STORE/$stale_gen && ! -e $CP_DATA/places/$stale_gen.json && ! -e $CP_DATA/services/$stale_gen.json && ! -e $CP_DATA/commits/$stale_gen ]] ||
     fail 'an unreferenced old 64-hex generation and its private copy are pruned'
+}
+
+t_42_29() {
+  cp_fixture
+  printf 'helper\n' >"$CP_SRC/helper.txt"
+  cp_tools
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+  - .local/state/ug-data/alpha/empty
+cache:
+  - .cache/ug-data/alpha/models
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions/one/two.json
+  - tool: alpha
+    kind: cache
+    path: .cache/ug-data/alpha/models/blob
+places:
+  - from: helper.txt
+    to: .config/helper.txt
+YAML
+  cp_run 0
+  cp_ok
+  assert_eq '.config/helper.txt' "$(cp_list placed)" 'state and cache writes are not placed'
+  assert_eq '' "$(cp_list held)" 'state and cache writes are not held'
+  assert_eq '' "$(cp_list moved)" 'state and cache writes move nothing'
+  assert_eq ".config/helper.txt>$CP_STORE/current/helper.txt" "$(cp_map 0 new)" 'only real places become links'
+  assert_eq 1 "$(cp_calls)" 'state and cache writes are not applied separately'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["placements"].length' "$CP_DATA/places/$CP_COMMIT.json")" 'state and cache declarations add no placements'
+  [[ ! -e $CP_ROOT/.local && ! -e $CP_ROOT/.cache ]] || fail 'state and cache declarations are not materialized'
+  cp_run 1 '' "$CP_SRC" "$CP_COMMIT2"
+  cp_ok
+  assert_eq '.config/helper.txt' "$(cp_list placed)" 'check mode accepts state and cache writes without placing them'
+  assert_eq '' "$(cp_list moved)" 'check mode moves nothing for state and cache writes'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'check mode keeps current for state and cache writes'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json ]] || fail 'check mode writes nothing for state and cache writes'
+}
+
+t_42_30() {
+  cp_fixture
+  cp_tools
+  cat >"$CP_SRC/places.yml" <<'YAML'
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions/one
+YAML
+  cp_run 0; cp_err 77 'a write without declarations is unsafe'
+  cp_run 1; cp_err 77 'check mode refuses a write without declarations'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions2/one
+YAML
+  cp_run 0; cp_err 77 'a write under a sibling prefix is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions-other/one
+YAML
+  cp_run 0; cp_err 77 'a write under a hyphen sibling prefix is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions/one
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions
+YAML
+  cp_run 0; cp_err 77 'a write above the declared directory is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: beta
+    kind: state
+    path: .local/state/ug-data/alpha/sessions/one
+YAML
+  cp_run 0; cp_err 77 'a write for another tool is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+cache:
+  - .cache/ug-data/alpha/models
+writes:
+  - tool: alpha
+    kind: state
+    path: .cache/ug-data/alpha/models/one
+YAML
+  cp_run 0; cp_err 77 'a cache path written as state is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: cache
+    path: .local/state/ug-data/alpha/sessions/one
+YAML
+  cp_run 0; cp_err 77 'a state path written as cache is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions/../escape
+YAML
+  cp_run 0; cp_err 77 'a traversal write is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: /tmp/ug-escape
+YAML
+  cp_run 0; cp_err 77 'an absolute write is unsafe'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/Sessions/one
+YAML
+  cp_run 0; cp_err 77 'a case variant write path is unsafe'
+  [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] || fail 'undeclared writes changed the store'
+}
+
+t_42_31() {
+  cp_fixture
+  printf 'live\n' >"$CP_SRC/live.txt"
+  cp_tools
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+places:
+  - from: live.txt
+    to: .local/state/ug-data/alpha/sessions/live
+YAML
+  cp_run 0; cp_err 78 'a state declaration containing a protected to is refused'
+  cp_run 1; cp_err 78 'check mode refuses a protected overlap'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions/sub
+places:
+  - from: live.txt
+    to: .local/state/ug-data/alpha/sessions
+YAML
+  cp_run 0; cp_err 78 'a state declaration below a protected to is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+cache:
+  - .cache/ug-data/alpha/models
+places:
+  - from: live.txt
+    to: .cache/ug-data/alpha/models/blob
+YAML
+  cp_run 0; cp_err 78 'a cache declaration containing a protected to is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+cache:
+  - .cache/ug-data/alpha/models/sub
+places:
+  - from: live.txt
+    to: .cache/ug-data/alpha/models
+YAML
+  cp_run 0; cp_err 78 'a cache declaration below a protected to is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+places:
+  - from: live.txt
+    to: .local/state/ug-data/alpha/sessions
+YAML
+  cp_run 0; cp_err 78 'an exact protected and declared path is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+places:
+  - from: live.txt
+    to: .local/state/ug-data/alpha/sessions/live
+    requires_tool: backup@2.0
+YAML
+  cp_run 0; cp_err 78 'a held protected to is still refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+places:
+  - from: live.txt
+    to: .local/state/ug-data/alpha/Sessions/live
+YAML
+  cp_run 0; cp_err 78 'a case variant protected overlap is refused'
+  /usr/bin/ruby -e 'File.write(File.join(ARGV[0], "places.yml"), "state:\n  - \".local/state/ug-data/alpha/caf\u00e9\"\nplaces:\n  - from: live.txt\n    to: \".local/state/ug-data/alpha/cafe\u0301/live\"\n")' "$CP_SRC"
+  cp_run 0; cp_err 78 'a normalization variant protected overlap is refused'
+  printf 'state: nope\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a non-list state declaration is refused'
+  cp_run 1; cp_err 78 'check mode refuses a bad declaration'
+  printf 'cache:\n  models: x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a map cache declaration is refused'
+  printf 'state:\n  - 42\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a non-string state declaration is refused'
+  printf 'state:\n  - .local/state/ug-data/alpha\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a declaration at the tool root is refused'
+  printf 'state:\n  - .cache/ug-data/alpha/models\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a state declaration under cache is refused'
+  printf 'cache:\n  - .local/state/ug-data/alpha/sessions\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a cache declaration under state is refused'
+  printf 'state:\n  - .local/state/ug-data/gamma/sessions\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a declaration for an unlisted tool is refused'
+  printf 'state:\n  - .local/state/ug-data/Alpha/sessions\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a declaration for a case variant tool is refused'
+  printf 'state:\n  - .local/state/ug-data/alpha/../beta/x\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a traversal state declaration is refused'
+  printf 'state:\n  - /tmp/alpha/sessions\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'an absolute state declaration is refused'
+  printf 'cache:\n  - .cache/ug-data/alpha/.git\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a reserved cache declaration is refused'
+  printf 'state:\n  - .local/state/ug-data/alpha/sessions\n  - .local/state/ug-data/alpha/sessions\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'duplicate state declarations are refused'
+  printf 'cache:\n  - .cache/ug-data/alpha/models\n  - .cache/ug-data/alpha/Models\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'case variant duplicate cache declarations are refused'
+  printf 'state:\n  - .local/state/ug-data/alpha/sessions\n  - .local/state/ug-data/alpha/sessions/sub\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'nested state declarations are refused'
+  printf 'cache:\n  - .cache/ug-data/alpha/models\n  - .cache/ug-data/alpha/models/sub\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'nested cache declarations are refused'
+  /usr/bin/ruby -e 'File.write(File.join(ARGV[0], "places.yml"), "state:\n  - \".local/state/ug-data/alpha/caf\u00e9\"\n  - \".local/state/ug-data/alpha/cafe\u0301\"\n")' "$CP_SRC"
+  cp_run 0; cp_err 78 'normalization variant duplicate declarations are refused'
+  printf 'writes: nope\n' >"$CP_SRC/places.yml"
+  cp_run 0; cp_err 78 'a non-list writes field is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - nope
+YAML
+  cp_run 0; cp_err 78 'a non-map write entry is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+YAML
+  cp_run 0; cp_err 78 'a write without a path is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: .local/state/ug-data/alpha/sessions/one
+    extra: 1
+YAML
+  cp_run 0; cp_err 78 'a write with an extra field is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: other
+    path: .local/state/ug-data/alpha/sessions/one
+YAML
+  cp_run 0; cp_err 78 'a write with an unknown kind is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: 1
+    kind: state
+    path: .local/state/ug-data/alpha/sessions/one
+YAML
+  cp_run 0; cp_err 78 'a write with a non-string tool is refused'
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+writes:
+  - tool: alpha
+    kind: state
+    path: 42
+YAML
+  cp_run 0; cp_err 78 'a write with a non-string path is refused'
+  [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] || fail 'bad declarations changed the store'
 }

@@ -1646,6 +1646,18 @@
 -      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
 +      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }
 
+@ 42.29 core/lib/places.rb
+-          return if directories[path] == writer
++          return if false
+
+@ 42.30 core/lib/places.rb
+-        writer = [write['kind'], write['tool']]
++        return
+
+@ 42.31 core/lib/places.rb
+-        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
++        check_path_set!(writable, 'places.yml: writable and protected paths must be separate', false)
+
 @ 43.1 core/lib/links.rb
 -      argv << '127.0.0.1'
 +      argv << 'localhost'

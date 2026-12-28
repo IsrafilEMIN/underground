@@ -21,7 +21,7 @@ owner_only:
   - carly
 ```
 
-Top level is a map with at most `places` and `owner_only`. Unknown fields and wrong types stop the sync (`settings`, exit `78`); nothing switches.
+Top level is a map with at most `places`, `owner_only`, `state`, `cache` and `writes`. Unknown fields and wrong types stop the sync (`settings`, exit `78`); nothing switches.
 
 Each `places` entry:
 
@@ -35,6 +35,21 @@ Each `places` entry:
 `places` entries must not overlap each other or reach any `owner_only` item; overlap and owner-only checks use folded, Unicode-normalized paths and all prefixes in any input order (parent before or after child), in both real and check runs. `owner_only` lists relative names that are never copied into the store; a finished package is checked again so an `owner_only` item cannot enter through another path, a link, a hard link or a case/normalization variant. Source trees also refuse `.git` and `.ug-*` folder or file names in any case or normalization.
 
 `from` folders and files are checked for symlinks, hard links and special files; any such item stops the sync (`unsafe`, exit `77`). A missing `from` path is `settings` (`78`).
+
+### Agent state, cache and writes
+
+`state` and `cache` are optional lists of plain home-relative directories for agent data, using the same plain path rules as `to`. Each `state` path must lie strictly below `.local/state/ug-data/<tool>/` and each `cache` path strictly below `.cache/ug-data/<tool>/`, where `<tool>` is the exact tool name listed in `tools.yml`. `writes` is an optional list of maps with exactly `tool`, `kind` (`state` or `cache`) and `path`; `path` is a plain home-relative path that must equal the declared directory for that tool and kind or be a descendant of it, compared case-sensitively.
+
+```yaml
+state:
+  - .local/state/ug-data/alpha/sessions
+cache:
+  - .cache/ug-data/alpha/build
+writes:
+  - {tool: alpha, kind: state, path: .local/state/ug-data/alpha/sessions/one}
+```
+
+Data directories must not repeat or nest, or overlap a protected `to` path (including held entries and the links they keep), using folded, Unicode-normalized paths. Malformed types or fields, bad declarations, and such duplicates, nestings or overlaps are `settings` (`78`). A write path that is undeclared or escapes its declared directory, including traversal or a different tool or kind when `kind` is valid, is `unsafe` (`77`). These are agent-only locations: `ug-sync` only validates their declarations during preflight (including check runs); it creates or copies nothing there, sets no modes, makes no links for them, and enforces no write at runtime. A `places.yml` without these fields behaves as before.
 
 `services.yml` is validated as a whole before `current` switches (`refused` is never used for it; invalid content exits `78`). Every commit also gets a closed owner copy of the `owner_only` items under `<folder>/owner/commits/<commit>` (mode `0700`, every copied subfolder `0700`, executable files `0500` and other files `0400`; the staged tree is checked for owner, link count, mode and access lists before it becomes visible), and a parsed manifest under `<folder>/owner/services/<commit>.json`. Neither is placed in the agent home. The sync step for the service runner is in [services.md](./services.md).
 
@@ -56,8 +71,8 @@ When an entry is removed from `places.yml` (or `places.yml` is absent), its link
 ## Refusals in this step
 
 - `refused` (`2`): `prepare`.
-- `unsafe` (`77`): symlink, hard link or special file in a source tree or tool source; `owner_only` overlap; unsafe store, data, manifest or key paths or modes; damaged `current` link; commit path that is a symlink or holds different content.
-- `settings` (`78`): invalid YAML or unknown fields; bad `from`/`to`/`requires_tool` or tool place path; missing source; missing or unreadable manifest for the current commit; key issues such as a missing/empty/open/symlinked key or key folder.
+- `unsafe` (`77`): symlink, hard link or special file in a source tree or tool source; `owner_only` overlap; unsafe store, data, manifest or key paths or modes; damaged `current` link; commit path that is a symlink or holds different content; undeclared or escaping write path, including traversal or a wrong tool or kind when `kind` is valid.
+- `settings` (`78`): invalid YAML or unknown fields; bad `from`/`to`/`requires_tool` or tool place path; bad `state`/`cache`/`writes` declarations; duplicate or nested data directories or overlap with a protected `to` path (including links kept by held entries); missing source; missing or unreadable manifest for the current commit; key issues such as a missing/empty/open/symlinked key or key folder.
 - `tools-invalid` (`78`): `tools.yml` breaks a rule; checked as a whole before any switch, leaving the old wish and the old store untouched.
 - `services-invalid` (`78`): invalid [services.yml](services.md); nothing switches.
 - `unreachable` (`69`): the links transport failed; the switch and manifest are left unchanged.
