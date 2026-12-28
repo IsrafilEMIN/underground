@@ -2736,7 +2736,7 @@
 -  got_tests=$(sort "$dir/tests")
 -  got_breaks=$(sort "$dir/breaks")
 -  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
--    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p'); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p')"
+-    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p' || true); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p' || true)"
 -    stop missing "$where did not run each planned test and break once: $detail"
 -  fi
 +  want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
