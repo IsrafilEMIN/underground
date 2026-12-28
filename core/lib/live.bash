@@ -23,7 +23,7 @@ ug_live_paths() {
   while read -r u home; do [[ -n $u && -n $home && $u != "$cfg_name" && $home == /* ]] && printf '%s\n' "$home"; done < <(dscl . -list /Users NFSHomeDirectory 2>/dev/null)
 }
 ug_plan_refusal_checks() {
-  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0
+  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader
   local -a live=()
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   ug_record_present=0
@@ -31,11 +31,22 @@ ug_plan_refusal_checks() {
   for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"; done; done
   ug_names_conflict "$ug_anchor" "$ug_live_anchor" && ug_refuse 77 "anchor $ug_anchor conflicts with live anchor $ug_live_anchor"
   anchors=$(ug_pf_anchors 2>/dev/null) || anchors=''
+  fw_mode=$(ug_firewall_policy_mode 2>/dev/null) || fw_mode=coexistence
+  if [[ $fw_mode == production ]]; then
+    if printf '%s\n' "$anchors" | grep -qxF -- "$ug_live_anchor"; then ug_refuse 77 "live anchor $ug_live_anchor is present; production firewall requires the live installation removed"; fi
+    if printf '%s\n' "$anchors" | grep -qxF -- "$ug_anchor"; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
+  fi
   # The parent com.apple belongs to macOS: /etc/pf.conf reads every anchor below it.
   while IFS= read -r line; do
     [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
     ug_names_conflict "$ug_anchor" "$line" && ug_refuse 77 "anchor $ug_anchor conflicts with existing anchor $line"
   done <<<"$anchors"
+  if [[ $fw_mode == production ]]; then
+    while IFS= read -r line; do
+      [[ -n $line && $line != "$ug_prod_anchor" && $line != "${ug_prod_anchor%/*}" ]] || continue
+      ug_names_conflict "$ug_prod_anchor" "$line" && ug_refuse 77 "anchor $ug_prod_anchor conflicts with existing anchor $line"
+    done <<<"$anchors"
+  fi
   live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
   [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
   for port in $ug_live_ports; do [[ $port == "$ug_pf_port" ]] && ug_refuse 77 "port $ug_pf_port is a live port"; done
@@ -83,8 +94,27 @@ ug_plan_refusal_checks() {
       ug_refuse 77 "file $(ug_fw_loader_logical) already exists and the record does not name it"
     fi
   fi
+  fw_conf=$(ug_fw_prod_conf_logical)
+  f=$(ug_path "$fw_conf")
+  if [[ -e $f || -L $f ]]; then
+    if (( ug_record_present )) && ug_record_has "pfconf $fw_conf"; then
+      [[ -f $f && ! -L $f ]] || ug_refuse 77 "file $fw_conf is not a plain file"
+    else
+      ug_refuse 77 "file $fw_conf already exists and the record does not name it"
+    fi
+  fi
+  fw_loader=$(ug_fw_prod_loader_logical)
+  f=$(ug_path "$fw_loader")
+  if [[ -e $f || -L $f ]]; then
+    if (( ug_record_present )) && ug_record_has "pfloader $fw_loader"; then
+      [[ -f $f && ! -L $f ]] || ug_refuse 77 "file $fw_loader is not a plain file"
+    else
+      ug_refuse 77 "file $fw_loader already exists and the record does not name it"
+    fi
+  fi
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_ssh_check || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
+  rules=$(ug_pf_anchor_rules "$ug_prod_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_prod_anchor" || ug_refuse 77 "anchor $ug_prod_anchor already holds rules and the record does not name it"; }
   for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
     if [[ ${f##*/} == underground.firewall.plist ]]; then
@@ -93,6 +123,14 @@ ug_plan_refusal_checks() {
         continue
       fi
       ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist already exists and the record does not name it"
+      continue
+    fi
+    if [[ ${f##*/} == underground.firewall-production.plist ]]; then
+      if (( ug_record_present )) && ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
+        [[ -f $f && ! -L $f ]] || ug_refuse 77 "/Library/LaunchDaemons/underground.firewall-production.plist is not a plain file"
+        continue
+      fi
+      ug_refuse 77 "/Library/LaunchDaemons/underground.firewall-production.plist already exists and the record does not name it"
       continue
     fi
     if [[ ${f##*/} == underground.tools.plist ]]; then
@@ -106,6 +144,13 @@ ug_plan_refusal_checks() {
       ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"
     elif ! ug_firewall_loaded_check; then
       ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded but does not match the protected firewall loader and plist"
+    fi
+  fi
+  if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
+    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
+      ug_refuse 77 "LaunchDaemon $ug_fw_prod_daemon_label is loaded and the record does not name it"
+    elif ! ug_firewall_prod_loaded_check; then
+      ug_refuse 77 "LaunchDaemon $ug_fw_prod_daemon_label is loaded but does not match the protected firewall loader and plist"
     fi
   fi
   if (( ${cfg_sync:-0} == 0 )); then

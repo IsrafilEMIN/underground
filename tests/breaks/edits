@@ -3279,6 +3279,18 @@
 -ug_prod_anchor=com.apple/opt-underground-prod
 +ug_prod_anchor=com.apple/opt-underground
 
+@ 51.23 core/lib/firewall.bash
+-ug_fw_prod_daemon_label=underground.firewall-production
++ug_fw_prod_daemon_label=underground.firewall
+
+@ 51.24 core/lib/live.bash
+-    if printf '%s\n' "$anchors" | grep -qxF -- "$ug_anchor"; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
++    if false; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
+
+@ 51.25 core/lib/firewall.bash
+-  if ! err=$(pfctl -q -a "$ug_prod_anchor" -f "$(ug_fw_prod_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
++  if false; then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+
 @ 54.4 core/lib/transfer.rb
 -                outfile.write(chunk)
 +                outfile.write('')

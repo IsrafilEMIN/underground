@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>underground.firewall</string>
+  <string>@LABEL@</string>
   <key>UserName</key>
   <string>root</string>
   <key>ProgramArguments</key>

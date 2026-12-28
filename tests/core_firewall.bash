@@ -871,6 +871,14 @@ cfw_pf_drop() {
   ' "$CA_ST/pf.json" "$anchor" || fail "cannot drop anchor $anchor"
 }
 
+cfw_prod_entry_fixture() {
+  ca_fixture
+  ca_load_config
+  cfw_pf_drop com.apple.underground
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'the production entry fixture has no live anchor'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the production entry fixture has no test anchor'
+}
+
 cfw_pf_only_prod() {
   local rules=$1
   /usr/bin/ruby -rjson -e '
@@ -1415,4 +1423,211 @@ t_51_22() {
   assert_eq "$before_test" "$(cfw_anchor_rules)" 'the evidence gate leaves the test anchor rules unchanged'
   assert_eq "$before_live" "$(cfw_named_anchor_rules com.apple/underground)" 'the evidence gate leaves the live anchor rules unchanged'
   assert_eq 'com.apple/opt-underground-prod' "$ug_prod_anchor" 'the evidence gate keeps the production anchor separate'
+}
+
+t_51_23() {
+  cfw_prod_entry_fixture
+  local expected plan rc=0 out=$CA_T/check23.out err=$CA_T/check23.err
+  local before_pf before_anchor bootstraps before_remove_log conf loader plist rec text log line
+  expected=$(cfw_prod_rules_expected)
+  before_pf=$(<"$CA_ST/pf.json")
+  ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
+  assert_eq 0 "$rc" "the production plan check exits 0 ($(<"$err"))"
+  plan=$(<"$out")
+  assert_contains 'write /opt/underground/pf-production.conf (SSH TCP 22, Tern UDP 8377, HTTPS TCP 443' "$plan" 'the plan lists the production config and approved ports'
+  assert_contains 'load pf anchor com.apple/opt-underground-prod and keep it restored by the production loader' "$plan" 'the plan lists the production anchor and loader'
+  assert_contains 'install production firewall loader /opt/underground/pf-load-production' "$plan" 'the plan lists the production loader file'
+  assert_contains 'install LaunchDaemon /Library/LaunchDaemons/underground.firewall-production.plist' "$plan" 'the plan lists the production LaunchDaemon'
+  [[ ! -e $CA_FS/opt/underground/pf-production.conf && ! -e $CA_FS/opt/underground/pf-load-production ]] || fail 'the check creates no production loader files'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the check creates no production LaunchDaemon plist'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the check leaves pf unchanged'
+  if grep -Eq 'enable|bootstrap|bootout|kickstart' "$CA_ST/launchctl.log"; then fail 'the check touches no launchd job'; fi
+  ca_root install
+  assert_eq 0 "$CA_RC" "the production install through the root entry succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the production install ends PASS'
+  conf=$CA_FS/opt/underground/pf-production.conf
+  loader=$CA_FS/opt/underground/pf-load-production
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall-production.plist
+  [[ -f $conf && ! -L $conf ]] || fail 'the installed production config is a plain file'
+  assert_eq 444 "$(ug_mode_of "$conf")" 'the production config is mode 444'
+  assert_eq "$expected" "$(<"$conf")" 'the production config holds the exact production rules'
+  assert_eq 11 "$(wc -l <"$conf" | tr -d ' ')" 'the production config ends with a newline after every rule'
+  [[ -f $loader && ! -L $loader ]] || fail 'the installed production loader is a plain file'
+  assert_eq 555 "$(ug_mode_of "$loader")" 'the production loader is mode 555'
+  assert_contains 'pf-production.conf' "$(<"$loader")" 'the production loader names its config'
+  assert_contains 'com.apple/opt-underground-prod' "$(<"$loader")" 'the production loader names its anchor'
+  assert_contains 'mode=production' "$(<"$loader")" 'the production loader renders in production mode'
+  [[ -f $plist && ! -L $plist ]] || fail 'the production LaunchDaemon plist is a plain file'
+  assert_eq 644 "$(ug_mode_of "$plist")" 'the production LaunchDaemon plist is mode 644'
+  text=$(<"$plist")
+  assert_contains '<string>underground.firewall-production</string>' "$text" 'the production daemon has its own label'
+  assert_contains '<string>root</string>' "$text" 'the production daemon runs as root'
+  assert_contains '<string>/opt/underground/pf-load-production</string>' "$text" 'the production daemon runs the installed production loader'
+  assert_contains '<string>--root</string>' "$text" 'the production daemon passes --root'
+  assert_contains '<string>/opt/underground</string>' "$text" 'the production daemon root is the account folder'
+  assert_contains '<key>RunAtLoad</key>' "$text" 'the production daemon runs at startup'
+  assert_contains '<integer>30</integer>' "$text" 'the production daemon checks every 30 seconds'
+  assert_contains '<string>/var/log/underground.firewall-production.log</string>' "$text" 'the production daemon has its own log'
+  [[ ! -e $CA_FS/opt/underground/pf.conf && ! -e $CA_FS/opt/underground/pf-load ]] || fail 'production install creates no test firewall files'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall.plist ]] || fail 'production install creates no test firewall plist'
+  rec=$(<"$CA_FS/opt/underground/record")
+  assert_contains 'pfconf /opt/underground/pf-production.conf' "$rec" 'the record names the production config'
+  assert_contains 'anchor com.apple/opt-underground-prod' "$rec" 'the record names the production anchor'
+  assert_contains 'pfloader /opt/underground/pf-load-production' "$rec" 'the record names the production loader'
+  assert_contains 'pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist' "$rec" 'the record names the production daemon'
+  if grep -qx 'pfconf /opt/underground/pf.conf' <<<"$rec"; then fail 'the record does not name the test config'; fi
+  if grep -qx 'anchor com.apple/opt-underground' <<<"$rec"; then fail 'the record does not name the test anchor'; fi
+  if grep -qx 'pfloader /opt/underground/pf-load' <<<"$rec"; then fail 'the record does not name the test loader'; fi
+  if grep -qx 'pfdaemon /Library/LaunchDaemons/underground.firewall.plist' <<<"$rec"; then fail 'the record does not name the test daemon'; fi
+  assert_eq "$expected" "$(cfw_named_anchor_rules com.apple/opt-underground-prod | ug_pf_normalize)" 'the installed production anchor holds the exact production rules'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the production install creates no test anchor'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'the production install creates no live anchor'
+  grep -q -- '-q -a com.apple/opt-underground-prod -f ' "$CA_ST/pfctl.log" || fail 'the root entry loads the production anchor file'
+  while IFS= read -r line; do
+    case $line in
+      *-E*|*-F*|*-d*) fail "production setup uses no pfctl enable or flush flag: $line" ;;
+    esac
+  done <"$CA_ST/pfctl.log"
+  log=$(<"$CA_ST/launchctl.log")
+  assert_contains 'enable system/underground.firewall-production' "$log" 'the production install enables its daemon'
+  assert_contains "bootstrap system $plist" "$log" 'the production install bootstraps its daemon'
+  assert_contains 'kickstart -k system/underground.firewall-production' "$log" 'the production install kickstarts its daemon'
+  assert_contains 'print system/underground.firewall-production' "$log" 'the production install checks the loaded job'
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the production install leaves its daemon loaded'
+  [[ ! -e $CA_ST/firewall_loaded ]] || fail 'the production install does not load the test daemon'
+  assert_eq 2 "$(cat "$CA_ST/firewall_prod_runs" 2>/dev/null || printf 0)" 'the production daemon runs once after bootstrap'
+  assert_eq 0 "$(cat "$CA_ST/firewall_prod_exit" 2>/dev/null || printf 0)" 'the production install sees a clean daemon exit'
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
+  bootstraps=$(grep -c "bootstrap system $plist" "$CA_ST/launchctl.log")
+  ca_root install
+  assert_eq 0 "$CA_RC" "a second production install succeeds ($(<"$CA_ERR"))"
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the second production install leaves its anchor unchanged'
+  assert_eq "$bootstraps" "$(grep -c "bootstrap system $plist" "$CA_ST/launchctl.log")" 'the second production install does not bootstrap again'
+  assert_eq 3 "$(cat "$CA_ST/firewall_prod_runs" 2>/dev/null || printf 0)" 'the second production install kickstarts the loaded daemon again'
+  before_remove_log=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root remove
+  assert_eq 0 "$CA_RC" "production remove succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'production remove ends PASS'
+  tail -n +"$((before_remove_log + 1))" "$CA_ST/launchctl.log" | grep -qx 'bootout system/underground.firewall-production' || fail 'production remove boots its daemon out'
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'production remove unloads its daemon'
+  [[ ! -e $conf && ! -e $loader && ! -e $plist ]] || fail 'production remove deletes its config, loader and plist'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'production remove clears its anchor'
+  ca_assert_gone
+}
+
+t_51_24() {
+  ca_fixture
+  ca_load_config
+  local before_live rules
+  before_live=$(cfw_named_anchor_rules com.apple/underground)
+  ca_root install
+  assert_eq 0 "$CA_RC" "the coexistence install succeeds ($(<"$CA_ERR"))"
+  assert_eq "$before_live" "$(cfw_named_anchor_rules com.apple/underground)" 'the coexistence install leaves the live anchor unchanged'
+  rules=$(cfw_named_anchor_rules com.apple/opt-underground)
+  assert_contains '8378' "$rules" 'the coexistence install uses only the test anchor'
+  [[ ! -e $CA_FS/opt/underground/pf-production.conf && ! -e $CA_FS/opt/underground/pf-load-production ]] || fail 'the coexistence install creates no production files'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the coexistence install creates no production plist'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the coexistence install creates no production anchor'
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the coexistence install loads no production daemon'
+  if grep -Eq '^(enable|bootstrap|bootout|kickstart).*underground\.firewall-production' "$CA_ST/launchctl.log"; then fail 'the coexistence install never acts on the production daemon'; fi
+  if grep -q "underground\.firewall-production\.plist" "$CA_ST/launchctl.log"; then fail 'the coexistence install never bootstraps the production plist'; fi
+  ca_fixture
+  ca_load_config
+  cfw_pf_drop com.apple.underground
+  cfw_pf_put com.apple/opt-underground "$(ug_firewall_rules)"
+  local before_test before_pf before_launch
+  before_test=$(cfw_named_anchor_rules com.apple/opt-underground)
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root install
+  assert_eq 77 "$CA_RC" 'production install with a coexistence test anchor exits unsafe'
+  assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the test anchor barrier ends at preflight'
+  assert_contains 'coexistence test anchor com.apple/opt-underground' "$(<"$CA_ERR")" 'the test anchor barrier names the test anchor'
+  [[ ! -e $CA_FS/opt/underground ]] || fail 'the refused production install creates no account folder'
+  assert_eq "$before_test" "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the test anchor rules stay unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the refused production install leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'enable|bootstrap|bootout|kickstart'; then fail 'the refused production install touches no launchd job'; fi
+  cfw_prod_entry_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "the production install before the live conflict succeeds ($(<"$CA_ERR"))"
+  local before_record before_tree before_anchor
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
+  cfw_pf_put com.apple.underground 'pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port = 22'
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root install
+  assert_eq 77 "$CA_RC" 'production reinstall with the live anchor present exits unsafe'
+  assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the live anchor barrier ends at preflight'
+  assert_contains 'live anchor com.apple.underground' "$(<"$CA_ERR")" 'the live anchor barrier names the live anchor'
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the live anchor barrier leaves the record unchanged'
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the live anchor barrier leaves the installation unchanged'
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the live anchor barrier leaves the production anchor unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the live anchor barrier leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'enable|bootstrap|bootout|kickstart'; then fail 'the live anchor barrier touches no launchd job'; fi
+}
+
+t_51_25() {
+  cfw_prod_entry_fixture
+  local before_pf before_launch before_record before_tree before_anchor
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  : >"$CA_ST/pf_load_fail" || fail 'cannot mark the production anchor load failure'
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a failed production anchor load fails the install'
+  assert_eq 'FAIL firewall' "$(tail -n 1 "$CA_OUT")" 'the failed production anchor load names the firewall step'
+  assert_contains 'pfctl cannot load' "$(<"$CA_ERR")" 'the failed production anchor load is named'
+  assert_contains 'taken back:' "$(<"$CA_OUT")" 'the failed production anchor load takes its work back'
+  [[ ! -e $CA_FS/opt/underground ]] || fail 'the failed production anchor load removes the account folder'
+  [[ ! -e $CA_FS/opt/underground/pf-production.conf && ! -e $CA_FS/opt/underground/pf-load-production ]] || fail 'the failed production anchor load leaves no production files'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the failed production anchor load leaves no production plist'
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the failed production anchor load leaves no daemon loaded'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the failed production anchor load leaves no production anchor'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the failed production anchor load leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'enable|bootstrap|bootout|kickstart'; then fail 'the failed production anchor load touches no launchd job'; fi
+  /bin/rm -f "$CA_ST/pf_load_fail" || fail 'cannot clear the production anchor load failure'
+  ca_fixture
+  ca_load_config
+  cfw_pf_drop com.apple.underground
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  : >"$CA_ST/firewall_prod_bootstrap_fail" || fail 'cannot mark the production bootstrap failure'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'a failed production bootstrap exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the failed production bootstrap names the loader step'
+  assert_contains 'launchctl bootstrap of underground.firewall-production failed' "$(<"$CA_ERR")" 'the failed production bootstrap is named'
+  assert_contains 'taken back:' "$(<"$CA_OUT")" 'the failed production bootstrap takes its work back'
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the failed production bootstrap leaves no daemon loaded'
+  [[ ! -e $CA_FS/opt/underground ]] || fail 'the failed production bootstrap removes the account folder'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the failed production bootstrap leaves no production plist'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the failed production bootstrap clears the production anchor'
+  cfw_prod_entry_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "the production install before the mismatch refusal succeeds ($(<"$CA_ERR"))"
+  : >"$CA_ST/firewall_prod_loaded_mismatch" || fail 'cannot mark the loaded production daemon mismatch'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root install
+  assert_eq 77 "$CA_RC" 'reinstall with a mismatched loaded production daemon exits unsafe'
+  assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the production loaded mismatch refusal ends at preflight'
+  assert_contains 'loaded but does not match' "$(<"$CA_ERR")" 'the production loaded mismatch is named'
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the production loaded mismatch refusal leaves the record unchanged'
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the production loaded mismatch refusal leaves the installation unchanged'
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the production loaded mismatch refusal leaves the anchor unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the production loaded mismatch refusal leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'enable|bootstrap|bootout|kickstart'; then fail 'the production loaded mismatch refusal touches no launchd job'; fi
+  ca_root remove
+  assert_eq 77 "$CA_RC" 'remove with a mismatched loaded production daemon exits unsafe'
+  assert_eq 'FAIL remove' "$(tail -n 1 "$CA_OUT")" 'the production loaded mismatch remove ends with FAIL remove'
+  assert_contains 'loaded but does not match' "$(<"$CA_ERR")" 'the production loaded mismatch remove refusal names the mismatch'
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the production loaded mismatch remove leaves the record unchanged'
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the production loaded mismatch remove leaves the installation unchanged'
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the production loaded mismatch remove leaves the anchor unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the production loaded mismatch remove leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -q 'bootout system/underground.firewall-production'; then fail 'the mismatched production daemon is not booted out'; fi
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the mismatched production daemon stays loaded'
+  [[ -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the mismatched production plist stays'
 }

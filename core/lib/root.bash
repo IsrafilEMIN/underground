@@ -173,7 +173,7 @@ ug_ssh_login_proof() {
   return 1
 }
 ug_root_proof() {
-  local name=$cfg_name home folder uid hidden pw pw_state shell group_real status bad=0 before_ssh current_ssh port_ok=0 port_real live_rules new_rules anchor_real stage_uid stage_gid stage_real
+  local name=$cfg_name home folder uid hidden pw pw_state shell group_real status bad=0 before_ssh current_ssh port_ok=0 port_real live_rules new_rules anchor_real stage_uid stage_gid stage_real fw_mode proof_anchor
   home=$(ug_home_path); folder=$(ug_folder_path)
   uid=$(ug_user_uid "$name"); hidden=$(ug_user_attr "$name" IsHidden); pw=$(ug_user_attr "$name" Password)
   case $pw in '*') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
@@ -206,20 +206,28 @@ ug_root_proof() {
   [[ $port_real == *ssh-* && $port_real == *127.0.0.1* ]] && port_ok=1 || bad=1
   ug_proof "ssh other users" "owner $cfg_owner and $ug_live_user have the same ssh settings; port 22 answers" \
     "settings=$status port22=$( ((port_ok)) && printf answers || printf no-answer )" "$( [[ $status == PASS && $port_ok == 1 ]] && printf PASS || printf FAIL )"
+  fw_mode=$(ug_firewall_policy_mode 2>/dev/null) || fw_mode=coexistence
+  if [[ $fw_mode == production ]]; then proof_anchor=$ug_prod_anchor; else proof_anchor=$ug_anchor; fi
   live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
-  new_rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || new_rules=''
+  new_rules=$(ug_pf_anchor_rules "$proof_anchor" 2>/dev/null) || new_rules=''
   if (( ug_prove )); then
     anchor_real="live=[${live_rules//$'\n'/; }] new=[${new_rules//$'\n'/; }]"
   else
     printf '  anchors side by side:\n'
-    printf '    %-48s | %s\n' "$ug_live_anchor (live)" "$ug_anchor (new)"
+    printf '    %-48s | %s\n' "$ug_live_anchor (live)" "$proof_anchor (new)"
     paste -d '|' <(printf '%s\n' "${live_rules:-(none)}") <(printf '%s\n' "${new_rules:-(none)}") | sed 's/^/    /'
     anchor_real="live_lines=$(printf '%s\n' "${live_rules:-(none)}" | wc -l | tr -d ' ') new_lines=$(printf '%s\n' "${new_rules:-(none)}" | wc -l | tr -d ' ')"
   fi
   if ug_firewall_start_check; then status=PASS; else status=FAIL; bad=1; fi
-  ug_proof "pf anchors" "live and new anchors shown side by side; new anchor rules match" "$anchor_real" "$status"
-  if ug_firewall_loader_check && ug_firewall_daemon_check; then status=PASS; else status=FAIL; bad=1; fi
-  ug_proof "firewall loader" "protected pf-load and underground.firewall LaunchDaemon at boot and every 30 s" "protected" "$status"
+  if [[ $fw_mode == production ]]; then
+    ug_proof "pf anchors" "live and production anchors shown side by side; production anchor rules match" "$anchor_real" "$status"
+    if ug_firewall_prod_conf_check && ug_firewall_prod_loader_check && ug_firewall_prod_daemon_check; then status=PASS; else status=FAIL; bad=1; fi
+    ug_proof "firewall loader" "protected pf-load-production and underground.firewall-production LaunchDaemon at boot and every 30 s" "protected" "$status"
+  else
+    ug_proof "pf anchors" "live and new anchors shown side by side; new anchor rules match" "$anchor_real" "$status"
+    if ug_firewall_loader_check && ug_firewall_daemon_check; then status=PASS; else status=FAIL; bad=1; fi
+    ug_proof "firewall loader" "protected pf-load and underground.firewall LaunchDaemon at boot and every 30 s" "protected" "$status"
+  fi
   return "$bad"
 }
 ug_open_line() {
@@ -321,7 +329,7 @@ ug_repair_refusal() {
   return "$code"
 }
 ug_root_repair_firewall_loader() {
-  local kind value logical p uid status=0 owner_home_dscl
+  local kind value logical p uid status=0 owner_home_dscl fw_mode pfconf_value anchor_value
   local -a missing=()
   ug_root_load_values || { printf 'FAIL values\n'; return 1; }
   if (( ${cfg_sync:-0} )); then
@@ -365,8 +373,10 @@ ug_root_repair_firewall_loader() {
   if ! ug_record_has "groupmember $cfg_name" || ! ug_item_check groupmember "$cfg_name" >/dev/null 2>&1; then
     ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is not in $ug_ssh_group as the record says"; return $?
   fi
-  if ! ug_record_has "pfconf $cfg_folder/pf.conf" || ! ug_item_check pfconf "$cfg_folder/pf.conf" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "file $cfg_folder/pf.conf does not match the installed account"; return $?
+  fw_mode=$(ug_firewall_policy_mode 2>/dev/null) || fw_mode=coexistence
+  pfconf_value=$(ug_item_value pfconf)
+  if ! ug_record_has "pfconf $pfconf_value" || ! ug_item_check pfconf "$pfconf_value" >/dev/null 2>&1; then
+    ug_repair_refusal "$ug_exit_unsafe" "file $pfconf_value does not match the installed account"; return $?
   fi
   ug_pf_status || status=$?
   if (( status == 1 )); then
@@ -374,14 +384,15 @@ ug_root_repair_firewall_loader() {
   elif (( status != 0 )); then
     ug_repair_refusal "$ug_exit_unsafe" 'cannot read pf status'; return $?
   fi
-  if ! ug_record_has "anchor $ug_anchor" || ! ug_item_check anchor "$ug_anchor" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "anchor $ug_anchor does not match the installed account"; return $?
+  anchor_value=$(ug_item_value anchor)
+  if ! ug_record_has "anchor $anchor_value" || ! ug_item_check anchor "$anchor_value" >/dev/null 2>&1; then
+    ug_repair_refusal "$ug_exit_unsafe" "anchor $anchor_value does not match the installed account"; return $?
   fi
   for kind in pfloader pfdaemon; do
     value=$(ug_item_value "$kind")
     case $kind in
-      pfloader) logical=$(ug_fw_loader_logical); p=$(ug_fw_loader_path) ;;
-      pfdaemon) logical=$(ug_fw_daemon_logical); p=$(ug_fw_daemon_path) ;;
+      pfloader) logical=$value; p=$(ug_path "$value") ;;
+      pfdaemon) logical=$value; p=$(ug_path "$value") ;;
     esac
     if [[ -e $p || -L $p ]]; then
       if [[ ! -f $p || -L $p ]]; then
@@ -397,16 +408,27 @@ ug_root_repair_firewall_loader() {
       missing+=("$kind")
     fi
   done
+  if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
+    ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_prod_daemon_label is loaded; boot it out before repair"; return $?
+  fi
   if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
     ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_loader_label is loaded; boot it out before repair"; return $?
   fi
   for kind in ${missing[@]+"${missing[@]}"}; do
     case $kind in
       pfloader)
-        ug_firewall_render_loader >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; } ;;
+        if [[ $fw_mode == production ]]; then
+          ug_firewall_render_prod_loader >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; }
+        else
+          ug_firewall_render_loader >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; }
+        fi ;;
       pfdaemon)
         ug_firewall_launch_parent_ok || { ug_repair_refusal "$ug_exit_unsafe" 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write'; return $?; }
-        ug_firewall_render_daemon >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; } ;;
+        if [[ $fw_mode == production ]]; then
+          ug_firewall_render_prod_daemon >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; }
+        else
+          ug_firewall_render_daemon >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; }
+        fi ;;
     esac
   done
   if (( ${#missing[@]} == 0 )); then
