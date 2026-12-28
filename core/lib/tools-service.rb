@@ -13,6 +13,7 @@ module UG
     MAX_STATE = 1_048_576
     MAX_ERR = 1_048_576
     DARWIN = RbConfig::CONFIG['host_os'].to_s.include?('darwin')
+    DETAIL_PREFIX = 'ug-install-tool-detail: '.freeze
 
     def self.stop(code_name, detail)
       code = 70
@@ -256,6 +257,60 @@ module UG
       bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
     end
 
+    def parse_installer_detail(raw)
+      detail = nil
+      raw.to_s.each_line do |line|
+        next unless line.start_with?(DETAIL_PREFIX)
+        doc = begin
+          JSON.parse(line[DETAIL_PREFIX.size, line.length])
+        rescue JSON::ParserError, TypeError
+          nil
+        end
+        detail = doc if doc.is_a?(Hash)
+      end
+      detail
+    end
+
+    def failure_fallback(code, gate)
+      retry_value = if code == 69
+                      'after-300s'
+                    elsif code == 75 || (code == 2 && gate)
+                      'next-look'
+                    else
+                      'none'
+                    end
+      if gate
+        if code == 2
+          return ['recovery', 'selection-held', 'resolve the held selection with ug-recover', retry_value]
+        end
+        return ['recovery', 'recovery-blocked', 'resolve the recovery state before installing', retry_value]
+      end
+      case code
+      when 69 then ['download', 'download-unreachable', 'check the network and address, then retry', retry_value]
+      when 75 then ['lock', 'busy', 'try again later', retry_value]
+      when 2 then ['run', 'refused', 'read the reason; do not blindly retry', retry_value]
+      when 77 then ['run', 'unsafe', 'fix what the message names; nothing was changed', retry_value]
+      when 78 then ['run', 'settings', 'correct the named setting', retry_value]
+      when 124 then ['start', 'timeout', 'read the log, then retry', retry_value]
+      when 1 then ['run', 'failed', 'read the failure and fix it', retry_value]
+      else ['run', "exit-#{code}", 'read the failure and fix it', retry_value]
+      end
+    end
+
+    def failure_meta(detail, code, gate)
+      fallback = failure_fallback(code, gate)
+      doc = detail.is_a?(Hash) ? detail : {}
+      stage = doc['stage']
+      stage = fallback[0] unless stage.is_a?(String) && UG::Tools::FAILURE_STAGES.include?(stage)
+      error = doc['error']
+      error = fallback[1] unless error.is_a?(String) && error.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
+      action = doc['action']
+      unless action.is_a?(String) && action.length.between?(1, 200) && action.match?(/\A[\x20-\x7e]+\z/)
+        action = fallback[2]
+      end
+      [stage, error, action, fallback[3]]
+    end
+
     def atomic_write(path, text, mode)
       dir = File.dirname(path)
       base = File.basename(path)
@@ -364,7 +419,8 @@ module UG
     def result_tools(state_tools, wish_tools)
       wish_tools.map do |w|
         t = state_tools.find { |e| e['name'] == w['name'] && e['version'] == w['version'] }
-        t && t.slice('name', 'version', 'exit', 'text', 'active_version', 'failed_at')
+        t && t.slice('name', 'version', 'exit', 'text', 'active_version', 'failed_at',
+                     'stage', 'error', 'action', 'retry', 'request', 'requested_at')
       end.compact
     end
 
@@ -433,8 +489,9 @@ module UG
         rescue SystemCallError
           ''
         end
-        line = raw.to_s.lines.last.to_s
-        [rc, printable_text(line)]
+        lines = raw.to_s.lines.reject { |l| l.start_with?(DETAIL_PREFIX) }
+        line = lines.last.to_s
+        [rc, printable_text(line), parse_installer_detail(raw)]
       ensure
         begin
           File.unlink(err_path)
@@ -444,7 +501,7 @@ module UG
       end
     end
 
-    def record(state, key, commit, wish_tools, tool, code, text, gate: false)
+    def record(state, key, commit, wish_tools, tool, code, text, gate: false, detail: nil)
       at = at_time(@now)
       if state.nil? || state['state'] == 'refused'
         state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
@@ -467,8 +524,21 @@ module UG
       entry['text'] = printable_text(text)
       if code.zero?
         entry.delete('failed_at')
+        entry.delete('stage')
+        entry.delete('error')
+        entry.delete('action')
+        entry.delete('retry')
+        entry.delete('request')
+        entry.delete('requested_at')
       else
         entry['failed_at'] ||= at
+        entry['requested_at'] ||= at
+        entry['request'] = tool_digest(tool)
+        stage, error, action, retry_value = failure_meta(detail, code, gate)
+        entry['stage'] = stage
+        entry['error'] = error
+        entry['action'] = action
+        entry['retry'] = retry_value
       end
       entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
       if gate && code == 2
@@ -830,10 +900,12 @@ module UG
             case UG::Tools.entry_state(tool)
             when 'archived'
               rc, text = apply_archive(tool)
+              state = record(state, key, commit, tools, tool, rc, text)
             when 'absent'
               rc, text = apply_absent(tool)
+              state = record(state, key, commit, tools, tool, rc, text)
             else
-              rc, text = run_installer(tool)
+              rc, text, detail = run_installer(tool)
               if rc.zero?
                 ok, why = restore_active_access(tool['name'])
                 unless ok
@@ -841,8 +913,8 @@ module UG
                   text = why
                 end
               end
+              state = record(state, key, commit, tools, tool, rc, text, detail: detail)
             end
-            state = record(state, key, commit, tools, tool, rc, text)
           end
           ran_any = true
           printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")

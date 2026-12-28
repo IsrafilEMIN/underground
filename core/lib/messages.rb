@@ -632,12 +632,30 @@ module UG
             clause = active.nil? ? 'no active version' : "active version #{active}"
             text = "#{text}; #{clause}"
           end
+          stage = tool['stage']
+          if stage.is_a?(String) && UG::Tools::FAILURE_STAGES.include?(stage)
+            text = "#{text}; stage #{stage}"
+          end
+          error = tool['error']
+          if error.is_a?(String) && error.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
+            text = "#{text}; error #{error}"
+          end
+          retry_value = tool['retry']
+          if retry_value.is_a?(String) && UG::Tools::RETRY_DECISIONS.include?(retry_value)
+            text = "#{text}; retry #{retry_value}"
+          end
           text = "#{text}: #{detail}" unless detail.empty?
+          action = tool['action']
+          action = if action.is_a?(String) && !action.empty?
+                     scrub(action, 200)
+                   else
+                     'check the tool source and version, or remove it from tools.yml, then push again'
+                   end
           id = "tool-failed:#{tool['name']}"
           current[id] = {
             'id' => id,
             'text' => scrub(text, 400),
-            'do' => 'check the tool source and version, or remove it from tools.yml, then push again'
+            'do' => action
           }
         end
       end

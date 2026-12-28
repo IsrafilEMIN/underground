@@ -51,7 +51,10 @@ module UG
     WISH_FIELDS = %w[format commit tools].freeze
     RESULT_FIELDS = %w[format commit at state tools text].freeze
     RESULT_TOOL_FIELDS = %w[name version exit text].freeze
-    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version failed_at].freeze
+    FAILURE_STAGES = %w[input check lock recovery download verify unpack start activate cleanup run].freeze
+    RETRY_DECISIONS = %w[none next-look after-300s].freeze
+    ERROR_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version failed_at stage error action retry request requested_at].freeze
     RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
 
     def self.wish_dir(root)
@@ -121,6 +124,13 @@ module UG
 
     def self.valid_name?(name)
       string_field?(name) && NAME_RE.match?(name) && !RESERVED_NAMES.include?(name)
+    end
+
+    def self.valid_utc_time?(value)
+      return false unless string_field?(value) && TIME_RE.match?(value)
+      Time.utc(*value.scan(/\d+/).map(&:to_i)).strftime('%Y-%m-%dT%H:%M:%SZ') == value
+    rescue ArgumentError
+      false
     end
 
     HOST_RE = /\A(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z/.freeze
@@ -317,6 +327,44 @@ module UG
         end
         invalid!("#{where}: failed_at must be a UTC timestamp", 'result') unless valid_time
         entry['failed_at'] = failed_at
+      end
+      if item.key?('stage')
+        invalid!("#{where}: stage is only allowed on a failed entry", 'result') if code == 0
+        stage = item['stage']
+        invalid!("#{where}: stage must be a known stage", 'result') unless string_field?(stage) && FAILURE_STAGES.include?(stage)
+        entry['stage'] = stage
+      end
+      if item.key?('error')
+        invalid!("#{where}: error is only allowed on a failed entry", 'result') if code == 0
+        error = item['error']
+        invalid!("#{where}: error must be a stable error id", 'result') unless string_field?(error) && ERROR_RE.match?(error)
+        entry['error'] = error
+      end
+      if item.key?('action')
+        invalid!("#{where}: action is only allowed on a failed entry", 'result') if code == 0
+        action = item['action']
+        unless string_field?(action) && action.length.between?(1, 200) && PRINTABLE_ASCII_RE.match?(action)
+          invalid!("#{where}: action must be printable ASCII, at most 200 characters", 'result')
+        end
+        entry['action'] = action
+      end
+      if item.key?('retry')
+        invalid!("#{where}: retry is only allowed on a failed entry", 'result') if code == 0
+        retry_value = item['retry']
+        invalid!("#{where}: retry must be a known decision", 'result') unless string_field?(retry_value) && RETRY_DECISIONS.include?(retry_value)
+        entry['retry'] = retry_value
+      end
+      if item.key?('request')
+        invalid!("#{where}: request is only allowed on a failed entry", 'result') if code == 0
+        request = item['request']
+        invalid!("#{where}: request must be a 64 hex digest", 'result') unless string_field?(request) && SHA_RE.match?(request)
+        entry['request'] = request
+      end
+      if item.key?('requested_at')
+        invalid!("#{where}: requested_at is only allowed on a failed entry", 'result') if code == 0
+        requested_at = item['requested_at']
+        invalid!("#{where}: requested_at must be a UTC timestamp", 'result') unless valid_utc_time?(requested_at)
+        entry['requested_at'] = requested_at
       end
       entry
     end

@@ -63,10 +63,47 @@ ins_reset() {
   ins_timeout_bin=
   ins_stage=
   ins_verified=
+  ins_fail_stage=check
+  ins_fail_error=
+  ins_fail_action=
+  ins_fail_retry=none
+  ins_net_mode=none
+  ins_net_bin=
+  ins_net_ready=0
+  ins_net_profile='(version 1)(allow default)(deny network*)'
+}
+
+ins_fail_at() {
+  ins_fail_stage=$1
+  ins_fail_error=$2
+  ins_fail_action=$3
+  ins_fail_retry=$4
+}
+
+ins_detail_safe() {
+  local v=$1
+  v=${v//[^A-Za-z0-9 .,:;_-]/ }
+  printf '%s' "$v"
+}
+
+ins_emit_detail() {
+  local kind=$1 t action
+  action=$ins_fail_action
+  if [[ -z $action ]]; then
+    t=ug_todo_$kind
+    action=${!t}
+    [[ -n $action ]] || action='read the failure and fix it'
+  fi
+  printf 'ug-install-tool-detail: {"stage":"%s","error":"%s","action":"%s","retry":"%s"}\n' \
+    "$(ins_detail_safe "${ins_fail_stage:-check}")" \
+    "$(ins_detail_safe "${ins_fail_error:-$kind}")" \
+    "$(ins_detail_safe "$action")" \
+    "$(ins_detail_safe "${ins_fail_retry:-none}")" >&2
 }
 
 ins_die() {
   ins_reason=$2
+  ins_emit_detail "$1"
   ug_stop ug-install-tool "$1" "$2"
 }
 
@@ -198,9 +235,12 @@ RUBY
 ) || rc=$?
   case $rc in
     0) ;;
-    2) ins_die refused "$out" ;;
-    75) ins_die busy "$out" ;;
-    *) ins_die failed "cannot check the recovery state: exit $rc" ;;
+    2) ins_fail_at recovery selection-held 'resolve the held selection with ug-recover' next-look
+      ins_die refused "$out" ;;
+    75) ins_fail_at recovery recovery-blocked 'resolve the recovery state before installing' next-look
+      ins_die busy "$out" ;;
+    *) ins_fail_at recovery recovery-check 'resolve the recovery state before installing' none
+      ins_die failed "cannot check the recovery state: exit $rc" ;;
   esac
 }
 
@@ -221,7 +261,10 @@ ins_end_stage_processes() {
 }
 
 ins_clear_stage_user() {
-  ins_end_stage_processes || ins_die unsafe 'cannot end the processes of _ugstage'
+  if ! ins_end_stage_processes; then
+    ins_fail_at cleanup stage-processes 'remove the lingering staging process' none
+    ins_die unsafe 'cannot end the processes of _ugstage'
+  fi
 }
 
 # Takes a folder away from _ugstage: closed first, then no process is left in it.
@@ -239,6 +282,66 @@ ins_run_as_stage() {
   else
     sudo -n -u "$ins_stage_user" -- "$@" 9>&-
   fi
+}
+
+# Unpacking and the start test run without network through the system's own
+# control (Seatbelt on macOS, a network namespace on Linux) when available.
+ins_net_detect() {
+  local bin='' probe_ok=0
+  ins_net_mode=none
+  ins_net_bin=
+  if command -v sandbox-exec >/dev/null 2>&1; then
+    bin=$(command -v sandbox-exec)
+    ins_fail_at check network-control 'fix the system network sandbox' none
+    ins_check_file "$bin"
+    [[ -x $bin ]] || ins_die unsafe "the network sandbox $bin is not executable"
+    ins_net_bin=$bin
+    ins_net_mode=sandbox
+  elif command -v unshare >/dev/null 2>&1; then
+    bin=$(command -v unshare)
+    ins_fail_at check network-control 'fix the system network isolation tool' none
+    ins_check_file "$bin"
+    [[ -x $bin ]] || ins_die unsafe "the network isolator $bin is not executable"
+    probe_ok=0
+    if [[ $ins_stage_user != none && ${ins_uid:-} -eq 0 ]]; then
+      "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+    else
+      ins_run_as_stage "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+    fi
+    if (( probe_ok == 1 )); then
+      ins_net_bin=$bin
+      ins_net_mode=unshare
+    fi
+  fi
+}
+
+ins_net_ensure() {
+  [[ $ins_net_ready == 0 ]] || return 0
+  ins_net_saved_stage=$ins_fail_stage
+  ins_net_saved_error=$ins_fail_error
+  ins_net_saved_action=$ins_fail_action
+  ins_net_saved_retry=$ins_fail_retry
+  ins_net_detect
+  ins_fail_stage=$ins_net_saved_stage
+  ins_fail_error=$ins_net_saved_error
+  ins_fail_action=$ins_net_saved_action
+  ins_fail_retry=$ins_net_saved_retry
+  ins_net_ready=1
+}
+
+ins_run_isolated() {
+  ins_net_ensure
+  case $ins_net_mode in
+    sandbox) ins_run_as_stage "$ins_net_bin" -p "$ins_net_profile" "$@" ;;
+    unshare)
+      if [[ $ins_stage_user != none && ${ins_uid:-} -eq 0 ]]; then
+        "$ins_net_bin" -n -- sudo -n -u "$ins_stage_user" -- "$@" 9>&-
+      else
+        ins_run_as_stage "$ins_net_bin" -n -- "$@"
+      fi
+      ;;
+    *) ins_run_as_stage "$@" ;;
+  esac
 }
 
 ins_sweep() {
@@ -310,9 +413,11 @@ ins_store_test_spec() {
 ins_smoke_test() {
   local rc
   local -a ended
+  ins_fail_at start start-test-failed 'fix the release or test' none
+  ins_net_ensure
   # Keep only the first line. Drain the rest without logging it or giving the
   # program SIGPIPE. Bound the reader too: a child can keep stdout open.
-  ins_run_as_stage env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
+  ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
     "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby -e '
       name, pin = ARGV
       line = STDIN.binmode.gets(4098).to_s.chomp
@@ -332,12 +437,16 @@ ins_smoke_test() {
   rc=${ended[0]}
   ins_clear_stage_user
   if (( rc == 124 || rc == 137 )); then
+    ins_fail_at start start-test-timeout 'raise test_seconds or fix the program' none
     ins_die timeout "the start test of $ins_name@$ins_version took more than $ins_test_seconds seconds; the version in use stays"
   elif (( rc != 0 )); then
+    ins_fail_at start start-test-failed 'fix the release or test' none
     ins_die failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
   elif (( ended[1] == 3 )); then
+    ins_fail_at start version-mismatch 'publish the matching release or select the reported version' none
     ins_die failed "version mismatch for $ins_name@$ins_version; publish the matching release or select the reported version"
   elif (( ended[1] != 0 )); then
+    ins_fail_at start release-identity-missing 'publish exact version output' none
     ins_die failed "cannot verify the release identity of $ins_name@$ins_version; publish exact version output"
   fi
 }
@@ -362,10 +471,17 @@ ins_switch_current() {
 
 ins_unpack_tar() {
   local entries
-  entries=$(ins_run_as_stage /usr/bin/tar -tf "$1" 2>/dev/null | head -n "$((ins_max_files + 1))" | wc -l)
-  (( entries <= ins_max_files )) || ins_die unsafe "the archive lists more than $ins_max_files entries"
+  ins_net_ensure
+  entries=$(ins_run_isolated /usr/bin/tar -tf "$1" 2>/dev/null | head -n "$((ins_max_files + 1))" | wc -l)
+  if (( entries > ins_max_files )); then
+    ins_fail_at unpack archive-too-many-entries 'use a smaller archive' none
+    ins_die unsafe "the archive lists more than $ins_max_files entries"
+  fi
   # tar's own messages can carry names from the archive, so they are not shown.
-  ins_run_as_stage "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" /usr/bin/tar -xf "$1" -C "$ins_stage/unpack" 2>/dev/null || ins_die failed 'cannot unpack the archive'
+  if ! ins_run_isolated "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" /usr/bin/tar -xf "$1" -C "$ins_stage/unpack" 2>/dev/null; then
+    ins_fail_at unpack archive-unpack-failed 'replace the release archive' none
+    ins_die failed 'cannot unpack the archive'
+  fi
 }
 
 # Expands into one file of root, up to the limit only, so a small archive cannot
@@ -373,11 +489,18 @@ ins_unpack_tar() {
 ins_unpack_expanded() {
   local size
   local -a ended
-  ins_run_as_stage "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" "$@" <"$ins_verified" 2>/dev/null | head -c "$((ins_max_bytes + 1))" >"$ins_stage/plain"
+  ins_net_ensure
+  ins_run_isolated "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" "$@" <"$ins_verified" 2>/dev/null | head -c "$((ins_max_bytes + 1))" >"$ins_stage/plain"
   ended=("${PIPESTATUS[@]}")
   size=$(wc -c <"$ins_stage/plain") || ins_die failed 'cannot read the expanded archive'
-  (( size <= ins_max_bytes )) || ins_die unsafe 'the expanded archive is too large'
-  (( ended[0] == 0 && ended[1] == 0 )) || ins_die failed 'cannot expand the archive'
+  if (( size > ins_max_bytes )); then
+    ins_fail_at unpack archive-too-large 'use a smaller archive' none
+    ins_die unsafe 'the expanded archive is too large'
+  fi
+  if (( ended[0] != 0 || ended[1] != 0 )); then
+    ins_fail_at unpack archive-unpack-failed 'replace the release archive' none
+    ins_die failed 'cannot expand the archive'
+  fi
   ins_unpack_tar "$ins_stage/plain"
 }
 
@@ -437,6 +560,7 @@ ug_install_main() {
   fi
   [[ -n $ins_name && -n $ins_version && -n $ins_url && -n $ins_sha256 && -n $ins_store ]] || ins_usage
   [[ -n $ins_program ]] || ins_program=$ins_name
+  ins_fail_at input invalid-request 'correct tools.yml and push it again' none
 
   # Strict input validation: trust nothing in the request.
   local name_re='^[a-z0-9][a-z0-9._-]{0,63}$'
@@ -537,6 +661,7 @@ ug_install_main() {
   exec 9>>"$lock" || ins_die failed "cannot open $lock"
   rc=0
   /usr/bin/ruby -e 'exit(File.for_fd(9, autoclose: false).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 75)' || rc=$?
+  ins_fail_at lock busy 'try again later' next-look
   if (( rc == 75 )); then ins_die busy "another installation uses $ins_store"; fi
   (( rc == 0 )) || ins_die crashed "cannot lock $lock (exit $rc)"
 
@@ -548,6 +673,7 @@ ug_install_main() {
   test_spec=$(ins_test_spec) || ins_die failed 'cannot describe the start test'
 
   if [[ -e $ins_dest || -L $ins_dest ]]; then
+    ins_fail_at verify store-mismatch 'reinstall the exact release' none
     if [[ -L $ins_dest || ! -d $ins_dest || -L $ins_manifest || ! -f $ins_manifest ]] ||
       ! found=$(ins_describe "$ins_dest") || [[ $found != "$(cat "$ins_manifest")" ]]; then
       ins_die unsafe "the stored $ins_name@$ins_version is not what was installed or not what is asked for; the version in use stays"
@@ -597,25 +723,34 @@ ug_install_main() {
 
   archive=$ins_stage/dl/payload
   answer=
+  ins_fail_at download download-unreachable 'check the network and address, then retry' after-300s
   if ! answer=$(ins_run_as_stage env -i PATH="$PATH" curl -q -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$ins_max_bytes" -w '%{http_code}' -o "$archive" "$ins_url"); then
     # Without what follows a question mark: that part can hold a key.
     shown=${ins_url%%\?*}
+    if [[ $answer == 4[0-9][0-9] ]]; then
+      ins_fail_at download download-not-found 'fix the release URL' none
+    fi
     # The server answered that the file is not there or not for us: waiting does not help.
     [[ $answer != 4[0-9][0-9] ]] || ins_die failed "the server answers $answer for $shown; the version in use stays"
+    ins_fail_at download download-unreachable 'check the network and address, then retry' after-300s
     ins_die unreachable "the download failed: $shown; the version in use stays"
   fi
+  ins_fail_at download download-invalid-file 'replace the release archive' none
   ins_take_back "$ins_stage/dl"
   [[ -f $archive && ! -L $archive ]] || ins_die unsafe 'the downloaded archive is not a regular file'
 
   # Hash and unpack a file that belongs to root, so _ugstage cannot swap it.
   ins_verified=$ins_stage/verified
+  ins_fail_at verify download-unreadable 'replace the release archive' none
   ins_must cp -- "$archive" "$ins_verified"
   ins_must chmod 444 "$ins_verified"
 
   got=$(ug_hash_file "$ins_verified") || ins_die failed 'cannot read the downloaded archive'
   if [[ $got != "$ins_sha256" ]]; then
+    ins_fail_at verify sha256-mismatch 'check the release digest' none
     ins_die unsafe "sha256 mismatch for $ins_name@$ins_version (got $got, want $ins_sha256); the version in use stays"
   fi
+  ins_fail_at unpack archive-invalid 'use a plain archive' none
 
   case $ins_kind in
     zip)
@@ -633,8 +768,10 @@ ug_install_main() {
   esac
   ins_take_back "$ins_stage/unpack"
   # A hard link could bring a file into the store that only root may read.
+  ins_fail_at unpack archive-hard-link 'use a plain archive' none
   linked=$(find "$ins_stage/unpack" -type f -links +1) || ins_die failed 'cannot read the unpacked files'
   [[ -z $linked ]] || ins_die unsafe 'the archive contains a hard link'
+  ins_fail_at unpack archive-unsafe 'use a plain archive' none
 
   # Validate the unpacked tree: no links, no special files, no setuid/setgid, bounded count and size.
   count=0
@@ -656,20 +793,26 @@ ug_install_main() {
   done < <(find "$ins_stage/unpack" -mindepth 1 -print0)
   from=$ins_stage/unpack
   if [[ $ins_strip == 1 ]]; then
+    ins_fail_at unpack archive-strip-invalid 'use a plain archive' none
     # Exactly one folder at the top, which is left out: its name often has the version.
     top=$(find "$ins_stage/unpack" -mindepth 1 -maxdepth 1) || ins_die failed 'cannot read the unpacked files'
     [[ -n $top && $top != *$'\n'* && -d $top ]] || ins_die unsafe 'the archive does not have exactly one folder at its top'
     from=$top
   fi
-  [[ -f $from/$ins_program ]] || ins_die failed "the archive has no program $ins_program"
+  if [[ ! -f $from/$ins_program ]]; then
+    ins_fail_at unpack archive-no-program 'fix the release archive' none
+    ins_die failed "the archive has no program $ins_program"
+  fi
 
   # The start test runs on a copy that _ugstage cannot change.
+  ins_fail_at unpack archive-invalid 'replace the release archive' none
   ins_must cp -R "$from/." "$ins_stage/copy/"
   ins_must ins_lock_down "$ins_stage/copy"
   tested=$(ins_describe "$ins_stage/copy") || ins_die failed 'cannot read the unpacked files'
   ins_smoke_test "$ins_stage/copy"
 
   # Build the version on the store's own disk, compare it with what was tested, then switch.
+  ins_fail_at activate staged-changed 'do not change the staged copy' none
   tmp_dest=$ins_tool_dir/.new-$ins_version-$$
   ins_must mkdir "$tmp_dest"
   ins_must cp -R "$ins_stage/copy/." "$tmp_dest/"
@@ -681,6 +824,7 @@ ug_install_main() {
   ins_must ins_store_test_spec "$test_spec"
   sync
   ins_must mv "$tmp_dest" "$ins_dest"
+  ins_fail_at activate activate-failed 'check the tool store and try again' none
   ins_switch_current
   ins_event=installed
   if ins_is_root; then

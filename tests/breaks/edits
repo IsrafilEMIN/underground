@@ -3255,3 +3255,15 @@
 @ 49.20 core/lib/places.rb
 -        next unless state == 'archived' || state == 'absent'
 +        next unless false
+
+@ 47.40 core/lib/install-tool.bash
+-    sandbox) ins_run_as_stage "$ins_net_bin" -p "$ins_net_profile" "$@" ;;
++    sandbox) ins_run_as_stage "$@" ;;
+
+@ 47.41 core/lib/tools-service.rb
+-        entry['stage'] = stage
++        nil
+
+@ 47.42 core/lib/messages.rb
+-            text = "#{text}; stage #{stage}"
++            text = text

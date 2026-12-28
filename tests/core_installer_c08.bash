@@ -546,3 +546,191 @@ t_47_39() {
   c08_run verify --tool demo --json
   assert_eq 0 "$C08_RC" "verify passes after recovered accept ($C08_OUT)"
 }
+
+t_47_40() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_reset_payload
+  mkdir -p "$IN47_PAY/src/demo-1.0.0/bin" || fail 'cannot make archive tree'
+  in47_tool_script "$IN47_PAY/src/demo-1.0.0/bin/demo" 1.0.0 ok
+  ( cd "$IN47_PAY/src" && /usr/bin/tar -czf "$IN47_PAY/file" demo-1.0.0 ) || fail 'cannot make tar.gz'
+  local sha net calls
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "" tar.gz bin/demo none 15 1
+  assert_eq 0 "$IN47_RC" "network-isolated staging installs ($IN47_ERR)"
+  net=$(<"$IN47_FS/net.log")
+  [[ -n $net ]] || fail 'unpack and start test never used the OS network control'
+  assert_contains 'tar' "$net" 'unpack runs through the OS network control'
+  assert_contains 'env -i PATH=/usr/bin:/bin' "$net" 'the start test runs through the OS network control'
+  [[ $net != *curl* ]] || fail 'the download itself must keep network access'
+  if [[ $(uname -s) == Darwin ]]; then
+    assert_contains '-p (version 1)(allow default)(deny network*)' "$net" 'macOS sandbox denies network'
+    calls=$(grep -c 'deny network' "$IN47_FS/net.log" || true)
+    (( calls >= 4 )) || fail "unpack and start test did not both use the network sandbox: $net"
+  else
+    assert_contains '-n --' "$net" 'Linux unshare isolates the network'
+    calls=$(grep -c 'unshare -n' "$IN47_FS/net.log" || true)
+    (( calls >= 4 )) || fail "unpack and start test did not both use unshare: $net"
+  fi
+  in47_cleanup_fixture
+}
+
+t_47_41() {
+  in47_daemon_fixture
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222
+  mkdir -p "$IN47_TOOLS/alpha/1.0.0" "$IN47_TOOLS/beta/0.9.0" || fail 'cannot make active tool folders'
+  chmod 755 "$IN47_TOOLS/alpha" "$IN47_TOOLS/beta"
+  chmod 555 "$IN47_TOOLS/alpha/1.0.0" "$IN47_TOOLS/beta/0.9.0"
+  ln -s 1.0.0 "$IN47_TOOLS/alpha/current" || fail 'cannot link alpha current'
+  ln -s 0.9.0 "$IN47_TOOLS/beta/current" || fail 'cannot link beta current'
+  in47_write_wish "$c1" "[$(in47_tool alpha 1.1.0),$(in47_tool beta 0.9.0)]"
+  in47_reply alpha 1 'the start test failed'
+  printf '%s\n' 'ug-install-tool-detail: {"stage":"start","error":"start-test-failed","action":"fix the release or test","retry":"none"}' \
+    >"$IN47_T/detail.alpha" || fail 'cannot write fake installer detail'
+  in47_reply beta 0
+  IN47_NOW=1000000
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "a mixed structured result is handled ($in47_err)"
+  assert_eq done "$(in47_result .state)" 'the mixed result is done'
+  assert_eq 2 "$(in47_result '.tools | length')" 'both tools are in the result'
+  assert_eq alpha "$(in47_result '.tools[] | select(.name == "alpha") | .name')" 'failure names the tool'
+  assert_eq 1.1.0 "$(in47_result '.tools[] | select(.name == "alpha") | .version')" 'failure keeps the requested version'
+  assert_eq 1.0.0 "$(in47_result '.tools[] | select(.name == "alpha") | .active_version')" 'failure reports the active version'
+  assert_eq start "$(in47_result '.tools[] | select(.name == "alpha") | .stage')" 'failure reports the stage'
+  assert_eq start-test-failed "$(in47_result '.tools[] | select(.name == "alpha") | .error')" 'failure reports the stable error id'
+  assert_eq 1 "$(in47_result '.tools[] | select(.name == "alpha") | .exit')" 'failure reports the exit code'
+  assert_eq 'the start test failed' "$(in47_result '.tools[] | select(.name == "alpha") | .text')" 'failure reports the safe explanation'
+  assert_eq 'fix the release or test' "$(in47_result '.tools[] | select(.name == "alpha") | .action')" 'failure reports the corrective action'
+  assert_eq none "$(in47_result '.tools[] | select(.name == "alpha") | .retry')" 'failure reports the retry decision'
+  local request requested_at
+  request=$(in47_result '.tools[] | select(.name == "alpha") | .request')
+  requested_at=$(in47_result '.tools[] | select(.name == "alpha") | .requested_at')
+  [[ $request =~ ^[0-9a-f]{64}$ ]] || fail "request identity is not a digest: $request"
+  [[ $requested_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "request time is not UTC: $requested_at"
+  assert_eq "$requested_at" "$(in47_result '.tools[] | select(.name == "alpha") | .failed_at')" 'first failure and request time agree'
+  assert_eq 0 "$(in47_result '.tools[] | select(.name == "beta") | .exit')" 'the sibling succeeds'
+  assert_eq 'exit name text version' "$(in47_result '.tools[] | select(.name == "beta") | keys | sort | join(" ")')" 'the sibling success keeps exactly four fields'
+  in47_write_wish "$c2" "[$(in47_tool alpha 1.1.0),$(in47_tool beta 0.9.0)]"
+  IN47_NOW=1000300
+  in47_tools_run
+  assert_eq "$c2" "$(in47_result .commit)" 'the carried failure moves to the new commit'
+  assert_eq "$request" "$(in47_result '.tools[] | select(.name == "alpha") | .request')" 'the carried failure keeps request identity'
+  assert_eq "$requested_at" "$(in47_result '.tools[] | select(.name == "alpha") | .requested_at')" 'the carried failure keeps request time'
+  assert_eq start "$(in47_result '.tools[] | select(.name == "alpha") | .stage')" 'the carried failure keeps its stage'
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_bin_payload 1.0.0 fail
+  local sha
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'the real installer fails the start test'
+  assert_contains 'ug-install-tool-detail: {"stage":"start","error":"start-test-failed","action":"fix the release or test","retry":"none"}' \
+    "$IN47_ERR" 'the real installer emits structured failure detail'
+  in47_cleanup_fixture
+}
+
+t_47_42() {
+  in47_daemon_fixture
+  local c1=1111111111111111111111111111111111111111
+  printf '{"format":1,"commit":"%s","tools":[{"name":"alpha","version":"1.0","url":"https://example.invalid/a","sha256":"%s","extra":1}]}\n' \
+    "$c1" "$(printf '%064d' 0)" >"$IN47_WISH/tools.json" || fail 'cannot write invalid wish'
+  chmod 644 "$IN47_WISH/tools.json"
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "an invalid wish is still handled ($in47_err)"
+  assert_eq refused "$(in47_result .state)" 'an unknown field still refuses the wish'
+  assert_eq 0 "$(in47_result '.tools | length')" 'a refused wish carries no tool entries'
+  assert_eq 0 "$(in47_calls)" 'a refused wish starts no installer'
+  assert_contains 'unknown field' "$(in47_result .text)" 'the refusal names the field'
+  assert_eq 'at commit format state text tools' "$(in47_result 'keys | sort | join(" ")')" \
+    'a refused result keeps only the refusal envelope'
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require 'json'
+require File.join(ARGV[0], 'lib', 'tools')
+def expect_error(msg)
+  begin
+    yield
+  rescue UG::Error => e
+    abort("#{msg}: wrong code #{e.code}") unless e.code == 78 && e.id == 'tools-invalid'
+    return
+  end
+  abort("#{msg}: no error")
+end
+commit = '1' * 40
+base = { 'format' => 1, 'commit' => commit, 'at' => '2026-12-26T04:00:00Z', 'state' => 'done', 'tools' => [] }
+failed = { 'name' => 'alpha', 'version' => '1.1', 'exit' => 1, 'text' => 'boom' }
+structured = failed.merge('stage' => 'start', 'error' => 'start-test-failed', 'action' => 'fix the release or test', 'retry' => 'none', 'request' => 'a' * 64, 'requested_at' => '2026-12-26T04:00:00Z')
+r = UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [structured])))
+got = r['tools'][0]
+abort('structured fields not preserved') unless got['stage'] == 'start' && got['error'] == 'start-test-failed' && got['action'] == 'fix the release or test' && got['retry'] == 'none' && got['request'] == 'a' * 64 && got['requested_at'] == '2026-12-26T04:00:00Z'
+r = UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [failed])))
+abort('legacy failure rejected') unless r['tools'][0]['exit'] == 1 && !r['tools'][0].key?('stage')
+success = { 'name' => 'alpha', 'version' => '1.1', 'exit' => 0, 'text' => '' }
+values = { 'stage' => 'start', 'error' => 'start-test-failed', 'action' => 'fix the release or test', 'retry' => 'none', 'request' => 'a' * 64, 'requested_at' => '2026-12-26T04:00:00Z' }
+values.each do |field, value|
+  expect_error("success with #{field}") { UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [success.merge(field => value)]))) }
+end
+bad = {
+  'stage' => ['install', '', 1],
+  'error' => ['Bad', 'has space', '', 1],
+  'action' => ['', 'x' * 201, "caf\u00e9", 1],
+  'retry' => ['later', '', 1],
+  'request' => ['a' * 63, 'A' * 64, '', 1],
+  'requested_at' => ['2026-12-26 04:00:00', '2026-02-30T04:00:00Z', '', 1]
+}
+bad.each do |field, list|
+  list.each do |value|
+    expect_error("bad #{field} #{value.inspect}") do
+      UG::Tools.parse_result_bytes(JSON.generate(base.merge('tools' => [failed.merge(field => value)])))
+    end
+  end
+end
+puts 'ok'
+RUBY
+) || fail "structured result validation: $out"
+  assert_eq ok "$out" 'structured result fields are validated and legacy results stay readable'
+  local SROOT=$IN47_T/status-root SDATA=$IN47_T/status-root/owner SPUB=$IN47_T/status/underground.json SCFG=$IN47_T/host.yml
+  mkdir -p "$SROOT/owner" "$SROOT/wish" "$SROOT/tools" "$IN47_T/status" || fail 'cannot make status fixture'
+  chmod 700 "$SDATA"
+  chmod 755 "$SROOT" "$SROOT/wish" "$SROOT/tools" "$IN47_T/status"
+  printf 'account:\n  name: %s\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' \
+    "$(ca_test_name "$(id -un)")" "$SROOT" >"$SCFG" || fail 'cannot write status config'
+  printf '{"format":1,"commit":"%s","tools":[%s]}\n' "$c1" "$(in47_tool alpha 1.1)" \
+    >"$SROOT/wish/tools.json" || fail 'cannot write status wish'
+  chmod 644 "$SROOT/wish/tools.json"
+  /usr/bin/ruby -rjson -e '
+    commit, path = ARGV
+    result = { "format" => 1, "commit" => commit, "at" => "2026-12-26T04:00:00Z", "state" => "done", "tools" => [
+      { "name" => "alpha", "version" => "1.1", "exit" => 1, "text" => "the start test failed",
+        "active_version" => "1.0", "stage" => "start", "error" => "start-test-failed",
+        "action" => "fix the release or test", "retry" => "none", "request" => "a" * 64,
+        "requested_at" => "2026-12-26T04:00:00Z", "failed_at" => "2026-12-26T04:00:00Z" }
+    ] }
+    File.write(path, JSON.generate(result))
+  ' "$c1" "$SROOT/tools/result.json" || fail 'cannot write structured result'
+  chmod 644 "$SROOT/tools/result.json"
+  local rec
+  rec=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$SCFG" "$SDATA" "$SPUB" <<'RUBY'
+require 'json'
+require File.join(ARGV[0], 'lib', 'messages')
+cfg = UG.config(ARGV[1])
+puts JSON.generate(UG::Messages.new(cfg, ARGV[2], ARGV[3]).record(commit: nil, result: {}, error: nil))
+RUBY
+) || fail 'cannot record structured status'
+  assert_contains '"id":"tool-failed:alpha"' "$rec" 'a structured failure reaches status'
+  assert_contains 'stage start' "$rec" 'status includes the failure stage'
+  assert_contains 'error start-test-failed' "$rec" 'status includes the stable error id'
+  assert_contains 'active version 1.0' "$rec" 'status includes the active version'
+  assert_contains 'retry none' "$rec" 'status includes the retry decision'
+  assert_contains 'fix the release or test' "$rec" 'status carries the corrective action'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["tools"][0]["stage"]="install"; File.write(p, JSON.generate(d))' \
+    "$SROOT/tools/result.json" || fail 'cannot corrupt structured result'
+  rec=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$SCFG" "$SDATA" "$SPUB" <<'RUBY'
+require 'json'
+require File.join(ARGV[0], 'lib', 'messages')
+cfg = UG.config(ARGV[1])
+puts JSON.generate(UG::Messages.new(cfg, ARGV[2], ARGV[3]).record(commit: nil, result: {}, error: nil))
+RUBY
+) || fail 'cannot record malformed status'
+  [[ $rec != *'"id":"tool-failed:alpha"'* ]] || fail 'a malformed structured result is ignored'
+}

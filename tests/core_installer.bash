@@ -36,6 +36,9 @@ if [ -f '$IN47_TOOLS/result.json' ]; then
   cp '$IN47_TOOLS/result.json' '$IN47_T/result-at-'"\$name" 2>/dev/null || true
 fi
 code=0
+if [ -f '$IN47_T/detail.'\$name ]; then
+  cat '$IN47_T/detail.'\$name >&2
+fi
 if [ -f '$IN47_T/reply.'\$name ]; then
   IFS= read -r code <'$IN47_T/reply.'\$name
   text=\$(sed -n 2p '$IN47_T/reply.'\$name)
@@ -139,6 +142,24 @@ shift 4
 if [ "\$1" = /bin/kill ]; then exit 0; fi
 exec "\$@"
 EOF
+  cat >"$IN47_STUBS/sandbox-exec" <<EOF
+#!/bin/sh
+printf 'sandbox-exec %s\n' "\$*" >>'$IN47_FS/net.log'
+if [ -x /usr/bin/sandbox-exec ] && [ "\$0" != /usr/bin/sandbox-exec ]; then
+  exec /usr/bin/sandbox-exec "\$@"
+fi
+if [ "\$1" = -p ]; then shift 2; fi
+exec "\$@"
+EOF
+  cat >"$IN47_STUBS/unshare" <<EOF
+#!/bin/sh
+printf 'unshare %s\n' "\$*" >>'$IN47_FS/net.log'
+if [ -x /usr/bin/unshare ] && [ "\$0" != /usr/bin/unshare ]; then
+  exec /usr/bin/unshare "\$@"
+fi
+if [ "\$1" = -n ] && [ "\$2" = -- ]; then shift 2; elif [ "\$1" = -n ]; then shift; fi
+exec "\$@"
+EOF
   cat >"$IN47_STUBS/curl" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >>'$IN47_FS/curl.log'
@@ -172,11 +193,13 @@ case "\$*" in
 esac
 EOF
   chmod 755 "$IN47_STUBS/chown" "$IN47_STUBS/sudo" \
-    "$IN47_STUBS/curl" "$IN47_STUBS/rootbin/id" || fail 'cannot make installer stubs executable'
+    "$IN47_STUBS/curl" "$IN47_STUBS/sandbox-exec" "$IN47_STUBS/unshare" \
+    "$IN47_STUBS/rootbin/id" || fail 'cannot make installer stubs executable'
   : >"$IN47_FS/chown.log"
   : >"$IN47_FS/sudo.log"
   printf '0 1 0 /sbin/launchd\n' >"$IN47_FS/processes"
   : >"$IN47_FS/curl.log"
+  : >"$IN47_FS/net.log"
 }
 
 in47_install() {
