@@ -145,8 +145,11 @@ cs_fixture() {
   CS_ERR=$CS_BASE/err
   CS_SYNC=$UG_REPO_ROOT/core/lib/sync.rb
   CS_SOURCE=$UG_REPO_ROOT/core/lib/source.rb
+  CS_PUBKEY=$CS_BASE/example.pub
   mkdir -p "$CS_DATA" || fail 'cannot make the data folder'
   chmod 700 "$CS_DATA" || fail 'cannot set the data folder mode'
+  printf '%s\n' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey example@invalid' >"$CS_PUBKEY" || fail 'cannot write the example public key'
+  chmod 644 "$CS_PUBKEY" || fail 'cannot set the example public key mode'
   cs_make_runner
   cs_git init --bare --quiet --template= "$CS_REMOTE" || fail 'cannot make the remote'
   cs_git --git-dir="$CS_REMOTE" symbolic-ref HEAD refs/heads/main || fail 'cannot set the remote branch'
@@ -353,13 +356,14 @@ cs_assert_binding_file() {
 }
 
 cs_write_host() {
-  local path=$1 source=$2 branch=$3 folder=${4:-$CS_INSTALL}
+  local path=$1 source=$2 branch=$3 folder=${4:-$CS_INSTALL} auth=${5:-}
   local owner
   owner=$(id -un) || fail 'cannot read the current user'
   {
-    printf 'account:\n  name: %s\n  owner: %s\n  folder: %s\n  login_keys:\n    - /tmp/example.pub\nsource: %s\n' \
-      "$CS_ACCOUNT" "$owner" "$folder" "$source"
+    printf 'account:\n  name: %s\n  owner: %s\n  folder: %s\n  login_keys:\n    - %s\nsource: %s\n' \
+      "$CS_ACCOUNT" "$owner" "$folder" "${CS_PUBKEY:-/tmp/example.pub}" "$source"
     if [[ $branch != __none__ ]]; then printf 'branch: %s\n' "$branch"; fi
+    if [[ -n $auth ]]; then printf 'git_auth: %s\n' "$auth"; fi
   } >"$path" || fail "cannot write the host config: $path"
 }
 
@@ -375,29 +379,68 @@ cs_prod_install() {
   CS_PROD_BIN=$CS_PROD/bin/ug-sync
   CS_PROD_RC=0
   CS_PROD_OUT=
+  CS_PROD_SETUP_RC=0
+  CS_PROD_SETUP_OUT=
+  CS_PROD_SETUP_ERR=$phys/setup.err
   mkdir -p "$CS_PROD/config" "$CS_PROD_STATUS" || fail 'cannot make the production fixture folders'
   chmod 755 "$CS_PROD" "$CS_PROD/config" "$CS_PROD_STATUS" || fail 'cannot set production fixture folder modes'
   mkdir "$CS_PROD_OWNER" || fail 'cannot make the production owner data folder'
   chmod 700 "$CS_PROD_OWNER" || fail 'cannot set the production owner data mode'
   cp -R "$UG_REPO_ROOT/core/bin" "$UG_REPO_ROOT/core/lib" "$CS_PROD/" || fail 'cannot stage production code'
-  printf '%s\n' \
-    'module UG' \
-    '  class Links' \
-    '    def initialize(config); end' \
-    '    def apply(old, fresh, check:); raise "unexpected links" unless old.empty? && fresh.empty?; []; end' \
-    '  end' \
-    'end' >"$CS_PROD/lib/links.rb" || fail 'cannot stub production links'
+  cat >"$CS_PROD/lib/links.rb" <<'RUBY' || fail 'cannot install the production links observer'
+require 'fileutils'
+module UG
+  class Links
+    def initialize(config)
+      @home = File.join(config['account']['folder'], 'agent-home')
+    end
+    def apply(old_links, fresh_links, check: false)
+      old_map = old_links || {}
+      new_map = fresh_links || {}
+      return [] if check
+      changed = []
+      (old_map.keys - new_map.keys).sort.each do |rel|
+        path = File.join(@home, rel)
+        if File.symlink?(path)
+          File.unlink(path)
+          changed << rel
+        elsif File.exist?(path)
+          raise 'unexpected file at a link target'
+        end
+      end
+      new_map.each do |rel, source|
+        path = File.join(@home, rel)
+        if File.symlink?(path)
+          next if File.readlink(path) == source
+          File.unlink(path)
+        elsif File.exist?(path)
+          raise 'unexpected file at a link target'
+        end
+        FileUtils.mkdir_p(File.dirname(path))
+        File.symlink(source, path)
+        changed << rel
+      end
+      changed.sort.uniq
+    end
+  end
+end
+RUBY
   CS_PUBLISHED="$CS_PROD_STATUS" /usr/bin/ruby -i -pe 'gsub("/Users/Shared/underground-status", ENV.fetch("CS_PUBLISHED")); gsub("safe_dir(account[\x27folder\x27], 0,", "safe_dir(account[\x27folder\x27], Process.uid,")' "$CS_PROD_BIN" || fail 'cannot isolate production sync'
 }
 
 cs_prod_config() {
-  local source=$1 branch=${2:-__none__}
-  cs_write_host "$CS_PROD_CONFIG" "$source" "$branch" "$CS_PROD"
+  local source=$1 branch=${2:-__none__} auth=${3:-}
+  cs_write_host "$CS_PROD_CONFIG" "$source" "$branch" "$CS_PROD" "$auth"
 }
 
 cs_prod_run() {
   CS_PROD_RC=0
   CS_PROD_OUT=$("$CS_PROD_BIN" --config "$CS_PROD_CONFIG" "$@" 2>"$CS_PROD_ERR") || CS_PROD_RC=$?
+}
+
+cs_prod_setup() {
+  CS_PROD_SETUP_RC=0
+  CS_PROD_SETUP_OUT=$("$UG_REPO_ROOT/core/bin/ug-setup" --config "$CS_PROD_CONFIG" "$@" 2>"$CS_PROD_SETUP_ERR") || CS_PROD_SETUP_RC=$?
 }
 
 cs_save_prod_out() {
@@ -1522,4 +1565,211 @@ t_41_16() {
   assert_eq '0' "$CS_VALIDATE_RC" "validation accepts a plain folder without a branch: $CS_VALIDATE_ERR"
   printf '%s' "$CS_VALIDATE_OUT" >"$CS_BASE/validated.json" || fail 'cannot save the folder validation output'
   assert_eq '' "$(cs_file_get "$CS_BASE/validated.json" branch)" 'validation leaves a plain folder without a branch'
+}
+
+t_41_17() {
+  cs_fixture
+  printf '%s\n' 'places:' '  - from: item.txt' >"$CS_WORK/places.yml"
+  printf '%s' 'trusted' >"$CS_WORK/item.txt"
+  cs_publish one
+  local main_tip=$CS_TIP
+  cs_clone_source
+  cs_git -C "$CS_CLONE" checkout -q -b agent-proposal || fail 'cannot make the checkout branch'
+  printf '%s' 'agent-branch' >"$CS_CLONE/item.txt"
+  cs_git -C "$CS_CLONE" add -A || fail 'cannot add the checkout branch file'
+  cs_git -C "$CS_CLONE" commit -q -m agent || fail 'cannot commit the checkout branch file'
+
+  cs_prod_install
+  cs_prod_config "$CS_CLONE" main
+  cs_prod_run --check --json
+  assert_eq '0' "$CS_PROD_RC" "a safe local checkout previews with its explicit branch: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq "$main_tip" "$(cs_file_get "$CS_PROD_JSON" commit)" 'the preview uses the configured remote branch, not checkout HEAD'
+  assert_eq 'main' "$(cs_file_get "$CS_PROD_JSON" source_binding.branch)" 'the preview keeps the trusted branch'
+  assert_eq 'approval-required' "$(cs_file_get "$CS_PROD_JSON" source_binding.status)" 'the local checkout still needs approval'
+  [[ ! -e "$CS_PROD_OWNER/source-binding.json" ]] || fail 'a checkout preview wrote a source binding'
+  [[ ! -e "$CS_PROD/config/current" && ! -L "$CS_PROD/config/current" ]] || fail 'a checkout preview changed the delivery'
+
+  cs_prod_config "$CS_CLONE" release-test
+  cs_prod_run --check --json
+  assert_eq '78' "$CS_PROD_RC" "a missing trusted branch is refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'source-branch-missing' "$(cs_file_get "$CS_PROD_JSON" id)" 'the missing trusted branch error is named'
+  assert_contains 'does not have the configured branch' "$(cs_file_get "$CS_PROD_JSON" text)" 'the missing trusted branch is identified'
+  [[ ! -e "$CS_PROD/config/current" && ! -L "$CS_PROD/config/current" ]] || fail 'a missing branch guessed a delivery'
+  cs_prod_config "$CS_CLONE" main
+
+  local digest
+  digest=$(tree_digest "$CS_CLONE") || fail 'cannot digest the selected checkout'
+  chmod 664 "$CS_CLONE/places.yml" || fail 'cannot open the checkout file for group write'
+  cs_prod_run --check --json
+  assert_eq '77' "$CS_PROD_RC" "a group-writable checkout file is refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'source-checkout' "$(cs_file_get "$CS_PROD_JSON" id)" 'the checkout guard error is named'
+  assert_contains 'protected checkout ref' "$(cs_file_get "$CS_PROD_JSON" text)" 'the checkout guard names the protected ref'
+  assert_contains 'ask the owner' "$(cs_file_get "$CS_PROD_JSON" do)" 'the checkout guard asks the owner'
+  assert_eq "$digest" "$(tree_digest "$CS_CLONE")" 'the checkout guard leaves the checkout content unchanged'
+  assert_eq '664' "$(stat -f '%Lp' "$CS_CLONE/places.yml")" 'the checkout guard leaves the checkout mode unchanged'
+  [[ ! -e "$CS_PROD_OWNER/source-binding.json" ]] || fail 'the checkout guard wrote a source binding'
+  chmod 644 "$CS_CLONE/places.yml" || fail 'cannot restore the checkout file mode'
+
+  local before
+  before=$(<"$CS_PROD_CONFIG")
+  chmod 666 "$CS_PROD_CONFIG" || fail 'cannot open host settings for group write'
+  cs_prod_run --check --json
+  assert_eq '77' "$CS_PROD_RC" "group-writable host settings are refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'host-settings' "$(cs_file_get "$CS_PROD_JSON" id)" 'the host settings guard error is named'
+  assert_contains 'owner-only host settings' "$(cs_file_get "$CS_PROD_JSON" text)" 'the host settings guard names the owner setting'
+  assert_contains 'ask the owner' "$(cs_file_get "$CS_PROD_JSON" do)" 'the host settings guard asks the owner'
+  assert_eq "$before" "$(<"$CS_PROD_CONFIG")" 'the host settings guard leaves the settings unchanged'
+  assert_eq "$digest" "$(tree_digest "$CS_CLONE")" 'the host settings guard leaves the checkout unchanged'
+  chmod 644 "$CS_PROD_CONFIG" || fail 'cannot restore the host settings mode'
+}
+
+t_41_18() {
+  cs_fixture
+  printf '%s\n' 'places:' '  - from: item.txt' >"$CS_WORK/places.yml"
+  printf '%s' 'one' >"$CS_WORK/item.txt"
+  cs_publish one
+  cs_clone_source
+  local keydir=$CS_BASE/keys
+  mkdir -m 700 "$keydir" || fail 'cannot make the key folder'
+  local auth=$keydir/id_ed25519
+  printf '%s\n' 'PRIVATE KEY TEST MATERIAL' >"$auth" || fail 'cannot make the key file'
+  chmod 600 "$auth" || fail 'cannot protect the key file'
+  local before
+  before=$(<"$auth")
+
+  cs_prod_install
+  cs_prod_config "$CS_CLONE" main "$auth"
+  cs_prod_run --check --json
+  assert_eq '0' "$CS_PROD_RC" "an owner-only key works: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'approval-required' "$(cs_file_get "$CS_PROD_JSON" source_binding.status)" 'the guarded key allows a preview'
+  assert_eq "$CS_TIP" "$(cs_file_get "$CS_PROD_JSON" commit)" 'the guarded key fetches the trusted branch'
+  [[ ! -e "$CS_PROD_OWNER/source-binding.json" ]] || fail 'a keyed preview wrote a source binding'
+
+  chmod 644 "$auth" || fail 'cannot expose the key to group and others'
+  cs_prod_run --check --json
+  assert_eq '77' "$CS_PROD_RC" "an exposed key is refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'source-credential' "$(cs_file_get "$CS_PROD_JSON" id)" 'the credential guard error is named'
+  assert_contains 'owner credential refused' "$(cs_file_get "$CS_PROD_JSON" text)" 'the credential guard refuses the owner credential'
+  assert_contains 'ask the owner' "$(cs_file_get "$CS_PROD_JSON" do)" 'the credential guard asks the owner'
+  assert_eq '644' "$(stat -f '%Lp' "$auth")" 'the credential guard leaves the key mode unchanged'
+  assert_eq "$before" "$(<"$auth")" 'the credential guard leaves the key bytes unchanged'
+  [[ ! -e "$CS_PROD_OWNER/source-binding.json" ]] || fail 'the credential guard wrote a source binding'
+  chmod 600 "$auth" || fail 'cannot restore the key mode'
+
+  local linkkey=$keydir/link_ed25519
+  ln -s "$auth" "$linkkey" || fail 'cannot make the linked key'
+  cs_prod_config "$CS_CLONE" main "$linkkey"
+  cs_prod_run --check --json
+  assert_eq '77' "$CS_PROD_RC" "a linked key is refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'source-credential' "$(cs_file_get "$CS_PROD_JSON" id)" 'the linked key guard error is named'
+  assert_contains 'owner credential refused' "$(cs_file_get "$CS_PROD_JSON" text)" 'the linked key is refused as an owner credential'
+  rm "$linkkey" || fail 'cannot remove the linked key'
+
+  chmod 777 "$keydir" || fail 'cannot open the key folder'
+  cs_prod_config "$CS_CLONE" main "$auth"
+  cs_prod_run --check --json
+  assert_eq '77' "$CS_PROD_RC" "a key in an open folder is refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'source-credential' "$(cs_file_get "$CS_PROD_JSON" id)" 'the open key folder guard error is named'
+  assert_contains 'owner credential refused' "$(cs_file_get "$CS_PROD_JSON" text)" 'the open key folder is refused as an owner credential'
+  chmod 700 "$keydir" || fail 'cannot restore the key folder mode'
+}
+
+t_41_19() {
+  cs_fixture
+  printf '%s' 'keep' >"$CS_WORK/keep.txt"
+  printf '%s' 'gone' >"$CS_WORK/gone.txt"
+  cat >"$CS_WORK/places.yml" <<'YAML'
+places:
+  - from: keep.txt
+    to: .config/keep.txt
+  - from: gone.txt
+    to: .config/gone.txt
+YAML
+  cs_publish one
+  local tip1=$CS_TIP
+  cs_prod_install
+  cs_prod_config "file://$CS_REMOTE" main
+
+  cs_prod_run --check --json
+  assert_eq '0' "$CS_PROD_RC" "the first withdrawal check works: $CS_PROD_OUT"
+  [[ ! -e "$CS_PROD/config/current" && ! -L "$CS_PROD/config/current" ]] || fail 'the first check changed the delivery'
+  [[ ! -e "$CS_PROD/agent-home" ]] || fail 'the first check created links'
+  [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'the first check wrote an approval'
+
+  cs_prod_run --json
+  assert_eq '0' "$CS_PROD_RC" "initial delivery works: $CS_PROD_OUT"
+  local current=$CS_PROD/config/current
+  assert_eq "$tip1" "$(readlink "$current")" 'initial delivery points at the first commit'
+  assert_eq "$CS_PROD/config/current/keep.txt" "$(readlink "$CS_PROD/agent-home/.config/keep.txt")" 'the keep link points at the store'
+  assert_eq "$CS_PROD/config/current/gone.txt" "$(readlink "$CS_PROD/agent-home/.config/gone.txt")" 'the gone link points at the store'
+  assert_eq 'keep' "$(<"$CS_PROD/agent-home/.config/keep.txt")" 'the keep link reads its content'
+  assert_eq 'gone' "$(<"$CS_PROD/agent-home/.config/gone.txt")" 'the gone link reads its content'
+
+  cat >"$CS_WORK/places.yml" <<'YAML'
+places:
+  - from: keep.txt
+    to: .config/keep.txt
+YAML
+  cs_publish two
+  local tip2=$CS_TIP
+
+  cs_prod_run --json
+  assert_eq '78' "$CS_PROD_RC" "an unapproved withdrawal is refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'withdrawal' "$(cs_file_get "$CS_PROD_JSON" id)" 'the unapproved withdrawal error is named'
+  assert_contains 'withdrawal not approved' "$(cs_file_get "$CS_PROD_JSON" text)" 'the unapproved withdrawal names the missing approval'
+  assert_eq "$tip1" "$(readlink "$current")" 'the unapproved withdrawal keeps the old delivery'
+  [[ -L "$CS_PROD/agent-home/.config/gone.txt" ]] || fail 'the unapproved withdrawal removed the gone link'
+  [[ -L "$CS_PROD/agent-home/.config/keep.txt" ]] || fail 'the unapproved withdrawal removed the keep link'
+  [[ ! -e "$CS_PROD/config/$tip2" ]] || fail 'the unapproved withdrawal stored a commit'
+  [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'the refused withdrawal wrote an approval'
+
+  cs_prod_run --check --json
+  assert_eq '0' "$CS_PROD_RC" "the withdrawal plan previews: $CS_PROD_OUT"
+  cs_save_prod_out
+  local plan
+  plan=$(cs_file_get "$CS_PROD_JSON" withdrawal.plan_id)
+  [[ $plan =~ ^[0-9a-f]{64}$ ]] || fail "the withdrawal plan id is not 64 hex: [$plan]"
+  assert_eq '["place:.config/gone.txt"]' "$(cs_file_get "$CS_PROD_JSON" withdrawal.removals)" 'the preview names the exact removed placement'
+  assert_eq "$tip2" "$(cs_file_get "$CS_PROD_JSON" commit)" 'the preview names the candidate commit'
+  assert_eq "$tip1" "$(readlink "$current")" 'the withdrawal preview keeps the old delivery'
+  [[ -L "$CS_PROD/agent-home/.config/gone.txt" ]] || fail 'the withdrawal preview removed the gone link'
+  [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'the withdrawal preview wrote an approval'
+
+  local wrong=0000000000000000000000000000000000000000000000000000000000000000
+  [[ $plan != "$wrong" ]] || fail 'the withdrawal plan id is all zeros'
+  cs_prod_setup --approve-withdrawal "$wrong"
+  assert_eq '78' "$CS_PROD_SETUP_RC" "a wrong withdrawal plan is refused: $CS_PROD_SETUP_OUT $CS_PROD_SETUP_ERR"
+  assert_contains 'withdrawal not approved' "$CS_PROD_SETUP_ERR" 'the wrong withdrawal plan is named'
+  [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'a wrong withdrawal plan wrote an approval'
+  assert_eq "$tip1" "$(readlink "$current")" 'a wrong withdrawal plan keeps the old delivery'
+
+  cs_prod_setup --approve-withdrawal "$plan"
+  assert_eq '0' "$CS_PROD_SETUP_RC" "production ug-setup records the approval: $CS_PROD_SETUP_OUT $CS_PROD_SETUP_ERR"
+  assert_contains "withdrawal approved: $plan" "$CS_PROD_SETUP_OUT" 'ug-setup prints the recorded plan'
+  local approval=$CS_PROD_OWNER/withdrawal-approval.json
+  [[ -f $approval && ! -L $approval ]] || fail 'ug-setup did not write the withdrawal approval'
+  assert_eq '600' "$(stat -f '%Lp' "$approval")" 'the withdrawal approval is owner only'
+  assert_eq "$plan" "$(cs_file_get "$approval" plan_id)" 'the approval records the previewed plan'
+  assert_eq "$tip1" "$(readlink "$current")" 'approval alone changes no delivery'
+  [[ -L "$CS_PROD/agent-home/.config/gone.txt" ]] || fail 'approval alone removed the gone link'
+
+  cs_prod_run --json
+  assert_eq '0' "$CS_PROD_RC" "the approved withdrawal delivers: $CS_PROD_OUT"
+  assert_eq "$tip2" "$(readlink "$current")" 'the approved withdrawal switches current to the candidate'
+  [[ ! -e "$CS_PROD/config/current/gone.txt" && ! -L "$CS_PROD/config/current/gone.txt" ]] || fail 'the withdrawn file remains in the active commit'
+  assert_eq 'keep' "$(<"$CS_PROD/config/current/keep.txt")" 'the unrelated file remains in the active commit'
+  [[ -f "$CS_PROD/config/$tip1/gone.txt" ]] || fail 'the old delivery and data were deleted'
+  [[ -L "$CS_PROD/agent-home/.config/keep.txt" ]] || fail 'the unrelated link was removed'
+  [[ ! -e "$CS_PROD/agent-home/.config/gone.txt" && ! -L "$CS_PROD/agent-home/.config/gone.txt" ]] || fail 'the withdrawn link remains in the agent home'
+  assert_eq 'keep' "$(<"$CS_PROD/agent-home/.config/keep.txt")" 'the remaining link still reads its content'
+  [[ ! -e "$approval" ]] || fail 'the committed withdrawal did not consume the approval'
 }

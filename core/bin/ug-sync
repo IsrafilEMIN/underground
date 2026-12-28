@@ -182,6 +182,9 @@ begin
   unless st.file? && !st.symlink?
     raise UG::Error.new(77, 'host-settings', 'host settings are not a plain file', 'fix what the message names; nothing was changed')
   end
+  unless st.uid == Process.euid && (st.mode & 0o022).zero?
+    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'ask the owner')
+  end
   settings = UG.yaml(settings_path)
   if settings.is_a?(Hash) && (settings.keys - ['account']).empty?
     UG.fields(settings.fetch('account', {}), %w[name owner folder login_keys], 'account')

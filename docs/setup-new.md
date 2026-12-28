@@ -4,7 +4,7 @@ Setup creates an empty agent account first. Adding a source enables sync, status
 
 ## host.yml
 
-The owner keeps one file for example at `~/.config/underground/host.yml`. Setup reads it and installs a normalized copy at `/opt/underground/owner/host.yml` (owner, mode `600`); it never writes to `~/.config` and never gives the config to the agent.
+The owner keeps one file for example at `~/.config/underground/host.yml`. Setup reads it and installs a normalized copy at `/opt/underground/owner/host.yml` (owner, mode `600`); it never writes to `~/.config` and never gives the config to the agent. `ug-sync` refuses a host.yml owned by another account or writable by group or others (`77`, `host-settings`, `owner-only host settings`, `ask the owner`) and leaves settings and active delivery unchanged.
 
 ```yaml
 account:
@@ -22,11 +22,11 @@ Account fields: `name` (default `underground`), `owner` (default: the invoking u
 
 Sync fields, all validated together:
 
-- `source`: required for sync; a Git SSH or HTTPS address, an explicit `file:///absolute/path.git` URL, an absolute local Git checkout with exactly one remote, or a plain local folder (which is not a Git checkout). A local Git checkout with zero or multiple remotes, an invalid or `~`/control-character remote, or a missing path is refused (`78`, `source-settings`); a relative remote path is expanded against the checkout. Git failure never falls back to treating a checkout as a plain folder.
+- `source`: required for sync; a Git SSH or HTTPS address, an explicit `file:///absolute/path.git` URL, an absolute local Git checkout with exactly one remote, or a plain local folder (which is not a Git checkout). A local Git checkout with zero or multiple remotes, an invalid or `~`/control-character remote, or a missing path is refused (`78`, `source-settings`); a relative remote path is expanded against the checkout. A local checkout or folder owned by another account, linked, or writable by group or others is refused (`77`, `source-checkout`, `protected checkout ref refused`); the checkout's checked-out branch and working tree never select or replace the explicit branch. Git failure never falls back to treating a checkout as a plain folder.
 - `branch`: required for Git sources (including a local Git checkout); any explicit valid branch name such as `main`, `next` or `release-test` is accepted, never guessed or replaced by another branch. A plain local folder source must omit `branch`.
 - `every`: sync interval in seconds, default `60`.
 - `log_days`: default `30`.
-- optional `git_auth`, `key_dir`: absolute owner paths (`~` allowed).
+- optional `git_auth`, `key_dir`: absolute owner paths (`~` allowed). `git_auth` must be a plain owner-only key file in a folder other accounts cannot write or replace; otherwise sync refuses (`77`, `source-credential`, `owner credential refused`) without falling back to another credential.
 - optional `alert`: argv array of strings whose first entry is an absolute command.
 - optional `secrets`: mapping of names to absolute paths.
 - optional `secret_grants`: host-only mapping of opaque key names to `{file, audience, access, operations, expires_at}` for readable `key:<name>` placements and mediated owner actions; `file` is an absolute or `~` path and defaults to `key_dir/<name>`, `audience` defaults to `account.name`, and `access` is `readable`, `mediated` or `owner_only`. `operations` is an optional map of permitted action names to fixed owner argv lists, and `expires_at` is an optional UTC timestamp. Repos cannot grant or change grants; revocation state lives in `<folder>/owner/secret-state.json`; see [places](places.md).

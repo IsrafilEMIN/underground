@@ -581,12 +581,7 @@ module UG
       auth = @config['git_auth']
       if auth
         raise settings_error('git_auth must be an absolute file path') unless auth.is_a?(String) && auth.start_with?('/') && auth !~ /[\x00-\x1f\x7f]/
-        readable = begin
-          File.file?(auth) && File.readable?(auth)
-        rescue SystemCallError
-          false
-        end
-        raise settings_error('git_auth cannot be read') unless readable
+        guard_credential!(auth)
       end
 
       kind =
@@ -620,6 +615,74 @@ module UG
       UG.valid_branch?(branch)
     end
 
+    def credential_guard_error
+      UG::Error.new(77, 'source-credential', 'owner credential refused: git_auth is not a private owner file', 'ask the owner to protect the key file')
+    end
+
+    def checkout_guard_error(kind)
+      what = kind == :folder ? 'local source folder' : 'checkout'
+      UG::Error.new(77, 'source-checkout', "protected checkout ref refused: the #{what} is not owner-protected", 'ask the owner to fix its ownership and mode')
+    end
+
+    def protected_local_entry?(st)
+      (st.uid == Process.euid || st.uid == 0) && (st.mode & 0o022).zero?
+    end
+
+    def guard_credential!(auth)
+      st = begin
+        File.lstat(auth)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        raise settings_error('git_auth cannot be read')
+      rescue SystemCallError
+        raise settings_error('git_auth cannot be read')
+      end
+      raise credential_guard_error unless st.file? && !st.symlink?
+      raise credential_guard_error unless st.uid == Process.euid && (st.mode & 0o077).zero?
+      parent = File.dirname(auth)
+      pst = begin
+        File.lstat(parent)
+      rescue SystemCallError
+        nil
+      end
+      protected_parent = pst && pst.directory? && !pst.symlink? &&
+                         (pst.uid == Process.euid || pst.uid == 0) &&
+                         ((pst.mode & 0o022).zero? || (pst.mode & 0o1000) != 0)
+      raise credential_guard_error unless protected_parent
+      readable = begin
+        File.file?(auth) && File.readable?(auth)
+      rescue SystemCallError
+        false
+      end
+      raise settings_error('git_auth cannot be read') unless readable
+    end
+
+    def guard_local_tree!(path, root_st, kind)
+      raise checkout_guard_error(kind) unless protected_local_entry?(root_st)
+      stack = [path]
+      until stack.empty?
+        current = stack.pop
+        entries = begin
+          Dir.entries(current)
+        rescue SystemCallError
+          raise settings_error('the local source cannot be read')
+        end
+        entries.each do |name|
+          next if name == '.' || name == '..'
+          child = File.join(current, name)
+          st = begin
+            File.lstat(child)
+          rescue SystemCallError
+            raise settings_error('the local source cannot be read')
+          end
+          raise checkout_guard_error(:git) if current == path && name == '.git' && st.symlink?
+          next if st.symlink?
+          next unless st.directory? || st.file?
+          raise checkout_guard_error(kind) unless protected_local_entry?(st)
+          stack << child if st.directory?
+        end
+      end
+    end
+
     def classify_local(source, auth)
       path = File.expand_path(source)
       unless path.start_with?('/') && path.length > 1 && path !~ /[\x00-\x1f\x7f]/
@@ -633,9 +696,11 @@ module UG
       raise settings_error('the local source does not exist') unless st
       raise settings_error('the local source is not a folder') unless st.directory? && !st.symlink?
       if git_repo_at?(path)
+        guard_local_tree!(path, st, :git)
         url, protocols, ssh = local_remote(path, auth)
         { kind: :git, local: path, url: url, protocols: protocols, ssh: ssh }
       else
+        guard_local_tree!(path, st, :folder)
         readable = begin
           File.readable?(path) && File.executable?(path)
         rescue SystemCallError

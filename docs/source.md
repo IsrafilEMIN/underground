@@ -14,9 +14,9 @@ git_auth: /Users/owner/.ssh/id_ed25519
 
 - `source`: an SSH or HTTPS Git URL (`ssh://`, `git@host:path`, `https://`), an explicit local `file:///absolute/path.git` URL, an absolute local Git checkout (with exactly one remote), or a plain local folder (which must not name a branch and is not a Git checkout).
 - `branch`: the branch to fetch. Required for Git sources and used exactly: any explicit valid name such as `main`, `next` or `release-test` is accepted, with no fixed branch and no guess or substitute. A missing branch is refused. A plain local folder must omit `branch`.
-- `git_auth`: optional absolute owner SSH identity file. When set, only that identity is offered.
+- `git_auth`: optional absolute owner SSH identity file. When set, only that identity is offered. It must be a plain file owned by the owner with no group or other permissions, in a folder that other accounts cannot write or replace (a link is refused). Otherwise sync refuses with exit `77`, id `source-credential`, `owner credential refused` and `ask the owner`, without falling back to another identity, agent keys or a guessed credential.
 
-A local Git checkout must have exactly one remote. Zero remotes or more than one remote is refused as a settings error; `origin` is not preferred and no remote is chosen for you. A relative remote path is expanded against the checkout; `~` and control characters in a remote are refused with `the local source remote is not valid`. Its checked-out files, uncommitted changes and untracked files are not delivered; the remote branch tip is the snapshot. A Git failure never falls back to treating the checkout as a plain folder. A local folder that is not a Git repository is copied as a snapshot with an identifier `local-<sha256>`; it is allowed only without a branch in the settings. Git authentication stays local.
+A local Git checkout must have exactly one remote. Zero remotes or more than one remote is refused as a settings error; `origin` is not preferred and no remote is chosen for you. A relative remote path is expanded against the checkout; `~` and control characters in a remote are refused with `the local source remote is not valid`. The selected local Git checkout or plain folder, and every file and folder inside it, must be owned by the owner or root, must not be a link (including `.git`), and must not be writable by group or others; otherwise sync refuses with exit `77`, id `source-checkout`, `protected checkout ref refused` and `ask the owner`, before fetching or changing anything. Its checked-out branch, checked-out files, uncommitted changes and untracked files are not trusted or delivered; only the explicit `branch` from host.yml is fetched from the resolved remote, with no branch guess, fallback or substitute, and the remote branch tip is the snapshot. A Git failure never falls back to treating the checkout as a plain folder. A local folder that is not a Git repository is copied as a snapshot with an identifier `local-<sha256>`; it is allowed only without a branch in the settings. Git authentication stays local.
 
 For a portable local remote, use a bare repository with an explicit URL:
 
@@ -93,6 +93,8 @@ Git trees with symlinks, submodules, `.git` or `.ug-` path components (matched c
 | 2 | `source-previous` | `previous_commit` is not a commit id |
 | 69 | `source-unreachable` | fetch failed (network, login, remote) |
 | 77 | `source-unsafe` | link, submodule, special file or unsafe path in the source |
+| 77 | `source-checkout` | selected local Git checkout or folder is a link, not owned by the owner or root, or writable by group or others (`protected checkout ref refused`) |
+| 77 | `source-credential` | `git_auth` is a link, not a private owner file, or in a folder another account can write or replace (`owner credential refused`) |
 | 77 | `source-binding-unsafe` | binding file is tampered, unsafe, linked or not owner-only |
 | 78 | `source-settings` | invalid source, branch, path, `git_auth`, missing local path, missing/multiple remotes, invalid remote or plain folder with branch |
 | 78 | `source-branch-missing` | the configured branch does not exist on the remote |
@@ -106,3 +108,4 @@ Git trees with symlinks, submodules, `.git` or `.ug-` path components (matched c
 - A local Git checkout is read for `unpushed` by refs only; dirty and untracked files are never delivered or reported.
 - A plain folder's identifier is a content hash, not a Git commit; no history check applies to it. It is a distinct mode with its own auto-recorded binding and is never used as a fallback for Git failure.
 - `SSH_AUTH_SOCK` is passed only for SSH transports and never forwarded to the remote host.
+- A local checkout's current branch, working tree and local refs never select the branch or credential; the explicit host.yml branch is fetched from the resolved remote. A bad `git_auth` or group/other-writable local source is refused, never ignored or replaced.
