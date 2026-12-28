@@ -436,7 +436,38 @@ module UG
       write_atomic(path, data, 0o644)
     end
 
+    def staging_uid
+      Etc.getpwnam('_ugstage').uid
+    rescue ArgumentError
+      nil
+    end
+
+    def staging_account?
+      uid = staging_uid
+      !uid.nil? && Process.uid == uid
+    end
+
+    def check_store_stage_denied!
+      stage_uid = staging_uid
+      [store, pairs_dir, failed_dir, staging_dir, state_file].each do |path|
+        st = lstat_or_nil(path)
+        next unless st
+        if (st.mode & 0o077) != 0 ||
+           (stage_uid && st.uid == stage_uid) ||
+           (st.directory? && acl_allow?(path))
+          raise UG::Error.new(77, 'recovery-store-denied',
+                              "recovery store denied: the staging account _ugstage can access #{path}",
+                              "keep the recovery store root-only with mode 700 and close #{path} to _ugstage")
+        end
+      end
+    end
+
     def authorize!
+      if staging_account?
+        raise UG::Error.new(77, 'recovery-store-denied',
+                            'recovery store denied: the staging account _ugstage cannot use the trusted recovery store',
+                            'run ug-recover as root for the owner')
+      end
       if @root_mode
         if @test_mode || @home_override || @store_override || @free_override || @stop_at
           raise unsafe!('test options are refused as root; nothing changed')
@@ -571,6 +602,7 @@ module UG
 
     def ensure_store!
       check_store_separation!
+      check_store_stage_denied!
       ensure_dir!(store, 0o700)
       ensure_dir!(pairs_dir, 0o700)
       ensure_dir!(failed_dir, 0o700)
@@ -2616,101 +2648,103 @@ module UG
   end
 end
 
-args = ARGV.dup
-if args == ['help', 'exits']
-  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
-  exit 0
-end
-opts = { test_mode: false, json: false }
-positional = []
-need = lambda do |args_left, flag|
-  value = args_left.shift
-  UG::Recovery.usage("#{flag} needs a value") if value.nil? || value.empty?
-  value
-end
-until args.empty?
-  arg = args.shift
-  case arg
-  when '--root' then opts[:root] = need.call(args, arg)
-  when '--home' then opts[:home] = need.call(args, arg)
-  when '--store' then opts[:store] = need.call(args, arg)
-  when '--test-mode' then opts[:test_mode] = true
-  when '--json' then opts[:json] = true
-  when '--tool' then opts[:tool] = need.call(args, arg)
-  when '--version' then opts[:version] = need.call(args, arg)
-  when '--confirm' then opts[:confirm] = need.call(args, arg)
-  when '--test-free-bytes', '--free-bytes'
-    value = need.call(args, arg)
-    UG::Recovery.usage("#{arg} needs a whole number") unless value =~ /\A\d+\z/
-    opts[:free_bytes] = value.to_i
-  when '--test-stop-at'
-    opts[:stop_at] = need.call(args, arg)
-  when /\A--(root|home|store|tool|version|confirm|test-free-bytes|free-bytes)=(.*)\z/
-    key = Regexp.last_match(1)
-    value = Regexp.last_match(2)
-    case key
-    when 'root' then opts[:root] = value
-    when 'home' then opts[:home] = value
-    when 'store' then opts[:store] = value
-    when 'tool' then opts[:tool] = value
-    when 'version' then opts[:version] = value
-    when 'confirm' then opts[:confirm] = value
-    when 'test-free-bytes', 'free-bytes'
-      UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
-      opts[:free_bytes] = value.to_i
-    end
-  when /\A--/
-    UG::Recovery.usage("unknown option #{arg}")
-  else
-    positional << arg
-  end
-end
-
-action = positional.shift
-if action.nil? || action.empty?
-  UG::Recovery.usage('usage: ug-recover --root DIR <prepare|protect|try|accept|revert|recover|resolve|verify|status> [options]')
-end
-unless positional.empty?
-  UG::Recovery.usage("unexpected argument #{positional.first}")
-end
-unless opts[:root]
-  UG::Recovery.usage('--root needs a path')
-end
-
-begin
-  if action == 'status'
-    recovery = UG::Recovery.new(root: opts[:root], test_mode: false)
-    recovery.output_status(action, opts)
+if $PROGRAM_NAME == __FILE__
+  args = ARGV.dup
+  if args == ['help', 'exits']
+    puts File.read(File.expand_path('../lib/exit-codes', __dir__))
     exit 0
   end
-  unless %w[prepare protect try accept revert recover resolve verify].include?(action)
-    UG::Recovery.usage("unknown command #{action}")
+  opts = { test_mode: false, json: false }
+  positional = []
+  need = lambda do |args_left, flag|
+    value = args_left.shift
+    UG::Recovery.usage("#{flag} needs a value") if value.nil? || value.empty?
+    value
   end
-  recovery = UG::Recovery.new(
-    root: opts[:root],
-    test_mode: opts[:test_mode],
-    home: opts[:home],
-    store: opts[:store],
-    free_bytes: opts[:free_bytes],
-    stop_at: opts[:stop_at]
-  )
-  recovery.authorize!
-  recovery.validate_root!
-  recovery.ensure_store!
-  case action
-  when 'prepare' then recovery.prepare_action(opts)
-  when 'protect' then recovery.protect_action(opts)
-  when 'try' then recovery.try_action(opts)
-  when 'accept' then recovery.accept_action(opts)
-  when 'revert' then recovery.revert_action(opts)
-  when 'recover' then recovery.recover_action(opts)
-  when 'resolve' then recovery.resolve_action(opts)
-  when 'verify' then recovery.verify_action(opts)
+  until args.empty?
+    arg = args.shift
+    case arg
+    when '--root' then opts[:root] = need.call(args, arg)
+    when '--home' then opts[:home] = need.call(args, arg)
+    when '--store' then opts[:store] = need.call(args, arg)
+    when '--test-mode' then opts[:test_mode] = true
+    when '--json' then opts[:json] = true
+    when '--tool' then opts[:tool] = need.call(args, arg)
+    when '--version' then opts[:version] = need.call(args, arg)
+    when '--confirm' then opts[:confirm] = need.call(args, arg)
+    when '--test-free-bytes', '--free-bytes'
+      value = need.call(args, arg)
+      UG::Recovery.usage("#{arg} needs a whole number") unless value =~ /\A\d+\z/
+      opts[:free_bytes] = value.to_i
+    when '--test-stop-at'
+      opts[:stop_at] = need.call(args, arg)
+    when /\A--(root|home|store|tool|version|confirm|test-free-bytes|free-bytes)=(.*)\z/
+      key = Regexp.last_match(1)
+      value = Regexp.last_match(2)
+      case key
+      when 'root' then opts[:root] = value
+      when 'home' then opts[:home] = value
+      when 'store' then opts[:store] = value
+      when 'tool' then opts[:tool] = value
+      when 'version' then opts[:version] = value
+      when 'confirm' then opts[:confirm] = value
+      when 'test-free-bytes', 'free-bytes'
+        UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
+        opts[:free_bytes] = value.to_i
+      end
+    when /\A--/
+      UG::Recovery.usage("unknown option #{arg}")
+    else
+      positional << arg
+    end
   end
-rescue UG::Error => e
-  warn "ug-recover: #{e.message}; #{e.action}"
-  exit e.code
-rescue StandardError => e
-  warn "ug-recover: crashed: #{e.class}: #{e.message}"
-  exit 70
+
+  action = positional.shift
+  if action.nil? || action.empty?
+    UG::Recovery.usage('usage: ug-recover --root DIR <prepare|protect|try|accept|revert|recover|resolve|verify|status> [options]')
+  end
+  unless positional.empty?
+    UG::Recovery.usage("unexpected argument #{positional.first}")
+  end
+  unless opts[:root]
+    UG::Recovery.usage('--root needs a path')
+  end
+
+  begin
+    if action == 'status'
+      recovery = UG::Recovery.new(root: opts[:root], test_mode: false)
+      recovery.output_status(action, opts)
+      exit 0
+    end
+    unless %w[prepare protect try accept revert recover resolve verify].include?(action)
+      UG::Recovery.usage("unknown command #{action}")
+    end
+    recovery = UG::Recovery.new(
+      root: opts[:root],
+      test_mode: opts[:test_mode],
+      home: opts[:home],
+      store: opts[:store],
+      free_bytes: opts[:free_bytes],
+      stop_at: opts[:stop_at]
+    )
+    recovery.authorize!
+    recovery.validate_root!
+    recovery.ensure_store!
+    case action
+    when 'prepare' then recovery.prepare_action(opts)
+    when 'protect' then recovery.protect_action(opts)
+    when 'try' then recovery.try_action(opts)
+    when 'accept' then recovery.accept_action(opts)
+    when 'revert' then recovery.revert_action(opts)
+    when 'recover' then recovery.recover_action(opts)
+    when 'resolve' then recovery.resolve_action(opts)
+    when 'verify' then recovery.verify_action(opts)
+    end
+  rescue UG::Error => e
+    warn "ug-recover: #{e.message}; #{e.action}"
+    exit e.code
+  rescue StandardError => e
+    warn "ug-recover: crashed: #{e.class}: #{e.message}"
+    exit 70
+  end
 end

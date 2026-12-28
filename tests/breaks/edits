@@ -3668,3 +3668,41 @@
 @ 47.57 core/lib/recovery.rb
 -      if same_or_nested_path?(st, cfg)
 +      if false
+
+@ 47.58 core/lib/recovery.rb
+-      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
+-             content_entries(data_actual) == content_entries(record['data_entries'])
++      if false
+
+@ 47.59 core/lib/tools-service.rb
+-          if marker && marker.file? && accepted.is_a?(Hash) &&
+-             accepted['version'].is_a?(String) && accepted['version'] != tool['version']
++          if false
+
+@ 47.60 core/lib/recovery.rb
+-      validate_candidate_exists!(tool, version)
+-      check_dependencies!(decls)
+-      check_boundary!(decls) unless decls[:stateless]
+-      check_space!(decls, tool, version)
++      validate_candidate_exists!(tool, version)
++      check_dependencies!(decls)
++      check_boundary!(decls) unless decls[:stateless]
++      nil
+
+@ 47.61 core/lib/recovery.rb
+-          if content_entries(trial_entries) == content_entries(pair_rec['data_entries'])
++          if false
+
+@ 47.62 core/lib/guard.rb
+-      unless path.start_with?("#{@root}/")
+-        settings!("the path #{path} is outside the protected folder")
+-      end
++      if false
++        settings!("the path #{path} is outside the protected folder")
++      end
+
+@ 54.19 core/lib/recovery.rb
+-      if staging_account?
+-        raise UG::Error.new(77, 'recovery-store-denied',
++      if false
++        raise UG::Error.new(77, 'recovery-store-denied',

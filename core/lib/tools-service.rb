@@ -596,6 +596,18 @@ module UG
         if held.is_a?(Hash) && held['version'] == tool['version']
           return [2, "rejected selection held for #{name}@#{tool['version']}; resolve it explicitly"]
         end
+        if UG::Tools.entry_state(tool) == 'active'
+          marker = lstat_or_nil(UG::Tools.tool_state_path(@root, name))
+          accepted = item['accepted']
+          if marker && marker.file? && accepted.is_a?(Hash) &&
+             accepted['version'].is_a?(String) && accepted['version'] != tool['version']
+            return [77,
+                    "archived mismatch: reactivating #{name}@#{tool['version']} does not match the accepted session data for #{name}@#{accepted['version']}; restore the accepted version and verify",
+                    { 'stage' => 'recovery', 'error' => 'archived-mismatch',
+                      'action' => 'restore the accepted tool version and verify recovery before starting',
+                      'retry' => 'none' }]
+          end
+        end
       end
       nil
     end
@@ -941,8 +953,8 @@ module UG
           next unless due?(entry)
           gate = recovery_gate(tool)
           if gate
-            rc, text = gate
-            state = record(state, key, commit, tools, tool, rc, text, gate: true)
+            rc, text, detail = gate
+            state = record(state, key, commit, tools, tool, rc, text, gate: true, detail: detail)
           elsif selection && !owner_selected?(selection, tool)
             rc = 2
             text = 'not selected by owner'
