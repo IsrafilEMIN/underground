@@ -7,12 +7,12 @@ module UG
     PUBLIC_LOG_SUCCESS = 'sync finished'
     DELIVERED_COMMIT_FACT = 'delivered commit'
 
-    def self.status_view(status)
+    def self.status_view(status, program: PROGRAM)
       raise ArgumentError, 'status must be a Hash' unless status.is_a?(Hash)
 
       {
         'format' => FORMAT,
-        'program' => PROGRAM,
+        'program' => program,
         'view' => 'status',
         'scope' => 'public',
         'state' => status['state'],
@@ -31,12 +31,12 @@ module UG
       }
     end
 
-    def self.log_view(rows)
+    def self.log_view(rows, program: PROGRAM)
       raise ArgumentError, 'log rows must be an Array' unless rows.is_a?(Array)
 
       {
         'format' => FORMAT,
-        'program' => PROGRAM,
+        'program' => program,
         'view' => 'log',
         'scope' => 'public',
         'count' => rows.length,
@@ -44,7 +44,7 @@ module UG
       }
     end
 
-    def self.events_view(rows)
+    def self.events_view(rows, program: PROGRAM)
       raise ArgumentError, 'event rows must be an Array' unless rows.is_a?(Array)
 
       last = nil
@@ -55,7 +55,7 @@ module UG
       end
       {
         'format' => FORMAT,
-        'program' => PROGRAM,
+        'program' => program,
         'view' => 'events',
         'scope' => 'public',
         'count' => rows.length,

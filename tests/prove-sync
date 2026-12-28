@@ -801,7 +801,7 @@ verify_installed() {
   if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
     die "installed bin folder is not root 755"
   fi
-  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service ug-client; do
+  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp; do
     if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
       die "installed command $p is missing or not root 555"
     fi
@@ -809,7 +809,7 @@ verify_installed() {
   if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
     die "installed lib folder is not root 755"
   fi
-  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash services.rb switch.rb guard.rb client_adapter.rb; do
+  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash services.rb switch.rb guard.rb client_adapter.rb public_reader.rb; do
     if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
       die "installed library $p is missing or not root 444"
     fi

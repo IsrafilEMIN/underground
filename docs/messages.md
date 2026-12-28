@@ -83,7 +83,7 @@ When `alert` is configured, `record` sends one JSON object per message change on
 - Events wait in `messages.json` in order, and a recovered run still publishes `ok` while an end event waits.
 - Queued events saved before IDs existed stay unchanged and are sent without `occurrence_id` or `event_id`; they are not given IDs retroactively.
 - While any secret check problem exists, the alert command does not run and all events stay queued; once every secret passes, the queued events are delivered in their order. Holding is logged as a warning.
-- Text, advice and alert payloads are checked for secret patterns and configured secret paths; matches become `[removed]`. A failed alert never stops the status or log write.
+- Text, advice and alert payloads are checked for secret patterns, configured secret paths, the account folder and its `owner` and `secrets` folders, the configured source URL and absolute private paths; matches (including paths under those folders) become `[removed]`. A failed alert never stops the status or log write.
 
 ## Log
 

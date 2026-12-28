@@ -43,7 +43,8 @@ end
 def core_digest
   files = %w[
     core/bin/ug-status core/bin/ug-log core/bin/ug-switch core/bin/ug-run
-    core/bin/ug-client core/lib/client_adapter.rb core/lib/messages.rb
+    core/bin/ug-client core/bin/ug-api core/bin/ug-mcp
+    core/lib/client_adapter.rb core/lib/public_reader.rb core/lib/messages.rb
     core/lib/services.rb core/lib/switch.rb core/lib/guard.rb
   ]
   sha = Digest::SHA256.new
@@ -203,7 +204,7 @@ def run_acceptance(tmp)
     File.write(File.join(home, '.hermes', 'config.json'), "{}\n")
   end
 
-  {'ug-status' => 'ug-status', 'ug-log' => 'ug-log', 'ug-switch' => 'ug-switch', 'ug-client' => 'ug-client'}.each do |name, bin|
+  {'ug-status' => 'ug-status', 'ug-log' => 'ug-log', 'ug-switch' => 'ug-switch', 'ug-client' => 'ug-client', 'ug-api' => 'ug-api', 'ug-mcp' => 'ug-mcp'}.each do |name, bin|
     write_exec(File.join(fixture_bin, name),
                "#!/bin/sh\nexec #{sh_quote(RbConfig.ruby)} #{sh_quote(File.join(CORE, 'bin', bin))} \"$@\"\n")
   end
@@ -250,6 +251,13 @@ def run_acceptance(tmp)
   raw_status = work_json(work, 'raw_status')
   raw_log = json_lines(work_text(work, 'raw_log_fault.out'))
   raw_events = json_lines(work_text(work, 'raw_events.out'))
+  api_status = work_json(work, 'api_status')
+  api_status_fault = work_json(work, 'api_status_fault')
+  api_log = work_json(work, 'api_log')
+  api_events = work_json(work, 'api_events')
+  mcp_docs = json_lines(work_text(work, 'mcp_read.out')) || []
+  mcp = {}
+  mcp_docs.each { |doc| mcp[doc['id']] = doc if doc.is_a?(Hash) }
   adapter_log = work_json(work, 'adapter_log')
   events_all = work_json(work, 'adapter_events_all')
   events_after = work_json(work, 'adapter_events_after')
@@ -298,6 +306,49 @@ def run_acceptance(tmp)
       stale_before == stale_after,
     'stale status view differs or rewrote the snapshot')
 
+  mcp_status_view = mcp[3].is_a?(Hash) ? mcp[3].dig('result', 'structuredContent') : nil
+  mcp_log_view = mcp[4].is_a?(Hash) ? mcp[4].dig('result', 'structuredContent') : nil
+  mcp_events_view = mcp[5].is_a?(Hash) ? mcp[5].dig('result', 'structuredContent') : nil
+  mcp_tools = mcp[2].is_a?(Hash) ? mcp[2].dig('result', 'tools') : nil
+  mcp_tool_names = mcp_tools.is_a?(Array) ? mcp_tools.map { |tool| tool.is_a?(Hash) ? tool['name'] : nil } : nil
+  mcp_write_result = mcp[6].is_a?(Hash) ? mcp[6]['result'] : nil
+  check_case('api_reader',
+    work_rc(work, 'api_status') == 0 && api_status.is_a?(Hash) &&
+      api_status.values_at('format', 'program', 'view', 'scope') == [1, 'ug-api', 'status', 'public'] &&
+      %w[state last_run stale_after stale event_cursor stream_id last_verified_success facts messages run log events].all? { |k| api_status[k] == recovered_doc[k] } &&
+      api_status['age_seconds'].is_a?(Integer) && recovered_doc['age_seconds'].is_a?(Integer) &&
+      api_status['stream_id'] == STREAM_ID &&
+      work_rc(work, 'api_status_fault') == 1 && api_status_fault.is_a?(Hash) &&
+      api_status_fault['state'] == 'attention' &&
+      api_status_fault['messages'].is_a?(Array) && api_status_fault['messages'].first.is_a?(Hash) &&
+      api_status_fault['messages'].first['occurrence_id'] == OCCURRENCE_ID &&
+      work_rc(work, 'api_log') == 0 && api_log.is_a?(Hash) &&
+      api_log.values_at('format', 'program', 'view', 'scope', 'count') == [1, 'ug-api', 'log', 'public', 1] &&
+      api_log['log'] == raw_log &&
+      work_rc(work, 'api_events') == 0 && api_events.is_a?(Hash) &&
+      api_events.values_at('format', 'program', 'view', 'scope', 'count', 'last_cursor', 'complete') ==
+        [1, 'ug-api', 'events', 'public', 2, 2, true] &&
+      api_events['events'] == raw_events,
+    'API reader differs from the public primitives')
+  check_case('mcp_reader',
+    work_rc(work, 'mcp_read') == 0 &&
+      mcp[1].is_a?(Hash) && mcp[1].dig('result', 'serverInfo', 'name') == 'ug-mcp' &&
+      mcp[1].dig('result', 'capabilities', 'tools').is_a?(Hash) &&
+      mcp_tool_names == %w[status log events] &&
+      mcp[3].is_a?(Hash) && mcp[3].dig('result', 'isError') == false &&
+      mcp_status_view.is_a?(Hash) &&
+      mcp_status_view.values_at('format', 'program', 'view', 'scope') == [1, 'ug-mcp', 'status', 'public'] &&
+      %w[state last_run stale_after stale event_cursor stream_id last_verified_success facts messages run log events].all? { |k| mcp_status_view[k] == recovered_doc[k] } &&
+      mcp_status_view['age_seconds'].is_a?(Integer) && recovered_doc['age_seconds'].is_a?(Integer) &&
+      mcp_log_view.is_a?(Hash) &&
+      mcp_log_view.values_at('format', 'program', 'view', 'scope', 'count') == [1, 'ug-mcp', 'log', 'public', 1] &&
+      mcp_log_view['log'] == recovered_doc['log'] &&
+      mcp_events_view.is_a?(Hash) &&
+      mcp_events_view.values_at('format', 'program', 'view', 'scope', 'count', 'last_cursor', 'complete') ==
+        [1, 'ug-mcp', 'events', 'public', 2, 2, true] &&
+      mcp_events_view['events'] == raw_events &&
+      mcp_write_result.is_a?(Hash) && mcp_write_result['isError'] == true,
+    'MCP reader differs from the public primitives or grants write access')
   check_case('public_api_compatible',
     raw_status.is_a?(Hash) && raw_status['format'] == 1 && raw_status['program'] == 'underground' &&
       recovered_doc.is_a?(Hash) &&
@@ -389,6 +440,35 @@ def run_acceptance(tmp)
 
   receipt_effect = first_receipt.length
   refused_effect = [receipt_lines.length - 1, 0].max
+  api_occurrence = api_status_fault.is_a?(Hash) && api_status_fault['messages'].is_a?(Array) &&
+    api_status_fault['messages'].first.is_a?(Hash) ? api_status_fault['messages'].first['occurrence_id'] : nil
+  mcp_occurrence = mcp_events_view.is_a?(Hash) && mcp_events_view['events'].is_a?(Array) &&
+    mcp_events_view['events'].first.is_a?(Hash) ? mcp_events_view['events'].first['occurrence_id'] : nil
+  readers = {
+    'api' => {
+      'program' => api_status.is_a?(Hash) ? api_status['program'] : nil,
+      'scope' => api_status.is_a?(Hash) ? api_status['scope'] : nil,
+      'state' => api_status.is_a?(Hash) ? api_status['state'] : nil,
+      'run' => api_status.is_a?(Hash) ? api_status['run'] : nil,
+      'event_cursor' => api_status.is_a?(Hash) ? api_status['event_cursor'] : nil,
+      'stream_id' => api_status.is_a?(Hash) ? api_status['stream_id'] : nil,
+      'occurrence_id' => api_occurrence,
+      'events' => api_events.is_a?(Hash) ? api_events['count'] : nil,
+      'read_only' => api_log.is_a?(Hash) && api_events.is_a?(Hash) && api_status.is_a?(Hash)
+    },
+    'mcp' => {
+      'program' => 'ug-mcp',
+      'scope' => mcp_status_view.is_a?(Hash) ? mcp_status_view['scope'] : nil,
+      'state' => mcp_status_view.is_a?(Hash) ? mcp_status_view['state'] : nil,
+      'run' => mcp_status_view.is_a?(Hash) ? mcp_status_view['run'] : nil,
+      'event_cursor' => mcp_status_view.is_a?(Hash) ? mcp_status_view['event_cursor'] : nil,
+      'stream_id' => mcp_status_view.is_a?(Hash) ? mcp_status_view['stream_id'] : nil,
+      'occurrence_id' => mcp_occurrence,
+      'events' => mcp_events_view.is_a?(Hash) ? mcp_events_view['count'] : nil,
+      'tools' => mcp_tool_names,
+      'read_only' => mcp_write_result.is_a?(Hash) && mcp_write_result['isError'] == true
+    }
+  }
   {
     'format' => 1,
     'program' => 'ug-client-acceptance',
@@ -406,6 +486,7 @@ def run_acceptance(tmp)
       'private_token_seen' => leaked_token,
       'stale_file_unchanged' => stale_before == stale_after
     },
+    'readers' => readers,
     'cases' => @cases,
     'passed' => @failures.empty? && @cases.values.all?,
     'errors' => @failures,

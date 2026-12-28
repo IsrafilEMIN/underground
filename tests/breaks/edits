@@ -3408,7 +3408,6 @@
 @ 50.15 core/lib/sync.rb
 -    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
 +    return
-+
 @ 49.24 core/lib/sync.rb
 -    raise Error.new(78, 'settings', "#{name} is not valid YAML", "correct #{name}")
 +    raise Error.new(78, 'settings', "#{name} is bad YAML", "correct #{name}")
@@ -3450,3 +3449,38 @@
 -  ].freeze
 +    voice stt tts bogus_native_setting
 +  ].freeze
+
+@ 44.31 core/lib/messages.rb
+-      value = value.gsub(SECRET_PATTERN, '[removed]')
++      value = value
+
+@ 44.32 core/lib/public_reader.rb
+-        return [previous, current] if previous && current > previous + 1
++        return nil if previous && current > previous + 1
+
+@ 44.33 core/lib/messages.rb
+-      publish(status)
++      publish(status) unless alert_argv
+
+@ 44.34 core/lib/messages.rb
+-          break unless run_alert(pending.first, alert_argv)
++          run_alert(pending.first, alert_argv)
+
+@ 44.35 core/lib/public_reader.rb
+-      out, err, code = run_public('ug-log', ['--published', published.to_s, '--json', '--events', *filters])
+-      return { 'code' => code, 'stdout' => out, 'stderr' => err } unless code == 0
++      out, err, code = run_public('ug-log', ['--published', published.to_s, '--json', '--events', *filters])
++      return { 'code' => 0, 'view' => UG::ClientAdapter.events_view([], program: program).merge('complete' => true) } unless code == 0
+
+@ 52.15 core/lib/public_reader.rb
+-      status = UG::Messages.read_status(path)
++      raise UG::Error.new(78, 'readers', 'OMP is required', 'install OMP') unless ENV['OMP_HOME']
++      status = UG::Messages.read_status(path)
+
+@ 52.16 core/lib/public_reader.rb
+-      tools = []
++      tools = [{ 'name' => 'write', 'description' => 'Change state', 'inputSchema' => { 'type' => 'object' } }]
+
+@ 52.17 core/bin/ug-mcp
+-  response = UG::PublicReader.mcp_handle(message, default_published)
++  response = ENV['OMP_HOME'] ? UG::PublicReader.mcp_handle(message, default_published) : nil

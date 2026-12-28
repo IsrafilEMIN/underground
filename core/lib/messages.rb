@@ -96,6 +96,7 @@ module UG
       value = value.gsub(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/, ' ')
       value = value.gsub(/\s+/, ' ').strip
       value = value.gsub(SECRET_PATTERN, '[removed]')
+      value = value.gsub(%r{(?<![A-Za-z0-9._~+/-])/(?:[A-Za-z0-9._~%@+-]+/)+[A-Za-z0-9._~%@+-]+}, '[removed]')
       value = value[0, limit] if value.length > limit
       value
     end
@@ -355,7 +356,7 @@ module UG
       status
     end
 
-    def self.read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
+    def self.load_public_status(path = DEFAULT_PUBLISHED)
       path = DEFAULT_PUBLISHED if path.nil? || path.to_s.empty?
       st = begin
         File.lstat(path)
@@ -382,6 +383,11 @@ module UG
         raise UG::Error.new(78, 'status', 'the published status is not valid JSON', 'run ug-sync to publish it again')
       end
       validate_status!(data)
+      data
+    end
+
+    def self.read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
+      data = load_public_status(path)
       if data.key?('event_history')
         history = data['event_history']
         cursor = data['event_cursor']
@@ -418,7 +424,16 @@ module UG
       rescue UG::Error
         nil
       end
-      @redact_paths = paths.compact.uniq.sort_by { |path| -path.length }
+      account = @config.is_a?(Hash) && @config['account'].is_a?(Hash) ? @config['account'] : {}
+      folder = account['folder']
+      if folder.is_a?(String) && !folder.empty?
+        paths << folder
+        paths << File.join(folder, 'owner')
+        paths << File.join(folder, 'secrets')
+      end
+      source = @config.is_a?(Hash) ? @config['source'] : nil
+      paths << source if source.is_a?(String) && !source.empty?
+      @redact_paths = paths.select { |path| path.is_a?(String) && !path.empty? }.uniq.sort_by { |path| -path.length }
     end
 
     def record(commit: nil, result: nil, error: nil)
@@ -841,7 +856,8 @@ module UG
     def scrub(text, limit = 400)
       raw = text.to_s.dup
       @redact_paths.each do |path|
-        raw = raw.gsub(path, '[removed]') unless path.empty?
+        next if path.empty?
+        raw = raw.gsub(/#{Regexp.escape(path)}(?:\/[^\s,;:()\[\]"']*)?/, '[removed]')
       end
       self.class.clean(raw, limit)
     end

@@ -1,0 +1,130 @@
+#!/usr/bin/ruby
+require 'json'
+require_relative '../lib/public_reader'
+require_relative '../lib/messages'
+
+program = UG::PublicReader::API_PROGRAM
+if ARGV == ['help', 'exits']
+  print UG::Messages.codes_text
+  exit 0
+end
+
+def api_usage(program, detail)
+  UG::Messages.stop(program, 'usage', detail)
+end
+
+action = nil
+published = nil
+filters = []
+run_filter = nil
+last_filter = nil
+args = ARGV.dup
+until args.empty?
+  arg = args.shift
+  case arg
+  when 'status', 'log', 'events'
+    api_usage(program, 'only one view is allowed') if action
+    action = arg
+  when '--json'
+    nil
+  when '--published'
+    value = args.shift
+    api_usage(program, '--published needs a path') if value.nil? || value.empty?
+    published = value
+  when /\A--published=(.*)\z/
+    value = Regexp.last_match(1)
+    api_usage(program, '--published needs a path') if value.empty?
+    published = value
+  when '--run'
+    value = args.shift
+    api_usage(program, '--run needs a run id') if value.nil? || value.empty?
+    run_filter = value
+  when /\A--run=(.*)\z/
+    value = Regexp.last_match(1)
+    api_usage(program, '--run needs a run id') if value.empty?
+    run_filter = value
+  when '--last'
+    value = args.shift
+    api_usage(program, '--last needs a positive number') if value.nil? || value !~ /\A[0-9]+\z/ || value.to_i < 1
+    last_filter = value.to_i
+  when /\A--last=(.*)\z/
+    value = Regexp.last_match(1)
+    api_usage(program, '--last needs a positive number') if value !~ /\A[0-9]+\z/ || value.to_i < 1
+    last_filter = value.to_i
+  when '--cursor'
+    value = args.shift
+    api_usage(program, '--cursor needs a non-negative number') if value.nil? || value !~ /\A[0-9]+\z/
+    filters.push('--cursor', value)
+  when /\A--cursor=(.*)\z/
+    value = Regexp.last_match(1)
+    api_usage(program, '--cursor needs a non-negative number') if value !~ /\A[0-9]+\z/
+    filters.push('--cursor', value)
+  when '--all'
+    filters.push('--all')
+  when '--stream', '--stream-id'
+    value = args.shift
+    api_usage(program, '--stream needs a stream id') if value.nil? || value.empty?
+    filters.push('--stream', value)
+  when /\A--stream=(.*)\z/, /\A--stream-id=(.*)\z/
+    value = Regexp.last_match(1)
+    api_usage(program, '--stream needs a stream id') if value.empty?
+    filters.push('--stream', value)
+  when /\A-/
+    api_usage(program, "unknown option #{arg}")
+  else
+    api_usage(program, "unknown view or argument #{arg}")
+  end
+end
+
+api_usage(program, 'usage: ug-api status [--published PATH] | log --published PATH | events --published PATH [--cursor N | --all] [--stream ID] [--run ID] [--last N]') if action.nil?
+
+case action
+when 'status'
+  api_usage(program, 'status takes only --published PATH') if !filters.empty? || run_filter || last_filter
+  view = begin
+    UG::PublicReader.status_view(published, program: program)
+  rescue UG::Error => error
+    UG::Messages.fail_with(program, error)
+  rescue StandardError
+    UG::Messages.stop(program, 'crashed', 'the public status could not be read')
+  end
+  puts JSON.generate(view)
+  exit(view['state'] == 'ok' ? 0 : 1)
+when 'log'
+  api_usage(program, 'log needs --published PATH') if published.nil? || published.empty?
+  api_usage(program, 'log takes only --published PATH, --run ID and --last N') unless filters.empty?
+  result = UG::PublicReader.log_result(published, run: run_filter, last: last_filter, program: program)
+  unless result['code'] == 0
+    $stdout.write(result['stdout']) unless result['stdout'].to_s.empty?
+    $stderr.write(result['stderr']) unless result['stderr'].to_s.empty?
+    exit result['code']
+  end
+  puts JSON.generate(result['view'])
+  exit 0
+when 'events'
+  api_usage(program, 'events needs --published PATH') if published.nil? || published.empty?
+  cursor = nil
+  all = false
+  stream = nil
+  args_check = filters.dup
+  until args_check.empty?
+    flag = args_check.shift
+    case flag
+    when '--all'
+      all = true
+    when '--cursor'
+      cursor = args_check.shift.to_i
+    when '--stream'
+      stream = args_check.shift
+    end
+  end
+  api_usage(program, 'use either --cursor or --all, not both') if !cursor.nil? && all
+  result = UG::PublicReader.events_result(published, cursor: cursor, all: all, stream: stream, run: run_filter, last: last_filter, program: program)
+  if result['view']
+    puts JSON.generate(result['view'])
+    exit result['code']
+  end
+  $stdout.write(result['stdout']) unless result['stdout'].to_s.empty?
+  $stderr.write(result['stderr']) unless result['stderr'].to_s.empty?
+  exit result['code']
+end

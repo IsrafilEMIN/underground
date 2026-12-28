@@ -783,3 +783,273 @@ t_44_30() {
   sv_engine_run "$SV_COMMIT" 'one'
   assert_eq 0 "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].length')" 'a closed healthy owner state has no problem'
 }
+
+t_44_31() {
+  cm_fixture
+  local secret=$CM_SECRETS/token out rc=0
+  mkdir "$CM_T/client" || fail 'create a client home'
+  printf 'synthetic-value-47\n' >"$secret" || fail 'write a secret file'
+  chmod 600 "$secret"
+  printf 'secrets:\n  token: %s\nalert:\n  - %s\n  - %s\n' "$secret" "$CM_ALERT" "$CM_ALERTS" >>"$CM_CONFIG" ||
+    fail 'add secret and alert settings'
+  cm_record err fetch-failed "request failed token=PRIVATE47-TOKEN at $secret and $CM_DATA/host.yml" 'check network' 1
+  assert_eq 0 "$CM_rc" 'record a fault with a secret and private path'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) || rc=$?
+  assert_eq 1 "$rc" 'redacted fault status exits 1'
+  assert_contains '[removed]' "$out" 'status text is marked removed'
+  assert_contains '"do":"check network"' "$out" 'status keeps the safe action'
+  [[ $out != *PRIVATE47-TOKEN* && $out != *"$secret"* && $out != *"$CM_DATA"* && $out != *'owner/host.yml'* ]] ||
+    fail 'status leaked the token or private paths'
+  out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 0) || fail 'read public events'
+  [[ $out != *PRIVATE47-TOKEN* && $out != *"$secret"* && $out != *"$CM_DATA"* && $out != *'owner/host.yml'* && $out != *'"text"'* ]] ||
+    fail 'public events leaked private text or a path'
+  rc=0
+  out=$("$CM_CORE/bin/ug-api" status --published "$CM_PUB") || rc=$?
+  assert_eq 1 "$rc" 'API fault status exits 1'
+  assert_contains '[removed]' "$out" 'API status text is marked removed'
+  assert_contains '"do":"check network"' "$out" 'API status keeps the safe action'
+  [[ $out != *PRIVATE47-TOKEN* && $out != *"$secret"* && $out != *"$CM_DATA"* ]] ||
+    fail 'API status leaked a token or path'
+  out=$("$CM_CORE/bin/ug-api" events --published "$CM_PUB" --cursor 0) || fail 'API events read failed'
+  [[ $out != *PRIVATE47-TOKEN* && $out != *"$secret"* && $out != *"$CM_DATA"* ]] ||
+    fail 'API events leaked a token or path'
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"events","arguments":{"cursor":0}}}' |
+    env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-mcp" --published "$CM_PUB" >"$CM_T/mcp.jsonl" ||
+    fail 'MCP redaction read failed'
+  /usr/bin/ruby -rjson -e '
+raw = File.read(ARGV[0])
+docs = raw.lines.map { |l| JSON.parse(l) }
+status = docs.find { |d| d["id"] == 1 }["result"]["structuredContent"]
+events = docs.find { |d| d["id"] == 2 }["result"]["structuredContent"]
+msg = status["messages"].first
+abort unless status["state"] == "attention" && msg["text"].include?("[removed]") && msg["do"] == "check network"
+abort unless events["events"].all? { |ev| !ev.key?("text") && !ev.key?("do") }
+abort if raw.include?("PRIVATE47-TOKEN") || raw.include?(ARGV[1]) || raw.include?(ARGV[2])
+' "$CM_T/mcp.jsonl" "$secret" "$CM_DATA" || fail 'MCP payload leaked or lost redaction'
+  [[ -f $CM_ALERTS ]] || fail 'extension alert payload was not delivered'
+  out=$(cat "$CM_ALERTS")
+  assert_contains '[removed]' "$out" 'extension payload text is marked removed'
+  assert_contains '"do":"check network"' "$out" 'extension payload keeps the safe action'
+  [[ $out != *PRIVATE47-TOKEN* && $out != *"$secret"* && $out != *"$CM_DATA"* && $out != *'owner/host.yml'* ]] ||
+    fail 'extension payload leaked the token or a private path'
+}
+
+t_44_32() {
+  cm_fixture
+  local bad=$CM_T/gap.json out rc=0
+  mkdir "$CM_T/client" || fail 'create a client home'
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'publish a fault and recovery before the gap'
+  cp "$CM_PUB" "$bad" || fail 'copy the status for the gap fixture'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+ended = data["event_history"].last
+ended["cursor"] = 3
+data["events"] = [ended]
+data["event_cursor"] = 3
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot create an event cursor gap'
+  rc=0
+  out=$("$CM_CORE/bin/ug-api" status --published "$bad" 2>"$CM_T/gap.err") || rc=$?
+  assert_eq 1 "$rc" 'API status marks an event gap incomplete'
+  assert_contains '"complete":false' "$out" 'API gap status is incomplete'
+  assert_contains '"error":"event gap"' "$out" 'API gap status names the event gap'
+  assert_contains '"do":"read the missing events"' "$out" 'API gap status tells the reader to read missing events'
+  rc=0
+  out=$("$CM_CORE/bin/ug-api" events --published "$bad" --cursor 0 2>"$CM_T/gap.err") || rc=$?
+  assert_eq 1 "$rc" 'API reader marks an event gap incomplete'
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(ARGV.fetch(0))
+abort unless d.values_at("format", "program", "view", "scope", "state", "complete", "error", "action") ==
+  [1, "ug-api", "events", "public", "attention", false, "event gap", "read the missing events"]
+abort unless d["facts"] == [{"name" => "complete", "text" => "false"}]
+m = d["messages"].first
+abort unless m && m.values_at("id", "text", "do") == ["event-gap", "event gap", "read the missing events"]
+abort unless d["events"].map { |ev| ev["cursor"] } == [1, 3] && d["last_cursor"] == 3
+' "$out" || fail 'API gap result does not mark the event gap incomplete'
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"events","arguments":{"cursor":0}}}' |
+    env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-mcp" --published "$bad" >"$CM_T/mcp-gap.jsonl" 2>"$CM_T/mcp-gap.err" ||
+    fail 'MCP gap read failed'
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(File.read(ARGV.fetch(0)).lines.first)
+result = d["result"]
+abort unless result["isError"] == true
+doc = result["structuredContent"]
+abort unless doc.values_at("state", "complete", "error", "action") == ["attention", false, "event gap", "read the missing events"]
+abort unless doc["messages"].first.values_at("id", "text", "do") == ["event-gap", "event gap", "read the missing events"]
+abort unless doc["events"].map { |ev| ev["cursor"] } == [1, 3]
+' "$CM_T/mcp-gap.jsonl" || fail 'MCP gap result does not mark the event gap incomplete'
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>/dev/null) || rc=$?
+  assert_eq 78 "$rc" 'strict public replay still refuses a malformed event history'
+}
+
+t_44_33() {
+  cm_fixture
+  local out rc=0
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 0 "$CM_rc" 'record a fault without any reader configured'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) || rc=$?
+  assert_eq 1 "$rc" 'local status reports attention without readers'
+  assert_contains '"id":"fetch-failed"' "$out" 'local status keeps the fault'
+  out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --last 1) || fail 'local public log reads without readers'
+  assert_contains '"text":"sync failed"' "$out" 'local log records the fault'
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'record recovery without any reader configured'
+  out=$("$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) ||
+    fail 'local status reports recovery without readers'
+  assert_contains '"state":"ok"' "$out" 'local status clears the fault without readers'
+  out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --last 1) ||
+    fail 'local log reads recovery without readers'
+  assert_contains '"text":"sync finished"' "$out" 'local log records recovery'
+  [[ ! -e $CM_ALERTS ]] || fail 'a missing alert reader must not be required or invoked'
+}
+
+t_44_34() {
+  cm_fixture
+  local obs=$CM_T/extension out
+  mkdir "$obs" || fail 'create the extension observer folder'
+  cat >"$CM_T/extension.rb" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+dir = ARGV.fetch(0)
+raw = STDIN.read
+doc = JSON.parse(raw)
+abort unless doc.is_a?(Hash) && doc['format'] == 1 && doc['program'] == 'underground'
+File.open(File.join(dir, 'deliveries.jsonl'), 'a') { |f| f.puts raw }
+key = doc['event_id'].to_s
+seen_path = File.join(dir, 'seen')
+seen = File.exist?(seen_path) ? File.readlines(seen_path).map(&:chomp) : []
+unless seen.include?(key)
+  File.open(seen_path, 'a') { |f| f.puts key }
+  File.open(File.join(dir, 'effects.jsonl'), 'a') { |f| f.puts raw }
+end
+if File.exist?(File.join(dir, 'fail-once')) && !File.exist?(File.join(dir, 'failed-once'))
+  File.write(File.join(dir, 'failed-once'), "1\n")
+  exit 1
+end
+exit 0
+RUBY
+  chmod 755 "$CM_T/extension.rb" || fail 'make the extension executable'
+  printf 'alert:\n  - /usr/bin/ruby\n  - %s\n  - %s\n' "$CM_T/extension.rb" "$obs" >>"$CM_CONFIG" ||
+    fail 'configure the extension subscriber'
+  : >"$obs/fail-once" || fail 'arm the failed acknowledgement'
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 0 "$CM_rc" 'a failed acknowledgement does not fail the sync'
+  assert_eq 1 "$(wc -l <"$obs/deliveries.jsonl" | tr -d ' ')" 'first begin delivery reached the extension'
+  assert_eq 1 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'first begin took one receiver effect'
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 0 "$CM_rc" 'retry after a failed acknowledgement succeeds'
+  assert_eq 2 "$(wc -l <"$obs/deliveries.jsonl" | tr -d ' ')" 'failed acknowledgement keeps the event pending for retry'
+  assert_eq 1 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'receiver dedupes the retried begin event'
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'recovery delivers the end event'
+  assert_eq 3 "$(wc -l <"$obs/deliveries.jsonl" | tr -d ' ')" 'begin and end each reach the extension'
+  assert_eq 2 "$(wc -l <"$obs/effects.jsonl" | tr -d ' ')" 'begin and end each take one receiver effect'
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+obs = ARGV.fetch(0)
+deliveries = File.read(File.join(obs, "deliveries.jsonl")).lines.map { |l| JSON.parse(l) }
+effects = File.read(File.join(obs, "effects.jsonl")).lines.map { |l| JSON.parse(l) }
+abort unless deliveries.length == 3 && deliveries[0] == deliveries[1]
+abort unless deliveries.map { |x| x["event"] } == ["begin", "begin", "end"]
+abort unless effects.map { |x| x["event"] } == ["begin", "end"]
+begin_ev, end_ev = effects
+abort unless begin_ev["occurrence_id"] == end_ev["occurrence_id"] && u === begin_ev["occurrence_id"]
+abort unless u === begin_ev["event_id"] && u === end_ev["event_id"] && begin_ev["event_id"] != end_ev["event_id"]
+abort unless begin_ev.values_at("format", "program", "id", "since", "text", "do", "cursor") ==
+  [1, "underground", "fetch-failed", begin_ev["since"], "the server did not answer", "check the network", 1]
+abort unless end_ev.values_at("event", "cursor") == ["end", 2]
+abort unless deliveries[1]["event_id"] == begin_ev["event_id"]
+' "$obs" || fail 'extension payload does not keep the public begin end contract'
+  out=$("$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) || fail 'public status after extension delivery'
+  assert_contains '"event_cursor":2' "$out" 'status event cursor matches delivered events'
+  [[ $out != *"$obs"* && $out != *'extension.rb'* ]] || fail 'public status leaked extension paths'
+}
+
+t_44_35() {
+  cm_fixture
+  local out rc=0 missing replay
+  mkdir "$CM_T/client" || fail 'create a client home'
+  cm_record err fetch-failed 'the server did not answer' 'check the network' 1
+  assert_eq 0 "$CM_rc" 'publish an active fault for occurrence checks'
+  out=$("$CM_CORE/bin/ug-api" events --published "$CM_PUB" --cursor 0) || fail 'API readable events replay'
+  assert_contains '"complete":true' "$out" 'complete event read is marked complete'
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"events","arguments":{"cursor":0}}}' |
+    env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-mcp" --published "$CM_PUB" >"$CM_T/mcp.jsonl" ||
+    fail 'MCP readable events replay failed'
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(File.read(ARGV.fetch(0)).lines.first)
+doc = d["result"]["structuredContent"]
+abort unless d["result"]["isError"] == false && doc["complete"] == true && doc["events"].length == 1
+' "$CM_T/mcp.jsonl" || fail 'MCP complete event read differs'
+  missing=$CM_T/missing-occ.json
+  cp "$CM_PUB" "$missing" || fail 'copy status for missing occurrence'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+other = "00000000-0000-4000-8000-000000000000"
+data["event_history"].first["occurrence_id"] = other
+data["events"].first["occurrence_id"] = other
+File.write(path, JSON.generate(data))
+' "$missing" || fail 'cannot remove the active occurrence'
+  rc=0
+  out=$("$CM_CORE/bin/ug-api" status --published "$missing" 2>"$CM_T/missing.err") || rc=$?
+  assert_eq 78 "$rc" 'API status refuses a missing occurrence'
+  assert_eq '' "$out" 'API missing occurrence prints no status'
+  assert_contains 'missing occurrence' "$(cat "$CM_T/missing.err")" 'API missing occurrence names the fault'
+  rc=0
+  out=$("$CM_CORE/bin/ug-api" events --published "$missing" --cursor 0 2>"$CM_T/missing-occ.err") || rc=$?
+  assert_eq 78 "$rc" 'API events refuse a missing occurrence'
+  assert_eq '' "$out" 'API missing occurrence prints no events'
+  assert_contains 'missing occurrence' "$(cat "$CM_T/missing-occ.err")" 'API events missing occurrence names the fault'
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"events","arguments":{"cursor":0}}}' |
+    env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-mcp" --published "$missing" >"$CM_T/mcp-missing.jsonl" ||
+    fail 'MCP missing occurrence read failed'
+  /usr/bin/ruby -rjson -e '
+docs = File.read(ARGV.fetch(0)).lines.map { |l| JSON.parse(l) }
+docs.each do |d|
+  result = d["result"]
+  abort unless result["isError"] == true
+  doc = result["structuredContent"]
+  abort unless doc["exit"] == 78 && doc["error"].include?("missing occurrence") && doc["action"].include?("run ug-sync")
+end
+' "$CM_T/mcp-missing.jsonl" || fail 'MCP does not refuse a missing occurrence'
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'recover before replaying an old begin'
+  replay=$CM_T/replay-event.json
+  cp "$CM_PUB" "$replay" || fail 'copy status for replayed begin'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+begin_event = data["event_history"].first
+replayed = begin_event.merge("cursor" => 3)
+data["event_history"] << replayed
+data["events"] = [replayed]
+data["event_cursor"] = 3
+data["messages"] = []
+File.write(path, JSON.generate(data))
+' "$replay" || fail 'cannot add a replayed old begin'
+  rc=0
+  out=$("$CM_CORE/bin/ug-api" events --published "$replay" --cursor 0 2>"$CM_T/replay.err") || rc=$?
+  assert_eq 78 "$rc" 'API refuses a replayed old begin'
+  assert_eq '' "$out" 'API replayed old begin prints no events'
+  assert_contains 'invalid event history' "$(cat "$CM_T/replay.err")" 'API replay refusal names the event history'
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"events","arguments":{"cursor":0}}}' |
+    env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-mcp" --published "$replay" >"$CM_T/mcp-replay.jsonl" ||
+    fail 'MCP replay read failed'
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(File.read(ARGV.fetch(0)).lines.first)
+result = d["result"]
+doc = result["structuredContent"]
+abort unless result["isError"] == true && doc["exit"] == 78
+abort unless doc["error"].include?("invalid event history") && doc["action"].include?("run ug-sync")
+' "$CM_T/mcp-replay.jsonl" || fail 'MCP accepts or misreports a replayed old begin'
+}

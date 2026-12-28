@@ -310,7 +310,9 @@ t_52_7() {
       abort unless d["errors"] == []
       abort unless d["candidate_digest"].is_a?(String) && d["candidate_digest"].match?(/\A[0-9a-f]{64}\z/)
       cases = d["cases"]
-      abort unless cases.is_a?(Hash) && cases.length == 14 && cases.values.all? { |v| v == true }
+      abort unless cases.is_a?(Hash) && cases.length == 16 && cases.values.all? { |v| v == true }
+      abort unless d["readers"].is_a?(Hash) && d["readers"].dig("api", "scope") == "public" &&
+        d["readers"].dig("mcp", "tools") == %w[status log events]
       o = d["observer"]
       abort unless o.values_at("receipt_effect", "receipt_args", "refused_effect", "settings_seen", "state_runs", "private_token_seen", "stale_file_unchanged") ==
         [1, "job-a --status", 0, "sample 1.0", 2, false, true]
@@ -561,6 +563,196 @@ exit 1 unless d.keys.sort == keys.sort
     fi
     [[ $out != *PRIVATE-VENDOR-52* && $out != *PRIVATE52* && $out != *"$CM_T/homes"* ]] ||
       fail "$client adapter leaked vendor policy or private content"
+  done
+}
+
+t_52_15() {
+  cm_fixture
+  mkdir "$CM_T/client" || fail 'create an empty client home'
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a first fault for the API reader'
+  cm_record ok abc1234 '{}'
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a second fault for the API reader'
+  local before after rc=0 raw_status raw_log raw_events out
+  before=$(_ug_sha256 <"$CM_PUB")
+  rc=0
+  raw_status=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) || rc=$?
+  assert_eq 1 "$rc" 'raw status sees attention before API comparison'
+  raw_log=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --last 1) ||
+    fail 'raw log read failed'
+  raw_events=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 0) ||
+    fail 'raw events read failed'
+  printf '%s\n' "$raw_status" >"$CM_T/raw-status.json" || fail 'save raw status'
+  printf '%s\n' "$raw_log" >"$CM_T/raw-log.jsonl" || fail 'save raw log'
+  printf '%s\n' "$raw_events" >"$CM_T/raw-events.jsonl" || fail 'save raw events'
+  mv "$CM_FOLDER" "$CM_T/private-owner" && mv "$CM_CONFIG" "$CM_T/private-host" || fail 'isolate the owner files'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-api" status --published "$CM_PUB") || rc=$?
+  assert_eq 1 "$rc" 'API status exits 1 for attention'
+  printf '%s\n' "$out" >"$CM_T/api-status.json" || fail 'save API status'
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-api" log --published "$CM_PUB") ||
+    fail 'API log exited nonzero'
+  printf '%s\n' "$out" >"$CM_T/api-log.json" || fail 'save API log'
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-api" events --published "$CM_PUB" --cursor 0) ||
+    fail 'API events exited nonzero'
+  printf '%s\n' "$out" >"$CM_T/api-events.json" || fail 'save API events'
+
+  for action in services run switch; do
+    rc=0
+    out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-api" "$action" --published "$CM_PUB" 2>/dev/null) || rc=$?
+    assert_eq 64 "$rc" "API refuses $action as a read-only view"
+  done
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-api" status --root "$CM_T" 2>/dev/null) || rc=$?
+  assert_eq 64 "$rc" 'API status refuses --root'
+
+  /usr/bin/ruby -rjson - "$CM_T/raw-status.json" "$CM_T/raw-log.jsonl" "$CM_T/raw-events.jsonl" \
+    "$CM_T/api-status.json" "$CM_T/api-log.json" "$CM_T/api-events.json" <<'RUBY' || fail 'API reader does not match the public primitives'
+raw_status = JSON.parse(File.read(ARGV[0]))
+raw_log = File.read(ARGV[1]).lines.map { |line| JSON.parse(line) }
+raw_events = File.read(ARGV[2]).lines.map { |line| JSON.parse(line) }
+api_status = JSON.parse(File.read(ARGV[3]))
+api_log = JSON.parse(File.read(ARGV[4]))
+api_events = JSON.parse(File.read(ARGV[5]))
+abort unless api_status.values_at('format', 'program', 'view', 'scope') == [1, 'ug-api', 'status', 'public']
+fields = %w[state last_run stale_after stale event_cursor stream_id facts messages run log events]
+abort unless fields.all? { |key| api_status[key] == raw_status[key] }
+abort unless api_status['age_seconds'].is_a?(Integer) && raw_status['age_seconds'].is_a?(Integer)
+abort unless api_status['last_verified_success'].nil?
+abort unless api_status['messages'].first['occurrence_id'] == raw_events.last['occurrence_id']
+abort unless api_status['event_history'].nil?
+abort unless api_log.values_at('format', 'program', 'view', 'scope', 'count') == [1, 'ug-api', 'log', 'public', 1]
+abort unless api_log['log'] == raw_log
+abort unless api_events.values_at('format', 'program', 'view', 'scope', 'count', 'last_cursor', 'complete') ==
+  [1, 'ug-api', 'events', 'public', 3, 3, true]
+abort unless api_events['events'] == raw_events
+abort unless raw_events.map { |row| row['cursor'] } == [1, 2, 3]
+abort unless raw_events[0]['occurrence_id'] == raw_events[1]['occurrence_id']
+abort unless raw_events[2]['occurrence_id'] != raw_events[0]['occurrence_id']
+text = [api_status, api_log, api_events].inspect
+abort if text.include?('PRIVATE52') || text.include?('private-owner') || text.include?('private-host')
+RUBY
+  after=$(_ug_sha256 <"$CM_PUB")
+  assert_eq "$before" "$after" 'API reads leave the published snapshot unchanged'
+  out=$(cd "$CM_T/client" && find . -print | LC_ALL=C sort) || fail 'inspect the API client home'
+  assert_eq '.' "$out" 'API reader creates no client files'
+}
+
+t_52_16() {
+  cm_fixture
+  mkdir "$CM_T/client" || fail 'create an empty client home'
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a first fault for the MCP reader'
+  cm_record ok abc1234 '{}'
+  cm_record err fetch-failed 'source failed token=PRIVATE52' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a second fault for the MCP reader'
+  local before after rc=0 out raw_status raw_log raw_events
+  before=$(_ug_sha256 <"$CM_PUB")
+  rc=0
+  raw_status=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) || rc=$?
+  assert_eq 1 "$rc" 'raw status sees attention before MCP comparison'
+  raw_log=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --last 1) ||
+    fail 'raw log read failed'
+  raw_events=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 0) ||
+    fail 'raw events read failed'
+  printf '%s\n' "$raw_status" >"$CM_T/raw-status.json" || fail 'save raw status'
+  printf '%s\n' "$raw_log" >"$CM_T/raw-log.jsonl" || fail 'save raw log'
+  printf '%s\n' "$raw_events" >"$CM_T/raw-events.jsonl" || fail 'save raw events'
+  mv "$CM_FOLDER" "$CM_T/private-owner" && mv "$CM_CONFIG" "$CM_T/private-host" || fail 'isolate the owner files'
+
+  rc=0
+  {
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status","arguments":{}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"log","arguments":{}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"events","arguments":{"cursor":0}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"write","arguments":{}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"services","arguments":{}}}'
+  } | env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-mcp" --published "$CM_PUB" \
+    >"$CM_T/mcp.jsonl" 2>"$CM_T/mcp.err" || rc=$?
+  assert_eq 0 "$rc" 'MCP reader session exits 0'
+  /usr/bin/ruby -rjson - "$CM_T/raw-status.json" "$CM_T/raw-log.jsonl" "$CM_T/raw-events.jsonl" "$CM_T/mcp.jsonl" <<'RUBY' || fail 'MCP reader fields or authority differ'
+raw_status = JSON.parse(File.read(ARGV[0]))
+raw_log = File.read(ARGV[1]).lines.map { |line| JSON.parse(line) }
+raw_events = File.read(ARGV[2]).lines.map { |line| JSON.parse(line) }
+raw_mcp = File.read(ARGV[3])
+rows = raw_mcp.lines.map { |line| JSON.parse(line) }
+docs = {}
+rows.each { |row| docs[row['id']] = row }
+abort unless docs.keys.sort == [1, 2, 3, 4, 5, 6, 7]
+init = docs[1]['result']
+abort unless init['serverInfo'] == { 'name' => 'ug-mcp', 'version' => '1' } && init['capabilities']['tools'].is_a?(Hash)
+tools = docs[2]['result']['tools']
+abort unless tools.is_a?(Array) && tools.map { |tool| tool['name'] } == %w[status log events]
+allowed = %w[published run last cursor all stream]
+abort unless tools.all? { |tool| tool['inputSchema']['additionalProperties'] == false &&
+  (tool['inputSchema']['properties'].keys - allowed).empty? }
+status_result = docs[3]['result']
+abort unless status_result['isError'] == false
+status = status_result['structuredContent']
+abort unless status.values_at('format', 'program', 'view', 'scope') == [1, 'ug-mcp', 'status', 'public']
+fields = %w[state last_run stale_after stale event_cursor stream_id facts messages run log events]
+abort unless fields.all? { |key| status[key] == raw_status[key] }
+abort unless status['age_seconds'].is_a?(Integer) && raw_status['age_seconds'].is_a?(Integer)
+abort unless status['last_verified_success'].nil?
+abort unless status['messages'].first['occurrence_id'] == raw_events.last['occurrence_id']
+log_result = docs[4]['result']
+abort unless log_result['isError'] == false
+log = log_result['structuredContent']
+abort unless log.values_at('format', 'program', 'view', 'scope', 'count') == [1, 'ug-mcp', 'log', 'public', 1]
+abort unless log['log'] == raw_log
+events_result = docs[5]['result']
+abort unless events_result['isError'] == false
+events = events_result['structuredContent']
+abort unless events.values_at('format', 'program', 'view', 'scope', 'count', 'last_cursor', 'complete') ==
+  [1, 'ug-mcp', 'events', 'public', 3, 3, true]
+abort unless events['events'] == raw_events
+[6, 7].each do |id|
+  result = docs[id]['result']
+  abort unless result['isError'] == true && result['structuredContent']['exit'] == 64
+  abort unless result['structuredContent']['error'].include?('unknown tool')
+end
+abort if raw_mcp.include?('PRIVATE52') || raw_mcp.include?('private-owner') || raw_mcp.include?('private-host')
+RUBY
+  after=$(_ug_sha256 <"$CM_PUB")
+  assert_eq "$before" "$after" 'MCP reads leave the published snapshot unchanged'
+  out=$(cd "$CM_T/client" && find . -print | LC_ALL=C sort) || fail 'inspect the MCP client home'
+  assert_eq '.' "$out" 'MCP reader creates no client files'
+}
+
+t_52_17() {
+  local dir=$UG_REPO_ROOT/tests/clients client out summary base=''
+  for client in terminal omp opencode hermes; do
+    out=$("$dir/$client") || fail "the $client client acceptance driver failed"
+    summary=$(/usr/bin/ruby -rjson -e '
+      raw = STDIN.read
+      d = JSON.parse(raw)
+      abort unless d["passed"] == true && d["cases"].is_a?(Hash)
+      abort unless d["cases"]["api_reader"] == true && d["cases"]["mcp_reader"] == true
+      r = d["readers"]
+      abort unless r.is_a?(Hash)
+      api = r["api"]
+      mcp = r["mcp"]
+      abort unless api.values_at("program", "scope", "state", "run", "event_cursor", "events", "read_only") ==
+        ["ug-api", "public", "ok", "2", 2, 2, true]
+      abort unless api["stream_id"] == "7d4e9a2b-1c3f-4e5a-9b6c-8d0e1f2a3b4c"
+      abort unless api["occurrence_id"] == "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"
+      abort unless mcp.values_at("program", "scope", "state", "run", "event_cursor", "events", "read_only") ==
+        ["ug-mcp", "public", "ok", "2", 2, 2, true]
+      abort unless mcp["tools"] == %w[status log events]
+      abort unless mcp["stream_id"] == "7d4e9a2b-1c3f-4e5a-9b6c-8d0e1f2a3b4c"
+      abort unless mcp["occurrence_id"] == "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"
+      abort if raw.include?("ug-client-accept.") || raw.include?("PRIVATE-CLIENT-DECOY") || raw.include?("owner/host.yml")
+      puts JSON.generate(r)
+    ' <<<"$out") || fail "$client API/MCP reader proof differs"
+    if [[ -z $base ]]; then
+      base=$summary
+    else
+      assert_eq "$base" "$summary" "$client API/MCP readers match terminal"
+    fi
   done
 }
 
