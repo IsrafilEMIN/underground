@@ -40,6 +40,7 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `upstream` | Required with `route`: a loopback port (`8080`, `127.0.0.1:8080`, `localhost:8080`) or `unix:/absolute/path`. Other hosts are refused. |
 | `allowed_args` | For `when: on call` only: up to 50 regular expressions. Each extra argument must match one expression in full, regardless of position. In the example, job names must start with a letter or digit so an unknown flag cannot match a name. |
 | `limit` | `none` or `<N>s|m|h` (at most 7 days). Default `none` for `always`, `30m` otherwise. The `ug-run` wrapper enforces it and returns `124` on timeout. |
+| `env` | Optional map of at most 100 short environment variables (`[A-Za-z_][A-Za-z0-9_]*` names, printable values up to 500 characters). Code-loading variables are checked at launch like native settings; an untrusted code search path is refused with `77` (`untrusted code search path`, action `remove the untrusted code search path`). |
 
 ### Run tokens
 
@@ -264,6 +265,7 @@ Add `--serve` to publish a temporary HTTPS test page on an otherwise unused port
 ## Setup and exit codes
 
 - Every start calls the mandatory guard (`UG::Guard#check_start!`) from `<folder>/lib/guard.rb`; an open wall or unsafe path stops the start with `77`. Guard is loaded directly; no optional module is needed for startup checks. If `lib/guard.rb` is missing or cannot load, `ug-run` refuses the start before any child with `77` (`guard-missing`, `required guard is missing`, action `run ug-setup`).
+- For an agent service that runs a tool, launch also checks native settings (the `--config` file's plugin, extension, native addon, code/load/search path entries and `env` code-loading variables) and the launch environment for code search paths. A path outside the tool's verified release, including the agent home, cwd, narrow data subdir or another location, is refused before the program starts with `77` (`untrusted-code-search-path`, message `untrusted code search path`, action `remove the untrusted code search path`). The guard check still runs first and is never weakened.
 - `ug-setup` installs `ug-run`, `ug-switch` and `ug-service` in `<folder>/bin` (root-owned, mode `555`) and `services.rb`, `switch.rb` and `guard.rb` in `<folder>/lib` (mode `444`). It installs no root daemon for services and creates no service plist. `host.yml` accepts optional `proxy_port` (integer 1 to 65535); there is no implicit live default, and routes require it explicitly. During coexistence `ug-sync` and `ug-switch` refuse a `proxy_port` equal to a live port (`22`, `8377`, `443`) with `78`, a message naming the live port, and action `choose a test port`.
 - `ug-setup --remove-sync` refuses with `77` before any write while any service is enabled, marked on in the runtime manifests, still recorded as an applied job or route, or has an `underground.svc.*.plist` in the owner LaunchAgents folder. Turn services off and sync first; the removal proof repeats the same check.
 

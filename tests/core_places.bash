@@ -2231,3 +2231,97 @@ t_45_30() {
   [[ -f $CP_STORE/$CP_COMMIT2/b.txt ]] || fail 'the recovered delivery stores the new entry'
   unset CP_CRASH
 }
+
+t_42_48() {
+  cp_fixture
+  cp_tools
+  cp_writable_home
+  local copy=$CP_T/core
+  cp -R "$UG_REPO_ROOT/core" "$copy" || fail 'cannot copy core'
+  cat >"$copy/lib/guard.rb" <<'RUBY'
+module UG
+  class Guard
+    def initialize(config)
+      @config = config
+    end
+    def check_start!(paths: [])
+      File.open(ENV.fetch('CP_GUARD_LOG'), 'a') { |f| f.puts(JSON.generate('folder' => @config['account']['folder'], 'paths' => paths)) } if ENV['CP_GUARD_LOG']
+      true
+    end
+  end
+end
+RUBY
+  cat >"$CP_T/etc.rb" <<'RUBY'
+require 'etc'
+module Etc
+  class << self
+    alias_method :__cp_getpwuid, :getpwuid
+    def getpwuid(uid = Process.uid)
+      return __cp_getpwuid(uid) unless uid == Process.uid
+      Struct.new(:name, :dir, :uid).new('agent', ENV.fetch('CP_HOME'), Process.uid)
+    end
+  end
+end
+RUBY
+  local rel=$CP_ROOT/tools/alpha/1.0 cfg=$CP_STORE/$CP_COMMIT/config.yml
+  mkdir -p "$rel/bin" "$rel/plugins" "$CP_STORE/$CP_COMMIT" || fail 'cannot make launch fixture'
+  cat >"$rel/bin/alpha" <<'SH'
+#!/bin/sh
+printf 'ran\n' > "$HOME/marker" || exit 11
+exit 0
+SH
+  chmod 755 "$rel/bin/alpha"
+  ln -s 1.0 "$CP_ROOT/tools/alpha/current" || fail 'cannot link the tool release'
+  /usr/bin/ruby -rjson -e '
+    root, commit, program, config = ARGV
+    doc = {
+      "format" => 1, "commit" => commit,
+      "account" => {"name" => "agent", "owner" => "owner", "folder" => root},
+      "writable" => {"state" => [".local/state/ug-data/alpha/sessions"], "cache" => [".cache/ug-data/alpha/models"], "writes" => []},
+      "protected" => [],
+      "services" => [{"name" => "ask", "as" => "agent", "when_kind" => "on_call", "allowed_args" => [],
+                      "limit" => 30, "argv" => [program, "--config", config], "paths" => [],
+                      "enabled" => true, "held" => false}]
+    }
+    File.write(File.join(root, "config", "services-agent.json"), JSON.generate(doc))
+  ' "$CP_ROOT" "$CP_COMMIT" "$rel/bin/alpha" "$cfg"
+  local marker=$CP_HOME/.local/state/ug-data/alpha/sessions/marker guardlog=$CP_T/guard.log
+  run_launch() {
+    local rc=0
+    CP_HOME="$CP_HOME" CP_GUARD_LOG="$guardlog" /usr/bin/ruby -r "$CP_T/etc.rb" "$copy/bin/ug-run" --root "$CP_ROOT" ask >"$CP_T/run.out" 2>"$CP_T/run.err" || rc=$?
+    printf '%s\n' "$rc"
+  }
+  cat >"$cfg" <<YAML
+plugins:
+  - $CP_HOME/plugins/evil
+YAML
+  local rc; rc=$(run_launch)
+  assert_eq 77 "$rc" "a native plugin path in the agent home is refused ($(<"$CP_T/run.err"))"
+  assert_contains 'untrusted code search path' "$(<"$CP_T/run.err")" 'the native refusal names the untrusted code search path'
+  assert_contains 'remove the untrusted code search path' "$(<"$CP_T/run.err")" 'the native refusal names the action'
+  [[ ! -e $marker ]] || fail 'the refused native path still ran the program'
+  [[ -s $guardlog && $(<"$guardlog") == *"$CP_ROOT"* ]] || fail 'the guard was not checked before the code search refusal'
+  printf 'extensions:\n  - %s\n' "$CP_HOME/.local/state/ug-data/alpha/sessions/plugins" >"$cfg"
+  rc=$(run_launch)
+  assert_eq 77 "$rc" 'a native extension path in the narrow data subdir is refused'
+  [[ ! -e $marker ]] || fail 'the narrow data extension still ran the program'
+  printf "plugins:\n  - ./plugins/evil\n" >"$cfg"
+  rc=$(run_launch)
+  assert_eq 77 "$rc" 'a relative native plugin path at cwd is refused'
+  [[ ! -e $marker ]] || fail 'the relative native path still ran the program'
+  printf 'plugins:\n  - /tmp/ug-outside-plugins\n' >"$cfg"
+  rc=$(run_launch)
+  assert_eq 77 "$rc" 'a native plugin path outside the verified release is refused'
+  [[ ! -e $marker ]] || fail 'the outside plugin path still ran the program'
+  printf 'plugins:\n  - %s\n' "$CP_ROOT/tools/alpha/current/plugins" >"$cfg"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["services"][0]["env"]={"NODE_PATH"=>ARGV[1]}; File.write(p, JSON.generate(d))' "$CP_STORE/services-agent.json" "$CP_HOME/plugins"
+  rc=$(run_launch)
+  assert_eq 77 "$rc" "an untrusted launch environment is refused ($(<"$CP_T/run.err"))"
+  assert_contains 'untrusted code search path' "$(<"$CP_T/run.err")" 'the launch env refusal names the untrusted code search path'
+  assert_contains 'remove the untrusted code search path' "$(<"$CP_T/run.err")" 'the launch env refusal names the action'
+  [[ ! -e $marker ]] || fail 'the refused launch environment still ran the program'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["services"][0].delete("env"); File.write(p, JSON.generate(d))' "$CP_STORE/services-agent.json"
+  rc=$(run_launch)
+  assert_eq 0 "$rc" "a code search path inside the verified release is accepted ($(<"$CP_T/run.err"))"
+  [[ -f $marker ]] || fail 'the accepted managed launch did not run the program'
+}

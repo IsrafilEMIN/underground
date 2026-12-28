@@ -169,7 +169,10 @@ when '-read'
   end
 when '-list'
   if a[2]=='/Users' && a[3]=='UniqueID'
-    db['users'].each{|n,u| puts "#{n} #{u['UniqueID']}"}
+    hide = File.exist?("#{st}/dscl_list_hide") ? File.read("#{st}/dscl_list_hide").split : []
+    db['users'].each{|n,u| next if hide.include?(n); puts "#{n} #{u['UniqueID']}"}
+  elsif a[2]=='/Users' && a[3].nil?
+    db['users'].each_key{|n| puts n}
   elsif a[2]=='/Users' && a[3]=='NFSHomeDirectory'
     db['users'].each{|n,u| puts "#{n} #{u['NFSHomeDirectory']}"}
   elsif a[2]=='/Groups' && a[3].nil?
@@ -1722,4 +1725,44 @@ t_40_44() {
   assert_eq 0 "$rc" "a sticky parent like /tmp is allowed ($(<"$CA_T/sticky.err"))"
   assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH' "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'owner PATH is fixed before staging'
   assert_contains "trap 'fwd QUIT' QUIT" "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'bootstrap traps QUIT'
+}
+
+t_40_50() {
+  local rc=0 out err
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["users"]["stranger"] = {"UniqueID"=>"7001", "NFSHomeDirectory"=>"/var/empty", "PrimaryGroupID"=>"20", "UserShell"=>"/usr/bin/false", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-stranger"}
+    d["users"]["pad"] = {"UniqueID"=>"7000", "NFSHomeDirectory"=>"/var/empty", "PrimaryGroupID"=>"20", "UserShell"=>"/usr/bin/false", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-pad"}
+    d["groups"]["strangergrp"] = {"members"=>[], "GroupMembers"=>[], "NestedGroups"=>[], "PrimaryGroupID"=>"7001", "GeneratedUID"=>"GUID-strangergrp"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json"
+  printf 'stranger\n' >"$CA_ST/dscl_list_hide"
+  out=$CA_T/out; err=$CA_T/err
+  ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
+  assert_eq 77 "$rc" 'a planned uid held by another local user is refused'
+  assert_contains 'identity number already used' "$(<"$err")" 'the identity refusal names the collision'
+  assert_contains 'choose another identity' "$(<"$err")" 'the identity refusal says to choose another identity'
+  [[ ! -e $CA_ST/dscl.log || -z $(grep -E -- '-(create|delete) /Users/|dscl .* -create /Users/' "$CA_ST/dscl.log" 2>/dev/null) ]] || fail 'the identity refusal created a user'
+  ca_root install
+  assert_eq 77 "$CA_RC" "the root install refuses the colliding uid ($(<"$CA_ERR"))"
+  assert_contains 'identity number already used' "$(<"$CA_ERR")" 'the root install names the colliding identity'
+  [[ ! -e $CA_FS/opt/underground && ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the identity refusal left files behind'
+  ug_user_exists "$CA_NAME" && fail 'the identity refusal created the account'
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["groups"]["strangergrp"] = {"members"=>[], "GroupMembers"=>[], "NestedGroups"=>[], "PrimaryGroupID"=>"7001", "GeneratedUID"=>"GUID-strangergrp"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json"
+  rc=0; err=$CA_T/gid.err
+  ug_stage_group_make 7001 2>"$err" || rc=$?
+  assert_eq 1 "$rc" 'a planned stage gid held by another local group is refused'
+  assert_contains 'identity number already used' "$(<"$err")" 'the stage gid refusal names the collision'
+  assert_contains 'choose another identity' "$(<"$err")" 'the stage gid refusal says to choose another identity'
+  ug_group_exists _ugstage && fail 'the refused stage group was created'
 }

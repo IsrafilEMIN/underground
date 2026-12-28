@@ -5,6 +5,8 @@ require 'etc'
 require 'time'
 require 'tmpdir'
 require 'timeout'
+require 'yaml'
+require 'shellwords'
 require_relative 'sync'
 require_relative 'links'
 
@@ -15,7 +17,7 @@ module UG
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
-    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit].freeze
+    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env].freeze
     LABEL_PREFIX = 'underground.svc.'.freeze
     LOG_PATH = '.local/state/underground/log.jsonl'.freeze
     STATE_DIR = '.local/state/underground/services'.freeze
@@ -204,7 +206,22 @@ module UG
           end
         end
         limit = parse_limit(raw.key?('limit') ? raw['limit'] : (schedule['kind'] == 'always' ? 'none' : '30m'), where)
-        out << {
+        env = nil
+        if raw.key?('env')
+          env_raw = raw['env']
+          unless env_raw.is_a?(Hash) && env_raw.length <= 100
+            invalid!("#{where}: env must be a map of at most 100 environment variables")
+          end
+          env = {}
+          env_raw.each do |key, value|
+            unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
+                   value.is_a?(String) && PRINTABLE_RE =~ value && value.length <= 500
+              invalid!("#{where}: env entries must be short text without control characters")
+            end
+            env[key] = value
+          end
+        end
+        entry = {
           'name' => name,
           'run' => run,
           'as' => as,
@@ -218,6 +235,8 @@ module UG
           'allowed_args' => allowed,
           'limit' => limit
         }
+        entry['env'] = env if env
+        out << entry
       end
       out
     end
@@ -435,6 +454,7 @@ module UG
         'allowed_args' => spec['allowed_args'], 'requires' => requires, 'log' => spec['log'],
         'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
       }
+      data['env'] = spec['env'] if spec['env'].is_a?(Hash) && !spec['env'].empty?
       Digest::SHA256.hexdigest(JSON.generate(data))
     end
 
@@ -1059,6 +1079,7 @@ module UG
           'log' => File.join(home, STATE_DIR, "#{name}.log"),
           'commit' => commit, 'enabled' => true, 'held' => false
         }
+        spec['env'] = entry['env'] if entry['env'].is_a?(Hash) && !entry['env'].empty?
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
       end
@@ -1140,6 +1161,7 @@ module UG
             'route' => built['route'], 'upstream' => built['upstream'],
             'commit' => built['commit'] || commit
           }
+          item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
           item['error'] = built['error'] if built['error']
           if built['as'] == 'agent'
             agent_services << item
@@ -2236,6 +2258,19 @@ module UG
 
       attr_reader :role, :root
 
+      CODE_SEARCH_ENV = %w[
+        PATH NODE_PATH NODE_OPTIONS RUBYLIB RUBYOPT PYTHONPATH PYTHONHOME
+        PERL5LIB PERL5OPT LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH
+        DYLD_FALLBACK_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_INSERT_LIBRARIES
+        BASH_ENV ENV
+      ].freeze
+      CODE_SEARCH_KEYS = %w[
+        extensions extension plugins plugin addons addon native_addons natives
+        code_paths code_path code_search_paths code_search_path load_paths
+        load_path search_paths search_path
+      ].freeze
+      SYSTEM_PATH_DIRS = %w[/usr/bin /bin /usr/sbin /sbin].freeze
+
       def self.load_manifest(root, role)
         file = role == 'owner' ? 'services.json' : 'services-agent.json'
         doc = Services.read_json(File.join(root, 'config', file), 2_097_152)
@@ -2355,6 +2390,190 @@ module UG
         end
       end
 
+      def code_search_unsafe!
+        raise UG::Error.new(77, 'untrusted-code-search-path', 'untrusted code search path',
+                            'remove the untrusted code search path')
+      end
+
+      def release_roots(argv)
+        roots = []
+        Array(argv).each do |arg|
+          name = tool_name(arg)
+          next unless name
+          dir = File.join(@root, 'tools', name)
+          version = Services.installed_version(@root, name)
+          candidates = [File.join(dir, 'current')]
+          candidates << File.join(dir, version) if version
+          candidates.each do |candidate|
+            real = begin
+              File.realpath(candidate)
+            rescue SystemCallError
+              candidate
+            end
+            pair = [File.expand_path(candidate), real]
+            roots << pair unless roots.include?(pair)
+          end
+        end
+        roots
+      end
+
+      def inside_release?(value, roots, home)
+        return false unless value.is_a?(String) && !value.empty?
+        return false if value.include?("\0") || value.start_with?('~')
+        expanded = if value.start_with?('/')
+                     File.expand_path(value)
+                   else
+                     File.expand_path(value, home)
+                   end
+        real = begin
+          File.realpath(expanded)
+        rescue SystemCallError, ArgumentError
+          nil
+        end
+        roots.any? do |lex, root_real|
+          next false unless expanded == lex || expanded.start_with?(lex + '/')
+          real.nil? || real == root_real || real.start_with?(root_real + '/')
+        end
+      rescue ArgumentError
+        false
+      end
+
+      def check_code_value!(value, roots, home)
+        case value
+        when String
+          code_search_unsafe! unless inside_release?(value, roots, home)
+        when Array
+          value.each { |item| check_code_value!(item, roots, home) }
+        when Hash
+          value.each_value { |item| check_code_value!(item, roots, home) }
+        end
+      end
+
+      def scan_native_settings!(doc, roots, home)
+        case doc
+        when Hash
+          doc.each do |key, value|
+            name = key.to_s.downcase
+            if %w[env environment].include?(name) && value.is_a?(Hash)
+              value.each do |env_key, env_value|
+                token = env_key.to_s.upcase
+                next unless CODE_SEARCH_ENV.include?(token)
+                check_env_value!(token, env_value.is_a?(String) ? env_value : env_value.to_s, roots, home)
+              end
+            elsif CODE_SEARCH_KEYS.include?(name)
+              check_code_value!(value, roots, home)
+            end
+            scan_native_settings!(value, roots, home)
+          end
+        when Array
+          doc.each { |item| scan_native_settings!(item, roots, home) }
+        end
+      end
+
+      def config_paths(argv)
+        paths = []
+        Array(argv).each_with_index do |arg, index|
+          next unless arg.is_a?(String)
+          if arg == '--config' && argv[index + 1].is_a?(String)
+            paths << argv[index + 1]
+          elsif arg.start_with?('--config=')
+            paths << arg.split('=', 2)[1]
+          end
+        end
+        paths.uniq
+      end
+
+      def check_native_settings!(path, roots, home)
+        return unless path.is_a?(String) && path.start_with?('/')
+        st = Services.lstat(path)
+        return unless st && st.file? && !st.symlink? && st.size <= 1_048_576
+        raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(1_048_577) }.to_s
+        return if raw.bytesize > 1_048_576
+        text = raw.dup.force_encoding('UTF-8')
+        return unless text.valid_encoding?
+        doc = begin
+          if text.lstrip.start_with?('{', '[')
+            JSON.parse(text, max_nesting: 64)
+          else
+            YAML.safe_load(text, permitted_classes: [], permitted_symbols: [], aliases: false)
+          end
+        rescue StandardError
+          begin
+            YAML.safe_load(text, permitted_classes: [], permitted_symbols: [], aliases: false)
+          rescue StandardError
+            nil
+          end
+        end
+        scan_native_settings!(doc, roots, home) if doc
+      rescue SystemCallError
+        nil
+      end
+
+      def path_like_token?(token)
+        token.start_with?('/', '.', '~') || token.include?('/')
+      end
+
+      def check_env_value!(name, value, roots, home)
+        return unless value.is_a?(String) && !value.empty?
+        case name
+        when 'PATH'
+          value.split(':', -1).each do |part|
+            next if part.empty? || SYSTEM_PATH_DIRS.include?(part)
+            code_search_unsafe! unless inside_release?(part, roots, home)
+          end
+        when 'NODE_OPTIONS', 'RUBYOPT', 'PERL5OPT'
+          tokens = begin
+            Shellwords.shellsplit(value)
+          rescue StandardError
+            value.split(/\s+/)
+          end
+          expect_path = false
+          tokens.each do |token|
+            if expect_path
+              code_search_unsafe! unless inside_release?(token, roots, home)
+              expect_path = false
+              next
+            end
+            if %w[-I -r --require --import --loader].include?(token)
+              expect_path = true
+              next
+            end
+            if token.start_with?('-I') && token.length > 2
+              code_search_unsafe! unless inside_release?(token[2..-1], roots, home)
+            elsif token.start_with?('--require=', '--loader=', '--import=')
+              candidate = token.sub(/\A--(?:require|loader|import)=/, '')
+              code_search_unsafe! unless inside_release?(candidate, roots, home)
+            elsif path_like_token?(token)
+              code_search_unsafe! unless inside_release?(token, roots, home)
+            end
+          end
+        when 'LD_PRELOAD'
+          value.split(/[\s:]+/).each do |token|
+            next if token.empty?
+            code_search_unsafe! unless inside_release?(token, roots, home)
+          end
+        when 'BASH_ENV', 'ENV'
+          code_search_unsafe! unless inside_release?(value, roots, home)
+        else
+          value.split(':', -1).each do |part|
+            next if part.empty?
+            code_search_unsafe! unless inside_release?(part, roots, home)
+          end
+        end
+      end
+
+      def check_launch_code_search!(entry, argv, env, home)
+        return true unless @role == 'agent'
+        roots = release_roots(argv)
+        config_paths(argv).each { |path| check_native_settings!(path, roots, home) }
+        (env || {}).each do |key, value|
+          name = key.to_s.upcase
+          next unless CODE_SEARCH_ENV.include?(name)
+          check_env_value!(name, value.to_s, roots, home)
+        end
+        true
+      end
+
       def log_file(home)
         if @role == 'owner'
           File.join(@root, 'owner', 'log.jsonl')
@@ -2375,7 +2594,15 @@ module UG
         confine = confinement_for(entry, home)
         limit = entry['limit'].is_a?(Integer) ? entry['limit'] : nil
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
+        if entry['env'].is_a?(Hash)
+          entry['env'].each do |key, value|
+            next unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key)
+            next unless value.is_a?(String) && PRINTABLE_RE =~ value
+            env[key] = value
+          end
+        end
         env = env.merge(confine['env']) if confine
+        check_launch_code_search!(entry, argv, env, home)
         dir = Dir.mktmpdir('ug-run.') if capture
         out_path = capture ? File.join(dir, 'out') : nil
         err_path = capture ? File.join(dir, 'err') : nil

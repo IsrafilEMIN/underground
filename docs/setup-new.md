@@ -109,7 +109,7 @@ Evidence requires a plain readable file (rejecting a symlink or missing file) wh
 
 Account (step 1):
 
-- User `underground`: standard, hidden, no usable password, home `/Users/underground` mode `700`.
+- User `underground`: standard, hidden, no usable password, home `/Users/underground` mode `700`. The planned uid and the staging uid/gid must not be held by an unrelated local user or group; a collision is refused with `77`, message `identity number already used`, action `choose another identity`, before any account is created.
 - Folder `/opt/underground`: root, mode `755`, with `authorized_keys/underground`, `record`, and either the coexistence test files `pf.conf` and `pf-load` or the production files `pf-production.conf` and `pf-load-production`.
 - `/etc/ssh/sshd_config.d/021-opt-underground.conf`: one `Match User underground` block, closed by `Match all`; tested in a copy of the whole SSH configuration before it is placed, and again after.
 - Group `com.apple.access_ssh`: adds only `underground`. The group is not created if it is missing. Its `NestedGroups` and `GroupMembers` are compared before and after (except the new user's own UUID), and the owner and live user membership are checked after add and remove.

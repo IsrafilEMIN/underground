@@ -58,6 +58,12 @@ ug_plan_refusal_checks() {
     ug_is_root_owned_path "$canon_code" || ug_refuse 77 "parent folder $parent of $logical can be written by someone other than root"
   done
   if ug_user_exists "$cfg_name"; then uid=$(ug_user_uid "$cfg_name"); (( ug_record_present )) && ug_record_has "user $cfg_name $uid" || ug_refuse 77 "user $cfg_name already exists and the record does not name it"; fi
+  if ! ug_user_exists "$cfg_name"; then
+    uid=$(ug_item_value user); uid=${uid##* }
+    if ug_uid_holder_other "$uid" "$cfg_name" >/dev/null; then
+      ug_refuse 77 "identity number already used: uid $uid is held by another local user; choose another identity"
+    fi
+  fi
   if (( ${cfg_sync:-0} )); then
     if ug_group_exists "$ug_stage_name"; then
       gid=$(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) || gid=''
@@ -66,6 +72,11 @@ ug_plan_refusal_checks() {
       else
         ug_refuse 77 "staging group $ug_stage_name already exists and the record does not name it"
       fi
+    else
+      gid=$(ug_item_value stagegroup); gid=${gid##* }
+      if ug_gid_holder_other "$gid" "$ug_stage_name" >/dev/null; then
+        ug_refuse 77 "identity number already used: gid $gid is held by another local group; choose another identity"
+      fi
     fi
     if ug_user_exists "$ug_stage_name"; then
       uid=$(ug_user_uid "$ug_stage_name"); gid=$(ug_user_attr "$ug_stage_name" PrimaryGroupID 2>/dev/null || true)
@@ -73,6 +84,11 @@ ug_plan_refusal_checks() {
         ug_stage_user_check "$uid" "$gid" || ug_refuse 77 "staging user $ug_stage_name exists but is not safe"
       else
         ug_refuse 77 "staging user $ug_stage_name already exists and the record does not name it"
+      fi
+    else
+      uid=$(ug_item_value stageuser); set -- $uid; uid=${2:-}
+      if [[ -n $uid ]] && ug_uid_holder_other "$uid" "$ug_stage_name" >/dev/null; then
+        ug_refuse 77 "identity number already used: uid $uid is held by another local user; choose another identity"
       fi
     fi
   fi

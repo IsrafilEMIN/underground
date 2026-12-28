@@ -3527,3 +3527,16 @@
 @ 25.26 core/lib/evidence.rb
 -      result = text.dup
 +      return text.dup
+
+@ 40.50 core/lib/account.bash
+-    [[ -n $n && $n != "$2" ]] && { printf '%s\n' "$n"; return 0; }
++    :
+
+@ 42.48 core/lib/services.rb
+-      def code_search_unsafe!
+-        raise UG::Error.new(77, 'untrusted-code-search-path', 'untrusted code search path',
+-                            'remove the untrusted code search path')
+-      end
++      def code_search_unsafe!
++        nil
++      end
