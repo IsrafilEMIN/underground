@@ -58,9 +58,15 @@ ug_sed() {
 }
 
 ug_remove() {
-  rm -rf "$1" 2>/dev/null && return 0
-  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
-  rm -rf "$1"
+  local target=$1
+  [[ -n $target && $target != / && $target != . && $target != .. ]] || return 1
+  rm -rf -- "$target" 2>/dev/null && return 0
+  [[ -e $target || -L $target ]] || return 0
+  /usr/bin/find -P "$target" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
+  if [[ -d $target && ! -L $target ]]; then
+    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+  fi
+  rm -rf -- "$target" 2>/dev/null
 }
 
 ug_mktemp_dir() {

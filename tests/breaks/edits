@@ -1292,12 +1292,16 @@
 +  rm -rf "$1" 2>/dev/null
 
 @ 25.12 tests/lib.bash
--  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
+-  /usr/bin/find -P "$target" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
 +  :
 
 @ 25.13 tests/run
--  ug_remove "$run_dir"
+-  ug_remove "$run_dir" || clean=$?
 +  rm -rf "$run_dir"
+
+@ 25.23 tests/lib.bash
+-    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
++    :
 
 @ 33.1 host/agent/automation-extension.ts
 -    if (Object.hasOwn(given, name)) values[name] = checkInput(name, spec, given[name]);
@@ -2776,3 +2780,16 @@
 @ 50.43 tests/prove-services
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
 +exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)
+
+@ 51.1 core/lib/messages.rb
+-        'event' => ev['event'],
++        'event' => 'begin',
+
+@ 51.2 core/bin/ug-run
+-program = 'ug-run'
++program = 'ug-run'
++exit 78 unless ENV.fetch('PATH').split(':').any? { |dir| File.executable?(File.join(dir, 'omp')) }
+
+@ 51.3 core/lib/switch.rb
+-        'format' => Services::FORMAT, 'enabled' => @engine.enabled_names,
++        'format' => Services::FORMAT, 'enabled' => [],

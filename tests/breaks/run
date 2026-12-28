@@ -29,16 +29,21 @@ missing=0
 live_ids=()
 live_pids=()
 cleanup() {
+  local code=$? clean=0 i
   trap - EXIT INT TERM
-  local i
   for i in ${live_pids[@]+"${!live_pids[@]}"}; do
     kill -TERM -- "-${live_pids[i]}" 2>/dev/null || kill -TERM "${live_pids[i]}" 2>/dev/null
   done
   for i in ${live_pids[@]+"${!live_pids[@]}"}; do
     wait "${live_pids[i]}" 2>/dev/null
   done
-  exec 3>&-
-  ug_remove "$run_dir" 2>/dev/null || ug_note warning tests/breaks/run "cannot delete all of $run_dir"
+  exec 3>&- 2>/dev/null || true
+  ug_remove "$run_dir" 2>/dev/null || clean=$?
+  if ((clean != 0)) || [[ -e $run_dir || -L $run_dir ]]; then
+    ug_note warning tests/breaks/run "cannot delete all of $run_dir"
+    [[ $code != 0 ]] || code=$ug_exit_crashed
+  fi
+  exit "$code"
 }
 trap cleanup EXIT
 trap 'exit "$ug_exit_interrupted"' INT

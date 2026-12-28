@@ -66,6 +66,16 @@ t_25_13() {
   assert_eq '' "$(ls "$UG_TMPDIR/tmp")" 'a stopped run leaves no locked link behind'
 }
 
+t_25_23() {
+  rn_fixture
+  rn_test "  ug_mktemp_dir
+  mkdir \"\$UG_TMPDIR/stuck\" && printf x > \"\$UG_TMPDIR/stuck/file\" && chmod 555 \"\$UG_TMPDIR/stuck\" || fail 'cannot make a read-only folder'"
+  mkdir "$UG_TMPDIR/tmp"
+  TMPDIR=$UG_TMPDIR/tmp rn_ci local-mac
+  assert_eq 0 "$rn_rc" "a run with a read-only test folder ends with 0 ($rn_out)"
+  assert_eq '' "$(ls "$UG_TMPDIR/tmp")" 'tests and breaks remove read-only test folders'
+}
+
 t_25_1() {
   rn_fixture
   rn_ci local-mac
