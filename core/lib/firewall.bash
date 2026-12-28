@@ -15,7 +15,10 @@ EOF
 ug_pf_status() {
   local out
   out=$(pfctl -s info 2>/dev/null) || return 2
-  case $out in *'Status: Enabled'*) return 0 ;; *'Status: Disabled'*) return 1 ;; esac
+  case ${out%%$'\n'*} in
+    'Status: Enabled'|'Status: Enabled '*) return 0 ;;
+    'Status: Disabled'|'Status: Disabled '*) return 1 ;;
+  esac
   return 2
 }
 # Without -v, pfctl lists only the top level and hides every anchor below com.apple.
@@ -43,14 +46,25 @@ ug_firewall_check_conf() {
   [[ -f $f && ! -L $f && $(ug_mode_of "$f") == 444 && $(<"$f") == "$(ug_firewall_rules)" ]]
 }
 ug_firewall_verify() {
-  local got expected line
-  got=$(ug_pf_anchor_rules "$ug_anchor") || { printf 'cannot read the new pf anchor %s\n' "$ug_anchor" >&2; return 1; }
-  expected=$(ug_firewall_rules | ug_pf_normalize); got=$(printf '%s\n' "$got" | ug_pf_normalize)
-  while IFS= read -r line; do
-    [[ -n $line ]] || continue
-    printf '%s\n' "$got" | grep -qxF "$line" || { printf 'anchor %s does not hold the rule: %s\n' "$ug_anchor" "$line" >&2; return 1; }
-  done <<<"$expected"
-  if printf '%s\n' "$got" | grep -qE 'port =? ?(8377|22|443)([^0-9]|$)'; then printf 'anchor %s holds a live port\n' "$ug_anchor" >&2; return 1; fi
+  local got expected
+  got=$(ug_pf_anchor_rules "$ug_anchor") || { printf 'rule state unreadable for %s\n' "$ug_anchor" >&2; return 1; }
+  expected=$(ug_firewall_rules | ug_pf_normalize) || return 1
+  got=$(printf '%s\n' "$got" | ug_pf_normalize) || return 1
+  # With quick rules, an earlier pass can defeat the final block.
+  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+}
+ug_firewall_start_check() {
+  local status=0 reason=''
+  ug_pf_status || status=$?
+  case $status in
+    0) if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
+       elif ug_firewall_verify; then return 0
+       else reason="cannot verify $ug_anchor"; fi ;;
+    1) reason='pf is disabled' ;;
+    *) reason='cannot read pf status' ;;
+  esac
+  printf 'ug-setup: %s; restore firewall before exposure\n' "$reason" >&2
+  return 77
 }
 ug_firewall_make() {
   local status=0 err

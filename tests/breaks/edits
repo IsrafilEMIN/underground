@@ -2797,6 +2797,48 @@
 -            return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
 +            return :loaded
 
+@ 51.1 core/lib/firewall.bash
+-       elif ug_firewall_verify; then return 0
++       elif ug_firewall_verify; then return 77
+
+@ 51.2 core/lib/firewall.bash
+-  local status=0 reason=''
+-  ug_pf_status || status=$?
++  local status=0 reason=''
++  ug_pf_status || true
+
+@ 51.3 core/lib/firewall.bash
+-    0) if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
++    0) if false; then reason='rule state unreadable'
+
+@ 51.4 core/lib/firewall.bash
+-  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
++  [[ $got == "$expected"* ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+
+@ 51.5 core/lib/firewall.bash
+-    1) reason='pf is disabled' ;;
++    1) return 0 ;;
+
+@ 51.6 core/lib/firewall.bash
+-  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
++  [[ $(sort <<<"$got") == "$(sort <<<"$expected")" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+
+@ 51.7 core/lib/root.bash
+-  if (( ${cfg_sync:-0} )); then ug_firewall_start_check || { printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; }; return 0; fi
++  if (( ${cfg_sync:-0} )); then return 0; fi
+
+@ 51.8 core/lib/firewall.bash
+-    *) reason='cannot read pf status' ;;
++    *) return 0 ;;
+
+@ 51.9 core/lib/sync-setup.bash
+-    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
++    :
+
+@ 51.10 core/lib/tools-setup.bash
+-    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
++    :
+
 @ 50.43 tests/prove-services
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
 +exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)

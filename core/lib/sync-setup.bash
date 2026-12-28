@@ -404,6 +404,7 @@ ug_sync_agent_make() {
   launchctl enable "gui/$uid/underground.sources" >/dev/null 2>&1 || true
   tries=${ug_sync_bootstrap_tries:-5}; i=0
   while (( i < tries )); do
+    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
     if launchctl bootstrap "gui/$uid" "$p" >/dev/null 2>&1; then break; fi
     i=$((i + 1)); (( i < tries )) && sleep 1
   done

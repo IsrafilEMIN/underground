@@ -315,7 +315,11 @@ db=JSON.parse(File.read("#{st}/pf.json"))
 File.open("#{st}/pfctl.log","a"){|f| f.puts ARGV.join(" ")}
 a=ARGV
 if a[0]=='-s' && a[1]=='info'
-  puts(File.exist?("#{st}/pf_off") ? 'Status: Disabled' : 'Status: Enabled'); exit 0
+  exit 1 if File.exist?("#{st}/pf_status_fail")
+  if File.exist?("#{st}/pf_status_unknown") then puts 'Status: Unknown'
+  elsif File.exist?("#{st}/pf_off") then puts 'Status: Disabled'
+  else puts 'Status: Enabled' end
+  exit 0
 elsif a==['-s','Anchors']
   puts '  com.apple'; exit 0
 elsif a==['-v','-s','Anchors']
@@ -329,6 +333,7 @@ elsif a[0]=='-q' && a[1]=='-a' && a[3]=='-f'
   if lines.empty? then db['anchors'].delete(a[2]) else db['anchors'][a[2]]=lines end
   File.write("#{st}/pf.json", JSON.generate(db)); exit 0
 elsif a[0]=='-a' && a[2]=='-sr'
+  exit 1 if a[1]=='com.apple/opt-underground' && File.exist?("#{st}/pf_rules_read_fail")
   exit 1 unless db['anchors'].key?(a[1])
   db['anchors'][a[1]].each{|l| puts l}; exit 0
 end
@@ -390,8 +395,22 @@ exit 1
 RUBY
   cat >"$CA_B/chown" <<'RUBY'
 #!/usr/bin/ruby --disable-gems
+require 'json'
 st=ENV['CA_STATE']
 File.open("#{st}/chown.log","a"){|f| f.puts ARGV.join(" ")}
+if File.exist?("#{st}/pf_late_off")
+  m=File.read("#{st}/pf_late_off").strip
+  File.write("#{st}/pf_off", '') if !m.empty? && ARGV.join(' ').include?(m)
+end
+if File.exist?("#{st}/pf_late_drop")
+  m=File.read("#{st}/pf_late_drop").strip
+  if !m.empty? && ARGV.join(' ').include?(m)
+    pf=JSON.parse(File.read("#{st}/pf.json"))
+    rules=(pf['anchors']||{})['com.apple/opt-underground']
+    rules.pop if rules.is_a?(Array)
+    File.write("#{st}/pf.json", JSON.generate(pf))
+  end
+end
 if File.exist?("#{st}/chown_fail_match")
   m=File.read("#{st}/chown_fail_match").strip
   exit 1 if !m.empty? && ARGV.join(' ').include?(m)

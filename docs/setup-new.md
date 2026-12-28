@@ -48,13 +48,23 @@ core/bin/ug-setup --config ~/.config/underground/host.yml --remove
 ```
 
 - `--check` runs as the owner without root. It changes nothing and prints the full list and every refusal visible without root. A `source` config with no installed account is refused (`2`); run setup once without `source` first.
-- Install without `source` creates the empty account (no staging user). Install with `source` adds the staging user/group, sync and the installer without changing the agent account, keys, SSH file, SSH group or firewall. An existing step 1/2 account gains the staging user/group on that source install. To update, run `--remove-sync` first. Setup refuses an in-place update (`2`) before any write.
+- Install without `source` creates the empty account (no staging user). Install with `source` adds the staging user/group, sync and the installer without changing the agent account, keys, SSH file, SSH group or firewall. It refuses (`77`) unless `pf` is enabled and the test firewall anchor matches the installed rules; see [Firewall gate](#firewall-gate-before-sync-and-tools). An existing step 1/2 account gains the staging user/group on that source install. To update, run `--remove-sync` first. Setup refuses an in-place update (`2`) before any write.
 - `--prove` without `source` needs an empty install (run `--remove` first), then proves install, remove and reinstall. With `source` it needs the existing account, keeps it installed, installs the staging user/group, sync and tools runtime, proves account (including the staging user), sync and tools, compares the live side, removes the sync and tools runtime only, compares, reinstalls runtime, compares, and leaves the account, staging user, retained data and runtime in place with `PASS`.
 - `--remove-sync` stops both jobs and removes their runtime files. It keeps both accounts, the installed tools and the last delivered config. A second removal verifies that both jobs and their runtime files are gone.
 - `--remove` takes back the whole account only when no sync, tool or retained marker exists; with sync/tools or their retained data it refuses (`77`). An account-only config (no `source`) is refused (`2`) while sync/tool markers exist; use the `source` config or `--remove-sync`. An account-only install never has a staging user, so its removal leaves no staging user or group behind.
 - Before any write, removal refuses with `77` while services are enabled, recorded as running or still have applied jobs, routes or owner LaunchAgent files. Turn them off with `ug-switch`, run `ug-sync`, then remove sync.
 - `--config` prints the list, asks for one `sudo` password, copies itself and its values into a root-only folder with printed SHA-256 hashes, applies the steps and prints the proof. The last line is `PASS`, `OPEN <steps>` (exit `76`, the installation stays) or `FAIL <step>`.
 - `core/bin/ug-setup help exits` prints the shared exit-code table.
+
+## Firewall gate before sync and tools
+
+A source-enabled install or `--prove` checks the firewall in the staged root part while it holds the setup lock, before any sync or tools step. It requires `pf` enabled and the exact four generated rules for UDP `8378` in anchor `com.apple/opt-underground`, in order: pass on loopback, pass for the IPv4 tailnet `100.64.0.0/10`, pass for the IPv6 tailnet `fd7a:115c:a1e0::/48`, then block return for the rest. Rules are compared after normalizing pfctl output: `port = 8378` equals `port 8378`, and trailing `keep state`, trailing whitespace and blank lines are ignored.
+
+If `pf` is off, its status or rules cannot be read, or rules are missing, extra or out of order, preflight exits `77` before setup changes the account or jobs. Setup checks again before each launch attempt for `underground.sources` and `underground.tools`. A failure then stops that attempt with `77`. Earlier steps can already have run. This check does not stop an existing job or monitor later launches by macOS.
+
+If you see `restore firewall before exposure`, keep remote access closed. Have the owner verify the saved `pf.conf` in the account installation folder against the rules above, resolve any conflict and restore the test anchor with `pf` enabled before retrying. Do not overwrite unknown rules or change the live `com.apple/underground` anchor. Source setup never reloads the firewall.
+
+This gate covers only the separate test anchor before sync and tools setup. It is not boot persistence and not production isolation: there is no loader or service, so the anchor is gone after a restart, and passing this check says nothing about the production ports (`22`, `8377`, `443`) or refusal from LAN and internet clients.
 
 ## What it touches
 
@@ -65,7 +75,7 @@ Account (step 1):
 - `/etc/ssh/sshd_config.d/021-opt-underground.conf`: one `Match User underground` block, closed by `Match all`; tested in a copy of the whole SSH configuration before it is placed, and again after.
 - Group `com.apple.access_ssh`: adds only `underground`. The group is not created if it is missing. Its `NestedGroups` and `GroupMembers` are compared before and after (except the new user's own UUID), and the owner and live user membership are checked after add and remove.
 - `/private/var/run/ug-setup-second.lock`: an empty file, so that only one run is active. It stays after `--remove` and is gone after a restart.
-- pf anchor `com.apple/opt-underground`: UDP `8378` only from and to the Tailscale networks, block the rest. Loaded once with `pfctl -a`; there is no service, so it is gone after a restart.
+- pf anchor `com.apple/opt-underground`: UDP `8378` only from and to the Tailscale networks, block the rest. Loaded once with `pfctl -a`; there is no service, so it is gone after a restart. Source setup never changes the firewall; it requires this anchor intact (see [Firewall gate](#firewall-gate-before-sync-and-tools)).
 - Walls: `underground` cannot list the owner home or `/Users/ugagent`, and `ugagent` cannot list `/Users/underground`.
 
 Sync, tools and services (only when `source` is configured and the account exists):

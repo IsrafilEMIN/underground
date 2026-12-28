@@ -60,7 +60,7 @@ ug_root_preflight() {
   fi
   ug_plan_build
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; printf 'FAIL preflight\n'; return "$(ug_plan_code)"; fi
-  if (( ${cfg_sync:-0} )); then return 0; fi
+  if (( ${cfg_sync:-0} )); then ug_firewall_start_check || { printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; }; return 0; fi
   ug_pf_status || status=$?
   if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
   if (( status != 0 )); then printf 'cannot read pf status\n' >&2; printf 'FAIL preflight\n'; return 1; fi
@@ -214,8 +214,7 @@ ug_root_proof() {
     paste -d '|' <(printf '%s\n' "${live_rules:-(none)}") <(printf '%s\n' "${new_rules:-(none)}") | sed 's/^/    /'
     anchor_real="live_lines=$(printf '%s\n' "${live_rules:-(none)}" | wc -l | tr -d ' ') new_lines=$(printf '%s\n' "${new_rules:-(none)}" | wc -l | tr -d ' ')"
   fi
-  if (( ${cfg_sync:-0} == 1 )) && [[ -z ${new_rules//[[:space:]]/} ]]; then status=PASS
-  elif ug_firewall_verify >/dev/null 2>&1; then status=PASS; else status=FAIL; bad=1; fi
+  if ug_firewall_start_check; then status=PASS; else status=FAIL; bad=1; fi
   ug_proof "pf anchors" "live and new anchors shown side by side; new anchor rules match" "$anchor_real" "$status"
   return "$bad"
 }
