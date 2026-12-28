@@ -585,3 +585,213 @@ t_52_11() {
   after=$(tree_digest "$dir") || fail 'record the disposable root after refusal'
   assert_eq "$before" "$after" 'a refused direct root entry changes nothing'
 }
+
+t_52_12() {
+  ct_sync_fixture
+  cp "$CT_CONFIG" "$CT_DIR/host-base.yml" || fail 'save the host config'
+  cat >>"$CT_CONFIG" <<'YAML'
+validators:
+  omp-native:
+    harness: bogus
+YAML
+  ct_sync_run --check
+  assert_eq 78 "$CT_RC" "an invalid host harness name is refused: $CT_OUT"
+  assert_contains 'validators.omp-native' "$CT_OUT" 'the invalid harness validator is named'
+  cp "$CT_DIR/host-base.yml" "$CT_CONFIG" || fail 'restore the host config'
+  cat >>"$CT_CONFIG" <<'YAML'
+validators:
+  omp-native:
+    harness: omp
+    seconds: 5
+YAML
+  cat >"$CT_REPO/omp-config.yml" <<'YAML'
+# OMP keeps this comment
+theme: dark
+model: anthropic/example
+modelRoles:
+  default: anthropic/example:high
+  dream: anthropic/example:medium
+memory:
+  backend: mnemopi
+extensions:
+  - alpha
+YAML
+  cp "$CT_REPO/omp-config.yml" "$CT_DIR/omp-good.yml" || fail 'save the OMP config'
+  printf 'places:\n  - from: omp-config.yml\n    to: .omp/agent/config.yml\n    validator: omp-native\n' >"$CT_REPO/places.yml"
+  ct_publish omp-native-valid
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a valid OMP native config syncs: $CT_OUT"
+  local good
+  good=$(readlink "$CT_ROOT/config/current")
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the OMP native sync moves current'
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+    fail 'the OMP native file bytes and comments are preserved'
+  cat >"$CT_REPO/omp-config.yml" <<'YAML'
+# LEAK-OMP-52
+theme: dark
+bogus_native_setting: true
+YAML
+  ct_publish omp-native-bad-field
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid OMP native field is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the OMP field refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the OMP field refusal gives the correction'
+  [[ $CT_OUT != *LEAK-OMP-52* ]] || fail 'the OMP field refusal leaks file content'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OMP field keeps current'
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+    fail 'an invalid OMP field keeps the old stored content'
+  cat >"$CT_REPO/omp-config.yml" <<'YAML'
+# LEAK-OMP-52
+theme: dark
+modelRoles:
+  - not-a-map
+YAML
+  ct_publish omp-native-bad-structure
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid OMP native structure is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the OMP structure refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the OMP structure refusal gives the correction'
+  [[ $CT_OUT != *LEAK-OMP-52* ]] || fail 'the OMP structure refusal leaks file content'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OMP structure keeps current'
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+    fail 'an invalid OMP structure keeps the old stored content'
+  printf 'theme: [unclosed\n' >"$CT_REPO/omp-config.yml"
+  ct_publish omp-native-malformed
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "malformed OMP native YAML is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the OMP syntax refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the OMP syntax refusal gives the correction'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'malformed OMP YAML keeps current'
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+    fail 'malformed OMP YAML keeps the old stored content'
+}
+
+t_52_13() {
+  ct_sync_fixture
+  cat >>"$CT_CONFIG" <<'YAML'
+validators:
+  opencode-native:
+    harness: opencode
+    seconds: 5
+YAML
+  cat >"$CT_REPO/opencode-config.json" <<'JSON'
+{
+  "$schema": "https://example.invalid/opencode.json",
+  "theme": "dark",
+  "model": "provider/example",
+  "provider": {
+    "example": {}
+  },
+  "instructions": ["AGENTS.md"],
+  "plugin": ["alpha"],
+  "permission": {}
+}
+JSON
+  cp "$CT_REPO/opencode-config.json" "$CT_DIR/opencode-good.json" || fail 'save the OpenCode config'
+  printf 'places:\n  - from: opencode-config.json\n    to: .config/opencode/config.json\n    validator: opencode-native\n' >"$CT_REPO/places.yml"
+  ct_publish opencode-native-valid
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a valid OpenCode native config syncs: $CT_OUT"
+  local good
+  good=$(readlink "$CT_ROOT/config/current")
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the OpenCode native sync moves current'
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+    fail 'the OpenCode native file bytes are preserved'
+  printf '{"theme":"dark","bogus_native_setting":true,"model":"LEAK-OPENCODE-52"}\n' >"$CT_REPO/opencode-config.json"
+  ct_publish opencode-native-bad-field
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid OpenCode native field is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the OpenCode field refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the OpenCode field refusal gives the correction'
+  [[ $CT_OUT != *LEAK-OPENCODE-52* ]] || fail 'the OpenCode field refusal leaks file content'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OpenCode field keeps current'
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+    fail 'an invalid OpenCode field keeps the old stored content'
+  printf '{"theme":"dark","provider":[],"model":"LEAK-OPENCODE-52"}\n' >"$CT_REPO/opencode-config.json"
+  ct_publish opencode-native-bad-structure
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid OpenCode native structure is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the OpenCode structure refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the OpenCode structure refusal gives the correction'
+  [[ $CT_OUT != *LEAK-OPENCODE-52* ]] || fail 'the OpenCode structure refusal leaks file content'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OpenCode structure keeps current'
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+    fail 'an invalid OpenCode structure keeps the old stored content'
+  printf '{"theme":"dark","provider":[]\n' >"$CT_REPO/opencode-config.json"
+  ct_publish opencode-native-malformed
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "malformed OpenCode native JSON is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the OpenCode syntax refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the OpenCode syntax refusal gives the correction'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'malformed OpenCode JSON keeps current'
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+    fail 'malformed OpenCode JSON keeps the old stored content'
+}
+
+t_52_14() {
+  ct_sync_fixture
+  cat >>"$CT_CONFIG" <<'YAML'
+validators:
+  hermes-native:
+    harness: hermes
+YAML
+  cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
+# Hermes keeps this comment
+_config_version: 2
+agent:
+  max_turns: 60
+model:
+  default: local/example
+telemetry:
+  enabled: false
+YAML
+  cp "$CT_REPO/hermes-config.yaml" "$CT_DIR/hermes-good.yaml" || fail 'save the Hermes config'
+  printf 'places:\n  - from: hermes-config.yaml\n    to: .hermes/config.yaml\n    validator: hermes-native\n' >"$CT_REPO/places.yml"
+  ct_publish hermes-native-valid
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a valid Hermes native config syncs: $CT_OUT"
+  local good
+  good=$(readlink "$CT_ROOT/config/current")
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the Hermes native sync moves current'
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+    fail 'the Hermes native file bytes and comments are preserved'
+  cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
+# LEAK-HERMES-52
+_config_version: 2
+bogus_native_setting: true
+YAML
+  ct_publish hermes-native-bad-field
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid Hermes native field is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the Hermes field refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the Hermes field refusal gives the correction'
+  [[ $CT_OUT != *LEAK-HERMES-52* ]] || fail 'the Hermes field refusal leaks file content'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid Hermes field keeps current'
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+    fail 'an invalid Hermes field keeps the old stored content'
+  cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
+# LEAK-HERMES-52
+_config_version: 2
+agent: []
+model:
+  default: LEAK-HERMES-52
+YAML
+  ct_publish hermes-native-bad-structure
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid Hermes native structure is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the Hermes structure refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the Hermes structure refusal gives the correction'
+  [[ $CT_OUT != *LEAK-HERMES-52* ]] || fail 'the Hermes structure refusal leaks file content'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid Hermes structure keeps current'
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+    fail 'an invalid Hermes structure keeps the old stored content'
+  printf '_config_version: 2\nagent: [unclosed\n' >"$CT_REPO/hermes-config.yaml"
+  ct_publish hermes-native-malformed
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "malformed Hermes native YAML is refused: $CT_OUT"
+  assert_contains 'invalid native setting' "$CT_OUT" 'the Hermes syntax refusal names the native setting'
+  assert_contains 'correct the named setting' "$CT_OUT" 'the Hermes syntax refusal gives the correction'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'malformed Hermes YAML keeps current'
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+    fail 'malformed Hermes YAML keeps the old stored content'
+}

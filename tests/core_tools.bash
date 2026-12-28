@@ -1325,3 +1325,233 @@ t_49_23() {
   [[ ! -e $CT_ROOT/config/$old && ! -e $CT_ROOT/owner/places/$old.json ]] || fail 'the unreferenced old generation is pruned'
   assert_eq 'new settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'the next sync delivers the new content'
 }
+
+t_49_24() {
+  ct_sync_fixture
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
+  printf 'old settings\n' >"$CT_REPO/settings.yml"
+  ct_publish places-base
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "the places base syncs: $CT_OUT"
+  local good wish_before
+  good=$(readlink "$CT_ROOT/config/current")
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the places base moves current'
+  wish_before=$(<"$CT_ROOT/wish/tools.json")
+  printf 'places: [\n' >"$CT_REPO/places.yml"
+  ct_publish places-broken-yaml
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "invalid places.yml YAML is refused: $CT_OUT"
+  assert_contains 'not valid YAML' "$CT_OUT" 'invalid places.yml names the YAML syntax'
+  assert_contains 'correct places.yml' "$CT_OUT" 'invalid places.yml gives the place correction'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'invalid places.yml keeps current'
+  assert_eq 'old settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'invalid places.yml keeps the old stored content'
+  assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'invalid places.yml keeps the wish'
+  ct_sync_run --check
+  assert_eq 78 "$CT_RC" "invalid places.yml YAML is refused in check mode: $CT_OUT"
+  assert_contains 'not valid YAML' "$CT_OUT" 'check mode names the YAML syntax'
+  assert_contains 'correct places.yml' "$CT_OUT" 'check mode gives the place correction'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'check mode keeps current'
+  assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'check mode keeps the wish'
+  printf 'places: []\nunknown_field: true\n' >"$CT_REPO/places.yml"
+  ct_publish places-unknown-field
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an unknown places.yml field is refused: $CT_OUT"
+  assert_contains 'unknown field' "$CT_OUT" 'the unknown places.yml field is named'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an unknown places field keeps current'
+  assert_eq 'old settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'an unknown places field keeps the old stored content'
+  assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'an unknown places field keeps the wish'
+}
+
+t_49_25() {
+  ct_sync_fixture
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
+  printf 'old settings\n' >"$CT_REPO/settings.yml"
+  ct_publish isolation-base
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "the isolation base syncs: $CT_OUT"
+  local good wish_before store_before marker=$CT_DIR/repo-validator-ran
+  good=$(readlink "$CT_ROOT/config/current")
+  wish_before=$(<"$CT_ROOT/wish/tools.json")
+  store_before=$(ls -A "$CT_ROOT/config" | sort | tr '\n' '|')
+  printf '#!/bin/sh\nprintf ran >"%s"\n[ "$(id -u)" = 0 ]\n' "$marker" >"$CT_REPO/repo-validator.sh" ||
+    fail 'write the repo validator'
+  chmod 755 "$CT_REPO/repo-validator.sh"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    validator: repo-validator.sh\n' >"$CT_REPO/places.yml"
+  ct_publish isolation-repo-validator
+  ct_sync_run
+  assert_eq 77 "$CT_RC" "a repo-named validator is refused: $CT_OUT"
+  assert_contains 'validator not isolated' "$CT_OUT" 'the repo validator refusal names isolation'
+  assert_contains 'hold change or approve isolated validator' "$CT_OUT" 'the repo validator refusal gives the hold action'
+  [[ ! -e $marker ]] || fail 'the repo validator script was executed'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a repo validator keeps current'
+  assert_eq 'old settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'a repo validator keeps the old stored content'
+  assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'a repo validator keeps the wish'
+  assert_eq "$store_before" "$(ls -A "$CT_ROOT/config" | sort | tr '\n' '|')" 'a repo validator creates no store generation'
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    validator:\n      name: repo-validator.sh\n      program: repo-validator.sh\n' >"$CT_REPO/places.yml"
+  ct_publish isolation-non-string-validator
+  ct_sync_run
+  assert_eq 77 "$CT_RC" "a non-string validator declaration is refused: $CT_OUT"
+  assert_contains 'validator not isolated' "$CT_OUT" 'the non-string validator refusal names isolation'
+  assert_contains 'hold change or approve isolated validator' "$CT_OUT" 'the non-string validator refusal gives the hold action'
+  [[ ! -e $marker ]] || fail 'the non-string validator executed the repo script'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a non-string validator keeps current'
+  assert_eq 'old settings' "$(<"$CT_ROOT/config/current/settings.yml")" 'a non-string validator keeps the old stored content'
+  assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'a non-string validator keeps the wish'
+  assert_eq "$store_before" "$(ls -A "$CT_ROOT/config" | sort | tr '\n' '|')" 'a non-string validator creates no store generation'
+}
+
+t_49_26() {
+  ct_sync_fixture
+  local selected_sha catalog_sha
+  selected_sha=$(ct_sha)
+  catalog_sha=$(printf '%064d' 0 | tr '0' 'b')
+  mkdir -p "$CT_ROOT/tools/alpha/1.5/bin" "$CT_DIR/catalog" || fail 'make the pinned tool fixture'
+  chmod 755 "$CT_ROOT/tools" "$CT_ROOT/tools/alpha" "$CT_ROOT/tools/alpha/1.5" \
+    "$CT_ROOT/tools/alpha/1.5/bin" "$CT_DIR/catalog"
+  printf 'alpha selected release\n' >"$CT_ROOT/tools/alpha/1.5/bin/alpha" || fail 'write the selected tool'
+  chmod 755 "$CT_ROOT/tools/alpha/1.5/bin/alpha"
+  ln -s 1.5 "$CT_ROOT/tools/alpha/current"
+  cat >"$CT_REPO/tools.yml" <<YAML
+format: 1
+tools:
+  - name: alpha
+    version: "1.5"
+    kind: tar.gz
+    url: https://downloads.invalid/alpha-1.5.tar.gz
+    sha256: $selected_sha
+    program: bin/alpha
+    strip: 1
+    test: ["--version", "-q"]
+    test_seconds: 30
+  - name: private-alpha
+    version: "0.9"
+    kind: bin
+    url: https://private.invalid/private-alpha
+    sha256: $selected_sha
+    program: private-alpha
+    test: ["--version"]
+    test_seconds: 5
+YAML
+  printf 'pinned settings\n' >"$CT_REPO/item.txt"
+  printf 'places:\n  - from: item.txt\n    to: .config/item.txt\n    requires_tool: alpha\n' >"$CT_REPO/places.yml"
+  printf '{"name":"alpha","version":"2.0","sha256":"%s","url":"https://catalog.invalid/alpha-2.0.tar.gz"}\n' "$catalog_sha" >"$CT_DIR/catalog/alpha.json"
+  printf 'competing catalog bytes\n' >"$CT_DIR/catalog/alpha-2.0.tar.gz"
+  local catalog_before tool_before
+  catalog_before=$(tree_digest "$CT_DIR/catalog")
+  tool_before=$(tree_digest "$CT_ROOT/tools/alpha")
+  chmod 000 "$CT_DIR/catalog/alpha.json"
+  ct_publish pinned-base
+  ct_sync_run --json
+  assert_eq 0 "$CT_RC" "the exact pinned tool list syncs: $CT_OUT"
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(ARGV[0])
+abort "wrong result: #{d.inspect}" unless d["format"] == 1 && Array(d["placed"]).include?(".config/item.txt") && Array(d["held"]).empty?
+' "$CT_OUT" || fail 'requires_tool uses the selected tools.yml pin'
+  local wish=$CT_ROOT/wish/tools.json
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+abort "wrong wish shape" unless d["format"] == 1 && d["tools"].is_a?(Array) && d["tools"].length == 2
+a = d["tools"].find { |t| t["name"] == "alpha" }
+abort "wrong alpha: #{a.inspect}" unless a && a["version"] == "1.5" && a["kind"] == "tar.gz" &&
+  a["url"] == "https://downloads.invalid/alpha-1.5.tar.gz" && a["sha256"] == ARGV[1] &&
+  a["program"] == "bin/alpha" && a["strip"] == 1 && a["test"] == ["--version", "-q"] &&
+  a["test_seconds"] == 30 && a["state"] == "active"
+p = d["tools"].find { |t| t["name"] == "private-alpha" }
+abort "wrong private alpha: #{p.inspect}" unless p && p["version"] == "0.9" &&
+  p["url"] == "https://private.invalid/private-alpha" && p["sha256"] == ARGV[1]
+abort "unselected catalog release leaked into the wish" if d["tools"].any? { |t| t["version"] == "2.0" }
+' "$wish" "$selected_sha" || fail 'the wish keeps the exact pinned selection and private tool'
+  assert_eq 'pinned settings' "$(<"$CT_ROOT/config/current/item.txt")" 'the selected pin releases the required place'
+  assert_eq "$tool_before" "$(tree_digest "$CT_ROOT/tools/alpha")" 'the installed selected bytes are not replaced'
+  chmod 600 "$CT_DIR/catalog/alpha.json"
+  assert_eq "$catalog_before" "$(tree_digest "$CT_DIR/catalog")" 'the fake catalog files are not changed'
+  printf '{"name":"alpha","version":"2.5","sha256":"%s","url":"https://catalog.invalid/alpha-2.5.tar.gz"}\n' "$catalog_sha" >"$CT_DIR/catalog/alpha.json"
+  printf 'second pinned settings\n' >"$CT_REPO/item.txt"
+  ct_publish pinned-catalog-changed
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a changed catalog does not change the pinned sync: $CT_OUT"
+  assert_eq "1.5" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); a=d["tools"].find{|t| t["name"]=="alpha"}; print a["version"] if a && a["sha256"]==ARGV[1]' "$wish" "$selected_sha")" 'a changed catalog keeps the selected alpha pin'
+  assert_eq 'second pinned settings' "$(<"$CT_ROOT/config/current/item.txt")" 'the selected pin still releases the place after a catalog change'
+  ug_remove "$CT_DIR/catalog" || fail 'remove the fake catalog'
+  printf 'third pinned settings\n' >"$CT_REPO/item.txt"
+  ct_publish pinned-catalog-deleted
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "a deleted catalog does not change the pinned sync: $CT_OUT"
+  assert_eq "1.5" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); a=d["tools"].find{|t| t["name"]=="alpha"}; print a["version"] if a && a["sha256"]==ARGV[1]' "$wish" "$selected_sha")" 'a deleted catalog keeps the selected alpha pin'
+  assert_eq 'third pinned settings' "$(<"$CT_ROOT/config/current/item.txt")" 'the selected pin still releases the place without a catalog'
+  local good wish_before
+  good=$(readlink "$CT_ROOT/config/current")
+  wish_before=$(<"$wish")
+  cat >"$CT_REPO/tools.yml" <<YAML
+format: 1
+tools:
+  - name: alpha
+    version: "1.5"
+    kind: tar.gz
+    url: https://downloads.invalid/alpha-1.5.tar.gz
+    sha256: $selected_sha
+    program: bin/alpha
+    strip: 1
+    test: ["--version", "-q"]
+    test_seconds: 30
+    post_install: ["sh", "-c", "touch /tmp/alpha"]
+YAML
+  printf 'privileged settings\n' >"$CT_REPO/item.txt"
+  ct_publish pinned-post-install
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "a privileged tools.yml field is refused: $CT_OUT"
+  assert_contains 'unknown field' "$CT_OUT" 'the privileged field is named unknown'
+  assert_contains 'correct tools.yml' "$CT_OUT" 'the privileged field gives the tools correction'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a privileged field keeps current'
+  assert_eq "$wish_before" "$(<"$wish")" 'a privileged field keeps the wish'
+  assert_eq 'third pinned settings' "$(<"$CT_ROOT/config/current/item.txt")" 'a privileged field keeps the old content'
+  cat >"$CT_REPO/tools.yml" <<YAML
+format: 1
+tools:
+  - name: alpha
+    version: "1.5"
+    kind: tar.gz
+    url: https://downloads.invalid/alpha-1.5.tar.gz
+    program: bin/alpha
+    strip: 1
+    test: ["--version", "-q"]
+    test_seconds: 30
+YAML
+  ct_publish pinned-missing-digest
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "a missing digest is refused: $CT_OUT"
+  assert_contains 'sha256' "$CT_OUT" 'the missing digest is named'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'a missing digest keeps current'
+  assert_eq "$wish_before" "$(<"$wish")" 'a missing digest keeps the wish'
+  cat >"$CT_REPO/tools.yml" <<YAML
+format: 1
+tools:
+  - name: alpha
+    version: "1.5"
+    kind: tar.gz
+    url: https://downloads.invalid/alpha-1.5.tar.gz
+    sha256: $selected_sha
+    program: bin/alpha
+    strip: 1
+    test: ["--version", "-q"]
+    test_seconds: 30
+  - name: alpha
+    version: "2.0"
+    kind: tar.gz
+    url: https://downloads.invalid/alpha-2.0.tar.gz
+    sha256: $catalog_sha
+    program: bin/alpha
+    strip: 1
+    test: ["--version"]
+    test_seconds: 5
+YAML
+  ct_publish pinned-ambiguous-alpha
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an ambiguous duplicate tool digest is refused: $CT_OUT"
+  assert_contains 'a second entry uses the name alpha' "$CT_OUT" 'the ambiguous tool selection is named'
+  assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an ambiguous selection keeps current'
+  assert_eq "$wish_before" "$(<"$wish")" 'an ambiguous selection keeps the wish'
+  assert_eq 'third pinned settings' "$(<"$CT_ROOT/config/current/item.txt")" 'an ambiguous selection keeps the old content'
+}

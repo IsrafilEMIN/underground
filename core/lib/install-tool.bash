@@ -285,7 +285,8 @@ ins_run_as_stage() {
 }
 
 # Unpacking and the start test run without network through the system's own
-# control (Seatbelt on macOS, a network namespace on Linux) when available.
+# control (Seatbelt on macOS, a network namespace on Linux) when available and
+# its probe passes; without that control, no untrusted code runs.
 ins_net_detect() {
   local bin='' probe_ok=0
   ins_net_mode=none
@@ -295,8 +296,12 @@ ins_net_detect() {
     ins_fail_at check network-control 'fix the system network sandbox' none
     ins_check_file "$bin"
     [[ -x $bin ]] || ins_die unsafe "the network sandbox $bin is not executable"
-    ins_net_bin=$bin
-    ins_net_mode=sandbox
+    probe_ok=0
+    ins_run_as_stage "$bin" -p "$ins_net_profile" /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+    if (( probe_ok == 1 )); then
+      ins_net_bin=$bin
+      ins_net_mode=sandbox
+    fi
   elif command -v unshare >/dev/null 2>&1; then
     bin=$(command -v unshare)
     ins_fail_at check network-control 'fix the system network isolation tool' none

@@ -2,6 +2,7 @@ require 'base64'
 require 'digest'
 require 'fileutils'
 require 'json'
+require 'rbconfig'
 require 'tmpdir'
 require_relative 'sync'
 require_relative 'tools'
@@ -2236,14 +2237,17 @@ module UG
     end
 
     def validator_sandbox!
-      UG::Services::Confinement.check_sandbox!
-    rescue UG::Error
-      unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+      unsafe!('validator not isolated', 'hold change or approve isolated validator') if Process.euid == 0
+      begin
+        UG::Services::Confinement.check_sandbox!
+      rescue UG::Error
+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+      end
     end
 
     def sandbox_quote(value)
       unless value.is_a?(String) && PRINTABLE_RE =~ value && value.start_with?('/')
-        unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
       end
       '"' + value.gsub(/[\\"]/) { |c| "\\#{c}" } + '"'
     end
@@ -2308,7 +2312,34 @@ module UG
     end
 
     def run_native_validator!(entry, staged, source)
+      if Process.euid == 0
+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+      end
       spec = entry[:validator]
+      if spec['harness']
+        sandbox = validator_sandbox!
+        script = File.join(__dir__, 'harness-validator.rb')
+        code = begin
+          File.read(script)
+        rescue SystemCallError
+          unsafe!('validator not isolated', 'hold change or approve isolated validator')
+        end
+        argv = [sandbox, sandbox, '-p', validator_profile(source),
+                RbConfig.ruby, '-e', code, spec['harness'], staged]
+        result = run_bounded_command(argv, validator_env, spec['seconds'])
+        if result == :timeout
+          raise UG::Error.new(124, 'validator-timeout',
+                              "validator timed out for #{entry[:display_from]}",
+                              'hold change')
+        elsif result == :unavailable
+          unsafe!('validator not isolated', 'hold change or approve isolated validator')
+        elsif result != 0
+          raise UG::Error.new(78, 'places-invalid',
+                              "invalid native setting for #{entry[:display_from]}",
+                              'correct the named setting')
+        end
+        return
+      end
       version = selected_tool_version(spec['tool'])
       unless version
         settings_error!("places.yml: validator #{spec['name']} needs #{spec['tool']} listed in tools.yml")
@@ -2319,7 +2350,7 @@ module UG
       end
       program = UG::Tools.release_program!(@root, spec['tool'], version, spec['program'], id: 'places-unsafe')
       unless program
-        unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
       end
       sandbox = validator_sandbox!
       argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args'], staged]
@@ -2327,13 +2358,13 @@ module UG
       if result == :timeout
         raise UG::Error.new(124, 'validator-timeout',
                             "validator timed out for #{entry[:display_from]}",
-                            'hold the change or fix the validator')
+                            'hold change')
       elsif result == :unavailable
-        unsafe!('validator not isolated', 'hold the change or approve an isolated validator')
+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
       elsif result != 0
         raise UG::Error.new(78, 'places-invalid',
                             "validation failed for #{entry[:display_from]}",
-                            'fix the named setting')
+                            'fix setting or hold change')
       end
     end
 
@@ -2449,24 +2480,33 @@ module UG
         end
         validator = nil
         if item.key?('validator')
-          vname = item['validator']
-          unless vname.is_a?(String) && UG::VALIDATOR_NAME_RE.match?(vname)
-            settings_error!("#{where}: validator must be a host-pinned name")
-          end
           if kind == :key
             settings_error!("#{where}: validator cannot be used with a key place")
           end
+          vname = item['validator']
+          unless vname.is_a?(String) && UG::VALIDATOR_NAME_RE.match?(vname)
+            unsafe!('validator not isolated', 'hold change or approve isolated validator')
+          end
           unless @validators.key?(vname)
-            settings_error!("#{where}: validator #{vname} is not pinned in host settings")
+            unsafe!('validator not isolated', 'hold change or approve isolated validator')
+          end
+          if Process.euid == 0
+            unsafe!('validator not isolated', 'hold change or approve isolated validator')
           end
           spec = @validators[vname]
-          unless tools.key?(spec['tool'])
-            settings_error!("#{where}: validator #{vname} tool is not listed in tools.yml")
+          if spec['harness']
+            validator = {
+              'name' => vname, 'harness' => spec['harness'], 'seconds' => spec['seconds']
+            }
+          else
+            unless tools.key?(spec['tool'])
+              settings_error!("#{where}: validator #{vname} tool is not listed in tools.yml")
+            end
+            validator = {
+              'name' => vname, 'tool' => spec['tool'], 'program' => spec['program'],
+              'args' => spec['args'], 'seconds' => spec['seconds']
+            }
           end
-          validator = {
-            'name' => vname, 'tool' => spec['tool'], 'program' => spec['program'],
-            'args' => spec['args'], 'seconds' => spec['seconds']
-          }
         end
         entries << {
           from: from_raw,

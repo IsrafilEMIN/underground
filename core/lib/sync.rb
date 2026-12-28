@@ -31,6 +31,7 @@ module UG
   GRANT_ACCESS = %w[readable mediated owner_only].freeze
   GRANT_OPERATION_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
   VALIDATOR_NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+  HARNESS_VALIDATORS = %w[omp opencode hermes].freeze
 
   # Owner-pinned native validators. A repo can only name one of these; it cannot
   # add a program, timeout or grant.
@@ -43,7 +44,16 @@ module UG
       invalid('validators') unless name.is_a?(String) && VALIDATOR_NAME_RE.match?(name)
       section = "validators.#{name}"
       invalid(section) unless spec.is_a?(Hash)
-      fields(spec, %w[tool program args seconds], section)
+      fields(spec, %w[tool program args seconds harness], section)
+      seconds = spec.key?('seconds') ? spec['seconds'] : 15
+      invalid(section) unless seconds.is_a?(Integer) && seconds.between?(1, 120)
+      if spec.key?('harness')
+        invalid(section) if spec.key?('tool') || spec.key?('program') || spec.key?('args')
+        harness = spec['harness']
+        invalid(section) unless harness.is_a?(String) && HARNESS_VALIDATORS.include?(harness)
+        out[name] = { 'harness' => harness, 'seconds' => seconds }
+        next
+      end
       tool = spec['tool']
       invalid(section) unless tool.is_a?(String) && UG::Tools.valid_name?(tool)
       program = spec.key?('program') ? spec['program'] : tool
@@ -51,8 +61,6 @@ module UG
       args = spec.key?('args') ? spec['args'] : []
       invalid(section) unless args.is_a?(Array) && args.length <= 50 &&
                               args.all? { |arg| text?(arg) && arg.length <= 200 }
-      seconds = spec.key?('seconds') ? spec['seconds'] : 15
-      invalid(section) unless seconds.is_a?(Integer) && seconds.between?(1, 120)
       out[name] = {
         'tool' => tool, 'program' => program, 'args' => args.map(&:dup), 'seconds' => seconds
       }
@@ -636,29 +644,34 @@ module UG
     raise Error.new(78, 'settings', "missing or invalid #{field}", 'correct the settings and try again')
   end
 
-  def self.check_node(node, depth = 0)
-    invalid('YAML structure') if depth > 48 || node.alias? || node.tag
+  def self.invalid_yaml!(path)
+    name = File.basename(path.to_s)
+    raise Error.new(78, 'settings', "#{name} is not valid YAML", "correct #{name}")
+  end
+
+  def self.check_node(node, path, depth = 0)
+    invalid_yaml!(path) if depth > 48 || node.alias? || node.tag
     if node.mapping?
       seen = {}
       node.children.each_slice(2) do |key, value|
         invalid('YAML field') unless key.scalar? && key.value != '<<' && !seen.key?(key.value)
         seen[key.value] = true
-        check_node(value, depth + 1)
+        check_node(value, path, depth + 1)
       end
     elsif node.sequence?
-      node.children.each { |child| check_node(child, depth + 1) }
+      node.children.each { |child| check_node(child, path, depth + 1) }
     end
   end
 
   def self.yaml(path)
     raw = File.read(path, 2_097_153).to_s.force_encoding('UTF-8')
-    invalid('YAML size or encoding') unless raw.valid_encoding? && raw.bytesize <= 2_097_152
+    invalid_yaml!(path) unless raw.valid_encoding? && raw.bytesize <= 2_097_152
     docs = YAML.parse_stream(raw).children
-    invalid('YAML document') unless docs.size == 1 && docs.first.root
-    check_node(docs.first.root)
+    invalid_yaml!(path) unless docs.size == 1 && docs.first.root
+    check_node(docs.first.root, path)
     YAML.safe_load(raw)
   rescue Psych::Exception, ArgumentError, SystemCallError
-    invalid('YAML document')
+    invalid_yaml!(path)
   end
 
   def self.text?(str)

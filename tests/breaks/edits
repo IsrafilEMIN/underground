@@ -3408,3 +3408,45 @@
 @ 50.15 core/lib/sync.rb
 -    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
 +    return
++
+@ 49.24 core/lib/sync.rb
+-    raise Error.new(78, 'settings', "#{name} is not valid YAML", "correct #{name}")
++    raise Error.new(78, 'settings', "#{name} is bad YAML", "correct #{name}")
+
+@ 49.25 core/lib/places.rb
+-          unless @validators.key?(vname)
+-            unsafe!('validator not isolated', 'hold change or approve isolated validator')
+-          end
++          unless @validators.key?(vname)
++            settings_error!("#{where}: validator #{vname} is not pinned in host settings")
++          end
+
+@ 49.26 core/lib/tools.rb
+-    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
++    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state post_install].freeze
+
+@ 47.47 core/lib/install-tool.bash
+-    rm -rf -- "$left"
++    :
+
+@ 47.48 core/lib/install-tool.bash
+-  ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
++  ins_run_isolated env PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
+
+@ 47.49 core/lib/install-tool.bash
+-  ins_net_profile='(version 1)(allow default)(deny network*)'
++  ins_net_profile='(version 1)(allow default)'
+
+@ 52.12 core/lib/harness-validator.rb
+-    workspace worktree hooks permissions env logging
++    workspace worktree hooks permissions env logging bogus_native_setting
+
+@ 52.13 core/lib/harness-validator.rb
+-    enabled_providers compaction watcher
++    enabled_providers compaction watcher bogus_native_setting
+
+@ 52.14 core/lib/harness-validator.rb
+-    voice stt tts
+-  ].freeze
++    voice stt tts bogus_native_setting
++  ].freeze

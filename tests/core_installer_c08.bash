@@ -1173,3 +1173,158 @@ t_47_46() {
   assert_eq null "$(c08_state '.tools.demo.cleanup')" 'cleanup recovery clears the cleanup record'
   assert_eq 1 "$(c08_pair_count 1.0.0)" 'cleanup recovery keeps the A pair'
 }
+
+t_47_47() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  printf '%s\n' "\$0" >'$IN47_FS/observer-start'
+  printf 'demo 1.0.0\n'
+  exit 0
+fi
+printf 'ran demo\n'
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make the start observer payload executable'
+  local sha path left
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the staged release installs ($IN47_ERR)"
+  [[ -f $IN47_FS/observer-start ]] || fail 'the start test did not write its path observer'
+  path=$(<"$IN47_FS/observer-start")
+  assert_contains "$IN47_STORE/.stage." "$path" 'the start test ran from the staged copy'
+  [[ $path != *"$IN47_STORE/demo/1.0.0"* ]] ||
+    fail "the start test ran from the installed path: $path"
+  assert_eq "$sha" "$(in47_sha "$IN47_STORE/demo/1.0.0/demo")" \
+    'the installed program matches the pinned artifact'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the verified release is current'
+  left=$(find "$IN47_STORE" \( -name '.stage.*' -o -name '.new-*' -o -name '.current.*' -o -name '.manifest.*' \) -print)
+  assert_eq '' "$left" 'the install leaves no staging or activation files behind'
+  in47_cleanup_fixture
+}
+
+t_47_48() {
+  in47_installer_fixture
+  IN47_ROOT_ID=1
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  printf 'home=%s path=%s secret=%s uid=%s\n' "\${HOME-unset}" "\$PATH" "\${UG_SECRET_START_TEST-unset}" "\$(/usr/bin/id -u)" >'$IN47_FS/observer-env'
+  [ -z "\${HOME+x}" ] || exit 4
+  [ "\$PATH" = '/usr/bin:/bin' ] || exit 5
+  [ -z "\${UG_SECRET_START_TEST+x}" ] || exit 6
+  [ "\$(/usr/bin/id -u)" != 0 ] || exit 7
+  printf 'demo 1.0.0\n'
+  exit 0
+fi
+printf 'ran demo\n'
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make the environment observer payload executable'
+  local sha uid net
+  sha=$(in47_sha "$IN47_PAY/file")
+  export UG_SECRET_START_TEST=production-secret-value
+  in47_do_install 1.0.0 "$sha" "" bin demo _ugstage 15 0
+  unset UG_SECRET_START_TEST
+  assert_eq 0 "$IN47_RC" "the root staging install succeeds ($IN47_ERR)"
+  [[ -f $IN47_FS/observer-env ]] || fail 'the start test did not write its environment observer'
+  uid=$(/usr/bin/id -u)
+  assert_eq "home=unset path=/usr/bin:/bin secret=unset uid=$uid" "$(<"$IN47_FS/observer-env")" \
+    'the start test sees the fixed non-root environment'
+  assert_contains '-u _ugstage' "$(<"$IN47_FS/sudo.log")" 'staging commands run as _ugstage through sudo'
+  net=$(<"$IN47_FS/net.log")
+  assert_contains 'env -i PATH=/usr/bin:/bin' "$net" 'the start test runs with the fixed PATH under network control'
+  if [[ $(uname -s) == Darwin ]]; then
+    assert_contains 'deny network' "$net" 'macOS sandbox denies network for the start test'
+    grep -F -q -- 'sandbox-exec -p (version 1)(allow default)(deny network*) env -i PATH=/usr/bin:/bin' \
+      "$IN47_FS/net.log" || fail "the start test did not run through the network sandbox: $net"
+  else
+    assert_contains 'unshare -n' "$net" 'Linux unshare isolates the network for the start test'
+  fi
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the staged release becomes current'
+  in47_cleanup_fixture
+}
+
+t_47_49() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_bin_payload 1.0.0 ok
+  local sha sha2 script portfile log listener port i left
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the baseline version installs ($IN47_ERR)"
+
+  script=$IN47_FS/listener.rb
+  portfile=$IN47_FS/listener.port
+  log=$IN47_FS/listener.log
+  cat >"$script" <<'RUBY'
+require 'socket'
+port_file, log_file = ARGV
+server = TCPServer.new('127.0.0.1', 0)
+File.write(port_file, "#{server.addr[1]}\n")
+File.open(log_file, 'a') do |log|
+  log.sync = true
+  loop do
+    sock = server.accept
+    sock.close
+    log.puts 'connection'
+  end
+end
+RUBY
+  : >"$log"
+  rm -f "$portfile"
+  /usr/bin/ruby "$script" "$portfile" "$log" </dev/null >/dev/null 2>&1 &
+  listener=$!
+  port=''
+  for ((i = 0; i < 100; i++)); do
+    if [[ -s $portfile ]]; then port=$(<"$portfile"); break; fi
+    sleep 0.05
+  done
+  if [[ -z $port ]]; then
+    kill "$listener" 2>/dev/null || true
+    wait "$listener" 2>/dev/null || true
+    fail 'the local network observer did not start'
+  fi
+  if ! /usr/bin/ruby -rsocket -e 's = TCPSocket.new("127.0.0.1", ARGV[0].to_i); s.close' "$port"; then
+    kill "$listener" 2>/dev/null || true
+    wait "$listener" 2>/dev/null || true
+    fail 'the control connection to the local network observer failed'
+  fi
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $log ]] && break
+    sleep 0.05
+  done
+  if [[ $(<"$log") != *connection* ]]; then
+    kill "$listener" 2>/dev/null || true
+    wait "$listener" 2>/dev/null || true
+    fail 'the local network observer did not record the control connection'
+  fi
+  : >"$log"
+
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  /usr/bin/ruby -rsocket -rtimeout -e 'begin; Timeout.timeout(2) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); s.close }; exit 0; rescue StandardError, Timeout::Error; exit 1; end' '$port' || exit 7
+  printf 'demo 1.1.0\n'
+  exit 0
+fi
+printf 'ran demo\n'
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make the network start test payload executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.1.0 "$sha2" "" bin demo none 15 0
+  kill "$listener" 2>/dev/null || true
+  wait "$listener" 2>/dev/null || true
+  assert_eq 1 "$IN47_RC" "the network-dependent start test fails ($IN47_ERR)"
+  assert_contains 'start test' "$IN47_ERR" 'the failed start test is named'
+  assert_eq '' "$(<"$log")" 'the local network observer saw no connection from the start test'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the last good version stays current'
+  [[ ! -e $IN47_STORE/demo/1.1.0 && ! -L $IN47_STORE/demo/1.1.0 ]] ||
+    fail 'the failed version was not stored'
+  left=$(find "$IN47_STORE" -name '.stage.*' -print)
+  assert_eq '' "$left" 'the failed install leaves no staging folder behind'
+  in47_cleanup_fixture
+}
