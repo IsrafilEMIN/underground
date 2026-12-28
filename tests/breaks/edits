@@ -3782,3 +3782,53 @@
 @ 50.91 core/lib/services.rb
 -          unless route.is_a?(String) && valid_route?(route)
 +          if false
+
+@ 62.1 core/lib/sync.rb
+-    elsif c['branch'].nil? || (c['branch'].is_a?(String) && c['branch'].empty?)
+-      raise Error.new(78, 'settings', 'missing branch', 'set explicit branch in host.yml')
++    elsif c['branch'].nil? || (c['branch'].is_a?(String) && c['branch'].empty?)
++      c['branch'] = 'main'
+
+@ 62.2 core/lib/sync.rb
+-      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
+-        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
+-      end
++      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
++        next
++      end
+
+@ 62.3 core/lib/source.rb
+-        raise branch_missing_error if missing_branch?(err)
+-        raise unreachable_error
++        if missing_branch?(err)
++          status, _, err = run_command(
++            git_command(['--git-dir=' + mirror, 'fetch', '--quiet', '--no-tags', '--prune', '--force', '--', url, '+refs/heads/main:refs/ug/candidate']),
++            env,
++            FETCH_TIMEOUT
++          )
++        end
++        raise unreachable_error if status != 0
+
+@ 62.4 core/lib/source.rb
+-    def unreachable_error
+-      UG::Error.new(69, 'source-unreachable', 'cannot fetch the source', 'check the network and the source login, then try again')
+-    end
++    def unreachable_error
++      UG::Error.new(1, 'source-unreachable', 'cannot fetch the source', 'check the network and the source login, then try again')
++    end
+
+@ 62.5 core/lib/source.rb
+-    def timeout_error
+-      UG::Error.new(124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
+-    end
++    def timeout_error
++      UG::Error.new(1, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
++    end
+
+@ 62.6 core/lib/places.rb
+-        raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
++        raise Error.new(78, 'wrong-source-root', 'required root missing', 'push required declarations')
+
+@ 62.7 core/lib/places.rb
+-      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
++      old_places_expected = false
