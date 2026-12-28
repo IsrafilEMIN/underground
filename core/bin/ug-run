@@ -128,6 +128,7 @@ begin
     run_json(program, res['runner_exit'], res['child_exit'], res['stdout'], res['stderr'], res['timed_out'])
     exit(res['runner_exit'].to_i)
   end
+  warn 'ug-run: the service exceeded its time limit; check the service log and time limit' if res['timed_out']
   exit(runner_code ? res['runner_exit'].to_i : res['child_exit'].to_i)
 rescue UG::Error => e
   runner.record_state(entry, home, started, e.code, false, entry['limit'], start_failed: true) if started

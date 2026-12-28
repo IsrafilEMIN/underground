@@ -121,6 +121,16 @@ t_52_3() {
   done
   cc_service ug-switch --config "$SV_T/host.yml" status
   assert_eq 64 "$CC_RC" 'do not combine the agent view with owner settings'
+  sv_config
+  chmod 644 "$SV_T/host.yml" || fail 'make the owner settings readable'
+  CC_RC=0
+  CC_OUT=$(SV_AS=agent SV_NO_LIVE=1 /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" \
+    --config "$SV_T/host.yml" --json on ask) || CC_RC=$?
+  assert_eq 2 "$CC_RC" "readable settings do not let the agent select a service ($CC_OUT)"
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    abort unless d["id"] == "switch-refused" && !d.key?("enabled")
+  ' "$CC_OUT" || fail 'refuse the switch without returning an enabled list'
   cc_service ug-run ask --delete-all
   assert_eq 2 "$CC_RC" 'refuse an argument outside the service rules'
   /usr/bin/ruby -rjson -e '

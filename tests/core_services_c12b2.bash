@@ -136,6 +136,20 @@ SH
   assert_eq 'child-err-7f3a' "$(<"$SV_T/run.err")" 'plain stderr is child error'
   [[ $(<"$SV_T/run.out") != *'"result"'* ]] || fail 'plain run added a result object'
 
+  local code state=$SV_AGENT_HOME/.local/state/underground/services/svc7f3a.json
+  for code in 2 124; do
+    printf '#!/bin/sh\nexit %s\n' "$code" >"$SV_ROOT/prog.sh"
+    sv_runner_run "$svc" --json svc7f3a
+    assert_eq 0 "$SV_RUN_RC" "silent exit $code is not a runner failure"
+    /usr/bin/ruby -rjson -e '
+      run, state = ARGV.take(2).map { |path| JSON.parse(File.read(path)) }
+      code = Integer(ARGV.last)
+      abort unless run.values_at("runner_exit", "child_exit", "stdout", "stderr") == [0, code, "", ""]
+      abort unless state.values_at("timeout", "last_exit") == [false, code]
+    ' "$SV_T/run.out" "$state" "$code" || fail "report and store silent child exit $code without a timeout"
+    sv_run_result "$SV_T/run.out" attention 0 "$code" false child-failed "silent child exit $code"
+  done
+
   sv_runner_run "$svc" --json svc7f3a bad7f3a
   assert_eq 2 "$SV_RUN_RC" 'a disallowed argument is refused'
   sv_json_top_keys "$SV_T/run.out" 'runner_exit,child_exit,stdout,stderr,result' 'ug-run refusal top-level fields'

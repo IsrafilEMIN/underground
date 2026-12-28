@@ -3600,3 +3600,21 @@
 @ 47.51 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
 +        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
+
+@ 50.86 core/lib/services.rb
+-    rescue JSON::ParserError
+-      owner_unsafe!(label, "#{label} is not valid JSON")
++    rescue JSON::ParserError
++      :missing
+
+@ 50.87 core/lib/services.rb
+-        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
++        if false
+
+@ 50.88 core/lib/switch.rb
+-      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? || @old_plist.nil?
++      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? && @old_plist.nil?
+
+@ 50.89 core/lib/switch.rb
+-            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'install the required tool version, then run the switch again')
++            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'run the switch again')
