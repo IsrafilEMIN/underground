@@ -175,13 +175,6 @@ if ! { (umask 077 && mkdir -p "$base") &&
   ug_stop ci crashed "cannot make a results folder in $base"
 fi
 export UG_RUN_DIR=$run
-test_bash=$(/bin/bash -c 'printf %s "$BASH_VERSION"' 2>/dev/null) || test_bash=$BASH_VERSION
-{
-  printf 'system: %s\n' "$(uname -s)"
-  printf 'machine: %s\n' "$(uname -m)"
-  printf 'bash: %s\n' "$test_bash"
-  printf 'commit: %s\n' "$commit"
-} >"$run/environment"
 drop_old_runs
 
 trap ':' INT
@@ -192,6 +185,13 @@ set +e
 ) 2>&1 | ug_redact | tee "$run/log"
 code=${PIPESTATUS[0]}
 set -e
+test_bash=$(/bin/bash -c 'printf %s "$BASH_VERSION"' 2>/dev/null) || test_bash=$BASH_VERSION
+{
+  printf 'system: %s\n' "$(uname -s)"
+  printf 'machine: %s\n' "$(uname -m)"
+  printf 'bash: %s\n' "$test_bash"
+  printf 'commit: %s\n' "$commit"
+} >"$run/environment"
 name=$(ug_exit_name "$code") || name=unknown
 case $name in
   done | interrupted | stopped) ;;
@@ -217,10 +217,11 @@ missing_count=$(lines missing errors)
     printf 'plan:\n'
     sed 's/^/  /' "$run/plan"
   fi
-  for local_input in tests/*.bash tests/places tests/breaks/edits host/lib/exit-codes host/lib/exit.bash host/agent/secret-pattern; do
-    [[ -f $local_input ]] || continue
+  input_list=$(find tests host/lib/exit-codes host/lib/exit.bash host/agent/secret-pattern -type f 2>/dev/null | LC_ALL=C sort || true)
+  while IFS= read -r local_input; do
+    [[ -n $local_input && -f $local_input ]] || continue
     printf 'input %s %s\n' "$local_input" "$(_ug_sha256 <"$local_input")"
-  done
+  done <<<"$input_list"
 } >"$run/inputs"
 printf 'digest: %s\n' "$(_ug_sha256 <"$run/inputs")" >>"$run/inputs"
 inputs_digest=$(sed -n 's/^digest: //p' "$run/inputs")
