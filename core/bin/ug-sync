@@ -168,7 +168,10 @@ begin
       if !removals.empty? || !missing_files.empty?
         parts = []
         parts << "remove #{removals.join(', ')}" unless removals.empty?
-        parts << "approve missing #{missing_files.join(', ')}" unless missing_files.empty?
+        approvable = missing_files.reject { |m| m == 'tools.yml' }
+        restore_only = missing_files.select { |m| m == 'tools.yml' }
+        parts << "approve missing #{approvable.join(', ')}" unless approvable.empty?
+        parts << "restore missing #{restore_only.join(', ')}" unless restore_only.empty?
         line += "; plan #{w['plan_id']}: #{parts.join('; ')}"
       else
         line += '; no withdrawals'
