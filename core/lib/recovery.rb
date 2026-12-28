@@ -124,13 +124,15 @@ module UG
       sanitize_metadata(doc)
     end
 
-    def initialize(root:, test_mode:, home: nil, store: nil, free_bytes: nil, stop_at: nil)
+    def initialize(root:, test_mode:, home: nil, store: nil, free_bytes: nil, stop_at: nil, pause_at: nil, pause_file: nil)
       @root = root
       @test_mode = test_mode
       @home_override = home
       @store_override = store
       @free_override = free_bytes
       @stop_at = stop_at
+      @pause_at = pause_at
+      @pause_file = pause_file
       @root_mode = Process.uid == 0
       @tool = nil
     end
@@ -469,14 +471,15 @@ module UG
                             'run ug-recover as root for the owner')
       end
       if @root_mode
-        if @test_mode || @home_override || @store_override || @free_override || @stop_at
+        if @test_mode || @home_override || @store_override || @free_override || @stop_at ||
+           @pause_at || @pause_file
           raise unsafe!('test options are refused as root; nothing changed')
         end
       else
         unless @test_mode
           raise UG::Error.new(77, 'recovery-store-denied',
                               'recovery store denied: the trusted recovery operation must run as root',
-                              'ask the owner')
+                              'the recovery store is owner-only; run ug-recover as root with the trusted recovery operation')
         end
         if @home_override.nil? || @home_override.to_s.empty?
           raise UG::Error.new(64, 'usage', '--home is needed with --test-mode', 'call it as the message shows')
@@ -543,12 +546,49 @@ module UG
         if pw.name == 'root' || pw.name == '_ugstage' || pw.uid == 0 || (stage && pw.uid == stage.uid)
           raise unsafe!("#{owner_dir} must belong to the owner of the Mac")
         end
-        @account_uid = uid
-        @account_gid = pw.gid
-        @account_name = pw.name
-        @home = pw.dir
+        record = File.join(@root, 'record')
+        rst = lstat_or_nil(record)
+        unless rst && rst.file? && !rst.symlink? && rst.uid == 0 &&
+               (rst.mode & 0o022).zero? && rst.size <= 65_536
+          raise unsafe!("#{record} must be a plain root-owned record file", 'run ug-setup to repair the installation')
+        end
+        raw = begin
+          File.open(record, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) { |file| file.read(65_537) } || ''
+        rescue SystemCallError
+          ''
+        end
+        raw = raw.force_encoding(Encoding::UTF_8)
+        unless raw.valid_encoding? && raw.bytesize <= 65_536
+          raise unsafe!("#{record} is not valid", 'run ug-setup to repair the installation')
+        end
+        user_lines = raw.lines.map(&:split).select { |parts| parts[0] == 'user' }
+        home_lines = raw.lines.map(&:split).select { |parts| parts[0] == 'home' }
+        unless user_lines.length == 1 && user_lines[0].length == 3 &&
+               user_lines[0][1].match?(/\A[a-z][a-z0-9_-]{0,30}\z/) &&
+               user_lines[0][2].match?(/\A\d+\z/) &&
+               (home_lines.empty? || (home_lines.length == 1 && home_lines[0][1] == "/Users/#{user_lines[0][1]}"))
+          raise unsafe!("#{record} must name one installed account user", 'run ug-setup to repair the installation')
+        end
+        account = begin
+          Etc.getpwnam(user_lines[0][1])
+        rescue ArgumentError
+          nil
+        end
+        raise settings!("#{record} names a user that does not exist") unless account
+        unless account.uid == user_lines[0][2].to_i && account.name == user_lines[0][1] &&
+               account.uid != 0 && account.name != '_ugstage' &&
+               (stage.nil? || account.uid != stage.uid) && account.uid != uid
+          raise unsafe!("#{record} account does not match the installed user", 'run ug-setup to repair the installation')
+        end
+        @account_uid = account.uid
+        @account_gid = account.gid
+        @account_name = account.name
+        @home = account.dir
         hst = lstat_or_nil(@home)
-        raise unsafe!("#{@home} does not belong to a regular account") unless hst && hst.directory? && hst.uid == uid
+        unless hst && hst.directory? && !hst.symlink? && hst.uid == account.uid &&
+               File.realpath(@home) == @home && (hst.mode & 0o022).zero?
+          raise unsafe!("#{@home} does not belong to the installed account")
+        end
       else
         @account_uid = Process.uid
         @account_gid = Process.gid
@@ -1403,10 +1443,21 @@ module UG
     end
 
     def test_stop!(stage)
-      return unless @stop_at == stage
-      $stderr.puts "#{PROGRAM}: interrupted at #{stage}"
+      if @stop_at == stage
+        $stderr.puts "#{PROGRAM}: interrupted at #{stage}"
+        $stderr.flush
+        exit!(143)
+      end
+      return unless @pause_at == stage
+      raise unsafe!('test pause needs an absolute pause file') unless plain_abs?(@pause_file)
+      File.open(@pause_file, File::WRONLY | File::CREAT | File::TRUNC | File::NOFOLLOW, 0o600) do |file|
+        file.write("paused at #{stage} pid #{Process.pid}\n")
+        file.flush
+        file.fsync
+      end
+      $stderr.puts "#{PROGRAM}: paused at #{stage}"
       $stderr.flush
-      exit!(143)
+      loop { sleep 60 }
     end
 
     def active_pair_slot(ts, version)
@@ -1577,7 +1628,7 @@ module UG
                       mode_for: ->(entry) { (entry['mode'] & 0o111) != 0 ? 0o500 : 0o400 })
         stopped = false
         stop_after = lambda do
-          if @stop_at == 'snapshot' && !stopped
+          if (@stop_at == 'snapshot' || @pause_at == 'snapshot') && !stopped
             stopped = true
             test_stop!('snapshot')
           end
@@ -2678,6 +2729,10 @@ if $PROGRAM_NAME == __FILE__
       opts[:free_bytes] = value.to_i
     when '--test-stop-at'
       opts[:stop_at] = need.call(args, arg)
+    when '--test-pause-at'
+      opts[:pause_at] = need.call(args, arg)
+    when '--test-pause-file'
+      opts[:pause_file] = need.call(args, arg)
     when /\A--(root|home|store|tool|version|confirm|test-free-bytes|free-bytes)=(.*)\z/
       key = Regexp.last_match(1)
       value = Regexp.last_match(2)
@@ -2709,6 +2764,9 @@ if $PROGRAM_NAME == __FILE__
   unless opts[:root]
     UG::Recovery.usage('--root needs a path')
   end
+  if opts[:pause_at].nil? != opts[:pause_file].nil?
+    UG::Recovery.usage('--test-pause-at and --test-pause-file must be given together')
+  end
 
   begin
     if action == 'status'
@@ -2725,7 +2783,9 @@ if $PROGRAM_NAME == __FILE__
       home: opts[:home],
       store: opts[:store],
       free_bytes: opts[:free_bytes],
-      stop_at: opts[:stop_at]
+      stop_at: opts[:stop_at],
+      pause_at: opts[:pause_at],
+      pause_file: opts[:pause_file]
     )
     recovery.authorize!
     recovery.validate_root!

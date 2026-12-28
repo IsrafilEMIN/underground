@@ -2649,6 +2649,23 @@ module UG
         end
       end
 
+      def archived_tool_for(program)
+        return nil unless program.is_a?(String)
+        prefix = File.join(@root, 'tools') + '/'
+        return nil unless program.start_with?(prefix)
+        name = program[prefix.length..-1].split('/').first
+        return nil unless name.is_a?(String) && NAME_RE.match?(name)
+        marker = UG::Tools.tool_state_path(@root, name)
+        st = Services.lstat(marker)
+        return nil unless st && st.file? && !st.symlink? && st.size <= 4096
+        raw = File.open(marker, File::RDONLY | File::NOFOLLOW) { |file| file.read(4097) }
+        return nil unless raw.is_a?(String) && raw.bytesize <= 4096
+        doc = JSON.parse(raw)
+        doc.is_a?(Hash) && doc['state'] == 'archived' ? name : nil
+      rescue SystemCallError, JSON::ParserError
+        nil
+      end
+
       def execute(entry, extra, home, capture, job: false)
         argv = Array(entry['argv'])
         if argv.empty? || !argv.all? { |a| a.is_a?(String) && PRINTABLE_RE =~ a }
@@ -2656,6 +2673,12 @@ module UG
         end
         argv = argv + extra
         program = argv[0]
+        archived = archived_tool_for(program)
+        if archived
+          raise UG::Error.new(2, 'archived',
+                              "the archived tool #{archived} cannot start; reactivate it before starting",
+                              'reactivate the tool and try again')
+        end
         raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
         guard_check!(entry)
         confine = confinement_for(entry, home)

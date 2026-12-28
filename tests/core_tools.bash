@@ -1135,9 +1135,9 @@ abort "missing plan id: #{w.inspect}" unless plan.is_a?(String) && !plan.empty?
 ' "$CT_OUT" || fail 'the absent preview reports the tool withdrawal and plan'
   printf '%s\n' "$CT_OUT" >"$UG_TMPDIR/preview.json" || fail 'save the withdrawal preview'
   ct_sync_run
-  assert_eq 78 "$CT_RC" "an unapproved tool withdrawal is refused: $CT_OUT"
-  assert_contains 'withdrawal not approved' "$CT_OUT" 'the refusal names the unapproved withdrawal'
-  assert_contains 'record explicit owner withdrawal' "$CT_OUT" 'the refusal gives the approval action'
+  assert_eq 2 "$CT_RC" "an unapproved tool withdrawal needs confirmation: $CT_OUT"
+  assert_contains 'confirm the removal' "$CT_OUT" 'the refusal asks to confirm the removal'
+  assert_contains 'previewed plan id' "$CT_OUT" 'the refusal gives the approval action'
   assert_eq "$archive_commit" "$(readlink "$CT_ROOT/config/current")" 'an unapproved withdrawal keeps current'
   assert_eq archived "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"].length==1 && d["tools"][0]["name"]=="gh"; print d["tools"][0]["state"]' "$wish")" 'an unapproved withdrawal keeps the archived wish'
   /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e '

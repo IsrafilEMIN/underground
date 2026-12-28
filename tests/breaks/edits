@@ -3253,7 +3253,7 @@
 +        File.chmod(0o755, dir)
 
 @ 49.20 core/lib/places.rb
--        next unless state == 'archived' || state == 'absent'
+-        next unless all || state == 'archived' || state == 'absent'
 +        next unless false
 
 @ 49.21 core/lib/places.rb
@@ -3832,3 +3832,281 @@
 @ 62.7 core/lib/places.rb
 -      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
 +      old_places_expected = false
+
+@ 62.8 core/lib/install-tool.bash
+-  ins_smoke_test "$ins_stage/copy"
++  ins_smoke_test "$from"
+
+@ 62.9 core/lib/tools-service.rb
+-        File.chmod(0o700, dir)
++        File.chmod(0o755, dir)
+
+@ 62.10 core/lib/tools-service.rb
+-          seed(key, commit)
++          Array(parse_state&.fetch('tools', nil)).each { |item| apply_archive(item) }
++          seed(key, commit)
+
+@ 62.11 core/lib/tools-service.rb
+-        remove_absent_tree(dir)
++        apply_archive(tool)
+
+@ 62.12 core/lib/tools-service.rb
+-        File.unlink(marker) if mst
++        File.chmod(0o600, marker) if mst
+
+@ 62.28 core/lib/install-tool.bash
+-      ! found=$(ins_describe "$ins_dest") || [[ $found != "$(cat "$ins_manifest")" ]]; then
++      ! found=$(ins_describe "$ins_dest") || [[ -z $found ]]; then
+
+@ 62.51 core/lib/tools-service.rb
+-        File.unlink(link_path) if link
++        File.unlink(link_path) if link && !link.symlink?
+
+@ 62.13 core/lib/places.rb
+-                 elsif previous['version'] != entry['version'] || previous_state != 'active'
+-                   'changed'
++                 elsif previous['version'] != entry['version'] || previous_state != 'active'
++                   'unchanged'
+
+@ 62.14 core/lib/places.rb
+-          'action' => 'no longer requested',
++          'action' => 'added',
+
+@ 62.16 core/lib/places.rb
+-            if removals.any? { |removal| removal.is_a?(String) && removal.start_with?('tool:') }
++            if false
+
+@ 62.17 core/lib/places.rb
+-          'data' => 'retained',
+-          'rollback' => state == 'absent' ? 'removed' : 'retained'
++          'data' => 'retained',
++          'rollback' => 'retained'
+
+@ 62.20 core/lib/places.rb
+-        raise UG::Error.new(78, 'tools-invalid', "tools.yml: #{e.message}", 'correct tools.yml and push it again')
++        raise UG::Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
+
+@ 62.21 core/lib/places.rb
+-      installed_version(entry[:requires][:name]) != entry[:requires][:version]
++      false
+
+@ 62.25 core/lib/recovery.rb
+-        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
+-        pending['stage'] = 'reverting'
++        unless system('git', 'ls-remote', 'https://127.0.0.1:9/offline.git', out: File::NULL, err: File::NULL)
++          raise snapshot_bad!('snapshot verification: the release fetch failed offline', 77)
++        end
++        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
++        pending['stage'] = 'reverting'
+
+@ 62.26 core/lib/recovery.rb
+-      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
+-             content_entries(data_actual) == content_entries(record['data_entries'])
+-        raise snapshot_bad!("snapshot verification: pair #{slot} does not match its manifest", 77)
+-      end
++      if false
++        raise snapshot_bad!("snapshot verification: pair #{slot} does not match its manifest", 77)
++      end
+
+@ 62.27 core/lib/recovery.rb
+-      unless current == accepted['version']
+-        raise snapshot_bad!('data mismatch: binary-only revert refused; the program and data do not match the accepted pair', 77)
+-      end
++      if false
++        raise snapshot_bad!('data mismatch: binary-only revert refused; the program and data do not match the accepted pair', 77)
++      end
+
+@ 62.39 core/lib/recovery.rb
+-        ts['accepted'] = accepted
+-        ts['running'] = previous_version
+-        ts['pending'] = nil
++        if File.symlink?(File.join(config_store, 'current'))
++          tmp = File.join(config_store, ".current.#{Process.pid}.#{rand(1_000_000)}")
++          File.symlink(accepted['config_commit'], tmp)
++          File.rename(tmp, File.join(config_store, 'current'))
++        end
++        ts['accepted'] = accepted
++        ts['running'] = previous_version
++        ts['pending'] = nil
+
+@ 62.52 core/lib/services.rb
+-      def check_launch_code_search!(entry, argv, env, home)
+-        return true unless @role == 'agent'
++      def check_launch_code_search!(entry, argv, env, home)
++        return true
+
+@ 62.53 core/lib/recovery.rb
+-          switch_current(tool, previous_version)
+-          current = current_version(tool)
++          switch_current(tool, pending['version'])
++          current = current_version(tool)
+
+@ 62.54 core/lib/recovery.rb
+-      return if pending['stateless'] || pair_record['stateless'] == true
++      return
+
+@ 62.55 core/lib/services.rb
+-            elsif CODE_SEARCH_KEYS.include?(name)
++            elsif false
+
+@ 62.57 core/lib/recovery.rb
+-        if st.file?
+-          raise unsafe!("#{rel} is a hard link") if st.nlink > 1
+-          ensure_no_data_executable!(st, rel)
+-          ensure_no_open_journal!(st, rel, name) if path != lock
++        if st.file?
++          raise unsafe!("#{rel} is a hard link") if st.nlink > 1
++          nil
++          ensure_no_open_journal!(st, rel, name) if path != lock
+
+@ 62.29 core/lib/recovery.rb
+-      fields = %w[tool version tool_digest data_digest config_commit dependencies external_plan_digest access tool_entries data_entries stateless]
++      fields = %w[tool version tool_digest data_digest config_commit external_plan_digest tool_entries data_entries stateless]
+
+@ 62.30 core/lib/recovery.rb
+-      if free < need
++      if false
+
+@ 62.31 core/lib/recovery.rb
+-        pending['stage'] = 'protecting'
++        ts['pairs'] = []
++        pending['stage'] = 'protecting'
+
+@ 62.32 core/lib/recovery.rb
+-        unless covered
++        if false
+
+@ 62.33 core/lib/recovery.rb
+-        if group.include?(tool)
++        if false
+
+@ 62.34 core/lib/recovery.rb
+-      stateless = stateless_list.include?(tool)
++      stateless = false
+
+@ 62.35 core/lib/recovery.rb
+-        if rel.nil? || rel == ''
++        if false
+
+@ 62.15 core/lib/recovery.rb
+-        unless @test_mode
++        unless @test_mode || @home_override.nil?
+
+@ 62.36 core/lib/recovery.rb
+-      write_atomic(state_file, JSON.generate(state) + "\n", 0o600)
++      write_atomic(state_file, JSON.generate(state) + "\n", 0o644)
+
+@ 62.37 core/lib/recovery.rb
+-                              'the recovery store is owner-only; run ug-recover as root with the trusted recovery operation')
++                              'the recovery store is owner-only; ask the owner')
+
+@ 62.40 core/lib/transfer.rb
+-      fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
++      fail!(76, 'not_independent', 'not independent') if backup['independent'] == false
+
+@ 62.41 core/lib/recovery.rb
+-                               pair_rec['data_entries'], trial_data, uid: @account_uid, gid: @account_gid)
++                               [], trial_data, uid: @account_uid, gid: @account_gid)
+
+@ 62.56 core/lib/recovery.rb
+-        walk_boundary_root(root, rel_root, declared, lock)
++        walk_boundary_root(root, rel_root, declared, lock) if prefix == DATA_ROOTS['cache']
+
+@ 62.43 core/lib/recovery.rb
+-        pending['stage'] = 'protecting'
+-        pending['protecting_at'] = iso
+-        save_state(state)
+-        test_stop!('quiesce')
++        pending['stage'] = 'protected'
++        pending['protecting_at'] = iso
++        save_state(state)
++        test_stop!('quiesce')
+
+@ 62.44 core/lib/recovery.rb
+-              copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
+-                                  mode: 0o400)
+-              stop_after.call
++              stop_after.call
++              copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
++                                  mode: 0o400)
+
+@ 62.45 core/lib/recovery.rb
+-    def journal_sidecar?(name)
+-      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
+-    end
++    def journal_sidecar?(name)
++      false
++    end
+
+@ 62.46 core/lib/recovery.rb
+-        ts['pending'] = nil
+-        ts['held'] = { 'version' => rejected_version, 'at' => iso, 'reason' => 'rejected' }
+-        ts['blocked'] = nil
++        ts['pending'] = nil
++        ts['held'] = nil
++        ts['blocked'] = nil
+
+@ 62.47 core/lib/recovery.rb
+-        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
+-        pending['stage'] = 'reverting'
+-        save_state(state)
+-        test_stop!('rollback')
++        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
++        pending['stage'] = 'trial'
++        save_state(state)
++        test_stop!('rollback')
+
+@ 62.48 core/lib/recovery.rb
+-      prune.each do |slot|
+-        next unless slot.is_a?(String) && !slot.empty?
+-        begin
++      prune.each do |slot|
++        next unless slot.is_a?(String) && !slot.empty?
++        slot = cleanup['keep_slot']
++        begin
+
+@ 62.49 core/lib/recovery.rb
+-        save_state(state)
+-        test_stop!('acceptance')
++        test_stop!('acceptance')
+
+@ 62.50 core/lib/recovery.rb
+-        ts['pending'] = nil
+-        ts['held'] = { 'version' => rejected_version, 'at' => iso, 'reason' => 'rejected' }
+-        ts['blocked'] = nil
++        ts['pending'] = nil
++        ts['held'] = { 'version' => rejected_version, 'at' => iso, 'reason' => 'rejected' }
++        ts['pairs'] = []
++        ts['blocked'] = nil
+
+@ 62.24 core/lib/recovery.rb
+-        item['held'] = held['version'] if held.is_a?(Hash) && self.class.safe_version?(held['version'])
++        item['held'] = nil if held.is_a?(Hash) && self.class.safe_version?(held['version'])
+
+@ 62.38 core/lib/recovery.rb
+-      out = { 'format' => 1, 'tools' => {} }
++      out = doc.dup
+
+@ 62.42 core/lib/tools-service.rb
+-          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
++          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"] if name == tool['name']
+
+@ 62.58 core/lib/tools-service.rb
+-        if held.is_a?(Hash) && held['version'] == tool['version']
++        if false
+
+@ 62.18 core/lib/tools-service.rb
+-        File.chmod(0o700, dir)
++        File.chmod(0o755, dir)
+
+@ 62.19 core/lib/tools-service.rb
+-        File.unlink(link_path) if link
++        File.unlink(link_path) if false
+
+@ 62.22 core/lib/tools-service.rb
+-          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
++          return nil
+
+@ 62.23 core/lib/tools-service.rb
+-        if held.is_a?(Hash) && held['version'] == tool['version']
++        if false

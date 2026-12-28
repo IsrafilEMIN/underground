@@ -726,7 +726,8 @@ module UG
       if check
         call_links(old_links, new_links, true)
         result = { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
-        result['tools'] = tool_lifecycle_preview(@tools_info[:list], old_tools, tool_dependents)
+        preview_dependents = tool_dependents_for(@tools_info[:list], entries, services, all: true)
+        result['tools'] = tool_lifecycle_preview(@tools_info[:list], old_tools, preview_dependents)
         if withdrawal
           result['withdrawal'] = withdrawal
           result['removals'] = withdrawal['removals']
@@ -761,6 +762,10 @@ module UG
         end
         if !removals.empty?
           unless approved
+            if removals.any? { |removal| removal.is_a?(String) && removal.start_with?('tool:') }
+              raise Error.new(2, 'confirmation', 'confirm the removal',
+                              'confirm the removal with the previewed plan id')
+            end
             raise Error.new(78, 'withdrawal', 'withdrawal not approved', 'record explicit owner withdrawal')
           end
           approved_withdrawal = true
@@ -1639,12 +1644,12 @@ module UG
       deps.uniq.sort
     end
 
-    def tool_dependents_for(tools_list, entries, services)
+    def tool_dependents_for(tools_list, entries, services, all: false)
       dependents = {}
       Array(tools_list).each do |tool|
         next unless tool.is_a?(Hash)
         state = tool['state'] || 'active'
-        next unless state == 'archived' || state == 'absent'
+        next unless all || state == 'archived' || state == 'absent'
         name = tool['name']
         deps = []
         Array(entries).each do |entry|
@@ -1702,7 +1707,9 @@ module UG
           'state' => state,
           'old_version' => old_version,
           'requested_version' => entry['version'],
-          'dependents' => Array(tool_dependents[name]).uniq.sort
+          'dependents' => Array(tool_dependents[name]).uniq.sort,
+          'data' => 'retained',
+          'rollback' => state == 'absent' ? 'removed' : 'retained'
         }
       end
       Array(old_tools).each do |entry|
@@ -1714,7 +1721,9 @@ module UG
           'state' => nil,
           'old_version' => entry['version'],
           'requested_version' => nil,
-          'dependents' => []
+          'dependents' => [],
+          'data' => 'retained',
+          'rollback' => 'retained'
         }
       end
       preview
