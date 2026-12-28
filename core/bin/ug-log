@@ -22,6 +22,8 @@ events = false
 name = nil
 last = nil
 run_filter = nil
+cursor_filter = nil
+all_events = false
 follow = false
 json_out = false
 args = ARGV.dup
@@ -62,6 +64,20 @@ until args.empty?
     run_filter = value
   when /\A--run=(.*)\z/
     run_filter = Regexp.last_match(1)
+  when '--cursor'
+    value = args.shift
+    if value.nil? || value !~ /\A[0-9]+\z/
+      UG::Messages.stop(program, 'usage', '--cursor needs a non-negative number')
+    end
+    cursor_filter = value.to_i
+  when /\A--cursor=(.*)\z/
+    value = Regexp.last_match(1)
+    if value !~ /\A[0-9]+\z/
+      UG::Messages.stop(program, 'usage', '--cursor needs a non-negative number')
+    end
+    cursor_filter = value.to_i
+  when '--all'
+    all_events = true
   when '--follow'
     follow = true
   when '--json'
@@ -76,6 +92,12 @@ until args.empty?
     end
   end
 end
+if (!cursor_filter.nil? || all_events) && !events
+  UG::Messages.stop(program, 'usage', '--cursor and --all require --events')
+end
+if !cursor_filter.nil? && all_events
+  UG::Messages.stop(program, 'usage', 'use either --cursor or --all, not both')
+end
 if events && (!published || !json_out || name)
   UG::Messages.stop(program, 'usage', '--events requires --published PATH --json and no block name')
 end
@@ -88,25 +110,53 @@ if published
   rescue UG::Error => error
     UG::Messages.fail_with(program, error)
   end
-  records = snapshot[events ? 'events' : 'log']
   run = snapshot['run']
-  valid = run.is_a?(String) && run.match?(/\A[0-9]+\z/) && UG::Messages.parse_time(snapshot['last_run']) &&
-          records.is_a?(Array) && (events || records.size == 1) && records.all? do |row|
-    next false unless row.is_a?(Hash) && row['format'] == 1 && row['run'] == run &&
-                      row['time'] == snapshot['last_run']
-    if events
-      allowed = %w[format time run event id since occurrence_id]
-      (row.keys - allowed).empty? && %w[begin end].include?(row['event']) &&
-        row['id'].is_a?(String) && !row['id'].empty? &&
-        UG::Messages.parse_time(row['since']) &&
-        (!row.key?('occurrence_id') || (row['occurrence_id'].is_a?(String) &&
-          UG::Messages::UUID =~ row['occurrence_id']))
-    else
-      row['block'] == 'sync' && %w[info error].include?(row['level']) && row['text'].is_a?(String)
+  last_run = snapshot['last_run']
+  replay = events && (!cursor_filter.nil? || all_events)
+  base_valid = run.is_a?(String) && run.match?(/\A[0-9]+\z/) && UG::Messages.parse_time(last_run)
+  if events
+    records = snapshot['events']
+    valid = base_valid && UG::Messages.valid_public_events?(records, latest: true, run: run, time: last_run)
+  else
+    records = snapshot['log']
+    valid = base_valid && records.is_a?(Array) && records.size == 1 && records.all? do |row|
+      row.is_a?(Hash) && row['format'] == 1 && row['run'] == run &&
+        row['time'] == last_run && row['block'] == 'sync' &&
+        %w[info error].include?(row['level']) && row['text'].is_a?(String)
     end
   end
   UG::Messages.stop(program, 'settings', 'missing or invalid public records; run ug-sync') unless valid
-  exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
+  if replay
+    event_cursor = snapshot['event_cursor']
+    unless event_cursor.is_a?(Integer) && event_cursor >= 0
+      UG::Messages.stop(program, 'settings', 'missing or invalid event cursor; run ug-sync')
+    end
+    history = snapshot['event_history']
+    unless UG::Messages.valid_event_history?(history, event_cursor)
+      UG::Messages.stop(program, 'settings', 'missing or invalid event history; run ug-sync')
+    end
+    overlap = [records.size, history.size].min
+    if !records.empty? && (overlap == 0 || history.last(overlap) != records.last(overlap))
+      UG::Messages.stop(program, 'settings', 'the event history does not match the status; run ug-sync')
+    end
+    if all_events
+      unless event_cursor == 0 || (!history.empty? && history.first['cursor'] == 1)
+        UG::Messages.stop(program, 'settings', 'the event history is incomplete; read the status snapshot again')
+      end
+      records = history
+    elsif cursor_filter > event_cursor
+      UG::Messages.stop(program, 'settings', 'the event cursor is ahead of the published status; read the status snapshot again')
+    elsif cursor_filter == event_cursor
+      records = []
+    elsif history.empty? || history.first['cursor'] > cursor_filter + 1
+      UG::Messages.stop(program, 'settings', 'the event history is incomplete; read the status snapshot again')
+    else
+      records = history.select { |row| row['cursor'] > cursor_filter }
+    end
+    records = records.select { |row| row['run'] == run_filter } if run_filter
+  else
+    exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
+  end
   records = records.last(last) if last && last < records.size
   records.each { |row| log_emit(row, nil, json_out) }
   exit 0

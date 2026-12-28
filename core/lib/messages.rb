@@ -12,7 +12,9 @@ module UG
     DEFAULT_PUBLISHED = '/Users/Shared/underground-status/underground.json'
     ALERT_TIMEOUT = 10
     MAX_STATUS = 1_048_576
+    MAX_HISTORY_BYTES = 131_072
     UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+    PUBLIC_EVENT_FIELDS = %w[format time run event id since occurrence_id cursor].freeze
 
     SECRET_PATTERN = Regexp.new(
       'gh[pousr]_[A-Za-z0-9]{20,}' \
@@ -78,6 +80,51 @@ module UG
       rescue ArgumentError
         nil
       end
+    end
+
+    def self.valid_public_event?(row, latest: false, run: nil, time: nil, require_cursor: false)
+      return false unless row.is_a?(Hash)
+      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
+      return false unless row['format'] == 1
+      return false unless %w[begin end].include?(row['event'])
+      return false unless row['run'].is_a?(String) && row['run'].match?(/\A[0-9]+\z/)
+      return false unless row['id'].is_a?(String) && !row['id'].empty?
+      return false unless parse_time(row['time']) && parse_time(row['since'])
+      if row.key?('occurrence_id')
+        return false unless row['occurrence_id'].is_a?(String) && UUID =~ row['occurrence_id']
+      end
+      if row.key?('cursor')
+        return false unless row['cursor'].is_a?(Integer) && row['cursor'] >= 1
+      elsif require_cursor
+        return false
+      end
+      if latest
+        return false unless row['run'] == run && row['time'] == time
+      end
+      true
+    end
+
+    def self.valid_public_events?(events, latest: false, run: nil, time: nil, require_cursor: false)
+      return false unless events.is_a?(Array)
+      present = events.map { |row| row.is_a?(Hash) && row.key?('cursor') }
+      return false if present.any? && !present.all?
+      previous = nil
+      events.each do |row|
+        return false unless valid_public_event?(row, latest: latest, run: run, time: time, require_cursor: require_cursor)
+        cursor = row['cursor']
+        next if cursor.nil?
+        return false if previous && cursor != previous + 1
+        previous = cursor
+      end
+      true
+    end
+
+    def self.valid_event_history?(history, latest_cursor = nil)
+      return false unless valid_public_events?(history, require_cursor: true)
+      return true if latest_cursor.nil?
+      return false unless latest_cursor.is_a?(Integer) && latest_cursor >= 0
+      return true if history.empty?
+      history.last['cursor'] == latest_cursor
     end
 
     def self.secret_message(name, problem, hint)
@@ -246,6 +293,7 @@ module UG
       run = state['run'].to_i + 1
       old_active = state['active']
       pending = state['pending'].dup
+      history = state['event_history'].dup
       cursor = state['event_cursor']
       log = []
       if corrupt
@@ -326,9 +374,14 @@ module UG
         alerted = prev ? prev['alerted'] == true : false
         occurrence_id = prev ? prev['occurrence_id'] : SecureRandom.uuid
         entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since, 'occurrence_id' => occurrence_id }
-        events << public_event(run, stamp, 'begin', entry) unless prev
         begin_cursor = prev && prev['begin_cursor']
-        if !prev || (alert_argv && !alerted && !begin_cursor)
+        if !prev
+          cursor += 1
+          begin_cursor = cursor
+          event = public_event(run, stamp, 'begin', entry, begin_cursor)
+          events << event
+          history << event
+        elsif alert_argv && !alerted && !begin_cursor
           cursor += 1
           begin_cursor = cursor
         end
@@ -342,8 +395,10 @@ module UG
       old_active.keys.sort.each do |id|
         next if current.key?(id)
         prev = old_active[id]
-        events << public_event(run, stamp, 'end', prev)
         cursor += 1
+        event = public_event(run, stamp, 'end', prev, cursor)
+        events << event
+        history << event
         new_pending << event('end', prev, cursor) if alert_argv && prev['alerted'] == true
       end
       unless new_pending.empty?
@@ -353,7 +408,8 @@ module UG
         pending.concat(ordered)
       end
 
-      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor }
+      history = prune_history(history, now)
+      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history }
       save_state(state_out)
       alert_failed = false
       alert_held = false
@@ -429,6 +485,7 @@ module UG
         'run' => run.to_s,
         'log' => [log_line(run, stamp, 'sync', error ? 'error' : 'info', error ? 'sync failed' : 'sync finished')],
         'events' => events,
+        'event_history' => history,
         'last_run' => stamp,
         'event_cursor' => cursor,
         'stale_after' => iso(now + stale_after_seconds)
@@ -551,10 +608,11 @@ module UG
       value
     end
 
-    def public_event(run, stamp, kind, msg)
+    def public_event(run, stamp, kind, msg, cursor)
       event = { 'format' => 1, 'time' => stamp, 'run' => run.to_s, 'event' => kind,
                 'id' => msg['id'], 'since' => msg['since'] }
       event['occurrence_id'] = msg['occurrence_id'] if msg['occurrence_id'].is_a?(String)
+      event['cursor'] = cursor
       event
     end
 
@@ -582,6 +640,23 @@ module UG
     def stale_after_seconds
       value = @config['every'] * 3
       value < 30 ? 30 : value
+    end
+
+    def prune_history(history, now)
+      cutoff = now - (@config['log_days'] * 86_400)
+      kept = history.select do |row|
+        time = self.class.parse_time(row['time'])
+        time && time >= cutoff
+      end
+      encoded = kept.map { |row| JSON.generate(row) }
+      total = 2 + encoded.inject(0) { |sum, row| sum + row.bytesize } + [kept.size - 1, 0].max
+      start = 0
+      while start < kept.size && total > MAX_HISTORY_BYTES
+        total -= encoded[start].bytesize
+        total -= 1 if kept.size - start > 1
+        start += 1
+      end
+      kept[start, kept.size - start] || []
     end
 
     def alert_command
@@ -657,7 +732,9 @@ module UG
       end
       cursor = prev && prev['event_cursor']
       cursor = 0 unless cursor.is_a?(Integer) && cursor >= 0
-      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor }
+      history = prev && prev['event_history']
+      history = [] unless self.class.valid_event_history?(history, cursor)
+      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor, 'event_history' => history }
     end
 
     def load_state
@@ -707,8 +784,10 @@ module UG
             pending << item.select { |key, _| fields.include?(key) }
           end
         end
+        history = parsed.fetch('event_history', [])
+        return [seed_state, true] unless self.class.valid_event_history?(history, cursor)
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
-        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor }, false]
+        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history }, false]
       end
       [seed_state, false]
     end

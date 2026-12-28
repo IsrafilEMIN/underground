@@ -1820,6 +1820,18 @@
 -        'event_cursor' => cursor,
 +        'event_cursor' => 0,
 
+@ 44.22 core/lib/messages.rb
+-      history = state['event_history'].dup
++      history = []
+
+@ 44.23 core/bin/ug-log
+-      records = history.select { |row| row['cursor'] > cursor_filter }
++      records = history.select { |row| row['cursor'] >= cursor_filter }
+
+@ 44.24 core/lib/messages.rb
+-        time && time >= cutoff
++        time
+
 @ 45.1 core/lib/config.bash
 -    cfg_sync=1; cfg_sync_json=$sync_out
 +    cfg_sync=0; cfg_sync_json=$sync_out
@@ -2856,8 +2868,8 @@
 +  while false; do
 
 @ 52.1 core/lib/messages.rb
--        events << public_event(run, stamp, 'begin', entry) unless prev
-+        events << public_event(run, stamp, 'begin', entry) if alert_argv && !prev
+-        if !prev
++        if alert_argv && !prev
 
 @ 52.2 core/bin/ug-switch
 -    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
@@ -2868,8 +2880,8 @@
 +  runner.check_args!(entry, [])
 
 @ 52.4 core/bin/ug-log
--  exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
-+  exit 0 if name && name != 'sync'
+-    exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
++    exit 0 if name && name != 'sync'
 
 @ 52.5 core/bin/ug-switch
 -    unless pw && pw.name.is_a?(String) && pw.name == agent_name

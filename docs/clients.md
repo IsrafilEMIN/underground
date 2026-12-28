@@ -1,6 +1,6 @@
 # Clients: public terminal status, log and agent services
 
-A terminal client can check sync health, read the latest public sync summary and message changes, list enabled agent services and run a permitted on-call agent service. The journey is provider-neutral: it works from any terminal or harness that can run commands and parse JSON, with no chat or model provider, notification command or optional Automation. Examples use `core/bin/...` from this repository, `<root>` for the installation folder (for example `/opt/underground`) and the default published status file.
+A terminal client can check sync health, read the latest public sync summary, replay ordered public message changes from a cursor, list enabled agent services and run a permitted on-call agent service. The journey is provider-neutral: it works from any terminal or harness that can run commands and parse JSON, with no chat or model provider, notification command or optional Automation. Examples use `core/bin/...` from this repository, `<root>` for the installation folder (for example `/opt/underground`) and the default published status file.
 
 ## Safe boundaries
 
@@ -8,7 +8,7 @@ A terminal client can check sync health, read the latest public sync summary and
 - Do not read the owner settings file (`host.yml`), `<root>/owner/`, secret files, the owner log, the agent home state or logs, launchd plists, the wish or tool result files, or the owner service manifests. Do not open the protected config store directly either; `ug-switch --root` reads only the agent manifest on the caller's behalf and `ug-run --root` reads the runtime manifests for its checks.
 - Do not use `ug-log --config`: it reads the owner log or the agent's own log and is role-restricted (owner, or the agent for its own log; other users exit `2`). A terminal client reads public records only with `--published`.
 - Service state changes only as the owner with `ug-switch --config PATH on|off NAME`. `ug-switch --root` is read-only and refuses `on` and `off` (`2`). `ug-run --root` runs an enabled on-call service for the caller's account with allowed arguments only; it is not a general command runner.
-- Public output is safe to show: status messages are scrubbed for secret values and configured secret paths, the public sync log is a fixed summary, public events carry no message text or advice, and `ug-log --published` prints only stored public records.
+- Public output is safe to show: status messages are scrubbed for secret values and configured secret paths, the public sync log is a fixed summary, public events carry no message text or advice, and `ug-log --published` prints only stored public records, including the retained public event history.
 - Errors from `ug-status` and `ug-log --published` go to standard error with the exit code only; there is no JSON error object to parse. `ug-switch --json` and `ug-run --json` refusals print JSON objects as shown below.
 
 ## Status
@@ -17,7 +17,7 @@ A terminal client can check sync health, read the latest public sync summary and
 core/bin/ug-status --published /Users/Shared/underground-status/underground.json --json
 ```
 
-New snapshots return the existing format-1 status plus `run`, `log` and `events`:
+New snapshots return the existing format-1 status plus `run`, `log`, `events`, `event_history` and `event_cursor`:
 
 ```json
 {
@@ -36,7 +36,10 @@ New snapshots return the existing format-1 status plus `run`, `log` and `events`
     {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "block": "sync", "level": "error", "text": "sync failed"}
   ],
   "events": [
-    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "event": "begin", "id": "fetch-failed", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
+    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "event": "begin", "id": "fetch-failed", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90", "cursor": 2}
+  ],
+  "event_history": [
+    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "event": "begin", "id": "fetch-failed", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90", "cursor": 2}
   ],
   "last_run": "2027-01-04T20:00:00Z",
   "stale_after": "2027-01-04T20:03:00Z",
@@ -45,9 +48,10 @@ New snapshots return the existing format-1 status plus `run`, `log` and `events`
 ```
 
 - `state` is `ok` or `attention`; `facts` and `messages` keep their format-1 shapes. Exit `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large or not valid format-1 JSON.
-- `run` is the decimal run string of that sync. `log` holds one entry for the latest sync. `events` holds that sync's message transitions, possibly empty.
+- `run` is the decimal run string of that sync. `log` holds one entry for the latest sync. `events` holds that sync's message transitions, possibly empty; new snapshots give each event its `cursor` sequence number, while older snapshots omit it.
+- `event_history` holds the retained ordered public events, each with its `cursor`. It is bounded by age (`log_days`) and size (128 KiB); when non-empty its last cursor equals `event_cursor`, and it may start after cursor `1` when older events expired. Older snapshots omit `event_history`.
 - A completed sync has an `info` log entry with text `sync finished`, even when `state` is `attention` because of held, tool, service or other messages. A failed sync has an `error` log entry with text `sync failed`.
-- Older snapshots may omit `run`, `log` and `events`; `ug-status` still reports them with the existing fields. `ug-log --published` exits `78` when the requested public records are missing.
+- Older snapshots may omit `run`, `log`, `events` and `event_history`; `ug-status` still reports them with the existing fields. `ug-log --published` exits `78` when the requested public records are missing.
 - When `stale_after` is in the past, `ug-status` adds a `stale` message without `occurrence_id`, reports `attention` and does not rewrite the published file. Readers add `age_seconds`, `stale` and `event_cursor` (or `null` when absent/invalid); plain output keeps its existing lines and adds `age`, `stale` and `event cursor` lines. Exit codes are unchanged.
 
 ## Log and events
@@ -56,6 +60,9 @@ New snapshots return the existing format-1 status plus `run`, `log` and `events`
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --run 118 sync
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --cursor 0
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --cursor 1
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --all
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --last 1 --events
 ```
 
@@ -68,14 +75,15 @@ Log output is one JSON line:
 Each event output line is:
 
 ```json
-{"format":1,"time":"2027-01-04T20:00:00Z","run":"118","event":"begin","id":"fetch-failed","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
+{"format":1,"time":"2027-01-04T20:00:00Z","run":"118","event":"begin","id":"fetch-failed","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","cursor":2}
 ```
 
 - `block` is always `sync`, `level` is `info` or `error`, and `text` is the fixed safe summary `sync finished` or `sync failed`. Diagnostic detail, secret values and private paths are not copied into the public log; message text and advice remain in the status `messages`. A still-active message is not repeated in `events`.
-- `--events` prints the latest sync's transitions: `event` is `begin` when a message id starts and `end` when it ends, `id` is the message id, `since` is the first time that message id appeared while active (also carried by an `end` event), and `occurrence_id` is present when the message has one. A message that stays active across syncs produces no new event. Events have no `text`, `do` or other diagnostic fields; their `time` is the status `last_run`.
-- `--run ID` keeps rows whose run equals `ID`; a different run prints nothing and exits `0`. `--last N` keeps the newest `N` rows (default all). The block name `sync` is accepted for the log only; another block name prints nothing and exits `0`.
-- `--events` requires `--published PATH --json` and no block name. `--published` cannot be mixed with `--config` or `--follow`; those conflicts exit `64`.
-- Missing, unreadable, symlinked, too large or invalid status, and older snapshots without `run` or the requested `log`/`events` records, exit `78`; a wrong record format or malformed fields also exits `78`. A valid request exits `0` after printing matching rows (or none).
+- `--events` without `--cursor` or `--all` prints the latest sync's transitions: `event` is `begin` when a message id starts and `end` when it ends, `id` is the message id, `since` is the first time that message id appeared while active (also carried by an `end` event), `occurrence_id` is present when the message has one, and new snapshots add the event `cursor`. A message that stays active across syncs produces no new event. Events have no `text`, `do` or other diagnostic fields; their `time` is the sync time for that event.
+- `--events --cursor N` replays retained `event_history` rows whose `cursor` is strictly greater than `N`, in ascending cursor order. `N` must be a non-negative integer; `--cursor 0` asks for the full retained history. `--events --all` is the same as `--cursor 0`. Every replayed row includes `cursor`.
+- `--run ID` keeps rows whose run equals `ID` (including replayed history rows); a different run prints nothing and exits `0`. `--last N` keeps the newest `N` rows (default all). The block name `sync` is accepted for the log only; another block name prints nothing and exits `0`.
+- `--events` requires `--published PATH --json` and no block name. `--cursor` and `--all` require `--events`; combining `--cursor` with `--all` exits `64`. `--published` cannot be mixed with `--config` or `--follow`; those conflicts exit `64`.
+- Missing, unreadable, symlinked, too large or invalid status, and older snapshots without `run` or the requested `log`/`events` records, exit `78`; a wrong record format or malformed fields also exits `78`. Replay strictly refuses an older snapshot without `event_history`, a malformed or reordered history record, an unknown event format or field, a cursor gap or duplicate, a history last cursor that differs from `event_cursor`, `events` that differ from the history tail, a cursor ahead of the published state or behind the retained history, and an incomplete full-history request. A valid request exits `0` after printing matching rows (or none).
 
 ## Agent services
 
@@ -126,9 +134,9 @@ The service name and arguments must match a declared `when: on call` service for
 
 ## Caveats
 
-- Latest sync only: every sync replaces the published status atomically, and `run`, `log` and `events` describe only that one sync. Events from an earlier sync are gone even if a client did not read them, and a message that stays active produces no repeat event. They are a change summary, not a queue, delivery record or retryable alert stream; poll after each sync. Durable notification is the separate, optional owner `alert` command; Automation does not consume public events.
-- `log` carries one fixed summary line, not the full log. The full log stays in the owner or account log files and is not readable by a public client. The `time` of the log row and every event row equals the status `last_run`.
-- A snapshot can be stale; `ug-status` reports the `stale` message from `stale_after` without rewriting the file, so the public records still belong to the last published sync.
+- `run`, `log` and `events` still describe only the latest sync; a message that stays active produces no repeat event. Durable replay reads the bounded `event_history` retained with the published status, and restarts seed it from that status when state is lost. History is bounded by age and size, so a slow reader can fall behind the retained window; replay then exits `78` and asks for a fresh snapshot instead of returning a gap or inventing lost events. This is a read-only change summary, not a queue, delivery record or retryable alert stream; poll after each sync. Durable notification is the separate, optional owner `alert` command; Automation does not consume public events.
+- `log` carries one fixed summary line, not the full log. The full log stays in the owner or account log files and is not readable by a public client. The `time` of the log row equals the status `last_run`; each event row keeps its own sync time.
+- A snapshot can be stale; `ug-status` reports the `stale` message from `stale_after` without rewriting the file or redelivering events, so the public records still belong to the last published sync.
 - Public `ug-status` and `ug-log --published` errors are written to standard error with exit codes only; scripts should check exit status rather than parse an error object.
 
 ## Optional Automation and alerts
