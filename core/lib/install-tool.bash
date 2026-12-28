@@ -340,7 +340,7 @@ ins_run_isolated() {
         ins_run_as_stage "$ins_net_bin" -n -- "$@"
       fi
       ;;
-    *) ins_run_as_stage "$@" ;;
+    *) ins_die failed 'network isolation is unavailable; no untrusted code was run' ;;
   esac
 }
 

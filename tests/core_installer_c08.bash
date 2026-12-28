@@ -294,6 +294,20 @@ t_47_34() {
   assert_contains '--tool needs a valid tool name' "$out" 'recovery verify names the bad tool'
 }
 
+t_47_43() {
+  ug_mktemp_dir
+  local empty=$UG_TMPDIR/emptybin out rc=0
+  mkdir -m 755 "$empty" || fail 'cannot make an empty bin folder'
+  out=$(/bin/bash -c '
+    PATH=$1
+    source "$2/lib/install-tool.bash"
+    ins_die() { printf "ins_die %s: %s\n" "$1" "$2" >&2; exit 77; }
+    ins_run_isolated /bin/true
+  ' _ "$empty" "$UG_REPO_ROOT/core" 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'staging refuses when no network isolation control exists'
+  assert_contains 'ins_die failed: network isolation is unavailable' "$out" 'missing network isolation fails closed'
+}
+
 c08_write_tool() {
   local version=$1 dir=$C08_ROOT/tools/demo/$1
   cat >"$dir/demo" <<EOF
