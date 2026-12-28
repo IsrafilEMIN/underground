@@ -194,7 +194,7 @@ safe_remove_work() {
       /bin/rm -rf -- "$p" || return 1
     fi
   done
-  for name in host.yml no-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock .prove-sync-owned; do
+  for name in host.yml no-branch.yml bad-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock .prove-sync-owned; do
     p="$work_real/$name"
     if [[ -e $p || -L $p || -S $p ]]; then
       if [[ -L $p ]]; then
@@ -1437,8 +1437,12 @@ branch_fallback_refusal() {
     esac
   done
   make_bad_config "$work/main-branch.yml" main
-  out=$( ( umask 022; "$repo/core/bin/ug-setup" --config "$work/main-branch.yml" --check ) 2>&1 ) ||
-    die "an explicit main branch must pass the check: $out" 1
+  out=$("$RUBY" "$repo/core/lib/sync.rb" --validate "$work/main-branch.yml" 2>&1) ||
+    die "an explicit main branch must pass validation: $out" 1
+  case $out in
+    *'"branch":"main"'*) ;;
+    *) die "main branch validation did not keep the explicit branch: $out" 1 ;;
+  esac
   assert_status "$previous_commit" ok ""
   if [[ $(current_target) != "$previous_commit" ]]; then
     die "a check with another branch changed the current link"

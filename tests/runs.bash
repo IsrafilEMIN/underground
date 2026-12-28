@@ -217,6 +217,10 @@ t_25_18() {
   rn_ci local-mac
   assert_eq 78 "$rn_rc" "a spaced test definition is planned ($rn_out)"
   assert_contains 'must name each test once' "$(rn_file errors)" 'the unplaced spaced test is reported'
+  printf 't_1_1() {\n  :\n}\nt_1_1() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  rn_ci local-mac
+  assert_eq 78 "$rn_rc" "a duplicate test definition is refused ($rn_out)"
+  assert_contains 'duplicate test ids' "$(rn_file errors)" 'the duplicate definition is reported'
 }
 
 t_25_19() {
@@ -247,10 +251,12 @@ t_25_21() {
   assert_contains 'breaks end 0 ' "$(rn_file phases)" 'the phase ledger records the break phase end'
   assert_contains 'digest:' "$(rn_file inputs)" 'the inputs file records a digest'
   assert_contains 'system:' "$(rn_file environment)" 'the environment file records the system'
-  assert_contains 'inputs:' "$(rn_file summary)" 'the summary carries the inputs digest'
+  local digest
+  digest=$(sed -n 's/^digest: //p' "$rn_run/inputs")
+  assert_contains "inputs: $digest" "$(rn_file summary)" 'the summary prints the exact inputs digest'
   assert_contains 'environment:' "$(rn_file summary)" 'the summary carries the environment'
   assert_contains 'cleanup: completed' "$(rn_file summary)" 'the summary records cleanup'
-  assert_contains 'status: complete' "$(rn_file cleanup)" 'the cleanup record exists'
+  assert_contains 'status: completed' "$(rn_file cleanup)" 'the cleanup record is accurate'
 }
 
 t_25_22() {

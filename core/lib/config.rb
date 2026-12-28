@@ -39,6 +39,10 @@ begin
       require_relative 'sync'
       UG.config(path)
     rescue StandardError, LoadError => e
+      if e.respond_to?(:code) && e.respond_to?(:action)
+        warn "#{e.message}; #{e.action}"
+        exit e.code
+      end
       bad!(e.is_a?(LoadError) ? 'sync validation is missing' : e.message)
     end
   end

@@ -23,7 +23,9 @@ test_ids() { (ug_load_tests && ug_test_ids) | sort; }
 place_ids() { awk -F '|' -v places=" $* " 'index(places, " " $1 " ") { print $3 }' tests/places | tr ' ' '\n' | sort; }
 
 check_places() {
-  local wrong
+  local wrong dups
+  dups=$(ug_file_test_ids | sort | uniq -d)
+  [[ -z $dups ]] || stop settings "duplicate test ids: $dups"
   wrong=$(diff <(test_ids) <(place_ids linux mac both)) ||
     stop settings "tests/places must name each test once: $wrong"
 }
@@ -173,10 +175,11 @@ if ! { (umask 077 && mkdir -p "$base") &&
   ug_stop ci crashed "cannot make a results folder in $base"
 fi
 export UG_RUN_DIR=$run
+test_bash=$(/bin/bash -c 'printf %s "$BASH_VERSION"' 2>/dev/null) || test_bash=$BASH_VERSION
 {
   printf 'system: %s\n' "$(uname -s)"
   printf 'machine: %s\n' "$(uname -m)"
-  printf 'bash: %s\n' "$BASH_VERSION"
+  printf 'bash: %s\n' "$test_bash"
   printf 'commit: %s\n' "$commit"
 } >"$run/environment"
 drop_old_runs
@@ -214,16 +217,25 @@ missing_count=$(lines missing errors)
     printf 'plan:\n'
     sed 's/^/  /' "$run/plan"
   fi
+  local_input
+  for local_input in tests/*.bash tests/places tests/breaks/edits host/lib/exit-codes host/lib/exit.bash host/agent/secret-pattern; do
+    [[ -f $local_input ]] || continue
+    printf 'input %s %s\n' "$local_input" "$(_ug_sha256 <"$local_input")"
+  done
 } >"$run/inputs"
 printf 'digest: %s\n' "$(_ug_sha256 <"$run/inputs")" >>"$run/inputs"
 inputs_digest=$(sed -n 's/^digest: //p' "$run/inputs")
+cleanup_status=completed
+if [[ -s $run/warnings ]] && grep -q 'cannot delete' "$run/warnings"; then
+  cleanup_status=incomplete
+fi
 {
   printf 'command: tests/ci %s\n' "$mode"
   printf 'commit: %s\n' "$commit"
   printf 'files changed after the commit: %s\n' "$changed"
   printf 'seconds: %s\n' "$(($(date +%s) - started))"
   printf 'exit code: %s (%s)\n' "$code" "$name"
-  printf 'environment: %s %s, bash %s\n' "$(uname -s)" "$(uname -m)" "$BASH_VERSION"
+  printf 'environment: %s %s, bash %s\n' "$(uname -s)" "$(uname -m)" "$test_bash"
   printf 'inputs: %s\n' "$inputs_digest"
   printf 'tests passed: %s\n' "$tests_passed"
   printf 'tests failed: %s\n' "$tests_failed"
@@ -237,12 +249,16 @@ inputs_digest=$(sed -n 's/^digest: //p' "$run/inputs")
   else
     printf 'skipped: none\n'
   fi
-  printf 'cleanup: completed; run folder kept\n'
+  printf 'cleanup: %s; run folder kept\n' "$cleanup_status"
 } | ug_redact | tee "$run/summary"
 {
   printf 'run folder: %s\n' "$run"
-  printf 'temporary folders: removed by the runner\n'
-  printf 'status: complete\n'
+  if [[ $cleanup_status == completed ]]; then
+    printf 'temporary folders: removed by the runner\n'
+  else
+    printf 'temporary folders: some leftovers could not be removed\n'
+  fi
+  printf 'status: %s\n' "$cleanup_status"
 } >"$run/cleanup"
 [[ $mode != local-mac ]] || tests/report finish "$run" || true
 printf 'results: %s\n' "$run"

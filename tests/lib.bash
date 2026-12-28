@@ -153,16 +153,17 @@ ug_test_ids() {
 }
 
 ug_file_test_ids() {
-  local file lib=${BASH_SOURCE[0]}
-  for file in "${lib%/*}"/*.bash; do
+  local file dir=${BASH_SOURCE[0]%/*}
+  for file in "$dir"/*.bash; do
     [[ -f $file && ${file##*/} != lib.bash ]] || continue
-    /bin/bash -c 'source "$2" >/dev/null 2>&1 || exit 0
-      source "$1" >/dev/null 2>&1 || exit 0
-      for fn in $(declare -F | cut -d" " -f3); do
-        [[ $fn == t_* ]] || continue
-        printf "%s\n" "${fn#t_}" | tr _ .
-      done' _ "$file" "$lib"
-  done
+    awk '
+      match($0, /^[[:space:]]*(function[[:space:]]+)?t_[0-9_]+[[:space:]]*\(\)/) {
+        line = $0
+        sub(/^[[:space:]]*(function[[:space:]]+)?/, "", line)
+        sub(/[[:space:]]*\(\).*/, "", line)
+        print substr(line, 3)
+      }' "$file"
+  done | tr '_' '.'
 }
 
 ug_shard_ids() {
