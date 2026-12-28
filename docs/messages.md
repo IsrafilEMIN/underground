@@ -44,6 +44,7 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 - `error` is a `UG::Error`. Its `id`, raw `message` and optional `action` become a message. Without an action the advice is `run: ug-sync and read the log`.
 - Secret check problems become messages named `secret:<name>`.
 - Tool state is read from `<account.folder>/wish/tools.json` and `<account.folder>/tools/result.json`: `tools-invalid`, `tool-failed:<name>`, `wish-missing`, `tools-refused` and `tools-late` become messages, and every result tool with exit 0 adds the fact `tool <name>` with its version. See [tools](tools.md).
+- Recovery metadata at `<account.folder>/recovery.json` adds the fact `recovery <name>` for each tool with stage/pending, accepted, held, cleanup pending or blocked details when the plain protected metadata file is readable; invalid or unsafe metadata adds no fact.
 - `since` stays at the first time a message id appeared while that message stays active.
 - `occurrence_id` is a UUID assigned once when a problem id becomes active, even when no alert is configured. It stays the same while that problem remains active, including in `messages.json` and when the active state is seeded from the published status after the state file is missing or corrupt. A problem that ends and later starts again gets a new `occurrence_id`.
 - Active problems saved before `occurrence_id` existed acquire one on the next `record`; there is no retroactive link to alerts sent earlier.

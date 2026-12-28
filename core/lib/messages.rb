@@ -633,6 +633,7 @@ module UG
         end
         parts << "accepted #{item['accepted']}" if safe.call(item['accepted'])
         parts << "held #{item['held']}" if safe.call(item['held'])
+        parts << 'cleanup pending' if item['cleanup_pending'] == true
         parts << 'blocked' if item['blocked'] == true
         next if parts.empty?
         facts << { 'name' => scrub("recovery #{name}", 80), 'text' => scrub(parts.join(', '), 140) }

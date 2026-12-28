@@ -599,6 +599,7 @@ module UG
       manifest = parse_places(source, tools)
       entries = manifest[:entries]
       owner_only = manifest[:owner_only]
+      recovery_files = manifest[:recovery_files] || []
       services = parse_services(source, tools, owner_only)
       owner_real = owner_only_realpaths(source, owner_only)
 
@@ -738,7 +739,7 @@ module UG
         validate_store!(true)
         legacy_release = false
         if plans.any? { |plan| plan[:held] }
-          stage = build_stage!(source, plans, old_commit, owner_only)
+          stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
           stage_hash = tree_digest(stage)
           commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
           @tree_hash = stage_hash
@@ -758,12 +759,12 @@ module UG
             stage = nil
           elsif plans.none? { |plan| plan[:requires] }
             check_stage_owner_only!(target, owner_only)
-            unless target_matches_plans?(source, plans, target)
+            unless target_matches_plans?(source, plans, target, recovery_files)
               settings_error!('the store already holds different content for this commit')
             end
             reuse = true
           else
-            stage = build_stage!(source, plans, old_commit, owner_only)
+            stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
             @tree_hash = tree_digest(stage)
             unless same_tree?(stage, target)
               if legacy_release?(commit, plans)
@@ -779,7 +780,7 @@ module UG
             end
           end
         elsif stage.nil?
-          stage = build_stage!(source, plans, old_commit, owner_only)
+          stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
         end
         if legacy_release
           commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
@@ -1600,7 +1601,7 @@ module UG
     def parse_places(source, tools)
       path = File.join(source, 'places.yml')
       if !exists_lstat?(path)
-        return { entries: [], owner_only: [], writable: Writable.empty_doc }
+        return { entries: [], owner_only: [], writable: Writable.empty_doc, recovery_files: [] }
       end
       st = File.lstat(path)
       unless st.file? && !st.symlink?
@@ -1711,7 +1712,36 @@ module UG
       end
       check_owner_only!(entries, owner_only)
       check_entry_conflicts!(entries)
-      { entries: entries, owner_only: owner_only, writable: validate_writable_paths(doc, tools) }
+      writable = validate_writable_paths(doc, tools)
+      spec = doc.key?('recovery') ? doc['recovery'] : nil
+      recovery_files = []
+      if spec.is_a?(Hash)
+        recovery_files << 'places.yml'
+        if spec['trial'].is_a?(Hash)
+          spec['trial'].each_value do |value|
+            recovery_files << value if value.is_a?(String)
+          end
+        end
+        if spec['external'].is_a?(Hash)
+          spec['external'].each_value do |value|
+            recovery_files << value if value.is_a?(String) && !value.empty?
+          end
+        end
+        recovery_files = recovery_files.uniq
+        if spec['stateless'].is_a?(Array)
+          spec['stateless'].each do |tool|
+            next unless tool.is_a?(String)
+            state_prefix = "#{DATA_ROOTS['state']}#{tool}/"
+            cache_prefix = "#{DATA_ROOTS['cache']}#{tool}/"
+            state_hit = Array(writable['state']).any? { |p| p.is_a?(String) && p.start_with?(state_prefix) }
+            cache_hit = Array(writable['cache']).any? { |p| p.is_a?(String) && p.start_with?(cache_prefix) }
+            if state_hit || cache_hit
+              settings_error!("#{tool} cannot be both stateless and declare data paths")
+            end
+          end
+        end
+      end
+      { entries: entries, owner_only: owner_only, writable: writable, recovery_files: recovery_files }
     end
 
     def validate_recovery!(spec, tools)
@@ -1750,7 +1780,7 @@ module UG
           unless name.is_a?(String) && tools.key?(name)
             settings_error!('places.yml: recovery.external must name tools listed in tools.yml')
           end
-          unless path.nil? || relative_name?(path)
+          unless path.nil? || path == '' || relative_name?(path)
             settings_error!('places.yml: recovery.external paths must be plain relative paths or empty')
           end
         end
@@ -2303,7 +2333,21 @@ module UG
       dests << rel
     end
 
-    def build_stage!(source, plans, old_commit, owner_only)
+    def add_recovery_files!(source, stage, dests, recovery_files)
+      recovery_files.each do |rel|
+        folded = fold_path(rel)
+        covered = dests.any? do |dest|
+          other = fold_path(dest)
+          folded == other || folded.start_with?(other + '/')
+        end
+        next if covered
+        next unless exists_lstat?(File.join(source, rel))
+        add_dest!(dests, rel)
+        copy_tree_item(source, rel, stage, rel)
+      end
+    end
+
+    def build_stage!(source, plans, old_commit, owner_only, recovery_files = [])
       stage = Dir.mktmpdir('.places-', @store)
       begin
         File.chmod(0o700, stage)
@@ -2320,6 +2364,7 @@ module UG
             copy_tree_item(tool_source_dir(entry), entry[:tool_path], stage, plan[:name])
           end
         end
+        add_recovery_files!(source, stage, dests, recovery_files)
         check_stage_owner_only!(stage, owner_only)
         File.chmod(0o755, stage)
       rescue StandardError
@@ -2329,13 +2374,15 @@ module UG
       stage
     end
 
-    def target_matches_plans?(source, plans, target)
+    def target_matches_plans?(source, plans, target, recovery_files = [])
       allowed = {}
       leaf_dirs = {}
       checks = []
+      planned = []
       plans.each do |plan|
         next unless plan[:kind] == :path || plan[:kind] == :tool
         rel = plan[:name]
+        planned << fold_path(rel)
         parts = rel.split('/')
         parts.each_index { |i| allowed[fold_path(parts[0..i].join('/'))] = true }
         if plan[:kind] == :path
@@ -2346,6 +2393,17 @@ module UG
         end
         st = File.lstat(src) rescue nil
         leaf_dirs[fold_path(rel)] = true if st && st.directory?
+        checks << [rel, src]
+      end
+      recovery_files.each do |rel|
+        folded = fold_path(rel)
+        next if planned.any? { |name| folded == name || folded.start_with?(name + '/') }
+        next unless exists_lstat?(File.join(source, rel))
+        parts = rel.split('/')
+        parts.each_index { |i| allowed[fold_path(parts[0..i].join('/'))] = true }
+        src = File.join(source, rel)
+        st = File.lstat(src) rescue nil
+        leaf_dirs[folded] = true if st && st.directory?
         checks << [rel, src]
       end
       return false unless tree_allowed?(target, '', allowed, leaf_dirs)

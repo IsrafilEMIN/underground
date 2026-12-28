@@ -1634,6 +1634,8 @@ module UG
             rc, _out = run_program_check!(discover_program!(tool, version), version, trial_home, trial_tmp)
           end
           if rc != 0
+            ts['pending']['stage'] = 'protected'
+            save_state(state)
             raise UG::Error.new(1, 'failed', "the trial check for #{tool}@#{version} ended with exit #{rc}", 'fix the release or test')
           end
           trial_entries = []
@@ -1974,6 +1976,7 @@ module UG
         end
       end
       ts['cleanup'] = nil
+      ts['blocked'] = nil
       save_state(state)
     end
 

@@ -406,6 +406,7 @@ module UG
     def due?(entry)
       return true unless entry
       case entry['exit']
+      when 2 then entry['retry_gate'] == true
       when 69 then @now.to_i >= entry['retry_at'].to_i
       when 75 then true
       else false
@@ -443,7 +444,7 @@ module UG
       end
     end
 
-    def record(state, key, commit, wish_tools, tool, code, text)
+    def record(state, key, commit, wish_tools, tool, code, text, gate: false)
       at = at_time(@now)
       if state.nil? || state['state'] == 'refused'
         state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
@@ -470,6 +471,11 @@ module UG
         entry['failed_at'] ||= at
       end
       entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
+      if gate && code == 2
+        entry['retry_gate'] = true
+      else
+        entry.delete('retry_gate')
+      end
       included = result_tools(tools_state, wish_tools)
       new_state = included.length >= wish_tools.length ? 'done' : 'working'
       state['state'] = new_state
@@ -482,22 +488,37 @@ module UG
 
     def recovery_gate(tool)
       path = File.join(@root, 'recovery', 'state.json')
+      st = lstat_or_nil(path)
+      return nil unless st
       raw = safe_read_plain(path, MAX_STATE)
-      return nil unless raw
+      if !st.file? || st.symlink? || st.uid != (@root_mode ? 0 : Process.uid) ||
+         (st.mode & 0o022) != 0 || st.size > MAX_STATE || raw.nil?
+        return [75, 'recovery state is damaged; resolve the recovery state']
+      end
       doc = begin
         JSON.parse(raw)
       rescue JSON::ParserError
-        return nil
+        return [75, 'recovery state is damaged; resolve the recovery state']
       end
-      return nil unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+        return [75, 'recovery state is damaged; resolve the recovery state']
+      end
       pending_stages = %w[prepared preparing protecting protected trying trial reverting]
       doc['tools'].each do |name, item|
-        next unless item.is_a?(Hash)
+        unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/) && item.is_a?(Hash)
+          return [75, 'recovery state is damaged; resolve the recovery state']
+        end
         if item['blocked'].is_a?(Hash)
           return [75, "recovery blocked for #{name}; resolve the recovery state"]
         end
+        if item['cleanup'].is_a?(Hash)
+          return [75, "recovery cleanup pending for #{name}; finish the recovery step"]
+        end
         pending = item['pending']
         if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
+          unless pending['version'].is_a?(String) && pending['version'].match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/)
+            return [75, 'recovery state is damaged; resolve the recovery state']
+          end
           return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
         end
         next unless name == tool['name']
@@ -660,10 +681,11 @@ module UG
           gate = recovery_gate(tool)
           if gate
             rc, text = gate
+            state = record(state, key, commit, tools, tool, rc, text, gate: true)
           else
             rc, text = run_installer(tool)
+            state = record(state, key, commit, tools, tool, rc, text)
           end
-          state = record(state, key, commit, tools, tool, rc, text)
           ran_any = true
           printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")
         end

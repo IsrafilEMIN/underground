@@ -124,6 +124,85 @@ ins_check_file() {
   (( (8#$mode & 8#022) == 0 )) || ins_die unsafe "$file must not be writable by group or others"
   if ins_acl_bad "$file"; then ins_die unsafe "$file has an access list that gives extra rights"; fi
 }
+# Refuses before the store changes when recovery blocks, cleans up or holds
+# this tool. A missing recovery folder means there is no recovery state.
+ins_recovery_gate() {
+  local root="${ins_store%/}" state out rc=0
+  root=${root%/*}
+  [[ -n $root ]] || root=/
+  state="$root/recovery/state.json"
+  out=$(/usr/bin/ruby -rjson - "$state" "$ins_name" "$ins_version" <<'RUBY'
+state_path, tool_name, tool_version = ARGV
+DAMAGED = 'recovery state is damaged; resolve the recovery state'
+STAGES = %w[prepared preparing protecting protected trying trial reverting].freeze
+NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/
+VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/
+MAX_STATE = 4 * 1024 * 1024
+
+def damage!
+  puts DAMAGED
+  exit 75
+end
+
+st = begin
+  File.lstat(state_path)
+rescue Errno::ENOENT, Errno::ENOTDIR
+  exit 0
+rescue SystemCallError
+  damage!
+end
+damage! unless st.file? && !st.symlink? && st.uid == Process.uid &&
+                 (st.mode & 0o022) == 0 && st.size <= MAX_STATE
+raw = begin
+  File.open(state_path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+    file.read(MAX_STATE + 1) || ''
+  end
+rescue SystemCallError
+  damage!
+end
+damage! if raw.bytesize > MAX_STATE
+raw = raw.force_encoding(Encoding::UTF_8)
+damage! unless raw.valid_encoding?
+doc = begin
+  JSON.parse(raw)
+rescue JSON::ParserError
+  damage!
+end
+damage! unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+doc['tools'].each do |name, item|
+  damage! unless name.is_a?(String) && NAME_RE.match?(name) && item.is_a?(Hash)
+  if item['blocked'].is_a?(Hash)
+    puts "recovery blocked for #{name}; resolve the recovery state"
+    exit 75
+  end
+  if item['cleanup'].is_a?(Hash)
+    puts "recovery cleanup pending for #{name}; finish the recovery step"
+    exit 75
+  end
+  pending = item['pending']
+  if pending.is_a?(Hash) && STAGES.include?(pending['stage'].to_s)
+    version = pending['version']
+    damage! unless version.is_a?(String) && VERSION_RE.match?(version)
+    puts "trial in progress for #{name}@#{version}; finish the trial decision"
+    exit 75
+  end
+  next unless name == tool_name
+  held = item['held']
+  if held.is_a?(Hash) && held['version'] == tool_version
+    puts "rejected selection held for #{name}@#{tool_version}; resolve it explicitly"
+    exit 2
+  end
+end
+exit 0
+RUBY
+) || rc=$?
+  case $rc in
+    0) ;;
+    2) ins_die refused "$out" ;;
+    75) ins_die busy "$out" ;;
+    *) ins_die failed "cannot check the recovery state: exit $rc" ;;
+  esac
+}
 
 # A process that foreign code left behind could still change files of _ugstage.
 ins_end_stage_processes() {
@@ -415,6 +494,7 @@ ug_install_main() {
     mode=$(ug_mode_of "$ins_store/install.log") || ins_die unsafe "cannot read the mode of $ins_store/install.log"
     (( (8#$mode & 8#022) == 0 )) || ins_die unsafe "$ins_store/install.log must not be writable by group or others"
   fi
+  ins_recovery_gate
   if [[ -L $ins_tool_dir || ( -e $ins_tool_dir && ! -d $ins_tool_dir ) ]]; then
     ins_die unsafe "$ins_tool_dir is not a tool folder; a tool folder never takes the place of an existing file"
   fi

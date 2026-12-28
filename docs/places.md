@@ -1,6 +1,6 @@
 # places.yml and the protected config store
 
-`ug-sync` reads `places.yml` from the fetched commit and copies only the items it names into the protected config store (`<folder>/config`, owner-owned `0755`, read-only for the agent). An item that no entry names is never placed. Everything starts read-only: files `0444`, executable files `0555`, folders `0755`.
+`ug-sync` reads `places.yml` from the fetched commit and copies the items it names, plus the recovery files described below, into the protected config store (`<folder>/config`, owner-owned `0755`, read-only for the agent). Apart from those recovery copies, an item that no entry names is never placed. Everything starts read-only: files `0444`, executable files `0555`, folders `0755`.
 
 ## places.yml
 
@@ -21,7 +21,7 @@ owner_only:
   - carly
 ```
 
-Top level is a map with at most `places`, `owner_only`, `state`, `cache` and `writes`. Unknown fields and wrong types stop the sync (`settings`, exit `78`); nothing switches.
+Top level is a map with at most `places`, `owner_only`, `state`, `cache`, `writes` and `recovery`. Unknown fields and wrong types stop the sync (`settings`, exit `78`); nothing switches.
 
 Each `places` entry:
 
@@ -53,6 +53,20 @@ Data directories must not repeat or nest, or overlap a protected `to` path (incl
 
 `services.yml` is validated as a whole before `current` switches (`refused` is never used for it; invalid content exits `78`). Every commit also gets a closed owner copy of the `owner_only` items under `<folder>/owner/commits/<commit>` (mode `0700`, every copied subfolder `0700`, executable files `0500` and other files `0400`; the staged tree is checked for owner, link count, mode and access lists before it becomes visible), and a parsed manifest under `<folder>/owner/services/<commit>.json`. Neither is placed in the agent home. The sync step for the service runner is in [services.md](./services.md).
 
+### Recovery declarations
+
+`recovery` is an optional map declaring how tools are recovered. It accepts only these fields:
+
+| Field | Rule |
+|---|---|
+| `stateless` | List of tool names from `tools.yml`. |
+| `trial` | Map of tool name to a plain relative path of the executable trial check. |
+| `external` | Map of tool name to a plain relative path of the recovery plan, or empty/`null` to refuse the upgrade with `recovery-plan`. |
+| `shared` | List of groups of at least two tools from `tools.yml`; a tool in a shared group refuses its upgrade with `shared-store`. |
+| `dependencies` | Map of tool name to a list of tool names from `tools.yml`. |
+
+Unknown fields, wrong types, tool names not in `tools.yml`, bad paths, or a tool that is both `stateless` and declares `state` or `cache` paths are `settings` (`78`). When `recovery` is present, sync copies `places.yml` and existing referenced `trial` and `external` files into the protected config store commit folder, with the same `0444`/`0555` modes as other placed files; these copies are not listed in `placed` output.
+
 ## Store layout
 
 - `<folder>/config/<commit>/...` holds the placed items of that commit, at their `from` path. A `from: tool:<name>/<path>` place is stored at `tool/<name>/<path>` and linked through `current/tool/<name>/<path>`. A legacy step-2 held snapshot found at the real commit folder stays unchanged; release is allowed only for a previously held paired entry whose requirements are now satisfied, and the released tree is published under a 64-hex generation folder with `real_commit` in its manifest.
@@ -77,7 +91,7 @@ The owner previews with `ug-sync --check --config <host.yml>`: the result, inclu
 
 - `refused` (`2`): `prepare`.
 - `unsafe` (`77`): symlink, hard link or special file in a source tree or tool source; `owner_only` overlap; unsafe store, data, manifest or key paths or modes; damaged `current` link; commit path that is a symlink or holds different content; undeclared or escaping write path, including traversal or a wrong tool or kind when `kind` is valid; runtime layout and write confinement by `UG::Places::Writable` with safe messages `write path is outside the declared data directories`, `data path outside assigned subdir`, `write path overlaps a protected path` and `data parent not trusted`.
-- `settings` (`78`): invalid YAML or unknown fields; bad `from`/`to`/`requires_tool` or tool place path; bad `state`/`cache`/`writes` declarations; duplicate or nested data directories or overlap with a protected `to` path (including links kept by held entries); missing source, branch or host config; missing `places.yml`, `services.yml` or `tools.yml` without approval; withdrawal not approved; unknown or missing previous service history for an old manifest; missing or unreadable manifest for the current commit; key issues such as a missing/empty/open/symlinked key or key folder.
+- `settings` (`78`): invalid YAML or unknown fields; bad `from`/`to`/`requires_tool` or tool place path; bad `state`/`cache`/`writes` or `recovery` declarations; duplicate or nested data directories or overlap with a protected `to` path (including links kept by held entries); missing source, branch or host config; missing `places.yml`, `services.yml` or `tools.yml` without approval; withdrawal not approved; unknown or missing previous service history for an old manifest; missing or unreadable manifest for the current commit; key issues such as a missing/empty/open/symlinked key or key folder.
 - `refused` (`2`): `prepare`; withdrawal with remaining dependents (`dependent items remain`).
 - `withdrawal-unsafe` (`77`): journal or approval path is not a plain owner file, has a symlink or does not match the protected mode.
 - `tools-invalid` (`78`): `tools.yml` breaks a rule; checked as a whole before any switch, leaving the old wish and the old store untouched.

@@ -1595,7 +1595,7 @@
 +            nil
 
 @ 42.16 core/lib/places.rb
--            unless target_matches_plans?(source, plans, target)
+-            unless target_matches_plans?(source, plans, target, recovery_files)
 +            if false
 
 @ 42.17 core/lib/places.rb
@@ -3029,4 +3029,16 @@
 @ 42.41 core/lib/places.rb
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
 +      services_history_unknown = false
+
+@ 47.29 core/lib/tools-service.rb
+-        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
++        if false
+
+@ 47.30 core/lib/messages.rb
+-      facts.concat(recovery_facts(@config['account']['folder']))
++      facts.concat([])
+
+@ 47.31 core/lib/places.rb
+-        unless key.is_a?(String) && RECOVERY_FIELDS.include?(key)
++        unless false
 
