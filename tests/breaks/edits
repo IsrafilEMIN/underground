@@ -3714,3 +3714,19 @@
 @ 47.63 core/lib/messages.rb
 -        event = public_event(run, stamp, 'end', prev, cursor)
 +        event = public_event(run, stamp, 'begin', prev, cursor)
+
+@ 44.36 core/lib/messages.rb
+-      bad.call('wrong program') unless data['program'] == PROGRAM
++      bad.call('wrong program') unless true
+
+@ 25.28 tests/run
+-  if [[ ! -s $run_dir/rc/$id ]]; then
++  if false; then
+
+@ 25.29 tests/ci
+-  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
++  if [[ $got_tests != "$want_tests"* || $want_breaks != "$got_breaks" ]]; then
+
+@ 25.30 tests/ci
+-  got_tests=$(sort "$dir/tests")
++  got_tests=$(sort -u "$dir/tests")

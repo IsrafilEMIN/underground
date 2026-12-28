@@ -486,3 +486,53 @@ t_25_31() {
   assert_contains 'mac: 2 tests passed and 2 breaks were caught' "$rn_out" 'the run reports both tests and both breaks'
   assert_eq '' "$(rn_file failures)$(rn_file errors)" 'a good run has no failures and no errors'
 }
+
+t_25_28() {
+  rn_fixture
+  printf 'mac|small|1.1 1.2\n' >"$RN_TREE/tests/places"
+  printf 't_1_1() {\n  kill -KILL 0\n}\nt_1_2() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  rn_ci local-mac
+  assert_eq 66 "$rn_rc" "a test with no result is refused ($rn_out)"
+  assert_contains 'missing 1.1' "$(rn_file errors)" 'the missing result names the test'
+  assert_contains 'the test did not report a result' "$(rn_file errors)" 'the missing result says why'
+  assert_contains 'run: 1.1 did not report a result' "$(rn_file log)" 'the log names the missing result'
+  assert_eq '' "$(rn_file failures)" 'a missing result is not a failure'
+  assert_contains 'tests end 66 ' "$(rn_file phases)" 'the phase ledger records the missing exit code'
+  [[ $(rn_file phases) != *'breaks start'* ]] || fail 'the breaks phase must not start after a missing result'
+  assert_contains 'results missing: 1' "$(rn_file summary)" 'the summary counts the missing result'
+  assert_contains 'exit code: 66 (missing)' "$(rn_file summary)" 'the summary names the missing exit code'
+}
+
+t_25_29() {
+  rn_fixture
+  printf 'linux|small|1.1 1.2\n' >"$RN_TREE/tests/places"
+  printf 't_1_1() {\n  :\n}\nt_1_2() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  mkdir -p "$RN_BASE/linux/one-run" || fail 'cannot make the Linux result'
+  printf 'ok 1.1\nok 1.2\nok 1.3\n' >"$RN_BASE/linux/one-run/tests"
+  printf 'caught 1.1\ncaught 1.2\n' >"$RN_BASE/linux/one-run/breaks"
+  RN_LINUX=success rn_ci final
+  assert_eq 66 "$rn_rc" "an extra recorded test is refused ($rn_out)"
+  assert_contains 'missing tests/ci final' "$(rn_file errors)" 'the extra result is reported'
+  assert_contains 'did not run each planned test and break once' "$(rn_file errors)" 'the extra result explains the mismatch'
+  assert_contains 'ok 1.3' "$(rn_file errors)" 'the mismatch names the extra test id'
+  assert_eq '' "$(rn_file failures)" 'an extra result is not a failure'
+  assert_eq '' "$(rn_file tests)" 'the refused artifact is not copied into the run'
+  assert_contains 'results missing: 1' "$(rn_file summary)" 'the summary counts the missing result'
+}
+
+t_25_30() {
+  rn_fixture
+  printf 'linux|small|1.1 1.2\n' >"$RN_TREE/tests/places"
+  printf 't_1_1() {\n  :\n}\nt_1_2() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  mkdir -p "$RN_BASE/linux/one-run" || fail 'cannot make the Linux result'
+  printf 'ok 1.1\nok 1.1\nok 1.2\n' >"$RN_BASE/linux/one-run/tests"
+  printf 'caught 1.1\ncaught 1.2\n' >"$RN_BASE/linux/one-run/breaks"
+  RN_LINUX=success rn_ci final
+  assert_eq 66 "$rn_rc" "a duplicated result is refused ($rn_out)"
+  assert_contains 'missing tests/ci final' "$(rn_file errors)" 'the duplicate result is reported'
+  assert_contains 'did not run each planned test and break once' "$(rn_file errors)" 'the duplicate result explains the mismatch'
+  assert_contains 'ok 1.1' "$(rn_file errors)" 'the mismatch names the repeated test id'
+  assert_eq '' "$(rn_file failures)" 'a duplicate result is not a failure'
+  assert_eq '' "$(rn_file tests)" 'the refused artifact is not copied into the run'
+  assert_contains 'results missing: 1' "$(rn_file summary)" 'the summary counts the missing result'
+}

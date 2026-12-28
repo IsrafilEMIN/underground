@@ -1053,3 +1053,42 @@ abort unless result["isError"] == true && doc["exit"] == 78
 abort unless doc["error"].include?("invalid event history") && doc["action"].include?("run ug-sync")
 ' "$CM_T/mcp-replay.jsonl" || fail 'MCP accepts or misreports a replayed old begin'
 }
+
+t_44_36() {
+  cm_fixture
+  local before out err=$CM_T/bad-status.err rc=0 bad=$CM_T/bad-status.json
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'record a valid status before checking bad fields'
+  before=$(_ug_sha256 <"$CM_PUB")
+  cp "$CM_PUB" "$bad" || fail 'copy the status for a wrong program'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["program"] = "other-program"
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot set a wrong status program'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --json --published "$bad" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-status refuses a wrong program'
+  assert_eq '' "$out" 'a wrong program prints no status'
+  assert_contains 'the published status is not valid: wrong program' "$(cat "$err")" 'the wrong program error names the field'
+  assert_contains 'run ug-sync to publish it again' "$(cat "$err")" 'the wrong program error names the repair'
+  cp "$CM_PUB" "$bad" || fail 'copy the status for a non-list messages field'
+  /usr/bin/ruby -rjson -e '
+path = ARGV.fetch(0)
+data = JSON.parse(File.read(path))
+data["messages"] = {"id" => "fetch-failed"}
+File.write(path, JSON.generate(data))
+' "$bad" || fail 'cannot set a non-list messages field'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --json --published "$bad" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'ug-status refuses a non-list messages field'
+  assert_eq '' "$out" 'a non-list messages field prints no status'
+  assert_contains 'the published status is not valid: messages is not a list' "$(cat "$err")" 'the non-list messages error names the field'
+  assert_contains 'run ug-sync to publish it again' "$(cat "$err")" 'the non-list messages error names the repair'
+  assert_eq "$before" "$(_ug_sha256 <"$CM_PUB")" 'refusals leave the published status untouched'
+  rc=0
+  out=$("$CM_CORE/bin/ug-status" --json --published "$CM_PUB") || rc=$?
+  assert_eq 0 "$rc" 'the original published status still reads'
+  assert_contains '"state":"ok"' "$out" 'the original published status still reports ok'
+}
