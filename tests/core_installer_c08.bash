@@ -1459,3 +1459,280 @@ EOF
   assert_eq "$before" "$(tree_digest "$C06_RELEASE")" 'the release hashes stay unchanged across restarts'
   assert_eq 1.0.0 "$(readlink "$C06_RELEASE/current")" 'the pinned release stays active across restarts'
 }
+
+t_47_52() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_bin_payload 1.0.0 ok
+  local sha1 sha2
+  sha1=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha1" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the last good release installs ($IN47_ERR)"
+  in47_reset_payload
+  mkdir -p "$IN47_PAY/src" || fail 'cannot make the archive tree'
+  in47_tool_script "$IN47_PAY/src/demo" 2.0.0 ok
+  printf '\n# %05000d\n' 0 >>"$IN47_PAY/src/demo" || fail 'cannot pad the archive program'
+  ( cd "$IN47_PAY/src" && /usr/bin/tar -cf "$IN47_PAY/image" demo ) || fail 'cannot make the tar archive'
+  /usr/bin/ruby - "$IN47_PAY/image" "$IN47_PAY/file" <<'RUBY' || fail 'cannot truncate the archive'
+data = File.binread(ARGV[0])
+File.binwrite(ARGV[1], data.byteslice(0, 1024))
+RUBY
+  rm -f "$IN47_PAY/image"
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 2.0.0 "$sha2" "" tar demo none 15 0
+  assert_eq 1 "$IN47_RC" "a truncated archive fails unpacking ($IN47_ERR)"
+  assert_contains 'cannot unpack the archive' "$IN47_ERR" 'the truncated archive failure is named'
+  assert_contains 'ug-install-tool-detail: {"stage":"unpack","error":"archive-unpack-failed","action":"replace the release archive","retry":"none"}' \
+    "$IN47_ERR" 'the truncated archive failure gives its detail'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the previous release stays active after a bad archive'
+  assert_eq 'demo 1.0.0' "$("$IN47_STORE/demo/current/demo" --version)" 'the previous release still runs'
+  [[ ! -e $IN47_STORE/demo/2.0.0 && ! -L $IN47_STORE/demo/2.0.0 ]] || fail 'the truncated archive stored a version'
+  [[ ! -e $IN47_STORE/demo/.manifest-2.0.0 && ! -L $IN47_STORE/demo/.manifest-2.0.0 ]] ||
+    fail 'the truncated archive stored a manifest'
+  local left
+  left=$(find "$IN47_STORE" -name '.stage.*' -print)
+  assert_eq '' "$left" 'the failed archive leaves no staging folder'
+  in47_cleanup_fixture
+}
+
+t_47_53() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_bin_payload 1.0.0 ok
+  local sha1 sha net left
+  sha1=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha1" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the previous release installs ($IN47_ERR)"
+  in47_reset_payload
+  /usr/bin/ruby - "$IN47_PAY/file" <<'RUBY' || fail 'cannot make the over-limit archive'
+path = ARGV[0]
+File.open(path, 'wb') do |out|
+  5001.times do |index|
+    name = format('f%05d', index + 1)
+    header = [name].pack('a100') +
+             ['0000644', '0000000', '0000000', '00000000000', '00000000000'].pack('a8a8a8a12a12') +
+             (' ' * 8) + '0' + ("\0" * 100) + "ustar\0" + '00' +
+             ("\0" * 32) + ("\0" * 32) + "0000000\0" + "0000000\0" + ("\0" * 155) + ("\0" * 12)
+    sum = header.bytes.inject(0) { |total, byte| total + byte }
+    header[148, 8] = format("%06o\0 ", sum)
+    out.write(header)
+  end
+  out.write("\0" * 1024)
+end
+RUBY
+  sha=$(in47_sha "$IN47_PAY/file")
+  : >"$IN47_FS/net.log"
+  in47_do_install 2.0.0 "$sha" "" tar demo none 15 0
+  assert_eq 77 "$IN47_RC" "an archive with more than 5000 entries is unsafe ($IN47_ERR)"
+  assert_contains 'the archive lists more than 5000 entries' "$IN47_ERR" 'the entry limit refusal is named'
+  assert_contains 'ug-install-tool-detail: {"stage":"unpack","error":"archive-too-many-entries","action":"use a smaller archive","retry":"none"}' \
+    "$IN47_ERR" 'the entry limit refusal gives its detail'
+  net=$(<"$IN47_FS/net.log")
+  assert_contains 'tar -tf' "$net" 'the entry check lists the archive'
+  [[ $net != *'tar -xf'* ]] || fail "the over-limit archive was extracted: $net"
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the previous release stays active after the entry limit refusal'
+  [[ ! -e $IN47_STORE/demo/2.0.0 && ! -L $IN47_STORE/demo/2.0.0 ]] || fail 'the over-limit archive stored a version'
+  left=$(find "$IN47_STORE" -name '.stage.*' -print)
+  assert_eq '' "$left" 'the over-limit archive leaves no staging folder'
+  in47_cleanup_fixture
+}
+
+t_47_54() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_bin_payload 1.0.0 ok
+  local sha1 sha net left
+  sha1=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha1" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the previous release installs ($IN47_ERR)"
+  in47_reset_payload
+  /bin/dd if=/dev/zero bs=1048576 count=513 2>/dev/null | /usr/bin/gzip -1 -c >"$IN47_PAY/file" ||
+    fail 'cannot make the oversized compressed archive'
+  sha=$(in47_sha "$IN47_PAY/file")
+  : >"$IN47_FS/net.log"
+  in47_do_install 2.0.0 "$sha" "" tar.gz demo none 15 0
+  assert_eq 77 "$IN47_RC" "an archive expanded over the byte limit is unsafe ($IN47_ERR)"
+  assert_contains 'the expanded archive is too large' "$IN47_ERR" 'the size limit refusal is named'
+  assert_contains 'ug-install-tool-detail: {"stage":"unpack","error":"archive-too-large","action":"use a smaller archive","retry":"none"}' \
+    "$IN47_ERR" 'the size limit refusal gives its detail'
+  net=$(<"$IN47_FS/net.log")
+  assert_contains 'gzip -dc' "$net" 'the size check expands the archive'
+  [[ $net != *'tar -tf'* && $net != *'tar -xf'* ]] || fail "the oversized archive reached extraction: $net"
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the previous release stays active after the size limit refusal'
+  [[ ! -e $IN47_STORE/demo/2.0.0 && ! -L $IN47_STORE/demo/2.0.0 ]] || fail 'the oversized archive stored a version'
+  left=$(find "$IN47_STORE" -name '.stage.*' -print)
+  assert_eq '' "$left" 'the oversized archive leaves no staging folder'
+  in47_cleanup_fixture
+}
+
+t_47_55() {
+  in47_daemon_fixture
+  local c1=0101010101010101010101010101010101010101
+  local c2=0202020202020202020202020202020202020202
+  local c3=0303030303030303030303030303030303030303
+  local c4=0404040404040404040404040404040404040404
+  local c5=0505050505050505050505050505050505050505
+  local places=$IN47_OWNER/places current=$IN47_ROOT/config/current result_before
+  mkdir -p "$places" "$IN47_ROOT/config" "$IN47_TOOLS/demo/1.0.0" || fail 'cannot make the lifecycle fixture'
+  chmod 755 "$IN47_ROOT/config" "$IN47_TOOLS" "$IN47_TOOLS/demo" "$IN47_TOOLS/demo/1.0.0"
+  cat >"$IN47_TOOLS/demo/1.0.0/demo" <<'EOF'
+#!/bin/sh
+printf 'demo 1.0.0\n'
+EOF
+  chmod 555 "$IN47_TOOLS/demo/1.0.0/demo" "$IN47_TOOLS/demo/1.0.0"
+  ln -s 1.0.0 "$IN47_TOOLS/demo/current" || fail 'cannot link the active tool'
+  printf '{"format":1,"tools":[{"name":"demo","version":"1.0.0","state":"active"}]}\n' \
+    >"$places/$c1.json" || fail 'cannot write the owner selection'
+  chmod 600 "$places/$c1.json"
+  ln -s "$c1" "$current" || fail 'cannot link the active config'
+
+  in47_write_wish "$c1" "[$(in47_tool demo 1.0.0 ',"state":"archived"')]"
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "an unselected archive request is handled ($in47_err)"
+  assert_eq 2 "$(in47_result '.tools[0].exit')" 'an unselected archive state is refused'
+  assert_contains 'not selected by owner' "$(in47_result '.tools[0].text')" 'the archive refusal names owner selection'
+  assert_eq check "$(in47_result '.tools[0].stage')" 'the archive refusal records the check stage'
+  assert_eq not-selected-by-owner "$(in47_result '.tools[0].error')" 'the archive refusal records its error'
+  assert_eq 'add the exact selection to tools.yml' "$(in47_result '.tools[0].action')" 'the archive refusal gives its action'
+  assert_eq none "$(in47_result '.tools[0].retry')" 'the archive refusal is not retried'
+  assert_eq 0 "$(in47_calls)" 'the unselected archive does not call the installer'
+  [[ -L $IN47_TOOLS/demo/current && $(readlink "$IN47_TOOLS/demo/current") == 1.0.0 ]] ||
+    fail 'the unselected archive moved the current link'
+  [[ ! -e $IN47_TOOLS/demo/.lifecycle.json ]] || fail 'the unselected archive wrote a lifecycle marker'
+  assert_eq 755 "$(ug_mode "$IN47_TOOLS/demo")" 'the unselected archive keeps the tool folder open'
+
+  printf '{"format":1,"tools":[{"name":"demo","version":"1.0.0","state":"active"}]}\n' \
+    >"$places/$c2.json" || fail 'cannot write the second owner selection'
+  chmod 600 "$places/$c2.json"
+  rm -f "$current"
+  ln -s "$c2" "$current" || fail 'cannot link the second config'
+  in47_write_wish "$c2" "[$(in47_tool demo 1.0.0 ',"state":"absent"')]"
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "an unselected absent request is handled ($in47_err)"
+  assert_eq 2 "$(in47_result '.tools[0].exit')" 'an unselected absent state is refused'
+  assert_contains 'not selected by owner' "$(in47_result '.tools[0].text')" 'the absent refusal names owner selection'
+  [[ -d $IN47_TOOLS/demo/1.0.0 && -L $IN47_TOOLS/demo/current ]] || fail 'the unselected absent request removed the tool'
+  assert_eq 'demo 1.0.0' "$("$IN47_TOOLS/demo/current/demo")" 'the tool stays usable after the absent refusal'
+
+  printf '{"format":1,"tools":[{"name":"demo","version":"1.0.0","state":"archived"}]}\n' \
+    >"$places/$c3.json" || fail 'cannot write the archived owner selection'
+  chmod 600 "$places/$c3.json"
+  rm -f "$current"
+  ln -s "$c3" "$current" || fail 'cannot link the archived config'
+  in47_write_wish "$c3" "[$(in47_tool demo 1.0.0)]"
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "an active request against an archived selection is handled ($in47_err)"
+  assert_eq 2 "$(in47_result '.tools[0].exit')" 'an active request against an archived selection is refused'
+  assert_contains 'not selected by owner' "$(in47_result '.tools[0].text')" 'the active refusal names owner selection'
+  assert_eq 0 "$(in47_calls)" 'the active refusal does not call the installer'
+  assert_eq 755 "$(ug_mode "$IN47_TOOLS/demo")" 'the active refusal keeps the tool folder open'
+
+  printf '{"format":1,"tools":[{"name":"demo","version":"1.0.0","state":"active"}]}\n' \
+    >"$places/$c4.json" || fail 'cannot write the tampered owner selection'
+  chmod 664 "$places/$c4.json"
+  rm -f "$current"
+  ln -s "$c4" "$current" || fail 'cannot link the tampered config'
+  result_before=$(<"$IN47_TOOLS/result.json")
+  in47_write_wish "$c4" "[$(in47_tool demo 2.0.0 ',"state":"archived"')]"
+  in47_tools_run
+  assert_eq 77 "$in47_rc" "a non-owner-only selection manifest is unsafe ($in47_err)"
+  assert_contains 'owner-only' "$in47_err" 'the manifest refusal names the owner-only rule'
+  assert_contains 'ask the owner' "$in47_err" 'the manifest refusal tells the agent to ask the owner'
+  assert_eq "$result_before" "$(<"$IN47_TOOLS/result.json")" 'the unsafe manifest refusal leaves the result unchanged'
+  assert_eq 0 "$(in47_calls)" 'the unsafe manifest refusal does not call the installer'
+  [[ -L $IN47_TOOLS/demo/current && $(readlink "$IN47_TOOLS/demo/current") == 1.0.0 ]] ||
+    fail 'the unsafe manifest refusal moved the current link'
+  [[ ! -e $IN47_TOOLS/demo/.lifecycle.json ]] || fail 'the unsafe manifest refusal wrote a lifecycle marker'
+
+  printf '{"format":1}\n' >"$places/$c5.json" || fail 'cannot write the tool-less owner selection'
+  chmod 600 "$places/$c5.json"
+  rm -f "$current"
+  ln -s "$c5" "$current" || fail 'cannot link the tool-less config'
+  in47_write_wish "$c5" "[$(in47_tool demo 2.0.0 ',"state":"absent"')]"
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "a selection without tools is handled ($in47_err)"
+  assert_eq 2 "$(in47_result '.tools[0].exit')" 'a selection without tools refuses the lifecycle change'
+  assert_contains 'not selected by owner' "$(in47_result '.tools[0].text')" 'the tool-less selection names owner selection'
+  [[ -d $IN47_TOOLS/demo/1.0.0 && -L $IN47_TOOLS/demo/current ]] || fail 'the tool-less selection changed the tool'
+  assert_eq 0 "$(in47_calls)" 'the tool-less selection does not call the installer'
+}
+
+t_47_56() {
+  c08_fixture
+  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions live=$sessions/history
+  local digest pairs_dir pair_a
+  mkdir -p "$C08_ROOT/tools/demo/3.0.0" || fail 'cannot make the third tool version'
+  c08_write_tool 3.0.0
+  printf 'turn 1\n' >"$live" || fail 'cannot write the A session'
+  chmod 644 "$live"
+  c08_write_trial_abc "$C08_ROOT/config/$C08_COMMIT/trial.sh"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "A-B prepare runs ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "A-B protect runs ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "A-B try runs ($C08_OUT)"
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  c08_run accept --tool demo --version 2.0.0 --confirm "$digest" --json
+  assert_eq 0 "$C08_RC" "accept B runs ($C08_OUT)"
+  c08_run prepare --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "B-C prepare runs ($C08_OUT)"
+  c08_run protect --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "B-C protect runs ($C08_OUT)"
+  c08_run try --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "B-C try runs ($C08_OUT)"
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  pairs_dir=$C08_ROOT/recovery/pairs/demo
+  pair_a=$(c08_pair_path 1.0.0) || fail 'the superseded A pair is missing'
+  chmod 555 "$pairs_dir" || fail 'cannot protect the pairs folder'
+  c08_run accept --tool demo --version 3.0.0 --confirm "$digest" --json
+  chmod 755 "$pairs_dir" || fail 'cannot restore the pairs folder mode'
+  assert_eq 1 "$C08_RC" "a superseded pair cleanup failure exits 1 ($C08_OUT)"
+  assert_contains 'cleanup failed for the superseded recovery pair' "$C08_OUT" 'the cleanup failure is named'
+  assert_contains 'the extra copy is kept' "$C08_OUT" 'the cleanup failure says the extra copy is kept'
+  assert_contains 'free space or retry cleanup' "$C08_OUT" 'the cleanup failure gives the next step'
+  assert_eq 3.0.0 "$(readlink "$C08_ROOT/tools/demo/current")" 'the accepted release stays current after cleanup failure'
+  assert_eq 3.0.0 "$(c08_state '.tools.demo.accepted.version')" 'the accepted version stays recorded'
+  assert_eq "$(printf 'turn 1\nturn 2\nturn 3')" "$(<"$live")" 'the accepted data was promoted before cleanup failed'
+  assert_eq object "$(c08_state '.tools.demo.cleanup | type')" 'the cleanup record stays pending'
+  assert_eq true "$(c08_meta '.tools.demo.cleanup_pending')" 'metadata reports the pending cleanup'
+  [[ -d $pair_a && ! -L $pair_a ]] || fail 'the superseded extra copy was removed despite the failure'
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'the superseded pair count stays one'
+  assert_eq 1 "$(c08_pair_count 2.0.0)" 'the kept pair stays present'
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "recovery retries the cleanup after permissions return ($C08_OUT)"
+  assert_contains '"stage":"cleanup"' "$C08_OUT" 'recovery reports the cleanup step'
+  assert_eq null "$(c08_state '.tools.demo.cleanup')" 'recovery clears the cleanup record'
+  assert_eq 0 "$(c08_pair_count 1.0.0)" 'recovery removes the superseded pair'
+  assert_eq 1 "$(c08_pair_count 2.0.0)" 'recovery keeps the immediately preceding pair'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "verify passes after cleanup recovery ($C08_OUT)"
+}
+
+t_47_57() {
+  c08_fixture
+  local config_before
+  config_before=$(tree_digest "$C08_ROOT/config")
+  c08_run prepare --tool demo --version 2.0.0 --store "$C08_ROOT/config" --json
+  assert_eq 77 "$C08_RC" "a recovery store equal to the config store is unsafe ($C08_OUT)"
+  assert_contains 'recovery store separate' "$C08_OUT" 'the separation refusal is named'
+  assert_contains "must not be or contain the protected config store $C08_ROOT/config" "$C08_OUT" \
+    'the separation refusal names the config store'
+  assert_contains 'choose a separate recovery store' "$C08_OUT" 'the separation refusal gives the next step'
+  assert_eq "$config_before" "$(tree_digest "$C08_ROOT/config")" 'the equal config store stays unchanged'
+  [[ ! -e $C08_ROOT/recovery ]] || fail 'the refused equal store created a recovery folder'
+  assert_eq 1.0.0 "$(readlink "$C08_ROOT/tools/demo/current")" 'the refused prepare keeps the active release'
+  assert_eq 'schema one' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" 'the refused prepare keeps the live data'
+  ln -s "$C08_ROOT/config" "$C08_BASE/config-link" || fail 'cannot link the config store'
+  c08_run prepare --tool demo --version 2.0.0 --store "$C08_BASE/config-link" --json
+  assert_eq 77 "$C08_RC" "a store resolving into the config store is unsafe ($C08_OUT)"
+  assert_contains 'resolves into the protected config store' "$C08_OUT" 'the resolved separation refusal is named'
+  assert_contains 'choose a separate recovery store' "$C08_OUT" 'the resolved separation refusal gives the next step'
+  assert_eq "$config_before" "$(tree_digest "$C08_ROOT/config")" 'the resolved store leaves the config store unchanged'
+  [[ ! -e $C08_ROOT/recovery ]] || fail 'the refused resolved store created a recovery folder'
+  c08_run prepare --tool demo --version 2.0.0 --store "$C08_ROOT/config/nested" --json
+  assert_eq 77 "$C08_RC" "a store inside the config store is unsafe ($C08_OUT)"
+  assert_contains 'must not be or contain the protected config store' "$C08_OUT" 'the nested store refusal names the config store'
+  assert_eq "$config_before" "$(tree_digest "$C08_ROOT/config")" 'the nested store refuses before creating folders'
+  [[ ! -e $C08_ROOT/config/nested ]] || fail 'the nested store refusal created a folder in the config store'
+}

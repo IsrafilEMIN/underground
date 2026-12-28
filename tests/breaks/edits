@@ -3642,3 +3642,29 @@
 @ 42.56 core/lib/guard.rb
 -      path!("#{path} has special mode bits", id) unless (st.mode & 0o7000) == 0
 +      nil
+
+@ 47.52 core/lib/install-tool.bash
+-  if ! ins_run_isolated "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" /usr/bin/tar -xf "$1" -C "$ins_stage/unpack" 2>/dev/null; then
++  if false; then
+
+@ 47.53 core/lib/install-tool.bash
+-  if (( entries > ins_max_files )); then
++  if false; then
+
+@ 47.54 core/lib/install-tool.bash
+-  if (( size > ins_max_bytes )); then
++  if false; then
+
+@ 47.55 core/lib/tools-service.rb
+-      choice['version'] == tool['version'] && choice['state'] == state
++      choice['version'] == tool['version']
+
+@ 47.56 core/lib/recovery.rb
+-        rescue SystemCallError => e
+-          raise cleanup_failed!(e.message)
++        rescue SystemCallError => e
++          raise
+
+@ 47.57 core/lib/recovery.rb
+-      if same_or_nested_path?(st, cfg)
++      if false

@@ -854,13 +854,15 @@ module UG
       return {} unless UG::Tools::COMMIT_RE.match?(target)
       path = File.join(@root, 'owner', 'places', "#{target}.json")
       mst = lstat_or_nil(path)
-      return {} unless mst && mst.file? && !mst.symlink? && mst.uid == owner_uid &&
-                        (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
+      return {} unless mst
+      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
+             (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
+        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
+      end
       raw = safe_read_plain(path, MAX_STATE)
       return {} unless raw
       doc = JSON.parse(raw)
       return {} unless doc.is_a?(Hash) && doc['format'] == 1
-      return nil unless doc.key?('tools')
       return {} unless doc['tools'].is_a?(Array)
       out = {}
       doc['tools'].each do |item|
