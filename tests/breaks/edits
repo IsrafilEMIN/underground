@@ -1841,8 +1841,8 @@
 +      records = history.select { |row| row['cursor'] >= cursor_filter }
 
 @ 44.24 core/lib/messages.rb
--        protected_row || (time && time >= cutoff)
-+        protected_row || time
+-        time && time >= cutoff
++        time
 
 @ 45.1 core/lib/config.bash
 -    cfg_sync=1; cfg_sync_json=$sync_out
