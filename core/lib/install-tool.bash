@@ -213,13 +213,37 @@ ins_lock_down() {
 }
 
 ins_smoke_test() {
-  local rc=0
-  ins_run_as_stage env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null >/dev/null 2>&1 || rc=$?
+  local rc
+  local -a ended
+  # Keep only the first line. Drain the rest without logging it or giving the
+  # program SIGPIPE. Bound the reader too: a child can keep stdout open.
+  ins_run_as_stage env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
+    "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby -e '
+      name, pin = ARGV
+      line = STDIN.binmode.gets(4098).to_s.chomp
+      IO.copy_stream(STDIN, File::NULL)
+      exit 2 if line.bytesize > 4096 || line.match?(/[^ -~\t]/)
+      words = line.split
+      if words.first == name && words.size > 1
+        reported = words[1] == "version" ? words[2] : words[1]
+      elsif words.size == 1
+        reported = words.first
+        reported = reported[name.size + 1..] if reported.start_with?("#{name}/")
+      end
+      exit 2 unless reported && reported.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/)
+      exit 3 unless reported == pin
+    ' "$ins_name" "$ins_version" 2>/dev/null
+  ended=("${PIPESTATUS[@]}")
+  rc=${ended[0]}
   ins_clear_stage_user
   if (( rc == 124 || rc == 137 )); then
     ins_die timeout "the start test of $ins_name@$ins_version took more than $ins_test_seconds seconds; the version in use stays"
   elif (( rc != 0 )); then
     ins_die failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
+  elif (( ended[1] == 3 )); then
+    ins_die failed "version mismatch for $ins_name@$ins_version; publish the matching release or select the reported version"
+  elif (( ended[1] != 0 )); then
+    ins_die failed "cannot verify the release identity of $ins_name@$ins_version; publish exact version output"
   fi
 }
 

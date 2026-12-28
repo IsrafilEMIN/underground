@@ -45,10 +45,32 @@ tools:
 | `sha256` | 64 lowercase hex digits in quotes so YAML reads even an all-digit hash as text | must be given |
 | `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part | the name |
 | `strip` | 0 or 1; 1 not with `bin` | 0 |
-| `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters | `[--version]` |
+| `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters; the start test must print the release identity (see below) | `[--version]` |
 | `test_seconds` | 1 to 120 | 15 |
 
 `format` must be `1` and `tools` must be a list of at most 100 entries; the normalized list must fit the 256 KB wish, measured with the longest accepted commit form (`local-<64 lowercase hex>`), so an oversized list is refused before delivery and in `--check`. An unknown field, a wrong type or a second entry with the same name makes the whole list invalid. `latest` and `current` are refused in any letter case because macOS is case-insensitive. A `url` must parse as HTTPS with a valid host and no user name, password or other credentials. `ug-sync` checks the whole list before switching anything: an invalid list exits `78` with id `tools-invalid`, switches neither config nor a tool, and leaves the old wish in place. The problem reaches the published status.
+
+## Start test and release identity
+
+The installer runs `test` as arguments to the program (`<program> <test...>`) with the fixed environment `env -i PATH=/usr/bin:/bin`, stdin from `/dev/null`, stderr discarded, and `test_seconds` as the time limit. The default is `test: [--version]`, which works only when that command prints an accepted identity line to stdout. A nonzero exit fails with `the start test of <name>@<version> ended with exit <code>; the version in use stays` (exit `1`); a timeout fails with `the start test of <name>@<version> took more than <test_seconds> seconds; the version in use stays` (exit `124`).
+
+After exit `0`, the installer checks the first line of stdout for the release identity. That line may be at most 4096 bytes, not counting its line ending, and may contain only printable ASCII and tabs. Later lines are ignored. Only stdout is read: stderr is never parsed for identity. Split on whitespace, the accepted forms are:
+
+- `PIN`: the configured `version` as the only word, apart from surrounding whitespace.
+- `NAME PIN`: the configured `name`, then the configured `version`. Optional trailing whitespace-separated metadata is ignored.
+- `NAME version PIN`: the configured `name`, the literal word `version`, then the configured `version`. Optional trailing whitespace-separated metadata is ignored.
+- `NAME/PIN`: the configured `name`, a `/`, then the configured `version`, as the only word, apart from surrounding whitespace. Trailing metadata is not accepted in this form.
+
+For example, with `name: gh` and `version: "2.103.3"`, `2.103.3`, `gh 2.103.3`, `gh version 2.103.3 (2026-10-26)`, and `gh/2.103.3` are accepted; with `name: omp` and `version: "19.8.12"`, `omp/19.8.12` is accepted. `v2.103.3`, `gh 2.103.4`, an empty first line, and identity printed only to stderr are not. A recognized form with a valid version token that differs from `version` is a version mismatch; a missing, malformed or unrecognized line is a missing release identity.
+
+| Failure | Installer exit | Error contains |
+|---|---|---|
+| no valid release identity on the first stdout line, including an oversized line, a non-printable character, the wrong `name`, a malformed version token, or identity only on stderr | `1` | `cannot verify the release identity of <name>@<version>; publish exact version output` |
+| a recognized release identity reports a different version | `1` | `version mismatch for <name>@<version>; publish the matching release or select the reported version` |
+| the start test exits nonzero | `1` | `the start test of <name>@<version> ended with exit <code>; the version in use stays` |
+| the start test runs longer than `test_seconds` | `124` | `the start test of <name>@<version> took more than <test_seconds> seconds; the version in use stays` |
+
+The check applies to a fresh install and to a stored version whenever the installer runs the start test, for example a revert that switches `current` to the stored version. A stored version already at `current` with no change does not run the test. A failed start test stores nothing on a fresh install and leaves `current` unchanged. The installer's last error line becomes the result entry's `text`, so these failures show under `tool-failed:<name>` like any other start test failure.
 
 ## The wish: `<root>/wish/tools.json`
 

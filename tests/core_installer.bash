@@ -695,7 +695,7 @@ t_47_9() {
 
 t_47_10() {
   in47_installer_fixture
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   IN47_ROOT_ID=1
@@ -728,7 +728,7 @@ t_47_10() {
 
 t_47_11() {
   in47_installer_fixture
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   IN47_ROOT_ID=0
@@ -763,7 +763,7 @@ t_47_11() {
 
 t_47_12() {
   in47_installer_fixture
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   IN47_ROOT_ID=1
@@ -980,7 +980,7 @@ t_47_17() {
 t_47_18() {
   in47_installer_fixture
   IN47_ROOT_ID=1
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   mkdir -p "$IN47_STORE/.stage.old/dl" "$IN47_STORE/demo/.new-old" || fail 'cannot make leftover stage folders'
@@ -1081,4 +1081,122 @@ t_47_20() {
   "$wrapper" --name demo >/dev/null 2>"$base/err" || rc=$?
   assert_eq 0 "$rc" "a safe code tree loads the installer lib ($(<"$base/err"))"
   assert_eq loaded "$(<"$marker")" 'the installer lib ran after the checks'
+}
+
+t_47_22() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo version 1.0.0 2026-12-27\n'
+  printf 'commit 0123456789abcdef\n'
+  printf 'other demo 9.9.9\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make named version program executable'
+  local sha1 sha2
+  sha1=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha1" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "a named version with date and later lines installs ($IN47_ERR)"
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current points to the good version'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo version 1.90 2026-12-27\n'
+  printf 'requested pin 1.9\n'
+  printf 'demo 1.9\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make mismatched version program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.9 "$sha2" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a mismatched version fails the start test'
+  assert_contains 'version mismatch' "$IN47_ERR" 'the version mismatch is named'
+  assert_contains 'publish the matching release or select the reported version' "$IN47_ERR" \
+    'the version mismatch tells how to fix it'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the old version stays after a version mismatch'
+  [[ ! -e $IN47_STORE/demo/1.9 ]] || fail 'a mismatched version was stored'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo/1.1.0\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make slash version program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.1.0 "$sha2" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the configured-name slash version installs ($IN47_ERR)"
+  assert_eq 1.1.0 "$(readlink "$IN47_STORE/demo/current")" 'current points to the slash version'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo/1.2.1\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make slash mismatch program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.2.0 "$sha2" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a slash version mismatch fails the start test'
+  assert_contains 'version mismatch' "$IN47_ERR" 'the slash version mismatch is named'
+  assert_contains 'publish the matching release or select the reported version' "$IN47_ERR" \
+    'the slash version mismatch tells how to fix it'
+  assert_eq 1.1.0 "$(readlink "$IN47_STORE/demo/current")" 'the slash version stays after a version mismatch'
+  [[ ! -e $IN47_STORE/demo/1.2.0 ]] || fail 'a mismatched slash version was stored'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'other/1.3.0\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make slash wrong-name program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.3.0 "$sha2" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a slash wrong name fails the start test'
+  assert_contains 'release identity' "$IN47_ERR" 'the slash wrong name is not a release identity'
+  assert_contains 'publish exact version output' "$IN47_ERR" \
+    'the slash wrong name tells how to fix it'
+  assert_eq 1.1.0 "$(readlink "$IN47_STORE/demo/current")" 'the slash version stays after a wrong name'
+  [[ ! -e $IN47_STORE/demo/1.3.0 ]] || fail 'a wrong-name slash version was stored'
+  in47_cleanup_fixture
+}
+
+t_47_23() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo 1.0.0\n' >&2
+  exit 0
+fi
+printf 'ran %s\n' "$*"
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make stderr-only version program executable'
+  local sha
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a start test with an empty stdout fails'
+  assert_contains 'release identity' "$IN47_ERR" 'the missing release identity is named'
+  assert_contains 'publish exact version output' "$IN47_ERR" \
+    'the missing release identity tells how to fix it'
+  [[ ! -e $IN47_STORE/demo/current && ! -L $IN47_STORE/demo/current ]] || fail 'a failed first install made a current link'
+  [[ ! -e $IN47_STORE/demo/1.0.0 ]] || fail 'a failed first install stored a version'
+  in47_cleanup_fixture
 }

@@ -1976,6 +1976,14 @@
 -            entry = prior[tool_digest(tool)]
 +            entry = nil
 
+@ 47.22 core/lib/install-tool.bash
+-      exit 3 unless reported == pin
++      exit 3 unless reported.start_with?(pin)
+
+@ 47.23 core/lib/install-tool.bash
+-  elif (( ended[1] != 0 )); then
++  elif (( ended[1] == 1 )); then
+
 @ 48.1 core/lib/account.bash
 -     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
 +     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||
