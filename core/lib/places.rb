@@ -678,7 +678,7 @@ module UG
       protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys | @security_rules
       writable = declared_writable_paths(writable_doc)
       if !writable.empty?
-        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
+        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
       end
       unless Writable.empty?(writable_doc)
         Writable.validate_lexical!(writable_doc, protected: protected_paths)
@@ -2488,6 +2488,9 @@ module UG
           display_from = "tool:#{tool_name}/#{tool_path}"
           from_rel = "tool/#{tool_name}/#{tool_path}"
         else
+          if from_raw.start_with?('/', '~/')
+            settings_error!("places.yml: from #{safe_field(from_raw)} is not an owner config file", 'place it from the owner config repository')
+          end
           unless relative_name?(from_raw)
             settings_error!("#{where}: from must be a plain relative path")
           end
@@ -2783,7 +2786,7 @@ module UG
       end
     end
 
-    def check_path_set!(values, message, allow_exact_duplicate)
+    def check_path_set!(values, message, allow_exact_duplicate, action = nil)
       exact = {}
       chosen = values.select do |value|
         next false if allow_exact_duplicate && exact[value]
@@ -2795,7 +2798,9 @@ module UG
         parts = folded.split('/')
         bad = seen[folded]
         (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
-        settings_error!(message) if bad
+        if bad
+          action ? settings_error!(message, action) : settings_error!(message)
+        end
         seen[folded] = true
       end
     end
@@ -2873,7 +2878,21 @@ module UG
       end
     end
 
+    def owner_config_file!(st, rel)
+      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+        settings_error!("places.yml: from #{rel} is not an owner config file", 'place it from the owner config repository')
+      end
+    end
+
     def validate_sources!(source, groups, owner_only, owner_real)
+      source_st = begin
+        File.lstat(source)
+      rescue SystemCallError
+        nil
+      end
+      if source_st && !source_st.symlink? && source_st.directory?
+        owner_config_file!(source_st, '.')
+      end
       groups.each do |key, list|
         first = list.first
         if key[0] == :key
@@ -2963,6 +2982,7 @@ module UG
         if st.symlink?
           unsafe!("places.yml: from #{rel} contains a link")
         end
+        owner_config_file!(st, rel)
         last = index == parts.length - 1
         if !last
           unless st.directory?
@@ -3000,7 +3020,9 @@ module UG
         st = File.lstat(path)
         if st.symlink?
           unsafe!("places.yml: from #{rel} contains a link")
-        elsif st.directory?
+        end
+        owner_config_file!(st, child_rel) unless tool_release
+        if st.directory?
           if tool_release && (![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0)
             unsafe!("places.yml: from #{rel} is not protected")
           end

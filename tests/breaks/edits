@@ -1655,8 +1655,8 @@
 +        return
 
 @ 42.37 core/lib/places.rb
--        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
-+        check_path_set!(writable, 'places.yml: writable and protected paths must be separate', false)
+-        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
++        check_path_set!(writable, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
 
 @ 42.38 core/lib/places.rb
 -        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
@@ -4260,3 +4260,96 @@
 @ 63.31 core/lib/services.rb
 -          withdraw_routes(route_plan_data, initial_keys, route_state)
 +          nil
+@ 64.1 tests/proof-drivers/c13-01-terminal-journey.bash
+-PROOF_NAME=terminal_public_journey
++PROOF_NAME=terminal_public_journey_broken
+
+@ 64.2 core/lib/install-tool.bash
+-      exit 3 unless reported == pin
++      exit 3 if reported == pin
+
+@ 64.3 core/lib/places.rb
+-            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
++            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
+
+@ 64.4 core/lib/services.rb
+-          elsif info['failures'].is_a?(Integer) && info['failures'] >= 3
++          elsif info['failures'].is_a?(Integer) && info['failures'] >= 4
+
+@ 64.5 core/lib/messages.rb
+-        event = public_event(run, stamp, 'end', prev, cursor)
++        event = public_event(run, stamp, 'begin', prev, cursor)
+
+@ 64.6 tests/proof-drivers/c13-08-opencode-journey.bash
+-PROOF_NAME=opencode_client_journey_recorded
++PROOF_NAME=opencode_client_journey_recorded_broken
+
+@ 64.7 core/lib/messages.rb
+-      if (st.mode & 0o077) != 0
++      if (st.mode & 0o077) == 0
+
+@ 64.8 tests/proof-drivers/c13-13-no-private-journey.bash
+-PROOF_NAME=journey_no_private_reads
++PROOF_NAME=journey_no_private_reads_broken
+
+@ 64.9 tests/proof-drivers/c13-40-no-harness-journey.bash
+-PROOF_NAME=no_harness_journey_walls_and_api
++PROOF_NAME=no_harness_journey_walls_and_api_broken
+
+@ 64.10 tests/proof-drivers/c13-41-omp-journey.bash
+-PROOF_NAME=omp_separate_native_journey_and_wall
++PROOF_NAME=omp_separate_native_journey_and_wall_broken
+
+@ 64.11 tests/proof-drivers/c13-42-opencode-journey.bash
+-PROOF_NAME=opencode_separate_native_journey_and_wall
++PROOF_NAME=opencode_separate_native_journey_and_wall_broken
+
+@ 64.12 tests/proof-drivers/c13-43-hermes-journey.bash
+-PROOF_NAME=hermes_separate_native_journey_and_wall
++PROOF_NAME=hermes_separate_native_journey_and_wall_broken
+
+@ 64.13 tests/proof-drivers/c13-44-terminal-os-wall.bash
+-PROOF_NAME=terminal_os_wall_denies_private_access
++PROOF_NAME=terminal_os_wall_denies_private_access_broken
+
+@ 64.14 tests/proof-drivers/c13-45-omp-config.bash
+-PROOF_NAME=omp_settings_cannot_bypass_os
++PROOF_NAME=omp_settings_cannot_bypass_os_broken
+
+@ 64.15 core/lib/messages.rb
+-      status['stale'] = limit ? now.utc > limit : nil
++      status['stale'] = false
+
+@ 64.16 tests/proof-drivers/c13-48-harness-swap.bash
+-PROOF_NAME=harness_swaps_preserve_ids_and_os_walls
++PROOF_NAME=harness_swaps_preserve_ids_and_os_walls_broken
+
+@ 64.17 core/lib/places.rb
+-      argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args'], staged]
++      argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args']]
+
+@ 64.18 core/lib/places.rb
+-      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
++      if false
+
+@ 64.19 tests/proof-drivers/c13-51-independent-automation.bash
+-PROOF_NAME=underground_independent_of_omp_automation
++PROOF_NAME=underground_independent_of_omp_automation_broken
+
+@ 64.20 tests/proof-drivers/c13-52-readers-harnesses.bash
+-PROOF_NAME=api_mcp_readers_match_all_harnesses
++PROOF_NAME=api_mcp_readers_match_all_harnesses_broken
+
+@ 64.21 core/lib/places.rb
+-      elsif result == :unavailable
+-        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+-      elsif result != 0
+-        raise UG::Error.new(78, 'places-invalid',
+-                            "validation failed for #{entry[:display_from]}",
+-                            'fix setting or hold change')
++      elsif result == :unavailable
++        unsafe!('validator not isolated', 'hold change or approve isolated validator')
++      elsif false
++        raise UG::Error.new(78, 'places-invalid',
++                            "validation failed for #{entry[:display_from]}",
++                            'fix setting or hold change')
