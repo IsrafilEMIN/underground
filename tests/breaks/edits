@@ -3484,3 +3484,34 @@
 @ 52.17 core/bin/ug-mcp
 -  response = UG::PublicReader.mcp_handle(message, default_published)
 +  response = ENV['OMP_HOME'] ? UG::PublicReader.mcp_handle(message, default_published) : nil
+
+@ 54.10 core/lib/transfer.rb
+-      combined = shared + old_only + snapshot_only
++      combined = old_logical + snapshot_logical
+
+@ 54.11 core/lib/transfer.rb
+-      if free < stats['additional_bytes']
++      if false
+
+@ 54.12 core/lib/transfer.rb
+-    def self.compact(manifest, source_root, target_path, evidence, now)
+-      validate_restore_evidence(manifest, evidence, now)
++    def self.compact(manifest, source_root, target_path, evidence, now)
++      validate_restore_evidence(manifest, evidence, now) if false
+
+@ 54.13 core/lib/transfer.rb
+-        'compact_accepted' => false,
++        'compact_accepted' => true,
+
+@ 54.14 core/lib/transfer.rb
+-        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
+-          reauth['credential_values_copied'] == false && reauth['session_copied'] == false &&
+-          reauth['old_account_preserved'] == true
++        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references'])
+
+@ 54.15 core/lib/transfer.rb
+-      paths.each_with_object({}) do |(key, path), state|
+-        st = File.lstat(path)
++      paths.each_with_object({}) do |(key, path), state|
++        File.unlink(path) if File.file?(path)
++        st = File.lstat(path)

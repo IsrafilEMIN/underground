@@ -117,7 +117,27 @@ mapping and link target with the manifest. Use `restore.target_owner`
 changed restored content is `metadata mismatch` (exit `77`). It never
 restores, copies or writes the target.
 
-`restore` copies the manifest content from a matching `--source` root into a
+`space` compares a retained account root (`--old`) with a snapshot root
+(`--snapshot`) by content block and reads only. It reports
+`old_logical_bytes`, `snapshot_logical_bytes`, `logical_bytes`,
+`shared_bytes`, `old_only_bytes`, `snapshot_only_bytes`, `additional_bytes`,
+`recoverable_bytes`, `combined_bytes` and block counts. Shared blocks are
+counted once in `combined_bytes`; additional space is only blocks new to the
+snapshot, and space recoverable after releasing the old account excludes
+shared blocks still needed by the snapshot.
+
+`snapshot` creates a verified snapshot copy from `--source` into a new
+absent `--target`, using `--previous` as the verified existing snapshot and
+measuring shared and additional blocks against it. It checks free space
+(`--free-bytes` for an offline observation, otherwise the target filesystem)
+against `additional_bytes` before creating anything; insufficient space is
+`free_space` (exit `76`) and leaves no partial snapshot. A pass reports
+`snapshot_created`, `target_verified`, `previous_preserved`,
+`additional_bytes`, `shared_bytes` and `free_bytes`; the source and previous
+snapshot stay untouched.
+
+`restore` copies the manifest content from a matching `--source` root, or
+from a compact archive with `--archive`, into a
 brand-new absent `--target` root; `--now` defaults to the current time. It
 validates the manifest and restore evidence, requires `required_bytes` to
 cover the manifest's file bytes, checks free space and preflights the source
@@ -139,6 +159,40 @@ hold. A compact recovery copy is optional and never replaces the original
 until an isolated restore of the exact final backup is accepted; the
 original stays intact until owner approval. After the hold it is still
 review only and never removes anything.
+
+`compact` requires restore evidence accepted for the exact manifest and
+backup; before acceptance it refuses `restore_not_accepted` (exit `76`)
+without writing anything. After acceptance it writes an optional gzip tar
+recovery copy to the new absent `--target`, keeps the original intact and
+reports `compact_copy: true`, `compact_accepted: false`,
+`replace_original: false`, `approval_required: true`,
+`original_preserved: true`, the archive size and digest and the hold
+fields. It never replaces the original or accepts the compact copy without
+an independent restore and owner approval. `restore --archive <file>`
+restores that compact archive without the old source root, then verifies
+the new target.
+
+Both account and archive restore accept optional `restore.reauthorization`
+evidence with nonempty `credential_references`,
+`credential_values_copied: false`, `session_copied: false` and
+`old_account_preserved: true`. Referenced logins are never copied or
+reactivated; missing flags or copied values/sessions refuse `unsafe_restore`
+(exit `76`). A pass reports `account_restore: true`, `archive_restore` true
+for an archive, `reauthorization_required: true` and the reference count,
+never credential values or sessions. `ug-retire-check restore` applies the
+same rule.
+
+`maintenance` installs no live timer. `prepare` and `request` only report
+`timer_prepared`, `timer_requested`, `timer_installed: false`,
+`approved: false`, `auto_install: false`, `removal_automatic: false` and
+`remove: false`, and write no file or job. `install` without owner approval
+is refused (`owner_approval`, exit `76`). `tick` (with `--manifest`,
+`--evidence`, `--root` and optional `--old-account`, `--final-backup` and
+`--snapshot` observations) exits `0` with `state: "review"` or `"held"`,
+`remove: false`, `removed: false`, `deleted: false`, `timer_installed: false`
+and `removal_automatic: false`; old account, final backup and snapshot stay
+unchanged even after the hold or with owner approval. No maintenance timer
+is installed automatically or without owner approval.
 
 `retire` performs the same manifest and isolated restore checks, then applies
 the 30-day hold from the later of `inactive_since` and the last handover;

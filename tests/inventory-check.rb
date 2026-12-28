@@ -1520,4 +1520,421 @@ if wanted?("evidence_gate")
   puts "ok evidence_gate"
 end
 
+if wanted?("space")
+  Dir.mktmpdir("ug-inventory-space.") do |work|
+    old = File.join(work, "old")
+    snapshot = File.join(work, "snapshot")
+    FileUtils.mkdir_p(old)
+    FileUtils.mkdir_p(snapshot)
+    shared = "shared-block\n"
+    old_only = "old-only\n"
+    snapshot_only = "snapshot-only\n"
+    write_file(File.join(old, "shared.bin"), shared, 0o600)
+    write_file(File.join(old, "old.bin"), old_only, 0o600)
+    write_file(File.join(snapshot, "shared-copy.bin"), shared, 0o600)
+    write_file(File.join(snapshot, "new.bin"), snapshot_only, 0o600)
+    before = [tree_state(old), tree_state(snapshot)]
+    out, err, status = run_tool("space", "--old", old, "--snapshot", snapshot, "--json")
+    result = parse_json!(out, "space")
+    expected_combined = shared.bytesize + old_only.bytesize + snapshot_only.bytesize
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "space" && result["counted_once"] == true &&
+           result["preserve"] == true && result["remove"] == false,
+           "space comparison failed: #{out} #{err}")
+    check!(result["old_logical_bytes"] == shared.bytesize + old_only.bytesize &&
+           result["snapshot_logical_bytes"] == shared.bytesize + snapshot_only.bytesize &&
+           result["logical_bytes"] == (2 * shared.bytesize) + old_only.bytesize + snapshot_only.bytesize &&
+           result["shared_bytes"] == shared.bytesize &&
+           result["old_only_bytes"] == old_only.bytesize &&
+           result["snapshot_only_bytes"] == snapshot_only.bytesize &&
+           result["additional_bytes"] == snapshot_only.bytesize &&
+           result["recoverable_bytes"] == old_only.bytesize &&
+           result["combined_bytes"] == expected_combined &&
+           result["combined_bytes"] < result["logical_bytes"] &&
+           result["shared_blocks"] == 1,
+           "space comparison did not count shared blocks once: #{out}")
+    check!(result["recoverable_bytes"] < old_only.bytesize + shared.bytesize,
+           "shared blocks were counted as reclaimable space after release: #{out}")
+    check!([tree_state(old), tree_state(snapshot)] == before,
+           "space comparison changed a tree")
+    missing = File.join(work, "missing")
+    out, err, status = run_tool("space", "--old", old, "--snapshot", missing, "--json")
+    check_refusal!(out, err, status, 76, "incomplete", "missing space root",
+                   "incomplete inventory", "ug-inventory")
+    check!(!out.include?(missing), "space refusal leaked a path")
+  end
+  puts "ok space"
+end
+
+if wanted?("snapshot")
+  Dir.mktmpdir("ug-inventory-snapshot.") do |work|
+    previous = File.join(work, "previous")
+    source = File.join(work, "source")
+    FileUtils.mkdir_p(previous)
+    FileUtils.mkdir_p(source)
+    shared = "unchanged-block\n"
+    write_file(File.join(previous, "shared.bin"), shared, 0o600)
+    write_file(File.join(previous, "changed.bin"), "old-changed-block\n", 0o600)
+    write_file(File.join(source, "shared.bin"), shared, 0o600)
+    write_file(File.join(source, "changed.bin"), "new-changed-block\n", 0o600)
+    fresh = "fresh-snapshot-data\n" * 100
+    write_file(File.join(source, "fresh.bin"), fresh, 0o640)
+    before = [tree_state(previous), tree_state(source)]
+    before_children = Dir.children(work).sort
+    target = File.join(work, "snapshot-new")
+    out, err, status = run_tool("snapshot", "--source", source, "--previous", previous,
+                                "--target", target, "--free-bytes", (fresh.bytesize - 1).to_s,
+                                "--now", NOW.to_s, "--json")
+    detail = parse_json!(out, "tight snapshot")
+    check!(status.exitstatus == 76 && err.empty? && detail["ok"] == false &&
+           detail["code"] == 76 && detail["id"] == "free_space" &&
+           detail["text"] == "free space",
+           "snapshot free-space preflight was not refused: #{out} #{err}")
+    check!(!File.exist?(target) && !File.symlink?(target) &&
+           Dir.children(work).sort == before_children,
+           "refused snapshot left a partial snapshot or staging folder")
+    check!([tree_state(previous), tree_state(source)] == before,
+           "refused snapshot changed a tree")
+    additional = "new-changed-block\n".bytesize + fresh.bytesize
+    free = additional + 1
+    out, err, status = run_tool("snapshot", "--source", source, "--previous", previous,
+                                "--target", target, "--free-bytes", free.to_s,
+                                "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "snapshot")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "snapshot" && result["snapshot_created"] == true &&
+           result["target_verified"] == true && result["previous_preserved"] == true &&
+           result["preserve"] == true && result["remove"] == false &&
+           result["shared_bytes"] == shared.bytesize &&
+           result["additional_bytes"] == additional &&
+           result["free_bytes"] == free,
+           "snapshot preflight/copy failed: #{out} #{err}")
+    check!(Dir.exist?(target) && tree_shape(target) == tree_shape(source),
+           "snapshot copy differs from source")
+    check!([tree_state(previous), tree_state(source)] == before,
+           "snapshot copy changed the source or previous snapshot")
+    check!(Dir.children(work).sort == (before_children + ["snapshot-new"]).sort,
+           "snapshot created unexpected work items")
+  end
+  puts "ok snapshot"
+end
+
+if wanted?("compact_blocked")
+  Dir.mktmpdir("ug-inventory-compact-blocked.") do |work|
+    original = File.join(work, "original")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(original)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(original)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(original, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    evidence = base_evidence(manifest, inactive)
+    evidence["restore"]["sha256"] = "a" * 64
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    before_original = tree_state(original)
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+    before_children = Dir.children(work).sort
+    target = File.join(work, "compact.tar.gz")
+    out, err, status = run_tool("compact", "--manifest", manifest_path, "--evidence", evidence_path,
+                                "--source", original, "--target", target, "--now", NOW.to_s, "--json")
+    check_refusal!(out, err, status, 76, "restore_not_accepted", "compact before restore",
+                   "restore not accepted", "ug-inventory")
+    check!(!File.exist?(target) && !File.symlink?(target) &&
+           Dir.children(work).sort == before_children,
+           "refused compact copy created a file or work item")
+    check!(tree_state(original) == before_original &&
+           [Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest] == before_private,
+           "refused compact copy changed source or evidence")
+  end
+  puts "ok compact_blocked"
+end
+
+if wanted?("compact_after")
+  Dir.mktmpdir("ug-inventory-compact.") do |work|
+    original = File.join(work, "original")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(original)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(original)
+    large = "compact-recovery-block\n" * 2000
+    write_file(File.join(original, "data", "recovery.txt"), large, 0o640)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(original, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    File.binwrite(evidence_path, JSON.generate(base_evidence(manifest, inactive)))
+    before_original = tree_state(original)
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+    total = manifest["items"].select { |item| item["kind"] == "file" }.sum { |item| item["bytes"] }
+    target = File.join(work, "compact.tar.gz")
+    out, err, status = run_tool("compact", "--manifest", manifest_path, "--evidence", evidence_path,
+                                "--source", original, "--target", target, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "compact after")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "compact" && result["compact_created"] == true &&
+           result["compact_copy"] == true && result["compact_accepted"] == false &&
+           result["independent_restore_required"] == true &&
+           result["replace_original"] == false && result["approval_required"] == true &&
+           result["original_preserved"] == true && result["preserve"] == true &&
+           result["remove"] == false && result["removed"] == false &&
+           result["hold_active"] == true && result["hold_until"] == manifest["hold_until"] &&
+           result["archive_bytes"] == File.size(target) &&
+           result["archive_sha256"] == Digest::SHA256.file(target).hexdigest &&
+           result["archive_bytes"] > 0 && result["archive_bytes"] < total,
+           "compact recovery copy result is wrong: #{out} #{err}")
+    check!(File.file?(target) && !File.symlink?(target),
+           "compact copy is not a plain archive file")
+    check!(tree_state(original) == before_original,
+           "compact copy changed or removed the original")
+    check!([Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest] == before_private,
+           "compact copy changed the manifest or evidence")
+    check!(Dir.children(work).sort == ["compact.tar.gz", "original", "private"],
+           "compact copy left unexpected work items")
+  end
+  puts "ok compact_after"
+end
+
+if wanted?("reauthorization")
+  Dir.mktmpdir("ug-inventory-reauth.") do |work|
+    original = File.join(work, "original")
+    restored = File.join(work, "restored")
+    archive_restored = File.join(work, "archive-restored")
+    private_dir = File.join(work, "private")
+    old_account = File.join(work, "old-account")
+    FileUtils.mkdir_p(original)
+    FileUtils.mkdir_p(private_dir)
+    FileUtils.mkdir_p(old_account)
+    build_tree(original)
+    write_file(File.join(old_account, "metadata.json"), "{\"account\":\"alice-old\"}\n", 0o600)
+    before_old = tree_state(old_account)
+    inactive = NOW - (10 * DAY)
+    manifest = scan_root(original, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    evidence = base_evidence(manifest, inactive)
+    evidence["restore"]["reauthorization"] = {
+      "credential_references" => ["ssh:github", "keychain:tern"],
+      "credential_values_copied" => false,
+      "session_copied" => false,
+      "old_account_preserved" => true
+    }
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    before_original = tree_state(original)
+    before_private = [Digest::SHA256.file(manifest_path).hexdigest,
+                      Digest::SHA256.file(evidence_path).hexdigest]
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--evidence", evidence_path,
+                                "--source", original, "--target", restored, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "account restore")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "restore" && result["restored"] == true &&
+           result["account_restore"] == true && result["archive_restore"] == false &&
+           result["source_kind"] == "account" &&
+           result["reauthorization_required"] == true &&
+           result["credential_references"] == 2 &&
+           result["credential_values_copied"] == false &&
+           result["session_copied"] == false &&
+           result["old_account_preserved"] == true,
+           "restored account did not require reauthorization: #{out} #{err}")
+    check!(tree_shape(restored) == tree_shape(original) &&
+           tree_owners(restored) == tree_owners(original),
+           "account restore content differs from the source")
+    check!(tree_state(original) == before_original &&
+           tree_state(old_account) == before_old,
+           "account restore changed the source or old account metadata")
+
+    archive_path = File.join(work, "compact.tar.gz")
+    out, err, status = run_tool("compact", "--manifest", manifest_path, "--evidence", evidence_path,
+                                "--source", original, "--target", archive_path, "--now", NOW.to_s, "--json")
+    compact = parse_json!(out, "compact archive")
+    check!(status.exitstatus == 0 && err.empty? && compact["ok"] == true &&
+           compact["reauthorization_required"] == true &&
+           compact["credential_references"] == 2,
+           "compact archive for restore failed: #{out} #{err}")
+    held = File.join(work, "original-held")
+    File.rename(original, held)
+    begin
+      out, err, status = run_tool("restore", "--manifest", manifest_path, "--evidence", evidence_path,
+                                  "--archive", archive_path, "--target", archive_restored,
+                                  "--now", NOW.to_s, "--json")
+      result = parse_json!(out, "archive restore")
+      check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+             result["command"] == "restore" && result["restored"] == true &&
+             result["account_restore"] == true && result["archive_restore"] == true &&
+             result["source_kind"] == "archive" &&
+             result["reauthorization_required"] == true &&
+             result["credential_references"] == 2 &&
+             result["credential_values_copied"] == false &&
+             result["session_copied"] == false &&
+             result["old_account_preserved"] == true,
+             "archive restore without original failed: #{out} #{err}")
+      check!(tree_shape(archive_restored) == tree_shape(held) &&
+             tree_owners(archive_restored) == tree_owners(held),
+             "archive restore content differs from the source")
+    ensure
+      File.rename(held, original)
+    end
+    check!(tree_state(original) == before_original &&
+           tree_state(old_account) == before_old,
+           "archive restore changed the source or old account metadata")
+
+    bad_changes = {
+      "credential_values_copied" => true,
+      "session_copied" => true,
+      "old_account_preserved" => false
+    }
+    bad_changes.each do |field, value|
+      bad = deep_copy(evidence)
+      bad["restore"]["reauthorization"][field] = value
+      bad_path = File.join(private_dir, "bad-#{field}.json")
+      File.binwrite(bad_path, JSON.generate(bad))
+      blocked = File.join(work, "blocked-#{field}")
+      out, err, status = run_tool("restore", "--manifest", manifest_path, "--evidence", bad_path,
+                                  "--source", original, "--target", blocked,
+                                  "--now", NOW.to_s, "--json")
+      check_refusal!(out, err, status, 76, "unsafe_restore", "bad #{field}",
+                     "unsafe restore", "ug-inventory")
+      check!(!File.exist?(blocked) && !File.symlink?(blocked),
+             "refused reauthorization restore created a target")
+    end
+    check!(tree_state(original) == before_original &&
+           tree_state(old_account) == before_old,
+           "refused reauthorization restore changed the source or old account")
+
+    observe = host_inventory
+    observe["backup"] = evidence["backup"]
+    observe["restore"] = evidence["restore"]
+    out, err, status = run_retire("restore", observe)
+    check!(status.exitstatus == 0 && err.empty? && out == "restore: passed\n",
+           "observer rejected valid reauthorization evidence: #{out.inspect} #{err.inspect}")
+    observe_bad = deep_copy(observe)
+    observe_bad["restore"]["reauthorization"]["session_copied"] = true
+    out, err, status = run_retire("restore", observe_bad)
+    check!(status.exitstatus == 76 && out.empty? &&
+           err.include?("ug-retire-check: unsafe restore"),
+           "observer accepted a copied session: #{out.inspect} #{err.inspect}")
+    check!([Digest::SHA256.file(manifest_path).hexdigest,
+            Digest::SHA256.file(evidence_path).hexdigest] == before_private,
+           "reauthorization checks changed the manifest or evidence")
+  end
+  puts "ok reauthorization"
+end
+
+if wanted?("maintenance")
+  Dir.mktmpdir("ug-inventory-maintenance.") do |work|
+    original = File.join(work, "original")
+    restored = File.join(work, "restored")
+    private_dir = File.join(work, "private")
+    FileUtils.mkdir_p(original)
+    FileUtils.mkdir_p(private_dir)
+    build_tree(original)
+    inactive = NOW - (40 * DAY)
+    manifest = scan_root(original, inactive)
+    manifest_path = File.join(private_dir, "manifest.json")
+    evidence_path = File.join(private_dir, "evidence.json")
+    File.binwrite(manifest_path, JSON.generate(manifest))
+    evidence = base_evidence(manifest, inactive)
+    evidence["old_account"] = "alice-old"
+    evidence["handovers"] = [NOW - (35 * DAY)]
+    evidence["switch_complete"] = true
+    evidence["independent_operation"] = true
+    evidence["unresolved_failures"] = []
+    evidence["backup"]["verified_at"] = NOW - (34 * DAY)
+    evidence["restore"]["accepted_at"] = NOW - (33 * DAY)
+    File.binwrite(evidence_path, JSON.generate(evidence))
+    out, err, status = run_tool("restore", "--manifest", manifest_path, "--evidence", evidence_path,
+                                "--source", original, "--target", restored, "--now", NOW.to_s, "--json")
+    check!(status.exitstatus == 0 && err.empty?, "maintenance fixture restore failed: #{out} #{err}")
+    old_account = File.join(work, "old-account")
+    final_backup = File.join(work, "final-backup")
+    snapshot = File.join(work, "snapshot-state")
+    write_file(old_account, "old account record\n", 0o600)
+    write_file(final_backup, "final backup record\n", 0o600)
+    write_file(snapshot, "snapshot record\n", 0o600)
+    paths = [old_account, final_backup, snapshot]
+    before_paths = paths.map { |path| [Digest::SHA256.file(path).hexdigest, File.lstat(path).mtime.to_i] }
+    before_original = tree_state(original)
+    before_restored = tree_state(restored)
+    review = [evidence["handovers"].max, inactive].max + HOLD
+    out, err, status = run_tool("maintenance", "tick", "--manifest", manifest_path,
+                                "--evidence", evidence_path, "--root", restored,
+                                "--old-account", old_account, "--final-backup", final_backup,
+                                "--snapshot", snapshot, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "maintenance tick")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "maintenance" && result["action"] == "tick" &&
+           result["state"] == "review" && result["owner_review"] == true &&
+           result["hold_until"] == review && result["hold_elapsed"] == true &&
+           result["owner_approval"] == false && result["unresolved_failures"] == 0 &&
+           result["timer_installed"] == false && result["removal_automatic"] == false &&
+           result["remove"] == false && result["removed"] == false &&
+           result["deleted"] == false && result["preserve"] == true &&
+           result["old_account_preserved"] == true &&
+           result["final_backup_preserved"] == true &&
+           result["snapshot_preserved"] == true,
+           "scheduled maintenance tick did not keep everything: #{out} #{err}")
+    check!(paths.map { |path| [Digest::SHA256.file(path).hexdigest, File.lstat(path).mtime.to_i] } == before_paths,
+           "scheduled maintenance tick changed old account, final backup or snapshot")
+    check!(tree_state(original) == before_original && tree_state(restored) == before_restored,
+           "scheduled maintenance tick changed a tree")
+
+    approved = deep_copy(evidence)
+    approved["approval"] = {
+      "action" => "remove", "account" => "alice-old",
+      "sha256" => BACKUP_SHA, "approved_at" => NOW - (2 * DAY)
+    }
+    approved_path = File.join(private_dir, "approved.json")
+    File.binwrite(approved_path, JSON.generate(approved))
+    out, err, status = run_tool("maintenance", "tick", "--manifest", manifest_path,
+                                "--evidence", approved_path, "--root", restored,
+                                "--old-account", old_account, "--final-backup", final_backup,
+                                "--snapshot", snapshot, "--now", NOW.to_s, "--json")
+    result = parse_json!(out, "approved maintenance tick")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["owner_approval"] == true && result["remove"] == false &&
+           result["removed"] == false && result["deleted"] == false &&
+           result["timer_installed"] == false && result["removal_automatic"] == false &&
+           result["preserve"] == true,
+           "approved maintenance tick deleted or installed something: #{out} #{err}")
+    check!(paths.map { |path| [Digest::SHA256.file(path).hexdigest, File.lstat(path).mtime.to_i] } == before_paths,
+           "approved maintenance tick changed old account, final backup or snapshot")
+
+    before_children = Dir.children(work).sort
+    out, err, status = run_tool("maintenance", "--prepare", "--json")
+    result = parse_json!(out, "maintenance prepare")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "maintenance" && result["action"] == "prepare" &&
+           result["timer_prepared"] == true && result["timer_requested"] == false &&
+           result["timer_installed"] == false && result["approved"] == false &&
+           result["auto_install"] == false && result["removal_automatic"] == false &&
+           result["remove"] == false && result["deleted"] == false &&
+           result["preserve"] == true,
+           "maintenance prepare was wrong: #{out} #{err}")
+    out, err, status = run_tool("maintenance", "--request", "--json")
+    result = parse_json!(out, "maintenance request")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "maintenance" && result["action"] == "request" &&
+           result["timer_prepared"] == true && result["timer_requested"] == true &&
+           result["timer_installed"] == false && result["approved"] == false &&
+           result["auto_install"] == false && result["removal_automatic"] == false &&
+           result["remove"] == false && result["deleted"] == false &&
+           result["preserve"] == true,
+           "maintenance request was wrong: #{out} #{err}")
+    out, err, status = run_tool("maintenance", "install", "--json")
+    check_refusal!(out, err, status, 76, "owner_approval", "unapproved timer install",
+                   "owner approval", "ug-inventory")
+    check!(Dir.children(work).sort == before_children,
+           "maintenance timer prepare, request or install created a file")
+  end
+  puts "ok maintenance"
+end
+
 abort "unknown case: #{ARGV.join(', ')}" unless ARGV.empty?

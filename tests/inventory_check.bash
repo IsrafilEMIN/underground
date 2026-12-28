@@ -41,3 +41,27 @@ t_54_8() {
 t_54_9() {
   ic_run evidence_gate
 }
+
+t_54_10() {
+  ic_run space
+}
+
+t_54_11() {
+  ic_run snapshot
+}
+
+t_54_12() {
+  ic_run compact_blocked
+}
+
+t_54_13() {
+  ic_run compact_after
+}
+
+t_54_14() {
+  ic_run reauthorization
+}
+
+t_54_15() {
+  ic_run maintenance
+}

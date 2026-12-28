@@ -11,7 +11,7 @@ if ARGV == ['help', 'exits']
 end
 
 def usage!
-  raise UG::Transfer::Error.new(64, 'usage', 'usage: ug-inventory scan|verify|restore|retire [options]', 'call it as the message shows')
+  raise UG::Transfer::Error.new(64, 'usage', 'usage: ug-inventory scan|verify|restore|retire|space|snapshot|compact|maintenance [options]', 'call it as the message shows')
 end
 
 def positive_int!(value)
@@ -19,6 +19,11 @@ def positive_int!(value)
   number = value.to_i
   usage! if number < 1
   number
+end
+
+def whole_int!(value)
+  usage! unless value.is_a?(String) && value.match?(/\A\d+\z/)
+  value.to_i
 end
 
 def roots_for(opts)
@@ -50,7 +55,7 @@ command = nil
 begin
   args = ARGV.dup
   command = args.shift
-  usage! unless %w[scan verify restore retire].include?(command)
+  usage! unless %w[scan verify restore retire space snapshot compact maintenance].include?(command)
   opts = {}
   now = Time.now.to_i
   inactive_since = nil
@@ -59,7 +64,14 @@ begin
     case arg
     when '--json'
       json_out = true
-    when '--root', '--data', '--jobs', '--customizations', '--source', '--target', '--manifest', '--evidence', '--inactive-since', '--now'
+    when '--prepare', '--request', '--tick', '--install'
+      usage! unless command == 'maintenance'
+      opts[:action] = arg[2..]
+    when /\A(prepare|request|tick|install)\z/
+      usage! unless command == 'maintenance' && !opts.key?(:action)
+      opts[:action] = arg
+    when '--root', '--data', '--jobs', '--customizations', '--source', '--target', '--manifest', '--evidence', '--inactive-since', '--now',
+         '--old', '--snapshot', '--previous', '--free-bytes', '--archive', '--action', '--mode', '--old-account', '--final-backup'
       usage! if args.empty?
       value = args.shift
       case arg
@@ -71,10 +83,18 @@ begin
       when '--target' then opts[:target] = value
       when '--manifest' then opts[:manifest] = value
       when '--evidence' then opts[:evidence] = value
+      when '--old' then opts[:old] = value
+      when '--snapshot' then opts[:snapshot] = value
+      when '--previous' then opts[:previous] = value
+      when '--free-bytes' then opts[:free_bytes] = whole_int!(value)
+      when '--archive' then opts[:archive] = value
+      when '--action', '--mode' then opts[:action] = value
+      when '--old-account' then opts[:old_account] = value
+      when '--final-backup' then opts[:final_backup] = value
       when '--inactive-since' then inactive_since = positive_int!(value)
       when '--now' then now = positive_int!(value)
       end
-    when /\A--(root|data|jobs|customizations|source|target|manifest|evidence|inactive-since|now)=(.*)\z/
+    when /\A--(root|data|jobs|customizations|source|target|manifest|evidence|inactive-since|now|old|snapshot|previous|free-bytes|archive|action|mode|old-account|final-backup)=(.*)\z/
       key = Regexp.last_match(1)
       value = Regexp.last_match(2)
       case key
@@ -86,6 +106,14 @@ begin
       when 'target' then opts[:target] = value
       when 'manifest' then opts[:manifest] = value
       when 'evidence' then opts[:evidence] = value
+      when 'old' then opts[:old] = value
+      when 'snapshot' then opts[:snapshot] = value
+      when 'previous' then opts[:previous] = value
+      when 'free-bytes' then opts[:free_bytes] = whole_int!(value)
+      when 'archive' then opts[:archive] = value
+      when 'action', 'mode' then opts[:action] = value
+      when 'old-account' then opts[:old_account] = value
+      when 'final-backup' then opts[:final_backup] = value
       when 'inactive-since' then inactive_since = positive_int!(value)
       when 'now' then now = positive_int!(value)
       end
@@ -94,18 +122,83 @@ begin
     end
   end
   result = nil
-  if command == 'restore'
-    usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) || inactive_since
-    usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:source) && opts.key?(:target)
-    usage! unless opts[:source].is_a?(String) && !opts[:source].empty? &&
-      opts[:target].is_a?(String) && !opts[:target].empty?
+  case command
+  when 'restore'
+    usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+      inactive_since || opts.key?(:old) || opts.key?(:snapshot) || opts.key?(:previous) ||
+      opts.key?(:free_bytes) || opts.key?(:action) || opts.key?(:old_account) || opts.key?(:final_backup)
+    usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:target)
+    usage! if opts.key?(:source) == opts.key?(:archive)
+    usage! unless opts[:target].is_a?(String) && !opts[:target].empty?
+    usage! if opts.key?(:source) && !(opts[:source].is_a?(String) && !opts[:source].empty?)
+    usage! if opts.key?(:archive) && !(opts[:archive].is_a?(String) && !opts[:archive].empty?)
     raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
     manifest = UG::Transfer.parse_manifest(raw)
     evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
     evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
-    result = UG::Transfer.restore(manifest, opts[:source], opts[:target], evidence, now)
+    result = if opts.key?(:archive)
+               UG::Transfer.restore_archive(manifest, opts[:archive], opts[:target], evidence, now)
+             else
+               UG::Transfer.restore(manifest, opts[:source], opts[:target], evidence, now)
+             end
+  when 'space'
+    usage! unless opts.key?(:old) && opts.key?(:snapshot)
+    usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+      opts.key?(:source) || opts.key?(:target) || opts.key?(:manifest) || opts.key?(:evidence) ||
+      inactive_since || opts.key?(:previous) || opts.key?(:free_bytes) || opts.key?(:archive) ||
+      opts.key?(:action) || opts.key?(:old_account) || opts.key?(:final_backup)
+    usage! unless opts[:old].is_a?(String) && !opts[:old].empty? &&
+      opts[:snapshot].is_a?(String) && !opts[:snapshot].empty?
+    result = UG::Transfer.space_report(opts[:old], opts[:snapshot])
+  when 'snapshot'
+    previous = opts[:previous] || opts[:snapshot]
+    usage! unless opts.key?(:source) && previous && opts.key?(:target)
+    usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+      opts.key?(:manifest) || opts.key?(:evidence) || inactive_since || opts.key?(:old) ||
+      opts.key?(:archive) || opts.key?(:action) ||
+      opts.key?(:old_account) || opts.key?(:final_backup)
+    usage! unless [opts[:source], previous, opts[:target]].all? { |value| value.is_a?(String) && !value.empty? }
+    result = UG::Transfer.snapshot(opts[:source], previous, opts[:target], opts[:free_bytes], now)
+  when 'compact'
+    usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:source) && opts.key?(:target)
+    usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+      inactive_since || opts.key?(:old) || opts.key?(:snapshot) || opts.key?(:previous) ||
+      opts.key?(:free_bytes) || opts.key?(:archive) || opts.key?(:action) ||
+      opts.key?(:old_account) || opts.key?(:final_backup)
+    usage! unless [opts[:source], opts[:target]].all? { |value| value.is_a?(String) && !value.empty? }
+    raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+    manifest = UG::Transfer.parse_manifest(raw)
+    evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+    evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+    result = UG::Transfer.compact(manifest, opts[:source], opts[:target], evidence, now)
+  when 'maintenance'
+    action = opts[:action] || (opts.key?(:manifest) || opts.key?(:evidence) || opts.key?(:root) ? 'tick' : 'prepare')
+    if action == 'install'
+      result = UG::Transfer.maintenance_plan(action, now)
+    elsif %w[prepare request].include?(action)
+      result = UG::Transfer.maintenance_plan(action, now)
+    elsif action == 'tick'
+      usage! if opts.key?(:source) || opts.key?(:target) || opts.key?(:archive) || opts.key?(:previous) ||
+        opts.key?(:old) || opts.key?(:free_bytes) || inactive_since
+      usage! unless opts.key?(:manifest) && opts.key?(:evidence)
+      roots = roots_for(opts)
+      raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+      manifest = UG::Transfer.parse_manifest(raw)
+      evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+      evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+      paths = {}
+      paths['old_account'] = opts[:old_account] if opts.key?(:old_account)
+      paths['final_backup'] = opts[:final_backup] if opts.key?(:final_backup)
+      paths['snapshot'] = opts[:snapshot] if opts.key?(:snapshot)
+      usage! unless paths.values.all? { |value| value.is_a?(String) && !value.empty? }
+      result = UG::Transfer.maintenance_tick(manifest, roots, evidence, paths, now)
+    else
+      usage!
+    end
   else
-    usage! if opts.key?(:source) || opts.key?(:target)
+    usage! if opts.key?(:source) || opts.key?(:target) || opts.key?(:archive) || opts.key?(:old) ||
+      opts.key?(:snapshot) || opts.key?(:previous) || opts.key?(:free_bytes) || opts.key?(:action) ||
+      opts.key?(:old_account) || opts.key?(:final_backup)
     roots = roots_for(opts)
     if command == 'scan'
       usage! if opts.key?(:manifest) || opts.key?(:evidence)
@@ -134,6 +227,14 @@ begin
     puts "ug-inventory: restored content matches the manifest; nothing was changed"
   elsif command == 'restore'
     puts "ug-inventory: restored content matches the manifest on the new target; nothing was removed"
+  elsif command == 'space'
+    puts "ug-inventory: shared=#{result['shared_bytes']} additional=#{result['additional_bytes']} recoverable=#{result['recoverable_bytes']}; nothing was changed"
+  elsif command == 'snapshot'
+    puts "ug-inventory: snapshot created and verified; previous snapshot preserved"
+  elsif command == 'compact'
+    puts "ug-inventory: compact recovery copy created; original kept until independent restore and approval"
+  elsif command == 'maintenance'
+    puts "ug-inventory: maintenance #{result['action']}; nothing was removed or changed"
   else
     puts "ug-inventory: owner review ready; nothing was removed or changed"
   end
