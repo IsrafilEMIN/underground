@@ -47,7 +47,6 @@ module UG
       begin
         safe_dir(@store, Process.uid, 0755)
         current = File.join(@store, 'current')
-        source = Source.new(@config, @data)
         places = Places.new(@config, @data, @store)
         if check
           places.check_recovery!
@@ -65,15 +64,31 @@ module UG
         elsif File.exist?(current)
           raise Error.new(77, 'unsafe', 'active version is not a link', 'check the protected store')
         end
+        commit = places.source_commit(current_target) if current_target
+        source = Source.new(@config, @data)
+        binding = source.binding
+        stored_binding = Source.read_binding(@data)
+        binding_state = Source.binding_state(binding, stored_binding)
+        places_config = @config
+        if %w[local-git folder].include?(binding['mode'])
+          places_config = @config.merge('source_binding' => binding)
+        end
+        places = Places.new(places_config, @data, @store)
         previous = nil
         if current_target
-          commit = places.source_commit(current_target)
-          previous = commit if places.source_id(current_target) == UG.source_id(@config)
+          previous = commit if places.source_id(current_target) == UG.source_id(places_config)
+        end
+        if binding_state['requires_approval'] && !check
+          raise Error.new(78, 'source-binding', binding_refusal_text(binding_state), Source::APPROVAL_ACTION)
         end
         source.with_snapshot(previous) do |dir, version|
           result = places.deliver(dir, version, check: check)
           result['unpushed'] = source.unpushed
           commit = version
+          if !check && binding_state['status'] == 'plain-folder'
+            Source.write_binding(@data, binding)
+          end
+          result['source_binding'] = Source.binding_preview(binding, binding_state, commit: version)
           handoff_tools(version, places, result) unless check
         end
       rescue Error => e
@@ -107,6 +122,22 @@ module UG
       end
       raise failure if failure
       result.merge('commit' => commit, 'check' => check)
+    end
+
+    def binding_refusal_text(state)
+      return 'local source remote not approved' if state['status'] == 'approval-required'
+      changes = state['changes'].is_a?(Array) ? state['changes'] : []
+      if changes.include?('mode')
+        'mode changed'
+      elsif changes.include?('source')
+        'path changed'
+      elsif changes.include?('remote')
+        'local source remote changed'
+      elsif changes.include?('branch')
+        'branch changed'
+      else
+        'binding changed'
+      end
     end
 
     def handoff_tools(commit, places, result)
@@ -192,6 +223,17 @@ begin
         line += '; no withdrawals'
       end
       line += "; dependents #{w['dependents'].join(', ')}" if w['dependents'].is_a?(Array) && !w['dependents'].empty?
+    end
+    b = result['source_binding']
+    if b.is_a?(Hash)
+      parts = ["source #{b['mode']}"]
+      parts << "branch #{b['branch']}" unless b['branch'].nil?
+      parts << "remote #{b['remote']}" if b['mode'] == 'local-git' && b['remote'].is_a?(String)
+      parts << "status #{b['status']}"
+      line += "; #{parts.join(', ')}"
+      if b['requires_approval'] && b['plan_id'].is_a?(String)
+        line += "; plan #{b['plan_id']}: approve with ug-setup --approve-source #{b['plan_id']}"
+      end
     end
     puts line
   end

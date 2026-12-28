@@ -359,6 +359,7 @@ ug_plan_print() {
 ug_plan_code() {
   local e
   for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 77 ]] && { printf '77\n'; return; }; done
+  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 78 ]] && { printf '78\n'; return; }; done
   for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 2 ]] && { printf '2\n'; return; }; done
   printf '0\n'
 }

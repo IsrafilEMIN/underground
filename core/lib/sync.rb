@@ -8,6 +8,11 @@ require_relative 'tools'
 module UG
 
   def self.source_id(config)
+    binding = config.is_a?(Hash) ? config['source_binding'] : nil
+    if binding.is_a?(Hash) && binding['source_id'].is_a?(String) &&
+       /\A[0-9a-f]{64}\z/.match?(binding['source_id'])
+      return binding['source_id']
+    end
     Digest::SHA256.hexdigest(JSON.generate(config.values_at('source', 'branch')))
   end
 
@@ -183,6 +188,7 @@ module UG
     elsif !valid_branch?(c['branch'])
       invalid('branch')
     end
+    Source.validate_local_settings!(c)
     {'every' => 60, 'log_days' => 30}.each do |key, default|
       c[key] = c.fetch(key, default)
       invalid(key) unless c[key].is_a?(Integer) && c[key].between?(1, 2_147_483_647)

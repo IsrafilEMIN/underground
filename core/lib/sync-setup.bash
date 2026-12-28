@@ -96,6 +96,9 @@ ug_sync_file_is() {
   [[ ${meta%%:*} == "$owner" ]] || return 1
   [[ $(ug_mode_of "$p") == "$mode" ]]
 }
+ug_sync_owner_dir_safe() {
+  ug_sync_dir_is "$(ug_sync_owner_dir_path)" "$cfg_owner" 700
+}
 ug_sync_entries_only() {
   local dir=$1 entry name
   shift
@@ -424,8 +427,10 @@ ug_sync_item_make() {
     synchost)
       [[ -n ${cfg_sync_json:-} ]] || return 1
       [[ -d $(ug_sync_owner_dir_path) && ! -L $(ug_sync_owner_dir_path) ]] || return 1
-      if ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n'; then ug_sync_created_files+=("$(ug_sync_host_path)"); return 0; fi
-      return 1 ;;
+      ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' || return 1
+      ug_sync_created_files+=("$(ug_sync_host_path)")
+      ug_sync_staged_binding_install || return 1
+      return 0 ;;
     syncbin)
       p=$(ug_sync_bin_path)
       ug_sync_make_dir "$p" "$ug_trusted_owner:wheel" 755 || return 1
@@ -513,9 +518,13 @@ ug_sync_item_undo() {
       fi ;;
     synchost)
       p=$(ug_sync_host_path)
-      if [[ -e $p || -L $p ]]; then
-        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_file_created "$p"; then return 0; fi
+      if [[ -e $p || -L $p ]] && { (( ${ug_sync_explicit_undo:-0} == 1 )) || ug_sync_file_created "$p"; }; then
         [[ -f $p && ! -L $p ]] || { printf '%s is not a plain file\n' "$(ug_sync_host_logical)" >&2; return 1; }
+        rm -f -- "$p" || return 1
+      fi
+      p=$(ug_sync_owner_dir_path)/source-binding.json
+      if [[ -e $p || -L $p ]] && (( ${ug_sync_explicit_undo:-0} == 0 )) && ug_sync_file_created "$p"; then
+        [[ -f $p && ! -L $p ]] || return 1
         rm -f -- "$p" || return 1
       fi ;;
     syncbin)
@@ -555,6 +564,158 @@ ug_sync_item_undo() {
       fi ;;
     *) return 1 ;;
   esac
+  return 0
+}
+
+ug_sync_source_binding_info() {
+  local owner_dir out rc=0
+  [[ -n ${cfg_sync_json:-} ]] || return 1
+  owner_dir=$(ug_sync_owner_dir_path) || return 1
+  out=$(UG_SYNC_CONFIG_JSON="$cfg_sync_json" /usr/bin/ruby -I "$ug_core_src/lib" -rsync -rsource -rjson - "$owner_dir" <<'RUBY' 2>/dev/null
+require 'etc'
+config = JSON.parse(ENV.fetch('UG_SYNC_CONFIG_JSON'))
+owner_dir = ARGV.fetch(0)
+begin
+  if Process.euid == 0
+    owner = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account']['owner'] : nil
+    if owner
+      account = Etc.getpwnam(owner.to_s)
+      Process::Sys.setegid(account.gid)
+      Process::Sys.seteuid(account.uid)
+    end
+  end
+  binding = UG::Source.new(config, '').binding
+  stored = nil
+  if binding['mode'] != 'git-url' && (File.exist?(owner_dir) || File.symlink?(owner_dir))
+    stored = UG::Source.read_binding(owner_dir)
+  end
+  state = UG::Source.binding_state(binding, stored)
+  values = [
+    binding['mode'],
+    state['status'],
+    state['requires_approval'],
+    state['plan_id'],
+    binding['remote'],
+    binding['branch'],
+    Array(state['changes']).join(',')
+  ]
+  puts values.map { |value| value.nil? ? '' : value.to_s }.join("\t")
+rescue UG::Error
+  exit 77
+rescue StandardError
+  exit 70
+end
+RUBY
+) || rc=$?
+  (( rc == 0 )) || return "$rc"
+  [[ -n $out ]] || return 1
+  printf '%s\n' "$out"
+}
+
+ug_sync_source_preview_json() {
+  local path=${1:-${config:-}} owner_dir=${2:-} out rc=0
+  if [[ -z $path ]]; then
+    printf '%s\n' '{"error":{"code":78,"id":"settings","text":"missing source settings path","do":"correct the settings and try again"}}'
+    return 78
+  fi
+  if [[ -z $owner_dir ]]; then owner_dir=$(ug_sync_owner_dir_path) || return 70; fi
+  out=$(/usr/bin/ruby -I "$ug_core_src/lib" -rsync -rsource -rjson - "$path" "$owner_dir" <<'RUBY' 2>/dev/null
+path, owner_dir = ARGV
+begin
+  raw = UG.yaml(path)
+  config = UG.config(path, raw)
+  puts JSON.generate(UG::Source.preview(config, data: owner_dir))
+rescue UG::Error => e
+  puts JSON.generate('error' => {'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action})
+  exit e.code
+rescue StandardError
+  puts JSON.generate('error' => {'code' => 70, 'id' => 'source-preview-crashed', 'text' => 'the source preview failed', 'do' => 'read the log and fix the program'})
+  exit 70
+end
+RUBY
+) || rc=$?
+  if [[ -z $out ]]; then
+    printf '%s\n' '{"error":{"code":70,"id":"source-preview-crashed","text":"the source preview failed","do":"read the log and fix the program"}}'
+    return 70
+  fi
+  printf '%s\n' "$out"
+  return "$rc"
+}
+
+ug_sync_staged_binding_install() {
+  local staged dest doc rc=0
+  [[ -n ${ug_root_dir:-} ]] || return 0
+  staged=$ug_root_dir/source-binding.json
+  [[ -e $staged || -L $staged ]] || return 0
+  if [[ ! -f $staged || -L $staged ]]; then
+    printf 'the staged source binding is not a plain file\n' >&2
+    return 1
+  fi
+  doc=$(/usr/bin/ruby -I "$ug_core_src/lib" -rsource -rjson - "$staged" <<'RUBY' 2>/dev/null
+path = ARGV.fetch(0)
+begin
+  data = JSON.parse(File.read(path, 2_097_153))
+  raise 'invalid' unless data.is_a?(Hash) && UG::Source.binding_doc?(data)
+  plan = data['plan_id']
+  raise 'invalid' unless plan.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(plan)
+  raise 'invalid' unless plan == UG::Source.plan_id(data)
+  puts JSON.generate(data)
+rescue StandardError
+  exit 1
+end
+RUBY
+) || rc=$?
+  if (( rc != 0 )) || [[ -z $doc ]]; then
+    printf 'the staged source binding is not valid\n' >&2
+    return 1
+  fi
+  dest=$(ug_sync_owner_dir_path) || return 1
+  [[ -d $dest && ! -L $dest ]] || return 1
+  local existed=0
+  if [[ -e $dest/source-binding.json || -L $dest/source-binding.json ]]; then existed=1; fi
+  ug_put_file "$dest/source-binding.json" 600 "$cfg_owner:staff" "$doc"$'\n' || return 1
+  (( existed )) || ug_sync_created_files+=("$dest/source-binding.json")
+}
+
+ug_sync_source_binding_refusal() {
+  (( ${cfg_sync:-0} )) || return 0
+  [[ ${cfg_source:-} == /* ]] || return 0
+  (( ${ug_sync_check_mode:-0} == 1 )) && return 0
+  local info status plan_id rest staged staged_plan
+  if ! info=$(ug_sync_source_binding_info); then
+    ug_refuse 77 'cannot check the local source binding'
+    return 0
+  fi
+  rest=${info#*$'\t'}
+  status=${rest%%$'\t'*}; rest=${rest#*$'\t'}
+  rest=${rest#*$'\t'}
+  plan_id=${rest%%$'\t'*}
+  case $status in approval-required|changed) ;; *) return 0 ;; esac
+  if [[ -n ${ug_approve_source_plan:-} && ${ug_approve_source_plan:-} == "$plan_id" && $plan_id =~ ^[0-9a-f]{64}$ ]]; then
+    return 0
+  fi
+  if [[ -n ${ug_root_dir:-} ]]; then
+    staged=$ug_root_dir/source-binding.json
+    if [[ -f $staged && ! -L $staged ]]; then
+      staged_plan=$(/usr/bin/ruby -rjson - "$staged" <<'RUBY' 2>/dev/null
+begin
+  data = JSON.parse(File.read(ARGV.fetch(0), 2_097_153))
+  plan = data.is_a?(Hash) ? data['plan_id'] : nil
+  raise 'invalid' unless plan.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(plan)
+  puts plan
+rescue StandardError
+  exit 1
+end
+RUBY
+) || staged_plan=''
+      [[ $staged_plan == "$plan_id" ]] && return 0
+    fi
+  fi
+  if [[ $status == changed ]]; then
+    ug_refuse 78 "the local source binding changed; run ug-setup --check, then approve the source binding with ug-setup --approve-source $plan_id"
+  else
+    ug_refuse 78 "the local source binding is not approved; run ug-setup --check, then approve the source binding with ug-setup --approve-source $plan_id"
+  fi
   return 0
 }
 
@@ -640,6 +801,7 @@ ug_sync_plan_refusals() {
     fi
   fi
   ug_tools_plan_refusals
+  ug_sync_source_binding_refusal
   return 0
 }
 

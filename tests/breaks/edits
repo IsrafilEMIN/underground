@@ -1503,8 +1503,8 @@
 +          digest.update('')
 
 @ 41.6 core/lib/source.rb
--        url, protocols, ssh = local_remote(source, auth)
-+        url, protocols, ssh = source, 'file', false
+-        url, protocols, ssh = local_remote(path, auth)
++        url, protocols, ssh = path, 'file', false
 
 @ 41.7 core/lib/source.rb
 -            raise unsafe_error('the source contains a link or submodule')
@@ -1873,7 +1873,7 @@
 +  :
 
 @ 45.8 core/lib/sync-setup.bash
--      if ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n'; then ug_sync_created_files+=("$(ug_sync_host_path)"); return 0; fi
+-      ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' || return 1
 +      return 1
 
 @ 45.9 core/lib/plan.bash
@@ -3188,3 +3188,15 @@
 @ 45.30 core/lib/places.rb
 -      journal_invalid! unless JOURNAL_PHASES.include?(doc['phase'])
 +      nil
+
+@ 41.14 core/lib/source.rb
+-        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => true, 'plan_id' => computed }
++        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => false, 'plan_id' => computed }
+
+@ 41.15 core/lib/source.rb
+-      changes = BINDING_CHANGE_FIELDS.reject { |field| binding[field] == stored_hash[field] }
++      changes = BINDING_CHANGE_FIELDS.reject { |field| field == 'remote' || binding[field] == stored_hash[field] }
+
+@ 41.16 core/lib/source.rb
+-      raise settings_error('the local source has more than one remote') if names.length > 1
++      raise settings_error('the local source has more than one remote') if false
