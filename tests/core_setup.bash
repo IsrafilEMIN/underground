@@ -245,6 +245,11 @@ t_45_2() {
   assert_eq 78 "$rc" 'an invalid branch is refused'
   assert_contains 'branch' "$ug_config_error" 'the invalid branch is named'
   rc=0
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: HEAD\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 78 "$rc" 'the reserved HEAD branch is refused'
+  assert_contains 'branch' "$ug_config_error" 'the reserved branch is named'
+  rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nbranch: next\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?
   assert_eq 78 "$rc" 'sync fields without source are refused'

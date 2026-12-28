@@ -56,6 +56,7 @@ module UG
 
   def self.valid_branch?(branch)
     return false unless branch.is_a?(String) && !branch.empty?
+    return false if branch == 'HEAD'
     return false if branch.start_with?('-', '/', '.')
     return false if branch.end_with?('/', '.', '.lock')
     return false if branch.include?('..') || branch.include?('//') || branch.include?('@{')

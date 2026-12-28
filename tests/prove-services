@@ -1977,9 +1977,12 @@ exit(d["runner_exit"] == ARGV[1].to_i ? 0 : 1)
 }
 
 ps_matrix_restore_and_resume() {
-  local last_run
+  local last_run log=/dev/null
   [[ -n ${PS_FOLDER:-} && -x $PS_FOLDER/bin/ug-sync && -f $PS_INSTALLED_HOST ]] || return 1
-  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"${PS_WORK:-/dev/null}/matrix-restore.log" 2>&1 || return 1
+  if [[ -n ${PS_WORK:-} && -d $PS_WORK/installed-matrix ]]; then
+    log="$PS_WORK/installed-matrix/matrix-restore.log"
+  fi
+  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"$log" 2>&1 || return 1
   [[ -n ${PS_INITIAL_COMMIT:-} ]] || return 1
   [[ $(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true) == "$PS_INITIAL_COMMIT" ]] || return 1
   last_run=$(ps_status_last_run 2>/dev/null || true)
