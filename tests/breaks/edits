@@ -4353,3 +4353,186 @@
 +        raise UG::Error.new(78, 'places-invalid',
 +                            "validation failed for #{entry[:display_from]}",
 +                            'fix setting or hold change')
+@ 65.1 host/agent/agent-home-tar
+-  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
++  /bin/cp "$db" "$tmp/c$n.db" || die "could not copy the database $rel"
+
+@ 65.2 core/lib/switch.rb
+-          if handover? && @old_plist
++          if false && handover? && @old_plist
+
+@ 65.3 core/lib/transfer.rb
+-        'credential_references' => reauth['credential_references'].length,
++        'credential_references' => reauth['credential_references'].length + 1,
+
+@ 65.4 host/agent/agent-home-tar
+-  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
++  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || true
+
+@ 65.5 core/lib/transfer.rb
+-        unless got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
+-               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
++        unless got['kind'] == want['kind'] && true &&
++               true && got['mode'] == want['mode'] &&
+
+@ 65.6 core/lib/recovery.rb
+-      return unless st.file? && st.size > 0 && journal_sidecar?(name)
++      return
+
+@ 65.7 core/lib/switch.rb
+-        duplicate! if @existing_matches > 1 + allowed
++        duplicate! if false
+
+@ 65.8 core/lib/transfer.rb
+-        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(reauth['credential_references'])
++        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless true
+
+@ 65.9 core/lib/transfer.rb
+-          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && names?(item['consumers'])
++          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && true
+
+@ 65.10 core/lib/switch.rb
+-      doc['unverified'] = list
++      doc['unverified'] = []
+
+@ 65.11 core/lib/transfer.rb
+-      check_old_dependencies!(manifest, roots, evidence['old_account'])
++      nil
+
+@ 65.12 core/lib/transfer.rb
+-      fail!(76, 'hold', '30-day hold') if now < review
++      fail!(76, 'hold', '30-day hold') if now < review - (20 * 86_400)
+
+@ 65.13 core/lib/transfer.rb
+-        time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
++        time?(drill['accepted_at'], now)
+
+@ 65.14 core/lib/transfer.rb
+-      fail!(2, 'owner_approval', 'explicit owner approval', 'obtain explicit owner approval for remove') unless approval.is_a?(Hash)
++      fail!(76, 'owner_approval', 'owner approval') unless approval.is_a?(Hash)
+
+@ 65.15 core/lib/transfer.rb
+-      if data['rehearsal'] == true
++      if false
+
+@ 65.16 core/lib/transfer.rb
+-      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
++      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.all? { |name| observed.include?(name) }
+
+@ 65.17 core/lib/transfer.rb
+-          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason']) && text?(item['replacement']) && item['replacement_verified'] == true
++          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason'])
+
+@ 65.18 host/backup-paths
+-exclude models.db*
++# exclude models.db*
+
+@ 65.19 core/lib/transfer.rb
+-        key = if item['dev'] && item['ino']
+-                [:inode, item['dev'], item['ino']]
+-              else
+-                [:content, item['sha256'], item['bytes']]
+-              end
++        key = [:content, item['sha256'], item['bytes']]
+
+@ 65.20 core/lib/transfer.rb
+-        'archive_restore' => archive,
++        'archive_restore' => false,
+
+@ 65.21 core/lib/transfer.rb
+-      if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
++      if false
+
+@ 65.22 core/lib/transfer.rb
+-               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
++               got['sha256'] == want['sha256'] && true &&
+
+@ 65.23 core/lib/transfer.rb
+-      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
++      fail!(1, 'workflow_failed', 'workflow failed') if false
+
+@ 65.24 core/lib/switch.rb
+-          verify_resource_free! if handover?
+-          if handover? && @old_plist
++          if handover? && @old_plist
+
+@ 65.25 core/lib/transfer.rb
+-        'restored_old_copy' => true,
++        'restored_old_copy' => false,
+
+@ 65.26 core/lib/transfer.rb
+-        preserved[key] = path_state.key?(key) ? path_state[key] != 'missing' : true
++        preserved[key] = false
+
+@ 65.27 core/lib/transfer.rb
+-        'credential_values_copied' => false,
++        'credential_values_copied' => true,
+
+@ 65.28 core/lib/transfer.rb
+-      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
+-      if free < evidence['restore']['required_bytes']
+-        fail!(76, 'free_space', 'free space', 'free space or choose another target')
+-      end
+-      target_owner = evidence['restore']['target_owner']
++      target_owner = evidence['restore']['target_owner']
+
+@ 65.29 tests/ci
+-    printf '%s\n' "$((2 * $#))" >"$run/planned"
++    printf '%s\n' "$#" >"$run/planned"
+
+@ 65.30 tests/report
+-  [[ -n $files && -z $(awk '/^tests\// || !/\.md$/' <<<"$files") ]]
++  [[ -n $files && -z $(awk '/^tests\//' <<<"$files") ]]
+
+@ 65.31 tests/ci
+-) 2>&1 | ug_redact | tee "$run/log"
++) 2>&1 | ug_redact
+
+@ 65.32 tests/ci
+-  ((rc == 0)) || return "$rc"
++  ((rc == 0)) || return 0
+
+@ 65.33 tests/ci
+-  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
++  if [[ $want_tests != "$got_tests" ]]; then
+
+@ 65.34 tests/ci
+-  ((rc == 0)) || return "$rc"
++  ((rc == 0)) || true
+
+@ 65.35 tests/ci
+-  failed_count=$((tests_failed + breaks_missed + crashed_count + missing_count))
++  failed_count=$((tests_failed + breaks_missed + missing_count))
+
+@ 65.36 tests/breaks/run
+-    outcome "$id" missed 'the test still passes with the break'
++    outcome "$id" caught ''
+
+@ 65.37 tests/ci
+-        success) ;;
++        success|skipped) ;;
+
+@ 65.38 tests/ci
+-  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
++  if false; then
+
+@ 65.39 core/lib/evidence.rb
+-      unless proof['class'] == 'installed'
++      if false
+
+@ 65.40 core/lib/evidence.rb
+-      if proof['diff_comparison'] != true || !diff_compared?(proof) || !digest?(compared) ||
+-         (!diff_digest.nil? && compared != diff_digest)
++      if false
+
+@ 65.41 core/lib/evidence.rb
+-      unless proof['class'] == 'installed'
++      unless %w[installed unit rehearsal].include?(proof['class'])
+
+@ 65.42 core/lib/evidence.rb
+-      if proof['revision'] != build['revision'] || (!head.nil? && proof['revision'] != head)
++      if false
+
+@ 65.43 tests/report
+-      status error 'skipped: only documents changed'
++      status success 'skipped: only documents changed'

@@ -131,11 +131,12 @@ begin
   when 'restore'
     usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
       inactive_since || opts.key?(:old) || opts.key?(:snapshot) || opts.key?(:previous) ||
-      opts.key?(:free_bytes) || opts.key?(:action) || opts.key?(:old_account) || opts.key?(:final_backup)
+      opts.key?(:action) || opts.key?(:old_account) || opts.key?(:final_backup)
     usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:target)
     usage! if opts.key?(:source) == opts.key?(:archive)
     usage! if opts.key?(:archive) && (opts.key?(:newer) || opts.key?(:held))
     usage! if opts.key?(:held) && !opts.key?(:newer)
+    usage! if opts.key?(:newer) && opts.key?(:free_bytes)
     usage! unless opts[:target].is_a?(String) && !opts[:target].empty?
     usage! if opts.key?(:source) && !(opts[:source].is_a?(String) && !opts[:source].empty?)
     usage! if opts.key?(:archive) && !(opts[:archive].is_a?(String) && !opts[:archive].empty?)
@@ -148,9 +149,9 @@ begin
     result = if opts.key?(:newer)
                UG::Transfer.return_account(manifest, opts[:source], opts[:target], opts[:newer], opts[:held], evidence, now, 'restore')
              elsif opts.key?(:archive)
-               UG::Transfer.restore_archive(manifest, opts[:archive], opts[:target], evidence, now)
+               UG::Transfer.restore_archive(manifest, opts[:archive], opts[:target], evidence, now, free_bytes: opts[:free_bytes])
              else
-               UG::Transfer.restore(manifest, opts[:source], opts[:target], evidence, now)
+               UG::Transfer.restore(manifest, opts[:source], opts[:target], evidence, now, free_bytes: opts[:free_bytes])
              end
   when 'return'
     usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||

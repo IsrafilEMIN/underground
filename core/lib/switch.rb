@@ -7,12 +7,13 @@ module UG
     class Receipt
       MAX_BYTES = 65_536
 
-      attr_reader :path, :name, :move_id
+      attr_reader :path, :name, :move_id, :existing_matches
 
       def initialize(path, name, move_id)
         @path = path
         @name = name
         @move_id = move_id
+        @existing_matches = 0
         unsafe!('the receipt path is not a plain absolute path') unless plain_path?(path)
         st = nil
         begin
@@ -22,6 +23,20 @@ module UG
             st = file.stat
             safe_file!(st)
             unsafe!('the receipt file changed while it was opened') unless same_file?(st, lst)
+            seen = 0
+            file.each_line("\n") do |raw|
+              next unless raw.end_with?("\n")
+              line = raw.byteslice(0, raw.bytesize - 1).force_encoding(Encoding::UTF_8)
+              next unless line.valid_encoding?
+              record = begin
+                JSON.parse(line)
+              rescue JSON::ParserError
+                nil
+              end
+              next unless record.is_a?(Hash) && record['service'] == name && record['move_id'] == move_id
+              seen += 1
+            end
+            @existing_matches = seen
           end
         rescue UG::Error
           raise
@@ -47,6 +62,10 @@ module UG
         end
         return false if partial
         @matches == 1
+      end
+
+      def reject_existing_duplicates!(allowed)
+        duplicate! if @existing_matches > 1 + allowed
       end
 
       private
@@ -180,6 +199,7 @@ module UG
       @move_id = nil
       @receipt_guard = nil
       @resource_identity = nil
+      @move_service = nil
     end
 
     attr_accessor :old_target, :old_plist, :wait, :resource, :receipt, :move_id
@@ -233,6 +253,13 @@ module UG
         raise UG::Error.new(78, 'switch-settings', '--receipt needs a launchd service', 'use it with an always, every or at service')
       end
       @receipt_guard = Receipt.new(@receipt, name, @move_id)
+      doc = read_switch_doc
+      history = doc['history'].is_a?(Array) ? doc['history'] : []
+      replayed = history.count do |record|
+        record.is_a?(Hash) && record['service'] == name && record['move_id'] == @move_id &&
+          record['old'].to_s == @old_target.to_s
+      end
+      @receipt_guard.reject_existing_duplicates!(replayed)
     end
 
     def arm_receipt!(name)
@@ -716,6 +743,7 @@ module UG
     end
 
     def rollback_error(text)
+      record_unverified!(@move_service)
       UG::Error.new(1, 'switch-rollback', "rollback failed: #{text}",
                     'the old and new service must not both run; check both services and the route, then fix by hand')
     end
@@ -841,6 +869,7 @@ module UG
     end
 
     def on(name)
+      @move_service = name
       validate_old_args!
       with_lock do
         enabled = validate_owner_files!
@@ -850,6 +879,7 @@ module UG
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
         validate_old_migration!(name, entry)
         validate_switch_options!('on', name, entry)
+        block_unverified!(name)
         upstream = entry['upstream']
         unless entry['route'].nil? && upstream.nil?
           unless Services.valid_route?(entry['route']) && Services.valid_upstream?(upstream) &&
@@ -923,6 +953,7 @@ module UG
     end
 
     def off(name)
+      @move_service = name
       validate_old_args!
       with_lock do
         enabled = validate_owner_files!
@@ -932,6 +963,7 @@ module UG
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already off", 'nothing was changed') unless enabled.include?(name)
         validate_old_migration!(name, entry)
         validate_switch_options!('off', name, entry)
+        block_unverified!(name)
         idle = begin
           wait_new_idle(name, entry)
         rescue SignalException
@@ -982,12 +1014,52 @@ module UG
       end
     end
 
+    def read_switch_doc
+      prev = Services.read_json(File.join(@data, 'services.switch.json'), 262_144)
+      prev.is_a?(Hash) ? prev : {}
+    rescue StandardError
+      {}
+    end
+
+    def block_unverified!(name)
+      return if @move_id.nil?
+      doc = read_switch_doc
+      list = doc['unverified'].is_a?(Array) ? doc['unverified'] : []
+      entry = list.find { |e| e.is_a?(Hash) && e['move_id'] == @move_id && e['service'] == name }
+      return unless entry
+      raise UG::Error.new(76, 'switch-unverified', "previous move #{@move_id} outcome is not verified",
+                          'check both services and use a new move id after repair')
+    end
+
+    def record_unverified!(name)
+      return if name.nil? || @move_id.nil?
+      path = File.join(@data, 'services.switch.json')
+      doc = read_switch_doc
+      list = doc['unverified'].is_a?(Array) ? doc['unverified'] : []
+      list.reject! { |e| e.is_a?(Hash) && e['move_id'] == @move_id && e['service'] == name }
+      list << { 'service' => name, 'move_id' => @move_id, 'at' => Services.now_iso }
+      doc['format'] = Services::FORMAT
+      doc['unverified'] = list
+      Services.atomic_write(path, JSON.generate(doc) + "\n", 0o600)
+    rescue StandardError
+      nil
+    end
+
     def record_switch(name, state)
       path = File.join(@data, 'services.switch.json')
       prev = Services.read_json(path, 262_144)
-      history = prev.is_a?(Hash) && prev['history'].is_a?(Array) ? prev['history'].last(19) : []
-      history << { 'service' => name, 'state' => state, 'at' => Services.now_iso, 'old' => @old_target.to_s }
-      Services.atomic_write(path, JSON.generate('format' => Services::FORMAT, 'history' => history) + "\n", 0o600)
+      doc = prev.is_a?(Hash) ? prev : {}
+      history = doc['history'].is_a?(Array) ? doc['history'].last(19) : []
+      history << { 'service' => name, 'state' => state, 'at' => Services.now_iso,
+                   'old' => @old_target.to_s, 'move_id' => @move_id.to_s }
+      out = { 'format' => Services::FORMAT, 'history' => history }
+      if doc['unverified'].is_a?(Array)
+        remaining = doc['unverified'].reject do |e|
+          e.is_a?(Hash) && @move_id && e['service'] == name && e['move_id'] == @move_id
+        end
+        out['unverified'] = remaining unless remaining.empty?
+      end
+      Services.atomic_write(path, JSON.generate(out) + "\n", 0o600)
     rescue StandardError
       nil
     end

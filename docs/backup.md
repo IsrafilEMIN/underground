@@ -47,23 +47,31 @@ Use integer Unix seconds for times and JSON `true` for confirmed checks.
    `encrypted`, `protected` (outside agent control) and `independent`
    (not a same-volume clone). Measure `free_bytes` and `required_bytes`
    before extraction. Include both in `restore` with the same `sha256` and
-   `accepted_at`. Confirm `fresh_root`, `original_absent` (no old account,
-   home or live source), `launches_disabled` and `reauthorization_required`.
-   Check mapped owners and modes (`metadata_matches`), reopen stores with
-   matching programs and compare committed work (`stores_reopened`), then
-   test real workflows including linked dependencies (`workflow_passed`).
+   `accepted_at`. Optional `backup.source_volume` and `restore.target_volume`
+   names must differ; an equal pair, or `backup.same_volume: true`, is
+   refused as not independent. Confirm `fresh_root`, `original_absent` (no
+   old account, home or live source), `launches_disabled` and
+   `reauthorization_required`. Check mapped owners and modes
+   (`metadata_matches`), reopen stores with matching programs and compare
+   committed work (`stores_reopened`), then test real workflows including
+   linked dependencies (`workflow_passed`).
 3. **Retire.** Record `old_account`, successful `handovers` as a list of
    times, and `inactive_since` for the current uninterrupted shutdown.
    Confirm `switch_complete` and `independent_operation` without old paths,
-   users or launch jobs. Verify the backup at or after the last handover.
-   Keep the old account intact for 30 full days from the later of shutdown
-   and last handover. Extend the hold until `unresolved_failures` is an
-   empty list. The date is for review only. After the hold and restore
-   acceptance, obtain explicit owner `approval` with `action` set to `remove`,
-   `account` matching the old account, the backup `sha256` and `approved_at`.
+   users or launch jobs; `rehearsal: true` marks an isolated rehearsal and
+   is refused as an incomplete switch. Verify the backup at or after the
+   last handover. Keep the old account intact for 30 full days from the
+   later of shutdown and last handover. Extend the hold until
+   `unresolved_failures` is an empty list. The date is for review only.
+   After the hold and restore acceptance, obtain explicit owner `approval`
+   with `action` set to `remove`, `account` matching the old account, the
+   backup `sha256` and `approved_at`. A missing approval is refused with
+   exit `2` and an explicit owner approval request; other approval mistakes
+   stay insufficient evidence (`76`).
 
  Exit 0 means passed, 64 means incorrect usage, 76 means insufficient
- evidence, 77 means a metadata mismatch and 1 means a failed workflow.
+ evidence, 77 means a metadata mismatch, 2 means explicit owner approval is
+ needed and 1 means a failed workflow.
 
 ## Offline inventory, isolated restore copy and retirement review
 
@@ -125,10 +133,11 @@ restores, copies or writes the target.
 (`--snapshot`) by content block and reads only. It reports
 `old_logical_bytes`, `snapshot_logical_bytes`, `logical_bytes`,
 `shared_bytes`, `old_only_bytes`, `snapshot_only_bytes`, `additional_bytes`,
-`recoverable_bytes`, `combined_bytes` and block counts. Shared blocks are
-counted once in `combined_bytes`; additional space is only blocks new to the
-snapshot, and space recoverable after releasing the old account excludes
-shared blocks still needed by the snapshot.
+`recoverable_bytes`, `combined_bytes` and block counts. Shared storage is
+counted once by underlying file identity (hard links and shared storage),
+not by equal content hashes in separate copies; additional space is only
+blocks new to the snapshot, and space recoverable after releasing the old
+account excludes shared blocks still needed by the snapshot.
 
 `snapshot` creates a verified snapshot copy from `--source` into a new
 absent `--target`, using `--previous` as the verified existing snapshot and
@@ -144,8 +153,9 @@ snapshot stay untouched.
 from a compact archive with `--archive`, into a
 brand-new absent `--target` root; `--now` defaults to the current time. It
 validates the manifest and restore evidence, requires `required_bytes` to
-cover the manifest's file bytes, checks free space and preflights the source
-against the manifest before creating anything. It copies into a private
+cover the manifest's file bytes, measures destination free space (`--free-bytes`
+supplies an offline observation) against `required_bytes` before creating
+anything, and preflights the source against the manifest. It copies into a private
 sibling staging folder in chunks, verifies the staged restore and the
 source, and publishes the target only after both pass; any failure removes
 the staging folder and leaves no partial target. It refuses an existing
@@ -181,10 +191,12 @@ evidence with nonempty `credential_references`,
 `credential_values_copied: false`, `session_copied: false` and
 `old_account_preserved: true`. Referenced logins are never copied or
 reactivated; missing flags or copied values/sessions refuse `unsafe_restore`
-(exit `76`). A pass reports `account_restore: true`, `archive_restore` true
-for an archive, `reauthorization_required: true` and the reference count,
-never credential values or sessions. `ug-retire-check restore` applies the
-same rule.
+(exit `76`). Repeated renewable credential references are refused as a
+`metadata_mismatch` (exit `77`) so one login is not reused across accounts.
+A pass reports `account_restore: true`, `archive_restore` true for an
+archive, `reauthorization_required: true` and the reference count, never
+credential values or sessions. `ug-retire-check restore` applies the same
+rule.
 
 Restore gate commands inspect copied `journal.jsonl` files in the restored
 or source tree (including `*.journal.jsonl`) as UTF-8 JSON lines. An
@@ -227,9 +239,11 @@ the 30-day hold from the later of `inactive_since` and the last handover;
 the exact boundary is allowed once `now` reaches the hold time. It requires
 an empty `unresolved_failures` list, a backup verified at or after the last
 handover, and explicit owner `approval` for `remove` as in
-`ug-retire-check retire`. A complete result exits `0` with `state: "review"`,
-`owner_review: true`, `remove: false`, `preserve: true`, `hold_active: false`
-and `hold_until` as the review time. A scheduled maintenance or expiry check
+`ug-retire-check retire`. `retire` also scans the restored root files and
+ingested item records for the old account path, user and old launch labels;
+an old dependency refuses `old_dependency` (exit `76`). A complete result
+exits `0` with `state: "review"`, `owner_review: true`, `remove: false`,
+`preserve: true`, `hold_active: false` and `hold_until` as the review time. A scheduled maintenance or expiry check
 still deletes nothing: missing approval or unresolved failures keep the
 refusal and leave the old account, final backup and snapshot untouched. It
 reports a review only and never removes, moves or copies an account, file or

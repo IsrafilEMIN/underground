@@ -140,7 +140,7 @@ check("reactivated", "retire", 76, "30-day hold") { |p| p["inactive_since"] = NO
 check("failure", "retire", 76, "unresolved failure") { |p| p["unresolved_failures"] << "missing link" }
 check("old-backup", "retire", 76, "backup predates switch") { |p| p["backup"]["verified_at"] = NOW - 101 * DAY }
 check("old-path", "retire", 76, "incomplete switch") { |p| p["independent_operation"] = false }
-check("no-approval", "retire", 76, "owner approval") { |p| p.delete("approval") }
+check("no-approval", "retire", 2, "explicit owner approval") { |p| p.delete("approval") }
 check("wrong-account-approval", "retire", 76, "owner approval") { |p| p["approval"]["account"] = "other" }
 check("wrong-backup", "retire", 76, "owner approval") { |p| p["approval"]["sha256"] = "b" * 64 }
 check("early-approval", "retire", 76, "owner approval") { |p| p["approval"]["approved_at"] = p["handovers"].max + HOLD - 1 }

@@ -13,17 +13,17 @@ module UG
     EXCLUSION_FIELDS = (ITEM_FIELDS + %w[reason replacement replacement_verified]).freeze
     OLD_EVIDENCE_FIELDS = %w[observed items census_complete consistent_copy originals_intact separate_logins
                              single_writer backup restore old_account handovers inactive_since switch_complete
-                             independent_operation unresolved_failures approval].freeze
+                             independent_operation unresolved_failures approval rehearsal].freeze
     VERIFY_FIELDS = %w[manifest_sha256 backup restore old_account handovers inactive_since switch_complete
-                       independent_operation unresolved_failures approval].freeze
+                       independent_operation unresolved_failures approval rehearsal].freeze
     SCAN_FIELDS = %w[category name kind bytes sha256 mode uid gid target].freeze
     MANIFEST_FIELDS = %w[format program command ok state complete categories items summary inactive_since
                          hold_until hold_active preserve manifest_sha256].freeze
-    BACKUP_FIELDS = %w[sha256 verified_at independent encrypted protected].freeze
+    BACKUP_FIELDS = %w[sha256 verified_at independent encrypted protected source_volume same_volume].freeze
     RESTORE_FIELDS = %w[sha256 accepted_at fresh_root original_absent launches_disabled reauthorization_required
                         stores_reopened metadata_matches workflow_passed free_bytes required_bytes target_owner
                         reauthorization credential_references credential_values_copied session_copied old_account_preserved
-                        newer_work].freeze
+                        newer_work target_volume].freeze
     REAUTH_FIELDS = %w[credential_references credential_values_copied session_copied old_account_preserved].freeze
     NEWER_WORK_FIELDS = %w[present preserved_separately merged].freeze
     APPROVAL_FIELDS = %w[action account sha256 approved_at].freeze
@@ -63,6 +63,10 @@ module UG
 
     def self.names?(list)
       list.is_a?(Array) && !list.empty? && list.all? { |v| text?(v) }
+    end
+
+    def self.unique_references?(list)
+      list.uniq.size == list.size
     end
 
     def self.bytes?(value)
@@ -124,10 +128,23 @@ module UG
       fail!(76, 'unverified_backup', 'unverified backup') unless backup.is_a?(Hash) && digest?(backup['sha256']) &&
         time?(backup['verified_at'], now) && flags?(backup, 'encrypted', 'protected')
       only_fields(backup, BACKUP_FIELDS)
+      if backup.key?('same_volume') && ![true, false].include?(backup['same_volume'])
+        fail!(76, 'unverified_backup', 'unverified backup')
+      end
+      if backup.key?('source_volume') && !text?(backup['source_volume'])
+        fail!(76, 'unverified_backup', 'unverified backup')
+      end
+      fail!(76, 'not_independent', 'not independent') if backup['same_volume'] == true
       fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
       fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
         time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
       only_fields(drill, RESTORE_FIELDS)
+      if drill.key?('target_volume') && !text?(drill['target_volume'])
+        fail!(76, 'unverified_backup', 'unverified backup')
+      end
+      if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
+        fail!(76, 'not_independent', 'not independent')
+      end
       if drill.key?('target_owner')
         fail!(77, 'metadata_mismatch', 'metadata mismatch') unless drill['target_owner'].is_a?(String) &&
           drill['target_owner'].match?(/\A[0-9]+:[0-9]+\z/)
@@ -143,10 +160,12 @@ module UG
         fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
           reauth['credential_values_copied'] == false && reauth['session_copied'] == false &&
           reauth['old_account_preserved'] == true
+        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(reauth['credential_references'])
       elsif direct_reauth
         fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(drill['credential_references']) &&
           drill['credential_values_copied'] == false && drill['session_copied'] == false &&
           drill['old_account_preserved'] == true
+        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(drill['credential_references'])
       end
       if drill.key?('newer_work')
         newer = drill['newer_work']
@@ -173,14 +192,28 @@ module UG
       fail!(76, 'incomplete_switch', 'incomplete switch') unless flags?(data, 'switch_complete', 'independent_operation') &&
         text?(data['old_account']) && time?(inactive, now) && handovers.is_a?(Array) &&
         !handovers.empty? && handovers.all? { |t| time?(t, now) }
+      if data['rehearsal'] == true
+        fail!(76, 'incomplete_switch', 'isolated rehearsal is not a real switch', 'run the real switch before retirement')
+      end
       fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
+      old = data['old_account']
+      if text?(old) && data['items'].is_a?(Array)
+        data['items'].each do |item|
+          next unless item.is_a?(Hash)
+          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback']]
+          values.concat(item['consumers']) if item['consumers'].is_a?(Array)
+          hit = values.any? { |value| value.is_a?(String) && value.include?(old) }
+          fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement') if hit
+        end
+      end
       last = handovers.max
       review = [last, inactive].max + HOLD
       fail!(76, 'hold', '30-day hold') if now < review
       backup = data['backup']
       fail!(76, 'backup_predates_switch', 'backup predates switch') if backup['verified_at'] < last
       approval = data['approval']
-      fail!(76, 'owner_approval', 'owner approval') unless approval.is_a?(Hash) && approval['action'] == 'remove' &&
+      fail!(2, 'owner_approval', 'explicit owner approval', 'obtain explicit owner approval for remove') unless approval.is_a?(Hash)
+      fail!(76, 'owner_approval', 'owner approval') unless approval['action'] == 'remove' &&
         approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
         time?(approval['approved_at'], now) && approval['approved_at'] >= review &&
         approval['approved_at'] >= data['restore']['accepted_at']
@@ -253,13 +286,15 @@ module UG
             items << {
               'category' => category, 'name' => relative, 'kind' => 'symlink',
               'bytes' => target.bytesize, 'sha256' => Digest::SHA256.hexdigest(target),
-              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid, 'target' => target
+              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid, 'target' => target,
+              'dev' => st.dev, 'ino' => st.ino
             }
           elsif st.directory?
             items << {
               'category' => category, 'name' => relative, 'kind' => 'dir',
               'bytes' => 0, 'sha256' => Digest::SHA256.hexdigest(''),
-              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid
+              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid,
+              'dev' => st.dev, 'ino' => st.ino
             }
             walk.call(full, relative)
           elsif st.file?
@@ -267,7 +302,8 @@ module UG
             items << {
               'category' => category, 'name' => relative, 'kind' => 'file',
               'bytes' => bytes, 'sha256' => sha,
-              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid
+              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid,
+              'dev' => st.dev, 'ino' => st.ino
             }
           else
             fail!(77, 'unsafe', 'inventory holds an unsupported item type', 'remove or replace the special file, then scan again')
@@ -584,9 +620,46 @@ module UG
       }.merge(reauthorization_result_fields(evidence))
     end
 
+    def self.contains_old_dependency?(path, name, old_account)
+      marker = Regexp.new("(?<![A-Za-z0-9_])#{Regexp.escape(old_account)}(?![A-Za-z0-9_])")
+      label_re = /com\.(?:old|underground)\.[A-Za-z0-9._-]+/
+      carry = ''.b
+      File.open(path, 'rb') do |file|
+        loop do
+          chunk = file.read(READ_CHUNK)
+          break unless chunk
+          window = carry + chunk
+          text = window.dup.force_encoding(Encoding::UTF_8)
+          text = text.scrub('') unless text.valid_encoding?
+          return true if marker.match?(text) || label_re.match?(text)
+          if name.end_with?('.plist')
+            text.scan(%r{<key>\s*Label\s*</key>\s*<string>([^<]+)</string>}) do |match|
+              return true unless match[0].strip.start_with?('underground.svc.')
+            end
+          end
+          keep = [4096, window.bytesize].min
+          carry = window.byteslice(window.bytesize - keep, keep) || ''.b
+        end
+      end
+      false
+    rescue SystemCallError
+      restore_target_inaccessible!
+    end
+
+    def self.check_old_dependencies!(manifest, roots, old_account)
+      return unless text?(old_account)
+      manifest['items'].each do |item|
+        next unless item['kind'] == 'file'
+        path = File.join(roots.fetch(item['category']), item['name'])
+        next unless contains_old_dependency?(path, item['name'], old_account)
+        fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement')
+      end
+    end
+
     def self.retire_result(manifest, roots, evidence, now)
       verify_restore(manifest, roots, evidence, now)
       check_retire(evidence, now)
+      check_old_dependencies!(manifest, roots, evidence['old_account'])
       review = [evidence['handovers'].max, evidence['inactive_since']].max + HOLD
       total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
       {
@@ -619,7 +692,11 @@ module UG
       items.each do |item|
         next unless %w[file symlink].include?(item['kind'])
         logical += item['bytes']
-        key = [item['sha256'], item['bytes']]
+        key = if item['dev'] && item['ino']
+                [:inode, item['dev'], item['ino']]
+              else
+                [:content, item['sha256'], item['bytes']]
+              end
         blocks[key] = item['bytes'] unless blocks.key?(key)
       end
       [blocks, logical]
@@ -1028,7 +1105,7 @@ module UG
       end
     end
 
-    def self.restore_archive(manifest, archive_path, target_root, evidence, now)
+    def self.restore_archive(manifest, archive_path, target_root, evidence, now, free_bytes: nil)
       validate_restore_evidence(manifest, evidence, now)
       total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
       if evidence['restore']['required_bytes'] < total
@@ -1046,6 +1123,10 @@ module UG
       ensure_parent_plain!(target)
       if paths_overlap?(target, archive) || paths_overlap?(archive, target)
         fail!(76, 'unsafe_restore', 'restore target overlaps the source', 'choose a separate isolated target')
+      end
+      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
+      if free < evidence['restore']['required_bytes']
+        fail!(76, 'free_space', 'free space', 'free space or choose another target')
       end
       target_owner = evidence['restore']['target_owner']
       stage = staging_sibling(target)
@@ -1397,7 +1478,7 @@ module UG
       true
     end
 
-    def self.restore_copy(manifest, source_root, target_root, evidence, now)
+    def self.restore_copy(manifest, source_root, target_root, evidence, now, free_bytes: nil)
       validate_restore_evidence(manifest, evidence, now)
       total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
       if evidence['restore']['required_bytes'] < total
@@ -1429,6 +1510,10 @@ module UG
         nil
       end
       restore_target_inaccessible! unless parent_st && parent_st.directory? && !parent_st.symlink?
+      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
+      if free < evidence['restore']['required_bytes']
+        fail!(76, 'free_space', 'free space', 'free space or choose another target')
+      end
       stage = staging_sibling(target)
       renamed = false
       begin
@@ -1806,8 +1891,8 @@ module UG
       }.merge(reauthorization_result_fields(evidence)).merge(newer_work_result_fields(evidence))
     end
 
-    def self.restore(manifest, source_root, target_root, evidence, now)
-      restore_copy(manifest, source_root, target_root, evidence, now)
+    def self.restore(manifest, source_root, target_root, evidence, now, free_bytes: nil)
+      restore_copy(manifest, source_root, target_root, evidence, now, free_bytes: free_bytes)
       restore_result(manifest, evidence, now)
     end
   end

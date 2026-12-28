@@ -460,7 +460,8 @@ if wanted?("retire")
     out, err, status = run_tool("retire", "--manifest", manifest_path, "--root", restored,
                                 "--evidence", passed_path, "--now", NOW.to_s, "--json")
     detail = parse_json!(out, "approval retire")
-    check!(status.exitstatus == 76 && err.empty? && detail["id"] == "owner_approval",
+    check!(status.exitstatus == 2 && err.empty? && detail["id"] == "owner_approval" &&
+           detail["text"] == "explicit owner approval",
            "missing owner approval was not refused: #{out} #{err}")
 
     passed["approval"] = {
@@ -1225,8 +1226,8 @@ if wanted?("restore_gate")
     before_retire_trees = [tree_state(original), tree_state(restored), tree_state(private_dir)]
     out, err, status = run_tool("retire", "--manifest", old_manifest_path, "--root", restored,
                                 "--evidence", retire_path, "--now", NOW.to_s, "--json")
-    check_refusal!(out, err, status, 76, "owner_approval", "retire without approval",
-                   "owner approval", "ug-inventory")
+    check_refusal!(out, err, status, 2, "owner_approval", "retire without approval",
+                   "explicit owner approval", "ug-inventory")
     check!([tree_state(original), tree_state(restored), tree_state(private_dir)] == before_retire_trees &&
            Dir.children(work).sort == before_children,
            "held retirement changed a tree or work item")
@@ -1694,7 +1695,7 @@ if wanted?("space")
     snapshot_only = "snapshot-only\n"
     write_file(File.join(old, "shared.bin"), shared, 0o600)
     write_file(File.join(old, "old.bin"), old_only, 0o600)
-    write_file(File.join(snapshot, "shared-copy.bin"), shared, 0o600)
+    File.link(File.join(old, "shared.bin"), File.join(snapshot, "shared-copy.bin"))
     write_file(File.join(snapshot, "new.bin"), snapshot_only, 0o600)
     before = [tree_state(old), tree_state(snapshot)]
     out, err, status = run_tool("space", "--old", old, "--snapshot", snapshot, "--json")
@@ -1738,7 +1739,7 @@ if wanted?("snapshot")
     shared = "unchanged-block\n"
     write_file(File.join(previous, "shared.bin"), shared, 0o600)
     write_file(File.join(previous, "changed.bin"), "old-changed-block\n", 0o600)
-    write_file(File.join(source, "shared.bin"), shared, 0o600)
+    File.link(File.join(previous, "shared.bin"), File.join(source, "shared.bin"))
     write_file(File.join(source, "changed.bin"), "new-changed-block\n", 0o600)
     fresh = "fresh-snapshot-data\n" * 100
     write_file(File.join(source, "fresh.bin"), fresh, 0o640)
