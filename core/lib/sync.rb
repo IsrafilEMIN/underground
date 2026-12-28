@@ -11,6 +11,80 @@ module UG
     Digest::SHA256.hexdigest(JSON.generate(config.values_at('source', 'branch')))
   end
 
+  KEY_NAME_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
+  GRANT_AUDIENCE_RE = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/.freeze
+  GRANT_ACCESS = %w[readable mediated owner_only].freeze
+
+  def self.secret_grant(name, spec, home, default_audience)
+    invalid('secret_grants') unless name.is_a?(String) && KEY_NAME_RE.match?(name)
+    invalid('secret_grants') unless spec.is_a?(Hash)
+    fields(spec, %w[file audience access], "secret_grants.#{name}")
+    grant = {}
+    if spec.key?('file')
+      value = spec['file']
+      invalid("secret_grants.#{name}.file") if home.nil? && value.is_a?(String) && value.start_with?('~/')
+      grant['file'] = absolute(value, home, "secret_grants.#{name}.file")
+    end
+    audience = spec.key?('audience') ? spec['audience'] : default_audience
+    unless audience.is_a?(String) && GRANT_AUDIENCE_RE.match?(audience)
+      invalid("secret_grants.#{name}.audience")
+    end
+    grant['audience'] = audience
+    access = spec.key?('access') ? spec['access'] : 'readable'
+    unless access.is_a?(String) && GRANT_ACCESS.include?(access)
+      invalid("secret_grants.#{name}.access")
+    end
+    grant['access'] = access
+    grant
+  end
+
+  def self.secret_grants(config, home: nil)
+    raw = config.is_a?(Hash) ? config['secret_grants'] : nil
+    return {} if raw.nil?
+    invalid('secret_grants') unless raw.is_a?(Hash)
+    if home.nil?
+      home = begin
+        owner = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account']['owner'] : nil
+        owner.is_a?(String) && !owner.empty? ? Etc.getpwnam(owner).dir : nil
+      rescue ArgumentError
+        nil
+      end
+    end
+    default_audience = if config.is_a?(Hash) && config['account'].is_a?(Hash) &&
+                          config['account']['name'].is_a?(String) && !config['account']['name'].empty?
+                         config['account']['name']
+                       else
+                         'agent'
+                       end
+    out = {}
+    folded = {}
+    raw.each do |name, spec|
+      grant = secret_grant(name, spec, home, default_audience)
+      key = name.downcase
+      begin
+        key = key.unicode_normalize(:nfc)
+      rescue ArgumentError, Encoding::CompatibilityError
+        nil
+      end
+      invalid('secret_grants') if folded[key]
+      folded[key] = true
+      out[name] = grant
+    end
+    out
+  end
+
+  def self.secret_grant_paths(config)
+    grants = secret_grants(config)
+    key_dir = config.is_a?(Hash) && config['key_dir'].is_a?(String) ? config['key_dir'] : nil
+    out = {}
+    grants.each do |name, grant|
+      path = grant['file']
+      path = File.join(key_dir, name) if path.nil? && key_dir
+      out[name] = path if path
+    end
+    out
+  end
+
   def self.atomic(path, bytes, mode = 0600)
     Tempfile.create('.ug-', File.dirname(path)) do |file|
       file.binmode
@@ -81,7 +155,7 @@ module UG
   end
 
   def self.config(path, c = yaml(path))
-    fields(c, %w[account source branch every git_auth alert secrets key_dir log_days proxy_port], 'host')
+    fields(c, %w[account source branch every git_auth alert secrets secret_grants key_dir log_days proxy_port], 'host')
     a = c.fetch('account', {})
     fields(a, %w[name owner folder login_keys], 'account')
     c['account'] = a
@@ -127,6 +201,9 @@ module UG
         invalid('secrets') unless text?(key) && key.match?(/\A[a-zA-Z0-9_.-]{1,64}\z/)
         c['secrets'][key] = absolute(file, home, 'secrets')
       end
+    end
+    if c.key?('secret_grants')
+      c['secret_grants'] = secret_grants(c, home: home)
     end
     c
   rescue ArgumentError

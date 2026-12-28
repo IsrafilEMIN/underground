@@ -217,8 +217,26 @@ module UG
       nil
     end
 
+    def self.secret_paths(config)
+      map = {}
+      secrets = config.is_a?(Hash) && config['secrets'].is_a?(Hash) ? config['secrets'] : {}
+      secrets.each { |name, path| map[name] = path if name.is_a?(String) && path.is_a?(String) }
+      grants = config.is_a?(Hash) && config['secret_grants'].is_a?(Hash) ? config['secret_grants'] : {}
+      begin
+        UG.secret_grant_paths(config).each do |name, path|
+          next if map.key?(name)
+          grant = grants[name]
+          next if grant.is_a?(Hash) && grant['access'].is_a?(String) && grant['access'] != 'readable'
+          map[name] = path
+        end
+      rescue UG::Error
+        nil
+      end
+      map
+    end
+
     def self.check_secrets(config)
-      secrets = config['secrets'] || {}
+      secrets = secret_paths(config)
       owner_uid = Etc.getpwnam(config['account']['owner']).uid
       result = []
       secrets.keys.sort.each do |name|
@@ -310,7 +328,13 @@ module UG
       @config = config
       @data = data
       @published = published
-      @redact_paths = (@config['secrets'] || {}).values.uniq.sort_by { |path| -path.length }
+      paths = self.class.secret_paths(@config).values
+      begin
+        paths += UG.secret_grant_paths(@config).values
+      rescue UG::Error
+        nil
+      end
+      @redact_paths = paths.compact.uniq.sort_by { |path| -path.length }
     end
 
     def record(commit: nil, result: nil, error: nil)

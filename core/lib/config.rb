@@ -2,7 +2,7 @@
 require 'yaml'
 require 'etc'
 LATER = %w[modules guard_extra env_keys].freeze
-SYNC = %w[source branch every git_auth alert secrets key_dir log_days proxy_port].freeze
+SYNC = %w[source branch every git_auth alert secrets secret_grants key_dir log_days proxy_port].freeze
 ACCOUNT = %w[name owner folder login_keys].freeze
 class Bad < StandardError; end
 def bad!(t); raise Bad, t; end

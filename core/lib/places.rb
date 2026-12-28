@@ -17,6 +17,9 @@ module UG
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
     PLACE_FIELDS = %w[from to prepare requires_tool].freeze
+    REPO_GRANT_TOP_FIELDS = %w[secret_grants grants secrets keys key_grants audience consumers access].freeze
+    REPO_GRANT_ENTRY_FIELDS = %w[audience consumer consumers grant grants secret secrets key key_name access mediated as add_key].freeze
+    MIN_SECRET_SCAN = 8
     DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
     RECOVERY_FIELDS = %w[stateless trial external shared dependencies].freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
@@ -442,6 +445,8 @@ module UG
       unless config['key_dir'].nil?
         @key_dir = absolute_path(config['key_dir'], 'key_dir')
       end
+      @secret_grants = UG.secret_grants(config)
+      @owner_secret_names = config['secrets'].is_a?(Hash) ? config['secrets'].keys.select { |k| k.is_a?(String) } : []
       @previous_had_tools = false
       @previous_wish_pending = false
       @had_tools = false
@@ -570,6 +575,8 @@ module UG
       end
       @real_commit = commit
       source = existing_directory(dir, 'source snapshot')
+      scan_config_for_secrets!
+      scan_wish_for_secrets!
       validate_store!(false)
       old_commit = current_commit
       old = load_manifest(old_commit)
@@ -602,6 +609,8 @@ module UG
       recovery_files = manifest[:recovery_files] || []
       services = parse_services(source, tools, owner_only)
       owner_real = owner_only_realpaths(source, owner_only)
+      scan_source_for_secrets!(source, recovery_files, owner_only)
+      check_grants_outside_source!(source)
 
       groups = group_entries(entries)
       validate_store_groups!(groups)
@@ -1453,7 +1462,9 @@ module UG
               'wish_pending' => @wish_pending == true, 'real_commit' => @real_commit,
               'tree_hash' => @tree_hash }
       doc['writable'] = Writable.normalize(writable) unless Writable.empty?(writable)
-      UG.atomic(path, JSON.generate(doc), 0o600)
+      payload = JSON.generate(doc)
+      scan_bytes_for_secrets!(payload, 'move secret to host grant')
+      UG.atomic(path, payload, 0o600)
     rescue UG::Error
       raise
     rescue StandardError
@@ -1573,6 +1584,7 @@ module UG
           end
           copy_private_item(source, rel, stage, rel)
         end
+        scan_tree_for_secrets!(stage, 'exclude secret from bundle')
         verify_private_tree!(stage)
         File.chmod(0o700, stage)
         File.rename(stage, target)
@@ -1590,7 +1602,9 @@ module UG
         doc['writable'] = Writable.normalize(writable)
         doc['protected'] = Array(protected).select { |p| p.is_a?(String) }.sort.uniq
       end
-      UG.atomic(path, JSON.generate(doc), 0o600)
+      payload = JSON.generate(doc)
+      scan_bytes_for_secrets!(payload, 'move secret to host grant')
+      UG.atomic(path, payload, 0o600)
     rescue UG::Error
       raise
     rescue StandardError
@@ -1610,6 +1624,9 @@ module UG
       doc = UG.yaml(path)
       unless doc.is_a?(Hash)
         settings_error!('places.yml must hold a map')
+      end
+      if doc.keys.any? { |k| REPO_GRANT_TOP_FIELDS.include?(k.to_s) }
+        unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
       end
       doc.each_key do |k|
         unless %w[places owner_only writes recovery].include?(k) || DATA_ROOTS.key?(k)
@@ -1641,6 +1658,9 @@ module UG
         unless item.is_a?(Hash)
           settings_error!("#{where} must be a map")
         end
+        if item.keys.any? { |k| REPO_GRANT_ENTRY_FIELDS.include?(k.to_s) }
+          unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
+        end
         item.each_key do |k|
           unless PLACE_FIELDS.include?(k) && k.is_a?(String)
             settings_error!("#{where}: unknown field #{safe_field(k)}")
@@ -1664,9 +1684,6 @@ module UG
           key_name = from_raw['key:'.length..-1]
           unless KEY_RE =~ key_name
             settings_error!("#{where}: key name is not valid")
-          end
-          if @key_dir.nil?
-            settings_error!("#{where}: a key place needs key_dir in the host settings")
           end
           display_from = "key:#{key_name}"
         elsif from_raw.start_with?('tool:')
@@ -1712,6 +1729,9 @@ module UG
       end
       check_owner_only!(entries, owner_only)
       check_entry_conflicts!(entries)
+      entries.each do |entry|
+        authorize_key!(entry[:key], owner_only) if entry[:kind] == :key
+      end
       writable = validate_writable_paths(doc, tools)
       spec = doc.key?('recovery') ? doc['recovery'] : nil
       recovery_files = []
@@ -2141,22 +2161,50 @@ module UG
       end
     end
 
-    def key_file(name)
-      if @key_dir.nil?
+    def authorize_key!(name, owner_only)
+      grant = @secret_grants[name]
+      mediated = @owner_secret_names.include?(name) ||
+                 (grant && (grant['access'] != 'readable' || %w[owner mediated mediated_access owner_only].include?(grant['audience'].to_s))) ||
+                 owner_only.any? { |item|
+                   folded = fold_path(item)
+                   folded == fold_path(name) || File.basename(folded) == fold_path(name)
+                 }
+      if mediated
+        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
+      end
+      if grant.nil?
+        unsafe!('places.yml: key not granted', 'ask owner to grant opaque key')
+      end
+      audience = grant['audience'].to_s
+      unless audience == @agent || audience == 'agent'
+        unsafe!('places.yml: mismatched audience', 'bind key to consumer')
+      end
+      if grant['file'].nil? && @key_dir.nil?
         settings_error!('places.yml: a key place needs key_dir in the host settings')
       end
-      begin
-        dir_st = File.lstat(@key_dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        settings_error!('key_dir is missing')
+      grant
+    end
+
+    def key_file(name)
+      grant = @secret_grants[name]
+      path = grant && grant['file']
+      if path.nil?
+        if @key_dir.nil?
+          settings_error!('places.yml: a key place needs key_dir in the host settings')
+        end
+        begin
+          dir_st = File.lstat(@key_dir)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          settings_error!('key_dir is missing')
+        end
+        unless dir_st.directory? && !dir_st.symlink?
+          unsafe!('key_dir is not a plain folder')
+        end
+        if (dir_st.mode & 0o077) != 0
+          unsafe!('key_dir is open to group or others')
+        end
+        path = File.join(@key_dir, name)
       end
-      unless dir_st.directory? && !dir_st.symlink?
-        unsafe!('key_dir is not a plain folder')
-      end
-      if (dir_st.mode & 0o077) != 0
-        unsafe!('key_dir is open to group or others')
-      end
-      path = File.join(@key_dir, name)
       begin
         st = File.lstat(path)
       rescue Errno::ENOENT, Errno::ENOTDIR
@@ -2165,13 +2213,18 @@ module UG
       unless st.file? && !st.symlink?
         unsafe!('a key file is not a plain file')
       end
+      unless st.uid == Process.euid
+        unsafe!('a key file belongs to another user')
+      end
       if (st.mode & 0o077) != 0
         unsafe!('a key file is open to group or others')
       end
-      real_dir = File.realpath(@key_dir)
-      real = File.realpath(path)
-      unless File.dirname(real) == real_dir
-        unsafe!('a key file escapes key_dir')
+      unless grant && grant['file']
+        real_dir = File.realpath(@key_dir)
+        real = File.realpath(path)
+        unless File.dirname(real) == real_dir
+          unsafe!('a key file escapes key_dir')
+        end
       end
       path
     end
@@ -2183,6 +2236,143 @@ module UG
         settings_error!('places.yml: a key file is empty')
       end
       bytes
+    end
+
+    def secret_scan_values
+      return @secret_scan_values if defined?(@secret_scan_values) && @secret_scan_values
+      paths = []
+      if @config['secrets'].is_a?(Hash)
+        paths.concat(@config['secrets'].values.select { |p| p.is_a?(String) })
+      end
+      @secret_grants.each do |name, grant|
+        path = grant['file']
+        path = File.join(@key_dir, name) if path.nil? && @key_dir
+        paths << path if path
+      end
+      values = []
+      paths.uniq.each do |path|
+        begin
+          st = File.lstat(path)
+          next unless st.file? && !st.symlink? && st.size <= 4_194_304 && st.uid == Process.euid
+          raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read }
+          raw = raw.to_s.chomp
+          values << raw.dup.force_encoding(Encoding::BINARY) if raw.bytesize >= MIN_SECRET_SCAN
+        rescue SystemCallError
+          nil
+        end
+      end
+      @secret_scan_values = values.uniq
+    end
+
+    def secret_hit?(data)
+      values = secret_scan_values
+      return false if values.empty?
+      binary = data.to_s.b
+      values.any? { |value| binary.include?(value) }
+    end
+
+    def scan_bytes_for_secrets!(data, action)
+      unsafe!('secret value not allowed', action) if secret_hit?(data)
+    end
+
+    def scan_file_for_secrets!(path, action)
+      values = secret_scan_values
+      return if values.empty?
+      st = begin
+        File.lstat(path)
+      rescue SystemCallError
+        return
+      end
+      return unless st.file? && !st.symlink?
+      overlap = values.map(&:bytesize).max
+      tail = ''.b
+      begin
+        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+          while (chunk = file.read(65_536))
+            window = tail + chunk.b
+            unsafe!('secret value not allowed', action) if values.any? { |value| window.include?(value) }
+            tail = window.bytesize > overlap ? window.byteslice(window.bytesize - overlap, overlap) : window
+          end
+        end
+      rescue SystemCallError
+        nil
+      end
+    end
+
+    def scan_tree_for_secrets!(root, action, rel = '', chooser = nil)
+      return if secret_scan_values.empty?
+      dir = rel.empty? ? root : File.join(root, rel)
+      Dir.entries(dir).sort.each do |entry|
+        next if entry == '.' || entry == '..'
+        child = rel.empty? ? entry : "#{rel}/#{entry}"
+        path = File.join(root, child)
+        st = begin
+          File.lstat(path)
+        rescue SystemCallError
+          next
+        end
+        if st.directory? && !st.symlink?
+          scan_tree_for_secrets!(root, action, child, chooser)
+        elsif st.file? && !st.symlink?
+          file_action = chooser ? chooser.call(child) : action
+          scan_file_for_secrets!(path, file_action)
+        end
+      end
+    end
+
+    def scan_config_for_secrets!
+      walk = lambda do |value|
+        case value
+        when Hash
+          value.each do |key, child|
+            scan_bytes_for_secrets!(key.to_s, 'move secret to host grant')
+            walk.call(child)
+          end
+        when Array
+          value.each { |child| walk.call(child) }
+        when String
+          scan_bytes_for_secrets!(value, 'move secret to host grant')
+        end
+      end
+      walk.call(@config)
+    end
+
+    def scan_wish_for_secrets!
+      scan_file_for_secrets!(File.join(@root, 'wish', 'tools.json'), 'move secret to host grant')
+    end
+
+    def scan_source_for_secrets!(source, recovery_files, owner_only)
+      return if secret_scan_values.empty?
+      bundle = (Array(recovery_files) + Array(owner_only)).select { |p| p.is_a?(String) }
+      chooser = lambda do |rel|
+        under_any?(rel, bundle) ? 'exclude secret from bundle' : 'move secret to host grant'
+      end
+      scan_tree_for_secrets!(source, 'move secret to host grant', '', chooser)
+    end
+
+    def check_grants_outside_source!(source)
+      source_real = begin
+        File.realpath(source)
+      rescue SystemCallError
+        return
+      end
+      paths = []
+      paths.concat(@config['secrets'].values.select { |p| p.is_a?(String) }) if @config['secrets'].is_a?(Hash)
+      @secret_grants.each do |name, grant|
+        path = grant['file']
+        path = File.join(@key_dir, name) if path.nil? && @key_dir
+        paths << path if path
+      end
+      paths.uniq.each do |path|
+        real = begin
+          File.realpath(path)
+        rescue SystemCallError
+          next
+        end
+        if real == source_real || real.start_with?(source_real + '/')
+          unsafe!('secret value not allowed', 'move secret to host grant')
+        end
+      end
     end
 
     def installed_version(name)
@@ -2366,6 +2556,7 @@ module UG
         end
         add_recovery_files!(source, stage, dests, recovery_files)
         check_stage_owner_only!(stage, owner_only)
+        scan_tree_for_secrets!(stage, 'exclude secret from bundle')
         File.chmod(0o755, stage)
       rescue StandardError
         FileUtils.rm_rf(stage) rescue nil

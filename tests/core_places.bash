@@ -37,6 +37,16 @@ me = Etc.getpwuid(Process.uid).name
 agent = ENV['CP_AGENT'].to_s.empty? ? me : ENV['CP_AGENT']
 config = { 'account' => { 'name' => agent, 'owner' => me, 'folder' => root, 'login_keys' => [File.join(root, 'id_test.pub')] }, 'source' => origin, 'branch' => 'next' }
 config['key_dir'] = key_dir if key_dir && !key_dir.empty?
+config['secrets'] = JSON.parse(ENV['CP_SECRETS']) if ENV.key?('CP_SECRETS')
+if ENV.key?('CP_GRANTS')
+  config['secret_grants'] = JSON.parse(ENV['CP_GRANTS'])
+elsif key_dir && !key_dir.empty? && File.directory?(key_dir)
+  names = Dir.entries(key_dir).reject { |n| n == '.' || n == '..' }.sort
+  unless names.empty?
+    config['secret_grants'] = {}
+    names.each { |n| config['secret_grants'][n] = { 'audience' => 'agent', 'access' => 'readable' } }
+  end
+end
 begin
   if ENV['CP_MODE'] == 'source_id'
     value = UG::Places.new(config, data, store).source_id(commit)
@@ -416,7 +426,7 @@ t_42_10() {
   printf 'k\n' >"$CP_KEYS/k"
   chmod 600 "$CP_KEYS/k"
   printf 'places:\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
-  cp_run 0 '' "$CP_SRC" "$CP_COMMIT"
+  ( export CP_GRANTS='{"k":{"audience":"agent","access":"readable"}}'; cp_run 0 '' "$CP_SRC" "$CP_COMMIT" )
   cp_err 78 'a key place needs key_dir'
   chmod 755 "$CP_KEYS"
   cp_run 0 "$CP_KEYS"; cp_err 77 'an open key_dir is unsafe'
@@ -1680,4 +1690,120 @@ t_42_41() {
   cp_err 78 'a missing previous services manifest with had_services true is refused'
   assert_contains 'the previous services manifest is missing' "$(cp_err_field message)" 'the missing previous services manifest is named'
   assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the missing previous services manifest keeps current'
+}
+
+t_42_42() {
+  cp_fixture
+  printf 'GRANTED-ENGINE-SECRET-42\n' >"$CP_KEYS/engine"
+  chmod 600 "$CP_KEYS/engine"
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS='{}'; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'an undeclared key is refused'
+  assert_contains 'key not granted' "$(cp_err_field message)" 'the undeclared key message is shown'
+  assert_contains 'ask owner to grant opaque key' "$(cp_err_field action)" 'the undeclared key action asks the owner'
+  local body
+  body=$(<"$CP_OUT"); [[ $body != *GRANTED-ENGINE-SECRET-42* ]] || fail 'an undeclared key value leaked to the error'
+  [[ ! -e $CP_STORE/keys/engine && ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'an undeclared key changed the store'
+  ( export CP_GRANTS='{"engine":{"audience":"another-agent","access":"readable"}}'; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a grant for another consumer is refused'
+  assert_contains 'mismatched audience' "$(cp_err_field message)" 'the audience mismatch is named'
+  assert_contains 'bind key to consumer' "$(cp_err_field action)" 'the audience action names the consumer'
+  ( export CP_GRANTS='{"engine":{"audience":"agent","access":"readable"}}'; cp_run 0 "$CP_KEYS" )
+  cp_ok
+  assert_eq '.config/engine-key' "$(cp_list placed)" 'the granted key is placed'
+  assert_eq 'GRANTED-ENGINE-SECRET-42' "$(<"$CP_STORE/keys/engine")" 'the granted key bytes are copied'
+  assert_eq 600 "$(stat -f '%Lp' "$CP_STORE/keys/engine")" 'the granted key is owner only'
+  assert_eq " 0: user:$CP_ME allow read" "$(/bin/ls -le "$CP_STORE/keys/engine" | sed '1d')" 'the granted key is readable only by the agent'
+  body=$(<"$CP_OUT"); [[ $body != *GRANTED-ENGINE-SECRET-42* ]] || fail 'the granted key value leaked to the result'
+  body=$(<"$CP_DATA/places/$CP_COMMIT.json"); [[ $body != *GRANTED-ENGINE-SECRET-42* ]] || fail 'the granted key value leaked to the manifest'
+  body=$(<"$CP_DATA/services/$CP_COMMIT.json"); [[ $body != *GRANTED-ENGINE-SECRET-42* ]] || fail 'the granted key value leaked to the services manifest'
+  printf 'GRANTED-ENGINE-SECRET-42\n' >"$CP_SRC2/leak.txt"
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n  - from: leak.txt\n    to: .config/leak.txt\n' >"$CP_SRC2/places.yml"
+  ( export CP_GRANTS='{"engine":{"audience":"agent","access":"readable"}}'; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2" )
+  cp_err 77 'a secret value in a repo file is refused'
+  assert_contains 'secret value not allowed' "$(cp_err_field message)" 'the repo secret refusal is safe'
+  assert_contains 'move secret to host grant' "$(cp_err_field action)" 'the repo secret action names the host grant'
+  body=$(<"$CP_OUT"); [[ $body != *GRANTED-ENGINE-SECRET-42* ]] || fail 'the refused repo secret value leaked to the error'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a repo secret refusal keeps current'
+  mkdir -p "$CP_ROOT/wish"
+  printf '{"format":1,"tools":[],"note":"GRANTED-ENGINE-SECRET-42"}\n' >"$CP_ROOT/wish/tools.json"
+  ( export CP_GRANTS='{"engine":{"audience":"agent","access":"readable"}}'; cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT2" )
+  cp_err 77 'a secret value in the tool wish is refused'
+  assert_contains 'secret value not allowed' "$(cp_err_field message)" 'the wish secret refusal is safe'
+  assert_contains 'move secret to host grant' "$(cp_err_field action)" 'the wish secret action names the host grant'
+  body=$(<"$CP_OUT"); [[ $body != *GRANTED-ENGINE-SECRET-42* ]] || fail 'the wish secret value leaked to the error'
+}
+
+t_42_43() {
+  cp_fixture
+  printf 'ENGINE-GRANT-SECRET-43\n' >"$CP_KEYS/engine"
+  chmod 600 "$CP_KEYS/engine"
+  local grants='{"engine":{"audience":"agent","access":"readable"}}'
+  printf 'secret_grants:\n  engine:\n    audience: agent\nplaces:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a repo secret grant map is refused'
+  assert_contains 'repo cannot grant' "$(cp_err_field message)" 'the repo grant refusal is named'
+  assert_contains 'grant only in host policy' "$(cp_err_field action)" 'the repo grant action names host policy'
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n    audience: other-agent\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a repo audience change is refused'
+  assert_contains 'repo cannot grant' "$(cp_err_field message)" 'the repo audience refusal is named'
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n    access: readable\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a repo access change is refused'
+  printf 'secrets:\n  engine: /etc/passwd\nplaces:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a repo secret map is refused'
+  assert_contains 'repo cannot grant' "$(cp_err_field message)" 'the repo secret map refusal is named'
+  local body
+  body=$(<"$CP_OUT"); [[ $body != *ENGINE-GRANT-SECRET-43* ]] || fail 'a repo grant refusal leaked the key value'
+  [[ ! -e $CP_STORE/keys/engine && ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'repo grant refusals changed the store'
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_ok
+  assert_eq "$CP_STORE/keys/engine" "$(cp_target .config/engine-key)" 'the host grant still delivers after repo attempts'
+}
+
+t_42_44() {
+  cp_fixture
+  local owner_secret=$CP_T/owner-secret sec_json body
+  printf 'OWNER-ONLY-SECRET-44\n' >"$owner_secret"
+  chmod 600 "$owner_secret"
+  sec_json=$(/usr/bin/ruby -rjson -e 'puts JSON.generate({"engine" => ARGV[0]})' "$owner_secret")
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS='{}'; export CP_SECRETS="$sec_json"; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'an owner-only secret cannot become a readable key'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" 'the owner-only refusal is named'
+  assert_contains 'use mediated operation' "$(cp_err_field action)" 'the owner-only action names mediation'
+  ( export CP_GRANTS='{"engine":{"audience":"mediated","access":"mediated"}}'; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a mediated grant cannot become a readable key'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" 'the mediated refusal is named'
+  ( export CP_GRANTS='{"engine":{"audience":"agent","access":"owner_only"}}'; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'an owner_only access grant cannot become a readable key'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" 'the owner_only access refusal is named'
+  printf 'owner_only:\n  - engine\nplaces:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS='{"engine":{"audience":"agent","access":"readable"}}'; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a repo owner_only item cannot become a readable key'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" 'the repo owner_only refusal is named'
+  body=$(<"$CP_OUT"); [[ $body != *OWNER-ONLY-SECRET-44* ]] || fail 'a mediated refusal leaked the owner secret'
+  [[ ! -e $CP_STORE/keys/engine && ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'mediated refusals changed the store'
+  cp_fixture
+  local bundle_secret=$CP_T/bundle-secret bundle_json
+  printf 'BUNDLE-SECRET-44-X\n' >"$bundle_secret"
+  chmod 600 "$bundle_secret"
+  bundle_json=$(/usr/bin/ruby -rjson -e 'puts JSON.generate({"backup" => ARGV[0]})' "$bundle_secret")
+  mkdir -p "$CP_SRC/owner"
+  printf 'BUNDLE-SECRET-44-X\n' >"$CP_SRC/owner/backup.yml"
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'owner_only:\n  - owner/backup.yml\nplaces:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS='{}'; export CP_SECRETS="$bundle_json"; cp_run 0 )
+  cp_err 77 'a secret value in an owner_only recovery copy is refused'
+  assert_contains 'secret value not allowed' "$(cp_err_field message)" 'the recovery secret refusal is safe'
+  assert_contains 'exclude secret from bundle' "$(cp_err_field action)" 'the recovery secret action excludes the bundle'
+  body=$(<"$CP_OUT"); [[ $body != *BUNDLE-SECRET-44-X* ]] || fail 'the recovery secret value leaked to the error'
+  [[ ! -e $CP_STORE/current && ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/commits/$CP_COMMIT ]] ||
+    fail 'a recovery secret refusal wrote staged content'
 }

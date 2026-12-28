@@ -12,6 +12,7 @@ The owner settings file (`host.yml`, mode 0600) has these fields for this block:
 | `log_days` | days of log lines to keep | `30` |
 | `alert` | optional argv list of strings; the program runs directly, without a shell, and its first entry must be an absolute path | none |
 | `secrets` | optional map from a plain name to an absolute secret file path; values are never put in the settings | none |
+| `secret_grants` | optional map from an opaque key name to `{file, audience, access}`; host-only policy for readable `key:<name>` placements, checked for safe closed files but never exposed in config or output | none |
 
 The owner data folder is `<account.folder>/owner` (mode 0700). It holds `messages.json` (active messages with their occurrence IDs and begin cursors, pending alert events with their event IDs and cursors, the run counter, the public stream identity `stream_id`, the event cursor and the retained public event history) and `log.jsonl`. The published status file is `/Users/Shared/underground-status/underground.json` (folder mode 0755, file mode 0644), replaced atomically; new snapshots publish `run`, `log`, `events`, `event_history`, `event_cursor` and `stream_id` alongside the existing format-1 fields.
 
@@ -105,7 +106,7 @@ When `alert` is configured, `record` sends one JSON object per message change on
 
 ## Secret check
 
-`UG::Messages.check_secrets(config)` returns safe message maps (`id`, `text`, `do`) for every configured secret; an empty array means all good. For each secret file it checks, without ever opening the file:
+`UG::Messages.check_secrets(config)` returns safe message maps (`id`, `text`, `do`) for every configured secret and readable `secret_grants` entry; an empty array means all good. Grant paths are resolved from the grant `file` or `key_dir/<name>`; mediated and `owner_only` grants are not readable files and are not checked. For each secret file it checks, without ever opening the file:
 
 - the file exists and is a plain file, not a link, folder or special file;
 - it belongs to `account.owner`;
@@ -116,5 +117,5 @@ When `alert` is configured, `record` sends one JSON object per message change on
 
 - A file that is too open is reported, not repaired: the advice is to make a new value in a closed file, because the value may already have been read. Output never contains a secret value or a private path; secret problems enter the published status as `secret:<name>`, fire begin and end alerts like other messages (held while any secret is bad), and are logged only when they begin or end.
 
-- `ug-secret check --config PATH [--json]` runs as `account.owner` (exit `2` otherwise), prints each name, problem and repair step, and exits `0` when all secrets pass, `1` when any fails, `64` for usage and `78` for bad settings. `UG::Messages.read_status(path)` is the status reader used by `ug-status`. All three commands accept `help exits` to print the shared exit-code table.
+- `ug-secret check --config PATH [--json]` runs as `account.owner` (exit `2` otherwise), prints each name, problem and repair step, and exits `0` when all secrets and readable grants pass, `1` when any fails, `64` for usage and `78` for bad settings (including an invalid `secret_grants` declaration). Grant paths and values never appear in output, status, logs or alerts. `UG::Messages.read_status(path)` is the status reader used by `ug-status`. All three commands accept `help exits` to print the shared exit-code table.
 - Agent service lines are written by `ug-run` to the agent-owned log; `ug-log --config <account.folder>/config/services-agent.json <service>` shows them without giving the agent access to the owner log.
