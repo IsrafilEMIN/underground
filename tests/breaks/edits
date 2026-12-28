@@ -2769,6 +2769,26 @@
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
 +  while false; do
 
+@ 51.1 core/lib/messages.rb
+-        events << public_event(run, stamp, 'begin', entry) unless prev
++        events << public_event(run, stamp, 'begin', entry) if alert_argv && !prev
+
+@ 51.2 core/bin/ug-switch
+-    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
++    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => [] }
+
+@ 51.3 core/bin/ug-run
+-  runner.check_args!(entry, positional)
++  runner.check_args!(entry, [])
+
+@ 51.4 core/bin/ug-log
+-  exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
++  exit 0 if name && name != 'sync'
+
+@ 51.5 core/bin/ug-switch
+-    unless pw && pw.name.is_a?(String) && pw.name == agent_name
++    unless pw && pw.name.is_a?(String)
+
 @ 50.45 tests/prove-services
 -    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
 +    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]

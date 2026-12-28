@@ -3,6 +3,7 @@ both|one block that uses a different tool on each system|28.1 28.2 28.3 28.4 29.
 both|counted runner counts without reporting|25.14 25.15 25.16 25.17
 both|ng evidence gate cases|25.18 25.19 25.20 25.21 25.22 25.23
 mac|guard tool current path|50.55
+mac|public terminal client without a harness|51.1 51.2 51.3 51.4 51.5
 mac|locked files (chflags)|12.6 25.12 25.13 27.16
 mac|lsof at its macOS path|7.5 7.7 7.29 7.30
 mac|the real macOS temp folder and plutil|9.1 9.9

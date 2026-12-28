@@ -1800,3 +1800,20 @@ JSON
   /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run_tool.err" || rc=$?
   assert_eq 0 "$rc" "the real guard permits a tool current path ($(<"$SV_T/run_tool.err"))"
 }
+
+t_51_5() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR owner agent out rc=0
+  owner=$(id -un)
+  agent=$(ca_test_name "$owner")
+  mkdir "$root/config" || fail 'create the agent manifest folder'
+  cat >"$root/config/services-agent.json" <<JSON
+{"format":1,"account":{"name":"$agent","owner":"$owner","folder":"$root"},"services":[{"name":"ask","as":"agent","enabled":true,"held":false}]}
+JSON
+  out=$(env -i PATH=/usr/bin:/bin HOME="$root" "$UG_REPO_ROOT/core/bin/ug-switch" --root "$root" --json status) || rc=$?
+  assert_eq 2 "$rc" 'another account cannot use the agent switch view'
+  /usr/bin/ruby -rjson -e '
+    row = JSON.parse(ARGV.fetch(0))
+    exit 1 unless row["id"] == "switch-refused" && row["code"] == 2 && !row.key?("enabled")
+  ' "$out" || fail 'a refusal must not return the enabled list'
+}

@@ -13,6 +13,7 @@ end
 
 json_out = false
 config_path = nil
+root = nil
 old_target = nil
 old_plist = nil
 wait = 60
@@ -27,6 +28,12 @@ until args.empty?
     UG::Messages.stop(program, 'usage', '--config needs a path') if config_path.nil? || config_path.empty?
   when /\A--config=(.*)\z/
     config_path = Regexp.last_match(1)
+  when '--root'
+    root = args.shift
+    UG::Messages.stop(program, 'usage', '--root needs a path') if root.nil? || root.empty?
+  when /\A--root=(.*)\z/
+    root = Regexp.last_match(1)
+    UG::Messages.stop(program, 'usage', '--root needs a path') if root.empty?
   when '--old'
     old_target = args.shift
     UG::Messages.stop(program, 'usage', '--old needs a launchd target') if old_target.nil? || old_target.empty?
@@ -45,6 +52,59 @@ until args.empty?
 end
 
 begin
+  if config_path && root
+    raise UG::Error.new(64, 'usage', 'use either --config or --root', 'call it as the message shows')
+  end
+  if root
+    root = File.expand_path(root)
+    action = positional.shift
+    if action == 'on' || action == 'off'
+      raise UG::Error.new(2, 'switch-refused', '--root is read-only and cannot change services',
+                          'use --config as the owner to change a service')
+    end
+    unless action == 'status'
+      raise UG::Error.new(64, 'usage', 'usage: ug-switch --root PATH [--json] status', 'call it as the message shows')
+    end
+    raise UG::Error.new(64, 'usage', 'status takes no service name', 'call it as the message shows') unless positional.empty?
+    manifest = UG::Services::Runner.load_manifest(root, 'agent')
+    account = manifest['account']
+    agent_name = account['name']
+    invalid = lambda do |why|
+      raise UG::Error.new(78, 'services-manifest', "the service list is invalid: #{why}", 'run ug-sync and try again')
+    end
+    invalid.call('the account name is missing') unless agent_name.is_a?(String) && !agent_name.empty?
+    seen = {}
+    enabled = []
+    manifest['services'].each do |entry|
+      invalid.call('a service entry is not an object') unless entry.is_a?(Hash)
+      name = entry['name']
+      invalid.call('a service name is invalid') unless name.is_a?(String) && UG::Services::NAME_RE =~ name
+      invalid.call("service #{name} appears twice") if seen[name]
+      seen[name] = true
+      invalid.call("service #{name} is not an agent service") unless entry['as'] == 'agent'
+      invalid.call("service #{name} has an invalid enabled value") unless entry['enabled'] == true || entry['enabled'] == false
+      if entry.key?('held') && !(entry['held'] == true || entry['held'] == false)
+        invalid.call("service #{name} has an invalid held value")
+      end
+      enabled << name if entry['enabled'] == true
+    end
+    pw = begin
+      Etc.getpwuid(Process.uid)
+    rescue StandardError
+      nil
+    end
+    unless pw && pw.name.is_a?(String) && pw.name == agent_name
+      raise UG::Error.new(2, 'switch-refused', 'this command runs as the agent account only',
+                          'run it as the agent account or use --config as the owner')
+    end
+    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
+    if json_out
+      puts JSON.generate(result)
+    else
+      puts "services on: #{result['enabled'].join(', ')}"
+    end
+    exit 0
+  end
   raise UG::Error.new(78, 'switch-settings', 'missing --config <path>', 'give the host.yml path') if config_path.nil?
   config = UG.config(config_path)
   owner = config['account']['owner']

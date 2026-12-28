@@ -421,3 +421,36 @@ t_44_15() {
   all=$(cat "$CM_PUB" "$CM_DATA/log.jsonl" "$CM_ALERTS" "$CM_DATA/messages.json")
   [[ $all != *INVENTED-UNSAFE-44* && $all != *"$secret"* ]] || fail 'the unsafe secret value and path stay out of the outputs'
 }
+
+t_51_4() {
+  cm_fixture
+  local out rc=0
+  local log=("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json)
+  cm_record err fetch-failed 'the source did not answer' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a failed sync'
+  out=$("${log[@]}" sync --run 1) || fail 'read the public sync summary'
+  /usr/bin/ruby -rjson -e '
+    row = JSON.parse(ARGV.fetch(0))
+    exit 1 unless row.values_at("run", "level", "text") == ["1", "error", "sync failed"]
+  ' "$out" || fail 'public log reports the failure without copying diagnostic text'
+  out=$("${log[@]}" --events --run 2) || fail 'filter by a different run'
+  assert_eq '' "$out" 'events from another run must not match'
+  out=$("${log[@]}" --config "$CM_CONFIG" 2>/dev/null) || rc=$?
+  assert_eq 64 "$rc" 'do not mix public and private log sources'
+  assert_eq '' "$out" 'no private output on a conflicting request'
+
+  printf '%s\n' '{"format":1,"program":"underground","state":"ok","facts":[],"messages":[]}' >"$CM_PUB"
+  rc=0
+  out=$("${log[@]}" --events 2>/dev/null) || rc=$?
+  assert_eq 78 "$rc" 'missing event data is not an empty event list'
+  assert_eq '' "$out" 'do not invent events for an older snapshot'
+  /usr/bin/ruby -rjson -e '
+    status = JSON.parse(ARGV.fetch(0))
+    status["events"].first["format"] = 2
+    puts JSON.generate(status)
+  ' "$CM_OUT" >"$CM_PUB" || fail 'prepare an unknown event format'
+  rc=0
+  out=$("${log[@]}" --events 2>/dev/null) || rc=$?
+  assert_eq 78 "$rc" 'refuse an unknown event format'
+  assert_eq '' "$out" 'do not print records from an unsupported format'
+}

@@ -45,8 +45,9 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 - Tool state is read from `<account.folder>/wish/tools.json` and `<account.folder>/tools/result.json`: `tools-invalid`, `tool-failed:<name>`, `wish-missing`, `tools-refused` and `tools-late` become messages, and every result tool with exit 0 adds the fact `tool <name>` with its version. See [tools](tools.md).
 - `since` stays at the first time a message id appeared while that message stays active.
 - `last_run` and `stale_after` are added fields; existing format-1 fields keep their names.
+- Public terminal records `run` (decimal string), `log` (the one-line sync summary) and `events` (that sync's message transitions, no text) are added fields; older snapshots may omit them. See [clients](clients.md).
 
-`ug-status [--json] [--published PATH]` needs no settings file. It reads the published status (default `/Users/Shared/underground-status/underground.json`) and exits `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large, or not valid format-1 JSON. If `stale_after` is in the past, `ug-status` adds the message `stale` ("the last sync is too old") and reports `attention` without rewriting the published file.
+`ug-status [--json] [--published PATH]` needs no settings file. It reads the published status (default `/Users/Shared/underground-status/underground.json`) and exits `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large, or not valid format-1 JSON. If `stale_after` is in the past, `ug-status` adds the message `stale` ("the last sync is too old") and reports `attention` without rewriting the published file. Plain output is unchanged; `--json` includes `run`, `log` and `events` when the published snapshot has them. See [clients](clients.md).
 
 ## Alerts
 
@@ -79,6 +80,8 @@ When `alert` is configured, `record` sends one JSON object per message change on
 - `--json` prints the stored objects; plain output is `time level block [run N] text`.
 - `--follow` prints the selected lines and then waits for new lines, including after the log file is replaced. For the agent log it ignores a path that is not a plain agent-owned file.
 - Exit codes: `0` done, `2` refused (not the owner, or neither owner nor agent), `64` usage, `78` settings, `70` crashed.
+
+`ug-log --published PATH --json [--events]` reads only the published status for a terminal client; see [clients](clients.md). It supports `--run`, `--last` and the block name `sync` for the public log, refuses `--config` or `--follow` mixed with `--published` (`64`), requires `--json` and no block name for `--events`, and exits `78` when the status or requested public records are missing or invalid.
 
 ## Secret check
 

@@ -1,0 +1,139 @@
+# Clients: public terminal status, log and agent services
+
+A terminal client can check sync health, read the latest public sync summary and message changes, list enabled agent services and run a permitted on-call agent service. The journey is provider-neutral: it works from any terminal or harness that can run commands and parse JSON, with no chat or model provider, notification command or optional Automation. Examples use `core/bin/...` from this repository, `<root>` for the installation folder (for example `/opt/underground`) and the default published status file.
+
+## Safe boundaries
+
+- For status and log, read only the published status file, `/Users/Shared/underground-status/underground.json` (folder mode `0755`, file mode `0644`, replaced atomically), through `ug-status` and `ug-log --published`. Both need no settings file.
+- Do not read the owner settings file (`host.yml`), `<root>/owner/`, secret files, the owner log, the agent home state or logs, launchd plists, the wish or tool result files, or the owner service manifests. Do not open the protected config store directly either; `ug-switch --root` reads only the agent manifest on the caller's behalf and `ug-run --root` reads the runtime manifests for its checks.
+- Do not use `ug-log --config`: it reads the owner log or the agent's own log and is role-restricted (owner, or the agent for its own log; other users exit `2`). A terminal client reads public records only with `--published`.
+- Service state changes only as the owner with `ug-switch --config PATH on|off NAME`. `ug-switch --root` is read-only and refuses `on` and `off` (`2`). `ug-run --root` runs an enabled on-call service for the caller's account with allowed arguments only; it is not a general command runner.
+- Public output is safe to show: status messages are scrubbed for secret values and configured secret paths, the public sync log is a fixed summary, public events carry no message text or advice, and `ug-log --published` prints only stored public records.
+- Errors from `ug-status` and `ug-log --published` go to standard error with the exit code only; there is no JSON error object to parse. `ug-switch --json` and `ug-run --json` refusals print JSON objects as shown below.
+
+## Status
+
+```bash
+core/bin/ug-status --published /Users/Shared/underground-status/underground.json --json
+```
+
+New snapshots return the existing format-1 status plus `run`, `log` and `events`:
+
+```json
+{
+  "format": 1,
+  "program": "underground",
+  "state": "attention",
+  "facts": [
+    {"name": "delivered commit", "text": "abc1234"},
+    {"name": "last look", "text": "2027-01-04T20:00:00Z"}
+  ],
+  "messages": [
+    {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z"}
+  ],
+  "run": "118",
+  "log": [
+    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "block": "sync", "level": "error", "text": "sync failed"}
+  ],
+  "events": [
+    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "event": "begin", "id": "fetch-failed", "since": "2027-01-04T20:00:00Z"}
+  ],
+  "last_run": "2027-01-04T20:00:00Z",
+  "stale_after": "2027-01-04T20:03:00Z"
+}
+```
+
+- `state` is `ok` or `attention`; `facts` and `messages` keep their format-1 shapes. Exit `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large or not valid format-1 JSON.
+- `run` is the decimal run string of that sync. `log` holds one entry for the latest sync. `events` holds that sync's message transitions, possibly empty.
+- A completed sync has an `info` log entry with text `sync finished`, even when `state` is `attention` because of held, tool, service or other messages. A failed sync has an `error` log entry with text `sync failed`.
+- Older snapshots may omit `run`, `log` and `events`; `ug-status` still reports them with the existing fields. `ug-log --published` exits `78` when the requested public records are missing.
+- When `stale_after` is in the past, `ug-status` adds a `stale` message and reports `attention` without rewriting the published file. Plain output without `--json` is unchanged.
+
+## Log and events
+
+```bash
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --run 118 sync
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --last 1 --events
+```
+
+Log output is one JSON line:
+
+```json
+{"format":1,"time":"2027-01-04T20:00:00Z","run":"118","block":"sync","level":"error","text":"sync failed"}
+```
+
+Each event output line is:
+
+```json
+{"format":1,"time":"2027-01-04T20:00:00Z","run":"118","event":"begin","id":"fetch-failed","since":"2027-01-04T20:00:00Z"}
+```
+
+- `block` is always `sync`, `level` is `info` or `error`, and `text` is the fixed safe summary `sync finished` or `sync failed`. Diagnostic detail, secret values and private paths are not copied into the public log; message text and advice remain in the status `messages`. A still-active message is not repeated in `events`.
+- `--events` prints the latest sync's transitions: `event` is `begin` when a message id starts and `end` when it ends, `id` is the message id, and `since` is the first time that message id appeared while active (also carried by an `end` event). A message that stays active across syncs produces no new event. Events have no `text` or `do`; their `time` is the status `last_run`.
+- `--run ID` keeps rows whose run equals `ID`; a different run prints nothing and exits `0`. `--last N` keeps the newest `N` rows (default all). The block name `sync` is accepted for the log only; another block name prints nothing and exits `0`.
+- `--events` requires `--published PATH --json` and no block name. `--published` cannot be mixed with `--config` or `--follow`; those conflicts exit `64`.
+- Missing, unreadable, symlinked, too large or invalid status, and older snapshots without `run` or the requested `log`/`events` records, exit `78`; a wrong record format or malformed fields also exits `78`. A valid request exits `0` after printing matching rows (or none).
+
+## Agent services
+
+```bash
+core/bin/ug-switch --root /opt/underground --json status
+```
+
+This returns format 1 and the sorted enabled agent services, read only from the agent manifest (`<root>/config/services-agent.json`):
+
+```json
+{"format":1,"scope":"agent","enabled":["ask"]}
+```
+
+- `scope` is always `agent`; `enabled` lists names whose agent manifest entry has `enabled: true`, sorted. Owner services never appear. A valid manifest with no agent services returns `"enabled":[]`.
+- Only the agent account named in that manifest may run it; other accounts, including the owner, exit `2` with id `switch-refused`. The owner lists or changes services with `ug-switch --config PATH status` or `on|off NAME`.
+- `--root` is read-only: `on` or `off` with `--root` exits `2` (`switch-refused`, `--root is read-only and cannot change services`) without writing state, a plist or a job.
+- A missing, symlinked or invalid agent manifest fails closed with exit `78` (`services-manifest`) and prints no service list. Mixing `--root` with `--config`, an unknown option, an empty or missing `--root` path, or a wrong action or extra argument exits `64`.
+- With `--json`, a refusal prints one object `{"format":1,"code":N,"id":"...","text":"...","do":"..."}`. Option syntax errors may go to standard error only.
+- Without `--json`, status prints the same list as `services on: NAME, ...`.
+
+## Run an on-call agent service
+
+```bash
+core/bin/ug-run --root /opt/underground --json ask --status
+```
+
+The service name and arguments must match a declared `when: on call` service for the caller's account; the example uses an agent service. `--json` prints one object and exits with the runner code (`0` when the child ran, `124` on timeout; runner refusals use their own exit code):
+
+```json
+{"runner_exit":0,"child_exit":0,"stdout":"...","stderr":""}
+```
+
+- A `--json` runner refusal prints the same four keys with `runner_exit` set to the refusal code, `child_exit` `null`, empty `stdout`, and the reason in `stderr`.
+- `--root` reads the runtime manifests only and needs no owner settings. The caller must match the account named in the entry (`as`); other accounts are refused with `2`. Owner entries cannot be run by the agent.
+- The service must be `when: on call`, enabled, and in the caller's account; every extra argument must match `allowed_args` in full. Disabled or scheduled entries, other-account entries, extra or unmatched arguments and unknown flags are refused with `2` or `64`.
+- The program runs without a shell and is limited by the service's `limit`. `ug-run help exits` prints the shared exit codes; typical runner errors are `2`, `64`, `75`, `77`, `78` and `124`. The caller needs no owner settings with `--root`.
+- Even an allowed argument can have real effects. Use `ug-run` only for the service and read-only query arguments the owner enabled, never as a general command runner.
+
+## Role restrictions
+
+| Caller | `ug-status` / `ug-log --published` | `ug-switch --root status` | `ug-run --root` | `ug-log --config` |
+|---|---|---|---|---|
+| Any other local user | allowed when the public file is readable | refused (`2`) | refused (`2`) | refused (`2`) |
+| Agent account | allowed | allowed, agent manifest only | enabled on-call agent services only | own agent log only |
+| Owner account | allowed | refused (`2`); use `--config` | enabled on-call owner services only | owner log |
+
+- The owner remains the only account that can switch a service on or off. The agent never runs a root command, and a public read grants no permission to switch or run anything. `ug-run --root` executes a program in the service account, so the account role and `allowed_args` checks are the limit, not a suggestion.
+
+## Caveats
+
+- Latest sync only: every sync replaces the published status atomically, and `run`, `log` and `events` describe only that one sync. Events from an earlier sync are gone even if a client did not read them, and a message that stays active produces no repeat event. They are a change summary, not a queue, delivery record or retryable alert stream; poll after each sync. Durable notification is the separate, optional owner `alert` command; Automation does not consume public events.
+- `log` carries one fixed summary line, not the full log. The full log stays in the owner or account log files and is not readable by a public client. The `time` of the log row and every event row equals the status `last_run`.
+- A snapshot can be stale; `ug-status` reports the `stale` message from `stale_after` without rewriting the file, so the public records still belong to the last published sync.
+- Public `ug-status` and `ug-log --published` errors are written to standard error with exit codes only; scripts should check exit status rather than parse an error object.
+
+## Optional Automation and alerts
+
+- The owner settings may declare an optional `alert` argv command. Public status, log and events exist without it; alert delivery keeps message text and advice and retries a queue, while public events carry no text and are not queued or retried.
+- Automation is the optional agent workflow feature (the omp automation extension and `com.underground.agent-automation` service) that runs scheduled triggers, approvals, templates and MCP/tool steps inside an agent session. It is separate from this journey: the public commands do not require it, a chat harness, a model provider or a notification provider, and public status/log/events are not an Automation queue or workflow engine.
+- The public journey is synchronous: read status and log, list enabled agent services and invoke a permitted on-call service. It does not start or schedule Automation runs and does not read Automation state.
+
+This page describes the interface; it does not claim that a live installation has this version or that a proof has run.

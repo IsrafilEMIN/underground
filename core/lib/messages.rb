@@ -307,6 +307,8 @@ module UG
       end
 
       alert_argv = alert_command
+      # These are changes at this sync, not attempts to deliver queued alerts.
+      events = []
       active = {}
       messages = []
       current.keys.sort.each do |id|
@@ -315,6 +317,7 @@ module UG
         since = prev ? prev['since'] : stamp
         alerted = prev ? prev['alerted'] == true : false
         entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since }
+        events << public_event(run, stamp, 'begin', entry) unless prev
         if alert_argv && (!prev || !alerted)
           pending << event('begin', entry)
           alerted = true
@@ -325,6 +328,7 @@ module UG
       old_active.keys.sort.each do |id|
         next if current.key?(id)
         prev = old_active[id]
+        events << public_event(run, stamp, 'end', prev)
         pending << event('end', prev) if alert_argv && prev['alerted'] == true
       end
 
@@ -401,6 +405,9 @@ module UG
         'state' => messages.empty? ? 'ok' : 'attention',
         'facts' => facts,
         'messages' => messages,
+        'run' => run.to_s,
+        'log' => [log_line(run, stamp, 'sync', error ? 'error' : 'info', error ? 'sync failed' : 'sync finished')],
+        'events' => events,
         'last_run' => stamp,
         'stale_after' => iso(now + stale_after_seconds)
       }
@@ -508,6 +515,11 @@ module UG
         value = "sync:#{value}"
       end
       value
+    end
+
+    def public_event(run, stamp, kind, msg)
+      { 'format' => 1, 'time' => stamp, 'run' => run.to_s, 'event' => kind,
+        'id' => msg['id'], 'since' => msg['since'] }
     end
 
     def event(name, msg)
@@ -710,7 +722,13 @@ module UG
             nil
           end
         end
-        UG.atomic(@published, JSON.generate(status) + "\n", 0o644)
+        payload = JSON.generate(status) + "\n"
+        if payload.bytesize > MAX_STATUS
+          raise UG::Error.new(70, 'status', 'the status is too large to publish', 'reduce the number of published items')
+        end
+        UG.atomic(@published, payload, 0o644)
+      rescue UG::Error
+        raise
       rescue StandardError
         raise UG::Error.new(70, 'status', 'cannot publish the status file', 'check the status folder owner and mode')
       end

@@ -71,6 +71,8 @@ core/bin/ug-switch --config ~/.config/underground/host.yml \
 
 `--wait` defaults to 60 seconds.
 
+`ug-switch --root ROOT --json status` is the read-only agent view for terminal clients: it needs no settings file, reads only `<root>/config/services-agent.json`, and prints the format-1 `scope: agent` result with sorted enabled agent service names. With `--root`, `on` and `off` are refused; only the named agent account may run it. See [clients](clients.md).
+
 `--old` takes a `system/label`, `gui/uid/label` or `user/uid/label` and requires a protected plist with that exact label. System jobs need a root-owned system plist and use `/usr/bin/sudo /bin/launchctl` for inspection and changes. An `on call` service has no launchd job, so it refuses `--old` in either direction (exit `2`).
 
 `on` refuses a service that is already on. It waits for a running one-shot old job to finish, disables the old job across restarts, unloads it and verifies absence before enabling the new job. An unknown launchd state is not proof of absence. Held services and failed routes fail the switch.
@@ -111,7 +113,7 @@ core/bin/ug-run --root /opt/underground --json ask --status
 - Runs only `when: on call` entries, only for the account named in `as`, only while the service is enabled, and only with arguments matching `allowed_args`. Owner entries are refused when the caller is the agent (`refused`, `2`).
 - By default prints the child's stdout and stderr and exits with the child's exit code (`0` to `255`). `--runner-code` exits with the runner code instead (`0` when the program ran).
 - `--json` prints `{"runner_exit": 0, "child_exit": N, "stdout": "...", "stderr": "..."}` and exits `0` when the child ran. Runner errors use `2`, `64`, `75`, `77`, `78`, `124`.
-- `--config PATH` reads the owner settings; `--root PATH` is the installation folder and is what plists pass.
+- `--config PATH` reads the owner settings; `--root PATH` is the installation folder and is what plists pass. A terminal client uses `--root` without owner settings; see [clients](clients.md).
 
 ## Logs, status and hold-back
 

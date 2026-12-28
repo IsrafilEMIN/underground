@@ -3,12 +3,22 @@ require 'json'
 require 'etc'
 require_relative '../lib/messages'
 
+def log_emit(obj, line, json_out)
+  if json_out
+    puts(line || JSON.generate(obj))
+  else
+    puts "#{obj['time']} #{obj['level']} #{obj['block']} [run #{obj['run']}] #{obj['text']}"
+  end
+end
+
 program = 'ug-log'
 if ARGV == ['help', 'exits']
   print UG::Messages.codes_text
   exit 0
 end
 config_path = nil
+published = nil
+events = false
 name = nil
 last = nil
 run_filter = nil
@@ -18,6 +28,13 @@ args = ARGV.dup
 until args.empty?
   arg = args.shift
   case arg
+  when '--events'
+    events = true
+  when '--published'
+    published = args.shift
+    UG::Messages.stop(program, 'usage', '--published needs a path') if published.to_s.empty?
+  when /\A--published=(.*)\z/
+    published = Regexp.last_match(1)
   when '--config'
     if args.empty?
       UG::Messages.stop(program, 'usage', 'usage: ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]')
@@ -59,6 +76,38 @@ until args.empty?
     end
   end
 end
+if events && (!published || !json_out || name)
+  UG::Messages.stop(program, 'usage', '--events requires --published PATH --json and no block name')
+end
+if published
+  if config_path || follow || published.empty?
+    UG::Messages.stop(program, 'usage', 'use --published PATH without --config or --follow')
+  end
+  begin
+    snapshot = UG::Messages.read_status(published)
+  rescue UG::Error => error
+    UG::Messages.fail_with(program, error)
+  end
+  records = snapshot[events ? 'events' : 'log']
+  run = snapshot['run']
+  valid = run.is_a?(String) && run.match?(/\A[0-9]+\z/) && UG::Messages.parse_time(snapshot['last_run']) &&
+          records.is_a?(Array) && (events || records.size == 1) && records.all? do |row|
+    next false unless row.is_a?(Hash) && row['format'] == 1 && row['run'] == run &&
+                      row['time'] == snapshot['last_run']
+    if events
+      %w[begin end].include?(row['event']) && row['id'].is_a?(String) && !row['id'].empty? &&
+        UG::Messages.parse_time(row['since'])
+    else
+      row['block'] == 'sync' && %w[info error].include?(row['level']) && row['text'].is_a?(String)
+    end
+  end
+  UG::Messages.stop(program, 'settings', 'missing or invalid public records; run ug-sync') unless valid
+  exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
+  records = records.last(last) if last && last < records.size
+  records.each { |row| log_emit(row, nil, json_out) }
+  exit 0
+end
+
 if config_path.nil? || config_path.empty?
   UG::Messages.stop(program, 'settings', 'missing --config <path>')
 end
@@ -76,14 +125,6 @@ def log_parse(line, name, run_filter)
   return nil if name && obj['block'] != name
   return nil if run_filter && obj['run'] != run_filter
   [obj, line]
-end
-
-def log_emit(obj, line, json_out)
-  if json_out
-    puts line
-  else
-    puts "#{obj['time']} #{obj['level']} #{obj['block']} [run #{obj['run']}] #{obj['text']}"
-  end
 end
 
 begin
