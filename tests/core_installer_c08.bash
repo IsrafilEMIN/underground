@@ -245,3 +245,50 @@ YAML
   cp_run 0; cp_err 78 'a stateless tool cannot declare state'
   assert_contains 'cannot be both stateless' "$(cp_err_field message)" 'the error names the stateless conflict'
 }
+
+t_47_32() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR/root out rc=0
+  mkdir -m 755 "$root" || fail 'cannot make recovery root'
+  printf '%s\n' '{"format":1,"tools":{"demo":{"accepted":"1.0.0","pending":"2.0.0","stage":"trial","held":"3.0.0"}}}' >"$root/recovery.json"
+  chmod 600 "$root/recovery.json"
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" status --root "$root" --json) || rc=$?
+  assert_eq 0 "$rc" "recovery status json reads metadata ($out)"
+  assert_contains '"accepted":"1.0.0"' "$out" 'recovery status json keeps accepted version'
+  assert_contains '"stage":"trial"' "$out" 'recovery status json keeps trial stage'
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" status --root "$root") || rc=$?
+  assert_eq 0 "$rc" "recovery status plain reads metadata ($out)"
+  assert_contains 'demo: accepted 1.0.0, trial 2.0.0, held 3.0.0' "$out" 'recovery plain status lists stages'
+  rm -f "$root/recovery.json"
+  ln -s "$root" "$root/recovery.json" || fail 'cannot link recovery metadata'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" status --root "$root" --json 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'recovery status refuses linked metadata'
+  assert_contains 'must be a plain protected metadata file' "$out" 'recovery status names the linked metadata'
+}
+
+t_47_33() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR/root out rc=0
+  mkdir -m 755 "$root" || fail 'cannot make recovery root'
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" prepare --root "$root" --tool demo --version 1.0.0 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'recovery prepare requires root outside test mode'
+  assert_contains 'trusted recovery operation must run as root' "$out" 'recovery root denial is named'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" prepare --root "$root" --test-mode --tool demo --version 1.0.0 2>&1) || rc=$?
+  assert_eq 64 "$rc" 'recovery test mode requires a home'
+  assert_contains '--home is needed with --test-mode' "$out" 'recovery test mode names missing home'
+}
+
+t_47_34() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR/root home=$UG_TMPDIR/home out rc=0
+  mkdir -m 755 "$root" "$home" || fail 'cannot make recovery verify fixture'
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" verify --root "$root" --test-mode --home "$home" --tool demo --json 2>&1) || rc=$?
+  assert_eq 78 "$rc" 'recovery verify refuses a tool without accepted pair'
+  assert_contains 'no accepted pair is recorded' "$out" 'recovery verify names missing accepted pair'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" verify --root "$root" --test-mode --home "$home" --tool '../bad' --json 2>&1) || rc=$?
+  assert_eq 64 "$rc" 'recovery verify rejects an unsafe tool name'
+  assert_contains '--tool needs a valid tool name' "$out" 'recovery verify names the bad tool'
+}

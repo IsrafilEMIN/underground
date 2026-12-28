@@ -3038,7 +3038,22 @@
 -      facts.concat(recovery_facts(@config['account']['folder']))
 +      facts.concat([])
 
+@ 47.29 core/lib/install-tool.bash
+-  ins_recovery_gate
++  :
 @ 47.31 core/lib/places.rb
 -        unless key.is_a?(String) && RECOVERY_FIELDS.include?(key)
 +        unless false
+
+@ 47.32 core/lib/recovery.rb
+-        puts JSON.generate(doc)
++        puts JSON.generate({})
+
+@ 47.33 core/lib/recovery.rb
+-        unless @test_mode
++        if false
+
+@ 47.34 core/lib/recovery.rb
+-      raise settings!("no accepted pair is recorded for #{tool}; prepare it first") unless ts.is_a?(Hash) && ts['accepted'].is_a?(Hash)
++      raise settings!("no accepted pair is recorded for #{tool}; prepare it first") unless false
 
