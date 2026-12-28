@@ -3101,3 +3101,15 @@
 -        ok = st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
 +        ok = true
 
+@ 44.25 core/lib/messages.rb
+-      stream_id = prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
++      stream_id = SecureRandom.uuid
+
+@ 44.26 core/bin/ug-log
+-      unless UG::Messages.valid_stream_id?(stream_id) && stream_id == stream_filter
++      unless true
+
+@ 44.27 core/bin/ug-log
+-    elsif cursor_filter > event_cursor
++    elsif false
+

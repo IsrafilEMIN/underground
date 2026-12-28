@@ -23,6 +23,7 @@ name = nil
 last = nil
 run_filter = nil
 cursor_filter = nil
+stream_filter = nil
 all_events = false
 follow = false
 json_out = false
@@ -64,6 +65,18 @@ until args.empty?
     run_filter = value
   when /\A--run=(.*)\z/
     run_filter = Regexp.last_match(1)
+  when '--stream', '--stream-id'
+    value = args.shift
+    if value.nil? || value.empty?
+      UG::Messages.stop(program, 'usage', '--stream needs a stream id')
+    end
+    stream_filter = value
+  when /\A--stream=(.*)\z/, /\A--stream-id=(.*)\z/
+    value = Regexp.last_match(1)
+    if value.empty?
+      UG::Messages.stop(program, 'usage', '--stream needs a stream id')
+    end
+    stream_filter = value
   when '--cursor'
     value = args.shift
     if value.nil? || value !~ /\A[0-9]+\z/
@@ -94,6 +107,9 @@ until args.empty?
 end
 if (!cursor_filter.nil? || all_events) && !events
   UG::Messages.stop(program, 'usage', '--cursor and --all require --events')
+end
+if !stream_filter.nil? && !events
+  UG::Messages.stop(program, 'usage', '--stream requires --events')
 end
 if !cursor_filter.nil? && all_events
   UG::Messages.stop(program, 'usage', 'use either --cursor or --all, not both')
@@ -126,6 +142,16 @@ if published
     end
   end
   UG::Messages.stop(program, 'settings', 'missing or invalid public records; run ug-sync') unless valid
+  if events
+    stream_id = snapshot['stream_id']
+    if stream_filter
+      unless UG::Messages.valid_stream_id?(stream_id) && stream_id == stream_filter
+        UG::Messages.resync('stream_mismatch')
+      end
+    elsif snapshot.key?('stream_id') && !UG::Messages.valid_stream_id?(stream_id)
+      UG::Messages.resync('stream_mismatch')
+    end
+  end
   if replay
     event_cursor = snapshot['event_cursor']
     unless event_cursor.is_a?(Integer) && event_cursor >= 0
@@ -141,15 +167,15 @@ if published
     end
     if all_events
       unless event_cursor == 0 || (!history.empty? && history.first['cursor'] == 1)
-        UG::Messages.stop(program, 'settings', 'the event history is incomplete; read the status snapshot again')
+        UG::Messages.resync('out_of_retention')
       end
       records = history
     elsif cursor_filter > event_cursor
-      UG::Messages.stop(program, 'settings', 'the event cursor is ahead of the published status; read the status snapshot again')
+      UG::Messages.resync('cursor_future')
     elsif cursor_filter == event_cursor
       records = []
     elsif history.empty? || history.first['cursor'] > cursor_filter + 1
-      UG::Messages.stop(program, 'settings', 'the event history is incomplete; read the status snapshot again')
+      UG::Messages.resync(cursor_filter == 0 ? 'out_of_retention' : 'cursor_expired')
     else
       records = history.select { |row| row['cursor'] > cursor_filter }
     end

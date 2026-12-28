@@ -15,6 +15,12 @@ module UG
     MAX_HISTORY_BYTES = 131_072
     UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
     PUBLIC_EVENT_FIELDS = %w[format time run event id since occurrence_id cursor].freeze
+    RESYNC_MESSAGES = {
+      'stream_mismatch' => ['the event stream changed', 'reload the status snapshot and resume from its event_cursor'],
+      'cursor_future' => ['the event cursor is ahead of the published snapshot', 'reload the status snapshot and resume from its event_cursor'],
+      'cursor_expired' => ['the requested event cursor is outside the retained event history', 'reload the status snapshot and resume from its event_cursor'],
+      'out_of_retention' => ['the retained event history no longer covers the requested cursor', 'reload the status snapshot and resume from its event_cursor']
+    }.freeze
 
     SECRET_PATTERN = Regexp.new(
       'gh[pousr]_[A-Za-z0-9]{20,}' \
@@ -50,6 +56,27 @@ module UG
     def self.stop(program, name, detail)
       code, what, todo = codes.fetch(name)
       warn "#{program}: #{what}: #{detail}; #{todo}"
+      exit code
+    end
+
+    def self.valid_stream_id?(value)
+      value.is_a?(String) && UUID.match?(value)
+    end
+
+    def self.resync(reason)
+      text, advice = RESYNC_MESSAGES.fetch(reason)
+      code = codes.fetch('settings')[0]
+      payload = {
+        'format' => 1,
+        'program' => PROGRAM,
+        'id' => 'resync',
+        'resync' => true,
+        'reason' => reason,
+        'text' => text,
+        'do' => advice,
+        'exit' => code
+      }
+      $stderr.puts(JSON.generate(payload))
       exit code
     end
 
@@ -409,7 +436,7 @@ module UG
       end
 
       history = prune_history(history, now)
-      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history }
+      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => state['stream_id'] }
       save_state(state_out)
       alert_failed = false
       alert_held = false
@@ -489,6 +516,7 @@ module UG
         'event_history' => history,
         'last_run' => stamp,
         'event_cursor' => cursor,
+        'stream_id' => state['stream_id'],
         'stale_after' => iso(now + stale_after_seconds)
       }
       publish(status)
@@ -759,9 +787,15 @@ module UG
       text.is_a?(String) && !text.empty? && text != 'none' ? text : nil
     end
 
+    def previous_stream_id
+      prev = previous_status
+      prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
+    end
+
     def seed_state
       active = {}
       prev = previous_status
+      stream_id = prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
       if prev && prev['messages'].is_a?(Array)
         prev['messages'].each do |msg|
           next unless msg.is_a?(Hash)
@@ -780,7 +814,7 @@ module UG
       cursor = 0 unless cursor.is_a?(Integer) && cursor >= 0
       history = prev && prev['event_history']
       history = [] unless self.class.valid_event_history?(history, cursor)
-      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor, 'event_history' => history }
+      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => stream_id }
     end
 
     def load_state
@@ -832,8 +866,10 @@ module UG
         end
         history = parsed.fetch('event_history', [])
         return [seed_state, true] unless self.class.valid_event_history?(history, cursor)
+        stream_id = parsed['stream_id']
+        stream_id = previous_stream_id unless self.class.valid_stream_id?(stream_id)
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
-        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history }, false]
+        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => stream_id }, false]
       end
       [seed_state, false]
     end

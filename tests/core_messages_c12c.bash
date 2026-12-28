@@ -312,3 +312,301 @@ abort 'cursor mismatch' unless history.last['cursor'] == status['event_cursor']
 abort 'nothing trimmed' unless history.length < 800
 RUBY
 }
+
+c12c_expect_resync() {
+  local out=$1 file=$2 rc=$3 reason=$4
+  shift 4
+  assert_eq 78 "$rc" "resync exits 78 for $reason"
+  assert_eq '' "$out" "resync prints nothing on stdout for $reason"
+  /usr/bin/ruby -rjson - "$file" "$reason" "$@" <<'RUBY' || fail "stderr is not the fixed resync JSON for $reason"
+path, reason, *forbidden = ARGV
+raw = File.read(path)
+abort 'stderr is not one line' unless raw.end_with?("\n") && raw.lines.size == 1
+doc = JSON.parse(raw)
+abort 'stderr is not a JSON object' unless doc.is_a?(Hash)
+keys = %w[do exit format id program reason resync text]
+abort "keys #{doc.keys.inspect}" unless doc.keys.sort == keys
+messages = {
+  'stream_mismatch' => 'the event stream changed',
+  'cursor_future' => 'the event cursor is ahead of the published snapshot',
+  'cursor_expired' => 'the requested event cursor is outside the retained event history',
+  'out_of_retention' => 'the retained event history no longer covers the requested cursor'
+}
+abort "unknown reason #{reason}" unless messages.key?(reason)
+abort 'values' unless doc['format'] == 1 && doc['program'] == 'underground' &&
+                      doc['id'] == 'resync' && doc['resync'] == true &&
+                      doc['reason'] == reason && doc['exit'] == 78
+abort 'text' unless doc['text'].is_a?(String) && doc['text'] == messages[reason] && !doc['text'].empty?
+abort 'do' unless doc['do'] == 'reload the status snapshot and resume from its event_cursor'
+forbidden.each do |value|
+  next if value.empty?
+  abort "leaked #{value}" if raw.include?(value)
+end
+RUBY
+}
+
+t_44_25() {
+  cm_fixture
+  local out rc=0 sid
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'a fresh record succeeds'
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+published = JSON.parse(File.read(ARGV[2]))
+uuid = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+exit 1 unless status["stream_id"].is_a?(String) && uuid.match?(status["stream_id"])
+exit 1 unless state["stream_id"] == status["stream_id"] && published["stream_id"] == status["stream_id"]
+' "$CM_OUT" "$CM_DATA/messages.json" "$CM_PUB" || fail 'a fresh record publishes one UUID stream identity in status and state'
+  sid=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["stream_id"]' "$CM_PUB")
+  cm_record err fetch-failed 'the server did not answer' 'check network' 1
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+published = JSON.parse(File.read(ARGV[2]))
+exit 1 unless status["stream_id"] == ARGV[3] && state["stream_id"] == ARGV[3] && published["stream_id"] == ARGV[3]
+exit 1 unless status["event_cursor"] == 1 && status["event_history"].map { |x| x["cursor"] } == [1]
+' "$CM_OUT" "$CM_DATA/messages.json" "$CM_PUB" "$sid" || fail 'repeated records keep the stream identity and append history'
+  cm_record ok abc1234 ''
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+exit 1 unless status["stream_id"] == ARGV[2] && state["stream_id"] == ARGV[2]
+exit 1 unless status["event_cursor"] == 2 && status["event_history"].map { |x| x["cursor"] } == [1, 2]
+' "$CM_OUT" "$CM_DATA/messages.json" "$sid" || fail 'another record keeps the same stream identity'
+  rm -f -- "$CM_DATA/messages.json"
+  cm_record err second 'second failure' 'fix second' 1
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+published = JSON.parse(File.read(ARGV[2]))
+exit 1 unless status["stream_id"] == ARGV[3] && state["stream_id"] == ARGV[3] && published["stream_id"] == ARGV[3]
+exit 1 unless status["event_cursor"] == 3
+history = status["event_history"]
+exit 1 unless history.map { |x| x["cursor"] } == [1, 2, 3]
+exit 1 unless history.each_cons(2).all? { |a, b| b["cursor"] == a["cursor"] + 1 }
+exit 1 unless history.map { |x| [x["event"], x["id"]] } == [["begin", "fetch-failed"], ["end", "fetch-failed"], ["begin", "second"]]
+exit 1 unless state["event_cursor"] == 3 && state["event_history"] == history
+' "$CM_OUT" "$CM_DATA/messages.json" "$CM_PUB" "$sid" || fail 'a missing state keeps the stream identity and event history cursors'
+  /usr/bin/ruby -rjson -e '
+path = ARGV[0]
+data = JSON.parse(File.read(path))
+data.delete("stream_id")
+File.write(path, JSON.generate(data))
+' "$CM_DATA/messages.json" || fail 'cannot remove the state stream id'
+  cm_record ok abc1234 ''
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+exit 1 unless status["stream_id"] == ARGV[2] && state["stream_id"] == ARGV[2]
+exit 1 unless status["run"] == "2" && status["event_cursor"] == 4
+exit 1 unless status["event_history"].map { |x| x["cursor"] } == [1, 2, 3, 4]
+exit 1 unless status["event_history"].last.values_at("event", "id", "cursor") == ["end", "second", 4]
+' "$CM_OUT" "$CM_DATA/messages.json" "$sid" || fail 'a valid state without a stream id keeps its fields and adopts the published stream'
+  /usr/bin/ruby -rjson -e '
+path = ARGV[0]
+data = JSON.parse(File.read(path))
+data["stream_id"] = "not-a-uuid"
+File.write(path, JSON.generate(data))
+' "$CM_DATA/messages.json" || fail 'cannot give the state an invalid stream id'
+  cm_record ok abc1234 ''
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+exit 1 unless status["stream_id"] == ARGV[2] && state["stream_id"] == ARGV[2]
+exit 1 unless status["run"] == "3" && status["event_cursor"] == 4
+exit 1 unless status["event_history"].map { |x| x["cursor"] } == [1, 2, 3, 4]
+' "$CM_OUT" "$CM_DATA/messages.json" "$sid" || fail 'a valid state with an invalid stream id keeps its fields and adopts the published stream'
+  printf '{bad\n' >"$CM_DATA/messages.json"
+  cm_record ok abc1234 ''
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+published = JSON.parse(File.read(ARGV[2]))
+exit 1 unless status["stream_id"] == ARGV[3] && state["stream_id"] == ARGV[3] && published["stream_id"] == ARGV[3]
+exit 1 unless status["event_cursor"] == 4
+exit 1 unless status["event_history"].map { |x| x["cursor"] } == [1, 2, 3, 4]
+' "$CM_OUT" "$CM_DATA/messages.json" "$CM_PUB" "$sid" || fail 'a corrupt state keeps the stream identity while resetting state'
+  /usr/bin/ruby -rjson -e '
+path = ARGV[0]
+data = JSON.parse(File.read(path))
+data.delete("stream_id")
+File.write(path, JSON.generate(data))
+' "$CM_PUB" || fail 'cannot remove the published stream id'
+  rm -f -- "$CM_DATA/messages.json"
+  out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 1 2>/dev/null) || fail 'an older snapshot without a stream id still replays history'
+  /usr/bin/ruby -rjson -e '
+ls = STDIN.read.lines.map { |line| JSON.parse(line) }
+exit 1 unless ls.map { |x| x["cursor"] } == [2, 3, 4]
+exit 1 unless ls.all? { |x| x["event"] == "begin" || x["event"] == "end" }
+' <<<"$out" || fail 'an older snapshot replays retained history by cursor without a stream'
+  cm_record ok abc1234 ''
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+state = JSON.parse(File.read(ARGV[1]))
+published = JSON.parse(File.read(ARGV[2]))
+uuid = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+stream = status["stream_id"]
+exit 1 unless stream.is_a?(String) && uuid.match?(stream)
+exit 1 unless state["stream_id"] == stream && published["stream_id"] == stream
+exit 1 unless status["event_cursor"] == 4
+exit 1 unless status["event_history"].map { |x| x["cursor"] } == [1, 2, 3, 4]
+' "$CM_OUT" "$CM_DATA/messages.json" "$CM_PUB" || fail 'a later record from an older snapshot publishes a fresh stream id and keeps history continuity'
+}
+
+t_44_26() {
+  cm_fixture
+  local out err=$CM_T/resync.jsonl rc=0 sid other opt
+  local log=("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events)
+  cm_record ok abc1234 '{"services":{"problems":[{"id":"service:one","text":"PRIVATE44 one failed","do":"PRIVATE44 fix one"},{"id":"service:two","text":"PRIVATE44 two failed","do":"PRIVATE44 fix two"}]}}'
+  assert_eq 0 "$CM_rc" 'a record with two problems succeeds'
+  /usr/bin/ruby -rjson -e '
+status = JSON.parse(ARGV[0])
+history = status["event_history"]
+exit 1 unless status["event_cursor"] == 2
+exit 1 unless history.map { |x| [x["event"], x["id"], x["cursor"]] } == [["begin", "service:one", 1], ["begin", "service:two", 2]]
+exit 1 unless status["messages"].any? { |m| m["text"].include?("PRIVATE44") }
+' "$CM_OUT" || fail 'the fixture carries two events and a private message marker'
+  sid=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["stream_id"]' "$CM_PUB")
+  other=$(/usr/bin/ruby -rsecurerandom -e 'puts SecureRandom.uuid')
+  while [[ $other == "$sid" ]]; do
+    other=$(/usr/bin/ruby -rsecurerandom -e 'puts SecureRandom.uuid')
+  done
+  out=$("${log[@]}" --cursor 1 --stream "$sid" 2>/dev/null) || fail 'a matching stream replays history by cursor'
+  /usr/bin/ruby -rjson -e '
+ls = STDIN.read.lines.map { |line| JSON.parse(line) }
+exit 1 unless ls.map { |x| [x["event"], x["id"], x["cursor"]] } == [["begin", "service:two", 2]]
+' <<<"$out" || fail 'a matching stream replays only events after the cursor'
+  out=$("${log[@]}" --stream "$sid" 2>/dev/null) || fail 'latest events accept the matching stream'
+  /usr/bin/ruby -rjson -e '
+ls = STDIN.read.lines.map { |line| JSON.parse(line) }
+exit 1 unless ls.map { |x| x["cursor"] } == [1, 2]
+' <<<"$out" || fail 'latest events list the current stream transitions'
+  out=$("${log[@]}" --cursor 1 --stream="$sid" 2>/dev/null) || fail '--stream=VALUE replays history by cursor'
+  assert_contains '"cursor":2' "$out" '--stream=VALUE selects the matching stream'
+  out=$("${log[@]}" --stream-id "$sid" 2>/dev/null) || fail '--stream-id alias accepts the matching stream'
+  assert_contains '"cursor":2' "$out" '--stream-id alias lists the matching stream'
+  out=$("${log[@]}" --stream-id="$sid" 2>/dev/null) || fail '--stream-id=VALUE alias accepts the matching stream'
+  assert_contains '"cursor":2' "$out" '--stream-id=VALUE alias lists the matching stream'
+  rc=0
+  out=$("${log[@]}" --cursor 1 --stream "$other" 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" stream_mismatch PRIVATE44 "$CM_PUB" "$sid" "$other"
+  rc=0
+  out=$("${log[@]}" --stream "$other" 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" stream_mismatch PRIVATE44 "$CM_PUB" "$sid" "$other"
+  rc=0
+  out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --stream "$sid" 2>/dev/null) || rc=$?
+  assert_eq 64 "$rc" '--stream without --events is a usage error'
+  assert_eq '' "$out" '--stream without --events prints nothing'
+  for opt in '--stream' '--stream-id'; do
+    rc=0
+    out=$("${log[@]}" "$opt" 2>/dev/null) || rc=$?
+    assert_eq 64 "$rc" "$opt without a value is a usage error"
+    assert_eq '' "$out" "$opt without a value prints nothing"
+    rc=0
+    out=$("${log[@]}" "$opt=" 2>/dev/null) || rc=$?
+    assert_eq 64 "$rc" "$opt= without a value is a usage error"
+    assert_eq '' "$out" "$opt= without a value prints nothing"
+  done
+  rc=0
+  out=$("${log[@]}" --stream '' 2>/dev/null) || rc=$?
+  assert_eq 64 "$rc" '--stream with an empty value is a usage error'
+  assert_eq '' "$out" '--stream with an empty value prints nothing'
+  /usr/bin/ruby -rjson -e '
+path = ARGV[0]
+data = JSON.parse(File.read(path))
+data["stream_id"] = "not-a-uuid"
+File.write(path, JSON.generate(data))
+' "$CM_PUB" || fail 'cannot make the published stream id invalid'
+  rc=0
+  out=$("${log[@]}" --cursor 1 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" stream_mismatch PRIVATE44 "$CM_PUB" "$sid" "$other" not-a-uuid
+  /usr/bin/ruby -rjson -e '
+path = ARGV[0]
+data = JSON.parse(File.read(path))
+data.delete("stream_id")
+File.write(path, JSON.generate(data))
+' "$CM_PUB" || fail 'cannot remove the published stream id'
+  rc=0
+  out=$("${log[@]}" --cursor 1 --stream "$sid" 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" stream_mismatch PRIVATE44 "$CM_PUB" "$sid" "$other"
+}
+
+t_44_27() {
+  cm_fixture
+  local out err=$CM_T/resync.jsonl rc=0 sid
+  local log=("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events)
+  cm_record err first 'first failure' 'fix first' 1
+  cm_record ok abc1234 ''
+  cm_record err second 'PRIVATE44 second failure' 'PRIVATE44 fix second' 1
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(ARGV[0])
+exit 1 unless d["event_cursor"] == 3 && d["event_history"].map { |x| x["cursor"] } == [1, 2, 3]
+' "$CM_OUT" || fail 'history starts at cursor one with three events'
+  sid=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["stream_id"]' "$CM_PUB")
+  rc=0
+  out=$("${log[@]}" --cursor 4 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" cursor_future PRIVATE44 "$CM_PUB" "$sid"
+  rc=0
+  out=$("${log[@]}" --cursor 3 2>/dev/null) || rc=$?
+  assert_eq 0 "$rc" 'a cursor at the published event cursor succeeds'
+  assert_eq '' "$out" 'a cursor at the published event cursor replays nothing'
+  printf 'log_days: 1\n' >>"$CM_CONFIG"
+  /usr/bin/ruby -rjson -rtime -e '
+path = ARGV[0]
+data = JSON.parse(File.read(path))
+history = data["event_history"]
+exit 1 unless history.map { |x| x["cursor"] } == [1, 2, 3]
+cutoff = (Time.now.utc - 2 * 86_400).strftime("%Y-%m-%dT%H:%M:%SZ")
+history[0]["time"] = cutoff
+history[1]["time"] = cutoff
+File.write(path, JSON.generate(data))
+' "$CM_DATA/messages.json" || fail 'cannot age the first two history events'
+  cm_record err third 'PRIVATE44 third failure' 'PRIVATE44 fix third' 1
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(ARGV[0])
+exit 1 unless d["event_cursor"] == 5
+exit 1 unless d["event_history"].map { |x| x["cursor"] } == [3, 4, 5]
+' "$CM_OUT" || fail 'history drops aged events and starts at cursor three'
+  rc=0
+  out=$("${log[@]}" --all 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" out_of_retention PRIVATE44 "$CM_PUB" "$sid"
+  rc=0
+  out=$("${log[@]}" --cursor 0 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" out_of_retention PRIVATE44 "$CM_PUB" "$sid"
+  rc=0
+  out=$("${log[@]}" --cursor 1 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" cursor_expired PRIVATE44 "$CM_PUB" "$sid"
+  rc=0
+  out=$("${log[@]}" --cursor 2 2>/dev/null) || rc=$?
+  assert_eq 0 "$rc" 'a cursor just before retained history replays the retained tail'
+  /usr/bin/ruby -rjson -e '
+ls = STDIN.read.lines.map { |line| JSON.parse(line) }
+exit 1 unless ls.map { |x| x["cursor"] } == [3, 4, 5]
+' <<<"$out" || fail 'a cursor before retention replays the full retained tail'
+
+  cm_fixture
+  log=("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events)
+  err=$CM_T/resync.jsonl
+  /usr/bin/ruby - "$CM_CONFIG" "$CM_DATA" "$CM_PUB" <<'RUBY' || fail 'history is bounded by size'
+require 'json'
+require File.join(ENV.fetch('CM_CORE'), 'lib', 'messages')
+cfg = UG.config(ARGV[0])
+runner = UG::Messages.new(cfg, ARGV[1], ARGV[2])
+problems = (1..800).map do |i|
+  { 'id' => "service:item-#{i}", 'text' => 'PRIVATE44 service failed', 'do' => 'PRIVATE44 fix it' }
+end
+status = runner.record(commit: 'abc1234', result: { 'services' => { 'problems' => problems } })
+history = status['event_history']
+abort 'missing history' unless history.is_a?(Array) && !history.empty?
+abort 'not bounded' unless JSON.generate(history).bytesize <= UG::Messages::MAX_HISTORY_BYTES
+abort 'not ordered' unless history.each_cons(2).all? { |a, b| b['cursor'] == a['cursor'] + 1 }
+abort 'cursor mismatch' unless history.last['cursor'] == status['event_cursor']
+abort 'history starts at cursor one' unless history.first['cursor'] > 1
+abort 'marker missing' unless status['messages'].any? { |m| m['text'].include?('PRIVATE44') }
+RUBY
+  sid=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["stream_id"]' "$CM_PUB")
+  rc=0
+  out=$("${log[@]}" --cursor 0 2>"$err") || rc=$?
+  c12c_expect_resync "$out" "$err" "$rc" out_of_retention PRIVATE44 "$CM_PUB" "$sid"
+}

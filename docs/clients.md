@@ -17,7 +17,7 @@ A terminal client can check sync health, read the latest public sync summary, re
 core/bin/ug-status --published /Users/Shared/underground-status/underground.json --json
 ```
 
-New snapshots return the existing format-1 status plus `run`, `log`, `events`, `event_history` and `event_cursor`:
+New snapshots return the existing format-1 status plus `run`, `log`, `events`, `event_history`, `event_cursor` and `stream_id`:
 
 ```json
 {
@@ -43,15 +43,17 @@ New snapshots return the existing format-1 status plus `run`, `log`, `events`, `
   ],
   "last_run": "2027-01-04T20:00:00Z",
   "stale_after": "2027-01-04T20:03:00Z",
-  "event_cursor": 2
+  "event_cursor": 2,
+  "stream_id": "7d4e9a2b-1c3f-4e5a-9b6c-8d0e1f2a3b4c"
 }
 ```
 
 - `state` is `ok` or `attention`; `facts` and `messages` keep their format-1 shapes. Exit `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large or not valid format-1 JSON.
 - `run` is the decimal run string of that sync. `log` holds one entry for the latest sync. `events` holds that sync's message transitions, possibly empty; new snapshots give each event its `cursor` sequence number, while older snapshots omit it.
 - `event_history` holds the retained ordered public events, each with its `cursor`. It is bounded by age (`log_days`) and size (128 KiB); when non-empty its last cursor equals `event_cursor`, and it may start after cursor `1` when older events expired. Older snapshots omit `event_history`.
+- `stream_id` is an opaque UUID v4 public stream identity, published at the top level with `event_cursor` and `event_history` and stored in owner `messages.json`. It stays stable across records and runs; when state is missing or corrupt, it is seeded from a valid previously published status, otherwise a fresh UUID is created. Older snapshots may omit `stream_id`.
 - A completed sync has an `info` log entry with text `sync finished`, even when `state` is `attention` because of held, tool, service or other messages. A failed sync has an `error` log entry with text `sync failed`.
-- Older snapshots may omit `run`, `log`, `events` and `event_history`; `ug-status` still reports them with the existing fields. `ug-log --published` exits `78` when the requested public records are missing.
+- Older snapshots may omit `run`, `log`, `events`, `event_history` and `stream_id`; `ug-status` still reports them with the existing fields. Without `--stream`, `ug-log --published` reads and replays older snapshots without `stream_id` by cursor as before; it exits `78` when the requested public records are missing.
 - When `stale_after` is in the past, `ug-status` adds a `stale` message without `occurrence_id`, reports `attention` and does not rewrite the published file. Readers add `age_seconds`, `stale` and `event_cursor` (or `null` when absent/invalid); plain output keeps its existing lines and adds `age`, `stale` and `event cursor` lines. Exit codes are unchanged.
 
 ## Log and events
@@ -60,6 +62,7 @@ New snapshots return the existing format-1 status plus `run`, `log`, `events`, `
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --run 118 sync
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events
+core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --stream 7d4e9a2b-1c3f-4e5a-9b6c-8d0e1f2a3b4c
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --cursor 0
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --cursor 1
 core/bin/ug-log --published /Users/Shared/underground-status/underground.json --json --events --all
@@ -83,7 +86,16 @@ Each event output line is:
 - `--events --cursor N` replays retained `event_history` rows whose `cursor` is strictly greater than `N`, in ascending cursor order. `N` must be a non-negative integer; `--cursor 0` asks for the full retained history. `--events --all` is the same as `--cursor 0`. Every replayed row includes `cursor`.
 - `--run ID` keeps rows whose run equals `ID` (including replayed history rows); a different run prints nothing and exits `0`. `--last N` keeps the newest `N` rows (default all). The block name `sync` is accepted for the log only; another block name prints nothing and exits `0`.
 - `--events` requires `--published PATH --json` and no block name. `--cursor` and `--all` require `--events`; combining `--cursor` with `--all` exits `64`. `--published` cannot be mixed with `--config` or `--follow`; those conflicts exit `64`.
-- Missing, unreadable, symlinked, too large or invalid status, and older snapshots without `run` or the requested `log`/`events` records, exit `78`; a wrong record format or malformed fields also exits `78`. Replay strictly refuses an older snapshot without `event_history`, a malformed or reordered history record, an unknown event format or field, a cursor gap or duplicate, a history last cursor that differs from `event_cursor`, `events` that differ from the history tail, a cursor ahead of the published state or behind the retained history, and an incomplete full-history request. A valid request exits `0` after printing matching rows (or none).
+- `--stream ID` (aliases `--stream=ID`, `--stream-id ID` and `--stream-id=ID`) requires `--events`; a missing or empty value, or `--stream` without `--events`, exits `64`. When supplied, the snapshot `stream_id` must be a valid stream ID equal to `ID`; a missing or invalid snapshot identity or a mismatch exits `78` with empty stdout and a structured resync message (`stream_mismatch`). Without `--stream`, older snapshots without `stream_id` still read and replay by cursor as before.
+- Missing, unreadable, symlinked, too large or invalid status, and older snapshots without `run` or the requested `log`/`events` records, exit `78`; a wrong record format or malformed fields also exits `78`. Invalid base records, missing or invalid `event_cursor`, invalid `event_history`, and history/status overlap mismatch keep the existing stderr-and-exit-`78` behavior; a malformed or reordered history record, unknown event format or field, cursor gap or duplicate, history tail differing from `event_cursor`, or `events` differing from the history tail also exits `78`. Strict stream and cursor failures exit `78` with empty stdout records and one structured resync line on stderr: `stream_mismatch` when `--stream` is supplied and the snapshot identity is missing, invalid or different, or when the snapshot has an invalid `stream_id` field even without `--stream`; `cursor_future` when the requested cursor is ahead of `event_cursor`; `cursor_expired` when the requested cursor is behind retained history; and `out_of_retention` when a full-history (`--all` or `--cursor 0`) request has nonzero `event_cursor` and history that is empty or does not start at cursor `1`, or when cursor `0` is outside the retained window. A cursor equal to `event_cursor` prints nothing and exits `0`; any other valid request exits `0` after printing matching rows (or none).
+
+The structured resync output is one fixed safe JSON line on stderr; stdout stays empty:
+
+```json
+{"format":1,"program":"underground","id":"resync","resync":true,"reason":"cursor_expired","text":"the requested event cursor is outside the retained event history","do":"reload the status snapshot and resume from its event_cursor","exit":78}
+```
+
+`reason` is `stream_mismatch` (`the event stream changed`), `cursor_future` (`the event cursor is ahead of the published snapshot`), `cursor_expired` (`the requested event cursor is outside the retained event history`) or `out_of_retention` (`the retained event history no longer covers the requested cursor`). `text` and `do` are fixed for each reason; the payload carries no event text, IDs, paths or status, request or user data. `do` always advises reloading the status snapshot and resuming from its `event_cursor`.
 
 ## Agent services
 
@@ -134,10 +146,10 @@ The service name and arguments must match a declared `when: on call` service for
 
 ## Caveats
 
-- `run`, `log` and `events` still describe only the latest sync; a message that stays active produces no repeat event. Durable replay reads the bounded `event_history` retained with the published status, and restarts seed it from that status when state is lost. History is bounded by age and size, so a slow reader can fall behind the retained window; replay then exits `78` and asks for a fresh snapshot instead of returning a gap or inventing lost events. This is a read-only change summary, not a queue, delivery record or retryable alert stream; poll after each sync. Durable notification is the separate, optional owner `alert` command; Automation does not consume public events.
+- `run`, `log` and `events` still describe only the latest sync; a message that stays active produces no repeat event. Durable replay reads the bounded `event_history` retained with the published status, and restarts seed it from that status when state is lost. History is bounded by age and size, so a slow reader can fall behind the retained window; replay then exits `78` with a structured resync message asking the client to reload the snapshot and resume after its `event_cursor`. Lost or trimmed history is explicit, never silently invented. This is a read-only change summary, not a queue, delivery record or retryable alert stream; poll after each sync. Durable notification is the separate, optional owner `alert` command; Automation does not consume public events.
 - `log` carries one fixed summary line, not the full log. The full log stays in the owner or account log files and is not readable by a public client. The `time` of the log row equals the status `last_run`; each event row keeps its own sync time.
 - A snapshot can be stale; `ug-status` reports the `stale` message from `stale_after` without rewriting the file or redelivering events, so the public records still belong to the last published sync.
-- Public `ug-status` and `ug-log --published` errors are written to standard error with exit codes only; scripts should check exit status rather than parse an error object.
+- Public `ug-status` and `ug-log --published` errors are written to standard error with exit codes only; scripts should check exit status rather than parse an error object. The exception is the strict stream/cursor resync exit (`78`), where `ug-log --published` writes exactly one fixed safe JSON line to stderr and nothing to stdout; its payload carries no event text, IDs, paths or status/request/user data as documented above. Other public errors keep the existing behavior.
 
 ## Optional Automation and alerts
 
