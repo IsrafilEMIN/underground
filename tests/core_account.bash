@@ -64,6 +64,7 @@ ca_fixture() {
   ca_write_dscl
   ca_write_pf
   printf '123\t0\tcom.underground.agent-pf\n' >"$CA_ST/launchctl"
+  : >"$CA_ST/launchctl.log"
   : >"$CA_ST/dscl.log"
   : >"$CA_ST/pfctl.log"
   : >"$CA_ST/sudo.log"
@@ -431,14 +432,81 @@ puts u['UniqueID']
 RUBY
   cat >"$CA_B/launchctl" <<'SH'
 #!/bin/sh
+st=$CA_STATE
+printf '%s\n' "$*" >>"$st/launchctl.log"
 case "$1" in
-  list) cat "$CA_STATE/launchctl" ;;
+  list) cat "$st/launchctl" ;;
   print)
     case "$2" in
-      gui/*/*) [ ! -e "$CA_STATE/launchctl_gui_fail" ] || exit 1; [ "${2##*/}" = com.underground.agent-dream ] && { printf 'state = running\n\tpid = %s\n' "$(cat "$CA_STATE/launchctl_gui_pid" 2>/dev/null || printf 456)"; exit 0; }; exit 1 ;;
-      gui/*) [ ! -e "$CA_STATE/launchctl_gui_fail" ] || exit 1; exit 0 ;;
-      system/underground.firewall) [ ! -e "$CA_STATE/firewall_loaded" ] || { printf 'state = waiting\n'; exit 0; }; exit 1 ;;
+      gui/*/*) [ ! -e "$st/launchctl_gui_fail" ] || exit 1; [ "${2##*/}" = com.underground.agent-dream ] && { printf 'state = running\n\tpid = %s\n' "$(cat "$st/launchctl_gui_pid" 2>/dev/null || printf 456)"; exit 0; }; exit 1 ;;
+      gui/*) [ ! -e "$st/launchctl_gui_fail" ] || exit 1; exit 0 ;;
+      system/underground.firewall)
+        [ -e "$st/firewall_loaded" ] || exit 1
+        if [ -e "$st/firewall_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
+        if [ -e "$st/firewall_loaded_mismatch" ]; then
+          printf 'path = /tmp/underground.firewall.plist\n'
+          printf 'program = /tmp/other-loader\n'
+          printf 'arguments = {\n'
+          printf '/tmp/other-loader\n'
+          printf '--root\n'
+          printf '/tmp\n'
+          printf '}\n'
+        else
+          printf 'path = /Library/LaunchDaemons/underground.firewall.plist\n'
+          printf 'program = /opt/underground/pf-load\n'
+          printf 'arguments = {\n'
+          printf '/opt/underground/pf-load\n'
+          printf '--root\n'
+          printf '/opt/underground\n'
+          printf '}\n'
+        fi
+        printf 'runs = %s\n' "$(cat "$st/firewall_runs" 2>/dev/null || printf 0)"
+        printf 'last exit code = %s\n' "$(cat "$st/firewall_exit" 2>/dev/null || printf 0)"
+        exit 0 ;;
       *) exit 1 ;;
+    esac ;;
+  enable) exit 0 ;;
+  bootstrap)
+    if [ -e "$st/launchctl_unsupported" ]; then printf 'Unrecognized subcommand: bootstrap\n' >&2; exit 64; fi
+    case "$2" in
+      system)
+        case "$3" in
+          */underground.firewall.plist)
+            [ ! -e "$st/firewall_bootstrap_fail" ] || exit 1
+            [ -f "$3" ] || exit 1
+            touch "$st/firewall_loaded"
+            printf '1' >"$st/firewall_runs"
+            if [ -e "$st/firewall_run_exit" ]; then cat "$st/firewall_run_exit" >"$st/firewall_exit"; else printf '0' >"$st/firewall_exit"; fi
+            exit 0 ;;
+          */underground.tools.plist)
+            touch "$st/tools_daemon_loaded"
+            exit 0 ;;
+          *) exit 1 ;;
+        esac ;;
+      *) exit 1 ;;
+    esac ;;
+  kickstart)
+    if [ -e "$st/launchctl_unsupported" ]; then printf 'Unrecognized subcommand: kickstart\n' >&2; exit 64; fi
+    shift
+    [ "${1:-}" = "-k" ] && shift
+    case "${1:-}" in
+      system/underground.firewall)
+        [ -e "$st/firewall_loaded" ] || exit 3
+        [ ! -e "$st/firewall_kickstart_fail" ] || exit 1
+        runs=$(cat "$st/firewall_runs" 2>/dev/null || printf 0)
+        [ -n "$runs" ] || runs=0
+        printf '%s' "$((runs + 1))" >"$st/firewall_runs"
+        if [ -e "$st/firewall_run_exit" ]; then cat "$st/firewall_run_exit" >"$st/firewall_exit"; else printf '0' >"$st/firewall_exit"; fi
+        exit 0 ;;
+      *) exit 1 ;;
+    esac ;;
+  bootout)
+    case "$2" in
+      system/underground.firewall)
+        [ ! -e "$st/firewall_bootout_fail" ] || exit 1
+        if [ -e "$st/firewall_loaded" ]; then rm -f "$st/firewall_loaded"; exit 0; fi
+        exit 3 ;;
+      *) exit 0 ;;
     esac ;;
   *) exit 1 ;;
 esac
@@ -515,6 +583,9 @@ ca_assert_gone() {
   rules=$(CA_STATE=$CA_ST CA_FS=$CA_FS "$CA_B/pfctl" -a com.apple/opt-underground -sr 2>/dev/null)
   assert_eq '' "$rules" 'the new anchor has no rules after take-back'
   [[ ! -e $CA_FS/opt/underground/pf.conf ]] || fail 'pf.conf was left behind'
+  [[ ! -e $CA_ST/firewall_loaded ]] || fail 'the firewall daemon is still loaded'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall.plist ]] || fail 'the firewall plist was left behind'
+  [[ ! -e $CA_FS/opt/underground/pf-load ]] || fail 'the firewall loader was left behind'
 }
 
 t_40_1() {

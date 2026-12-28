@@ -39,12 +39,15 @@ t_48_2() {
   ca_root install
   assert_eq 0 "$CA_RC" "account-only install succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'account-only install ends PASS'
-  local p rec
+  local p rec log
   for p in bin lib owner config wish tools logs; do
     [[ ! -e $CA_FS/opt/underground/$p ]] || fail "account-only install creates no $p folder"
   done
   [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'account-only install creates no tools daemon plist'
-  if grep -Eq 'bootstrap|bootout|enable system/underground.tools' "$CA_ST/launchctl.log"; then fail 'account-only install touches no daemon'; fi
+  if grep -Eq 'underground\.tools|underground\.sources' "$CA_ST/launchctl.log"; then fail 'account-only install touches no tools daemon or LaunchAgent'; fi
+  log=$(<"$CA_ST/launchctl.log")
+  assert_contains "bootstrap system $CA_FS/Library/LaunchDaemons/underground.firewall.plist" "$log" 'account-only install bootstraps the firewall daemon'
+  assert_contains 'kickstart -k system/underground.firewall' "$log" 'account-only install kickstarts the firewall daemon'
   if ug_user_exists _ugstage; then fail 'account-only install does not create the staging user'; fi
   if ug_group_exists _ugstage; then fail 'account-only install does not create the staging group'; fi
   rec=$(<"$CA_FS/opt/underground/record")
@@ -399,10 +402,11 @@ t_48_16() {
   csetup_fixture
   csetup_install_account
   csetup_stage_sync
-  local before out before_sudo
+  local before out before_sudo before_launch
   ug_config_load "$CS_SYNC" || fail "sync config loads ($ug_config_error)"
   before=$(tree_digest "$CA_FS/opt/underground")
   before_sudo=$(wc -l <"$CA_ST/sudo.log" | tr -d ' ')
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
   ug_plan_build
   assert_eq 0 "${#ug_plan_refusals[@]}" 'the tools plan has no refusal'
   out=$(ug_plan_print)
@@ -414,7 +418,7 @@ t_48_16() {
   assert_contains 'create staging user _ugstage' "$out" 'the plan lists the staging user'
   assert_eq "$before" "$(tree_digest "$CA_FS/opt/underground")" 'planning the tools changes nothing'
   assert_eq "$before_sudo" "$(wc -l <"$CA_ST/sudo.log" | tr -d ' ')" 'planning the tools does not call sudo'
-  if grep -Eq 'bootstrap|bootout|enable system/underground.tools' "$CA_ST/launchctl.log"; then fail 'planning the tools does not touch launchd'; fi
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable|kickstart'; then fail 'planning the tools does not touch launchd'; fi
 }
 
 t_48_17() {

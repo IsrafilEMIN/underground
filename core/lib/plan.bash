@@ -47,7 +47,7 @@ ug_item_plan() {
     pfconf) printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port" ;;
     anchor) printf 'load pf anchor %s and keep it restored by the protected loader\n' "$v" ;;
     pfloader) printf 'install firewall loader %s (root, mode 555, restores and verifies %s at boot and every 30 s)\n' "$v" "$ug_anchor" ;;
-    pfdaemon) printf 'install LaunchDaemon %s (root, RunAtLoad, StartInterval 30, installed without live activation)\n' "$v" ;;
+    pfdaemon) printf 'install LaunchDaemon %s (root, RunAtLoad, StartInterval 30, bootstrapped and kickstarted in the system domain)\n' "$v" ;;
     stagegroup) set -- $v; printf 'create staging group %s (gid %s, no members)\n' "$1" "$2" ;;
     stageuser) set -- $v; printf 'create staging user %s (uid %s, group %s, shell /usr/bin/false, home /var/empty, hidden, locked, no admin)\n' "$1" "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_plan "$k" ;;
@@ -305,6 +305,10 @@ ug_remove_prepare() {
       pfdaemon) if [[ -e $(ug_fw_daemon_path) || -L $(ug_fw_daemon_path) ]]; then
               [[ -n $value ]] || { ug_record_error="file $(ug_fw_daemon_logical) exists and the record does not name it"; return 1; }
               ug_item_check pfdaemon "$value" || { ug_record_error="file $(ug_fw_daemon_logical) does not hold what ug-setup wrote"; return 1; }
+            fi
+            if ug_firewall_daemon_loaded; then
+              [[ -n $value ]] || { ug_record_error="LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"; return 1; }
+              ug_firewall_loaded_check || { ug_record_error="LaunchDaemon $ug_fw_loader_label is loaded but does not match the protected firewall loader and plist"; return 1; }
             fi ;;
     esac
   done

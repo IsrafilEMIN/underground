@@ -3025,7 +3025,7 @@
 +  'Status: Disabled'|'Status: Disabled '*) ;;
 
 @ 51.13 core/lib/firewall.bash
--  if ! ug_firewall_loader_check || ! ug_firewall_daemon_check; then
+-  if ! ug_firewall_loader_check || ! ug_firewall_daemon_check || ! ug_firewall_loaded_check; then
 +  if false; then
 
 @ 51.14 core/bin/ug-setup
@@ -3039,6 +3039,20 @@
 @ 51.16 core/lib/root.bash
 -  for kind in pfloader pfdaemon; do
 +  for kind in pfloader; do
+
+@ 51.17 core/lib/firewall.bash
+-    if ! launchctl bootout "system/$ug_fw_loader_label" >/dev/null 2>&1; then
++    if false; then
+
+@ 51.18 core/lib/live.bash
+-  if (( ${cfg_sync:-0} == 0 )); then
+-    if [[ ${ug_os:-unknown} != Darwin ]]; then
++  if (( ${cfg_sync:-0} == 0 )); then
++    if false; then
+
+@ 51.19 core/lib/live.bash
+-    elif ! ug_firewall_loaded_check; then
++    elif false; then
 
 @ 42.41 core/lib/places.rb
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false

@@ -101,9 +101,20 @@ ug_plan_refusal_checks() {
     fi
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
-  if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
-    if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
+  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
+    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
       ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"
+    elif ! ug_firewall_loaded_check; then
+      ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded but does not match the protected firewall loader and plist"
+    fi
+  fi
+  if (( ${cfg_sync:-0} == 0 )); then
+    if [[ ${ug_os:-unknown} != Darwin ]]; then
+      ug_refuse 77 "firewall activation is unsupported on ${ug_os:-unknown}; account setup needs macOS launchd"
+    elif ! command -v launchctl >/dev/null 2>&1; then
+      ug_refuse 77 "firewall activation is unsupported without launchctl"
+    elif ! ug_firewall_launch_parent_ok; then
+      ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
     fi
   fi
   for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do

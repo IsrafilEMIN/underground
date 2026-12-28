@@ -127,6 +127,8 @@ ug_install_steps() {
     if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; continue; fi
     ug_item_make "$kind" "$value" || return 1
   done
+  ug_step_name=firewall-loader
+  ug_firewall_activate || return $?
 }
 ug_walls_step() {
   ug_step_name=walls
@@ -229,7 +231,7 @@ ug_open_line() {
   return 1
 }
 ug_root_install() {
-  local prove=${1:-0} status=0 step sync_rc=1
+  local prove=${1:-0} status=0 step sync_rc=1 install_rc=0
   ug_root_load_values || { printf 'FAIL values\n'; return 1; }
   ug_root_make_work || { printf 'FAIL work\n'; return 1; }
   ug_made=(); ug_record_all=(); ug_rows=(); ug_open_steps=(); ug_prove=$prove
@@ -252,7 +254,12 @@ ug_root_install() {
   if (( ${cfg_sync:-0} )); then
     if ! ug_sync_install_steps; then sync_rc=$(ug_sync_fail_rc); ug_fail_step "${ug_step_name:-install}" "$sync_rc"; return "$sync_rc"; fi
   else
-    if ! ug_install_steps || ! ug_walls_step; then ug_fail_step "${ug_step_name:-install}"; return 1; fi
+    install_rc=0
+    ug_install_steps || install_rc=$?
+    if (( install_rc != 0 )) || ! ug_walls_step; then
+      (( install_rc != 0 )) || install_rc=1
+      ug_fail_step "${ug_step_name:-install}" "$install_rc"; return "$install_rc"
+    fi
   fi
   ug_step_name=proof
   if ! ug_root_proof; then ug_fail_step proof; return 1; fi
@@ -269,7 +276,12 @@ ug_root_install() {
   if ! ug_root_look "$ug_root_work/before" 'live after remove'; then ug_fail_step live-compare; return 1; fi
   ug_step_name=install-again
   ug_record_all=(); ug_made=()
-  if ! ug_install_steps || ! ug_walls_step; then ug_fail_step install-again; return 1; fi
+  install_rc=0
+  ug_install_steps || install_rc=$?
+  if (( install_rc != 0 )) || ! ug_walls_step; then
+    (( install_rc != 0 )) || install_rc=1
+    ug_fail_step "${ug_step_name:-install}" "$install_rc"; return "$install_rc"
+  fi
   if ! ug_root_look "$ug_root_work/before" 'live after second install'; then ug_fail_step live-compare; return 1; fi
   ug_table
   if ug_open_line; then return "$ug_exit_open"; fi
