@@ -1495,8 +1495,8 @@
 +        raise branch_missing_error if false
 
 @ 41.4 core/lib/source.rb
--        raise settings_error('git_auth cannot be read') unless readable
-+        raise settings_error('git_auth cannot be read') if false
+-      raise settings_error('git_auth cannot be read') unless readable
++      raise settings_error('git_auth cannot be read') if false
 
 @ 41.5 core/lib/source.rb
 -          digest.update(chunk)
