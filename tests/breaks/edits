@@ -3404,3 +3404,7 @@
 @ 54.9 core/lib/evidence.rb
 -          unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
 +          unless record['caught'] == true && record['observed'] == true
+
+@ 50.15 core/lib/sync.rb
+-    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
++    return
