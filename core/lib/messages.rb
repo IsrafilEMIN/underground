@@ -173,15 +173,18 @@ module UG
     def self.valid_status_occurrences?(messages, history)
       return false unless messages.is_a?(Array) && history.is_a?(Array)
       active = {}
-      ended = []
+      seen_ids = {}
+      ended = {}
       history.each do |row|
         occurrence = row['occurrence_id']
         next unless occurrence
+        id = row['id']
+        seen_ids[id] = true
         if row['event'] == 'begin'
-          active[row['id']] = occurrence
+          active[id] = occurrence
         else
-          active.delete(row['id']) if active[row['id']] == occurrence
-          ended << occurrence
+          active.delete(id) if active[id] == occurrence
+          ended[occurrence] = true
         end
       end
       seen = {}
@@ -191,7 +194,12 @@ module UG
         next unless occurrence
         return false unless occurrence.is_a?(String) && UUID =~ occurrence
         id = msg['id']
-        return false if seen[occurrence] || active[id] != occurrence || ended.include?(occurrence)
+        return false if seen[occurrence] || ended[occurrence]
+        if active.key?(id)
+          return false unless active[id] == occurrence
+        elsif seen_ids[id]
+          return false
+        end
         seen[occurrence] = true
       end
       true
@@ -531,7 +539,7 @@ module UG
         pending.concat(ordered)
       end
 
-      history = prune_history(history, now)
+      history = prune_history(history, now, active.values.map { |v| v.is_a?(Hash) ? v['occurrence_id'] : nil }.compact)
       state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => state['stream_id'] }
       save_state(state_out)
       alert_failed = false
@@ -839,21 +847,26 @@ module UG
       value < 30 ? 30 : value
     end
 
-    def prune_history(history, now)
+    def prune_history(history, now, active_occurrences = [])
       cutoff = now - (@config['log_days'] * 86_400)
+      protected_occ = {}
+      active_occurrences.each { |occ| protected_occ[occ] = true if occ.is_a?(String) }
       kept = history.select do |row|
         time = self.class.parse_time(row['time'])
-        time && time >= cutoff
+        protected_row = row['event'] == 'begin' && protected_occ[row['occurrence_id']]
+        protected_row || (time && time >= cutoff)
       end
-      encoded = kept.map { |row| JSON.generate(row) }
-      total = 2 + encoded.inject(0) { |sum, row| sum + row.bytesize } + [kept.size - 1, 0].max
-      start = 0
-      while start < kept.size && total > MAX_HISTORY_BYTES
-        total -= encoded[start].bytesize
-        total -= 1 if kept.size - start > 1
-        start += 1
+      loop do
+        encoded = kept.map { |row| JSON.generate(row) }
+        total = 2 + encoded.inject(0) { |sum, row| sum + row.bytesize } + [kept.size - 1, 0].max
+        break if total <= MAX_HISTORY_BYTES
+        drop = kept.index do |row|
+          !(row['event'] == 'begin' && protected_occ[row['occurrence_id']])
+        end
+        break unless drop
+        kept.delete_at(drop)
       end
-      kept[start, kept.size - start] || []
+      kept
     end
 
     def alert_command
