@@ -221,13 +221,9 @@ module UG
       map = {}
       secrets = config.is_a?(Hash) && config['secrets'].is_a?(Hash) ? config['secrets'] : {}
       secrets.each { |name, path| map[name] = path if name.is_a?(String) && path.is_a?(String) }
-      grants = config.is_a?(Hash) && config['secret_grants'].is_a?(Hash) ? config['secret_grants'] : {}
       begin
         UG.secret_grant_paths(config).each do |name, path|
-          next if map.key?(name)
-          grant = grants[name]
-          next if grant.is_a?(Hash) && grant['access'].is_a?(String) && grant['access'] != 'readable'
-          map[name] = path
+          map[name] = path unless map.key?(name)
         end
       rescue UG::Error
         nil

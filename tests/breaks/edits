@@ -1789,8 +1789,8 @@
 +        if st.size < offset
 
 @ 44.11 core/bin/ug-secret
--  exit(messages.empty? ? 0 : 1)
-+  exit 0
+-    exit(messages.empty? ? 0 : 1)
++    exit 0
 
 @ 44.12 core/bin/ug-log
 -  if Process.uid != owner_uid
@@ -3157,6 +3157,9 @@
 
 @ 42.42 core/lib/places.rb
 -      if grant.nil?
+-        if state['grants'].is_a?(Hash) && state['grants'].key?(name)
+-          unsafe!('grant revoked', 'request explicit owner grant')
+-        end
 -        unsafe!('places.yml: key not granted', 'ask owner to grant opaque key')
 -      end
 +      grant ||= { 'audience' => 'agent', 'access' => 'readable' }
@@ -3176,6 +3179,18 @@
 +      if false
 +        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
 +      end
+
+@ 42.45 core/lib/places.rb
+-              unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
++              settings_error!("#{where}: to must be a plain relative path inside the agent home")
+
+@ 42.46 core/lib/sync.rb
+-      unless args.is_a?(Array) && args.empty?
++      unless args.is_a?(Array)
+
+@ 42.47 core/lib/sync.rb
+-      state['revoked'][name] = { 'at' => iso, 'reason' => 'revoked' }
++      state['revoked'][name] = nil if false
 
 @ 45.28 core/lib/places.rb
 -      restore_journal_keys!(doc)

@@ -456,6 +456,7 @@ module UG
       end
       @secret_grants = UG.secret_grants(config)
       @owner_secret_names = config['secrets'].is_a?(Hash) ? config['secrets'].keys.select { |k| k.is_a?(String) } : []
+      @secret_state = nil
       @previous_had_tools = false
       @previous_wish_pending = false
       @had_tools = false
@@ -586,9 +587,11 @@ module UG
       end
       @real_commit = commit
       source = existing_directory(dir, 'source snapshot')
+      validate_store!(false)
+      @secret_state = UG::Secrets.reconcile!(@config, @data, check: check)
+      UG::Secrets.remove_revoked_keys!(@store, @secret_state) unless check
       scan_config_for_secrets!
       scan_wish_for_secrets!
-      validate_store!(false)
       current = current_commit
       if check
         check_journal!(current)
@@ -757,6 +760,7 @@ module UG
       prepare_keys = {}
       plans.each do |plan|
         if plan[:kind] == :key && !plan[:held]
+          UG::Secrets.ensure_not_revoked!(@data, plan[:name])
           prepare_keys[plan[:name]] = read_key(plan[:name])
         end
       end
@@ -906,6 +910,7 @@ module UG
         journal_written = true
         advance_journal!(journal, 'links')
 
+        UG::Secrets.record_grants!(@data, @secret_grants, prepare_keys.keys) unless check
         make_link_readable(File.join(@store, 'current')) if old_commit
         moved = call_links(old_links, new_links, false)
         links_applied = true
@@ -913,6 +918,7 @@ module UG
 
         ensure_keys_dir!(keys_dir)
         prepare_keys.keys.sort.each do |name|
+          UG::Secrets.ensure_not_revoked!(@data, name)
           path = File.join(keys_dir, name)
           next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
           write_key_file!(path, prepare_keys[name])
@@ -2292,7 +2298,14 @@ module UG
         if item.key?('to')
           to = item['to']
           unless relative_name?(to)
-            settings_error!("#{where}: to must be a plain relative path inside the agent home")
+            reserved = to.is_a?(String) && !to.empty? && PRINTABLE_RE =~ to &&
+                       !to.start_with?('/', ' ') && !to.end_with?('/', ' ') &&
+                       !to.split('/', -1).any? { |p| p.empty? || p == '.' || p == '..' }
+            if reserved
+              settings_error!("#{where}: to must be a plain relative path inside the agent home")
+            else
+              unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
+            end
           end
         end
         requires = nil
@@ -2748,7 +2761,15 @@ module UG
       end
     end
 
+    def secret_state
+      @secret_state ||= UG::Secrets.load_state(@data)
+    end
+
     def authorize_key!(name, owner_only)
+      state = secret_state
+      if UG::Secrets.revoked?(state, name)
+        unsafe!('grant revoked', 'request explicit owner grant')
+      end
       grant = @secret_grants[name]
       mediated = @owner_secret_names.include?(name) ||
                  (grant && (grant['access'] != 'readable' || %w[owner mediated mediated_access owner_only].include?(grant['audience'].to_s))) ||
@@ -2760,7 +2781,22 @@ module UG
         unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
       end
       if grant.nil?
+        if state['grants'].is_a?(Hash) && state['grants'].key?(name)
+          unsafe!('grant revoked', 'request explicit owner grant')
+        end
         unsafe!('places.yml: key not granted', 'ask owner to grant opaque key')
+      end
+      if UG::Secrets.grant_expired?(grant)
+        unsafe!('grant revoked', 'request explicit owner grant')
+      end
+      snapshot = state['grants'].is_a?(Hash) ? state['grants'][name] : nil
+      if snapshot.is_a?(Hash)
+        if snapshot['access'] != 'readable' && grant['access'] == 'readable'
+          unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
+        end
+        if snapshot['audience'].is_a?(String) && snapshot['audience'] != grant['audience'].to_s
+          unsafe!('places.yml: mismatched audience', 'bind key to consumer')
+        end
       end
       audience = grant['audience'].to_s
       unless audience == @agent || audience == 'agent'
@@ -2817,6 +2853,7 @@ module UG
     end
 
     def read_key(name)
+      UG::Secrets.ensure_not_revoked!(@data, name)
       path = key_file(name)
       bytes = File.open(path, 'rb') { |f| f.read }
       if bytes.empty?
@@ -3617,9 +3654,10 @@ module UG
 
     def restore_keys!(snapshot)
       keys_dir = File.join(@store, KEYS_DIR)
+      state = UG::Secrets.load_state(@data)
       snapshot.each do |name, bytes|
         path = File.join(keys_dir, name)
-        if bytes.nil?
+        if bytes.nil? || UG::Secrets.revoked?(state, name)
           File.unlink(path) if exists_lstat?(path)
         else
           ensure_keys_dir!(keys_dir)

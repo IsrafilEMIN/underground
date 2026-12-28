@@ -331,7 +331,9 @@ t_42_5() {
   printf 'places:\n  - from: /etc/passwd\n' >"$CP_SRC/places.yml"
   cp_run 0; cp_err 78 'absolute from'
   printf 'places:\n  - from: a.txt\n    to: ../x\n' >"$CP_SRC/places.yml"
-  cp_run 0; cp_err 78 'dotdot to'
+  cp_run 0; cp_err 77 'dotdot to'
+  assert_contains 'to must be a plain relative path' "$(cp_err_field message)" 'the escape message names the path rule'
+  assert_contains 'correct places.yml' "$(cp_err_field action)" 'the escape action names the declaration'
   printf 'places:\n  - from: a.txt\n    to: .config/x\n  - from: b.txt\n    to: .config/x\n' >"$CP_SRC/places.yml"
   cp_run 0; cp_err 78 'duplicate to'
   printf 'places:\n  - from: a.txt\n    to: .config/x\n  - from: b.txt\n    to: .config/x/y\n' >"$CP_SRC/places.yml"
@@ -1826,6 +1828,223 @@ t_42_44() {
   body=$(<"$CP_OUT"); [[ $body != *BUNDLE-SECRET-44-X* ]] || fail 'the recovery secret value leaked to the error'
   [[ ! -e $CP_STORE/current && ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/commits/$CP_COMMIT ]] ||
     fail 'a recovery secret refusal wrote staged content'
+}
+t_42_45() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: ../escape\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 77 'a path escape in to is refused as unsafe'
+  assert_contains 'to must be a plain relative path' "$(cp_err_field message)" 'the escape message names the destination rule'
+  assert_contains 'correct places.yml' "$(cp_err_field action)" 'the escape action says to correct the declaration'
+  [[ ! -e $CP_STORE/current && ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'a path escape changed the store'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'places:\n  - from: a.txt\n    to: ../escape\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'a later path escape keeps the previous delivery'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the path escape leaves current unchanged'
+  printf 'KEY-FOR-45\n' >"$CP_KEYS/engine"
+  chmod 600 "$CP_KEYS/engine"
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC2/places.yml"
+  ( export CP_GRANTS='{}'; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2" )
+  cp_err 77 'an undeclared key is refused'
+  assert_contains 'key not granted' "$(cp_err_field message)" 'the undeclared key message is shown'
+  ( export CP_GRANTS='{"engine":{"audience":"other-agent","access":"readable"}}'; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2" )
+  cp_err 77 'a changed audience is refused'
+  assert_contains 'mismatched audience' "$(cp_err_field message)" 'the audience mismatch is named'
+  ( export CP_GRANTS='{"engine":{"audience":"agent","access":"mediated"}}'; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2" )
+  cp_err 77 'a mediated grant cannot convert to a readable key'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" 'the mediated conversion is refused'
+  assert_contains 'use mediated operation' "$(cp_err_field action)" 'the conversion action names mediation'
+  local body
+  body=$(<"$CP_OUT"); [[ $body != *KEY-FOR-45* ]] || fail 'a refused key leaked its value'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'secret policy refusals keep current'
+  [[ ! -e $CP_STORE/keys/engine ]] || fail 'a refused key reached the store'
+}
+
+t_42_46() {
+  cp_fixture
+  local secret=$CP_KEYS/broker marker=$CP_T/broker-ran out rc=0 body
+  printf 'BROKER-OWNER-SECRET-46\n' >"$secret"
+  chmod 600 "$secret"
+  cat >"$CP_T/broker-job" <<SH
+#!/bin/sh
+printf 'ran\n' >>"$CP_T/broker-ran" 2>/dev/null || true
+if [ "\$UG_SECRET" = "BROKER-OWNER-SECRET-46" ]; then
+  printf 'SAFE-BROKER-RESULT-46\n'
+else
+  printf 'bad credential\n' >&2
+  exit 1
+fi
+SH
+  chmod +x "$CP_T/broker-job"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' >"$CP_T/id_test.pub"
+  cat >"$CP_T/host.yml" <<YAML
+account:
+  name: agent
+  owner: $CP_ME
+  folder: $CP_ROOT
+  login_keys:
+    - $CP_T/id_test.pub
+source: https://github.com/example/example.git
+branch: next
+key_dir: $CP_KEYS
+secret_grants:
+  broker:
+    audience: agent
+    access: mediated
+    operations:
+      backup:
+        - $CP_T/broker-job
+YAML
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation backup --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'a permitted mediated operation succeeds'
+  assert_contains 'SAFE-BROKER-RESULT-46' "$out" 'the broker returns the permitted result'
+  [[ $out != *BROKER-OWNER-SECRET-46* && $out != *"$CP_T"* && $out != *"$secret"* ]] ||
+    fail 'the broker result leaked the owner secret or a private path'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation status --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the safe status mediated action succeeds'
+  [[ $out != *BROKER-OWNER-SECRET-46* && $out != *"$CP_T"* ]] || fail 'the status result leaked the owner secret or a path'
+  rm -f "$CP_T/broker-ran"
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation backup --json /etc/passwd 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'an extra path argument to a mediated action is refused'
+  assert_contains 'operation not allowed' "$out" 'the scope refusal is named'
+  assert_contains 'request approved operation' "$out" 'the scope action names an approved operation'
+  [[ ! -e "$CP_T/broker-ran" ]] || fail 'a refused mediated request ran the job'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation '*' --json 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'a blanket proxy request is refused'
+  assert_contains 'blanket proxy refused' "$out" 'the blanket refusal is named'
+  assert_contains 'name one permitted operation' "$out" 'the blanket action names one operation'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant ghost --operation status --json 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'an undeclared broker grant is refused'
+  assert_contains 'key not granted' "$out" 'the undeclared broker grant is named'
+  /usr/bin/sed 's/audience: agent/audience: other-agent/' "$CP_T/host.yml" >"$CP_T/host-other.yml"
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host-other.yml" --grant broker --operation backup --json 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'a grant for another consumer is refused'
+  assert_contains 'mismatched audience' "$out" 'the broker audience mismatch is named'
+  printf 'places:\n  - from: key:broker\n    to: .config/broker-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS='{"broker":{"audience":"agent","access":"mediated"}}'; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a mediated grant cannot become a readable key file'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" 'the mediated conversion refusal is named'
+  assert_contains 'use mediated operation' "$(cp_err_field action)" 'the conversion action names mediation'
+  assert_eq 600 "$(stat -f '%Lp' "$secret")" 'the owner-only secret stays closed'
+  [[ -f $CP_DATA/secret-state.json && ! -L $CP_DATA/secret-state.json ]] || fail 'the grant state is recorded'
+  assert_eq 600 "$(stat -f '%Lp' "$CP_DATA/secret-state.json")" 'the grant state is owner only'
+  body=$(<"$CP_DATA/secret-state.json"); [[ $body != *BROKER-OWNER-SECRET-46* && $body != *"$CP_T"* ]] ||
+    fail 'the grant state holds no secret value or path'
+}
+
+t_42_47() {
+  cp_fixture
+  local out rc=0 grants body
+  printf 'ENGINE-SECRET-47\n' >"$CP_KEYS/engine"; chmod 600 "$CP_KEYS/engine"
+  printf 'OTHER-SECRET-47\n' >"$CP_KEYS/other"; chmod 600 "$CP_KEYS/other"
+  printf 'BROKER-SECRET-47\n' >"$CP_KEYS/broker"; chmod 600 "$CP_KEYS/broker"
+  printf 'OLD-SECRET-47\n' >"$CP_KEYS/old"; chmod 600 "$CP_KEYS/old"
+  cat >"$CP_T/broker-job" <<SH
+#!/bin/sh
+if [ "\$UG_SECRET" = "BROKER-SECRET-47" ]; then
+  printf 'SAFE-BROKER-RESULT-47\n'
+else
+  printf 'bad credential\n' >&2
+  exit 1
+fi
+SH
+  chmod +x "$CP_T/broker-job"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' >"$CP_T/id_test.pub"
+  cat >"$CP_T/host.yml" <<YAML
+account:
+  name: agent
+  owner: $CP_ME
+  folder: $CP_ROOT
+  login_keys:
+    - $CP_T/id_test.pub
+source: https://github.com/example/example.git
+branch: next
+key_dir: $CP_KEYS
+secret_grants:
+  engine:
+    audience: agent
+    access: readable
+  other:
+    audience: agent
+    access: readable
+  broker:
+    audience: agent
+    access: mediated
+    operations:
+      backup:
+        - $CP_T/broker-job
+YAML
+  grants=$(/usr/bin/ruby -rjson -e 'puts JSON.generate({"engine"=>{"audience"=>"agent","access"=>"readable"},"other"=>{"audience"=>"agent","access"=>"readable"},"broker"=>{"audience"=>"agent","access"=>"mediated","operations"=>{"backup"=>[ARGV[0]]}},"old"=>{"audience"=>"agent","access"=>"readable","expires_at"=>"2000-01-01T00:00:00Z"}})' "$CP_T/broker-job")
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n  - from: key:other\n    to: .config/other-key\n' >"$CP_SRC/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_ok
+  assert_eq 'ENGINE-SECRET-47' "$(<"$CP_STORE/keys/engine")" 'the readable key is delivered'
+  assert_eq 'OTHER-SECRET-47' "$(<"$CP_STORE/keys/other")" 'the unrelated key is delivered'
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation backup --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the mediated action works before revocation'
+  assert_contains 'SAFE-BROKER-RESULT-47' "$out" 'the mediated result is bounded'
+  [[ $out != *BROKER-SECRET-47* && $out != *"$CP_T"* ]] || fail 'the mediated result leaked a secret or path'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" revoke --config "$CP_T/host.yml" engine --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the owner can revoke a readable grant'
+  [[ ! -e $CP_STORE/keys/engine ]] || fail 'revocation removes the delivered readable key'
+  assert_eq 'OTHER-SECRET-47' "$(<"$CP_STORE/keys/other")" 'an unrelated key stays readable'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" revoke --config "$CP_T/host.yml" broker --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the owner can revoke a brokered permission'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation backup --json 2>&1) || rc=$?
+  assert_eq 77 "$rc" 'a revoked brokered permission fails closed'
+  assert_contains 'grant revoked' "$out" 'the revoked broker refusal is named'
+  assert_contains 'request explicit owner grant' "$out" 'the revoked broker action asks the owner'
+  [[ $out != *BROKER-SECRET-47* && $out != *"$CP_T"* ]] || fail 'the revoked refusal leaked a secret or path'
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" )
+  cp_err 77 'a revoked readable grant stays refused on the next sync'
+  assert_contains 'grant revoked' "$(cp_err_field message)" 'the revoked placement is named'
+  assert_contains 'request explicit owner grant' "$(cp_err_field action)" 'the revoked placement asks the owner'
+  [[ ! -e $CP_STORE/keys/engine ]] || fail 'the refused sync did not recreate the revoked key'
+  printf 'places:\n  - from: key:other\n    to: .config/other-key\n' >"$CP_SRC2/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2" )
+  cp_ok
+  assert_eq 'OTHER-SECRET-47' "$(<"$CP_STORE/keys/other")" 'the unrelated grant still delivers'
+  printf 'secret_grants: [\n' >"$CP_T/host-bad.yml"
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" check --config "$CP_T/host-bad.yml" 2>&1) || rc=$?
+  assert_eq 78 "$rc" 'an invalid config update is refused'
+  printf 'places:\n  - from: key:old\n    to: .config/old-key\n' >"$CP_SRC3/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" "$CP_SRC3" "$CP_COMMIT3" )
+  cp_err 77 'an expired grant fails closed'
+  assert_contains 'grant revoked' "$(cp_err_field message)" 'the expired grant is named as revoked'
+  printf 'places:\n  - from: key:engine\n    to: .config/engine-key\n' >"$CP_SRC3/places.yml"
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" "$CP_SRC3" "$CP_COMMIT3" )
+  cp_err 77 'a failed config update does not restore a revoked grant'
+  assert_contains 'grant revoked' "$(cp_err_field message)" 'the rolled back grant stays revoked'
+  [[ ! -e $CP_STORE/keys/engine ]] || fail 'the revoked key stayed absent after the config failure'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" grant --config "$CP_T/host.yml" engine --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'an explicit owner grant restores readable access'
+  ( export CP_GRANTS="$grants"; cp_run 0 "$CP_KEYS" "$CP_SRC3" "$CP_COMMIT3" )
+  cp_ok
+  assert_eq 'ENGINE-SECRET-47' "$(<"$CP_STORE/keys/engine")" 'the regranted key is delivered again'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" grant --config "$CP_T/host.yml" broker --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'an explicit owner grant restores brokered access'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-secret" broker --config "$CP_T/host.yml" --grant broker --operation backup --json 2>&1) || rc=$?
+  assert_eq 0 "$rc" 'the regranted broker operation succeeds again'
+  assert_contains 'SAFE-BROKER-RESULT-47' "$out" 'the regranted broker result is bounded'
+  body=$(<"$CP_DATA/secret-state.json"); [[ $body != *ENGINE-SECRET-47* && $body != *"$CP_T"* ]] ||
+    fail 'the grant state leaked a secret or path'
 }
 t_45_28() {
   cp_fixture
