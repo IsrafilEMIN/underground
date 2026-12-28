@@ -324,7 +324,9 @@ t_41_3() {
   local first=$CS_TIP
   cs_request capture "$CS_CLONE" __none__ "$CS_DATA" nil
   cs_run
-  assert_eq "$first" "$(cs_value_field commit)" 'an omitted branch uses main'
+  assert_eq '78' "$(cs_error_field code)" 'an omitted branch is refused'
+  assert_eq 'source-settings' "$(cs_error_field id)" 'the omitted branch is a settings error'
+  assert_contains 'missing branch' "$(cs_error_field text)" 'the omitted branch names the missing branch'
   cs_request capture "$CS_CLONE" nope "$CS_DATA" nil
   cs_run
   assert_eq '78' "$(cs_error_field code)" 'a missing branch is a settings error'

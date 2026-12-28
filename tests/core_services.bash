@@ -1778,3 +1778,25 @@ t_50_51() {
   assert_eq '' "$(sv_ts_paths 8443)" 'removing a route without a shell clears the handler'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removing a route without a shell clears applied routes'
 }
+
+t_50_55() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  export SV_AS=agent SV_AGENT_UID=503 SV_NO_LIVE=1
+  unset SV_PROXY
+  mkdir -p "$SV_ROOT/tools/demo/1.0/bin" || fail 'cannot make the tool folder'
+  chmod 755 "$SV_ROOT/tools" "$SV_ROOT/tools/demo" "$SV_ROOT/tools/demo/1.0" "$SV_ROOT/tools/demo/1.0/bin"
+  printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/tools/demo/1.0/bin/demo"
+  chmod 555 "$SV_ROOT/tools/demo/1.0/bin/demo"
+  ln -s 1.0 "$SV_ROOT/tools/demo/current"
+  local tool=$SV_ROOT/tools/demo/current/bin/demo
+  cat >"$SV_STORE/services-agent.json" <<JSON
+{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","interval":null,"calendar":null,"argv":["$tool"],"paths":["$tool"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
+JSON
+  chmod 444 "$SV_STORE/services-agent.json"
+  local rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run_tool.err" || rc=$?
+  assert_eq 0 "$rc" "the real guard permits a tool current path ($(<"$SV_T/run_tool.err"))"
+}

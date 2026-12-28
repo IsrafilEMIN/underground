@@ -93,8 +93,15 @@ t_26_6() {
   printf 'docs/guide.md\nAGENTS.md\n' >"$RP_GH/files"
   rn_rc=0
   rn_out=$(cd "$RN_TREE" && env -u UG_RUN_DIR HOME="$UG_TMPDIR/home" PATH="$UG_TMPDIR/bin:$PATH" /bin/bash tests/ci local-mac "$RN_BASE" 2>&1) || rn_rc=$?
-  assert_eq 0 "$rn_rc" 'a pull request with documents only needs no Mac run'
-  assert_contains "**Mac tests: not needed** for commit $RP_HEAD." "$(rp_comment)" 'the comment says why there is no run'
+  assert_eq 66 "$rn_rc" 'a pull request with documents only records a skip, not a pass'
+  rn_run=${rn_out##*results: }
+  rn_run=${rn_run%%$'\n'*}
+  [[ -f $rn_run/summary ]] || fail 'a skipped run records a run folder'
+  assert_contains 'skipped: only documents outside tests change' "$(rn_file summary)" 'the run summary records the skip'
+  assert_contains 'skipped' "$(rn_file errors)" 'the errors file records the skip'
+  assert_contains 'record the skip' "$(rn_file errors)" 'the errors file says what to do'
+  assert_contains "**Mac tests: skipped** for commit $RP_HEAD." "$(rp_comment)" 'the comment records the skip'
+  [[ $(<"$RP_GH/statuses") != *'state=success'* ]] || fail 'a skipped run must not post a green status'
   [[ $rn_out != *'ok 1.1'* ]] || fail 'the tests ran for documents only'
   printf 'docs/guide.md\ntests/guide.md\n' >"$RP_GH/files"
   rp_ci

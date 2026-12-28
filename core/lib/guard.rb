@@ -82,7 +82,7 @@ module UG
             index += 1
             next
           elsif name == 'current' && File.dirname(current) == @tools && current != @tools
-            current = resolve_tool_current!(File.dirname(current), next_path, id)
+            current = resolve_tool_current!(current, next_path, id)
             index += 1
             next
           else

@@ -226,14 +226,24 @@ t_45_2() {
   local rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: main\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?
-  assert_eq 78 "$rc" 'a branch other than next is refused'
-  assert_contains 'branch (expected next)' "$ug_config_error" 'the branch refusal names next'
-  [[ $ug_config_error != *"$CA_KEY_LINE"* ]] || fail 'the error does not disclose a public key line'
+  assert_eq 0 "$rc" "an explicit main branch loads ($ug_config_error)"
+  assert_eq main "$cfg_branch" 'explicit main branch is kept'
+  rc=0
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: release/2026-12\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 0 "$rc" "an explicit custom branch loads ($ug_config_error)"
+  assert_eq release/2026-12 "$cfg_branch" 'explicit custom branch is kept'
   rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?
   assert_eq 78 "$rc" 'a missing branch is refused'
-  assert_contains 'branch (expected next)' "$ug_config_error" 'the missing branch is named'
+  assert_contains 'missing branch' "$ug_config_error" 'the missing branch is named'
+  [[ $ug_config_error != *"$CA_KEY_LINE"* ]] || fail 'the error does not disclose a public key line'
+  rc=0
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: ../bad\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 78 "$rc" 'an invalid branch is refused'
+  assert_contains 'branch' "$ug_config_error" 'the invalid branch is named'
   rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nbranch: next\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?

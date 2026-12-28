@@ -845,7 +845,7 @@ ug_sync_normalize_root_config() {
     esac
   done <<<"$out"
   [[ $name == "$cfg_name" && $owner == "$cfg_owner" && $folder == "$cfg_folder" ]] || return 1
-  [[ $branch == next && $every =~ ^[1-9][0-9]*$ && $log_days =~ ^[1-9][0-9]*$ && -n $source && ( -z $proxy_port || $proxy_port =~ ^[1-9][0-9]*$ ) ]] || return 1
+  [[ $every =~ ^[1-9][0-9]*$ && $log_days =~ ^[1-9][0-9]*$ && -n $source && ( -z $proxy_port || $proxy_port =~ ^[1-9][0-9]*$ ) ]] || return 1
   ((${#keys[@]})) || return 1
   ((${#keys[@]} == ${#cfg_key_files[@]})) || return 1
   for key in "${keys[@]}"; do

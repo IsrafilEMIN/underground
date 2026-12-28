@@ -23,7 +23,7 @@ Account fields: `name` (default `underground`), `owner` (default: the invoking u
 Sync fields, all validated together:
 
 - `source`: required for sync; a git SSH or HTTPS address, or an absolute local Git repository path with a remote.
-- `branch`: required and must be exactly `next` for this installed profile. Never falls back to `main` or a local folder.
+- `branch`: required for Git sources; an explicit valid branch name such as `main`, `next` or `release-test`. Never guessed or replaced by another branch. A plain local folder source must omit `branch`.
 - `every`: sync interval in seconds, default `60`.
 - `log_days`: default `30`.
 - optional `git_auth`, `key_dir`: absolute owner paths (`~` allowed).
@@ -39,7 +39,7 @@ An unknown field, a missing or wrong value, or a field of a later step (`modules
 # step 1: account only, no source
 core/bin/ug-setup --config ~/.config/underground/host.yml --check
 core/bin/ug-setup --config ~/.config/underground/host.yml
-# Add sync and the installer to the existing account (source and branch: next configured)
+# Add sync and the installer to the existing account (source and branch configured)
 core/bin/ug-setup --config ~/.config/underground/host.yml --check
 core/bin/ug-setup --config ~/.config/underground/host.yml
 core/bin/ug-setup --config ~/.config/underground/host.yml --prove

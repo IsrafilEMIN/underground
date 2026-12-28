@@ -24,6 +24,17 @@ module UG
       UG::Error.new(78, 'source-settings', text, 'correct the source settings in host.yml')
     end
 
+    def self.local_folder?(source)
+      return false unless source.is_a?(String) && source.start_with?('/')
+      st = File.lstat(source)
+      return false unless st.directory? && !st.symlink?
+      return false if File.exist?(File.join(source, '.git'))
+      return false if File.file?(File.join(source, 'HEAD')) && File.directory?(File.join(source, 'objects'))
+      true
+    rescue SystemCallError
+      false
+    end
+
     def self.validate_source!(source)
       unless source.is_a?(String) && source.valid_encoding? && !source.empty? && source !~ /[\x00-\x1f\x7f]/ && !source.start_with?('-')
         raise settings_error('source is missing or invalid')
@@ -220,11 +231,15 @@ module UG
       Source.validate_source!(source)
 
       raw_branch = @config['branch']
-      branch = raw_branch.nil? ? 'main' : raw_branch
-      raise settings_error('branch must be text') unless branch.is_a?(String)
-      raise settings_error('branch is empty') if branch.empty?
-      raise settings_error('branch has a control character') if branch =~ /[\x00-\x1f\x7f]/
-      raise settings_error('branch is not valid') unless valid_branch_name?(branch)
+      if !raw_branch.nil? && !raw_branch.is_a?(String)
+        raise settings_error('branch must be text')
+      end
+      if raw_branch.is_a?(String) && raw_branch =~ /[\x00-\x1f\x7f]/
+        raise settings_error('branch has a control character')
+      end
+      if raw_branch.is_a?(String) && !raw_branch.empty? && !valid_branch_name?(raw_branch)
+        raise settings_error('branch is not valid')
+      end
 
       auth = @config['git_auth']
       if auth
@@ -248,18 +263,18 @@ module UG
           { kind: :git, url: source, protocols: 'https:ssh', ssh: true }
         end
 
-      if kind[:kind] == :folder && @config.key?('branch')
-        raise settings_error('a plain local folder cannot name a branch')
+      if kind[:kind] == :folder
+        raise settings_error('a plain local folder cannot name a branch') if @config.key?('branch')
+        branch = nil
+      else
+        raise settings_error('missing branch') if raw_branch.nil? || raw_branch.empty?
+        branch = raw_branch
       end
       { branch: branch, git_auth: auth }.merge(kind)
     end
 
     def valid_branch_name?(branch)
-      return false if branch.start_with?('-', '/', '.')
-      return false if branch.end_with?('/', '.', '.lock')
-      return false if branch.include?('..') || branch.include?('//') || branch.include?('@{')
-      return false if branch =~ /[\x00-\x20\x7f~^:?*\[\\]/
-      branch.split('/').none? { |part| part.empty? || part.start_with?('.') || part.end_with?('.lock') || part == '@' }
+      UG.valid_branch?(branch)
     end
 
     def classify_local(source, auth)

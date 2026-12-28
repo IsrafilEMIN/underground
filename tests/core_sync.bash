@@ -42,8 +42,17 @@ t_46_3() {
   /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_CONFIG" >"$CS_DIR/normalized" || fail 'named branch refused'
   /usr/bin/ruby -rjson -e 'h=JSON.parse(File.read(ARGV.first)); exit(h["branch"]=="next" && h["every"]==60 && h["account"]["folder"]==ARGV.last)' "$CS_DIR/normalized" "$CS_ROOT" || fail 'wrong launch settings'
   sed 's/^branch: next/branch: main/' "$CS_CONFIG" >"$CS_DIR/main.yml"
-  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_DIR/main.yml" >/dev/null 2>&1 || rc=$?
-  assert_eq 78 "$rc" 'the second installation must not follow the live branch'
+  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_DIR/main.yml" >"$CS_DIR/main.json" || fail 'explicit main branch refused'
+  /usr/bin/ruby -rjson -e 'exit(JSON.parse(File.read(ARGV.first))["branch"]=="main")' "$CS_DIR/main.json" || fail 'main branch not kept'
+  sed 's/^branch: next/branch: release-test/' "$CS_CONFIG" >"$CS_DIR/custom.yml"
+  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_DIR/custom.yml" >/dev/null || fail 'explicit custom branch refused'
+  sed '/^branch: next/d' "$CS_CONFIG" >"$CS_DIR/missing.yml"
+  rc=0; /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_DIR/missing.yml" >/dev/null 2>"$CS_DIR/missing.err" || rc=$?
+  assert_eq 78 "$rc" 'a missing branch is refused'
+  assert_contains 'missing branch' "$(<"$CS_DIR/missing.err")" 'the missing branch is named'
+  sed 's|^branch: next|branch: ../bad|' "$CS_CONFIG" >"$CS_DIR/bad.yml"
+  rc=0; /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_DIR/bad.yml" >/dev/null 2>"$CS_DIR/bad.err" || rc=$?
+  assert_eq 78 "$rc" 'an invalid branch is refused'
 }
 
 csy_install() {

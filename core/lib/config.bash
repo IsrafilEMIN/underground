@@ -57,7 +57,7 @@ ug_config_load() {
         *) ug_config_error='sync settings gave an unknown value'; ug_config_rc=78; return 78 ;;
       esac
     done <<<"$meta"
-    [[ $cfg_branch == next && $cfg_every =~ ^[0-9]+$ && $cfg_log_days =~ ^[0-9]+$ && ( -z $cfg_proxy_port || $cfg_proxy_port =~ ^[1-9][0-9]*$ ) ]] || { ug_config_error='sync settings are not valid'; ug_config_rc=78; return 78; }
+    [[ $cfg_every =~ ^[0-9]+$ && $cfg_log_days =~ ^[0-9]+$ && ( -z $cfg_proxy_port || $cfg_proxy_port =~ ^[1-9][0-9]*$ ) ]] || { ug_config_error='sync settings are not valid'; ug_config_rc=78; return 78; }
   fi
   return 0
 }

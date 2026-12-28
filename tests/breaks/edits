@@ -1137,8 +1137,8 @@
 +((missed == 0)) || exit "$ug_exit_failed"
 
 @ 25.5 tests/ci
--  [[ $want == "$got" ]] || stop missing "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
-+  [[ $want == "$got" ]] || stop failed "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
+-    stop missing "$where did not run each planned test and break once: $detail"
++    stop failed "$where did not run each planned test and break once: $detail"
 
 @ 25.6 tests/ci
 -    *) stop usage 'tests/ci linux|local-mac|counted|install|final [results folder]' ;;
@@ -2149,8 +2149,8 @@
 +        seen.clear
 
 @ 46.3 core/lib/sync.rb
--    invalid('branch (expected next)') unless c['branch'] == 'next'
-+    invalid('branch (expected next)') unless c['branch']
+-    elsif !valid_branch?(c['branch'])
++    elsif false
 
 @ 46.4 core/bin/ug-sync
 -        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
@@ -2725,6 +2725,41 @@
 @ 50.51 core/lib/services.rb
 -            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
 +            pid = Process.spawn(bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+
+@ 25.18 tests/ci
+-test_ids() { (ug_load_tests && ug_test_ids) | sort; }
++test_ids() { sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort; }
+
+@ 25.19 tests/ci
+-  want_tests=$(sed 's/^/ok /' <<<"$ids" | sort)
+-  want_breaks=$(sed 's/^/caught /' <<<"$ids" | sort)
+-  got_tests=$(sort "$dir/tests")
+-  got_breaks=$(sort "$dir/breaks")
+-  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
+-    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p'); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p')"
+-    stop missing "$where did not run each planned test and break once: $detail"
+-  fi
++  want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
++  got=$(sort "$dir/tests" "$dir/breaks")
++  if [[ $want != "$got" ]]; then
++    stop missing "$where did not run each planned test and break once"
++  fi
+
+@ 25.20 tests/ci
+-  failed_count=$((tests_failed + breaks_missed + crashed_count + missing_count))
++  failed_count=$((tests_failed + breaks_missed))
+
+@ 25.21 tests/ci
+-  phase tests start "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
++  :
+
+@ 25.22 tests/ci
+-      cp "${dirs[0]}/tests" "$run/tests"
++      :
+
+@ 50.55 core/lib/guard.rb
+-            current = resolve_tool_current!(current, next_path, id)
++            current = resolve_tool_current!(File.dirname(current), next_path, id)
 
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
