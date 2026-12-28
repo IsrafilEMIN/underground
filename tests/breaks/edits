@@ -2930,3 +2930,23 @@
 -      facts['enabled_count'] = result['enabled'].length.to_s
 +      facts['enabled_count'] = 'wrong'
 
+@ 51.1 core/bin/ug-retire-check
+-  refuse 'unresolved failure' unless data['unresolved_failures'] == []
++  refuse 'unresolved failure' unless data['unresolved_failures'].is_a?(Array)
+
+@ 51.2 core/bin/ug-retire-check
+-  refuse 'unlisted item' unless names?(listed) && listed.sort == observed.sort
++  refuse 'unlisted item' unless names?(listed)
+
+@ 51.3 core/bin/ug-retire-check
+-  refuse 'restore not accepted' unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
++  refuse 'restore not accepted' unless drill.is_a?(Hash) &&
+
+@ 51.4 core/bin/ug-retire-check
+-  review = [last, inactive].max + HOLD
++  review = inactive + HOLD
+
+@ 51.5 core/bin/ug-retire-check
+-    approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
++    approval['sha256'] == backup['sha256'] &&
+
