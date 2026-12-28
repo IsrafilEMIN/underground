@@ -422,7 +422,7 @@ t_44_15() {
   [[ $all != *INVENTED-UNSAFE-44* && $all != *"$secret"* ]] || fail 'the unsafe secret value and path stay out of the outputs'
 }
 
-t_51_4() {
+t_52_4() {
   cm_fixture
   local out rc=0
   local log=("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json)

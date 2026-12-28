@@ -1890,7 +1890,7 @@ JSON
   assert_eq 0 "$rc" "the real guard permits a tool current path ($(<"$SV_T/run_tool.err"))"
 }
 
-t_51_5() {
+t_52_5() {
   ug_mktemp_dir
   local root=$UG_TMPDIR owner agent out rc=0
   owner=$(id -un)

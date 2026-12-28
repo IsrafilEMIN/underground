@@ -43,7 +43,7 @@ events=$(ug-log --published "$1" --json --events)
 SH
 }
 
-t_51_1() {
+t_52_1() {
   cm_fixture
   mkdir "$CM_T/client" || fail 'create an empty client home'
   local first repeated recovered
@@ -87,7 +87,7 @@ cc_service() {
     /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/$1" --root "$SV_ROOT" --json "${@:2}") || CC_RC=$?
 }
 
-t_51_2() {
+t_52_2() {
   cc_service_fixture
   cc_service ug-switch status
   assert_eq 0 "$CC_RC" "agent switch status ($CC_OUT)"
@@ -106,7 +106,7 @@ t_51_2() {
   assert_eq 'job-a --status' "$(<"$CC_RECEIPT")" 'the receiver saw the allowed argument'
 }
 
-t_51_3() {
+t_52_3() {
   cc_service_fixture
   local before action
   before=$(tree_digest "$SV_ROOT") || fail 'record the protected state'

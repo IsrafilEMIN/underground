@@ -6,22 +6,22 @@ rtc_run() {
   ((rc == 0)) || fail "retire-check${case_name:+ $case_name} failed with exit $rc: $out"
 }
 
-t_51_1() {
+t_53_1() {
   rtc_run
 }
 
-t_51_2() {
+t_53_2() {
   rtc_run unlisted-item
 }
 
-t_51_3() {
+t_53_3() {
   rtc_run wrong-restore-digest
 }
 
-t_51_4() {
+t_53_4() {
   rtc_run recent-handover
 }
 
-t_51_5() {
+t_53_5() {
   rtc_run wrong-account-approval
 }
