@@ -680,6 +680,9 @@ module UG
       unless protected_directory?(st, dir)
         return [77, "the tool folder #{name} is not a protected folder"]
       end
+      if UG::Tools.path_in_use?(dir)
+        return [2, "the tool #{name} is in use"]
+      end
       entries = begin
         Dir.children(dir)
       rescue SystemCallError => e
@@ -838,6 +841,47 @@ module UG
       [:ok, begun, Digest::SHA256.hexdigest(bytes)]
     end
 
+    def owner_selection(owner_uid)
+      current = File.join(@root, 'config', 'current')
+      st = lstat_or_nil(current)
+      return nil unless st
+      return {} unless st.symlink?
+      target = begin
+        File.readlink(current)
+      rescue SystemCallError
+        return {}
+      end
+      return {} unless UG::Tools::COMMIT_RE.match?(target)
+      path = File.join(@root, 'owner', 'places', "#{target}.json")
+      mst = lstat_or_nil(path)
+      return {} unless mst && mst.file? && !mst.symlink? && mst.uid == owner_uid &&
+                        (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
+      raw = safe_read_plain(path, MAX_STATE)
+      return {} unless raw
+      doc = JSON.parse(raw)
+      return {} unless doc.is_a?(Hash) && doc['format'] == 1
+      return nil unless doc.key?('tools')
+      return {} unless doc['tools'].is_a?(Array)
+      out = {}
+      doc['tools'].each do |item|
+        return {} unless item.is_a?(Hash) && UG::Tools.valid_name?(item['name']) &&
+                          item['version'].is_a?(String) && UG::Tools::VERSION_RE.match?(item['version'])
+        state = item.key?('state') ? item['state'] : 'active'
+        return {} unless state.is_a?(String) && UG::Tools::LIFECYCLE_STATES.include?(state)
+        out[item['name']] = { 'version' => item['version'], 'state' => state }
+      end
+      out
+    rescue JSON::ParserError, SystemCallError
+      {}
+    end
+
+    def owner_selected?(selection, tool)
+      choice = selection[tool['name']]
+      return false unless choice.is_a?(Hash)
+      state = tool['state'].is_a?(String) ? tool['state'] : 'active'
+      choice['version'] == tool['version'] && choice['state'] == state
+    end
+
     def run!
       if @root_mode
         check_root_paths_root_mode!
@@ -888,6 +932,7 @@ module UG
             state['tools'] << entry if entry
           end
         end
+        selection = owner_selection(owner_uid)
         ran_any = false
         tools.each do |tool|
           entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
@@ -903,14 +948,23 @@ module UG
               state = record(state, key, commit, tools, tool, rc, text)
             when 'absent'
               rc, text = apply_absent(tool)
-              state = record(state, key, commit, tools, tool, rc, text)
+              detail = rc == 2 ? { 'stage' => 'check', 'error' => 'tool-in-use',
+                                   'action' => 'stop the consumer first', 'retry' => 'none' } : nil
+              state = record(state, key, commit, tools, tool, rc, text, detail: detail)
             else
-              rc, text, detail = run_installer(tool)
-              if rc.zero?
-                ok, why = restore_active_access(tool['name'])
-                unless ok
-                  rc = 77
-                  text = why
+              if selection && !owner_selected?(selection, tool)
+                rc = 2
+                text = 'not selected by owner'
+                detail = { 'stage' => 'check', 'error' => 'not-selected-by-owner',
+                           'action' => 'add the exact selection to tools.yml', 'retry' => 'none' }
+              else
+                rc, text, detail = run_installer(tool)
+                if rc.zero?
+                  ok, why = restore_active_access(tool['name'])
+                  unless ok
+                    rc = 77
+                    text = why
+                  end
                 end
               end
               state = record(state, key, commit, tools, tool, rc, text, detail: detail)

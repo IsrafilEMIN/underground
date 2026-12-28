@@ -1555,3 +1555,145 @@ YAML
   assert_eq "$wish_before" "$(<"$wish")" 'an ambiguous selection keeps the wish'
   assert_eq 'third pinned settings' "$(<"$CT_ROOT/config/current/item.txt")" 'an ambiguous selection keeps the old content'
 }
+
+t_49_27() {
+  ct_sync_fixture
+  cat >"$CT_REPO/tools.yml" <<YAML
+format: 1
+tools:
+  - name: alpha
+    version: "1.0"
+    url: https://example.invalid/alpha-1.0.tar.gz
+    sha256: $(ct_sha)
+YAML
+  printf 'places: [{from: item.txt}]\n' >"$CT_REPO/places.yml"
+  printf 'selected settings\n' >"$CT_REPO/item.txt"
+  ct_publish owner-selected-alpha
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "owner-selected alpha syncs: $CT_OUT"
+  local wish=$CT_ROOT/wish/tools.json commit rc=0 out
+  commit=$(readlink "$CT_ROOT/config/current")
+  assert_eq 1.0 "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["tools"][0]["version"]' "$wish")" \
+    'the owner wish selects alpha 1.0'
+  mkdir -p "$CT_ROOT/tools/alpha/1.0/bin" || fail 'cannot make the selected alpha tool folder'
+  chmod 755 "$CT_ROOT/tools" "$CT_ROOT/tools/alpha" "$CT_ROOT/tools/alpha/1.0" "$CT_ROOT/tools/alpha/1.0/bin"
+  printf 'alpha 1.0\n' >"$CT_ROOT/tools/alpha/1.0/bin/alpha"
+  chmod 755 "$CT_ROOT/tools/alpha/1.0/bin/alpha"
+  ln -s 1.0 "$CT_ROOT/tools/alpha/current"
+  printf '{"format":1,"commit":"%s","tools":[{"name":"alpha","version":"2.0","kind":"bin","url":"https://127.0.0.1:9/alpha-2.0.tar.gz","sha256":"%s","program":"alpha","strip":0,"test":["--version"],"test_seconds":15,"state":"active"}]}\n' \
+    "$commit" "$(ct_sha)" >"$wish" || fail 'cannot write the publisher alpha request'
+  chmod 644 "$wish"
+  out=$("$CT_ROOT/bin/ug-tools" --root "$CT_ROOT" --stage-user none --now 1000000 2>&1) || rc=$?
+  assert_eq 0 "$rc" "ug-tools records the unselected publisher request: $out"
+  /usr/bin/ruby -rjson - "$CT_ROOT/tools/result.json" <<'RUBY' || fail 'the unselected publisher refusal is wrong'
+d = JSON.parse(File.read(ARGV[0]))
+t = Array(d['tools'])[0]
+abort "wrong result: #{d.inspect}" unless d['format'] == 1 && d['state'] == 'done' &&
+  t && t['name'] == 'alpha' && t['version'] == '2.0' && t['exit'] == 2
+abort "wrong text: #{t.inspect}" unless t['text'].include?('not selected by owner')
+abort "wrong action: #{t.inspect}" unless t['action'] == 'add the exact selection to tools.yml'
+abort "wrong failure: #{t.inspect}" unless t['stage'] == 'check' &&
+  t['error'] == 'not-selected-by-owner' && t['retry'] == 'none'
+RUBY
+  [[ ! -e $CT_ROOT/tools/alpha/2.0 && ! -L $CT_ROOT/tools/alpha/2.0 ]] ||
+    fail 'the unselected publisher release was installed'
+  assert_eq 1.0 "$(readlink "$CT_ROOT/tools/alpha/current")" 'the selected alpha 1.0 stays active'
+  [[ ! -e $CT_ROOT/tools/install.log ]] || fail 'the unselected publisher request reached the installer'
+}
+
+t_49_28() {
+  ct_sync_fixture
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
+  printf 'active settings\n' >"$CT_REPO/settings.yml"
+  ct_publish consumer-base
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "base consumer sync: $CT_OUT"
+  local base wish=$CT_ROOT/wish/tools.json before_tool wish_before consumer_pid tries
+  base=$(readlink "$CT_ROOT/config/current")
+  mkdir -p "$CT_ROOT/tools/alpha/2.0/bin" || fail 'cannot make the consumer tool folder'
+  chmod 755 "$CT_ROOT/tools" "$CT_ROOT/tools/alpha" "$CT_ROOT/tools/alpha/2.0" "$CT_ROOT/tools/alpha/2.0/bin"
+  printf 'alpha program\n' >"$CT_ROOT/tools/alpha/2.0/bin/alpha"
+  chmod 755 "$CT_ROOT/tools/alpha/2.0/bin/alpha"
+  ln -s 2.0 "$CT_ROOT/tools/alpha/current"
+  before_tool=$(tree_digest "$CT_ROOT/tools/alpha")
+  wish_before=$(<"$wish")
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: absent\n'
+  printf 'absent settings\n' >"$CT_REPO/settings.yml"
+  ct_publish consumer-absent
+  ct_sync_run --check --json
+  assert_eq 0 "$CT_RC" "absent consumer preview: $CT_OUT"
+  printf '%s\n' "$CT_OUT" >"$UG_TMPDIR/preview.json" || fail 'cannot save the absent preview'
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e '
+data, preview = ARGV
+doc = JSON.parse(File.read(preview))
+UG::Places.write_approval(data, doc.fetch("withdrawal"))
+' "$CT_ROOT/owner" "$UG_TMPDIR/preview.json" || fail 'cannot approve the absent withdrawal'
+  printf 'f = File.open(ARGV[0], "r"); f.read(1); File.write(ARGV[1], "ready"); sleep 15\n' \
+    >"$CT_DIR/consumer.rb" || fail 'cannot write the consumer observer'
+  /usr/bin/ruby "$CT_DIR/consumer.rb" "$CT_ROOT/tools/alpha/current/bin/alpha" "$CT_DIR/consumer-ready" \
+    >/dev/null 2>&1 &
+  consumer_pid=$!
+  tries=0
+  while [[ ! -f $CT_DIR/consumer-ready && $tries -lt 50 ]]; do
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  if [[ ! -f $CT_DIR/consumer-ready ]]; then
+    kill "$consumer_pid" 2>/dev/null || true
+    wait "$consumer_pid" 2>/dev/null || true
+    fail 'the alpha consumer did not start'
+  fi
+  ct_sync_run
+  assert_eq 2 "$CT_RC" "an absent tool while its consumer runs is refused: $CT_OUT"
+  assert_contains 'in use' "$CT_OUT" 'the in-use absent refusal names in use'
+  assert_contains 'stop the consumer first' "$CT_OUT" 'the in-use absent refusal gives the action'
+  assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'an in-use absent keeps current'
+  assert_eq "$wish_before" "$(<"$wish")" 'an in-use absent keeps the wish'
+  assert_eq "$before_tool" "$(tree_digest "$CT_ROOT/tools/alpha")" 'an in-use absent keeps the tool files'
+  [[ -f $CT_ROOT/owner/withdrawal-approval.json ]] || fail 'the in-use refusal keeps the approval'
+  kill "$consumer_pid" 2>/dev/null || true
+  wait "$consumer_pid" 2>/dev/null || true
+  rm -f "$CT_DIR/consumer-ready"
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "absent delivers after the consumer stops: $CT_OUT"
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$(readlink "$CT_ROOT/config/current")" \
+    'the stopped consumer lets absent move current'
+  assert_eq absent "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["tools"][0]["state"]' "$wish")" \
+    'the wish records the approved absent state'
+  [[ ! -e $CT_ROOT/owner/withdrawal-approval.json ]] || fail 'the withdrawal approval is consumed'
+}
+
+t_49_29() {
+  in47_installer_fixture
+  IN47_ROOT_ID=1
+  in47_reset_payload
+  mkdir -p "$IN47_PAY/src/bin" || fail 'cannot make the hook package'
+  cat >"$IN47_PAY/src/bin/alpha" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'alpha 1.0\n'; exit 0; fi
+exit 0
+EOF
+  chmod 755 "$IN47_PAY/src/bin/alpha"
+  cat >"$IN47_PAY/src/post_install" <<EOF
+#!/bin/sh
+printf 'hook ran uid=%s\n' "\$(id -u)" >'$IN47_FS/hook-ran'
+if [ "\$(id -u)" = 0 ]; then printf 'root\n' >'$IN47_FS/hook-root'; fi
+exit 0
+EOF
+  chmod 755 "$IN47_PAY/src/post_install"
+  tar -czf "$IN47_PAY/file" -C "$IN47_PAY/src" bin post_install || fail 'cannot pack the hook package'
+  local sha
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "https://example.invalid/alpha-1.0.tar.gz" tar.gz bin/alpha _ugstage 15 0
+  assert_eq 77 "$IN47_RC" "the package setup hook is refused: $IN47_ERR"
+  assert_contains 'root hook' "$IN47_ERR" 'the package hook refusal names root hook'
+  assert_contains '"error":"root-hook"' "$IN47_ERR" 'the package hook refusal names the error id'
+  assert_contains '"action":"remove the hook"' "$IN47_ERR" 'the package hook refusal gives remove the hook'
+  [[ ! -e $IN47_FS/hook-ran && ! -e $IN47_FS/hook-root ]] || fail 'the package setup hook ran'
+  [[ ! -e $IN47_STORE/alpha/1.0.0 && ! -L $IN47_STORE/alpha/1.0.0 ]] ||
+    fail 'the package hook refusal stored a release'
+  [[ ! -e $IN47_STORE/alpha/current && ! -L $IN47_STORE/alpha/current ]] ||
+    fail 'the package hook refusal activated a release'
+  in47_cleanup_fixture
+}

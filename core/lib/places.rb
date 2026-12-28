@@ -767,6 +767,14 @@ module UG
         end
       end
 
+      unless check || tool_removals.empty?
+        tool_removals.each do |removal|
+          name = removal.sub(/\Atool:/, '')
+          next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
+          raise Error.new(2, 'tool-in-use', "tool #{name} is in use", 'stop the consumer first')
+        end
+      end
+
       preserved_keys = plans.select { |plan| plan[:held] }
                              .flat_map { |plan| plan[:preserved] }
                              .select { |p| p['kind'] == 'key' }

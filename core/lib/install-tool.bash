@@ -52,6 +52,7 @@ ins_reset() {
   ins_tools=
   ins_strip=0
   ins_reason=
+  ins_hook=
   ins_event=failed
   ins_uid=
   ins_stage_uid=
@@ -791,11 +792,21 @@ ug_install_main() {
     [[ -f $entry || -d $entry ]] || ins_die unsafe "the archive contains the special file $shown"
     [[ ! -u $entry && ! -g $entry ]] || ins_die unsafe "the archive contains the setuid/setgid file $shown"
     if [[ -f $entry ]]; then
+      if [[ -z $ins_hook ]]; then
+        case ${shown##*/} in
+          post_install|post-install|pre_install|pre-install|postinstall|preinstall|postinst|preinst|post_install.sh|post-install.sh|pre_install.sh|pre-install.sh|postinstall.sh|preinstall.sh|setup_hook|setup-hook|setup_hook.sh|setup-hook.sh|install_hook|install-hook|install_hook.sh|install-hook.sh)
+            ins_hook=$shown ;;
+        esac
+      fi
       size=$(wc -c <"$entry") || ins_die failed "cannot read $shown"
       total_bytes=$((total_bytes + size))
       (( total_bytes <= ins_max_bytes )) || ins_die unsafe 'the archive is too large'
     fi
   done < <(find "$ins_stage/unpack" -mindepth 1 -print0)
+  if [[ -n $ins_hook ]]; then
+    ins_fail_at unpack root-hook 'remove the hook' none
+    ins_die unsafe "root hook: remove the hook $ins_hook from the package"
+  fi
   from=$ins_stage/unpack
   if [[ $ins_strip == 1 ]]; then
     ins_fail_at unpack archive-strip-invalid 'use a plain archive' none

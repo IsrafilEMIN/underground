@@ -3576,3 +3576,15 @@
 +    def mixed_pair!
 +      nil
 +    end
+
+@ 49.27 core/lib/tools-service.rb
+-              if selection && !owner_selected?(selection, tool)
++              if false
+
+@ 49.28 core/lib/places.rb
+-          next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
++          next
+
+@ 49.29 core/lib/install-tool.bash
+-  if [[ -n $ins_hook ]]; then
++  if false; then
