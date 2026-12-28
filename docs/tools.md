@@ -82,7 +82,7 @@ Every field is present with defaults filled in, tools in list order:
 
 - `ug-sync` writes the wish only when its bytes change; the comparison is byte-for-byte, so unchanged non-ASCII test words keep the file and its mtime.
 - A config repo that never had `tools.yml` and has no wish file writes no wish.
-- Deleting `tools.yml` writes a wish with an empty list; nothing is removed or switched. If a wish file already exists while the current config has no `tools.yml` (a deleted list, setup's retained wish, or a source switch), sync reconciles it to an empty-list wish under the new commit and replaces stale content atomically; it never deletes the wish file.
+- Setting `tools: []` in `tools.yml` writes a wish with an empty list under the new commit and replaces stale content atomically; it never deletes the wish file. Deleting `tools.yml` after a prior tool list or retained wish is refused with `78` (`missing tools.yml`, `restore tools.yml`) and keeps the prior delivery.
 - A failed empty-wish write stays pending in the places manifest (`wish_pending`) and retries on every later sync and commit until written.
 - `--check` validates the list but writes no wish.
 - If there is a valid list (or a pending/retained empty wish) and `<root>/wish` is missing, a symlink, not owned by the owner, or not mode `0755`, or the wish file is not a plain owner file, the config is still delivered and status shows `wish-missing`. Once repaired, the next sync writes the wish, clears the pending flag and the message.
@@ -181,5 +181,5 @@ Every caller uses `<root>/tools/<name>/current/<program>`. For `gh` with `progra
 - Fix an invalid list and push: the new valid wish replaces the old one, `tools-invalid` clears, and the root service continues.
 - Remove a failed tool and push: its record drops when the service processes the new wish, and other tools are not repeated.
 - Fix a failed tool's URL, sha or other entry field and push: the changed entry has no matching record and runs on the next service run without waiting; unchanged tools keep their records and are not repeated.
-- Delete `tools.yml` while the wish folder is broken: config still delivers, `wish_pending` stays set, status shows `wish-missing`, and any later sync writes the empty wish for the active real commit once the folder is usable.
+- Set `tools: []` while the wish folder is broken: config still delivers, `wish_pending` stays set, status shows `wish-missing`, and any later sync writes the empty wish for the active real commit once the folder is usable. Deleting `tools.yml` is refused with `78` and changes nothing.
 - Removing the sync runtime stops the daemon and leaves `<root>/wish`, `<root>/tools` and `<root>/logs` in place without use.

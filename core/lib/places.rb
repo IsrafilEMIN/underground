@@ -74,9 +74,11 @@ module UG
     def self.withdrawal_doc?(doc)
       doc.is_a?(Hash) && doc['format'] == 1 &&
         doc['plan_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['plan_id']) &&
-        doc['removals'].is_a?(Array) && !doc['removals'].empty? &&
-        doc['removals'].uniq.length == doc['removals'].length &&
+        doc['removals'].is_a?(Array) && doc['removals'].uniq.length == doc['removals'].length &&
         doc['removals'].all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service):[^\x00-\x1f\x7f]{1,500}\z/) } &&
+        doc['missing'].is_a?(Array) && doc['missing'].uniq.length == doc['missing'].length &&
+        doc['missing'].all? { |m| %w[places.yml services.yml].include?(m) } &&
+        (!doc['removals'].empty? || !doc['missing'].empty?) &&
         doc['dependents'].is_a?(Array) && doc['dependents'].empty? &&
         doc['source_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['source_id']) &&
         (doc['branch'].nil? || doc['branch'].is_a?(String)) &&
@@ -156,7 +158,9 @@ module UG
         raise Error.new(doc['code'].to_i, doc['id'].to_s, doc['text'].to_s, doc['do'].to_s)
       end
       w = doc.is_a?(Hash) ? doc['withdrawal'] : nil
-      unless w.is_a?(Hash) && w['removals'].is_a?(Array) && !w['removals'].empty?
+      missing_files = w.is_a?(Hash) && w['missing'].is_a?(Array) ? w['missing'] : []
+      unless w.is_a?(Hash) && ((w['removals'].is_a?(Array) && !w['removals'].empty?) ||
+             missing_files.any? { |m| %w[places.yml services.yml].include?(m) })
         raise Error.new(2, 'withdrawal', 'nothing to withdraw', 'this candidate removes nothing')
       end
       unless w['plan_id'] == plan_id
@@ -263,7 +267,9 @@ module UG
           raise Error.new(2, 'withdrawal-dependents', 'dependent items remain', 'remove dependents with owner approval')
         end
         approval = nil
-        approval = UG::Places.read_approval(@data) unless removals.empty?
+        if !removals.empty? || missing.include?('places.yml') || missing.include?('services.yml')
+          approval = UG::Places.read_approval(@data)
+        end
         approved = !approval.nil? && approval_matches?(approval, withdrawal)
         if (missing.include?('places.yml') || missing.include?('services.yml')) && !approved
           if missing.include?('places.yml')
@@ -684,7 +690,8 @@ module UG
         'installation' => Digest::SHA256.hexdigest("#{@owner}:#{@agent}@#{@root}"),
         'branch' => @config['branch'],
         'source_id' => configured_source_id,
-        'active' => old_commit, 'candidate' => candidate, 'removals' => removals
+        'active' => old_commit, 'candidate' => candidate, 'removals' => removals,
+        'missing' => missing
       }
       binding.merge('plan_id' => Digest::SHA256.hexdigest(JSON.generate(binding)),
                     'dependents' => dependents, 'missing' => missing)
@@ -720,7 +727,7 @@ module UG
         doc['source_id'] == plan['source_id'] &&
         doc['branch'] == plan['branch'] && doc['active'] == plan['active'] &&
         doc['candidate'] == plan['candidate'] && doc['installation'] == plan['installation'] &&
-        doc['dependents'] == []
+        doc['missing'] == plan['missing'] && doc['dependents'] == []
     end
 
     def write_journal(doc)

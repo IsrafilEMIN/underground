@@ -50,7 +50,7 @@ module UG
     WISH_FIELDS = %w[format commit tools].freeze
     RESULT_FIELDS = %w[format commit at state tools text].freeze
     RESULT_TOOL_FIELDS = %w[name version exit text].freeze
-    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version].freeze
+    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version failed_at].freeze
     RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
 
     def self.wish_dir(root)
@@ -282,6 +282,21 @@ module UG
           invalid!("#{where}: active_version must be an exact version or null", 'result')
         end
         entry['active_version'] = active
+      end
+      if item.key?('failed_at')
+        invalid!("#{where}: failed_at is only allowed on a failed entry", 'result') if code == 0
+        failed_at = item['failed_at']
+        valid_time = false
+        if string_field?(failed_at) && TIME_RE.match?(failed_at)
+          valid_time = begin
+            Time.utc(*failed_at.scan(/\d+/).map(&:to_i))
+            true
+          rescue ArgumentError
+            false
+          end
+        end
+        invalid!("#{where}: failed_at must be a UTC timestamp", 'result') unless valid_time
+        entry['failed_at'] = failed_at
       end
       entry
     end

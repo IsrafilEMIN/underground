@@ -2167,10 +2167,8 @@
 +          commit = @real_commit
 
 @ 49.10 core/lib/places.rb
--        needed = @previous_had_tools == true || @previous_wish_pending == true ||
--                 exists_lstat?(File.join(@root, 'wish', 'tools.json'))
-+        needed = @previous_had_tools == true ||
-+                 exists_lstat?(File.join(@root, 'wish', 'tools.json'))
+-          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
++          nil
 
 @ 49.11 core/lib/places.rb
 -      load_manifest(target_id)['tree_hash'].nil?
@@ -2838,8 +2836,8 @@
 +          nil
 
 @ 42.31 core/lib/places.rb
--        doc['candidate'] == plan['candidate'] && doc['installation'] == plan['installation'] &&
-+        doc['installation'] == plan['installation'] &&
+-        approved = !approval.nil? && approval_matches?(approval, withdrawal)
++        approved = !approval.nil?
 
 @ 42.32 core/lib/places.rb
 -            deps << "service:#{name}"

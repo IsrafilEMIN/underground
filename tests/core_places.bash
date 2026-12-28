@@ -484,7 +484,7 @@ t_42_12() {
   assert_eq 'old settings' "$(<"$CP_STORE/$gen2/settings.yml")" 'the previous file is preserved in the held generation'
   assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CP_DATA/places/$gen2.json")" 'the held manifest keeps the real commit'
   assert_eq ".config/settings.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the held link target is unchanged'
-  mkdir -p "$CP_ROOT/tools/backup"
+  mkdir -p "$CP_ROOT/tools/backup/2.0"
   ln -s 2.0 "$CP_ROOT/tools/backup/current"
   printf 'v3 settings\n' >"$CP_SRC3/settings.yml"
   printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: backup@2.0\n' >"$CP_SRC3/places.yml"
@@ -797,7 +797,7 @@ t_42_25() {
   assert_eq ".config/old.yml>$CP_STORE/current/settings.yml" "$(cp_map 0 new)" 'the previous link stays on a second held commit'
   assert_eq old "$(<"$CP_STORE/$gen3/settings.yml")" 'the previous content stays on a second held commit'
   [[ -d $CP_STORE/$gen2 ]] || fail 'the first held generation stays'
-  mkdir -p "$CP_ROOT/tools/backup"
+  mkdir -p "$CP_ROOT/tools/backup/2.0"
   ln -s 2.0 "$CP_ROOT/tools/backup/current"
   printf 'new\n' >"$CP_SRC/settings.yml"
   cp_run 0 '' "$CP_SRC" "$CP_COMMIT4"
@@ -848,7 +848,7 @@ t_42_27() {
   assert_eq '.config/kk' "$(cp_list held)" 'the held key rename is reported'
   assert_eq ".config/k>$CP_STORE/keys/k" "$(cp_map 0 new)" 'the previous key link stays'
   assert_eq K1 "$(<"$CP_STORE/keys/k")" 'the previous key stays until the tool matches'
-  mkdir -p "$CP_ROOT/tools/backup"
+  mkdir -p "$CP_ROOT/tools/backup/2.0"
   ln -s 2.0 "$CP_ROOT/tools/backup/current"
   cp_run 0 "$CP_KEYS" "$CP_SRC" "$CP_COMMIT3"
   cp_ok
@@ -912,6 +912,7 @@ t_42_29() {
   printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC3/places.yml"
   printf 'a\n' >"$CP_SRC3/a.txt"
   printf 'format: 1\nservices:\n  - name: one\n    run: ["store:other.txt"]\n    when: always\n' >"$CP_SRC3/services.yml"
+  rm -f "$CP_SRC3/tools.yml"
   cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
   cp_err 78 'missing tools.yml is refused'
   assert_contains 'missing tools.yml' "$(cp_err_field message)" 'the missing tools file is named'
