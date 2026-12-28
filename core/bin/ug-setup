@@ -10,8 +10,8 @@ files=$(/usr/bin/find "$src" -print) || tree_bad 'find failed'
 while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
 ug_core_src=$src
 for f in base config account ssh firewall walls plan live root tools-setup sync-setup; do source "$src/lib/$f.bash" || exit 70; done
-usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove] | ug-setup help exits'; }
-config=''; check=0; remove=0; prove=0; remove_sync=0
+usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove|--approve-withdrawal <plan-id>] | ug-setup help exits'; }
+config=''; check=0; remove=0; prove=0; remove_sync=0; approve=''
 while (($#)); do
   case $1 in
     --config) (($# >= 2)) || usage; [[ -z $config ]] || usage; config=$2; shift 2 ;;
@@ -20,16 +20,51 @@ while (($#)); do
     --remove) (( remove == 0 )) || usage; remove=1; shift ;;
     --remove-sync) (( remove_sync == 0 )) || usage; remove_sync=1; shift ;;
     --prove) (( prove == 0 )) || usage; prove=1; shift ;;
+    --approve-withdrawal) (($# >= 2)) || usage; [[ -z $approve ]] || usage; approve=$2; shift 2 ;;
+    --approve-withdrawal=*) [[ -z $approve ]] || usage; approve=${1#*=}; shift ;;
     help) [[ ${2:-} == exits && $# == 2 ]] && { ug_codes; exit 0; }; usage ;;
     *) usage ;;
   esac
 done
 (( check + remove + prove + remove_sync <= 1 )) || usage
+[[ -z $approve ]] || (( check + remove + prove + remove_sync == 0 )) || usage
 [[ -n $config ]] || ug_stop ug-setup settings 'missing --config <path>'
 [[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
 [[ $(id -u) != 0 ]] || ug_stop ug-setup refused 'run as the owner, not root'
 if ! ug_config_load "$config"; then
   case $ug_config_rc in 78) ug_stop ug-setup settings "$ug_config_error" ;; 2) ug_stop ug-setup refused "$ug_config_error" ;; *) ug_stop ug-setup crashed "$ug_config_error" ;; esac
+fi
+if [[ -n $approve ]]; then
+  [[ $approve =~ ^[0-9a-f]{64}$ ]] || ug_stop ug-setup settings 'withdrawal plan id is not valid'
+  (( ${cfg_sync:-0} )) || ug_stop ug-setup refused 'nothing connected to withdraw; add source to host.yml'
+  sync_bin=$cfg_folder/bin/ug-sync
+  [[ -x $sync_bin ]] || ug_stop ug-setup refused 'sync is not installed; run ug-setup once without --approve-withdrawal'
+  preview=''; rc=0
+  preview=$("$sync_bin" --check --json --config "$config" 2>/dev/null) || rc=$?
+  msg=''
+  msg=$(UG_PREVIEW="$preview" UG_PREVIEW_RC="$rc" /usr/bin/ruby -I "$src/lib" -rplaces -rjson - "$cfg_folder/owner" "$approve" <<'RUBY'
+data, plan = ARGV
+raw = ENV.fetch('UG_PREVIEW', '')
+if raw.strip.empty?
+  code = ENV.fetch('UG_PREVIEW_RC', '70').to_i
+  code = 70 if code.zero?
+  warn "ug-setup: the withdrawal preview failed with exit #{code}; check the installation"
+  exit code
+end
+begin
+  UG::Places.approve_withdrawal(data, raw, plan)
+  puts "withdrawal approved: #{plan}"
+rescue UG::Error => e
+  warn "ug-setup: #{e.message}; #{e.action}"
+  exit e.code
+rescue JSON::ParserError
+  warn "ug-setup: withdrawal not approved; record explicit owner withdrawal"
+  exit 78
+end
+RUBY
+) || { rc=$?; [[ -z $msg ]] || printf '%s\n' "$msg" >&2; exit "$rc"; }
+  printf '%s\n' "$msg"
+  exit 0
 fi
 if (( check )); then
   ug_root_prefix=''; ug_trusted_owner=root

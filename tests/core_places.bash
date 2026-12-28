@@ -42,7 +42,30 @@ begin
     value = UG::Places.new(config, data, store).source_id(commit)
     puts JSON.generate('source_id' => value)
   else
-    result = UG::Places.new(config, data, store).deliver(src, commit, check: check == '1')
+    places = UG::Places.new(config, data, store)
+    is_check = check == '1'
+    if !is_check && ENV['CP_APPROVE'] != '0' && File.symlink?(File.join(store, 'current'))
+      calls = ENV['CP_CALLS']
+      saved = calls && File.exist?(calls) ? File.read(calls) : nil
+      preview = begin
+        places.deliver(src, commit, check: true)
+      rescue UG::Error
+        nil
+      end
+      if calls
+        if saved
+          File.write(calls, saved)
+        elsif File.exist?(calls)
+          File.unlink(calls)
+        end
+      end
+      w = preview.is_a?(Hash) ? preview['withdrawal'] : nil
+      if w.is_a?(Hash) && w['removals'].is_a?(Array) && !w['removals'].empty? &&
+         w['dependents'].is_a?(Array) && w['dependents'].empty?
+        UG::Places.write_approval(data, w)
+      end
+    end
+    result = places.deliver(src, commit, check: is_check)
     puts JSON.generate(result)
   end
 rescue UG::Error => e
@@ -132,6 +155,22 @@ cp_map() {
 
 cp_target() {
   /usr/bin/ruby -rjson -e 'l=JSON.parse(File.read(ARGV[0])); print l[0]["new"][ARGV[1]].to_s' "$CP_CALLS" "$1"
+}
+
+cp_err_field() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print((d["error"] || {})[ARGV[1]].to_s)' "$CP_OUT" "$1"
+}
+
+cp_withdrawal_field() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); w=d["withdrawal"]||{}; v=w[ARGV[1]]; print(v.is_a?(Array) ? v.join(",") : v.to_s)' "$CP_OUT" "$1"
+}
+
+cp_save_approval() {
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e '
+    data, out = ARGV
+    doc = JSON.parse(File.read(out))
+    UG::Places.write_approval(data, doc.fetch("withdrawal"))
+  ' "$CP_DATA" "$CP_OUT" || fail 'cannot write approval'
 }
 
 
@@ -839,6 +878,199 @@ t_42_28() {
   assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CP_DATA/places/$gen2.json")" 'the held manifest keeps the real commit'
 }
 
+t_42_29() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:other.txt"]\n    when: always\n' >"$CP_SRC/services.yml"
+  cp_run 0
+  cp_ok
+  local cur
+  cur=$(readlink "$CP_STORE/current")
+  printf 'readme\n' >"$CP_SRC2/readme.txt"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC2/tools.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:other.txt"]\n    when: always\n' >"$CP_SRC2/services.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'place:.config/a.txt' "$(cp_withdrawal_field removals)" 'the preview lists the missing declaration removal'
+  [[ $(cp_withdrawal_field plan_id) =~ ^[0-9a-f]{64}$ ]] || fail 'the preview gives a plan id'
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'missing places.yml is refused'
+  assert_contains 'missing places.yml' "$(cp_err_field message)" 'the missing declaration is named'
+  assert_contains 'restore places.yml or approve withdrawal' "$(cp_err_field action)" 'the missing declaration action is shown'
+  assert_eq "$cur" "$(readlink "$CP_STORE/current")" 'missing declarations keep the current delivery'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC3/places.yml"
+  printf 'a\n' >"$CP_SRC3/a.txt"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC3/tools.yml"
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_err 78 'missing services.yml is refused'
+  assert_contains 'missing services.yml' "$(cp_err_field message)" 'the missing services file is named'
+  assert_contains 'restore services.yml or approve withdrawal' "$(cp_err_field action)" 'the services action is shown'
+  assert_eq "$cur" "$(readlink "$CP_STORE/current")" 'missing services keeps the current delivery'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC3/places.yml"
+  printf 'a\n' >"$CP_SRC3/a.txt"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:other.txt"]\n    when: always\n' >"$CP_SRC3/services.yml"
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_err 78 'missing tools.yml is refused'
+  assert_contains 'missing tools.yml' "$(cp_err_field message)" 'the missing tools file is named'
+  assert_contains 'restore tools.yml' "$(cp_err_field action)" 'the tools action is shown'
+  assert_eq "$cur" "$(readlink "$CP_STORE/current")" 'missing tools keeps the current delivery'
+  unset CP_APPROVE
+}
+
+t_42_30() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'b\n' >"$CP_SRC/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: b.txt\n    to: .config/b.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'b\n' >"$CP_SRC2/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'an unapproved removed entry is refused'
+  assert_contains 'withdrawal not approved' "$(cp_err_field message)" 'the unapproved removal message is named'
+  assert_contains 'record explicit owner withdrawal' "$(cp_err_field action)" 'the unapproved removal action is shown'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'an unapproved removal keeps the current delivery'
+  printf 'places: []\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'an unapproved empty list is refused'
+  assert_contains 'withdrawal not approved' "$(cp_err_field message)" 'the empty list message is named'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'an unapproved empty list keeps the current delivery'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  unset CP_APPROVE
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'place:.config/b.txt' "$(cp_withdrawal_field removals)" 'the preview names the withdrawn placement'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the preview keeps the current delivery'
+  cp_save_approval
+  local ap=$CP_DATA/withdrawal-approval.json
+  assert_eq 600 "$(stat -f '%Lp' "$ap")" 'the approval file is owner only'
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the approved withdrawal moves current'
+  assert_eq '.config/a.txt' "$(cp_list placed)" 'only the kept placement is linked'
+  [[ ! -e $ap ]] || fail 'the approval is consumed by the committed transition'
+  assert_eq 1 "$(cp_calls)" 'the approved withdrawal applies links once'
+  unset CP_APPROVE
+}
+
+t_42_31() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'b\n' >"$CP_SRC/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: b.txt\n    to: .config/b.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  cp_save_approval
+  printf 'extra\n' >"$CP_SRC2/extra.txt"
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'a stale approval is refused'
+  assert_contains 'withdrawal not approved' "$(cp_err_field message)" 'the stale approval message is named'
+  assert_contains 'record explicit owner withdrawal' "$(cp_err_field action)" 'the stale approval action is shown'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a stale approval keeps the current delivery'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  cp_save_approval
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'a fresh approval delivers'
+  unset CP_APPROVE
+}
+
+t_42_32() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:a.txt"]\n    when: always\n' >"$CP_SRC/services.yml"
+  cp_run 0
+  cp_ok
+  printf 'places: []\n' >"$CP_SRC2/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:a.txt"]\n    when: always\n' >"$CP_SRC2/services.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'place:.config/a.txt' "$(cp_withdrawal_field removals)" 'the preview lists the withdrawn placement'
+  assert_eq 'service:one' "$(cp_withdrawal_field dependents)" 'the preview lists the dependent service'
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 2 'a dependent withdrawal is refused'
+  assert_contains 'dependent items remain' "$(cp_err_field message)" 'the dependent refusal names the problem'
+  assert_contains 'remove dependents with owner approval' "$(cp_err_field action)" 'the dependent refusal gives the next action'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a dependent refusal keeps the current delivery'
+  printf 'format: 1\nservices: []\n' >"$CP_SRC2/services.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'place:.config/a.txt,service:one' "$(cp_withdrawal_field removals)" 'the preview lists both withdrawn items'
+  assert_eq '' "$(cp_withdrawal_field dependents)" 'withdrawing the service clears its dependency'
+  cp_save_approval
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the approved dependent withdrawal delivers'
+  unset CP_APPROVE
+}
+
+t_42_33() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:a.txt"]\n    when: always\n  - name: two\n    run: ["store:a.txt"]\n    when: always\n' >"$CP_SRC/services.yml"
+  cp_run 0
+  cp_ok
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  printf 'format: 1\nservices:\n  - name: two\n    run: ["store:a.txt"]\n    when: always\n' >"$CP_SRC2/services.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'service:one' "$(cp_withdrawal_field removals)" 'the preview names the withdrawn service'
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'an unapproved removed service is refused'
+  assert_contains 'withdrawal not approved' "$(cp_err_field message)" 'the unapproved service message is named'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'an unapproved service removal keeps the current delivery'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  cp_save_approval
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq two "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"].map{|s| s["name"]}.join(",")' "$CP_DATA/services/$CP_COMMIT2.json")" 'the manifest keeps only the approved service set'
+  unset CP_APPROVE
+}
+
+t_42_34() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'places: []\n' >"$CP_SRC2/places.yml"
+  printf 'readme\n' >"$CP_SRC2/readme.txt"
+  ln -s /dev/null "$CP_DATA/withdrawal-approval.json"
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'a symlinked approval is refused'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'an unsafe approval keeps the current delivery'
+  rm "$CP_DATA/withdrawal-approval.json"
+  printf '{"format":1}\n' >"$CP_DATA/withdrawal-approval.json"
+  chmod 600 "$CP_DATA/withdrawal-approval.json"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'a malformed approval is refused'
+  rm -f "$CP_DATA/withdrawal-approval.json"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'place:.config/a.txt' "$(cp_withdrawal_field removals)" 'the preview still lists the removal'
+  unset CP_APPROVE
+}
+
 t_50_41() {
   cp_fixture
   printf 'one\n' >"$CP_SRC/a.txt"
@@ -897,7 +1129,7 @@ File.write(out, JSON.generate(doc))
     fail 'an unreferenced old 64-hex generation and its private copy are pruned'
 }
 
-t_42_29() {
+t_42_35() {
   cp_fixture
   printf 'helper\n' >"$CP_SRC/helper.txt"
   cp_tools
@@ -938,7 +1170,7 @@ YAML
   [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json ]] || fail 'check mode writes nothing for state and cache writes'
 }
 
-t_42_30() {
+t_42_36() {
   cp_fixture
   cp_tools
   cat >"$CP_SRC/places.yml" <<'YAML'
@@ -1033,7 +1265,7 @@ YAML
   [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] || fail 'undeclared writes changed the store'
 }
 
-t_42_31() {
+t_42_37() {
   cp_fixture
   printf 'live\n' >"$CP_SRC/live.txt"
   cp_tools

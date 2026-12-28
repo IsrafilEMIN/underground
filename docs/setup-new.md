@@ -43,6 +43,7 @@ core/bin/ug-setup --config ~/.config/underground/host.yml
 core/bin/ug-setup --config ~/.config/underground/host.yml --check
 core/bin/ug-setup --config ~/.config/underground/host.yml
 core/bin/ug-setup --config ~/.config/underground/host.yml --prove
+core/bin/ug-setup --config ~/.config/underground/host.yml --approve-withdrawal <plan-id>
 core/bin/ug-setup --config ~/.config/underground/host.yml --remove-sync
 core/bin/ug-setup --config ~/.config/underground/host.yml --remove
 ```
@@ -50,6 +51,7 @@ core/bin/ug-setup --config ~/.config/underground/host.yml --remove
 - `--check` runs as the owner without root. It changes nothing and prints the full list and every refusal visible without root. A `source` config with no installed account is refused (`2`); run setup once without `source` first.
 - Install without `source` creates the empty account (no staging user). Install with `source` adds the staging user/group, sync and the installer without changing the agent account, keys, SSH file, SSH group or firewall. It refuses (`77`) unless `pf` is enabled and the test firewall anchor matches the installed rules; see [Firewall gate](#firewall-gate-before-sync-and-tools). An existing step 1/2 account gains the staging user/group on that source install. To update, run `--remove-sync` first. Setup refuses an in-place update (`2`) before any write.
 - `--prove` without `source` needs an empty install (run `--remove` first), then proves install, remove and reinstall. With `source` it needs the existing account, keeps it installed, installs the staging user/group, sync and tools runtime, proves account (including the staging user), sync and tools, compares the live side, removes the sync and tools runtime only, compares, reinstalls runtime, compares, and leaves the account, staging user, retained data and runtime in place with `PASS`.
+- `--approve-withdrawal <plan-id>` records one pending owner approval for the preview from `ug-sync --check --config <host.yml>`. It writes only `<folder>/owner/withdrawal-approval.json` (`0600`, owner only) and changes no delivery, link, job or route; exit `0` means recorded, not delivered. A stale plan id or a candidate with remaining dependents is refused (`78` or `2`).
 - `--remove-sync` stops both jobs and removes their runtime files. It keeps both accounts, the installed tools and the last delivered config. A second removal verifies that both jobs and their runtime files are gone.
 - `--remove` takes back the whole account only when no sync, tool or retained marker exists; with sync/tools or their retained data it refuses (`77`). An account-only config (no `source`) is refused (`2`) while sync/tool markers exist; use the `source` config or `--remove-sync`. An account-only install never has a staging user, so its removal leaves no staging user or group behind.
 - Before any write, removal refuses with `77` while services are enabled, recorded as running or still have applied jobs, routes or owner LaunchAgent files. Turn them off with `ug-switch`, run `ug-sync`, then remove sync.

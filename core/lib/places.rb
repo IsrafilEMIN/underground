@@ -25,6 +25,8 @@ module UG
     SERVICES_DIR = 'services'.freeze
     COMMITS_DIR = 'commits'.freeze
     PRIOR_SECONDS = 30 * 24 * 60 * 60
+    APPROVAL_FILE = 'withdrawal-approval.json'.freeze
+    JOURNAL_FILE = 'withdrawal-journal.json'.freeze
 
     attr_reader :tools_info
 
@@ -54,10 +56,117 @@ module UG
       @previous_had_tools = false
       @previous_wish_pending = false
       @had_tools = false
+      @had_places = false
       @wish_pending = false
       @tree_hash = nil
       @real_commit = nil
       @tools_info = { present: false, list: [], needed: false }
+    end
+
+    def self.approval_path(data)
+      File.join(data.to_s, APPROVAL_FILE)
+    end
+
+    def self.journal_path(data)
+      File.join(data.to_s, JOURNAL_FILE)
+    end
+
+    def self.withdrawal_doc?(doc)
+      doc.is_a?(Hash) && doc['format'] == 1 &&
+        doc['plan_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['plan_id']) &&
+        doc['removals'].is_a?(Array) && !doc['removals'].empty? &&
+        doc['removals'].uniq.length == doc['removals'].length &&
+        doc['removals'].all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service):[^\x00-\x1f\x7f]{1,500}\z/) } &&
+        doc['dependents'].is_a?(Array) && doc['dependents'].empty? &&
+        doc['source_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['source_id']) &&
+        doc['source'].is_a?(String) &&
+        (doc['branch'].nil? || doc['branch'].is_a?(String)) &&
+        (doc['active'].nil? || (doc['active'].is_a?(String) && /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.match?(doc['active']))) &&
+        doc['candidate'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['candidate']) &&
+        doc['installation'].is_a?(String) && !doc['installation'].empty?
+    end
+
+    def self.write_approval(data, withdrawal, now: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ'))
+      unless withdrawal_doc?(withdrawal)
+        raise Error.new(78, 'withdrawal', 'withdrawal plan is not valid', 'run ug-sync --check again')
+      end
+      dir = data.to_s
+      st = begin
+        File.lstat(dir)
+      rescue SystemCallError
+        nil
+      end
+      unless st && st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
+        raise Error.new(77, 'withdrawal-unsafe', 'the owner data folder is missing or unsafe', 'check the installation')
+      end
+      path = approval_path(dir)
+      existing = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval path cannot be read', 'fix what the message names')
+      end
+      if existing && !(existing.file? && !existing.symlink? && existing.uid == Process.euid)
+        raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not a plain owner file', 'fix what the message names')
+      end
+      doc = withdrawal.merge('approved_at' => now)
+      UG.atomic(path, JSON.generate(doc) + "\n", 0o600)
+      doc
+    end
+
+    def self.read_approval(data)
+      path = approval_path(data)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval path cannot be read', 'fix what the message names')
+      end
+      return nil unless st
+      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600 && st.size <= 65_536
+        raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not a plain owner file', 'fix what the message names')
+      end
+      raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(65_537) }
+      unless raw.is_a?(String) && raw.bytesize <= 65_536
+        raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not valid', 'fix what the message names')
+      end
+      doc = JSON.parse(raw)
+      unless withdrawal_doc?(doc)
+        raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not valid', 'fix what the message names')
+      end
+      doc
+    rescue JSON::ParserError
+      raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not valid', 'fix what the message names')
+    end
+
+    def self.remove_approval(data)
+      path = approval_path(data)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return
+      end
+      File.unlink(path) if st.file? && !st.symlink?
+    end
+
+    def self.approve_withdrawal(data, preview_json, plan_id)
+      doc = JSON.parse(preview_json.to_s)
+      if doc.is_a?(Hash) && doc.key?('code') && !doc.key?('withdrawal')
+        raise Error.new(doc['code'].to_i, doc['id'].to_s, doc['text'].to_s, doc['do'].to_s)
+      end
+      w = doc.is_a?(Hash) ? doc['withdrawal'] : nil
+      unless w.is_a?(Hash) && w['removals'].is_a?(Array) && !w['removals'].empty?
+        raise Error.new(2, 'withdrawal', 'nothing to withdraw', 'this candidate removes nothing')
+      end
+      unless w['plan_id'] == plan_id
+        raise Error.new(78, 'withdrawal', 'withdrawal not approved', 'record explicit owner withdrawal with the previewed plan id')
+      end
+      unless w['dependents'].is_a?(Array) && w['dependents'].empty?
+        raise Error.new(2, 'withdrawal-dependent', 'dependent items remain', 'remove dependents with owner approval')
+      end
+      write_approval(data, w)
     end
 
     def deliver(dir, commit, check: false)
@@ -76,6 +185,19 @@ module UG
       old_drop = old['drop']
       @previous_had_tools = old['had_tools'] == true
       @previous_wish_pending = old['wish_pending'] == true
+      reconcile_journal!(old_commit)
+
+      tools_path = File.join(source, 'tools.yml')
+      places_path = File.join(source, 'places.yml')
+      services_path = File.join(source, 'services.yml')
+      @had_places = exists_lstat?(places_path) ? true : false
+      tools_missing = !exists_lstat?(tools_path) &&
+                      (@previous_had_tools == true || @previous_wish_pending == true ||
+                       exists_lstat?(File.join(@root, 'wish', 'tools.json')))
+      if old_commit.nil? && !exists_lstat?(places_path) && !exists_lstat?(services_path) && !exists_lstat?(tools_path)
+        raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
+      end
+      old_services = load_old_services(old_commit)
 
       tools = parse_tools(source)
       @had_tools = @tools_info[:present]
@@ -99,6 +221,13 @@ module UG
         protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys
         check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
       end
+      placements = build_placements(plans)
+      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
+      missing = []
+      missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
+      missing << 'services.yml' if !exists_lstat?(services_path) && !old_services.empty?
+      missing << 'tools.yml' if tools_missing
+      withdrawal = build_withdrawal(source, old_commit, old, old_services, services, placements, missing)
       placed_names = []
       held_names = []
       plans.each do |plan|
@@ -116,7 +245,40 @@ module UG
 
       if check
         call_links(old_links, new_links, true)
-        return { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
+        result = { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
+        if withdrawal
+          result['withdrawal'] = withdrawal
+          result['removals'] = withdrawal['removals']
+          result['plan_id'] = withdrawal['plan_id']
+        end
+        return result
+      end
+
+      approved_withdrawal = false
+      if withdrawal
+        removals = withdrawal['removals']
+        if missing.include?('tools.yml')
+          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
+        end
+        unless withdrawal['dependents'].empty?
+          raise Error.new(2, 'withdrawal-dependents', 'dependent items remain', 'remove dependents with owner approval')
+        end
+        approval = nil
+        approval = UG::Places.read_approval(@data) unless removals.empty?
+        approved = !approval.nil? && approval_matches?(approval, withdrawal)
+        if (missing.include?('places.yml') || missing.include?('services.yml')) && !approved
+          if missing.include?('places.yml')
+            settings_error!('missing places.yml', 'restore places.yml or approve withdrawal')
+          else
+            settings_error!('missing services.yml', 'restore services.yml or approve withdrawal')
+          end
+        end
+        if !removals.empty?
+          unless approved
+            raise Error.new(78, 'withdrawal', 'withdrawal not approved', 'record explicit owner withdrawal')
+          end
+          approved_withdrawal = true
+        end
       end
 
       preserved_keys = plans.select { |plan| plan[:held] }
@@ -132,7 +294,6 @@ module UG
       keep_keys = (prepare_keys.keys + preserved_keys).sort.uniq
       keep_folds = keep_keys.map { |name| fold_path(name) }
       stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
-      placements = build_placements(plans)
 
       if old_commit && old['tree_hash'] &&
          (plans.any? { |plan| plan[:held] } || (old['real_commit'] && old_commit != old['real_commit']))
@@ -150,6 +311,7 @@ module UG
       stage = nil
       created_target = nil
       key_snapshot = {}
+      journal_written = false
       manifest_old = nil
       manifest_existed = false
       manifest_written = false
@@ -221,6 +383,11 @@ module UG
           end
         end
         @tree_hash = tree_digest(stage || target) if @tree_hash.nil?
+        if approved_withdrawal
+          write_journal('format' => 1, 'plan_id' => withdrawal['plan_id'], 'old' => old_commit,
+                        'new' => commit, 'removals' => withdrawal['removals'])
+          journal_written = true
+        end
 
         keys_dir = File.join(@store, KEYS_DIR)
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
@@ -277,6 +444,11 @@ module UG
           write_manifest!(mpath, commit, new_links, keep_keys, [], placements)
         end
         prune_commits(commit)
+        if approved_withdrawal
+          UG::Places.remove_approval(@data) rescue nil
+          clear_journal! rescue nil
+          journal_written = false
+        end
         links_applied = false
         { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
       rescue StandardError
@@ -329,6 +501,9 @@ module UG
           rescue StandardError
             rollback_failed = true
           end
+        end
+        if journal_written && !rollback_failed
+          clear_journal! rescue nil
         end
         if rollback_failed
           raise UG::Error.new(70, 'places-rollback',
@@ -420,6 +595,156 @@ module UG
     end
 
     private
+
+    def reconcile_journal!(old_commit)
+      path = UG::Places.journal_path(@data)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        unsafe!('the withdrawal journal cannot be read')
+      end
+      return unless st
+      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600 && st.size <= 4096
+        unsafe!('the withdrawal journal is not a plain owner file')
+      end
+      doc = begin
+        JSON.parse(File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(4097) })
+      rescue JSON::ParserError, SystemCallError
+        unsafe!('the withdrawal journal is not valid')
+      end
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['old'].is_a?(String) &&
+             doc['new'].is_a?(String) && doc['plan_id'].is_a?(String)
+        unsafe!('the withdrawal journal is not valid')
+      end
+      if old_commit == doc['new']
+        begin
+          UG::Places.remove_approval(@data)
+        rescue StandardError
+          nil
+        end
+        begin
+          File.unlink(path)
+        rescue StandardError
+          nil
+        end
+      elsif old_commit == doc['old']
+        File.unlink(path)
+      else
+        unsafe!('the withdrawal journal does not match the active generation')
+      end
+    end
+
+    def load_old_services(old_commit)
+      return [] if old_commit.nil?
+      path = File.join(@data, SERVICES_DIR, "#{old_commit}.json")
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return []
+      rescue SystemCallError
+        unsafe!('the previous services manifest cannot be read')
+      end
+      unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 2_097_152
+        unsafe!('the previous services manifest is not a plain owner file')
+      end
+      raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
+      doc = JSON.parse(raw)
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['services'].is_a?(Array)
+        settings_error!('the previous services manifest is invalid')
+      end
+      doc['services'].select { |s| s.is_a?(Hash) && s['name'].is_a?(String) }
+    rescue JSON::ParserError, SystemCallError
+      settings_error!('the previous services manifest is invalid')
+    end
+
+    def placement_token(placement)
+      return placement['to'] if placement['to']
+      store = placement['store']
+      if placement['kind'] == 'key'
+        "key:#{store}"
+      elsif store.is_a?(String) && store.start_with?('tool/')
+        "tool:#{store[5..-1]}"
+      else
+        store
+      end
+    end
+
+    def build_withdrawal(source, old_commit, old, old_services, services, new_placements, missing)
+      old_ids = old['placements'].map { |p| placement_token(p) }
+      new_ids = new_placements.map { |p| placement_token(p) }
+      old_names = old_services.map { |s| s['name'] }.uniq
+      new_names = services.map { |s| s['name'] }.uniq
+      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
+      return nil if removals.empty? && missing.empty?
+      dependents = withdrawal_dependents(removals, old, services)
+      candidate = tree_digest(source)
+      binding = {
+        'format' => 1,
+        'installation' => "#{@owner}:#{@agent}@#{@root}",
+        'source' => @config['source'].to_s, 'branch' => @config['branch'],
+        'source_id' => configured_source_id,
+        'active' => old_commit, 'candidate' => candidate, 'removals' => removals
+      }
+      binding.merge('plan_id' => Digest::SHA256.hexdigest(JSON.generate(binding)),
+                    'dependents' => dependents, 'missing' => missing)
+    end
+
+    def withdrawal_dependents(removals, old, services)
+      stores = []
+      old['placements'].each do |p|
+        next unless removals.include?("place:#{placement_token(p)}")
+        stores << p['store'] if p['kind'] == 'path' && p['store'].is_a?(String)
+      end
+      return [] if stores.empty?
+      deps = []
+      services.each do |svc|
+        name = svc['name']
+        next if removals.include?("service:#{name}")
+        Array(svc['run']).each do |token|
+          next unless token.is_a?(String)
+          rel = token.start_with?('store:') ? token[6..-1] : (token.start_with?('source:') ? token[7..-1] : nil)
+          next unless rel
+          rel = rel.sub(%r{\A/+}, '')
+          if stores.any? { |st| rel == st || rel.start_with?("#{st}/") }
+            deps << "service:#{name}"
+            break
+          end
+        end
+      end
+      deps.uniq.sort
+    end
+
+    def approval_matches?(doc, plan)
+      doc['plan_id'] == plan['plan_id'] && doc['removals'] == plan['removals'] &&
+        doc['source_id'] == plan['source_id'] && doc['source'] == plan['source'] &&
+        doc['branch'] == plan['branch'] && doc['active'] == plan['active'] &&
+        doc['candidate'] == plan['candidate'] && doc['installation'] == plan['installation'] &&
+        doc['dependents'] == []
+    end
+
+    def write_journal(doc)
+      path = UG::Places.journal_path(@data)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        unsafe!('the withdrawal journal cannot be read')
+      end
+      if st && !(st.file? && !st.symlink? && st.uid == Process.euid)
+        unsafe!('the withdrawal journal is not a plain owner file')
+      end
+      UG.atomic(path, JSON.generate(doc) + "\n", 0o600)
+    end
+
+    def clear_journal!
+      path = UG::Places.journal_path(@data)
+      File.unlink(path) if exists_lstat?(path)
+    rescue Errno::ENOENT
+      nil
+    end
 
     def settings_error!(text, action = 'correct the named file and run the sync again')
       raise UG::Error.new(78, 'places-invalid', text, action)
@@ -547,7 +872,8 @@ module UG
 
     def load_manifest(commit)
       empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil,
-                'had_tools' => false, 'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil }
+                'had_tools' => false, 'had_places' => false, 'wish_pending' => false,
+                'real_commit' => nil, 'tree_hash' => nil }
       return empty if commit.nil?
       path = manifest_path(commit)
       unless exists_lstat?(path)
@@ -613,6 +939,13 @@ module UG
         end
         wish_pending = doc['wish_pending']
       end
+      had_places = false
+      if doc.key?('had_places')
+        unless doc['had_places'] == true || doc['had_places'] == false
+          settings_error!('the places manifest holds an invalid places flag')
+        end
+        had_places = doc['had_places']
+      end
       real_commit = commit
       if doc.key?('real_commit')
         unless doc['real_commit'].is_a?(String) && COMMIT_RE =~ doc['real_commit']
@@ -628,7 +961,8 @@ module UG
         tree_hash = doc['tree_hash']
       end
       { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
-        'had_tools' => had_tools, 'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash }
+        'had_tools' => had_tools, 'had_places' => had_places, 'wish_pending' => wish_pending,
+        'real_commit' => real_commit, 'tree_hash' => tree_hash }
     end
 
     def load_placements(doc, links, keys)
@@ -686,6 +1020,7 @@ module UG
       doc = { 'format' => 1, 'commit' => commit, 'source_id' => configured_source_id,
               'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq,
               'placements' => placements, 'had_tools' => @had_tools == true,
+              'had_places' => @had_places == true,
               'wish_pending' => @wish_pending == true, 'real_commit' => @real_commit,
               'tree_hash' => @tree_hash }
       UG.atomic(path, JSON.generate(doc), 0o600)

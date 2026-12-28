@@ -1646,15 +1646,15 @@
 -      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
 +      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }
 
-@ 42.29 core/lib/places.rb
+@ 42.35 core/lib/places.rb
 -          return if directories[path] == writer
 +          return if false
 
-@ 42.30 core/lib/places.rb
+@ 42.36 core/lib/places.rb
 -        writer = [write['kind'], write['tool']]
 +        return
 
-@ 42.31 core/lib/places.rb
+@ 42.37 core/lib/places.rb
 -        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
 +        check_path_set!(writable, 'places.yml: writable and protected paths must be separate', false)
 
@@ -2828,6 +2828,30 @@
 @ 50.55 core/lib/guard.rb
 -            current = resolve_tool_current!(current, next_path, id)
 +            current = resolve_tool_current!(File.dirname(current), next_path, id)
+
+@ 42.29 core/lib/places.rb
+-      missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
++      missing << 'places.yml' if false
+
+@ 42.30 core/lib/places.rb
+-          UG::Places.remove_approval(@data) rescue nil
++          nil
+
+@ 42.31 core/lib/places.rb
+-        doc['candidate'] == plan['candidate'] && doc['installation'] == plan['installation'] &&
++        doc['installation'] == plan['installation'] &&
+
+@ 42.32 core/lib/places.rb
+-            deps << "service:#{name}"
++            nil
+
+@ 42.33 core/lib/places.rb
+-      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
++      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + []).uniq.sort
+
+@ 42.34 core/lib/places.rb
+-      unless withdrawal_doc?(doc)
++      unless true
 
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
