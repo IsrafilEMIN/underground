@@ -10,7 +10,10 @@ begin
   exit 0
 rescue UG::Services::Receiver::Refused => e
   code, id = UG::Services::Receiver::FAILURES[e.reason] || [1, 'service_io']
-  STDOUT.write(JSON.generate('format' => 1, 'ok' => false, 'code' => code, 'id' => id, 'reason' => e.reason))
+  out = { 'format' => 1, 'ok' => false, 'code' => code, 'id' => id, 'reason' => e.reason }
+  out['message'] = e.message if e.message != e.reason
+  out['action'] = e.action if e.action.is_a?(String) && !e.action.empty?
+  STDOUT.write(JSON.generate(out))
   STDOUT.write("\n")
   exit code
 rescue StandardError

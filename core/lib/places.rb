@@ -20,6 +20,7 @@ module UG
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
     PLACE_FIELDS = %w[from to prepare requires_tool validator].freeze
     REPO_GRANT_TOP_FIELDS = %w[secret_grants grants secrets keys key_grants audience consumers access].freeze
+    REPO_OVERRIDE_FIELDS = %w[security_rules rules overrides override].freeze
     REPO_GRANT_ENTRY_FIELDS = %w[audience consumer consumers grant grants secret secrets key key_name access mediated as add_key].freeze
     MIN_SECRET_SCAN = 8
     DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
@@ -457,6 +458,17 @@ module UG
       end
       @secret_grants = UG.secret_grants(config)
       @validators = UG.validators(config)
+      @security_rules = []
+      if config.key?('security_rules')
+        raw_rules = config['security_rules']
+        settings_error!('host security_rules must be a list of home paths') unless raw_rules.is_a?(Array)
+        raw_rules.each do |rule_path|
+          unless relative_name?(rule_path)
+            settings_error!('host security_rules must be plain home-relative paths')
+          end
+        end
+        @security_rules = raw_rules.uniq
+      end
       @owner_secret_names = config['secrets'].is_a?(Hash) ? config['secrets'].keys.select { |k| k.is_a?(String) } : []
       @secret_state = nil
       @previous_had_tools = false
@@ -663,7 +675,7 @@ module UG
       new_links = build_links(plans, old_links)
       writable_doc = manifest[:writable]
       # A held placement can retain a different home name from the requested one.
-      protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys
+      protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys | @security_rules
       writable = declared_writable_paths(writable_doc)
       if !writable.empty?
         check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
@@ -949,6 +961,7 @@ module UG
 
         switch_current(commit)
         switched = true
+        verify_pair!(commit, plans)
         advance_journal!(journal, 'cleanup')
 
         remove_stale_keys!(keys_dir, stale_keys)
@@ -2384,6 +2397,9 @@ module UG
       if doc.keys.any? { |k| REPO_GRANT_TOP_FIELDS.include?(k.to_s) }
         unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
       end
+      if doc.keys.any? { |k| REPO_OVERRIDE_FIELDS.include?(k.to_s) }
+        host_override_unsafe!
+      end
       doc.each_key do |k|
         unless %w[places owner_only writes recovery].include?(k) || DATA_ROOTS.key?(k)
           settings_error!("places.yml: unknown field #{safe_field(k)}")
@@ -2416,6 +2432,9 @@ module UG
         end
         if item.keys.any? { |k| REPO_GRANT_ENTRY_FIELDS.include?(k.to_s) }
           unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
+        end
+        if item.keys.any? { |k| REPO_OVERRIDE_FIELDS.include?(k.to_s) }
+          host_override_unsafe!
         end
         item.each_key do |k|
           unless PLACE_FIELDS.include?(k) && k.is_a?(String)
@@ -2524,9 +2543,16 @@ module UG
       check_owner_only!(entries, owner_only)
       check_entry_conflicts!(entries)
       entries.each do |entry|
+        host_override_unsafe! if entry[:to] && host_rule_conflict?(entry[:to])
         authorize_key!(entry[:key], owner_only) if entry[:kind] == :key
       end
       writable = validate_writable_paths(doc, tools)
+      declared_writable_paths(writable).each do |path|
+        host_override_unsafe! if host_rule_conflict?(path)
+      end
+      Array(writable['writes']).each do |write|
+        host_override_unsafe! if write.is_a?(Hash) && write['path'].is_a?(String) && host_rule_conflict?(write['path'])
+      end
       spec = doc.key?('recovery') ? doc['recovery'] : nil
       recovery_files = []
       if spec.is_a?(Hash)
@@ -2620,6 +2646,49 @@ module UG
           end
         end
       end
+    end
+
+    def host_override_unsafe!
+      unsafe!('host rule overrides user', 'remove conflicting override')
+    end
+
+    def host_rule_conflict?(path)
+      return false if @security_rules.empty?
+      folded = fold_path(path)
+      @security_rules.any? do |rule|
+        other = fold_path(rule)
+        folded == other || folded.start_with?(other + '/') || other.start_with?(folded + '/')
+      end
+    end
+
+    def mixed_pair!
+      raise UG::Error.new(1, 'mixed-version-pair', 'mixed version pair', 'switch verified pair together')
+    end
+
+    def verify_pair!(commit, plans)
+      current = File.join(@store, 'current')
+      target = begin
+        File.readlink(current)
+      rescue SystemCallError
+        nil
+      end
+      mixed_pair! unless target == commit
+      plans.each do |plan|
+        next if plan[:held]
+        req = plan[:requires]
+        if req
+          mixed_pair! unless installed_version(req[:name]) == req[:version]
+        end
+        next unless plan[:kind] == :tool
+        entry = plan[:entries].first
+        info = UG::Tools.inspect_installed_release(@root, entry[:tool_name], id: 'places-unsafe')
+        version = req && req[:version]
+        mixed_pair! unless info['status'] == 'ok' && version && info['version'] == version
+        source = File.join(info['dir'], entry[:tool_path])
+        stored = File.join(@store, commit, plan[:name])
+        mixed_pair! unless same_item?(source, stored, true)
+      end
+      true
     end
 
     def validate_writable_paths(doc, tools)

@@ -3552,3 +3552,27 @@
 +      def code_search_unsafe!
 +        nil
 +      end
+
+@ 42.49 core/lib/places.rb
+-    def host_override_unsafe!
+-      unsafe!('host rule overrides user', 'remove conflicting override')
+-    end
++    def host_override_unsafe!
++      nil
++    end
+
+@ 42.50 core/lib/services.rb
+-        def ownership_shared!
+-          raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
+-        end
++        def ownership_shared!
++          nil
++        end
+
+@ 42.51 core/lib/places.rb
+-    def mixed_pair!
+-      raise UG::Error.new(1, 'mixed-version-pair', 'mixed version pair', 'switch verified pair together')
+-    end
++    def mixed_pair!
++      nil
++    end

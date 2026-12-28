@@ -1229,6 +1229,12 @@ module UG
             elsif (m = /\A\s*last exit (?:code|status) = ([0-9]+)/.match(line))
               out['last_exit'] = m[1].to_i
               recognized = true
+            elsif (m = /\A\s*path = (.+?)\s*\z/.match(line))
+              out['path'] = m[1]
+              recognized = true
+            elsif (m = /\A\s*program = (.+?)\s*\z/.match(line))
+              out['program'] = m[1]
+              recognized = true
             end
           end
           recognized ? out : missing(nil)
@@ -1386,6 +1392,38 @@ module UG
           nil
         end
 
+        def ownership_shared!
+          raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
+        end
+
+        def managed_plist_content?(content, name, root, home)
+          return false unless content.is_a?(String)
+          label = "#{Services::LABEL_PREFIX}#{name}"
+          args = Services.plist_args(name, root)
+          [
+            "<key>Label</key>\n  <string>#{Services.xml_escape(label)}</string>",
+            "<key>LimitLoadToSessionType</key>\n  <string>Background</string>",
+            "<key>WorkingDirectory</key>\n  <string>#{Services.xml_escape(home)}</string>"
+          ].all? { |needle| content.include?(needle) } &&
+            args.all? { |arg| content.include?("<string>#{Services.xml_escape(arg)}</string>") }
+        end
+
+        def managed_plist_file?(path, name, root, home)
+          st = begin
+            Services.lstat(path)
+          rescue StandardError
+            nil
+          end
+          return false unless st && st.file? && !st.symlink?
+          raw = begin
+            File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(1_048_577) }
+          rescue StandardError
+            nil
+          end
+          raw.is_a?(String) && raw.bytesize <= 1_048_576 &&
+            managed_plist_content?(raw, name, root, home)
+        end
+
         def reconcile(jobs, home, uid, root, plist_error)
           dir = prepare_launch_dir!(home, uid)
           results = {}
@@ -1403,6 +1441,11 @@ module UG
             end
           rescue SystemCallError
             raise Unsafe.new('the LaunchAgents folder is not safe')
+          end
+          existing.each do |name|
+            next unless Services::NAME_RE =~ name
+            path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
+            ownership_shared! unless managed_plist_file?(path, name, root, home)
           end
           bootout_deadline = nil
           (existing - desired_names).sort.each do |name|
@@ -1439,12 +1482,24 @@ module UG
                 next
               end
               old_bytes = old ? File.open(path, 'rb') { |f| f.read } : nil
-              current = state(uid, name)
-              if current == :error
+              if old_bytes && !managed_plist_content?(old_bytes, name, root, home)
+                ownership_shared!
+              end
+              info = self.info(uid, name)
+              if info['loaded'].nil?
                 results[name] = { 'state' => 'error', 'text' => 'the launchd state could not be read' }
                 next
               end
-              loaded = current == :loaded
+              loaded = info['loaded'] == true
+              if loaded
+                if info['path'].is_a?(String) && !info['path'].empty?
+                  ownership_shared! unless File.expand_path(info['path']) == File.expand_path(path)
+                end
+                if info['program'].is_a?(String) && !info['program'].empty?
+                  ownership_shared! unless info['program'] == '/usr/bin/ruby'
+                end
+                ownership_shared! if old_bytes.nil?
+              end
               if old_bytes == content && loaded
                 results[name] = { 'state' => 'ok', 'text' => 'unchanged' }
                 next
@@ -1482,10 +1537,12 @@ module UG
                   next
                 end
                 results[name] = { 'state' => 'ok', 'text' => 'loaded' }
+              rescue UG::Error
+                raise
               rescue StandardError
                 results[name] = { 'state' => 'error', 'text' => 'the service could not be written safely' }
               end
-            rescue Unsafe
+            rescue Unsafe, UG::Error
               raise
             rescue StandardError
               results[name] = { 'state' => 'error', 'text' => 'the service could not be written safely' }
@@ -1547,6 +1604,11 @@ module UG
         end
         valid = code == 0 && data.is_a?(Hash) && data['format'] == FORMAT && data['ok'] == true && data['jobs'].is_a?(Hash)
         unless valid
+          if data.is_a?(Hash) && data['reason'] == 'job_ownership'
+            message = data['message'].is_a?(String) && !data['message'].empty? ? data['message'] : 'job ownership shared'
+            action = data['action'].is_a?(String) && !data['action'].empty? ? data['action'] : 'separate managed and agent jobs'
+            raise UG::Error.new(77, 'job_ownership', message, action)
+          end
           jobs.each_key { |name| results[name] = { 'state' => 'error', 'text' => 'the agent receiver gave an unexpected answer' } }
           results['@agent'] = { 'state' => 'error', 'text' => 'the agent receiver gave an unexpected answer' }
           return results
@@ -2089,11 +2151,12 @@ module UG
 
     class Receiver
       class Refused < StandardError
-        attr_reader :reason
+        attr_reader :reason, :action
 
-        def initialize(reason)
+        def initialize(reason, text = nil, action = nil)
           @reason = reason
-          super(reason)
+          @action = action
+          super(text || reason)
         end
       end
 
@@ -2104,6 +2167,7 @@ module UG
         'unsafe_store' => [77, 'service_store'],
         'unsafe_home' => [77, 'service_home'],
         'unsafe_job' => [78, 'service_job'],
+        'job_ownership' => [77, 'service_job_ownership'],
         'io_error' => [1, 'service_io']
       }.freeze
       MAX_REQUEST = 1_048_576
@@ -2230,6 +2294,9 @@ module UG
           results = Engine::Launchd.reconcile(jobs, @home, @uid, @root, 'the service plist is not a plain agent file')
         rescue Engine::Launchd::Unsafe
           raise Refused.new('unsafe_home')
+        rescue UG::Error => e
+          raise e unless e.message == 'job ownership shared'
+          raise Refused.new('job_ownership', e.message, e.action)
         end
         { 'format' => FORMAT, 'ok' => true, 'jobs' => results }
       end

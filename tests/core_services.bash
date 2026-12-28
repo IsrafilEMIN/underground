@@ -2531,3 +2531,63 @@ t_50_74() {
   assert_contains 'required guard is missing' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["stderr"].to_s' "$SV_T/run.out")" 'the JSON refusal reports the missing guard'
   [[ ! -e $marker ]] || fail 'the JSON child ran without the required guard'
 }
+
+t_42_50() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  cj_scripts
+  cj_receiver_walls_env
+  local dir=$SV_AGENT_HOME/Library/LaunchAgents foreign=$SV_AGENT_HOME/Library/LaunchAgents/underground.svc.one.plist
+  mkdir -p "$dir" || fail 'cannot make the agent LaunchAgents folder'
+  chmod 755 "$dir" || fail 'cannot set the LaunchAgents folder mode'
+  cat >"$foreign" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>underground.svc.one</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>echo agent</string>
+  </array>
+</dict>
+</plist>
+PLIST
+  chmod 644 "$foreign" || fail 'cannot set the agent plist mode'
+  local before req out rc=0
+  before=$(_ug_sha256 <"$foreign")
+  req=$(cj_request one "$SV_AGENT_HOME/.local/state/underground/services/one.log" "$SV_AGENT_HOME" "$SV_ROOT" apply)
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$UG_REPO_ROOT/core/bin/ug-service" <<<"$req" 2>"$SV_T/agent.err") || rc=$?
+  assert_eq 77 "$rc" 'an agent-created job sharing a managed label exits 77'
+  assert_eq 77 "$(printf '%s' "$out" | sv_jget code)" 'the refusal JSON reports code 77'
+  assert_eq 'job ownership shared' "$(printf '%s' "$out" | sv_jget message)" 'the refusal names the shared job ownership'
+  assert_eq 'separate managed and agent jobs' "$(printf '%s' "$out" | sv_jget action)" 'the refusal says to separate managed and agent jobs'
+  assert_eq "$before" "$(_ug_sha256 <"$foreign")" 'the agent-created plist is unchanged'
+  assert_eq 0 "$(sv_launch_count 'bootstrap')" 'the refused job is not bootstrapped'
+  assert_eq 0 "$(sv_launch_count 'bootout')" 'the refused job is not booted out'
+  rm -f "$foreign" || fail 'cannot remove the agent plist'
+  local other=$dir/com.agent.own.plist other_before
+  printf '<plist><dict><key>Label</key><string>com.agent.own</string></dict></plist>\n' >"$other"
+  chmod 644 "$other"
+  other_before=$(_ug_sha256 <"$other")
+  rc=0
+  req=$(cj_request one "$SV_AGENT_HOME/.local/state/underground/services/one.log" "$SV_AGENT_HOME" "$SV_ROOT" apply)
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$UG_REPO_ROOT/core/bin/ug-service" <<<"$req" 2>"$SV_T/agent.err") || rc=$?
+  assert_eq 0 "$rc" "a managed agent job loads separately ($out)"
+  [[ -f $dir/underground.svc.one.plist ]] || fail 'the managed agent plist was not written'
+  assert_eq "$other_before" "$(_ug_sha256 <"$other")" 'the agent-created job with its own label stays unchanged'
+  rm -f "$dir/underground.svc.one.plist" || fail 'cannot remove the managed plist'
+  mkdir -p "$SV_ST/loaded" "$SV_ST/mode"
+  : >"$SV_ST/loaded/user_4242_underground_svc_one"
+  rc=0
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$UG_REPO_ROOT/core/bin/ug-service" <<<"$req" 2>"$SV_T/agent.err") || rc=$?
+  assert_eq 77 "$rc" 'a loaded agent-created job sharing a managed label exits 77'
+  assert_eq 'job ownership shared' "$(printf '%s' "$out" | sv_jget message)" 'the loaded foreign job refusal names the ownership'
+  assert_eq 'separate managed and agent jobs' "$(printf '%s' "$out" | sv_jget action)" 'the loaded foreign job refusal names the action'
+  assert_eq 0 "$(sv_launch_count 'bootout')" 'the loaded foreign job is not booted out'
+  cj_receiver_walls_done
+}

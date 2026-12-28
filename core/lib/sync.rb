@@ -688,6 +688,30 @@ module UG
     branch.split('/').none? { |part| part.empty? || part.start_with?('.') || part.end_with?('.lock') || part == '@' }
   end
 
+  def self.plain_home_rel?(value)
+    return false unless value.is_a?(String) && !value.empty? && value.valid_encoding?
+    return false unless text?(value)
+    return false if value.start_with?('/', ' ') || value.end_with?('/', ' ')
+    parts = value.split('/', -1)
+    return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
+    folded = parts.map { |part| part.downcase.unicode_normalize(:nfc) }
+    folded.none? { |part| part == '.git' || part.start_with?('.ug-') }
+  rescue ArgumentError
+    false
+  end
+
+  def self.security_rules(raw)
+    invalid('security_rules') unless raw.is_a?(Array) && raw.length <= 200
+    seen = {}
+    raw.each do |path|
+      invalid('security_rules') unless plain_home_rel?(path)
+      folded = path.downcase.unicode_normalize(:nfc)
+      invalid('security_rules') if seen.key?(folded)
+      seen[folded] = true
+    end
+    raw.sort
+  end
+
   def self.fields(map, allowed, section)
     invalid(section) unless map.is_a?(Hash)
     map.each_key do |key|
@@ -705,7 +729,7 @@ module UG
   end
 
   def self.config(path, c = yaml(path))
-    fields(c, %w[account source branch every git_auth alert secrets secret_grants validators key_dir log_days proxy_port], 'host')
+    fields(c, %w[account source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port], 'host')
     a = c.fetch('account', {})
     fields(a, %w[name owner folder login_keys], 'account')
     c['account'] = a
@@ -758,6 +782,9 @@ module UG
     end
     if c.key?('validators')
       c['validators'] = validators(c)
+    end
+    if c.key?('security_rules')
+      c['security_rules'] = security_rules(c['security_rules'])
     end
     c
   rescue ArgumentError

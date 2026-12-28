@@ -4,7 +4,7 @@ Setup creates an empty agent account first. Adding a source enables sync, status
 
 ## host.yml
 
-The owner keeps one file for example at `~/.config/underground/host.yml`. Setup reads it and installs a normalized copy at `/opt/underground/owner/host.yml` (owner, mode `600`); it never writes to `~/.config` and never gives the config to the agent. `ug-sync` refuses a host.yml owned by another account or writable by group or others (`77`, `host-settings`, `owner-only host settings`, `ask the owner`) and leaves settings and active delivery unchanged.
+The owner keeps one file for example at `~/.config/underground/host.yml`. Setup reads it and installs a normalized copy at `/opt/underground/owner/host.yml` (owner, mode `600`); it never writes to `~/.config` and never gives the config to the agent. `ug-sync` refuses a host.yml owned by another account or writable by group or others (`77`, `host-settings`, `owner-only host settings`, `ask the owner`) and leaves settings and active delivery unchanged. Optional `security_rules` lists host-owned home paths whose rules take precedence over repo or application user overrides (`77`, `host rule overrides user`, `remove conflicting override`).
 
 ```yaml
 account:

@@ -38,6 +38,7 @@ agent = ENV['CP_AGENT'].to_s.empty? ? me : ENV['CP_AGENT']
 config = { 'account' => { 'name' => agent, 'owner' => me, 'folder' => root, 'login_keys' => [File.join(root, 'id_test.pub')] }, 'source' => origin, 'branch' => 'next' }
 config['key_dir'] = key_dir if key_dir && !key_dir.empty?
 config['secrets'] = JSON.parse(ENV['CP_SECRETS']) if ENV.key?('CP_SECRETS')
+config['security_rules'] = JSON.parse(ENV['CP_RULES']) if ENV.key?('CP_RULES')
 if ENV.key?('CP_GRANTS')
   config['secret_grants'] = JSON.parse(ENV['CP_GRANTS'])
 elsif key_dir && !key_dir.empty? && File.directory?(key_dir)
@@ -66,6 +67,12 @@ begin
         end
       end
       places.singleton_class.prepend(hook)
+    end
+    if ENV['CP_FAULT'] == 'mixed_pair'
+      fault = Module.new do
+        define_method(:held?) { |_entry| false }
+      end
+      places.singleton_class.prepend(fault)
     end
     is_check = check == '1'
     if !is_check && ENV['CP_APPROVE'] != '0' && File.symlink?(File.join(store, 'current'))
@@ -2324,4 +2331,109 @@ YAML
   rc=$(run_launch)
   assert_eq 0 "$rc" "a code search path inside the verified release is accepted ($(<"$CP_T/run.err"))"
   [[ -f $marker ]] || fail 'the accepted managed launch did not run the program'
+}
+t_42_49() {
+  cp_fixture
+  local home=$CP_T/home host_key=$CP_T/host-key.pub out rc=0 target
+  mkdir -p "$home/.config/app" || fail 'cannot make home fixture'
+  printf 'HOST-RULE-49\n' >"$home/.config/app/security.yml"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' >"$host_key"
+  printf 'override\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/app/security.yml\n' >"$CP_SRC/places.yml"
+  ( export CP_RULES='[".config/app/security.yml"]'; cp_run 0 )
+  cp_err 77 'a placement over a host security rule is refused'
+  assert_contains 'host rule overrides user' "$(cp_err_field message)" 'the host rule precedence message is shown'
+  assert_contains 'remove conflicting override' "$(cp_err_field action)" 'the override refusal names the action'
+  assert_eq 'HOST-RULE-49' "$(<"$home/.config/app/security.yml")" 'the host security rule file is unchanged'
+  [[ ! -e $CP_STORE/current && ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/places/$CP_COMMIT.json ]] ||
+    fail 'a host override refusal changed the store'
+  ( export CP_RULES='[".config/app/security.yml"]'; cp_run 1 )
+  cp_err 77 'check mode refuses a host override'
+  for target in .config/App/Security.yml .config/app .config/app/security.yml/sub; do
+    printf 'places:\n  - from: settings.yml\n    to: %s\n' "$target" >"$CP_SRC/places.yml"
+    ( export CP_RULES='[".config/app/security.yml"]'; cp_run 0 )
+    cp_err 77 "a conflicting override at $target is refused"
+    assert_contains 'host rule overrides user' "$(cp_err_field message)" "the conflicting override message is shown for $target"
+  done
+  printf 'security_rules:\n  - .config/app/security.yml\nplaces: []\n' >"$CP_SRC/places.yml"
+  ( export CP_RULES='[".config/app/security.yml"]'; cp_run 0 )
+  cp_err 77 'a repo security rule override is refused'
+  assert_contains 'host rule overrides user' "$(cp_err_field message)" 'the repo rule override names the host precedence'
+  printf 'places:\n  - from: settings.yml\n    to: .config/app/security.yml\n    override: true\n' >"$CP_SRC/places.yml"
+  ( export CP_RULES='[".config/app/security.yml"]'; cp_run 0 )
+  cp_err 77 'a repo entry override field is refused'
+  assert_contains 'remove conflicting override' "$(cp_err_field action)" 'the entry override names the removal action'
+  printf 'places:\n  - from: settings.yml\n    to: .config/app/other.yml\n' >"$CP_SRC/places.yml"
+  ( export CP_RULES='[".config/app/security.yml"]'; cp_run 0 )
+  cp_ok
+  assert_eq '.config/app/other.yml' "$(cp_list placed)" 'a non-conflicting sibling placement is delivered'
+  assert_eq 'HOST-RULE-49' "$(<"$home/.config/app/security.yml")" 'the host rule survives a sibling delivery'
+  cat >"$CP_T/host.yml" <<YAML
+account:
+  name: agent
+  owner: $CP_ME
+  folder: $CP_ROOT
+  login_keys:
+    - $host_key
+source: file:///tmp/example.git
+branch: next
+security_rules:
+  - .config/app/security.yml
+YAML
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CP_T/host.yml" 2>"$CP_T/v.err") || fail "security_rules validation failed: $(<"$CP_T/v.err")"
+  assert_contains '.config/app/security.yml' "$out" 'host validation keeps security_rules'
+  printf 'security_rules:\n  - ../escape\n' >"$CP_T/host-bad.yml"
+  rc=0
+  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CP_T/host-bad.yml" >/dev/null 2>&1 || rc=$?
+  assert_eq 78 "$rc" 'an escaping host security rule is refused'
+}
+
+t_42_51() {
+  cp_fixture
+  local sha
+  sha=$(printf '%064d' 0 | tr '0' 'a')
+  mkdir -p "$CP_ROOT/tools/sample/1.0/bin" || fail 'cannot make the sample tool release'
+  chmod 755 "$CP_ROOT/tools" "$CP_ROOT/tools/sample" "$CP_ROOT/tools/sample/1.0" "$CP_ROOT/tools/sample/1.0/bin" || fail 'cannot set sample folder modes'
+  printf '1.0\n' >"$CP_ROOT/tools/sample/1.0/version"
+  chmod 444 "$CP_ROOT/tools/sample/1.0/version"
+  printf '#!/bin/sh\nprintf "1.0\\n"\n' >"$CP_ROOT/tools/sample/1.0/bin/sample"
+  chmod 755 "$CP_ROOT/tools/sample/1.0/bin/sample"
+  ln -s 1.0 "$CP_ROOT/tools/sample/current" || fail 'cannot link sample 1.0'
+  printf 'format: 1\ntools:\n  - name: sample\n    version: "1.0"\n    url: https://example.invalid/sample\n    sha256: %s\n' "$sha" >"$CP_SRC/tools.yml"
+  printf 'settings-A\n' >"$CP_SRC/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: sample\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  cp_pair_51() {
+    local settings version
+    settings=$(<"$CP_STORE/current/settings.yml")
+    version=$(<"$CP_ROOT/tools/sample/current/version")
+    printf '%s/%s\n' "${settings#settings-}" "$version"
+  }
+  assert_eq 'A/1.0' "$(cp_pair_51)" 'the initial settings and tool pair matches'
+  printf 'format: 1\ntools:\n  - name: sample\n    version: "2.0"\n    url: https://example.invalid/sample\n    sha256: %s\n' "$sha" >"$CP_SRC2/tools.yml"
+  printf 'settings-B\n' >"$CP_SRC2/settings.yml"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: sample\n' >"$CP_SRC2/places.yml"
+  ( export CP_FAULT=mixed_pair; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2" )
+  cp_err 1 'a mixed settings and tool generation is refused'
+  assert_contains 'mixed version pair' "$(cp_err_field message)" 'the mixed pair refusal names the mismatch'
+  assert_contains 'switch verified pair together' "$(cp_err_field action)" 'the mixed pair action names switching the pair'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the mixed pair keeps the previous generation active'
+  assert_eq 'settings-A' "$(<"$CP_STORE/current/settings.yml")" 'the previous settings bytes stay reachable'
+  assert_eq 'A/1.0' "$(cp_pair_51)" 'the reader still observes the previous matched pair'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json ]] ||
+    fail 'the refused mixed pair left generated content behind'
+  mkdir -p "$CP_ROOT/tools/sample/2.0/bin" || fail 'cannot make the sample 2.0 release'
+  chmod 755 "$CP_ROOT/tools/sample/2.0" "$CP_ROOT/tools/sample/2.0/bin" || fail 'cannot set 2.0 folder modes'
+  printf '2.0\n' >"$CP_ROOT/tools/sample/2.0/version"
+  chmod 444 "$CP_ROOT/tools/sample/2.0/version"
+  printf '#!/bin/sh\nprintf "2.0\\n"\n' >"$CP_ROOT/tools/sample/2.0/bin/sample"
+  chmod 755 "$CP_ROOT/tools/sample/2.0/bin/sample"
+  rm -f "$CP_ROOT/tools/sample/current" || fail 'cannot replace the sample current link'
+  ln -s 2.0 "$CP_ROOT/tools/sample/current" || fail 'cannot link sample 2.0'
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'settings-B' "$(<"$CP_STORE/current/settings.yml")" 'the verified B settings are published'
+  assert_eq 'B/2.0' "$(cp_pair_51)" 'the reader observes the matched B pair after the tool is installed'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the matched pair switches to the new generation'
 }
