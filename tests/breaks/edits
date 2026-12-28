@@ -2748,7 +2748,7 @@
 +        return true
 
 @ 50.34 core/lib/switch.rb
--        return true if start_old!
+-        return false unless start_old!
 +        return true
 
 @ 50.35 core/lib/services.rb
@@ -2955,6 +2955,24 @@
 @ 50.58 core/lib/switch.rb
 -        return domain == 'system' ? 'unknown' : 'idle'
 +        return 'idle'
+
+@ 50.62 core/lib/switch.rb
+-            restore_proven = begin
+-              wait_old_proof!
++            restore_proven = begin
++              true
+
+@ 50.63 core/lib/switch.rb
+-              reverse_proven = wait_old_proof!
++              reverse_proven = true
+
+@ 50.64 core/lib/switch.rb
+-    def verify_rollback_resource_free!(label)
+-      return if @resource.nil?
+-      verify_resource_free!
++    def verify_rollback_resource_free!(label)
++      return if @resource.nil?
++      nil
 
 @ 50.60 core/bin/ug-run
 -    'child_exit' => child_exit.nil? ? 'unknown' : child_exit.to_s,

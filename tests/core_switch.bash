@@ -823,3 +823,278 @@ t_50_58() {
   sv_sw_line 'enable system/com.old.one' >/dev/null || fail 'the system reverse switch did not enable the old job'
   sv_sw_line "bootstrap system $SW58_REAL" >/dev/null || fail 'the system reverse switch did not bootstrap the old job'
 }
+
+sw6_wrap_launchctl() {
+  mv "$SV_B/launchctl" "$SV_B/launchctl.real"
+  cat >"$SV_B/launchctl" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+st = ENV.fetch('SV_STATE')
+def sw6_read(path)
+  File.file?(path) ? File.read(path).strip : ''
+end
+def sw6_append(st, mode)
+  return if mode.empty? || mode == 'none'
+  path = sw6_read(File.join(st, 'receipt_path'))
+  return if path.empty?
+  service = sw6_read(File.join(st, 'service_name'))
+  service = 'one' if service.empty?
+  move = sw6_read(File.join(st, 'move_id'))
+  line = lambda { |h| File.open(path, 'a') { |f| f.puts(JSON.generate(h)) } }
+  case mode
+  when 'fresh' then line.call('service' => service, 'move_id' => move)
+  when 'duplicate' then 2.times { line.call('service' => service, 'move_id' => move) }
+  when 'wrong_move' then line.call('service' => service, 'move_id' => 'other')
+  when 'wrong_service' then line.call('service' => 'other', 'move_id' => move)
+  end
+end
+def sw6_hold(st)
+  res = sw6_read(File.join(st, 'resource_path'))
+  return if res.empty?
+  pidfile = File.join(st, 'holder_pid')
+  ready = File.join(st, 'holder_ready')
+  File.delete(ready) if File.exist?(ready)
+  code = "f=File.open(#{res.inspect}, 'r+'); exit 1 unless f.flock(File::LOCK_EX); File.write(#{pidfile.inspect}, Process.pid.to_s); File.write(#{ready.inspect}, '1'); sleep 4"
+  pid = Process.spawn('/usr/bin/ruby', '-e', code)
+  Process.detach(pid)
+  deadline = Time.now + 2
+  sleep 0.01 until File.file?(ready) || Time.now >= deadline
+end
+if ARGV[0] == 'bootstrap'
+  plist = ARGV[2].to_s
+  old = ENV['SW6_OLD_PLIST'].to_s
+  if !old.empty? && plist == old
+    sw6_append(st, sw6_read(File.join(st, 'old_receipt')))
+  elsif plist.end_with?('/underground.svc.one.plist')
+    sw6_append(st, sw6_read(File.join(st, 'new_receipt')))
+  end
+elsif ARGV[0] == 'bootout'
+  target = ARGV[1].to_s
+  old_target = ENV['SW6_OLD_TARGET'].to_s
+  if !old_target.empty? && target == old_target && File.exist?(File.join(st, 'hold_on_old_bootout'))
+    sw6_hold(st)
+  elsif target.end_with?('/underground.svc.one') && File.exist?(File.join(st, 'hold_on_new_bootout'))
+    sw6_hold(st)
+  end
+end
+exec(File.join(ENV.fetch('SV_B'), 'launchctl.real'), *ARGV)
+RUBY
+  chmod 755 "$SV_B/launchctl"
+}
+
+sw6_prep() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 5s' owner)"
+  SW6_PLIST=$SV_T/old/old.plist
+  SW6_TARGET=gui/501/com.old.one
+  SW6_RES=$SV_T/old/resource.lock
+  SW6_REC=$SV_T/old/receipt.jsonl
+  SW6_NEW_PLIST=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  sv_sw_old_fixture "$SW6_PLIST" com.old.one at
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  mkdir -p "$SV_T/old"
+  : >"$SW6_RES"
+  chmod 600 "$SW6_RES"
+  : >"$SW6_REC"
+  chmod 600 "$SW6_REC"
+  printf '%s\n' "$SW6_REC" >"$SV_ST/receipt_path"
+  printf '%s\n' "$SW6_RES" >"$SV_ST/resource_path"
+  printf 'one\n' >"$SV_ST/service_name"
+  printf 'move1\n' >"$SV_ST/move_id"
+  printf 'none\n' >"$SV_ST/new_receipt"
+  printf 'none\n' >"$SV_ST/old_receipt"
+  export SW6_OLD_PLIST="$SW6_PLIST" SW6_OLD_TARGET="$SW6_TARGET"
+  sw6_wrap_launchctl
+}
+
+sw6_switch() {
+  local out rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$?
+  SW6_OUT=$out
+  SW6_RC=$rc
+}
+
+sw6_field() {
+  printf '%s' "$SW6_OUT" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); v=ARGV[0].split(".").inject(d){|x,k| x.is_a?(Hash) ? x[k] : nil}; puts(v.nil? ? "" : v.to_s)' "$1"
+}
+
+sw6_mode() {
+  printf '%s\n' "$2" >"$SV_ST/$1"
+}
+
+sw6_receipt_lines() {
+  /usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$SW6_REC"
+}
+
+sw6_receipt_last() {
+  /usr/bin/ruby -rjson -e 'l=File.readlines(ARGV[0]).reject(&:empty?); puts(l.empty? ? "" : l.last)' "$SW6_REC"
+}
+
+sw6_kill_holder() {
+  local pid i=0
+  if [[ -f $SV_ST/holder_pid ]]; then
+    pid=$(<"$SV_ST/holder_pid")
+    if [[ $pid =~ ^[0-9]+$ ]]; then
+      kill "$pid" 2>/dev/null || true
+      while kill -0 "$pid" 2>/dev/null && ((i < 100)); do
+        sleep 0.01
+        i=$((i + 1))
+      done
+    fi
+  fi
+  rm -f "$SV_ST/holder_pid" "$SV_ST/holder_ready"
+}
+
+sw6_enabled() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json"
+}
+
+t_50_62() {
+  sw6_prep
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST
+  sw6_mode new_receipt none
+  sw6_mode old_receipt fresh
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one
+  assert_eq 124 "$SW6_RC" "a missing new receipt times out ($SW6_OUT)"
+  assert_eq 124 "$(sw6_field code)" 'the forward timeout code'
+  assert_eq switch-timeout "$(sw6_field id)" 'the forward timeout id'
+  assert_contains 'did not prove' "$(sw6_field text)" 'the forward timeout says it did not prove'
+  assert_contains 'check the receiver' "$(sw6_field do)" 'the forward timeout action names the receiver'
+  assert_contains 'old service was restored' "$(sw6_field do)" 'the forward rollback reports the old service restored'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the forward rollback left the service off'
+  [[ ! -e $SW6_NEW_PLIST ]] || fail 'the forward rollback left the new plist'
+  [[ -f $SV_ST/loaded/gui_501_com_old_one && ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the forward rollback did not restore the old job'
+  assert_eq 1 "$(sw6_receipt_lines)" 'the restored old service wrote one fresh receipt'
+  assert_contains '"move_id":"move1"' "$(sw6_receipt_last)" 'the restored old receipt carries the move id'
+  local bootout_new boot_old
+  bootout_new=$(sv_sw_line "bootout user/$(id -u)/underground.svc.one") || fail 'the forward rollback did not stop the new job'
+  boot_old=$(sv_sw_line "bootstrap gui/501 $plist") || fail 'the forward rollback did not start the old job'
+  [[ $bootout_new -lt $boot_old ]] || fail 'the old job was restored before the new job stopped'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  : >"$SV_ST/launchctl.log"
+  sw6_mode new_receipt none
+  sw6_mode old_receipt none
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one
+  assert_eq 1 "$SW6_RC" "a restored old service without a fresh receipt fails rollback ($SW6_OUT)"
+  assert_eq switch-rollback "$(sw6_field id)" 'the unproven old restore is a rollback failure'
+  assert_contains 'did not prove a fresh result' "$(sw6_field text)" 'the unproven old restore names the missing result'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the unproven old restore left the new service off'
+  [[ ! -e $SW6_NEW_PLIST ]] || fail 'the unproven old restore left the new plist'
+  assert_eq 0 "$(sw6_receipt_lines)" 'the unproven old restore wrote no receipt'
+}
+
+t_50_63() {
+  sw6_prep
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid
+  uid=$(id -u)
+  sw6_mode new_receipt fresh
+  sw6_mode old_receipt none
+  printf 'forward\n' >"$SV_ST/move_id"
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id forward on one
+  assert_eq 0 "$SW6_RC" "the forward move for the reverse fixture succeeds ($SW6_OUT)"
+  assert_eq one "$(sw6_enabled)" 'the reverse fixture recorded the new service on'
+  [[ -f $SW6_NEW_PLIST && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the reverse fixture did not replace the old job'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  : >"$SV_ST/launchctl.log"
+  printf 'reverse1\n' >"$SV_ST/move_id"
+  sw6_mode new_receipt none
+  sw6_mode old_receipt fresh
+  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id reverse1 off one
+  assert_eq 0 "$SW6_RC" "a reverse move with a fresh restored receipt succeeds ($SW6_OUT)"
+  assert_eq off "$(sw6_field state)" 'the reverse move reports off'
+  assert_eq '' "$(sw6_enabled)" 'the reverse move cleared the enabled service'
+  [[ ! -e $SW6_NEW_PLIST && ! -e $SV_ST/loaded/user_${uid}_underground_svc_one && -e $SV_ST/loaded/gui_501_com_old_one && ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the reverse move did not stop the new job and restore the old job'
+  assert_eq 1 "$(sw6_receipt_lines)" 'the reverse move recorded one restored receipt'
+  assert_contains '"move_id":"reverse1"' "$(sw6_receipt_last)" 'the reverse receipt carries the reverse move id'
+  local bootout_new boot_old
+  bootout_new=$(sv_sw_line "bootout user/$uid/underground.svc.one") || fail 'the reverse move did not stop the new job'
+  boot_old=$(sv_sw_line "bootstrap gui/501 $plist") || fail 'the reverse move did not restore the old job'
+  [[ $bootout_new -lt $boot_old ]] || fail 'the reverse move started the old job before the new job stopped'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  : >"$SV_ST/launchctl.log"
+  sw6_mode new_receipt fresh
+  sw6_mode old_receipt none
+  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" on one
+  assert_eq 0 "$SW6_RC" "the second forward fixture succeeds ($SW6_OUT)"
+  assert_eq one "$(sw6_enabled)" 'the second forward fixture recorded the new service on'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  : >"$SV_ST/launchctl.log"
+  printf 'reverse2\n' >"$SV_ST/move_id"
+  sw6_mode new_receipt fresh
+  sw6_mode old_receipt none
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id reverse2 off one
+  assert_eq 124 "$SW6_RC" "a reverse move without a fresh restored receipt times out ($SW6_OUT)"
+  assert_eq switch-timeout "$(sw6_field id)" 'the reverse timeout id'
+  assert_contains 'did not prove' "$(sw6_field text)" 'the reverse timeout says it did not prove'
+  assert_contains 'check the receiver' "$(sw6_field do)" 'the reverse timeout action names the receiver'
+  assert_contains 'rolled back' "$(sw6_field do)" 'the reverse timeout reports the rollback'
+  assert_eq one "$(sw6_enabled)" 'the failed reverse restored the new service on'
+  [[ -f $SW6_NEW_PLIST && -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the failed reverse did not restore the new job or left the old job loaded'
+  assert_eq 1 "$(sw6_receipt_lines)" 'the reverse rollback recorded one fresh new receipt'
+  assert_contains '"move_id":"reverse2"' "$(sw6_receipt_last)" 'the reverse rollback receipt carries the move id'
+  local boot_old2 bootout_old boot_new2
+  boot_old2=$(sv_sw_line "bootstrap gui/501 $plist") || fail 'the failed reverse did not start the old job'
+  bootout_old=$(sv_sw_line 'bootout gui/501/com.old.one') || fail 'the reverse rollback did not stop the old job'
+  boot_new2=$(sv_sw_line "bootstrap user/$uid $SW6_NEW_PLIST") || fail 'the reverse rollback did not restore the new job'
+  [[ $boot_old2 -lt $bootout_old && $bootout_old -lt $boot_new2 ]] || fail 'the reverse rollback order was wrong'
+}
+
+t_50_64() {
+  sw6_prep
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid
+  uid=$(id -u)
+  sw6_mode new_receipt none
+  sw6_mode old_receipt fresh
+  : >"$SV_ST/hold_on_new_bootout"
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id holdf on one
+  sw6_kill_holder
+  assert_eq 1 "$SW6_RC" "a resource held after the new job stops fails the forward rollback ($SW6_OUT)"
+  assert_eq switch-rollback "$(sw6_field id)" 'the held forward rollback id'
+  assert_contains 'resource' "$(sw6_field text)" 'the held forward rollback names the resource'
+  assert_contains 'must not both run' "$(sw6_field do)" 'the held forward rollback warns about both jobs'
+  assert_eq '' "$(sw6_enabled)" 'the held forward rollback left the new service off'
+  [[ ! -e $SW6_NEW_PLIST ]] || fail 'the held forward rollback left the new plist'
+  [[ ! -e $SV_ST/loaded/gui_501_com_old_one && -f $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the held forward rollback restarted the old job while the resource was held'
+  assert_eq 0 "$(sw6_receipt_lines)" 'the held forward rollback wrote no receipt'
+  rm -f "$SV_ST/hold_on_new_bootout"
+
+  : >"$rec"
+  chmod 600 "$rec"
+  : >"$SV_ST/launchctl.log"
+  sw6_mode new_receipt fresh
+  sw6_mode old_receipt none
+  sw6_switch --wait 2 on one
+  assert_eq 0 "$SW6_RC" "the reverse fixture switches the new service on ($SW6_OUT)"
+  assert_eq one "$(sw6_enabled)" 'the reverse fixture recorded the new service on'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  : >"$SV_ST/launchctl.log"
+  printf 'reverse\n' >"$SV_ST/move_id"
+  : >"$SV_ST/hold_on_old_bootout"
+  sw6_mode new_receipt fresh
+  sw6_mode old_receipt none
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id reverse off one
+  sw6_kill_holder
+  assert_eq 1 "$SW6_RC" "a resource held after the old job stops fails the reverse rollback ($SW6_OUT)"
+  assert_eq switch-rollback "$(sw6_field id)" 'the held reverse rollback id'
+  assert_contains 'resource' "$(sw6_field text)" 'the held reverse rollback names the resource'
+  assert_contains 'must not both run' "$(sw6_field do)" 'the held reverse rollback warns about both jobs'
+  assert_eq '' "$(sw6_enabled)" 'the held reverse rollback left the new service off'
+  [[ ! -e $SW6_NEW_PLIST && ! -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the held reverse rollback left a job active'
+  assert_eq 0 "$(sw6_receipt_lines)" 'the held reverse rollback wrote no receipt'
+}

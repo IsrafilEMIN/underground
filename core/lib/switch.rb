@@ -174,6 +174,7 @@ module UG
       @old_changed = false
       @old_was_loaded = false
       @old_restore_safe = true
+      @old_active = false
       @resource = nil
       @receipt = nil
       @move_id = nil
@@ -214,9 +215,6 @@ module UG
         @resource_identity = resource_probe!(false)
       end
       return unless @receipt || @move_id
-      unless action == 'on'
-        raise UG::Error.new(78, 'switch-settings', '--receipt is only for switching on', 'use it with on')
-      end
       if @receipt.nil? || @move_id.nil?
         raise UG::Error.new(78, 'switch-settings', '--receipt needs --move-id', 'give the move identifier')
       end
@@ -226,6 +224,11 @@ module UG
       unless %w[always every at].include?(entry['when_kind'])
         raise UG::Error.new(78, 'switch-settings', '--receipt needs a launchd service', 'use it with an always, every or at service')
       end
+      @receipt_guard = Receipt.new(@receipt, name, @move_id)
+    end
+
+    def arm_receipt!(name)
+      return if @receipt.nil?
       @receipt_guard = Receipt.new(@receipt, name, @move_id)
     end
 
@@ -277,6 +280,7 @@ module UG
       @old_changed = false
       @old_was_loaded = false
       @old_restore_safe = true
+      @old_active = false
       return if @old_target.nil? && @old_plist.nil?
       raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? || @old_plist.nil?
       validate_old_plist!
@@ -435,7 +439,10 @@ module UG
         else :loaded
         end
       end
-      return true if after == :absent
+      if after == :absent
+        @old_active = false
+        return true
+      end
       if after == :error
         raise UG::Error.new(77, 'switch-old', 'the old service state could not be read after the stop', 'the new service was not started; check the old service as its owner')
       end
@@ -452,11 +459,13 @@ module UG
       state = old_state
       undone = undo_old_enable!
       @old_restore_safe = undone && state == 'absent'
+      @old_active = !@old_restore_safe
       undone
     end
 
     def start_old!
       @old_restore_safe = true
+      @old_active = false
       begin
         validate_old_plist!
       rescue UG::Error
@@ -473,6 +482,8 @@ module UG
         ok, = run_cmd(old_cmd('enable', @old_target))
         return false unless ok
         @old_disabled = false
+        @old_restore_safe = true
+        @old_active = true
         return true
       end
       @old_restore_safe = false
@@ -497,7 +508,11 @@ module UG
         end
         if loaded
           final = old_state
-          return true if final == 'running' || final == 'idle'
+          if final == 'running' || final == 'idle'
+            @old_restore_safe = true
+            @old_active = true
+            return true
+          end
         end
       rescue StandardError, SignalException
         abort_old_start!
@@ -507,12 +522,23 @@ module UG
       false
     end
 
-    def recover_old_before_new!
+    def recover_old_before_new!(name)
       return true unless @old_target && @old_changed
       if @old_was_loaded
-        return true if start_old!
-        restore_old_enable!
-        return false
+        begin
+          arm_receipt!(name) unless @receipt.nil?
+        rescue UG::Error
+          return false
+        end
+        return false unless start_old!
+        unless @receipt.nil?
+          begin
+            return wait_old_proof!
+          rescue UG::Error
+            return false
+          end
+        end
+        return true
       end
       restore_old_enable!
     end
@@ -614,6 +640,17 @@ module UG
       end
     end
 
+    def wait_old_proof!
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
+      loop do
+        state = old_state
+        receipt_ok = @receipt_guard.nil? || @receipt_guard.received?
+        return true if receipt_ok && (state == 'running' || state == 'idle')
+        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        sleep 0.25
+      end
+    end
+
     def wait_new_idle(name, entry)
       return true if entry['when_kind'] == 'always' || entry['when_kind'] == 'on_call'
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
@@ -656,6 +693,13 @@ module UG
                     'the old and new service must not both run; check both services and the route, then fix by hand')
     end
 
+    def verify_rollback_resource_free!(label)
+      return if @resource.nil?
+      verify_resource_free!
+    rescue UG::Error => e
+      raise rollback_error("the resource is still held after stopping #{label}: #{e.message}")
+    end
+
     def rollback_on!(commit, enabled_before, name, entry)
       begin
         @engine.set_enabled(enabled_before)
@@ -671,22 +715,55 @@ module UG
         raise rollback_error("service #{name} or its route is still active")
       end
       if @old_target && @old_changed
-        if @resource
+        verify_rollback_resource_free!(name)
+        if @old_was_loaded
           begin
-            verify_resource_free!
+            arm_receipt!(name) unless @receipt.nil?
           rescue UG::Error => e
-            raise rollback_error("the resource is still held after stopping #{name}: #{e.message}")
+            raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
           end
+          restored = start_old!
+          raise rollback_error('the old service could not be started again') unless restored
+          unless @receipt.nil?
+            restore_proven = begin
+              wait_old_proof!
+            rescue UG::Error => e
+              raise rollback_error("the restored old service did not prove a fresh result: #{e.message}")
+            end
+            raise rollback_error('the restored old service did not prove a fresh result') unless restore_proven
+          end
+        else
+          restored = restore_old_enable!
+          raise rollback_error('the old service could not be started again') unless restored
         end
-        restored = @old_was_loaded ? start_old! : restore_old_enable!
-        raise rollback_error('the old service could not be started again') unless restored
       end
       true
     end
 
     def rollback_off!(commit, enabled_before, name, entry)
       raise rollback_error('the old service could not be disabled after a failed start') if @old_restore_safe == false
+      if @old_target && @old_active
+        begin
+          stop_old!
+        rescue UG::Error => e
+          raise rollback_error("the old service could not be stopped before restoring #{name}: #{e.message}")
+        end
+        raise rollback_error('the old service is still active after stopping it') if @old_active
+      end
+      verify_rollback_resource_free!('the old service')
       applied = nil
+      started_at = nil
+      baseline_runs = nil
+      unless @receipt.nil?
+        begin
+          arm_receipt!(name)
+        rescue UG::Error => e
+          raise rollback_error("the receiver could not be checked before restoring #{name}: #{e.message}")
+        end
+        started_at = Services.now_iso
+        baseline = @engine.saved_job_state(name, entry['as'])
+        baseline_runs = baseline['runs'].is_a?(Integer) ? baseline['runs'] : nil
+      end
       begin
         @engine.set_enabled(enabled_before)
         applied = @engine.apply(commit: commit, lock: false)
@@ -695,6 +772,14 @@ module UG
       end
       unless on_confirmed?(applied, name, entry)
         raise rollback_error("service #{name} is not confirmed on after rollback")
+      end
+      unless @receipt.nil?
+        rollback_new_proven = begin
+          wait_proof(name, entry, started_at, baseline_runs)
+        rescue UG::Error => e
+          raise rollback_error("service #{name} did not prove a fresh result after rollback: #{e.message}")
+        end
+        raise rollback_error("service #{name} did not prove a fresh result after rollback") unless rollback_new_proven
       end
       true
     end
@@ -738,6 +823,7 @@ module UG
         begin
           stop_old! if @old_target
           verify_resource_free! if @old_target && @resource
+          arm_receipt!(name) unless @receipt.nil?
           new_phase = true
           started_at = Services.now_iso
           baseline = @engine.saved_job_state(name, entry['as'])
@@ -783,7 +869,7 @@ module UG
             action = "check the receiver; #{action}" if %w[switch-timeout switch-receipt].include?(original.id)
             raise UG::Error.new(original.code, original.id, original.message, action)
           end
-          restored = recover_old_before_new!
+          restored = recover_old_before_new!(name)
           if restored
             action = @old_changed ? 'the new service was not started; the old service was re-enabled; check its launchd state' : 'nothing was changed'
             raise UG::Error.new(original.code, original.id, original.message, action)
@@ -831,15 +917,24 @@ module UG
           end
           verify_resource_free! if @old_target && @resource
           if @old_target && @old_plist
+            arm_receipt!(name) unless @receipt.nil?
             unless start_old!
               raise UG::Error.new(1, 'switch-failed', 'the old service could not be started', 'the old service could not be started')
+            end
+            unless @receipt.nil?
+              reverse_proven = wait_old_proof!
+              unless reverse_proven
+                raise UG::Error.new(124, 'switch-timeout', "service #{name} did not prove a good run in time", 'the switch takes too long')
+              end
             end
           end
         rescue StandardError, SignalException => e
           e = switch_failure(e)
           raise e if e.id == 'switch-resource'
           rollback_off!(commit, enabled, name, entry)
-          raise UG::Error.new(e.code, e.id, e.message, 'rolled back: the new service is on again')
+          action = 'rolled back: the new service is on again'
+          action = "check the receiver; #{action}" if %w[switch-timeout switch-receipt].include?(e.id)
+          raise UG::Error.new(e.code, e.id, e.message, action)
         end
         record_switch(name, 'off')
         { 'format' => Services::FORMAT, 'service' => name, 'state' => 'off', 'old' => @old_target.to_s }
