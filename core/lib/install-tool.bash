@@ -381,6 +381,29 @@ ins_unpack_expanded() {
   ins_unpack_tar "$ins_stage/plain"
 }
 
+# The folder of an archived tool is closed to other users, so test a stored
+# version through a locked-down copy under the store when needed.
+ins_smoke_test_stored() {
+  local dir=$1 parent=${1%/*} mode parent_mode direct=1 stage
+  [[ $parent == "$dir" ]] && parent=.
+  mode=$(ug_mode_of "$dir" 2>/dev/null) || mode=
+  parent_mode=$(ug_mode_of "$parent" 2>/dev/null) || parent_mode=
+  if [[ -n $mode ]] && (( (8#$mode & 8#005) != 8#005 )); then direct=0; fi
+  if ins_is_root && [[ -n $parent_mode ]] && (( (8#$parent_mode & 8#005) != 8#005 )); then direct=0; fi
+  if (( direct == 1 )); then
+    ins_smoke_test "$dir"
+    return
+  fi
+  stage=$(mktemp -d "$ins_store/.stage.XXXXXX") || ins_die failed 'cannot make a staging folder for the start test'
+  ins_must chmod 755 "$stage"
+  ins_must mkdir "$stage/copy"
+  ins_must cp -R "$dir/." "$stage/copy/"
+  ins_must ins_lock_down "$stage/copy"
+  ins_smoke_test "$stage/copy"
+  chmod -R u+w -- "$stage" 2>/dev/null || true
+  rm -rf -- "$stage" 2>/dev/null || true
+}
+
 ug_install_main() {
   ins_reset
   local given rc mode got found linked count total_bytes entry shown top tested tmp_dest answer archive from url_mod
@@ -501,8 +524,6 @@ ug_install_main() {
   ins_must mkdir -p "$ins_tool_dir"
   ins_check_folders "$ins_tool_dir"
   if ins_is_root; then
-    # A closed folder would install fine and then be useless for the agent.
-    ins_must chmod 755 "$ins_tool_dir"
     mode=$(ug_mode_of "$ins_store") || ins_die unsafe "cannot read the mode of $ins_store"
     (( (8#$mode & 8#005) == 5 )) || ins_die settings "other users cannot open the store $ins_store; give it mode 755"
   fi
@@ -542,7 +563,7 @@ ug_install_main() {
     if (( current_ok == 1 && test_changed == 0 )); then
       ins_event=unchanged
     else
-      ins_smoke_test "$ins_dest"
+      ins_smoke_test_stored "$ins_dest"
       if (( test_changed == 1 )); then
         ins_must ins_store_test_spec "$test_spec"
       fi
@@ -552,6 +573,10 @@ ug_install_main() {
         ins_switch_current
         ins_event=switched
       fi
+    fi
+    if ins_is_root; then
+      # A closed folder would install fine and then be useless for the agent.
+      ins_must chmod 755 "$ins_tool_dir"
     fi
     printf '%s@%s\n' "$ins_name" "$ins_version"
     exit 0
@@ -658,6 +683,10 @@ ug_install_main() {
   ins_must mv "$tmp_dest" "$ins_dest"
   ins_switch_current
   ins_event=installed
+  if ins_is_root; then
+    # A closed folder would install fine and then be useless for the agent.
+    ins_must chmod 755 "$ins_tool_dir"
+  fi
 
   printf '%s@%s\n' "$ins_name" "$ins_version"
 }

@@ -12,8 +12,10 @@ The tool block has two sides. `ug-sync` runs as the owner, checks `tools.yml` an
 | `<root>/wish/tools.json` | owner, `0644` | the wish: one atomic rename, at most 256 KB, rewritten only when its content changes |
 | `<root>/tools` | root, `0755` | the tool store |
 | `<root>/tools/result.json` | root, `0644` | the result of the root service, one atomic rename |
+| `<root>/tools/<name>/` | root, `0755`; `0700` when archived | per-tool folder; an archived folder denies agent access |
 | `<root>/tools/<name>/<version>/` | root | one installed version, kept for way back |
 | `<root>/tools/<name>/current` | root, symlink | points to the installed `<version>` |
+| `<root>/tools/<name>/.lifecycle.json` | root, owner only | archive marker: `format: 1`, `name`, `state: archived`, `version` |
 | `<root>/lib/tools.rb` | root, `0444` | the shared validator |
 | `<root>/bin/ug-tools` | root, `0555` | the service entry, run as root |
 | `<root>/logs/ug-tools.log` | root | service log |
@@ -34,6 +36,7 @@ tools:
     strip: 1
     test: [--version]
     test_seconds: 15
+    state: active
 ```
 
 | Field | Rule | Default |
@@ -41,14 +44,30 @@ tools:
 | `name` | `^[a-z0-9][a-z0-9._-]{0,63}$`, once in the list, not `result.json` or `install.log` | must be given |
 | `version` | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`, not `latest`, not `current`; text, so quote `"1.10"` | must be given |
 | `kind` | `bin`, `tar`, `tar.gz`, `zip` | `bin` |
-| `url` | starts with `https://`, no spaces or control characters, at most 2000 characters | must be given |
-| `sha256` | 64 lowercase hex digits in quotes so YAML reads even an all-digit hash as text | must be given |
+| `url` | starts with `https://`, no spaces or control characters, at most 2000 characters; required for `active`, optional for `archived` and `absent` | must be given for `active` |
+| `sha256` | 64 lowercase hex digits in quotes so YAML reads even an all-digit hash as text; required for `active`, optional for `archived` and `absent` | must be given for `active` |
 | `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part | the name |
 | `strip` | 0 or 1; 1 not with `bin` | 0 |
 | `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters; the start test must print the release identity (see below) | `[--version]` |
 | `test_seconds` | 1 to 120 | 15 |
+| `state` | `active`, `archived` or `absent`; an unknown state makes the whole list invalid | `active` |
 
-`format` must be `1` and `tools` must be a list of at most 100 entries; the normalized list must fit the 256 KB wish, measured with the longest accepted commit form (`local-<64 lowercase hex>`), so an oversized list is refused before delivery and in `--check`. An unknown field, a wrong type or a second entry with the same name makes the whole list invalid. `latest` and `current` are refused in any letter case because macOS is case-insensitive. A `url` must parse as HTTPS with a valid host and no user name, password or other credentials. `ug-sync` checks the whole list before switching anything: an invalid list exits `78` with id `tools-invalid`, switches neither config nor a tool, and leaves the old wish in place. The problem reaches the published status.
+Every entry still requires an exact `name` and exact `version` (never `latest` or `current`). A `state: active` entry requires the full pinned artifact, layout and start declaration: `url` and `sha256` are required, while `kind`, `program`, `strip`, `test` and `test_seconds` use their defaults. A `state: archived` or `state: absent` entry may omit `url` and `sha256`, but every known field that is given is validated and `kind`, `program`, `strip`, `test` and `test_seconds` keep their defaults.
+
+`format` must be `1` and `tools` must be a list of at most 100 entries; the normalized list must fit the 256 KB wish, measured with the longest accepted commit form (`local-<64 lowercase hex>`), so an oversized list is refused before delivery and in `--check`. An unknown field, a wrong type, an unknown `state` or a second entry with the same name makes the whole list invalid. `latest` and `current` are refused in any letter case because macOS is case-insensitive. A `url` must parse as HTTPS with a valid host and no user name, password or other credentials. `ug-sync` checks the whole list before switching anything: an invalid list exits `78` with id `tools-invalid`, switches neither config nor a tool, and leaves the old wish in place. The problem reaches the published status.
+
+## Lifecycle
+
+Each entry has a `state`: `active` (the default), `archived` or `absent`. The root service checks the recovery gate before every action, then applies the requested state.
+
+- `active`: the installer installs or reactivates the exact verified version. After a successful installer run the tool folder is restored to mode `0755` if it was archived, and the archive marker `<root>/tools/<name>/.lifecycle.json` is removed. A fresh install runs the start test and release identity checks below. A failed reactivation leaves the folder at `0700` with no `current` link.
+- `archived`: the root service removes `<root>/tools/<name>/current` if present, writes a root-owned owner-only `<root>/tools/<name>/.lifecycle.json` with `format: 1`, `name`, `state: archived` and `version`, and changes the tool folder to `0700`. The agent can then traverse neither normal managed paths (`<root>/tools/<name>/current/...`) nor direct paths (`<root>/tools/<name>/<version>/...`). All installed versions are retained. Archiving is idempotent, and a missing tool folder is a successful no-op. Setting `state: active` reverses it after the installer succeeds.
+- `absent`: after approval, the root service deletes only the managed `<root>/tools/<name>` folder. Before deleting anything it validates every top-level item: only `current` (a symlink), `.lifecycle.json` (a plain file), `.manifest-<ver>` (a plain file), `.test-<ver>` (a plain file), and `<ver>` directories whose name matches the version rule and is not `latest` or `current` are recognized. Inside a version tree only directories and plain files are allowed, with no symlinks or special files. Any unknown or unexpected item refuses with `77` and deletes nothing. Recursive deletion never follows symlinks, makes directories owner-writable before unlinking their children, and leaves unrelated sibling files under `<root>/tools` untouched.
+- An omitted entry (no entry for that tool in `tools.yml`, including `tools: []`) is not a removal: the root service does nothing to that tool. Updates stop, and installed access, archive state, data and recovery copies stay unchanged.
+
+`absent` requires a preview and owner approval, enforced by sync/places before the wish is published, not inside the tool service. Run `ug-sync --check --json`: its `tools` list reports actions `added`, `changed`, `archived`, `removed` and `no longer requested`, with old and requested versions and any `dependents`; an absent tool adds `tool:<name>` to the withdrawal `removals`. Approve with `ug-setup --approve-withdrawal <plan-id>`. Dependents in `places.yml` or `services.yml` refuse both archive and removal with exit `2` and id `tool-dependents`. Data outside the tool store is not deleted by removal; this is an open gap.
+
+The recovery gate applies to every state before any action. An unsafe, damaged, blocked, cleanup-pending or pending-trial gate records a failure for the entry and changes nothing: no download, install, archive, removal or `current` link change. A held rejected selection refuses its exact version (`2`) until resolved.
 
 ## Start test and release identity
 
@@ -70,19 +89,25 @@ For example, with `name: gh` and `version: "2.103.3"`, `2.103.3`, `gh 2.103.3`, 
 | the start test exits nonzero | `1` | `the start test of <name>@<version> ended with exit <code>; the version in use stays` |
 | the start test runs longer than `test_seconds` | `124` | `the start test of <name>@<version> took more than <test_seconds> seconds; the version in use stays` |
 
-The check applies to a fresh install and to a stored version whenever the installer runs the start test, for example a revert that switches `current` to the stored version. A stored version already at `current` with the same start command and time limit does not run the test; if either changes, the stored release is tested again before the installer reports success. A failed start test stores nothing on a fresh install and leaves `current` unchanged. The installer's last error line becomes the result entry's `text`, so these failures show under `tool-failed:<name>` like any other start test failure.
+The check applies to a fresh install and to a stored version whenever the installer runs the start test, for example a revert that switches `current` to the stored version or a reactivation of an archived tool. A stored version already at `current` with the same start command and time limit does not run the test; if either changes, the stored release is tested again before the installer reports success. A failed start test stores nothing on a fresh install and leaves `current` unchanged. The installer's last error line becomes the result entry's `text`, so these failures show under `tool-failed:<name>` like any other start test failure.
+
+A stored version must also be testable while its tool folder is archived at `0700`. The installer tests directly in the stored folder only when that folder grants other read and traverse permission (`005`); otherwise it copies the stored version to a staging directory under `<root>/tools` (mode `0755`), locks down the copy, runs the start test on the copy, and removes the copy afterwards. Identity and digest checks remain unchanged. A failed reactivation leaves the folder at `0700` and creates no `current` link.
+
+### Release identity decision (X01)
+
+The owner keeps the complete exact pinned YAML declaration in the owner commit, and new or private tools are entered directly. A reviewed recipe or index is only a copy or preparation aid: no runtime catalog, lookup or cache is required or used. Repository and platform metadata are ignored. Release identity requires digest verification plus the exact version output check above; a missing or wrong identity or digest keeps the prior release in use. A trusted publisher-authenticated record is outside format 1 (open gap).
 
 ## The wish: `<root>/wish/tools.json`
 
-Every field is present with defaults filled in, tools in list order:
+All known fields are present with defaults filled in, tools in list order. An active entry uses the key order `name`, `version`, `kind`, `url`, `sha256`, `program`, `strip`, `test`, `test_seconds`, `state`. An archived or absent entry omits `url` and `sha256` unless they were given in the input, and still includes `kind`, `program`, `strip`, `test`, `test_seconds` and `state`:
 
 ```json
-{"format":1,"commit":"40 or 64 lowercase hex digits, or local-<64 lowercase hex>","tools":[{"name":"gh","version":"2.103.3","kind":"zip","url":"https://...","sha256":"...","program":"bin/gh","strip":1,"test":["--version"],"test_seconds":15}]}
+{"format":1,"commit":"40 or 64 lowercase hex digits, or local-<64 lowercase hex>","tools":[{"name":"gh","version":"2.103.3","kind":"zip","url":"https://...","sha256":"...","program":"bin/gh","strip":1,"test":["--version"],"test_seconds":15,"state":"active"}]}
 ```
 
 - `ug-sync` writes the wish only when its bytes change; the comparison is byte-for-byte, so unchanged non-ASCII test words keep the file and its mtime.
 - A config repo that never had `tools.yml` and has no wish file writes no wish.
-- Setting `tools: []` in `tools.yml` writes a wish with an empty list under the new commit and replaces stale content atomically; it never deletes the wish file. Deleting `tools.yml` after a prior tool list or retained wish is refused with `78` (`missing tools.yml`, `restore tools.yml`) and keeps the prior delivery.
+- Setting `tools: []` in `tools.yml` writes a wish with an empty list under the new commit and replaces stale content atomically; it never deletes the wish file and never uninstalls or changes any tool on disk. Deleting `tools.yml` after a prior tool list or retained wish is refused with `78` (`missing tools.yml`, `restore tools.yml`) and keeps the prior delivery.
 - A failed empty-wish write stays pending in the places manifest (`wish_pending`) and retries on every later sync and commit until written.
 - `--check` validates the list but writes no wish.
 - If there is a valid list (or a pending/retained empty wish) and `<root>/wish` is missing, a symlink, not owned by the owner, or not mode `0755`, or the wish file is not a plain owner file, the config is still delivered and status shows `wish-missing`. Once repaired, the next sync writes the wish, clears the pending flag and the message.
@@ -115,10 +140,10 @@ The root service keeps one private record per tool in `<root>/tools/.tools-state
 - `exit` `69`: the tool waits until 300 seconds after that result, then runs on the first service run at or after that time. A changed wish or commit keeps the original wait end; a further `69` starts a new 300-second wait.
 - `exit` `75`: the tool runs again on the next service run.
 - Any other non-zero `exit`: the tool is not run again while its entry stays unchanged.
-- Changing any field of a tool entry (for example `version`, `url`, `sha256` or `test`) gives it no matching record, so it runs on the next service run without waiting. A new tool runs on the next service run; a tool removed from the list and later added back runs again.
+- Changing any field of a tool entry (for example `version`, `url`, `sha256`, `state` or `test`) gives it no matching record, so it runs on the next service run without waiting. A new tool runs on the next service run; a tool removed from the list and later added back runs again.
 - A changed wish or commit publishes a new result for that commit even when every tool was carried and no installer ran. Unchanged tools that are not due keep their entries in that result; a due tool runs and updates its entry.
 - `tool-failed:<name>` timing uses the first failed attempt: an `exit` `69` result is reported only after 15 minutes from its additive `failed_at` timestamp, which cached entries preserve across unrelated commits and wish rewrites, even though a retry starts 300 seconds after an `exit` `69` result.
-- `ug-tools` and `ug-install-tool` check `<root>/recovery/state.json` before installing or updating. A missing file means no gate. An existing state file that is damaged, unreadable, a symlink or unsafe, or that records a blocked, cleanup-pending or pending trial stage, gives exit `75` and starts no download or install. A held rejected selection matching the requested `<name>@<version>` gives exit `2`; resolve it with `ug-recover --root <root> resolve --tool <name>`. The held refusal is retried on the next service look, so a resolved selection installs again without a new wish.
+- `ug-tools` and `ug-install-tool` check `<root>/recovery/state.json` before any tool action, including `active`, `archived` and `absent`. A missing file means no gate. An existing state file that is damaged, unreadable, a symlink or unsafe, or that records a blocked, cleanup-pending or pending trial stage, gives exit `75` and starts no download, install, archive or removal, and changes nothing. A held rejected selection matching the requested `<name>@<version>` gives exit `2`; resolve it with `ug-recover --root <root> resolve --tool <name>`. The held refusal is retried on the next service look, so a resolved selection installs again without a new wish.
 - Sync reads safe recovery metadata `<root>/recovery.json` (plain, not a symlink, at most 64 KB and not writable by group or others); for each tool it adds one fact `recovery <name>` with any of stage/pending, accepted, held, cleanup pending and blocked. Invalid or unsafe metadata is ignored.
 
 ## Generations and held snapshots
@@ -147,7 +172,7 @@ The owner does not wait for root. Each sync run reads the wish and the result an
 
 - A held entry is a safe pending state, not an install failure: status is `attention` with message id `held` (count only, advice to install the required tool or fix `places.yml`) and optional fact `held back`; other message ids mean a real problem.
 - One failed tool does not stop the others on the root side; each failed tool has its own `tool-failed:<name>` message with its exit code and last text line. Failed result entries may also carry additive `active_version` and `failed_at`; `failed_at` is the first failed attempt and stays frozen while the failed entry is cached. When the entry carries `active_version`, the text adds `; active version <version>` or `; no active version` before the detail; `ug-status` shows that text. An omitted `active_version` adds no clause.
-- `ug-status` shows one fact per tool whose result exit is 0: name `tool <name>`, text `<version>`.
+- `ug-status` shows one fact per tool whose result exit is 0: name `tool <name>`, text `<version>` for an active tool; an archived or absent tool shows `archived` or `absent` in that fact.
 - Problems stay active with their first `since` time while they last and disappear (including the optional alert `end` event) on the next good result or list.
 - If the result file is missing, malformed or from another commit, status stays readable and safe: nothing is invented, and a wish older than 15 minutes without a `done` or `refused` result (or fresh `-` refusal) shows `tools-late`.
 
@@ -179,12 +204,14 @@ Every caller uses `<root>/tools/<name>/current/<program>`. For `gh` with `progra
 ## Way back and recovery
 
 - Revert a version in `tools.yml` and push: the old version is still in `<root>/tools/<name>/<old>/`, and only `current` moves back after the root service checks it; no new download is needed when the version folder is still there.
-- Remove a tool from the list: it is no longer started or switched, its held settings clear, and its store folder stays.
+- Archive a tool with `state: archived` and push: `current` is removed, `.lifecycle.json` is written and the folder becomes `0700`; all installed versions remain for way back. Set `state: active` and push to reactivate after the installer succeeds.
+- Remove a tool with `state: absent` and push after `ug-sync --check --json` and `ug-setup --approve-withdrawal <plan-id>`: only recognized managed items under `<root>/tools/<name>` are deleted; unrelated sibling files and data outside the tool store stay (the latter is an open gap).
+- Omit a tool entry from `tools.yml` and push: updates stop and its record drops when the service processes the new wish, but the root service never uninstalls it and never changes its installed access, archive state, data or recovery copies.
 - Fix an invalid list and push: the new valid wish replaces the old one, `tools-invalid` clears, and the root service continues.
-- Remove a failed tool and push: its record drops when the service processes the new wish, and other tools are not repeated.
+- Remove a failed tool entry from the list and push: its record drops when the service processes the new wish, its store folder stays, and other tools are not repeated.
 - Fix a failed tool's URL, sha or other entry field and push: the changed entry has no matching record and runs on the next service run without waiting; unchanged tools keep their records and are not repeated.
 - Set `tools: []` while the wish folder is broken: config still delivers, `wish_pending` stays set, status shows `wish-missing`, and any later sync writes the empty wish for the active real commit once the folder is usable. Deleting `tools.yml` is refused with `78` and changes nothing.
 - Removing the sync runtime stops the daemon and leaves `<root>/wish`, `<root>/tools` and `<root>/logs` in place without use.
 - Protected recovery: the recovery store is `<root>/recovery`, separate from the config store, and safe metadata is `<root>/recovery.json`. `ug-recover --root <root> status [--json]` reads the metadata. Trusted root actions `prepare`, `protect`, `try`, `accept`, `revert`, `recover`, `resolve` and `verify` manage pairs and trial decisions.
 - Recovery lifecycle: `prepare` stages the candidate and locks out writers, `protect` snapshots the accepted program and its latest consistent data into a protected pair, and `try` runs the declared trial check against an isolated data copy and switches `current` only after a useful result. `accept --confirm <trial digest>` promotes the trial data to production, keeps the immediately preceding pair and removes only superseded pairs for that tool. `revert` preserves rejected trial work under `<root>/recovery/failed/<tool>/`, restores the pair's program and data together and holds the rejected selection until `resolve`.
-- Recovery refusals: a pending trial or cleanup blocks tool installs (`75`), and a held selection refuses its exact version (`2`). A changed data boundary (`mixed layout`), a symlinked or redirected data path, an executable file in the data boundary, or incompatible live data during rollback or recovery is refused with `77` and keeps starts blocked. `recover` finishes an interrupted acceptance cleanup or restores a verified pair; `verify` checks the accepted program and data pair. `blocked` stays set on uncertainty and reports the failed step.
+- Recovery refusals: a pending trial or cleanup blocks tool actions including installs, archives and removals (`75`), and a held selection refuses its exact version (`2`). A changed data boundary (`mixed layout`), a symlinked or redirected data path, an executable file in the data boundary, or incompatible live data during rollback or recovery is refused with `77` and keeps starts blocked. `recover` finishes an interrupted acceptance cleanup or restores a verified pair; `verify` checks the accepted program and data pair. `blocked` stays set on uncertainty and reports the failed step.

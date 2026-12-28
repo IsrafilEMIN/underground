@@ -603,12 +603,21 @@ module UG
       wish, mtime = wish_pair
       elapsed = now.utc - mtime.utc
       names = {}
-      wish['tools'].each { |entry| names[entry['name']] = entry['version'] }
+      wish['tools'].each { |entry| names[entry['name']] = entry }
       if matched && matched['state'] != 'refused'
         matched['tools'].each do |tool|
           next unless names.key?(tool['name'])
           if tool['exit'] == 0
-            facts << { 'name' => "tool #{tool['name']}", 'text' => tool['version'] }
+            entry = names[tool['name']]
+            state = entry['state'] || 'active'
+            text = if state == 'archived'
+                     "#{tool['version']} archived"
+                   elsif state == 'absent'
+                     'absent'
+                   else
+                     tool['version']
+                   end
+            facts << { 'name' => "tool #{tool['name']}", 'text' => text }
             next
           end
           code = tool['exit']

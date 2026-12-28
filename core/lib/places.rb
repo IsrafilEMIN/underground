@@ -466,6 +466,7 @@ module UG
       @real_commit = nil
       @recovered = false
       @tools_info = { present: false, list: [], needed: false }
+      @tools_manifest = []
     end
 
     def self.approval_path(data)
@@ -480,7 +481,7 @@ module UG
       doc.is_a?(Hash) && doc['format'] == 1 &&
         doc['plan_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['plan_id']) &&
         doc['removals'].is_a?(Array) && doc['removals'].uniq.length == doc['removals'].length &&
-        doc['removals'].all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service):[^\x00-\x1f\x7f]{1,500}\z/) } &&
+        doc['removals'].all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service|tool):[^\x00-\x1f\x7f]{1,500}\z/) } &&
         doc['missing'].is_a?(Array) && doc['missing'].uniq.length == doc['missing'].length &&
         doc['missing'].all? { |m| %w[places.yml services.yml].include?(m) } &&
         (!doc['removals'].empty? || !doc['missing'].empty?) &&
@@ -618,11 +619,32 @@ module UG
       tools = parse_tools(source)
       @had_tools = @tools_info[:present]
       @wish_pending = !@tools_info[:present] && @tools_info[:needed]
+      @tools_manifest = @tools_info[:list].map do |entry|
+        { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active' }
+      end
+      old_tools = Array(old['tools'])
+      if old_tools.empty?
+        wish_pair = UG::Tools.read_wish(@root)
+        if wish_pair.is_a?(Array) && wish_pair[0].is_a?(Hash) && wish_pair[0]['tools'].is_a?(Array)
+          old_tools = wish_pair[0]['tools'].select { |entry| entry.is_a?(Hash) && entry['name'].is_a?(String) }.map do |entry|
+            { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active' }
+          end
+        end
+      end
       manifest = parse_places(source, tools)
       entries = manifest[:entries]
       owner_only = manifest[:owner_only]
       recovery_files = manifest[:recovery_files] || []
       services = parse_services(source, tools, owner_only)
+      tool_dependents = tool_dependents_for(@tools_info[:list], entries, services)
+      unless check
+        tool_dependents.each do |tool_name, deps|
+          next if deps.empty?
+          raise UG::Error.new(2, 'tool-dependents',
+                              "tool #{tool_name} is in use by #{deps.join(', ')}",
+                              'remove or change the dependent places or services first')
+        end
+      end
       owner_real = owner_only_realpaths(source, owner_only)
       scan_source_for_secrets!(source, recovery_files, owner_only)
       check_grants_outside_source!(source)
@@ -659,7 +681,16 @@ module UG
       end
       missing << 'services.yml' if !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
       missing << 'tools.yml' if tools_missing
-      withdrawal = build_withdrawal(source, old_commit, old, old_services, services, placements, missing)
+      old_tool_map = {}
+      old_tools.each { |entry| old_tool_map[entry['name']] = entry if entry.is_a?(Hash) && entry['name'].is_a?(String) }
+      tool_removals = @tools_info[:list].select do |entry|
+        next false unless entry['state'] == 'absent'
+        previous = old_tool_map[entry['name']]
+        previous_state = previous.nil? ? nil : (previous['state'] || 'active')
+        previous_state != 'absent'
+      end.map { |entry| "tool:#{entry['name']}" }
+      withdrawal = build_withdrawal(source, old_commit, old, old_services, services, placements, missing,
+                                    tool_removals, tool_dependents)
       placed_names = []
       held_names = []
       plans.each do |plan|
@@ -678,6 +709,7 @@ module UG
       if check
         call_links(old_links, new_links, true)
         result = { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
+        result['tools'] = tool_lifecycle_preview(@tools_info[:list], old_tools, tool_dependents)
         if withdrawal
           result['withdrawal'] = withdrawal
           result['removals'] = withdrawal['removals']
@@ -1152,7 +1184,7 @@ module UG
       removals = doc['removals']
       journal_invalid! unless removals.is_a?(Array) && removals.length <= 10_000 &&
                               removals.uniq.length == removals.length &&
-                              removals.all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service):[^\x00-\x1f\x7f]{1,500}\z/) }
+                              removals.all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service|tool):[^\x00-\x1f\x7f]{1,500}\z/) }
       missing = doc['missing']
       journal_invalid! unless missing.is_a?(Array) && missing.uniq.length == missing.length &&
                               missing.all? { |m| %w[places.yml services.yml].include?(m) }
@@ -1528,14 +1560,17 @@ module UG
       end
     end
 
-    def build_withdrawal(source, old_commit, old, old_services, services, new_placements, missing)
+    def build_withdrawal(source, old_commit, old, old_services, services, new_placements, missing,
+                         tool_removals = [], tool_dependents = {})
       old_ids = old['placements'].map { |p| placement_token(p) }
       new_ids = new_placements.map { |p| placement_token(p) }
       old_names = old_services.map { |s| s['name'] }.uniq
       new_names = services.map { |s| s['name'] }.uniq
       removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
+      removals = (removals + Array(tool_removals)).uniq.sort
       return nil if removals.empty? && missing.empty?
-      dependents = withdrawal_dependents(removals, old, services)
+      dependents = (withdrawal_dependents(removals, old, services) +
+                    tool_dependents.values.flatten).uniq.sort
       candidate = tree_digest(source)
       binding = {
         'format' => 1,
@@ -1572,6 +1607,87 @@ module UG
         end
       end
       deps.uniq.sort
+    end
+
+    def tool_dependents_for(tools_list, entries, services)
+      dependents = {}
+      Array(tools_list).each do |tool|
+        next unless tool.is_a?(Hash)
+        state = tool['state'] || 'active'
+        next unless state == 'archived' || state == 'absent'
+        name = tool['name']
+        deps = []
+        Array(entries).each do |entry|
+          hit = entry[:tool_name] == name ||
+                (entry[:requires].is_a?(Hash) && entry[:requires][:name] == name)
+          next unless hit
+          token = if entry[:to]
+                    entry[:to]
+                  elsif entry[:kind] == :tool
+                    entry[:display_from]
+                  else
+                    entry[:from_rel]
+                  end
+          deps << "place:#{token}" if token
+        end
+        Array(services).each do |svc|
+          next unless svc.is_a?(Hash)
+          hit = (svc['requires'].is_a?(Hash) && svc['requires']['name'] == name) ||
+                Array(svc['run']).any? { |token| token.is_a?(String) && token.start_with?("tool:#{name}/") }
+          deps << "service:#{svc['name']}" if hit && svc['name'].is_a?(String)
+        end
+        dependents[name] = deps.uniq.sort
+      end
+      dependents
+    end
+
+    def tool_lifecycle_preview(tools_list, old_tools, tool_dependents)
+      old_map = {}
+      Array(old_tools).each do |entry|
+        old_map[entry['name']] = entry if entry.is_a?(Hash) && entry['name'].is_a?(String)
+      end
+      seen = {}
+      preview = []
+      Array(tools_list).each do |entry|
+        name = entry['name']
+        seen[name] = true
+        state = entry['state'] || 'active'
+        previous = old_map[name]
+        old_version = previous.nil? ? nil : previous['version']
+        previous_state = previous.nil? ? nil : (previous['state'] || 'active')
+        action = if state == 'absent'
+                   'removed'
+                 elsif state == 'archived'
+                   'archived'
+                 elsif previous.nil? || previous_state == 'absent'
+                   'added'
+                 elsif previous['version'] != entry['version'] || previous_state != 'active'
+                   'changed'
+                 else
+                   'unchanged'
+                 end
+        preview << {
+          'name' => name,
+          'action' => action,
+          'state' => state,
+          'old_version' => old_version,
+          'requested_version' => entry['version'],
+          'dependents' => Array(tool_dependents[name]).uniq.sort
+        }
+      end
+      Array(old_tools).each do |entry|
+        next unless entry.is_a?(Hash) && entry['name'].is_a?(String)
+        next if seen[entry['name']]
+        preview << {
+          'name' => entry['name'],
+          'action' => 'no longer requested',
+          'state' => nil,
+          'old_version' => entry['version'],
+          'requested_version' => nil,
+          'dependents' => []
+        }
+      end
+      preview
     end
 
     def approval_matches?(doc, plan)
@@ -1752,7 +1868,7 @@ module UG
       empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil,
                 'had_tools' => false, 'had_places' => false, 'had_services' => false,
                 'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil,
-                'writable' => Writable.empty_doc }
+                'writable' => Writable.empty_doc, 'tools' => [] }
       return empty if commit.nil?
       path = manifest_path(commit)
       unless exists_lstat?(path)
@@ -1798,6 +1914,24 @@ module UG
           settings_error!('the places manifest holds an invalid drop key name')
         end
         drop << name
+      end
+      tools = []
+      if doc.key?('tools')
+        raw_tools = doc['tools']
+        unless raw_tools.is_a?(Array) && raw_tools.length <= UG::Tools::MAX_TOOLS
+          settings_error!('the places manifest holds an invalid tools list')
+        end
+        raw_tools.each do |item|
+          unless item.is_a?(Hash) && UG::Tools.valid_name?(item['name']) &&
+                 item['version'].is_a?(String) && VERSION_RE =~ item['version']
+            settings_error!('the places manifest holds an invalid tool entry')
+          end
+          state = item.key?('state') ? item['state'] : 'active'
+          unless state.is_a?(String) && UG::Tools::LIFECYCLE_STATES.include?(state)
+            settings_error!('the places manifest holds an invalid tool state')
+          end
+          tools << { 'name' => item['name'], 'version' => item['version'], 'state' => state }
+        end
       end
       source = doc.key?('source_id') ? doc['source_id'] : nil
       unless source.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(source)
@@ -1853,7 +1987,7 @@ module UG
       { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
         'had_tools' => had_tools, 'had_places' => had_places, 'had_services' => had_services,
         'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash,
-        'writable' => writable }
+        'writable' => writable, 'tools' => tools }
     end
 
     def load_placements(doc, links, keys)
@@ -1913,7 +2047,7 @@ module UG
               'placements' => placements, 'had_tools' => @had_tools == true,
               'had_places' => @had_places == true, 'had_services' => @had_services == true,
               'wish_pending' => @wish_pending == true, 'real_commit' => @real_commit,
-              'tree_hash' => @tree_hash }
+              'tree_hash' => @tree_hash, 'tools' => @tools_manifest || [] }
       doc['writable'] = Writable.normalize(writable) unless Writable.empty?(writable)
       payload = JSON.generate(doc)
       scan_bytes_for_secrets!(payload, 'move secret to host grant')

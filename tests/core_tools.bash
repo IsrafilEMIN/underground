@@ -42,8 +42,8 @@ d=JSON.parse(ARGV[0])["normalized"]
 t=d["tools"]
 abort unless d["format"]==1 && t.length==2 && t[0]["name"]=="gh" && t[1]["name"]=="restic"
 a=t[0]
-abort unless a.keys==%w[name version kind url sha256 program strip test test_seconds]
-abort unless a["kind"]=="bin" && a["program"]=="gh" && a["strip"]==0 && a["test"]==["--version"] && a["test_seconds"]==15
+abort unless a.keys==%w[name version kind url sha256 program strip test test_seconds state]
+abort unless a["state"]=="active" && a["kind"]=="bin" && a["program"]=="gh" && a["strip"]==0 && a["test"]==["--version"] && a["test_seconds"]==15
 b=t[1]
 abort unless b["kind"]=="tar.gz" && b["program"]=="bin/restic" && b["strip"]==1 && b["test"]==["--version"] && b["test_seconds"]==30
 ' "$CT_OUT" || fail 'normalized entries carry defaults and list order'
@@ -942,4 +942,236 @@ RUBY
   ct_sync_run
   assert_eq 0 "$CT_RC" "unicode repeat sync: $CT_OUT"
   assert_eq "$old" "$(stat -f '%m' "$wish")" 'an unchanged non-ASCII wish is not rewritten'
+}
+
+t_49_18() {
+  ug_mktemp_dir
+  CT_T=$UG_TMPDIR
+  local sha
+  sha=$(ct_sha)
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"2.0","url":"https://example.invalid/gh.zip","sha256":"'"$sha"'","state":"active"}]}'
+  ct_valid 'an active entry with explicit state is accepted'
+  /usr/bin/ruby -rjson -e '
+d=JSON.parse(ARGV[0])["normalized"]
+t=d["tools"][0]
+abort unless t.keys==%w[name version kind url sha256 program strip test test_seconds state]
+abort unless t["state"]=="active" && t["kind"]=="bin" && t["program"]=="gh" && t["strip"]==0 && t["test"]==["--version"] && t["test_seconds"]==15
+' "$CT_OUT" || fail 'an active entry records active state and defaults'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"2.0","kind":"tar.gz","url":"https://example.invalid/gh.tar.gz","sha256":"'"$sha"'","program":"bin/gh","strip":1,"test":["--version"],"test_seconds":30,"state":"active"}]}'
+  ct_valid 'a fully specified active entry is accepted'
+  /usr/bin/ruby -rjson -e '
+t=JSON.parse(ARGV[0])["normalized"]["tools"][0]
+abort unless t.keys==%w[name version kind url sha256 program strip test test_seconds state]
+abort unless t["state"]=="active" && t["kind"]=="tar.gz" && t["program"]=="bin/gh" && t["strip"]==1 && t["test"]==["--version"] && t["test_seconds"]==30
+' "$CT_OUT" || fail 'a fully specified active entry keeps its fields in order'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","state":"archived"}]}'
+  ct_valid 'a minimal archived entry is accepted'
+  /usr/bin/ruby -rjson -e '
+t=JSON.parse(ARGV[0])["normalized"]["tools"][0]
+abort unless t.keys==%w[name version kind program strip test test_seconds state]
+abort unless t["state"]=="archived" && t["kind"]=="bin" && t["program"]=="gh" && t["strip"]==0 && t["test"]==["--version"] && t["test_seconds"]==15
+' "$CT_OUT" || fail 'a minimal archived entry omits url and sha256 and keeps defaults'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","state":"absent"}]}'
+  ct_valid 'a minimal absent entry is accepted'
+  /usr/bin/ruby -rjson -e '
+t=JSON.parse(ARGV[0])["normalized"]["tools"][0]
+abort unless t.keys==%w[name version kind program strip test test_seconds state]
+abort unless t["state"]=="absent" && t["kind"]=="bin" && t["program"]=="gh" && t["strip"]==0 && t["test"]==["--version"] && t["test_seconds"]==15
+' "$CT_OUT" || fail 'a minimal absent entry omits url and sha256 and keeps defaults'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"'"$sha"'","state":"archived"}]}'
+  ct_valid 'an archived entry may keep a url and sha256'
+  /usr/bin/ruby -rjson -e '
+t=JSON.parse(ARGV[0])["normalized"]["tools"][0]
+abort unless t.keys==%w[name version kind url sha256 program strip test test_seconds state]
+abort unless t["state"]=="archived" && t["url"]=="https://example.invalid/gh" && t["sha256"]==ARGV[1]
+' "$CT_OUT" "$sha" || fail 'an archived entry keeps its url and sha256'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"'"$sha"'","state":"absent"}]}'
+  ct_valid 'an absent entry may keep a url and sha256'
+  /usr/bin/ruby -rjson -e '
+t=JSON.parse(ARGV[0])["normalized"]["tools"][0]
+abort unless t.keys==%w[name version kind url sha256 program strip test test_seconds state]
+abort unless t["state"]=="absent" && t["url"]=="https://example.invalid/gh" && t["sha256"]==ARGV[1]
+' "$CT_OUT" "$sha" || fail 'an absent entry keeps its url and sha256'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"http://example.invalid/gh","sha256":"'"$sha"'","state":"archived"}]}'
+  ct_invalid 'an archived entry refuses an invalid url'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"bad","state":"archived"}]}'
+  ct_invalid 'an archived entry refuses an invalid sha256'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"http://example.invalid/gh","sha256":"'"$sha"'","state":"absent"}]}'
+  ct_invalid 'an absent entry refuses an invalid url'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"bad","state":"absent"}]}'
+  ct_invalid 'an absent entry refuses an invalid sha256'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","kind":"exe","state":"archived"}]}'
+  ct_invalid 'an archived entry refuses a bad kind'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","kind":"exe","state":"absent"}]}'
+  ct_invalid 'an absent entry refuses a bad kind'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","test":[],"state":"archived"}]}'
+  ct_invalid 'an archived entry refuses a bad test shape'
+  ct_validate '{"format":1,"tools":["gh"]}'
+  ct_invalid 'a non-map entry is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"'"$sha"'","state":"paused"}]}'
+  ct_invalid 'paused state is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"'"$sha"'","state":1}]}'
+  ct_invalid 'an integer state is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"'"$sha"'","state":null}]}'
+  ct_invalid 'a null state is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","state":"active","sha256":"'"$sha"'"}]}'
+  ct_invalid 'an active entry without url is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","state":"active","url":"https://example.invalid/gh"}]}'
+  ct_invalid 'an active entry without sha256 is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","url":"https://example.invalid/gh","sha256":"'"$sha"'","state":"active"},{"name":"gh","version":"2.0","state":"archived"}]}'
+  ct_invalid 'duplicate name across states is refused'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"latest","state":"archived"}]}'
+  ct_invalid 'a reserved latest version is refused with archived state'
+  ct_validate '{"format":1,"tools":[{"name":"gh","version":"1.0","state":"archived","extra":1}]}'
+  ct_invalid 'an unknown field is refused on an archived entry'
+}
+
+t_49_20() {
+  ct_sync_fixture
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
+  printf 'old settings\n' >"$CT_REPO/settings.yml"
+  ct_publish initial
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "initial lifecycle sync: $CT_OUT"
+  local wish=$CT_ROOT/wish/tools.json base archive_commit
+  base=$(readlink "$CT_ROOT/config/current")
+  [[ -f $wish ]] || fail 'initial sync writes the wish'
+  assert_eq "$base" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["commit"]' "$wish")" 'initial wish names the active commit'
+  assert_eq active "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"].length==1 && d["tools"][0]["name"]=="gh"; print d["tools"][0]["state"]' "$wish")" 'initial wish records active state'
+  local wish_before
+  wish_before=$(<"$wish")
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: paused\n'
+  printf 'paused settings\n' >"$CT_REPO/settings.yml"
+  ct_publish paused
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an invalid lifecycle state is refused: $CT_OUT"
+  assert_contains 'state must be active, archived or absent' "$CT_OUT" 'the refusal names the allowed states'
+  assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'an invalid state keeps current'
+  assert_eq "$wish_before" "$(<"$wish")" 'an invalid state keeps the wish'
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n    requires_tool: gh\n  - from: tool:gh/bin/gh\n    to: .local/bin/gh\n' >"$CT_REPO/places.yml"
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: archived\n'
+  printf 'archived settings\n' >"$CT_REPO/settings.yml"
+  ct_publish archived-dependent
+  ct_sync_run
+  assert_eq 2 "$CT_RC" "an archived tool with dependent places is refused: $CT_OUT"
+  assert_contains 'in use by' "$CT_OUT" 'the archived refusal names the dependents'
+  assert_contains 'place:.config/settings.yml' "$CT_OUT" 'the settings place is a dependent'
+  assert_contains 'place:.local/bin/gh' "$CT_OUT" 'the tool place is a dependent'
+  assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'an archived dependent refusal keeps current'
+  ct_sync_run --check --json
+  assert_eq 0 "$CT_RC" "archived check preview: $CT_OUT"
+  /usr/bin/ruby -rjson -e '
+d=JSON.parse(ARGV[0])
+t=Array(d["tools"]).find{|e| e["name"]=="gh"}
+abort "missing gh preview: #{d.inspect}" unless t
+abort "wrong action: #{t["action"].inspect}" unless t["action"]=="archived"
+abort "wrong versions: #{t.inspect}" unless t["old_version"]=="2.0" && t["requested_version"]=="2.0"
+deps=Array(t["dependents"])
+abort "missing dependents: #{deps.inspect}" unless deps.include?("place:.config/settings.yml") && deps.include?("place:.local/bin/gh")
+' "$CT_OUT" || fail 'the archived preview reports its dependents'
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: absent\n'
+  printf 'absent settings\n' >"$CT_REPO/settings.yml"
+  ct_publish absent-dependent
+  ct_sync_run
+  assert_eq 2 "$CT_RC" "an absent tool with dependent places is refused: $CT_OUT"
+  assert_contains 'in use by' "$CT_OUT" 'the absent refusal names the dependents'
+  assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'an absent dependent refusal keeps current'
+  ct_sync_run --check --json
+  assert_eq 0 "$CT_RC" "absent dependent check preview: $CT_OUT"
+  /usr/bin/ruby -rjson -e '
+d=JSON.parse(ARGV[0])
+t=Array(d["tools"]).find{|e| e["name"]=="gh"}
+abort "missing gh preview: #{d.inspect}" unless t
+abort "wrong action: #{t["action"].inspect}" unless t["action"]=="removed"
+pdeps=Array(t["dependents"])
+abort "missing preview dependents: #{pdeps.inspect}" unless pdeps.include?("place:.config/settings.yml") && pdeps.include?("place:.local/bin/gh")
+w=d["withdrawal"].is_a?(Hash) ? d["withdrawal"] : {}
+abort "missing tool removal: #{w.inspect}" unless Array(w["removals"]).include?("tool:gh")
+deps=Array(w["dependents"])
+abort "missing withdrawal dependents: #{deps.inspect}" unless deps.include?("place:.config/settings.yml") && deps.include?("place:.local/bin/gh")
+' "$CT_OUT" || fail 'the absent preview reports the tool withdrawal and dependents'
+  printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: archived\n'
+  printf 'simple archived settings\n' >"$CT_REPO/settings.yml"
+  ct_publish archived-simple
+  ct_sync_run --check --json
+  assert_eq 0 "$CT_RC" "archived simple check preview: $CT_OUT"
+  /usr/bin/ruby -rjson -e '
+d=JSON.parse(ARGV[0])
+t=Array(d["tools"]).find{|e| e["name"]=="gh"}
+abort "missing gh preview: #{d.inspect}" unless t
+abort "wrong action: #{t["action"].inspect}" unless t["action"]=="archived"
+abort "unexpected dependents: #{t["dependents"].inspect}" unless Array(t["dependents"]).empty?
+' "$CT_OUT" || fail 'the archived preview has no dependents'
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "archived simple sync: $CT_OUT"
+  archive_commit=$(readlink "$CT_ROOT/config/current")
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$archive_commit" 'archived delivery switches to the new commit'
+  assert_eq archived "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"].length==1 && d["tools"][0]["name"]=="gh"; print d["tools"][0]["state"]' "$wish")" 'wish records archived state'
+  mkdir -m 755 "$CT_ROOT/tools" || fail 'make tools folder'
+  printf '{"format":1,"commit":"%s","at":"2026-12-26T04:00:00Z","state":"done","tools":[{"name":"gh","version":"2.0","exit":0,"text":""}]}\n' "$archive_commit" >"$CT_ROOT/tools/result.json" || fail 'write tool result'
+  chmod 644 "$CT_ROOT/tools/result.json"
+  /usr/bin/ruby - "$UG_REPO_ROOT/core" "$CT_CONFIG" "$CT_ROOT/owner" "$CT_PUBLISHED/underground.json" <<'RUBY' || fail 'messages record failed'
+require File.join(ARGV[0], 'lib', 'messages')
+cfg = UG.config(ARGV[1])
+UG::Messages.new(cfg, ARGV[2], ARGV[3]).record(commit: nil, result: {}, error: nil)
+RUBY
+  assert_contains '"name":"tool gh","text":"2.0 archived"' "$(<"$CT_PUBLISHED/underground.json")" 'the status announces the archived tool'
+  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: absent\n'
+  printf 'simple absent settings\n' >"$CT_REPO/settings.yml"
+  ct_publish absent-simple
+  ct_sync_run --check --json
+  assert_eq 0 "$CT_RC" "absent simple check preview: $CT_OUT"
+  /usr/bin/ruby -rjson -e '
+d=JSON.parse(ARGV[0])
+t=Array(d["tools"]).find{|e| e["name"]=="gh"}
+abort "missing gh preview: #{d.inspect}" unless t
+abort "wrong action: #{t["action"].inspect}" unless t["action"]=="removed"
+w=d["withdrawal"].is_a?(Hash) ? d["withdrawal"] : {}
+abort "missing tool removal: #{w.inspect}" unless Array(w["removals"]).include?("tool:gh")
+plan=w["plan_id"]
+abort "missing plan id: #{w.inspect}" unless plan.is_a?(String) && !plan.empty?
+' "$CT_OUT" || fail 'the absent preview reports the tool withdrawal and plan'
+  printf '%s\n' "$CT_OUT" >"$UG_TMPDIR/preview.json" || fail 'save the withdrawal preview'
+  ct_sync_run
+  assert_eq 78 "$CT_RC" "an unapproved tool withdrawal is refused: $CT_OUT"
+  assert_contains 'withdrawal not approved' "$CT_OUT" 'the refusal names the unapproved withdrawal'
+  assert_contains 'record explicit owner withdrawal' "$CT_OUT" 'the refusal gives the approval action'
+  assert_eq "$archive_commit" "$(readlink "$CT_ROOT/config/current")" 'an unapproved withdrawal keeps current'
+  assert_eq archived "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"].length==1 && d["tools"][0]["name"]=="gh"; print d["tools"][0]["state"]' "$wish")" 'an unapproved withdrawal keeps the archived wish'
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e '
+data, preview = ARGV
+doc = JSON.parse(File.read(preview))
+UG::Places.write_approval(data, doc.fetch("withdrawal"))
+' "$CT_ROOT/owner" "$UG_TMPDIR/preview.json" || fail 'cannot approve the tool withdrawal'
+  rm -f "$UG_TMPDIR/preview.json"
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "an approved tool withdrawal delivers: $CT_OUT"
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$(readlink "$CT_ROOT/config/current")" 'an approved withdrawal moves current to the new commit'
+  assert_eq absent "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"].length==1 && d["tools"][0]["name"]=="gh"; print d["tools"][0]["state"]' "$wish")" 'wish records absent state'
+  [[ ! -e $CT_ROOT/owner/withdrawal-approval.json ]] || fail 'the withdrawal approval is consumed'
+  mkdir -p "$CT_ROOT/tools/gh/2.0/bin" || fail 'make installed gh folder'
+  printf 'tool gh\n' >"$CT_ROOT/tools/gh/2.0/bin/gh"
+  chmod 755 "$CT_ROOT/tools/gh/2.0/bin/gh"
+  ln -s 2.0 "$CT_ROOT/tools/gh/current"
+  local tool_before
+  tool_before=$(tree_digest "$CT_ROOT/tools/gh")
+  printf 'format: 1\ntools: []\n' >"$CT_REPO/tools.yml"
+  printf 'omitted settings\n' >"$CT_REPO/settings.yml"
+  ct_publish omit-tool
+  ct_sync_run --check --json
+  assert_eq 0 "$CT_RC" "tool omission check: $CT_OUT"
+  /usr/bin/ruby -rjson -e '
+d=JSON.parse(ARGV[0])
+t=Array(d["tools"]).find{|e| e["name"]=="gh"}
+abort "missing gh preview: #{d.inspect}" unless t
+abort "wrong action: #{t["action"].inspect}" unless t["action"]=="no longer requested"
+abort "wrong old version: #{t["old_version"].inspect}" unless t["old_version"]=="2.0"
+' "$CT_OUT" || fail 'the omission preview keeps the old tool as no longer requested'
+  ct_sync_run
+  assert_eq 0 "$CT_RC" "tool omission sync: $CT_OUT"
+  assert_eq 0 "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["format"]==1 && d["tools"].is_a?(Array); print d["tools"].length' "$wish")" 'the wish is empty after omission'
+  assert_eq "$tool_before" "$(tree_digest "$CT_ROOT/tools/gh")" 'the omitted tool files and current link are untouched'
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$(readlink "$CT_ROOT/config/current")" 'omission delivers the new commit'
 }

@@ -530,6 +530,150 @@ module UG
       nil
     end
 
+    def absent_version?(text)
+      text.is_a?(String) && UG::Tools::VERSION_RE.match?(text) &&
+        !%w[current latest].include?(text.downcase)
+    end
+
+    def check_absent_tree(path)
+      stack = [path]
+      until stack.empty?
+        dir = stack.pop
+        entries = begin
+          Dir.children(dir)
+        rescue SystemCallError
+          return false
+        end
+        entries.each do |entry|
+          child = File.join(dir, entry)
+          st = lstat_or_nil(child)
+          return false unless st && (st.directory? || st.file?)
+          stack << child if st.directory?
+        end
+      end
+      true
+    end
+
+    def remove_absent_tree(path)
+      st = File.lstat(path)
+      if st.directory?
+        File.chmod(0o700, path)
+        Dir.children(path).each do |entry|
+          remove_absent_tree(File.join(path, entry))
+        end
+        Dir.rmdir(path)
+      else
+        File.unlink(path)
+      end
+    end
+
+    def apply_archive(tool)
+      name = tool['name']
+      version = tool['version']
+      dir = UG::Tools.tool_dir(@root, name)
+      st = lstat_or_nil(dir)
+      return [0, 'archived'] unless st
+      unless protected_directory?(st, dir)
+        return [77, "the tool folder #{name} is not a protected folder"]
+      end
+      link_path = UG::Tools.tool_current(@root, name)
+      link = lstat_or_nil(link_path)
+      if link && !link.symlink?
+        return [77, "the current entry of #{name} is not a link"]
+      end
+      marker_path = UG::Tools.tool_state_path(@root, name)
+      mst = lstat_or_nil(marker_path)
+      if mst && !mst.file?
+        return [77, "the lifecycle file of #{name} is not a plain file"]
+      end
+      begin
+        File.chmod(0o700, dir)
+        File.unlink(link_path) if link
+        marker = {
+          'format' => 1,
+          'name' => name,
+          'state' => 'archived',
+          'version' => version
+        }
+        atomic_write(marker_path, JSON.generate(marker) + "\n", 0o600)
+      rescue SystemCallError => e
+        return [77, "cannot archive #{name}: #{e.message}"]
+      end
+      [0, 'archived']
+    end
+
+    def apply_absent(tool)
+      name = tool['name']
+      dir = UG::Tools.tool_dir(@root, name)
+      st = lstat_or_nil(dir)
+      return [0, 'removed'] unless st
+      unless protected_directory?(st, dir)
+        return [77, "the tool folder #{name} is not a protected folder"]
+      end
+      entries = begin
+        Dir.children(dir)
+      rescue SystemCallError => e
+        return [77, "cannot inspect the tool folder #{name}: #{e.message}"]
+      end
+      entries.each do |entry|
+        path = File.join(dir, entry)
+        est = lstat_or_nil(path)
+        unless est
+          return [77, "the tool folder #{name} changed while it was checked"]
+        end
+        if entry == 'current'
+          unless est.symlink?
+            return [77, "the tool folder #{name} holds a current entry that is not a link"]
+          end
+        elsif entry == '.lifecycle.json'
+          unless est.file? && !est.symlink?
+            return [77, "the tool folder #{name} holds an unexpected lifecycle file"]
+          end
+        elsif entry.start_with?('.manifest-', '.test-')
+          version = entry.sub(/\A\.(?:manifest|test)-/, '')
+          unless absent_version?(version) && est.file? && !est.symlink?
+            return [77, "the tool folder #{name} holds an unexpected file #{UG::Tools.safe_name(entry)}"]
+          end
+        elsif absent_version?(entry)
+          unless est.directory? && !est.symlink?
+            return [77, "the tool folder #{name} holds an unexpected entry #{UG::Tools.safe_name(entry)}"]
+          end
+          unless check_absent_tree(path)
+            return [77, "the version folder #{UG::Tools.safe_name(entry)} of #{name} holds an unexpected item"]
+          end
+        else
+          return [77, "the tool folder #{name} holds an unexpected entry #{UG::Tools.safe_name(entry)}"]
+        end
+      end
+      begin
+        remove_absent_tree(dir)
+      rescue SystemCallError => e
+        return [77, "cannot remove #{name}: #{e.message}"]
+      end
+      [0, 'removed']
+    end
+
+    def restore_active_access(name)
+      dir = UG::Tools.tool_dir(@root, name)
+      st = lstat_or_nil(dir)
+      return [true, nil] unless st
+      unless protected_directory?(st, dir)
+        return [false, "the tool folder #{name} is not a protected folder"]
+      end
+      marker = UG::Tools.tool_state_path(@root, name)
+      mst = lstat_or_nil(marker)
+      if mst && (!mst.file? || mst.symlink?)
+        return [false, "the lifecycle file of #{name} is not a plain file"]
+      end
+      begin
+        File.chmod(0o755, dir)
+        File.unlink(marker) if mst
+      rescue SystemCallError => e
+        return [false, "cannot restore access for #{name}: #{e.message}"]
+      end
+      [true, nil]
+    end
+
     def wish_dir_state(owner_uid)
       st = lstat_or_nil(@wish_dir)
       return [:missing, nil] unless st
@@ -683,7 +827,21 @@ module UG
             rc, text = gate
             state = record(state, key, commit, tools, tool, rc, text, gate: true)
           else
-            rc, text = run_installer(tool)
+            case UG::Tools.entry_state(tool)
+            when 'archived'
+              rc, text = apply_archive(tool)
+            when 'absent'
+              rc, text = apply_absent(tool)
+            else
+              rc, text = run_installer(tool)
+              if rc.zero?
+                ok, why = restore_active_access(tool['name'])
+                unless ok
+                  rc = 77
+                  text = why
+                end
+              end
+            end
             state = record(state, key, commit, tools, tool, rc, text)
           end
           ran_any = true

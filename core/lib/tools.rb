@@ -44,9 +44,10 @@ module UG
 
     KINDS = %w[bin tar tar.gz zip].freeze
     STATES = %w[working done refused].freeze
+    LIFECYCLE_STATES = %w[active archived absent].freeze
     RESERVED_NAMES = %w[result.json install.log].freeze
     LIST_FIELDS = %w[format tools].freeze
-    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds].freeze
+    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
     WISH_FIELDS = %w[format commit tools].freeze
     RESULT_FIELDS = %w[format commit at state tools text].freeze
     RESULT_TOOL_FIELDS = %w[name version exit text].freeze
@@ -79,6 +80,15 @@ module UG
 
     def self.tool_current_path(root, name, program)
       File.join(root, 'tools', name, 'current', program)
+    end
+
+    def self.tool_state_path(root, name)
+      File.join(root, 'tools', name, '.lifecycle.json')
+    end
+
+    def self.entry_state(entry)
+      state = entry.is_a?(Hash) ? entry['state'] : nil
+      state.is_a?(String) && LIFECYCLE_STATES.include?(state) ? state : 'active'
     end
 
     def self.safe_name(value)
@@ -151,17 +161,25 @@ module UG
       unless string_field?(version) && VERSION_RE.match?(version) && !reserved_version
         invalid!("#{where} (#{name}): version must be exact text, not latest or current", source)
       end
+      state = item.key?('state') ? item['state'] : 'active'
+      unless state.is_a?(String) && LIFECYCLE_STATES.include?(state)
+        invalid!("#{where} (#{name}): state must be active, archived or absent", source)
+      end
       kind = item.key?('kind') ? item['kind'] : 'bin'
       unless kind.is_a?(String) && KINDS.include?(kind)
         invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source)
       end
       url = item['url']
-      unless valid_url?(url)
-        invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source)
+      if state == 'active' || item.key?('url')
+        unless valid_url?(url)
+          invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source)
+        end
       end
       sha256 = item['sha256']
-      unless string_field?(sha256) && SHA_RE.match?(sha256)
-        invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source)
+      if state == 'active' || item.key?('sha256')
+        unless string_field?(sha256) && SHA_RE.match?(sha256)
+          invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source)
+        end
       end
       program = item.key?('program') ? item['program'] : name
       unless string_field?(program) && PROGRAM_RE.match?(program) &&
@@ -188,17 +206,19 @@ module UG
       unless test_seconds.is_a?(Integer) && test_seconds >= 1 && test_seconds <= 120
         invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source)
       end
-      {
+      entry = {
         'name' => name,
         'version' => version,
-        'kind' => kind,
-        'url' => url,
-        'sha256' => sha256,
-        'program' => program,
-        'strip' => strip,
-        'test' => test.map { |word| word.dup },
-        'test_seconds' => test_seconds
+        'kind' => kind
       }
+      entry['url'] = url if state == 'active' || item.key?('url')
+      entry['sha256'] = sha256 if state == 'active' || item.key?('sha256')
+      entry['program'] = program
+      entry['strip'] = strip
+      entry['test'] = test.map { |word| word.dup }
+      entry['test_seconds'] = test_seconds
+      entry['state'] = state
+      entry
     end
 
     def self.validate_entries(list, source)

@@ -3216,3 +3216,15 @@
 @ 52.8 core/lib/client_adapter.rb
 -        'state' => status['state'],
 +        'state' => ENV['OMP_HOME'].to_s.empty? ? status['state'] : 'ok',
+
+@ 49.18 core/lib/tools.rb
+-      unless state.is_a?(String) && LIFECYCLE_STATES.include?(state)
++      unless true
+
+@ 49.19 core/lib/tools-service.rb
+-        File.chmod(0o700, dir)
++        File.chmod(0o755, dir)
+
+@ 49.20 core/lib/places.rb
+-        next unless state == 'archived' || state == 'absent'
++        next unless false
