@@ -284,6 +284,7 @@ t_47_34() {
   ug_mktemp_dir
   local root=$UG_TMPDIR/root home=$UG_TMPDIR/home out rc=0
   mkdir -m 755 "$root" "$home" || fail 'cannot make recovery verify fixture'
+  mkdir -m 755 "$root/tools" || fail 'cannot make recovery verify tools folder'
   out=$("$UG_REPO_ROOT/core/bin/ug-recover" verify --root "$root" --test-mode --home "$home" --tool demo --json 2>&1) || rc=$?
   assert_eq 78 "$rc" 'recovery verify refuses a tool without accepted pair'
   assert_contains 'no accepted pair is recorded' "$out" 'recovery verify names missing accepted pair'
