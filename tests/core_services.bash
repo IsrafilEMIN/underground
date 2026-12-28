@@ -976,6 +976,10 @@ role = ENV['SV_AS'] || 'agent'
 acct = { 'name' => 'underground', 'owner' => 'owner', 'folder' => ENV['SV_ROOT'] }
 services = JSON.parse(ENV['SV_SERVICES'])
 doc = { 'format' => 1, 'commit' => '0123456789abcdef0123456789abcdef01234567', 'account' => acct, 'services' => services }
+if ENV['SV_WRITABLE'].to_s != ''
+  doc['writable'] = JSON.parse(ENV['SV_WRITABLE'])
+  doc['protected'] = JSON.parse(ENV['SV_PROTECTED'].to_s == '' ? '[]' : ENV['SV_PROTECTED'])
+end
 File.write(File.join(ENV['SV_STORE'], role == 'owner' ? 'services.json' : 'services-agent.json'), JSON.generate(doc))
 RUBY
   export SV_STORE
@@ -2324,4 +2328,102 @@ t_50_59() {
   assert_eq '[]' "$(sv56_applied_jobs)" 'switch off clears the applied job'
   assert_eq '[]' "$(sv56_applied_routes)" 'switch off clears the route'
   [[ ! -e $plist ]] || fail 'switch off left the plist'
+}
+
+sv_confined_setup() {
+  sv_runner_fixture
+  export SV_AS=agent
+  SV_CONF_STATE="$SV_AGENT_HOME/.local/state/ug-data/alpha/sessions"
+  SV_CONF_CACHE="$SV_AGENT_HOME/.cache/ug-data/alpha/models"
+  mkdir -p "$SV_CONF_STATE" "$SV_CONF_CACHE" "$SV_ROOT/tools/alpha/current/bin" || fail 'cannot make confinement fixture'
+  chmod 755 "$SV_AGENT_HOME/.local" "$SV_AGENT_HOME/.local/state" "$SV_AGENT_HOME/.local/state/ug-data" \
+    "$SV_AGENT_HOME/.local/state/ug-data/alpha" "$SV_AGENT_HOME/.cache" "$SV_AGENT_HOME/.cache/ug-data" \
+    "$SV_AGENT_HOME/.cache/ug-data/alpha" || fail 'cannot set confinement parent modes'
+  chmod 700 "$SV_CONF_STATE" "$SV_CONF_CACHE" || fail 'cannot set confinement data modes'
+  SV_CONF_TOOL="$SV_ROOT/tools/alpha/current/bin/alpha"
+  SV_CONF_WRITABLE='{"state":[".local/state/ug-data/alpha/sessions"],"cache":[".cache/ug-data/alpha/models"],"writes":[]}'
+  SV_CONF_MANIFEST='[{"name":"ask","as":"agent","when_kind":"on_call","allowed_args":[],"limit":30,"argv":["'"$SV_CONF_TOOL"'"],"paths":[],"enabled":true,"held":false}]'
+}
+
+t_50_65() {
+  sv_confined_setup
+  local target=$SV_STORE/$SV_COMMIT/bin/run
+  mkdir -p "$(dirname "$target")" || fail 'cannot make the protected program folder'
+  printf '#!/bin/sh\nexit 0\n' >"$target"
+  chmod 555 "$target"
+  cat >"$SV_CONF_TOOL" <<SH
+#!/bin/sh
+printf 'inside\n' > "$SV_CONF_STATE/allowed.txt" || exit 11
+if printf 'escape\n' > "$SV_AGENT_HOME/escaped.txt" 2>/dev/null; then exit 12; fi
+if printf 'escape\n' > "$SV_T/escaped-outside.txt" 2>/dev/null; then exit 13; fi
+if chmod 600 "$target" 2>/dev/null; then exit 14; fi
+if rm -f "$target" 2>/dev/null; then exit 15; fi
+if mv "$target" "$SV_AGENT_HOME/moved.txt" 2>/dev/null; then exit 16; fi
+exit 0
+SH
+  chmod 755 "$SV_CONF_TOOL"
+  export SV_WRITABLE="$SV_CONF_WRITABLE"
+  sv_runner_run "$SV_CONF_MANIFEST" ask
+  assert_eq 0 "$SV_RUN_RC" "a confined service writes inside its declared root ($(<"$SV_T/run.err"))"
+  [[ -f $SV_CONF_STATE/allowed.txt ]] || fail 'the declared state write did not reach its root'
+  [[ ! -e $SV_AGENT_HOME/escaped.txt && ! -e $SV_T/escaped-outside.txt ]] || fail 'a write outside the declared roots was allowed'
+  assert_eq 555 "$(stat -f '%Lp' "$target")" 'the protected store mode is unchanged'
+  assert_eq '#!/bin/sh
+exit 0' "$(<"$target")" 'the protected store content is unchanged'
+}
+
+t_50_66() {
+  sv_confined_setup
+  cat >"$SV_CONF_TOOL" <<'SH'
+#!/bin/sh
+printf 'HOME=%s\nTMPDIR=%s\nTMP=%s\nXDG_CACHE_HOME=%s\n' "$HOME" "$TMPDIR" "$TMP" "$XDG_CACHE_HOME"
+printf 'run\n' >> "$HOME/history.txt" || exit 21
+printf 'ok\n' > "$TMPDIR/tmp.txt" || exit 22
+printf 'ok\n' > "$XDG_CACHE_HOME/cache.txt" || exit 23
+exit 0
+SH
+  chmod 755 "$SV_CONF_TOOL"
+  local svc='[{"name":"ask","as":"agent","when_kind":"always","allowed_args":[],"limit":30,"argv":["'"$SV_CONF_TOOL"'"],"paths":[],"enabled":true,"held":false}]'
+  export SV_WRITABLE="$SV_CONF_WRITABLE"
+  sv_runner_run "$svc" --job ask
+  assert_eq 0 "$SV_RUN_RC" "a confined scheduled service succeeds ($(<"$SV_T/run.err"))"
+  assert_contains "HOME=$SV_CONF_STATE" "$(<"$SV_T/run.out")" 'HOME redirects to the declared state root'
+  assert_contains "TMPDIR=$SV_CONF_CACHE" "$(<"$SV_T/run.out")" 'TMPDIR redirects to the declared cache root'
+  assert_contains "TMP=$SV_CONF_CACHE" "$(<"$SV_T/run.out")" 'TMP redirects to the declared cache root'
+  assert_contains "XDG_CACHE_HOME=$SV_CONF_CACHE" "$(<"$SV_T/run.out")" 'XDG_CACHE_HOME redirects to the declared cache root'
+  [[ -f $SV_CONF_STATE/history.txt && -f $SV_CONF_CACHE/tmp.txt && -f $SV_CONF_CACHE/cache.txt ]] ||
+    fail 'declared redirects did not write inside the declared roots'
+  assert_eq 1 "$(/usr/bin/ruby -e 'puts File.readlines(ARGV[0]).length' "$SV_CONF_STATE/history.txt")" 'the first run saves state in the declared root'
+  [[ ! -e $SV_AGENT_HOME/history.txt && ! -e $SV_AGENT_HOME/tmp.txt ]] || fail 'a redirect wrote into the account home'
+  sv_runner_run "$svc" --job ask
+  assert_eq 0 "$SV_RUN_RC" 'a restarted confined service succeeds'
+  assert_eq 2 "$(/usr/bin/ruby -e 'puts File.readlines(ARGV[0]).length' "$SV_CONF_STATE/history.txt")" 'declared state persists across restart'
+}
+
+t_50_67() {
+  sv_confined_setup
+  local marker=$SV_AGENT_HOME/started.txt
+  printf '#!/bin/sh\nprintf ran > "%s"\nexit 0\n' "$marker" >"$SV_CONF_TOOL"
+  chmod 755 "$SV_CONF_TOOL"
+  export SV_WRITABLE="$SV_CONF_WRITABLE"
+  rmdir "$SV_CONF_STATE" || fail 'cannot prepare the redirected state root'
+  ln -s "$SV_STORE" "$SV_CONF_STATE" || fail 'cannot link the redirected state root'
+  sv_runner_run "$SV_CONF_MANIFEST" ask
+  assert_eq 77 "$SV_RUN_RC" "a redirected state root is refused before starting ($(<"$SV_T/run.err"))"
+  assert_contains 'data path outside assigned subdir' "$(<"$SV_T/run.err")" 'the refusal names the redirected path'
+  [[ ! -e $marker ]] || fail 'the refused service still started'
+  rm -f "$SV_CONF_STATE" || fail 'cannot remove the redirect link'
+  mkdir "$SV_CONF_STATE" || fail 'cannot restore the state root'
+  chmod 700 "$SV_CONF_STATE" || fail 'cannot set the state root mode'
+  /usr/bin/ruby -e '
+    path, replacement = ARGV
+    src = File.read(path)
+    old = "      SANDBOX = \x27/usr/bin/sandbox-exec\x27.freeze"
+    abort "sandbox constant not found" unless src.include?(old)
+    File.write(path, src.sub(old, "      SANDBOX = \x27#{replacement}\x27.freeze"))
+  ' "$SV_CORE/lib/services.rb" "$SV_T/missing-sandbox" || fail 'cannot stub the missing sandbox'
+  sv_runner_run "$SV_CONF_MANIFEST" ask
+  assert_eq 77 "$SV_RUN_RC" "a missing sandbox tool is refused before starting ($(<"$SV_T/run.err"))"
+  assert_contains 'service confinement is not available' "$(<"$SV_T/run.err")" 'the missing sandbox refusal names confinement'
+  [[ ! -e $marker ]] || fail 'the missing sandbox still ran the service'
 }

@@ -588,6 +588,77 @@ module UG
       nil
     end
 
+    class Confinement
+      SANDBOX = '/usr/bin/sandbox-exec'.freeze
+
+      def self.sandbox_path
+        SANDBOX
+      end
+
+      def self.check_sandbox!(path = sandbox_path)
+        st = Services.lstat(path)
+        ok = st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
+        unless ok
+          raise UG::Error.new(77, 'service-confinement',
+                              'service confinement is not available on this system',
+                              'use a supported macOS system or switch the service off')
+        end
+        path
+      end
+
+      def self.quote(value)
+        unless value.is_a?(String) && PRINTABLE_RE =~ value
+          raise UG::Error.new(77, 'service-confinement',
+                              'the service confinement path is invalid',
+                              'fix the writable path declaration and run ug-sync')
+        end
+        '"' + value.gsub(/[\\"]/) { |c| "\\#{c}" } + '"'
+      end
+
+      def self.profile(home, roots)
+        real_home = begin
+          File.realpath(home)
+        rescue SystemCallError
+          home
+        end
+        paths = []
+        Array(roots).each do |rel|
+          [File.join(home, rel), File.join(real_home, rel)].each do |path|
+            paths << path unless paths.include?(path)
+          end
+        end
+        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
+                 '  (literal "/dev/null")']
+        paths.each { |path| lines << "  (subpath #{quote(path)})" }
+        lines << ')'
+        lines.join("\n") + "\n"
+      end
+
+      def self.redirect_env(home, layout, tool)
+        env = {}
+        return env if tool.nil?
+        state_root = Array(layout['state']).find do |path|
+          path.is_a?(String) && path.start_with?(".local/state/ug-data/#{tool}/")
+        end
+        cache_root = Array(layout['cache']).find do |path|
+          path.is_a?(String) && path.start_with?(".cache/ug-data/#{tool}/")
+        end
+        if state_root
+          env['HOME'] = File.join(home, state_root)
+        end
+        if cache_root
+          env['XDG_CACHE_HOME'] = File.join(home, cache_root)
+        end
+        tmp_root = cache_root || state_root
+        if tmp_root
+          tmp = File.join(home, tmp_root)
+          env['TMPDIR'] = tmp
+          env['TMP'] = tmp
+        end
+        env
+      end
+    end
+
     class Engine
       def initialize(config, data, store)
         @config = config.is_a?(Hash) ? config : {}
@@ -2039,10 +2110,10 @@ module UG
         UG::Guard.new(guard_config).check_start!(paths: paths)
       end
 
-      def writable_check!(entry, home)
-        return true unless @role == 'agent'
+      def writable_layout!(entry, home)
+        empty = { 'state' => [], 'cache' => [], 'writes' => [] }
         doc = @manifest['writable']
-        return true unless doc.is_a?(Hash) && !doc.empty?
+        return empty unless doc.is_a?(Hash) && !doc.empty?
         require_relative 'places' unless defined?(UG::Places::Writable)
         boundary = UG::Places::Writable.new(
           doc,
@@ -2052,9 +2123,31 @@ module UG
           uid: Process.uid
         )
         tools = Array(entry['argv']).map { |arg| tool_name(arg) }.compact.uniq
-        return true if tools.empty?
+        return empty if tools.empty?
         boundary.validate_layout!(tools: tools)
+      end
+
+      def writable_check!(entry, home)
+        return true unless @role == 'agent'
+        writable_layout!(entry, home)
         true
+      end
+
+      def primary_tool(entry, tools)
+        name = tool_name(Array(entry['argv']).first)
+        return name if name
+        tools.length == 1 ? tools[0] : nil
+      end
+
+      def confinement_for(entry, home)
+        return nil unless @role == 'agent'
+        layout = writable_layout!(entry, home)
+        tools = Array(entry['argv']).map { |arg| tool_name(arg) }.compact.uniq
+        roots = (layout['state'] + layout['cache']).uniq
+        sandbox = Confinement.check_sandbox!
+        profile = Confinement.profile(home, roots)
+        env = Confinement.redirect_env(home, layout, primary_tool(entry, tools))
+        { 'sandbox' => sandbox, 'profile' => profile, 'env' => env }
       end
 
       def writable_protected_roots
@@ -2120,9 +2213,10 @@ module UG
         program = argv[0]
         raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
         guard_check!(entry)
-        writable_check!(entry, home)
+        confine = confinement_for(entry, home)
         limit = entry['limit'].is_a?(Integer) ? entry['limit'] : nil
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
+        env = env.merge(confine['env']) if confine
         dir = Dir.mktmpdir('ug-run.') if capture
         out_path = capture ? File.join(dir, 'out') : nil
         err_path = capture ? File.join(dir, 'err') : nil
@@ -2141,7 +2235,12 @@ module UG
             opts[:err] = STDERR
           end
           begin
-            pid = Process.spawn(env, [program, program], *argv.drop(1), opts)
+            if confine
+              command = [confine['sandbox'], confine['sandbox'], '-p', confine['profile'], program, *argv.drop(1)]
+              pid = Process.spawn(env, *command, opts)
+            else
+              pid = Process.spawn(env, [program, program], *argv.drop(1), opts)
+            end
           rescue SystemCallError
             raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
           end

@@ -3089,3 +3089,15 @@
 -      if cleanup['promote'].is_a?(Hash) && !cleanup['promote'].empty?
 +      if false
 
+@ 50.65 core/lib/services.rb
+-        confine = confinement_for(entry, home)
++        confine = nil
+
+@ 50.66 core/lib/services.rb
+-        env = env.merge(confine['env']) if confine
++        env = env
+
+@ 50.67 core/lib/services.rb
+-        ok = st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
++        ok = true
+
