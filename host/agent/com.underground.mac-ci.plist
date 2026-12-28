@@ -27,8 +27,6 @@
     <string>@AGENT_HOME@</string>
     <key>PATH</key>
     <string>@ROOT@/code/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>UG_MAC_CI_TIMEOUT</key>
-    <string>1800</string>
   </dict>
 </dict>
 </plist>

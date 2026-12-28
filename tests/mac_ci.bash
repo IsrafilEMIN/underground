@@ -200,8 +200,6 @@ t_27_10() {
   assert_contains '<string>ugagent</string>' "$(cat "$out")" 'plist runs as agent user'
   assert_contains '<string>/Library/Underground/code/agent-mac-ci</string>' "$(cat "$out")" 'plist runs installed agent-mac-ci'
   assert_contains '<string>/Library/Underground/logs/mac-ci.log</string>' "$(cat "$out")" 'plist logs to root logs dir'
-  assert_contains '<key>UG_MAC_CI_TIMEOUT</key>
-    <string>1800</string>' "$(cat "$out")" 'plist sets the mac-ci timeout to 1800'
 }
 
 t_27_11() {
