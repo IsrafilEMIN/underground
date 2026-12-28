@@ -15,6 +15,8 @@ module UG
     MAX_META = 65_536
     MAX_OUTPUT = 65_536
     TRIAL_SECONDS = 120
+    JOURNAL_RE = /-(?:journal|wal|shm)\z/.freeze
+    MASTER_JOURNAL_RE = /-mj [0-9A-Fa-f]{8}\z/.freeze
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
@@ -364,6 +366,17 @@ module UG
     def ensure_no_data_executable!(st, rel)
       return unless st.file?
       raise unsafe!("executable in data boundary: #{rel}") if (st.mode & 0o111) != 0
+    end
+
+    def journal_sidecar?(name)
+      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
+    end
+
+    def ensure_no_open_journal!(st, rel, name)
+      return unless st.file? && st.size > 0 && journal_sidecar?(name)
+      raise UG::Error.new(2, 'consistent',
+                          "consistent: #{rel} is an open journal; stop writers and retake the snapshot",
+                          'stop writers and retake the snapshot')
     end
 
     def block_tool!(ts, state, reason, stage)
@@ -876,11 +889,7 @@ module UG
         if st.file?
           raise unsafe!("#{rel} is a hard link") if st.nlink > 1
           ensure_no_data_executable!(st, rel)
-          if path != lock && name.match?(/-(?:journal|wal|shm)\z/) && st.size > 0
-            raise UG::Error.new(2, 'consistent',
-                                "consistent: #{rel} is an open journal; stop writers and retake the snapshot",
-                                'stop writers and retake the snapshot')
-          end
+          ensure_no_open_journal!(st, rel, name) if path != lock
         end
         covered = declared.any? { |d| path == d || path.start_with?(d + '/') } ||
                   (st.directory? && declared.any? { |d| d.start_with?(path + '/') }) ||
@@ -978,9 +987,7 @@ module UG
         if st.file?
           raise unsafe!("#{rel} is a hard link") if st.nlink > 1
           ensure_no_data_executable!(st, rel)
-          if File.basename(rel).match?(/-(?:journal|wal|shm)\z/) && st.size > 0
-            raise UG::Error.new(2, 'consistent', "consistent: #{rel} is an open journal", 'stop writers and retake the snapshot')
-          end
+          ensure_no_open_journal!(st, rel, File.basename(rel))
           total += st.size
           raise unsafe!('the data set is too large', 'use a smaller data set') if total > MAX_TOTAL
           entries << entry_for(abs, rel, st)
@@ -1006,9 +1013,7 @@ module UG
         if st.file?
           raise unsafe!("#{rel} is a hard link") if st.nlink > 1
           ensure_no_data_executable!(st, rel)
-          if name.match?(/-(?:journal|wal|shm)\z/) && st.size > 0
-            raise UG::Error.new(2, 'consistent', "consistent: #{rel} is an open journal", 'stop writers and retake the snapshot')
-          end
+          ensure_no_open_journal!(st, rel, name)
           block.call(st.size) if block
           entries << entry_for(path, rel, st)
         else
@@ -1418,6 +1423,7 @@ module UG
       state = load_state
       raise refined_held(tool, version) if held?(state, tool, version)
       ensure_no_pending!(state)
+      ensure_no_cleanup!(state)
       decls = declarations(tool)
       ts_existing = state['tools'][tool]
       accepted_existing = ts_existing.is_a?(Hash) ? ts_existing['accepted'] : nil
@@ -1731,7 +1737,17 @@ module UG
             raise UG::Error.new(1, 'failed', "the trial check for #{tool}@#{version} ended with exit #{rc}", 'fix the release or test')
           end
           verify_pair!(pending['from_pair'], tool)
-          trial_entries = walk_home_entries_in!(trial_data, decls[:rel_paths])
+          trial_entries = begin
+            walk_home_entries_in!(trial_data, decls[:rel_paths])
+          rescue UG::Error => e
+            if e.code == 2 && e.message.start_with?('consistent:')
+              remove_managed_tree!(trial_dir) if exists_lstat?(trial_dir)
+              ts['pending']['stage'] = 'protected'
+              ts['pending'].delete('trial_slot')
+              save_state(state)
+            end
+            raise
+          end
           if content_entries(trial_entries) == content_entries(pair_rec['data_entries'])
             ts['pending']['stage'] = 'protected'
             save_state(state)
@@ -1778,6 +1794,7 @@ module UG
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
         if st.file?
           ensure_no_data_executable!(st, rel)
+          ensure_no_open_journal!(st, rel, File.basename(rel))
           entries << entry_for(abs, rel, st)
         else
           entries << entry_for(abs, rel, st)
@@ -1796,6 +1813,7 @@ module UG
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
         if st.file?
           ensure_no_data_executable!(st, rel)
+          ensure_no_open_journal!(st, rel, name)
           entries << entry_for(path, rel, st)
         else
           entries << entry_for(path, rel, st)
@@ -2157,22 +2175,30 @@ module UG
       trial_dir = File.join(trial_root, tool, version)
       return unless exists_lstat?(trial_dir)
       @tool = tool
+      tool_entries = tool_entries_for(version, tool)
+      data_entries = if pending['stateless']
+                       []
+                     else
+                       begin
+                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
+                       rescue UG::Error => e
+                         if e.code == 2 && e.message.start_with?('consistent:')
+                           remove_managed_tree!(trial_dir) if exists_lstat?(trial_dir)
+                           return
+                         end
+                         raise
+                       end
+                     end
       parent = File.join(failed_dir, tool)
       Dir.mkdir(parent, 0o700) unless exists_lstat?(parent)
       File.chmod(0o700, parent)
       partial = File.join(parent, ".partial-#{Process.pid}-#{rand(1_000_000)}")
       Dir.mkdir(partial, 0o700)
       begin
-        tool_entries = tool_entries_for(version, tool)
         tool_dst = File.join(partial, 'tool')
         Dir.mkdir(tool_dst, 0o700)
         copy_entries!(File.join(@root, 'tools', tool, version), tool_entries, tool_dst,
                       mode_for: ->(entry) { (entry['mode'] & 0o111) != 0 ? 0o500 : 0o400 })
-        data_entries = if pending['stateless']
-                         []
-                       else
-                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
-                       end
         data_dst = File.join(partial, 'data')
         Dir.mkdir(data_dst, 0o700)
         unless pending['stateless']
@@ -2395,7 +2421,13 @@ module UG
         next unless ts.is_a?(Hash)
         @tool = tool
         if ts['cleanup'].is_a?(Hash)
-          finish_cleanup!(tool, ts, state)
+          stateful = !(ts['accepted'].is_a?(Hash) && ts['accepted']['stateless'] == true)
+          lock = acquire_writer_lock!(tool, stateful)
+          begin
+            finish_cleanup!(tool, ts, state)
+          ensure
+            release_writer_lock(lock)
+          end
           summary << { 'tool' => tool, 'stage' => 'cleanup' }
           next
         end
@@ -2552,6 +2584,14 @@ module UG
         pending = ts['pending']
         raise busy!("trial in progress for #{name}@#{pending['version']}; finish the trial decision",
                     'finish the trial decision')
+      end
+    end
+
+    def ensure_no_cleanup!(state)
+      (state['tools'] || {}).each do |name, ts|
+        next unless ts.is_a?(Hash) && ts['cleanup'].is_a?(Hash)
+        raise busy!("recovery cleanup pending for #{name}; finish the recovery step",
+                    'finish the recovery step')
       end
     end
 

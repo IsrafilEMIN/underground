@@ -3379,3 +3379,15 @@
 @ 52.11 core/bin/ug-setup-root
 -  exit 2
 +  exit 77
+
+@ 47.44 core/lib/recovery.rb
+-        prune_slots = pairs.map { |p| p.is_a?(Hash) ? p['slot'] : nil }.compact.reject { |s| s == pair_slot }
++        prune_slots = []
+
+@ 47.45 core/lib/recovery.rb
+-      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
++      false
+
+@ 47.46 core/lib/recovery.rb
+-      return file if file.flock(File::LOCK_EX | File::LOCK_NB)
++      return file if true

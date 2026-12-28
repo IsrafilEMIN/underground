@@ -367,6 +367,128 @@ c08_run() {
 c08_state() { /usr/bin/jq -r "$1" "$C08_ROOT/recovery/state.json" 2>/dev/null; }
 c08_meta() { /usr/bin/jq -r "$1" "$C08_ROOT/recovery.json" 2>/dev/null; }
 
+c08_write_trial_abc() {
+  local path=$1
+  rm -f "$path" || fail 'cannot replace the trial check'
+  cat >"$path" <<'SH'
+#!/bin/sh
+f="$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions/history"
+[ -f "$f" ] || exit 5
+got=$(/bin/cat "$f")
+case $UG_TRIAL_VERSION in
+  2.0.0)
+    [ "$got" = "turn 1" ] || exit 5
+    printf 'turn 1\nturn 2\n' >"$f"
+    ;;
+  3.0.0)
+    [ "$got" = "$(printf 'turn 1\nturn 2')" ] || exit 5
+    printf 'turn 1\nturn 2\nturn 3\n' >"$f"
+    ;;
+  *) exit 5 ;;
+esac
+"$UG_TRIAL_PROGRAM" --version | /usr/bin/grep -q "demo $UG_TRIAL_VERSION" || exit 6
+SH
+  chmod 555 "$path" || fail 'cannot make the trial check executable'
+}
+
+c08_write_trial_sqlite() {
+  local path=$1 mode=$2
+  rm -f "$path" || fail 'cannot replace the trial check'
+  if [[ $mode == journal ]]; then
+    cat >"$path" <<'SH'
+#!/bin/sh
+s="$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions"
+[ "$(/bin/cat "$s/index")" = "index one" ] || exit 4
+[ "$(/usr/bin/sqlite3 "$s/state.db" 'SELECT text FROM turns WHERE n=1;')" = "one" ] || exit 5
+/usr/bin/sqlite3 "$s/state.db" "INSERT INTO turns VALUES (2,'two');" || exit 6
+printf 'legacy rollback journal\n' >"$s/state.db-journal"
+"$UG_TRIAL_PROGRAM" --version | /usr/bin/grep -q "demo $UG_TRIAL_VERSION" || exit 7
+SH
+  else
+    cat >"$path" <<'SH'
+#!/bin/sh
+s="$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions"
+[ "$(/bin/cat "$s/index")" = "index one" ] || exit 4
+[ "$(/usr/bin/sqlite3 "$s/state.db" 'SELECT text FROM turns WHERE n=1;')" = "one" ] || exit 5
+/usr/bin/sqlite3 "$s/state.db" "INSERT INTO turns VALUES (2,'two');" || exit 6
+[ "$(/usr/bin/sqlite3 "$s/state.db" 'SELECT count(*) FROM turns;')" = "2" ] || exit 7
+"$UG_TRIAL_PROGRAM" --version | /usr/bin/grep -q "demo $UG_TRIAL_VERSION" || exit 8
+SH
+  fi
+  chmod 555 "$path" || fail 'cannot make the trial check executable'
+}
+
+c08_pair_path() {
+  local version=$1 dir="$C08_ROOT/recovery/pairs/demo" p
+  for p in "$dir"/pair-"$version"-*; do
+    if [[ -d $p && ! -L $p ]]; then
+      printf '%s' "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+c08_pair_count() {
+  local version=$1 dir="$C08_ROOT/recovery/pairs/demo" p n=0
+  for p in "$dir"/pair-"$version"-*; do
+    [[ -d $p && ! -L $p ]] && n=$((n + 1))
+  done
+  printf '%s' "$n"
+}
+
+c08_failed_path() {
+  local version=$1 dir="$C08_ROOT/recovery/failed/demo" p
+  for p in "$dir"/failed-"$version"-*; do
+    if [[ -d $p && ! -L $p ]]; then
+      printf '%s' "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+c08_write_lock_script() {
+  local path=$1
+  cat >"$path" <<'RUBY'
+lock, ready = ARGV
+file = File.open(lock, File::RDWR | File::CREAT, 0o600)
+exit 3 unless file.flock(File::LOCK_EX | File::LOCK_NB)
+File.write(ready, "ready\n")
+sleep 30
+RUBY
+}
+
+c08_lock_hold() {
+  local lock=$1 ready=$2 script=$3 i
+  rm -f "$ready"
+  /usr/bin/ruby "$script" "$lock" "$ready" &
+  C08_LOCK_PID=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $ready ]] && return 0
+    sleep 0.05
+  done
+  fail 'the writer lock holder did not start'
+}
+
+c08_lock_release() {
+  if [[ -n ${C08_LOCK_PID:-} ]]; then
+    kill "$C08_LOCK_PID" 2>/dev/null || true
+    wait "$C08_LOCK_PID" 2>/dev/null || true
+    C08_LOCK_PID=
+  fi
+}
+
+c08_sqlite_observe() {
+  local db=$1 sql=$2 copy=$C08_BASE/observe.db
+  /bin/cat "$db" >"$copy" || fail "cannot read the SQLite file $db"
+  chmod 644 "$copy"
+  /usr/bin/sqlite3 "$copy" "$sql"
+  local rc=$?
+  rm -f "$copy"
+  return "$rc"
+}
+
 t_47_35() {
   c08_fixture
   c08_run prepare --tool demo --version 2.0.0 --json
@@ -747,4 +869,307 @@ puts JSON.generate(UG::Messages.new(cfg, ARGV[2], ARGV[3]).record(commit: nil, r
 RUBY
 ) || fail 'cannot record malformed status'
   [[ $rec != *'"id":"tool-failed:alpha"'* ]] || fail 'a malformed structured result is ignored'
+}
+
+t_47_44() {
+  c08_fixture
+  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions live=$C08_HOME/.local/state/ug-data/demo/sessions/history
+  local pair_a pair_b failed_c digest
+  mkdir -p "$C08_ROOT/tools/demo/3.0.0" || fail 'cannot make the third tool version'
+  c08_write_tool 3.0.0
+  printf 'turn 1\n' >"$live" || fail 'cannot write the A session'
+  chmod 644 "$live"
+  c08_write_trial_abc "$C08_ROOT/config/$C08_COMMIT/trial.sh"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'observer sees A before the upgrade'
+  assert_eq 'turn 1' "$(<"$live")" 'observer sees the A session'
+
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "A-B prepare runs ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'prepare keeps A active'
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "A-B protect runs ($C08_OUT)"
+  pair_a=$(c08_pair_path 1.0.0) || fail 'the A rollback pair is missing'
+  assert_eq "$(_ug_sha256 <"$live")" "$(_ug_sha256 <"$pair_a/data/.local/state/ug-data/demo/sessions/history")" \
+    'the A pair holds the latest A session'
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "A-B try runs ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'try moves the consumer to B'
+  assert_eq 'turn 1' "$(<"$live")" 'the B trial leaves production data on A'
+  assert_eq "$(printf 'turn 1\nturn 2')" \
+    "$(<"$C08_ROOT/trial/demo/2.0.0/data/.local/state/ug-data/demo/sessions/history")" \
+    'the B trial works on its isolated copy'
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  c08_run accept --tool demo --version 2.0.0 --confirm "$digest" --json
+  assert_eq 0 "$C08_RC" "accept B runs ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'accept B keeps B active'
+  assert_eq "$(printf 'turn 1\nturn 2')" "$(<"$live")" 'accept B promotes the B session'
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'accept B keeps the A pair'
+  assert_eq 0 "$(c08_pair_count 2.0.0)" 'accept B has not yet needed a B pair'
+
+  c08_run prepare --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "B-C prepare runs ($C08_OUT)"
+  c08_run protect --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "B-C protect runs ($C08_OUT)"
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'the C trial keeps the A pair'
+  assert_eq 1 "$(c08_pair_count 2.0.0)" 'protect C adds the B pair'
+  pair_b=$(c08_pair_path 2.0.0) || fail 'the B rollback pair is missing'
+  assert_eq "$(_ug_sha256 <"$live")" "$(_ug_sha256 <"$pair_b/data/.local/state/ug-data/demo/sessions/history")" \
+    'the B pair holds the pre-C B session'
+  assert_eq 'turn 1' "$(<"$pair_a/data/.local/state/ug-data/demo/sessions/history")" \
+    'the older A pair stays unchanged during C'
+  c08_run try --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "B-C try runs ($C08_OUT)"
+  assert_eq 'demo 3.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the C trial moves the consumer to C'
+  assert_eq "$(printf 'turn 1\nturn 2')" "$(<"$live")" 'the C trial leaves production data on B'
+  assert_eq "$(printf 'turn 1\nturn 2\nturn 3')" \
+    "$(<"$C08_ROOT/trial/demo/3.0.0/data/.local/state/ug-data/demo/sessions/history")" \
+    'the C trial works on its isolated copy'
+  c08_run revert --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "reject C restores B ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'reject C keeps B active'
+  assert_eq "$(printf 'turn 1\nturn 2')" "$(<"$live")" 'reject C restores the B session'
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'reject C keeps the A pair'
+  assert_eq 1 "$(c08_pair_count 2.0.0)" 'reject C keeps the B pair'
+  failed_c=$(c08_failed_path 3.0.0) || fail 'the rejected C copy is missing'
+  assert_eq "$(printf 'turn 1\nturn 2\nturn 3')" \
+    "$(<"$failed_c/data/.local/state/ug-data/demo/sessions/history")" 'the rejected C work stays separate'
+
+  c08_run resolve --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "resolve C runs ($C08_OUT)"
+  c08_run prepare --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare C after resolve runs ($C08_OUT)"
+  c08_run protect --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "protect C after resolve runs ($C08_OUT)"
+  c08_run try --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "try C after resolve runs ($C08_OUT)"
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  c08_run accept --tool demo --version 3.0.0 --confirm "$digest" --json
+  assert_eq 0 "$C08_RC" "accept C runs ($C08_OUT)"
+  assert_eq 'demo 3.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'accept C keeps C active'
+  assert_eq "$(printf 'turn 1\nturn 2\nturn 3')" "$(<"$live")" 'accept C promotes the C session'
+  assert_eq 0 "$(c08_pair_count 1.0.0)" 'accept C removes only the superseded A pair'
+  assert_eq 1 "$(c08_pair_count 2.0.0)" 'accept C keeps the B pair'
+  assert_eq "$(printf 'turn 1\nturn 2')" \
+    "$(<"$(c08_pair_path 2.0.0)/data/.local/state/ug-data/demo/sessions/history")" \
+    'the kept B pair still holds the pre-C session'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "verify C checks the final pair ($C08_OUT)"
+}
+
+t_47_45() {
+  c08_fixture
+  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions
+  local live=$sessions/state.db pair_a failed_b
+  printf 'session one\n' >"$sessions/history" || fail 'cannot write the session file'
+  printf 'index one\n' >"$sessions/index" || fail 'cannot write the index file'
+  chmod 644 "$sessions/history" "$sessions/index"
+  /usr/bin/sqlite3 "$live" <<'SQL' >/dev/null || fail 'cannot make the SQLite database'
+PRAGMA journal_mode=DELETE;
+CREATE TABLE turns(n INTEGER PRIMARY KEY, text TEXT NOT NULL);
+INSERT INTO turns VALUES (1, 'one');
+SQL
+  : >"$sessions/state.db-journal" || fail 'cannot make the clean journal boundary'
+  printf 'legacy rollback journal\n' >"$sessions/state.db-journal" || fail 'cannot write the legacy journal'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 2 "$C08_RC" "an open legacy journal refuses the snapshot ($C08_OUT)"
+  assert_contains 'consistent' "$C08_OUT" 'the open journal refusal is consistent'
+  assert_contains 'open journal' "$C08_OUT" 'the open journal refusal is named'
+  [[ ! -e $C08_ROOT/recovery/state.json ]] || fail 'an open journal leaves no recovery state'
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'an open journal keeps A active'
+  assert_eq one "$(c08_sqlite_observe "$live" 'SELECT text FROM turns WHERE n=1;')" 'an open journal leaves the database intact'
+  : >"$sessions/state.db-journal" || fail 'cannot reset the journal boundary'
+  printf 'legacy master journal\n' >"$sessions/state.db-mj DEADBEEF" || fail 'cannot write the legacy master journal'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 2 "$C08_RC" "a legacy master journal stays refused ($C08_OUT)"
+  assert_contains 'consistent' "$C08_OUT" 'the master journal refusal is consistent'
+  [[ ! -e $C08_ROOT/recovery/state.json ]] || fail 'a master journal leaves no recovery state'
+  rm -f "$sessions/state.db-mj DEADBEEF"
+
+  c08_write_trial_sqlite "$C08_ROOT/config/$C08_COMMIT/trial.sh" ok
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "SQLite prepare runs ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "SQLite protect runs ($C08_OUT)"
+  pair_a=$(c08_pair_path 1.0.0) || fail 'the SQLite rollback pair is missing'
+  assert_eq 'session one' "$(<"$pair_a/data/.local/state/ug-data/demo/sessions/history")" \
+    'the SQLite snapshot includes the session file'
+  assert_eq 'index one' "$(<"$pair_a/data/.local/state/ug-data/demo/sessions/index")" \
+    'the SQLite snapshot includes the index file'
+  [[ -f $pair_a/data/.local/state/ug-data/demo/sessions/state.db-journal && ! -s $pair_a/data/.local/state/ug-data/demo/sessions/state.db-journal ]] ||
+    fail 'the SQLite snapshot includes the clean journal boundary'
+  assert_eq ok "$(c08_sqlite_observe "$pair_a/data/.local/state/ug-data/demo/sessions/state.db" 'PRAGMA integrity_check;')" \
+    'the SQLite snapshot opens with integrity intact'
+  assert_eq one "$(c08_sqlite_observe "$pair_a/data/.local/state/ug-data/demo/sessions/state.db" 'SELECT text FROM turns;')" \
+    'the SQLite snapshot keeps the committed row'
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "SQLite try runs ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the SQLite trial switches the consumer'
+  assert_eq 1 "$(c08_sqlite_observe "$live" 'SELECT count(*) FROM turns;')" \
+    'the SQLite trial leaves production rows untouched'
+  assert_eq 'one two' "$(c08_sqlite_observe "$C08_ROOT/trial/demo/2.0.0/data/.local/state/ug-data/demo/sessions/state.db" 'SELECT text FROM turns ORDER BY n;' | paste -sd ' ' -)" \
+    'the SQLite trial keeps its migrated rows isolated'
+  c08_run revert --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "SQLite revert runs ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'SQLite revert restores A'
+  assert_eq one "$(c08_sqlite_observe "$live" 'SELECT text FROM turns;')" 'SQLite revert restores the A row'
+  assert_eq 1 "$(c08_sqlite_observe "$live" 'SELECT count(*) FROM turns;')" 'SQLite revert drops the trial row'
+  failed_b=$(c08_failed_path 2.0.0) || fail 'the rejected SQLite trial copy is missing'
+  assert_eq 'one two' "$(c08_sqlite_observe "$failed_b/data/.local/state/ug-data/demo/sessions/state.db" 'SELECT text FROM turns ORDER BY n;' | paste -sd ' ' -)" \
+    'the rejected SQLite trial rows stay separate'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "SQLite verify passes after revert ($C08_OUT)"
+
+  c08_run resolve --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "resolve the SQLite rejection ($C08_OUT)"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "SQLite prepare for the torn trial runs ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "SQLite protect for the torn trial runs ($C08_OUT)"
+  c08_write_trial_sqlite "$C08_ROOT/config/$C08_COMMIT/trial.sh" journal
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 2 "$C08_RC" "a trial that leaves an open journal is refused ($C08_OUT)"
+  assert_contains 'consistent' "$C08_OUT" 'the torn trial is consistent refusal'
+  assert_contains 'open journal' "$C08_OUT" 'the torn trial names the journal'
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the torn trial keeps A active'
+  assert_eq one "$(c08_sqlite_observe "$live" 'SELECT text FROM turns;')" 'the torn trial leaves production rows untouched'
+  [[ ! -e $C08_ROOT/trial/demo/2.0.0 ]] || fail 'the torn trial copy is removed'
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "recover after the torn trial runs ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'recover keeps A after the torn trial'
+  assert_eq one "$(c08_sqlite_observe "$live" 'SELECT text FROM turns;')" 'recover keeps the A row after the torn trial'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "verify passes after recovering the torn trial ($C08_OUT)"
+}
+
+t_47_46() {
+  c08_fixture
+  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions live=$sessions/history
+  local lock=$C08_HOME/.local/state/ug-data/demo/.ug-writer.lock
+  local script=$C08_BASE/c08_lock.rb ready=$C08_BASE/lock.ready
+  c08_write_lock_script "$script"
+  c08_lock_hold "$lock" "$ready" "$script"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 75 "$C08_RC" "a live writer blocks prepare ($C08_OUT)"
+  assert_contains 'writer active for demo' "$C08_OUT" 'the writer refusal is named'
+  [[ ! -e $C08_ROOT/recovery/state.json ]] || fail 'the writer refusal leaves no recovery state'
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the writer refusal keeps A active'
+  assert_eq 'schema one' "$(<"$live")" 'the writer refusal leaves the live data alone'
+  c08_lock_release
+
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare runs after the writer stops ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --test-stop-at snapshot --json
+  assert_eq 143 "$C08_RC" "protect stops during the snapshot ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the snapshot stop keeps A active'
+  assert_eq 'schema one' "$(<"$live")" 'the snapshot stop leaves the A data'
+  local partial=0 p
+  for p in "$C08_ROOT/recovery/pairs/demo"/.partial-*; do
+    [[ -d $p ]] && partial=1
+  done
+  assert_eq 1 "$partial" 'the snapshot stop left a partial copy to clean'
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "recover cleans the partial snapshot ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'recover keeps A after the partial snapshot'
+  assert_eq 'schema one' "$(<"$live")" 'recover keeps the A data after the partial snapshot'
+  assert_eq 0 "$(c08_pair_count 1.0.0)" 'the partial snapshot is not a protected pair'
+  partial=0
+  for p in "$C08_ROOT/recovery/pairs/demo"/.partial-*; do
+    [[ -d $p ]] && partial=1
+  done
+  assert_eq 0 "$partial" 'recover removes the partial snapshot copy'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.held.version')" 'the interrupted snapshot holds the selection'
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "a second recover is idempotent ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the second recover keeps A active'
+  assert_eq 'schema one' "$(<"$live")" 'the second recover keeps the A data'
+
+  c08_run resolve --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "resolve the interrupted snapshot ($C08_OUT)"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare before the switch interrupt ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "protect before the switch interrupt ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --test-stop-at switch --json
+  assert_eq 143 "$C08_RC" "try stops at the switch barrier ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the switch stop leaves B current'
+  assert_eq 'schema one' "$(<"$live")" 'the switch stop leaves production data on A'
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'the switch stop keeps the A pair'
+  c08_lock_hold "$lock" "$ready" "$script"
+  c08_run recover --tool demo --json
+  assert_eq 75 "$C08_RC" "a live writer blocks recover ($C08_OUT)"
+  assert_contains 'writer active for demo' "$C08_OUT" 'the recover writer refusal is named'
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the blocked recover leaves B current'
+  assert_eq 'schema one' "$(<"$live")" 'the blocked recover leaves production data on A'
+  [[ ! -e $C08_ROOT/recovery/failed/demo ]] || fail 'the blocked recover preserves nothing yet'
+  c08_lock_release
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "recover restores after the switch interrupt ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'recover restores A after the switch interrupt'
+  assert_eq 'schema one' "$(<"$live")" 'recover restores the A data after the switch interrupt'
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'recover keeps the A pair after the switch interrupt'
+  local failed_b
+  failed_b=$(c08_failed_path 2.0.0) || fail 'recover preserves the interrupted B trial work'
+  assert_eq 'schema two' "$(<"$failed_b/data/.local/state/ug-data/demo/sessions/history")" \
+    'the interrupted B trial work stays separate'
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "a second recover after the switch interrupt is idempotent ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the second recover keeps A active'
+  assert_eq 'schema one' "$(<"$live")" 'the second recover keeps the A data'
+
+  c08_run resolve --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "resolve before the revert lock test ($C08_OUT)"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare before the revert lock test ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "protect before the revert lock test ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "try before the revert lock test ($C08_OUT)"
+  c08_lock_hold "$lock" "$ready" "$script"
+  c08_run revert --tool demo --json
+  assert_eq 75 "$C08_RC" "a live writer blocks revert ($C08_OUT)"
+  assert_contains 'writer active for demo' "$C08_OUT" 'the revert writer refusal is named'
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the blocked revert leaves B current'
+  assert_eq 'schema one' "$(<"$live")" 'the blocked revert leaves production data on A'
+  c08_lock_release
+  c08_run revert --tool demo --json
+  assert_eq 0 "$C08_RC" "revert runs after the writer stops ($C08_OUT)"
+  assert_eq 'demo 1.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'revert restores A after the writer stops'
+  assert_eq 'schema one' "$(<"$live")" 'revert restores the A data after the writer stops'
+  failed_b=$(c08_failed_path 2.0.0) || fail 'revert preserves the rejected B trial work'
+  assert_eq 'schema two' "$(<"$failed_b/data/.local/state/ug-data/demo/sessions/history")" \
+    'the rejected B trial work stays separate'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "verify passes after the locked revert ($C08_OUT)"
+
+  c08_run resolve --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "resolve before the cleanup lock test ($C08_OUT)"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare before the cleanup lock test ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "protect before the cleanup lock test ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "try before the cleanup lock test ($C08_OUT)"
+  local digest
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  c08_run accept --tool demo --version 2.0.0 --confirm "$digest" --test-stop-at acceptance --json
+  assert_eq 143 "$C08_RC" "accept stops at the acceptance barrier ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the stopped accept keeps B current'
+  assert_eq 'schema one' "$(<"$live")" 'the stopped accept keeps production data on A'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 75 "$C08_RC" "a pending cleanup blocks a new prepare ($C08_OUT)"
+  assert_contains 'recovery cleanup pending for demo' "$C08_OUT" 'the cleanup gate is named'
+  assert_eq 'schema one' "$(<"$live")" 'the blocked prepare keeps production data on A'
+  c08_lock_hold "$lock" "$ready" "$script"
+  c08_run recover --tool demo --json
+  assert_eq 75 "$C08_RC" "a live writer blocks cleanup recovery ($C08_OUT)"
+  assert_contains 'writer active for demo' "$C08_OUT" 'the cleanup writer refusal is named'
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the blocked cleanup keeps B current'
+  assert_eq 'schema one' "$(<"$live")" 'the blocked cleanup keeps production data on A'
+  c08_lock_release
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "cleanup recovery runs after the writer stops ($C08_OUT)"
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'cleanup recovery switches to B'
+  assert_eq 'schema two' "$(<"$live")" 'cleanup recovery promotes the B data'
+  assert_eq null "$(c08_state '.tools.demo.cleanup')" 'cleanup recovery clears the cleanup record'
+  assert_eq 1 "$(c08_pair_count 1.0.0)" 'cleanup recovery keeps the A pair'
 }
