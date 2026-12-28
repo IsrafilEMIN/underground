@@ -1603,7 +1603,7 @@ RUBY
 
 t_49_28() {
   ct_sync_fixture
-  ct_tools_yml "$CT_REPO/tools.yml" "2.0"
+  printf 'format: 1\ntools:\n  - name: alpha\n    version: "2.0"\n    url: https://example.invalid/alpha.zip\n    sha256: %s\n' "$(ct_sha)" >"$CT_REPO/tools.yml"
   printf 'places:\n  - from: settings.yml\n    to: .config/settings.yml\n' >"$CT_REPO/places.yml"
   printf 'active settings\n' >"$CT_REPO/settings.yml"
   ct_publish consumer-base
@@ -1618,7 +1618,7 @@ t_49_28() {
   ln -s 2.0 "$CT_ROOT/tools/alpha/current"
   before_tool=$(tree_digest "$CT_ROOT/tools/alpha")
   wish_before=$(<"$wish")
-  ct_tools_yml "$CT_REPO/tools.yml" "2.0" $'    state: absent\n'
+  printf 'format: 1\ntools:\n  - name: alpha\n    version: "2.0"\n    url: https://example.invalid/alpha.zip\n    sha256: %s\n    state: absent\n' "$(ct_sha)" >"$CT_REPO/tools.yml"
   printf 'absent settings\n' >"$CT_REPO/settings.yml"
   ct_publish consumer-absent
   ct_sync_run --check --json

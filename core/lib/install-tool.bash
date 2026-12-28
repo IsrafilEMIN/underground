@@ -794,7 +794,7 @@ ug_install_main() {
     if [[ -f $entry ]]; then
       if [[ -z $ins_hook ]]; then
         case ${shown##*/} in
-          post_install|post-install|pre_install|pre-install|postinstall|preinstall|postinst|preinst|post_install.sh|post-install.sh|pre_install.sh|pre-install.sh|postinstall.sh|preinstall.sh|setup_hook|setup-hook|setup_hook.sh|setup-hook.sh|install_hook|install-hook|install_hook.sh|install-hook.sh)
+          post_install|post-install|pre_install|pre-install|postinstall|preinstall|postinst|preinst|postinst.sh|preinst.sh|postrm|prerm|postrm.sh|prerm.sh|post_install.sh|post-install.sh|pre_install.sh|pre-install.sh|postinstall.sh|preinstall.sh|setup_hook|setup-hook|setup_hook.sh|setup-hook.sh|install_hook|install-hook|install_hook.sh|install-hook.sh)
             ins_hook=$shown ;;
         esac
       fi

@@ -941,6 +941,12 @@ module UG
           if gate
             rc, text = gate
             state = record(state, key, commit, tools, tool, rc, text, gate: true)
+          elsif selection && !owner_selected?(selection, tool)
+            rc = 2
+            text = 'not selected by owner'
+            detail = { 'stage' => 'check', 'error' => 'not-selected-by-owner',
+                       'action' => 'add the exact selection to tools.yml', 'retry' => 'none' }
+            state = record(state, key, commit, tools, tool, rc, text, detail: detail)
           else
             case UG::Tools.entry_state(tool)
             when 'archived'
@@ -952,19 +958,12 @@ module UG
                                    'action' => 'stop the consumer first', 'retry' => 'none' } : nil
               state = record(state, key, commit, tools, tool, rc, text, detail: detail)
             else
-              if selection && !owner_selected?(selection, tool)
-                rc = 2
-                text = 'not selected by owner'
-                detail = { 'stage' => 'check', 'error' => 'not-selected-by-owner',
-                           'action' => 'add the exact selection to tools.yml', 'retry' => 'none' }
-              else
-                rc, text, detail = run_installer(tool)
-                if rc.zero?
-                  ok, why = restore_active_access(tool['name'])
-                  unless ok
-                    rc = 77
-                    text = why
-                  end
+              rc, text, detail = run_installer(tool)
+              if rc.zero?
+                ok, why = restore_active_access(tool['name'])
+                unless ok
+                  rc = 77
+                  text = why
                 end
               end
               state = record(state, key, commit, tools, tool, rc, text, detail: detail)

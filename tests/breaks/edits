@@ -3578,8 +3578,8 @@
 +    end
 
 @ 49.27 core/lib/tools-service.rb
--              if selection && !owner_selected?(selection, tool)
-+              if false
+-          elsif selection && !owner_selected?(selection, tool)
++          elsif false
 
 @ 49.28 core/lib/places.rb
 -          next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
