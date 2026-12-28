@@ -25,6 +25,15 @@ module UG
     MAX_LIST = 200
     COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
 
+    # Only pass public facts and fixed messages, never the command's raw response.
+    def self.public_result(program, facts, message)
+      {
+        'format' => FORMAT, 'program' => program, 'state' => message ? 'attention' : 'ok',
+        'facts' => facts.map { |name, text| { 'name' => name, 'text' => text } },
+        'messages' => message ? [message] : []
+      }
+    end
+
     def self.invalid!(text)
       raise UG::Error.new(78, 'services-invalid', text, 'correct services.yml and run the sync again')
     end

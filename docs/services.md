@@ -120,8 +120,123 @@ core/bin/ug-run --root /opt/underground --json ask --status
 
 - Runs only `when: on call` entries, only for the account named in `as`, only while the service is enabled, and only with arguments matching `allowed_args`. Owner entries are refused when the caller is the agent (`refused`, `2`).
 - By default prints the child's stdout and stderr and exits with the child's exit code (`0` to `255`). `--runner-code` exits with the runner code instead (`0` when the program ran).
-- `--json` prints `{"runner_exit": 0, "child_exit": N, "stdout": "...", "stderr": "..."}` and exits `0` when the child ran. Runner errors use `2`, `64`, `75`, `77`, `78`, `124`.
+- `--json` prints `{"runner_exit": 0, "child_exit": N, "stdout": "...", "stderr": "..."}` plus a nested `result` object (see [JSON result](#json-result)) and exits `0` when the child ran. Runner errors use `2`, `64`, `75`, `77`, `78`, `124`.
 - `--config PATH` reads the owner settings; `--root PATH` is the installation folder and is what plists pass. A terminal client uses `--root` without owner settings; see [clients](clients.md).
+
+## JSON result
+
+`--json` keeps every existing field and adds one nested top-level `result` object on both commands:
+
+```json
+{
+  "format": 1,
+  "program": "ug-run",
+  "state": "ok",
+  "facts": [
+    {"name": "runner_exit", "text": "0"},
+    {"name": "child_exit", "text": "0"},
+    {"name": "timed_out", "text": "false"}
+  ],
+  "messages": []
+}
+```
+
+- `format` is `1`; `program` is `ug-run` or `ug-switch`.
+- `state` is `ok` when `messages` is empty, otherwise `attention`.
+- `facts` holds `{name, text}` objects and `messages` holds `{id, text, do}` objects, all strings. Message ids come only from the tables below.
+- **Safety limit:** `result` carries only fixed identifiers and decimal strings (plus `unknown`, `true` and `false`). It never contains child stdout or stderr, service names, paths, settings text or error messages; those remain in the legacy fields. The result describes this command call and makes no claim about whether the live service or launchd state changed.
+
+### `ug-run` result
+
+The result applies to the on-call invocation `ug-run [--json] ... <name> [args...]`. The scheduled `--job` path is unchanged and emits no `result`.
+
+| Fact | Text |
+|---|---|
+| `runner_exit` | Decimal runner exit code. |
+| `child_exit` | Decimal child exit code, or `unknown` when there is no child exit. |
+| `timed_out` | `true` or `false`. |
+
+| Message id | When |
+|---|---|
+| `runner-failed` | The runner rejected the call or could not start the child. |
+| `child-failed` | The child ran and exited nonzero without timing out. |
+| `timeout` | The child was stopped at the service `limit`. |
+
+```json
+{
+  "format": 1,
+  "program": "ug-run",
+  "state": "attention",
+  "facts": [
+    {"name": "runner_exit", "text": "0"},
+    {"name": "child_exit", "text": "3"},
+    {"name": "timed_out", "text": "false"}
+  ],
+  "messages": [
+    {"id": "child-failed", "text": "the service returned a nonzero exit", "do": "check the service log"}
+  ]
+}
+```
+
+A timeout reports `runner_exit` and `child_exit` as `"124"` with `timed_out` `"true"` and the `timeout` message; a rejection has no child exit, so `child_exit` is `"unknown"`, `timed_out` is `"false"`, and the message id is `runner-failed`.
+
+Exit semantics stay as above: with `--json` the process exits with the runner code (`runner_exit`), so a nonzero child adds `child-failed` with state `attention` but still exits `0`; a timeout exits `124`, and a runner error exits its error code. Without `--json`, the default and `--runner-code` rules are unchanged.
+
+### `ug-switch` result
+
+`--json` adds `result` to the existing success and error JSON for `status`, `on` and `off`:
+
+| Fact | Text | Present |
+|---|---|---|
+| `exit` | Decimal process exit code. | Always. |
+| `service_state` | `on` or `off`. | After a successful `on` or `off` only. |
+| `enabled_count` | Decimal count of enabled services. | After a successful `status` only. |
+
+Every error sets `state` to `attention` and adds one message with id `switch-failed`; successful calls have state `ok` and `messages: []`. The legacy fields, including the error `id` and `text` such as `switch-rollback`, keep their values. The process exit code stays the legacy code and matches the `exit` fact.
+
+```json
+{
+  "format": 1,
+  "program": "ug-switch",
+  "state": "ok",
+  "facts": [
+    {"name": "exit", "text": "0"},
+    {"name": "service_state", "text": "off"}
+  ],
+  "messages": []
+}
+```
+
+```json
+{
+  "format": 1,
+  "program": "ug-switch",
+  "state": "ok",
+  "facts": [
+    {"name": "exit", "text": "0"},
+    {"name": "enabled_count", "text": "1"}
+  ],
+  "messages": []
+}
+```
+
+```json
+{
+  "format": 1,
+  "program": "ug-switch",
+  "state": "attention",
+  "facts": [
+    {"name": "exit", "text": "2"}
+  ],
+  "messages": [
+    {"id": "switch-failed", "text": "the switch request failed", "do": "check the settings and service state before retrying"}
+  ]
+}
+```
+
+### Options after `--json`
+
+Both commands parse options left to right. An unknown option or a missing option value that appears after `--json` produces the structured JSON error (the existing error JSON plus `result`) with message id `runner-failed` for `ug-run` or `switch-failed` for `ug-switch`. An option error before `--json` stays plain stderr text because JSON output has not been selected yet.
 
 ## Logs, status and hold-back
 

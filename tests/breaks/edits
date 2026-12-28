@@ -2902,3 +2902,11 @@
 -        return domain == 'system' ? 'unknown' : 'idle'
 +        return 'idle'
 
+@ 50.60 core/bin/ug-run
+-    'child_exit' => child_exit.nil? ? 'unknown' : child_exit.to_s,
++    'child_exit' => '0',
+
+@ 50.61 core/bin/ug-switch
+-      facts['enabled_count'] = result['enabled'].length.to_s
++      facts['enabled_count'] = 'wrong'
+

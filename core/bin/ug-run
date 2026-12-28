@@ -3,9 +3,27 @@ require 'json'
 require 'etc'
 require_relative '../lib/services'
 
+def run_json(program, runner_exit, child_exit, stdout, stderr, timed_out)
+  facts = {
+    'runner_exit' => runner_exit.to_s,
+    'child_exit' => child_exit.nil? ? 'unknown' : child_exit.to_s,
+    'timed_out' => timed_out.to_s
+  }
+  message = if timed_out
+              { 'id' => 'timeout', 'text' => 'the service exceeded its time limit', 'do' => 'check the service log and time limit' }
+            elsif runner_exit != 0 || child_exit.nil?
+              { 'id' => 'runner-failed', 'text' => 'the runner could not complete the request', 'do' => 'check the command and service settings' }
+            elsif child_exit != 0
+              { 'id' => 'child-failed', 'text' => 'the service returned a nonzero exit', 'do' => 'check the service log' }
+            end
+  puts JSON.generate('runner_exit' => runner_exit, 'child_exit' => child_exit,
+                     'stdout' => stdout, 'stderr' => stderr,
+                     'result' => UG::Services.public_result(program, facts, message))
+end
+
 def run_fail(program, json, code, message, action)
   if json
-    puts JSON.generate('runner_exit' => code, 'child_exit' => nil, 'stdout' => '', 'stderr' => message.to_s)
+    run_json(program, code, nil, '', message.to_s, false)
   else
     warn "#{program}: #{message}; #{action}"
   end
@@ -107,8 +125,7 @@ begin
   runner.check_args!(entry, positional)
   res = runner.execute(entry, positional, home, json_out, job: false)
   if json_out
-    puts JSON.generate('runner_exit' => res['runner_exit'], 'child_exit' => res['child_exit'],
-                       'stdout' => res['stdout'], 'stderr' => res['stderr'])
+    run_json(program, res['runner_exit'], res['child_exit'], res['stdout'], res['stderr'], res['timed_out'])
     exit(res['runner_exit'].to_i)
   end
   exit(runner_code ? res['runner_exit'].to_i : res['child_exit'].to_i)
