@@ -73,7 +73,11 @@ core/bin/ug-switch --config ~/.config/underground/host.yml \
 
 `ug-switch --root ROOT --json status` is the read-only agent view for terminal clients: it needs no settings file, reads only `<root>/config/services-agent.json`, and prints the format-1 `scope: agent` result with sorted enabled agent service names. With `--root`, `on` and `off` are refused; only the named agent account may run it. See [clients](clients.md).
 
-`--old` takes a `system/label`, `gui/uid/label` or `user/uid/label` and requires a protected plist with that exact label. System jobs need a root-owned system plist and use `/usr/bin/sudo /bin/launchctl` for inspection and changes. An `on call` service has no launchd job, so it refuses `--old` in either direction (exit `2`).
+`--old` takes a `system/label`, `gui/uid/label` or `user/uid/label` and requires a protected plist with that exact label. System jobs need a root-owned plist under `/Library/LaunchDaemons` with safe parent folders, and use `/usr/bin/sudo /bin/launchctl` for inspection and changes. Apple's `/System/Library/LaunchDaemons` is refused. A system target whose command output does not show a known running or idle state is refused as unreadable. An `on call` service has no launchd job, so it refuses `--old` in either direction (exit `2`).
+
+For a move, `--resource PATH` names an existing plain resource file and requires exclusive access after the predecessor stops. System moves require this option. A missing option or unreadable file is refused (exit `77`, `resource state could not be read`) before any job changes. A file still locked by a descendant blocks the replacement (exit `75`, `resource still held`) and no new service starts. The move stays stopped; the old service is not restarted while the resource may still be in use.
+
+`--receipt PATH --move-id ID` accepts one fresh receiver marker for an `always`, `every` or `at` move. The existing JSONL receipt file is snapshotted before the new service starts; only one appended line with matching `service` and `move_id` counts. A timeout returns `124` with `did not prove`; duplicate or mismatched receipts return `1`; the action says to check the receiver. Without the option, the existing launchd proof is used.
 
 `on` refuses a service that is already on. It waits for a running one-shot old job to finish, disables the old job across restarts, unloads it and verifies absence before enabling the new job. An unknown launchd state is not proof of absence. Held services and failed routes fail the switch.
 

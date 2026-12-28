@@ -16,6 +16,9 @@ config_path = nil
 root = nil
 old_target = nil
 old_plist = nil
+resource = nil
+receipt = nil
+move_id = nil
 wait = 60
 args = ARGV.dup
 positional = []
@@ -40,6 +43,14 @@ until args.empty?
   when '--old-plist'
     old_plist = args.shift
     UG::Messages.stop(program, 'usage', '--old-plist needs a path') if old_plist.nil? || old_plist.empty?
+  when '--resource', '--receipt', '--move-id'
+    value = args.shift
+    UG::Messages.stop(program, 'usage', "#{arg} needs a value") if value.nil? || value.empty? || value.start_with?('--')
+    case arg
+    when '--resource' then resource = value
+    when '--receipt' then receipt = value
+    when '--move-id' then move_id = value
+    end
   when '--wait'
     wait = args.shift.to_s
     UG::Messages.stop(program, 'usage', '--wait needs a positive number of seconds') unless wait =~ /\A[0-9]+\z/ && wait.to_i >= 1
@@ -120,9 +131,13 @@ begin
   switch.old_target = old_target
   switch.old_plist = old_plist
   switch.wait = wait
+  switch.resource = resource
+  switch.receipt = receipt
+  switch.move_id = move_id
   action = positional.shift
   case action
   when 'status'
+    raise UG::Error.new(64, 'usage', 'status does not take resource, receipt or move-id', 'call it as the message shows') if resource || receipt || move_id
     raise UG::Error.new(64, 'usage', 'status takes no service name', 'call it as the message shows') unless positional.empty?
     result = switch.status
     if json_out
@@ -142,7 +157,7 @@ begin
     end
     exit 0
   else
-    raise UG::Error.new(64, 'usage', 'usage: ug-switch --config PATH [--json] [--old TARGET --old-plist PATH] [--wait N] on|off NAME | status', 'call it as the message shows')
+    raise UG::Error.new(64, 'usage', 'usage: ug-switch --config PATH [--json] [--old TARGET --old-plist PATH --resource PATH] [--receipt PATH --move-id ID] [--wait N] on|off NAME | status', 'call it as the message shows')
   end
 rescue UG::Error => e
   if json_out

@@ -1817,3 +1817,282 @@ JSON
     exit 1 unless row["id"] == "switch-refused" && row["code"] == 2 && !row.key?("enabled")
   ' "$out" || fail 'a refusal must not return the enabled list'
 }
+
+t_50_56() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 5s' owner)"
+  local plist=$SV_T/old/old.plist res=$SV_T/one.lock
+  local new_plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  local old_loaded=$SV_ST/loaded/gui_501_com_old_one old_disabled=$SV_ST/disabled/gui_501_com_old_one
+  sv_sw_old_fixture "$plist" com.old.one at
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$res"
+  chmod 600 "$res"
+  local out rc
+
+  rm -f "$res"
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 77 "$rc" "a missing resource refuses on ($out)"
+  assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource refusal names the unreadable state'
+  assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource refusal tells the owner to check the resource'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the missing resource changed the enabled list'
+  [[ ! -e $new_plist ]] || fail 'the missing resource started the new service'
+  [[ -f $old_loaded && ! -e $old_disabled ]] || fail 'the missing resource changed the old service state'
+  if grep -q -E '^(disable|bootout|bootstrap) ' "$SV_ST/launchctl.log"; then
+    fail 'the missing resource changed launchd'
+  fi
+
+  : >"$res"
+  chmod 000 "$res"
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 77 "$rc" "an unreadable resource refuses on ($out)"
+  assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource refusal names the unreadable state'
+  assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource refusal tells the owner to check the resource'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the unreadable resource changed the enabled list'
+  [[ ! -e $new_plist ]] || fail 'the unreadable resource started the new service'
+  [[ -f $old_loaded && ! -e $old_disabled ]] || fail 'the unreadable resource changed the old service state'
+  if grep -q -E '^(disable|bootout|bootstrap) ' "$SV_ST/launchctl.log"; then
+    fail 'the unreadable resource changed launchd'
+  fi
+  chmod 600 "$res"
+
+  : >"$res"
+  chmod 600 "$res"
+  exec 9>>"$res"
+  /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  exec 9>&-
+  assert_eq 75 "$rc" "a held resource blocks on ($out)"
+  assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource refusal names the held resource'
+  assert_contains 'release the resource' "$(printf '%s' "$out" | sv_jget do)" 'the held resource refusal tells the owner to release the resource'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the held resource enabled the new service'
+  [[ ! -e $new_plist ]] || fail 'the held resource left the new plist'
+  if grep -q -E 'bootstrap .*underground\.svc\.one' "$SV_ST/launchctl.log"; then
+    fail 'the held resource bootstrapped the new service'
+  fi
+  [[ ! -e $old_loaded ]] || fail 'the held resource left the old service loaded'
+  if grep -q -x -F -- "bootstrap gui/501 $plist" "$SV_ST/launchctl.log"; then
+    fail 'the held resource restarted the old service'
+  fi
+
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_sw_old_fixture "$plist" com.old.one at
+  rm -f "$old_disabled" "$new_plist"
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 0 "$rc" "a free resource permits on ($out)"
+  assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch on reports on'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the free resource switch on recorded one enabled'
+  [[ -f $new_plist && ! -e $old_loaded && -f $old_disabled ]] || fail 'the free resource switch on did not replace the old job'
+
+  rm -f "$res"
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 77 "$rc" "a missing resource refuses off ($out)"
+  assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource off names the unreadable state'
+  assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource off tells the owner to check the resource'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the missing resource off changed the enabled list'
+  [[ -f $new_plist ]] || fail 'the missing resource off stopped the new service'
+  [[ ! -e $old_loaded ]] || fail 'the missing resource off started the old service'
+  if grep -q -E '^(disable|bootout|bootstrap|enable) ' "$SV_ST/launchctl.log"; then
+    fail 'the missing resource off changed launchd'
+  fi
+
+  : >"$res"
+  chmod 000 "$res"
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 77 "$rc" "an unreadable resource refuses off ($out)"
+  assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource off names the unreadable state'
+  assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource off tells the owner to check the resource'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the unreadable resource off changed the enabled list'
+  [[ -f $new_plist ]] || fail 'the unreadable resource off stopped the new service'
+  [[ ! -e $old_loaded ]] || fail 'the unreadable resource off started the old service'
+  if grep -q -E '^(disable|bootout|bootstrap|enable) ' "$SV_ST/launchctl.log"; then
+    fail 'the unreadable resource off changed launchd'
+  fi
+  chmod 600 "$res"
+
+  : >"$res"
+  chmod 600 "$res"
+  exec 9>>"$res"
+  /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  exec 9>&-
+  assert_eq 75 "$rc" "a held resource blocks off ($out)"
+  assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource off names the held resource'
+  assert_contains 'release the resource' "$(printf '%s' "$out" | sv_jget do)" 'the held resource off tells the owner to release the resource'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the held resource off left the new service enabled'
+  [[ ! -e $new_plist ]] || fail 'the held resource off left the new service running'
+  [[ ! -e $old_loaded ]] || fail 'the held resource off started the old service'
+  if grep -q -E 'bootstrap .*underground\.svc\.one' "$SV_ST/launchctl.log"; then
+    fail 'the held resource off restarted the new service'
+  fi
+  if grep -q -x -F -- "bootstrap gui/501 $plist" "$SV_ST/launchctl.log"; then
+    fail 'the held resource off started the old service'
+  fi
+
+  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  assert_eq true "$(sv_sw_field ok)" "the reset switch on succeeds ($SV_SW_OUT)"
+  : >"$SV_ST/launchctl.log"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 0 "$rc" "a free resource permits off ($out)"
+  assert_eq off "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch off reports off'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the free resource switch off cleared the enabled list'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'the free resource switch off did not restore the old service'
+}
+
+t_50_57() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 5s' owner)"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  local rec=$SV_T/receipt.jsonl new_plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  local out rc
+  : >"$rec"
+  chmod 600 "$rec"
+  printf '%s\n' "$rec" >"$SV_ST/receipt_path"
+  : >"$SV_ST/receipt_mode"
+  mv "$SV_B/launchctl" "$SV_B/launchctl.real"
+  cat >"$SV_B/launchctl" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+st = ENV.fetch('SV_STATE')
+if ARGV[0] == 'bootstrap' && ARGV[2].to_s.end_with?('/underground.svc.one.plist')
+  mf = File.join(st, 'receipt_mode')
+  pf = File.join(st, 'receipt_path')
+  if File.file?(mf) && File.file?(pf)
+    mode = File.read(mf).strip
+    rec = File.read(pf).strip
+    append = lambda { |h| File.open(rec, 'a') { |f| f.puts(JSON.generate(h)) } }
+    case mode
+    when 'fresh'
+      append.call('service' => 'one', 'move_id' => 'move1')
+    when 'duplicate'
+      2.times { append.call('service' => 'one', 'move_id' => 'move1') }
+    when 'wrong_move'
+      append.call('service' => 'one', 'move_id' => 'other')
+    when 'wrong_service'
+      append.call('service' => 'two', 'move_id' => 'move1')
+    end
+  end
+end
+exec(File.join(ENV.fetch('SV_B'), 'launchctl.real'), *ARGV)
+RUBY
+  chmod 755 "$SV_B/launchctl"
+
+  printf 'fresh\n' >"$SV_ST/receipt_mode"
+  : >"$rec"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 2 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 0 "$rc" "a scheduled service with one fresh receipt succeeds ($out)"
+  assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the scheduled switch reports on'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the scheduled switch recorded one enabled'
+  [[ -f $new_plist ]] || fail 'the scheduled switch did not write the plist'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$rec")" 'the scheduled switch has one receipt line'
+  assert_eq move1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.readlines(ARGV[0]).last)["move_id"]' "$rec")" 'the scheduled receipt carries the move id'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.readlines(ARGV[0]).last)["service"]' "$rec")" 'the scheduled receipt carries the service'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'always' owner)"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$rec"
+  printf 'fresh\n' >"$SV_ST/receipt_mode"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 2 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 0 "$rc" "an always-running service with one fresh receipt succeeds ($out)"
+  assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the always switch reports on'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the always switch recorded one enabled'
+  [[ -f $new_plist ]] || fail 'the always switch did not write the plist'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$rec")" 'the always switch has one receipt line'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'at 01:02' owner)"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$rec"
+  printf 'fresh\n' >"$SV_ST/receipt_mode"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 0 "$rc" "an at service with one fresh receipt succeeds ($out)"
+  assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the at switch reports on'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$rec")" 'the at switch has one receipt line'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 5s' owner)"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$rec"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 124 "$rc" "an absent receipt times out ($out)"
+  assert_contains 'did not prove' "$(printf '%s' "$out" | sv_jget text)" 'the absent receipt timeout says it did not prove'
+  assert_contains 'check the receiver' "$(printf '%s' "$out" | sv_jget do)" 'the absent receipt timeout action names the receiver'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the absent receipt rollback cleared enabled'
+  [[ ! -e $new_plist ]] || fail 'the absent receipt rollback left the new plist'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  printf '%s\n' '{"service":"one","move_id":"move1"}' >"$rec"
+  chmod 600 "$rec"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 124 "$rc" "a stale receipt times out ($out)"
+  assert_contains 'did not prove' "$(printf '%s' "$out" | sv_jget text)" 'the stale receipt timeout says it did not prove'
+  assert_contains 'check the receiver' "$(printf '%s' "$out" | sv_jget do)" 'the stale receipt timeout action names the receiver'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the stale receipt rollback cleared enabled'
+  [[ ! -e $new_plist ]] || fail 'the stale receipt rollback left the new plist'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).length' "$rec")" 'the stale receipt was left unchanged'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$rec"
+  printf 'duplicate\n' >"$SV_ST/receipt_mode"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 2 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 1 "$rc" "a duplicate receipt is refused ($out)"
+  assert_contains 'duplicate' "$(printf '%s' "$out" | sv_jget text)" 'the duplicate receipt refusal names duplicate'
+  assert_contains 'check the receiver' "$(printf '%s' "$out" | sv_jget do)" 'the duplicate receipt refusal action names the receiver'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the duplicate receipt rollback cleared enabled'
+  [[ ! -e $new_plist ]] || fail 'the duplicate receipt rollback left the new plist'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$rec")" 'the duplicate receipt wrote two lines'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$rec"
+  printf 'wrong_move\n' >"$SV_ST/receipt_mode"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 1 "$rc" "a receipt for another move is refused ($out)"
+  assert_contains 'mismatched' "$(printf '%s' "$out" | sv_jget text)" 'the wrong move receipt refusal names mismatched'
+  assert_contains 'check the receiver' "$(printf '%s' "$out" | sv_jget do)" 'the wrong move receipt refusal action names the receiver'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the wrong move receipt rollback cleared enabled'
+  [[ ! -e $new_plist ]] || fail 'the wrong move receipt rollback left the new plist'
+
+  printf 'none\n' >"$SV_ST/receipt_mode"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$rec"
+  printf 'wrong_service\n' >"$SV_ST/receipt_mode"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --receipt "$rec" --move-id move1 on one 2>"$SV_T/sw.err") || rc=$?
+  assert_eq 1 "$rc" "a receipt for another service is refused ($out)"
+  assert_contains 'mismatched' "$(printf '%s' "$out" | sv_jget text)" 'the wrong service receipt refusal names mismatched'
+  assert_contains 'check the receiver' "$(printf '%s' "$out" | sv_jget do)" 'the wrong service receipt refusal action names the receiver'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the wrong service receipt rollback cleared enabled'
+  [[ ! -e $new_plist ]] || fail 'the wrong service receipt rollback left the new plist'
+}

@@ -457,3 +457,369 @@ t_50_54() {
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$state")" 'recovered switch off clears the enabled state'
   [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'recovered switch off did not restore the old job'
 }
+
+sw58_json() {
+  /usr/bin/ruby -rjson -e 'puts JSON.generate(ARGV)' "$@"
+}
+
+sw58_boundary_line() {
+  [[ -f $SW58_BOUNDARY ]] || return 1
+  local line
+  line=$(grep -n -x -F -- "$(sw58_json "$@")" "$SW58_BOUNDARY" | head -1 | cut -d: -f1)
+  [[ -n $line ]] || return 1
+  printf '%s\n' "$line"
+}
+
+sw58_assert_fixed() {
+  local bad
+  bad=$(/usr/bin/ruby -rjson -e '
+    bad = []
+    File.readlines(ARGV[0]).each do |line|
+      argv = JSON.parse(line)
+      next if argv[0] == "/usr/bin/plutil"
+      next if argv[0] == "/usr/bin/sudo" && argv[1] == "/bin/launchctl"
+      bad << argv
+    end
+    bad.each { |argv| puts argv.join(" ") }
+    exit(bad.empty? ? 0 : 1)
+  ' "$SW58_BOUNDARY") || fail "$1: unfixed command argv: $bad"
+}
+
+sw58_no_boundary_sudo() {
+  if [[ -s $SW58_BOUNDARY ]] && grep -q -F -- '"/usr/bin/sudo"' "$SW58_BOUNDARY"; then
+    fail "$1"
+  fi
+}
+
+sw58_no_boundary_cmd() {
+  local cmd=$1 what=$2
+  if [[ -s $SW58_BOUNDARY ]] && grep -q -F -- "\"$cmd\"" "$SW58_BOUNDARY"; then
+    fail "$what"
+  fi
+}
+
+sw58_no_mutation() {
+  local what=$1
+  if [[ -s $SV_ST/launchctl.log ]] && grep -q -E '^(disable|bootout|bootstrap|enable) ' "$SV_ST/launchctl.log"; then
+    fail "$what changed launchd: $(<"$SV_ST/launchctl.log")"
+  fi
+  if [[ -s $SW58_BOUNDARY ]] && grep -q -E '"(disable|bootout|bootstrap|enable)"' "$SW58_BOUNDARY"; then
+    fail "$what issued an old migration command"
+  fi
+}
+
+sw58_enabled() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json"
+}
+
+sw58_receipt_summary() {
+  /usr/bin/ruby -rjson -e 'lines=File.readlines(ARGV[0]); rec=lines.length==1 ? (JSON.parse(lines[0]) rescue {}) : {}; puts "#{lines.length}|#{rec.is_a?(Hash) ? rec["service"] : nil}|#{rec.is_a?(Hash) ? rec["move_id"] : nil}"' "$SW58_RECEIPT"
+}
+
+sw58_write_runner() {
+  cat >"$SV_T/sw58.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'switch'
+
+class SW58Stat
+  def initialize(kind, uid, mode, size = 128)
+    @dir = kind == :dir
+    @file = kind == :file
+    @uid = uid
+    @mode = mode
+    @size = size
+  end
+  attr_reader :uid, :mode, :size
+  def directory?; @dir; end
+  def file?; @file; end
+  def symlink?; false; end
+  def dev; 1; end
+  def ino; 1; end
+  def nlink; 1; end
+end
+
+SYNTH_OLD_PLIST = '/Library/LaunchDaemons/com.old.one.plist'.freeze
+synthetic = {
+  '/Library' => SW58Stat.new(:dir, ENV.fetch('SW58_UP_UID', '0').to_i, ENV.fetch('SW58_UP_MODE', '0755').to_i(8)),
+  '/Library/LaunchDaemons' => SW58Stat.new(:dir, ENV.fetch('SW58_DIR_UID', '0').to_i, ENV.fetch('SW58_DIR_MODE', '0755').to_i(8)),
+  SYNTH_OLD_PLIST => SW58Stat.new(:file, ENV.fetch('SW58_FILE_UID', '0').to_i, ENV.fetch('SW58_FILE_MODE', '0644').to_i(8))
+}
+real_lstat = UG::Services.method(:lstat)
+UG::Services.define_singleton_method(:lstat) do |path|
+  synthetic[path.to_s] || real_lstat.call(path)
+end
+
+class SW58Status
+  def initialize(ok); @ok = ok; end
+  def success?; @ok; end
+end
+
+module SW58Boundary
+  def sw58_exec(argv)
+    out = nil
+    status = nil
+    begin
+      IO.popen(argv, err: [:child, :out]) { |io| out = io.read }
+      status = $?
+    rescue SystemCallError
+      return [false, '', nil]
+    end
+    [status ? status.success? : false, out.to_s, status]
+  end
+
+  def sw58_system_launchctl(args)
+    args = args.map(&:to_s)
+    if args[0] == 'print' && args.length == 2 && args[1].start_with?('system/')
+      key = args[1].tr('/.', '__')
+      loaded = File.join(ENV.fetch('SV_ST'), 'loaded', key)
+      body = ENV['SW58_PRINT_FILE']
+      if File.file?(loaded) && body && File.file?(body)
+        return [true, File.binread(body), nil]
+      end
+    end
+    mapped = args.map { |arg| arg == SYNTH_OLD_PLIST ? ENV.fetch('SW58_REAL_PLIST') : arg }
+    sw58_exec([File.join(ENV.fetch('SV_B'), 'launchctl'), *mapped])
+  end
+
+  def run_cmd(argv)
+    args = argv.map(&:to_s)
+    File.open(ENV.fetch('SW58_BOUNDARY'), 'a') { |file| file.puts(JSON.generate(args)) }
+    if args[0] == '/usr/bin/sudo' && args[1] == '/bin/launchctl'
+      return sw58_system_launchctl(args[2..-1])
+    end
+    if args[0] == '/usr/bin/plutil'
+      mapped = args.map { |arg| arg == SYNTH_OLD_PLIST ? ENV.fetch('SW58_REAL_PLIST') : arg }
+      return sw58_exec(mapped)
+    end
+    if args[0] == File.join(ENV.fetch('SV_B'), 'launchctl')
+      return sw58_system_launchctl(args[1..-1])
+    end
+    [false, '', SW58Status.new(false)]
+  end
+end
+UG::Switch.prepend(SW58Boundary)
+
+module SW58ReceiptTrigger
+  def job_status(name, commit = nil)
+    result = super
+    if ENV['SW58_RECEIPT_TRIGGER'] == '1' && ENV['SW58_RECEIPT'] && !File.exist?(ENV.fetch('SW58_TRIGGER_MARK'))
+      File.open(ENV.fetch('SW58_TRIGGER_MARK'), 'w') {}
+      File.open(ENV.fetch('SW58_RECEIPT'), 'a') do |file|
+        file.puts JSON.generate('service' => name, 'move_id' => ENV.fetch('SW58_MOVE_ID'))
+      end
+    end
+    result
+  end
+end
+UG::Services::Engine.prepend(SW58ReceiptTrigger)
+
+cfg = UG.config(ENV.fetch('SV_T') + '/host.yml')
+sw = UG::Switch.new(cfg)
+sw.wait = 1
+args = ARGV.dup
+begin
+  while args.first && args.first.start_with?('--')
+    opt = args.shift
+    val = args.shift
+    case opt
+    when '--old' then sw.old_target = val
+    when '--old-plist' then sw.old_plist = val
+    when '--resource' then sw.resource = val
+    when '--receipt' then sw.receipt = val
+    when '--move-id' then sw.move_id = val
+    else raise ArgumentError, "unknown option #{opt}"
+    end
+  end
+  action = args.shift
+  result = case action
+           when 'on' then sw.on(args[0])
+           when 'off' then sw.off(args[0])
+           else sw.status
+           end
+  puts JSON.generate('ok' => true, 'result' => result)
+rescue UG::Error => e
+  puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action.to_s)
+end
+RUBY
+}
+
+sw58_meta_reset() {
+  export SW58_FILE_UID=0 SW58_FILE_MODE=0644 SW58_DIR_UID=0 SW58_DIR_MODE=0755 SW58_UP_UID=0 SW58_UP_MODE=0755
+  export SW58_REAL_PLIST=$SW58_REAL SW58_PRINT_FILE=$SV_T/old/print.waiting
+  unset SW58_RECEIPT_TRIGGER
+}
+
+sw58_prepare() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  mkdir -p "$SV_T/old"
+  SW58_OLD_TARGET=system/com.old.one
+  SW58_PLIST=/Library/LaunchDaemons/com.old.one.plist
+  SW58_REAL=$SV_T/old/com.old.one.plist
+  SW58_BAD=$SV_T/old/com.old.bad.plist
+  SW58_RESOURCE=$SV_T/old/resource.lock
+  SW58_RECEIPT=$SV_T/old/receipt.jsonl
+  SW58_BOUNDARY=$SV_T/old/boundary.jsonl
+  SW58_TRIGGER_MARK=$SV_T/old/receipt.triggered
+  sv_old_plist "$SW58_REAL" com.old.one
+  sv_old_plist "$SW58_BAD" com.old.other
+  printf '\tstate = waiting\n' >"$SV_T/old/print.waiting"
+  printf '\tstate = not running\n' >"$SV_T/old/print.idle"
+  printf '\tstate = loaded\n' >"$SV_T/old/print.malformed"
+  : >"$SW58_RESOURCE"
+  chmod 644 "$SW58_RESOURCE"
+  : >"$SW58_RECEIPT"
+  chmod 600 "$SW58_RECEIPT"
+  mkdir -p "$SV_ST/loaded" "$SV_ST/mode"
+  : >"$SV_ST/loaded/system_com_old_one"
+  printf 'waiting\n' >"$SV_ST/mode/system_com_old_one"
+  export SW58_OLD_TARGET SW58_PLIST SW58_REAL SW58_BAD SW58_RESOURCE SW58_RECEIPT
+  export SW58_BOUNDARY SW58_TRIGGER_MARK
+  sw58_meta_reset
+  sw58_write_runner
+}
+
+sw58_run() {
+  : >"$SW58_BOUNDARY"
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/sudo.log"
+  SV_SW_OUT=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw58.rb" "$@" 2>"$SV_T/sw58.err") || { SV_SW_RC=$?; SV_SW_OUT=''; return 0; }
+  SV_SW_RC=0
+}
+
+t_50_58() {
+  sw58_prepare
+  local uid new_loaded new_plist old_loaded=$SV_ST/loaded/system_com_old_one old_disabled=$SV_ST/disabled/system_com_old_one
+  uid=$(id -u)
+  new_loaded=$SV_ST/loaded/user_${uid}_underground_svc_one
+  new_plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+
+  sw58_meta_reset
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --receipt "$SW58_RECEIPT" --move-id move1 on one
+  assert_eq 77 "$(sv_sw_field code)" 'a system old target without --resource is refused'
+  assert_eq switch-resource "$(sv_sw_field id)" 'the missing system resource error id'
+  assert_eq 'resource state could not be read' "$(sv_sw_field message)" 'the missing system resource refusal names the unreadable state'
+  assert_eq 'check the resource' "$(sv_sw_field action)" 'the missing system resource refusal names check the resource'
+  sw58_boundary_line /usr/bin/plutil -extract Label raw -o - "$SW58_PLIST" >/dev/null ||
+    fail 'the missing system resource refusal did not validate the plist first'
+  sw58_no_boundary_sudo 'the missing system resource refusal ran a system command'
+  sw58_no_mutation 'the missing system resource refusal'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the missing system resource refusal started launchctl'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'the missing system resource refusal changed the services'
+  assert_eq '' "$(sw58_enabled)" 'the missing system resource refusal left the service off'
+  [[ ! -s $SW58_RECEIPT ]] || fail 'the missing system resource refusal wrote the receipt'
+
+  local case_name
+  for case_name in file_mode file_uid dir_mode; do
+    sw58_meta_reset
+    case $case_name in
+      file_mode) export SW58_FILE_MODE=0664 ;;
+      file_uid) export SW58_FILE_UID=501 ;;
+      dir_mode) export SW58_DIR_MODE=0777 ;;
+    esac
+    sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" --receipt "$SW58_RECEIPT" --move-id move1 on one
+    assert_eq 77 "$(sv_sw_field code)" "unsafe system metadata $case_name is refused"
+    assert_eq switch-old "$(sv_sw_field id)" "the unsafe system metadata $case_name error id"
+    case $case_name in
+      dir_mode) assert_contains 'folder is not safe for root' "$(sv_sw_field message)" 'the unsafe system folder refusal names the folder' ;;
+      *) assert_contains 'not owned by root or is writable' "$(sv_sw_field message)" 'the unsafe system file refusal names the owner or mode' ;;
+    esac
+    sw58_no_boundary_sudo "unsafe system metadata $case_name ran a system command"
+    [[ ! -s $SW58_BOUNDARY ]] || fail "unsafe system metadata $case_name reached a command"
+    [[ ! -s $SV_ST/launchctl.log ]] || fail "unsafe system metadata $case_name changed launchd"
+    [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail "unsafe system metadata $case_name changed the services"
+    [[ ! -s $SW58_RECEIPT ]] || fail "unsafe system metadata $case_name wrote the receipt"
+  done
+
+  sw58_meta_reset
+  export SW58_REAL_PLIST=$SW58_BAD
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" --receipt "$SW58_RECEIPT" --move-id move1 on one
+  assert_eq 78 "$(sv_sw_field code)" 'a system plist with the wrong label is refused'
+  assert_eq switch-settings "$(sv_sw_field id)" 'the wrong system label error id'
+  assert_contains 'does not hold the old label' "$(sv_sw_field message)" 'the wrong system label refusal names the label'
+  sw58_boundary_line /usr/bin/plutil -extract Label raw -o - "$SW58_PLIST" >/dev/null ||
+    fail 'the wrong system label refusal did not read the plist label'
+  sw58_no_boundary_sudo 'the wrong system label refusal ran a system command'
+  sw58_no_mutation 'the wrong system label refusal'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the wrong system label refusal started launchctl'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'the wrong system label refusal changed the services'
+  [[ ! -s $SW58_RECEIPT ]] || fail 'the wrong system label refusal wrote the receipt'
+
+  sw58_meta_reset
+  export SW58_PRINT_FILE=$SV_T/old/print.malformed
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" --receipt "$SW58_RECEIPT" --move-id move1 on one
+  assert_eq 77 "$(sv_sw_field code)" 'a successful system print with no recognized state or pid is refused'
+  assert_eq switch-old "$(sv_sw_field id)" 'the malformed system print error id'
+  assert_contains 'could not be read' "$(sv_sw_field message)" 'the malformed system print refusal names the unreadable state'
+  sw58_boundary_line /usr/bin/sudo /bin/launchctl print "$SW58_OLD_TARGET" >/dev/null ||
+    fail 'the malformed system print refusal did not use the fixed print command'
+  sw58_assert_fixed 'the malformed system print refusal used an unfixed command'
+  sw58_no_mutation 'the malformed system print refusal'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the malformed system print refusal changed launchd'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'the malformed system print refusal changed the services'
+  assert_eq '' "$(sw58_enabled)" 'the malformed system print refusal left the service off'
+  [[ ! -s $SW58_RECEIPT ]] || fail 'the malformed system print refusal wrote the receipt'
+
+  sw58_meta_reset
+  : >"$SW58_RECEIPT"
+  rm -f "$SW58_TRIGGER_MARK"
+  export SW58_RECEIPT_TRIGGER=1 SW58_RECEIPT="$SW58_RECEIPT" SW58_MOVE_ID=move1 SW58_TRIGGER_MARK="$SW58_TRIGGER_MARK"
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" --receipt "$SW58_RECEIPT" --move-id move1 on one
+  unset SW58_RECEIPT_TRIGGER
+  assert_eq true "$(sv_sw_field ok)" "the system forward switch succeeds ($SV_SW_OUT)"
+  assert_eq on "$(sv_sw_field result.state)" 'the system forward result is on'
+  assert_eq system/com.old.one "$(sv_sw_field result.old)" 'the system forward result reports the old target'
+  assert_eq one "$(sw58_enabled)" 'the system forward switch records one enabled'
+  [[ -f $new_plist && -f $new_loaded && ! -e $old_loaded && -f $old_disabled ]] || fail 'the system forward switch did not replace the old job'
+  [[ -f $SW58_TRIGGER_MARK ]] || fail 'the system forward switch did not reach the first job status'
+  assert_eq '1|one|move1' "$(sw58_receipt_summary)" 'the system forward switch appended one matching receipt line'
+  local print_line disable_line bootout_line
+  print_line=$(sw58_boundary_line /usr/bin/sudo /bin/launchctl print "$SW58_OLD_TARGET") || fail 'the system forward switch did not print the old job'
+  disable_line=$(sw58_boundary_line /usr/bin/sudo /bin/launchctl disable "$SW58_OLD_TARGET") || fail 'the system forward switch did not disable the old job'
+  bootout_line=$(sw58_boundary_line /usr/bin/sudo /bin/launchctl bootout "$SW58_OLD_TARGET") || fail 'the system forward switch did not boot out the old job'
+  [[ $print_line -lt $disable_line && $disable_line -lt $bootout_line ]] || fail 'the system forward switch used the wrong command order'
+  sw58_assert_fixed 'the system forward switch used an unfixed command'
+  sw58_no_boundary_cmd enable 'the system forward switch enabled the old job'
+  sw58_no_boundary_cmd bootstrap 'the system forward switch bootstrapped the old job'
+  [[ ! -s $SV_ST/sudo.log ]] || fail 'the system forward switch ran a PATH sudo'
+  sv_sw_line 'disable system/com.old.one' >/dev/null || fail 'the system forward switch did not disable the old job'
+  sv_sw_line 'bootout system/com.old.one' >/dev/null || fail 'the system forward switch did not boot out the old job'
+
+  sw58_meta_reset
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" off one
+  assert_eq 77 "$(sv_sw_field code)" 'a system old target off without --resource is refused'
+  assert_eq switch-resource "$(sv_sw_field id)" 'the off missing system resource error id'
+  assert_eq 'resource state could not be read' "$(sv_sw_field message)" 'the off missing system resource refusal names the unreadable state'
+  assert_eq 'check the resource' "$(sv_sw_field action)" 'the off missing system resource refusal names check the resource'
+  sw58_boundary_line /usr/bin/plutil -extract Label raw -o - "$SW58_PLIST" >/dev/null ||
+    fail 'the off missing system resource refusal did not validate the plist first'
+  sw58_no_boundary_sudo 'the off missing system resource refusal ran a system command'
+  sw58_no_mutation 'the off missing system resource refusal'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the off missing system resource refusal started launchctl'
+  [[ -f $new_plist && -f $new_loaded && ! -e $old_loaded && -f $old_disabled ]] || fail 'the off missing system resource refusal changed the jobs'
+  assert_eq one "$(sw58_enabled)" 'the off missing system resource refusal left the new service on'
+  assert_eq '1|one|move1' "$(sw58_receipt_summary)" 'the off missing system resource refusal changed the receipt'
+
+  sw58_meta_reset
+  export SW58_PRINT_FILE=$SV_T/old/print.idle
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" off one
+  assert_eq true "$(sv_sw_field ok)" "the system reverse switch succeeds ($SV_SW_OUT)"
+  assert_eq off "$(sv_sw_field result.state)" 'the system reverse result is off'
+  assert_eq '' "$(sw58_enabled)" 'the system reverse switch clears the enabled service'
+  [[ ! -e $new_plist && ! -e $new_loaded && -e $old_loaded && ! -e $old_disabled ]] || fail 'the system reverse switch did not restore the old job'
+  assert_eq '1|one|move1' "$(sw58_receipt_summary)" 'the system reverse switch changed the receipt'
+  local enable_line bootstrap_line
+  enable_line=$(sw58_boundary_line /usr/bin/sudo /bin/launchctl enable "$SW58_OLD_TARGET") || fail 'the system reverse switch did not enable the old job'
+  bootstrap_line=$(sw58_boundary_line /usr/bin/sudo /bin/launchctl bootstrap system "$SW58_PLIST") || fail 'the system reverse switch did not bootstrap the old plist'
+  [[ $enable_line -lt $bootstrap_line ]] || fail 'the system reverse switch bootstrapped the old job before enabling it'
+  sw58_assert_fixed 'the system reverse switch used an unfixed command'
+  sw58_no_boundary_cmd disable 'the system reverse switch disabled the old job'
+  [[ ! -s $SV_ST/sudo.log ]] || fail 'the system reverse switch ran a PATH sudo'
+  sv_sw_line 'enable system/com.old.one' >/dev/null || fail 'the system reverse switch did not enable the old job'
+  sv_sw_line "bootstrap system $SW58_REAL" >/dev/null || fail 'the system reverse switch did not bootstrap the old job'
+}

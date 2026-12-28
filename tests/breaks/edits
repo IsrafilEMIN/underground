@@ -2871,3 +2871,15 @@
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
 +exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)
 
+@ 50.56 core/lib/switch.rb
+-          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
++          held = false
+
+@ 50.57 core/lib/switch.rb
+-          mismatched! if record['service'] != @name || record['move_id'] != @move_id
++          nil
+
+@ 50.58 core/lib/switch.rb
+-        return domain == 'system' ? 'unknown' : 'idle'
++        return 'idle'
+

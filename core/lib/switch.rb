@@ -3,6 +3,156 @@ require_relative 'services'
 
 module UG
   class Switch
+    class Receipt
+      MAX_BYTES = 65_536
+
+      attr_reader :path, :name, :move_id
+
+      def initialize(path, name, move_id)
+        @path = path
+        @name = name
+        @move_id = move_id
+        unsafe!('the receipt path is not a plain absolute path') unless plain_path?(path)
+        st = nil
+        begin
+          lst = File.lstat(@path)
+          safe_file!(lst)
+          File.open(@path, File::RDONLY | File::NOFOLLOW) do |file|
+            st = file.stat
+            safe_file!(st)
+            unsafe!('the receipt file changed while it was opened') unless same_file?(st, lst)
+          end
+        rescue UG::Error
+          raise
+        rescue SystemCallError, IOError
+          unsafe!("the receipt file #{@path} could not be read")
+        end
+        @identity = [st.dev, st.ino]
+        @offset = st.size
+        @matches = 0
+      end
+
+      def received?
+        data = appended_bytes
+        last = data.rindex("\n")
+        partial = false
+        if last
+          complete = data.byteslice(0, last + 1)
+          partial = last + 1 < data.bytesize
+          consume(complete)
+          @offset += complete.bytesize
+        else
+          partial = !data.empty?
+        end
+        return false if partial
+        @matches == 1
+      end
+
+      private
+
+      def plain_path?(value)
+        value.is_a?(String) && !value.empty? && value.start_with?('/') && value != '/' &&
+          !value.include?("\0") && value == File.expand_path(value)
+      rescue ArgumentError
+        false
+      end
+
+      def safe_file!(st)
+        ok = st && st.file? && !st.symlink? && (st.mode & 0o444) != 0
+        unsafe!("the receipt file #{@path} is not a plain readable file") unless ok
+      end
+
+      def same_file?(one, two)
+        one.dev == two.dev && one.ino == two.ino
+      end
+
+      def appended_bytes
+        lst = begin
+          File.lstat(@path)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          rotated!
+        rescue SystemCallError
+          unsafe!("the receipt file #{@path} could not be read")
+        end
+        safe_file!(lst)
+        rotated! unless same_file?(lst, @identity)
+        raw = nil
+        remaining = 0
+        begin
+          File.open(@path, File::RDONLY | File::NOFOLLOW) do |file|
+            st = file.stat
+            safe_file!(st)
+            rotated! unless same_file?(st, @identity)
+            truncated! if st.size < @offset
+            remaining = st.size - @offset
+            too_large! if remaining > MAX_BYTES
+            file.seek(@offset)
+            raw = file.read(MAX_BYTES + 1)
+          end
+        rescue UG::Error
+          raise
+        rescue SystemCallError, IOError
+          unsafe!("the receipt file #{@path} could not be read")
+        end
+        raw = ''.b if raw.nil?
+        too_large! if raw.bytesize > MAX_BYTES
+        truncated! if raw.bytesize < remaining
+        raw
+      end
+
+      def consume(complete)
+        lines = complete.split("\n", -1)
+        lines.pop
+        lines.each do |line|
+          text = line.dup.force_encoding(Encoding::UTF_8)
+          malformed! unless text.valid_encoding?
+          record = begin
+            JSON.parse(text)
+          rescue JSON::ParserError, EncodingError
+            malformed!
+          end
+          unless record.is_a?(Hash) && record['service'].is_a?(String) && record['move_id'].is_a?(String)
+            malformed!
+          end
+          mismatched! if record['service'] != @name || record['move_id'] != @move_id
+          @matches += 1
+          duplicate! if @matches > 1
+        end
+      end
+
+      def rotated!
+        receipt_error!('the receipt file was rotated or replaced')
+      end
+
+      def truncated!
+        receipt_error!('the receipt file was truncated')
+      end
+
+      def malformed!
+        receipt_error!('the receipt file has a malformed record')
+      end
+
+      def mismatched!
+        receipt_error!('the receipt file has a mismatched record')
+      end
+
+      def duplicate!
+        receipt_error!('the receipt file has a duplicate record for this move')
+      end
+
+      def too_large!
+        receipt_error!('the receipt file has too much new data')
+      end
+
+      def receipt_error!(text)
+        raise UG::Error.new(1, 'switch-receipt', text, 'check the receiver')
+      end
+
+      def unsafe!(text)
+        raise UG::Error.new(77, 'switch-receipt', text, 'fix the receipt file, then check the receiver')
+      end
+    end
+
     TARGET_RE = /\A(?:(system)\/([A-Za-z0-9._-]{1,120})|(gui|user)\/([1-9][0-9]{0,9})\/([A-Za-z0-9._-]{1,120}))\z/.freeze
     PLUTIL = '/usr/bin/plutil'.freeze
     SYSTEM_LAUNCHCTL = '/bin/launchctl'.freeze
@@ -23,9 +173,14 @@ module UG
       @old_changed = false
       @old_was_loaded = false
       @old_restore_safe = true
+      @resource = nil
+      @receipt = nil
+      @move_id = nil
+      @receipt_guard = nil
+      @resource_identity = nil
     end
 
-    attr_accessor :old_target, :old_plist, :wait
+    attr_accessor :old_target, :old_plist, :wait, :resource, :receipt, :move_id
 
     def lock_path
       File.join(@data, 'services.lock')
@@ -44,6 +199,75 @@ module UG
       enabled = @engine.enabled_names
       @engine.read_applied
       enabled
+    end
+
+    def validate_switch_options!(action, name, entry)
+      if @old_target && @resource.nil?
+        domain, = old_parts
+        resource_unreadable! if domain == 'system'
+      end
+      if @resource
+        unless @old_target
+          raise UG::Error.new(78, 'switch-settings', '--resource needs --old', 'give the old launchd target')
+        end
+        @resource_identity = resource_probe!(false)
+      end
+      return unless @receipt || @move_id
+      unless action == 'on'
+        raise UG::Error.new(78, 'switch-settings', '--receipt is only for switching on', 'use it with on')
+      end
+      if @receipt.nil? || @move_id.nil?
+        raise UG::Error.new(78, 'switch-settings', '--receipt needs --move-id', 'give the move identifier')
+      end
+      unless @move_id =~ /\A[A-Za-z0-9._-]{1,80}\z/
+        raise UG::Error.new(78, 'switch-settings', '--move-id must be one safe identifier', 'fix the move identifier')
+      end
+      unless %w[always every at].include?(entry['when_kind'])
+        raise UG::Error.new(78, 'switch-settings', '--receipt needs a launchd service', 'use it with an always, every or at service')
+      end
+      @receipt_guard = Receipt.new(@receipt, name, @move_id)
+    end
+
+    def resource_probe!(must_be_free)
+      path = @resource
+      bad = !path.is_a?(String) || path.empty? || !path.start_with?('/') || path == '/' ||
+            path.include?("\0")
+      bad ||= File.expand_path(path) != path
+      resource_unreadable! if bad
+      lst = begin
+        File.lstat(path)
+      rescue SystemCallError, ArgumentError
+        resource_unreadable!
+      end
+      resource_unreadable! unless lst.file? && !lst.symlink? && (lst.mode & 0o444) != 0
+      held = false
+      begin
+        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+          st = file.stat
+          resource_unreadable! unless st.file? && !st.symlink? && st.dev == lst.dev && st.ino == lst.ino
+          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
+        end
+      rescue UG::Error
+        raise
+      rescue SystemCallError, IOError
+        resource_unreadable!
+      end
+      resource_held! if held && must_be_free
+      [lst.dev, lst.ino]
+    end
+
+    def verify_resource_free!
+      return if @resource.nil?
+      identity = resource_probe!(true)
+      resource_unreadable! unless @resource_identity == identity
+    end
+
+    def resource_unreadable!
+      raise UG::Error.new(77, 'switch-resource', 'resource state could not be read', 'check the resource')
+    end
+
+    def resource_held!
+      raise UG::Error.new(75, 'switch-resource', 'resource still held', 'release the resource')
     end
 
     def validate_old_args!
@@ -102,7 +326,7 @@ module UG
 
     def check_system_plist!(st)
       path = @old_plist.to_s
-      unless path.start_with?('/Library/LaunchDaemons/', '/System/Library/LaunchDaemons/') && File.expand_path(path) == path
+      unless path.start_with?('/Library/LaunchDaemons/') && File.expand_path(path) == path
         raise UG::Error.new(77, 'switch-old', 'a system old plist must be a plain file in /Library/LaunchDaemons', 'move the old plist there or use a user or gui target')
       end
       dir = File.dirname(path)
@@ -154,11 +378,16 @@ module UG
       ok, out, status = run_cmd(old_cmd('print', @old_target))
       if ok
         running = false
+        idle = false
         out.each_line do |line|
           running = true if line =~ /\A\s*pid = [1-9][0-9]*/
           running = true if line =~ /\A\s*state = running\b/
+          idle = true if line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/
         end
-        return running ? 'running' : 'idle'
+        return 'running' if running
+        return 'idle' if idle
+        domain, = old_parts
+        return domain == 'system' ? 'unknown' : 'idle'
       end
       return 'absent' if status && !status.success? && out =~ /Could not find service\b/
       'unknown'
@@ -377,7 +606,8 @@ module UG
     def wait_proof(name, entry, started_at = nil, baseline_runs = nil)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
       loop do
-        return true if proof_ok?(name, entry, started_at, baseline_runs)
+        receipt_ok = @receipt_guard.nil? || @receipt_guard.received?
+        return true if receipt_ok && proof_ok?(name, entry, started_at, baseline_runs)
         return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
         sleep 0.25
       end
@@ -470,9 +700,11 @@ module UG
         entry = entry_for(commit, name)
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
         validate_old_migration!(name, entry)
+        validate_switch_options!('on', name, entry)
         new_phase = false
         begin
           stop_old! if @old_target
+          verify_resource_free! if @old_target && @resource
           new_phase = true
           started_at = Services.now_iso
           baseline = @engine.saved_job_state(name, entry['as'])
@@ -501,6 +733,7 @@ module UG
           end
         rescue StandardError, SignalException => original
           original = switch_failure(original)
+          raise original if original.id == 'switch-resource' && @old_changed
           if new_phase
             rollback_on!(commit, enabled, name, entry)
             action = if @old_target && @old_plist
@@ -508,6 +741,7 @@ module UG
                      else
                        'rolled back: the new service is off'
                      end
+            action = "check the receiver; #{action}" if %w[switch-timeout switch-receipt].include?(original.id)
             raise UG::Error.new(original.code, original.id, original.message, action)
           end
           restored = recover_old_before_new!
@@ -531,6 +765,7 @@ module UG
         entry = entry_for(commit, name)
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already off", 'nothing was changed') unless enabled.include?(name)
         validate_old_migration!(name, entry)
+        validate_switch_options!('off', name, entry)
         idle = begin
           wait_new_idle(name, entry)
         rescue SignalException
@@ -555,6 +790,7 @@ module UG
                      end
             raise UG::Error.new(1, 'switch-failed', "service #{name} did not stop cleanly: #{reason}", 'the service did not stop')
           end
+          verify_resource_free! if @old_target && @resource
           if @old_target && @old_plist
             unless start_old!
               raise UG::Error.new(1, 'switch-failed', 'the old service could not be started', 'the old service could not be started')
@@ -562,6 +798,7 @@ module UG
           end
         rescue StandardError, SignalException => e
           e = switch_failure(e)
+          raise e if e.id == 'switch-resource'
           rollback_off!(commit, enabled, name, entry)
           raise UG::Error.new(e.code, e.id, e.message, 'rolled back: the new service is on again')
         end
