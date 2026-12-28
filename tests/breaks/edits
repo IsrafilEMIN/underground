@@ -3730,3 +3730,15 @@
 @ 25.30 tests/ci
 -  got_tests=$(sort "$dir/tests")
 +  got_tests=$(sort -u "$dir/tests")
+
+@ 50.90 core/lib/services.rb
+-          Timeout.timeout(20) do
++          Timeout.timeout(1) do
+
+@ 52.18 core/lib/guard.rb
+-      check_protected_dir!(@store, 'config store', [@owner_uid], 0o755)
++      nil
+
+@ 52.19 core/lib/guard.rb
+-      check_protected_dir!(@data, 'owner data folder', [@owner_uid], 0o700)
++      nil

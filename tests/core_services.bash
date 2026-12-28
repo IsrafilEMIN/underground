@@ -1956,6 +1956,68 @@ t_50_51() {
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removing a route without a shell clears applied routes'
 }
 
+t_50_90() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_tcp_listener_start
+  local upstream="http://127.0.0.1:$SV_TCP_LISTENER_PORT" rc=0 out start end elapsed pid f i
+  sv_route_manifest "$SV_COMMIT" web /web "$upstream"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  mv "$SV_B/tailscale" "$SV_B/tailscale.real"
+  cat >"$SV_B/tailscale" <<'SH'
+#!/bin/bash
+export SV_STATE SV_B
+st=$SV_STATE
+if [[ $# -eq 3 && $1 == serve && $2 == status && $3 == --json ]]; then
+  printf '%s\n' "$$" >"$st/tailscale_status_pid"
+  sleep 30 &
+  printf '%s\n' "$!" >"$st/tailscale_status_child_pid"
+  wait
+  exit 0
+fi
+exec "$SV_B/tailscale.real" "$@"
+SH
+  chmod 755 "$SV_B/tailscale"
+  rm -f "$SV_ST/tailscale_status_pid" "$SV_ST/tailscale_status_child_pid" "$SV_ST/tailscale_serve.json"
+  : >"$SV_ST/tailscale.log"
+  start=$(/usr/bin/ruby -e 'printf "%.3f", Process.clock_gettime(Process::CLOCK_MONOTONIC)')
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json on web 2>"$SV_T/sw.err") || rc=$?
+  sv_tcp_listener_stop
+  end=$(/usr/bin/ruby -e 'printf "%.3f", Process.clock_gettime(Process::CLOCK_MONOTONIC)')
+  elapsed=$(/usr/bin/ruby -e 'printf "%.3f", ARGV[1].to_f - ARGV[0].to_f' "$start" "$end")
+  /usr/bin/ruby -e 'exit(ARGV[0].to_f >= 15 && ARGV[0].to_f <= 28 ? 0 : 1)' "$elapsed" ||
+    fail "the timed-out serve status probe took ${elapsed}s, not near the 20s limit"
+  assert_eq 1 "$rc" "the timed-out status probe fails the switch ($out $(<"$SV_T/sw.err"))"
+  assert_eq switch-failed "$(printf '%s' "$out" | sv_jget id)" 'the timed-out status probe reports switch-failed'
+  assert_contains 'tailscale serve status could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the timed-out status probe reports an unreadable status'
+  assert_contains 'fix the route' "$(printf '%s' "$out" | sv_jget do)" 'the timed-out status probe says to fix the route'
+  assert_contains 'rolled back' "$(printf '%s' "$out" | sv_jget do)" 'the timed-out status probe reports the rollback'
+  for f in "$SV_ST/tailscale_status_pid" "$SV_ST/tailscale_status_child_pid"; do
+    [[ -s $f ]] || fail "the timed-out status probe did not record its pid in $f"
+    pid=$(<"$f")
+    [[ $pid =~ ^[0-9]+$ ]] || fail "the timed-out status probe wrote a bad pid: $pid"
+    for ((i = 0; i < 100; i++)); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+      fail 'the timed-out status probe left a child process running'
+    fi
+  done
+  assert_eq '' "$(sv_ts_paths 8443)" 'the timed-out status probe left no handler'
+  assert_eq 0 "$(sv_ts_mutations)" 'the timed-out status probe did not change tailscale'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'the timed-out status probe recorded no route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the timed-out status probe left the service off'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist ]] || fail 'the timed-out status probe left the new plist'
+  [[ -s $SV_ST/tailscale_status_pid ]] || fail 'the timed-out status probe never tried to read tailscale serve status'
+  if [[ -s $SV_ST/tailscale.log ]] && grep -q -F -- 'serve --bg' "$SV_ST/tailscale.log"; then
+    fail 'the timed-out status probe changed tailscale serve routes'
+  fi
+}
+
 t_50_55() {
   local saved_tmp=${TMPDIR:-}
   TMPDIR=/private/tmp

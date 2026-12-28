@@ -997,3 +997,157 @@ YAML
   cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
     fail 'malformed Hermes YAML keeps the old stored content'
 }
+
+cc_guard_fixture() {
+  ug_mktemp_dir
+  CC_GUARD_ROOT=$UG_TMPDIR/root
+  CC_GUARD_STORE=$CC_GUARD_ROOT/config
+  CC_GUARD_DATA=$CC_GUARD_ROOT/owner
+  CC_GUARD_OWNER_HOME=$UG_TMPDIR/ownerhome
+  CC_GUARD_COMMIT=0123456789abcdef0123456789abcdef01234567
+  mkdir -p "$CC_GUARD_ROOT/bin" "$CC_GUARD_ROOT/lib" "$CC_GUARD_STORE" "$CC_GUARD_DATA" "$CC_GUARD_OWNER_HOME" ||
+    fail 'cannot make the guard fixture'
+  chmod 755 "$CC_GUARD_ROOT" "$CC_GUARD_ROOT/bin" "$CC_GUARD_ROOT/lib" "$CC_GUARD_STORE" ||
+    fail 'cannot set the guard fixture folder modes'
+  chmod 700 "$CC_GUARD_DATA" "$CC_GUARD_OWNER_HOME" ||
+    fail 'cannot close the owner folders'
+}
+
+cc_guard_ruby() {
+  local mode=$1 path=${2:-}
+  /usr/bin/ruby - "$UG_REPO_ROOT/core" "$CC_GUARD_ROOT" "$CC_GUARD_OWNER_HOME" "$mode" "$path" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'guard')
+g = UG::Guard.new(
+  { 'account' => { 'name' => 'agent', 'owner' => 'owner', 'folder' => ARGV[1] } },
+  users: { 'owner' => { uid: Process.uid, home: ARGV[2] }, 'agent' => nil, 'live' => nil }
+)
+begin
+  case ARGV[3]
+  when 'walls' then g.check_walls!
+  when 'file' then g.check_path!(ARGV[4])
+  else abort "unknown mode #{ARGV[3]}"
+  end
+  puts 'ok'
+rescue UG::Error => e
+  puts "#{e.code} #{e.id} #{e.message}"
+end
+RUBY
+}
+
+t_52_18() {
+  local driver=$UG_REPO_ROOT/tests/proof-drivers/opencode-config.bash
+  local out rc=0 file commit_dir commit_file
+  [[ -x $driver ]] || fail 'the OpenCode config proof driver is not executable'
+  bash -n "$driver" || fail 'the OpenCode config proof driver is not valid bash'
+
+  cc_guard_fixture
+  out=$(cc_guard_ruby walls) || fail "the guard wall check failed: $out"
+  assert_eq 'ok' "$out" 'the guarded secure walls pass'
+
+  chmod 0777 "$CC_GUARD_STORE" || fail 'cannot open the config store mode'
+  out=$(cc_guard_ruby walls) || fail "the config store wall check failed: $out"
+  assert_contains '77 guard-wall' "$out" 'the config store wall refusal names the guard wall'
+  assert_contains 'open to group or others' "$out" 'the config store wall refusal names the open mode'
+  chmod 755 "$CC_GUARD_STORE" || fail 'cannot restore the config store mode'
+
+  mkdir -p "$CC_GUARD_STORE/commit" || fail 'cannot make the config commit folder'
+  chmod 755 "$CC_GUARD_STORE/commit" || fail 'cannot set the config commit folder mode'
+  file=$CC_GUARD_STORE/commit/AGENTS.md
+  printf 'agent rules\n' >"$file" || fail 'cannot write the stored file'
+  chmod 444 "$file" || fail 'cannot make the stored file read-only'
+  out=$(cc_guard_ruby file "$file") || fail "the stored file check failed: $out"
+  assert_eq 'ok' "$out" 'a read-only stored file passes the path guard'
+  chmod 644 "$file" || fail 'cannot make the stored file writable'
+  out=$(cc_guard_ruby file "$file") || fail "the writable stored file check failed: $out"
+  assert_contains '77 guard-path' "$out" 'the writable stored file refusal names the path guard'
+  assert_contains 'is writable' "$out" 'the writable stored file refusal names the writability'
+  chmod 444 "$file" || fail 'cannot restore the stored file mode'
+
+  commit_dir=$CC_GUARD_DATA/commits/$CC_GUARD_COMMIT
+  commit_file=$commit_dir/rules.json
+  mkdir -p "$commit_dir" || fail 'cannot make the owner commit copy'
+  chmod 700 "$commit_dir" || fail 'cannot close the owner commit copy folder'
+  printf '{}\n' >"$commit_file" || fail 'cannot write the owner commit copy file'
+  chmod 400 "$commit_file" || fail 'cannot close the owner commit copy file'
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$commit_dir" "$commit_file" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'places')
+p = UG::Places.allocate
+begin
+  p.send(:verify_private_tree!, ARGV[1])
+  puts 'ok'
+rescue UG::Error => e
+  puts "#{e.code} #{e.id} #{e.message}"
+end
+RUBY
+) || fail "the owner commit copy check failed: $out"
+  assert_eq 'ok' "$out" 'a closed owner commit copy passes the privacy check'
+  chmod 600 "$commit_file" || fail 'cannot open the owner commit copy file'
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$commit_dir" "$commit_file" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'places')
+p = UG::Places.allocate
+begin
+  p.send(:verify_private_tree!, ARGV[1])
+  puts 'ok'
+rescue UG::Error => e
+  puts "#{e.code} #{e.id} #{e.message}"
+end
+RUBY
+) || fail "the open owner commit copy check failed: $out"
+  assert_contains '77 places-unsafe' "$out" 'the open owner commit copy refusal names the unsafe check'
+  assert_contains 'closed private file' "$out" 'the open owner commit copy refusal names the private file rule'
+  chmod 400 "$commit_file" || fail 'cannot restore the owner commit copy file mode'
+
+  mkdir -p "$UG_TMPDIR/driver-home" || fail 'cannot make the driver home'
+  chmod 700 "$UG_TMPDIR/driver-home" || fail 'cannot close the driver home'
+  rc=0
+  out=$(env -i HOME="$UG_TMPDIR/driver-home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$UG_TMPDIR" "$driver" 2>&1) || rc=$?
+  case $rc in
+    0)
+      assert_contains 'PASS C13.46 opencode_config_cannot_bypass_os' "$out" 'the OpenCode config proof driver passes'
+      ;;
+    77)
+      assert_contains 'skip C13.46' "$out" 'the OpenCode config proof driver reports a skip'
+      printf 'skip t_52_18: installed OpenCode absent or unavailable: %s\n' "$out" >&2
+      ;;
+    *)
+      fail "the OpenCode proof driver failed ($rc): $out"
+      ;;
+  esac
+}
+
+t_52_19() {
+  local driver=$UG_REPO_ROOT/tests/proof-drivers/hermes-config.bash
+  local out rc=0
+  [[ -x $driver ]] || fail 'the Hermes config proof driver is not executable'
+  bash -n "$driver" || fail 'the Hermes config proof driver is not valid bash'
+
+  cc_guard_fixture
+  out=$(cc_guard_ruby walls) || fail "the guard wall check failed: $out"
+  assert_eq 'ok' "$out" 'the guarded secure walls pass'
+
+  chmod 0755 "$CC_GUARD_DATA" || fail 'cannot open the owner data folder mode'
+  out=$(cc_guard_ruby walls) || fail "the owner data wall check failed: $out"
+  assert_contains '77 guard-wall' "$out" 'the owner data wall refusal names the guard wall'
+  assert_contains 'owner data folder' "$out" 'the owner data wall refusal names the owner data folder'
+  assert_contains 'open to group or others' "$out" 'the owner data wall refusal names the open mode'
+  chmod 700 "$CC_GUARD_DATA" || fail 'cannot restore the owner data folder mode'
+  out=$(cc_guard_ruby walls) || fail "the restored guard wall check failed: $out"
+  assert_eq 'ok' "$out" 'the closed owner data folder passes the guard walls'
+
+  mkdir -p "$UG_TMPDIR/driver-home" || fail 'cannot make the driver home'
+  chmod 700 "$UG_TMPDIR/driver-home" || fail 'cannot close the driver home'
+  rc=0
+  out=$(env -i HOME="$UG_TMPDIR/driver-home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$UG_TMPDIR" "$driver" 2>&1) || rc=$?
+  case $rc in
+    0)
+      assert_contains 'PASS C13.47 hermes_config_cannot_bypass_os' "$out" 'the Hermes config proof driver passes'
+      ;;
+    77)
+      assert_contains 'skip C13.47' "$out" 'the Hermes config proof driver reports a skip'
+      printf 'skip t_52_19: installed Hermes absent or unavailable: %s\n' "$out" >&2
+      ;;
+    *)
+      fail "the Hermes proof driver failed ($rc): $out"
+      ;;
+  esac
+}
