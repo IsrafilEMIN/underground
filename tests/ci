@@ -17,7 +17,7 @@ stop() {
   ug_stop ci "$1" "$2"
 }
 
-phase() { printf '%s %s %s\n' "$1" "$2" "${3:-}" >>"$run/phases"; }
+phase() { local name=$1 event=$2; shift 2; printf '%s %s %s\n' "$name" "$event" "$*" >>"$run/phases"; }
 
 test_ids() { (ug_load_tests && ug_test_ids) | sort; }
 place_ids() { awk -F '|' -v places=" $* " 'index(places, " " $1 " ") { print $3 }' tests/places | tr ' ' '\n' | sort; }
@@ -85,7 +85,7 @@ complete() {
   got_tests=$(sort "$dir/tests")
   got_breaks=$(sort "$dir/breaks")
   if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
-    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p'); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p')"
+    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p' || true); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p' || true)"
     stop missing "$where did not run each planned test and break once: $detail"
   fi
   count=$(wc -l <<<"$ids" | tr -d ' ')

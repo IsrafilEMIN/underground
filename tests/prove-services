@@ -799,6 +799,26 @@ ps_run_setup() {
   return "$rc"
 }
 
+ps_approve_withdrawal() {
+  local plan out rc deadline
+  deadline=$((SECONDS + 30))
+  while :; do
+    rc=0
+    out=$("$PS_FOLDER/bin/ug-sync" --check --json --config "$PS_SYNC_CONFIG" 2>"$PS_WORK/withdraw-check.err") || rc=$?
+    (( rc == 75 )) || break
+    (( SECONDS < deadline )) || ps_die 'ug-sync --check stayed busy' 75
+    sleep 1
+  done
+  (( rc == 0 )) || ps_die "ug-sync --check failed with exit $rc: $(<"$PS_WORK/withdraw-check.err")" "$rc"
+  plan=$(printf '%s' "$out" | "$PS_RUBY" -rjson -e 'd=JSON.parse(STDIN.read); print((d["withdrawal"]||{})["plan_id"].to_s)') ||
+    ps_die 'cannot read the withdrawal plan id' 1
+  [[ $plan =~ ^[0-9a-f]{64}$ ]] || ps_die 'ug-sync --check did not return a withdrawal plan id' 1
+  rc=0
+  ps_run_setup "$PS_WORK/withdraw-approve.log" --config "$PS_SYNC_CONFIG" --approve-withdrawal "$plan" || rc=$?
+  (( rc == 0 )) || ps_die "ug-setup --approve-withdrawal failed with exit $rc" "$rc"
+  ps_ok "owner-approved withdrawal recorded (plan ${plan:0:12})"
+}
+
 ps_install_runtime() {
   local rc=0 last
   [[ -f ${PS_SYNC_CONFIG:-} && ! -L $PS_SYNC_CONFIG ]] || ps_die 'call ps_prepare_alert first' 70
@@ -1380,7 +1400,10 @@ ps_cleanup_services() {
            ps_git -C "$PS_CHECKOUT" commit -q -m 'proof cleanup: remove services' >/dev/null 2>&1; } &&
          ps_git -C "$PS_CHECKOUT" push -q origin next >/dev/null 2>&1; then
         PS_LAST_COMMIT=$(ps_git -C "$PS_CHECKOUT" rev-parse HEAD 2>/dev/null) || PS_LAST_COMMIT=''
-        if [[ -n $PS_LAST_COMMIT ]]; then ps_wait_status_ok "$PS_LAST_COMMIT" 25 >/dev/null 2>&1 || true; fi
+        if [[ -n $PS_LAST_COMMIT ]]; then
+          ps_approve_withdrawal >/dev/null 2>&1 || true
+          ps_wait_status_ok "$PS_LAST_COMMIT" 25 >/dev/null 2>&1 || true
+        fi
       fi
     fi
   fi
@@ -2810,7 +2833,7 @@ ps_proof_timed_timeout_rollback() {
 }
 
 ps_proof_final_cleanup() {
-  ps_step 'Proof: deleting services.yml stops enabled services through sync alone'
+  ps_step 'Proof: owner-approved deletion of services.yml stops enabled services through sync alone'
   local before expected=ptick
   before=$(ps_owner_marker_count ptick)
   ps_switch_capture --wait 20 on ptick
@@ -2825,6 +2848,7 @@ ps_proof_final_cleanup() {
   ps_expect_eq "$expected" "$(ps_owner_enabled_list)" 'enabled services before deletion'
   /bin/rm -f -- "$PS_CHECKOUT/services.yml" || ps_die 'cannot remove services.yml in the proof checkout' 1
   ps_commit_push 'proof final: no services'
+  ps_approve_withdrawal
   ps_wait_status_ok "$PS_LAST_COMMIT"
   ps_check_applied_empty
   ps_check_no_fixture_plists

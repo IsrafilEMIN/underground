@@ -66,8 +66,9 @@ module UG
   def self.fields(map, allowed, section)
     invalid(section) unless map.is_a?(Hash)
     map.each_key do |key|
-      invalid(section) unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/)
-      invalid("#{section}.#{key}") unless allowed.include?(key)
+      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
+        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
+      end
     end
   end
 

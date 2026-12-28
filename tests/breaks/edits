@@ -2736,7 +2736,7 @@
 -  got_tests=$(sort "$dir/tests")
 -  got_breaks=$(sort "$dir/breaks")
 -  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
--    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p'); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p')"
+-    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p' || true); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p' || true)"
 -    stop missing "$where did not run each planned test and break once: $detail"
 -  fi
 +  want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
@@ -2760,6 +2760,30 @@
 @ 50.55 core/lib/guard.rb
 -            current = resolve_tool_current!(current, next_path, id)
 +            current = resolve_tool_current!(File.dirname(current), next_path, id)
+
+@ 42.29 core/lib/places.rb
+-      missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
++      missing << 'places.yml' if false
+
+@ 42.30 core/lib/places.rb
+-          UG::Places.remove_approval(@data) rescue nil
++          nil
+
+@ 42.31 core/lib/places.rb
+-        doc['candidate'] == plan['candidate'] && doc['installation'] == plan['installation'] &&
++        doc['installation'] == plan['installation'] &&
+
+@ 42.32 core/lib/places.rb
+-            deps << "service:#{name}"
++            nil
+
+@ 42.33 core/lib/places.rb
+-      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
++      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + []).uniq.sort
+
+@ 42.34 core/lib/places.rb
+-      unless withdrawal_doc?(doc)
++      unless true
 
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do

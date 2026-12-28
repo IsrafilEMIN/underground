@@ -124,14 +124,54 @@ begin
   unless ARGV.size == 2 && ARGV.first == '--config'
     raise UG::Error.new(64, 'usage', 'wrong arguments', 'use --config PATH [--check] [--json]')
   end
-  settings = UG.yaml(ARGV.last)
+  settings_path = ARGV.last
+  st = begin
+    File.lstat(settings_path)
+  rescue SystemCallError
+    nil
+  end
+  if st.nil?
+    raise UG::Error.new(78, 'host-settings', 'host settings missing', 'restore host.yml or withdraw')
+  end
+  unless st.file? && !st.symlink?
+    raise UG::Error.new(77, 'host-settings', 'host settings are not a plain file', 'fix what the message names; nothing was changed')
+  end
+  settings = UG.yaml(settings_path)
   if settings.is_a?(Hash) && (settings.keys - ['account']).empty?
     UG.fields(settings.fetch('account', {}), %w[name owner folder login_keys], 'account')
+    account = settings['account'].is_a?(Hash) ? settings['account'] : {}
+    folder = account.key?('folder') ? account['folder'] : '/opt/underground'
+    unless folder.is_a?(String) && folder.start_with?('/') && folder != '/' && !folder.include?("\0")
+      raise UG::Error.new(78, 'settings', 'account.folder is not a plain absolute path', 'correct the settings and try again')
+    end
+    active = begin
+      File.lstat(File.join(folder, 'config', 'current'))
+      true
+    rescue SystemCallError, ArgumentError
+      false
+    end
+    if active
+      raise UG::Error.new(78, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
+    end
     puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
     exit 0
   end
   result = UG::Sync.new(UG.config(ARGV.last, settings)).run(check)
-  puts(json ? JSON.generate(result.merge('format' => 1)) : "ug-sync: #{check ? 'checked' : 'delivered'} #{result['commit']}; placed #{result['placed'].length}, held #{result['held'].length}")
+  if json
+    puts JSON.generate(result.merge('format' => 1))
+  else
+    line = "ug-sync: #{check ? 'checked' : 'delivered'} #{result['commit']}; placed #{result['placed'].length}, held #{result['held'].length}"
+    w = result['withdrawal']
+    if w.is_a?(Hash)
+      if w['removals'].is_a?(Array) && !w['removals'].empty?
+        line += "; plan #{w['plan_id']}: remove #{w['removals'].join(', ')}"
+      else
+        line += '; no withdrawals'
+      end
+      line += "; dependents #{w['dependents'].join(', ')}" if w['dependents'].is_a?(Array) && !w['dependents'].empty?
+    end
+    puts line
+  end
 rescue StandardError => e
   e = UG::Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation') unless e.is_a?(UG::Error)
   if json
