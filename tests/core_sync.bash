@@ -125,9 +125,9 @@ t_46_5() {
   assert_eq 0 "$CS_RC" "a withdrawal preview: $CS_OUT"
   assert_contains '"removals":["place:item.txt"]' "$CS_OUT" 'the preview names the removed placement'
   local plan_id
-  plan_id=$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["withdrawal"]["plan_id"]' "$CS_OUT")
+  plan_id=$(printf '%s' "$CS_OUT" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["withdrawal"]["plan_id"]')
   [[ $plan_id =~ ^[0-9a-f]{64}$ ]] || fail 'the preview gives a plan id'
-  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e 'UG::Places.write_approval(ARGV[0], JSON.parse(File.read(ARGV[1]))["withdrawal"])' "$CS_ROOT/owner" "$CS_OUT" || fail 'cannot write the approval'
+  printf '%s' "$CS_OUT" | /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e 'UG::Places.write_approval(ARGV[0], JSON.parse(STDIN.read)["withdrawal"])' "$CS_ROOT/owner" || fail 'cannot write the approval'
   csy_run
   assert_eq 0 "$CS_RC" "resume delivery: $CS_OUT"
   [[ ! -e $current/item.txt && -f $CS_ROOT/config/$first/item.txt ]] || fail 'removed item is active or old copy gone'

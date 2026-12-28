@@ -277,17 +277,18 @@ t_49_5() {
   printf 'two\n' >"$CT_REPO/item.txt"
   ct_publish deleted
   ct_sync_run
-  assert_eq 0 "$CT_RC" "sync after deleting tools.yml: $CT_OUT"
-  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["tools"]==[] && d["format"]==1; print d["commit"]' "$wish")" 'deleted tools.yml writes an empty wish'
-  assert_eq two "$(<"$CT_ROOT/config/current/item.txt")" 'config still delivered with an empty wish'
-  local empty_commit
-  empty_commit=$(readlink "$CT_ROOT/config/current")
-  printf 'three\n' >"$CT_REPO/item.txt"
+  assert_eq 78 "$CT_RC" "sync after deleting tools.yml is refused: $CT_OUT"
+  assert_contains 'missing tools.yml' "$CT_OUT" 'missing tools.yml is named'
+  assert_eq "$commit" "$(readlink "$CT_ROOT/config/current")" 'missing tools.yml keeps the current delivery'
+  assert_eq "$commit" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["tools"].length==1 && d["tools"][0]["version"]=="2.103.3"; print d["commit"]' "$wish")" 'missing tools.yml keeps the prior wish'
+  assert_eq one "$(<"$CT_ROOT/config/current/item.txt")" 'missing tools.yml delivers no new content'
+  printf 'format: 1\ntools: []\n' >"$CT_REPO/tools.yml"
+  printf 'two\n' >"$CT_REPO/item.txt"
   ct_publish notools
   ct_sync_run
-  assert_eq 0 "$CT_RC" "sync without tools.yml: $CT_OUT"
-  assert_eq "$(readlink "$CT_ROOT/config/current")" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["tools"]==[] && d["format"]==1; print d["commit"]' "$wish")" 'a retained wish is emptied under the new commit'
-  [[ $empty_commit =~ ^[0-9a-f]{40}$ ]] || fail 'the empty wish names a real commit'
+  assert_eq 0 "$CT_RC" "sync with an empty tools list: $CT_OUT"
+  assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["tools"]==[] && d["format"]==1; print d["commit"]' "$wish")" 'an empty tools list writes an empty wish'
+  assert_eq two "$(<"$CT_ROOT/config/current/item.txt")" 'config is delivered with an empty wish'
 }
 
 t_49_6() {
@@ -645,31 +646,27 @@ t_49_10() {
   rm "$CT_REPO/tools.yml"
   printf 'two\n' >"$CT_REPO/item.txt"
   ct_publish deleted
-  commit=$(git -C "$CT_DIR/server.git" rev-parse next)
   ct_sync_run
-  assert_eq 0 "$CT_RC" "deleting the list with a broken wish folder delivers: $CT_OUT"
-  assert_eq two "$(<"$CT_ROOT/config/current/item.txt")" 'config is delivered when the deletion wish cannot be written'
-  assert_contains '"id":"wish-missing"' "$(<"$CT_PUBLISHED/underground.json")" 'a failed deletion wish shows wish-missing'
-  assert_eq "$commit" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CT_ROOT/owner/places/$commit.json")" 'deletion manifest keeps the real commit'
-  assert_eq true "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["wish_pending"]==true && d["had_tools"]==false; print true' "$CT_ROOT/owner/places/$commit.json")" 'a failed deletion wish stays pending'
-  ct_sync_run
-  assert_eq 0 "$CT_RC" "a pending deletion retries: $CT_OUT"
-  assert_contains '"id":"wish-missing"' "$(<"$CT_PUBLISHED/underground.json")" 'wish-missing stays until the folder is back'
+  assert_eq 78 "$CT_RC" "deleting the list with a broken wish folder is refused: $CT_OUT"
+  assert_contains 'missing tools.yml' "$CT_OUT" 'the missing list is named'
+  assert_eq one "$(<"$CT_ROOT/config/current/item.txt")" 'a refused deletion delivers nothing'
+  [[ ! -e $wish ]] || fail 'a refused deletion writes no wish'
+  printf 'format: 1\ntools: []\n' >"$CT_REPO/tools.yml"
   printf 'three\n' >"$CT_REPO/item.txt"
   ct_publish notools
   commit2=$(git -C "$CT_DIR/server.git" rev-parse next)
   ct_sync_run
-  assert_eq 0 "$CT_RC" "the pending deletion survives another commit: $CT_OUT"
-  assert_eq true "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["wish_pending"]==true && d["had_tools"]==false; print true' "$CT_ROOT/owner/places/$commit2.json")" 'a pending deletion survives a new commit'
+  assert_eq 0 "$CT_RC" "an empty list with a broken wish folder delivers: $CT_OUT"
+  assert_eq three "$(<"$CT_ROOT/config/current/item.txt")" 'config is delivered when the empty wish cannot be written'
+  assert_contains '"id":"wish-missing"' "$(<"$CT_PUBLISHED/underground.json")" 'a failed wish write shows wish-missing'
+  assert_eq "$commit2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CT_ROOT/owner/places/$commit2.json")" 'the manifest keeps the real commit'
   mkdir -m 755 "$CT_ROOT/wish" || fail 'restore the wish folder'
   ct_sync_run
-  assert_eq 0 "$CT_RC" "restored wish folder writes the deletion wish: $CT_OUT"
+  assert_eq 0 "$CT_RC" "restored wish folder writes the empty wish: $CT_OUT"
   [[ -f $wish ]] || fail 'the restored folder receives the empty wish'
-  assert_eq "$commit2" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["format"]==1 && d["tools"]==[]; print d["commit"]' "$wish")" 'the retried deletion writes an empty wish for the active commit'
-  assert_eq false "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["wish_pending"]' "$CT_ROOT/owner/places/$commit2.json")" 'a written deletion wish clears the pending flag'
-  [[ $(<"$CT_PUBLISHED/underground.json") == *'"state":"ok"'* ]] || fail 'deletion recovery clears the status'
-  [[ $(<"$CT_PUBLISHED/underground.json") != *'"id":"wish-missing"'* ]] || fail 'deletion recovery removes wish-missing'
-  [[ $(<"$CT_PUBLISHED/underground.json") != *'"name":"tool '* ]] || fail 'deletion recovery shows no tool facts'
+  assert_eq "$commit2" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["format"]==1 && d["tools"]==[]; print d["commit"]' "$wish")" 'the retried write names the active commit'
+  [[ $(<"$CT_PUBLISHED/underground.json") == *'"state":"ok"'* ]] || fail 'wish recovery clears the status'
+  [[ $(<"$CT_PUBLISHED/underground.json") != *'"id":"wish-missing"'* ]] || fail 'wish recovery removes wish-missing'
 }
 
 t_49_11() {

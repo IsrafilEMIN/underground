@@ -79,7 +79,6 @@ module UG
         doc['removals'].all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service):[^\x00-\x1f\x7f]{1,500}\z/) } &&
         doc['dependents'].is_a?(Array) && doc['dependents'].empty? &&
         doc['source_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['source_id']) &&
-        doc['source'].is_a?(String) &&
         (doc['branch'].nil? || doc['branch'].is_a?(String)) &&
         (doc['active'].nil? || (doc['active'].is_a?(String) && /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.match?(doc['active']))) &&
         doc['candidate'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['candidate']) &&
@@ -682,8 +681,8 @@ module UG
       candidate = tree_digest(source)
       binding = {
         'format' => 1,
-        'installation' => "#{@owner}:#{@agent}@#{@root}",
-        'source' => @config['source'].to_s, 'branch' => @config['branch'],
+        'installation' => Digest::SHA256.hexdigest("#{@owner}:#{@agent}@#{@root}"),
+        'branch' => @config['branch'],
         'source_id' => configured_source_id,
         'active' => old_commit, 'candidate' => candidate, 'removals' => removals
       }
@@ -718,7 +717,7 @@ module UG
 
     def approval_matches?(doc, plan)
       doc['plan_id'] == plan['plan_id'] && doc['removals'] == plan['removals'] &&
-        doc['source_id'] == plan['source_id'] && doc['source'] == plan['source'] &&
+        doc['source_id'] == plan['source_id'] &&
         doc['branch'] == plan['branch'] && doc['active'] == plan['active'] &&
         doc['candidate'] == plan['candidate'] && doc['installation'] == plan['installation'] &&
         doc['dependents'] == []
