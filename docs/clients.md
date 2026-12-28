@@ -11,6 +11,23 @@ A terminal client can check sync health, read the latest public sync summary, re
 - Public output is safe to show: status messages are scrubbed for secret values and configured secret paths, the public sync log is a fixed summary, public events carry no message text or advice, and `ug-log --published` prints only stored public records, including the retained public event history.
 - Errors from `ug-status` and `ug-log --published` go to standard error with the exit code only; there is no JSON error object to parse. `ug-switch --json` and `ug-run --json` refusals print JSON objects as shown below.
 
+## Public adapter
+
+`ug-client` is a harness-neutral adapter over the same public primitives. It reads no settings file, private state, harness configuration, prompt or vendor policy, and needs no model, network or notification provider. It prints one JSON object on stdout for each view, with `"format":1`, `"program":"ug-client"` and `"scope":"public"` or `"agent"`. `ug-setup` installs `<root>/bin/ug-client`; the helper module `core/lib/client_adapter.rb` builds the same views in Ruby. The existing `ug-status`, `ug-log`, `ug-switch` and `ug-run` outputs are unchanged.
+
+```bash
+core/bin/ug-client status --published /Users/Shared/underground-status/underground.json
+core/bin/ug-client log --published /Users/Shared/underground-status/underground.json
+core/bin/ug-client events --published /Users/Shared/underground-status/underground.json --cursor 0 --stream 7d4e9a2b-1c3f-4e5a-9b6c-8d0e1f2a3b4c
+core/bin/ug-client services --root /opt/underground
+```
+
+- `status` returns `format, program, view, scope, state, last_run, stale_after, age_seconds, stale, event_cursor, stream_id, last_verified_success, facts, messages, run, log, events`. It exits `0` for `ok`, `1` for `attention` and `78` when the snapshot is missing or invalid. Fields an older snapshot does not have are explicit `null`; messages keep `id, text, do, since` and optional `occurrence_id`. `last_verified_success` is `{run, time, delivered_commit}` from a successful public sync row or `null`; when `stale` is true it still describes the retained success, not current health.
+- `log` returns `format, program, view, scope, count, log` and accepts `--run ID` and `--last N` with the same rules as `ug-log --published --json`.
+- `events` returns `format, program, view, scope, count, last_cursor, events` and accepts `--cursor N`, `--all`, `--stream ID`, `--run ID` and `--last N` with the same replay and validation rules as `ug-log --published --json --events`. Strict resync and other `ug-log` errors pass through unchanged (exit `78`, empty stdout, one fixed safe resync line on stderr).
+- `services` returns `format, program, view, scope, enabled, result`, with the same sorted enabled agent list and result envelope as `ug-switch --root ROOT --json status`. Refusals and errors pass through unchanged.
+- `--json` is accepted and changes nothing. Missing or invalid options exit `64`; `help exits` prints the shared exit table.
+
 ## Status
 
 ```bash
@@ -156,5 +173,22 @@ The service name and arguments must match a declared `when: on call` service for
 - The owner settings may declare an optional `alert` argv command. Public status, log and events exist without it; alert delivery keeps message text and advice and retries a queue, while public events carry no text and are not queued or retried.
 - Automation is the optional agent workflow feature (the omp automation extension and `com.underground.agent-automation` service) that runs scheduled triggers, approvals, templates and MCP/tool steps inside an agent session. It is separate from this journey: the public commands do not require it, a chat harness, a model provider or a notification provider, and public status/log/events are not an Automation queue or workflow engine.
 - The public journey is synchronous: read status and log, list enabled agent services and invoke a permitted on-call service. It does not start or schedule Automation runs and does not read Automation state.
+
+## Offline client acceptance drivers
+
+Four separate scripts run the same public client journey for one client at a time, using a fresh isolated synthetic fixture and a stand-in harness:
+
+```bash
+tests/clients/terminal
+tests/clients/omp
+tests/clients/opencode
+tests/clients/hermes
+```
+
+Each script takes no arguments, needs no installed OMP, OpenCode or Hermes binary, no model, no network, no owner data and no live path, creates and removes its own temporary fixture, and prints one deterministic JSON proof on stdout. The exit is `0` only when every case passes. The proof records `client`, `mode: isolated-fixture-standin`, `harness: {installed:false, standin:true}`, `fixture: {isolated:true, fresh:true, deterministic:true}`, a `candidate_digest` over the public programs and libraries, `observer` facts (receiving-side receipt effect and args, refused effect, settings seen, retained state runs, private token presence and unchanged stale snapshot), the per-case booleans, `passed` and fixed `limitations`.
+
+The journey reads its placed settings and retains writable state across two client runs, reads status fault, recovery and stale snapshots, checks the public log and ordered events replay, checks strict stream resync, lists enabled agent services, invokes one permitted on-call service with exactly one receiver effect, refuses a disallowed argument with no child or extra effect, probes the protected fixture path and verifies that no private token or path reaches client-visible output. Each client is its own proof; never infer one client's result from another.
+
+These are deterministic offline fixtures with a stand-in harness, not installed-harness acceptance. Account isolation, OS walls, installed service jobs, live sync and real harness settings parsing remain open; the fixture bridge substitutes identity only for `ug-run`. The full separate evidence protocol is in the design `experiments.md` and is not claimed as run here.
 
 This page describes the interface; it does not claim that a live installation has this version or that a proof has run.

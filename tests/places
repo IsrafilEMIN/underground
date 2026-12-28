@@ -6,6 +6,7 @@ both|account retirement evidence checker|53.1 53.2 53.3 53.4 53.5
 both|offline inventory and isolated restore gate|54.1 54.2 54.3
 mac|guard tool current path|50.55
 mac|public terminal client without a harness|52.1 52.2 52.3 52.4 52.5
+mac|harness-neutral public adapters and separate client acceptance drivers|52.6 52.7 52.8
 mac|core places withdrawal approval|42.29 42.30 42.31 42.32 42.33 42.34 42.41
 mac|core places journal recovery|45.28 45.29 45.30
 mac|locked files (chflags)|12.6 25.12 25.13 27.16

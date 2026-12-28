@@ -130,3 +130,256 @@ t_52_3() {
   assert_eq "$before" "$(tree_digest "$SV_ROOT")" 'refusals leave the protected state unchanged'
   [[ ! -e $CC_RECEIPT ]] || fail 'a refused request reached the service'
 }
+cc_env_client() {
+  local client=$1 home=$2
+  shift 2
+  case $client in
+    terminal) env -i HOME="$home" PATH="$CM_CORE/bin:/usr/bin:/bin" "$@" ;;
+    omp) env -i HOME="$home" PATH="$CM_CORE/bin:/usr/bin:/bin" OMP_HOME="$home/.omp" "$@" ;;
+    opencode) env -i HOME="$home" PATH="$CM_CORE/bin:/usr/bin:/bin" OPENCODE_CONFIG="$home/.config/opencode/config.json" XDG_CONFIG_HOME="$home/.config" "$@" ;;
+    hermes) env -i HOME="$home" PATH="$CM_CORE/bin:/usr/bin:/bin" HERMES_HOME="$home/.hermes" "$@" ;;
+  esac
+}
+
+t_52_6() {
+  cm_fixture
+  mkdir "$CM_T/client" || fail 'create an empty client home'
+  local out rc=0 raw root before after exits
+  cm_record err fetch-failed 'source failed token=PRIVATE51' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a fault for the public adapter'
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_PUB") || rc=$?
+  assert_eq 1 "$rc" 'adapter status exits 1 for attention'
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    abort if ARGV.fetch(0).include?("PRIVATE51")
+    abort unless d.values_at("format", "program", "view", "scope", "state", "run", "stale", "event_cursor") ==
+      [1, "ug-client", "status", "public", "attention", "1", false, 1]
+    abort unless d["age_seconds"].is_a?(Integer) && d["stale_after"].is_a?(String)
+    abort unless d["stream_id"].is_a?(String) && d["stream_id"].size == 36 && d["last_verified_success"].nil?
+    m = d["messages"].first
+    abort unless m && m["id"] == "fetch-failed" && m["text"] == "source failed [removed]" &&
+      m["do"] == "check the network" && !m["since"].to_s.empty? && m["occurrence_id"].to_s.size == 36
+    row = d["log"].first
+    abort unless row && row.values_at("format", "run", "block", "level", "text") == [1, "1", "sync", "error", "sync failed"]
+    ev = d["events"].first
+    abort unless ev && ev.values_at("event", "id", "since", "occurrence_id") == ["begin", "fetch-failed", m["since"], m["occurrence_id"]]
+  ' "$out" || fail 'adapter status exposes safe public fields for a fault'
+
+  cm_record ok abc1234 '{}'
+  assert_eq 0 "$CM_rc" 'publish recovery for the public adapter'
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_PUB") || rc=$?
+  assert_eq 0 "$rc" 'adapter status exits 0 for ok'
+  raw=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" ug-status --published "$CM_PUB" --json)
+  /usr/bin/ruby -rjson -e '
+    a = JSON.parse(ARGV.fetch(0))
+    r = JSON.parse(ARGV.fetch(1))
+    abort unless a.values_at("format", "program", "view", "scope", "state") == [1, "ug-client", "status", "public", "ok"]
+    abort unless a["messages"] == []
+    abort unless %w[facts messages run log events last_run stale_after stale event_cursor stream_id].all? { |k| a[k] == r[k] }
+    abort unless a["last_verified_success"] == {"run" => "2", "time" => r["last_run"], "delivered_commit" => "abc1234"}
+  ' "$out" "$raw" || fail 'adapter status mirrors public status and reports last verified success'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" log --published "$CM_PUB") || rc=$?
+  assert_eq 0 "$rc" 'adapter log view succeeds'
+  /usr/bin/ruby -rjson -e '
+    a = JSON.parse(ARGV.fetch(0))
+    r = JSON.parse(ARGV.fetch(1))
+    abort unless a.values_at("format", "program", "view", "scope", "count") == [1, "ug-client", "log", "public", 1]
+    abort unless a["log"] == r["log"]
+  ' "$out" "$raw" || fail 'adapter log view mirrors the public log row'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" events --published "$CM_PUB" --cursor 1) || rc=$?
+  assert_eq 0 "$rc" 'adapter events replay succeeds'
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    abort unless d.values_at("format", "program", "view", "scope", "count", "last_cursor") == [1, "ug-client", "events", "public", 1, 2]
+    ev = d["events"].first
+    abort unless ev.values_at("event", "id", "run", "cursor") == ["end", "fetch-failed", "2", 2]
+    abort if ev.key?("text") || ev.key?("do") || ev["since"].to_s.empty? || ev["occurrence_id"].to_s.empty?
+  ' "$out" || fail 'adapter events view replays after a cursor'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" events --published "$CM_PUB" --stream 00000000-0000-4000-8000-000000000000 2>"$CM_T/resync.err") || rc=$?
+  assert_eq 78 "$rc" 'adapter forwards a strict stream resync exit'
+  assert_eq '' "$out" 'strict resync leaves adapter stdout empty'
+  /usr/bin/ruby -rjson -e '
+    lines = File.read(ARGV.fetch(0)).lines
+    abort unless lines.length == 1
+    d = JSON.parse(lines.first)
+    abort unless d.values_at("format", "program", "id", "resync", "reason", "exit") ==
+      [1, "underground", "resync", true, "stream_mismatch", 78]
+    abort unless d["text"] == "the event stream changed" &&
+      d["do"] == "reload the status snapshot and resume from its event_cursor"
+    abort if lines.first.include?(ARGV.fetch(1)) || lines.first.include?("PRIVATE51")
+  ' "$CM_T/resync.err" "$CM_PUB" || fail 'adapter forwards the fixed strict resync payload'
+
+  cp "$CM_PUB" "$CM_T/stale.json" || fail 'copy the status for a stale read'
+  /usr/bin/ruby -rjson -e '
+    path = ARGV.fetch(0)
+    d = JSON.parse(File.read(path))
+    d["stale_after"] = "2000-01-01T00:00:00Z"
+    File.write(path, JSON.generate(d))
+  ' "$CM_T/stale.json" || fail 'make the snapshot stale'
+  before=$(_ug_sha256 <"$CM_T/stale.json")
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_T/stale.json") || rc=$?
+  assert_eq 1 "$rc" 'adapter status marks stale data as attention'
+  after=$(_ug_sha256 <"$CM_T/stale.json")
+  assert_eq "$before" "$after" 'reading a stale snapshot does not rewrite it'
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    abort unless d["state"] == "attention" && d["stale"] == true && d["event_cursor"] == 2
+    sm = d["messages"].find { |m| m["id"] == "stale" }
+    abort unless sm && %w[text do since].all? { |k| !sm[k].to_s.empty? } && !sm.key?("occurrence_id")
+    abort unless d["last_verified_success"].is_a?(Hash)
+  ' "$out" || fail 'adapter status shows age and a marked stale problem'
+
+  printf '%s\n' '{"format":1,"program":"underground","state":"ok","facts":[],"messages":[],"last_run":"2020-01-04T20:00:00Z","stale_after":"2999-01-01T00:00:00Z"}' >"$CM_T/older.json"
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_T/older.json") || rc=$?
+  assert_eq 0 "$rc" 'adapter status reads an older snapshot'
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    abort unless d.values_at("state", "messages", "run", "log", "events", "stream_id", "last_verified_success") ==
+      ["ok", [], nil, nil, nil, nil, nil]
+  ' "$out" || fail 'older snapshots keep explicit unknowns in the adapter view'
+
+  root=$CM_T/root
+  mkdir -p "$root/config" || fail 'make an adapter service fixture'
+  /usr/bin/ruby -rjson -retc -e '
+    root = ARGV.fetch(0)
+    name = Etc.getpwuid(Process.uid).name
+    owner = name == "owner" ? "fixtureowner" : "owner"
+    services = [
+      {"name" => "zeta", "as" => "agent", "enabled" => true, "held" => false},
+      {"name" => "ask", "as" => "agent", "enabled" => true, "held" => false},
+      {"name" => "beta", "as" => "agent", "enabled" => false, "held" => false}
+    ]
+    doc = {"format" => 1, "commit" => "0123456789abcdef0123456789abcdef01234567",
+           "account" => {"name" => name, "owner" => owner, "folder" => root}, "services" => services}
+    File.write(File.join(root, "config", "services-agent.json"), JSON.generate(doc))
+  ' "$root" || fail 'write the adapter service manifest'
+  chmod 444 "$root/config/services-agent.json"
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" services --root "$root") || rc=$?
+  assert_eq 0 "$rc" "adapter services view succeeds ($out)"
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    abort unless d.values_at("format", "program", "view", "scope", "enabled") == [1, "ug-client", "services", "agent", %w[ask zeta]]
+    r = d["result"]
+    abort unless r.is_a?(Hash) && r["program"] == "ug-switch" && r["state"] == "ok"
+    fact = Array(r["facts"]).find { |f| f["name"] == "enabled_count" }
+    abort unless fact && fact["text"] == "2"
+  ' "$out" || fail 'adapter services view keeps the ordered agent list and result'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" services --root "$CM_T/missing") || rc=$?
+  assert_eq 78 "$rc" 'adapter services forwards a missing manifest refusal'
+  assert_contains '"id":"services-manifest"' "$out" 'the adapter refusal names the service manifest'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_T/none.json" 2>"$CM_T/status.err") || rc=$?
+  assert_eq 78 "$rc" 'adapter status forwards a missing snapshot exit'
+  assert_eq '' "$out" 'adapter status keeps stdout empty on a missing snapshot'
+  [[ -s $CM_T/status.err ]] || fail 'adapter status writes the public error to stderr'
+
+  rc=0
+  out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" --bad 2>/dev/null) || rc=$?
+  assert_eq 64 "$rc" 'adapter rejects an unknown option'
+  exits=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" help exits)
+  assert_contains 'settings|78|' "$exits" 'adapter help exits prints the shared exit codes'
+}
+
+t_52_7() {
+  local dir=$UG_REPO_ROOT/tests/clients client out second
+  for client in terminal omp opencode hermes; do
+    [[ -x $dir/$client ]] || fail "the $client client acceptance driver is missing or not executable"
+    out=$("$dir/$client") || fail "the $client client acceptance driver failed"
+    second=$("$dir/$client") || fail "the $client client acceptance driver failed on repeat"
+    assert_eq "$out" "$second" "the $client acceptance proof is deterministic"
+    /usr/bin/ruby -rjson -e '
+      client, raw = ARGV
+      d = JSON.parse(raw)
+      abort unless d.values_at("format", "program", "client") == [1, "ug-client-acceptance", client]
+      abort unless d.values_at("mode", "passed") == ["isolated-fixture-standin", true]
+      abort unless d["harness"] == {"installed" => false, "standin" => true}
+      abort unless d["fixture"] == {"isolated" => true, "fresh" => true, "deterministic" => true}
+      abort unless d["errors"] == []
+      abort unless d["candidate_digest"].is_a?(String) && d["candidate_digest"].match?(/\A[0-9a-f]{64}\z/)
+      cases = d["cases"]
+      abort unless cases.is_a?(Hash) && cases.length == 14 && cases.values.all? { |v| v == true }
+      o = d["observer"]
+      abort unless o.values_at("receipt_effect", "receipt_args", "refused_effect", "settings_seen", "state_runs", "private_token_seen", "stale_file_unchanged") ==
+        [1, "job-a --status", 0, "sample 1.0", 2, false, true]
+      abort if raw.include?("ug-client-accept.") || raw.include?("PRIVATE-CLIENT-DECOY") || raw.include?("owner/host.yml")
+      abort unless d["limitations"].is_a?(Array) && d["limitations"].size == 3
+    ' "$client" "$out" || fail "the $client acceptance proof is incomplete or leaked the fixture"
+  done
+}
+
+t_52_8() {
+  cm_fixture
+  cm_record err fetch-failed 'the source did not answer' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a fault for adapter neutrality'
+  local client home out base='' base_stable='' stable='' events_base='' rc=0 raw before after
+  before=$(_ug_sha256 <"$CM_PUB")
+  for client in terminal omp opencode hermes; do
+    home=$CM_T/homes/$client
+    mkdir -p "$home" || fail "make the $client home"
+    case $client in
+      omp) mkdir -p "$home/.omp"; printf '{}\n' >"$home/.omp/config.json" ;;
+      opencode) mkdir -p "$home/.config/opencode"; printf '{}\n' >"$home/.config/opencode/config.json" ;;
+      hermes) mkdir -p "$home/.hermes"; printf '{}\n' >"$home/.hermes/config.json" ;;
+    esac
+    rc=0
+    out=$(cc_env_client "$client" "$home" "$CM_CORE/bin/ug-client" status --published "$CM_PUB") || rc=$?
+    assert_eq 1 "$rc" "adapter status exit is the same for $client"
+    stable=$(/usr/bin/ruby -rjson -e 'd = JSON.parse(ARGV.fetch(0)); abort unless d["age_seconds"].is_a?(Integer); d.delete("age_seconds"); puts JSON.generate(d)' "$out") ||
+      fail "adapter status for $client is not valid JSON"
+    if [[ -z $base_stable ]]; then base=$out; base_stable=$stable; else assert_eq "$base_stable" "$stable" "adapter status does not depend on the $client environment"; fi
+    rc=0
+    out=$(cc_env_client "$client" "$home" "$CM_CORE/bin/ug-client" events --published "$CM_PUB") || rc=$?
+    assert_eq 0 "$rc" "adapter events exit is the same for $client"
+    if [[ -z $events_base ]]; then events_base=$out; else assert_eq "$events_base" "$out" "adapter events do not depend on the $client environment"; fi
+  done
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV.fetch(0))
+    keys = %w[format program view scope state last_run stale_after age_seconds stale event_cursor stream_id last_verified_success facts messages run log events]
+    abort unless d.keys.sort == keys.sort
+    abort unless d["view"] == "status" && d["state"] == "attention"
+    ev = JSON.parse(ARGV.fetch(1))
+    abort unless ev.keys.sort == %w[format program view scope count last_cursor events].sort
+    abort unless ev["view"] == "events" && ev["count"] == 1 && ev["last_cursor"] == 1
+  ' "$base" "$events_base" || fail 'adapter outputs keep the stable neutral key set'
+  [[ $base != *"$CM_T/homes"* && $base != *OMP_HOME* && $base != *OPENCODE_CONFIG* && $base != *HERMES_HOME* ]] ||
+    fail 'adapter output leaked harness environment names or paths'
+  [[ $events_base != *"$CM_T/homes"* && $events_base != *OMP_HOME* && $events_base != *OPENCODE_CONFIG* && $events_base != *HERMES_HOME* ]] ||
+    fail 'adapter events leaked harness environment names or paths'
+
+  mv "$CM_FOLDER" "$CM_T/private-owner" && mv "$CM_CONFIG" "$CM_T/private-host" || fail 'isolate the owner files'
+  out=$(cc_env_client terminal "$CM_T/homes/terminal" "$CM_CORE/bin/ug-client" status --published "$CM_PUB")
+  stable=$(/usr/bin/ruby -rjson -e 'd = JSON.parse(ARGV.fetch(0)); d.delete("age_seconds"); puts JSON.generate(d)' "$out")
+  assert_eq "$base_stable" "$stable" 'adapter reads only the published file without owner files'
+  after=$(_ug_sha256 <"$CM_PUB")
+  assert_eq "$before" "$after" 'adapter reads do not rewrite the published snapshot'
+
+  rc=0
+  raw=$(env -i HOME="$CM_T/homes/terminal" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-status" --published "$CM_PUB" --json) || rc=$?
+  assert_eq 1 "$rc" 'raw ug-status keeps its attention exit'
+  /usr/bin/ruby -rjson -e '
+    require ARGV.fetch(0)
+    raw = JSON.parse(ARGV.fetch(1))
+    view = JSON.parse(ARGV.fetch(2))
+    abort unless raw.values_at("format", "program") == [1, "underground"]
+    view_from_raw = UG::ClientAdapter.status_view(raw)
+    abort unless view_from_raw.reject { |k, _| k == "age_seconds" } == view.reject { |k, _| k == "age_seconds" }
+    abort unless UG::ClientAdapter.events_view([]) ==
+      {"format" => 1, "program" => "ug-client", "view" => "events", "scope" => "public", "count" => 0, "last_cursor" => nil, "events" => []}
+    abort unless UG::ClientAdapter.log_view([]).values_at("view", "count") == ["log", 0]
+    abort unless UG::ClientAdapter.services_view({"enabled" => ["ask"], "result" => {"format" => 1}}).values_at("view", "scope", "enabled") ==
+      ["services", "agent", ["ask"]]
+  ' "$CM_CORE/lib/client_adapter.rb" "$raw" "$base" || fail 'adapter helper and CLI views stay compatible and neutral'
+}
