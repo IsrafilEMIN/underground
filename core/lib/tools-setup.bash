@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-ug_tools_commands=(ug-tools ug-install-tool)
-ug_tools_libs=(base.bash tools.rb tools-service.rb install-tool.bash)
+ug_tools_commands=(ug-tools ug-recover ug-install-tool)
+ug_tools_libs=(base.bash tools.rb tools-service.rb recovery.rb install-tool.bash)
 ug_tools_kept_kinds=(toolswish toolstools toolslog)
 ug_tools_runtime_kinds=(toolsdaemon)
 ug_tools_kinds=(toolswish toolstools toolslog toolsdaemon)

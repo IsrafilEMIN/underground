@@ -18,6 +18,7 @@ module UG
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
     PLACE_FIELDS = %w[from to prepare requires_tool].freeze
     DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
+    RECOVERY_FIELDS = %w[stateless trial external shared dependencies].freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     KEYS_DIR = 'keys'.freeze
@@ -1610,10 +1611,11 @@ module UG
         settings_error!('places.yml must hold a map')
       end
       doc.each_key do |k|
-        unless %w[places owner_only writes].include?(k) || DATA_ROOTS.key?(k)
+        unless %w[places owner_only writes recovery].include?(k) || DATA_ROOTS.key?(k)
           settings_error!("places.yml: unknown field #{safe_field(k)}")
         end
       end
+      validate_recovery!(doc['recovery'], tools) if doc.key?('recovery')
       owner_only = []
       if doc.key?('owner_only')
         raw_owner = doc['owner_only']
@@ -1710,6 +1712,70 @@ module UG
       check_owner_only!(entries, owner_only)
       check_entry_conflicts!(entries)
       { entries: entries, owner_only: owner_only, writable: validate_writable_paths(doc, tools) }
+    end
+
+    def validate_recovery!(spec, tools)
+      return if spec.nil?
+      settings_error!('places.yml: recovery must be a map') unless spec.is_a?(Hash)
+      spec.each_key do |key|
+        unless key.is_a?(String) && RECOVERY_FIELDS.include?(key)
+          settings_error!("places.yml: unknown recovery field #{safe_field(key)}")
+        end
+      end
+      if spec.key?('stateless')
+        list = spec['stateless']
+        settings_error!('places.yml: recovery.stateless must be a list') unless list.is_a?(Array)
+        list.each do |name|
+          unless name.is_a?(String) && tools.key?(name)
+            settings_error!('places.yml: recovery.stateless must name tools listed in tools.yml')
+          end
+        end
+      end
+      if spec.key?('trial')
+        map = spec['trial']
+        settings_error!('places.yml: recovery.trial must be a map') unless map.is_a?(Hash)
+        map.each do |name, path|
+          unless name.is_a?(String) && tools.key?(name)
+            settings_error!('places.yml: recovery.trial must name tools listed in tools.yml')
+          end
+          unless relative_name?(path)
+            settings_error!('places.yml: recovery.trial paths must be plain relative paths')
+          end
+        end
+      end
+      if spec.key?('external')
+        map = spec['external']
+        settings_error!('places.yml: recovery.external must be a map') unless map.is_a?(Hash)
+        map.each do |name, path|
+          unless name.is_a?(String) && tools.key?(name)
+            settings_error!('places.yml: recovery.external must name tools listed in tools.yml')
+          end
+          unless path.nil? || relative_name?(path)
+            settings_error!('places.yml: recovery.external paths must be plain relative paths or empty')
+          end
+        end
+      end
+      if spec.key?('shared')
+        groups = spec['shared']
+        settings_error!('places.yml: recovery.shared must be a list of tool groups') unless groups.is_a?(Array)
+        groups.each do |group|
+          unless group.is_a?(Array) && group.length >= 2 && group.all? { |n| n.is_a?(String) && tools.key?(n) }
+            settings_error!('places.yml: recovery.shared groups must list at least two tools from tools.yml')
+          end
+        end
+      end
+      if spec.key?('dependencies')
+        map = spec['dependencies']
+        settings_error!('places.yml: recovery.dependencies must be a map') unless map.is_a?(Hash)
+        map.each do |name, deps|
+          unless name.is_a?(String) && tools.key?(name)
+            settings_error!('places.yml: recovery.dependencies must name tools listed in tools.yml')
+          end
+          unless deps.is_a?(Array) && deps.all? { |n| n.is_a?(String) && tools.key?(n) }
+            settings_error!('places.yml: recovery.dependencies must name tools listed in tools.yml')
+          end
+        end
+      end
     end
 
     def validate_writable_paths(doc, tools)

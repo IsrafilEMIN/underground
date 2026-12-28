@@ -466,6 +466,7 @@ module UG
         facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
       end
       facts.concat(tool_facts)
+      facts.concat(recovery_facts(@config['account']['folder']))
       unless svc_held.empty?
         facts << { 'name' => 'services held', 'text' => "#{svc_held.length} service(s)" }
       end
@@ -591,6 +592,50 @@ module UG
           'text' => 'the tool service did not finish this wish in 15 minutes',
           'do' => 'check the tool service and its log, then wait for the next run'
         }
+      end
+      facts
+    end
+
+    def recovery_facts(root)
+      facts = []
+      path = File.join(root.to_s, 'recovery.json')
+      st = begin
+        File.lstat(path)
+      rescue SystemCallError
+        return facts
+      end
+      return facts unless st.file? && !st.symlink? && st.size <= 65_536 && (st.mode & 0o022) == 0
+      raw = begin
+        File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
+      rescue SystemCallError
+        return facts
+      end
+      raw = raw.to_s.force_encoding(Encoding::UTF_8)
+      return facts unless raw.valid_encoding? && raw.bytesize <= 65_536
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        return facts
+      end
+      return facts unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+      safe = lambda do |value|
+        value.is_a?(String) && value.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/)
+      end
+      doc['tools'].keys.sort.each do |name|
+        next unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
+        item = doc['tools'][name]
+        next unless item.is_a?(Hash)
+        parts = []
+        stage = item['stage']
+        if safe.call(item['pending']) && stage.is_a?(String) &&
+           %w[prepared preparing protecting protected trying trial reverting accepted].include?(stage)
+          parts << "#{stage} #{item['pending']}"
+        end
+        parts << "accepted #{item['accepted']}" if safe.call(item['accepted'])
+        parts << "held #{item['held']}" if safe.call(item['held'])
+        parts << 'blocked' if item['blocked'] == true
+        next if parts.empty?
+        facts << { 'name' => scrub("recovery #{name}", 80), 'text' => scrub(parts.join(', '), 140) }
       end
       facts
     end

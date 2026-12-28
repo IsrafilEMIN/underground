@@ -480,6 +480,35 @@ module UG
       state
     end
 
+    def recovery_gate(tool)
+      path = File.join(@root, 'recovery', 'state.json')
+      raw = safe_read_plain(path, MAX_STATE)
+      return nil unless raw
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        return nil
+      end
+      return nil unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+      pending_stages = %w[prepared preparing protecting protected trying trial reverting]
+      doc['tools'].each do |name, item|
+        next unless item.is_a?(Hash)
+        if item['blocked'].is_a?(Hash)
+          return [75, "recovery blocked for #{name}; resolve the recovery state"]
+        end
+        pending = item['pending']
+        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
+          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
+        end
+        next unless name == tool['name']
+        held = item['held']
+        if held.is_a?(Hash) && held['version'] == tool['version']
+          return [2, "rejected selection held for #{name}@#{tool['version']}; resolve it explicitly"]
+        end
+      end
+      nil
+    end
+
     def wish_dir_state(owner_uid)
       st = lstat_or_nil(@wish_dir)
       return [:missing, nil] unless st
@@ -628,7 +657,12 @@ module UG
         tools.each do |tool|
           entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
           next unless due?(entry)
-          rc, text = run_installer(tool)
+          gate = recovery_gate(tool)
+          if gate
+            rc, text = gate
+          else
+            rc, text = run_installer(tool)
+          end
           state = record(state, key, commit, tools, tool, rc, text)
           ran_any = true
           printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")
