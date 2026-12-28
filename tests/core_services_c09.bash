@@ -165,3 +165,7 @@ t_50_85() {
   printf '%s\n' "$arg" | cmp -s - "$SV_T/receipt" || fail 'the receiver must see exactly one literal argument line'
   [[ ! -e $SV_T/second ]] || fail 'the shell interpreted a service argument'
 }
+
+t_50_91() {
+  sv_invalid_delivery 'route: /one/' 'route must be a plain subpath'
+}

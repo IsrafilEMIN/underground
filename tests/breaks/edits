@@ -3746,3 +3746,39 @@
 @ 42.57 core/lib/services.rb
 -          opts = { chdir: home, pgroup: true, unsetenv_others: true }
 +          opts = { chdir: home, pgroup: true, unsetenv_others: false }
+
+@ 40.51 core/lib/live.bash
+-      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
++      true || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
+
+@ 50.77 core/bin/ug-run
+-    run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')
++    exit 0
+
+@ 50.78 core/lib/services.rb
+-            raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
++            raise UG::Error.new(2, 'service-start', 'wrong start failure', 'check the program path and permissions')
+
+@ 50.80 core/lib/services.rb
+-        raise UG::Error.new(2, 'service-refused', 'too many arguments', 'use at most 50 short arguments') if args.length > 50
++        raise UG::Error.new(2, 'service-refused', 'too many arguments', 'use at most 50 short arguments') if false
+
+@ 50.81 core/lib/services.rb
+-              invalid!("#{where}: allowed_args holds an invalid regular expression")
++              nil
+
+@ 50.82 core/lib/services.rb
+-      invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
++      invalid!("#{where}: limit is too large") if false
+
+@ 50.84 core/bin/ug-run
+-    root = config['account']['folder'] if root.nil?
++    root = '/nonexistent' if root.nil?
+
+@ 50.85 core/lib/services.rb
+-          unless ok
++          if ok
+
+@ 50.91 core/lib/services.rb
+-          unless route.is_a?(String) && valid_route?(route)
++          if false
