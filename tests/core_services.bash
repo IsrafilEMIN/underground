@@ -2653,3 +2653,19 @@ PLIST
   assert_eq 0 "$(sv_launch_count 'bootout')" 'the loaded foreign job is not booted out'
   cj_receiver_walls_done
 }
+
+t_42_57() {
+  sv_runner_fixture
+  printf '#!/bin/sh\n/usr/bin/env | /usr/bin/sort > "%s"\n' "$SV_T/receipt" >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  local svc receipt
+  svc=$(sv_agent_service 1)
+  export SV_AS=agent RUBYLIB=/tmp/ug-evil NODE_PATH=/tmp/ug-evil PYTHONPATH=/tmp/ug-evil LD_PRELOAD=/tmp/ug-evil.so
+  sv_runner_run "$svc" ask --status
+  unset SV_AS RUBYLIB NODE_PATH PYTHONPATH LD_PRELOAD
+  assert_eq 0 "$SV_RUN_RC" "clean launch succeeds ($(<"$SV_T/run.err"))"
+  receipt=$(<"$SV_T/receipt")
+  assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' "$receipt" 'clean launch sets the fixed PATH'
+  [[ $receipt != *RUBYLIB* && $receipt != *NODE_PATH* && $receipt != *PYTHONPATH* && $receipt != *LD_PRELOAD* ]] ||
+    fail 'hostile plugin/library search variables leaked into the verified release launch'
+}

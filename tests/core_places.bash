@@ -2437,3 +2437,69 @@ t_42_51() {
   assert_eq 'B/2.0' "$(cp_pair_51)" 'the reader observes the matched B pair after the tool is installed'
   assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the matched pair switches to the new generation'
 }
+
+c04_store_fixture() {
+  cp_fixture
+  printf 'plain\n' >"$CP_SRC/a.txt"
+  printf '#!/bin/sh\nexit 0\n' >"$CP_SRC/run"
+  chmod 755 "$CP_SRC/run"
+  printf 'places:\n - from: a.txt\n to: .config/a.txt\n - from: run\n to: .config/run\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+}
+
+c04_guard_expect() {
+  local path=$1 expected=$2
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rguard - "$CP_ROOT" "$CP_ME" "$CP_T" "$path" "$expected" <<'RUBY'
+root, owner, home, path, expected = ARGV
+g = UG::Guard.new({ 'account' => { 'name' => 'agent', 'owner' => owner, 'folder' => root } },
+                  users: { 'owner' => { uid: Process.uid, home: home }, 'agent' => nil, 'live' => nil })
+begin
+  g.check_path!(path)
+  abort "guard accepted #{path}" unless expected == 'ok'
+rescue UG::Error => e
+  abort "guard refused #{path}: #{e.message}" if expected == 'ok'
+  abort "wrong refusal #{e.message}" unless e.message.include?(expected)
+end
+RUBY
+}
+
+t_42_52() {
+  c04_store_fixture
+  bash -n "$UG_REPO_ROOT/tests/proof-drivers/c04-account.sh" || fail 'C04 account proof driver syntax'
+  local file=$CP_STORE/current/a.txt
+  c04_guard_expect "$file" ok
+  chmod 644 "$file" || fail 'cannot make store file writable'
+  c04_guard_expect "$file" 'is writable'
+}
+
+t_42_53() {
+  c04_store_fixture
+  local file=$CP_STORE/current/a.txt
+  assert_eq 444 "$(stat -f '%Lp' "$file")" 'a placed plain file is read only'
+  /usr/bin/ruby -e 'begin; File.open(ARGV[0], File::WRONLY) { |f| f.syswrite("x") }; exit 1; rescue Errno::EACCES, Errno::EPERM; end' "$file" ||
+    fail 'a read-only placed file must deny open for write'
+}
+
+t_42_54() {
+  c04_store_fixture
+  local run=$CP_STORE/current/run
+  assert_eq 555 "$(stat -f '%Lp' "$run")" 'a placed executable stays executable and read only'
+  /usr/bin/ruby -e 'begin; File.open(ARGV[0], File::WRONLY) { |f| f.syswrite("x") }; exit 1; rescue Errno::EACCES, Errno::EPERM; end' "$run" ||
+    fail 'a read-only placed executable must deny open for write'
+}
+
+t_42_55() {
+  c04_store_fixture
+  local file=$CP_STORE/current/a.txt
+  assert_eq 444 "$(stat -f '%Lp' "$file")" 'a plain placed file mode is exactly 0444'
+  /usr/bin/ruby -e 'abort unless (File.stat(ARGV[0]).mode & 0o777) == 0o444' "$file" ||
+    fail 'the placed file mode is not exactly read-only'
+}
+
+t_42_56() {
+  c04_store_fixture
+  local file=$CP_STORE/current/a.txt
+  chmod 4644 "$file" || fail 'cannot set a special mode bit'
+  c04_guard_expect "$file" 'special mode bits'
+}

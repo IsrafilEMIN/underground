@@ -3742,3 +3742,7 @@
 @ 52.19 core/lib/guard.rb
 -      check_protected_dir!(@data, 'owner data folder', [@owner_uid], 0o700)
 +      nil
+
+@ 42.57 core/lib/services.rb
+-          opts = { chdir: home, pgroup: true, unsetenv_others: true }
++          opts = { chdir: home, pgroup: true, unsetenv_others: false }
