@@ -1035,6 +1035,10 @@ module UG
           'format' => FORMAT, 'commit' => commit,
           'account' => { 'name' => @agent, 'owner' => @owner, 'folder' => @root }
         }
+        if manifest.is_a?(Hash) && manifest['writable'].is_a?(Hash) && !manifest['writable'].empty?
+          meta['writable'] = manifest['writable']
+          meta['protected'] = manifest['protected'].is_a?(Array) ? manifest['protected'] : []
+        end
         owner = meta.merge('services' => owner_services + agent_services)
         agent = meta.merge('services' => agent_services)
         [owner, agent]
@@ -2035,6 +2039,38 @@ module UG
         UG::Guard.new(guard_config).check_start!(paths: paths)
       end
 
+      def writable_check!(entry, home)
+        return true unless @role == 'agent'
+        doc = @manifest['writable']
+        return true unless doc.is_a?(Hash) && !doc.empty?
+        require_relative 'places' unless defined?(UG::Places::Writable)
+        boundary = UG::Places::Writable.new(
+          doc,
+          home: home,
+          protected: Array(@manifest['protected']).select { |p| p.is_a?(String) },
+          protected_roots: writable_protected_roots,
+          uid: Process.uid
+        )
+        tools = Array(entry['argv']).map { |arg| tool_name(arg) }.compact.uniq
+        return true if tools.empty?
+        boundary.validate_layout!(tools: tools)
+        true
+      end
+
+      def writable_protected_roots
+        %w[config owner tools bin lib wish logs].map { |name| File.join(@root, name) }
+      end
+
+      def tool_name(arg)
+        prefix = File.join(@root, 'tools') + '/'
+        return nil unless arg.is_a?(String) && arg.start_with?(prefix)
+        rest = arg[prefix.length..-1]
+        name, child = rest.split('/', 2)
+        return nil if name.nil? || name.empty? || child.nil? || child.empty?
+        return nil unless /\A[a-z0-9][a-z0-9._-]{0,63}\z/.match?(name)
+        name
+      end
+
       def check_role!(entry)
         if entry['as'] != @role
           raise UG::Error.new(2, 'service-refused', 'this service runs in another account', 'ask the owner or the other account to run it')
@@ -2084,6 +2120,7 @@ module UG
         program = argv[0]
         raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
         guard_check!(entry)
+        writable_check!(entry, home)
         limit = entry['limit'].is_a?(Integer) ? entry['limit'] : nil
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
         dir = Dir.mktmpdir('ug-run.') if capture

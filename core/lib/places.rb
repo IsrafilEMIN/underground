@@ -30,6 +30,394 @@ module UG
 
     attr_reader :tools_info
 
+    class Writable
+      KINDS = DATA_ROOTS.keys.freeze
+      MAX_PATH = 4096
+      TOOL_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+
+      def self.unsafe!(text, action = 'fix what the message names; nothing was changed')
+        raise UG::Error.new(77, 'places-unsafe', text, action)
+      end
+
+      def self.fold(value)
+        value.to_s.downcase.unicode_normalize(:nfc)
+      rescue ArgumentError, Encoding::CompatibilityError
+        value.to_s.downcase
+      end
+
+      def self.empty_doc
+        { 'state' => [], 'cache' => [], 'writes' => [] }
+      end
+
+      def self.normalize(doc)
+        return empty_doc unless doc.is_a?(Hash)
+        {
+          'state' => doc['state'].is_a?(Array) ? doc['state'] : [],
+          'cache' => doc['cache'].is_a?(Array) ? doc['cache'] : [],
+          'writes' => doc['writes'].is_a?(Array) ? doc['writes'] : []
+        }
+      end
+
+      def self.plain_relative?(value)
+        return false unless value.is_a?(String) && !value.empty? && value.bytesize <= MAX_PATH
+        return false unless PRINTABLE_RE =~ value
+        return false if value.start_with?('/') || value.end_with?('/')
+        return false if value.start_with?(' ') || value.end_with?(' ')
+        parts = value.split('/', -1)
+        return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
+        return false if parts.any? { |part| fold(part) == '.git' || fold(part).start_with?('.ug-') }
+        true
+      end
+
+      def self.tool_for(kind, path)
+        root = DATA_ROOTS[kind]
+        return nil unless root && path.is_a?(String) && path.start_with?(root)
+        rest = path[root.length..-1]
+        tool, child = rest.split('/', 2)
+        return nil if tool.nil? || tool.empty? || child.nil? || child.empty?
+        return nil unless TOOL_RE =~ tool
+        tool
+      end
+
+      def self.empty?(doc)
+        d = normalize(doc)
+        d['state'].empty? && d['cache'].empty? && d['writes'].empty?
+      end
+
+      def self.report(doc)
+        d = normalize(doc)
+        writes = d['writes'].select { |w| w.is_a?(Hash) }.map do |w|
+          { 'tool' => w['tool'].to_s, 'kind' => w['kind'].to_s, 'path' => w['path'].to_s }
+        end
+        {
+          'state' => d['state'].select { |p| p.is_a?(String) }.sort,
+          'cache' => d['cache'].select { |p| p.is_a?(String) }.sort,
+          'writes' => writes.sort_by { |w| [w['tool'], w['kind'], w['path']] }
+        }
+      end
+
+      def self.load(raw)
+        return empty_doc if raw.nil?
+        invalid = 'the places manifest holds invalid writable data'
+        unless raw.is_a?(Hash) && raw.keys.all? { |key| %w[state cache writes].include?(key) }
+          raise UG::Error.new(78, 'places-invalid', invalid, 'run ug-sync again')
+        end
+        KINDS.each do |kind|
+          list = raw.key?(kind) ? raw[kind] : []
+          unless list.is_a?(Array) && list.all? { |path| plain_relative?(path) && tool_for(kind, path) }
+            raise UG::Error.new(78, 'places-invalid', invalid, 'run ug-sync again')
+          end
+        end
+        writes = raw.key?('writes') ? raw['writes'] : []
+        valid_writes = writes.is_a?(Array) && writes.all? do |write|
+          write.is_a?(Hash) && write.size == 3 && KINDS.include?(write['kind']) &&
+            write['tool'].is_a?(String) && TOOL_RE =~ write['tool'] &&
+            plain_relative?(write['path'])
+        end
+        unless valid_writes
+          raise UG::Error.new(78, 'places-invalid', invalid, 'run ug-sync again')
+        end
+        {
+          'state' => (raw['state'] || []).dup,
+          'cache' => (raw['cache'] || []).dup,
+          'writes' => writes.map do |write|
+            { 'tool' => write['tool'], 'kind' => write['kind'], 'path' => write['path'] }
+          end
+        }
+      end
+
+      def self.overlap_any?(path, others)
+        folded = fold(path)
+        Array(others).any? do |other|
+          next false unless other.is_a?(String) && !other.empty?
+          o = fold(other)
+          folded == o || folded.start_with?(o + '/') || o.start_with?(folded + '/')
+        end
+      end
+
+      def self.validate_lexical!(doc, protected: [])
+        d = normalize(doc)
+        protected_list = Array(protected).select { |p| p.is_a?(String) }
+        KINDS.each do |kind|
+          unless d[kind].is_a?(Array)
+            unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          end
+          d[kind].each do |path|
+            unless plain_relative?(path) && tool_for(kind, path)
+              unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+            end
+            if overlap_any?(path, protected_list)
+              unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
+            end
+          end
+        end
+        unless d['writes'].is_a?(Array)
+          unsafe!('write path is outside the declared data directories',
+                  'declare a separate state or cache directory for this tool and keep writes inside it')
+        end
+        d['writes'].each do |write|
+          unless write.is_a?(Hash) && write.size == 3 &&
+                 KINDS.include?(write['kind']) && write['tool'].is_a?(String) &&
+                 TOOL_RE =~ write['tool'] && plain_relative?(write['path'])
+            unsafe!('write path is outside the declared data directories',
+                    'declare a separate state or cache directory for this tool and keep writes inside it')
+          end
+          roots = d[write['kind']].select { |root| tool_for(write['kind'], root) == write['tool'] }
+          path = write['path']
+          unless roots.any? { |root| path == root || path.start_with?(root + '/') }
+            unsafe!('write path is outside the declared data directories',
+                    'declare a separate state or cache directory for this tool and keep writes inside it')
+          end
+          if overlap_any?(path, protected_list)
+            unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
+          end
+        end
+        report(d)
+      end
+
+      def initialize(doc, home:, protected: [], protected_roots: [], uid: nil)
+        unless home.is_a?(String) && home.start_with?('/') && home.length > 1 && PRINTABLE_RE =~ home
+          self.class.unsafe!('data parent not trusted',
+                             'use a plain folder owned by the account without group or other write access')
+        end
+        @home = home.end_with?('/') ? home[0...-1] : home
+        @doc = self.class.normalize(doc)
+        @protected = Array(protected).select { |p| p.is_a?(String) && !p.empty? }
+        @protected_roots = Array(protected_roots).select { |p| p.is_a?(String) && p.start_with?('/') }.map do |root|
+          root.end_with?('/') && root.length > 1 ? root[0...-1] : root
+        end
+        @uid = uid
+        @real_home = nil
+      end
+
+      def report
+        self.class.report(@doc)
+      end
+
+      def check_write!(tool, kind, path)
+        unless kind.is_a?(String) && KINDS.include?(kind) && tool.is_a?(String) && TOOL_RE =~ tool
+          self.class.unsafe!('write path is outside the declared data directories',
+                             'declare a separate state or cache directory for this tool and keep writes inside it')
+        end
+        rel = relative_candidate(path)
+        roots = @doc[kind].select do |root|
+          self.class.plain_relative?(root) && self.class.tool_for(kind, root) == tool
+        end
+        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
+        unless matched
+          self.class.unsafe!('write path is outside the declared data directories',
+                             'declare a separate state or cache directory for this tool and keep writes inside it')
+        end
+        if protected_overlap?(rel)
+          self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
+        end
+        check_home!
+        check_absolute_protection!(rel)
+        walk_disk!(rel, false)
+        { 'ok' => true, 'tool' => tool, 'kind' => kind, 'path' => rel }
+      end
+
+      def validate_layout!(tools: nil)
+        filter = tools.nil? ? nil : Array(tools).map(&:to_s)
+        out = { 'state' => [], 'cache' => [], 'writes' => [] }
+        need_home = false
+        KINDS.each do |kind|
+          @doc[kind].each do |path|
+            tool = self.class.tool_for(kind, path)
+            next if filter && tool && !filter.include?(tool)
+            unless self.class.plain_relative?(path) && tool
+              self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+            end
+            need_home = true
+            if protected_overlap?(path)
+              self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
+            end
+            out[kind] << path
+          end
+        end
+        writes = []
+        @doc['writes'].each do |write|
+          if filter && write.is_a?(Hash) && write['tool'].is_a?(String) && !filter.include?(write['tool'])
+            next
+          end
+          writes << write
+        end
+        need_home = true unless writes.empty?
+        check_home! if need_home
+        KINDS.each do |kind|
+          out[kind].each do |rel|
+            check_absolute_protection!(rel)
+            walk_disk!(rel, true)
+          end
+        end
+        writes.each do |write|
+          res = check_write!(write.is_a?(Hash) ? write['tool'] : nil,
+                             write.is_a?(Hash) ? write['kind'] : nil,
+                             write.is_a?(Hash) ? write['path'] : nil)
+          out['writes'] << { 'tool' => res['tool'], 'kind' => res['kind'], 'path' => res['path'] }
+        end
+        out['state'].sort!
+        out['cache'].sort!
+        out['writes'].sort_by! { |w| [w['tool'], w['kind'], w['path']] }
+        out
+      end
+
+      private
+
+      def relative_candidate(path)
+        unless path.is_a?(String) && !path.empty? && path.bytesize <= MAX_PATH && PRINTABLE_RE =~ path
+          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+        end
+        if path.start_with?('/')
+          unless path == @home || path.start_with?(@home + '/')
+            self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          end
+          rel = path == @home ? '' : path[(@home.length + 1)..-1]
+        else
+          rel = path
+        end
+        if rel.empty?
+          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+        end
+        parts = rel.split('/', -1)
+        if parts.any? { |part| part.empty? || part == '.' || part == '..' }
+          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+        end
+        if parts.any? { |part| self.class.fold(part) == '.git' || self.class.fold(part).start_with?('.ug-') }
+          self.class.unsafe!('write path is outside the declared data directories',
+                             'declare a separate state or cache directory for this tool and keep writes inside it')
+        end
+        rel
+      end
+
+      def protected_overlap?(rel)
+        self.class.overlap_any?(rel, @protected)
+      end
+
+      def overlaps_absolute?(path, root)
+        path == root || path.start_with?(root + '/') || root.start_with?(path + '/')
+      end
+
+      def inside_absolute?(path, root)
+        path == root || path.start_with?(root + '/')
+      end
+
+      def protected_roots_with_real
+        @protected_roots.map do |root|
+          real = begin
+            File.realpath(root)
+          rescue SystemCallError
+            root
+          end
+          [root, real]
+        end
+      end
+
+      def check_absolute_protection!(rel)
+        roots = protected_roots_with_real
+        return if roots.empty?
+        paths = [File.join(@home, rel)]
+        paths << File.join(@real_home, rel) if @real_home
+        paths.each do |path|
+          roots.each do |lexical, real|
+            if overlaps_absolute?(path, lexical) || overlaps_absolute?(path, real)
+              self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
+            end
+          end
+        end
+      end
+
+      def check_home!
+        st = lstat_path(@home)
+        unless st && st.directory? && !st.symlink?
+          self.class.unsafe!('data parent not trusted',
+                             'use a plain folder owned by the account without group or other write access')
+        end
+        check_owner_mode!(st)
+        real = begin
+          File.realpath(@home)
+        rescue SystemCallError
+          nil
+        end
+        unless real
+          self.class.unsafe!('data parent not trusted',
+                             'use a plain folder owned by the account without group or other write access')
+        end
+        @real_home = real
+      end
+
+      def check_owner_mode!(st)
+        if @uid && st.uid != @uid
+          self.class.unsafe!('data parent not trusted',
+                             'use a plain folder owned by the account without group or other write access')
+        end
+        if (st.mode & 0o022) != 0
+          self.class.unsafe!('data parent not trusted',
+                             'use a plain folder owned by the account without group or other write access')
+        end
+      end
+
+      def lstat_path(path)
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        self.class.unsafe!('data parent not trusted',
+                           'use a plain folder owned by the account without group or other write access')
+      end
+
+      def walk_disk!(rel, for_root)
+        parts = rel.split('/')
+        cur = @home
+        existing = []
+        parts.each_with_index do |part, index|
+          cur = File.join(cur, part)
+          final = index == parts.length - 1
+          st = lstat_path(cur)
+          if st.nil?
+            verify_existing!(existing) unless existing.empty?
+            return
+          end
+          if st.symlink?
+            self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          end
+          if !final || for_root
+            unless st.directory?
+              self.class.unsafe!('data parent not trusted',
+                                 'use a plain folder owned by the account without group or other write access')
+            end
+            check_owner_mode!(st)
+          elsif st.directory?
+            check_owner_mode!(st)
+          end
+          existing << part
+        end
+        verify_existing!(existing)
+      end
+
+      def verify_existing!(existing)
+        path = File.join(@home, *existing)
+        real = begin
+          File.realpath(path)
+        rescue SystemCallError
+          nil
+        end
+        unless real
+          self.class.unsafe!('data parent not trusted',
+                             'use a plain folder owned by the account without group or other write access')
+        end
+        expected = @real_home ? File.join(@real_home, *existing) : nil
+        if expected && real != expected
+          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+        end
+        protected_roots_with_real.each do |lexical, root_real|
+          if inside_absolute?(path, lexical) || inside_absolute?(real, root_real)
+            self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
+          end
+        end
+      end
+    end
+
     def initialize(config, data, store)
       unless config.is_a?(Hash)
         settings_error!('host settings must be a map')
@@ -220,11 +608,15 @@ module UG
       plans = plan_groups(groups)
       resolve_placements!(plans, old['placements'], old_links, old_keys)
       new_links = build_links(plans, old_links)
-      writable = manifest[:writable]
-      if writable && !writable.empty?
-        # A held placement can retain a different home name from the requested one.
-        protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys
+      writable_doc = manifest[:writable]
+      # A held placement can retain a different home name from the requested one.
+      protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys
+      writable = declared_writable_paths(writable_doc)
+      if !writable.empty?
         check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
+      end
+      unless Writable.empty?(writable_doc)
+        Writable.validate_lexical!(writable_doc, protected: protected_paths)
       end
       placements = build_placements(plans)
       old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
@@ -424,7 +816,7 @@ module UG
           write_key_file!(path, prepare_keys[name])
         end
 
-        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements)
+        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements, writable_doc)
         manifest_written = true
 
         commit_copy_created = stage_owner_only!(source, owner_only, commit)
@@ -436,7 +828,7 @@ module UG
           services_manifest_existed = true
           services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
         end
-        write_services_manifest!(services_manifest_path, commit, services, owner_only, tools)
+        write_services_manifest!(services_manifest_path, commit, services, owner_only, tools, writable_doc, protected_paths)
         services_manifest_written = true
 
         if reuse
@@ -452,7 +844,7 @@ module UG
 
         remove_stale_keys!(keys_dir, stale_keys)
         unless stale_keys.empty? && old_drop.empty?
-          write_manifest!(mpath, commit, new_links, keep_keys, [], placements)
+          write_manifest!(mpath, commit, new_links, keep_keys, [], placements, writable_doc)
         end
         prune_commits(commit)
         if approved_withdrawal
@@ -461,7 +853,9 @@ module UG
           journal_written = false
         end
         links_applied = false
-        { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
+        result = { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
+        result['writable'] = Writable.report(writable_doc) unless Writable.empty?(writable_doc)
+        result
       rescue StandardError
         rollback_failed = false
         if switched
@@ -885,7 +1279,8 @@ module UG
     def load_manifest(commit)
       empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil,
                 'had_tools' => false, 'had_places' => false, 'had_services' => false,
-                'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil }
+                'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil,
+                'writable' => Writable.empty_doc }
       return empty if commit.nil?
       path = manifest_path(commit)
       unless exists_lstat?(path)
@@ -979,9 +1374,14 @@ module UG
         end
         tree_hash = doc['tree_hash']
       end
+      writable = Writable.empty_doc
+      if doc.key?('writable')
+        writable = Writable.load(doc['writable'])
+      end
       { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
         'had_tools' => had_tools, 'had_places' => had_places, 'had_services' => had_services,
-        'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash }
+        'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash,
+        'writable' => writable }
     end
 
     def load_placements(doc, links, keys)
@@ -1035,13 +1435,14 @@ module UG
       out
     end
 
-    def write_manifest!(path, commit, links, keys, drop, placements)
+    def write_manifest!(path, commit, links, keys, drop, placements, writable = nil)
       doc = { 'format' => 1, 'commit' => commit, 'source_id' => configured_source_id,
               'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq,
               'placements' => placements, 'had_tools' => @had_tools == true,
               'had_places' => @had_places == true, 'had_services' => @had_services == true,
               'wish_pending' => @wish_pending == true, 'real_commit' => @real_commit,
               'tree_hash' => @tree_hash }
+      doc['writable'] = Writable.normalize(writable) unless Writable.empty?(writable)
       UG.atomic(path, JSON.generate(doc), 0o600)
     rescue UG::Error
       raise
@@ -1172,9 +1573,13 @@ module UG
       end
     end
 
-    def write_services_manifest!(path, commit, services, owner_only, tools)
+    def write_services_manifest!(path, commit, services, owner_only, tools, writable = nil, protected = [])
       doc = { 'format' => 1, 'commit' => commit, 'services' => services,
               'owner_only' => owner_only, 'tools' => tools }
+      unless Writable.empty?(writable)
+        doc['writable'] = Writable.normalize(writable)
+        doc['protected'] = Array(protected).select { |p| p.is_a?(String) }.sort.uniq
+      end
       UG.atomic(path, JSON.generate(doc), 0o600)
     rescue UG::Error
       raise
@@ -1186,7 +1591,7 @@ module UG
     def parse_places(source, tools)
       path = File.join(source, 'places.yml')
       if !exists_lstat?(path)
-        return { entries: [], owner_only: [] }
+        return { entries: [], owner_only: [], writable: Writable.empty_doc }
       end
       st = File.lstat(path)
       unless st.file? && !st.symlink?
@@ -1301,6 +1706,7 @@ module UG
 
     def validate_writable_paths(doc, tools)
       directories = {}
+      declared = { 'state' => [], 'cache' => [] }
       DATA_ROOTS.each do |kind, root|
         paths = doc.fetch(kind, [])
         settings_error!("places.yml: #{kind} must be a list") unless paths.is_a?(Array)
@@ -1310,6 +1716,7 @@ module UG
             if child && tools.key?(tool)
               settings_error!("places.yml: duplicate #{kind} directory") if directories.key?(path)
               directories[path] = [kind, tool]
+              declared[kind] << path
               next
             end
           end
@@ -1321,7 +1728,16 @@ module UG
       writes.each_with_index do |write, index|
         require_declared_write(write, directories, "places.yml: writes[#{index}]")
       end
-      directories.keys
+      declared['writes'] = writes.map do |write|
+        { 'tool' => write['tool'], 'kind' => write['kind'], 'path' => write['path'] }
+      end
+      declared
+    end
+
+    def declared_writable_paths(writable)
+      return [] unless writable.is_a?(Hash)
+      Array(writable['state']).select { |p| p.is_a?(String) } +
+        Array(writable['cache']).select { |p| p.is_a?(String) }
     end
 
     def require_declared_write(write, directories, where)

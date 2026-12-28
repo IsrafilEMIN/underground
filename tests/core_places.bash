@@ -1419,3 +1419,201 @@ YAML
   cp_run 0; cp_err 78 'a write with a non-string path is refused'
   [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places/$CP_COMMIT.json ]] || fail 'bad declarations changed the store'
 }
+
+cp_writable_home() {
+  CP_HOME=$CP_T/home
+  mkdir -p "$CP_HOME/.local/state/ug-data/alpha/sessions" "$CP_HOME/.cache/ug-data/alpha/models" || fail 'cannot make writable home'
+  chmod 755 "$CP_HOME" || fail 'cannot set writable home mode'
+  chmod 755 "$CP_HOME/.local" "$CP_HOME/.local/state" "$CP_HOME/.local/state/ug-data" "$CP_HOME/.local/state/ug-data/alpha" || fail 'cannot set writable parent modes'
+  chmod 700 "$CP_HOME/.local/state/ug-data/alpha/sessions" "$CP_HOME/.cache" "$CP_HOME/.cache/ug-data" "$CP_HOME/.cache/ug-data/alpha" "$CP_HOME/.cache/ug-data/alpha/models" || fail 'cannot set data modes'
+  printf '[]\n' >"$CP_T/protected.json"
+  printf '["%s","%s","%s"]\n' "$CP_STORE" "$CP_DATA" "$CP_ROOT/tools" >"$CP_T/roots.json"
+}
+
+cp_field_path() {
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(File.read(ARGV[0]))
+    ARGV[1].split(".").each { |k| d = d.is_a?(Hash) ? d[k] : nil }
+    if d.is_a?(Array)
+      print d.map { |x| x.is_a?(Hash) ? x.values_at("tool", "kind", "path").compact.join(":") : x.to_s }.join("|")
+    else
+      print d.to_s
+    end
+  ' "$CP_OUT" "$1"
+}
+
+cp_boundary() {
+  local doc=$1 home=$2 method=$3
+  shift 3
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e '
+    doc_path, home, protected_path, roots_path, method, *args = ARGV
+    raw = JSON.parse(File.read(doc_path))
+    doc = raw["writable"].is_a?(Hash) ? raw["writable"] : raw
+    protected_paths = File.exist?(protected_path) ? JSON.parse(File.read(protected_path)) : []
+    protected_roots = File.exist?(roots_path) ? JSON.parse(File.read(roots_path)) : []
+    boundary = UG::Places::Writable.new(doc, home: home, protected: protected_paths,
+      protected_roots: protected_roots, uid: Process.euid)
+    out = begin
+      case method
+      when "layout" then { "ok" => true, "report" => boundary.validate_layout! }
+      when "write" then boundary.check_write!(args[0], args[1], args[2])
+      else raise "bad method"
+      end
+    rescue UG::Error => e
+      { "error" => { "code" => e.code, "id" => e.id, "message" => e.message, "action" => e.action } }
+    end
+    puts JSON.generate(out)
+  ' "$doc" "$home" "$CP_T/protected.json" "$CP_T/roots.json" "$method" "$@" \
+    >"$CP_OUT" 2>"$CP_T/err" || fail "writable helper crashed: $(<"$CP_T/err")"
+  cp_safe
+}
+
+cp_runner_check() {
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -rjson -e '
+    manifest_path, root, role, home, program = ARGV
+    runner = UG::Services::Runner.new(root, JSON.parse(File.read(manifest_path)), role)
+    out = begin
+      { "ok" => runner.writable_check!({ "argv" => [program] }, home) }
+    rescue UG::Error => e
+      { "error" => { "code" => e.code, "id" => e.id, "message" => e.message, "action" => e.action } }
+    end
+    puts JSON.generate(out)
+  ' "$1" "$2" "$3" "$4" "$5" >"$CP_OUT" 2>"$CP_T/err" || fail "runner check crashed: $(<"$CP_T/err")"
+  cp_safe
+}
+
+t_42_38() {
+  cp_fixture
+  cp_tools
+  cp_writable_home
+  printf 'helper\n' >"$CP_SRC/helper.txt"
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+cache:
+  - .cache/ug-data/alpha/models
+writes:
+  - {tool: alpha, kind: state, path: .local/state/ug-data/alpha/sessions}
+  - {tool: alpha, kind: state, path: .local/state/ug-data/alpha/sessions/one/two.json}
+  - {tool: alpha, kind: cache, path: .cache/ug-data/alpha/models/blob}
+places:
+  - from: helper.txt
+    to: .config/helper.txt
+YAML
+  cp_run 0
+  cp_ok
+  assert_eq '.local/state/ug-data/alpha/sessions' "$(cp_field_path writable.state)" 'delivery reports the declared state root'
+  assert_eq '.cache/ug-data/alpha/models' "$(cp_field_path writable.cache)" 'delivery reports the declared cache root'
+  assert_eq 'alpha:cache:.cache/ug-data/alpha/models/blob|alpha:state:.local/state/ug-data/alpha/sessions|alpha:state:.local/state/ug-data/alpha/sessions/one/two.json' "$(cp_field_path writable.writes)" 'delivery reports declared writes safely'
+  assert_eq '.local/state/ug-data/alpha/sessions' "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["writable"]["state"].join("|")' "$CP_DATA/places/$CP_COMMIT.json")" 'manifest records the writable declaration'
+  assert_eq '.config/helper.txt' "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["protected"].join("|")' "$CP_DATA/services/$CP_COMMIT.json")" 'services manifest records protected paths'
+  cp_boundary "$CP_DATA/places/$CP_COMMIT.json" "$CP_HOME" layout
+  cp_ok
+  assert_eq '.local/state/ug-data/alpha/sessions' "$(cp_field_path report.state)" 'layout check reports the safe state root'
+  assert_eq '.cache/ug-data/alpha/models' "$(cp_field_path report.cache)" 'layout check reports the safe cache root'
+  cp_boundary "$CP_DATA/places/$CP_COMMIT.json" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/one/two.json
+  cp_ok
+  assert_eq true "$(cp_field_path ok)" 'a declared state write is accepted'
+  assert_eq '.local/state/ug-data/alpha/sessions/one/two.json' "$(cp_field_path path)" 'the safe result names only the relative path'
+  cp_boundary "$CP_DATA/places/$CP_COMMIT.json" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions
+  cp_ok
+  cp_boundary "$CP_DATA/places/$CP_COMMIT.json" "$CP_HOME" write alpha cache .cache/ug-data/alpha/models/blob
+  cp_ok
+}
+
+t_42_39() {
+  cp_fixture
+  cp_tools
+  cp_writable_home
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+cache:
+  - .cache/ug-data/alpha/models
+writes:
+  - {tool: alpha, kind: state, path: .local/state/ug-data/alpha/sessions/one}
+YAML
+  cp_run 0
+  cp_ok
+  local doc=$CP_DATA/places/$CP_COMMIT.json
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/other/file
+  cp_err 77 'a write outside the declared root is refused'
+  assert_contains 'outside the declared data directories' "$(cp_field_path error.message)" 'undeclared write message'
+  cp_boundary "$doc" "$CP_HOME" write beta state .local/state/ug-data/alpha/sessions/one
+  cp_err 77 'a write for another tool is refused'
+  cp_boundary "$doc" "$CP_HOME" write alpha cache .local/state/ug-data/alpha/sessions/one
+  cp_err 77 'a write with the wrong kind is refused'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/../escape
+  cp_err 77 'a traversal write is refused'
+  assert_contains 'data path outside assigned subdir' "$(cp_field_path error.message)" 'traversal write message'
+  cp_boundary "$doc" "$CP_HOME" write alpha state /tmp/ug-escape
+  cp_err 77 'an absolute write outside home is refused'
+  cp_boundary "$doc" "$CP_HOME" write alpha state "$CP_HOME/../escape"
+  cp_err 77 'an absolute write with a traversal part is refused'
+  ln -s "$CP_STORE" "$CP_HOME/.local/state/ug-data/alpha/sessions/redirect" || fail 'cannot make a redirect link'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/redirect/file
+  cp_err 77 'a symlink redirect is refused'
+  assert_contains 'data path outside assigned subdir' "$(cp_field_path error.message)" 'symlink redirect message'
+  rm "$CP_HOME/.local/state/ug-data/alpha/sessions/redirect" || fail 'cannot remove the redirect link'
+  rmdir "$CP_HOME/.local/state/ug-data/alpha/sessions" || fail 'cannot remove the sessions folder'
+  ln -s "$CP_STORE" "$CP_HOME/.local/state/ug-data/alpha/sessions" || fail 'cannot link the state root'
+  cp_boundary "$doc" "$CP_HOME" layout
+  cp_err 77 'a redirected state root is refused'
+  assert_contains 'data path outside assigned subdir' "$(cp_field_path error.message)" 'redirected root message'
+  cp_runner_check "$CP_DATA/services/$CP_COMMIT.json" "$CP_ROOT" agent "$CP_HOME" "$CP_ROOT/tools/alpha/current/bin/alpha"
+  cp_err 77 'a service launch refuses a redirected state root'
+  assert_contains 'data path outside assigned subdir' "$(cp_field_path error.message)" 'service redirect message'
+  rm "$CP_HOME/.local/state/ug-data/alpha/sessions" || fail 'cannot remove the state root link'
+  mkdir "$CP_HOME/.local/state/ug-data/alpha/sessions" || fail 'cannot restore the state root'
+  chmod 700 "$CP_HOME/.local/state/ug-data/alpha/sessions" || fail 'cannot restore the state root mode'
+  chmod 777 "$CP_HOME/.local/state/ug-data" || fail 'cannot open the parent mode'
+  cp_boundary "$doc" "$CP_HOME" layout
+  cp_err 77 'a group and other writable parent is refused'
+  assert_contains 'data parent not trusted' "$(cp_field_path error.message)" 'untrusted parent message'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/one
+  cp_err 77 'a write below an untrusted parent is refused'
+  chmod 755 "$CP_HOME/.local/state/ug-data" || fail 'cannot restore the parent mode'
+  mv "$CP_HOME/.cache" "$CP_HOME/.cache-real" || fail 'cannot move the cache root'
+  ln -s "$CP_DATA" "$CP_HOME/.cache" || fail 'cannot link the cache parent'
+  cp_boundary "$doc" "$CP_HOME" layout
+  cp_err 77 'a symlink parent folder is refused'
+  [[ ! -e $CP_HOME/.local/state/ug-data/alpha/sessions/one ]] || fail 'boundary checks create nothing'
+}
+
+t_42_40() {
+  cp_fixture
+  cp_tools
+  cp_writable_home
+  printf 'helper\n' >"$CP_SRC/helper.txt"
+  cat >"$CP_SRC/places.yml" <<'YAML'
+state:
+  - .local/state/ug-data/alpha/sessions
+places:
+  - from: helper.txt
+    to: .config/helper.txt
+YAML
+  cp_run 0
+  cp_ok
+  assert_eq '.config/helper.txt' "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["protected"].join("|")' "$CP_DATA/services/$CP_COMMIT.json")" 'services manifest records protected links'
+  local doc=$CP_DATA/places/$CP_COMMIT.json
+  printf '[".local/state/ug-data/alpha/sessions/locked"]\n' >"$CP_T/protected.json"
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/locked/file
+  cp_err 77 'a write inside a protected path is refused'
+  assert_contains 'write path overlaps a protected path' "$(cp_field_path error.message)" 'protected overlap message'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions
+  cp_err 77 'a write to the protected parent is refused'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/safe/file
+  cp_ok
+  assert_eq '.local/state/ug-data/alpha/sessions/safe/file' "$(cp_field_path path)" 'a sibling declared write is allowed'
+  cp_boundary "$doc" "$CP_HOME" layout
+  cp_err 77 'a declared root overlapping protected data is refused'
+  printf '[]\n' >"$CP_T/protected.json"
+  printf '["%s"]\n' "$CP_HOME/.local/state/ug-data/alpha" >"$CP_T/roots.json"
+  cp_boundary "$doc" "$CP_HOME" layout
+  cp_err 77 'a declared root inside a protected folder is refused'
+  assert_contains 'write path overlaps a protected path' "$(cp_field_path error.message)" 'protected root message'
+  printf '["%s","%s","%s"]\n' "$CP_STORE" "$CP_DATA" "$CP_ROOT/tools" >"$CP_T/roots.json"
+  ln -s "$CP_STORE" "$CP_HOME/.local/state/ug-data/alpha/sessions/out" || fail 'cannot link into the store'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/out/x
+  cp_err 77 'a write through a link into the store is refused'
+}

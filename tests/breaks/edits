@@ -1658,6 +1658,18 @@
 -        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate', false)
 +        check_path_set!(writable, 'places.yml: writable and protected paths must be separate', false)
 
+@ 42.38 core/lib/places.rb
+-        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
++        matched = false
+
+@ 42.39 core/lib/places.rb
+-        if parts.any? { |part| part.empty? || part == '.' || part == '..' }
++        if false
+
+@ 42.40 core/lib/places.rb
+-        if protected_overlap?(rel)
++        if false
+
 @ 43.1 core/lib/links.rb
 -      argv << '127.0.0.1'
 +      argv << 'localhost'
