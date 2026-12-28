@@ -41,10 +41,7 @@ done < <(git ls-files)
 shellcheck --shell=bash --severity=error --exclude=SC2316 "${shell_files[@]}" || bad shellcheck
 
 tests=$( (ug_load_tests && ug_test_ids) | sort)
-dups=$(for file in tests/*.bash; do
-  [[ ${file##*/} == lib.bash ]] && continue
-  ( source "$file" >/dev/null 2>&1 && ug_test_ids )
-done | sort | uniq -d)
+dups=$(ug_file_test_ids | sort | uniq -d)
 [[ -z $dups ]] || bad "a test id is used twice: $(tr '\n' ' ' <<<"$dups")"
 breaks=$(tests/breaks/edit list | sort) || bad 'tests/breaks/edits cannot be read'
 [[ $tests == "$breaks" ]] || bad "tests and breaks differ: $(diff <(printf '%s\n' "$tests") <(printf '%s\n' "$breaks") | sed -n '/^[<>]/p' | tr '\n' ' ')"

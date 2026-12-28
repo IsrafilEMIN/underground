@@ -10,10 +10,7 @@ stop() {
 
 ug_load_tests || stop crashed 'a test file cannot be read'
 
-dups=$(for file in "$TESTS_DIR"/*.bash; do
-  [[ ${file##*/} == lib.bash ]] && continue
-  ( source "$file" >/dev/null 2>&1 && ug_test_ids )
-done | sort | uniq -d)
+dups=$(ug_file_test_ids | sort | uniq -d)
 [[ -z $dups ]] || stop crashed "duplicate test ids: $dups"
 
 ids=()

@@ -152,6 +152,19 @@ ug_test_ids() {
   done
 }
 
+ug_file_test_ids() {
+  local file lib=${BASH_SOURCE[0]}
+  for file in "${lib%/*}"/*.bash; do
+    [[ -f $file && ${file##*/} != lib.bash ]] || continue
+    /bin/bash -c 'source "$2" >/dev/null 2>&1 || exit 0
+      source "$1" >/dev/null 2>&1 || exit 0
+      for fn in $(declare -F | cut -d" " -f3); do
+        [[ $fn == t_* ]] || continue
+        printf "%s\n" "${fn#t_}" | tr _ .
+      done' _ "$file" "$lib"
+  done
+}
+
 ug_shard_ids() {
   local spec=${UG_SHARD:-} index=0 total=0 position=0 id
   [[ -n $spec ]] || { cat; return; }
