@@ -621,8 +621,7 @@ module UG
           state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at0, 'state' => 'working', 'text' => '', 'tools' => [] }
           tools.each do |tool|
             entry = prior[tool_digest(tool)]
-            next if due?(entry)
-            state['tools'] << entry
+            state['tools'] << entry if entry
           end
         end
         ran_any = false

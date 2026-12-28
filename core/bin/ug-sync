@@ -163,8 +163,13 @@ begin
     line = "ug-sync: #{check ? 'checked' : 'delivered'} #{result['commit']}; placed #{result['placed'].length}, held #{result['held'].length}"
     w = result['withdrawal']
     if w.is_a?(Hash)
-      if w['removals'].is_a?(Array) && !w['removals'].empty?
-        line += "; plan #{w['plan_id']}: remove #{w['removals'].join(', ')}"
+      removals = w['removals'].is_a?(Array) ? w['removals'] : []
+      missing_files = w['missing'].is_a?(Array) ? w['missing'] : []
+      if !removals.empty? || !missing_files.empty?
+        parts = []
+        parts << "remove #{removals.join(', ')}" unless removals.empty?
+        parts << "approve missing #{missing_files.join(', ')}" unless missing_files.empty?
+        line += "; plan #{w['plan_id']}: #{parts.join('; ')}"
       else
         line += '; no withdrawals'
       end

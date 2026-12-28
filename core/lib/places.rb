@@ -57,6 +57,7 @@ module UG
       @previous_wish_pending = false
       @had_tools = false
       @had_places = false
+      @had_services = false
       @wish_pending = false
       @tree_hash = nil
       @real_commit = nil
@@ -194,6 +195,7 @@ module UG
       places_path = File.join(source, 'places.yml')
       services_path = File.join(source, 'services.yml')
       @had_places = exists_lstat?(places_path) ? true : false
+      @had_services = exists_lstat?(services_path) ? true : false
       tools_missing = !exists_lstat?(tools_path) &&
                       (@previous_had_tools == true || @previous_wish_pending == true ||
                        exists_lstat?(File.join(@root, 'wish', 'tools.json')))
@@ -228,7 +230,8 @@ module UG
       old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
       missing = []
       missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
-      missing << 'services.yml' if !exists_lstat?(services_path) && !old_services.empty?
+      old_services_expected = old['had_services'] == true || !old_services.empty?
+      missing << 'services.yml' if !exists_lstat?(services_path) && old_services_expected
       missing << 'tools.yml' if tools_missing
       withdrawal = build_withdrawal(source, old_commit, old, old_services, services, placements, missing)
       placed_names = []
@@ -881,8 +884,8 @@ module UG
 
     def load_manifest(commit)
       empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil,
-                'had_tools' => false, 'had_places' => false, 'wish_pending' => false,
-                'real_commit' => nil, 'tree_hash' => nil }
+                'had_tools' => false, 'had_places' => false, 'had_services' => false,
+                'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil }
       return empty if commit.nil?
       path = manifest_path(commit)
       unless exists_lstat?(path)
@@ -955,6 +958,13 @@ module UG
         end
         had_places = doc['had_places']
       end
+      had_services = false
+      if doc.key?('had_services')
+        unless doc['had_services'] == true || doc['had_services'] == false
+          settings_error!('the places manifest holds an invalid services flag')
+        end
+        had_services = doc['had_services']
+      end
       real_commit = commit
       if doc.key?('real_commit')
         unless doc['real_commit'].is_a?(String) && COMMIT_RE =~ doc['real_commit']
@@ -970,8 +980,8 @@ module UG
         tree_hash = doc['tree_hash']
       end
       { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
-        'had_tools' => had_tools, 'had_places' => had_places, 'wish_pending' => wish_pending,
-        'real_commit' => real_commit, 'tree_hash' => tree_hash }
+        'had_tools' => had_tools, 'had_places' => had_places, 'had_services' => had_services,
+        'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash }
     end
 
     def load_placements(doc, links, keys)
@@ -1029,7 +1039,7 @@ module UG
       doc = { 'format' => 1, 'commit' => commit, 'source_id' => configured_source_id,
               'links' => links, 'keys' => keys.sort.uniq, 'drop' => drop.sort.uniq,
               'placements' => placements, 'had_tools' => @had_tools == true,
-              'had_places' => @had_places == true,
+              'had_places' => @had_places == true, 'had_services' => @had_services == true,
               'wish_pending' => @wish_pending == true, 'real_commit' => @real_commit,
               'tree_hash' => @tree_hash }
       UG.atomic(path, JSON.generate(doc), 0o600)

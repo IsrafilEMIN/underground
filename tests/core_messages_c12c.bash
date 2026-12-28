@@ -96,23 +96,12 @@ t_44_21() {
   assert_contains '  event cursor: unknown' "$out" 'plain status shows an unknown event cursor'
 
   cm_fixture
-  local zsecret=$CM_T/secret-z asecret=$CM_T/secret-a
-  printf 'Z\n' >"$zsecret"
-  printf 'A\n' >"$asecret"
-  chmod 644 "$zsecret" "$asecret"
-  printf 'secrets:\n  zzz-old: %s\n' "$zsecret" >>"$CM_CONFIG"
-  cm_record ok abc1234 ''
-  /usr/bin/ruby -ryaml -e '
-p, z, a, alert, alerts, failp = ARGV
-d = YAML.load_file(p)
-d["secrets"] = { "zzz-old" => z, "aaa-new" => a }
-d["alert"] = [alert, alerts, failp]
-File.write(p, YAML.dump(d))
-' "$CM_CONFIG" "$zsecret" "$asecret" "$CM_ALERT" "$CM_ALERTS" "$CM_FAIL"
-  cm_record ok abc1234 ''
+  cm_record ok abc1234 '{"services":{"problems":[{"id":"service:zzz-old","text":"old failure","do":"fix old"}]}}'
+  printf 'alert:\n  - %s\n  - %s\n  - %s\n' "$CM_ALERT" "$CM_ALERTS" "$CM_FAIL" >>"$CM_CONFIG"
+  cm_record ok abc1234 '{"services":{"problems":[{"id":"service:zzz-old","text":"old failure","do":"fix old"},{"id":"service:aaa-new","text":"new failure","do":"fix new"}]}}'
   assert_eq 2 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'enabling alerts delivers previously active and new problems'
   /usr/bin/ruby -rjson -e '
 ls = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
-exit 1 unless ls.map { |x| [x["id"], x["cursor"]] } == [["secret:zzz-old", 1], ["secret:aaa-new", 2]]
+exit 1 unless ls.map { |x| [x["id"], x["cursor"]] } == [["service:zzz-old", 1], ["service:aaa-new", 2]]
 ' "$CM_ALERTS" || fail 'previously active problems are queued in cursor order before newer ones'
 }

@@ -289,8 +289,8 @@ module UG
         valid_time = false
         if string_field?(failed_at) && TIME_RE.match?(failed_at)
           valid_time = begin
-            Time.utc(*failed_at.scan(/\d+/).map(&:to_i))
-            true
+            parsed = Time.utc(*failed_at.scan(/\d+/).map(&:to_i))
+            parsed.strftime('%Y-%m-%dT%H:%M:%SZ') == failed_at
           rescue ArgumentError
             false
           end
