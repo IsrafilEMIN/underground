@@ -3,6 +3,7 @@ both|one block that uses a different tool on each system|28.1 28.2 28.3 28.4 29.
 both|counted runner counts without reporting|25.14 25.15 25.16 25.17
 both|ng evidence gate cases|25.18 25.19 25.20 25.21 25.22 25.23
 both|account retirement evidence checker|53.1 53.2 53.3 53.4 53.5
+both|offline inventory and isolated restore gate|54.1 54.2 54.3
 mac|guard tool current path|50.55
 mac|public terminal client without a harness|52.1 52.2 52.3 52.4 52.5
 mac|core places withdrawal approval|42.29 42.30 42.31 42.32 42.33 42.34 42.41

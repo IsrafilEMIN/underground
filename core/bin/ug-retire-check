@@ -1,119 +1,13 @@
 #!/usr/bin/ruby
 # Read evidence only. Never invoke account, backup or service tools.
 require 'json'
+require_relative '../lib/transfer'
 
-class Evidence < Hash
-  def []=(key, value)
-    raise JSON::ParserError if key?(key)
-    super
-  end
-end
-
-GROUPS = %w[identity installation files clients workflows].freeze
-HOLD = 30 * 86_400
-ITEM_FIELDS = %w[name group owner source destination bytes sha256 mode consumers method verification rollback].freeze
-EXCLUSION_FIELDS = (ITEM_FIELDS + %w[reason replacement replacement_verified]).freeze
+class Evidence < UG::Transfer::StrictHash; end
 
 def refuse(reason, status = 76)
   warn "ug-retire-check: #{reason}"
   exit status
-end
-
-def text?(value)
-  value.is_a?(String) && !value.strip.empty?
-end
-
-def names?(list)
-  list.is_a?(Array) && !list.empty? && list.all? { |v| text?(v) }
-end
-
-def bytes?(value)
-  value.is_a?(Integer) && value >= 0
-end
-
-def digest?(value)
-  text?(value) && value.match?(/\A[0-9a-f]{64}\z/)
-end
-
-def time?(value, now)
-  value.is_a?(Integer) && value.between?(1, now)
-end
-
-def only_fields(record, allowed)
-  refuse 'unexpected evidence field' unless (record.keys - allowed).empty?
-end
-
-def flags?(record, *keys)
-  keys.all? { |key| record[key] == true }
-end
-
-def inventory(data)
-  only_fields(data, %w[observed items census_complete consistent_copy originals_intact separate_logins
-                       single_writer backup restore old_account handovers inactive_since switch_complete
-                       independent_operation unresolved_failures approval])
-  observed = data['observed']
-  items = data['items']
-  refuse 'incomplete census' unless data['census_complete'] == true && names?(observed) &&
-    observed.uniq.size == observed.size && items.is_a?(Array) && items.all? { |i| i.is_a?(Hash) }
-  listed = items.map { |i| i['name'] }
-  refuse 'unlisted item' unless names?(listed) && listed.sort == observed.sort
-  refuse 'incomplete inventory groups' unless (GROUPS - items.map { |i| i['group'] }).empty?
-  items.each do |item|
-    fields = %w[owner source destination verification rollback]
-    refuse 'incomplete item' unless fields.all? { |key| text?(item[key]) } &&
-      GROUPS.include?(item['group']) && bytes?(item['bytes']) && digest?(item['sha256']) &&
-      text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && names?(item['consumers'])
-    case item['method']
-    when 'exclude'
-      only_fields(item, EXCLUSION_FIELDS)
-      refuse 'exclusion not proven' unless text?(item['reason']) && text?(item['replacement']) && item['replacement_verified'] == true
-    when 'copy', 'recreate'
-      only_fields(item, ITEM_FIELDS)
-      refuse 'same destination' if item['source'] == item['destination']
-    else
-      refuse 'unknown transfer method'
-    end
-  end
-  refuse 'unsafe transfer' unless flags?(data, 'consistent_copy', 'originals_intact', 'separate_logins', 'single_writer')
-end
-
-def restore(data, now)
-  backup = data['backup']
-  drill = data['restore']
-  refuse 'unverified backup' unless backup.is_a?(Hash) && digest?(backup['sha256']) &&
-    time?(backup['verified_at'], now) && flags?(backup, 'encrypted', 'protected')
-  only_fields(backup, %w[sha256 verified_at independent encrypted protected])
-  refuse 'not independent' unless backup['independent'] == true
-  refuse 'restore not accepted' unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
-    time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
-  only_fields(drill, %w[sha256 accepted_at fresh_root original_absent launches_disabled reauthorization_required
-                        stores_reopened metadata_matches workflow_passed free_bytes required_bytes])
-  refuse 'not independent' unless flags?(drill, 'fresh_root', 'original_absent')
-  refuse 'unsafe restore' unless flags?(drill, 'launches_disabled', 'reauthorization_required', 'stores_reopened')
-  refuse 'free space' unless bytes?(drill['free_bytes']) && bytes?(drill['required_bytes']) &&
-    drill['required_bytes'] > 0 && drill['free_bytes'] >= drill['required_bytes']
-  refuse 'metadata mismatch', 77 unless drill['metadata_matches'] == true
-  refuse 'workflow failed', 1 unless drill['workflow_passed'] == true
-end
-
-def retire(data, now)
-  handovers = data['handovers']
-  inactive = data['inactive_since']
-  refuse 'incomplete switch' unless flags?(data, 'switch_complete', 'independent_operation') &&
-    text?(data['old_account']) && time?(inactive, now) && handovers.is_a?(Array) &&
-    !handovers.empty? && handovers.all? { |t| time?(t, now) }
-  refuse 'unresolved failure' unless data['unresolved_failures'] == []
-  last = handovers.max
-  review = [last, inactive].max + HOLD
-  refuse '30-day hold' if now < review
-  backup = data['backup']
-  refuse 'backup predates switch' if backup['verified_at'] < last
-  approval = data['approval']
-  refuse 'owner approval' unless approval.is_a?(Hash) && approval['action'] == 'remove' &&
-    approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
-    time?(approval['approved_at'], now) && approval['approved_at'] >= review &&
-    approval['approved_at'] >= data['restore']['accepted_at']
-  only_fields(approval, %w[action account sha256 approved_at])
 end
 
 stage = ARGV.first
@@ -125,7 +19,11 @@ rescue JSON::ParserError
 end
 refuse 'expected an evidence object' unless data.is_a?(Hash)
 now = Time.now.to_i
-inventory(data)
-restore(data, now) unless stage == 'inventory'
-retire(data, now) if stage == 'retire'
+begin
+  UG::Transfer.check_inventory(data)
+  UG::Transfer.check_restore(data, now) unless stage == 'inventory'
+  UG::Transfer.check_retire(data, now) if stage == 'retire'
+rescue UG::Transfer::Error => error
+  refuse error.message, error.code
+end
 puts "#{stage}: passed"

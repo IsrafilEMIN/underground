@@ -62,5 +62,51 @@ Use integer Unix seconds for times and JSON `true` for confirmed checks.
    acceptance, obtain explicit owner `approval` with `action` set to `remove`,
    `account` matching the old account, the backup `sha256` and `approved_at`.
 
-Exit 0 means passed, 64 means incorrect usage, 76 means insufficient
-evidence, 77 means a metadata mismatch and 1 means a failed workflow.
+ Exit 0 means passed, 64 means incorrect usage, 76 means insufficient
+ evidence, 77 means a metadata mismatch and 1 means a failed workflow.
+
+## Read-only inventory and isolated restore check
+
+`core/bin/ug-inventory` reads supplied locations without writing, moving,
+copying or removing anything. It records data, jobs and customizations with
+their SHA-256 hashes, modes, sizes and owners. A root contains `data/`,
+`jobs/` and `customizations/` folders, or pass all three with `--data`,
+`--jobs` and `--customizations`. Hidden items and links are included; links
+are hashed by their target text and never followed. Keep the output private.
+
+```bash
+core/bin/ug-inventory scan --root /path/to/account-export \
+  --inactive-since 1780000000 --now 1781000000 --json > private/inventory.json
+core/bin/ug-inventory verify --manifest private/inventory.json \
+  --root /path/to/isolated-restored --evidence private/restore.json --json
+core/bin/ug-inventory retire --manifest private/inventory.json \
+  --root /path/to/isolated-restored --evidence private/restore.json --json
+```
+
+`scan` returns `complete: true`, `preserve: true`, the sorted items, counts,
+`manifest_sha256`, `inactive_since`, `hold_until` (30 days after inactive)
+and `hold_active`. It never deletes an inactive item or account; after the
+hold the result is still review only. An absent or unreadable location is
+`incomplete inventory` (exit `76`).
+
+`verify` reads the manifest and restore evidence without changing either
+tree. The evidence object has the same `backup` and `restore` fields as
+`ug-retire-check`, plus `manifest_sha256` (the exact manifest digest) and
+`inactive_since` (matching the manifest when present). It checks the same
+independence, restore acceptance, free-space, metadata and workflow rules as
+`ug-retire-check restore`, requires `required_bytes` to cover the manifest's
+file bytes, and compares every restored item's kind, size, hash, mode, owner
+mapping and link target with the manifest. Use `restore.target_owner`
+(`"uid:gid"`) when ownership is mapped to the intended user. Missing or
+changed restored content is `metadata mismatch` (exit `77`). It never
+restores, copies or writes the target.
+
+`retire` performs the same manifest and isolated restore checks, then applies
+the 30-day hold from the later of `inactive_since` and the last handover,
+requires an empty `unresolved_failures` list, a backup verified at or after
+the last handover, and explicit owner `approval` for `remove` as in
+`ug-retire-check retire`. A complete result exits `0` with `state: "review"`,
+`owner_review: true`, `remove: false` and `preserve: true`. It reports a
+review only and never removes, moves or copies an account, file or backup.
+Errors with `--json` print one safe object with `ok: false`, `code`, `id`,
+`text`, `action` and `exit`; paths, contents and secrets are left out.

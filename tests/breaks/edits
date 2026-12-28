@@ -2996,25 +2996,37 @@
 -      facts['enabled_count'] = result['enabled'].length.to_s
 +      facts['enabled_count'] = 'wrong'
 
-@ 53.1 core/bin/ug-retire-check
--  refuse 'unresolved failure' unless data['unresolved_failures'] == []
-+  refuse 'unresolved failure' unless data['unresolved_failures'].is_a?(Array)
+@ 53.1 core/lib/transfer.rb
+-      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
++      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'].is_a?(Array)
 
-@ 53.2 core/bin/ug-retire-check
--  refuse 'unlisted item' unless names?(listed) && listed.sort == observed.sort
-+  refuse 'unlisted item' unless names?(listed)
+@ 53.2 core/lib/transfer.rb
+-      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
++      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed)
 
-@ 53.3 core/bin/ug-retire-check
--  refuse 'restore not accepted' unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
-+  refuse 'restore not accepted' unless drill.is_a?(Hash) &&
+@ 53.3 core/lib/transfer.rb
+-      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
++      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) &&
 
-@ 53.4 core/bin/ug-retire-check
--  review = [last, inactive].max + HOLD
-+  review = inactive + HOLD
+@ 53.4 core/lib/transfer.rb
+-      review = [last, inactive].max + HOLD
++      review = inactive + HOLD
 
-@ 53.5 core/bin/ug-retire-check
--    approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
-+    approval['sha256'] == backup['sha256'] &&
+@ 53.5 core/lib/transfer.rb
+-        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
++        approval['sha256'] == backup['sha256'] &&
+
+@ 54.1 core/lib/transfer.rb
+-              'bytes' => bytes, 'sha256' => sha,
++              'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
+
+@ 54.2 core/lib/transfer.rb
+-               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
++               got['mode'] == want['mode'] &&
+
+@ 54.3 core/lib/transfer.rb
+-      review = [last, inactive].max + HOLD
++      review = inactive + HOLD
 
 @ 51.11 core/lib/firewall.bash
 -  ug_put_file "$(ug_fw_loader_path)" 555 root:wheel "$content"$'\n'

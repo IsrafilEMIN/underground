@@ -1,0 +1,506 @@
+require 'digest'
+require 'json'
+
+module UG
+  module Transfer
+    FORMAT = 1
+    HOLD = 30 * 86_400
+    GROUPS = %w[identity installation files clients workflows].freeze
+    CATEGORIES = %w[data jobs customizations].freeze
+    ITEM_FIELDS = %w[name group owner source destination bytes sha256 mode consumers method verification rollback].freeze
+    EXCLUSION_FIELDS = (ITEM_FIELDS + %w[reason replacement replacement_verified]).freeze
+    OLD_EVIDENCE_FIELDS = %w[observed items census_complete consistent_copy originals_intact separate_logins
+                             single_writer backup restore old_account handovers inactive_since switch_complete
+                             independent_operation unresolved_failures approval].freeze
+    VERIFY_FIELDS = %w[manifest_sha256 backup restore old_account handovers inactive_since switch_complete
+                       independent_operation unresolved_failures approval].freeze
+    SCAN_FIELDS = %w[category name kind bytes sha256 mode uid gid target].freeze
+    MANIFEST_FIELDS = %w[format program command ok state complete categories items summary inactive_since
+                         hold_until hold_active preserve manifest_sha256].freeze
+    BACKUP_FIELDS = %w[sha256 verified_at independent encrypted protected].freeze
+    RESTORE_FIELDS = %w[sha256 accepted_at fresh_root original_absent launches_disabled reauthorization_required
+                        stores_reopened metadata_matches workflow_passed free_bytes required_bytes target_owner].freeze
+    APPROVAL_FIELDS = %w[action account sha256 approved_at].freeze
+    MAX_JSON = 8 * 1024 * 1024
+    READ_CHUNK = 65_536
+
+    class Error < StandardError
+      attr_reader :code, :id, :action
+
+      def initialize(code, id, text, action = nil)
+        @code = code
+        @id = id
+        @action = action
+        super(text)
+      end
+    end
+
+    class StrictHash < Hash
+      def []=(key, value)
+        raise JSON::ParserError, 'duplicate field' if key?(key)
+        super
+      end
+
+      def store(key, value)
+        self[key] = value
+      end
+    end
+
+    def self.fail!(code, id, text, action = nil)
+      raise Error.new(code, id, text, action)
+    end
+
+    def self.text?(value)
+      value.is_a?(String) && !value.strip.empty?
+    end
+
+    def self.names?(list)
+      list.is_a?(Array) && !list.empty? && list.all? { |v| text?(v) }
+    end
+
+    def self.bytes?(value)
+      value.is_a?(Integer) && value >= 0
+    end
+
+    def self.digest?(value)
+      text?(value) && value.match?(/\A[0-9a-f]{64}\z/)
+    end
+
+    def self.time?(value, now)
+      value.is_a?(Integer) && value.between?(1, now)
+    end
+
+    def self.only_fields(record, allowed)
+      fail!(76, 'unexpected_field', 'unexpected evidence field') unless (record.keys - allowed).empty?
+    end
+
+    def self.flags?(record, *keys)
+      keys.all? { |key| record[key] == true }
+    end
+
+    def self.check_inventory(data)
+      only_fields(data, OLD_EVIDENCE_FIELDS)
+      observed = data['observed']
+      items = data['items']
+      fail!(76, 'incomplete_census', 'incomplete census') unless data['census_complete'] == true && names?(observed) &&
+        observed.uniq.size == observed.size && items.is_a?(Array) && items.all? { |i| i.is_a?(Hash) }
+      listed = items.map { |i| i['name'] }
+      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
+      fail!(76, 'incomplete_groups', 'incomplete inventory groups') unless (GROUPS - items.map { |i| i['group'] }).empty?
+      items.each do |item|
+        fields = %w[owner source destination verification rollback]
+        fail!(76, 'incomplete_item', 'incomplete item') unless fields.all? { |key| text?(item[key]) } &&
+          GROUPS.include?(item['group']) && bytes?(item['bytes']) && digest?(item['sha256']) &&
+          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && names?(item['consumers'])
+        case item['method']
+        when 'exclude'
+          only_fields(item, EXCLUSION_FIELDS)
+          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason']) && text?(item['replacement']) && item['replacement_verified'] == true
+        when 'copy', 'recreate'
+          only_fields(item, ITEM_FIELDS)
+          fail!(76, 'same_destination', 'same destination') if item['source'] == item['destination']
+        else
+          fail!(76, 'unknown_method', 'unknown transfer method')
+        end
+      end
+      fail!(76, 'unsafe_transfer', 'unsafe transfer') unless flags?(data, 'consistent_copy', 'originals_intact', 'separate_logins', 'single_writer')
+    end
+
+    def self.check_restore(data, now)
+      backup = data['backup']
+      drill = data['restore']
+      fail!(76, 'unverified_backup', 'unverified backup') unless backup.is_a?(Hash) && digest?(backup['sha256']) &&
+        time?(backup['verified_at'], now) && flags?(backup, 'encrypted', 'protected')
+      only_fields(backup, BACKUP_FIELDS)
+      fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
+      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
+        time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
+      only_fields(drill, RESTORE_FIELDS)
+      if drill.key?('target_owner')
+        fail!(77, 'metadata_mismatch', 'metadata mismatch') unless drill['target_owner'].is_a?(String) &&
+          drill['target_owner'].match?(/\A[0-9]+:[0-9]+\z/)
+      end
+      fail!(76, 'not_independent', 'not independent') unless flags?(drill, 'fresh_root', 'original_absent')
+      fail!(76, 'unsafe_restore', 'unsafe restore') unless flags?(drill, 'launches_disabled', 'reauthorization_required', 'stores_reopened')
+      fail!(76, 'free_space', 'free space') unless bytes?(drill['free_bytes']) && bytes?(drill['required_bytes']) &&
+        drill['required_bytes'] > 0 && drill['free_bytes'] >= drill['required_bytes']
+      fail!(77, 'metadata_mismatch', 'metadata mismatch') unless drill['metadata_matches'] == true
+      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
+    end
+
+    def self.check_retire(data, now)
+      handovers = data['handovers']
+      inactive = data['inactive_since']
+      fail!(76, 'incomplete_switch', 'incomplete switch') unless flags?(data, 'switch_complete', 'independent_operation') &&
+        text?(data['old_account']) && time?(inactive, now) && handovers.is_a?(Array) &&
+        !handovers.empty? && handovers.all? { |t| time?(t, now) }
+      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
+      last = handovers.max
+      review = [last, inactive].max + HOLD
+      fail!(76, 'hold', '30-day hold') if now < review
+      backup = data['backup']
+      fail!(76, 'backup_predates_switch', 'backup predates switch') if backup['verified_at'] < last
+      approval = data['approval']
+      fail!(76, 'owner_approval', 'owner approval') unless approval.is_a?(Hash) && approval['action'] == 'remove' &&
+        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
+        time?(approval['approved_at'], now) && approval['approved_at'] >= review &&
+        approval['approved_at'] >= data['restore']['accepted_at']
+      only_fields(approval, APPROVAL_FIELDS)
+    end
+
+    def self.format_mode(st)
+      format('%04o', st.mode & 0o7777)
+    end
+
+    def self.utf8!(value, what)
+      text = value.dup.force_encoding(Encoding::UTF_8)
+      fail!(77, 'unsafe', "inventory #{what} is not valid text", 'check the item and scan again') unless text.valid_encoding?
+      text
+    end
+
+    def self.read_digest(path, lst)
+      digest = Digest::SHA256.new
+      size = 0
+      File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+        file.binmode
+        st = file.stat
+        fail!(76, 'incomplete', 'item changed while reading', 'stop writers and scan again') unless st.file? &&
+          st.dev == lst.dev && st.ino == lst.ino && st.size == lst.size
+        buf = String.new
+        while file.read(READ_CHUNK, buf)
+          size += buf.bytesize
+          digest.update(buf)
+        end
+      end
+      after = File.lstat(path)
+      unless after.dev == lst.dev && after.ino == lst.ino && after.size == size
+        fail!(76, 'incomplete', 'item changed while reading', 'stop writers and scan again')
+      end
+      [size, digest.hexdigest]
+    rescue SystemCallError
+      fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
+    end
+
+    def self.scan_category(category, root)
+      st = begin
+        File.lstat(root)
+      rescue SystemCallError
+        nil
+      end
+      fail!(76, 'incomplete', 'incomplete inventory', 'check every inventory location and scan again') unless st && st.directory? && !st.symlink?
+      items = []
+      walk = lambda do |dir, rel|
+        children = begin
+          Dir.children(dir)
+        rescue SystemCallError
+          fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
+        end
+        names = children.map { |child| utf8!(child, 'name') }.sort
+        names.each do |name|
+          full = File.join(dir, name)
+          relative = rel.empty? ? name : "#{rel}/#{name}"
+          st = begin
+            File.lstat(full)
+          rescue SystemCallError
+            fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
+          end
+          if st.symlink?
+            target = begin
+              File.readlink(full)
+            rescue SystemCallError
+              fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
+            end
+            target = utf8!(target, 'link target')
+            items << {
+              'category' => category, 'name' => relative, 'kind' => 'symlink',
+              'bytes' => target.bytesize, 'sha256' => Digest::SHA256.hexdigest(target),
+              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid, 'target' => target
+            }
+          elsif st.directory?
+            items << {
+              'category' => category, 'name' => relative, 'kind' => 'dir',
+              'bytes' => 0, 'sha256' => Digest::SHA256.hexdigest(''),
+              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid
+            }
+            walk.call(full, relative)
+          elsif st.file?
+            bytes, sha = read_digest(full, st)
+            items << {
+              'category' => category, 'name' => relative, 'kind' => 'file',
+              'bytes' => bytes, 'sha256' => sha,
+              'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid
+            }
+          else
+            fail!(77, 'unsafe', 'inventory holds an unsupported item type', 'remove or replace the special file, then scan again')
+          end
+        end
+      end
+      walk.call(root, '')
+      items
+    rescue Error
+      raise
+    rescue SystemCallError
+      fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
+    end
+
+    def self.plain_name?(name)
+      return false unless name.is_a?(String) && !name.empty?
+      return false if name.start_with?('/') || name.match?(/[\x00-\x1f\x7f]/)
+      parts = name.split('/', -1)
+      parts.none? { |part| part.empty? || part == '.' || part == '..' }
+    end
+
+    def self.canonical_item(item)
+      kind = item['kind']
+      out = {
+        'category' => item['category'], 'name' => item['name'], 'kind' => kind,
+        'bytes' => item['bytes'], 'sha256' => item['sha256'], 'mode' => item['mode'],
+        'uid' => item['uid'], 'gid' => item['gid']
+      }
+      out['target'] = item['target'] if kind == 'symlink'
+      out
+    end
+
+    def self.validate_item!(item)
+      fail!(77, 'metadata_mismatch', 'manifest item is not valid', 'scan the inventory again') unless item.is_a?(Hash)
+      required = %w[category name kind bytes sha256 mode uid gid]
+      kind = item['kind']
+      valid = (item.keys - SCAN_FIELDS).empty? && required.all? { |key| item.key?(key) } &&
+        CATEGORIES.include?(item['category']) && text?(item['name']) && plain_name?(item['name']) &&
+        %w[file dir symlink].include?(kind) && bytes?(item['bytes']) && digest?(item['sha256']) &&
+        item['mode'].is_a?(String) && item['mode'].match?(/\A[0-7]{4}\z/) &&
+        item['uid'].is_a?(Integer) && item['uid'] >= 0 &&
+        item['gid'].is_a?(Integer) && item['gid'] >= 0
+      if valid
+        valid = if kind == 'symlink'
+                  item['target'].is_a?(String) && !item['target'].empty?
+                else
+                  !item.key?('target')
+                end
+      end
+      fail!(77, 'metadata_mismatch', 'manifest item is not valid', 'scan the inventory again') unless valid
+      item
+    end
+
+    def self.summary_for(items)
+      categories = {}
+      CATEGORIES.each do |category|
+        own = items.select { |i| i['category'] == category }
+        categories[category] = {
+          'items' => own.length,
+          'files' => own.count { |i| i['kind'] == 'file' },
+          'dirs' => own.count { |i| i['kind'] == 'dir' },
+          'symlinks' => own.count { |i| i['kind'] == 'symlink' },
+          'bytes' => own.select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+        }
+      end
+      {
+        'items' => items.length,
+        'files' => items.count { |i| i['kind'] == 'file' },
+        'dirs' => items.count { |i| i['kind'] == 'dir' },
+        'symlinks' => items.count { |i| i['kind'] == 'symlink' },
+        'bytes' => items.select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] },
+        'categories' => categories
+      }
+    end
+
+    def self.manifest_digest(items, inactive_since)
+      payload = {
+        'format' => FORMAT, 'categories' => CATEGORIES,
+        'items' => items, 'inactive_since' => inactive_since
+      }
+      Digest::SHA256.hexdigest(JSON.generate(payload))
+    end
+
+    def self.collect_items(roots)
+      CATEGORIES.flat_map { |category| scan_category(category, roots.fetch(category)) }
+                 .map { |item| canonical_item(item) }
+                 .sort_by { |item| [CATEGORIES.index(item['category']), item['name']] }
+    end
+
+    def self.build_manifest(roots, inactive_since: nil, now: Time.now.to_i)
+      if !inactive_since.nil?
+        fail!(64, 'usage', '--inactive-since needs a past Unix time', 'call it as the message shows') unless inactive_since.is_a?(Integer) && inactive_since.between?(1, now)
+      end
+      items = collect_items(roots)
+      hold_until = inactive_since ? inactive_since + HOLD : nil
+      hold_active = hold_until ? now < hold_until : nil
+      {
+        'format' => FORMAT,
+        'program' => 'ug-inventory',
+        'command' => 'scan',
+        'ok' => true,
+        'state' => 'ok',
+        'complete' => true,
+        'categories' => CATEGORIES,
+        'items' => items,
+        'summary' => summary_for(items),
+        'inactive_since' => inactive_since,
+        'hold_until' => hold_until,
+        'hold_active' => hold_active,
+        'preserve' => true,
+        'manifest_sha256' => manifest_digest(items, inactive_since)
+      }
+    end
+
+    def self.read_json_text(path, id, text, action)
+      fail!(76, id, text, action) unless path.is_a?(String) && !path.empty?
+      st = begin
+        File.lstat(path)
+      rescue SystemCallError
+        nil
+      end
+      fail!(76, id, text, action) unless st && st.file? && !st.symlink? && st.size <= MAX_JSON
+      raw = begin
+        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+          data = file.read(MAX_JSON + 1)
+          after = file.stat
+          unless after.dev == st.dev && after.ino == st.ino && after.size == st.size
+            fail!(76, id, text, action)
+          end
+          data
+        end
+      rescue SystemCallError
+        fail!(76, id, text, action)
+      end
+      fail!(76, id, text, action) unless raw && raw.bytesize <= MAX_JSON
+      raw = raw.force_encoding(Encoding::UTF_8)
+      fail!(76, id, text, action) unless raw.valid_encoding?
+      raw
+    end
+
+    def self.parse_document(raw, id, text, action)
+      begin
+        JSON.parse(raw, object_class: StrictHash)
+      rescue JSON::ParserError
+        fail!(76, id, text, action)
+      end
+    end
+
+    def self.parse_manifest(raw)
+      fail!(76, 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first') if raw.nil?
+      doc = parse_document(raw, 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+      fail!(77, 'metadata_mismatch', 'manifest is not valid', 'scan the inventory again') unless doc.is_a?(Hash)
+      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
+        doc['program'] == 'ug-inventory' && doc['command'] == 'scan' && doc['ok'] == true &&
+        doc['state'] == 'ok' && doc['complete'] == true && doc['categories'] == CATEGORIES &&
+        doc['items'].is_a?(Array) && doc['preserve'] == true && digest?(doc['manifest_sha256']) &&
+        (doc['inactive_since'].nil? || (doc['inactive_since'].is_a?(Integer) && doc['inactive_since'] >= 1))
+      if valid
+        if doc['inactive_since']
+          valid = doc['hold_until'] == doc['inactive_since'] + HOLD &&
+            (doc['hold_active'] == true || doc['hold_active'] == false)
+        else
+          valid = doc['hold_until'].nil? && doc['hold_active'].nil?
+        end
+      end
+      fail!(77, 'metadata_mismatch', 'manifest is not valid', 'scan the inventory again') unless valid
+      items = doc['items'].map { |item| canonical_item(validate_item!(item)) }
+      fail!(77, 'metadata_mismatch', 'manifest digest does not match', 'scan a complete inventory again') unless manifest_digest(items, doc['inactive_since']) == doc['manifest_sha256']
+      fail!(77, 'metadata_mismatch', 'manifest summary does not match', 'scan a complete inventory again') unless doc['summary'] == summary_for(items)
+      result = {}
+      doc.each { |key, value| result[key] = value }
+      result['items'] = items
+      result
+    end
+
+    def self.verify_tree(manifest, roots, target_owner: nil)
+      expected = manifest['items']
+      actual = collect_items(roots)
+      expected_map = {}
+      expected.each { |item| expected_map[[item['category'], item['name']]] = item }
+      actual_map = {}
+      actual.each { |item| actual_map[[item['category'], item['name']]] = item }
+      fail!(77, 'metadata_mismatch', 'restored content does not match the manifest', 'restore the exact final backup again') unless expected_map.keys.sort == actual_map.keys.sort
+      expected_map.keys.sort.each do |key|
+        want = expected_map[key]
+        got = actual_map[key]
+        target_ok = if want['kind'] == 'symlink'
+                      got['kind'] == 'symlink' && got['target'] == want['target']
+                    else
+                      !got.key?('target')
+                    end
+        owner_ok = if target_owner
+                     uid, gid = target_owner.split(':', 2)
+                     got['uid'].to_s == uid && got['gid'].to_s == gid
+                   else
+                     got['uid'] == want['uid'] && got['gid'] == want['gid']
+                   end
+        unless got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
+               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
+               target_ok && owner_ok
+          fail!(77, 'metadata_mismatch', 'restored content does not match the manifest', 'restore the exact final backup again')
+        end
+      end
+      true
+    rescue Error
+      raise
+    rescue SystemCallError
+      fail!(76, 'incomplete', 'restore location is not accessible', 'check the isolated restore and retry')
+    end
+
+    def self.verify_restore(manifest, roots, evidence, now)
+      fail!(76, 'restore_not_accepted', 'restore not accepted', 'supply restore evidence for this manifest') unless evidence.is_a?(Hash)
+      only_fields(evidence, VERIFY_FIELDS)
+      check_restore(evidence, now)
+      unless evidence['manifest_sha256'] == manifest['manifest_sha256']
+        fail!(76, 'restore_not_accepted', 'restore not accepted', 'verify the exact final backup and manifest')
+      end
+      if manifest['inactive_since'] && evidence['inactive_since'] != manifest['inactive_since']
+        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use the inventory inactive time and verify again')
+      end
+      target_owner = evidence['restore']['target_owner']
+      verify_tree(manifest, roots, target_owner: target_owner)
+      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+      if evidence['restore']['required_bytes'] < total
+        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
+      end
+      true
+    end
+
+    def self.verify_result(manifest, evidence)
+      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+      {
+        'format' => FORMAT,
+        'program' => 'ug-inventory',
+        'command' => 'verify',
+        'ok' => true,
+        'state' => 'ok',
+        'restore_accepted' => true,
+        'manifest_sha256' => manifest['manifest_sha256'],
+        'backup_sha256' => evidence['backup']['sha256'],
+        'items' => manifest['items'].length,
+        'bytes' => total,
+        'inactive_since' => manifest['inactive_since'],
+        'hold_until' => manifest['hold_until'],
+        'hold_active' => manifest['hold_active'],
+        'preserve' => true
+      }
+    end
+
+    def self.retire_result(manifest, roots, evidence, now)
+      verify_restore(manifest, roots, evidence, now)
+      check_retire(evidence, now)
+      review = [evidence['handovers'].max, evidence['inactive_since']].max + HOLD
+      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
+      {
+        'format' => FORMAT,
+        'program' => 'ug-inventory',
+        'command' => 'retire',
+        'ok' => true,
+        'state' => 'review',
+        'owner_review' => true,
+        'remove' => false,
+        'restore_accepted' => true,
+        'preserve' => true,
+        'manifest_sha256' => manifest['manifest_sha256'],
+        'backup_sha256' => evidence['backup']['sha256'],
+        'items' => manifest['items'].length,
+        'bytes' => total,
+        'inactive_since' => evidence['inactive_since'],
+        'hold_until' => review,
+        'hold_active' => false
+      }
+    end
+  end
+end

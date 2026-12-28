@@ -1,0 +1,145 @@
+#!/usr/bin/ruby
+# Read-only inventory and isolated restore verification. Never move, copy or remove data.
+require 'json'
+require_relative '../lib/transfer'
+
+PROGRAM = 'ug-inventory'
+
+if ARGV == ['help', 'exits']
+  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  exit 0
+end
+
+def usage!
+  raise UG::Transfer::Error.new(64, 'usage', 'usage: ug-inventory scan|verify|retire [options]', 'call it as the message shows')
+end
+
+def positive_int!(value)
+  usage! unless value.is_a?(String) && value.match?(/\A\d+\z/)
+  number = value.to_i
+  usage! if number < 1
+  number
+end
+
+def roots_for(opts)
+  explicit = %w[data jobs customizations].select { |key| opts.key?(key.to_sym) }
+  if opts.key?(:root)
+    usage! unless explicit.empty?
+    root = opts[:root]
+    usage! unless root.is_a?(String) && !root.empty?
+    {
+      'data' => File.join(root, 'data'),
+      'jobs' => File.join(root, 'jobs'),
+      'customizations' => File.join(root, 'customizations')
+    }
+  elsif explicit.length == 3
+    roots = {}
+    %w[data jobs customizations].each do |key|
+      value = opts[key.to_sym]
+      usage! unless value.is_a?(String) && !value.empty?
+      roots[key] = value
+    end
+    roots
+  else
+    usage!
+  end
+end
+
+json_out = ARGV.include?('--json')
+command = nil
+begin
+  args = ARGV.dup
+  command = args.shift
+  usage! unless %w[scan verify retire].include?(command)
+  opts = {}
+  now = Time.now.to_i
+  inactive_since = nil
+  until args.empty?
+    arg = args.shift
+    case arg
+    when '--json'
+      json_out = true
+    when '--root', '--data', '--jobs', '--customizations', '--manifest', '--evidence', '--inactive-since', '--now'
+      usage! if args.empty?
+      value = args.shift
+      case arg
+      when '--root' then opts[:root] = value
+      when '--data' then opts[:data] = value
+      when '--jobs' then opts[:jobs] = value
+      when '--customizations' then opts[:customizations] = value
+      when '--manifest' then opts[:manifest] = value
+      when '--evidence' then opts[:evidence] = value
+      when '--inactive-since' then inactive_since = positive_int!(value)
+      when '--now' then now = positive_int!(value)
+      end
+    when /\A--(root|data|jobs|customizations|manifest|evidence|inactive-since|now)=(.*)\z/
+      key = Regexp.last_match(1)
+      value = Regexp.last_match(2)
+      case key
+      when 'root' then opts[:root] = value
+      when 'data' then opts[:data] = value
+      when 'jobs' then opts[:jobs] = value
+      when 'customizations' then opts[:customizations] = value
+      when 'manifest' then opts[:manifest] = value
+      when 'evidence' then opts[:evidence] = value
+      when 'inactive-since' then inactive_since = positive_int!(value)
+      when 'now' then now = positive_int!(value)
+      end
+    else
+      usage!
+    end
+  end
+  roots = roots_for(opts)
+  result = nil
+  if command == 'scan'
+    usage! if opts.key?(:manifest) || opts.key?(:evidence)
+    result = UG::Transfer.build_manifest(roots, inactive_since: inactive_since, now: now)
+  else
+    usage! if inactive_since
+    usage! unless opts.key?(:manifest) && opts.key?(:evidence)
+    raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+    manifest = UG::Transfer.parse_manifest(raw)
+    evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+    evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+    if command == 'verify'
+      UG::Transfer.verify_restore(manifest, roots, evidence, now)
+      result = UG::Transfer.verify_result(manifest, evidence)
+    else
+      result = UG::Transfer.retire_result(manifest, roots, evidence, now)
+    end
+  end
+  if json_out
+    puts JSON.generate(result)
+  elsif command == 'scan'
+    hold = result['hold_active'].nil? ? 'always' : result['hold_active'] ? 'hold' : 'review'
+    puts "ug-inventory: #{result['summary']['items']} items; preserve=#{hold}; nothing was changed"
+  elsif command == 'verify'
+    puts "ug-inventory: restored content matches the manifest; nothing was changed"
+  else
+    puts "ug-inventory: owner review ready; nothing was removed or changed"
+  end
+  exit 0
+rescue UG::Transfer::Error => error
+  if json_out
+    puts JSON.generate(
+      'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
+      'ok' => false, 'code' => error.code, 'id' => error.id, 'text' => error.message,
+      'action' => error.action || 'read the reason', 'exit' => error.code
+    )
+  else
+    warn "#{PROGRAM}: #{error.message}; #{error.action || 'read the reason'}"
+  end
+  exit error.code
+rescue StandardError
+  if json_out
+    puts JSON.generate(
+      'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
+      'ok' => false, 'code' => 70, 'id' => 'crashed',
+      'text' => 'the inventory command failed unexpectedly',
+      'action' => 'read the log and fix the program', 'exit' => 70
+    )
+  else
+    warn "#{PROGRAM}: the inventory command failed unexpectedly; read the log and fix the program"
+  end
+  exit 70
+end
