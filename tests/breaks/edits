@@ -4110,3 +4110,153 @@
 @ 62.23 core/lib/tools-service.rb
 -        if held.is_a?(Hash) && held['version'] == tool['version']
 +        if false
+@ 63.1 core/bin/ug-switch
+-  if Process.uid == 0 || pw.nil? || pw.name != owner
++  if Process.uid == 0 || pw.nil?
+
+@ 63.2 core/lib/guard.rb
+-      wall!("the #{label} #{path} is open to group or others") if (st.mode & 0o7022) != 0
++      wall!("the #{label} #{path} is open to group or others") if false
+
+@ 63.3 core/lib/services.rb
+-                     elsif status && status.exitstatus
+-                       status.exitstatus
++                     elsif status && status.exitstatus
++                       status.exitstatus == 2 ? 1 : status.exitstatus
+
+@ 63.4 core/lib/services.rb
+-        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
++        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out || child_exit == 124 }
+
+@ 63.5 core/bin/ug-run
+-  warn 'ug-run: the service exceeded its time limit; check the service log and time limit' if res['timed_out']
++  nil if res['timed_out']
+
+@ 63.6 core/lib/switch.rb
+-      elsif kind == 'every'
+-        fresh_run_ok?(info, started_at, baseline_runs)
++      elsif kind == 'every'
++        false
+
+@ 63.7 core/lib/switch.rb
+-        info['start_pid'] == pid
++        false
+
+@ 63.8 core/lib/switch.rb
+-    def fresh_run_ok?(info, started_at, baseline_runs)
+-      runs = info['runs']
++    def fresh_run_ok?(info, started_at, baseline_runs)
++      return true if info['last_exit'] == 0
++      runs = info['runs']
+
+@ 63.9 core/lib/switch.rb
+-        return false unless pid.is_a?(Integer) && pid > 0
+-        info['start_pid'] == pid
++        return false unless pid.is_a?(Integer) && pid > 0
++        info['loaded'] == true
+
+@ 63.10 core/lib/switch.rb
+-        @offset = st.size
++        @offset = 0
+
+@ 63.11 core/lib/switch.rb
+-          duplicate! if @matches > 1
++          nil if @matches > 1
+
+@ 63.12 core/lib/switch.rb
+-          mismatched! if record['service'] != @name || record['move_id'] != @move_id
++          nil if record['service'] != @name || record['move_id'] != @move_id
+
+@ 63.13 core/lib/services.rb
+-      owner_unsafe!(label, "#{label} is not valid JSON")
++      { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
+
+@ 63.14 core/lib/switch.rb
+-          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
++          held = false
+
+@ 63.15 core/lib/switch.rb
+-        if @old_was_loaded
+-          begin
+-            arm_receipt!(name) if receipt_check?
+-          rescue UG::Error => e
+-            raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
+-          end
+-          restored = start_old!
++        if @old_was_loaded
++          begin
++            arm_receipt!(name) if receipt_check?
++          rescue UG::Error => e
++            raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
++          end
++          restored = true
+
+@ 63.16 core/lib/switch.rb
+-      begin
+-        @engine.apply(commit: commit, lock: false)
+-      rescue StandardError
+-        raise rollback_error("service #{name} could not be stopped")
+-      end
++      nil
+
+@ 63.17 core/lib/switch.rb
+-      raise rollback_error("the resource is still held after stopping #{label}: #{e.message}")
++      true
+
+@ 63.18 core/lib/switch.rb
+-            if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route', 'install the required tool version')
++            if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route')
+
+@ 63.19 core/lib/switch.rb
+-        rescue StandardError, SignalException => original
++        rescue StandardError => original
+
+@ 63.20 core/lib/services.rb
+-          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
++          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", '--set-path=/', route['upstream']])
+
+@ 63.21 core/lib/services.rb
+-          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
++          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", 'http://127.0.0.1:1'])
+
+@ 63.22 core/lib/sync.rb
+-      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
++      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(0, 65_535)
+
+@ 63.23 core/lib/services.rb
+-          invalid!("#{where}: route #{route} repeats") if routes.key?(froute)
++          nil if routes.key?(froute)
+
+@ 63.24 core/lib/services.rb
+-        if (m = /\A(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\z/.match(value))
++        if (m = /\A[^:\/]+:([1-9][0-9]{0,4})\z/.match(value))
+
+@ 63.25 core/lib/services.rb
+-          return "port #{port} has other serve handlers" if expected.nil?
++          next if expected.nil?
+
+@ 63.26 core/lib/services.rb
+-          return "the route #{path} was changed outside underground" unless proxy_handler_matches?(handler, expected)
++          nil unless proxy_handler_matches?(handler, expected)
+
+@ 63.27 core/lib/switch.rb
+-          if route_problem
++          if false
+
+@ 63.28 core/lib/services.rb
+-      rescue StandardError
+-        bad
++      rescue StandardError
++        [{ 'web' => [], 'tcp' => {}, 'foreign' => false }, nil]
+
+@ 63.29 core/lib/services.rb
+-          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
++          if true
+
+@ 63.30 core/lib/services.rb
+-        raise 'status' unless doc.is_a?(Hash)
++        raise 'status' unless doc.is_a?(Hash) && !doc.key?('Certificates')
+
+@ 63.31 core/lib/services.rb
+-          withdraw_routes(route_plan_data, initial_keys, route_state)
++          nil
