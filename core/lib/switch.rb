@@ -671,6 +671,13 @@ module UG
         raise rollback_error("service #{name} or its route is still active")
       end
       if @old_target && @old_changed
+        if @resource
+          begin
+            verify_resource_free!
+          rescue UG::Error => e
+            raise rollback_error("the resource is still held after stopping #{name}: #{e.message}")
+          end
+        end
         restored = @old_was_loaded ? start_old! : restore_old_enable!
         raise rollback_error('the old service could not be started again') unless restored
       end

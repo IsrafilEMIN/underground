@@ -94,7 +94,11 @@ t_52_2() {
   /usr/bin/ruby -rjson -e '
     d = JSON.parse(ARGV.fetch(0))
     exit 1 unless d.values_at("format", "scope", "enabled") == [1, "agent", %w[ask zeta]]
-  ' "$CC_OUT" || fail 'show only enabled agent services in order'
+    r = d["result"]
+    exit 1 unless r.is_a?(Hash) && r["program"] == "ug-switch" && r["state"] == "ok"
+    fact = Array(r["facts"]).find { |f| f["name"] == "enabled_count" }
+    exit 1 unless fact && fact["text"] == "2"
+  ' "$CC_OUT" || fail 'show only enabled agent services in order with a structured result'
   [[ ! -e $CC_RECEIPT ]] || fail 'reading status must not run the service'
   cc_service ug-run ask --status
   assert_eq 0 "$CC_RC" "permitted agent request ($CC_OUT)"

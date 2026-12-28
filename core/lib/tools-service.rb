@@ -364,7 +364,7 @@ module UG
     def result_tools(state_tools, wish_tools)
       wish_tools.map do |w|
         t = state_tools.find { |e| e['name'] == w['name'] && e['version'] == w['version'] }
-        t && t.slice('name', 'version', 'exit', 'text', 'active_version')
+        t && t.slice('name', 'version', 'exit', 'text', 'active_version', 'failed_at')
       end.compact
     end
 
@@ -464,6 +464,11 @@ module UG
         entry['active_version'] = active unless active == :unknown
       end
       entry['text'] = printable_text(text)
+      if code.zero?
+        entry.delete('failed_at')
+      else
+        entry['failed_at'] ||= at
+      end
       entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
       included = result_tools(tools_state, wish_tools)
       new_state = included.length >= wish_tools.length ? 'done' : 'working'

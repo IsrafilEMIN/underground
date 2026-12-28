@@ -70,7 +70,7 @@ For example, with `name: gh` and `version: "2.103.3"`, `2.103.3`, `gh 2.103.3`, 
 | the start test exits nonzero | `1` | `the start test of <name>@<version> ended with exit <code>; the version in use stays` |
 | the start test runs longer than `test_seconds` | `124` | `the start test of <name>@<version> took more than <test_seconds> seconds; the version in use stays` |
 
-The check applies to a fresh install and to a stored version whenever the installer runs the start test, for example a revert that switches `current` to the stored version. A stored version already at `current` with no change does not run the test. A failed start test stores nothing on a fresh install and leaves `current` unchanged. The installer's last error line becomes the result entry's `text`, so these failures show under `tool-failed:<name>` like any other start test failure.
+The check applies to a fresh install and to a stored version whenever the installer runs the start test, for example a revert that switches `current` to the stored version. A stored version already at `current` with the same start command and time limit does not run the test; if either changes, the stored release is tested again before the installer reports success. A failed start test stores nothing on a fresh install and leaves `current` unchanged. The installer's last error line becomes the result entry's `text`, so these failures show under `tool-failed:<name>` like any other start test failure.
 
 ## The wish: `<root>/wish/tools.json`
 
@@ -117,7 +117,7 @@ The root service keeps one private record per tool in `<root>/tools/.tools-state
 - Any other non-zero `exit`: the tool is not run again while its entry stays unchanged.
 - Changing any field of a tool entry (for example `version`, `url`, `sha256` or `test`) gives it no matching record, so it runs on the next service run without waiting. A new tool runs on the next service run; a tool removed from the list and later added back runs again.
 - A changed wish or commit publishes a new result for that commit even when every tool was carried and no installer ran. Unchanged tools that are not due keep their entries in that result; a due tool runs and updates its entry.
-- `tool-failed:<name>` timing is unchanged: `exit` `69` is reported only after 15 minutes from the wish write, even though a retry starts 300 seconds after an `exit` `69` result.
+- `tool-failed:<name>` timing uses the first failed attempt: an `exit` `69` result is reported only after 15 minutes from its additive `failed_at` timestamp, which cached entries preserve across unrelated commits and wish rewrites, even though a retry starts 300 seconds after an `exit` `69` result.
 
 ## Generations and held snapshots
 
@@ -138,13 +138,13 @@ The owner does not wait for root. Each sync run reads the wish and the result an
 | Problem id | When | Solved |
 |---|---|---|
 | `tools-invalid` | the list breaks a rule (sync exits `78`, no switch) | the list is valid, or there is none |
-| `tool-failed:<name>` | result entry `exit` is not 0, for exit `69` only after 15 minutes from the wish write | `exit` is 0, or the tool is not in the list |
+| `tool-failed:<name>` | result entry `exit` is not 0, for exit `69` only after 15 minutes from the failed attempt's `failed_at` | `exit` is 0, or the tool is not in the list |
 | `wish-missing` | a wish handover failed: list present with a missing/wrong wish folder or file, or an empty (deletion/retained) wish is still pending | the wish is written, or nothing needs handover anymore |
 | `tools-refused` | a refused result matches the wish commit, or is a `-` refusal not older than the wish file | a result that is not refused, or a newer wish rewrote the refusal |
 | `tools-late` | no `done` result for this wish 15 minutes after the wish was written | `done` |
 
 - A held entry is a safe pending state, not an install failure: status is `attention` with message id `held` (count only, advice to install the required tool or fix `places.yml`) and optional fact `held back`; other message ids mean a real problem.
-- One failed tool does not stop the others on the root side; each failed tool has its own `tool-failed:<name>` message with its exit code and last text line. When the failed entry carries `active_version`, the text adds `; active version <version>` or `; no active version` before the detail; `ug-status` shows that text. An omitted `active_version` adds no clause.
+- One failed tool does not stop the others on the root side; each failed tool has its own `tool-failed:<name>` message with its exit code and last text line. Failed result entries may also carry additive `active_version` and `failed_at`; `failed_at` is the first failed attempt and stays frozen while the failed entry is cached. When the entry carries `active_version`, the text adds `; active version <version>` or `; no active version` before the detail; `ug-status` shows that text. An omitted `active_version` adds no clause.
 - `ug-status` shows one fact per tool whose result exit is 0: name `tool <name>`, text `<version>`.
 - Problems stay active with their first `since` time while they last and disappear (including the optional alert `end` event) on the next good result or list.
 - If the result file is missing, malformed or from another commit, status stays readable and safe: nothing is invented, and a wish older than 15 minutes without a `done` or `refused` result (or fresh `-` refusal) shows `tools-late`.

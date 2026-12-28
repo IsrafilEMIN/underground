@@ -132,7 +132,7 @@ begin
     end
     result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
     if json_out
-      puts JSON.generate(result)
+      switch_json(program, result)
     else
       puts "services on: #{result['enabled'].join(', ')}"
     end

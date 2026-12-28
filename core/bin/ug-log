@@ -95,8 +95,12 @@ if published
     next false unless row.is_a?(Hash) && row['format'] == 1 && row['run'] == run &&
                       row['time'] == snapshot['last_run']
     if events
-      %w[begin end].include?(row['event']) && row['id'].is_a?(String) && !row['id'].empty? &&
-        UG::Messages.parse_time(row['since'])
+      allowed = %w[format time run event id since occurrence_id]
+      (row.keys - allowed).empty? && %w[begin end].include?(row['event']) &&
+        row['id'].is_a?(String) && !row['id'].empty? &&
+        UG::Messages.parse_time(row['since']) &&
+        (!row.key?('occurrence_id') || (row['occurrence_id'].is_a?(String) &&
+          UG::Messages::UUID =~ row['occurrence_id']))
     else
       row['block'] == 'sync' && %w[info error].include?(row['level']) && row['text'].is_a?(String)
     end

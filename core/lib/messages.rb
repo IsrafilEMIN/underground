@@ -316,6 +316,7 @@ module UG
       alert_argv = alert_command
       # These are changes at this sync, not attempts to deliver queued alerts.
       events = []
+      new_pending = []
       active = {}
       messages = []
       current.keys.sort.each do |id|
@@ -332,7 +333,7 @@ module UG
           begin_cursor = cursor
         end
         if alert_argv && (!prev || !alerted)
-          pending << event('begin', entry, begin_cursor)
+          new_pending << event('begin', entry, begin_cursor)
           alerted = true
         end
         active[id] = entry.merge('alerted' => alerted, 'begin_cursor' => begin_cursor)
@@ -343,7 +344,13 @@ module UG
         prev = old_active[id]
         events << public_event(run, stamp, 'end', prev)
         cursor += 1
-        pending << event('end', prev, cursor) if alert_argv && prev['alerted'] == true
+        new_pending << event('end', prev, cursor) if alert_argv && prev['alerted'] == true
+      end
+      unless new_pending.empty?
+        ordered = new_pending.each_with_index.sort_by do |ev, idx|
+          [ev['cursor'].is_a?(Integer) ? ev['cursor'] : 0, idx]
+        end.map(&:first)
+        pending.concat(ordered)
       end
 
       state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor }
@@ -495,7 +502,14 @@ module UG
             next
           end
           code = tool['exit']
-          next if code == 69 && elapsed < UG::Tools::RETRY_SECONDS
+          failed_elapsed = elapsed
+          if tool['failed_at'].is_a?(String)
+            failed_at = self.class.parse_time(tool['failed_at'])
+            if failed_at && (delta = now.utc - failed_at.utc) >= 0
+              failed_elapsed = delta
+            end
+          end
+          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
           detail = scrub(tool['text'].to_s, 300)
           text = "tool #{tool['name']} #{tool['version']} failed with exit #{code}"
           if tool.key?('active_version')
@@ -690,7 +704,7 @@ module UG
             fields = %w[event id text do since]
             fields += %w[occurrence_id event_id] if item.key?('occurrence_id') || item.key?('event_id')
             fields << 'cursor' if item.key?('cursor')
-            pending << item.slice(*fields)
+            pending << item.select { |key, _| fields.include?(key) }
           end
         end
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i

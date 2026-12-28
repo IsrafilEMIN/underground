@@ -29,17 +29,18 @@ New snapshots return the existing format-1 status plus `run`, `log` and `events`
     {"name": "last look", "text": "2027-01-04T20:00:00Z"}
   ],
   "messages": [
-    {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z"}
+    {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
   ],
   "run": "118",
   "log": [
     {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "block": "sync", "level": "error", "text": "sync failed"}
   ],
   "events": [
-    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "event": "begin", "id": "fetch-failed", "since": "2027-01-04T20:00:00Z"}
+    {"format": 1, "time": "2027-01-04T20:00:00Z", "run": "118", "event": "begin", "id": "fetch-failed", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
   ],
   "last_run": "2027-01-04T20:00:00Z",
-  "stale_after": "2027-01-04T20:03:00Z"
+  "stale_after": "2027-01-04T20:03:00Z",
+  "event_cursor": 2
 }
 ```
 
@@ -47,7 +48,7 @@ New snapshots return the existing format-1 status plus `run`, `log` and `events`
 - `run` is the decimal run string of that sync. `log` holds one entry for the latest sync. `events` holds that sync's message transitions, possibly empty.
 - A completed sync has an `info` log entry with text `sync finished`, even when `state` is `attention` because of held, tool, service or other messages. A failed sync has an `error` log entry with text `sync failed`.
 - Older snapshots may omit `run`, `log` and `events`; `ug-status` still reports them with the existing fields. `ug-log --published` exits `78` when the requested public records are missing.
-- When `stale_after` is in the past, `ug-status` adds a `stale` message and reports `attention` without rewriting the published file. Plain output without `--json` is unchanged.
+- When `stale_after` is in the past, `ug-status` adds a `stale` message without `occurrence_id`, reports `attention` and does not rewrite the published file. Readers add `age_seconds`, `stale` and `event_cursor` (or `null` when absent/invalid); plain output keeps its existing lines and adds `age`, `stale` and `event cursor` lines. Exit codes are unchanged.
 
 ## Log and events
 
@@ -67,11 +68,11 @@ Log output is one JSON line:
 Each event output line is:
 
 ```json
-{"format":1,"time":"2027-01-04T20:00:00Z","run":"118","event":"begin","id":"fetch-failed","since":"2027-01-04T20:00:00Z"}
+{"format":1,"time":"2027-01-04T20:00:00Z","run":"118","event":"begin","id":"fetch-failed","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
 ```
 
 - `block` is always `sync`, `level` is `info` or `error`, and `text` is the fixed safe summary `sync finished` or `sync failed`. Diagnostic detail, secret values and private paths are not copied into the public log; message text and advice remain in the status `messages`. A still-active message is not repeated in `events`.
-- `--events` prints the latest sync's transitions: `event` is `begin` when a message id starts and `end` when it ends, `id` is the message id, and `since` is the first time that message id appeared while active (also carried by an `end` event). A message that stays active across syncs produces no new event. Events have no `text` or `do`; their `time` is the status `last_run`.
+- `--events` prints the latest sync's transitions: `event` is `begin` when a message id starts and `end` when it ends, `id` is the message id, `since` is the first time that message id appeared while active (also carried by an `end` event), and `occurrence_id` is present when the message has one. A message that stays active across syncs produces no new event. Events have no `text`, `do` or other diagnostic fields; their `time` is the status `last_run`.
 - `--run ID` keeps rows whose run equals `ID`; a different run prints nothing and exits `0`. `--last N` keeps the newest `N` rows (default all). The block name `sync` is accepted for the log only; another block name prints nothing and exits `0`.
 - `--events` requires `--published PATH --json` and no block name. `--published` cannot be mixed with `--config` or `--follow`; those conflicts exit `64`.
 - Missing, unreadable, symlinked, too large or invalid status, and older snapshots without `run` or the requested `log`/`events` records, exit `78`; a wrong record format or malformed fields also exits `78`. A valid request exits `0` after printing matching rows (or none).
@@ -85,10 +86,10 @@ core/bin/ug-switch --root /opt/underground --json status
 This returns format 1 and the sorted enabled agent services, read only from the agent manifest (`<root>/config/services-agent.json`):
 
 ```json
-{"format":1,"scope":"agent","enabled":["ask"]}
+{"format":1,"scope":"agent","enabled":["ask"],"result":{"format":1,"program":"ug-switch","state":"ok","facts":[{"name":"exit","text":"0"},{"name":"enabled_count","text":"1"}],"messages":[]}}
 ```
 
-- `scope` is always `agent`; `enabled` lists names whose agent manifest entry has `enabled: true`, sorted. Owner services never appear. A valid manifest with no agent services returns `"enabled":[]`.
+- `scope` is always `agent`; `enabled` lists names whose agent manifest entry has `enabled: true`, sorted. Owner services never appear. A valid manifest with no agent services returns `"enabled":[]`. With `--json`, the additive `result` envelope uses the same fixed facts/messages vocabulary as the other `--json` commands (see `docs/services.md`).
 - Only the agent account named in that manifest may run it; other accounts, including the owner, exit `2` with id `switch-refused`. The owner lists or changes services with `ug-switch --config PATH status` or `on|off NAME`.
 - `--root` is read-only: `on` or `off` with `--root` exits `2` (`switch-refused`, `--root is read-only and cannot change services`) without writing state, a plist or a job.
 - A missing, symlinked or invalid agent manifest fails closed with exit `78` (`services-manifest`) and prints no service list. Mixing `--root` with `--config`, an unknown option, an empty or missing `--root` path, or a wrong action or extra argument exits `64`.
@@ -104,10 +105,10 @@ core/bin/ug-run --root /opt/underground --json ask --status
 The service name and arguments must match a declared `when: on call` service for the caller's account; the example uses an agent service. `--json` prints one object and exits with the runner code (`0` when the child ran, `124` on timeout; runner refusals use their own exit code):
 
 ```json
-{"runner_exit":0,"child_exit":0,"stdout":"...","stderr":""}
+{"runner_exit":0,"child_exit":0,"stdout":"...","stderr":"","result":{"format":1,"program":"ug-run","state":"ok","facts":[{"name":"runner_exit","text":"0"},{"name":"child_exit","text":"0"},{"name":"timed_out","text":"false"}],"messages":[]}}
 ```
 
-- A `--json` runner refusal prints the same four keys with `runner_exit` set to the refusal code, `child_exit` `null`, empty `stdout`, and the reason in `stderr`.
+- A `--json` runner refusal prints the same legacy four keys plus the additive `result` envelope, with `runner_exit` set to the refusal code, `child_exit` `null`, empty `stdout`, and the reason in `stderr`. The `result` never copies raw stdout/stderr, arguments or private paths.
 - `--root` reads the runtime manifests only and needs no owner settings. The caller must match the account named in the entry (`as`); other accounts are refused with `2`. Owner entries cannot be run by the agent.
 - The service must be `when: on call`, enabled, and in the caller's account; every extra argument must match `allowed_args` in full. Disabled or scheduled entries, other-account entries, extra or unmatched arguments and unknown flags are refused with `2` or `64`.
 - The program runs without a shell and is limited by the service's `limit`. `ug-run help exits` prints the shared exit codes; typical runner errors are `2`, `64`, `75`, `77`, `78` and `124`. The caller needs no owner settings with `--root`.

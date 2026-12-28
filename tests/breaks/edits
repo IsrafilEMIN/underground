@@ -1809,7 +1809,7 @@
 +            fields += %w[occurrence_id] if item.key?('occurrence_id') || item.key?('event_id')
 
 @ 44.19 core/lib/messages.rb
--            pending << item.slice(*fields)
+-            pending << item.select { |key, _| fields.include?(key) }
 +            pending << item.merge('event_id' => SecureRandom.uuid)
 
 @ 44.20 core/lib/messages.rb
@@ -2155,7 +2155,7 @@
 +        if false
 
 @ 49.8 core/lib/messages.rb
--          next if code == 69 && elapsed < UG::Tools::RETRY_SECONDS
+-          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
 +          next if false
 
 @ 49.8 core/lib/messages.rb

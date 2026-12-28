@@ -802,6 +802,12 @@ t_47_12() {
   assert_eq "$before_log" "$(wc -l <"$IN47_STORE/install.log" | tr -d ' ')" 'unchanged run adds no log line'
   assert_eq "$before_curl" "$(wc -l <"$IN47_FS/curl.log" | tr -d ' ')" 'unchanged run downloads nothing'
   assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current stays on 1.0.0'
+  in47_install --name demo --version 1.0.0 --kind bin --url https://example.invalid/dead \
+    --sha256 "$sha" --program demo --strip 0 --test-seconds 15 --store "$IN47_STORE" \
+    --stage-user _ugstage --test --help
+  assert_eq 1 "$IN47_RC" 'a changed start test rechecks the stored version'
+  assert_contains 'release identity' "$IN47_ERR" 'the changed start test runs on the stored release'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current stays on 1.0.0 after the changed test fails'
   in47_cleanup_fixture
 }
 

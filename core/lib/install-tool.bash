@@ -59,6 +59,7 @@ ins_reset() {
   ins_dest=
   ins_current_link=
   ins_manifest=
+  ins_test_file=
   ins_timeout_bin=
   ins_stage=
   ins_verified=
@@ -163,7 +164,7 @@ ins_run_as_stage() {
 
 ins_sweep() {
   local left
-  for left in "$ins_store"/.stage.* "$ins_tool_dir"/.new-* "$ins_tool_dir"/.current.* "$ins_tool_dir"/.manifest.*; do
+  for left in "$ins_store"/.stage.* "$ins_tool_dir"/.new-* "$ins_tool_dir"/.current.* "$ins_tool_dir"/.manifest.* "$ins_tool_dir"/.test.*; do
     [[ -e $left || -L $left ]] || continue
     [[ -L $left ]] || chmod -R u+w -- "$left" 2>/dev/null || true
     rm -rf -- "$left"
@@ -210,6 +211,21 @@ ins_lock_down() {
   find "$1" -type f \( -perm -100 -o -perm -010 -o -perm -001 \) -exec chmod 555 {} + &&
     find "$1" -type f ! -perm 555 -exec chmod 444 {} + &&
     find "$1" -type d -exec chmod 555 {} +
+}
+
+ins_test_spec() {
+  local word
+  printf 'seconds %s\n' "$ins_test_seconds"
+  for word in ${ins_test_args[@]+"${ins_test_args[@]}"}; do
+    printf 'arg %s\n' "$word"
+  done
+}
+
+ins_store_test_spec() {
+  local spec=$1 tmp="$ins_tool_dir/.test.$$"
+  printf '%s\n' "$spec" >"$tmp" || return 1
+  chmod 444 "$tmp" || return 1
+  mv -f -- "$tmp" "$ins_test_file"
 }
 
 ins_smoke_test() {
@@ -378,6 +394,7 @@ ug_install_main() {
   ins_dest=$ins_tool_dir/$ins_version
   ins_current_link=$ins_tool_dir/current
   ins_manifest=$ins_tool_dir/.manifest-$ins_version
+  ins_test_file=$ins_tool_dir/.test-$ins_version
 
   umask 022
   if ins_is_root; then
@@ -427,18 +444,34 @@ ug_install_main() {
   ins_must cd /
   ins_clear_stage_user
   ins_sweep
+  test_spec=$(ins_test_spec) || ins_die failed 'cannot describe the start test'
 
   if [[ -e $ins_dest || -L $ins_dest ]]; then
     if [[ -L $ins_dest || ! -d $ins_dest || -L $ins_manifest || ! -f $ins_manifest ]] ||
       ! found=$(ins_describe "$ins_dest") || [[ $found != "$(cat "$ins_manifest")" ]]; then
       ins_die unsafe "the stored $ins_name@$ins_version is not what was installed or not what is asked for; the version in use stays"
     fi
+    local stored_spec='' test_changed=0 current_ok=0
+    if [[ -f $ins_test_file && ! -L $ins_test_file ]]; then
+      stored_spec=$(<"$ins_test_file")
+    fi
+    [[ $stored_spec == "$test_spec" ]] || test_changed=1
     if [[ $(readlink "$ins_current_link" 2>/dev/null) == "$ins_version" && $(ins_link_mode "$ins_current_link" 2>/dev/null) == 755 ]]; then
+      current_ok=1
+    fi
+    if (( current_ok == 1 && test_changed == 0 )); then
       ins_event=unchanged
     else
       ins_smoke_test "$ins_dest"
-      ins_switch_current
-      ins_event=switched
+      if (( test_changed == 1 )); then
+        ins_must ins_store_test_spec "$test_spec"
+      fi
+      if (( current_ok == 1 )); then
+        ins_event=unchanged
+      else
+        ins_switch_current
+        ins_event=switched
+      fi
     fi
     printf '%s@%s\n' "$ins_name" "$ins_version"
     exit 0
@@ -540,6 +573,7 @@ ug_install_main() {
   printf '%s\n' "$tested" >"$ins_tool_dir/.manifest.$$" || ins_die failed 'cannot write the manifest'
   ins_must chmod 444 "$ins_tool_dir/.manifest.$$"
   ins_must mv -f "$ins_tool_dir/.manifest.$$" "$ins_manifest"
+  ins_must ins_store_test_spec "$test_spec"
   sync
   ins_must mv "$tmp_dest" "$ins_dest"
   ins_switch_current

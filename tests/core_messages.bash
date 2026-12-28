@@ -544,7 +544,7 @@ exit 1 unless u === a["event_id"] && u === b["event_id"] && a["event_id"] != b["
 t_44_18() {
   cm_fixture
   local capture=$CM_T/captured.jsonl alert=$CM_T/bin/alert-capture occ
-  printf '#!/bin/sh\ncat >> "$3"\n[ ! -e "$2" ] || exit 1\ncat >> "$1"\n' >"$alert" || fail 'cannot write the capture alert command'
+  printf '#!/bin/sh\npayload=$(cat) || exit 1\nprintf "%%s\\n" "$payload" >> "$3"\n[ ! -e "$2" ] || exit 1\nprintf "%%s\\n" "$payload" >> "$1"\n' >"$alert" || fail 'cannot write the capture alert command'
   chmod +x "$alert"
   printf 'alert:\n  - %s\n  - %s\n  - %s\n  - %s\n' "$alert" "$CM_ALERTS" "$CM_FAIL" "$capture" >>"$CM_CONFIG"
   : >"$CM_FAIL"

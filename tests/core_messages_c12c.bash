@@ -76,14 +76,16 @@ t_44_21() {
   rm -f -- "$CM_FAIL"
   cm_record err fetch-failed 'the network failed' '' 1
   assert_eq 1 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the retried begin is delivered once'
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(ARGV[0]); exit 1 unless d["event_cursor"]==3 && d["pending"]==[]' "$CM_OUT" || fail 'the delivered begin leaves the status cursor unchanged'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(ARGV[0]); exit 1 unless d["event_cursor"]==3' "$CM_OUT" || fail 'the delivered begin leaves the status cursor unchanged'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["pending"]==[]' "$CM_DATA/messages.json" || fail 'the delivered begin clears the queue'
   : >"$CM_FAIL"
   cm_record ok abc1234 ''
   /usr/bin/ruby -rjson -e 'd=JSON.parse(ARGV[0]); exit 1 unless d["event_cursor"]==4' "$CM_OUT" || fail 'a queued end advances the event cursor'
   assert_eq 1 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the failed end stays queued'
   rm -f -- "$CM_FAIL"
   cm_record ok abc1234 ''
-  /usr/bin/ruby -rjson -e 'd=JSON.parse(ARGV[0]); exit 1 unless d["event_cursor"]==4 && d["pending"]==[]' "$CM_OUT" || fail 'the delivered end keeps the status cursor'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(ARGV[0]); exit 1 unless d["event_cursor"]==4' "$CM_OUT" || fail 'the delivered end keeps the status cursor'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit 1 unless d["pending"]==[]' "$CM_DATA/messages.json" || fail 'the delivered end clears the queue'
   /usr/bin/ruby -rjson -e 'ls=File.read(ARGV[0]).lines.map{|l| JSON.parse(l)}; exit 1 unless ls.length==2 && ls[0]["event"]=="begin" && ls[0]["cursor"]==3 && ls[1]["event"]=="end" && ls[1]["cursor"]==4' "$CM_ALERTS" || fail 'delivered events carry ordered cursors'
   out=$("$CM_CORE/bin/ug-status" --published "$CM_PUB")
   assert_contains '  event cursor: 4' "$out" 'plain status shows the event cursor'
@@ -92,4 +94,14 @@ t_44_21() {
   assert_contains '"event_cursor":null' "$out" 'an old status without an event cursor reads null'
   out=$("$CM_CORE/bin/ug-status" --published "$CM_PUB")
   assert_contains '  event cursor: unknown' "$out" 'plain status shows an unknown event cursor'
+
+  cm_fixture
+  cm_record err zzz-old 'old failure' 'fix old' 1
+  printf 'alert:\n  - %s\n  - %s\n  - %s\n' "$CM_ALERT" "$CM_ALERTS" "$CM_FAIL" >>"$CM_CONFIG"
+  cm_record err aaa-new 'new failure' 'fix new' 1
+  assert_eq 2 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'enabling alerts delivers both previously active and new problems'
+  /usr/bin/ruby -rjson -e '
+ls = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
+exit 1 unless ls.map { |x| [x["id"], x["cursor"]] } == [["zzz-old", 1], ["aaa-new", 2]]
+' "$CM_ALERTS" || fail 'previously active problems are queued in cursor order before newer ones'
 }

@@ -1312,16 +1312,7 @@ module UG
     end
 
     def installed_version(name)
-      path = File.join(@root, 'tools', name, 'current')
-      begin
-        st = File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
-      end
-      return nil unless st.symlink?
-      target = File.readlink(path)
-      base = File.basename(target.sub(%r{/+\z}, ''))
-      VERSION_RE =~ base ? base : nil
+      UG::Services.installed_version(@root, name)
     end
 
     def held?(entry)

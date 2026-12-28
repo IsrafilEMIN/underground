@@ -550,12 +550,24 @@ module UG
     end
 
     def self.installed_version(root, name)
-      path = File.join(root, 'tools', name, 'current')
+      return nil unless root.is_a?(String) && root.start_with?('/') && name.is_a?(String) && NAME_RE =~ name
+      root_st = lstat(root)
+      return nil unless root_st && root_st.directory? && !root_st.symlink? &&
+                        (root_st.uid == 0 || root_st.uid == Process.uid) && (root_st.mode & 0o022) == 0
+      tools_path = File.join(root, 'tools')
+      tools_st = lstat(tools_path)
+      return nil unless tools_st && tools_st.directory? && !tools_st.symlink? &&
+                        (tools_st.uid == 0 || tools_st.uid == Process.uid) && (tools_st.mode & 0o022) == 0
+      path = File.join(tools_path, name, 'current')
       st = lstat(path)
       return nil unless st && st.symlink?
       target = File.readlink(path)
-      base = File.basename(target.sub(%r{/+\z}, ''))
-      VERSION_RE =~ base ? base : nil
+      return nil unless target == File.basename(target) && VERSION_RE =~ target && !%w[latest current].include?(target)
+      dir = File.join(tools_path, name, target)
+      dst = lstat(dir)
+      return nil unless dst && dst.directory? && !dst.symlink? &&
+                        (dst.uid == 0 || dst.uid == Process.uid) && (dst.mode & 0o022) == 0
+      target
     rescue StandardError
       nil
     end
