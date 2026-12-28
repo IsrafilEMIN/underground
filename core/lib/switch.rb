@@ -184,6 +184,14 @@ module UG
 
     attr_accessor :old_target, :old_plist, :wait, :resource, :receipt, :move_id
 
+    def handover?
+      !@old_target.nil?
+    end
+
+    def receipt_check?
+      handover? || !@receipt.nil?
+    end
+
     def lock_path
       File.join(@data, 'services.lock')
     end
@@ -204,15 +212,15 @@ module UG
     end
 
     def validate_switch_options!(action, name, entry)
-      if @old_target && @resource.nil?
-        domain, = old_parts
-        resource_unreadable! if domain == 'system'
-      end
+      resource_unreadable! if handover? && @resource.nil?
       if @resource
-        unless @old_target
+        unless handover?
           raise UG::Error.new(78, 'switch-settings', '--resource needs --old', 'give the old launchd target')
         end
         @resource_identity = resource_probe!(false)
+      end
+      if handover? && @receipt.nil? && @move_id.nil?
+        raise UG::Error.new(78, 'switch-settings', 'a move needs --receipt and --move-id', 'give the receipt file and move identifier')
       end
       return unless @receipt || @move_id
       if @receipt.nil? || @move_id.nil?
@@ -228,7 +236,10 @@ module UG
     end
 
     def arm_receipt!(name)
-      return if @receipt.nil?
+      return if @receipt.nil? && !handover?
+      if @receipt.nil? || @move_id.nil?
+        raise UG::Error.new(78, 'switch-settings', 'a move needs --receipt and --move-id', 'give the receipt file and move identifier')
+      end
       @receipt_guard = Receipt.new(@receipt, name, @move_id)
     end
 
@@ -261,7 +272,8 @@ module UG
     end
 
     def verify_resource_free!
-      return if @resource.nil?
+      return if @resource.nil? && !handover?
+      resource_unreadable! if @resource.nil?
       identity = resource_probe!(true)
       resource_unreadable! unless @resource_identity == identity
     end
@@ -523,15 +535,22 @@ module UG
     end
 
     def recover_old_before_new!(name)
-      return true unless @old_target && @old_changed
+      return true unless handover? && @old_changed
       if @old_was_loaded
+        state = old_state
+        if state == 'running' || state == 'idle'
+          restored = restore_old_enable!
+          @old_restore_safe = restored
+          @old_active = restored
+          return restored
+        end
         begin
-          arm_receipt!(name) unless @receipt.nil?
+          arm_receipt!(name) if receipt_check?
         rescue UG::Error
           return false
         end
         return false unless start_old!
-        unless @receipt.nil?
+        if receipt_check?
           begin
             return wait_old_proof!
           rescue UG::Error
@@ -633,7 +652,11 @@ module UG
     def wait_proof(name, entry, started_at = nil, baseline_runs = nil)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
       loop do
-        receipt_ok = @receipt_guard.nil? || @receipt_guard.received?
+        receipt_ok = if handover?
+                       !@receipt_guard.nil? && @receipt_guard.received?
+                     else
+                       @receipt_guard.nil? || @receipt_guard.received?
+                     end
         return true if receipt_ok && proof_ok?(name, entry, started_at, baseline_runs)
         return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
         sleep 0.25
@@ -644,7 +667,11 @@ module UG
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
       loop do
         state = old_state
-        receipt_ok = @receipt_guard.nil? || @receipt_guard.received?
+        receipt_ok = if handover?
+                       !@receipt_guard.nil? && @receipt_guard.received?
+                     else
+                       @receipt_guard.nil? || @receipt_guard.received?
+                     end
         return true if receipt_ok && (state == 'running' || state == 'idle')
         return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
         sleep 0.25
@@ -694,7 +721,8 @@ module UG
     end
 
     def verify_rollback_resource_free!(label)
-      return if @resource.nil?
+      return if @resource.nil? && !handover?
+      resource_unreadable! if @resource.nil?
       verify_resource_free!
     rescue UG::Error => e
       raise rollback_error("the resource is still held after stopping #{label}: #{e.message}")
@@ -714,17 +742,17 @@ module UG
       unless new_stopped?(name, entry)
         raise rollback_error("service #{name} or its route is still active")
       end
-      if @old_target && @old_changed
+      if handover? && @old_changed
         verify_rollback_resource_free!(name)
         if @old_was_loaded
           begin
-            arm_receipt!(name) unless @receipt.nil?
+            arm_receipt!(name) if receipt_check?
           rescue UG::Error => e
             raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
           end
           restored = start_old!
           raise rollback_error('the old service could not be started again') unless restored
-          unless @receipt.nil?
+          if receipt_check?
             restore_proven = begin
               wait_old_proof!
             rescue UG::Error => e
@@ -754,7 +782,7 @@ module UG
       applied = nil
       started_at = nil
       baseline_runs = nil
-      unless @receipt.nil?
+      if receipt_check?
         begin
           arm_receipt!(name)
         rescue UG::Error => e
@@ -773,7 +801,7 @@ module UG
       unless on_confirmed?(applied, name, entry)
         raise rollback_error("service #{name} is not confirmed on after rollback")
       end
-      unless @receipt.nil?
+      if receipt_check?
         rollback_new_proven = begin
           wait_proof(name, entry, started_at, baseline_runs)
         rescue UG::Error => e
@@ -821,9 +849,9 @@ module UG
         end
         new_phase = false
         begin
-          stop_old! if @old_target
-          verify_resource_free! if @old_target && @resource
-          arm_receipt!(name) unless @receipt.nil?
+          stop_old! if handover?
+          verify_resource_free! if handover?
+          arm_receipt!(name) if receipt_check?
           new_phase = true
           started_at = Services.now_iso
           baseline = @engine.saved_job_state(name, entry['as'])
@@ -915,13 +943,13 @@ module UG
                      end
             raise UG::Error.new(1, 'switch-failed', "service #{name} did not stop cleanly: #{reason}", 'the service did not stop')
           end
-          verify_resource_free! if @old_target && @resource
-          if @old_target && @old_plist
-            arm_receipt!(name) unless @receipt.nil?
+          verify_resource_free! if handover?
+          if handover? && @old_plist
+            arm_receipt!(name) if receipt_check?
             unless start_old!
               raise UG::Error.new(1, 'switch-failed', 'the old service could not be started', 'the old service could not be started')
             end
-            unless @receipt.nil?
+            if receipt_check?
               reverse_proven = wait_old_proof!
               unless reverse_proven
                 raise UG::Error.new(124, 'switch-timeout', "service #{name} did not prove a good run in time", 'the switch takes too long')

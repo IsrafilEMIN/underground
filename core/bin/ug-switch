@@ -179,7 +179,7 @@ begin
     end
     exit 0
   else
-    raise UG::Error.new(64, 'usage', 'usage: ug-switch --config PATH [--json] [--old TARGET --old-plist PATH --resource PATH] [--receipt PATH --move-id ID] [--wait N] on|off NAME | status', 'call it as the message shows')
+    raise UG::Error.new(64, 'usage', 'usage: ug-switch --config PATH [--json] [--old TARGET --old-plist PATH --resource PATH --receipt PATH --move-id ID] [--wait N] on|off NAME | status', 'call it as the message shows')
   end
 rescue UG::Error => e
   if json_out

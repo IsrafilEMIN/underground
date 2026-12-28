@@ -54,9 +54,10 @@ t_50_30() {
   local plist=$SV_T/old/old.plist
   sv_sw_old_fixture "$plist" com.old.one at
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
   : >"$SV_ST/launchctl.log"
   : >"$SV_ST/print_error"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 77 "$(sv_sw_field code)" 'an unreadable old service state is refused as unsafe'
   assert_eq switch-old "$(sv_sw_field id)" 'an unreadable old service state error id'
   assert_contains 'could not be read' "$(sv_sw_field message)" 'the refusal names the unreadable state'
@@ -76,6 +77,7 @@ t_50_31() {
   sv_place_prog "$SV_COMMIT" bin/run
   sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
   local valid=$SV_T/old/valid.plist bad=$SV_T/old/bad.plist
   sv_old_plist "$valid" com.old.one
   cat >"$bad" <<'XML'
@@ -92,7 +94,7 @@ t_50_31() {
 </plist>
 XML
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$bad" on one
+  sv_sw_run --old gui/501/com.old.one "$bad" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 78 "$(sv_sw_field code)" 'a plist whose top-level label differs is refused'
   assert_eq switch-settings "$(sv_sw_field id)" 'the wrong label error id'
   assert_contains 'label' "$(sv_sw_field message)" 'the wrong label refusal names the label'
@@ -102,7 +104,7 @@ XML
   fi
   local target
   for target in gui/com.old.one system/501/com.old.one user//com.old.one bad/com.old.one gui/0/com.old.one; do
-    sv_sw_run --old "$target" "$valid" on one
+    sv_sw_run --old "$target" "$valid" "${SV_PROOF_FLAGS[@]}" on one
     assert_eq 78 "$(sv_sw_field code)" "the invalid domain $target is refused"
     assert_eq switch-settings "$(sv_sw_field id)" "the invalid domain $target error id"
   done
@@ -113,7 +115,7 @@ XML
   : >"$SV_ST/sudo.log"
   PATH="$fake:$PATH"
   export PATH
-  sv_sw_run --old system/com.old.one "$valid" on one
+  sv_sw_run --old system/com.old.one "$valid" "${SV_PROOF_FLAGS[@]}" on one
   PATH=$saved_path
   export PATH
   assert_eq 77 "$(sv_sw_field code)" 'a system old plist outside LaunchDaemons is refused as unsafe'
@@ -134,9 +136,10 @@ t_50_32() {
   local plist=$SV_T/old/old.plist
   sv_sw_old_fixture "$plist" com.old.one at
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
   : >"$SV_ST/launchctl.log"
   : >"$SV_ST/disable_old_fail"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 77 "$(sv_sw_field code)" 'a failed old disable stops the switch'
   assert_eq switch-old "$(sv_sw_field id)" 'the failed old disable error id'
   assert_contains 'could not be disabled' "$(sv_sw_field message)" 'the failed old disable refusal names the disable'
@@ -150,7 +153,7 @@ t_50_32() {
   : >"$SV_ST/launchctl.log"
   printf '1\n' >"$SV_ST/bootout_delay"
   : >"$SV_ST/bootout_in_progress"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   rm -f "$SV_ST/bootout_delay" "$SV_ST/bootout_in_progress"
   assert_eq true "$(sv_sw_field ok)" "the switched service succeeds after disable works ($SV_SW_OUT)"
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the switched service is recorded on'
@@ -162,7 +165,7 @@ t_50_32() {
   bootout_line=$(sv_sw_line 'bootout gui/501/com.old.one') || fail 'switch on did not boot out the old job'
   [[ $disable_line -lt $bootout_line ]] || fail 'the old job was booted out before it was disabled'
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" off one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" off one
   assert_eq true "$(sv_sw_field ok)" "the switch off restores the old job ($SV_SW_OUT)"
   enable_line=$(sv_sw_line 'enable gui/501/com.old.one') || fail 'switch off did not enable the old job'
   bootstrap_line=$(sv_sw_line "bootstrap gui/501 $plist") || fail 'switch off did not bootstrap the old job'
@@ -180,8 +183,9 @@ t_50_33() {
   local plist=$SV_T/old/old.plist state=$SV_OWNER_HOME/.local/state/underground/services/one.json
   sv_sw_old_fixture "$plist" com.old.one at
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 124 "$(sv_sw_field code)" 'an at migration waits for a new scheduled run instead of mere loaded'
   assert_eq switch-timeout "$(sv_sw_field id)" 'the at migration timeout id'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the unproven at migration restored the off state'
@@ -190,7 +194,7 @@ t_50_33() {
   [[ ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the restored old job after the at timeout is disabled'
   printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
   : >"$SV_ST/at_runs"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq true "$(sv_sw_field ok)" "an at migration succeeds after a new scheduled run ($SV_SW_OUT)"
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the at migration records the service on'
   [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the at migration did not write the new plist'
@@ -202,7 +206,7 @@ t_50_33() {
   sv_manifest "$SV_COMMIT" "$(sv_service_json one 'on call' owner)"
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 2 "$(sv_sw_field code)" 'an on call old migration is refused on'
   assert_eq switch-unsupported "$(sv_sw_field id)" 'the on call migration refusal id on'
   assert_contains 'on-call' "$(sv_sw_field message)" 'the on call refusal says it is on-call'
@@ -217,7 +221,7 @@ t_50_33() {
   sv_sw_run on one
   assert_eq true "$(sv_sw_field ok)" "the on call service switches on without --old ($SV_SW_OUT)"
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" off one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" off one
   assert_eq 2 "$(sv_sw_field code)" 'an on call old migration is refused off'
   assert_eq switch-unsupported "$(sv_sw_field id)" 'the on call migration refusal id off'
   assert_contains 'not a launchd job' "$(sv_sw_field message)" 'the off refusal says it is not a launchd job'
@@ -239,9 +243,10 @@ t_50_34() {
   local plist=$SV_T/old/old.plist
   sv_sw_old_fixture "$plist" com.old.one at
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
   : >"$SV_ST/launchctl.log"
   : >"$SV_ST/bootout_old_fail"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 77 "$(sv_sw_field code)" 'a failed old bootout stops the switch'
   assert_eq switch-old "$(sv_sw_field id)" 'the failed old bootout error id'
   assert_contains 'could not be stopped' "$(sv_sw_field message)" 'the failed old bootout refusal names the stop'
@@ -255,7 +260,7 @@ t_50_34() {
   rm -f "$SV_ST/bootout_old_fail"
   : >"$SV_ST/noruns"
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 124 "$(sv_sw_field code)" 'a failed new proof rolls back to the old job'
   assert_eq switch-timeout "$(sv_sw_field id)" 'the failed new proof error id'
   assert_contains 'old service was restored' "$(sv_sw_field action)" 'the failed new proof reports the old service restored'
@@ -292,7 +297,7 @@ sw54_refuse() {
   local label=$1 file=$2 action=$3
   : >"$SV_ST/launchctl.log"
   : >"$SV_ST/sudo.log"
-  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" "$action" one
+  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" "$action" one
   assert_eq 77 "$(sv_sw_field code)" "$label is refused as unsafe"
   assert_eq services-unsafe "$(sv_sw_field id)" "$label refusal id"
   assert_contains "$file" "$(sv_sw_field message)" "$label refusal names the file"
@@ -316,6 +321,7 @@ t_50_54() {
   uid=$(id -u)
   new_loaded=$SV_ST/loaded/user_${uid}_underground_svc_one
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
   cp "$state" "$SV_T/state.off"
   cp "$applied" "$SV_T/applied.off"
   chmod 600 "$SV_T/state.off" "$SV_T/applied.off"
@@ -323,7 +329,7 @@ t_50_54() {
   sw54_reset_off
   rm -f "$state" "$applied"
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq true "$(sv_sw_field ok)" "missing fresh state files allow switch on ($SV_SW_OUT)"
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$state")" 'fresh switch on records one enabled'
   [[ -f $new_plist ]] || fail 'fresh switch on did not write the new plist'
@@ -412,7 +418,7 @@ t_50_54() {
 
   sw54_reset_off
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq true "$(sv_sw_field ok)" "valid files recover the switch on ($SV_SW_OUT)"
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$state")" 'recovered switch on records one enabled'
   [[ -f $new_plist && -e $new_loaded && ! -e $old_loaded && -f $old_disabled ]] ||
@@ -452,7 +458,7 @@ t_50_54() {
 
   sw54_reset_on
   : >"$SV_ST/launchctl.log"
-  sv_sw_run --old gui/501/com.old.one "$plist" off one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" off one
   assert_eq true "$(sv_sw_field ok)" "valid files recover the switch off ($SV_SW_OUT)"
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$state")" 'recovered switch off clears the enabled state'
   [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'recovered switch off did not restore the old job'
@@ -675,6 +681,11 @@ sw58_prepare() {
   chmod 644 "$SW58_RESOURCE"
   : >"$SW58_RECEIPT"
   chmod 600 "$SW58_RECEIPT"
+  printf '%s\n' "$SW58_RECEIPT" >"$SV_ST/proof_receipt_path"
+  printf 'one\n' >"$SV_ST/proof_receipt_service"
+  printf 'move1\n' >"$SV_ST/proof_receipt_move"
+  printf 'fresh\n' >"$SV_ST/proof_receipt_new"
+  printf 'fresh\n' >"$SV_ST/proof_receipt_old"
   mkdir -p "$SV_ST/loaded" "$SV_ST/mode"
   : >"$SV_ST/loaded/system_com_old_one"
   printf 'waiting\n' >"$SV_ST/mode/system_com_old_one"
@@ -767,16 +778,12 @@ t_50_58() {
 
   sw58_meta_reset
   : >"$SW58_RECEIPT"
-  rm -f "$SW58_TRIGGER_MARK"
-  export SW58_RECEIPT_TRIGGER=1 SW58_RECEIPT="$SW58_RECEIPT" SW58_MOVE_ID=move1 SW58_TRIGGER_MARK="$SW58_TRIGGER_MARK"
   sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" --receipt "$SW58_RECEIPT" --move-id move1 on one
-  unset SW58_RECEIPT_TRIGGER
   assert_eq true "$(sv_sw_field ok)" "the system forward switch succeeds ($SV_SW_OUT)"
   assert_eq on "$(sv_sw_field result.state)" 'the system forward result is on'
   assert_eq system/com.old.one "$(sv_sw_field result.old)" 'the system forward result reports the old target'
   assert_eq one "$(sw58_enabled)" 'the system forward switch records one enabled'
   [[ -f $new_plist && -f $new_loaded && ! -e $old_loaded && -f $old_disabled ]] || fail 'the system forward switch did not replace the old job'
-  [[ -f $SW58_TRIGGER_MARK ]] || fail 'the system forward switch did not reach the first job status'
   assert_eq '1|one|move1' "$(sw58_receipt_summary)" 'the system forward switch appended one matching receipt line'
   local print_line disable_line bootout_line
   print_line=$(sw58_boundary_line /usr/bin/sudo /bin/launchctl print "$SW58_OLD_TARGET") || fail 'the system forward switch did not print the old job'
@@ -791,7 +798,7 @@ t_50_58() {
   sv_sw_line 'bootout system/com.old.one' >/dev/null || fail 'the system forward switch did not boot out the old job'
 
   sw58_meta_reset
-  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" off one
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --receipt "$SW58_RECEIPT" --move-id move1 off one
   assert_eq 77 "$(sv_sw_field code)" 'a system old target off without --resource is refused'
   assert_eq switch-resource "$(sv_sw_field id)" 'the off missing system resource error id'
   assert_eq 'resource state could not be read' "$(sv_sw_field message)" 'the off missing system resource refusal names the unreadable state'
@@ -806,8 +813,9 @@ t_50_58() {
   assert_eq '1|one|move1' "$(sw58_receipt_summary)" 'the off missing system resource refusal changed the receipt'
 
   sw58_meta_reset
+  : >"$SW58_RECEIPT"
   export SW58_PRINT_FILE=$SV_T/old/print.idle
-  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" off one
+  sw58_run --old "$SW58_OLD_TARGET" --old-plist "$SW58_PLIST" --resource "$SW58_RESOURCE" --receipt "$SW58_RECEIPT" --move-id move1 off one
   assert_eq true "$(sv_sw_field ok)" "the system reverse switch succeeds ($SV_SW_OUT)"
   assert_eq off "$(sv_sw_field result.state)" 'the system reverse result is off'
   assert_eq '' "$(sw58_enabled)" 'the system reverse switch clears the enabled service'
@@ -1025,7 +1033,8 @@ t_50_63() {
   : >"$SV_ST/launchctl.log"
   sw6_mode new_receipt fresh
   sw6_mode old_receipt none
-  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" on one
+  printf 'forward2\n' >"$SV_ST/move_id"
+  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id forward2 on one
   assert_eq 0 "$SW6_RC" "the second forward fixture succeeds ($SW6_OUT)"
   assert_eq one "$(sw6_enabled)" 'the second forward fixture recorded the new service on'
 
@@ -1097,4 +1106,151 @@ t_50_64() {
   assert_eq '' "$(sw6_enabled)" 'the held reverse rollback left the new service off'
   [[ ! -e $SW6_NEW_PLIST && ! -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the held reverse rollback left a job active'
   assert_eq 0 "$(sw6_receipt_lines)" 'the held reverse rollback wrote no receipt'
+}
+
+t_50_68() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  local plist=$SV_T/old/old.plist new_plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  local old_loaded=$SV_ST/loaded/gui_501_com_old_one old_disabled=$SV_ST/disabled/gui_501_com_old_one
+  sv_sw_old_fixture "$plist" com.old.one at
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
+  : >"$SV_ST/launchctl.log"
+  sv_sw_run --old gui/501/com.old.one "$plist" --receipt "$SV_PROOF_REC" --move-id move1 on one
+  assert_eq 77 "$(sv_sw_field code)" 'a gui move without --resource is refused'
+  assert_eq switch-resource "$(sv_sw_field id)" 'the missing gui resource error id'
+  assert_eq 'resource state could not be read' "$(sv_sw_field message)" 'the missing gui resource refusal names the unreadable state'
+  assert_eq 'check the resource' "$(sv_sw_field action)" 'the missing gui resource refusal action'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the missing gui resource left the service off'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'the missing gui resource changed the jobs'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the missing gui resource changed launchd'
+  [[ ! -s $SV_PROOF_REC ]] || fail 'the missing gui resource wrote the receipt'
+
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" --receipt "$SV_PROOF_REC" --move-id move1 on one
+  assert_eq true "$(sv_sw_field ok)" "the gui move with proof succeeds ($SV_SW_OUT)"
+  local lines
+  lines=$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$SV_PROOF_REC")
+  : >"$SV_ST/launchctl.log"
+  sv_sw_run --old gui/501/com.old.one "$plist" --receipt "$SV_PROOF_REC" --move-id move1 off one
+  assert_eq 77 "$(sv_sw_field code)" 'a gui reverse move without --resource is refused'
+  assert_eq switch-resource "$(sv_sw_field id)" 'the missing gui reverse resource error id'
+  assert_eq 'resource state could not be read' "$(sv_sw_field message)" 'the missing gui reverse refusal names the unreadable state'
+  assert_eq 'check the resource' "$(sv_sw_field action)" 'the missing gui reverse refusal action'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the missing gui reverse resource left the service on'
+  [[ -f $new_plist && -e $SV_ST/loaded/user_$(id -u)_underground_svc_one && ! -e $old_loaded && -f $old_disabled ]] || fail 'the missing gui reverse resource changed the jobs'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the missing gui reverse resource changed launchd'
+  assert_eq "$lines" "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$SV_PROOF_REC")" 'the missing gui reverse resource changed the receipt'
+}
+
+t_50_69() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  local plist=$SV_T/old/old.plist new_plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  local old_loaded=$SV_ST/loaded/gui_501_com_old_one old_disabled=$SV_ST/disabled/gui_501_com_old_one
+  local missing=$SV_T/old/missing-receipt.jsonl
+  sv_sw_old_fixture "$plist" com.old.one at
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_proof_fixture one
+  rm -f "$missing"
+  : >"$SV_ST/launchctl.log"
+
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" on one
+  assert_eq 78 "$(sv_sw_field code)" 'a move without receipt or move id is refused'
+  assert_eq switch-settings "$(sv_sw_field id)" 'the missing receipt and move id error id'
+  assert_contains 'receipt' "$(sv_sw_field message)" 'the missing receipt and move id refusal names the receipt'
+  assert_contains 'move-id' "$(sv_sw_field message)" 'the missing receipt and move id refusal names the move id'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled ]] || fail 'the missing receipt and move id refusal changed the jobs'
+  [[ ! -s $SV_ST/launchctl.log ]] || fail 'the missing receipt and move id refusal changed launchd'
+  [[ ! -s $SV_PROOF_REC ]] || fail 'the missing receipt and move id refusal wrote the receipt'
+
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" --receipt "$SV_PROOF_REC" on one
+  assert_eq 78 "$(sv_sw_field code)" 'a move without --move-id is refused'
+  assert_eq switch-settings "$(sv_sw_field id)" 'the missing move id error id'
+  assert_contains '--receipt needs --move-id' "$(sv_sw_field message)" 'the missing move id refusal names the pair'
+
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" --move-id move1 on one
+  assert_eq 78 "$(sv_sw_field code)" 'a move without --receipt is refused'
+  assert_eq switch-settings "$(sv_sw_field id)" 'the missing receipt error id'
+  assert_contains '--receipt needs --move-id' "$(sv_sw_field message)" 'the missing receipt refusal names the pair'
+
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" --receipt "$missing" --move-id move1 on one
+  assert_eq 77 "$(sv_sw_field code)" 'a missing receipt file is refused before changes'
+  assert_eq switch-receipt "$(sv_sw_field id)" 'the missing receipt file error id'
+  assert_contains 'could not be read' "$(sv_sw_field message)" 'the missing receipt file refusal names the unreadable file'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled && ! -s $SV_ST/launchctl.log ]] || fail 'the missing receipt file refusal changed the handover'
+
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" --receipt "$SV_PROOF_REC" --move-id 'bad move' on one
+  assert_eq 78 "$(sv_sw_field code)" 'a bad move id is refused'
+  assert_eq switch-settings "$(sv_sw_field id)" 'the bad move id error id'
+  assert_contains 'safe identifier' "$(sv_sw_field message)" 'the bad move id refusal names the identifier rule'
+  [[ ! -e $new_plist && -f $old_loaded && ! -e $old_disabled && ! -s $SV_ST/launchctl.log ]] || fail 'the bad move id refusal changed the handover'
+
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
+  assert_eq true "$(sv_sw_field ok)" "the proof-complete move succeeds ($SV_SW_OUT)"
+  : >"$SV_ST/launchctl.log"
+  sv_sw_run --old gui/501/com.old.one "$plist" --resource "$SV_PROOF_RES" off one
+  assert_eq 78 "$(sv_sw_field code)" 'a reverse move without receipt or move id is refused'
+  assert_eq switch-settings "$(sv_sw_field id)" 'the reverse missing receipt and move id error id'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the refused reverse move left the service on'
+  [[ -f $new_plist && ! -s $SV_ST/launchctl.log ]] || fail 'the refused reverse move changed the jobs or launchd'
+}
+
+t_50_70() {
+  sw6_prep
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid
+  uid=$(id -u)
+  sv_old_plist "$plist" com.old.one keep
+  sw6_mode new_receipt fresh
+  sw6_mode old_receipt none
+  printf 'open\n' >"$SV_ST/move_id"
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id open on one
+  assert_eq 0 "$SW6_RC" "the forward proof fixture succeeds ($SW6_OUT)"
+  assert_eq one "$(sw6_enabled)" 'the forward proof fixture left the new service on'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  printf 'failnew\n' >"$SV_ST/move_id"
+  sw6_mode new_receipt none
+  sw6_mode old_receipt none
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id failnew off one
+  assert_eq 1 "$SW6_RC" "a reverse rollback without a fresh restored new receipt fails rollback ($SW6_OUT)"
+  assert_eq switch-rollback "$(sw6_field id)" 'the unproven reverse rollback id'
+  assert_contains 'did not prove a fresh result after rollback' "$(sw6_field text)" 'the unproven reverse rollback names the missing new result'
+  assert_eq one "$(sw6_enabled)" 'the failed reverse rollback kept the new service on'
+  [[ -f $SW6_NEW_PLIST && -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the failed reverse rollback left the jobs wrong'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  printf 'failservice\n' >"$SV_ST/move_id"
+  sw6_mode new_receipt wrong_service
+  sw6_mode old_receipt wrong_service
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id failservice off one
+  assert_eq 1 "$SW6_RC" "a restored new service with a wrong-service receipt fails rollback ($SW6_OUT)"
+  assert_eq switch-rollback "$(sw6_field id)" 'the wrong-service reverse rollback id'
+  assert_contains 'mismatched' "$(sw6_field text)" 'the wrong-service reverse rollback names the mismatch'
+  assert_eq one "$(sw6_enabled)" 'the wrong-service reverse rollback kept the new service on'
+  [[ -f $SW6_NEW_PLIST && -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the wrong-service reverse rollback left the jobs wrong'
+
+  : >"$rec"
+  chmod 600 "$rec"
+  printf 'failmove\n' >"$SV_ST/move_id"
+  sw6_mode new_receipt wrong_move
+  sw6_mode old_receipt wrong_move
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id failmove off one
+  assert_eq 1 "$SW6_RC" "a restored new service with a wrong-move receipt fails rollback ($SW6_OUT)"
+  assert_eq switch-rollback "$(sw6_field id)" 'the wrong-move reverse rollback id'
+  assert_contains 'mismatched' "$(sw6_field text)" 'the wrong-move reverse rollback names the mismatch'
+  assert_eq one "$(sw6_enabled)" 'the wrong-move reverse rollback kept the new service on'
+  [[ -f $SW6_NEW_PLIST && -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the wrong-move reverse rollback left the jobs wrong'
 }

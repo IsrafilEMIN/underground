@@ -122,6 +122,27 @@ case $1 in
     if [[ -f $st/disabled/$k ]]; then echo "service is disabled"; exit 1; fi
     mkdir -p "$st/loaded" "$st/mode"
     : >"$st/loaded/$k"
+    if [[ -f $st/proof_receipt_path && -f $st/proof_receipt_service && -f $st/proof_receipt_move ]]; then
+      rpath=$(<"$st/proof_receipt_path")
+      rservice=$(<"$st/proof_receipt_service")
+      rmove=$(<"$st/proof_receipt_move")
+      rmode=''
+      case $label in
+        underground.svc.*) [[ -f $st/proof_receipt_new ]] && rmode=$(<"$st/proof_receipt_new") ;;
+        *) [[ -f $st/proof_receipt_old ]] && rmode=$(<"$st/proof_receipt_old") ;;
+      esac
+      case $rmode in
+        fresh)
+          printf '{"service":"%s","move_id":"%s"}\n' "$rservice" "$rmove" >>"$rpath" ;;
+        duplicate)
+          printf '{"service":"%s","move_id":"%s"}\n' "$rservice" "$rmove" >>"$rpath"
+          printf '{"service":"%s","move_id":"%s"}\n' "$rservice" "$rmove" >>"$rpath" ;;
+        wrong_move)
+          printf '{"service":"%s","move_id":"wrong"}\n' "$rservice" >>"$rpath" ;;
+        wrong_service)
+          printf '{"service":"wrong","move_id":"%s"}\n' "$rmove" >>"$rpath" ;;
+      esac
+    fi
     if grep -q '<key>KeepAlive</key>' "$plist"; then echo always >"$st/mode/$k"
     elif grep -q '<key>StartInterval</key>' "$plist"; then echo every >"$st/mode/$k"
     elif grep -q '<key>StartCalendarInterval</key>' "$plist"; then echo at >"$st/mode/$k"
@@ -1115,6 +1136,7 @@ t_50_14() {
   sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
   sv_config
   mkdir -p "$SV_T/old"
+  sv_proof_fixture one
   printf '<plist><dict><key>Label</key><string>com.old.one</string></dict></plist>\n' >"$SV_T/old/old.plist"
   cat >"$SV_T/sw.rb" <<'RUBY'
 require 'json'
@@ -1128,6 +1150,16 @@ if args[0] == '--old'
   sw.old_target = args[1]
   sw.old_plist = args[2]
   args = args[3..-1]
+end
+while args.first && args.first.start_with?('--')
+  opt = args.shift
+  val = args.shift
+  case opt
+  when '--resource' then sw.resource = val
+  when '--receipt' then sw.receipt = val
+  when '--move-id' then sw.move_id = val
+  else raise ArgumentError, "unknown option #{opt}"
+  end
 end
 action = args.shift
 begin
@@ -1152,21 +1184,21 @@ RUBY
   printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
   : >"$SV_ST/noruns"
   local out plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
   assert_eq 124 "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["code"]')" 'a missing good run times out'
   [[ ! -e $plist ]] || fail 'failed switch left the new plist behind'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'failed switch restored the off state'
   [[ -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'rollback did not restart the old service'
   rm -f "$SV_ST/noruns"
   printf 'always\n' >"$SV_ST/mode/gui_501_com_old_one"
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
   assert_eq 75 "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["code"]')" 'a running old service blocks the switch'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'blocked switch left the new service off'
   printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
   assert_eq true "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["ok"].to_s')" "switch on with a good run succeeds ($out)"
   [[ -f $plist && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'switch on did not replace the old service'
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" off one 2>"$SV_T/sw.err") || fail "switch off crashed: $(<"$SV_T/sw.err")"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || fail "switch off crashed: $(<"$SV_T/sw.err")"
   assert_eq true "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["ok"].to_s')" "switch off starts the old service again ($out)"
   [[ ! -e $plist && -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'switch off did not restore the old service'
   [[ ! -s $SV_ST/sudo.log ]] || fail 'a gui old target does not use sudo'
@@ -1362,8 +1394,23 @@ args = ARGV.dup
 sw.wait = 1
 if args[0] == '--old'
   sw.old_target = args[1]
-  sw.old_plist = args[2]
-  args = args[3..-1]
+  if args[2] && !args[2].start_with?('--')
+    sw.old_plist = args[2]
+    args = args[3..-1]
+  else
+    args = args[2..-1]
+  end
+end
+while args.first && args.first.start_with?('--')
+  opt = args.shift
+  val = args.shift
+  case opt
+  when '--old-plist' then sw.old_plist = val
+  when '--resource' then sw.resource = val
+  when '--receipt' then sw.receipt = val
+  when '--move-id' then sw.move_id = val
+  else raise ArgumentError, "unknown option #{opt}"
+  end
 end
 action = args.shift
 begin
@@ -1393,6 +1440,26 @@ sv_sw_field() {
   printf '%s' "$SV_SW_OUT" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); v=ARGV[0].split(".").inject(d){|x,k| x.is_a?(Hash) ? x[k] : nil}; puts(v.nil? ? "" : v.to_s)' "$1"
 }
 
+sv_proof_fixture() {
+  local service=$1 res=${2:-} rec=${3:-} move=${4:-move1}
+  [[ -n $res ]] || res=$SV_T/old/resource.lock
+  [[ -n $rec ]] || rec=$SV_T/old/receipt.jsonl
+  mkdir -p "$(dirname "$res")" "$(dirname "$rec")"
+  : >"$res"
+  chmod 600 "$res"
+  : >"$rec"
+  chmod 600 "$rec"
+  SV_PROOF_RES=$res
+  SV_PROOF_REC=$rec
+  SV_PROOF_MOVE=$move
+  SV_PROOF_FLAGS=(--resource "$res" --receipt "$rec" --move-id "$move")
+  printf '%s\n' "$rec" >"$SV_ST/proof_receipt_path"
+  printf '%s\n' "$service" >"$SV_ST/proof_receipt_service"
+  printf '%s\n' "$move" >"$SV_ST/proof_receipt_move"
+  printf 'fresh\n' >"$SV_ST/proof_receipt_new"
+  printf 'fresh\n' >"$SV_ST/proof_receipt_old"
+}
+
 sv_set_enabled_file() {
   printf '{"format":1,"enabled":%s}\n' "$1" >"$SV_DATA/services.state.json"
   chmod 600 "$SV_DATA/services.state.json"
@@ -1409,13 +1476,14 @@ t_50_20() {
   sv_place_prog "$SV_COMMIT" bin/run
   sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
   mkdir -p "$SV_T/old" "$SV_ST/loaded" "$SV_ST/mode"
+  sv_proof_fixture one
   printf '<plist><dict><key>Label</key><string>com.old.one</string></dict></plist>\n' >"$SV_T/old/old.plist"
   : >"$SV_ST/loaded/gui_501_com_old_one"
   printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
   : >"$SV_ST/noruns"
   : >"$SV_ST/bootout_fail"
-  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" on one
+  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 1 "$(sv_sw_field code)" 'the rollback failure is a distinct switch failure'
   assert_eq switch-rollback "$(sv_sw_field id)" 'the rollback failure id is switch-rollback'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the failed rollback records the service off'
@@ -1519,6 +1587,7 @@ t_50_23() {
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the always service is off'
   [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the always service plist remains'
   mkdir -p "$SV_T/old" "$SV_ST/loaded" "$SV_ST/mode"
+  sv_proof_fixture one
   printf '<plist><dict><key>Label</key><string>com.old.keep</string><key>KeepAlive</key><true/></dict></plist>\n' >"$SV_T/old/keep.plist"
   : >"$SV_ST/loaded/gui_501_com_old_keep"
   printf 'always\n' >"$SV_ST/mode/gui_501_com_old_keep"
@@ -1528,7 +1597,7 @@ t_50_23() {
   printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":0,"timeout":false,"limit":null,"runs":3,"failures":2,"start_failed":false,"start_pid":9999}\n' "$SV_COMMIT" >"$state"
   chmod 600 "$state"
   : >"$SV_ST/noruns"
-  sv_sw_run --old gui/501/com.old.keep "$SV_T/old/keep.plist" on one
+  sv_sw_run --old gui/501/com.old.keep "$SV_T/old/keep.plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq 124 "$(sv_sw_field code)" 'an always proof does not pass before the wrapper records a matching start pid'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the unproven always start restored the off state'
   [[ -f $SV_ST/loaded/gui_501_com_old_keep ]] || fail 'the unproven always start did not restore the old job'
@@ -1536,7 +1605,7 @@ t_50_23() {
   rm -f "$SV_ST/noruns"
   printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":2,"timeout":false,"limit":null,"runs":3,"failures":2,"start_failed":true}\n' "$SV_COMMIT" >"$state"
   chmod 600 "$state"
-  sv_sw_run --old gui/501/com.old.keep "$SV_T/old/keep.plist" on one
+  sv_sw_run --old gui/501/com.old.keep "$SV_T/old/keep.plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq true "$(sv_sw_field ok)" "a KeepAlive old job switches without an idle wait ($SV_SW_OUT)"
   assert_eq false "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["start_failed"].to_s' "$state")" 'the wrapper start cleared stale start_failed'
   assert_eq 4242 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["start_pid"]' "$state")" 'the wrapper start recorded the launchd pid'
@@ -1675,19 +1744,21 @@ t_50_29() {
   sv_switch_scripts
   sv_place_prog "$SV_COMMIT" bin/run
   sv_manifest "$SV_COMMIT" "$(sv_service_json one 'at 01:02' owner)"
+  : >"$SV_ST/at_runs"
   sv_engine_run "$SV_COMMIT" 'one'
   mkdir -p "$SV_T/old" "$SV_ST/loaded" "$SV_ST/mode"
+  sv_proof_fixture one
   printf '<plist><dict><key>Label</key><string>com.old.fail</string></dict></plist>\n' >"$SV_T/old/old.plist"
   printf 'at\n' >"$SV_ST/mode/gui_501_com_old_fail"
   printf 'com.old.fail\n' >"$SV_ST/bootstrap_fail"
-  sv_sw_run --old gui/501/com.old.fail "$SV_T/old/old.plist" off one
+  sv_sw_run --old gui/501/com.old.fail "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" off one
   assert_eq 1 "$(sv_sw_field code)" 'switch off fails when the old service cannot start'
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the failed old start rollback kept the new service on'
   [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the failed old start rollback left the new plist gone'
   "$SV_B/launchctl" print "user/$(id -u)/underground.svc.one" >/dev/null 2>&1 || fail 'the new job is not loaded after rollback'
   [[ ! -e $SV_ST/loaded/gui_501_com_old_fail ]] || fail 'the old job is loaded despite the failed start'
   rm -f "$SV_ST/bootstrap_fail"
-  sv_sw_run --old gui/501/com.old.fail "$SV_T/old/old.plist" off one
+  sv_sw_run --old gui/501/com.old.fail "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" off one
   assert_eq true "$(sv_sw_field ok)" "the retried switch off succeeds ($SV_SW_OUT)"
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the retried switch off cleared enabled'
   [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the retried switch off left the new plist'
@@ -1952,7 +2023,7 @@ sv56_prestop_case() {
   : >"$SV_ST/launchctl.log"
   : >"$SV_ST/tailscale.log"
   rm -f "$SV_ST/tailscale_serve.json"
-  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" on web
+  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" on web
   assert_eq false "$(sv_sw_field ok)" "$label is refused"
   assert_eq 77 "$(sv_sw_field code)" "$label exits 77"
   assert_eq switch-upstream "$(sv_sw_field id)" "$label is switch-upstream"
@@ -2005,14 +2076,13 @@ t_50_56() {
   local old_loaded=$SV_ST/loaded/gui_501_com_old_one old_disabled=$SV_ST/disabled/gui_501_com_old_one
   sv_sw_old_fixture "$plist" com.old.one at
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
-  : >"$res"
-  chmod 600 "$res"
+  sv_proof_fixture one "$res"
   local out rc
 
   rm -f "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "a missing resource refuses on ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource refusal names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource refusal tells the owner to check the resource'
@@ -2027,7 +2097,7 @@ t_50_56() {
   chmod 000 "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "an unreadable resource refuses on ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource refusal names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource refusal tells the owner to check the resource'
@@ -2045,7 +2115,7 @@ t_50_56() {
   /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   exec 9>&-
   assert_eq 75 "$rc" "a held resource blocks on ($out)"
   assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource refusal names the held resource'
@@ -2065,7 +2135,7 @@ t_50_56() {
   rm -f "$old_disabled" "$new_plist"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 0 "$rc" "a free resource permits on ($out)"
   assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch on reports on'
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the free resource switch on recorded one enabled'
@@ -2074,7 +2144,7 @@ t_50_56() {
   rm -f "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "a missing resource refuses off ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource off names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource off tells the owner to check the resource'
@@ -2089,7 +2159,7 @@ t_50_56() {
   chmod 000 "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "an unreadable resource refuses off ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource off names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource off tells the owner to check the resource'
@@ -2107,7 +2177,7 @@ t_50_56() {
   /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   exec 9>&-
   assert_eq 75 "$rc" "a held resource blocks off ($out)"
   assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource off names the held resource'
@@ -2122,11 +2192,11 @@ t_50_56() {
     fail 'the held resource off started the old service'
   fi
 
-  sv_sw_run --old gui/501/com.old.one "$plist" on one
+  sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
   assert_eq true "$(sv_sw_field ok)" "the reset switch on succeeds ($SV_SW_OUT)"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" --resource "$res" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 0 "$rc" "a free resource permits off ($out)"
   assert_eq off "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch off reports off'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the free resource switch off cleared the enabled list'
@@ -2281,6 +2351,7 @@ t_50_59() {
   sv56_manifest normal /web http://127.0.0.1:8123
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
   sv_sw_old_fixture "$SV_T/old/old.plist" com.old.one at
+  sv_proof_fixture web
   sv56_prestop_case 'a route with a missing upstream' missing /web ''
   sv56_prestop_case 'a route with a null upstream' nil /web ''
   sv56_prestop_case 'a non-loopback upstream' normal /web http://10.0.0.5:8123

@@ -88,6 +88,9 @@ PS_PUBLISHED=''
 PS_INSTALLED_HOST=''
 PS_SYNC_PLIST=''
 PS_OLD_PLIST=''
+PS_PROOF_RES=''
+PS_PROOF_REC=''
+PS_PROOF_MOVE_FILE=''
 PS_KEY_FILES=()
 PS_SSH_KEY=''
 PS_SSH_BASE=()
@@ -1779,9 +1782,22 @@ TXT
 set -eu
 umask 077
 tag=${1:-tick}
-out="$HOME/.local/state/underground/services/proof-services-$tag.marker"
-mkdir -p "${out%/*}"
+base="$HOME/.local/state/underground/services"
+out="$base/proof-services-$tag.marker"
+mkdir -p "$base"
 printf '%s\n' "$tag" >>"$out"
+movefile="$base/proof-services-move.marker"
+rec="$base/proof-services-receipt.marker"
+if [ -f "$movefile" ] && [ -f "$rec" ]; then
+  read _svc mv < "$movefile" || true
+  lastf="$base/proof-services-seen-$tag.marker"
+  last=''
+  if [ -f "$lastf" ]; then last=$(/bin/cat "$lastf" 2>/dev/null || true); fi
+  if [ -n "${mv:-}" ] && [ "$last" != "$mv" ]; then
+    printf '{"service":"%s","move_id":"%s"}\n' "$tag" "$mv" >> "$rec"
+    printf '%s' "$mv" > "$lastf"
+  fi
+fi
 printf 'tick %s\n' "$tag"
 SH
   cat >"$c/proof-services/oncall.sh" <<'SH' || ps_die 'cannot write oncall.sh' 1
@@ -2313,18 +2329,47 @@ ps_proof_boundaries_base() {
   ps_ok 'owner-only files/state/manifests are refused to the agent; roles and switches are refused'
 }
 
+ps_prepare_handover_proof() {
+  local service=$1 move=$2 base="$PS_OWNER_HOME/.local/state/underground/services"
+  [[ -d $base && ! -L $base ]] || ps_die 'the owner service state folder is missing' 1
+  PS_PROOF_RES="$base/proof-services-resource.marker"
+  PS_PROOF_REC="$base/proof-services-receipt.marker"
+  PS_PROOF_MOVE_FILE="$base/proof-services-move.marker"
+  : >"$PS_PROOF_RES" || ps_die 'cannot write the proof resource file' 1
+  /bin/chmod 600 "$PS_PROOF_RES" || ps_die 'cannot protect the proof resource file' 1
+  : >"$PS_PROOF_REC" || ps_die 'cannot write the proof receipt file' 1
+  /bin/chmod 600 "$PS_PROOF_REC" || ps_die 'cannot protect the proof receipt file' 1
+  printf '%s %s\n' "$service" "$move" >"$PS_PROOF_MOVE_FILE" || ps_die 'cannot write the proof move file' 1
+  /bin/chmod 600 "$PS_PROOF_MOVE_FILE" || ps_die 'cannot protect the proof move file' 1
+  /bin/rm -f -- "$base"/proof-services-seen-*.marker 2>/dev/null || true
+}
+
 ps_prepare_old_job() {
-  local marker xml old_count old_before
+  local marker xml script old_count old_before
   ps_ensure_owner_state_dir
   old_before=$(ps_owner_marker_count old)
   marker="$PS_OWNER_HOME/.local/state/underground/services/proof-services-old.marker"
   xml=$PS_OLD_PLIST
+  script="$PS_WORK/proof-services-old.marker.sh"
   if [[ -e $xml || -L $xml ]]; then
     ps_die "old proof test job plist already exists: $xml" 1
   fi
   if /bin/launchctl print "user/$PS_OWNER_UID/local.proof-services.old" >/dev/null 2>&1; then
     ps_die 'old proof test job is already loaded' 1
   fi
+  cat >"$script" <<SH || ps_die 'cannot write the dummy old test job script' 1
+#!/bin/sh
+printf 'old\n' >> '$marker'
+movefile='$PS_OWNER_HOME/.local/state/underground/services/proof-services-move.marker'
+rec='$PS_OWNER_HOME/.local/state/underground/services/proof-services-receipt.marker'
+if [ -f "\$movefile" ] && [ -f "\$rec" ]; then
+  read s m < "\$movefile" || true
+  if [ -n "\${s:-}" ] && [ -n "\${m:-}" ]; then
+    printf '{"service":"%s","move_id":"%s"}\n' "\$s" "\$m" >> "\$rec"
+  fi
+fi
+SH
+  /bin/chmod 700 "$script" || ps_die 'cannot protect the dummy old test job script' 1
   cat >"$xml" <<XML || ps_die 'cannot write the dummy old test job plist' 1
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2335,8 +2380,7 @@ ps_prepare_old_job() {
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
-    <string>-c</string>
-    <string>printf 'old\n' &gt;&gt; '$marker'</string>
+    <string>$script</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -2447,7 +2491,8 @@ ps_proof_owner_timed_switch() {
   ps_prepare_old_job
   before_count=$(ps_owner_marker_count old)
   disabled_before=$(ps_old_disabled_line)
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --wait 6 on pslow
+  ps_prepare_handover_proof pslow proof-oncall
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-oncall --wait 6 on pslow
   ps_expect_eq 2 "$PS_SWITCH_RC" '--old with an on-call service is refused before any change'
   ps_expect_eq switch-unsupported "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'on-call migration refusal id'
   ps_expect_contains 'not a launchd job' "$PS_SWITCH_OUT" 'on-call migration refusal text'
@@ -2459,7 +2504,8 @@ ps_proof_owner_timed_switch() {
   [[ ! -e $(ps_owner_plist pslow) && ! -L $(ps_owner_plist pslow) ]] || ps_die 'refused on-call migration wrote a plist' 1
   if ps_owner_loaded pslow; then ps_die 'refused on-call migration loaded a job' 1; fi
   before_count=$(ps_owner_marker_count old)
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --wait 20 on ptick
+  ps_prepare_handover_proof ptick proof-on
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-on --wait 20 on ptick
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching ptick on with the old test job failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
   ps_expect_eq on "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'ptick switch state'
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list after ptick on'
@@ -2537,7 +2583,8 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list after owner reconcile'
   # off restores the old test job
   before_count=$(ps_owner_marker_count old)
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --wait 20 off ptick
+  ps_prepare_handover_proof ptick proof-off
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-off --wait 20 off ptick
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching ptick off with the old test job failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
   ps_expect_eq off "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'ptick switch off state'
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after ptick off'
@@ -2997,7 +3044,8 @@ ps_proof_timed_timeout_rollback() {
   ps_prepare_old_job
   old_before=$(ps_owner_marker_count old)
   ps_old_job_locked || ps_die 'old test job is not loaded before rollback test' 1
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --wait 6 on pslowtick
+  ps_prepare_handover_proof pslowtick proof-timeout
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-timeout --wait 6 on pslowtick
   ps_expect_eq 124 "$PS_SWITCH_RC" 'timed timeout switch ends with 124'
   ps_expect_eq switch-timeout "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'timed timeout error id'
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list restored after timeout rollback'

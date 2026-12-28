@@ -2673,7 +2673,7 @@
 +          @engine.set_enabled(enabled)
 
 @ 50.14 core/lib/switch.rb
--          stop_old! if @old_target
+-          stop_old! if handover?
 +          nil
 
 @ 50.15 core/lib/sync.rb
@@ -2980,10 +2980,12 @@
 
 @ 50.64 core/lib/switch.rb
 -    def verify_rollback_resource_free!(label)
--      return if @resource.nil?
+-      return if @resource.nil? && !handover?
+-      resource_unreadable! if @resource.nil?
 -      verify_resource_free!
 +    def verify_rollback_resource_free!(label)
-+      return if @resource.nil?
++      return if @resource.nil? && !handover?
++      resource_unreadable! if @resource.nil?
 +      nil
 
 @ 50.60 core/bin/ug-run
@@ -3112,4 +3114,18 @@
 @ 44.27 core/bin/ug-log
 -    elsif cursor_filter > event_cursor
 +    elsif false
+
+@ 50.68 core/lib/switch.rb
+-      resource_unreadable! if handover? && @resource.nil?
++      resource_unreadable! if handover? && @resource.nil? && old_parts[0] == 'system'
+
+@ 50.69 core/lib/switch.rb
+-      if handover? && @receipt.nil? && @move_id.nil?
++      if false
+
+@ 50.70 core/lib/switch.rb
+-        rollback_new_proven = begin
+-          wait_proof(name, entry, started_at, baseline_runs)
++        rollback_new_proven = begin
++          true
 
