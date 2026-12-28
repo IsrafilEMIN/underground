@@ -541,6 +541,92 @@ sv_has_problem() {
   printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].to_a.any?{|p| p["id"]==ARGV[0]}.to_s' "$1"
 }
 
+sv_tcp_listener_start() {
+  local port_file=$SV_T/listener.port err=$SV_T/listener.err
+  rm -f "$port_file" "$err"
+  /usr/bin/ruby -rsocket -e '
+    port_file = ARGV[0]
+    parent = Process.ppid
+    srv = TCPServer.new("127.0.0.1", 0)
+    tmp = port_file + ".tmp"
+    File.write(tmp, "#{srv.addr[1]}\n")
+    File.rename(tmp, port_file)
+    loop do
+      if IO.select([srv], nil, nil, 0.2)
+        begin
+          sock = srv.accept_nonblock
+          sock.close
+        rescue IO::WaitReadable, Errno::EAGAIN, Errno::ECONNABORTED, Errno::EPIPE
+          nil
+        end
+      end
+      break if Process.ppid != parent
+    end
+  ' "$port_file" </dev/null >/dev/null 2>"$err" &
+  SV_TCP_LISTENER_PID=$!
+  local i
+  for ((i = 0; i < 100; i++)); do
+    if [[ -s $port_file ]]; then
+      SV_TCP_LISTENER_PORT=$(<"$port_file")
+      [[ $SV_TCP_LISTENER_PORT =~ ^[0-9]+$ ]] || fail "the disposable listener wrote a bad port: $SV_TCP_LISTENER_PORT"
+      return 0
+    fi
+    kill -0 "$SV_TCP_LISTENER_PID" 2>/dev/null || break
+    sleep 0.05
+  done
+  fail "the disposable listener did not start: $(cat "$err" 2>/dev/null)"
+}
+
+sv_tcp_listener_stop() {
+  local pid=${SV_TCP_LISTENER_PID:-}
+  SV_TCP_LISTENER_PID=''
+  [[ -n $pid ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+sv_unix_listener_start() {
+  local path=$1 ready=$SV_T/unix.ready err=$SV_T/unix.err
+  rm -f "$path" "$ready" "$err"
+  /usr/bin/ruby -rsocket -e '
+    path, ready = ARGV
+    parent = Process.ppid
+    srv = UNIXServer.new(path)
+    File.write(ready, "ready\n")
+    loop do
+      if IO.select([srv], nil, nil, 0.2)
+        begin
+          sock = srv.accept_nonblock
+          sock.close
+        rescue IO::WaitReadable, Errno::EAGAIN, Errno::ECONNABORTED, Errno::EPIPE
+          nil
+        end
+      end
+      break if Process.ppid != parent
+    end
+  ' "$path" "$ready" </dev/null >/dev/null 2>"$err" &
+  SV_UNIX_LISTENER_PID=$!
+  local i
+  for ((i = 0; i < 100; i++)); do
+    if [[ -s $ready ]]; then return 0; fi
+    kill -0 "$SV_UNIX_LISTENER_PID" 2>/dev/null || break
+    sleep 0.05
+  done
+  fail "the disposable unix listener did not start: $(cat "$err" 2>/dev/null)"
+}
+
+sv_unix_listener_stop() {
+  local pid=${SV_UNIX_LISTENER_PID:-}
+  SV_UNIX_LISTENER_PID=''
+  [[ -n $pid ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+sv_free_tcp_port() {
+  /usr/bin/ruby -rsocket -e 'srv = TCPServer.new("127.0.0.1", 0); print srv.addr[1]; srv.close'
+}
+
 t_50_1() {
   sv_fixture
   sv_parse_services $'format: 1\nservices:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n  - name: two\n    run: ["store:bin/two"]\n    as: owner\n    when: at 20:00\n    limit: 4h\n'
@@ -1339,7 +1425,9 @@ t_50_21() {
   sv_config
   sv_switch_scripts
   sv_place_prog "$SV_COMMIT" bin/run
-  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"0123456789abcdef0123456789abcdef01234567","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"owner","when":"at 01:02","when_kind":"at","interval":null,"calendar":[1,2],"requires":null,"route":"/web","upstream":"http://127.0.0.1:8123","allowed_args":[],"limit":null}]}'
+  sv_tcp_listener_start
+  local manifest='{"format":1,"commit":"'"$SV_COMMIT"'","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"owner","when":"at 01:02","when_kind":"at","interval":null,"calendar":[1,2],"requires":null,"route":"/web","upstream":"http://127.0.0.1:'"$SV_TCP_LISTENER_PORT"'","allowed_args":[],"limit":null}]}'
+  sv_manifest "$SV_COMMIT" "$manifest"
   SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
   : >"$SV_ST/tailscale_fail"
   sv_sw_run on web
@@ -1352,6 +1440,7 @@ t_50_21() {
   sv_sw_run on web
   assert_eq true "$(sv_sw_field ok)" "a good route switch succeeds ($SV_SW_OUT)"
   assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the good switch records the route'
+  sv_tcp_listener_stop
   : >"$SV_ST/tailscale_off_fail"
   : >"$SV_ST/tailscale.log"
   sv_sw_run off web
@@ -1818,6 +1907,89 @@ JSON
   ' "$out" || fail 'a refusal must not return the enabled list'
 }
 
+sv56_manifest() {
+  local mode=$1 route=$2 upstream=$3
+  /usr/bin/ruby -rjson -e '
+    path, commit, mode, route, upstream = ARGV
+    entry = {
+      "name" => "web", "run" => ["store:bin/run"], "as" => "owner",
+      "when" => "always", "when_kind" => "always", "interval" => nil,
+      "calendar" => nil, "requires" => nil, "route" => route,
+      "upstream" => upstream, "allowed_args" => [], "limit" => nil
+    }
+    if mode == "missing"
+      entry.delete("upstream")
+    elsif mode == "nil"
+      entry["upstream"] = nil
+    end
+    doc = { "format" => 1, "commit" => commit, "owner_only" => [], "tools" => {},
+            "services" => [entry] }
+    File.write(path, JSON.generate(doc) + "\n")
+  ' "$SV_DATA/services/$SV_COMMIT.json" "$SV_COMMIT" "$mode" "$route" "$upstream"
+  chmod 600 "$SV_DATA/services/$SV_COMMIT.json"
+}
+
+sv56_enabled() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json"
+}
+
+sv56_applied_jobs() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.sort.inspect' "$SV_DATA/services.applied.json"
+}
+
+sv56_applied_routes() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json"
+}
+
+sv56_prestop_case() {
+  local label=$1 mode=$2 route=$3 upstream=$4
+  local plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist
+  sv56_manifest "$mode" "$route" "$upstream"
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" on web
+  assert_eq false "$(sv_sw_field ok)" "$label is refused"
+  assert_eq 77 "$(sv_sw_field code)" "$label exits 77"
+  assert_eq switch-upstream "$(sv_sw_field id)" "$label is switch-upstream"
+  assert_contains 'upstream' "$(sv_sw_field message)" "$label names the upstream"
+  assert_eq '[]' "$(sv56_enabled)" "$label leaves the service off"
+  assert_eq '[]' "$(sv56_applied_jobs)" "$label leaves no applied job"
+  assert_eq '[]' "$(sv56_applied_routes)" "$label leaves no applied route"
+  [[ ! -e $plist ]] || fail "$label wrote the new plist"
+  [[ -f $SV_ST/loaded/gui_501_com_old_one && ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail "$label changed the old job"
+  if grep -q -E '^(disable|bootout|bootstrap|enable) ' "$SV_ST/launchctl.log"; then
+    fail "$label changed launchd"
+  fi
+  assert_eq 0 "$(sv_ts_mutations)" "$label wrote no Serve route"
+  [[ ! -e $SV_ST/tailscale_serve.json ]] || fail "$label wrote the Serve config"
+  [[ ! -e $SV_DATA/services.switch.json ]] || fail "$label recorded a switch"
+}
+
+sv56_probe_case() {
+  local label=$1 mode=$2 route=$3 upstream=$4
+  local plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist
+  sv56_manifest "$mode" "$route" "$upstream"
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_sw_run on web
+  assert_eq false "$(sv_sw_field ok)" "$label does not succeed"
+  assert_eq 77 "$(sv_sw_field code)" "$label exits 77"
+  assert_eq switch-upstream "$(sv_sw_field id)" "$label is switch-upstream"
+  assert_contains 'upstream' "$(sv_sw_field message)" "$label names the upstream"
+  assert_contains 'rolled back' "$(sv_sw_field action)" "$label reports a rollback"
+  assert_eq '[]' "$(sv56_enabled)" "$label leaves the service off"
+  assert_eq '[]' "$(sv56_applied_jobs)" "$label leaves no applied job"
+  assert_eq '[]' "$(sv56_applied_routes)" "$label leaves no applied route"
+  [[ ! -e $plist ]] || fail "$label left the new plist"
+  grep -q 'bootstrap user/' "$SV_ST/launchctl.log" || fail "$label did not activate the job before the probe"
+  grep -q 'bootout user/' "$SV_ST/launchctl.log" || fail "$label did not roll back the job"
+  assert_eq 0 "$(sv_ts_mutations)" "$label wrote no Serve route"
+  [[ ! -e $SV_ST/tailscale_serve.json ]] || fail "$label wrote the Serve config"
+  [[ ! -e $SV_DATA/services.switch.json ]] || fail "$label recorded a switch"
+}
+
 t_50_56() {
   sv_fixture
   sv_config
@@ -2095,4 +2267,61 @@ RUBY
   assert_contains 'check the receiver' "$(printf '%s' "$out" | sv_jget do)" 'the wrong service receipt refusal action names the receiver'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the wrong service receipt rollback cleared enabled'
   [[ ! -e $new_plist ]] || fail 'the wrong service receipt rollback left the new plist'
+}
+
+t_50_59() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv56_manifest normal /web http://127.0.0.1:8123
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  sv_sw_old_fixture "$SV_T/old/old.plist" com.old.one at
+  sv56_prestop_case 'a route with a missing upstream' missing /web ''
+  sv56_prestop_case 'a route with a null upstream' nil /web ''
+  sv56_prestop_case 'a non-loopback upstream' normal /web http://10.0.0.5:8123
+  sv56_prestop_case 'an unnormalized loopback upstream' normal /web http://localhost:8123
+  sv56_prestop_case 'a relative unix upstream' normal /web unix:relative.sock
+  sv56_prestop_case 'a malformed route with an upstream' normal /web/ http://127.0.0.1:8123
+  sv56_prestop_case 'an upstream that is the proxy port' normal /web http://127.0.0.1:8443
+  local free_port
+  free_port=$(sv_free_tcp_port) || fail 'cannot choose a free loopback port'
+  [[ $free_port =~ ^[0-9]+$ ]] || fail "the free loopback port is invalid: $free_port"
+  sv56_probe_case 'a missing TCP listener' normal /web "http://127.0.0.1:$free_port"
+  local missing_sock=$SV_T/missing.sock regular=$SV_T/not-a-socket.sock
+  rm -f "$missing_sock"
+  sv56_probe_case 'a missing unix socket' normal /web "unix:$missing_sock"
+  printf 'not a socket\n' >"$regular"
+  chmod 600 "$regular"
+  sv56_probe_case 'a unix regular file upstream' normal /web "unix:$regular"
+  local sockdir target link plist
+  sockdir=$(mktemp -d /tmp/ug-50.56.XXXXXX) || fail 'cannot make a short socket folder'
+  UG_TMPDIRS+=("$sockdir")
+  target=$sockdir/live.sock
+  link=$sockdir/link.sock
+  sv_unix_listener_start "$target"
+  ln -s "$target" "$link"
+  sv56_probe_case 'a unix symlink upstream' normal /web "unix:$link"
+  sv_unix_listener_stop
+  target=$sockdir/good.sock
+  plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist
+  sv_unix_listener_start "$target"
+  sv56_manifest normal /web "unix:$target"
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_sw_run on web
+  assert_eq true "$(sv_sw_field ok)" "a live Unix socket upstream allows switch on ($SV_SW_OUT)"
+  assert_eq '["web"]' "$(sv56_enabled)" 'the good Unix switch enables the service'
+  assert_eq '["web"]' "$(sv56_applied_jobs)" 'the good Unix switch records the job'
+  assert_eq "/web=unix:$target" "$(sv_ts_paths 8443)" 'the good Unix switch writes the route'
+  grep -q -F -- "--https=8443 --set-path=/web unix:$target" "$SV_ST/tailscale.log" || fail 'the good Unix switch did not call serve with the unix upstream'
+  sv_unix_listener_stop
+  : >"$SV_ST/tailscale.log"
+  sv_sw_run off web
+  assert_eq true "$(sv_sw_field ok)" "switch off succeeds after the Unix listener stops ($SV_SW_OUT)"
+  assert_eq '[]' "$(sv56_enabled)" 'switch off clears the enabled service'
+  assert_eq '[]' "$(sv56_applied_jobs)" 'switch off clears the applied job'
+  assert_eq '[]' "$(sv56_applied_routes)" 'switch off clears the route'
+  [[ ! -e $plist ]] || fail 'switch off left the plist'
 }

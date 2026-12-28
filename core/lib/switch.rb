@@ -1,4 +1,5 @@
 require 'json'
+require 'socket'
 require_relative 'services'
 
 module UG
@@ -691,6 +692,24 @@ module UG
       true
     end
 
+    def upstream_error(name)
+      UG::Error.new(77, 'switch-upstream', "service #{name} upstream is missing, unsafe or not listening",
+                    'check the upstream in services.yml and its listener before retrying')
+    end
+
+    def upstream_ready?(upstream)
+      address = if upstream.start_with?('unix:')
+                  path = upstream[5..-1]
+                  return false unless safe_lstat(path)&.socket?
+                  Addrinfo.unix(path)
+                else
+                  Addrinfo.tcp('127.0.0.1', upstream.split(':').last.to_i)
+                end
+      address.connect(timeout: 1) { true }
+    rescue SystemCallError, SocketError, ArgumentError, IOError
+      false
+    end
+
     def on(name)
       validate_old_args!
       with_lock do
@@ -701,6 +720,13 @@ module UG
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
         validate_old_migration!(name, entry)
         validate_switch_options!('on', name, entry)
+        upstream = entry['upstream']
+        unless entry['route'].nil? && upstream.nil?
+          unless Services.valid_route?(entry['route']) && Services.valid_upstream?(upstream) &&
+                 upstream != "http://127.0.0.1:#{@config['proxy_port']}"
+            raise upstream_error(name)
+          end
+        end
         new_phase = false
         begin
           stop_old! if @old_target
@@ -710,7 +736,13 @@ module UG
           baseline = @engine.saved_job_state(name, entry['as'])
           baseline_runs = baseline['runs'].is_a?(Integer) ? baseline['runs'] : nil
           @engine.set_enabled(enabled + [name])
-          applied = @engine.apply(commit: commit, lock: false)
+          ready = true
+          applied = @engine.apply(commit: commit, lock: false) do |desired, states|
+            next true unless upstream && @config['proxy_port'] && states.dig(name, 'state') == 'on'
+            ready = upstream_ready?(upstream)
+            ready &&= desired.dig(name, 'upstream') == upstream
+          end
+          raise upstream_error(name) unless ready
           state = applied['states'].is_a?(Hash) ? applied['states'][name] : nil
           if state.is_a?(Hash) && state['state'] == 'held'
             req = entry['requires'].is_a?(Hash) ? " #{entry['requires']['name']}@#{entry['requires']['version']}" : ''

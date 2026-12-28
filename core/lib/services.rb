@@ -746,16 +746,16 @@ module UG
         doc
       end
 
-      def apply(commit: nil, check: false, lock: true)
+      def apply(commit: nil, check: false, lock: true, &before_routes)
         if lock && !check
           File.open(File.join(@data, 'services.lock'), File::CREAT | File::RDWR | File::NOFOLLOW, 0o600) do |f|
             unless f.flock(File::LOCK_EX | File::LOCK_NB)
               raise UG::Error.new(75, 'services-busy', 'another service update is running', 'try again later')
             end
-            return apply_inner(commit: commit, check: check)
+            return apply_inner(commit: commit, check: check, &before_routes)
           end
         end
-        apply_inner(commit: commit, check: check)
+        apply_inner(commit: commit, check: check, &before_routes)
       end
 
       def apply_inner(commit:, check:)
@@ -876,8 +876,13 @@ module UG
           end
           status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names)
           problems.concat(status_problems)
-          routes, route_problems = apply_routes(desired, error_names, prev_applied['routes'])
-          problems.concat(route_problems)
+          if block_given? && !yield(desired, states)
+            # Keep Serve unchanged, but record the jobs so rollback can unload them.
+            routes = prev_applied['routes']
+          else
+            routes, route_problems = apply_routes(desired, error_names, prev_applied['routes'])
+            problems.concat(route_problems)
+          end
           applied = {
             'format' => FORMAT, 'commit' => commit, 'jobs' => desired.merge(retained), 'routes' => routes
           }
