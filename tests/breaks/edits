@@ -3155,6 +3155,18 @@
 +        rollback_new_proven = begin
 +          true
 
+@ 50.71 core/lib/services.rb
+-          withdraw_routes(route_plan_data, initial_keys, route_state)
++          nil
+
+@ 50.72 core/lib/services.rb
+-          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
++          if false
+
+@ 50.73 core/lib/services.rb
+-          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
++          initial_keys = []
+
 @ 42.42 core/lib/places.rb
 -      if grant.nil?
 -        if state['grants'].is_a?(Hash) && state['grants'].key?(name)

@@ -870,10 +870,8 @@ module UG
           next if prior && prior['as'] != entry['as']
           kept << name
         end.sort
-        if kept_enabled != enabled
-          set_enabled(kept_enabled) unless check
-          enabled = kept_enabled
-        end
+        enabled_changed = kept_enabled != enabled
+        enabled = kept_enabled
         owner_home = owner_home()
         agent_home = agent_home()
         if !check && !entries.empty? && (owner_home.nil? || agent_home.nil?)
@@ -931,6 +929,32 @@ module UG
           states[name] = { 'state' => 'on', 'when' => spec['when_kind'] }
         end
         runtime = build_runtime(commit, entries, desired, enabled, manifest, owner_home, agent_home, held)
+        route_plan_data = nil
+        route_state = nil
+        unless check
+          route_plan_data = plan_routes(desired, error_names, prev_applied['routes'])
+          route_state = initial_route_state(route_plan_data)
+          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
+          withdraw_routes(route_plan_data, initial_keys, route_state)
+          unless route_state['failed'].empty?
+            abort_routes = route_result(route_plan_data, route_state, {}, route_plan_data['previous'].keys, false)
+            unless route_state['withdrawn'].empty?
+              abort_commit = prev_applied['commit'].is_a?(String) && Services::COMMIT_RE =~ prev_applied['commit'] ? prev_applied['commit'] : commit
+              abort_doc = {
+                'format' => FORMAT, 'commit' => abort_commit,
+                'jobs' => prev_applied['jobs'], 'routes' => abort_routes
+              }
+              Services.atomic_write(applied_path, JSON.generate(abort_doc) + "\n", 0o600)
+            end
+            return {
+              'facts' => facts.sort_by { |f| f['name'] }, 'problems' => problems + route_state['problems'],
+              'held' => held.uniq.sort, 'states' => states, 'routes' => abort_routes
+            }
+          end
+        end
+        if enabled_changed
+          set_enabled(kept_enabled) unless check
+        end
         unless check
           write_runtime_manifests(runtime, owner_home, agent_home)
           owner_jobs = desired.select { |_n, s| s['as'] == 'owner' && s['when_kind'] != 'on_call' }
@@ -972,13 +996,19 @@ module UG
           end
           status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names)
           problems.concat(status_problems)
-          if block_given? && !yield(desired, states)
-            # Keep Serve unchanged, but record the jobs so rollback can unload them.
-            routes = prev_applied['routes']
-          else
-            routes, route_problems = apply_routes(desired, error_names, prev_applied['routes'])
-            problems.concat(route_problems)
+          final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
+          final_removed = route_plan_data['previous'].keys.reject { |k| final_new_by_key.key?(k) }.sort
+          extra_keys = final_removed.reject do |k|
+            route_plan_data['removed'].include?(k) || route_plan_data['changed'].include?(k) ||
+              route_state['withdrawn'].key?(k) || route_state['failed'].key?(k)
           end
+          withdraw_routes(route_plan_data, extra_keys, route_state) unless extra_keys.empty?
+          if block_given? && !yield(desired, states)
+            routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, false)
+          else
+            routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, true)
+          end
+          problems.concat(route_state['problems'])
           applied = {
             'format' => FORMAT, 'commit' => commit, 'jobs' => desired.merge(retained), 'routes' => routes
           }
@@ -1548,9 +1578,8 @@ module UG
         problems
       end
 
-      def apply_routes(desired, excluded = {}, previous_routes = nil)
+      def plan_routes(desired, excluded, previous_routes)
         declared = []
-        routes = []
         problems = []
         desired.each do |name, spec|
           next if excluded.is_a?(Hash) && excluded[name] == true
@@ -1562,6 +1591,7 @@ module UG
           declared << { 'name' => name, 'path' => spec['route'], 'upstream' => spec['upstream'] }
         end
         bin = Services.find_in_path('tailscale', ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'])
+        routes = []
         if @proxy_port.is_a?(Integer)
           routes = declared.map { |r| r.merge('port' => @proxy_port) }
         else
@@ -1581,44 +1611,48 @@ module UG
         new_by_key = {}
         routes.each { |r| new_by_key[[r['port'], r['path']]] = r }
         removed = previous.keys.reject { |k| new_by_key.key?(k) }.sort
-        applied = {}
-        set_keys = []
+        changed = []
         routes.each do |route|
           key = [route['port'], route['path']]
           old = previous[key]
-          if old && old['upstream'] == route['upstream'] && old['name'] == route['name']
-            applied[key] = route
-          else
-            set_keys << key
-          end
+          changed << key unless old && old['upstream'] == route['upstream'] && old['name'] == route['name']
         end
-        return [[], problems] if routes.empty? && previous.empty?
-        current = previous.dup
-        unless applied.empty?
-          state, conflict = route_port_check(bin, @proxy_port, current)
-          applied.each do |key, route|
-            if conflict
-              problems << route_problem(route['name'], conflict)
-            elsif !route_handler_at(state, route['path'])
-              # An off command can succeed before its status check fails.
-              set_keys << key
-            end
+        {
+          'bin' => bin, 'routes' => routes, 'problems' => problems, 'previous' => previous,
+          'new_by_key' => new_by_key, 'removed' => removed, 'changed' => changed
+        }
+      end
+
+      def initial_route_state(plan)
+        {
+          'current' => plan['previous'].dup, 'withdrawn' => {}, 'failed' => {},
+          'problems' => plan['problems'].dup
+        }
+      end
+
+      def withdraw_routes(plan, keys, state)
+        bin = plan['bin']
+        keys.each do |key|
+          next if state['withdrawn'].key?(key) || state['failed'].key?(key)
+          old = plan['previous'][key]
+          next unless old
+          fail = lambda do |text|
+            state['failed'][key] = old
+            state['problems'] << route_problem(old['name'], text)
           end
-        end
-        removed.each do |key|
-          old = previous[key]
-          fail = lambda { |text| route_error(problems, applied, key, old['name'], text, old) }
           if bin.nil?
             fail.call("the route #{old['path']} could not be removed")
             next
           end
-          state, conflict = route_port_check(bin, key[0], current)
+          current = state['current']
+          checked, conflict = route_port_check(bin, key[0], current)
           if conflict
             fail.call(conflict)
             next
           end
-          unless route_handler_at(state, key[1])
+          unless route_handler_at(checked, key[1])
             current.delete(key)
+            state['withdrawn'][key] = old
             next
           end
           unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
@@ -1635,30 +1669,81 @@ module UG
             next
           end
           current.delete(key)
+          state['withdrawn'][key] = old
           conflict = route_port_conflict(post, key[0], current.select { |k, _r| k[0] == key[0] }.values)
-          problems << route_problem(old['name'], conflict) if conflict
+          state['problems'] << route_problem(old['name'], conflict) if conflict
         end
-        set_keys.each do |key|
-          route = new_by_key[key]
-          old = previous[key]
-          fail = lambda { |text| route_error(problems, applied, key, route['name'], text, old) }
-          if bin.nil?
-            fail.call('the tailscale command was not found')
+      end
+
+      def route_result(plan, state, new_by_key, removed, apply_sets)
+        applied = {}
+        set_keys = []
+        kept_keys = []
+        new_by_key.each do |key, route|
+          old = plan['previous'][key]
+          if state['failed'].key?(key)
+            applied[key] = old if old
             next
           end
-          state, conflict = route_port_check(bin, route['port'], current)
+          if !state['withdrawn'].key?(key) && old && old['upstream'] == route['upstream'] &&
+             old['name'] == route['name'] && state['current'].key?(key)
+            applied[key] = route
+            kept_keys << key
+          else
+            set_keys << key
+          end
+        end
+        removed.each do |key|
+          old = plan['previous'][key]
+          next unless old
+          next if state['withdrawn'].key?(key) && !state['failed'].key?(key)
+          applied[key] = old if state['failed'].key?(key) || state['current'].key?(key)
+        end
+        unless kept_keys.empty?
+          checked, conflict = route_port_check(plan['bin'], @proxy_port, state['current'])
+          kept_keys.each do |key|
+            route = new_by_key[key]
+            if conflict
+              state['problems'] << route_problem(route['name'], conflict)
+            elsif !route_handler_at(checked, route['path'])
+              # An off command can succeed before its status check fails.
+              set_keys << key
+            end
+          end
+        end
+        apply_route_sets(plan, state, new_by_key, set_keys, applied) if apply_sets
+        applied.values_at(*new_by_key.keys, *removed).compact
+      end
+
+      def apply_route_sets(plan, state, new_by_key, set_keys, applied)
+        set_keys.each do |key|
+          route = new_by_key[key]
+          old = plan['previous'][key]
+          old_removed = !old.nil? && state['withdrawn'].key?(key)
+          next if state['failed'].key?(key)
+          bin = plan['bin']
+          fail_set = lambda do |text|
+            state['problems'] << route_problem(route['name'], text)
+            applied[key] = old if old && !old_removed
+          end
+          if bin.nil?
+            fail_set.call('the tailscale command was not found')
+            next
+          end
+          current = state['current']
+          checked, conflict = route_port_check(bin, route['port'], current)
           if conflict
-            fail.call(conflict)
+            fail_set.call(conflict)
             next
           end
           ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
           post, post_error = read_port_status(bin, route['port'])
           if post_error
-            problems << route_problem(route['name'], "the route #{route['path']} could not be verified: #{post_error}")
+            state['problems'] << route_problem(route['name'], "the route #{route['path']} could not be verified: #{post_error}")
             if ok
               applied[key] = route
               current[key] = route
-            elsif old
+            elsif old && !old_removed
               applied[key] = old
             end
             next
@@ -1667,19 +1752,13 @@ module UG
           if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
             applied[key] = route
             current[key] = route
-            problems << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
+            state['problems'] << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
             conflict = route_port_conflict(post, route['port'], current.select { |k, _r| k[0] == route['port'] }.values)
-            problems << route_problem(route['name'], conflict) if conflict
+            state['problems'] << route_problem(route['name'], conflict) if conflict
           else
-            fail.call("the route #{route['path']} could not be set")
+            fail_set.call("the route #{route['path']} could not be set")
           end
         end
-        [applied.values_at(*new_by_key.keys, *removed).compact, problems]
-      end
-
-      def route_error(problems, applied, key, name, text, old = nil)
-        problems << route_problem(name, text)
-        applied[key] = old if old
       end
 
       def route_port_check(bin, port, current)

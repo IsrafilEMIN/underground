@@ -1254,3 +1254,206 @@ t_50_70() {
   assert_eq one "$(sw6_enabled)" 'the wrong-move reverse rollback kept the new service on'
   [[ -f $SW6_NEW_PLIST && -e $SV_ST/loaded/user_${uid}_underground_svc_one && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the wrong-move reverse rollback left the jobs wrong'
 }
+
+sw7_wrap_order() {
+  local cmd
+  for cmd in launchctl tailscale; do
+    [[ -f $SV_B/$cmd ]] || fail "the $cmd stub is missing"
+    [[ ! -e $SV_B/$cmd.real ]] || continue
+    mv "$SV_B/$cmd" "$SV_B/$cmd.real"
+    cat >"$SV_B/$cmd" <<SH
+#!/bin/bash
+printf '%s %s\n' "\${0##*/}" "\$*" >>"$SV_ST/order.log"
+exec "$SV_B/$cmd.real" "\$@"
+SH
+    chmod 755 "$SV_B/$cmd"
+  done
+}
+
+sw7_order_line() {
+  local pattern=$1 file=$SV_ST/order.log line
+  [[ -f $file ]] || return 1
+  line=$(grep -n -F -- "$pattern" "$file" | head -1 | cut -d: -f1)
+  [[ -n $line ]] || return 1
+  printf '%s\n' "$line"
+}
+
+sw7_prep() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_tcp_listener_start
+  SW7_PORT=$SV_TCP_LISTENER_PORT
+  SW7_UP="http://127.0.0.1:$SW7_PORT"
+  sv_route_manifest "$SV_COMMIT" web /web "$SW7_UP"
+  SW7_PLIST=$SV_T/old/old.plist
+  SW7_TARGET=gui/501/com.old.one
+  SW7_NEW_PLIST=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist
+  sv_old_plist "$SW7_PLIST" com.old.one keep
+  mkdir -p "$SV_ST/loaded" "$SV_ST/mode"
+  : >"$SV_ST/loaded/gui_501_com_old_one"
+  printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
+  sv_proof_fixture web
+  sw7_wrap_order
+  : >"$SV_ST/order.log"
+}
+
+sw7_state_enabled() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json"
+}
+
+sw7_applied_routes() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json"
+}
+
+sw7_applied_route_names() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json"
+}
+
+sw7_receipt_lines() {
+  /usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$SV_PROOF_REC"
+}
+
+sw7_set_receipts() {
+  printf '%s\n' "$1" >"$SV_ST/proof_receipt_new"
+  printf '%s\n' "$2" >"$SV_ST/proof_receipt_old"
+}
+
+t_50_71() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the withdrawal fixture set the web route'
+  sw7_wrap_order
+  local uid plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist
+  uid=$(id -u)
+  : >"$SV_ST/order.log"
+  : >"$SV_ST/launchctl.log"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:web)" 'a route withdrawal has no problem'
+  assert_eq '' "$(sv_ts_paths 8443)" 'the withdrawal removed the Serve route'
+  assert_eq '[]' "$(sw7_applied_routes)" 'the withdrawal cleared the applied route'
+  [[ ! -e $plist ]] || fail 'the withdrawal left the job plist'
+  local off_line boot_line
+  off_line=$(sw7_order_line 'tailscale serve --bg --yes --https=8443 --set-path=/web off') ||
+    fail 'the withdrawal did not turn the Serve route off'
+  boot_line=$(sw7_order_line "launchctl bootout user/$uid/underground.svc.web") ||
+    fail 'the withdrawal did not stop the job'
+  [[ $off_line -lt $boot_line ]] || fail 'the job was stopped before its Serve route was removed'
+
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the retry fixture set the web route'
+  : >"$SV_ST/tailscale_off_fail"
+  : >"$SV_ST/order.log"
+  : >"$SV_ST/launchctl.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a failed route withdrawal is reported'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'a failed route withdrawal keeps the route'
+  assert_eq web "$(sw7_applied_route_names)" 'a failed route withdrawal keeps the applied route'
+  [[ -f $plist && -e $SV_ST/loaded/user_${uid}_underground_svc_web ]] ||
+    fail 'a failed route withdrawal removed or stopped the job'
+  ! grep -q '^launchctl bootout ' "$SV_ST/order.log" ||
+    fail 'a failed route withdrawal stopped the job'
+  rm -f "$SV_ST/tailscale_off_fail"
+}
+
+t_50_72() {
+  sw7_prep
+  local uid plist=$SW7_PLIST new_plist=$SW7_NEW_PLIST
+  uid=$(id -u)
+  sv_sw_run --old "$SW7_TARGET" "$plist" "${SV_PROOF_FLAGS[@]}" on web
+  assert_eq true "$(sv_sw_field ok)" "the reverse route fixture switched on ($SV_SW_OUT)"
+  assert_eq "/web=$SW7_UP" "$(sv_ts_paths 8443)" 'the reverse route fixture set the route'
+  : >"$SV_PROOF_REC"
+  chmod 600 "$SV_PROOF_REC"
+  : >"$SV_ST/order.log"
+  sv_sw_run --old "$SW7_TARGET" "$plist" "${SV_PROOF_FLAGS[@]}" off web
+  assert_eq true "$(sv_sw_field ok)" "the route reverse switch succeeded ($SV_SW_OUT)"
+  assert_eq off "$(sv_sw_field result.state)" 'the route reverse switch reported off'
+  assert_eq '[]' "$(sw7_state_enabled)" 'the route reverse switch cleared enabled'
+  assert_eq '' "$(sv_ts_paths 8443)" 'the route reverse switch removed the Serve route'
+  assert_eq '[]' "$(sw7_applied_routes)" 'the route reverse switch cleared applied routes'
+  [[ ! -e $new_plist && ! -e $SV_ST/loaded/user_${uid}_underground_svc_web &&
+     -f $SV_ST/loaded/gui_501_com_old_one && ! -e $SV_ST/disabled/gui_501_com_old_one ]] ||
+    fail 'the route reverse switch did not stop the new job and restore the old job'
+  assert_eq 1 "$(sw7_receipt_lines)" 'the route reverse switch recorded one fresh old receipt'
+  local off_line boot_new boot_old
+  off_line=$(sw7_order_line 'tailscale serve --bg --yes --https=8443 --set-path=/web off') ||
+    fail 'the route reverse switch did not turn the Serve route off'
+  boot_new=$(sw7_order_line "launchctl bootout user/$uid/underground.svc.web") ||
+    fail 'the route reverse switch did not stop the new job'
+  boot_old=$(sw7_order_line "launchctl bootstrap gui/501 $plist") ||
+    fail 'the route reverse switch did not restore the old job'
+  [[ $off_line -lt $boot_new && $boot_new -lt $boot_old ]] ||
+    fail 'the route reverse switch removed the route or restored the old job in the wrong order'
+
+  : >"$SV_PROOF_REC"
+  chmod 600 "$SV_PROOF_REC"
+  sv_sw_run --old "$SW7_TARGET" "$plist" "${SV_PROOF_FLAGS[@]}" on web
+  assert_eq true "$(sv_sw_field ok)" "the reverse rollback fixture switched on ($SV_SW_OUT)"
+  assert_eq "/web=$SW7_UP" "$(sv_ts_paths 8443)" 'the reverse rollback fixture set the route'
+  : >"$SV_PROOF_REC"
+  chmod 600 "$SV_PROOF_REC"
+  sw7_set_receipts fresh none
+  : >"$SV_ST/order.log"
+  sv_sw_run --old "$SW7_TARGET" "$plist" "${SV_PROOF_FLAGS[@]}" off web
+  assert_eq 124 "$(sv_sw_field code)" "a reverse rollback without an old receipt times out ($SV_SW_OUT)"
+  assert_eq switch-timeout "$(sv_sw_field id)" 'the reverse rollback timeout id'
+  assert_contains 'rolled back' "$(sv_sw_field action)" 'the reverse rollback reports rollback'
+  assert_eq "[\"web\"]" "$(sw7_state_enabled)" 'the failed reverse rollback restored enabled'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the reverse rollback restored one applied route'
+  assert_eq web "$(sw7_applied_route_names)" 'the reverse rollback restored the web route record'
+  assert_eq "/web=$SW7_UP" "$(sv_ts_paths 8443)" 'the reverse rollback restored the Serve route once'
+  [[ -f $new_plist && -e $SV_ST/loaded/user_${uid}_underground_svc_web &&
+     ! -e $SV_ST/loaded/gui_501_com_old_one ]] ||
+    fail 'the reverse rollback did not restore the new job and stop the old job'
+  assert_eq 1 "$(sw7_receipt_lines)" 'the reverse rollback recorded one fresh new receipt'
+  local boot_old2 bootout_old boot_new2 set_line
+  boot_old2=$(sw7_order_line "launchctl bootstrap gui/501 $plist") ||
+    fail 'the reverse rollback fixture did not start the old job'
+  bootout_old=$(sw7_order_line 'launchctl bootout gui/501/com.old.one') ||
+    fail 'the reverse rollback did not stop the old job'
+  boot_new2=$(sw7_order_line "launchctl bootstrap user/$uid $new_plist") ||
+    fail 'the reverse rollback did not restore the new job'
+  set_line=$(sw7_order_line "tailscale serve --bg --yes --https=8443 --set-path=/web $SW7_UP") ||
+    fail 'the reverse rollback did not restore the Serve route'
+  [[ $boot_old2 -lt $bootout_old && $bootout_old -lt $boot_new2 && $boot_new2 -lt $set_line ]] ||
+    fail 'the reverse rollback restored Serve before the new job started or left the old job running'
+  assert_eq 1 "$(grep -c -F -- "tailscale serve --bg --yes --https=8443 --set-path=/web $SW7_UP" "$SV_ST/order.log")" 'the reverse rollback set the Serve route once'
+  sv_tcp_listener_stop
+}
+
+t_50_73() {
+  sw7_prep
+  local uid plist=$SW7_PLIST new_plist=$SW7_NEW_PLIST
+  uid=$(id -u)
+  sw7_set_receipts none fresh
+  : >"$SV_ST/order.log"
+  sv_sw_run --old "$SW7_TARGET" "$plist" "${SV_PROOF_FLAGS[@]}" on web
+  assert_eq 124 "$(sv_sw_field code)" "a forward route move without a new receipt times out ($SV_SW_OUT)"
+  assert_eq switch-timeout "$(sv_sw_field id)" 'the forward route timeout id'
+  assert_contains 'old service was restored' "$(sv_sw_field action)" 'the forward route rollback reports the old service restored'
+  assert_eq '[]' "$(sw7_state_enabled)" 'the forward route rollback left the service off'
+  assert_eq '[]' "$(sw7_applied_routes)" 'the forward route rollback cleared the stale route record'
+  assert_eq '' "$(sv_ts_paths 8443)" 'the forward route rollback cleared the Serve route'
+  [[ ! -e $new_plist && ! -e $SV_ST/loaded/user_${uid}_underground_svc_web &&
+     -f $SV_ST/loaded/gui_501_com_old_one && ! -e $SV_ST/disabled/gui_501_com_old_one ]] ||
+    fail 'the forward route rollback did not stop the new job and restore the old job'
+  assert_eq 1 "$(sw7_receipt_lines)" 'the forward route rollback recorded one fresh old receipt'
+  local set_line off_line boot_new boot_old
+  set_line=$(sw7_order_line "tailscale serve --bg --yes --https=8443 --set-path=/web $SW7_UP") ||
+    fail 'the forward route fixture did not set the Serve route'
+  off_line=$(sw7_order_line 'tailscale serve --bg --yes --https=8443 --set-path=/web off') ||
+    fail 'the forward route rollback did not remove the Serve route'
+  boot_new=$(sw7_order_line "launchctl bootout user/$uid/underground.svc.web") ||
+    fail 'the forward route rollback did not stop the new job'
+  boot_old=$(sw7_order_line "launchctl bootstrap gui/501 $plist") ||
+    fail 'the forward route rollback did not restore the old job'
+  [[ $set_line -lt $off_line && $off_line -lt $boot_new && $boot_new -lt $boot_old ]] ||
+    fail 'the forward route rollback removed the route, stopped the new job or restored the old job in the wrong order'
+  sv_tcp_listener_stop
+}

@@ -770,6 +770,16 @@ module UG
 
     def rollback_off!(commit, enabled_before, name, entry)
       raise rollback_error('the old service could not be disabled after a failed start') if @old_restore_safe == false
+      if !new_stopped?(name, entry)
+        begin
+          @engine.set_enabled(enabled_before)
+          applied = @engine.apply(commit: commit, lock: false)
+        rescue StandardError
+          raise rollback_error("service #{name} could not be switched back on")
+        end
+        raise rollback_error("service #{name} is not confirmed on after rollback") unless on_confirmed?(applied, name, entry)
+        return true
+      end
       if @old_target && @old_active
         begin
           stop_old!
