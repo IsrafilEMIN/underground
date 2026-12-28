@@ -3026,6 +3026,18 @@
 -  if ! ug_firewall_loader_check || ! ug_firewall_daemon_check; then
 +  if false; then
 
+@ 51.14 core/bin/ug-setup
+-(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
++(( check + remove + prove + remove_sync <= 1 )) || usage
+
+@ 51.15 core/lib/root.bash
+-  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
++  if false; then
+
+@ 51.16 core/lib/root.bash
+-  for kind in pfloader pfdaemon; do
++  for kind in pfloader; do
+
 @ 42.41 core/lib/places.rb
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
 +      services_history_unknown = false

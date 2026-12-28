@@ -10,8 +10,8 @@ files=$(/usr/bin/find "$src" -print) || tree_bad 'find failed'
 while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
 ug_core_src=$src
 for f in base config account ssh firewall walls plan live root tools-setup sync-setup; do source "$src/lib/$f.bash" || exit 70; done
-usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove|--approve-withdrawal <plan-id>] | ug-setup help exits'; }
-config=''; check=0; remove=0; prove=0; remove_sync=0; approve=''; approve_set=0
+usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove|--repair-firewall-loader|--approve-withdrawal <plan-id>] | ug-setup help exits'; }
+config=''; check=0; remove=0; prove=0; remove_sync=0; repair_loader=0; approve=''; approve_set=0
 while (($#)); do
   case $1 in
     --config) (($# >= 2)) || usage; [[ -z $config ]] || usage; config=$2; shift 2 ;;
@@ -20,19 +20,23 @@ while (($#)); do
     --remove) (( remove == 0 )) || usage; remove=1; shift ;;
     --remove-sync) (( remove_sync == 0 )) || usage; remove_sync=1; shift ;;
     --prove) (( prove == 0 )) || usage; prove=1; shift ;;
+    --repair-firewall-loader) (( repair_loader == 0 )) || usage; repair_loader=1; shift ;;
     --approve-withdrawal) (($# >= 2)) || usage; (( approve_set == 0 )) || usage; approve=$2; approve_set=1; shift 2 ;;
     --approve-withdrawal=*) (( approve_set == 0 )) || usage; approve=${1#*=}; approve_set=1; shift ;;
     help) [[ ${2:-} == exits && $# == 2 ]] && { ug_codes; exit 0; }; usage ;;
     *) usage ;;
   esac
 done
-(( check + remove + prove + remove_sync <= 1 )) || usage
-(( approve_set == 0 )) || (( check + remove + prove + remove_sync == 0 )) || usage
+(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
+(( approve_set == 0 )) || (( check + remove + prove + remove_sync + repair_loader == 0 )) || usage
 [[ -n $config ]] || ug_stop ug-setup settings 'missing --config <path>'
 [[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
 [[ $(id -u) != 0 ]] || ug_stop ug-setup refused 'run as the owner, not root'
 if ! ug_config_load "$config"; then
   case $ug_config_rc in 78) ug_stop ug-setup settings "$ug_config_error" ;; 2) ug_stop ug-setup refused "$ug_config_error" ;; *) ug_stop ug-setup crashed "$ug_config_error" ;; esac
+fi
+if (( repair_loader )); then
+  (( ${cfg_sync:-0} == 0 )) || ug_stop ug-setup refused 'repair-firewall-loader needs an account-only config without source'
 fi
 if (( approve_set )); then
   [[ -n $approve && $approve =~ ^[0-9a-f]{64}$ ]] || ug_stop ug-setup settings 'withdrawal plan id is not valid'
@@ -72,7 +76,7 @@ if (( check )); then
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
   printf 'check: no refusal visible without root; nothing was changed\n'; exit 0
 fi
-if (( remove == 0 && remove_sync == 0 )); then
+if (( remove == 0 && remove_sync == 0 && repair_loader == 0 )); then
   ug_root_prefix=''; ug_trusted_owner=root
   ug_plan_build; ug_plan_print
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
@@ -102,7 +106,7 @@ if (( ${cfg_sync:-0} )); then
 else
   chmod 600 "$stage/values" "$stage/keys"
 fi
-mode=install; (( remove )) && mode=remove; (( prove )) && mode=prove; (( remove_sync )) && mode=remove-sync
+mode=install; (( remove )) && mode=remove; (( prove )) && mode=prove; (( remove_sync )) && mode=remove-sync; (( repair_loader )) && mode=repair-firewall-loader
 bootstrap=$(cat <<'BOOT'
 set -eu
 umask 077

@@ -437,6 +437,7 @@ case "$1" in
     case "$2" in
       gui/*/*) [ ! -e "$CA_STATE/launchctl_gui_fail" ] || exit 1; [ "${2##*/}" = com.underground.agent-dream ] && { printf 'state = running\n\tpid = %s\n' "$(cat "$CA_STATE/launchctl_gui_pid" 2>/dev/null || printf 456)"; exit 0; }; exit 1 ;;
       gui/*) [ ! -e "$CA_STATE/launchctl_gui_fail" ] || exit 1; exit 0 ;;
+      system/underground.firewall) [ ! -e "$CA_STATE/firewall_loaded" ] || { printf 'state = waiting\n'; exit 0; }; exit 1 ;;
       *) exit 1 ;;
     esac ;;
   *) exit 1 ;;

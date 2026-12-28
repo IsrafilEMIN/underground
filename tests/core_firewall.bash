@@ -42,6 +42,32 @@ cfw_baseline() {
   cfw_save_pf
 }
 
+cfw_old_account() {
+  csetup_fixture
+  csetup_install_account
+  local record=$CA_FS/opt/underground/record
+  chmod 644 "$record" || fail 'cannot make the old record writable'
+  /usr/bin/ruby -e 'p=ARGV[0]; lines=File.readlines(p).reject { |l| l.start_with?("pfloader ", "pfdaemon ") }; File.write(p, lines.join)' "$record" || fail 'cannot strip the loader record lines'
+  chmod 444 "$record" || fail 'cannot restore the old record mode'
+  /bin/rm -f "$CA_FS/opt/underground/pf-load" "$CA_FS/Library/LaunchDaemons/underground.firewall.plist" || fail 'cannot remove the old loader files'
+  ca_load_config
+}
+
+cfw_assert_repair_refusal() {
+  local code=$1 needle=$2 what=$3
+  assert_eq "$code" "$CA_RC" "$what exits $code"
+  assert_eq 'FAIL repair' "$(tail -n 1 "$CA_OUT")" "$what ends with FAIL repair"
+  assert_contains "$needle" "$(<"$CA_ERR")" "$what names $needle"
+}
+
+cfw_repair_state() {
+  local what=$1 before_record=$2 before_tree=$3 before_pf=$4 before_launch=$5
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" "$what leaves the record unchanged"
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" "$what leaves the installation folder unchanged"
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" "$what leaves the pf rules unchanged"
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable'; then fail "$what does not touch launchd"; fi
+}
+
 cfw_run_loader() {
   CFW_RC=0
   CFW_OUT=$CA_T/loader.out
@@ -378,6 +404,212 @@ t_51_12() {
   assert_eq "$live" "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["anchors"]["com.apple/underground"].join("\n")' "$CA_ST/pf.json")" 'the loader leaves the live anchor unchanged'
 }
 
+t_51_14() {
+  csetup_fixture
+  csetup_install_account
+  local rc=0 out=$CA_T/cli-repair.out err=$CA_T/cli-repair.err
+  ca_cli --config "$CA_CONFIG" --repair-firewall-loader --check >"$out" 2>"$err" || rc=$?
+  assert_eq 64 "$rc" 'repair combined with another action exits usage'
+  rc=0
+  ca_cli --config "$CA_CONFIG" --repair-firewall-loader --repair-firewall-loader >"$out" 2>"$err" || rc=$?
+  assert_eq 64 "$rc" 'a repeated repair flag exits usage'
+  local sbin=$CA_T/sudo-bin tree=$CA_T/repair-cli
+  mkdir -p "$sbin" "$tree" || fail 'cannot make the repair CLI fixture'
+  cat >"$sbin/sudo" <<'SH'
+#!/bin/bash
+printf '%s\n' "$@" >"$CA_STATE/sudo.args"
+cat >"$CA_STATE/stdin.tar"
+printf 'PASS\n'
+exit 0
+SH
+  chmod +x "$sbin/sudo" || fail 'cannot make the sudo stand-in executable'
+  ca_cli_copy "$tree/core" "$sbin:$CA_B"
+  rc=0
+  PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$tree/core/bin/ug-setup" --config "$CA_CONFIG" --repair-firewall-loader >"$out" 2>"$err" || rc=$?
+  assert_eq 0 "$rc" "repair reaches the root part through sudo ($(<"$err"))"
+  assert_contains 'PASS' "$(<"$out")" 'the repair CLI prints the root result'
+  grep -qx 'repair-firewall-loader' "$CA_ST/sudo.args" || fail 'the root part gets repair-firewall-loader'
+  rc=0
+  ca_cli --config "$CS_SYNC" --repair-firewall-loader >"$out" 2>"$err" || rc=$?
+  assert_eq 2 "$rc" 'repair with a source config is refused'
+  assert_contains 'account-only config without source' "$(<"$err")" 'the source config refusal says repair is account-only'
+  csetup_stage_sync
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 2 'account-only config without source' 'repair with a source root config'
+  ca_fixture
+  ca_load_config
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 2 'account is not installed' 'repair without an installed account'
+  csetup_fixture
+  csetup_install_account
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB other@example\n' >"$CA_KEY" || fail 'cannot change the configured key'
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB other@example\n' >"$CA_ROOT/keys" || fail 'cannot change the staged key'
+  ca_load_config
+  local before_record before_tree before_pf before_launch
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'does not match the installed account or config' 'repair with changed login keys'
+  cfw_repair_state 'the changed-key refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+}
+
+t_51_15() {
+  local loader plist keys before_record before_tree before_pf before_launch
+  cfw_old_account
+  loader=$CA_FS/opt/underground/pf-load
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  keys=$CA_FS/opt/underground/authorized_keys/$CA_NAME
+  : >"$CA_ST/firewall_loaded" || fail 'cannot mark the firewall daemon loaded'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'LaunchDaemon underground.firewall is loaded' 'repair with a loaded firewall daemon'
+  cfw_repair_state 'the loaded-daemon refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  cfw_old_account
+  loader=$CA_FS/opt/underground/pf-load
+  printf 'changed\n' >"$loader" || fail 'cannot write the undeclared loader'
+  chmod 555 "$loader" || fail 'cannot set the undeclared loader mode'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'already exists and the record does not name it' 'repair with an undeclared loader file'
+  assert_eq 'changed' "$(<"$loader")" 'the undeclared loader is not overwritten'
+  cfw_repair_state 'the undeclared loader refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  cfw_old_account
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  printf '<plist/>\n' >"$plist" || fail 'cannot write the undeclared plist'
+  chmod 644 "$plist" || fail 'cannot set the undeclared plist mode'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'already exists and the record does not name it' 'repair with an undeclared daemon plist'
+  assert_eq '<plist/>' "$(<"$plist")" 'the undeclared plist is not overwritten'
+  cfw_repair_state 'the undeclared plist refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  csetup_fixture
+  csetup_install_account
+  loader=$CA_FS/opt/underground/pf-load
+  chmod 755 "$loader" || fail 'cannot make the loader writable for tampering'
+  printf 'tampered\n' >"$loader" || fail 'cannot tamper with the loader'
+  chmod 555 "$loader" || fail 'cannot restore the loader mode'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'exists but does not match the recorded firewall loader' 'repair with a changed loader'
+  assert_eq 'tampered' "$(<"$loader")" 'a changed loader is not overwritten'
+  cfw_repair_state 'the changed loader refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  csetup_fixture
+  csetup_install_account
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  printf '<plist/>\n' >"$plist" || fail 'cannot tamper with the daemon plist'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'exists but does not match the recorded firewall loader' 'repair with a changed daemon plist'
+  assert_eq '<plist/>' "$(<"$plist")" 'a changed daemon plist is not overwritten'
+  cfw_repair_state 'the changed plist refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  cfw_old_account
+  keys=$CA_FS/opt/underground/authorized_keys/$CA_NAME
+  chmod 644 "$keys" || fail 'cannot make the keys file writable for tampering'
+  printf 'bad\n' >"$keys" || fail 'cannot tamper with the keys file'
+  chmod 444 "$keys" || fail 'cannot restore the keys file mode'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'does not match the installed account or config' 'repair with a changed keys file'
+  cfw_repair_state 'the changed keys file refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  cfw_old_account
+  : >"$CA_ST/pf_off" || fail 'cannot disable the pf stand-in'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root repair-firewall-loader
+  cfw_assert_repair_refusal 77 'pf is disabled' 'repair with pf disabled'
+  cfw_repair_state 'the disabled pf refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+}
+
+t_51_16() {
+  local loader plist record
+  local before_record before_pf before_launch expected keys_sum pfconf_sum ssh_sum dscl_sum after_repair
+  cfw_old_account
+  loader=$CA_FS/opt/underground/pf-load
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  record=$CA_FS/opt/underground/record
+  before_record=$(<"$record")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  keys_sum=$(ug_hash_file "$CA_FS/opt/underground/authorized_keys/$CA_NAME")
+  pfconf_sum=$(ug_hash_file "$CA_FS/opt/underground/pf.conf")
+  ssh_sum=$(ug_hash_file "$CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf")
+  dscl_sum=$(ug_hash_file "$CA_ST/dscl.json")
+  ca_root repair-firewall-loader
+  assert_eq 0 "$CA_RC" "old account repair succeeds ($(<"$CA_ERR"))"
+  assert_eq 'PASS' "$(tail -n 1 "$CA_OUT")" 'the repair ends PASS'
+  assert_contains 'repaired firewall loader: pfloader pfdaemon' "$(<"$CA_OUT")" 'the repair names both installed items'
+  expected=$(printf '%s\npfloader /opt/underground/pf-load\npfdaemon /Library/LaunchDaemons/underground.firewall.plist' "$before_record")
+  assert_eq "$expected" "$(<"$record")" 'repair appends only the two missing record lines'
+  assert_eq 444 "$(ug_mode_of "$record")" 'the repaired record is mode 444'
+  assert_eq 555 "$(ug_mode_of "$loader")" 'the repaired loader is mode 555'
+  assert_eq 644 "$(ug_mode_of "$plist")" 'the repaired daemon plist is mode 644'
+  ug_firewall_loader_check || fail 'the repaired loader matches the protected template'
+  ug_firewall_daemon_check || fail 'the repaired daemon matches the protected template'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'repair leaves pf rules unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable'; then fail 'repair does not touch launchd'; fi
+  assert_eq "$keys_sum" "$(ug_hash_file "$CA_FS/opt/underground/authorized_keys/$CA_NAME")" 'repair leaves keys unchanged'
+  assert_eq "$pfconf_sum" "$(ug_hash_file "$CA_FS/opt/underground/pf.conf")" 'repair leaves pf.conf unchanged'
+  assert_eq "$ssh_sum" "$(ug_hash_file "$CA_FS/etc/ssh/sshd_config.d/021-opt-underground.conf")" 'repair leaves ssh file unchanged'
+  assert_eq "$dscl_sum" "$(ug_hash_file "$CA_ST/dscl.json")" 'repair leaves accounts and groups unchanged'
+  [[ ! -e $CA_FS/opt/underground/bin && ! -e $CA_FS/opt/underground/owner && ! -e $CA_FS/opt/underground/config ]] || fail 'repair creates no sync or tools folders'
+  after_repair=$(tree_digest "$CA_FS/opt/underground")
+  ca_root repair-firewall-loader
+  assert_eq 0 "$CA_RC" "a second repair succeeds ($(<"$CA_ERR"))"
+  assert_eq 'PASS' "$(tail -n 1 "$CA_OUT")" 'the intact repair ends PASS'
+  assert_contains 'firewall loader is intact' "$(<"$CA_OUT")" 'the intact repair says nothing was changed'
+  assert_eq "$after_repair" "$(tree_digest "$CA_FS/opt/underground")" 'the intact repair changes nothing'
+  csetup_fixture
+  ca_load_config
+  csetup_install_account
+  local loader2=$CA_FS/opt/underground/pf-load plist2=$CA_FS/Library/LaunchDaemons/underground.firewall.plist record2=$CA_FS/opt/underground/record
+  local before_record2 loader2_sum
+  chmod 644 "$record2" || fail 'cannot make the partial record writable'
+  /usr/bin/ruby -e 'p=ARGV[0]; lines=File.readlines(p).reject { |l| l.start_with?("pfdaemon ") }; File.write(p, lines.join)' "$record2" || fail 'cannot strip only the daemon record line'
+  chmod 444 "$record2" || fail 'cannot restore the partial record mode'
+  /bin/rm -f "$plist2" || fail 'cannot remove only the daemon plist'
+  loader2_sum=$(ug_hash_file "$loader2")
+  before_record2=$(<"$record2")
+  ca_root repair-firewall-loader
+  assert_eq 0 "$CA_RC" "partial repair succeeds ($(<"$CA_ERR"))"
+  assert_contains 'repaired firewall loader: pfdaemon' "$(<"$CA_OUT")" 'the partial repair installs only the missing daemon'
+  assert_eq "$(printf '%s\npfdaemon /Library/LaunchDaemons/underground.firewall.plist' "$before_record2")" "$(<"$record2")" 'the partial repair appends only the missing daemon record line'
+  assert_eq "$loader2_sum" "$(ug_hash_file "$loader2")" 'the partial repair leaves the existing loader unchanged'
+  [[ -f $plist2 && ! -L $plist2 ]] || fail 'the partial repair installs the missing daemon plist'
+  ug_firewall_daemon_check || fail 'the partially repaired daemon matches the protected template'
+  csetup_fixture
+  ca_load_config
+  csetup_install_account
+  local record3=$CA_FS/opt/underground/record before_record3
+  before_record3=$(<"$record3")
+  /bin/rm -f "$CA_FS/opt/underground/pf-load" "$CA_FS/Library/LaunchDaemons/underground.firewall.plist" || fail 'cannot remove the recorded loader files'
+  ca_root repair-firewall-loader
+  assert_eq 0 "$CA_RC" "repair of missing files with record lines succeeds ($(<"$CA_ERR"))"
+  assert_eq "$before_record3" "$(<"$record3")" 'repair of missing files keeps the record unchanged'
+  ug_firewall_loader_check || fail 'the repaired loader matches the protected template'
+  ug_firewall_daemon_check || fail 'the repaired daemon matches the protected template'
+}
 t_51_13() {
   csetup_fixture
   csetup_install_account

@@ -61,6 +61,10 @@ case $1 in
       gui/*)
         [ ! -e "$st/launchctl_gui_fail" ] || exit 1
         exit 0 ;;
+      system/underground.firewall)
+        [ -e "$st/firewall_loaded" ] || exit 1
+        printf 'state = waiting\n'
+        exit 0 ;;
       *) exit 1 ;;
     esac ;;
   enable) exit 0 ;;
