@@ -1731,7 +1731,7 @@
 +        } if false
 
 @ 44.3 core/lib/messages.rb
--      return status unless now.utc > limit
+-      return status unless status['stale']
 +      return status
 
 @ 44.4 core/lib/messages.rb
@@ -1789,16 +1789,24 @@
 +        occurrence_id = SecureRandom.uuid
 
 @ 44.17 core/lib/messages.rb
--      msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge('event' => name, 'event_id' => SecureRandom.uuid)
-+      msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge('event' => name, 'event_id' => msg['occurrence_id'])
+-        'event' => name, 'event_id' => SecureRandom.uuid
++        'event' => name, 'event_id' => msg['occurrence_id']
 
 @ 44.18 core/lib/messages.rb
--            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id', 'event_id')
-+            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id')
+-            fields += %w[occurrence_id event_id] if item.key?('occurrence_id') || item.key?('event_id')
++            fields += %w[occurrence_id] if item.key?('occurrence_id') || item.key?('event_id')
 
 @ 44.19 core/lib/messages.rb
--            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id', 'event_id')
-+            pending << item.merge('occurrence_id' => occurrence_for(item), 'event_id' => SecureRandom.uuid)
+-            pending << item.slice(*fields)
++            pending << item.merge('event_id' => SecureRandom.uuid)
+
+@ 44.20 core/lib/messages.rb
+-      status['age_seconds'] = age
++      status['age_seconds'] = nil
+
+@ 44.21 core/lib/messages.rb
+-        'event_cursor' => cursor,
++        'event_cursor' => 0,
 
 @ 45.1 core/lib/config.bash
 -    cfg_sync=1; cfg_sync_json=$sync_out

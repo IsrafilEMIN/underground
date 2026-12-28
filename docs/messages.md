@@ -13,7 +13,7 @@ The owner settings file (`host.yml`, mode 0600) has these fields for this block:
 | `alert` | optional argv list of strings; the program runs directly, without a shell, and its first entry must be an absolute path | none |
 | `secrets` | optional map from a plain name to an absolute secret file path; values are never put in the settings | none |
 
-The owner data folder is `<account.folder>/owner` (mode 0700). It holds `messages.json` (active messages with their occurrence IDs and pending alert events with their event IDs), `log.jsonl` and the run counter inside `messages.json`. The published status file is `/Users/Shared/underground-status/underground.json` (folder mode 0755, file mode 0644), replaced atomically.
+The owner data folder is `<account.folder>/owner` (mode 0700). It holds `messages.json` (active messages with their occurrence IDs and begin cursors, pending alert events with their event IDs and cursors, the run counter and the event cursor) and `log.jsonl`. The published status file is `/Users/Shared/underground-status/underground.json` (folder mode 0755, file mode 0644), replaced atomically.
 
 ## Published status
 
@@ -32,7 +32,8 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
     {"id": "fetch-failed", "text": "the server did not answer", "do": "check network and address, then retry", "since": "2027-01-04T20:00:00Z", "occurrence_id": "3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90"}
   ],
   "last_run": "2027-01-04T20:00:00Z",
-  "stale_after": "2027-01-04T20:03:00Z"
+  "stale_after": "2027-01-04T20:03:00Z",
+  "event_cursor": 2
 }
 ```
 
@@ -46,22 +47,31 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 - `since` stays at the first time a message id appeared while that message stays active.
 - `occurrence_id` is a UUID assigned once when a problem id becomes active, even when no alert is configured. It stays the same while that problem remains active, including in `messages.json` and when the active state is seeded from the published status after the state file is missing or corrupt. A problem that ends and later starts again gets a new `occurrence_id`.
 - Active problems saved before `occurrence_id` existed acquire one on the next `record`; there is no retroactive link to alerts sent earlier.
-- `last_run` and `stale_after` are added fields; existing format-1 fields keep their names.
+- `last_run`, `stale_after` and `event_cursor` are added fields; existing format-1 fields keep their names.
+- `event_cursor` is an integer that starts at `0` for fresh state and advances by one for each message begin and each message end, even when `alert` is not configured. Repeating an active message in a later run and retrying a queued alert leave it unchanged. It is a local sequence in `messages.json`, not a replay API: there is no way to read past events, and continuity is not guaranteed if that state file is lost or reset. A status file from an older version without `event_cursor` reads as `null`.
 - Public terminal records `run` (decimal string), `log` (the one-line sync summary) and `events` (that sync's message transitions, no text) are added fields; older snapshots may omit them. See [clients](clients.md).
 
 `ug-status [--json] [--published PATH]` needs no settings file. It reads the published status (default `/Users/Shared/underground-status/underground.json`) and exits `0` for `ok`, `1` for `attention`, and `78` when the file is missing, a symlink, too large, or not valid format-1 JSON. If `stale_after` is in the past, `ug-status` adds the message `stale` ("the last sync is too old") without `occurrence_id` and reports `attention` without rewriting the published file. The reader-added message has no IDs and never triggers an alert. Plain output is unchanged; `--json` includes `run`, `log` and `events` when the published snapshot has them. See [clients](clients.md).
+
+`ug-status` adds these read-time fields to the status it reads; they are not stored in the published file:
+
+- `age_seconds`: whole seconds since `last_run`, rounded down, or `null` when `last_run` is missing, invalid or in the future.
+- `stale`: `true` when the current time is strictly after `stale_after`, `false` when the deadline is valid and not past, or `null` when `stale_after` is missing or invalid.
+
+Plain output adds `  age: 12s` or `  age: unknown`, `  stale: yes`, `  stale: no` or `  stale: unknown`, and `  event cursor: 2` or `  event cursor: unknown`. Unknown values are shown when the field is `null`. Existing exit codes and stale-message behavior are unchanged.
 
 ## Alerts
 
 When `alert` is configured, `record` sends one JSON object per message change on the command's standard input (one line, then end of input). This example shows `begin` and `end` for one occurrence:
 
 ```json
-{"format":1,"program":"underground","event":"begin","id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","event_id":"9a7e6c52-1b84-4f30-b2d7-5c8e0a1f3b64"}
-{"format":1,"program":"underground","event":"end","id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","event_id":"c41d2b70-6f93-4a15-9e2c-0b7d8a3e5f19"}
+{"format":1,"program":"underground","event":"begin","cursor":2,"id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","event_id":"9a7e6c52-1b84-4f30-b2d7-5c8e0a1f3b64"}
+{"format":1,"program":"underground","event":"end","cursor":3,"id":"fetch-failed","text":"the server did not answer","do":"check network and address, then retry","since":"2027-01-04T20:00:00Z","occurrence_id":"3f2c1a4e-7b5d-4c9e-8a10-2d6f4b8c1e90","event_id":"c41d2b70-6f93-4a15-9e2c-0b7d8a3e5f19"}
 ```
 
 - `event` is `begin` when a message id starts and `end` when it ends. Events are stored per message id, so each begin and each end is queued once.
 - `begin` and `end` for the same active problem share its `occurrence_id`. Each event has its own `event_id` UUID, assigned when the event is queued.
+- `cursor` is the integer event-cursor sequence number for that begin or end and stays the same when the queued event is retried. A pending event queued by an older version may have no `cursor` and is delivered without that field.
 - The command runs as an argv list (no shell), its output is discarded and it has a 10-second time limit.
 - An event is acknowledged only when the command exits `0`. A failed command or a timeout leaves that event at the front of the queue; the next run retries it with the same `event_id` and identical JSON, including across a restart. Later events wait behind it, so delivery is at least once and a receiver can ignore a repeated `event_id`.
 - Events wait in `messages.json` in order, and a recovered run still publishes `ok` while an end event waits.

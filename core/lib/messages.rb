@@ -180,11 +180,15 @@ module UG
 
     def self.apply_stale(status, now)
       status['state'] = 'attention' unless status['messages'].empty?
+      observed = parse_time(status['last_run'])
+      age = (now - observed).floor if observed && observed <= now
+      status['age_seconds'] = age
+      cursor = status['event_cursor']
+      status['event_cursor'] = nil unless cursor.is_a?(Integer) && cursor >= 0
       after = status['stale_after']
-      return status unless after.is_a?(String)
       limit = parse_time(after)
-      return status unless limit
-      return status unless now.utc > limit
+      status['stale'] = limit ? now.utc > limit : nil
+      return status unless status['stale']
       unless status['messages'].any? { |msg| msg['id'] == 'stale' }
         status['messages'] << {
           'id' => 'stale',
@@ -242,6 +246,7 @@ module UG
       run = state['run'].to_i + 1
       old_active = state['active']
       pending = state['pending'].dup
+      cursor = state['event_cursor']
       log = []
       if corrupt
         log << log_line(run, stamp, 'messages', 'warning', 'the message state could not be read and was reset')
@@ -321,21 +326,27 @@ module UG
         occurrence_id = prev ? prev['occurrence_id'] : SecureRandom.uuid
         entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since, 'occurrence_id' => occurrence_id }
         events << public_event(run, stamp, 'begin', entry) unless prev
+        begin_cursor = prev && prev['begin_cursor']
+        if !prev || (alert_argv && !alerted && !begin_cursor)
+          cursor += 1
+          begin_cursor = cursor
+        end
         if alert_argv && (!prev || !alerted)
-          pending << event('begin', entry)
+          pending << event('begin', entry, begin_cursor)
           alerted = true
         end
-        active[id] = entry.merge('alerted' => alerted)
+        active[id] = entry.merge('alerted' => alerted, 'begin_cursor' => begin_cursor)
         messages << entry
       end
       old_active.keys.sort.each do |id|
         next if current.key?(id)
         prev = old_active[id]
         events << public_event(run, stamp, 'end', prev)
-        pending << event('end', prev) if alert_argv && prev['alerted'] == true
+        cursor += 1
+        pending << event('end', prev, cursor) if alert_argv && prev['alerted'] == true
       end
 
-      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending }
+      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor }
       save_state(state_out)
       alert_failed = false
       alert_held = false
@@ -412,6 +423,7 @@ module UG
         'log' => [log_line(run, stamp, 'sync', error ? 'error' : 'info', error ? 'sync failed' : 'sync finished')],
         'events' => events,
         'last_run' => stamp,
+        'event_cursor' => cursor,
         'stale_after' => iso(now + stale_after_seconds)
       }
       publish(status)
@@ -537,8 +549,12 @@ module UG
       UUID === value ? value : SecureRandom.uuid
     end
 
-    def event(name, msg)
-      msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge('event' => name, 'event_id' => SecureRandom.uuid)
+    def event(name, msg, cursor)
+      result = msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge(
+        'event' => name, 'event_id' => SecureRandom.uuid
+      )
+      result['cursor'] = cursor if cursor.is_a?(Integer)
+      result
     end
 
     def scrub(text, limit = 400)
@@ -625,7 +641,9 @@ module UG
           }
         end
       end
-      { 'run' => 0, 'active' => active, 'pending' => [] }
+      cursor = prev && prev['event_cursor']
+      cursor = 0 unless cursor.is_a?(Integer) && cursor >= 0
+      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor }
     end
 
     def load_state
@@ -638,6 +656,8 @@ module UG
           nil
         end
         return [seed_state, true] unless parsed.is_a?(Hash)
+        cursor = parsed.fetch('event_cursor', 0)
+        return [seed_state, true] unless cursor.is_a?(Integer) && cursor >= 0
         active = {}
         if parsed['active'].is_a?(Hash)
           parsed['active'].each do |id, msg|
@@ -649,7 +669,8 @@ module UG
               'do' => msg['do'],
               'since' => msg['since'],
               'occurrence_id' => occurrence_for(msg),
-              'alerted' => msg['alerted'] == true
+              'alerted' => msg['alerted'] == true,
+              'begin_cursor' => msg['begin_cursor']
             }
           end
         end
@@ -663,11 +684,17 @@ module UG
             if item.key?('occurrence_id') || item.key?('event_id')
               next unless UUID === item['occurrence_id'] && UUID === item['event_id']
             end
-            pending << item.slice('event', 'id', 'text', 'do', 'since', 'occurrence_id', 'event_id')
+            if item.key?('cursor') && !(item['cursor'].is_a?(Integer) && item['cursor'] >= 0)
+              next
+            end
+            fields = %w[event id text do since]
+            fields += %w[occurrence_id event_id] if item.key?('occurrence_id') || item.key?('event_id')
+            fields << 'cursor' if item.key?('cursor')
+            pending << item.slice(*fields)
           end
         end
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
-        return [{ 'run' => run, 'active' => active, 'pending' => pending }, false]
+        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor }, false]
       end
       [seed_state, false]
     end
@@ -750,15 +777,7 @@ module UG
     end
 
     def run_alert(ev, argv)
-      payload = JSON.generate({
-        'format' => 1,
-        'program' => PROGRAM,
-        'event' => ev['event'],
-        'id' => ev['id'],
-        'text' => ev['text'],
-        'do' => ev['do'],
-        'since' => ev['since']
-      }.merge(ev.slice('occurrence_id', 'event_id'))) + "\n"
+      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).compact) + "\n"
       IO.pipe do |reader, writer|
         writer.write(payload)
         writer.close
