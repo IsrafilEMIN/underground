@@ -3267,3 +3267,14 @@
 @ 47.42 core/lib/messages.rb
 -            text = "#{text}; stage #{stage}"
 +            text = text
+@ 51.20 core/lib/firewall.bash
+-ug_prod_conf_name=pf-production.conf
++ug_prod_conf_name=pf.conf
+
+@ 51.21 core/lib/firewall.bash
+-ug_prod_ports='22 8377 443'
++ug_prod_ports='22 8377 443 8378'
+
+@ 51.22 core/lib/firewall.bash
+-ug_prod_anchor=com.apple/opt-underground-prod
++ug_prod_anchor=com.apple/opt-underground

@@ -826,3 +826,593 @@ t_51_19() {
   [[ -e $CA_ST/firewall_loaded ]] || fail 'the install after repair activates the firewall daemon'
   assert_eq "$before_anchor" "$(cfw_anchor_rules)" 'the install after repair leaves the anchor rules unchanged'
 }
+
+cfw_prod_fixture() {
+  ca_fixture
+  ca_load_config
+  mkdir -p "$CA_FS/opt/underground" || fail 'cannot make the production fixture folder'
+  chmod 755 "$CA_FS/opt/underground" || fail 'cannot set the production fixture mode'
+}
+
+cfw_prod_rules_expected() {
+  cat <<'EOF'
+pass in quick on lo0 all
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
+pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8377
+pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8377
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 443
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 443
+block return in quick proto tcp from any to any port 22
+block return in quick proto udp from any to any port 8377
+block return in quick proto tcp from any to any port 443
+block return in quick all
+EOF
+}
+
+cfw_pf_put() {
+  local anchor=$1 rules=$2
+  /usr/bin/ruby -rjson -e '
+    path, anchor, rules = ARGV
+    db = JSON.parse(File.read(path))
+    db["anchors"] ||= {}
+    db["anchors"][anchor] = rules.split("\n")
+    File.write(path, JSON.generate(db))
+  ' "$CA_ST/pf.json" "$anchor" "$rules" || fail "cannot seed anchor $anchor"
+}
+
+cfw_pf_drop() {
+  local anchor=$1
+  /usr/bin/ruby -rjson -e '
+    path, anchor = ARGV
+    db = JSON.parse(File.read(path))
+    (db["anchors"] || {}).delete(anchor)
+    File.write(path, JSON.generate(db))
+  ' "$CA_ST/pf.json" "$anchor" || fail "cannot drop anchor $anchor"
+}
+
+cfw_pf_only_prod() {
+  local rules=$1
+  /usr/bin/ruby -rjson -e '
+    path, rules = ARGV
+    db = JSON.parse(File.read(path))
+    db["anchors"] = {"com.apple/opt-underground-prod" => rules.split("\n")}
+    File.write(path, JSON.generate(db))
+  ' "$CA_ST/pf.json" "$rules" || fail 'cannot seed the production-only pf state'
+}
+
+cfw_named_anchor_rules() {
+  local anchor=$1
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(File.read(ARGV[0]))
+    r = (d["anchors"] || {})[ARGV[1]]
+    arr = r.is_a?(Array) ? r : []
+    puts arr.join("\n") unless arr.empty?
+  ' "$CA_ST/pf.json" "$anchor"
+}
+
+cfw_prod_loader_run() {
+  CFW_RC=0
+  CFW_OUT=$CA_T/prod-loader.out
+  CFW_ERR=$CA_T/prod-loader.err
+  "$CA_FS/opt/underground/pf-load-production" --root "$CA_FS/opt/underground" >"$CFW_OUT" 2>"$CFW_ERR" || CFW_RC=$?
+}
+
+cfw_assert_prod_fault() {
+  local needle=$1 what=$2
+  assert_eq 77 "$CFW_RC" "$what exits 77"
+  assert_contains "$needle" "$(<"$CFW_ERR")" "$what names $needle"
+  assert_contains 'exposure blocked' "$(<"$CFW_ERR")" "$what blocks exposure"
+}
+
+cfw_probe_run() {
+  CFW_RC=0
+  CFW_OUT=$CA_T/probe.out
+  CFW_ERR=$CA_T/probe.err
+  ug_firewall_prod_probe >"$CFW_OUT" 2>"$CFW_ERR" || CFW_RC=$?
+}
+
+cfw_evidence_run() {
+  local file=$1
+  CFW_RC=0
+  CFW_OUT=$CA_T/evidence.out
+  CFW_ERR=$CA_T/evidence.err
+  ug_firewall_prod_evidence_check "$file" >"$CFW_OUT" 2>"$CFW_ERR" || CFW_RC=$?
+}
+
+cfw_assert_evidence() {
+  local code=$1 needle=$2 file=$3 what=$4
+  cfw_evidence_run "$file"
+  assert_eq "$code" "$CFW_RC" "$what exits $code"
+  if [[ -n $needle ]]; then
+    assert_contains "$needle" "$(<"$CFW_ERR")" "$what names $needle"
+  else
+    [[ -s $CFW_ERR ]] || fail "$what writes a message to stderr"
+  fi
+  if [[ $code == 0 ]]; then
+    assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$CFW_OUT")" "$what prints the acceptance line"
+  else
+    [[ ! -s $CFW_OUT ]] || fail "$what prints no success line"
+  fi
+}
+
+cfw_lsof_stub() {
+  cat >"$CA_B/lsof" <<'SH'
+#!/bin/sh
+st=$CA_STATE
+printf '%s\n' "$*" >>"$st/lsof.log"
+kind=tcp4
+case " $* " in
+  *" 4TCP "*) kind=tcp4 ;;
+  *" 6TCP "*) kind=tcp6 ;;
+  *" 4UDP "*) kind=udp4 ;;
+  *" 6UDP "*) kind=udp6 ;;
+esac
+if [ -e "$st/lsof_timeout_$kind" ] || [ -e "$st/lsof_timeout" ]; then exit 124; fi
+if [ -e "$st/lsof_fail_$kind" ] || [ -e "$st/lsof_fail" ]; then exit 2; fi
+if [ -e "$st/lsof_none_$kind" ] || [ -e "$st/lsof_none" ]; then exit 1; fi
+if [ -f "$st/lsof.$kind" ]; then cat "$st/lsof.$kind"; exit 0; fi
+exit 1
+SH
+  chmod +x "$CA_B/lsof" || fail 'cannot make the lsof stand-in executable'
+}
+
+cfw_lsof_good() {
+  cat >"$CA_ST/lsof.tcp4" <<'EOF'
+p101
+cnode
+PTCP
+n*:22
+p102
+cnginx
+PTCP
+n*:443
+p103
+clocal
+PTCP
+n127.0.0.1:9999
+EOF
+  cat >"$CA_ST/lsof.tcp6" <<'EOF'
+p104
+cnode
+PTCP
+n*:22
+p105
+cnginx
+PTCP
+n*:443
+EOF
+  cat >"$CA_ST/lsof.udp4" <<'EOF'
+p106
+ctern
+PUDP
+n*:8377
+EOF
+  cat >"$CA_ST/lsof.udp6" <<'EOF'
+p107
+ctern
+PUDP
+n*:8377
+EOF
+}
+
+cfw_evidence_valid() {
+  local ipv6=${1:-available} fam addr_tail addr_loop addr_lan addr_net svc proto port
+  printf 'firewall-report 1\n'
+  printf 'anchor com.apple/opt-underground-prod\n'
+  cfw_prod_rules_expected | sed 's/^/rule /'
+  printf 'scan tcp4 ok\nscan tcp6 ok\nscan udp4 ok\nscan udp6 ok\n'
+  cat <<'EOF'
+listener tcp4 *:22 101 node
+listener tcp4 *:443 102 nginx
+listener tcp4 127.0.0.1:9999 103 local
+listener tcp6 *:22 104 node
+listener tcp6 *:443 105 nginx
+listener udp4 *:8377 106 tern
+listener udp6 *:8377 107 tern
+EOF
+  printf 'ipv6 %s\n' "$ipv6"
+  printf 'service ssh tcp 22 running\n'
+  printf 'service tern udp 8377 running\n'
+  printf 'service https tcp 443 running\n'
+  for fam in 4 6; do
+    if [[ $fam == 6 && $ipv6 == unavailable ]]; then continue; fi
+    if [[ $fam == 4 ]]; then
+      addr_tail=100.64.0.1
+      addr_loop=127.0.0.1
+      addr_lan=192.168.1.5
+      addr_net=203.0.113.5
+    else
+      addr_tail=fd7a:115c:a1e0::1
+      addr_loop=::1
+      addr_lan=fd00::5
+      addr_net=2001:db8::5
+    fi
+    for svc in 'tcp 22' 'udp 8377' 'tcp 443'; do
+      proto=${svc%% *}
+      port=${svc#* }
+      printf 'path tailnet %s %s %s %s allow\n' "$addr_tail" "$fam" "$proto" "$port"
+      printf 'path loopback %s %s %s %s allow\n' "$addr_loop" "$fam" "$proto" "$port"
+      printf 'path lan %s %s %s %s refused\n' "$addr_lan" "$fam" "$proto" "$port"
+      printf 'path internet %s %s %s %s refused\n' "$addr_net" "$fam" "$proto" "$port"
+    done
+  done
+  printf 'path loopback 127.0.0.1 4 tcp 9999 allow\n'
+  printf 'path internet 203.0.113.5 4 tcp 9999 refused\n'
+}
+
+t_51_20() {
+  cfw_prod_fixture
+  local expected want_test test_rules conf loader rendered live_rules
+  local before_log observed before_anchor rc=0
+  local policy=$CA_T/policy.out policy_err=$CA_T/policy.err
+  expected=$(cfw_prod_rules_expected)
+  test_rules=$(ug_firewall_rules)
+  assert_eq "$expected" "$(ug_firewall_prod_rules)" 'the production rules match the approved policy'
+  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" policy >"$policy" 2>"$policy_err" || rc=$?
+  assert_eq 0 "$rc" "the ug-firewall policy command succeeds ($(<"$policy_err"))"
+  assert_eq "$expected" "$(<"$policy")" 'the ug-firewall policy command prints the production rules'
+  rc=0
+  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" >"$policy" 2>"$policy_err" || rc=$?
+  assert_eq 64 "$rc" 'the ug-firewall CLI rejects an empty action'
+  rc=0
+  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" nonsense >"$policy" 2>"$policy_err" || rc=$?
+  assert_eq 64 "$rc" 'the ug-firewall CLI rejects an unknown action'
+  assert_eq 'com.apple/opt-underground-prod' "$ug_prod_anchor" 'the production anchor is its own anchor'
+  assert_eq '22 443' "$ug_prod_tcp_ports" 'the production TCP ports are SSH and HTTPS'
+  assert_eq '8377' "$ug_prod_udp_ports" 'the production UDP port is Tern'
+  assert_eq '22 8377 443' "$ug_prod_ports" 'the production port list keeps the approved order'
+  assert_eq 'tcp:22 udp:8377 tcp:443' "$ug_prod_rule_services" 'the production services are SSH, Tern and HTTPS'
+  assert_eq 'pf-production.conf' "$ug_prod_conf_name" 'the production config has its own name'
+  assert_eq 'pf-load-production' "$ug_prod_loader_name" 'the production loader has its own name'
+  assert_eq '/opt/underground/pf-load-production' "$(ug_fw_prod_loader_logical)" 'the production loader logical path is separate'
+  assert_eq "$CA_FS/opt/underground/pf-load-production" "$(ug_fw_prod_loader_path)" 'the production loader path is under the fixture root'
+  assert_eq '/opt/underground/pf-production.conf' "$(ug_fw_prod_conf_logical)" 'the production config logical path is separate'
+  assert_eq "$CA_FS/opt/underground/pf-production.conf" "$(ug_fw_prod_conf_path)" 'the production config path is under the fixture root'
+  want_test=$(cat <<'EOF'
+pass in quick on lo0 proto udp from any to any port 8378
+pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8378
+pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8378
+block return in quick proto udp from any to any port 8378
+EOF
+)
+  assert_eq "$want_test" "$test_rules" 'the test anchor rules still use UDP 8378'
+  [[ $expected != *8378* ]] || fail 'the production rules do not use the test port 8378'
+  conf=$(ug_fw_prod_conf_path)
+  ug_firewall_prod_conf_write || fail 'the production firewall config writes'
+  [[ -f $conf && ! -L $conf ]] || fail 'the production config is a plain file'
+  assert_eq 444 "$(ug_mode_of "$conf")" 'the production config is mode 444'
+  assert_eq "$expected" "$(<"$conf")" 'the production config carries the exact approved rules'
+  assert_eq 11 "$(wc -l <"$conf" | tr -d ' ')" 'the production config ends with a newline after every rule'
+  ug_firewall_prod_conf_check || fail 'the production firewall config matches'
+  chmod 644 "$conf" || fail 'cannot make the production config writable for checking'
+  if ug_firewall_prod_conf_check; then fail 'a writable production config is refused'; fi
+  chmod 644 "$conf" || fail 'cannot make the production config writable for tampering'
+  printf 'pass in quick all\n' >>"$conf" || fail 'cannot tamper with the production config'
+  chmod 444 "$conf" || fail 'cannot restore the production config mode'
+  if ug_firewall_prod_conf_check; then fail 'a changed production config is refused'; fi
+  ug_firewall_prod_conf_write || fail 'the production firewall config rewrites'
+  ug_firewall_prod_conf_check || fail 'the rewritten production firewall config matches'
+  rendered=$(ug_firewall_render_prod_loader) || fail 'the production loader renders'
+  assert_contains 'pf-production.conf' "$rendered" 'the production loader names the production config'
+  assert_contains 'com.apple/opt-underground-prod' "$rendered" 'the production loader names the production anchor'
+  assert_contains 'com.apple/underground' "$rendered" 'the production loader knows the live anchor'
+  loader=$(ug_fw_prod_loader_path)
+  ug_firewall_prod_loader_write || fail 'the production firewall loader writes'
+  [[ -f $loader && ! -L $loader ]] || fail 'the production loader is a plain file'
+  assert_eq 555 "$(ug_mode_of "$loader")" 'the production loader is mode 555'
+  assert_eq "$rendered" "$(<"$loader")" 'the production loader carries the rendered content'
+  ug_firewall_prod_loader_check || fail 'the production firewall loader matches'
+  chmod 755 "$loader" || fail 'cannot make the production loader writable for checking'
+  if ug_firewall_prod_loader_check; then fail 'a writable production loader is refused'; fi
+  printf 'changed\n' >"$loader" || fail 'cannot tamper with the production loader'
+  chmod 555 "$loader" || fail 'cannot restore the production loader mode'
+  if ug_firewall_prod_loader_check; then fail 'a changed production loader is refused'; fi
+  ug_firewall_prod_loader_write || fail 'the production firewall loader rewrites'
+  ug_firewall_prod_loader_check || fail 'the rewritten production firewall loader matches'
+  cfw_pf_put com.apple/opt-underground "$test_rules"
+  live_rules=$(cfw_named_anchor_rules com.apple/underground)
+  cfw_pf_drop com.apple/underground
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  cfw_assert_prod_fault 'coexistence test anchor' 'the production loader with a test anchor'
+  assert_eq "$test_rules" "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the conflicting test anchor rules stay unchanged'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the production anchor is not loaded while the test anchor exists'
+  if tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'the production loader does not load with a test anchor present'; fi
+  cfw_pf_drop com.apple/opt-underground
+  cfw_pf_put com.apple/underground "$live_rules"
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  cfw_assert_prod_fault 'live anchor' 'the production loader with a live anchor'
+  assert_eq "$live_rules" "$(cfw_named_anchor_rules com.apple/underground)" 'the conflicting live anchor rules stay unchanged'
+  if tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'the production loader does not load with a live anchor present'; fi
+  cfw_pf_drop com.apple/underground
+  : >"$CA_ST/pf_list_fail" || fail 'cannot make the anchor list unreadable'
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  cfw_assert_prod_fault 'rule state unreadable' 'the production loader with an unreadable anchor list'
+  /bin/rm -f "$CA_ST/pf_list_fail" || fail 'cannot clear the unreadable anchor list marker'
+  if tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'the production loader does not load while the anchor list is unreadable'; fi
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  assert_eq 0 "$CFW_RC" "the production loader restores the missing production anchor ($(<"$CFW_ERR"))"
+  [[ ! -s $CFW_ERR ]] || fail "a healthy production loader run is quiet: $(<"$CFW_ERR")"
+  observed=$(cfw_named_anchor_rules com.apple/opt-underground-prod | ug_pf_normalize)
+  assert_eq "$expected" "$observed" 'the production loader restores the exact production rules'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the production loader does not create the test anchor'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'the production loader does not create the live anchor'
+  tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a com.apple/opt-underground-prod -f' || fail 'the production loader loads the production anchor file'
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  assert_eq 0 "$CFW_RC" "a second healthy production loader run succeeds ($(<"$CFW_ERR"))"
+  if tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'a healthy production loader verifies without reloading'; fi
+  local wrong
+  wrong=$(printf '%s\n' "$expected" | sed '$d')
+  cfw_pf_put com.apple/opt-underground-prod "$wrong"
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  assert_eq 0 "$CFW_RC" "the production loader restores changed rules ($(<"$CFW_ERR"))"
+  observed=$(cfw_named_anchor_rules com.apple/opt-underground-prod | ug_pf_normalize)
+  assert_eq "$expected" "$observed" 'the changed production anchor is restored'
+  tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a com.apple/opt-underground-prod -f' || fail 'the production loader reloads the production anchor'
+  cfw_pf_put com.apple/opt-underground-prod "$wrong"
+  : >"$CA_ST/pf_verify_fail" || fail 'cannot make the production rule verification fail'
+  cfw_prod_loader_run
+  cfw_assert_prod_fault 'firewall rules differ for com.apple/opt-underground-prod' 'a production rule mismatch after loading'
+  /bin/rm -f "$CA_ST/pf_verify_fail" || fail 'cannot clear the verification failure marker'
+  cfw_prod_loader_run
+  assert_eq 0 "$CFW_RC" "the production loader restores after a verification failure ($(<"$CFW_ERR"))"
+  : >"$CA_ST/pf_off" || fail 'cannot disable the pf stand-in'
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  cfw_assert_prod_fault 'pf is disabled' 'the production loader with pf disabled'
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'a disabled pf leaves the production anchor unchanged'
+  if tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'a disabled pf is not loaded'; fi
+  /bin/rm -f "$CA_ST/pf_off" || fail 'cannot enable the pf stand-in'
+  cfw_pf_put com.apple/opt-underground-prod "$wrong"
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
+  chmod 644 "$conf" || fail 'cannot make the production config writable for tampering'
+  printf 'pass in quick all\n' >>"$conf" || fail 'cannot tamper with the production config'
+  chmod 444 "$conf" || fail 'cannot restore the production config mode'
+  before_log=$(wc -l <"$CA_ST/pfctl.log")
+  cfw_prod_loader_run
+  assert_eq 77 "$CFW_RC" 'the production loader with a tampered config exits 77'
+  assert_contains 'exposure blocked' "$(<"$CFW_ERR")" 'the tampered production config blocks exposure'
+  [[ -s $CFW_ERR ]] || fail 'the tampered production config refusal names the fault'
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'a tampered config leaves the production anchor unchanged'
+  if tail -n +"$((before_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'a tampered production config is not loaded'; fi
+  ug_firewall_prod_conf_write || fail 'the production firewall config rewrites after tampering'
+  ug_firewall_prod_conf_check || fail 'the production firewall config matches after tampering'
+}
+
+t_51_21() {
+  cfw_prod_fixture
+  cfw_lsof_stub
+  cfw_lsof_good
+  local expected want rules_report conf loader parsed input bad rc
+  local before_pf before_anchor err=$CA_T/coexist.err
+  expected=$(cfw_prod_rules_expected)
+  assert_eq '22 8377 443' "$ug_prod_ports" 'the production port list excludes the test port'
+  cfw_pf_only_prod "$expected"
+  conf=$(ug_fw_prod_conf_path)
+  loader=$(ug_fw_prod_loader_path)
+  ug_firewall_prod_conf_write || fail 'the production firewall config writes for probing'
+  ug_firewall_prod_loader_write || fail 'the production firewall loader writes for probing'
+  rules_report=$(printf '%s\n' "$expected" | sed 's/^/rule /')
+  want=$(printf 'firewall-report 1\nanchor com.apple/opt-underground-prod\n%s\nscan tcp4 ok\nscan tcp6 ok\nscan udp4 ok\nscan udp6 ok\nlistener tcp4 *:22 101 node\nlistener tcp4 *:443 102 nginx\nlistener tcp4 127.0.0.1:9999 103 local\nlistener tcp6 *:22 104 node\nlistener tcp6 *:443 105 nginx\nlistener udp4 *:8377 106 tern\nlistener udp6 *:8377 107 tern' "$rules_report")
+  before_pf=$(<"$CA_ST/pf.json")
+  cfw_probe_run
+  assert_eq 0 "$CFW_RC" "the production probe accepts approved listeners and a loopback local listener ($(<"$CFW_ERR"))"
+  [[ ! -s $CFW_ERR ]] || fail "a healthy production probe is quiet: $(<"$CFW_ERR")"
+  assert_eq "$want" "$(<"$CFW_OUT")" 'the production probe report lists the anchor, normalized rules, scans and listeners'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the production probe leaves the pf rules unchanged'
+  grep -qxF -- '-nP -FpcnPT -i 4TCP -sTCP:LISTEN' "$CA_ST/lsof.log" || fail 'the tcp4 scan uses the listener lsof arguments'
+  grep -qxF -- '-nP -FpcnPT -i 6TCP -sTCP:LISTEN' "$CA_ST/lsof.log" || fail 'the tcp6 scan uses the listener lsof arguments'
+  grep -qxF -- '-nP -FpcnP -i 4UDP' "$CA_ST/lsof.log" || fail 'the udp4 scan uses the lsof arguments'
+  grep -qxF -- '-nP -FpcnP -i 6UDP' "$CA_ST/lsof.log" || fail 'the udp6 scan uses the lsof arguments'
+  assert_eq 4 "$(awk 'END { print NR }' "$CA_ST/lsof.log")" 'the production probe runs one scan per kind'
+  input=$(printf 'listener tcp4 *:22 101 node\nlistener tcp4 *:443 102 nginx\nlistener tcp4 127.0.0.1:9999 103 local\nlistener tcp6 *:22 104 node\nlistener tcp6 *:443 105 nginx\nlistener udp4 *:8377 106 tern\nlistener udp6 *:8377 107 tern')
+  printf '%s\n' "$input" | ug_firewall_prod_listeners_check >/dev/null || fail 'the listener check accepts the approved listeners and a local-only loopback listener'
+  for bad in 'listener tcp9 127.0.0.1:22 1 node' 'listener tcp4 127.0.0.1:nope 1 node' 'listener tcp4 badaddr 1 node'; do
+    rc=0
+    printf '%s\n' "$bad" | ug_firewall_prod_listeners_check >/dev/null 2>"$CA_T/listeners.err" || rc=$?
+    assert_eq 1 "$rc" "the listener check refuses an invalid listener: $bad"
+  done
+  parsed=$(printf 'p201\ncnode\nPTCP\nn*:22\np202\ncother\nPTCP\nn127.0.0.1:5555->127.0.0.1:443\np203\ncudp\nPUDP\nn*:8377\n' | ug_firewall_prod_parse_lsof tcp4) || fail 'the lsof parser reads the scan output'
+  assert_eq 'listener tcp4 *:22 201 node' "$parsed" 'the lsof parser keeps the listener, skips connected entries and filters UDP'
+  rc=0
+  ug_firewall_prod_coexist_check >/dev/null 2>"$err" || rc=$?
+  assert_eq 0 "$rc" "the production pf state has no test or live anchor ($(<"$err"))"
+  cfw_pf_put com.apple/opt-underground "$(ug_firewall_rules)"
+  rc=0
+  ug_firewall_prod_coexist_check >/dev/null 2>"$err" || rc=$?
+  assert_eq 1 "$rc" 'the production coexist check refuses the test anchor'
+  assert_contains 'coexistence test anchor com.apple/opt-underground' "$(<"$err")" 'the coexist check names the test anchor'
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses the coexisting test anchor'
+  assert_contains 'coexistence test anchor com.apple/opt-underground' "$(<"$CFW_ERR")" 'the probe names the coexisting test anchor'
+  [[ ! -s $CFW_OUT ]] || fail 'the probe prints no report when the test anchor coexists'
+  cfw_pf_drop com.apple/opt-underground
+  cfw_pf_put com.apple/underground 'pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port = 22'
+  rc=0
+  ug_firewall_prod_coexist_check >/dev/null 2>"$err" || rc=$?
+  assert_eq 1 "$rc" 'the production coexist check refuses the live anchor'
+  assert_contains 'live anchor com.apple/underground' "$(<"$err")" 'the coexist check names the live anchor'
+  cfw_pf_drop com.apple/underground
+  : >"$CA_ST/pf_list_fail" || fail 'cannot make the anchor list unreadable for the coexist check'
+  rc=0
+  ug_firewall_prod_coexist_check >/dev/null 2>"$err" || rc=$?
+  assert_eq 1 "$rc" 'the production coexist check fails safe when the anchor list is unreadable'
+  [[ -s $err ]] || fail 'the unreadable coexist check writes a message'
+  /bin/rm -f "$CA_ST/pf_list_fail" || fail 'cannot clear the unreadable anchor list marker'
+  chmod 644 "$conf" || fail 'cannot make the production config writable for probing'
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses a writable production config'
+  [[ -s $CFW_ERR ]] || fail 'the writable production config refusal writes a clear message'
+  [[ ! -s $CFW_OUT ]] || fail 'the writable production config refusal prints no report'
+  ug_firewall_prod_conf_write || fail 'the production firewall config rewrites after probing'
+  chmod 755 "$loader" || fail 'cannot make the production loader writable for probing'
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses a writable production loader'
+  [[ -s $CFW_ERR ]] || fail 'the writable production loader refusal writes a clear message'
+  [[ ! -s $CFW_OUT ]] || fail 'the writable production loader refusal prints no report'
+  ug_firewall_prod_loader_write || fail 'the production firewall loader rewrites after probing'
+  : >"$CA_ST/pf_off" || fail 'cannot disable the pf stand-in for probing'
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses a disabled firewall'
+  assert_contains 'disabled' "$(<"$CFW_ERR")" 'the probe names the disabled firewall'
+  [[ ! -s $CFW_OUT ]] || fail 'the disabled firewall refusal prints no report'
+  /bin/rm -f "$CA_ST/pf_off" || fail 'cannot enable the pf stand-in for probing'
+  cfw_lsof_good
+  cat >>"$CA_ST/lsof.tcp4" <<'EOF'
+p108
+cevil
+PTCP
+n*:9999
+EOF
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses an unapproved wildcard listener'
+  assert_contains 'external listener refused: tcp4 *:9999' "$(<"$CFW_ERR")" 'the wildcard listener refusal names the external listener'
+  [[ ! -s $CFW_OUT ]] || fail 'the external listener refusal prints no report'
+  cfw_lsof_good
+  cat >>"$CA_ST/lsof.tcp4" <<'EOF'
+p109
+ctest
+PTCP
+n*:8378
+EOF
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses the test port 8378 as a listener'
+  assert_contains 'external listener refused: tcp4 *:8378' "$(<"$CFW_ERR")" 'the test-port listener refusal names the external listener'
+  [[ ! -s $CFW_OUT ]] || fail 'the test-port listener refusal prints no report'
+  cfw_lsof_good
+  cat >"$CA_ST/lsof.tcp4" <<'EOF'
+p101
+cnode
+PTCP
+n*:22
+p103
+clocal
+PTCP
+n127.0.0.1:9999
+EOF
+  cat >"$CA_ST/lsof.tcp6" <<'EOF'
+p104
+cnode
+PTCP
+n*:22
+EOF
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses a missing approved listener'
+  assert_contains 'approved service listener missing on non-loopback: tcp:443' "$(<"$CFW_ERR")" 'the missing listener refusal names the approved service'
+  [[ ! -s $CFW_OUT ]] || fail 'the missing listener refusal prints no report'
+  cfw_lsof_good
+  : >"$CA_ST/lsof_fail_tcp6" || fail 'cannot make the tcp6 listener scan fail'
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses a failed listener scan'
+  assert_contains 'listener scan tcp6 failed' "$(<"$CFW_ERR")" 'the failed scan refusal names the scan'
+  [[ ! -s $CFW_OUT ]] || fail 'the failed scan refusal prints no report'
+  /bin/rm -f "$CA_ST/lsof_fail_tcp6" || fail 'cannot clear the failed scan marker'
+  : >"$CA_ST/lsof_timeout_udp4" || fail 'cannot make the udp4 listener scan time out'
+  cfw_probe_run
+  assert_eq 124 "$CFW_RC" 'the production probe returns 124 when a listener scan times out'
+  assert_contains 'listener scan udp4 timed out' "$(<"$CFW_ERR")" 'the timed-out scan refusal names the scan'
+  [[ ! -s $CFW_OUT ]] || fail 'the timed-out scan prints no report'
+  /bin/rm -f "$CA_ST/lsof_timeout_udp4" || fail 'cannot clear the timeout marker'
+  cfw_pf_only_prod "$(printf '%s\npass in quick inet proto tcp from any to any port 2222' "$expected")"
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
+  cfw_probe_run
+  assert_eq 77 "$CFW_RC" 'the production probe refuses an extra opening in the production anchor'
+  assert_contains 'production firewall rules differ for com.apple/opt-underground-prod' "$(<"$CFW_ERR")" 'the extra opening names the production rules'
+  assert_contains 'opening not allowed' "$(<"$CFW_ERR")" 'the extra opening says the opening is not allowed'
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the refused extra opening leaves the production anchor unchanged'
+  [[ ! -s $CFW_OUT ]] || fail 'the extra opening refusal prints no report'
+  cfw_pf_only_prod "$expected"
+  cfw_lsof_good
+  local saved_owner=$ug_trusted_owner
+  ug_trusted_owner=root
+  if ! ug_firewall_prod_loader_write; then ug_trusted_owner=$saved_owner; fail 'cannot write the root-owned production loader fixture'; fi
+  ug_trusted_owner=$saved_owner
+  mkdir -p "$CA_T/cli-bin" || fail 'cannot make the CLI probe stand-in folder'
+  cat >"$CA_T/cli-bin/stat" <<'SH'
+#!/bin/sh
+if [ "$1" = "-f" ] && [ "$2" = "%Su:%Sg" ]; then printf 'root:wheel\n'; exit 0; fi
+exec /usr/bin/stat "$@"
+SH
+  chmod +x "$CA_T/cli-bin/stat" || fail 'cannot make the CLI stat stand-in executable'
+  local cli_rc=0 cli_out=$CA_T/cli-probe.out cli_err=$CA_T/cli-probe.err
+  PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" probe --root "$CA_FS" >"$cli_out" 2>"$cli_err" || cli_rc=$?
+  assert_eq 0 "$cli_rc" "the ug-firewall probe command accepts the fixture ($(<"$cli_err"))"
+  assert_eq "$want" "$(<"$cli_out")" 'the ug-firewall probe command prints the production report'
+}
+
+t_51_22() {
+  cfw_prod_fixture
+  local base=$CA_T/evidence-valid test_rules before_pf before_test before_live
+  test_rules=$(ug_firewall_rules)
+  cfw_pf_put com.apple/opt-underground "$test_rules"
+  before_test=$(cfw_anchor_rules)
+  before_live=$(cfw_named_anchor_rules com.apple/underground)
+  before_pf=$(<"$CA_ST/pf.json")
+  assert_contains 'port 8378' "$before_test" 'the test anchor fixture keeps the test port 8378'
+  cfw_evidence_valid >"$base" || fail 'cannot write the valid production evidence'
+  cfw_assert_evidence 0 '' "$base" 'the complete production evidence'
+  local cli_rc=0 cli_out=$CA_T/cli-evidence.out cli_err=$CA_T/cli-evidence.err
+  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" evidence "$base" >"$cli_out" 2>"$cli_err" || cli_rc=$?
+  assert_eq 0 "$cli_rc" "the ug-firewall evidence command accepts the evidence ($(<"$cli_err"))"
+  assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$cli_out")" 'the ug-firewall evidence command prints the acceptance line'
+  sed -E '/^rule pass /s/ port ([0-9]+)$/ port = \1 keep state/' "$base" >"$CA_T/evidence-raw"
+  cfw_assert_evidence 0 '' "$CA_T/evidence-raw" 'production rules normalized from pfctl output'
+  cfw_evidence_valid unavailable >"$CA_T/evidence-no6"
+  cfw_assert_evidence 0 '' "$CA_T/evidence-no6" 'evidence with IPv6 declared unavailable'
+  { cat "$base"; printf 'rule pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8378\n'; } >"$CA_T/bad-8378"
+  cfw_assert_evidence 1 'test ports are not production evidence' "$CA_T/bad-8378" 'a rule with port 8378'
+  sed 's/^anchor com.apple\/opt-underground-prod$/anchor com.apple\/opt-underground/' "$base" >"$CA_T/bad-test-anchor"
+  cfw_assert_evidence 1 'test ports are not production evidence' "$CA_T/bad-test-anchor" 'a report naming the test anchor'
+  sed 's/^anchor com.apple\/opt-underground-prod$/anchor com.apple\/underground/' "$base" >"$CA_T/bad-live-anchor"
+  cfw_assert_evidence 1 'test ports are not production evidence' "$CA_T/bad-live-anchor" 'a report naming the live anchor'
+  sed 's/^rule block return in quick proto tcp from any to any port 22$/rule block return in quick proto tcp from any to any port 2222/' "$base" >"$CA_T/bad-rules"
+  cfw_assert_evidence 1 'production firewall rules differ' "$CA_T/bad-rules" 'a changed production rule'
+  sed 's/^service ssh tcp 22 running$/service ssh tcp 22 stopped/' "$base" >"$CA_T/bad-stopped"
+  cfw_assert_evidence 1 'stopped service is not isolation evidence' "$CA_T/bad-stopped" 'a stopped service'
+  sed '/^service https tcp 443 running$/d' "$base" >"$CA_T/bad-service"
+  cfw_assert_evidence 1 'service evidence incomplete or not running' "$CA_T/bad-service" 'a missing service line'
+  sed '/^scan udp6 ok$/d' "$base" >"$CA_T/bad-scan"
+  cfw_assert_evidence 1 'TCP, UDP and IPv6 listener scan incomplete' "$CA_T/bad-scan" 'a missing UDP scan'
+  sed -e '/^scan udp4 ok$/d' -e '/^scan udp6 ok$/d' "$base" >"$CA_T/bad-tcp-only"
+  cfw_assert_evidence 1 'TCP, UDP and IPv6 listener scan incomplete' "$CA_T/bad-tcp-only" 'a TCP-only scan report'
+  sed -e 's/^scan tcp4 ok$/scan tcp4 timeout/' -e 's/^scan udp4 ok$/scan udp4 fail/' "$base" >"$CA_T/bad-scan-timeout"
+  cfw_assert_evidence 124 'probe timed out; timeout is not closed' "$CA_T/bad-scan-timeout" 'a timed-out listener scan'
+  sed 's/^path internet 203.0.113.5 4 tcp 443 refused$/path internet 203.0.113.5 4 tcp 443 timeout/' "$base" >"$CA_T/bad-path-timeout"
+  cfw_assert_evidence 124 'probe timed out; timeout is not closed' "$CA_T/bad-path-timeout" 'a timed-out path decision'
+  sed 's/^path lan 192.168.1.5 4 udp 8377 refused$/path lan 192.168.1.5 4 udp 8377 silent/' "$base" >"$CA_T/bad-silent"
+  cfw_assert_evidence 1 'UDP silence is inconclusive' "$CA_T/bad-silent" 'a silent UDP path'
+  sed 's/^path lan 192.168.1.5 4 tcp 443 refused$/path lan 192.168.1.5 4 tcp 443 allow/' "$base" >"$CA_T/bad-lan"
+  cfw_assert_evidence 1 'outside path reachable' "$CA_T/bad-lan" 'a LAN allow for an approved service'
+  sed 's/^path internet 203.0.113.5 4 tcp 22 refused$/path internet 203.0.113.5 4 tcp 22 allow/' "$base" >"$CA_T/bad-net"
+  cfw_assert_evidence 1 'outside path reachable' "$CA_T/bad-net" 'an internet allow for an approved service'
+  { cat "$base"; printf 'path tailnet 100.64.0.1 4 tcp 9999 allow\n'; } >"$CA_T/bad-opening"
+  cfw_assert_evidence 1 'external opening observed' "$CA_T/bad-opening" 'an external allow for an unapproved port'
+  sed '/^path internet 203.0.113.5 4 udp 8377 refused$/d' "$base" >"$CA_T/bad-path"
+  cfw_assert_evidence 1 'path evidence incomplete' "$CA_T/bad-path" 'a missing required path'
+  sed 's/^path tailnet 100.64.0.1 4 tcp 22 allow$/path tailnet 100.64.0.1 4 tcp 22 refused/' "$base" >"$CA_T/bad-decision"
+  cfw_assert_evidence 1 'path decision mismatch' "$CA_T/bad-decision" 'a wrong path decision'
+  sed '/^ipv6 /d' "$base" >"$CA_T/bad-no6"
+  cfw_assert_evidence 1 'IPv6 coverage is not declared' "$CA_T/bad-no6" 'a missing IPv6 declaration'
+  { cat "$base"; printf 'ipv6 unavailable\n'; } >"$CA_T/bad-dup6"
+  cfw_assert_evidence 1 'IPv6 coverage is not declared' "$CA_T/bad-dup6" 'a duplicate IPv6 declaration'
+  sed 's/^path tailnet 100.64.0.1 4 tcp 22 allow$/path tailnet 100.64.0.1 4 tcp 22 maybe/' "$base" >"$CA_T/bad-unknown"
+  cfw_assert_evidence 1 '' "$CA_T/bad-unknown" 'an unknown path decision'
+  sed '1s/.*/firewall-report 2/' "$base" >"$CA_T/bad-header"
+  cfw_assert_evidence 1 '' "$CA_T/bad-header" 'a bad evidence header'
+  sed '/^anchor /d' "$base" >"$CA_T/bad-anchor"
+  cfw_assert_evidence 1 '' "$CA_T/bad-anchor" 'a missing anchor line'
+  ln -s "$base" "$CA_T/evidence-link" || fail 'cannot make an evidence symlink'
+  cfw_assert_evidence 1 '' "$CA_T/evidence-link" 'a symlinked evidence file'
+  cfw_assert_evidence 1 '' "$CA_T/no-such-evidence" 'a missing evidence file'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the evidence gate leaves the pf fixture unchanged'
+  assert_eq "$before_test" "$(cfw_anchor_rules)" 'the evidence gate leaves the test anchor rules unchanged'
+  assert_eq "$before_live" "$(cfw_named_anchor_rules com.apple/underground)" 'the evidence gate leaves the live anchor rules unchanged'
+  assert_eq 'com.apple/opt-underground-prod' "$ug_prod_anchor" 'the evidence gate keeps the production anchor separate'
+}

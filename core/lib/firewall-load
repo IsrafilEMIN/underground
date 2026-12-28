@@ -6,6 +6,9 @@ PATH=${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 export PATH
 anchor=@ANCHOR@
 expected_owner=@OWNER@
+mode=@MODE@
+test_anchor=@TEST_ANCHOR@
+live_anchor=@LIVE_ANCHOR@
 root=/opt/underground
 while (($#)); do
   case $1 in
@@ -34,13 +37,13 @@ normalize() {
 }
 case $root in /*) ;; *) printf 'ug-firewall: root must be an absolute folder\n' >&2; exit 64 ;; esac
 case /$root/ in */../*) printf 'ug-firewall: root must not hold ..\n' >&2; exit 64 ;; esac
-conf=$root/pf.conf
+conf=$root/@CONF@
 [[ -f $conf && ! -L $conf ]] || fault "missing or unsafe $conf"
 owner=$(/usr/bin/stat -f '%Su' -- "$conf" 2>/dev/null) || fault "cannot read $conf"
 [[ $owner == "$expected_owner" ]] || fault "$conf is not owned by $expected_owner"
-mode=$(/usr/bin/stat -f '%Lp' -- "$conf" 2>/dev/null) || fault "cannot read $conf"
-[[ $mode =~ ^[0-7]+$ ]] || fault "cannot read the mode of $conf"
-(( (8#$mode & 022) == 0 )) || fault "$conf can be written by group or others"
+conf_mode=$(/usr/bin/stat -f '%Lp' -- "$conf" 2>/dev/null) || fault "cannot read $conf"
+[[ $conf_mode =~ ^[0-7]+$ ]] || fault "cannot read the mode of $conf"
+(( (8#$conf_mode & 022) == 0 )) || fault "$conf can be written by group or others"
 expected=$(rules | normalize) || fault 'cannot build the protected rules'
 [[ $(<"$conf") == "$(rules)" ]] || fault "$conf differs from the protected rules"
 status_out=$(pfctl -s info 2>/dev/null) || fault 'cannot read pf status'
@@ -50,6 +53,16 @@ case $first in
   'Status: Disabled'|'Status: Disabled '*) fault 'pf is disabled' ;;
   *) fault 'cannot read pf status' ;;
 esac
+if [[ $mode == production ]]; then
+  anchors=$(pfctl -v -s Anchors 2>/dev/null) || fault "rule state unreadable for $anchor"
+  anchors=$(printf '%s\n' "$anchors" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || fault "rule state unreadable for $anchor"
+  if grep -qxF -- "$test_anchor" <<<"$anchors"; then
+    fault "coexistence test anchor $test_anchor is present"
+  fi
+  if grep -qxF -- "$live_anchor" <<<"$anchors"; then
+    fault "live anchor $live_anchor is present"
+  fi
+fi
 if got=$(pfctl -a "$anchor" -sr 2>/dev/null); then
   got=$(printf '%s\n' "$got" | normalize)
   [[ $got == "$expected" ]] && exit 0
