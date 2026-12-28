@@ -623,7 +623,7 @@ ps_remove_work() {
     printf 'cleanup: ownership marker is missing or different in %s\n' "$real" >&2
     return 1
   fi
-  for name in remote.git checkout; do
+  for name in remote.git checkout installed-guard installed-matrix; do
     p="$real/$name"
     if [[ -e $p || -L $p ]]; then
       if [[ -L $p || ! -d $p ]] || [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
@@ -1949,6 +1949,166 @@ ps_agent_leftover_check() {
     ps_die "agent service state, log or marker leftovers exist under $PS_AGENT_HOME/.local/state/underground; resolve them before the proof" 77
 }
 
+ps_guard_run() {
+  local root=$1 marker=$2 want=$3 want_msg=$4 label=$5
+  local out="$PS_WORK/guard.json" err="$PS_WORK/guard.err" rc=0
+  if [[ -e $marker || -L $marker ]]; then /bin/rm -f -- "$marker" || ps_die "cannot clear $label marker" 1; fi
+  "$PS_FOLDER/bin/ug-run" --json --root "$root" ptick >"$out" 2>"$err" || rc=$?
+  ps_expect_eq "$want" "$rc" "$label exit code"
+  "$PS_RUBY" -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+exit(d["runner_exit"] == ARGV[1].to_i ? 0 : 1)
+' "$out" "$want" || ps_die "$label runner exit JSON is wrong: $(<"$out") $(<"$err")" 1
+  if (( want == 0 )); then
+    [[ -f $marker && ! -L $marker ]] || ps_die "$label did not run the tool program" 1
+  else
+    [[ ! -e $marker && ! -L $marker ]] || ps_die "$label ran the tool program despite the guard refusal" 1
+    ps_expect_contains "$want_msg" "$("$PS_RUBY" -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["stderr"].to_s' "$out")" "$label message"
+  fi
+}
+
+ps_proof_installed_matrix() {
+  local f base root marker prog manifest tool out err rc=0 target token
+  local name branch remote work cfg cur_before marker_before spec i=0
+  ps_step 'Proof: installed sync explicit branches and installed tool-current guard'
+  for f in sync.rb source.rb places.rb links.rb services.rb guard.rb; do
+    [[ $(ps_hash_file "$PS_FOLDER/lib/$f") == $(ps_hash_file "$PS_REPO/core/lib/$f") ]] ||
+      ps_die "installed $f differs from this checkout" 1
+  done
+
+  base="$PS_WORK/installed-guard"
+  /bin/mkdir -p "$base" || ps_die 'cannot make the installed guard fixture' 1
+  /bin/chmod 700 "$base" || ps_die 'cannot protect the installed guard fixture' 1
+  root="$base/root"
+  /bin/mkdir -p "$root/config" "$root/owner" "$root/tools/demo/1.0/bin" || ps_die 'cannot make the installed guard root' 1
+  /bin/chmod 755 "$root" "$root/config" "$root/tools" "$root/tools/demo" "$root/tools/demo/1.0" "$root/tools/demo/1.0/bin" ||
+    ps_die 'cannot protect the installed guard root' 1
+  /bin/chmod 700 "$root/owner" || ps_die 'cannot protect the installed guard owner data' 1
+  prog="$root/tools/demo/1.0/bin/demo"
+  marker="$root/ran"
+  tool="$root/tools/demo/current/bin/demo"
+  manifest="$root/config/services.json"
+  printf '#!/bin/sh\nprintf ran > "%s"\n' "$marker" >"$prog" || ps_die 'cannot write the guard fixture program' 1
+  /bin/chmod 555 "$prog" || ps_die 'cannot protect the guard fixture program' 1
+  /bin/ln -s 1.0 "$root/tools/demo/current" || ps_die 'cannot link the guard fixture tool' 1
+  "$PS_RUBY" -rjson -e '
+root, name, owner, commit, tool, out = ARGV
+doc = { "format" => 1, "commit" => commit,
+  "account" => { "name" => name, "owner" => owner, "folder" => root },
+  "services" => [{ "name" => "ptick", "as" => "owner", "when_kind" => "on_call",
+    "interval" => nil, "calendar" => nil, "argv" => [tool], "paths" => [tool],
+    "limit" => 30, "allowed_args" => [], "enabled" => true, "held" => false }] }
+File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o444) { |f| f.write(JSON.generate(doc) + "\n") }
+' "$root" "$PS_ACCOUNT_NAME" "$PS_ACCOUNT_OWNER" "$PS_INITIAL_COMMIT" "$tool" "$manifest" ||
+    ps_die 'cannot write the installed guard manifest' 1
+  ps_guard_run "$root" "$marker" 0 '' 'valid tool-current path'
+  /bin/rm -f -- "$root/tools/demo/current" || ps_die 'cannot replace the guard fixture tool link' 1
+  /bin/ln -s 2.0 "$root/tools/demo/current" || ps_die 'cannot link the missing guard tool version' 1
+  ps_guard_run "$root" "$marker" 78 'tool version folder' 'missing tool version'
+  /bin/rm -f -- "$root/tools/demo/current" || ps_die 'cannot replace the guard fixture tool link' 1
+  /bin/ln -s ../outside "$root/tools/demo/current" || ps_die 'cannot link the unsafe guard tool version' 1
+  ps_guard_run "$root" "$marker" 77 'unexpected version' 'unsafe tool version link'
+  /bin/rm -f -- "$root/tools/demo/current" || ps_die 'cannot restore the guard fixture tool link' 1
+  /bin/ln -s 1.0 "$root/tools/demo/current" || ps_die 'cannot restore the guard fixture tool link' 1
+  /bin/rm -f -- "$prog" || ps_die 'cannot replace the guard fixture program' 1
+  /bin/ln -s /bin/sh "$prog" || ps_die 'cannot link the guard fixture program' 1
+  ps_guard_run "$root" "$marker" 77 'is a symlink' 'symlinked tool program'
+  /bin/rm -f -- "$prog" || ps_die 'cannot restore the guard fixture program' 1
+  printf '#!/bin/sh\nexit 0\n' >"$prog" || ps_die 'cannot restore the guard fixture program' 1
+  /bin/chmod 755 "$prog" || ps_die 'cannot make the guard fixture program writable' 1
+  ps_guard_run "$root" "$marker" 77 'is writable' 'writable tool program'
+  /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services/ptick.json" \
+    "$PS_OWNER_HOME/.local/state/underground/services/ptick.log" 2>/dev/null || true
+  ps_ok 'installed guard accepted a valid tool-current path and refused four tampered tool paths'
+
+  base="$PS_WORK/installed-matrix"
+  /bin/mkdir -p "$base" || ps_die 'cannot make the installed source matrix folder' 1
+  /bin/chmod 700 "$base" || ps_die 'cannot protect the installed source matrix folder' 1
+  /bin/launchctl bootout "gui/$PS_OWNER_UID/underground.sources" ||
+    ps_die 'cannot pause the proof sync LaunchAgent for the source matrix' 1
+  while /bin/launchctl print "gui/$PS_OWNER_UID/underground.sources" >/dev/null 2>&1; do
+    (( i < 50 )) || ps_die 'the proof sync LaunchAgent did not stop' 1
+    /bin/sleep 0.2
+    i=$((i + 1))
+  done
+  for spec in 'main main' 'next next' 'custom release/2026-12'; do
+    set -- $spec
+    name=$1
+    branch=$2
+    remote="$base/$name.git"
+    work="$base/$name-work"
+    cfg="$base/$name.yml"
+    out="$base/$name.json"
+    err="$base/$name.err"
+    ps_git init -q --bare "$remote" || ps_die "cannot make the $branch test remote" 1
+    /bin/chmod 700 "$remote" || ps_die "cannot protect the $branch test remote" 1
+    /bin/mkdir -p "$work" || ps_die "cannot make the $branch test checkout" 1
+    ps_git -C "$PS_CHECKOUT" archive HEAD | /usr/bin/tar -xf - -C "$work" ||
+      ps_die "cannot copy the initial proof tree for $branch" 1
+    token=$("$PS_RUBY" -rsecurerandom -e 'print SecureRandom.hex(16)') ||
+      ps_die "cannot make a marker for $branch" 1
+    printf 'proof-services-marker %s\n' "$token" >"$work/proof-services/marker.txt" ||
+      ps_die "cannot write the $branch test marker" 1
+    /bin/chmod 600 "$work/proof-services/marker.txt" || ps_die "cannot protect the $branch test marker" 1
+    ps_git -C "$work" init -q || ps_die "cannot init the $branch test checkout" 1
+    ps_git -C "$work" symbolic-ref HEAD "refs/heads/$branch" || ps_die "cannot set the $branch test branch" 1
+    ps_git -C "$work" add -A || ps_die "cannot stage the $branch test tree" 1
+    ps_git -C "$work" commit -q -m "proof branch $branch" || ps_die "cannot commit the $branch test tree" 1
+    ps_git -C "$work" push -q "$remote" "HEAD:refs/heads/$branch" || ps_die "cannot publish the $branch test branch" 1
+    "$PS_RUBY" -ryaml -e '
+require "yaml"
+src, out, remote, branch = ARGV
+doc = YAML.load_file(src)
+doc["source"] = remote
+doc["branch"] = branch
+File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAML.dump(doc)) }
+' "$PS_SYNC_CONFIG" "$cfg" "file://$remote" "$branch" || ps_die "cannot write the $branch test config" 1
+    rc=0
+    "$PS_FOLDER/bin/ug-sync" --json --config "$cfg" >"$out" 2>"$err" || rc=$?
+    (( rc == 0 )) || ps_die "installed sync failed for branch $branch (exit $rc): $(<"$err") $(<"$out")" "$rc"
+    target=$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null) || target=''
+    ps_expect_eq "$("$PS_RUBY" -rjson -e 'print JSON.parse(File.read(ARGV[0]))["commit"].to_s' "$out")" "$target" "installed sync current commit for $branch"
+    ps_expect_eq "proof-services-marker $token" "$(<"$PS_FOLDER/config/current/proof-services/marker.txt")" "installed sync delivered $branch content"
+  done
+  cur_before=$(/usr/bin/readlink "$PS_FOLDER/config/current") || ps_die 'cannot read proof current before missing branch' 1
+  marker_before=$(<"$PS_FOLDER/config/current/proof-services/marker.txt") || ps_die 'cannot read proof marker before missing branch' 1
+  name=missing
+  branch=proof-missing-branch
+  remote="$base/next.git"
+  cfg="$base/missing.yml"
+  out="$base/missing.json"
+  err="$base/missing.err"
+  "$PS_RUBY" -ryaml -e '
+require "yaml"
+src, out, remote, branch = ARGV
+doc = YAML.load_file(src)
+doc["source"] = remote
+doc["branch"] = branch
+File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAML.dump(doc)) }
+' "$PS_SYNC_CONFIG" "$cfg" "file://$remote" "$branch" || ps_die 'cannot write the missing-branch test config' 1
+  rc=0
+  "$PS_FOLDER/bin/ug-sync" --json --config "$cfg" >"$out" 2>"$err" || rc=$?
+  ps_expect_eq 78 "$rc" 'installed sync refused a missing configured branch'
+  ps_expect_contains 'configured branch' \
+    "$("$PS_RUBY" -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print [d["text"], d["message"], d["do"]].compact.join(" ")' "$out")" \
+    'missing branch refusal text'
+  ps_expect_eq "$cur_before" "$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true)" \
+    'missing branch preserved the current delivery link'
+  ps_expect_eq "$marker_before" "$(<"$PS_FOLDER/config/current/proof-services/marker.txt")" \
+    'missing branch preserved the delivered marker'
+  rc=0
+  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"$base/restore.json" 2>"$base/restore.err" || rc=$?
+  (( rc == 0 )) || ps_die "installed sync could not restore the initial next delivery (exit $rc): $(<"$base/restore.err") $(<"$base/restore.json")" "$rc"
+  ps_expect_eq "$PS_INITIAL_COMMIT" "$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true)" \
+    'initial next delivery restored after branch matrix'
+  ps_expect_eq "$(ps_hash_file "$PS_WORK/proof-marker")" "$(ps_hash_file "$PS_FOLDER/config/current/proof-services/marker.txt")" \
+    'restored proof marker matches this run'
+  /bin/launchctl bootstrap "gui/$PS_OWNER_UID" "$PS_SYNC_PLIST" ||
+    ps_die 'cannot resume the proof sync LaunchAgent after the source matrix' 1
+  ps_wait_status_ok "$PS_INITIAL_COMMIT"
+  ps_ok 'installed sync delivered main, custom and next; missing branch refused and preserved current; initial next restored'
+}
+
 ps_init() {
   ps_parse_args "$@"
   ps_load_config "$PS_STEP_CONFIG"
@@ -1974,6 +2134,7 @@ ps_init() {
   ps_install_runtime
   ps_wait_status_ok "$PS_INITIAL_COMMIT"
   PS_FIXTURE_OWNED=1
+  ps_proof_installed_matrix
 }
 
 ps_parse_args() {
