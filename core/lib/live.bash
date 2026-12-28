@@ -23,7 +23,7 @@ ug_live_paths() {
   while read -r u home; do [[ -n $u && -n $home && $u != "$cfg_name" && $home == /* ]] && printf '%s\n' "$home"; done < <(dscl . -list /Users NFSHomeDirectory 2>/dev/null)
 }
 ug_plan_refusal_checks() {
-  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader
+  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record recorded sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader
   local -a live=()
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   ug_record_present=0
@@ -57,7 +57,15 @@ ug_plan_refusal_checks() {
     parent=${logical%/*}; [[ -n $parent ]] || parent=/; canon_code=$(ug_path "$parent"); canon_code=$(ug_canon "$canon_code") || { ug_refuse 77 "cannot resolve parent folder of $logical"; continue; }
     ug_is_root_owned_path "$canon_code" || ug_refuse 77 "parent folder $parent of $logical can be written by someone other than root"
   done
-  if ug_user_exists "$cfg_name"; then uid=$(ug_user_uid "$cfg_name"); (( ug_record_present )) && ug_record_has "user $cfg_name $uid" || ug_refuse 77 "user $cfg_name already exists and the record does not name it"; fi
+  if ug_user_exists "$cfg_name"; then
+    uid=$(ug_user_uid "$cfg_name"); recorded=''
+    if (( ug_record_present )); then recorded=$(ug_record_value user 2>/dev/null) || recorded=''; fi
+    if (( ug_record_present )) && [[ -n $recorded && ${recorded%% *} == "$cfg_name" ]]; then
+      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
+    else
+      ug_refuse 77 "user $cfg_name already exists and the record does not name it"
+    fi
+  fi
   if ! ug_user_exists "$cfg_name"; then
     uid=$(ug_item_value user); uid=${uid##* }
     if ug_uid_holder_other "$uid" "$cfg_name" >/dev/null; then

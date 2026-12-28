@@ -1766,3 +1766,58 @@ t_40_50() {
   assert_contains 'choose another identity' "$(<"$err")" 'the stage gid refusal says to choose another identity'
   ug_group_exists _ugstage && fail 'the refused stage group was created'
 }
+
+t_40_51() {
+  local all user before
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["users"][ARGV[1]] = {"UniqueID"=>"503", "NFSHomeDirectory"=>"/Users/#{ARGV[1]}", "PrimaryGroupID"=>"20", "UserShell"=>"/bin/zsh", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-#{ARGV[1]}", "RealName"=>"Existing Agent"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json" "$CA_NAME"
+  mkdir "$CA_FS/opt/underground"
+  chmod 755 "$CA_FS/opt/underground"
+  printf 'folder /opt/underground\nuser %s 503\nhome /Users/%s\n' "$CA_NAME" "$CA_NAME" >"$CA_FS/opt/underground/record"
+  chmod 444 "$CA_FS/opt/underground/record"
+  ug_plan_build
+  assert_eq 0 "${#ug_plan_refusals[@]}" 'a matching existing account is not refused'
+  ca_root install
+  assert_eq 0 "$CA_RC" "the install with a matching existing account succeeds ($(<"$CA_ERR"))"
+  user=$(/usr/bin/ruby -rjson -e 'u=JSON.parse(File.read(ARGV[0]))["users"][ARGV[1]]; puts "#{u && u["UniqueID"]} #{u && u["RealName"]}"' "$CA_ST/dscl.json" "$CA_NAME")
+  assert_eq '503 Existing Agent' "$user" 'the existing account keeps its uid and name'
+  if grep -qF -- "-create /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the matching install recreated the account'; fi
+  if grep -qF -- "-delete /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the matching install deleted the account'; fi
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["users"][ARGV[1]] = {"UniqueID"=>"503", "NFSHomeDirectory"=>"/Users/#{ARGV[1]}", "PrimaryGroupID"=>"20", "UserShell"=>"/bin/zsh", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-#{ARGV[1]}", "RealName"=>"Existing Agent"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json" "$CA_NAME"
+  mkdir "$CA_FS/opt/underground"
+  chmod 755 "$CA_FS/opt/underground"
+  printf 'folder /opt/underground\nuser %s 504\nhome /Users/%s\n' "$CA_NAME" "$CA_NAME" >"$CA_FS/opt/underground/record"
+  chmod 444 "$CA_FS/opt/underground/record"
+  before=$(<"$CA_FS/opt/underground/record")
+  ug_plan_build
+  assert_eq 77 "$(ug_plan_code)" 'an existing account with a different recorded uid is refused'
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  assert_contains 'identity differs from the record' "$all" 'the mismatch refusal names the identity difference'
+  assert_contains 'repair the mismatch without deleting the account' "$all" 'the mismatch refusal gives the non-destructive repair'
+  assert_contains 'uid 503' "$all" 'the mismatch refusal names the existing uid'
+  assert_contains 'uid 504' "$all" 'the mismatch refusal names the recorded uid'
+  ca_root install
+  assert_eq 77 "$CA_RC" "the root install refuses the mismatched uid ($(<"$CA_ERR"))"
+  assert_contains 'identity differs from the record' "$(<"$CA_ERR")" 'the root install names the identity difference'
+  assert_contains 'repair the mismatch without deleting the account' "$(<"$CA_ERR")" 'the root install gives the non-destructive repair'
+  user=$(/usr/bin/ruby -rjson -e 'u=JSON.parse(File.read(ARGV[0]))["users"][ARGV[1]]; puts "#{u && u["UniqueID"]} #{u && u["RealName"]}"' "$CA_ST/dscl.json" "$CA_NAME")
+  assert_eq '503 Existing Agent' "$user" 'the refused install leaves the existing account unchanged'
+  if grep -qF -- "-create /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the refused install created the account'; fi
+  if grep -qF -- "-delete /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the refused install deleted the account'; fi
+  [[ ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the refused install created a home'
+  [[ ! -e $CA_FS/opt/underground/authorized_keys ]] || fail 'the refused install wrote the key folder'
+  assert_eq "$before" "$(<"$CA_FS/opt/underground/record")" 'the refused install leaves the record unchanged'
+}

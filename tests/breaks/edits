@@ -3618,3 +3618,27 @@
 @ 50.89 core/lib/switch.rb
 -            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'install the required tool version, then run the switch again')
 +            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'run the switch again')
+
+@ 42.52 core/lib/guard.rb
+-      when :store
+-        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
+-        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
++      when :store
++        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
++        nil
+
+@ 42.53 core/lib/places.rb
+-      File.chmod(executable ? 0o555 : 0o444, dst)
++      File.chmod(executable ? 0o555 : 0o644, dst)
+
+@ 42.54 core/lib/places.rb
+-      File.chmod(executable ? 0o555 : 0o444, dst)
++      File.chmod(0o444, dst)
+
+@ 42.55 core/lib/places.rb
+-      File.chmod(executable ? 0o555 : 0o444, dst)
++      File.chmod(executable ? 0o555 : 0o400, dst)
+
+@ 42.56 core/lib/guard.rb
+-      path!("#{path} has special mode bits", id) unless (st.mode & 0o7000) == 0
++      nil
