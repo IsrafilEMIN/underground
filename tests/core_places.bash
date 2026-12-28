@@ -53,6 +53,20 @@ begin
     puts JSON.generate('source_id' => value)
   else
     places = UG::Places.new(config, data, store)
+    crash_phase = ENV['CP_CRASH'].to_s
+    unless crash_phase.empty?
+      hook = Module.new do
+        define_method(:advance_journal!) do |doc, next_phase|
+          if next_phase == crash_phase
+            doc['phase'] = next_phase
+            write_journal(doc)
+            raise Interrupt
+          end
+          super(doc, next_phase)
+        end
+      end
+      places.singleton_class.prepend(hook)
+    end
     is_check = check == '1'
     if !is_check && ENV['CP_APPROVE'] != '0' && File.symlink?(File.join(store, 'current'))
       calls = ENV['CP_CALLS']
@@ -78,6 +92,8 @@ begin
     result = places.deliver(src, commit, check: is_check)
     puts JSON.generate(result)
   end
+rescue Interrupt
+  puts JSON.generate('crash' => ENV['CP_CRASH'].to_s)
 rescue UG::Error => e
   puts JSON.generate('error' => { 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action })
 end
@@ -173,6 +189,10 @@ cp_err_field() {
 
 cp_withdrawal_field() {
   /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); w=d["withdrawal"]||{}; v=w[ARGV[1]]; print(v.is_a?(Array) ? v.join(",") : v.to_s)' "$CP_OUT" "$1"
+}
+
+cp_crashed() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["crash"].to_s' "$CP_OUT"
 }
 
 cp_save_approval() {
@@ -1806,4 +1826,170 @@ t_42_44() {
   body=$(<"$CP_OUT"); [[ $body != *BUNDLE-SECRET-44-X* ]] || fail 'the recovery secret value leaked to the error'
   [[ ! -e $CP_STORE/current && ! -e $CP_STORE/$CP_COMMIT && ! -e $CP_DATA/commits/$CP_COMMIT ]] ||
     fail 'a recovery secret refusal wrote staged content'
+}
+t_45_28() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'b\n' >"$CP_SRC/b.txt"
+  printf 'oldkey\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: a.txt
+    to: .config/a.txt
+  - from: b.txt
+    to: .config/b.txt
+  - from: key:k
+    to: .config/k
+YAML
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  local old=$CP_COMMIT
+  local old_map=".config/a.txt>$CP_STORE/current/a.txt|.config/b.txt>$CP_STORE/current/b.txt|.config/k>$CP_STORE/keys/k"
+  local new_map=".config/a.txt>$CP_STORE/current/a.txt|.config/k>$CP_STORE/keys/k"
+  printf 'newkey\n' >"$CP_KEYS/k"
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  cat >"$CP_SRC2/places.yml" <<'YAML'
+places:
+  - from: a.txt
+    to: .config/a.txt
+  - from: key:k
+    to: .config/k
+YAML
+  ( export CP_CRASH=manifest; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2")
+  assert_eq manifest "$(cp_crashed)" 'the delivery stopped at the manifest phase'
+  assert_eq "$old" "$(readlink "$CP_STORE/current")" 'the pre-switch crash keeps the old generation active'
+  assert_eq newkey "$(<"$CP_STORE/keys/k")" 'the interrupted transition wrote the new key'
+  [[ -f $CP_DATA/withdrawal-journal.json && -f $CP_DATA/withdrawal-approval.json ]] ||
+    fail 'the interrupted withdrawal kept its journal and approval'
+  [[ ! -e $CP_DATA/places/$CP_COMMIT2.json && ! -e $CP_STORE/$CP_COMMIT2 ]] ||
+    fail 'the crash before the manifest wrote no new manifest or commit folder'
+  printf 'places: [\n' >"$CP_SRC3/places.yml"
+  ( export CP_APPROVE=0; cp_run 0 "$CP_KEYS" "$CP_SRC3" "$CP_COMMIT3" )
+  cp_err 78 'the next run rolls back before refusing bad settings'
+  assert_eq "$old" "$(readlink "$CP_STORE/current")" 'rollback recovery keeps the old generation'
+  assert_eq oldkey "$(<"$CP_STORE/keys/k")" 'rollback recovery restores the old key bytes'
+  [[ ! -e $CP_DATA/withdrawal-journal.json && -f $CP_DATA/withdrawal-approval.json ]] ||
+    fail 'rollback clears the journal and keeps the approval'
+  [[ ! -e $CP_DATA/places/$CP_COMMIT2.json && ! -e $CP_DATA/places/$CP_COMMIT3.json && ! -e $CP_STORE/$CP_COMMIT2 ]] ||
+    fail 'rollback removes partial manifests and commit folders'
+  assert_eq 1 "$(cp_calls)" 'rollback recovery applies the reverse link map once'
+  assert_eq "$new_map" "$(cp_map 0 old)" 'rollback treats the partial new map as old'
+  assert_eq "$old_map" "$(cp_map 0 new)" 'rollback restores the previous link map'
+  unset CP_APPROVE
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  old=$CP_COMMIT
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'b\n' >"$CP_SRC2/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: b.txt\n    to: .config/b.txt\n' >"$CP_SRC2/places.yml"
+  ( export CP_CRASH=switched; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2")
+  assert_eq switched "$(cp_crashed)" 'the delivery stopped before the current switch'
+  assert_eq "$old" "$(readlink "$CP_STORE/current")" 'the switch crash keeps the old generation active'
+  [[ -d $CP_STORE/$CP_COMMIT2 && -f $CP_DATA/places/$CP_COMMIT2.json ]] ||
+    fail 'the switch crash leaves the staged target to recover'
+  printf 'places: [\n' >"$CP_SRC3/places.yml"
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_err 78 'the next run rolls back the staged target before refusing'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json && ! -e $CP_DATA/withdrawal-journal.json ]] ||
+    fail 'rollback removes the staged target and journal'
+  assert_eq "$old" "$(readlink "$CP_STORE/current")" 'the switch rollback keeps the old delivery'
+}
+
+t_45_29() {
+  cp_fixture
+  printf 'oldkey\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'b\n' >"$CP_SRC/b.txt"
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: a.txt
+    to: .config/a.txt
+  - from: b.txt
+    to: .config/b.txt
+  - from: key:k
+    to: .config/k
+YAML
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  ( export CP_CRASH=cleanup; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2")
+  assert_eq cleanup "$(cp_crashed)" 'the delivery stopped after the switch'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the post-switch crash keeps the new generation active'
+  [[ -f $CP_DATA/withdrawal-journal.json && -f $CP_DATA/withdrawal-approval.json ]] ||
+    fail 'the post-switch crash kept its journal and approval'
+  [[ -f $CP_STORE/keys/k ]] || fail 'the post-switch crash left the stale key for recovery'
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'recovery completes the committed delivery'
+  [[ ! -e $CP_DATA/withdrawal-journal.json && ! -e $CP_DATA/withdrawal-approval.json && ! -e $CP_STORE/keys/k ]] ||
+    fail 'recovery removes the journal, approval and stale key'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["drop"].inspect' "$CP_DATA/places/$CP_COMMIT2.json")" 'recovery clears the pending drop'
+  local manifest
+  manifest=$(<"$CP_DATA/places/$CP_COMMIT2.json")
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$manifest" "$(<"$CP_DATA/places/$CP_COMMIT2.json")" 'a replayed recovery leaves the same manifest'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'a replayed recovery keeps the same generation'
+  [[ ! -e $CP_DATA/withdrawal-journal.json ]] || fail 'a replayed recovery leaves no journal'
+}
+
+t_45_30() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'b\n' >"$CP_SRC2/b.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: b.txt\n    to: .config/b.txt\n' >"$CP_SRC2/places.yml"
+  ( export CP_CRASH=cleanup; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2")
+  assert_eq cleanup "$(cp_crashed)" 'the valid journal was made by a stopped delivery'
+  local journal=$CP_DATA/withdrawal-journal.json
+  local save=$CP_T/journal.save
+  cp "$journal" "$save" || fail 'cannot save the journal'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["phase"]="unknown"; File.write(p, JSON.generate(d))' "$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'an unknown journal phase is refused'
+  assert_eq withdrawal-unsafe "$(cp_err_field id)" 'the damaged journal uses the withdrawal-unsafe id'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the unknown phase keeps the active delivery'
+  [[ ! -e $CP_CALLS && -f $journal ]] || fail 'the unknown phase refuses before touching links and keeps the journal'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'check mode refuses a damaged journal without writing'
+  [[ -f $journal ]] || fail 'check mode keeps the damaged journal for inspection'
+  cp "$save" "$journal" || fail 'cannot restore the saved journal'
+  rm "$journal"
+  ln -s /dev/null "$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'a symlinked journal is refused'
+  rm "$journal"
+  cp "$save" "$journal" || fail 'cannot restore the saved journal'
+  chmod 644 "$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'an open journal mode is refused'
+  chmod 600 "$journal"
+  printf '{bad\n' >"$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'malformed journal JSON is refused'
+  cp "$save" "$journal" || fail 'cannot restore the saved journal'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["format"]=2; File.write(p, JSON.generate(d))' "$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'an unknown journal format is refused'
+  cp "$save" "$journal" || fail 'cannot restore the saved journal'
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["new_links"]={"../bad"=>"/tmp"}; File.write(p, JSON.generate(d))' "$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'a journal with unsafe link data is refused'
+  cp "$save" "$journal" || fail 'cannot restore the saved journal'
+  chmod 600 "$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the repaired journal finishes the delivery'
+  [[ ! -e $journal && ! -e $CP_DATA/withdrawal-approval.json ]] || fail 'the completed recovery consumes the journal'
+  [[ -f $CP_STORE/$CP_COMMIT2/b.txt ]] || fail 'the recovered delivery stores the new entry'
+  unset CP_CRASH
 }

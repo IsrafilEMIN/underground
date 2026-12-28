@@ -7,6 +7,7 @@ both|offline inventory and isolated restore gate|54.1 54.2 54.3
 mac|guard tool current path|50.55
 mac|public terminal client without a harness|52.1 52.2 52.3 52.4 52.5
 mac|core places withdrawal approval|42.29 42.30 42.31 42.32 42.33 42.34 42.41
+mac|core places journal recovery|45.28 45.29 45.30
 mac|locked files (chflags)|12.6 25.12 25.13 27.16
 mac|lsof at its macOS path|7.5 7.7 7.29 7.30
 mac|the real macOS temp folder and plutil|9.1 9.9

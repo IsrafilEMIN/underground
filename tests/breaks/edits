@@ -3177,3 +3177,14 @@
 +        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
 +      end
 
+@ 45.28 core/lib/places.rb
+-      restore_journal_keys!(doc)
++      nil
+
+@ 45.29 core/lib/places.rb
+-      remove_stale_keys!(keys_dir, doc['stale_keys'])
++      nil
+
+@ 45.30 core/lib/places.rb
+-      journal_invalid! unless JOURNAL_PHASES.include?(doc['phase'])
++      nil

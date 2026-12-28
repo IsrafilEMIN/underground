@@ -42,11 +42,19 @@ module UG
 
     def deliver(check)
       commit = result = failure = nil
+      places = nil
+      recovered = false
       begin
         safe_dir(@store, Process.uid, 0755)
         current = File.join(@store, 'current')
         source = Source.new(@config, @data)
         places = Places.new(@config, @data, @store)
+        if check
+          places.check_recovery!
+        else
+          places.recover!
+          recovered = places.recovered?
+        end
         current_target = nil
         if File.symlink?(current)
           target = File.readlink(current)
@@ -85,6 +93,13 @@ module UG
             'facts' => [], 'held' => [],
             'problems' => [{ 'id' => "services:#{id}", 'text' => e.message, 'do' => e.action || 'read the log and run: ug-sync' }]
           })
+        end
+      elsif !check && recovered
+        begin
+          # Finish an interrupted delivery even when the next source fetch fails.
+          Services::Engine.new(@config, @data, @store).apply(lock: true)
+        rescue Error => e
+          failure ||= e
         end
       end
       unless check

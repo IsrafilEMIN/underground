@@ -1,3 +1,4 @@
+require 'base64'
 require 'digest'
 require 'fileutils'
 require 'json'
@@ -31,6 +32,14 @@ module UG
     PRIOR_SECONDS = 30 * 24 * 60 * 60
     APPROVAL_FILE = 'withdrawal-approval.json'.freeze
     JOURNAL_FILE = 'withdrawal-journal.json'.freeze
+    JOURNAL_PHASES = %w[prepared links keys manifest owner services target switched cleanup].freeze
+    JOURNAL_FIELDS = %w[
+      format kind phase plan_id old new remove_approval removals missing
+      old_links new_links keep_keys stale_keys keys_before old_drop
+      target_reused owner_copy_existed places_existed places_backup
+      services_existed services_backup
+    ].freeze
+    JOURNAL_MAX = 16 * 1024 * 1024
 
     attr_reader :tools_info
 
@@ -455,6 +464,7 @@ module UG
       @wish_pending = false
       @tree_hash = nil
       @real_commit = nil
+      @recovered = false
       @tools_info = { present: false, list: [], needed: false }
     end
 
@@ -578,6 +588,12 @@ module UG
       scan_config_for_secrets!
       scan_wish_for_secrets!
       validate_store!(false)
+      current = current_commit
+      if check
+        check_journal!(current)
+      else
+        reconcile_journal!(current)
+      end
       old_commit = current_commit
       old = load_manifest(old_commit)
       old_links = old['links']
@@ -585,7 +601,6 @@ module UG
       old_drop = old['drop']
       @previous_had_tools = old['had_tools'] == true
       @previous_wish_pending = old['wish_pending'] == true
-      reconcile_journal!(old_commit)
 
       tools_path = File.join(source, 'tools.yml')
       places_path = File.join(source, 'places.yml')
@@ -805,11 +820,6 @@ module UG
           end
         end
         @tree_hash = tree_digest(stage || target) if @tree_hash.nil?
-        if approved_withdrawal
-          write_journal('format' => 1, 'plan_id' => withdrawal['plan_id'], 'old' => old_commit,
-                        'new' => commit, 'removals' => withdrawal['removals'])
-          journal_written = true
-        end
 
         keys_dir = File.join(@store, KEYS_DIR)
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
@@ -823,22 +833,6 @@ module UG
           manifest_existed = true
           manifest_old = File.open(mpath, 'rb') { |f| f.read }
         end
-
-        make_link_readable(File.join(@store, 'current')) if old_commit
-        moved = call_links(old_links, new_links, false)
-        links_applied = true
-
-        ensure_keys_dir!(keys_dir)
-        prepare_keys.keys.sort.each do |name|
-          path = File.join(keys_dir, name)
-          next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
-          write_key_file!(path, prepare_keys[name])
-        end
-
-        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements, writable_doc)
-        manifest_written = true
-
-        commit_copy_created = stage_owner_only!(source, owner_only, commit)
         if exists_lstat?(services_manifest_path)
           st = File.lstat(services_manifest_path)
           unless st.file? && !st.symlink? && st.uid == Process.euid
@@ -847,8 +841,61 @@ module UG
           services_manifest_existed = true
           services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
         end
+        owner_copy_existed = exists_lstat?(File.join(@data, COMMITS_DIR, commit))
+        keys_before = {}
+        key_snapshot.each do |name, bytes|
+          keys_before[name] = bytes.nil? ? nil : Base64.strict_encode64(bytes)
+        end
+        journal = {
+          'format' => 1,
+          'kind' => approved_withdrawal ? 'withdrawal' : 'delivery',
+          'phase' => 'prepared',
+          'plan_id' => approved_withdrawal ? withdrawal['plan_id'] :
+            Digest::SHA256.hexdigest(JSON.generate(['delivery', old_commit, commit, new_links, keep_keys, stale_keys])),
+          'old' => old_commit,
+          'new' => commit,
+          'remove_approval' => approved_withdrawal ? true : false,
+          'removals' => withdrawal ? withdrawal['removals'] : [],
+          'missing' => withdrawal ? withdrawal['missing'] : [],
+          'old_links' => old_links || {},
+          'new_links' => new_links,
+          'keep_keys' => keep_keys,
+          'stale_keys' => stale_keys,
+          'keys_before' => keys_before,
+          'old_drop' => old_drop || [],
+          'target_reused' => reuse == true,
+          'owner_copy_existed' => owner_copy_existed,
+          'places_existed' => manifest_existed,
+          'places_backup' => manifest_existed ? Base64.strict_encode64(manifest_old) : nil,
+          'services_existed' => services_manifest_existed,
+          'services_backup' => services_manifest_existed ? Base64.strict_encode64(services_manifest_old) : nil
+        }
+        write_journal(journal)
+        journal_written = true
+        advance_journal!(journal, 'links')
+
+        make_link_readable(File.join(@store, 'current')) if old_commit
+        moved = call_links(old_links, new_links, false)
+        links_applied = true
+        advance_journal!(journal, 'keys')
+
+        ensure_keys_dir!(keys_dir)
+        prepare_keys.keys.sort.each do |name|
+          path = File.join(keys_dir, name)
+          next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
+          write_key_file!(path, prepare_keys[name])
+        end
+        advance_journal!(journal, 'manifest')
+
+        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements, writable_doc)
+        manifest_written = true
+        advance_journal!(journal, 'owner')
+
+        commit_copy_created = stage_owner_only!(source, owner_only, commit)
+        advance_journal!(journal, 'services')
         write_services_manifest!(services_manifest_path, commit, services, owner_only, tools, writable_doc, protected_paths)
         services_manifest_written = true
+        advance_journal!(journal, 'target')
 
         if reuse
           target = nil
@@ -857,19 +904,30 @@ module UG
           stage = nil
           created_target = target
         end
+        advance_journal!(journal, 'switched')
 
         switch_current(commit)
         switched = true
+        advance_journal!(journal, 'cleanup')
 
         remove_stale_keys!(keys_dir, stale_keys)
         unless stale_keys.empty? && old_drop.empty?
           write_manifest!(mpath, commit, new_links, keep_keys, [], placements, writable_doc)
         end
-        prune_commits(commit)
+        prune_commits(commit, [old_commit])
         if approved_withdrawal
           UG::Places.remove_approval(@data) rescue nil
-          clear_journal! rescue nil
-          journal_written = false
+        end
+        begin
+          clear_journal!
+        rescue StandardError
+          nil
+        end
+        journal_written = false
+        begin
+          prune_commits(commit)
+        rescue StandardError
+          nil
         end
         links_applied = false
         result = { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
@@ -1018,46 +1076,415 @@ module UG
       end
     end
 
+    def recover!
+      validate_store!(false)
+      current = current_commit
+      reconcile_journal!(current)
+      current
+    end
+
+    def recovered?
+      @recovered == true
+    end
+
+    def check_recovery!
+      validate_store!(false)
+      check_journal!(current_commit)
+    end
+
     private
+
+    def withdrawal_unsafe!(text)
+      raise UG::Error.new(77, 'withdrawal-unsafe', text, 'fix what the message names')
+    end
+
+    def journal_invalid!
+      withdrawal_unsafe!('the withdrawal journal is not valid')
+    end
+
+    def valid_journal_link_map?(map)
+      return false unless map.is_a?(Hash) && map.length <= 10_000
+      folded = {}
+      map.each do |target, value|
+        return false unless relative_name?(target) && valid_link_value?(value)
+        folded_target = fold_path(target)
+        return false if folded.key?(folded_target)
+        folded[folded_target] = true
+      end
+      folded.each_key do |folded_target|
+        parts = folded_target.split('/')
+        acc = ''
+        parts[0...-1].each do |part|
+          acc = acc.empty? ? part : "#{acc}/#{part}"
+          return false if folded.key?(acc)
+        end
+      end
+      true
+    end
+
+    def valid_journal_key_list?(list)
+      list.is_a?(Array) && list.length <= 10_000 &&
+        list.all? { |name| name.is_a?(String) && KEY_RE =~ name } &&
+        list.map { |name| fold_path(name) }.uniq.length == list.length
+    end
+
+    def journal_bytes(value, max)
+      journal_invalid! unless value.is_a?(String)
+      bytes = begin
+        Base64.strict_decode64(value)
+      rescue ArgumentError
+        journal_invalid!
+      end
+      journal_invalid! if bytes.bytesize > max
+      bytes
+    end
+
+    def validate_journal_doc!(doc)
+      journal_invalid! unless doc.is_a?(Hash) && doc.keys.sort == JOURNAL_FIELDS.sort
+      journal_invalid! unless doc['format'] == 1
+      journal_invalid! unless %w[delivery withdrawal].include?(doc['kind'])
+      journal_invalid! unless JOURNAL_PHASES.include?(doc['phase'])
+      journal_invalid! unless doc['plan_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['plan_id'])
+      journal_invalid! unless doc['old'].nil? ||
+                              (doc['old'].is_a?(String) && COMMIT_RE =~ doc['old'])
+      journal_invalid! unless doc['new'].is_a?(String) && COMMIT_RE =~ doc['new']
+      journal_invalid! unless doc['remove_approval'] == true || doc['remove_approval'] == false
+      removals = doc['removals']
+      journal_invalid! unless removals.is_a?(Array) && removals.length <= 10_000 &&
+                              removals.uniq.length == removals.length &&
+                              removals.all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service):[^\x00-\x1f\x7f]{1,500}\z/) }
+      missing = doc['missing']
+      journal_invalid! unless missing.is_a?(Array) && missing.uniq.length == missing.length &&
+                              missing.all? { |m| %w[places.yml services.yml].include?(m) }
+      journal_invalid! unless valid_journal_link_map?(doc['old_links'])
+      journal_invalid! unless valid_journal_link_map?(doc['new_links'])
+      journal_invalid! unless valid_journal_key_list?(doc['keep_keys'])
+      journal_invalid! unless valid_journal_key_list?(doc['stale_keys'])
+      journal_invalid! unless valid_journal_key_list?(doc['old_drop'])
+      keys_before = doc['keys_before']
+      journal_invalid! unless keys_before.is_a?(Hash) && keys_before.length <= 10_000
+      allowed_keys = (doc['keep_keys'] + doc['stale_keys']).map { |name| fold_path(name) }
+      keys_before.each do |name, value|
+        journal_invalid! unless name.is_a?(String) && KEY_RE =~ name && allowed_keys.include?(fold_path(name))
+        journal_bytes(value, 4_194_304) unless value.nil?
+      end
+      %w[target_reused owner_copy_existed places_existed services_existed].each do |field|
+        journal_invalid! unless doc[field] == true || doc[field] == false
+      end
+      [['places_existed', 'places_backup', 1_048_576],
+       ['services_existed', 'services_backup', 2_097_152]].each do |existed, backup, max|
+        if doc[existed]
+          journal_bytes(doc[backup], max)
+        else
+          journal_invalid! unless doc[backup].nil?
+        end
+      end
+      true
+    end
+
+    def read_journal(path)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return nil
+      rescue SystemCallError
+        withdrawal_unsafe!('the withdrawal journal cannot be read')
+      end
+      return nil unless st
+      unless st.file? && !st.symlink? && st.uid == Process.euid &&
+             (st.mode & 0o777) == 0o600 && st.size <= JOURNAL_MAX
+        withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
+      end
+      raw = begin
+        File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(JOURNAL_MAX + 1) }
+      rescue SystemCallError
+        withdrawal_unsafe!('the withdrawal journal cannot be read')
+      end
+      journal_invalid! unless raw.is_a?(String) && raw.bytesize <= JOURNAL_MAX
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError, EncodingError
+        journal_invalid!
+      end
+      validate_journal_doc!(doc)
+      doc
+    end
+
+    def validate_journal_consistency!(doc, current)
+      unless current == doc['new'] || current == doc['old']
+        withdrawal_unsafe!('the withdrawal journal does not match the active generation')
+      end
+      if doc['old'].nil?
+        journal_invalid! unless doc['old_links'] == {}
+      elsif doc['old'] != doc['new'] && current != doc['new']
+        old_manifest = load_manifest(doc['old'])
+        unless old_manifest['links'] == doc['old_links']
+          withdrawal_unsafe!('the withdrawal journal does not match the stored manifest')
+        end
+      end
+      if doc['remove_approval']
+        apath = UG::Places.approval_path(@data)
+        ast = begin
+          File.lstat(apath)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          nil
+        rescue SystemCallError
+          withdrawal_unsafe!('the withdrawal approval cannot be read')
+        end
+        if ast
+          approval = UG::Places.read_approval(@data)
+          unless approval['plan_id'] == doc['plan_id'] &&
+                 approval['removals'] == doc['removals'] && approval['missing'] == doc['missing']
+            withdrawal_unsafe!('the withdrawal journal does not match the approval')
+          end
+        end
+      end
+    end
 
     def reconcile_journal!(old_commit)
       path = UG::Places.journal_path(@data)
+      doc = read_journal(path)
+      return unless doc
+      @recovered = true
+      current = current_commit
+      withdrawal_unsafe!('the withdrawal journal does not match the active generation') unless old_commit.nil? || old_commit == current
+      validate_journal_consistency!(doc, current)
+      if current == doc['new']
+        finalize_journal!(doc, path)
+      else
+        rollback_journal!(doc, path)
+      end
+    end
+
+    def check_journal!(old_commit)
+      path = UG::Places.journal_path(@data)
+      doc = read_journal(path)
+      return unless doc
+      current = current_commit
+      withdrawal_unsafe!('the withdrawal journal does not match the active generation') unless old_commit.nil? || old_commit == current
+      validate_journal_consistency!(doc, current)
+    end
+
+    def check_owner_file_path!(path, label)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return nil
+      rescue SystemCallError
+        withdrawal_unsafe!("the #{label} cannot be read")
+      end
+      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600
+        withdrawal_unsafe!("the #{label} is not a plain owner file")
+      end
+      st
+    end
+
+    def remove_owner_file!(path, label)
+      st = check_owner_file_path!(path, label)
+      return if st.nil?
+      File.unlink(path)
+    rescue SystemCallError
+      withdrawal_unsafe!("the #{label} cannot be removed")
+    end
+
+    def restore_journal_keys!(doc)
+      keys_dir = File.join(@store, KEYS_DIR)
+      entries = doc['keys_before']
+      needs_dir = entries.any? { |_name, value| !value.nil? }
+      keys_st = begin
+        File.lstat(keys_dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        withdrawal_unsafe!('the store keys path cannot be read')
+      end
+      if keys_st
+        unless keys_st.directory? && !keys_st.symlink? && keys_st.uid == Process.euid
+          withdrawal_unsafe!('the store keys path is not a plain folder owned by the owner')
+        end
+      elsif needs_dir
+        ensure_keys_dir!(keys_dir)
+      end
+      entries.each do |name, encoded|
+        next if encoded.nil? && !exists_lstat?(keys_dir)
+        path = File.join(keys_dir, name)
+        st = begin
+          File.lstat(path)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          nil
+        rescue SystemCallError
+          withdrawal_unsafe!('a store key file cannot be read')
+        end
+        if encoded.nil?
+          next unless st
+          unless st.file? && !st.symlink? && st.uid == Process.euid
+            withdrawal_unsafe!('a store key file is not a plain owner file')
+          end
+          File.unlink(path)
+        else
+          if st && !(st.file? && !st.symlink? && st.uid == Process.euid)
+            withdrawal_unsafe!('a store key file is not a plain owner file')
+          end
+          bytes = journal_bytes(encoded, 4_194_304)
+          if st && (st.mode & 0o777) == 0o600 && key_acl_safe?(path) &&
+             File.open(path, 'rb') { |f| f.read } == bytes
+            next
+          end
+          write_key_file!(path, bytes)
+        end
+      end
+    end
+
+    def restore_journal_manifest!(path, existed, encoded, label)
       st = begin
         File.lstat(path)
       rescue Errno::ENOENT, Errno::ENOTDIR
         nil
       rescue SystemCallError
-        unsafe!('the withdrawal journal cannot be read')
+        withdrawal_unsafe!("the #{label} cannot be read")
       end
-      return unless st
-      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600 && st.size <= 4096
-        unsafe!('the withdrawal journal is not a plain owner file')
-      end
-      doc = begin
-        JSON.parse(File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(4097) })
-      rescue JSON::ParserError, SystemCallError
-        unsafe!('the withdrawal journal is not valid')
-      end
-      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['old'].is_a?(String) &&
-             doc['new'].is_a?(String) && doc['plan_id'].is_a?(String)
-        unsafe!('the withdrawal journal is not valid')
-      end
-      if old_commit == doc['new']
-        begin
-          UG::Places.remove_approval(@data)
-        rescue StandardError
-          nil
+      if existed
+        if st && !(st.file? && !st.symlink? && st.uid == Process.euid)
+          withdrawal_unsafe!("the #{label} is not a plain owner file")
         end
-        begin
-          File.unlink(path)
-        rescue StandardError
-          nil
+        bytes = journal_bytes(encoded, label == 'places manifest' ? 1_048_576 : 2_097_152)
+        if st && (st.mode & 0o777) == 0o600 &&
+           File.open(path, 'rb') { |f| f.read } == bytes
+          return
         end
-      elsif old_commit == doc['old']
-        File.unlink(path)
+        UG.atomic(path, bytes, 0o600)
       else
-        unsafe!('the withdrawal journal does not match the active generation')
+        return if st.nil?
+        unless st.file? && !st.symlink? && st.uid == Process.euid
+          withdrawal_unsafe!("the #{label} is not a plain owner file")
+        end
+        File.unlink(path)
       end
+    end
+
+    def read_journal_target_manifest!(commit)
+      mpath = manifest_path(commit)
+      load_manifest(commit)
+      raw = File.open(mpath, 'rb') { |f| f.read }
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        settings_error!('the places manifest is unreadable')
+      end
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit
+        settings_error!('the places manifest is invalid')
+      end
+      doc
+    end
+
+    def validate_journal_target_services!(commit)
+      path = File.join(@data, SERVICES_DIR, "#{commit}.json")
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        settings_error!('the services manifest for the current commit is missing')
+      rescue SystemCallError
+        withdrawal_unsafe!('the services manifest cannot be read')
+      end
+      unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 2_097_152
+        unsafe!('the services manifest is not a plain owner file')
+      end
+      raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError, SystemCallError
+        settings_error!('the services manifest for the current commit is invalid')
+      end
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit && doc['services'].is_a?(Array)
+        settings_error!('the services manifest for the current commit is invalid')
+      end
+      true
+    end
+
+    def finalize_journal!(doc, path)
+      commit = doc['new']
+      target = File.join(@store, commit)
+      tst = begin
+        File.lstat(target)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        withdrawal_unsafe!('the withdrawal journal target is missing')
+      rescue SystemCallError
+        withdrawal_unsafe!('the withdrawal journal target cannot be read')
+      end
+      unless tst.directory? && !tst.symlink? && tst.uid == Process.euid
+        withdrawal_unsafe!('the withdrawal journal target is not a plain folder')
+      end
+      raw = read_journal_target_manifest!(commit)
+      unless raw['links'] == doc['new_links'] && raw['keys'] == doc['keep_keys'].sort.uniq
+        withdrawal_unsafe!('the withdrawal journal does not match the stored manifest')
+      end
+      drops = doc['stale_keys'].sort.uniq
+      stored_drop = raw.key?('drop') ? raw['drop'] : []
+      unless stored_drop == [] || stored_drop == drops
+        withdrawal_unsafe!('the withdrawal journal does not match the stored manifest')
+      end
+      validate_journal_target_services!(commit)
+      if doc['remove_approval']
+        check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval')
+      end
+
+      call_links(doc['old_links'], doc['new_links'], false)
+      keys_dir = File.join(@store, KEYS_DIR)
+      ensure_keys_dir!(keys_dir)
+      remove_stale_keys!(keys_dir, doc['stale_keys'])
+      if stored_drop != []
+        raw['drop'] = []
+        UG.atomic(manifest_path(commit), JSON.generate(raw), 0o600)
+      end
+      prune_commits(commit)
+      remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
+      clear_journal!
+    end
+
+    def rollback_journal!(doc, path)
+      if doc['remove_approval']
+        check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval')
+      end
+
+      call_links(doc['new_links'], doc['old_links'], false)
+      restore_journal_keys!(doc)
+      restore_journal_manifest!(manifest_path(doc['new']), doc['places_existed'],
+                                doc['places_backup'], 'places manifest')
+      restore_journal_manifest!(File.join(@data, SERVICES_DIR, "#{doc['new']}.json"),
+                                doc['services_existed'], doc['services_backup'], 'services manifest')
+      if !doc['owner_copy_existed']
+        copy = File.join(@data, COMMITS_DIR, doc['new'])
+        st = begin
+          File.lstat(copy)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          nil
+        rescue SystemCallError
+          withdrawal_unsafe!('the owner commit copy cannot be read')
+        end
+        if st
+          unless st.directory? && !st.symlink? && st.uid == Process.euid
+            withdrawal_unsafe!('the owner commit copy is not a plain folder')
+          end
+          FileUtils.rm_rf(copy)
+        end
+      end
+      if !doc['target_reused'] && doc['new'] != doc['old']
+        target = File.join(@store, doc['new'])
+        st = begin
+          File.lstat(target)
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          nil
+        rescue SystemCallError
+          withdrawal_unsafe!('the new commit folder cannot be read')
+        end
+        if st
+          unless st.directory? && !st.symlink? && st.uid == Process.euid
+            withdrawal_unsafe!('the new commit folder is not a plain folder')
+          end
+          FileUtils.rm_rf(target)
+        end
+      end
+      clear_journal!
     end
 
     def load_old_services(old_commit)
@@ -1150,23 +1577,43 @@ module UG
     end
 
     def write_journal(doc)
+      validate_journal_doc!(doc)
+      raw = JSON.generate(doc) + "\n"
+      withdrawal_unsafe!('the withdrawal journal is too large') if raw.bytesize > JOURNAL_MAX
       path = UG::Places.journal_path(@data)
       st = begin
         File.lstat(path)
       rescue Errno::ENOENT, Errno::ENOTDIR
         nil
       rescue SystemCallError
-        unsafe!('the withdrawal journal cannot be read')
+        withdrawal_unsafe!('the withdrawal journal cannot be read')
       end
-      if st && !(st.file? && !st.symlink? && st.uid == Process.euid)
-        unsafe!('the withdrawal journal is not a plain owner file')
+      if st && !(st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600)
+        withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
       end
-      UG.atomic(path, JSON.generate(doc) + "\n", 0o600)
+      UG.atomic(path, raw, 0o600)
+    end
+
+    def advance_journal!(doc, phase)
+      journal_invalid! unless JOURNAL_PHASES.include?(phase)
+      doc['phase'] = phase
+      write_journal(doc)
     end
 
     def clear_journal!
       path = UG::Places.journal_path(@data)
-      File.unlink(path) if exists_lstat?(path)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return nil
+      rescue SystemCallError
+        withdrawal_unsafe!('the withdrawal journal cannot be read')
+      end
+      return nil unless st
+      unless st.file? && !st.symlink? && st.uid == Process.euid
+        withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
+      end
+      File.unlink(path)
     rescue Errno::ENOENT
       nil
     end
@@ -3082,15 +3529,17 @@ module UG
       end
     end
 
-    def prune_commits(keep_commit)
+    def prune_commits(keep_commit, also_keep = [])
       cutoff = Time.now - PRIOR_SECONDS
       referenced = applied_service_commits
       mdir = File.join(@data, MANIFEST_DIR)
       return unless exists_lstat?(mdir)
+      keep = Array(also_keep)
       Dir.entries(mdir).sort.each do |name|
         match = /\A([0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\.json\z/.match(name)
         next unless match
         old = match[1]
+        next if keep.include?(old)
         next if old == keep_commit || referenced.nil? || referenced.include?(old)
         mpath = File.join(mdir, name)
         begin
