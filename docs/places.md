@@ -65,7 +65,7 @@ Data directories must not repeat or nest, or overlap a protected `to` path (incl
 | `shared` | List of groups of at least two tools from `tools.yml`; a tool in a shared group refuses its upgrade with `shared-store`. |
 | `dependencies` | Map of tool name to a list of tool names from `tools.yml`. |
 
-Unknown fields, wrong types, tool names not in `tools.yml`, bad paths, or a tool that is both `stateless` and declares `state` or `cache` paths are `settings` (`78`). When `recovery` is present, sync copies `places.yml` and existing referenced `trial` and `external` files into the protected config store commit folder, with the same `0444`/`0555` modes as other placed files; these copies are not listed in `placed` output.
+Unknown fields, wrong types, tool names not in `tools.yml`, bad paths, or a tool that is both `stateless` and declares `state` or `cache` paths are `settings` (`78`). When `recovery` is present, sync copies `places.yml` and existing referenced `trial` and `external` files into the protected config store commit folder, with the same `0444`/`0555` modes as other placed files; these copies are not listed in `placed` output. Recovery snapshots use the declared `state` and `cache` boundaries: a changed data layout, a symlinked data path or an executable file inside the data boundary is refused (`77`) before a trial starts.
 
 ## Store layout
 

@@ -361,6 +361,27 @@ module UG
       UG::Error.new(75, 'busy', text, action)
     end
 
+    def ensure_no_data_executable!(st, rel)
+      return unless st.file?
+      raise unsafe!("executable in data boundary: #{rel}") if (st.mode & 0o111) != 0
+    end
+
+    def block_tool!(ts, state, reason, stage)
+      ts['blocked'] = { 'reason' => reason.to_s, 'stage' => stage, 'at' => iso }
+      save_state(state)
+    rescue StandardError
+      nil
+    end
+
+    def accepted_layout_matches?(accepted, decls)
+      return true unless accepted.is_a?(Hash)
+      return false unless (accepted['stateless'] == true) == decls[:stateless]
+      access = accepted['access']
+      paths = access.is_a?(Hash) ? access['paths'] : nil
+      paths = [] unless paths.is_a?(Array)
+      paths.map(&:to_s).sort == decls[:rel_paths].sort
+    end
+
     def metadata_for(state)
       tools = {}
       (state['tools'] || {}).sort.each do |name, ts|
@@ -854,6 +875,7 @@ module UG
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
         if st.file?
           raise unsafe!("#{rel} is a hard link") if st.nlink > 1
+          ensure_no_data_executable!(st, rel)
           if path != lock && name.match?(/-(?:journal|wal|shm)\z/) && st.size > 0
             raise UG::Error.new(2, 'consistent',
                                 "consistent: #{rel} is an open journal; stop writers and retake the snapshot",
@@ -955,6 +977,7 @@ module UG
         raise unsafe!("#{rel} must belong to the tool account") unless st.uid == @account_uid
         if st.file?
           raise unsafe!("#{rel} is a hard link") if st.nlink > 1
+          ensure_no_data_executable!(st, rel)
           if File.basename(rel).match?(/-(?:journal|wal|shm)\z/) && st.size > 0
             raise UG::Error.new(2, 'consistent', "consistent: #{rel} is an open journal", 'stop writers and retake the snapshot')
           end
@@ -982,6 +1005,7 @@ module UG
         raise unsafe!("#{rel} must belong to the tool account") unless st.uid == @account_uid
         if st.file?
           raise unsafe!("#{rel} is a hard link") if st.nlink > 1
+          ensure_no_data_executable!(st, rel)
           if name.match?(/-(?:journal|wal|shm)\z/) && st.size > 0
             raise UG::Error.new(2, 'consistent', "consistent: #{rel} is an open journal", 'stop writers and retake the snapshot')
           end
@@ -1052,16 +1076,49 @@ module UG
       digest.hexdigest
     end
 
+    def mkdir_parents!(path, mode = 0o700)
+      current = File.dirname(path)
+      missing = []
+      until exists_lstat?(current)
+        missing << current
+        parent = File.dirname(current)
+        break if parent == current
+        current = parent
+      end
+      missing.reverse.each do |dir|
+        Dir.mkdir(dir, mode)
+        File.chmod(mode, dir)
+      end
+    end
+
+    def mkdir_parents_for_copy!(path, uid, gid, mode = 0o700)
+      current = File.dirname(path)
+      missing = []
+      until exists_lstat?(current)
+        missing << current
+        parent = File.dirname(current)
+        break if parent == current
+        current = parent
+      end
+      missing.reverse.each do |dir|
+        Dir.mkdir(dir, mode)
+        File.chmod(mode, dir)
+        chown_if_root!(dir, uid, gid)
+      end
+    end
+
     def copy_entries!(src_root, entries, dst_root, mode_for:, dir_mode_for: nil)
       sorted = entries.sort_by { |e| [e['path'].split('/').length, e['path']] }
       sorted.each do |entry|
         src = File.join(src_root, entry['path'])
         dst = File.join(dst_root, entry['path'])
         if entry['type'] == 'dir'
+          mkdir_parents!(dst, 0o700)
           Dir.mkdir(dst) unless exists_lstat?(dst)
           File.chmod(0o700, dst)
         else
           parent = File.dirname(dst)
+          mkdir_parents!(dst, 0o700)
           Dir.mkdir(parent) unless exists_lstat?(parent)
           File.chmod(0o700, parent)
           copy_file_verified!(src, dst, entry['sha256'], entry['size'],
@@ -1086,6 +1143,21 @@ module UG
         end
       end
       walk.call(root)
+    end
+
+    def data_tree_entries!(root, entries)
+      recorded = {}
+      ancestors = {}
+      entries.each do |entry|
+        path = entry['path'].to_s
+        recorded[path] = true
+        parts = path.split('/')
+        (1...parts.length).each { |i| ancestors[parts[0...i].join('/')] = true }
+      end
+      tree_entries!(root).select do |entry|
+        path = entry['path']
+        recorded[path] || !ancestors[path]
+      end
     end
 
     def tree_entries!(root)
@@ -1150,7 +1222,7 @@ module UG
         raise snapshot_bad!("snapshot verification: pair #{slot} record digest does not match", 77)
       end
       tool_actual = tree_entries!(File.join(dir, 'tool'))
-      data_actual = tree_entries!(File.join(dir, 'data'))
+      data_actual = data_tree_entries!(File.join(dir, 'data'), record['data_entries'])
       unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
              content_entries(data_actual) == content_entries(record['data_entries'])
         raise snapshot_bad!("snapshot verification: pair #{slot} does not match its manifest", 77)
@@ -1161,15 +1233,18 @@ module UG
     def copy_data_from_tree!(src_root, entries, dst_root, uid:, gid:)
       Dir.mkdir(dst_root) unless exists_lstat?(dst_root)
       File.chmod(0o700, dst_root)
+      chown_if_root!(dst_root, uid, gid)
       sorted = entries.sort_by { |e| [e['path'].split('/').length, e['path']] }
       sorted.each do |entry|
         dst = File.join(dst_root, entry['path'])
         if entry['type'] == 'dir'
+          mkdir_parents_for_copy!(dst, uid, gid, 0o700)
           Dir.mkdir(dst) unless exists_lstat?(dst)
           File.chmod(0o700, dst)
           chown_if_root!(dst, uid, gid)
         else
           parent = File.dirname(dst)
+          mkdir_parents_for_copy!(dst, uid, gid, 0o700)
           Dir.mkdir(parent) unless exists_lstat?(parent)
           File.chmod(0o700, parent)
           chown_if_root!(parent, uid, gid)
@@ -1344,6 +1419,11 @@ module UG
       raise refined_held(tool, version) if held?(state, tool, version)
       ensure_no_pending!(state)
       decls = declarations(tool)
+      ts_existing = state['tools'][tool]
+      accepted_existing = ts_existing.is_a?(Hash) ? ts_existing['accepted'] : nil
+      if accepted_existing.is_a?(Hash) && !accepted_layout_matches?(accepted_existing, decls)
+        raise snapshot_bad!('mixed layout: the candidate data boundary does not match the accepted pair', 77)
+      end
       validate_candidate_exists!(tool, version)
       check_dependencies!(decls)
       check_boundary!(decls) unless decls[:stateless]
@@ -1412,7 +1492,7 @@ module UG
         raise refused!("prepare #{tool}@#{version} first")
       end
       decls = declarations(tool)
-      if decls[:config_commit] != pending['config_commit']
+      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
         raise settings!("the data boundary changed during prepare; prepare #{tool}@#{version} again")
       end
       check_dependencies!(decls)
@@ -1475,10 +1555,12 @@ module UG
           sorted.each do |entry|
             dst = File.join(data_dst, entry['path'])
             if entry['type'] == 'dir'
+              mkdir_parents!(dst, 0o700)
               Dir.mkdir(dst) unless exists_lstat?(dst)
               File.chmod(0o700, dst)
             else
               parent = File.dirname(dst)
+              mkdir_parents!(dst, 0o700)
               Dir.mkdir(parent) unless exists_lstat?(parent)
               File.chmod(0o700, parent)
               copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
@@ -1495,7 +1577,7 @@ module UG
         unless content_entries(actual_tool) == content_entries(tool_entries)
           raise snapshot_bad!('snapshot verification: the snapshot tool copy is incomplete', 1)
         end
-        actual_data = tree_entries!(File.join(partial, 'data'))
+        actual_data = data_tree_entries!(File.join(partial, 'data'), data_entries)
         unless content_entries(actual_data) == content_entries(data_entries)
           raise snapshot_bad!('snapshot verification: the snapshot data copy is incomplete', 1)
         end
@@ -1581,7 +1663,7 @@ module UG
         raise refused!("protect #{tool}@#{version} before the trial")
       end
       decls = declarations(tool)
-      if decls[:config_commit] != pending['config_commit']
+      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
         raise settings!('the protected config revision changed during the trial setup; revert or prepare again')
       end
       lock = acquire_writer_lock!(tool, !pending['stateless'])
@@ -1658,7 +1740,7 @@ module UG
         end
         unless pending['stateless']
           live = walk_home_entries(decls[:rel_paths])
-          unless digest_entries(live) == accepted['data_digest']
+          unless digest_entries(live) == pair_rec['data_digest']
             raise snapshot_bad!('snapshot verification: the live data changed during the trial; revert and retry', 1)
           end
         end
@@ -1695,6 +1777,7 @@ module UG
         raise unsafe!("symlink in the trial data at #{rel}") if st.symlink?
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
         if st.file?
+          ensure_no_data_executable!(st, rel)
           entries << entry_for(abs, rel, st)
         else
           entries << entry_for(abs, rel, st)
@@ -1712,6 +1795,7 @@ module UG
         raise unsafe!("symlink in the trial data at #{rel}") if st.symlink?
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
         if st.file?
+          ensure_no_data_executable!(st, rel)
           entries << entry_for(path, rel, st)
         else
           entries << entry_for(path, rel, st)
@@ -1829,7 +1913,7 @@ module UG
         raise refused!("owner acceptance: record explicit owner acceptance of the exact trial #{pending['trial_digest']}", 'record explicit owner acceptance')
       end
       decls = declarations(tool)
-      if decls[:config_commit] != pending['config_commit']
+      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
         raise settings!('the protected config revision changed during the trial; resolve it before accepting')
       end
       lock = acquire_writer_lock!(tool, !pending['stateless'])
@@ -1856,7 +1940,7 @@ module UG
         end
         if !pending['stateless']
           live = walk_home_entries(decls[:rel_paths])
-          unless digest_entries(live) == accepted_before['data_digest']
+          unless digest_entries(live) == pair['data_digest']
             raise snapshot_bad!('data mismatch: the production data changed during the trial; keep starts blocked', 77)
           end
         end
@@ -1995,15 +2079,37 @@ module UG
         raise refused!("no trial is pending for #{tool}")
       end
       pending = ts['pending']
+      if opts[:version]
+        version = validate_version!(opts[:version])
+        unless pending['version'] == version
+          raise refused!("the pending selection for #{tool} is #{pending['version']}, not #{version}")
+        end
+      end
       lock = acquire_writer_lock!(tool, !pending['stateless'])
       begin
         pair_slot = pending['from_pair'] || active_pair_slot(ts, pending['from_version'])
-        if pair_slot
-          verify_pair!(pair_slot, tool)
-        else
-          verify_live_matches_accepted!(tool, ts, pending)
+        pair_record = nil
+        begin
+          if pair_slot
+            pair_record = verify_pair!(pair_slot, tool)
+          else
+            verify_live_matches_accepted!(tool, ts, pending)
+          end
+        rescue UG::Error => e
+          block_tool!(ts, state, e.message, 'restoring')
+          raise
         end
-        preserve_failed!(tool, pending, ts, state) if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
+        if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
+          preserve_failed!(tool, pending, ts, state)
+        end
+        unless pending['stage'] == 'reverting' || pair_record.nil?
+          begin
+            verify_live_data_matches_snapshot!(pair_record, pending)
+          rescue UG::Error => e
+            block_tool!(ts, state, e.message, 'restoring')
+            raise
+          end
+        end
         ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
         pending['stage'] = 'reverting'
         save_state(state)
@@ -2032,6 +2138,17 @@ module UG
       live = walk_home_entries(paths)
       unless digest_entries(live) == accepted['data_digest']
         raise snapshot_bad!('snapshot verification: the live data does not match the accepted record', 77)
+      end
+    end
+
+    def verify_live_data_matches_snapshot!(pair_record, pending)
+      return if pending['stateless'] || pair_record['stateless'] == true
+      access = pair_record['access']
+      paths = access.is_a?(Hash) ? access['paths'] : nil
+      paths = pending['rel_paths'] unless paths.is_a?(Array)
+      live = walk_home_entries(paths || [])
+      unless digest_entries(live) == pair_record['data_digest']
+        raise snapshot_bad!('data mismatch: the live data changed after the protected snapshot; keep starts blocked and report the failed step', 77)
       end
     end
 
@@ -2291,9 +2408,23 @@ module UG
         begin
           pair_slot = pending['from_pair']
           if pair_slot
-            verify_pair!(pair_slot, tool)
+            pair_record = nil
+            begin
+              pair_record = verify_pair!(pair_slot, tool)
+            rescue UG::Error => e
+              block_tool!(ts, state, e.message, 'restoring')
+              raise
+            end
             if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
               preserve_failed!(tool, pending, ts, state)
+            end
+            unless pending['stage'] == 'reverting'
+              begin
+                verify_live_data_matches_snapshot!(pair_record, pending)
+              rescue UG::Error => e
+                block_tool!(ts, state, e.message, 'restoring')
+                raise
+              end
             end
             ts['blocked'] = { 'reason' => 'recovering', 'stage' => 'restoring', 'at' => iso }
             pending['stage'] = 'reverting'
@@ -2301,7 +2432,12 @@ module UG
             restore_from_pair_or_live!(tool, ts, state, pending, pair_slot)
             summary << { 'tool' => tool, 'stage' => 'restored', 'version' => pending['from_version'] }
           else
-            verify_live_matches_accepted!(tool, ts, pending)
+            begin
+              verify_live_matches_accepted!(tool, ts, pending)
+            rescue UG::Error => e
+              block_tool!(ts, state, e.message, 'recovering')
+              raise
+            end
             if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
               preserve_failed!(tool, pending, ts, state)
             end
@@ -2338,6 +2474,12 @@ module UG
         raise refused!("no held selection is recorded for #{tool}")
       end
       version = ts['held']['version']
+      if opts[:version]
+        want = validate_version!(opts[:version])
+        unless want == version
+          raise refused!("the held selection for #{tool} is #{version}, not #{want}")
+        end
+      end
       ts['held'] = nil
       save_state(state)
       puts JSON.generate('format' => 1, 'tool' => tool, 'resolved' => version)

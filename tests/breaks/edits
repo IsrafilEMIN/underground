@@ -3069,3 +3069,23 @@
 -      raise settings!("no accepted pair is recorded for #{tool}; prepare it first") unless ts.is_a?(Hash) && ts['accepted'].is_a?(Hash)
 +      raise settings!("no accepted pair is recorded for #{tool}; prepare it first") unless false
 
+@ 47.35 core/lib/recovery.rb
+-          deploy_data_entries!(promote['paths'], trial_data, entries)
++          nil
+
+@ 47.36 core/lib/recovery.rb
+-        ts['held'] = { 'version' => rejected_version, 'at' => iso, 'reason' => 'rejected' }
++        ts['held'] = nil
+
+@ 47.37 core/lib/recovery.rb
+-      unless digest_entries(live) == pair_record['data_digest']
++      if false
+
+@ 47.38 core/lib/recovery.rb
+-      raise unsafe!("executable in data boundary: #{rel}") if (st.mode & 0o111) != 0
++      nil
+
+@ 47.39 core/lib/recovery.rb
+-      if cleanup['promote'].is_a?(Hash) && !cleanup['promote'].empty?
++      if false
+

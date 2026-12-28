@@ -293,3 +293,256 @@ t_47_34() {
   assert_eq 64 "$rc" 'recovery verify rejects an unsafe tool name'
   assert_contains '--tool needs a valid tool name' "$out" 'recovery verify names the bad tool'
 }
+
+c08_write_tool() {
+  local version=$1 dir=$C08_ROOT/tools/demo/$1
+  cat >"$dir/demo" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then printf 'demo $version\\n'; else printf 'ran demo\\n'; fi
+EOF
+  chmod 555 "$dir/demo" || fail 'cannot protect the tool program'
+  chmod 555 "$dir" || fail 'cannot protect the tool version folder'
+}
+
+c08_write_trial() {
+  local path=$1
+  cat >"$path" <<'SH'
+#!/bin/sh
+f="$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions/history"
+[ "$(/bin/cat "$f")" = "schema one" ] || exit 5
+printf 'schema two\n' >"$f"
+"$UG_TRIAL_PROGRAM" --version | /usr/bin/grep -q "demo $UG_TRIAL_VERSION" || exit 6
+SH
+  chmod 555 "$path" || fail 'cannot make the trial check executable'
+}
+
+c08_fixture() {
+  ug_mktemp_dir
+  local base
+  base=$(cd "$UG_TMPDIR" && pwd -P) || fail 'cannot resolve the recovery fixture'
+  C08_BASE=$base
+  C08_ROOT=$base/root
+  C08_HOME=$base/home
+  C08_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  C08_COMMIT2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  mkdir -p "$C08_ROOT/tools/demo/1.0.0" "$C08_ROOT/tools/demo/2.0.0" \
+    "$C08_HOME/.local/state/ug-data/demo/sessions" \
+    "$C08_ROOT/config/$C08_COMMIT" || fail 'cannot make recovery fixture'
+  chmod 755 "$C08_ROOT" "$C08_HOME" "$C08_ROOT/tools" "$C08_ROOT/tools/demo" \
+    "$C08_ROOT/config" "$C08_ROOT/config/$C08_COMMIT" \
+    "$C08_HOME/.local" "$C08_HOME/.local/state" "$C08_HOME/.local/state/ug-data" \
+    "$C08_HOME/.local/state/ug-data/demo" "$C08_HOME/.local/state/ug-data/demo/sessions"
+  c08_write_tool 1.0.0
+  c08_write_tool 2.0.0
+  ln -s 1.0.0 "$C08_ROOT/tools/demo/current" || fail 'cannot link the active tool version'
+  printf 'schema one\n' >"$C08_HOME/.local/state/ug-data/demo/sessions/history" ||
+    fail 'cannot write recovery data'
+  chmod 644 "$C08_HOME/.local/state/ug-data/demo/sessions/history"
+  printf 'state:\n  - .local/state/ug-data/demo/sessions\nrecovery:\n  trial:\n    demo: trial.sh\n' \
+    >"$C08_ROOT/config/$C08_COMMIT/places.yml" || fail 'cannot write recovery places'
+  chmod 444 "$C08_ROOT/config/$C08_COMMIT/places.yml"
+  c08_write_trial "$C08_ROOT/config/$C08_COMMIT/trial.sh"
+  ln -s "$C08_COMMIT" "$C08_ROOT/config/current" || fail 'cannot link the active config'
+}
+
+c08_run() {
+  C08_RC=0
+  C08_OUT=$("$UG_REPO_ROOT/core/bin/ug-recover" "$@" --root "$C08_ROOT" --test-mode --home "$C08_HOME" 2>&1) || C08_RC=$?
+}
+
+c08_state() { /usr/bin/jq -r "$1" "$C08_ROOT/recovery/state.json" 2>/dev/null; }
+c08_meta() { /usr/bin/jq -r "$1" "$C08_ROOT/recovery.json" 2>/dev/null; }
+
+t_47_35() {
+  c08_fixture
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery prepare runs ($C08_OUT)"
+  assert_contains '"stage":"prepared"' "$C08_OUT" 'prepare reports prepared'
+  assert_eq 1.0.0 "$(c08_state '.tools.demo.accepted.version')" 'prepare records the accepted pair'
+  assert_eq prepared "$(c08_state '.tools.demo.pending.stage')" 'prepare stores the pending stage'
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery protect runs ($C08_OUT)"
+  assert_contains '"stage":"protected"' "$C08_OUT" 'protect reports protected'
+  assert_eq protected "$(c08_state '.tools.demo.pending.stage')" 'protect stores the protected stage'
+  assert_eq 1 "$(c08_state '.tools.demo.pairs | length')" 'protect keeps one rollback pair'
+  assert_eq 1.0.0 "$(c08_state '.tools.demo.pairs[0].version')" 'protect snapshots the accepted version'
+  local pair
+  pair=$(printf '%s\n' "$C08_ROOT/recovery/pairs/demo"/pair-1.0.0-* | sed -n '1p')
+  [[ -d $pair ]] || fail 'the protected pair folder is missing'
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery try runs ($C08_OUT)"
+  assert_contains '"stage":"trial"' "$C08_OUT" 'try reports trial'
+  assert_eq trial "$(c08_state '.tools.demo.pending.stage')" 'try stores the trial stage'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.running')" 'try switches to the trial version'
+  assert_eq 2.0.0 "$(readlink "$C08_ROOT/tools/demo/current")" 'try moves the current link'
+  assert_eq 'schema one' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'try keeps production data isolated'
+  local digest
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "the trial digest is not recorded: [$digest]"
+  c08_run accept --tool demo --version 2.0.0
+  assert_eq 2 "$C08_RC" "accept requires owner confirmation ($C08_OUT)"
+  assert_contains 'owner acceptance' "$C08_OUT" 'accept names the owner confirmation'
+  c08_run accept --tool demo --version 2.0.0 --confirm "$digest" --json
+  assert_eq 0 "$C08_RC" "recovery accept runs ($C08_OUT)"
+  assert_contains '"stage":"accepted"' "$C08_OUT" 'accept reports accepted'
+  assert_eq 'schema two' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'accept promotes the trial data'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.accepted.version')" 'accept records the new accepted version'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.running')" 'accept records the running version'
+  assert_eq null "$(c08_state '.tools.demo.pending')" 'accept clears the pending record'
+  assert_eq null "$(c08_state '.tools.demo.cleanup')" 'accept clears cleanup after promotion'
+  assert_eq 1 "$(c08_state '.tools.demo.pairs | length')" 'accept keeps the immediately preceding pair'
+  assert_eq 1.0.0 "$(c08_state '.tools.demo.pairs[0].version')" 'accept keeps the previous version pair'
+  assert_eq 2.0.0 "$(c08_meta '.tools.demo.accepted')" 'metadata shows the accepted version'
+  assert_eq false "$(c08_meta '.tools.demo | has("cleanup_pending")')" 'metadata shows cleanup finished'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "recovery verify checks the accepted pair ($C08_OUT)"
+  assert_contains '"version":"2.0.0"' "$C08_OUT" 'verify reports the accepted version'
+}
+
+t_47_36() {
+  c08_fixture
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery prepare before revert ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery protect before revert ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery try before revert ($C08_OUT)"
+  c08_run revert --tool demo --version 3.0.0 --json
+  assert_eq 2 "$C08_RC" "revert refuses a different version ($C08_OUT)"
+  assert_contains 'pending selection for demo is 2.0.0, not 3.0.0' "$C08_OUT" 'revert names the pending selection'
+  c08_run revert --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery revert runs ($C08_OUT)"
+  assert_contains '"stage":"reverted"' "$C08_OUT" 'revert reports reverted'
+  assert_eq 'schema one' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'revert restores the protected data pair'
+  assert_eq 1.0.0 "$(readlink "$C08_ROOT/tools/demo/current")" 'revert restores the protected program'
+  assert_eq null "$(c08_state '.tools.demo.pending')" 'revert clears the pending record'
+  assert_eq 1.0.0 "$(c08_state '.tools.demo.accepted.version')" 'revert records the restored accepted version'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.held.version')" 'revert holds the rejected selection'
+  assert_eq null "$(c08_state '.tools.demo.blocked')" 'revert clears the blocked marker'
+  assert_eq 1 "$(c08_state '.tools.demo.failed | length')" 'revert preserves the rejected trial work'
+  local failed
+  failed=$(printf '%s\n' "$C08_ROOT/recovery/failed/demo"/failed-2.0.0-* | sed -n '1p')
+  [[ -d $failed ]] || fail 'the failed trial folder is missing'
+  assert_eq 'schema two' "$(<"${failed}/data/.local/state/ug-data/demo/sessions/history")" \
+    'the rejected trial data is kept separately'
+  [[ ! -e $C08_ROOT/trial/demo/2.0.0 ]] || fail 'the rejected trial folder was not removed'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "recovery verify passes after revert ($C08_OUT)"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 2 "$C08_RC" "a held selection refuses a new prepare ($C08_OUT)"
+  assert_contains 'rejected selection held for demo@2.0.0' "$C08_OUT" 'the hold names the rejected version'
+  c08_run resolve --tool demo --version 3.0.0 --json
+  assert_eq 2 "$C08_RC" "resolve refuses a different held version ($C08_OUT)"
+  assert_contains 'held selection for demo is 2.0.0, not 3.0.0' "$C08_OUT" 'resolve names the held version'
+  c08_run resolve --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery resolve runs ($C08_OUT)"
+  assert_contains '"resolved":"2.0.0"' "$C08_OUT" 'resolve reports the resolved version'
+  assert_eq null "$(c08_state '.tools.demo.held')" 'resolve clears the held selection'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare runs after the hold is resolved ($C08_OUT)"
+  assert_contains '"stage":"prepared"' "$C08_OUT" 'prepare reports prepared after resolve'
+}
+
+t_47_37() {
+  c08_fixture
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery prepare for the migration trial ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery protect for the migration trial ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery try for the migration trial ($C08_OUT)"
+  printf 'schema two\n' >"$C08_HOME/.local/state/ug-data/demo/sessions/history" ||
+    fail 'cannot simulate the incompatible live migration'
+  chmod 644 "$C08_HOME/.local/state/ug-data/demo/sessions/history"
+  c08_run revert --tool demo --json
+  assert_eq 77 "$C08_RC" "revert refuses incompatible live data ($C08_OUT)"
+  assert_contains 'data mismatch' "$C08_OUT" 'the mismatch refusal is named'
+  assert_eq 'schema two' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'the mismatch refusal keeps the live data'
+  assert_eq 1 "$(c08_state '.tools.demo.failed | length')" 'the refused rollback keeps the trial copy'
+  assert_eq restoring "$(c08_state '.tools.demo.blocked.stage')" 'the refused rollback records the failed step'
+  assert_eq trial "$(c08_state '.tools.demo.pending.stage')" 'the refused rollback keeps the pending decision'
+  c08_run recover --tool demo --json
+  assert_eq 77 "$C08_RC" "recover keeps the data mismatch blocked ($C08_OUT)"
+  assert_contains 'data mismatch' "$C08_OUT" 'recover names the data mismatch'
+  assert_eq 'schema two' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'recover does not overwrite mismatched live data'
+  assert_eq 2.0.0 "$(readlink "$C08_ROOT/tools/demo/current")" 'recover leaves the blocked trial program in place'
+}
+
+t_47_38() {
+  c08_fixture
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare initializes the accepted pair on the old layout ($C08_OUT)"
+  c08_run revert --tool demo --json
+  assert_eq 0 "$C08_RC" "revert cancels the prepared upgrade ($C08_OUT)"
+  c08_run resolve --tool demo --json
+  assert_eq 0 "$C08_RC" "resolve clears the cancelled selection ($C08_OUT)"
+  mkdir -p "$C08_ROOT/config/$C08_COMMIT2" || fail 'cannot make the mixed layout commit'
+  chmod 755 "$C08_ROOT/config/$C08_COMMIT2"
+  printf 'state:\n  - .local/state/ug-data/demo/other\nrecovery:\n  trial:\n    demo: trial.sh\n' \
+    >"$C08_ROOT/config/$C08_COMMIT2/places.yml" || fail 'cannot write the mixed layout places'
+  chmod 444 "$C08_ROOT/config/$C08_COMMIT2/places.yml"
+  cp "$C08_ROOT/config/$C08_COMMIT/trial.sh" "$C08_ROOT/config/$C08_COMMIT2/trial.sh" ||
+    fail 'cannot copy the trial check'
+  chmod 555 "$C08_ROOT/config/$C08_COMMIT2/trial.sh"
+  ln -sfn "$C08_COMMIT2" "$C08_ROOT/config/current" || fail 'cannot switch to the mixed layout commit'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 77 "$C08_RC" "a mixed data layout refuses the upgrade ($C08_OUT)"
+  assert_contains 'mixed layout' "$C08_OUT" 'the mixed layout refusal is named'
+  assert_eq null "$(c08_state '.tools.demo.pending')" 'the mixed layout refusal leaves no pending trial'
+  ln -sfn "$C08_COMMIT" "$C08_ROOT/config/current" || fail 'cannot restore the original commit'
+  mv "$C08_HOME/.local/state/ug-data/demo/sessions" "$C08_BASE/sessions.real" ||
+    fail 'cannot move the real data folder'
+  mkdir -p "$C08_HOME/.local/state/ug-data/beta/store" || fail 'cannot make the redirect target'
+  chmod 755 "$C08_HOME/.local/state/ug-data/beta" "$C08_HOME/.local/state/ug-data/beta/store"
+  ln -s "$C08_HOME/.local/state/ug-data/beta/store" "$C08_HOME/.local/state/ug-data/demo/sessions" ||
+    fail 'cannot make the redirected data link'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 77 "$C08_RC" "a redirected data folder refuses the snapshot ($C08_OUT)"
+  assert_contains 'symlink in the data boundary' "$C08_OUT" 'the redirect refusal is named'
+  mv "$C08_HOME/.local/state/ug-data/demo/sessions" "$C08_BASE/sessions.link" ||
+    fail 'cannot move the redirect link'
+  mv "$C08_BASE/sessions.real" "$C08_HOME/.local/state/ug-data/demo/sessions" ||
+    fail 'cannot restore the real data folder'
+  printf '#!/bin/sh\nprintf shadow\n' >"$C08_HOME/.local/state/ug-data/demo/sessions/shadow" ||
+    fail 'cannot write the shadow executable'
+  chmod 555 "$C08_HOME/.local/state/ug-data/demo/sessions/shadow"
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 77 "$C08_RC" "an executable in the data boundary refuses the snapshot ($C08_OUT)"
+  assert_contains 'executable in data boundary' "$C08_OUT" 'the shadow refusal is named'
+  assert_eq null "$(c08_state '.tools.demo.pending')" 'the boundary refusals leave no pending trial'
+}
+
+t_47_39() {
+  c08_fixture
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare before interrupted accept ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "protect before interrupted accept ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "try before interrupted accept ($C08_OUT)"
+  local digest
+  digest=$(c08_state '.tools.demo.pending.trial_digest')
+  c08_run accept --tool demo --version 2.0.0 --confirm "$digest" --test-stop-at acceptance --json
+  assert_eq 143 "$C08_RC" "accept stops at the acceptance barrier ($C08_OUT)"
+  assert_eq 'schema one' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'the stopped accept has not promoted the trial data'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.accepted.version')" 'the stopped accept records the decision durably'
+  assert_eq false "$(c08_state '.tools.demo.cleanup == null')" 'the stopped accept keeps cleanup pending'
+  assert_eq true "$(c08_meta '.tools.demo.cleanup_pending == true')" 'metadata shows the pending cleanup'
+  c08_run recover --tool demo --json
+  assert_eq 0 "$C08_RC" "recover finishes the interrupted accept ($C08_OUT)"
+  assert_contains '"stage":"cleanup"' "$C08_OUT" 'recover reports the cleanup step'
+  assert_eq 'schema two' "$(<"$C08_HOME/.local/state/ug-data/demo/sessions/history")" \
+    'recover promotes the accepted trial data'
+  assert_eq null "$(c08_state '.tools.demo.cleanup')" 'recover clears the cleanup record'
+  assert_eq 2.0.0 "$(c08_state '.tools.demo.accepted.version')" 'recover keeps the accepted version'
+  assert_eq 1.0.0 "$(c08_state '.tools.demo.pairs[0].version')" 'recover retains the previous pair'
+  assert_eq false "$(c08_meta '.tools.demo | has("cleanup_pending")')" 'metadata shows cleanup finished after recover'
+  c08_run verify --tool demo --json
+  assert_eq 0 "$C08_RC" "verify passes after recovered accept ($C08_OUT)"
+}
