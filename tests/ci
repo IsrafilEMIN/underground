@@ -226,7 +226,7 @@ missing_count=$(lines missing errors)
 printf 'digest: %s\n' "$(_ug_sha256 <"$run/inputs")" >>"$run/inputs"
 inputs_digest=$(sed -n 's/^digest: //p' "$run/inputs")
 cleanup_status=completed
-if [[ -s $run/warnings ]] && grep -q 'cannot delete' "$run/warnings"; then
+if grep -q 'cannot delete' "$run/warnings" "$run/errors" "$run/failures" 2>/dev/null; then
   cleanup_status=incomplete
 fi
 {
