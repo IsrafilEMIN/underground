@@ -121,7 +121,7 @@ ug_install_steps() {
   local kind value first=1
   for kind in "${ug_kinds[@]}"; do
     value=$(ug_item_value "$kind")
-    case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; stagegroup) ug_step_name=stage-group ;; stageuser) ug_step_name=stage-user ;; esac
+    case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; pfloader|pfdaemon) ug_step_name=firewall-loader ;; stagegroup) ug_step_name=stage-group ;; stageuser) ug_step_name=stage-user ;; esac
     ug_record_add "$kind $value" || return 1
     if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
     if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; continue; fi
@@ -216,6 +216,8 @@ ug_root_proof() {
   fi
   if ug_firewall_start_check; then status=PASS; else status=FAIL; bad=1; fi
   ug_proof "pf anchors" "live and new anchors shown side by side; new anchor rules match" "$anchor_real" "$status"
+  if ug_firewall_loader_check && ug_firewall_daemon_check; then status=PASS; else status=FAIL; bad=1; fi
+  ug_proof "firewall loader" "protected pf-load and underground.firewall LaunchDaemon at boot and every 30 s" "protected" "$status"
   return "$bad"
 }
 ug_open_line() {

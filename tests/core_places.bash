@@ -1617,3 +1617,67 @@ YAML
   cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/out/x
   cp_err 77 'a write through a link into the store is refused'
 }
+t_42_41() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:a.txt"]\n    when: always\n' >"$CP_SRC/services.yml"
+  cp_run 0; cp_ok
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d.delete("had_services"); File.write(p, JSON.generate(d))' "$CP_DATA/places/$CP_COMMIT.json" || fail 'cannot make the manifest old'
+  chmod 600 "$CP_DATA/places/$CP_COMMIT.json"
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC2/tools.yml"
+  printf 'format: 1\nservices: []\n' >"$CP_SRC2/services.yml"
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq 'service:one' "$(cp_withdrawal_field removals)" 'an old manifest still uses its stored services manifest'
+  export CP_APPROVE=0
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'withdrawing a service from an old manifest needs approval'
+  assert_contains 'withdrawal not approved' "$(cp_err_field message)" 'the old manifest withdrawal message is shown'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the refused old manifest withdrawal keeps current'
+  rm -f "$CP_DATA/services/$CP_COMMIT.json"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'unknown service history refuses a candidate with services.yml'
+  assert_contains 'service history is unknown' "$(cp_err_field message)" 'the unknown service history is named'
+  assert_contains 'restore the previous services manifest' "$(cp_err_field action)" 'the unknown history action restores the manifest'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'unknown service history keeps current'
+  printf 'a\n' >"$CP_SRC3/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC3/places.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC3/tools.yml"
+  cp_run 1 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_ok
+  assert_eq 'services.yml' "$(cp_withdrawal_field missing)" 'missing services.yml is listed as a withdrawal when history is unknown'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the preview keeps the current delivery'
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_err 78 'missing services.yml with unknown history is refused without approval'
+  assert_contains 'missing services.yml' "$(cp_err_field message)" 'the missing services declaration is named'
+  assert_contains 'restore services.yml or approve withdrawal' "$(cp_err_field action)" 'the missing services action asks for approval'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'unapproved missing services keeps current'
+  cp_run 1 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_ok
+  cp_save_approval
+  cp_run 0 '' "$CP_SRC3" "$CP_COMMIT3"
+  cp_ok
+  assert_eq "$CP_COMMIT3" "$(readlink "$CP_STORE/current")" 'the approved missing declaration moves current'
+  assert_eq false "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["had_services"]' "$CP_DATA/places/$CP_COMMIT3.json")" 'the new manifest records known services history'
+  [[ ! -e $CP_DATA/withdrawal-approval.json ]] || fail 'the approval is consumed by the committed transition'
+  unset CP_APPROVE
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:a.txt"]\n    when: always\n' >"$CP_SRC/services.yml"
+  cp_run 0; cp_ok
+  rm -f "$CP_DATA/services/$CP_COMMIT.json"
+  printf 'a\n' >"$CP_SRC2/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC2/tools.yml"
+  printf 'format: 1\nservices: []\n' >"$CP_SRC2/services.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'a missing previous services manifest with had_services true is refused'
+  assert_contains 'the previous services manifest is missing' "$(cp_err_field message)" 'the missing previous services manifest is named'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'the missing previous services manifest keeps current'
+}

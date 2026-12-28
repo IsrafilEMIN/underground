@@ -3014,3 +3014,19 @@
 -    approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
 +    approval['sha256'] == backup['sha256'] &&
 
+@ 51.11 core/lib/firewall.bash
+-  ug_put_file "$(ug_fw_loader_path)" 555 root:wheel "$content"$'\n'
++  ug_put_file "$(ug_fw_loader_path)" 644 root:wheel "$content"$'\n'
+
+@ 51.12 core/lib/firewall-load
+-  'Status: Disabled'|'Status: Disabled '*) fault 'pf is disabled' ;;
++  'Status: Disabled'|'Status: Disabled '*) ;;
+
+@ 51.13 core/lib/firewall.bash
+-  if ! ug_firewall_loader_check || ! ug_firewall_daemon_check; then
++  if false; then
+
+@ 42.41 core/lib/places.rb
+-      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
++      services_history_unknown = false
+

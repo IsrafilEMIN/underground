@@ -590,7 +590,7 @@ module UG
       if old_commit.nil? && !exists_lstat?(places_path) && !exists_lstat?(services_path) && !exists_lstat?(tools_path)
         raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
       end
-      old_services = load_old_services(old_commit)
+      old_services, old_services_present = load_old_services(old_commit)
 
       tools = parse_tools(source)
       @had_tools = @tools_info[:present]
@@ -623,7 +623,15 @@ module UG
       missing = []
       missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
       old_services_expected = old['had_services'] == true || !old_services.empty?
-      missing << 'services.yml' if !exists_lstat?(services_path) && old_services_expected
+      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
+      if services_history_unknown && exists_lstat?(services_path)
+        if old['had_services'] == true
+          settings_error!('the previous services manifest is missing', 'restore the previous services manifest before delivering')
+        else
+          settings_error!('service history is unknown', 'restore the previous services manifest before delivering')
+        end
+      end
+      missing << 'services.yml' if !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
       missing << 'tools.yml' if tools_missing
       withdrawal = build_withdrawal(source, old_commit, old, old_services, services, placements, missing)
       placed_names = []
@@ -1042,12 +1050,12 @@ module UG
     end
 
     def load_old_services(old_commit)
-      return [] if old_commit.nil?
+      return [[], true] if old_commit.nil?
       path = File.join(@data, SERVICES_DIR, "#{old_commit}.json")
       st = begin
         File.lstat(path)
       rescue Errno::ENOENT, Errno::ENOTDIR
-        return []
+        return [[], false]
       rescue SystemCallError
         unsafe!('the previous services manifest cannot be read')
       end
@@ -1059,7 +1067,7 @@ module UG
       unless doc.is_a?(Hash) && doc['format'] == 1 && doc['services'].is_a?(Array)
         settings_error!('the previous services manifest is invalid')
       end
-      doc['services'].select { |s| s.is_a?(Hash) && s['name'].is_a?(String) }
+      [doc['services'].select { |s| s.is_a?(Hash) && s['name'].is_a?(String) }, true]
     rescue JSON::ParserError, SystemCallError
       settings_error!('the previous services manifest is invalid')
     end
@@ -1353,7 +1361,7 @@ module UG
         end
         had_places = doc['had_places']
       end
-      had_services = false
+      had_services = nil
       if doc.key?('had_services')
         unless doc['had_services'] == true || doc['had_services'] == false
           settings_error!('the places manifest holds an invalid services flag')

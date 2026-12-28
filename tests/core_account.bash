@@ -1029,10 +1029,10 @@ t_40_23() {
 
 t_40_24() {
   ca_fixture
-  ca_root install
-  assert_eq 0 "$CA_RC" "first install succeeds ($(<"$CA_ERR"))"
   local before
   before=$(tree_digest "$CA_FS/Library")
+  ca_root install
+  assert_eq 0 "$CA_RC" "first install succeeds ($(<"$CA_ERR"))"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove ends with PASS'

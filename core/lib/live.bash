@@ -75,16 +75,37 @@ ug_plan_refusal_checks() {
     elif [[ $logical_fs == "$pfconf" ]]; then (( ug_record_present )) && ug_record_has "pfconf $cfg_folder/pf.conf" && continue; fi
     ug_refuse 77 "$logical_fs already exists and the record does not name it"
   done
+  logical_fs=$(ug_fw_loader_path)
+  if [[ -e $logical_fs || -L $logical_fs ]]; then
+    if (( ug_record_present )) && ug_record_has "pfloader $(ug_fw_loader_logical)"; then
+      [[ -f $logical_fs && ! -L $logical_fs ]] || ug_refuse 77 "file $(ug_fw_loader_logical) is not a plain file"
+    else
+      ug_refuse 77 "file $(ug_fw_loader_logical) already exists and the record does not name it"
+    fi
+  fi
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_ssh_check || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
   for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
+    if [[ ${f##*/} == underground.firewall.plist ]]; then
+      if (( ug_record_present )) && ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
+        [[ -f $f && ! -L $f ]] || ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist is not a plain file"
+        continue
+      fi
+      ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist already exists and the record does not name it"
+      continue
+    fi
     if [[ ${f##*/} == underground.tools.plist ]]; then
       if (( ${cfg_sync:-0} )); then continue; fi
       if (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist"; then continue; fi
     fi
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
+  if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
+    if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
+      ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"
+    fi
+  fi
   for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
     case ${f##*/} in underground.svc.*.plist) continue ;; esac
