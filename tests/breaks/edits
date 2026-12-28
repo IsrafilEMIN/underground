@@ -3460,7 +3460,7 @@
 
 @ 44.33 core/lib/messages.rb
 -      publish(status)
-+      publish(status) unless alert_argv
++      publish(status) if alert_argv
 
 @ 44.34 core/lib/messages.rb
 -          break unless run_alert(pending.first, alert_argv)
