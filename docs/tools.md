@@ -78,11 +78,23 @@ The root service trusts nothing in the wish: it opens the file without following
 ```
 
 - `format` is `1`; `commit` is 40 or 64 lowercase hex digits (or `local-<64 lowercase hex>` for a local snapshot), echoed from the wish; a refused result may instead use `-` when no valid commit could be read; `at` is a UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`.
-- `state` is `working` until every tool of the wish had its turn, then `done`, or `refused` when the wish itself breaks a rule.
+- `state` is `working` until every tool of the wish has an entry in the result, then `done`, or `refused` when the wish itself breaks a rule. A tool entry carried from an earlier wish counts.
 - A refused result has an empty `tools` list and a top-level `text` with the reason (printable ASCII, at most 300 characters). No other state may carry top-level `text`.
 - Each tool entry has exactly `name`, `version`, `exit` and `text`: `exit` is 0 to 255, `text` is printable ASCII at most 300 characters (empty allowed). Names are unique and at most 100 entries.
 - The owner reads the result as data from root: only a regular file, not a symlink, not writable by group or others, at most 1 MB; under a root-owned protected `<root>/tools` folder the result file must also belong to root. Duplicate JSON fields, wrong shapes and unreadable files are ignored as data.
 - A result whose `commit` is not the wish commit is ignored. A refused result with commit `-` is attributed to the current wish only when its `at` is not older than the wish file's write time; a newer wish (recovery) makes an old `-` refusal stale and clears `tools-refused`. A fresh `-` refusal is reported even when the wish file itself cannot be parsed, and no refused result (matching commit or fresh `-`) is reported as `tools-late`.
+
+## Retries and carried records
+
+The root service keeps one private record per tool in `<root>/tools/.tools-state.json`, keyed by a digest of the normalized tool entry rather than by the wish or commit. The record survives a changed wish or commit for every unchanged tool; a tool removed from the list has no record in the next result.
+
+- `exit` `0`: the tool is not run again while its entry stays unchanged.
+- `exit` `69`: the tool waits until 300 seconds after that result, then runs on the first service run at or after that time. A changed wish or commit keeps the original wait end; a further `69` starts a new 300-second wait.
+- `exit` `75`: the tool runs again on the next service run.
+- Any other non-zero `exit`: the tool is not run again while its entry stays unchanged.
+- Changing any field of a tool entry (for example `version`, `url`, `sha256` or `test`) gives it no matching record, so it runs on the next service run without waiting. A new tool runs on the next service run; a tool removed from the list and later added back runs again.
+- A changed wish or commit publishes a new result for that commit even when every tool was carried and no installer ran. Unchanged tools that are not due keep their entries in that result; a due tool runs and updates its entry.
+- `tool-failed:<name>` timing is unchanged: `exit` `69` is reported only after 15 minutes from the wish write, even though a retry starts 300 seconds after an `exit` `69` result.
 
 ## Generations and held snapshots
 
@@ -144,6 +156,7 @@ Every caller uses `<root>/tools/<name>/current/<program>`. For `gh` with `progra
 - Revert a version in `tools.yml` and push: the old version is still in `<root>/tools/<name>/<old>/`, and only `current` moves back after the root service checks it; no new download is needed when the version folder is still there.
 - Remove a tool from the list: it is no longer started or switched, its held settings clear, and its store folder stays.
 - Fix an invalid list and push: the new valid wish replaces the old one, `tools-invalid` clears, and the root service continues.
-- Remove a failed tool or fix its URL/sha and push: the new wish gives the tool a new turn; other tools are not repeated.
+- Remove a failed tool and push: its record drops when the service processes the new wish, and other tools are not repeated.
+- Fix a failed tool's URL, sha or other entry field and push: the changed entry has no matching record and runs on the next service run without waiting; unchanged tools keep their records and are not repeated.
 - Delete `tools.yml` while the wish folder is broken: config still delivers, `wish_pending` stays set, status shows `wish-missing`, and any later sync writes the empty wish for the active real commit once the folder is usable.
 - Removing the sync runtime stops the daemon and leaves `<root>/wish`, `<root>/tools` and `<root>/logs` in place without use.

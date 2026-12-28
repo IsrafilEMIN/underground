@@ -1917,8 +1917,8 @@
 +      entry['retry_at'] = code == 69 ? @now.to_i + 600 : 0
 
 @ 47.7 core/lib/tools-service.rb
--      when 75 then 'run'
-+      when 75 then 'skip'
+-      when 75 then true
++      when 75 then false
 
 @ 47.8 core/lib/tools-service.rb
 -      bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
@@ -1971,6 +1971,11 @@
 @ 47.20 core/bin/ug-install-tool
 -  w_check_file "$lib/base.bash"
 +  :
+
+@ 47.21 core/lib/tools-service.rb
+-            entry = prior[tool_digest(tool)]
++            entry = nil
+
 @ 48.1 core/lib/account.bash
 -     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
 +     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||

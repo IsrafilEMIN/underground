@@ -507,33 +507,46 @@ t_47_5() {
 
 t_47_6() {
   in47_daemon_fixture
-  local c1=1111111111111111111111111111111111111111
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222 c3=3333333333333333333333333333333333333333
   in47_write_wish "$c1"
-  in47_reply demo 69
+  in47_reply demo 69 'try later'
   IN47_NOW=1000000
   in47_tools_run
   assert_eq 1 "$(in47_calls)" '69 starts the tool once'
   assert_eq 69 "$(in47_result '.tools[0].exit')" '69 is recorded'
+  in47_write_wish "$c2"
+  IN47_NOW=1000100
+  in47_tools_run
+  assert_eq 1 "$(in47_calls)" 'a new commit does not retry 69 before five minutes'
+  assert_eq "$c2" "$(in47_result .commit)" 'a carried 69 result moves to the new commit'
+  assert_eq 'demo 69 try later' \
+    "$(in47_result '[.tools[0].name, .tools[0].exit, .tools[0].text] | join(" ")')" \
+    'a carried 69 keeps its exit and text'
   IN47_NOW=1000299
   in47_tools_run
-  assert_eq 1 "$(in47_calls)" '69 is not retried before five minutes'
+  assert_eq 1 "$(in47_calls)" 'a carried 69 keeps its original five minutes'
   IN47_NOW=1000300
   in47_tools_run
-  assert_eq 2 "$(in47_calls)" '69 is retried after five minutes'
+  assert_eq 2 "$(in47_calls)" '69 is retried after five minutes from the first failure'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" 'the retry records 69 again'
+  in47_write_wish "$c3"
   in47_reply demo 0
   IN47_NOW=1000599
   in47_tools_run
-  assert_eq 2 "$(in47_calls)" 'the second 69 waits again'
+  assert_eq 2 "$(in47_calls)" 'the second 69 waits again across a new commit'
+  assert_eq "$c3" "$(in47_result .commit)" 'the waiting result moves to the new commit'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" 'the waiting result keeps exit 69'
   IN47_NOW=1000600
   in47_tools_run
   assert_eq 3 "$(in47_calls)" 'the second retry starts at five minutes'
+  assert_eq "$c3" "$(in47_result .commit)" 'the retried result keeps the current commit'
   assert_eq 0 "$(in47_result '.tools[0].exit')" 'the retry replaces exit 69'
   assert_eq done "$(in47_result .state)" 'result is done after retry'
 }
 
 t_47_7() {
   in47_daemon_fixture
-  local c1=1111111111111111111111111111111111111111
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222
   in47_write_wish "$c1"
   in47_reply demo 75
   IN47_NOW=1000000
@@ -543,10 +556,12 @@ t_47_7() {
   IN47_NOW=1000001
   in47_tools_run
   assert_eq 2 "$(in47_calls)" '75 is retried on the next look'
+  in47_write_wish "$c2"
   in47_reply demo 0
   IN47_NOW=1000002
   in47_tools_run
-  assert_eq 3 "$(in47_calls)" 'the next retry starts the tool again'
+  assert_eq 3 "$(in47_calls)" '75 is retried on the first look of a new commit'
+  assert_eq "$c2" "$(in47_result .commit)" 'the new commit result records the 75 retry'
   assert_eq 0 "$(in47_result '.tools[0].exit')" 'a success replaces exit 75'
 }
 
@@ -577,22 +592,63 @@ t_47_8() {
   assert_eq 1 "$(/usr/bin/jq -r '.tools | length' "$IN47_T/result-at-bad")" 'result after first tool has one entry'
   IN47_NOW=2000000
   in47_tools_run
-  assert_eq 2 "$(in47_calls)" 'a failed tool waits for another wish'
+  assert_eq 2 "$(in47_calls)" 'a failed tool stays cached on the same wish'
   in47_write_wish "$c2" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0)]"
   IN47_NOW=2000001
   in47_tools_run
-  assert_eq 3 "$(in47_calls)" 'a new wish retries only the failed tool'
-  assert_eq "$c2" "$(in47_result .commit)" 'the new commit is in the result'
-  assert_eq 'one 0 bad 1' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'carried and retried tools are both in the result'
-  in47_write_wish "$c3" '[{"name":"demo","version":"1.0.0","kind":"bin","url":"https://example.invalid/demo","sha256":"0000000000000000000000000000000000000000000000000000000000000000","program":"demo","strip":0,"test":["--version"],"test_seconds":15}]'
+  assert_eq 2 "$(in47_calls)" 'a new commit carries cached failures and successes'
+  assert_eq "$c2" "$(in47_result .commit)" 'the new commit result is published even when all tools carry'
+  assert_eq done "$(in47_result .state)" 'a carried-only result is done'
+  assert_eq 'one 0 bad 1' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'carried success and failure are both in the new commit result'
+  assert_eq "$text" "$(in47_result '.tools[1].text')" 'a carried failure keeps its text'
+  in47_write_wish "$c3" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0),$(in47_tool demo 1.0.0)]"
   IN47_NOW=2000002
   in47_tools_run
-  assert_eq 4 "$(in47_calls)" 'a genuinely new tool starts the installer'
-  assert_eq "demo $c3" "$(in47_result '.tools[0].name + " " + .commit')" 'the new tool is in the result for the new commit'
+  assert_eq 3 "$(in47_calls)" 'a changed selection starts only the genuinely new tool'
+  assert_eq "$c3" "$(in47_result .commit)" 'the changed selection result uses the new commit'
+  assert_eq 'one 0 bad 1 demo 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the changed selection keeps cached failures beside the new tool'
+  assert_eq "$text" "$(in47_result '.tools[1].text')" 'the changed selection keeps the cached failure text'
   local f
   for f in "$IN47_TOOLS"/.wish.* "$IN47_TOOLS"/.err.* "$IN47_TOOLS"/.*.tmp.*; do
     [[ ! -e $f && ! -L $f ]] || fail "a temp file was left behind: $f"
   done
+}
+
+t_47_21() {
+  in47_daemon_fixture
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222 c3=3333333333333333333333333333333333333333 c4=4444444444444444444444444444444444444444 c5=5555555555555555555555555555555555555555
+  in47_write_wish "$c1" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0)]"
+  in47_reply bad 7 'still broken'
+  IN47_NOW=1000000
+  in47_tools_run
+  assert_eq 2 "$(in47_calls)" 'both tools start on the first wish'
+  assert_eq 'one 0 bad 7' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the first wish records success and failure'
+  in47_write_wish "$c2" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0)]"
+  IN47_NOW=1000100
+  in47_tools_run
+  assert_eq 2 "$(in47_calls)" 'a new commit keeps failures and successes cached'
+  assert_eq "$c2" "$(in47_result .commit)" 'a carried-only result moves to the new commit'
+  assert_eq 'one 0 bad 7' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'both carried records stay in the new commit result'
+  assert_eq 'still broken' "$(in47_result '.tools[1].text')" 'a carried failure keeps its text'
+  in47_write_wish "$c3" "[$(in47_tool one 1.0.0),$(in47_tool bad 2.0.0)]"
+  in47_reply bad 0
+  IN47_NOW=1000200
+  in47_tools_run
+  assert_eq 3 "$(in47_calls)" 'a changed tool runs immediately'
+  assert_eq "$c3" "$(in47_result .commit)" 'the changed tool result uses the new commit'
+  assert_eq 'one 0 bad 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the changed tool replaces its cached failure'
+  in47_write_wish "$c4" "[$(in47_tool one 1.0.0)]"
+  IN47_NOW=1000300
+  in47_tools_run
+  assert_eq 3 "$(in47_calls)" 'dropping a tool starts nothing'
+  assert_eq "$c4" "$(in47_result .commit)" 'the dropped selection result uses the new commit'
+  assert_eq 'one 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'a dropped tool leaves the new commit result'
+  in47_write_wish "$c5" "[$(in47_tool one 1.0.0),$(in47_tool bad 2.0.0)]"
+  IN47_NOW=1000400
+  in47_tools_run
+  assert_eq 4 "$(in47_calls)" 'a dropped and restored tool runs immediately'
+  assert_eq "$c5" "$(in47_result .commit)" 'the restored tool result uses the new commit'
+  assert_eq 'one 0 bad 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the restored tool and cached success share the result'
 }
 
 t_47_9() {

@@ -380,19 +380,12 @@ module UG
       atomic_write(@state_file, state_doc, 0o600)
     end
 
-    def decide(state, tool, exact, prior)
-      unless exact
-        entry = prior.find { |t| t['key'] == tool_digest(tool) }
-        return entry && entry['exit'] == 0 ? 'carry' : 'run'
-      end
-      return 'run' if state.nil? || state['state'] == 'refused'
-      entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
-      return 'run' if entry.nil?
+    def due?(entry)
+      return true unless entry
       case entry['exit']
-      when 0 then 'skip'
-      when 69 then @now.to_i < entry['retry_at'].to_i ? 'wait' : 'run'
-      when 75 then 'run'
-      else 'skip'
+      when 69 then @now.to_i >= entry['retry_at'].to_i
+      when 75 then true
+      else false
       end
     end
 
@@ -585,22 +578,24 @@ module UG
         end
         raw_state = parse_state
         exact = raw_state.is_a?(Hash) && raw_state['wish'] == key && raw_state['commit'] == commit
-        prior = raw_state.is_a?(Hash) && raw_state['tools'].is_a?(Array) ? raw_state['tools'] : []
         if exact
           state = raw_state
         else
+          # A new commit changes the result envelope, not an unchanged tool's retry clock.
+          prior = {}
+          raw_state['tools'].each { |entry| prior[entry['key']] = entry } if raw_state
           at0 = at_time(@now)
           state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at0, 'state' => 'working', 'text' => '', 'tools' => [] }
           tools.each do |tool|
-            entry = prior.find { |t| t['key'] == tool_digest(tool) && t['exit'] == 0 }
-            next unless entry
-            state['tools'] << entry.dup
+            entry = prior[tool_digest(tool)]
+            next if due?(entry)
+            state['tools'] << entry
           end
         end
         ran_any = false
         tools.each do |tool|
-          decision = decide(state, tool, exact, prior)
-          next if decision == 'skip' || decision == 'wait' || decision == 'carry'
+          entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
+          next unless due?(entry)
           rc, text = run_installer(tool)
           state = record(state, key, commit, tools, tool, rc, text)
           ran_any = true
