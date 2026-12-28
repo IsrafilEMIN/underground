@@ -1897,6 +1897,25 @@ YAML
   [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json && ! -e $CP_DATA/withdrawal-journal.json ]] ||
     fail 'rollback removes the staged target and journal'
   assert_eq "$old" "$(readlink "$CP_STORE/current")" 'the switch rollback keeps the old delivery'
+  cp_fixture
+  printf 'oldkey\n' >"$CP_KEYS/k"
+  chmod 600 "$CP_KEYS/k"
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: key:k\n    to: .config/k\n' >"$CP_SRC/places.yml"
+  cp_run 0 "$CP_KEYS"
+  cp_ok
+  local same=$CP_COMMIT
+  printf 'newkey\n' >"$CP_KEYS/k"
+  ( export CP_CRASH=manifest; cp_run 0 "$CP_KEYS" "$CP_SRC" "$same" )
+  assert_eq manifest "$(cp_crashed)" 'the same-commit redeploy stopped at the manifest phase'
+  assert_eq newkey "$(<"$CP_STORE/keys/k")" 'the same-commit crash wrote the new key'
+  [[ -f $CP_DATA/withdrawal-journal.json ]] || fail 'the same-commit crash kept its journal'
+  printf 'places: [\n' >"$CP_SRC3/places.yml"
+  ( export CP_APPROVE=0; cp_run 0 "$CP_KEYS" "$CP_SRC3" "$CP_COMMIT3" )
+  cp_err 78 'same-commit recovery rolls back before refusing bad settings'
+  assert_eq oldkey "$(<"$CP_STORE/keys/k")" 'same-commit rollback restores the old key bytes'
+  [[ ! -e $CP_DATA/withdrawal-journal.json ]] || fail 'same-commit rollback clears the journal'
+  assert_eq "$same" "$(readlink "$CP_STORE/current")" 'same-commit rollback keeps the current delivery'
 }
 
 t_45_29() {

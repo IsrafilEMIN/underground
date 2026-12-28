@@ -3181,6 +3181,10 @@
 -      restore_journal_keys!(doc)
 +      nil
 
+@ 45.28 core/lib/places.rb
+-      %w[switched cleanup].include?(doc['phase'])
++      true
+
 @ 45.29 core/lib/places.rb
 -      remove_stale_keys!(keys_dir, doc['stale_keys'])
 +      nil

@@ -1249,11 +1249,17 @@ module UG
       current = current_commit
       withdrawal_unsafe!('the withdrawal journal does not match the active generation') unless old_commit.nil? || old_commit == current
       validate_journal_consistency!(doc, current)
-      if current == doc['new']
+      if journal_finalize?(doc, current)
         finalize_journal!(doc, path)
       else
         rollback_journal!(doc, path)
       end
+    end
+
+    def journal_finalize?(doc, current)
+      return false unless current == doc['new']
+      return true unless doc['old'] == doc['new']
+      %w[switched cleanup].include?(doc['phase'])
     end
 
     def check_journal!(old_commit)
