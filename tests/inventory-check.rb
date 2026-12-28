@@ -1340,6 +1340,30 @@ if wanted?("evidence_gate")
     evidence_refusal_case!(work, "baseline", d, "base-empty-break", 66, "missing_isolated_break",
                            "missing isolated break")
     d = deep_copy(baseline)
+    d["breaks"] = {
+      "1.1" => {"description" => "break for case 1.1", "effect" => "shared value fails"},
+      "1.2" => {"description" => "break for case 1.2", "effect" => "shared value fails"}
+    }
+    evidence_refusal_case!(work, "baseline", d, "base-shared-effect", 66, "break_not_isolated",
+                           "break not isolated")
+    d = deep_copy(baseline)
+    d["breaks"] = {
+      "1.1" => {"description" => "break for case 1.1", "effect" => "changes case 1.2"},
+      "1.2" => {"description" => "break for case 1.2", "effect" => "case 1.2 fails alone"}
+    }
+    evidence_refusal_case!(work, "baseline", d, "base-cross-case-effect", 66, "break_not_isolated",
+                           "break not isolated")
+    d = deep_copy(baseline)
+    d["breaks"] = {
+      "1.1" => {"description" => "break for case 1.1", "effect" => "case 1.1 fails"},
+      "1.2" => {"description" => "break for case 1.2", "effect" => "case 1.2 fails"}
+    }
+    out, err, status = run_evidence_stdin(["baseline", "--json"], JSON.generate(d))
+    result = parse_json!(out, "object break baseline")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "baseline" && result["breaks_caught"] == 2,
+           "isolated break effects were not accepted: #{out} #{err}")
+    d = deep_copy(baseline)
     d["format"] = 2
     evidence_refusal_case!(work, "baseline", d, "base-format", 78, "invalid_evidence",
                            "not valid evidence")

@@ -8,6 +8,7 @@ module UG
     HARNESSES = %w[terminal omp opencode hermes].freeze
 
     BASELINE_FIELDS = %w[format plan breaks records].freeze
+    BREAK_FIELDS = %w[description effect].freeze
     BASELINE_RECORD_FIELDS = %w[id phase exit observed].freeze
     BREAK_RECORD_FIELDS = %w[id phase exit observed caught].freeze
     REVIEW_FIELDS = %w[format build proof attempts reviewer].freeze
@@ -154,6 +155,12 @@ module UG
       end
     end
 
+    def self.break_effect_crosses_case?(effect, id, plan)
+      plan.any? do |other|
+        other != id && effect.match?(/(?<![A-Za-z0-9_.])#{Regexp.escape(other)}(?![A-Za-z0-9_.])/)
+      end
+    end
+
     def self.check_baseline(doc)
       invalid! unless doc.is_a?(Hash) && exact_keys?(doc, BASELINE_FIELDS)
       invalid! unless doc['format'].is_a?(Integer) && doc['format'] == FORMAT
@@ -165,10 +172,43 @@ module UG
       breaks = doc['breaks']
       invalid! unless breaks.is_a?(Hash) && (breaks.keys - plan).empty?
 
-      shared = breaks.values.uniq.size != breaks.size
-      missing = plan.any? { |id| !breaks.key?(id) || !text?(breaks[id]) }
+      descriptions = {}
+      effects = {}
+      missing = plan.any? { |id| !breaks.key?(id) }
+      shared = false
+      shared_effect = false
+      breaks.each do |id, entry|
+        description, effect =
+          if entry.is_a?(String)
+            [entry, nil]
+          elsif entry.is_a?(Hash) && exact_keys?(entry, BREAK_FIELDS)
+            invalid! unless entry['description'].is_a?(String) &&
+                             entry['effect'].is_a?(String) && text?(entry['effect'])
+            [entry['description'], entry['effect']]
+          else
+            invalid!
+          end
+        if !text?(description)
+          missing = true
+          next
+        end
+        if descriptions.key?(description)
+          shared = true
+        else
+          descriptions[description] = id
+        end
+        next unless effect
+        if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
+          shared_effect = true
+        else
+          effects[effect] = id
+        end
+      end
       if missing || shared
         fail!(66, 'missing_isolated_break', 'missing isolated break', 'give each case its own break')
+      end
+      if shared_effect
+        fail!(66, 'break_not_isolated', 'break not isolated', 'confine the break to one case')
       end
 
       records = doc['records']

@@ -24,10 +24,17 @@ The document has exactly the top-level keys `format`, `plan`, `breaks` and
 
 - `format`: integer `1`.
 - `plan`: nonempty list of unique nonempty test names.
-- `breaks`: object keyed only by planned test names; each value is a
-  nonempty break description, distinct from every other case so each case
-  has its own isolated break. A missing or empty break for a planned case is
-  refused like a shared break.
+- `breaks`: object keyed only by planned test names. Each value is either a
+  nonempty break description string or an object with exact keys
+  `description` and `effect` (both nonempty strings). Every description must
+  be distinct from every other case so each case has its own isolated break.
+  A missing or empty break for a planned case is refused like a shared
+  description. An object's `effect` records the outcome change observed after
+  the break phase; it must be distinct from every other case's effect and must
+  not name another planned case. A repeated effect or an effect that crosses
+  to another case (case A's break changes case B's outcome) is refused as a
+  shared break effect; confine the break to one case so other cases keep their
+  baseline outcomes.
 - `records`: list of run records, each with exact keys for its phase.
   - Baseline record: `id`, `phase` set to `"baseline"`, `exit` (integer
     `0` to `255`) and `observed` (boolean).
@@ -50,6 +57,9 @@ Exit codes and ids:
 - `66` `baseline_incomplete`: a break ran before every baseline passed.
 - `66` `missing_isolated_break`: planned cases share one break description,
   or a planned case has no break description.
+- `66` `break_not_isolated`: planned cases share one break effect, or one
+  case's break effect names another planned case's outcome (`break not
+  isolated`; confine the break to one case).
 - `66` `incomplete_results`: a planned baseline or break record is missing,
   extra, repeated or replayed (`evidence gap or replay`); `skipped_case`
   when a baseline or break record exits `66`.

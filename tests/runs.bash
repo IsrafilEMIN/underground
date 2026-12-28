@@ -447,3 +447,21 @@ t_25_26() {
   after=$(_ug_sha256 <"$raw")
   assert_eq "$before" "$after" 'redaction leaves its input unchanged'
 }
+
+t_25_27() {
+  ug_mktemp_dir
+  local dir=$UG_TMPDIR records='"records":[{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.2","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"break","exit":1,"observed":true,"caught":true},{"id":"1.2","phase":"break","exit":1,"observed":true,"caught":true}]'
+  printf '%s\n' "{\"format\":1,\"plan\":[\"1.1\",\"1.2\"],\"breaks\":{\"1.1\":{\"description\":\"break one\",\"effect\":\"case 1.1 fails\"},\"1.2\":{\"description\":\"break two\",\"effect\":\"case 1.2 fails\"}},$records}" >"$dir/isolated.json"
+  rn_evidence baseline --file "$dir/isolated.json" --json
+  assert_eq 0 "$RN_EVIDENCE_RC" "isolated break effects pass ($RN_EVIDENCE_OUT)"
+  printf '%s\n' "{\"format\":1,\"plan\":[\"1.1\",\"1.2\"],\"breaks\":{\"1.1\":{\"description\":\"break one\",\"effect\":\"shared value fails\"},\"1.2\":{\"description\":\"break two\",\"effect\":\"shared value fails\"}},$records}" >"$dir/shared-effect.json"
+  rn_evidence baseline --file "$dir/shared-effect.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a shared break effect is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"break_not_isolated"' "$RN_EVIDENCE_OUT" 'the shared effect names its check'
+  assert_contains 'break not isolated' "$RN_EVIDENCE_OUT" 'the shared effect says the break is not isolated'
+  assert_contains '"action":"confine the break to one case"' "$RN_EVIDENCE_OUT" 'the shared effect says how to isolate the break'
+  printf '%s\n' "{\"format\":1,\"plan\":[\"1.1\",\"1.2\"],\"breaks\":{\"1.1\":{\"description\":\"break one\",\"effect\":\"changes 1.2 outcome\"},\"1.2\":{\"description\":\"break two\",\"effect\":\"case 1.2 fails\"}},$records}" >"$dir/cross-case.json"
+  rn_evidence baseline --file "$dir/cross-case.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a break that changes another case is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"break_not_isolated"' "$RN_EVIDENCE_OUT" 'the cross-case effect names its check'
+}

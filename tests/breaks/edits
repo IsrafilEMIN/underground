@@ -3588,3 +3588,7 @@
 @ 49.29 core/lib/install-tool.bash
 -  if [[ -n $ins_hook ]]; then
 +  if false; then
+
+@ 25.27 core/lib/evidence.rb
+-        if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
++        if false
