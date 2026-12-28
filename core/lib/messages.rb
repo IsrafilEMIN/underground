@@ -434,6 +434,11 @@ module UG
       source = @config.is_a?(Hash) ? @config['source'] : nil
       paths << source if source.is_a?(String) && !source.empty?
       @redact_paths = paths.select { |path| path.is_a?(String) && !path.empty? }.uniq.sort_by { |path| -path.length }
+      @redact_values = begin
+        UG::Secrets.scan_values(@config)
+      rescue StandardError
+        []
+      end
     end
 
     def record(commit: nil, result: nil, error: nil)
@@ -855,6 +860,14 @@ module UG
 
     def scrub(text, limit = 400)
       raw = text.to_s.dup
+      @redact_values.each do |value|
+        next if value.nil? || value.empty?
+        begin
+          raw = raw.gsub(value.dup.force_encoding(Encoding::UTF_8).scrub(''), '[removed]')
+        rescue Encoding::CompatibilityError, ArgumentError
+          next
+        end
+      end
       @redact_paths.each do |path|
         next if path.empty?
         raw = raw.gsub(/#{Regexp.escape(path)}(?:\/[^\s,;:()\[\]"']*)?/, '[removed]')

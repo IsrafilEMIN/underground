@@ -9,6 +9,7 @@ require 'yaml'
 require 'shellwords'
 require_relative 'sync'
 require_relative 'links'
+require_relative 'tools'
 
 module UG
   module Services
@@ -589,6 +590,7 @@ module UG
       name_st = lstat(name_path)
       return nil unless name_st && name_st.directory? && !name_st.symlink? &&
                         (name_st.uid == 0 || name_st.uid == Process.uid) && (name_st.mode & 0o022) == 0
+      UG::Tools.check_mixed_layout!(name_path, name, 'tools-unsafe')
       path = File.join(name_path, 'current')
       st = lstat(path)
       return nil unless st && st.symlink?
@@ -599,6 +601,8 @@ module UG
       return nil unless dst && dst.directory? && !dst.symlink? &&
                         (dst.uid == 0 || dst.uid == Process.uid) && (dst.mode & 0o022) == 0
       target
+    rescue UG::Error
+      raise
     rescue StandardError
       nil
     end
@@ -2384,8 +2388,67 @@ module UG
           uid: Process.uid
         )
         tools = Array(entry['argv']).map { |arg| tool_name(arg) }.compact.uniq
+        check_package_redirects!(doc, home) if @role == 'agent'
         return empty if tools.empty?
         boundary.validate_layout!(tools: tools)
+      end
+
+      def check_package_redirects!(doc, home)
+        roots = []
+        tools_dir = File.join(@root, 'tools')
+        begin
+          Dir.children(tools_dir).sort.each do |name|
+            dir = File.join(tools_dir, name)
+            entries = begin
+              Dir.children(dir).sort
+            rescue SystemCallError
+              next
+            end
+            entries.each do |entry|
+              next if entry == 'current' || entry == '.lifecycle.json'
+              path = File.join(dir, entry)
+              st = Services.lstat(path)
+              roots << File.realpath(path) if st && st.directory? && !st.symlink?
+            end
+          end
+        rescue SystemCallError
+          nil
+        end
+        current = File.join(@root, 'config', 'current')
+        begin
+          real = File.realpath(current)
+          roots << real if File.directory?(real)
+        rescue SystemCallError
+          nil
+        end
+        owner = File.join(@root, 'owner')
+        roots << File.realpath(owner) if File.directory?(owner)
+        roots = roots.map do |path|
+          begin
+            File.realpath(path)
+          rescue SystemCallError
+            path
+          end
+        end.uniq
+        return if roots.empty?
+        paths = []
+        %w[state cache].each { |kind| paths.concat(Array(doc[kind])) }
+        Array(doc['writes']).each do |write|
+          paths << write['path'] if write.is_a?(Hash) && write['path'].is_a?(String)
+        end
+        paths.each do |rel|
+          next unless rel.is_a?(String) && !rel.empty?
+          path = rel.start_with?('/') ? rel : File.join(home, rel)
+          real = begin
+            File.realpath(path)
+          rescue SystemCallError
+            next
+          end
+          if roots.any? { |root| real == root || real.start_with?(root + '/') }
+            raise UG::Error.new(77, 'service-confinement', 'data path inside verified package',
+                                'keep agent data outside the verified package')
+          end
+        end
       end
 
       def writable_check!(entry, home)
@@ -2712,7 +2775,7 @@ module UG
           end
           begin
             if confine
-              command = [confine['sandbox'], confine['sandbox'], '-p', confine['profile'], program, *argv.drop(1)]
+              command = [[confine['sandbox'], confine['sandbox']], '-p', confine['profile'], program, *argv.drop(1)]
               pid = Process.spawn(env, *command, opts)
             else
               pid = Process.spawn(env, [program, program], *argv.drop(1), opts)

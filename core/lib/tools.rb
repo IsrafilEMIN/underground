@@ -253,6 +253,26 @@ module UG
       st
     end
 
+    def self.check_mixed_layout!(tool_dir, name, id = 'tools-unsafe')
+      entries = begin
+        Dir.children(tool_dir).sort
+      rescue SystemCallError
+        return true
+      end
+      versioned = entries.include?('current')
+      flat = entries.any? do |entry|
+        next false if entry == 'current' || entry == '.lifecycle.json'
+        st = release_lstat(File.join(tool_dir, entry), id)
+        next false unless st
+        st.file? || st.symlink? || %w[bin lib share].include?(entry)
+      end
+      if versioned && flat
+        release_unsafe!("mixed layout: tool #{name} has both flat and versioned release markers", id,
+                        'remove the flat release files and reinstall the tool')
+      end
+      true
+    end
+
     # Inspect the installed release without following an agent-replaceable link.
     # Missing pieces mean "not installed"; unsafe pieces are refused.
     def self.inspect_installed_release(root, name, id: 'tools-unsafe')
@@ -267,6 +287,7 @@ module UG
       name_st = release_lstat(tool_dir, id)
       return { 'status' => 'missing' } if name_st.nil?
       check_release_dir!(name_st, 'the tool folder', id)
+      check_mixed_layout!(tool_dir, name, id)
       current = File.join(tool_dir, 'current')
       curr_st = release_lstat(current, id)
       return { 'status' => 'missing' } if curr_st.nil?

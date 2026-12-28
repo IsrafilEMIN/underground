@@ -451,7 +451,7 @@ case "$1" in
           printf 'program = /tmp/other-loader\n'
           printf 'arguments = {\n'
           printf '/tmp/other-loader\n'
-          printf '--root\n'
+          printf -- '--root\n'
           printf '/tmp\n'
           printf '}\n'
         else
@@ -459,7 +459,7 @@ case "$1" in
           printf 'program = /opt/underground/pf-load\n'
           printf 'arguments = {\n'
           printf '/opt/underground/pf-load\n'
-          printf '--root\n'
+          printf -- '--root\n'
           printf '/opt/underground\n'
           printf '}\n'
         fi
@@ -474,7 +474,7 @@ case "$1" in
           printf 'program = /tmp/other-loader\n'
           printf 'arguments = {\n'
           printf '/tmp/other-loader\n'
-          printf '--root\n'
+          printf -- '--root\n'
           printf '/tmp\n'
           printf '}\n'
         else
@@ -482,7 +482,7 @@ case "$1" in
           printf 'program = /opt/underground/pf-load-production\n'
           printf 'arguments = {\n'
           printf '/opt/underground/pf-load-production\n'
-          printf '--root\n'
+          printf -- '--root\n'
           printf '/opt/underground\n'
           printf '}\n'
         fi

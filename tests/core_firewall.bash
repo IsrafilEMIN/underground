@@ -874,7 +874,7 @@ cfw_pf_drop() {
 cfw_prod_entry_fixture() {
   ca_fixture
   ca_load_config
-  cfw_pf_drop com.apple.underground
+  cfw_pf_drop com.apple/underground
   assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'the production entry fixture has no live anchor'
   assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the production entry fixture has no test anchor'
 }
@@ -1533,7 +1533,7 @@ t_51_24() {
   if grep -q "underground\.firewall-production\.plist" "$CA_ST/launchctl.log"; then fail 'the coexistence install never bootstraps the production plist'; fi
   ca_fixture
   ca_load_config
-  cfw_pf_drop com.apple.underground
+  cfw_pf_drop com.apple/underground
   cfw_pf_put com.apple/opt-underground "$(ug_firewall_rules)"
   local before_test before_pf before_launch
   before_test=$(cfw_named_anchor_rules com.apple/opt-underground)
@@ -1589,7 +1589,7 @@ t_51_25() {
   /bin/rm -f "$CA_ST/pf_load_fail" || fail 'cannot clear the production anchor load failure'
   ca_fixture
   ca_load_config
-  cfw_pf_drop com.apple.underground
+  cfw_pf_drop com.apple/underground
   before_launch=$(wc -l <"$CA_ST/launchctl.log")
   : >"$CA_ST/firewall_prod_bootstrap_fail" || fail 'cannot mark the production bootstrap failure'
   ca_root install

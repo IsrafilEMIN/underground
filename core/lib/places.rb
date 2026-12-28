@@ -271,6 +271,7 @@ module UG
                              write.is_a?(Hash) ? write['path'] : nil)
           out['writes'] << { 'tool' => res['tool'], 'kind' => res['kind'], 'path' => res['path'] }
         end
+        check_data_boundaries!
         out['state'].sort!
         out['cache'].sort!
         out['writes'].sort_by! { |w| [w['tool'], w['kind'], w['path']] }
@@ -430,6 +431,55 @@ module UG
             self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
           end
         end
+      end
+
+      def check_data_boundaries!
+        seen = {}
+        KINDS.each do |kind|
+          @doc[kind].each do |rel|
+            tool = self.class.tool_for(kind, rel)
+            next unless tool
+            key = "#{kind}/#{tool}"
+            next if seen[key]
+            seen[key] = true
+            rel_root = "#{DATA_ROOTS[kind]}#{tool}"
+            root = File.join(@home, rel_root)
+            st = lstat_path(root)
+            next unless st
+            unless st.directory? && !st.symlink?
+              self.class.unsafe!('data parent not trusted',
+                                 'use a plain folder owned by the account without group or other write access')
+            end
+            walk_data_boundary!(root, rel_root)
+          end
+        end
+      end
+
+      def walk_data_boundary!(dir, rel)
+        Dir.children(dir).sort.each do |name|
+          path = File.join(dir, name)
+          child_rel = "#{rel}/#{name}"
+          st = lstat_path(path)
+          next unless st
+          if st.symlink?
+            self.class.unsafe!("symlink in the data boundary at #{child_rel}; replace it with a real path")
+          end
+          unless st.directory? || st.file?
+            self.class.unsafe!("#{child_rel} is not a plain file or folder")
+          end
+          if st.file?
+            if st.nlink > 1
+              self.class.unsafe!("#{child_rel} is a hard link")
+            end
+            if (st.mode & 0o111) != 0
+              self.class.unsafe!("executable in data boundary: #{child_rel}")
+            end
+          end
+          walk_data_boundary!(path, child_rel) if st.directory?
+        end
+      rescue SystemCallError
+        self.class.unsafe!('data parent not trusted',
+                           'use a plain folder owned by the account without group or other write access')
       end
     end
 
@@ -682,6 +732,14 @@ module UG
       end
       unless Writable.empty?(writable_doc)
         Writable.validate_lexical!(writable_doc, protected: protected_paths)
+      end
+      entries.each do |entry|
+        to = entry[:to]
+        next unless to.is_a?(String)
+        folded = fold_path(to)
+        next unless DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
+        unsafe!('places.yml: a managed setting cannot be placed in writable state',
+                'keep managed settings out of writable state folders')
       end
       placements = build_placements(plans)
       old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
@@ -1362,6 +1420,7 @@ module UG
 
     def restore_journal_keys!(doc)
       keys_dir = File.join(@store, KEYS_DIR)
+      effective = UG::Secrets.reconcile!(@config, @data, check: true)
       entries = doc['keys_before']
       needs_dir = entries.any? { |_name, value| !value.nil? }
       keys_st = begin
@@ -1379,6 +1438,23 @@ module UG
         ensure_keys_dir!(keys_dir)
       end
       entries.each do |name, encoded|
+        if UG::Secrets.revoked?(effective, name)
+          path = File.join(keys_dir, name)
+          st = begin
+            File.lstat(path)
+          rescue Errno::ENOENT, Errno::ENOTDIR
+            nil
+          rescue SystemCallError
+            withdrawal_unsafe!('a store key file cannot be read')
+          end
+          if st
+            unless st.file? && !st.symlink? && st.uid == Process.euid
+              withdrawal_unsafe!('a store key file is not a plain owner file')
+            end
+            File.unlink(path)
+          end
+          next
+        end
         next if encoded.nil? && !exists_lstat?(keys_dir)
         path = File.join(keys_dir, name)
         st = begin
@@ -2354,7 +2430,7 @@ module UG
         rescue SystemCallError
           unsafe!('validator not isolated', 'hold change or approve isolated validator')
         end
-        argv = [sandbox, sandbox, '-p', validator_profile(source),
+        argv = [[sandbox, sandbox], '-p', validator_profile(source),
                 RbConfig.ruby, '-e', code, spec['harness'], staged]
         result = run_bounded_command(argv, validator_env, spec['seconds'])
         if result == :timeout
@@ -2383,7 +2459,7 @@ module UG
         unsafe!('validator not isolated', 'hold change or approve isolated validator')
       end
       sandbox = validator_sandbox!
-      argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args'], staged]
+      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args'], staged]
       result = run_bounded_command(argv, validator_env, spec['seconds'])
       if result == :timeout
         raise UG::Error.new(124, 'validator-timeout',
@@ -2766,7 +2842,16 @@ module UG
 
     def safe_field(key)
       text = key.to_s.gsub(CONTROL_RE, '?')
-      text.length > 60 ? text[0, 60] + '...' : text
+      text = text[0, 60] + '...' if text.length > 60
+      secret_scan_values.each do |value|
+        next if value.nil? || value.empty?
+        begin
+          text = text.gsub(value.dup.force_encoding(Encoding::UTF_8).scrub(''), '[removed]')
+        rescue Encoding::CompatibilityError, ArgumentError
+          next
+        end
+      end
+      text
     end
 
     def check_owner_only!(entries, owner_only)
@@ -2932,7 +3017,7 @@ module UG
           settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
         end
         if st.symlink?
-          unsafe!("places.yml: from #{entry[:display_from]} contains a link")
+          unsafe!("places.yml: from #{entry[:display_from]} holds a link")
         end
         if ![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0
           unsafe!("places.yml: from #{entry[:display_from]} is not protected")
@@ -2980,7 +3065,7 @@ module UG
           settings_error!("places.yml: from #{rel} is missing in the commit")
         end
         if st.symlink?
-          unsafe!("places.yml: from #{rel} contains a link")
+          unsafe!("places.yml: from #{rel} holds a link")
         end
         owner_config_file!(st, rel)
         last = index == parts.length - 1
@@ -3019,7 +3104,7 @@ module UG
         end
         st = File.lstat(path)
         if st.symlink?
-          unsafe!("places.yml: from #{rel} contains a link")
+          unsafe!("places.yml: from #{rel} holds a link")
         end
         owner_config_file!(st, child_rel) unless tool_release
         if st.directory?

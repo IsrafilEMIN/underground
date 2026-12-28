@@ -149,6 +149,7 @@ ug_record_load() {
   path=$(ug_record_path)
   [[ -e $path || -L $path ]] || return 1
   [[ -f $path && ! -L $path ]] || { ug_record_error="record $path is not a plain file"; return 2; }
+  [[ -r $path ]] || { ug_record_error="record $path cannot be read"; return 2; }
   while IFS= read -r line || [[ -n $line ]]; do
     if [[ -z $line ]]; then ug_record_error="record $path holds an empty line"; return 2; fi
     if ! ug_record_valid "$line"; then ug_record_error="record $path holds a line ug-setup does not own: $line"; return 2; fi

@@ -4325,8 +4325,8 @@
 +PROOF_NAME=harness_swaps_preserve_ids_and_os_walls_broken
 
 @ 64.17 core/lib/places.rb
--      argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args'], staged]
-+      argv = [sandbox, sandbox, '-p', validator_profile(source), program, *spec['args']]
+-      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args'], staged]
++      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args']]
 
 @ 64.18 core/lib/places.rb
 -      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
@@ -4536,3 +4536,208 @@
 @ 65.43 tests/report
 -      status error 'skipped: only documents changed'
 +      status success 'skipped: only documents changed'
+
+@ 60.1 core/lib/account.bash
+-  chmod 700 "$h" && chown "$cfg_name:staff" "$h"
++  rm -rf -- "$h" && mkdir -- "$h" && chmod 700 "$h" && chown "$cfg_name:staff" "$h"
+
+@ 60.2 core/lib/base.bash
+-    if [[ -L $p ]]; then link=$(readlink -- "$p") || return 1; case $link in /*) p=$link ;; *) p=${p%/*}/$link ;; esac; continue; fi
++    if false; then link=$(readlink -- "$p") || return 1; case $link in /*) p=$link ;; *) p=${p%/*}/$link ;; esac; continue; fi
+
+@ 60.3 core/lib/live.bash
+-      ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
++      nil
+
+@ 60.4 core/lib/plan.bash
+-  [[ -r $path ]] || { ug_record_error="record $path cannot be read"; return 2; }
++  :
+
+@ 60.5 core/lib/sync-setup.bash
+-    ug_item_check "$kind" "$value" || ug_refuse 77 "staging account $ug_stage_name does not match the record; fix it by hand or remove _ugstage and its stagegroup/stageuser record lines, then run ug-setup with the source config again"
++    :
+
+@ 60.6 core/lib/account.bash
+-  rmdir -- "$h" 2>/dev/null && return 0
++  return 0
+
+@ 60.7 core/lib/firewall.bash
+-    if [[ $host == 127.* || $host == ::1 || $host == localhost ]]; then
++    if false; then
+@ 60.8 core/lib/firewall.bash
+-  if ! ug_firewall_prod_conf_check || ! ug_firewall_prod_loader_check || ! ug_firewall_prod_daemon_check || ! ug_firewall_prod_loaded_check; then
++  if false; then
+@ 60.9 core/lib/firewall.bash
+-      elif ug_firewall_prod_verify_rules; then return 0
++      elif true; then return 0
+@ 60.10 core/lib/firewall.bash
+-    ug_firewall_prod_start_check
++    return 0
+@ 60.11 core/lib/firewall.bash
+-            case $pscope in lan|internet) path_outside_reachable=1 ;; esac
++            case $pscope in internet) path_outside_reachable=1 ;; esac
+
+@ 60.12 core/lib/source.rb
+-      refspec = "+refs/heads/#{branch}:refs/ug/candidate"
++      refspec = "+refs/heads/main:refs/ug/candidate"
+
+@ 60.13 core/lib/sync-setup.bash
+-      printf '  <integer>%s</integer>\n' "$every"
++      printf '  <integer>60</integer>\n'
+
+@ 60.14 core/lib/places.rb
+-      doc = { 'format' => 1, 'commit' => commit, 'services' => services,
+-              'owner_only' => owner_only, 'tools' => tools }
++      doc = { 'format' => 1, 'commit' => commit, 'services' => services,
++              'owner_only' => owner_only }
+
+@ 60.15 core/lib/places.rb
+-      missing << 'services.yml' if !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
++      missing << 'services.yml' if false && !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
+
+@ 60.16 core/lib/places.rb
+-          settings_error!("places.yml: from #{rel} is missing in the commit")
++          unsafe!("places.yml: from #{rel} is missing in the commit")
+
+@ 60.17 core/lib/places.rb
+-        if !removals.empty?
++        if false && !removals.empty?
+
+@ 60.18 core/lib/places.rb
+-        if kind == :tool && requires.nil?
++        if false && kind == :tool && requires.nil?
+
+@ 60.19 core/lib/places.rb
+-      File.chmod(executable ? 0o555 : 0o444, dst)
++      File.chmod(executable ? 0o755 : 0o644, dst)
+
+@ 60.20 core/lib/places.rb
+-      installed_version(entry[:requires][:name]) != entry[:requires][:version]
++      false
+
+@ 60.21 core/lib/places.rb
+-      lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
++      lines = ['(version 1)', '(allow default)',
+
+@ 60.22 core/lib/sync.rb
+-      names = only || state['revoked'].keys
++      names = Dir.entries(keys).reject { |n| n == '.' || n == '..' }
+
+@ 60.23 core/lib/places.rb
+-          settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
++          unsafe!("places.yml: from #{entry[:display_from]} is missing in the tool")
+
+@ 60.24 core/lib/places.rb
+-        if st.symlink?
+-          unsafe!("places.yml: from #{rel} holds a link")
+-        end
+-        owner_config_file!(st, rel)
+-        last = index == parts.length - 1
++        if st.symlink?
++          nil
++        end
++        owner_config_file!(st, rel)
++        last = index == parts.length - 1
+
+@ 60.25 core/lib/links.rb
+-          (stat.mode & 022) == 0 && !File.writable?(path)
++          true && !File.writable?(path)
+
+@ 60.26 core/lib/guard.rb
+-      when :store
+-        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
+-        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
++      when :store
++        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
++        nil
+
+@ 60.27 core/lib/places.rb
+-        next unless DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
++        next
+
+@ 60.28 core/lib/places.rb
+-        plan[:preserved] = candidates.map { |_i, p| p }
++        plan[:preserved] = []
+
+@ 60.29 core/lib/places.rb
+-        under_any?(rel, bundle) ? 'exclude secret from bundle' : 'move secret to host grant'
++        'move secret to host grant'
+
+@ 60.30 core/bin/ug-sync
+-    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'ask the owner')
++    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'check the settings')
+
+@ 60.31 core/lib/places.rb
+-        if UG::Secrets.revoked?(effective, name)
++        if false
+
+@ 60.32 core/lib/places.rb
+-      walk.call(@config)
++      nil
+
+@ 60.33 core/lib/places.rb
+-          if Process.euid == 0
++          if false
+
+@ 60.34 core/lib/places.rb
+-      deny = [source, @data, @key_dir]
++      deny = [source]
+
+@ 60.35 core/lib/places.rb
+-      secret_scan_values.each do |value|
++      [].each do |value|
+
+@ 60.36 core/lib/sync.rb
+-      if values.any? { |value| binary.include?(value) }
++      if false
+
+@ 60.37 core/lib/places.rb
+-        scan_tree_for_secrets!(stage, 'exclude secret from bundle')
+-        File.chmod(0o755, stage)
++        File.chmod(0o755, stage)
+
+@ 60.38 core/lib/places.rb
+-    def copy_file(src, dst, executable)
+-      File.open(src, 'rb') do |input|
+-        File.open(dst, 'wb', 0o600) do |out|
+-          IO.copy_stream(input, out)
++    def copy_file(src, dst, executable)
++      File.open(src, 'rb') do |input|
++        File.open(dst, 'wb', 0o600) do |out|
++          out.write(input.read.strip + "\n")
+
+@ 60.39 core/lib/services.rb
+-        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
++        lines = ['(version 1)', '(allow default)', '(deny network*)', '(allow file-write*',
+
+@ 60.40 core/lib/services.rb
+-        env = env.merge(confine['env']) if confine
++        env = env
+
+@ 60.41 core/lib/services.rb
+-          env['HOME'] = File.join(home, state_root)
++          env['HOME'] = home
+
+@ 60.42 core/lib/services.rb
+-        tmp_root = cache_root || state_root
++        tmp_root = cache_root
+
+@ 60.43 core/lib/services.rb
+-        check_package_redirects!(doc, home) if @role == 'agent'
++        nil
+
+@ 60.44 core/lib/places.rb
+-        if @uid && st.uid != @uid
++        if false
+
+@ 60.45 core/lib/tools.rb
+-      if versioned && flat
++      if false
+
+@ 60.46 core/lib/places.rb
+-            if (st.mode & 0o111) != 0
++            if false
+
+@ 60.47 core/lib/services.rb
+-        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
++        env = { 'PATH' => "#{home}:/usr/bin:/bin:/usr/sbin:/sbin", 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }

@@ -62,6 +62,7 @@ ug_plan_refusal_checks() {
     if (( ug_record_present )); then recorded=$(ug_record_value user 2>/dev/null) || recorded=''; fi
     if (( ug_record_present )) && [[ -n $recorded && ${recorded%% *} == "$cfg_name" ]]; then
       [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
+      ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
     else
       ug_refuse 77 "user $cfg_name already exists and the record does not name it"
     fi
