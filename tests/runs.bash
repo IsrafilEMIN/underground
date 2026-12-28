@@ -282,3 +282,168 @@ t_25_22() {
   assert_contains 'tests passed: 2' "$(rn_file summary)" 'the final summary counts the tests from the artifact'
   assert_contains 'breaks caught: 2' "$(rn_file summary)" 'the final summary counts the breaks from the artifact'
 }
+
+rn_evidence() {
+  RN_EVIDENCE_RC=0
+  RN_EVIDENCE_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" "$@" 2>&1) || RN_EVIDENCE_RC=$?
+}
+
+t_25_24() {
+  ug_mktemp_dir
+  local dir=$UG_TMPDIR
+  printf '%s\n' '{"format":1,"plan":["1.1","1.2"],"breaks":{"1.1":"break one","1.2":"break two"},"records":[{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.2","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"break","exit":1,"observed":true,"caught":true},{"id":"1.2","phase":"break","exit":1,"observed":true,"caught":true}]}' >"$dir/base.json"
+  rn_evidence baseline --file "$dir/base.json" --json
+  assert_eq 0 "$RN_EVIDENCE_RC" "a valid baseline plan passes ($RN_EVIDENCE_OUT)"
+  printf '%s\n' '{"format":1,"plan":["1.1","1.2"],"breaks":{"1.1":"same break","1.2":"same break"},"records":[{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.2","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"break","exit":1,"observed":true,"caught":true},{"id":"1.2","phase":"break","exit":1,"observed":true,"caught":true}]}' >"$dir/shared.json"
+  rn_evidence baseline --file "$dir/shared.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a shared break is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"missing_isolated_break"' "$RN_EVIDENCE_OUT" 'the shared break names its check'
+  printf '%s\n' '{"format":1,"plan":["1.1","1.2"],"breaks":{"1.1":"break one"},"records":[{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.2","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"break","exit":1,"observed":true,"caught":true},{"id":"1.2","phase":"break","exit":1,"observed":true,"caught":true}]}' >"$dir/missing.json"
+  rn_evidence baseline --file "$dir/missing.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a missing break is refused ($RN_EVIDENCE_OUT)"
+  assert_contains 'missing isolated break' "$RN_EVIDENCE_OUT" 'the missing break names its check'
+  printf '%s\n' '{"format":1,"plan":["1.1","1.2"],"breaks":{"1.1":"break one","1.2":"break two"},"records":[{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.2","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"break","exit":1,"observed":true,"caught":true}]}' >"$dir/gap.json"
+  rn_evidence baseline --file "$dir/gap.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a missing result is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"incomplete_results"' "$RN_EVIDENCE_OUT" 'the gap names its check'
+  assert_contains 'evidence gap or replay' "$RN_EVIDENCE_OUT" 'the gap names the gap or replay'
+  printf '%s\n' '{"format":1,"plan":["1.1","1.2"],"breaks":{"1.1":"break one","1.2":"break two"},"records":[{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"baseline","exit":0,"observed":true},{"id":"1.2","phase":"baseline","exit":0,"observed":true},{"id":"1.1","phase":"break","exit":1,"observed":true,"caught":true},{"id":"1.2","phase":"break","exit":1,"observed":true,"caught":true}]}' >"$dir/replay.json"
+  rn_evidence baseline --file "$dir/replay.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a repeated case is refused ($RN_EVIDENCE_OUT)"
+  assert_contains 'evidence gap or replay' "$RN_EVIDENCE_OUT" 'the replay names the gap or replay'
+  printf '%s\n' '{bad' >"$dir/truncated.json"
+  rn_evidence baseline --file "$dir/truncated.json" --json
+  assert_eq 78 "$RN_EVIDENCE_RC" "truncated evidence is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"invalid_evidence"' "$RN_EVIDENCE_OUT" 'truncated evidence names its check'
+  printf '%s\n' '{"format":2,"plan":["1.1","1.2"],"breaks":{"1.1":"break one","1.2":"break two"},"records":[]}' >"$dir/format.json"
+  rn_evidence baseline --file "$dir/format.json" --json
+  assert_eq 78 "$RN_EVIDENCE_RC" "an unknown format is refused ($RN_EVIDENCE_OUT)"
+}
+
+t_25_25() {
+  ug_mktemp_dir
+  local dir=$UG_TMPDIR
+  /usr/bin/ruby -rjson -e '
+    dir = ARGV[0]
+    proof = {
+      "class" => "installed", "revision" => "rev-1", "digest" => "c" * 64,
+      "environment" => "darwin-arm64 bash 3.2", "attempt" => 1, "exit" => 0,
+      "cause" => "none", "action" => "none", "effect" => "receiver saw one marker",
+      "observer" => "independent observer", "receiver_effect" => 1,
+      "diff_digest" => "b" * 64, "cleanup" => "completed", "observed" => true,
+      "leak_free" => true, "diff_comparison" => true
+    }
+    build1 = {"revision" => "rev-1", "digest" => "c" * 64,
+              "environment" => "darwin-arm64 bash 3.2", "inputs_digest" => "d" * 64}
+    build2 = {"revision" => "rev-2", "digest" => "f" * 64,
+              "environment" => "linux-x86_64 bash 3.2", "inputs_digest" => "a" * 64}
+    make = lambda do |build|
+      proofs = {}
+      %w[terminal omp opencode hermes].each do |harness|
+        item = JSON.parse(JSON.generate(proof))
+        item["revision"] = build["revision"]
+        item["digest"] = build["digest"]
+        item["environment"] = build["environment"]
+        item["harness"] = harness
+        item["caught"] = true
+        proofs[harness] = {"proof" => item, "attempts" => [{"attempt" => 1, "exit" => 0}],
+                           "reviewer" => "independent reviewer"}
+      end
+      {"build" => build, "proofs" => proofs}
+    end
+    matrix = {"format" => 1, "builds" => [make.call(build1), make.call(build2)]}
+    File.write(File.join(dir, "matrix.json"), JSON.generate(matrix))
+    bad = JSON.parse(JSON.generate(matrix))
+    bad["builds"][0]["proofs"].delete("opencode")
+    bad["builds"][0]["proofs"]["hermes"]["proof"]["exit"] = 70
+    File.write(File.join(dir, "matrix-bad.json"), JSON.generate(bad))
+    review = {"format" => 1, "build" => build1, "proof" => JSON.parse(JSON.generate(proof)),
+              "attempts" => [{"attempt" => 1, "exit" => 0}], "reviewer" => "independent reviewer"}
+    File.write(File.join(dir, "review.json"), JSON.generate(review))
+    zero = JSON.parse(JSON.generate(review))
+    zero["proof"]["receiver_effect"] = 0
+    File.write(File.join(dir, "zero.json"), JSON.generate(zero))
+    twice = JSON.parse(JSON.generate(review))
+    twice["proof"]["receiver_effect"] = 2
+    File.write(File.join(dir, "twice.json"), JSON.generate(twice))
+    nodiff = JSON.parse(JSON.generate(review))
+    nodiff["proof"].delete("diff_digest")
+    File.write(File.join(dir, "nodiff.json"), JSON.generate(nodiff))
+    badtype = JSON.parse(JSON.generate(review))
+    badtype["proof"]["cause"] = 42
+    File.write(File.join(dir, "badtype.json"), JSON.generate(badtype))
+  ' "$dir"
+  rn_evidence matrix --file "$dir/matrix.json" --json
+  assert_eq 0 "$RN_EVIDENCE_RC" "a complete harness build matrix passes ($RN_EVIDENCE_OUT)"
+  assert_contains '"command":"matrix"' "$RN_EVIDENCE_OUT" 'the matrix names its command'
+  assert_contains '"proofs":8' "$RN_EVIDENCE_OUT" 'the matrix counts both builds and all harnesses'
+  rn_evidence matrix --file "$dir/matrix-bad.json" --json
+  assert_eq 66 "$RN_EVIDENCE_RC" "a missing and crashed harness is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"missing_harness_evidence"' "$RN_EVIDENCE_OUT" 'the matrix names the missing harness'
+  rn_evidence merge --file "$dir/review.json" --json
+  assert_eq 0 "$RN_EVIDENCE_RC" "a reviewed build passes merge ($RN_EVIDENCE_OUT)"
+  assert_contains '"command":"merge"' "$RN_EVIDENCE_OUT" 'merge names its command'
+  rn_evidence review --file "$dir/zero.json" --json
+  assert_eq 76 "$RN_EVIDENCE_RC" "zero receiver effect is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"side_effect_mismatch"' "$RN_EVIDENCE_OUT" 'zero effect names its check'
+  rn_evidence review --file "$dir/twice.json" --json
+  assert_eq 76 "$RN_EVIDENCE_RC" "duplicate receiver effect is refused ($RN_EVIDENCE_OUT)"
+  assert_contains 'side effect mismatch' "$RN_EVIDENCE_OUT" 'duplicate effect names its check'
+  rn_evidence review --file "$dir/nodiff.json" --json
+  assert_eq 76 "$RN_EVIDENCE_RC" "a missing diff comparison is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"diff_comparison"' "$RN_EVIDENCE_OUT" 'missing diff names its check'
+  rn_evidence review --file "$dir/badtype.json" --json
+  assert_eq 78 "$RN_EVIDENCE_RC" "a wrong outcome type is malformed ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"invalid_evidence"' "$RN_EVIDENCE_OUT" 'wrong type names malformed evidence'
+}
+
+t_25_26() {
+  ug_mktemp_dir
+  local dir=$UG_TMPDIR raw=$UG_TMPDIR/raw.json saved=$UG_TMPDIR/saved.json before after rc=0 meta out rc2=0
+  /usr/bin/ruby -rjson -e '
+    raw = {
+      "format" => 1,
+      "build" => {"revision" => "rev-1", "digest" => "c" * 64,
+                  "environment" => "darwin-arm64 bash 3.2", "inputs_digest" => "d" * 64},
+      "proof" => {
+        "class" => "installed", "revision" => "rev-1", "digest" => "c" * 64,
+        "environment" => "darwin-arm64 bash 3.2", "attempt" => 1, "exit" => 0,
+        "cause" => "failed case output ghp_abcdefghijklmnopqrstuvwxyz",
+        "action" => "read /private/synthetic/case.log",
+        "effect" => "receiver saw one marker /private/synthetic/marker",
+        "observer" => "independent observer ghp_abcdefghijklmnopqrstuvwxyz",
+        "receiver_effect" => 1, "diff_digest" => "b" * 64,
+        "cleanup" => "completed", "observed" => true,
+        "leak_free" => true, "diff_comparison" => true
+      },
+      "attempts" => [{"attempt" => 1, "exit" => 0}],
+      "reviewer" => "independent reviewer"
+    }
+    File.write(ARGV[0], JSON.generate(raw))
+  ' "$raw"
+  before=$(_ug_sha256 <"$raw")
+  /usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" redact --file "$raw" --json >"$saved" 2>"$dir/err" || rc=$?
+  assert_eq 0 "$rc" 'redaction passes'
+  out=$(<"$saved")
+  [[ $out != *"ghp_"* && $out != *"/private/synthetic"* ]] ||
+    fail 'the saved evidence still holds a secret or a private path'
+  assert_contains '[removed]' "$out" 'redaction keeps a visible marker'
+  assert_contains '"cleanup":"completed"' "$out" 'redaction keeps the outcome fields'
+  rn_evidence review --file "$saved" --json
+  assert_eq 0 "$RN_EVIDENCE_RC" "redacted evidence passes the gate ($RN_EVIDENCE_OUT)"
+  assert_contains '"ok":true' "$RN_EVIDENCE_OUT" 'the gate accepts redacted evidence'
+  rn_evidence review --file "$raw" --json
+  assert_eq 76 "$RN_EVIDENCE_RC" "raw leaked evidence is refused ($RN_EVIDENCE_OUT)"
+  assert_contains '"id":"evidence_leak"' "$RN_EVIDENCE_OUT" 'leaked evidence names its check'
+  [[ $RN_EVIDENCE_OUT != *"ghp_"* && $RN_EVIDENCE_OUT != *"/private/synthetic"* ]] ||
+    fail 'the refusal output leaked the input secret or path'
+  out=$dir/written.json
+  /usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" redact --file "$raw" --out "$out" --json >"$dir/meta" 2>"$dir/err" || rc2=$?
+  assert_eq 0 "$rc2" 'redaction to a file passes'
+  meta=$(<"$dir/meta")
+  assert_contains '"redacted":true' "$meta" 'redaction reports that it wrote a safe copy'
+  [[ $(<"$out") != *"ghp_"* && $(<"$out") != *"/private/synthetic"* ]] ||
+    fail 'the written evidence still holds a secret or a private path'
+  after=$(_ug_sha256 <"$raw")
+  assert_eq "$before" "$after" 'redaction leaves its input unchanged'
+}

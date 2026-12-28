@@ -3515,3 +3515,15 @@
 +      paths.each_with_object({}) do |(key, path), state|
 +        File.unlink(path) if File.file?(path)
 +        st = File.lstat(path)
+
+@ 25.24 core/lib/evidence.rb
+-      if missing || shared
++      if false
+
+@ 25.25 core/lib/evidence.rb
+-      unless receiver_ok
++      if false
+
+@ 25.26 core/lib/evidence.rb
+-      result = text.dup
++      return text.dup

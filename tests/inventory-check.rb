@@ -149,8 +149,10 @@ def sample_review
       "exit" => 0,
       "cause" => "none",
       "action" => "none",
-      "effect" => "receiver saw one marker /private/synthetic/ghp_1234567890",
-      "observer" => "independent observer ghp_1234567890 /private/synthetic/file",
+      "effect" => "receiver saw one marker",
+      "observer" => "independent observer",
+      "receiver_effect" => 1,
+      "diff_digest" => "b" * 64,
       "cleanup" => "completed",
       "observed" => true,
       "leak_free" => true,
@@ -775,8 +777,10 @@ if wanted?("evidence")
         "exit" => 0,
         "cause" => "none",
         "action" => "none",
-        "effect" => "receiver saw one marker /private/synthetic/ghp_1234567890",
-        "observer" => "independent observer ghp_1234567890 /private/synthetic/file",
+        "effect" => "receiver saw one marker",
+        "observer" => "independent observer",
+        "receiver_effect" => 1,
+        "diff_digest" => "b" * 64,
         "cleanup" => "completed",
         "observed" => true,
         "leak_free" => true,
@@ -1322,11 +1326,23 @@ if wanted?("evidence_gate")
     d = deep_copy(baseline)
     d["records"].delete_at(3)
     evidence_refusal_case!(work, "baseline", d, "base-missing", 66, "incomplete_results",
-                           "did not run each planned test and break once")
+                           "evidence gap or replay")
     d = deep_copy(baseline)
     d["records"] << deep_copy(d["records"][0])
     evidence_refusal_case!(work, "baseline", d, "base-repeat", 66, "incomplete_results",
-                           "did not run each planned test and break once")
+                           "evidence gap or replay")
+    d = deep_copy(baseline)
+    d["breaks"].delete("1.2")
+    evidence_refusal_case!(work, "baseline", d, "base-no-break", 66, "missing_isolated_break",
+                           "missing isolated break")
+    d = deep_copy(baseline)
+    d["breaks"]["1.2"] = ""
+    evidence_refusal_case!(work, "baseline", d, "base-empty-break", 66, "missing_isolated_break",
+                           "missing isolated break")
+    d = deep_copy(baseline)
+    d["format"] = 2
+    evidence_refusal_case!(work, "baseline", d, "base-format", 78, "invalid_evidence",
+                           "not valid evidence")
     d = deep_copy(baseline)
     d["records"][3]["exit"] = 70
     evidence_refusal_case!(work, "baseline", d, "break-crashed", 70, "crashed_test",
@@ -1480,10 +1496,133 @@ if wanted?("evidence_gate")
     d["build"]["digest"] = "C" * 64
     evidence_refusal_case!(work, "review", d, "review-build-shape", 78, "invalid_evidence",
                            "not valid evidence")
+    d = deep_copy(review)
+    d["format"] = 2
+    evidence_refusal_case!(work, "review", d, "review-format", 78, "invalid_evidence",
+                           "not valid evidence")
+    d = deep_copy(review)
+    d["proof"]["receiver_effect"] = 0
+    evidence_refusal_case!(work, "review", d, "review-zero-effect", 76, "side_effect_mismatch",
+                           "side effect mismatch")
+    d = deep_copy(review)
+    d["proof"]["receiver_effect"] = 2
+    evidence_refusal_case!(work, "review", d, "review-duplicate-effect", 76,
+                           "side_effect_mismatch", "side effect mismatch")
+    d = deep_copy(review)
+    d["proof"].delete("receiver_effect")
+    evidence_refusal_case!(work, "review", d, "review-no-effect", 76, "side_effect_mismatch",
+                           "side effect mismatch")
+    d = deep_copy(review)
+    d["proof"]["receiver_fresh"] = false
+    evidence_refusal_case!(work, "review", d, "review-stale-effect", 76, "side_effect_mismatch",
+                           "side effect mismatch")
+    d = deep_copy(review)
+    d["proof"].delete("diff_digest")
+    evidence_refusal_case!(work, "review", d, "review-no-diff-digest", 76, "diff_comparison",
+                           "diff comparison")
+    d = deep_copy(review)
+    d["proof"]["diff_digest"] = "nothex"
+    evidence_refusal_case!(work, "review", d, "review-bad-diff-digest", 76, "diff_comparison",
+                           "diff comparison")
+
+    build1 = deep_copy(review["build"])
+    build2 = {
+      "revision" => "rev-2", "digest" => "f" * 64,
+      "environment" => "linux-x86_64 bash 3.2", "inputs_digest" => "a" * 64
+    }
+    make_record = lambda do |build, harness|
+      proof = deep_copy(review["proof"])
+      proof["revision"] = build["revision"]
+      proof["digest"] = build["digest"]
+      proof["environment"] = build["environment"]
+      proof["attempt"] = 1
+      proof["harness"] = harness
+      proof["caught"] = true
+      {"proof" => proof, "attempts" => [{"attempt" => 1, "exit" => 0}],
+       "reviewer" => "independent reviewer"}
+    end
+    make_build = lambda do |build|
+      proofs = {}
+      %w[terminal omp opencode hermes].each { |harness| proofs[harness] = make_record.call(build, harness) }
+      {"build" => build, "proofs" => proofs}
+    end
+    matrix = {"format" => 1, "builds" => [build1, build2].map { |build| make_build.call(build) }}
+    matrix_path = File.join(work, "matrix.json")
+    File.binwrite(matrix_path, JSON.generate(matrix))
+    before_files << Digest::SHA256.file(matrix_path).hexdigest
+    out, err, status = run_evidence("matrix", "--file", matrix_path, "--json")
+    result = parse_json!(out, "matrix")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "matrix" && result["builds"] == 2 &&
+           result["harnesses"] == 4 && result["proofs"] == 8,
+           "valid build matrix was not accepted: #{out} #{err}")
+    check!(Digest::SHA256.file(matrix_path).hexdigest == before_files.last,
+           "matrix changed its evidence file")
+
+    d = deep_copy(matrix)
+    d["builds"][0]["proofs"].delete("opencode")
+    d["builds"][0]["proofs"]["hermes"]["proof"]["exit"] = 70
+    evidence_refusal_case!(work, "matrix", d, "matrix-missing", 66, "missing_harness_evidence",
+                           "missing harness evidence")
+    d = deep_copy(matrix)
+    d["builds"][1]["proofs"]["terminal"]["proof"]["digest"] = "c" * 64
+    evidence_refusal_case!(work, "matrix", d, "matrix-cross-build", 76, "another_build",
+                           "another build")
+    d = deep_copy(matrix)
+    d["builds"][1]["proofs"]["terminal"]["proof"]["caught"] = false
+    evidence_refusal_case!(work, "matrix", d, "matrix-escaped", 65, "escaped_break",
+                           "still passes with the break")
+    d = deep_copy(matrix)
+    d["builds"].append(deep_copy(d["builds"][0]))
+    evidence_refusal_case!(work, "matrix", d, "matrix-replay", 66, "evidence_gap_or_replay",
+                           "evidence gap or replay")
+
+    raw = deep_copy(review)
+    raw["proof"]["cause"] = "failed case printed ghp_abcdefghijklmnopqrstuvwxyz at /private/synthetic/case.log"
+    raw["proof"]["effect"] = "receiver saw /private/synthetic/effect"
+    raw_path = File.join(work, "raw-leak.json")
+    File.binwrite(raw_path, JSON.generate(raw))
+    before_raw = Digest::SHA256.file(raw_path).hexdigest
+    out, err, status = run_evidence("review", "--file", raw_path, "--head", "rev-1",
+                                    "--build-digest", "c" * 64, "--json")
+    check_refusal!(out, err, status, 76, "evidence_leak", "raw leak refusal",
+                   "evidence not leak free", "ug-evidence")
+    out, err, status = run_evidence("redact", "--file", raw_path, "--json")
+    check!(status.exitstatus == 0 && err.empty?, "redaction failed: #{out} #{err}")
+    redacted = parse_json!(out, "redacted evidence")
+    check!(!out.include?("ghp_") && !out.include?("/private/synthetic"),
+           "redacted output still holds a secret or private path")
+    check!(redacted["format"] == 1 && redacted["proof"].is_a?(Hash) &&
+           %w[cause action effect observer cleanup].all? { |field|
+             redacted["proof"][field].is_a?(String) && !redacted["proof"][field].strip.empty?
+           } &&
+           redacted["proof"]["cleanup"] == "completed",
+           "redaction dropped an outcome field")
+    saved_path = File.join(work, "saved-redacted.json")
+    File.binwrite(saved_path, out)
+    saved_text = File.read(saved_path)
+    check!(!saved_text.include?("ghp_") && !saved_text.include?("/private/synthetic"),
+           "saved redacted evidence still holds a secret or private path")
+    out, err, status = run_evidence("review", "--file", saved_path, "--head", "rev-1",
+                                    "--build-digest", "c" * 64, "--json")
+    result = parse_json!(out, "review redacted")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true,
+           "redacted evidence was not accepted: #{out} #{err}")
+    out_path = File.join(work, "written-redacted.json")
+    out, err, status = run_evidence("redact", "--file", raw_path, "--out", out_path, "--json")
+    result = parse_json!(out, "redact out")
+    check!(status.exitstatus == 0 && err.empty? && result["ok"] == true &&
+           result["command"] == "redact" && result["redacted"] == true &&
+           !File.read(out_path).include?("ghp_") &&
+           !File.read(out_path).include?("/private/synthetic"),
+           "redaction to a file was not safe: #{out} #{err}")
+    check!(Digest::SHA256.file(raw_path).hexdigest == before_raw,
+           "redaction changed its input evidence")
 
     check!(Digest::SHA256.file(baseline_path).hexdigest == before_files[0] &&
            Digest::SHA256.file(review_path).hexdigest == before_files[1] &&
-           Digest::SHA256.file(review2_path).hexdigest == before_files[2],
+           Digest::SHA256.file(review2_path).hexdigest == before_files[2] &&
+           Digest::SHA256.file(matrix_path).hexdigest == before_files[3],
            "evidence gate refusals changed an evidence file")
 
     Dir.mktmpdir("ug-run-gate.") do |gate|

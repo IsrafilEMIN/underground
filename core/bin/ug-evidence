@@ -13,7 +13,8 @@ end
 def usage!
   raise UG::Evidence::Error.new(
     64, 'usage',
-    'usage: ug-evidence baseline|review [--file FILE] [--head REV] [--build-digest HEX] [--json]',
+    'usage: ug-evidence baseline|review|merge|matrix|redact [--file FILE] [--head REV] ' \
+    '[--build-digest HEX] [--diff-digest HEX] [--out FILE] [--json]',
     'call it as the message shows'
   )
 end
@@ -23,7 +24,7 @@ command = nil
 begin
   args = ARGV.dup
   candidate = args.shift
-  usage! unless %w[baseline review].include?(candidate)
+  usage! unless %w[baseline review merge matrix redact].include?(candidate)
   command = candidate
   opts = {}
   until args.empty?
@@ -31,42 +32,86 @@ begin
     case arg
     when '--json'
       json_out = true
-    when '--file', '--head', '--build-digest'
+    when '--file', '--head', '--build-digest', '--diff-digest', '--out'
       usage! if args.empty?
       value = args.shift
       case arg
       when '--file' then opts[:file] = value
       when '--head' then opts[:head] = value
       when '--build-digest' then opts[:build_digest] = value
+      when '--diff-digest' then opts[:diff_digest] = value
+      when '--out' then opts[:out] = value
       end
-    when /\A--(file|head|build-digest)=(.*)\z/
+    when /\A--(file|head|build-digest|diff-digest|out)=(.*)\z/
       key = Regexp.last_match(1)
       value = Regexp.last_match(2)
       case key
       when 'file' then opts[:file] = value
       when 'head' then opts[:head] = value
       when 'build-digest' then opts[:build_digest] = value
+      when 'diff-digest' then opts[:diff_digest] = value
+      when 'out' then opts[:out] = value
       end
     else
       usage!
     end
   end
   if command == 'baseline'
-    usage! if opts.key?(:head) || opts.key?(:build_digest)
+    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest) || opts.key?(:out)
+  elsif command == 'redact'
+    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest)
+  else
+    usage! if opts.key?(:out)
   end
 
   raw = opts.key?(:file) ? UG::Evidence.read_json_file(opts[:file]) : UG::Evidence.read_json_stdin
   doc = UG::Evidence.parse_document(raw)
-  result = if command == 'baseline'
+
+  if command == 'redact'
+    redacted = UG::Evidence.redact_document(doc)
+    if opts.key?(:out)
+      UG::Evidence.write_redacted(opts[:out], redacted)
+      result = {
+        'format' => UG::Evidence::FORMAT,
+        'program' => PROGRAM,
+        'command' => 'redact',
+        'ok' => true,
+        'state' => 'ok',
+        'redacted' => true
+      }
+      if json_out
+        puts JSON.generate(result)
+      else
+        puts 'ug-evidence: evidence redacted'
+      end
+    else
+      puts JSON.generate(redacted)
+    end
+    exit 0
+  end
+
+  result = case command
+           when 'baseline'
              UG::Evidence.check_baseline(doc)
+           when 'merge'
+             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                       diff_digest: opts[:diff_digest], command: 'merge')
+           when 'matrix'
+             UG::Evidence.check_matrix(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                       diff_digest: opts[:diff_digest])
            else
-             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest])
+             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                       diff_digest: opts[:diff_digest])
            end
 
   if json_out
     puts JSON.generate(result)
   elsif command == 'baseline'
     puts 'ug-evidence: baseline passed; breaks may run'
+  elsif command == 'matrix'
+    puts 'ug-evidence: build matrix reviewed; nothing was changed'
+  elsif command == 'merge'
+    puts 'ug-evidence: merge evidence reviewed; nothing was changed'
   else
     puts 'ug-evidence: final build evidence reviewed; nothing was changed'
   end
