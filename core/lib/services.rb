@@ -654,7 +654,7 @@ module UG
             paths << path unless paths.include?(path)
           end
         end
-        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
+        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
                  '  (literal "/dev/null")']
         paths.each { |path| lines << "  (subpath #{quote(path)})" }
         lines << ')'

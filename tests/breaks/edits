@@ -3592,3 +3592,11 @@
 @ 25.27 core/lib/evidence.rb
 -        if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
 +        if false
+
+@ 47.50 core/lib/services.rb
+-        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
++        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
+
+@ 47.51 core/lib/services.rb
+-        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
++        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',

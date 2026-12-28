@@ -72,6 +72,8 @@ Each entry has a `state`: `active` (the default), `archived` or `absent`. The ro
 
 The recovery gate applies to every state before any action. An unsafe, damaged, blocked, cleanup-pending or pending-trial gate records a failure for the entry and changes nothing: no download, install, archive, removal or `current` link change. A held rejected selection refuses its exact version (`2`) until resolved.
 
+A managed launch of an installed tool runs its verified read-only release with no network access and writes only inside its declared state and cache roots. The tool cannot fetch an update offer or download or run an updater helper, and the release hashes stay unchanged. An existing session keeps its schema across appends, restarts and reopens while an unapproved update is offered.
+
 ## Package hooks
 
 Packages are data and a start-tested program; package setup hooks are never run, as root or otherwise. An archive that contains a setup or install hook file named `post_install`, `post-install`, `pre_install`, `pre-install`, `postinstall`, `preinstall`, `postinst`, `preinst`, `setup_hook`, `setup-hook`, `install_hook` or `install-hook` (with or without `.sh`) anywhere in its unpacked tree is refused before the start test with exit `77`, error `root hook`, action `remove the hook`; nothing is activated and no hook executes.
