@@ -55,7 +55,8 @@ case $1 in
             exit 0
           fi
         fi
-        [ -e "$st/tools_daemon_loaded" ] || exit 1
+        [ -e "$st/tools_daemon_loaded" ] || exit 113
+        printf 'system/underground.tools = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
         if [ -e "$st/tools_daemon_wrong_identity" ]; then
           printf 'path = /Library/LaunchDaemons/underground.tools.plist\n'
           printf 'program = /opt/underground/bin/ug-tools\n'
@@ -82,7 +83,7 @@ case $1 in
         fi
         printf 'path = /Library/LaunchDaemons/underground.tools.plist\n'
         printf 'program = /opt/underground/bin/ug-tools\n'
-        printf 'username = root\n'
+        if [ -e "$st/tools_explicit_root" ]; then printf 'username = root\n'; fi
         printf 'arguments = {\n'
         printf '/opt/underground/bin/ug-tools\n'
         printf -- '--root\n'

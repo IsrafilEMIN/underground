@@ -73,7 +73,7 @@ ug_tools_render_daemon() {
 ug_tools_daemon_print() { launchctl print "system/$ug_tools_daemon_label" 2>/dev/null; }
 ug_tools_daemon_loaded() { ug_tools_daemon_print >/dev/null; }
 ug_tools_daemon_loaded_expected() {
-  local out=$1 rendered_file=${2:-} daemon program root p
+  local out=$1 rendered_file=${2:-} daemon program root p expected
   [[ -n $out ]] || return 1
   daemon=$(ug_tools_daemon_logical); program=$cfg_folder/bin/ug-tools; root=$cfg_folder; p=$(ug_tools_daemon_path)
   if [[ -L $p ]]; then return 1; fi
@@ -81,28 +81,40 @@ ug_tools_daemon_loaded_expected() {
   if [[ -n $rendered_file ]]; then
     [[ -f $p && -f $rendered_file ]] || return 1
     [[ $(<"$p") == $(<"$rendered_file") ]] || return 1
+  elif [[ -f $p ]]; then
+    expected=$(ug_tools_render_daemon) || return 1
+    [[ $(<"$p") == "$expected" ]] || return 1
+  else
+    ug_record_has "toolsdaemon $daemon" || return 1
   fi
-  printf '%s\n' "$out" | awk -v daemon="$daemon" -v program="$program" -v root="$root" '
+  # launchctl omits username for root. Require the system job, not just matching argv.
+  printf '%s\n' "$out" | awk -v daemon="$daemon" -v program="$program" -v root="$root" -v label="$ug_tools_daemon_label" '
     function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
     {
       line = trim($0)
-      if (line == "path = " daemon) has_path = 1
-      if (line == "program = " program) has_prog = 1
-      if (line == "username = root") has_user = 1
-      if (line == "arguments = {") { in_args = 1; next }
       if (in_args) {
         if (line == "}") { in_args = 0; next }
-        n++; args[n] = line
+        n++; args[n] = line; next
       }
+      if (NR == 1 && line == "system/" label " = {") system_job = 1
+      if (line == "type = LaunchDaemon") daemon_type = 1
+      if (line ~ /^domain = /) { domains++; if (line != "domain = system") bad = 1 }
+      if (line ~ /^path = /) { paths++; if (line != "path = " daemon) bad = 1 }
+      if (line ~ /^program = /) { programs++; if (line != "program = " program) bad = 1 }
+      if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
+      if (line ~ /^uid[[:space:]]*=/ && line != "uid = 0") bad = 1
+      if (line == "arguments = {") { blocks++; in_args = 1 }
     }
-    END { exit !(has_path && has_prog && has_user && n == 3 && args[1] == program && args[2] == "--root" && args[3] == root) }
+    END { exit !(!bad && system_job && daemon_type && domains == 1 && paths == 1 && programs == 1 &&
+                  blocks == 1 && !in_args && n == 3 && args[1] == program && args[2] == "--root" && args[3] == root) }
   '
 }
 ug_tools_daemon_running_out() { printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; }
 ug_tools_daemon_wait_idle() {
   local out i=0 tries=${ug_tools_idle_wait:-180}
   while :; do
-    out=$(ug_tools_daemon_print) || return 0
+    out=$(ug_tools_daemon_print) || { printf 'cannot read LaunchDaemon %s before unload\n' "$ug_tools_daemon_label" >&2; return 1; }
+    ug_tools_daemon_loaded_expected "$out" || { printf 'LaunchDaemon %s changed before unload\n' "$ug_tools_daemon_label" >&2; return 1; }
     ug_tools_daemon_running_out "$out" || return 0
     (( i < tries )) || { printf 'the underground.tools LaunchDaemon is still running; not booted out\n' >&2; return 1; }
     i=$((i + 1)); sleep 1
@@ -174,23 +186,21 @@ ug_tools_item_make() {
   esac
 }
 ug_tools_item_check() {
-  local p rendered out
+  local p out
   case $1 in
     toolswish) ug_sync_dir_is "$(ug_tools_wish_path)" "$cfg_owner" 755 ;;
     toolstools) ug_sync_dir_is "$(ug_tools_store_path)" "$ug_trusted_owner" 755 ;;
     toolslog) ug_sync_dir_is "$(ug_tools_logs_path)" "$ug_trusted_owner" 755 ;;
     toolsdaemon)
-      rendered=$(ug_tools_render_daemon) || return 1
       p=$(ug_tools_daemon_path)
       ug_sync_file_is "$p" "$ug_trusted_owner" 644 || return 1
-      [[ $(<"$p") == "$rendered" ]] || return 1
       out=$(ug_tools_daemon_print) || return 1
       ug_tools_daemon_loaded_expected "$out" ;;
     *) return 1 ;;
   esac
 }
 ug_tools_item_undo() {
-  local p out rendered
+  local p out rendered rc=0
   case $1 in
     toolswish|toolstools|toolslog)
       p=$(ug_tools_item_path "$1") || return 1
@@ -201,18 +211,22 @@ ug_tools_item_undo() {
       fi ;;
     toolsdaemon)
       p=$(ug_tools_daemon_path)
-      if ug_tools_daemon_loaded; then
-        out=$(ug_tools_daemon_print 2>/dev/null) || out=''
-        if ug_tools_daemon_loaded_expected "$out" && { (( ${ug_sync_explicit_undo:-0} == 1 )) || [[ -e $p || -L $p ]]; }; then
-          ug_tools_daemon_wait_idle || return 1
-          launchctl bootout "system/$ug_tools_daemon_label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$ug_tools_daemon_label" >&2; return 1; }
-          if ug_tools_daemon_loaded; then printf 'LaunchDaemon %s is still loaded\n' "$ug_tools_daemon_label" >&2; return 1; fi
-        elif (( ${ug_sync_explicit_undo:-0} == 1 )); then
+      if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_file_created "$p"; then return 0; fi
+      out=$(ug_tools_daemon_print) || rc=$?
+      if (( rc == 0 )); then
+        if ! ug_tools_daemon_loaded_expected "$out"; then
           printf 'LaunchDaemon %s is already loaded and does not match this installation; not booting it out\n' "$ug_tools_daemon_label" >&2; return 1
         fi
+        ug_tools_daemon_wait_idle || return 1
+        launchctl bootout "system/$ug_tools_daemon_label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$ug_tools_daemon_label" >&2; return 1; }
+        ug_tools_daemon_print >/dev/null || rc=$?
+      fi
+      # launchctl returns 113 for a missing service. A read failure is not proof of removal.
+      if (( rc != 113 )); then
+        printf 'cannot confirm LaunchDaemon %s is unloaded; keeping its runtime\n' "$ug_tools_daemon_label" >&2
+        return 1
       fi
       if [[ -e $p || -L $p ]]; then
-        if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_file_created "$p"; then return 0; fi
         [[ -f $p && ! -L $p ]] || { printf '%s is not a plain file\n' "$(ug_tools_daemon_logical)" >&2; return 1; }
         if (( ${ug_sync_explicit_undo:-0} == 0 )); then
           rendered=$(ug_tools_render_daemon) || return 1

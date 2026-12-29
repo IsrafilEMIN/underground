@@ -382,7 +382,8 @@ t_66_6() {
   ug_sync_explicit_undo=0
   ug_sync_created_files=("$tp")
   ug_tools_item_undo toolsdaemon || urc=$?
-  assert_eq 0 "$urc" 'rollback skips a replaced tools plist without failing'
+  assert_eq 1 "$urc" 'rollback cannot confirm ownership of a replaced tools plist'
+  [[ -e $CA_ST/tools_daemon_loaded ]] || fail 'rollback unloaded a job with a replaced tools plist'
   assert_eq '<plist>replaced tools</plist>' "$(<"$tp")" 'rollback leaves a replaced tools plist in place'
   printf '<plist>replaced sync</plist>\n' >"$sp" || fail 'cannot replace the sync plist'
   ug_sync_created_files=("$sp")
