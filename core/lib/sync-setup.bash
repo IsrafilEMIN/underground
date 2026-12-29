@@ -1012,7 +1012,8 @@ ug_sync_plan_refusals() {
   for kind in "${ug_sync_kinds[@]}"; do
     logical=$(ug_sync_item_value "$kind") || continue
     for entry in ${live[@]+"${live[@]}"}; do
-      if [[ -n $ug_root_prefix && $kind == syncagent && $entry == "$cfg_owner_home" && $cfg_owner == "$ug_live_user" ]]; then
+      # Directory Services lists the owner home too. Only the GUI plist belongs inside it.
+      if [[ $kind == syncagent && $entry == "$cfg_owner_home" && $logical == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" ]]; then
         continue
       fi
       ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"
