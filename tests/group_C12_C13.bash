@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 p64_native_validator_fixture() {
-  ct_sync_fixture
+  TMPDIR=/private/tmp ct_sync_fixture
   mkdir -p "$CT_ROOT/tools" || fail 'cannot make the native validator tool store'
   chmod 755 "$CT_ROOT/tools" || fail 'cannot open the native validator tool store'
   local sha_a sha_b sha_c

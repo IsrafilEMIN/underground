@@ -3709,7 +3709,7 @@
 
 @ 25.31 tests/ci
 -      complete mac "$ids" "$run"
-+      complete mac "${ids%% *}" "$run"
++      complete mac "${ids%%$'\n'*}" "$run"
 
 @ 47.63 core/lib/messages.rb
 -        event = public_event(run, stamp, 'end', prev, cursor)

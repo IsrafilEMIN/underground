@@ -1985,7 +1985,8 @@ t_60_20() {
 
 t_60_21() {
   # C04.04 native_check_on_isolated_staged_copy
-  ct_sync_fixture
+  # The sandbox denies the owner's home, including CI's default temporary folder.
+  TMPDIR=/private/tmp ct_sync_fixture
   g60_c04a_release "$CT_ROOT" 2.0
   ct_tools_yml "$CT_REPO/tools.yml" 2.0
   local validator=$CT_ROOT/tools/gh/2.0/bin/gh-check driver=$UG_REPO_ROOT/tests/proof-drivers/validator-staging-identity.bash rc=0 out
@@ -2449,7 +2450,7 @@ g60_c04b_validator() {
 }
 
 t_60_33() {
-  g60_c04b_validator
+  TMPDIR=/private/tmp g60_c04b_validator
   local old
   cat >"$G60_C04B_TOOL" <<'RUBY'
 #!/usr/bin/ruby
@@ -2521,7 +2522,7 @@ RUBY
 }
 
 t_60_34() {
-  cs_fixture
+  TMPDIR=/private/tmp cs_fixture
   cs_prod_install
   cs_prod_config "file://$CS_REMOTE" main
   mkdir -m 755 "$CS_PROD/wish"

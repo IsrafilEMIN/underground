@@ -59,7 +59,7 @@ if ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ || ENV['SV_AGENT_UID'].to_s =~ /\A[0-
       SVStat.new(st, SV_FAKE)
     elsif SV_FAKE && root_path
       SVStat.new(st, 0)
-    elsif p == ENV['SV_AGENT_HOME'] && ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/
+    elsif agent_path && (p == ENV['SV_AGENT_HOME'] || ENV['SV_RECEIVER'] == '1') && ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/
       SVStat.new(st, ENV['SV_AGENT_UID'].to_i)
     else
       st

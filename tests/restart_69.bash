@@ -15,7 +15,7 @@ g69_proof() {
 }
 
 g69_new() {
-  ug_mktemp_dir
+  TMPDIR=/private/tmp ug_mktemp_dir
   G69_T=$(cd "$UG_TMPDIR" && pwd -P) || fail 'cannot resolve the restart test folder'
   G69_HOME=$G69_T/home
   G69_TMP=$G69_T/tmp
