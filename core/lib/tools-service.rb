@@ -274,7 +274,7 @@ module UG
     def failure_fallback(code, gate)
       retry_value = if code == 69
                       'after-300s'
-                    elsif code == 75 || (code == 2 && gate)
+                    elsif code == 75 || ((code == 2 || code == 77) && gate)
                       'next-look'
                     else
                       'none'
@@ -472,6 +472,7 @@ module UG
 
     def due?(entry)
       return true unless entry
+      return true if entry['exit'] == 77 && entry['retry'] == 'next-look'
       case entry['exit']
       when 2 then entry['retry_gate'] == true
       when 69 then @now.to_i >= entry['retry_at'].to_i

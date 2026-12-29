@@ -1,5 +1,6 @@
 require 'json'
 require 'socket'
+require 'timeout'
 require_relative 'services'
 
 module UG
@@ -83,7 +84,9 @@ module UG
       end
 
       def same_file?(one, two)
-        one.dev == two.dev && one.ino == two.ino
+        left = one.respond_to?(:dev) ? [one.dev, one.ino] : one
+        right = two.respond_to?(:dev) ? [two.dev, two.ino] : two
+        left == right
       end
 
       def appended_bytes
@@ -190,6 +193,7 @@ module UG
       @old_plist = nil
       @old_keepalive = false
       @old_disabled = false
+      @old_was_disabled = nil
       @old_changed = false
       @old_was_loaded = false
       @old_restore_safe = true
@@ -316,6 +320,7 @@ module UG
     def validate_old_args!
       @old_keepalive = false
       @old_disabled = false
+      @old_was_disabled = nil
       @old_changed = false
       @old_was_loaded = false
       @old_restore_safe = true
@@ -398,15 +403,57 @@ module UG
     end
 
     def run_cmd(argv)
-      out = nil
+      out = ''.b
       status = nil
+      pid = nil
+      reader = nil
+      writer = nil
       begin
-        IO.popen(argv, err: [:child, :out]) { |io| out = io.read }
-        status = $?
+        reader, writer = IO.pipe
+        pid = Process.spawn(*argv, in: File::NULL, out: writer, err: [:child, :out])
+        writer.close
+        writer = nil
+        loop do
+          if IO.select([reader], nil, nil, 0.05)
+            begin
+              out << reader.read_nonblock(65_536)
+            rescue IO::WaitReadable
+              nil
+            rescue EOFError
+              break
+            end
+          end
+          done = Process.waitpid2(pid, Process::WNOHANG)
+          next unless done
+          status = done[1]
+          pid = nil
+          break
+        end
+        if pid
+          _, status = Process.waitpid2(pid)
+          pid = nil
+        end
+        loop do
+          begin
+            out << reader.read_nonblock(65_536)
+          rescue IO::WaitReadable, EOFError
+            break
+          end
+        end
       rescue SystemCallError
         return [false, '', nil]
+      ensure
+        writer.close if writer && !writer.closed?
+        reader.close if reader && !reader.closed?
+        if pid
+          begin
+            Process.waitpid(pid)
+          rescue SystemCallError
+            nil
+          end
+        end
       end
-      [status ? status.success? : false, out.to_s, status]
+      [status ? status.success? : false, out.force_encoding(Encoding::UTF_8), status]
     end
 
     def old_cmd(*args)
@@ -416,6 +463,32 @@ module UG
       else
         [launchctl_bin, *args]
       end
+    end
+
+    def old_disable_override?
+      domain, label = old_parts
+      ok, out, = run_cmd(old_cmd('print-disabled', domain))
+      if ok && out.strip.match?(/\Adisabled services = \{.*\}\z/m)
+        line = out.each_line.find { |item| item.strip.start_with?(%Q{"#{label}"}) }
+        return false unless line
+        match = /\A\s*"#{Regexp.escape(label)}"\s*=>\s*(enabled|disabled|true|false);?\s*\z/.match(line)
+        return %w[disabled true].include?(match[1]) if match
+      end
+      raise UG::Error.new(77, 'switch-old', 'the old service enablement could not be read', 'check the old service as its owner')
+    end
+
+    def history_old_disabled?(name)
+      doc = read_switch_doc
+      list = doc['history'].is_a?(Array) ? doc['history'] : []
+      latest = nil
+      list.reverse_each do |record|
+        next unless record.is_a?(Hash) && record['service'] == name && record['old'].to_s == @old_target.to_s
+        latest = record
+        break
+      end
+      return nil unless latest && latest['state'] == 'on'
+      return latest['old_disabled'] if latest['old_disabled'] == true || latest['old_disabled'] == false
+      nil
     end
 
     def old_state
@@ -438,6 +511,7 @@ module UG
     end
 
     def restore_old_enable!
+      return true if @old_was_disabled
       return true unless @old_disabled
       ok, = run_cmd(old_cmd('enable', @old_target))
       return false unless ok
@@ -464,11 +538,15 @@ module UG
         end
       end
       @old_was_loaded = state == 'running' || state == 'idle'
+      if @old_was_disabled.nil?
+        prior = history_old_disabled?(@move_service)
+        @old_was_disabled = prior.nil? ? old_disable_override? : prior
+      end
       ok, = run_cmd(old_cmd('disable', @old_target))
       unless ok
         raise UG::Error.new(77, 'switch-old', 'the old service could not be disabled', 'nothing was changed; check the old service target as its owner')
       end
-      @old_disabled = true
+      @old_disabled = !@old_was_disabled
       @old_changed = true
       run_cmd(old_cmd('bootout', @old_target)) if @old_was_loaded
       after = Services::Engine::Launchd.wait_until_absent(@old_was_loaded ? @wait : 0) do
@@ -490,7 +568,7 @@ module UG
 
     def undo_old_enable!
       undone, = run_cmd(old_cmd('disable', @old_target))
-      @old_disabled = undone
+      @old_disabled = undone && !@old_was_disabled
       undone
     end
 
@@ -516,10 +594,13 @@ module UG
         @old_restore_safe = false
         return false
       end
+      @old_was_disabled = old_disable_override? if @old_was_disabled.nil?
       if state == 'running' || state == 'idle'
         @old_restore_safe = false
-        ok, = run_cmd(old_cmd('enable', @old_target))
-        return false unless ok
+        unless @old_was_disabled
+          ok, = run_cmd(old_cmd('enable', @old_target))
+          return false unless ok
+        end
         @old_disabled = false
         @old_restore_safe = true
         @old_active = true
@@ -548,6 +629,14 @@ module UG
         if loaded
           final = old_state
           if final == 'running' || final == 'idle'
+            if @old_was_disabled
+              disabled_ok, = run_cmd(old_cmd('disable', @old_target))
+              unless disabled_ok
+                abort_old_start!
+                return false
+              end
+              @old_disabled = false
+            end
             @old_restore_safe = true
             @old_active = true
             return true
@@ -856,15 +945,29 @@ module UG
     end
 
     def upstream_ready?(upstream)
-      address = if upstream.start_with?('unix:')
-                  path = upstream[5..-1]
-                  return false unless safe_lstat(path)&.socket?
-                  Addrinfo.unix(path)
-                else
-                  Addrinfo.tcp('127.0.0.1', upstream.split(':').last.to_i)
-                end
-      address.connect(timeout: 1) { true }
-    rescue SystemCallError, SocketError, ArgumentError, IOError
+      if upstream.start_with?('unix:')
+        path = upstream[5..-1]
+        return false unless safe_lstat(path)&.socket?
+        Timeout.timeout(1) do
+          socket = UNIXSocket.new(path)
+          begin
+            true
+          ensure
+            socket.close
+          end
+        end
+      else
+        port = upstream.split(':').last.to_i
+        Timeout.timeout(1) do
+          socket = TCPSocket.new('127.0.0.1', port)
+          begin
+            true
+          ensure
+            socket.close
+          end
+        end
+      end
+    rescue SystemCallError, SocketError, ArgumentError, IOError, Timeout::Error
       false
     end
 
@@ -964,6 +1067,10 @@ module UG
         validate_old_migration!(name, entry)
         validate_switch_options!('off', name, entry)
         block_unverified!(name)
+        if handover?
+          prior = history_old_disabled?(name)
+          @old_was_disabled = prior.nil? ? old_disable_override? : prior
+        end
         idle = begin
           wait_new_idle(name, entry)
         rescue SignalException
@@ -1050,8 +1157,10 @@ module UG
       prev = Services.read_json(path, 262_144)
       doc = prev.is_a?(Hash) ? prev : {}
       history = doc['history'].is_a?(Array) ? doc['history'].last(19) : []
-      history << { 'service' => name, 'state' => state, 'at' => Services.now_iso,
-                   'old' => @old_target.to_s, 'move_id' => @move_id.to_s }
+      record = { 'service' => name, 'state' => state, 'at' => Services.now_iso,
+                 'old' => @old_target.to_s, 'move_id' => @move_id.to_s }
+      record['old_disabled'] = @old_was_disabled if @old_was_disabled == true || @old_was_disabled == false
+      history << record
       out = { 'format' => Services::FORMAT, 'history' => history }
       if doc['unverified'].is_a?(Array)
         remaining = doc['unverified'].reject do |e|

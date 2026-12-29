@@ -24,6 +24,21 @@ write_status() {
   esac
   mv -f -- "$dir/.underground.$$" "$dir/underground.json"
 }
+print_disabled_services() {
+  printf 'disabled services = {\n'
+  printf '\t"underground.sources" => %s\n' "$1"
+  if [ -e "$st/firewall_disabled" ]; then
+    printf '\t"underground.firewall" => disabled\n'
+  else
+    printf '\t"underground.firewall" => enabled\n'
+  fi
+  if [ -e "$st/firewall_prod_disabled" ]; then
+    printf '\t"underground.firewall-production" => disabled\n'
+  else
+    printf '\t"underground.firewall-production" => enabled\n'
+  fi
+  printf '}\n'
+}
 case $1 in
   list) cat "$st/launchctl"; exit 0 ;;
   print)
@@ -141,6 +156,50 @@ case $1 in
         [ ! -e "$st/launchctl_print_fail" ] || exit 1
         [ -e "$st/sync_agent_loaded" ] || exit 1
         printf 'print\n' >>"$st/launchctl_print_count"
+        if [ -e "$st/sync_agent_wrong_identity" ]; then
+          printf 'path = /Users/other/Library/LaunchAgents/underground.sources.plist\n'
+          printf 'program = /usr/bin/ruby\n'
+          printf 'arguments = {\n'
+          printf '/usr/bin/ruby\n'
+          printf '/tmp/other-sync\n'
+          printf -- '--config\n'
+          printf '/opt/underground/owner/host.yml\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        if [ -e "$st/sync_agent_wrong_args" ]; then
+          printf 'path = /Users/%s/Library/LaunchAgents/underground.sources.plist\n' "$CA_USER"
+          printf 'program = /usr/bin/ruby\n'
+          printf 'arguments = {\n'
+          printf '/usr/bin/ruby\n'
+          printf '/tmp/other-sync\n'
+          printf -- '--config\n'
+          printf '/opt/underground/owner/host.yml\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        if [ -e "$st/sync_agent_wrong_config" ]; then
+          printf 'path = /Users/%s/Library/LaunchAgents/underground.sources.plist\n' "$CA_USER"
+          printf 'program = /usr/bin/ruby\n'
+          printf 'arguments = {\n'
+          printf '/usr/bin/ruby\n'
+          printf '/opt/underground/bin/ug-sync\n'
+          printf -- '--config\n'
+          printf '/tmp/wrong-host.yml\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        printf 'path = /Users/%s/Library/LaunchAgents/underground.sources.plist\n' "$CA_USER"
+        printf 'program = /usr/bin/ruby\n'
+        printf 'arguments = {\n'
+        printf '/usr/bin/ruby\n'
+        printf '/opt/underground/bin/ug-sync\n'
+        printf -- '--config\n'
+        printf '/opt/underground/owner/host.yml\n'
+        printf '}\n'
         if [ -e "$st/sync_agent_running" ]; then printf 'state = running\n\tpid = 999\n'; exit 0; fi
         if [ -e "$st/launchctl_no_fields" ]; then printf 'state = waiting\n'; exit 0; fi
         if [ -e "$st/launchctl_run_pending" ]; then
@@ -215,22 +274,22 @@ case $1 in
     esac ;;
   print-disabled)
     if [ "$2" = system ]; then
-      if [ -e "$st/sync_system_disabled_unreadable" ]; then exit 1; fi
+      if [ -e "$st/sync_system_disabled_unreadable" ] || [ -e "$st/firewall_disabled_unreadable" ]; then exit 1; fi
       if [ -e "$st/sync_system_disabled_toggle" ]; then
         n=$(cat "$st/print_disabled_count" 2>/dev/null || printf 0)
         n=$((n + 1))
         printf '%s' "$n" >"$st/print_disabled_count"
         if [ "$n" -ge 3 ]; then
-          printf 'disabled services = {\n\t"underground.sources" => disabled\n}\n'
+          print_disabled_services disabled
         else
-          printf 'disabled services = {\n\t"underground.sources" => enabled\n}\n'
+          print_disabled_services enabled
         fi
         exit 0
       fi
       if [ -e "$st/sync_system_disabled" ]; then
-        printf 'disabled services = {\n\t"underground.sources" => disabled\n}\n'
+        print_disabled_services disabled
       else
-        printf 'disabled services = {\n\t"underground.sources" => enabled\n}\n'
+        print_disabled_services enabled
       fi
       exit 0
     fi

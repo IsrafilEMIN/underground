@@ -553,8 +553,8 @@ SQL
 set -e
 s="\$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions"
 db="\$s/state.db"
-fifo="\$UG_TRIAL_TMP/hold.in"
-ready="\$UG_TRIAL_TMP/ready"
+fifo="\$TMPDIR/hold.in"
+ready="\$TMPDIR/ready"
 mkfifo "\$fifo"
 /usr/bin/sqlite3 "\$db" <"\$fifo" >/dev/null 2>&1 &
 pid=\$!
@@ -660,7 +660,7 @@ t_65_9() {
   g65_retire_check inventory "$payload"
   assert_eq 0 "$G65_RC" "the complete inventory passes ($G65_ERR)"
   local name
-  for name in identity-item installation-item files-notes workflow-state; do
+  for name in identity-main install-state files-notes workflow-state; do
     cp "$payload" "$variant" || fail 'cannot copy the inventory fixture'
     /usr/bin/ruby -rjson - "$variant" "$name" <<'RUBY' || fail 'cannot build the missing owner fixture'
 path, name = ARGV
@@ -1436,7 +1436,7 @@ SQL
 
 t_65_24() {
   sw6_prep
-  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST lockpid ready=$G65/lock.ready
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST lockpid ready=$SV_T/lock.ready
   printf 'forward\n' >"$SV_ST/move_id"
   sw6_mode new_receipt fresh
   sw6_mode old_receipt none
@@ -1886,7 +1886,7 @@ RUBY
   assert_eq 76 "$G65_RC" "merge refuses a missing diff comparison ($G65_OUT $G65_ERR)"
   assert_eq diff_comparison "$(g65_jget "$G65_OUT" id)" 'the missing diff names its check'
   assert_eq 'diff comparison' "$(g65_jget "$G65_OUT" text)" 'the missing diff names the diff comparison'
-  assert_eq 'compare the diff' "$(g65_jget "$G65_OUT" do)" 'the missing diff names the action'
+  assert_eq 'compare the diff' "$(g65_jget "$G65_OUT" action)" 'the missing diff names the action'
   /usr/bin/ruby -rjson - "$file" "$G65/false-diff.json" <<'RUBY' || fail 'cannot make the false diff review'
 src, out = ARGV
 doc = JSON.parse(File.read(src))
@@ -1926,7 +1926,7 @@ t_65_42() {
   assert_eq 76 "$G65_RC" "merge refuses an advanced head ($G65_OUT $G65_ERR)"
   assert_eq another_revision "$(g65_jget "$G65_OUT" id)" 'the advanced head names another revision'
   assert_eq 'another revision' "$(g65_jget "$G65_OUT" text)" 'the advanced head names the revision mismatch'
-  assert_eq 'rerun on the current revision' "$(g65_jget "$G65_OUT" do)" 'the advanced head names the rerun action'
+  assert_eq 'rerun on the current revision' "$(g65_jget "$G65_OUT" action)" 'the advanced head names the rerun action'
   /usr/bin/ruby -rjson - "$file" "$stale" <<'RUBY' || fail 'cannot make the stale proof review'
 src, out = ARGV
 doc = JSON.parse(File.read(src))

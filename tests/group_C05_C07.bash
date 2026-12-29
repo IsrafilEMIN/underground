@@ -1460,7 +1460,8 @@ EOF
   assert_contains '--version 1.5.0' "$(<"$tool_calls")" 'the tool service asks the installer for the pinned version'
   [[ $(<"$tool_calls") != *'--version 2.5.0'* ]] || fail 'the tool service asked the installer for the update offer'
   local marker=$SV_T/helper-ran trap_log=$SV_T/c06-trap.log trap_portfile=$SV_T/c06-trap.port
-  local trap_script=$SV_T/c06-trap.rb tool_dir=$CT_ROOT/tools/alpha tool=$tool_dir/current/bin/alpha port before_release
+  local trap_script=$SV_T/c06-trap.rb tool_dir=$CT_ROOT/tools/alpha port before_release
+  local tool=$tool_dir/current/bin/alpha
   mkdir -p "$tool_dir/1.5.0/bin" "$tool_dir/2.5.0/bin" || fail 'cannot make the managed tool releases'
   chmod 755 "$CT_ROOT/tools" "$tool_dir" "$tool_dir/1.5.0" "$tool_dir/2.5.0" \
     "$tool_dir/1.5.0/bin" "$tool_dir/2.5.0/bin" || fail 'cannot open the managed tool folders'
@@ -1496,6 +1497,7 @@ doc = {
   }]
 }
 path = File.join(store, 'services-agent.json')
+File.unlink(path) if File.exist?(path) || File.symlink?(path)
 File.write(path, JSON.generate(doc) + "\n")
 File.chmod(0o444, path)
 RUBY
@@ -1652,7 +1654,8 @@ t_61_56() {
   if [[ -n $saved_tmp ]]; then export TMPDIR=$saved_tmp; else unset TMPDIR; fi
   export SV_AS=agent SV_AGENT_UID=503 SV_NO_LIVE=1
   unset SV_PROXY
-  local tool_dir=$SV_ROOT/tools/demo tool=$tool_dir/current/bin/demo
+  local tool_dir=$SV_ROOT/tools/demo tool
+  tool=$tool_dir/current/bin/demo
   mkdir -p "$tool_dir/1.0/bin" "$tool_dir/2.0/bin" "$SV_ROOT/tools/outside/bin" || fail 'cannot make the managed guard fixture'
   chmod 755 "$SV_ROOT/tools" "$tool_dir" "$SV_ROOT/tools/outside" "$tool_dir/1.0" "$tool_dir/2.0" \
     "$tool_dir/1.0/bin" "$tool_dir/2.0/bin" "$SV_ROOT/tools/outside/bin" ||

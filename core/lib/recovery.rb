@@ -2428,6 +2428,7 @@ module UG
     end
 
     def deploy_data_entries!(rel_paths, source_root, entries)
+      canonical = entries.sort_by { |e| e['path'] }
       entries = entries.sort_by { |e| [e['path'].split('/').length, e['path']] }
       rel_paths.sort.each do |rel|
         check_home_paths!(rel, include_leaf: false)
@@ -2464,7 +2465,7 @@ module UG
         end
       end
       live = walk_home_entries(rel_paths)
-      unless digest_entries(live) == digest_entries(entries)
+      unless digest_entries(live) == digest_entries(canonical)
         raise snapshot_bad!('data mismatch: the restored data does not match the protected pair', 77)
       end
     end

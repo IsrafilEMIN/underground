@@ -699,7 +699,7 @@ module UG
       text = raw.dup.force_encoding(Encoding::UTF_8)
       invalid! unless text.valid_encoding?
       begin
-        JSON.parse(text, object_class: StrictHash)
+        JSON.parse(text, object_class: StrictHash, allow_duplicate_key: false)
       rescue JSON::ParserError
         invalid!
       end

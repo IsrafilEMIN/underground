@@ -208,6 +208,41 @@ ug_firewall_daemon_check() {
 }
 ug_firewall_daemon_print() { launchctl print "system/$ug_fw_loader_label" 2>/dev/null; }
 ug_firewall_daemon_loaded() { ug_firewall_daemon_print >/dev/null; }
+ug_firewall_system_daemon_boot_state() {
+  local label=$1 out
+  out=$(launchctl print-disabled system 2>/dev/null) || return 2
+  printf '%s\n' "$out" | awk -v want="\"$label\"" '
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    { lines[NR] = $0 }
+    END {
+      seen = 0
+      for (i = 1; i <= NR; i++) if (trim(lines[i]) ~ /^disabled services = \{/) { seen = 1; break }
+      if (!seen) exit 2
+      for (i = 1; i <= NR; i++) {
+        line = trim(lines[i])
+        if (index(line, want) == 1) {
+          rest = substr(line, length(want) + 1)
+          if (rest !~ /^[[:space:]]*=>[[:space:]]*[^[:space:];]+/) exit 2
+          sub(/^[[:space:]]*=>[[:space:]]*/, "", rest)
+          sub(/[[:space:];].*$/, "", rest)
+          if (rest == "enabled" || rest == "false") exit 0
+          exit 1
+        }
+      }
+      exit 0
+    }
+  '
+}
+ug_firewall_system_daemon_boot_check() {
+  local label=$1 state=0
+  ug_firewall_system_daemon_boot_state "$label" || state=$?
+  case $state in
+    0) return 0 ;;
+    1) printf 'LaunchDaemon %s is disabled in the system domain; enable it explicitly before activating the firewall\n' "$label" ;;
+    *) printf 'cannot verify system LaunchDaemon enablement for %s\n' "$label" ;;
+  esac
+  return 1
+}
 ug_firewall_loaded_check() {
   local out daemon loader
   out=$(ug_firewall_daemon_print) || return 1
@@ -271,6 +306,9 @@ ug_firewall_activate() {
     printf 'the firewall LaunchDaemon does not match the protected plist; activation refused\n' >&2
     return "$ug_exit_unsafe"
   fi
+  if ! ug_firewall_system_daemon_boot_check "$ug_fw_loader_label" >&2; then
+    return "$ug_exit_unsafe"
+  fi
   p=$(ug_fw_daemon_path)
   if ug_firewall_daemon_loaded; then
     if ! ug_firewall_loaded_check; then
@@ -278,7 +316,6 @@ ug_firewall_activate() {
       return "$ug_exit_unsafe"
     fi
   else
-    launchctl enable "system/$ug_fw_loader_label" >/dev/null 2>&1 || true
     rc=0
     out=$(launchctl bootstrap system "$p" 2>&1) || rc=$?
     if (( rc != 0 )); then
@@ -371,6 +408,11 @@ ug_firewall_start_check() {
   ug_pf_status || status=$?
   if ! ug_firewall_loader_check || ! ug_firewall_daemon_check || ! ug_firewall_loaded_check; then
     printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2
+    return 77
+  fi
+  local boot_error=''
+  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_loader_label"); then
+    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
     return 77
   fi
   case $status in
@@ -562,6 +604,9 @@ ug_firewall_prod_activate() {
     return "$ug_exit_unsafe"
   fi
   if ! ug_firewall_prod_coexist_check; then return "$ug_exit_unsafe"; fi
+  if ! ug_firewall_system_daemon_boot_check "$ug_fw_prod_daemon_label" >&2; then
+    return "$ug_exit_unsafe"
+  fi
   p=$(ug_fw_prod_daemon_path)
   if ug_firewall_prod_daemon_loaded; then
     if ! ug_firewall_prod_loaded_check; then
@@ -569,7 +614,6 @@ ug_firewall_prod_activate() {
       return "$ug_exit_unsafe"
     fi
   else
-    launchctl enable "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1 || true
     rc=0
     out=$(launchctl bootstrap system "$p" 2>&1) || rc=$?
     if (( rc != 0 )); then
@@ -632,6 +676,11 @@ ug_firewall_prod_start_check() {
   ug_pf_status || status=$?
   if ! ug_firewall_prod_conf_check || ! ug_firewall_prod_loader_check || ! ug_firewall_prod_daemon_check || ! ug_firewall_prod_loaded_check; then
     printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2
+    return 77
+  fi
+  local boot_error=''
+  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_prod_daemon_label"); then
+    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
     return 77
   fi
   case $status in

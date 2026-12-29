@@ -75,22 +75,24 @@ t_63_2() {
   cp "$UG_REPO_ROOT/core/lib/guard.rb" "$SV_CORE/lib/guard.rb" || fail 'restore the real guard'
   local svc state=$SV_AGENT_HOME/.local/state/underground/services/ask.json
   svc=$(sv_agent_service 30)
-  printf '#!/bin/sh\nprintf "ran\\n" >> "%s"\n' "$SV_T/receiver" >"$SV_ROOT/prog.sh"
+  printf '#!/bin/sh\nprintf "ran\\n"\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh" || fail 'protect the service program'
   chmod 777 "$SV_ROOT" || fail 'open the protected folder'
   sv_runner_run "$svc" --json ask --status
   assert_eq 77 "$SV_RUN_RC" 'the open wall blocks an on-call start'
   assert_eq 77 "$(sv_jget runner_exit <"$SV_T/run.out")" 'the runner reports the guard refusal'
   assert_contains "protected folder $SV_ROOT is open to group or others" "$(sv_jget stderr <"$SV_T/run.out")" 'identify the open wall'
-  [[ ! -e $SV_T/receiver && ! -e $state ]] || fail 'a refused on-call run reached the receiver or recorded a run'
+  assert_eq '' "$(sv_jget stdout <"$SV_T/run.out")" 'a refused on-call run did not start the service'
+  [[ ! -e $state ]] || fail 'a refused on-call run recorded a run'
   sv_runner_run "${svc/on_call/every}" --job ask
   assert_eq 77 "$SV_RUN_RC" 'the open wall blocks a scheduled start'
   assert_eq true "$(sv_jget start_failed <"$state")" 'record the failed job start'
-  [[ ! -e $SV_T/receiver ]] || fail 'the refused job reached the receiver'
+  [[ ! -s $SV_T/run.out ]] || fail 'the refused job reached the receiver'
   chmod 755 "$SV_ROOT" || fail 'close the protected folder'
   sv_runner_run "$svc" --json ask --status
   assert_eq 0 "$SV_RUN_RC" "the repaired wall allows a start ($(<"$SV_T/run.out"))"
   assert_eq 0 "$(sv_jget child_exit <"$SV_T/run.out")" 'the receiver succeeded'
-  printf 'ran\n' | cmp -s - "$SV_T/receiver" || fail 'the repaired service must run exactly once'
+  assert_eq ran "$(sv_jget stdout <"$SV_T/run.out")" 'the repaired service must run exactly once'
 }
 
 g63c09_run_observed() {
@@ -129,16 +131,19 @@ t_63_4() {
 
 t_63_5() {
   sv_runner_fixture
-  local svc pid i
-  svc=$(sv_agent_service 1)
-  cat >"$SV_ROOT/prog.sh" <<SH
+  local svc pid i tool state_root=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions
+  sv_c09_tool_program
+  tool=$SV_C09_TOOL
+  svc=$(sv_c09_agent_service "$tool" 1)
+  cat >"$tool" <<'SH'
 #!/bin/sh
-printf 'ran\n' >> "$SV_T/receiver"
-/usr/bin/ruby -e 'trap("TERM", "IGNORE"); File.write(ARGV[0], Process.pid.to_s); sleep 30' "$SV_T/child.pid" &
+printf 'ran\n' >> "$HOME/receiver"
+/usr/bin/ruby -e 'trap("TERM", "IGNORE"); File.write(ARGV[0], Process.pid.to_s); sleep 30' "$HOME/child.pid" &
 exec sleep 30
 SH
+  chmod 555 "$tool" || fail 'cannot protect the timeout program'
   sv_runner_run "$svc" --json ask --status
-  pid=$(<"$SV_T/child.pid") || fail 'the descendant did not start'
+  pid=$(<"$state_root/child.pid") || fail 'the descendant did not start'
   [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'the descendant did not record a PID'
   for ((i=0; i<20; i++)); do
     kill -0 "$pid" 2>/dev/null || break
@@ -157,13 +162,14 @@ SH
     abort unless p.is_a?(Hash) && p["reason"] == "timeout" && p["exit"] == 124 && state["last_exit"].nil?
   ' "$SV_T/run.out" "$SV_AGENT_HOME/.local/state/underground/services/ask.json" ||
     fail 'the timeout leaves the side effect pending'
-  assert_eq ran "$(<"$SV_T/receiver")" 'the timeout preserves the pre-timeout effect'
+  assert_eq ran "$(<"$state_root/receiver")" 'the timeout preserves the pre-timeout effect'
   assert_contains 'service ask timed out' "$(<"$SV_AGENT_HOME/.local/state/underground/log.jsonl")" 'log the timeout'
   sv_runner_run "$svc" ask --status
   assert_eq 76 "$SV_RUN_RC" 'a timed-out side effect blocks a blind repeat'
   assert_contains 'effect uncertain' "$(<"$SV_T/run.err")" 'the repeat refusal names the uncertainty'
-  printf '#!/bin/sh\nexec sleep 30\n' >"$SV_ROOT/prog.sh"
-  chmod 755 "$SV_ROOT/prog.sh"
+  chmod 755 "$tool" || fail 'cannot reopen the timeout program'
+  printf '#!/bin/sh\nexec sleep 30\n' >"$tool"
+  chmod 555 "$tool"
   local svc2
   svc2=$(printf '%s' "$svc" | sed 's/"name":"ask"/"name":"ask2"/')
   sv_runner_run "$svc2" ask2 --status
@@ -277,7 +283,12 @@ g63c10_error() {
   assert_eq "$2" "$(sw6_field id)" 'switch error id'
   assert_contains "$3" "$(sw6_field text)" 'switch failure reason'
   assert_contains "$4" "$(sw6_field do)" 'switch recovery instructions'
-  [[ ! -e $SV_DATA/services.switch.json ]] || fail 'a failed move recorded a successful switch'
+  if [[ -e $SV_DATA/services.switch.json ]]; then
+    /usr/bin/ruby -rjson -e '
+      d = JSON.parse(File.read(ARGV[0]))
+      abort if d["history"].is_a?(Array) && !d["history"].empty?
+    ' "$SV_DATA/services.switch.json" || fail 'a failed move recorded a successful switch'
+  fi
 }
 
 g63c10_web_jobs() {
@@ -424,6 +435,12 @@ t_63_17() {
   g63c10_move
   sw6_kill_holder
   g63c10_error 1 switch-rollback 'resource is still held after stopping one' 'must not both run'
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(File.read(ARGV[0]))
+    list = d["unverified"]
+    abort unless list.is_a?(Array) && list.length == 1 &&
+                 list[0]["service"] == "one" && list[0]["move_id"] == "move1"
+  ' "$SV_DATA/services.switch.json" || fail 'the unverified rollback records its move'
   sv_sw_line "bootout user/$(id -u)/underground.svc.one" >/dev/null || fail 'rollback never stopped the new job'
   g63c10_old_disabled
   g63_driver_check "$UG_REPO_ROOT/tests/proof-drivers/launchd-driver.sh" C10.16 uncertain_shutdown_old_not_restarted
@@ -1035,6 +1052,7 @@ SH
 
 t_63_31() {
   sv_fixture
+  sv_config
   export SV_PROXY=8443
   sv_place_prog "$SV_COMMIT" bin/run
   sv_tcp_listener_start

@@ -340,6 +340,29 @@ ug_sync_system_loaded_expected() {
     END { exit !(has_path && has_prog && has_user && n == 3 && args[1] == program && args[2] == "--config" && args[3] == conf) }
   '
 }
+ug_sync_gui_loaded_expected() {
+  local out=$1 expected=${2:-} path script conf p
+  [[ -n $out && -n $expected ]] || return 1
+  path=$expected
+  p=$(ug_path "$path") || return 1
+  script=$cfg_folder/bin/ug-sync; conf=$cfg_folder/owner/host.yml
+  if [[ -L $p ]]; then return 1; fi
+  if [[ -e $p && ! -f $p ]]; then return 1; fi
+  printf '%s\n' "$out" | awk -v daemon="$path" -v script="$script" -v conf="$conf" '
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    {
+      line = trim($0)
+      if (line == "path = " daemon) has_path = 1
+      if (line == "program = /usr/bin/ruby") has_prog = 1
+      if (line == "arguments = {") { in_args = 1; next }
+      if (in_args) {
+        if (line == "}") { in_args = 0; next }
+        n++; args[n] = line
+      }
+    }
+    END { exit !(has_path && has_prog && n == 4 && args[1] == "/usr/bin/ruby" && args[2] == script && args[3] == "--config" && args[4] == conf) }
+  '
+}
 ug_sync_agent_print() {
   local domain
   domain=$(ug_sync_agent_domain) || return 1
@@ -397,6 +420,8 @@ ug_sync_agent_status_ok() {
     if ug_sync_gui_agent_present; then return 1; fi
     [[ -f $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
     ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
+  else
+    ug_sync_gui_loaded_expected "$out" "$(ug_sync_gui_agent_logical)" || return 1
   fi
   code=$(ug_sync_agent_last_exit_out "$out")
   runs=$(ug_sync_agent_runs_out "$out")
@@ -459,6 +484,8 @@ ug_sync_agent_wait_initial_success() {
           printf 'LaunchDaemon underground.sources loaded identity or arguments do not match\n' >&2; return 1
         fi
         if ! boot_error=$(ug_sync_system_agent_boot_check); then printf '%s\n' "$boot_error" >&2; return 1; fi
+      elif ! ug_sync_gui_loaded_expected "$out" "$(ug_sync_gui_agent_logical)"; then
+        printf 'LaunchAgent underground.sources loaded identity or arguments do not match\n' >&2; return 1
       fi
       return 0
     fi
@@ -571,6 +598,12 @@ ug_sync_agent_make() {
       loaded=$(launchctl print system/underground.sources 2>/dev/null) || loaded=''
       if ! ug_sync_system_loaded_expected "$loaded" "$rendered" "$(ug_sync_system_agent_logical)"; then
         printf 'LaunchDaemon underground.sources is already loaded and does not match this installation; not booting it out\n' >&2
+        rm -f -- "$rendered"; return 1
+      fi
+    else
+      loaded=$(launchctl print "$domain/underground.sources" 2>/dev/null) || loaded=''
+      if ! ug_sync_gui_loaded_expected "$loaded" "$(ug_sync_gui_agent_logical)"; then
+        printf 'LaunchAgent underground.sources is already loaded and does not match this installation; not booting it out\n' >&2
         rm -f -- "$rendered"; return 1
       fi
     fi
@@ -723,9 +756,17 @@ ug_sync_item_undo() {
             if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then printf '%s underground.sources is still loaded\n' "$label" >&2; return 1; fi
           fi
         else
-          ug_sync_agent_wait_idle_domain "$domain" || return 1
-          launchctl bootout "$domain/underground.sources" >/dev/null 2>&1 || { printf 'cannot unload %s underground.sources\n' "$label" >&2; return 1; }
-          if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then printf '%s underground.sources is still loaded\n' "$label" >&2; return 1; fi
+          local loaded=''
+          loaded=$(launchctl print "$domain/underground.sources" 2>/dev/null) || loaded=''
+          if ! ug_sync_gui_loaded_expected "$loaded" "$value"; then
+            if (( ${ug_sync_explicit_undo:-0} == 1 )); then
+              printf 'LaunchAgent underground.sources is already loaded and does not match this installation; not booting it out\n' >&2; return 1
+            fi
+          elif (( ${ug_sync_explicit_undo:-0} == 1 )) || [[ -e $p || -L $p ]]; then
+            ug_sync_agent_wait_idle_domain "$domain" || return 1
+            launchctl bootout "$domain/underground.sources" >/dev/null 2>&1 || { printf 'cannot unload %s underground.sources\n' "$label" >&2; return 1; }
+            if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then printf '%s underground.sources is still loaded\n' "$label" >&2; return 1; fi
+          fi
         fi
       fi
       if [[ -e $p || -L $p ]]; then
@@ -971,6 +1012,9 @@ ug_sync_plan_refusals() {
   for kind in "${ug_sync_kinds[@]}"; do
     logical=$(ug_sync_item_value "$kind") || continue
     for entry in ${live[@]+"${live[@]}"}; do
+      if [[ -n $ug_root_prefix && $kind == syncagent && $entry == "$cfg_owner_home" && $cfg_owner == "$ug_live_user" ]]; then
+        continue
+      fi
       ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"
     done
   done
@@ -1055,9 +1099,17 @@ ug_sync_plan_refusals() {
 }
 
 ug_sync_install_steps() {
-  local kind value
+  local kind value out
   ug_record_snapshot_prior
   ug_made=(); ug_sync_created_dirs=(); ug_sync_created_files=()
+  ug_step_name=tools-daemon
+  if ug_tools_daemon_loaded; then
+    out=$(ug_tools_daemon_print 2>/dev/null) || out=''
+    if ! ug_tools_daemon_loaded_expected "$out"; then
+      printf 'LaunchDaemon %s is already loaded and does not match this installation; not booting it out\n' "$ug_tools_daemon_label" >&2
+      return 1
+    fi
+  fi
   ug_tools_stage_install_steps || return 1
   for kind in "${ug_sync_kinds[@]}"; do
     value=$(ug_sync_item_value "$kind") || return 1
@@ -1258,6 +1310,11 @@ ug_sync_remove_prepare() {
         out=$(launchctl print system/underground.sources 2>/dev/null) || { ug_record_error="cannot read LaunchDaemon underground.sources"; return 1; }
         if ! ug_sync_system_loaded_expected "$out" "" "$value"; then
           ug_record_error="LaunchDaemon underground.sources is loaded but does not match this installation"; return 1
+        fi
+      else
+        out=$(launchctl print "$domain/underground.sources" 2>/dev/null) || { ug_record_error="cannot read LaunchAgent underground.sources"; return 1; }
+        if ! ug_sync_gui_loaded_expected "$out" "$value"; then
+          ug_record_error="LaunchAgent underground.sources is loaded but does not match this installation"; return 1
         fi
       fi
       ug_sync_agent_wait_idle_domain "$domain" || {

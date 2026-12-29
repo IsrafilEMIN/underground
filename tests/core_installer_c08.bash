@@ -868,7 +868,7 @@ cfg = UG.config(ARGV[1])
 puts JSON.generate(UG::Messages.new(cfg, ARGV[2], ARGV[3]).record(commit: nil, result: {}, error: nil))
 RUBY
 ) || fail 'cannot record malformed status'
-  [[ $rec != *'"id":"tool-failed:alpha"'* ]] || fail 'a malformed structured result is ignored'
+  /usr/bin/ruby -rjson -e 'exit 1 if (JSON.parse(ARGV[0])["messages"] || []).any? { |m| m["id"] == "tool-failed:alpha" }' "$rec" || fail 'a malformed structured result is ignored'
 }
 
 t_47_44() {
@@ -1043,7 +1043,9 @@ SQL
 
 t_47_46() {
   c08_fixture
-  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions live=$sessions/history
+  local sessions live
+  sessions=$C08_HOME/.local/state/ug-data/demo/sessions
+  live=$sessions/history
   local lock=$C08_HOME/.local/state/ug-data/demo/.ug-writer.lock
   local script=$C08_BASE/c08_lock.rb ready=$C08_BASE/lock.ready
   c08_write_lock_script "$script"
@@ -1659,7 +1661,9 @@ EOF
 
 t_47_56() {
   c08_fixture
-  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions live=$sessions/history
+  local sessions live
+  sessions=$C08_HOME/.local/state/ug-data/demo/sessions
+  live=$sessions/history
   local digest pairs_dir pair_a
   mkdir -p "$C08_ROOT/tools/demo/3.0.0" || fail 'cannot make the third tool version'
   c08_write_tool 3.0.0

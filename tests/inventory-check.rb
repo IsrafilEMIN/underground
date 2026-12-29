@@ -946,8 +946,10 @@ if wanted?("manifest")
     FileUtils.mkdir_p(File.join(special, "jobs"))
     FileUtils.mkdir_p(File.join(special, "customizations"))
     socket_path = File.join(special, "customizations", "sock")
-    server = UNIXServer.new(socket_path)
-    server.close
+    Dir.chdir(File.dirname(socket_path)) do
+      server = UNIXServer.new(File.basename(socket_path))
+      server.close
+    end
     out, err, status = run_tool("scan", "--root", special, "--now", NOW.to_s, "--json")
     check_refusal!(out, err, status, 77, "unsafe", "special file scan",
                    "inventory holds an unsupported item type", "ug-inventory")

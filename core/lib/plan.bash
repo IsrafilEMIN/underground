@@ -208,7 +208,7 @@ ug_record_has_sync() {
   return 1
 }
 ug_takeback() {
-  local i line kind value failures=0 shown='' kept p sync_blocked=0 stage_blocked=0
+  local i line kind value failures=0 shown='' kept p sync_blocked=0 stage_blocked=0 firewall_blocked=0
   local -a kept_lines=()
   i=$((${#ug_made[@]} - 1))
   while (( i >= 0 )); do
@@ -230,6 +230,11 @@ ug_takeback() {
         p=$(ug_path "$value")
         if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
     esac
+    if (( firewall_blocked )); then
+      case $kind in
+        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
+      esac
+    fi
     case $kind in
       toolswish|toolstools|toolslog)
         p=$(ug_path "$value")
@@ -242,6 +247,7 @@ ug_takeback() {
       case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
       case $kind in toolswish|toolstools|toolslog|toolsdaemon) sync_blocked=1 ;; esac
       case $kind in stageuser) stage_blocked=1 ;; esac
+      case $kind in pfconf|anchor|pfloader|pfdaemon) firewall_blocked=1 ;; esac
       continue
     fi
     shown+="$kind; "
@@ -249,7 +255,10 @@ ug_takeback() {
   ug_made=()
   if (( ${ug_record_prior_set:-0} )); then
     ug_record_all=(${ug_record_prior_lines[@]+"${ug_record_prior_lines[@]}"})
-    for kept in ${kept_lines[@]+"${kept_lines[@]}"}; do ug_record_has "$kept" || ug_record_all+=("$kept"); done
+    for ((i=${#kept_lines[@]}-1; i>=0; i--)); do
+      kept=${kept_lines[i]}
+      ug_record_has "$kept" || ug_record_all+=("$kept")
+    done
     if [[ -d $(ug_folder_path) ]] && { (( ${ug_record_prior_had:-0} )) || ((${#kept_lines[@]})); }; then ug_record_write || failures=1; fi
     ug_record_prior_set=0
   fi

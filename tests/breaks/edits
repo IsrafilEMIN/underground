@@ -4993,14 +4993,48 @@
 +          :
 
 @ 66.6 core/lib/sync-setup.bash
+-  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
 -  if [[ -L $p ]]; then return 1; fi
 -  if [[ -e $p && ! -f $p ]]; then return 1; fi
++  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
 +  [[ -f $p && ! -L $p ]] || return 1
 
 @ 66.6 core/lib/tools-setup.bash
 -  if [[ -L $p ]]; then return 1; fi
 -  if [[ -e $p && ! -f $p ]]; then return 1; fi
 +  [[ -f $p && ! -L $p ]] || return 1
+@ 66.7 core/lib/sync-setup.bash
+-    END { exit !(has_path && has_prog && n == 4 && args[1] == "/usr/bin/ruby" && args[2] == script && args[3] == "--config" && args[4] == conf) }
++    END { exit 0 }
+@ 51.26 core/lib/plan.bash
+-      case $kind in
+-        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
+-      esac
++      :
+@ 51.27 core/lib/firewall.bash
+-ug_firewall_prod_daemon_undo() {
+-  if ug_firewall_prod_daemon_loaded; then
++ug_firewall_prod_daemon_undo() {
++  if false; then
+@ 51.28 core/lib/firewall.bash
+-ug_firewall_daemon_undo() {
+-  if ug_firewall_daemon_loaded; then
+-    if ! ug_firewall_loaded_check; then
++ug_firewall_daemon_undo() {
++  if ug_firewall_daemon_loaded; then
++    if false; then
+@ 51.29 core/lib/firewall.bash
+-  out=$(launchctl print-disabled system 2>/dev/null) || return 2
++  return 0
+@ 51.30 core/lib/firewall.bash
+-  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_prod_daemon_label"); then
+-    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
+-    return 77
+-  fi
++  :
+@ 50.92 core/lib/switch.rb
+-        return %w[disabled true].include?(match[1]) if match
++        return false if match
 @ 67.13 core/lib/services.rb
 -            record_start_failure(entry, home, started, e.code)
 +            nil

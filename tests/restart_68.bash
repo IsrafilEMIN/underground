@@ -533,8 +533,8 @@ t_68_3() {
 }
 
 t_68_4() {
-  local bad=$UG_TMPDIR/bad.json
   r68_setup
+  local bad=$UG_TMPDIR/bad.json
   r68_generate
   r68_ok_case C09.100
   r68_bad_var C09.100 non_synthetic 'isolated synthetic fixture'

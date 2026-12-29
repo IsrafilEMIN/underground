@@ -123,7 +123,7 @@ module HarnessValidator
   end
 
   def self.parse_json(raw)
-    doc = JSON.parse(raw, object_class: StrictMap, max_nesting: 64)
+    doc = JSON.parse(raw, object_class: StrictMap, max_nesting: 64, allow_duplicate_key: false)
     invalid! unless doc.is_a?(Hash)
     check_string_keys(doc)
     doc

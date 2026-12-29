@@ -253,6 +253,16 @@ module UG
       st
     end
 
+    def self.protected_release_metadata?(entry, st)
+      match = /\A\.(?:manifest|test)-(.+)\z/.match(entry)
+      return false unless match
+      version = match[1]
+      return false unless VERSION_RE.match?(version) && !%w[latest current].include?(version.downcase)
+      st.file? && !st.symlink? && st.nlink == 1 &&
+        [0, Process.euid].include?(st.uid) &&
+        (st.mode & 0o222) == 0 && (st.mode & 0o111) == 0
+    end
+
     def self.check_mixed_layout!(tool_dir, name, id = 'tools-unsafe')
       entries = begin
         Dir.children(tool_dir).sort
@@ -264,6 +274,7 @@ module UG
         next false if entry == 'current' || entry == '.lifecycle.json'
         st = release_lstat(File.join(tool_dir, entry), id)
         next false unless st
+        next false if protected_release_metadata?(entry, st)
         st.file? || st.symlink? || %w[bin lib share].include?(entry)
       end
       if versioned && flat
@@ -481,7 +492,7 @@ module UG
         invalid!('the wish is not valid UTF-8', source, 'check the wish folder and run ug-sync')
       end
       doc = begin
-        JSON.parse(raw, object_class: StrictMap, max_nesting: 32)
+        JSON.parse(raw, object_class: StrictMap, max_nesting: 32, allow_duplicate_key: false)
       rescue DuplicateField => e
         invalid!("the wish repeats the field #{safe_name(e.message)}", source, 'check the wish folder and run ug-sync')
       rescue JSON::ParserError
@@ -592,7 +603,7 @@ module UG
       raw = bytes.dup.force_encoding('UTF-8')
       invalid!('the result is not valid UTF-8', 'result', action) unless raw.valid_encoding?
       doc = begin
-        JSON.parse(raw, object_class: StrictMap, max_nesting: 32)
+        JSON.parse(raw, object_class: StrictMap, max_nesting: 32, allow_duplicate_key: false)
       rescue DuplicateField => e
         invalid!("the result repeats the field #{safe_name(e.message)}", 'result', action)
       rescue JSON::ParserError

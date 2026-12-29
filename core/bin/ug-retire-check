@@ -13,7 +13,7 @@ end
 stage = ARGV.first
 refuse 'usage: ug-retire-check inventory|restore|retire', 64 unless ARGV.size == 1 && %w[inventory restore retire].include?(stage)
 begin
-  data = JSON.parse(STDIN.read, object_class: Evidence)
+  data = JSON.parse(STDIN.read, object_class: Evidence, allow_duplicate_key: false)
 rescue JSON::ParserError
   refuse 'invalid JSON'
 end

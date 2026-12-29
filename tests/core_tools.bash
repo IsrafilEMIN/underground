@@ -328,7 +328,7 @@ t_49_6() {
   assert_eq 0 "$CT_RC" "restored wish folder: $CT_OUT"
   [[ -f $wish ]] || fail 'restored wish folder receives the wish'
   assert_eq "$(readlink "$CT_ROOT/config/current")" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["format"]==1 && d["tools"].length==1 && d["tools"][0]["name"]=="gh" && d["tools"][0]["version"]=="2.103.3"; print d["commit"]' "$wish")" 'restored wish is written for the active commit'
-  [[ $(<"$CT_PUBLISHED/underground.json") != *'"id":"wish-missing"'* ]] || fail 'restored wish folder clears wish-missing'
+  /usr/bin/ruby -rjson -e 'exit 1 if (JSON.parse(File.read(ARGV[0]))["messages"] || []).any? { |m| m["id"] == "wish-missing" }' "$CT_PUBLISHED/underground.json" || fail 'restored wish folder clears wish-missing'
 }
 
 ct_place_fixture() {
@@ -483,6 +483,10 @@ ct_status_result() {
   chmod 644 "$CT_STATUS_ROOT/tools/result.json"
 }
 
+ct_status_no_message() {
+  /usr/bin/ruby -rjson -e 'exit 1 if (JSON.parse(ARGV[0])["messages"] || []).any? { |m| m["id"] == ARGV[1] }' "$CT_REC" "$1" || fail "$2"
+}
+
 t_49_8() {
   ug_mktemp_dir
   CT_STATUS_ROOT=$UG_TMPDIR/root
@@ -508,7 +512,7 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   [[ $CT_REC != *'active version'* ]] || fail 'a legacy failure adds no active version clause'
   assert_contains '"name":"tool gh","text":"2.103.3"' "$CT_REC" 'a tool with exit 0 gives one fact'
   [[ $CT_REC != *'"name":"tool bad"'* ]] || fail 'a failed tool gives no fact'
-  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a done result is not late'
+  ct_status_no_message tools-late 'a done result is not late'
   local out rc=0
   out=$("$UG_REPO_ROOT/core/bin/ug-status" --published "$CT_STATUS_PUB" 2>&1) || rc=$?
   assert_eq 1 "$rc" 'ug-status exits 1 for attention'
@@ -535,7 +539,7 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_contains 'failed with exit 1; no active version: boom' "$out" 'ug-status shows the no active version clause'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:00:50Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.0","exit":1,"text":"boom","active_version":"latest"}]}'
   ct_status_record
-  [[ $CT_REC != *'"id":"tool-failed:bad"'* ]] || fail 'an invalid active version ignores the whole result'
+  ct_status_no_message tool-failed:bad 'an invalid active version ignores the whole result'
   [[ $CT_REC != *'active version'* ]] || fail 'an invalid active version adds no status text'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:01:00Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.1","exit":0,"text":""}]}'
   ct_status_record
@@ -554,8 +558,8 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   touch "$CT_STATUS_ROOT/wish/tools.json" || fail 'unage the wish'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:04:00Z","state":"working","tools":[{"name":"gh","version":"2.103.3","exit":69,"text":"unreachable"},{"name":"bad","version":"1.1","exit":0,"text":""}]}'
   ct_status_record
-  [[ $CT_REC != *'"id":"tool-failed:gh"'* ]] || fail 'exit 69 waits 15 minutes before a failure message'
-  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a fresh unfinished wish is not late yet'
+  ct_status_no_message tool-failed:gh 'exit 69 waits 15 minutes before a failure message'
+  ct_status_no_message tools-late 'a fresh unfinished wish is not late yet'
   ct_status_record '{"tool_problems":[{"id":"wish-missing","text":"the wish folder is missing","do":"run ug-setup to create the wish folder"}]}'
   assert_contains '"id":"wish-missing"' "$CT_REC" 'wish-missing reaches the status'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:05:00Z","state":"done","tools":[{"name":"gh","version":"2.103.3","exit":0,"text":""},{"name":"bad","version":"1.1","exit":0,"text":""}]}'
@@ -666,7 +670,7 @@ t_49_10() {
   [[ -f $wish ]] || fail 'the restored folder receives the empty wish'
   assert_eq "$commit2" "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); abort unless d["format"]==1 && d["tools"]==[]; print d["commit"]' "$wish")" 'the retried write names the active commit'
   [[ $(<"$CT_PUBLISHED/underground.json") == *'"state":"ok"'* ]] || fail 'wish recovery clears the status'
-  [[ $(<"$CT_PUBLISHED/underground.json") != *'"id":"wish-missing"'* ]] || fail 'wish recovery removes wish-missing'
+  /usr/bin/ruby -rjson -e 'exit 1 if (JSON.parse(File.read(ARGV[0]))["messages"] || []).any? { |m| m["id"] == "wish-missing" }' "$CT_PUBLISHED/underground.json" || fail 'wish recovery removes wish-missing'
 }
 
 t_49_11() {
@@ -840,29 +844,29 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   ct_status_record
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a fresh dash refusal reaches the status'
   assert_contains 'unsafe wish folder' "$CT_REC" 'the dash refusal gives the reason'
-  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a fresh refusal does not become late'
+  ct_status_no_message tools-late 'a fresh refusal does not become late'
   /usr/bin/ruby -e 't=Time.utc(2100,1,1,0,0,0,700000); File.utime(t,t,ARGV[0])' "$wish" || fail 'set same-second wish time'
   ct_status_result '{"format":1,"commit":"-","at":"2100-01-01T00:00:00Z","state":"refused","tools":[],"text":"earlier same-second refusal"}'
   /usr/bin/ruby -e 't=Time.utc(2100,1,1,0,0,0,300000); File.utime(t,t,ARGV[0])' "$CT_STATUS_ROOT/tools/result.json" || fail 'set earlier same-second result time'
   ct_status_record
-  [[ $CT_REC != *'"id":"tools-refused"'* ]] || fail 'an earlier same-second refusal is ignored'
+  ct_status_no_message tools-refused 'an earlier same-second refusal is ignored'
   assert_contains '"state":"ok"' "$CT_REC" 'an earlier same-second refusal leaves the status clear'
   ct_status_result '{"format":1,"commit":"-","at":"2100-01-01T00:00:00Z","state":"refused","tools":[],"text":"later same-second refusal"}'
   /usr/bin/ruby -e 't=Time.utc(2100,1,1,0,0,0,900000); File.utime(t,t,ARGV[0])' "$CT_STATUS_ROOT/tools/result.json" || fail 'set later same-second result time'
   ct_status_record
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a later same-second refusal reaches the status'
   assert_contains 'later same-second refusal' "$CT_REC" 'a later same-second refusal gives the reason'
-  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a later same-second refusal does not become late'
+  ct_status_no_message tools-late 'a later same-second refusal does not become late'
   ct_status_result '{"format":1,"commit":"'"$c1"'","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"bad field"}'
   touch -t 202001010000 "$wish" || fail 'age the wish before matched refusal'
   ct_status_record
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a matching refused result reaches the status'
-  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a matching refused result is not late'
+  ct_status_no_message tools-late 'a matching refused result is not late'
   ct_status_result '{"format":1,"commit":"-","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"old refusal"}'
   touch -t 202701010000 "$wish" || fail 'age the wish past the old refusal'
   ct_status_record
-  [[ $CT_REC != *'"id":"tools-refused"'* ]] || fail 'a stale refusal is ignored after recovery'
-  [[ $CT_REC != *'"id":"tools-late"'* ]] || fail 'a recovered fresh wish is not late yet'
+  ct_status_no_message tools-refused 'a stale refusal is ignored after recovery'
+  ct_status_no_message tools-late 'a recovered fresh wish is not late yet'
   assert_contains '"state":"ok"' "$CT_REC" 'a stale refusal clears after recovery'
   printf '{bad\n' >"$wish"
   chmod 644 "$wish"
@@ -872,10 +876,10 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a fresh refusal reports even when the wish is unreadable'
   touch -t 202701010000 "$wish" || fail 'make the unreadable wish newer than the refusal'
   ct_status_record
-  [[ $CT_REC != *'"id":"tools-refused"'* ]] || fail 'a stale refusal for an unreadable wish is ignored'
+  ct_status_no_message tools-refused 'a stale refusal for an unreadable wish is ignored'
   rm -f "$wish"
   ct_status_record
-  [[ $CT_REC != *'"id":"tools-refused"'* ]] || fail 'a refusal with no wish file is ignored'
+  ct_status_no_message tools-refused 'a refusal with no wish file is ignored'
 }
 
 t_49_14() {

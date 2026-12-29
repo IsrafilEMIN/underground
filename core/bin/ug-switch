@@ -22,6 +22,7 @@ def switch_json(program, result)
 end
 
 program = 'ug-switch'
+%w[INT TERM HUP].each { |signal| Signal.trap(signal) { raise Interrupt } }
 if ARGV == ['help', 'exits']
   puts File.read(File.expand_path('../lib/exit-codes', __dir__))
   exit 0

@@ -69,6 +69,19 @@ cfw_repair_state() {
   if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable|kickstart'; then fail "$what does not touch launchd"; fi
 }
 
+cfw_assert_preserved_record() {
+  local record=$1 line text
+  shift
+  [[ -f $record && ! -L $record ]] || fail 'the preserved record is a plain file'
+  assert_eq 444 "$(ug_mode_of "$record")" 'the preserved record is mode 444'
+  text=$(<"$record")
+  for line in "$@"; do
+    grep -qxF -- "$line" <<<"$text" || fail "the preserved record lacks: $line"
+  done
+  ( ug_record_load ) || fail 'the preserved record does not load'
+}
+
+
 cfw_run_loader() {
   CFW_RC=0
   CFW_OUT=$CA_T/loader.out
@@ -330,7 +343,8 @@ t_51_11() {
   assert_contains 'pfloader /opt/underground/pf-load' "$rec" 'the record names the protected loader'
   assert_contains 'pfdaemon /Library/LaunchDaemons/underground.firewall.plist' "$rec" 'the record names the boot daemon'
   log=$(<"$CA_ST/launchctl.log")
-  assert_contains 'enable system/underground.firewall' "$log" 'account install enables the firewall daemon'
+  if grep -q '^enable system/underground.firewall$' "$CA_ST/launchctl.log"; then fail 'account install does not auto-enable the firewall daemon'; fi
+  assert_contains 'print-disabled system' "$log" 'account install checks launchd enablement'
   assert_contains "bootstrap system $plist" "$log" 'account install bootstraps the firewall daemon'
   assert_contains 'kickstart -k system/underground.firewall' "$log" 'account install kickstarts the firewall daemon'
   [[ -e $CA_ST/firewall_loaded ]] || fail 'account install leaves the firewall daemon loaded'
@@ -685,7 +699,8 @@ t_51_17() {
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'account install ends PASS'
   local plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist loader=$CA_FS/opt/underground/pf-load log
   log=$(<"$CA_ST/launchctl.log")
-  assert_contains 'enable system/underground.firewall' "$log" 'account install enables the firewall daemon'
+  if grep -q '^enable system/underground.firewall$' "$CA_ST/launchctl.log"; then fail 'account install does not auto-enable the firewall daemon'; fi
+  assert_contains 'print-disabled system' "$log" 'account install checks launchd enablement'
   assert_contains "bootstrap system $plist" "$log" 'account install bootstraps the firewall daemon'
   assert_contains 'kickstart -k system/underground.firewall' "$log" 'account install kickstarts the firewall daemon'
   assert_contains 'print system/underground.firewall' "$log" 'account install prints the firewall daemon job'
@@ -934,8 +949,10 @@ cfw_assert_evidence() {
   assert_eq "$code" "$CFW_RC" "$what exits $code"
   if [[ -n $needle ]]; then
     assert_contains "$needle" "$(<"$CFW_ERR")" "$what names $needle"
+  elif [[ $code == 0 ]]; then
+    [[ ! -s $CFW_ERR ]] || fail "$what writes a message to stderr: $(<"$CFW_ERR")"
   else
-    [[ -s $CFW_ERR ]] || fail "$what writes a message to stderr"
+    [[ -s $CFW_ERR ]] || fail "$what returned no diagnostic"
   fi
   if [[ $code == 0 ]]; then
     assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$CFW_OUT")" "$what prints the acceptance line"
@@ -1489,7 +1506,8 @@ t_51_23() {
     esac
   done <"$CA_ST/pfctl.log"
   log=$(<"$CA_ST/launchctl.log")
-  assert_contains 'enable system/underground.firewall-production' "$log" 'the production install enables its daemon'
+  if grep -q '^enable system/underground.firewall-production$' "$CA_ST/launchctl.log"; then fail 'the production install does not auto-enable its daemon'; fi
+  assert_contains 'print-disabled system' "$log" 'the production install checks launchd enablement'
   assert_contains "bootstrap system $plist" "$log" 'the production install bootstraps its daemon'
   assert_contains 'kickstart -k system/underground.firewall-production' "$log" 'the production install kickstarts its daemon'
   assert_contains 'print system/underground.firewall-production' "$log" 'the production install checks the loaded job'
@@ -1554,13 +1572,13 @@ t_51_24() {
   before_record=$(<"$CA_FS/opt/underground/record")
   before_tree=$(tree_digest "$CA_FS/opt/underground")
   before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground-prod)
-  cfw_pf_put com.apple.underground 'pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port = 22'
+  cfw_pf_put com.apple/underground 'pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port = 22'
   before_pf=$(<"$CA_ST/pf.json")
   before_launch=$(wc -l <"$CA_ST/launchctl.log")
   ca_root install
   assert_eq 77 "$CA_RC" 'production reinstall with the live anchor present exits unsafe'
   assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the live anchor barrier ends at preflight'
-  assert_contains 'live anchor com.apple.underground' "$(<"$CA_ERR")" 'the live anchor barrier names the live anchor'
+  assert_contains 'live anchor com.apple/underground' "$(<"$CA_ERR")" 'the live anchor barrier names the live anchor'
   assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the live anchor barrier leaves the record unchanged'
   assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the live anchor barrier leaves the installation unchanged'
   assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the live anchor barrier leaves the production anchor unchanged'
@@ -1630,4 +1648,280 @@ t_51_25() {
   if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -q 'bootout system/underground.firewall-production'; then fail 'the mismatched production daemon is not booted out'; fi
   [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the mismatched production daemon stays loaded'
   [[ -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the mismatched production plist stays'
+}
+
+t_51_26() {
+  ca_fixture
+  ca_load_config
+  local plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  local loader=$CA_FS/opt/underground/pf-load conf=$CA_FS/opt/underground/pf.conf record=$CA_FS/opt/underground/record
+  printf '%s\t%s\n' "$CA_NAME" "$CA_FS$CA_HOME" >"$CA_ST/wall_allow" || fail 'cannot mark the open wall'
+  : >"$CA_ST/firewall_bootout_fail" || fail 'cannot mark the firewall bootout failure'
+  ca_root install
+  assert_eq 1 "$CA_RC" 'the failed install after activation exits 1'
+  assert_eq 'FAIL walls' "$(tail -n 1 "$CA_OUT")" 'the failed install names the walls step'
+  assert_contains 'takeback: cannot undo pfdaemon /Library/LaunchDaemons/underground.firewall.plist' "$(<"$CA_ERR")" 'takeback names the failed pfdaemon undo'
+  if grep -Eq '^(user|home|keys|sshfile|groupmember) ' "$record"; then fail 'the record still names removed account items'; fi
+  if ug_user_exists "$CA_NAME"; then fail 'the failed wall check left a new user behind'; fi
+  [[ -e $CA_ST/firewall_loaded ]] || fail 'the loaded firewall daemon stays loaded'
+  [[ -f $plist && ! -L $plist ]] || fail 'the firewall plist stays'
+  [[ -f $loader && ! -L $loader ]] || fail 'the firewall loader stays'
+  [[ -f $conf && ! -L $conf ]] || fail 'the firewall config stays'
+  ug_firewall_loader_check || fail 'the preserved loader matches the protected template'
+  ug_firewall_daemon_check || fail 'the preserved plist matches the protected template'
+  ug_firewall_check_conf || fail 'the preserved firewall config matches'
+  ug_firewall_verify || fail 'the preserved anchor rules match'
+  cfw_assert_preserved_record "$record" \
+    'folder /opt/underground' \
+    'pfconf /opt/underground/pf.conf' \
+    'anchor com.apple/opt-underground' \
+    'pfloader /opt/underground/pf-load' \
+    'pfdaemon /Library/LaunchDaemons/underground.firewall.plist'
+  /bin/rm -f "$CA_ST/firewall_bootout_fail" "$CA_ST/wall_allow" || fail 'cannot clear the wall and bootout markers'
+  ca_root install
+  assert_eq 0 "$CA_RC" "reinstall after the preserved takeback succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'reinstall after the preserved takeback ends PASS'
+  [[ -e $CA_ST/firewall_loaded ]] || fail 'reinstall after the preserved takeback loads the daemon'
+  ug_firewall_loader_check || fail 'reinstall after the preserved takeback keeps the loader'
+  ug_firewall_daemon_check || fail 'reinstall after the preserved takeback keeps the plist'
+  ca_root remove
+  assert_eq 0 "$CA_RC" "remove after the preserved takeback succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove after the preserved takeback ends PASS'
+  ca_assert_gone
+}
+
+t_51_27() {
+  cfw_prod_entry_fixture
+  local plist=$CA_FS/Library/LaunchDaemons/underground.firewall-production.plist
+  local loader=$CA_FS/opt/underground/pf-load-production conf=$CA_FS/opt/underground/pf-production.conf record=$CA_FS/opt/underground/record
+  printf '%s\t%s\n' "$CA_NAME" "$CA_FS$CA_HOME" >"$CA_ST/wall_allow" || fail 'cannot mark the open wall'
+  : >"$CA_ST/firewall_prod_bootout_fail" || fail 'cannot mark the production bootout failure'
+  ca_root install
+  assert_eq 1 "$CA_RC" 'the failed production install after activation exits 1'
+  assert_eq 'FAIL walls' "$(tail -n 1 "$CA_OUT")" 'the failed production install names the walls step'
+  assert_contains 'takeback: cannot undo pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist' "$(<"$CA_ERR")" 'takeback names the failed production pfdaemon undo'
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the loaded production firewall daemon stays loaded'
+  [[ -f $plist && ! -L $plist ]] || fail 'the production firewall plist stays'
+  [[ -f $loader && ! -L $loader ]] || fail 'the production firewall loader stays'
+  [[ -f $conf && ! -L $conf ]] || fail 'the production firewall config stays'
+  ug_firewall_prod_loader_check || fail 'the preserved production loader matches the protected template'
+  ug_firewall_prod_daemon_check || fail 'the preserved production plist matches the protected template'
+  ug_firewall_prod_conf_check || fail 'the preserved production firewall config matches'
+  ug_firewall_prod_verify_rules || fail 'the preserved production anchor rules match'
+  cfw_assert_preserved_record "$record" \
+    'folder /opt/underground' \
+    'pfconf /opt/underground/pf-production.conf' \
+    'anchor com.apple/opt-underground-prod' \
+    'pfloader /opt/underground/pf-load-production' \
+    'pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist'
+  /bin/rm -f "$CA_ST/firewall_prod_bootout_fail" "$CA_ST/wall_allow" || fail 'cannot clear the production wall and bootout markers'
+  ca_root install
+  assert_eq 0 "$CA_RC" "production reinstall after the preserved takeback succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'production reinstall after the preserved takeback ends PASS'
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'production reinstall after the preserved takeback loads the daemon'
+  ug_firewall_prod_loader_check || fail 'production reinstall after the preserved takeback keeps the loader'
+  ug_firewall_prod_daemon_check || fail 'production reinstall after the preserved takeback keeps the plist'
+  ca_root remove
+  assert_eq 0 "$CA_RC" "production remove after the preserved takeback succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'production remove after the preserved takeback ends PASS'
+  ca_assert_gone
+}
+
+t_51_28() {
+  ca_fixture
+  ca_load_config
+  local plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  local loader=$CA_FS/opt/underground/pf-load conf=$CA_FS/opt/underground/pf.conf record=$CA_FS/opt/underground/record
+  : >"$CA_ST/firewall_loaded_mismatch" || fail 'cannot mark the mismatched loaded firewall daemon'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'the mismatched loaded firewall install exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the mismatched loaded firewall install names the step'
+  assert_contains 'loaded but does not match the protected firewall loader and plist' "$(<"$CA_ERR")" 'the mismatch is named'
+  assert_contains 'takeback: cannot undo pfdaemon /Library/LaunchDaemons/underground.firewall.plist' "$(<"$CA_ERR")" 'takeback refuses the mismatched loaded daemon'
+  if grep -q '^bootout ' "$CA_ST/launchctl.log"; then fail 'takeback does not boot out the mismatched loaded daemon'; fi
+  [[ -e $CA_ST/firewall_loaded ]] || fail 'the mismatched loaded firewall daemon stays loaded'
+  [[ -f $plist && ! -L $plist ]] || fail 'the mismatched firewall plist stays'
+  [[ -f $loader && ! -L $loader ]] || fail 'the mismatched firewall loader stays'
+  [[ -f $conf && ! -L $conf ]] || fail 'the mismatched firewall config stays'
+  ug_firewall_loader_check || fail 'the preserved loader matches the protected template'
+  ug_firewall_daemon_check || fail 'the preserved plist matches the protected template'
+  ug_firewall_check_conf || fail 'the preserved firewall config matches'
+  ug_firewall_verify || fail 'the preserved anchor rules match'
+  cfw_assert_preserved_record "$record" \
+    'folder /opt/underground' \
+    'pfconf /opt/underground/pf.conf' \
+    'anchor com.apple/opt-underground' \
+    'pfloader /opt/underground/pf-load' \
+    'pfdaemon /Library/LaunchDaemons/underground.firewall.plist'
+  /bin/rm -f "$CA_ST/firewall_loaded_mismatch" || fail 'cannot clear the coexistence mismatch marker'
+  ca_root remove
+  assert_eq 0 "$CA_RC" "remove after clearing the mismatch succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove after clearing the mismatch ends PASS'
+  ca_assert_gone
+
+  cfw_prod_entry_fixture
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall-production.plist
+  loader=$CA_FS/opt/underground/pf-load-production
+  conf=$CA_FS/opt/underground/pf-production.conf
+  record=$CA_FS/opt/underground/record
+  : >"$CA_ST/firewall_prod_loaded_mismatch" || fail 'cannot mark the mismatched loaded production daemon'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'the mismatched loaded production firewall install exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the mismatched loaded production install names the step'
+  assert_contains 'loaded but does not match the protected firewall loader and plist' "$(<"$CA_ERR")" 'the production mismatch is named'
+  assert_contains 'takeback: cannot undo pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist' "$(<"$CA_ERR")" 'takeback refuses the mismatched loaded production daemon'
+  if grep -q '^bootout ' "$CA_ST/launchctl.log"; then fail 'takeback does not boot out the mismatched loaded production daemon'; fi
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the mismatched loaded production daemon stays loaded'
+  [[ -f $plist && ! -L $plist ]] || fail 'the mismatched production plist stays'
+  [[ -f $loader && ! -L $loader ]] || fail 'the mismatched production loader stays'
+  [[ -f $conf && ! -L $conf ]] || fail 'the mismatched production config stays'
+  ug_firewall_prod_loader_check || fail 'the preserved production loader matches the protected template'
+  ug_firewall_prod_daemon_check || fail 'the preserved production plist matches the protected template'
+  ug_firewall_prod_conf_check || fail 'the preserved production config matches'
+  ug_firewall_prod_verify_rules || fail 'the preserved production anchor rules match'
+  cfw_assert_preserved_record "$record" \
+    'folder /opt/underground' \
+    'pfconf /opt/underground/pf-production.conf' \
+    'anchor com.apple/opt-underground-prod' \
+    'pfloader /opt/underground/pf-load-production' \
+    'pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist'
+  /bin/rm -f "$CA_ST/firewall_prod_loaded_mismatch" || fail 'cannot clear the production mismatch marker'
+  ca_root remove
+  assert_eq 0 "$CA_RC" "production remove after clearing the mismatch succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'production remove after clearing the mismatch ends PASS'
+  ca_assert_gone
+}
+
+t_51_29() {
+  local before_record before_tree before_pf before_launch
+  ca_fixture
+  ca_load_config
+  : >"$CA_ST/firewall_disabled" || fail 'cannot mark the firewall daemon disabled'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'install with a disabled firewall daemon exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the disabled daemon refusal ends at firewall-loader'
+  assert_contains 'LaunchDaemon underground.firewall is disabled in the system domain' "$(<"$CA_ERR")" 'the disabled daemon refusal names the daemon'
+  if grep -Eq '^(enable|bootstrap|kickstart) ' "$CA_ST/launchctl.log"; then fail 'the disabled daemon refusal does not enable, bootstrap or kickstart'; fi
+  [[ ! -e $CA_ST/firewall_loaded ]] || fail 'the disabled daemon refusal leaves no daemon loaded'
+  ca_assert_gone
+
+  ca_fixture
+  ca_load_config
+  : >"$CA_ST/firewall_disabled_unreadable" || fail 'cannot mark launchd enablement unreadable'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'install with unreadable enablement exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the unreadable enablement refusal ends at firewall-loader'
+  assert_contains 'cannot verify system LaunchDaemon enablement for underground.firewall' "$(<"$CA_ERR")" 'the unreadable enablement refusal names the daemon'
+  if grep -Eq '^(enable|bootstrap|kickstart) ' "$CA_ST/launchctl.log"; then fail 'the unreadable enablement refusal does not enable, bootstrap or kickstart'; fi
+  [[ ! -e $CA_ST/firewall_loaded ]] || fail 'the unreadable enablement refusal leaves no daemon loaded'
+  ca_assert_gone
+
+  ca_fixture
+  ca_load_config
+  ca_root install
+  assert_eq 0 "$CA_RC" "the baseline install succeeds ($(<"$CA_ERR"))"
+  [[ -e $CA_ST/firewall_loaded ]] || fail 'the baseline install loads the firewall daemon'
+  : >"$CA_ST/firewall_disabled" || fail 'cannot mark the loaded firewall daemon disabled'
+  cfw_start_check
+  assert_eq 77 "$CFW_RC" 'start check with a disabled firewall daemon exits unsafe'
+  assert_contains 'LaunchDaemon underground.firewall is disabled in the system domain' "$(<"$CFW_ERR")" 'the disabled start check names the daemon'
+  assert_contains 'restore firewall before exposure' "$(<"$CFW_ERR")" 'the disabled start check says to restore the firewall'
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  ca_root install
+  assert_eq 77 "$CA_RC" 'the rerun with a loaded disabled daemon exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the loaded disabled rerun ends at firewall-loader'
+  assert_contains 'LaunchDaemon underground.firewall is disabled in the system domain' "$(<"$CA_ERR")" 'the loaded disabled rerun names the daemon'
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the loaded disabled rerun leaves the record unchanged'
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the loaded disabled rerun leaves the installation unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the loaded disabled rerun leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq '^(enable|bootstrap|bootout|kickstart) '; then fail 'the loaded disabled rerun does not touch the daemon state'; fi
+  [[ -e $CA_ST/firewall_loaded ]] || fail 'the loaded disabled rerun leaves the daemon loaded'
+  ug_firewall_loader_check || fail 'the loaded disabled rerun leaves the loader intact'
+  ug_firewall_daemon_check || fail 'the loaded disabled rerun leaves the plist intact'
+  ug_firewall_verify || fail 'the loaded disabled rerun leaves the anchor intact'
+
+  /bin/rm -f "$CA_ST/firewall_disabled" || fail 'cannot clear the disabled marker'
+  : >"$CA_ST/firewall_disabled_unreadable" || fail 'cannot mark enablement unreadable'
+  cfw_start_check
+  assert_eq 77 "$CFW_RC" 'start check with unreadable enablement exits unsafe'
+  assert_contains 'cannot verify system LaunchDaemon enablement for underground.firewall' "$(<"$CFW_ERR")" 'the unreadable start check names the daemon'
+  assert_contains 'restore firewall before exposure' "$(<"$CFW_ERR")" 'the unreadable start check says to restore the firewall'
+  [[ -e $CA_ST/firewall_loaded ]] || fail 'the unreadable start check leaves the daemon loaded'
+
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
+  : >"$CA_ST/firewall_disabled" || fail 'cannot mark the firewall daemon disabled for the source gate'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root install
+  assert_eq 77 "$CA_RC" 'the source-enabled preflight with a disabled daemon exits unsafe'
+  assert_eq 'FAIL preflight' "$(tail -n 1 "$CA_OUT")" 'the disabled source preflight ends at preflight'
+  assert_contains 'LaunchDaemon underground.firewall is disabled in the system domain' "$(<"$CA_ERR")" 'the disabled source preflight names the daemon'
+  assert_contains 'restore firewall before exposure' "$(<"$CA_ERR")" 'the disabled source preflight says to restore the firewall'
+  cfw_repair_state 'the disabled source preflight refusal' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  if grep -q '^enable ' "$CA_ST/launchctl.log"; then fail 'no step auto-enables the firewall daemon'; fi
+}
+
+t_51_30() {
+  local before_record before_tree before_pf before_launch
+  cfw_prod_entry_fixture
+  : >"$CA_ST/firewall_prod_disabled" || fail 'cannot mark the production firewall daemon disabled'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'production install with a disabled daemon exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the disabled production daemon refusal ends at firewall-loader'
+  assert_contains 'LaunchDaemon underground.firewall-production is disabled in the system domain' "$(<"$CA_ERR")" 'the disabled production daemon refusal names the daemon'
+  if grep -Eq '^(enable|bootstrap|kickstart) ' "$CA_ST/launchctl.log"; then fail 'the disabled production daemon refusal does not enable, bootstrap or kickstart'; fi
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the disabled production daemon refusal leaves no daemon loaded'
+  ca_assert_gone
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the disabled production daemon refusal clears its anchor'
+
+  cfw_prod_entry_fixture
+  : >"$CA_ST/firewall_disabled_unreadable" || fail 'cannot mark launchd enablement unreadable'
+  ca_root install
+  assert_eq 77 "$CA_RC" 'production install with unreadable enablement exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the unreadable production enablement refusal ends at firewall-loader'
+  assert_contains 'cannot verify system LaunchDaemon enablement for underground.firewall-production' "$(<"$CA_ERR")" 'the unreadable production enablement refusal names the daemon'
+  if grep -Eq '^(enable|bootstrap|kickstart) ' "$CA_ST/launchctl.log"; then fail 'the unreadable production enablement refusal does not enable, bootstrap or kickstart'; fi
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the unreadable production enablement refusal leaves no daemon loaded'
+  ca_assert_gone
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" 'the unreadable production enablement refusal clears its anchor'
+
+  cfw_prod_entry_fixture
+  ca_root install
+  assert_eq 0 "$CA_RC" "the baseline production install succeeds ($(<"$CA_ERR"))"
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the baseline production install loads the daemon'
+  : >"$CA_ST/firewall_prod_disabled" || fail 'cannot mark the loaded production daemon disabled'
+  cfw_start_check
+  assert_eq 77 "$CFW_RC" 'production start check with a disabled daemon exits unsafe'
+  assert_contains 'LaunchDaemon underground.firewall-production is disabled in the system domain' "$(<"$CFW_ERR")" 'the disabled production start check names the daemon'
+  assert_contains 'restore firewall before exposure' "$(<"$CFW_ERR")" 'the disabled production start check says to restore the firewall'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root install
+  assert_eq 77 "$CA_RC" 'the production rerun with a loaded disabled daemon exits unsafe'
+  assert_eq 'FAIL firewall-loader' "$(tail -n 1 "$CA_OUT")" 'the loaded disabled production rerun ends at firewall-loader'
+  assert_contains 'LaunchDaemon underground.firewall-production is disabled in the system domain' "$(<"$CA_ERR")" 'the loaded disabled production rerun names the daemon'
+  cfw_repair_state 'the loaded disabled production rerun' "$before_record" "$before_tree" "$before_pf" "$before_launch"
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the loaded disabled production rerun leaves the daemon loaded'
+  ug_firewall_prod_loader_check || fail 'the loaded disabled production rerun leaves the loader intact'
+  ug_firewall_prod_daemon_check || fail 'the loaded disabled production rerun leaves the plist intact'
+  ug_firewall_prod_conf_check || fail 'the loaded disabled production rerun leaves the config intact'
+  ug_firewall_prod_verify_rules || fail 'the loaded disabled production rerun leaves the anchor intact'
+
+  /bin/rm -f "$CA_ST/firewall_prod_disabled" || fail 'cannot clear the production disabled marker'
+  : >"$CA_ST/firewall_disabled_unreadable" || fail 'cannot mark production enablement unreadable'
+  cfw_start_check
+  assert_eq 77 "$CFW_RC" 'production start check with unreadable enablement exits unsafe'
+  assert_contains 'cannot verify system LaunchDaemon enablement for underground.firewall-production' "$(<"$CFW_ERR")" 'the unreadable production start check names the daemon'
+  assert_contains 'restore firewall before exposure' "$(<"$CFW_ERR")" 'the unreadable production start check says to restore the firewall'
+  [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the unreadable production start check leaves the daemon loaded'
+  if grep -q '^enable ' "$CA_ST/launchctl.log"; then fail 'no step auto-enables the production firewall daemon'; fi
 }

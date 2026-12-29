@@ -59,7 +59,7 @@ if ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ || ENV['SV_AGENT_UID'].to_s =~ /\A[0-
       SVStat.new(st, SV_FAKE)
     elsif SV_FAKE && root_path
       SVStat.new(st, 0)
-    elsif agent_path && ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/
+    elsif p == ENV['SV_AGENT_HOME'] && ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/
       SVStat.new(st, ENV['SV_AGENT_UID'].to_i)
     else
       st
@@ -186,6 +186,17 @@ case $1 in
     fi
     rm -f "$st/loaded/$k" "$st/mode/$k"
     exit 0 ;;
+  print-disabled)
+    [[ ! -f $st/overrides_unreadable ]] || exit 1
+    printf 'disabled services = {\n'
+    for f in "$st"/disabled/*; do
+      [[ -f $f ]] || continue
+      label=$(<"$f")
+      [[ -n $label ]] || continue
+      printf '    "%s" => disabled\n' "${label##*/}"
+    done
+    printf '}\n'
+    exit 0 ;;
   disable)
     if [[ $2 == *underground.svc.* ]]; then
       [[ -f $st/disable_fail ]] && exit 1
@@ -195,7 +206,7 @@ case $1 in
     k=$(key "$2")
     if [[ -f $st/lingering/$k ]]; then echo "service is still loaded"; exit 1; fi
     mkdir -p "$st/disabled"
-    : >"$st/disabled/$k"
+    printf '%s\n' "$2" >"$st/disabled/$k"
     exit 0 ;;
   enable)
     k=$(key "$2")
@@ -1049,7 +1060,7 @@ t_50_12() {
   sv_runner_run "$svc" --json ask
   assert_eq 124 "$SV_RUN_RC" 'a timed-out run uses 124'
   local state=$SV_AGENT_HOME/.local/state/underground/services/ask.json
-  assert_eq timeout "$(sv_jget pending.reason <"$state")" 'the timed-out side effect stays pending'
+  assert_eq timeout "$(sv_jget pending reason <"$state")" 'the timed-out side effect stays pending'
   sv_runner_run "$svc" --json ask
   assert_eq 76 "$SV_RUN_RC" 'a timed-out side effect refuses a blind retry'
   mkdir -p "$SV_STORE/receipts" || fail 'cannot make the receipt folder'
@@ -1211,6 +1222,8 @@ RUBY
   [[ ! -e $plist ]] || fail 'failed switch left the new plist behind'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'failed switch restored the off state'
   [[ -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'rollback did not restart the old service'
+  printf 'move2\n' >"$SV_ST/proof_receipt_move"
+  SV_PROOF_FLAGS=(--resource "$SV_PROOF_RES" --receipt "$SV_PROOF_REC" --move-id move2)
   rm -f "$SV_ST/noruns"
   printf 'always\n' >"$SV_ST/mode/gui_501_com_old_one"
   out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
@@ -1386,8 +1399,12 @@ JSON
 t_50_19() {
   csetup_fixture
   printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nproxy_port: 443\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
-  ca_load_config
-  assert_eq 443 "$cfg_proxy_port" 'proxy_port is loaded'
+  local rc=0
+  ug_config_load "$CA_CONFIG" || rc=$?
+  assert_eq 78 "$rc" 'the config parser refuses the shared live port'
+  assert_contains 'proxy_port 443 is a live port' "$ug_config_error" 'the config error names the live port'
+  cfg_sync=1
+  cfg_proxy_port=443
   ug_plan_refusal_checks
   local found=0 msg
   for msg in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
@@ -1636,6 +1653,8 @@ t_50_23() {
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the unproven always start restored the off state'
   [[ -f $SV_ST/loaded/gui_501_com_old_keep ]] || fail 'the unproven always start did not restore the old job'
   [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the unproven always start left the new plist'
+  printf 'move2\n' >"$SV_ST/proof_receipt_move"
+  SV_PROOF_FLAGS=(--resource "$SV_PROOF_RES" --receipt "$SV_PROOF_REC" --move-id move2)
   rm -f "$SV_ST/noruns"
   printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":2,"timeout":false,"limit":null,"runs":3,"failures":2,"start_failed":true}\n' "$SV_COMMIT" >"$state"
   chmod 600 "$state"
@@ -2677,7 +2696,7 @@ PLIST
 
 t_42_57() {
   sv_runner_fixture
-  printf '#!/bin/sh\n/usr/bin/env | /usr/bin/sort > "%s"\n' "$SV_T/receipt" >"$SV_ROOT/prog.sh"
+  printf '#!/bin/sh\n/usr/bin/env | /usr/bin/sort\n' >"$SV_ROOT/prog.sh"
   chmod 755 "$SV_ROOT/prog.sh"
   local svc receipt
   svc=$(sv_agent_service 1)
@@ -2685,7 +2704,7 @@ t_42_57() {
   sv_runner_run "$svc" ask --status
   unset SV_AS RUBYLIB NODE_PATH PYTHONPATH LD_PRELOAD
   assert_eq 0 "$SV_RUN_RC" "clean launch succeeds ($(<"$SV_T/run.err"))"
-  receipt=$(<"$SV_T/receipt")
+  receipt=$(<"$SV_T/run.out")
   assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' "$receipt" 'clean launch sets the fixed PATH'
   [[ $receipt != *RUBYLIB* && $receipt != *NODE_PATH* && $receipt != *PYTHONPATH* && $receipt != *LD_PRELOAD* ]] ||
     fail 'hostile plugin/library search variables leaked into the verified release launch'

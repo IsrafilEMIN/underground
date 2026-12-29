@@ -2163,13 +2163,13 @@ YAML
   cp_ok
   printf 'a\n' >"$CP_SRC2/a.txt"
   printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n' >"$CP_SRC2/places.yml"
-  ( export CP_CRASH=cleanup; cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2")
+  ( export CP_CRASH=cleanup; cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2")
   assert_eq cleanup "$(cp_crashed)" 'the delivery stopped after the switch'
   assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the post-switch crash keeps the new generation active'
   [[ -f $CP_DATA/withdrawal-journal.json && -f $CP_DATA/withdrawal-approval.json ]] ||
     fail 'the post-switch crash kept its journal and approval'
-  [[ -f $CP_STORE/keys/k ]] || fail 'the post-switch crash left the stale key for recovery'
-  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  [[ -f $CP_STORE/keys/k ]] || fail 'the post-switch crash removed the stale key before recovery'
+  cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2"
   cp_ok
   assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'recovery completes the committed delivery'
   [[ ! -e $CP_DATA/withdrawal-journal.json && ! -e $CP_DATA/withdrawal-approval.json && ! -e $CP_STORE/keys/k ]] ||
@@ -2177,7 +2177,7 @@ YAML
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["drop"].inspect' "$CP_DATA/places/$CP_COMMIT2.json")" 'recovery clears the pending drop'
   local manifest
   manifest=$(<"$CP_DATA/places/$CP_COMMIT2.json")
-  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_run 0 "$CP_KEYS" "$CP_SRC2" "$CP_COMMIT2"
   cp_ok
   assert_eq "$manifest" "$(<"$CP_DATA/places/$CP_COMMIT2.json")" 'a replayed recovery leaves the same manifest'
   assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'a replayed recovery keeps the same generation'
@@ -2443,7 +2443,7 @@ c04_store_fixture() {
   printf 'plain\n' >"$CP_SRC/a.txt"
   printf '#!/bin/sh\nexit 0\n' >"$CP_SRC/run"
   chmod 755 "$CP_SRC/run"
-  printf 'places:\n - from: a.txt\n to: .config/a.txt\n - from: run\n to: .config/run\n' >"$CP_SRC/places.yml"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: run\n    to: .config/run\n' >"$CP_SRC/places.yml"
   cp_run 0
   cp_ok
 }

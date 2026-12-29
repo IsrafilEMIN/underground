@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 p62_main_next() {
-  printf 'places:\n  - from: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write main places.yml'
+  printf 'places:\n  - from: item.txt\n    to: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write main places.yml'
   printf 'main\n' >"$CS_WORK/item.txt" || fail 'cannot write main item'
   cs_git -C "$CS_WORK" add -A || fail 'cannot add main files'
   cs_git -C "$CS_WORK" commit -q -m main || fail 'cannot commit main'
@@ -38,7 +38,7 @@ t_62_1() {
 
 t_62_2() {
   cs_fixture
-  printf 'places:\n  - from: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places.yml'
+  printf 'places:\n  - from: item.txt\n    to: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places.yml'
   printf 'one\n' >"$CS_WORK/item.txt" || fail 'cannot write item.txt'
   cs_publish one
   local tip=$CS_TIP
@@ -89,7 +89,7 @@ t_62_3() {
 
 t_62_4() {
   cs_fixture
-  printf 'places:\n  - from: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places.yml'
+  printf 'places:\n  - from: item.txt\n    to: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places.yml'
   printf 'one\n' >"$CS_WORK/item.txt" || fail 'cannot write item.txt'
   cs_publish one
   local tip=$CS_TIP
@@ -116,7 +116,7 @@ t_62_4() {
 
 t_62_5() {
   cs_fixture
-  printf 'places:\n  - from: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places.yml'
+  printf 'places:\n  - from: item.txt\n    to: item.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places.yml'
   printf 'one\n' >"$CS_WORK/item.txt" || fail 'cannot write item.txt'
   cs_publish one
   local tip=$CS_TIP
@@ -194,7 +194,7 @@ t_62_7() {
   chmod 755 "$CS_WORK/bin/run" || fail 'cannot make bin/run executable'
   printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n  - from: bin/run\n    to: .config/bin/run\n' >"$CS_WORK/places.yml" ||
     fail 'cannot write places.yml'
-  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:.config/bin/run"]\n    as: owner\n    when: always\n' >"$CS_WORK/services.yml" ||
+  printf 'format: 1\nservices:\n  - name: one\n    run: ["store:bin/run"]\n    as: owner\n    when: always\n' >"$CS_WORK/services.yml" ||
     fail 'cannot write services.yml'
   cs_git -C "$CS_WORK" add -A || fail 'cannot add the first files'
   cs_git -C "$CS_WORK" commit -q -m first || fail 'cannot commit the first files'
@@ -273,9 +273,9 @@ SH
   local loaded=$lstate/loaded/user_$(id -u)_underground_svc_one
   assert_eq "$tip1" "$(readlink "$current")" 'the initial delivery points at the first commit'
   [[ -L $link ]] || fail 'the initial delivery did not create the link'
-  assert_eq "$CS_PROD/config/current/.config/a.txt" "$(readlink "$link")" 'the link points at the stored file'
+  assert_eq "$CS_PROD/config/current/a.txt" "$(readlink "$link")" 'the link points at the stored file'
   assert_eq a "$(<"$link")" 'the link reads the stored content'
-  [[ -f $plist && ! -L $plist ]] || fail 'the initial delivery did not write the service plist'
+  [[ -f $plist && ! -L $plist ]] || fail "the initial delivery did not write the service plist: $out"
   assert_contains 'underground.svc.one' "$(<"$plist")" 'the service plist names the service label'
   [[ -f $loaded ]] || fail 'the initial delivery did not load the service job'
   /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d["jobs"].is_a?(Hash) && d["jobs"].key?("one"))' \

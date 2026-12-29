@@ -387,7 +387,26 @@ module UG
       Digest::SHA256.hexdigest(JSON.generate(payload))
     end
 
+    def self.check_scan_roots!(roots)
+      expanded = CATEGORIES.map do |category|
+        root = roots.fetch(category)
+        fail!(76, 'incomplete', 'incomplete inventory', 'check every inventory location and scan again') unless text?(root)
+        File.expand_path(root)
+      end
+      if expanded.each_with_index.all? { |path, index| File.basename(path) == CATEGORIES[index] } &&
+         expanded.all? { |path| File.dirname(path) == File.dirname(expanded.first) }
+        parent = File.dirname(expanded.first)
+        st = begin
+          File.lstat(parent)
+        rescue SystemCallError
+          nil
+        end
+        fail!(76, 'incomplete', 'incomplete inventory', 'check every inventory location and scan again') unless st && st.directory? && !st.symlink?
+      end
+    end
+
     def self.collect_items(roots)
+      check_scan_roots!(roots)
       CATEGORIES.flat_map { |category| scan_category(category, roots.fetch(category)) }
                  .map { |item| canonical_item(item) }
                  .sort_by { |item| [CATEGORIES.index(item['category']), item['name']] }
@@ -446,7 +465,7 @@ module UG
 
     def self.parse_document(raw, id, text, action)
       begin
-        JSON.parse(raw, object_class: StrictHash)
+        JSON.parse(raw, object_class: StrictHash, allow_duplicate_key: false)
       rescue JSON::ParserError
         fail!(76, id, text, action)
       end
@@ -867,7 +886,7 @@ module UG
         restore_source_changed! unless tree_items_equal?(source_items, after_items)
         ensure_target_absent!(target)
         begin
-          Dir.rename(stage, target)
+          File.rename(stage, target)
         rescue Errno::EEXIST, Errno::ENOTEMPTY
           fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
         rescue SystemCallError
@@ -1059,7 +1078,7 @@ module UG
     def self.parse_category_meta(raw)
       fail!(77, 'metadata_mismatch', 'restored content does not match the manifest', 'restore the exact final backup again') unless raw.is_a?(String)
       doc = begin
-        JSON.parse(raw, object_class: StrictHash)
+        JSON.parse(raw, object_class: StrictHash, allow_duplicate_key: false)
       rescue JSON::ParserError
         nil
       end
@@ -1206,7 +1225,7 @@ module UG
         verify_tree(manifest, category_roots(stage), target_owner: target_owner)
         ensure_target_absent!(target)
         begin
-          Dir.rename(stage, target)
+          File.rename(stage, target)
         rescue Errno::EEXIST, Errno::ENOTEMPTY
           fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
         rescue SystemCallError
@@ -1596,7 +1615,7 @@ module UG
         verify_tree(manifest, category_roots(source))
         ensure_target_absent!(target)
         begin
-          Dir.rename(stage, target)
+          File.rename(stage, target)
         rescue Errno::EEXIST, Errno::ENOTEMPTY
           fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
         rescue SystemCallError
@@ -1757,7 +1776,7 @@ module UG
         restore_source_changed! unless account_items_equal?(items, account_items(source))
         ensure_target_absent!(target)
         begin
-          Dir.rename(stage, target)
+          File.rename(stage, target)
         rescue Errno::EEXIST, Errno::ENOTEMPTY
           fail!(76, 'target_exists', 'restore target already exists', 'choose a new isolated target and retry')
         rescue SystemCallError

@@ -818,8 +818,13 @@ ps_approve_withdrawal() {
   plan=$(printf '%s' "$out" | "$PS_RUBY" -rjson -e 'd=JSON.parse(STDIN.read); print((d["withdrawal"]||{})["plan_id"].to_s)') ||
     ps_die 'cannot read the withdrawal plan id' 1
   [[ $plan =~ ^[0-9a-f]{64}$ ]] || ps_die 'ug-sync --check did not return a withdrawal plan id' 1
-  rc=0
-  ps_run_setup "$PS_WORK/withdraw-approve.log" --config "$PS_SYNC_CONFIG" --approve-withdrawal "$plan" || rc=$?
+  while :; do
+    rc=0
+    ps_run_setup "$PS_WORK/withdraw-approve.log" --config "$PS_SYNC_CONFIG" --approve-withdrawal "$plan" || rc=$?
+    (( rc == 75 )) || break
+    (( SECONDS < deadline )) || ps_die 'withdrawal approval stayed busy' 75
+    sleep 1
+  done
   (( rc == 0 )) || ps_die "ug-setup --approve-withdrawal failed with exit $rc" "$rc"
   ps_ok "owner-approved withdrawal recorded (plan ${plan:0:12})"
 }
@@ -1120,7 +1125,6 @@ ps_owner_plist_any() {
 }
 
 ps_owner_marker_path() { printf '%s\n' "$PS_OWNER_HOME/.local/state/underground/services/proof-services-$1.marker"; }
-ps_agent_marker_path() { printf '%s\n' "$PS_AGENT_HOME/.local/state/underground/services/proof-services-$1.marker"; }
 
 ps_owner_marker_count() {
   local path
@@ -1134,8 +1138,8 @@ ps_owner_marker_count() {
 
 ps_agent_marker_count() {
   local path
-  path=$(ps_agent_marker_path "$1")
-  ps_agent_capture "/usr/bin/awk 'END { print NR + 0 }' $(ps_shq "$path") 2>/dev/null"
+  path="$PS_AGENT_HOME/.local/state/underground/services/$1.log"
+  ps_agent_capture "/usr/bin/awk -v tag=$(ps_shq "$1") '\$0 == \"tick \" tag { n++ } END { print n + 0 }' $(ps_shq "$path") 2>/dev/null"
   if [[ $PS_AGENT_RC == 0 && $PS_AGENT_OUT =~ ^[0-9]+$ ]]; then
     printf '%s\n' "$PS_AGENT_OUT"
   else
@@ -1797,6 +1801,10 @@ TXT
 set -eu
 umask 077
 tag=${1:-tick}
+if [ "$tag" = atick ]; then
+  printf 'tick %s\n' "$tag"
+  exit 0
+fi
 base="$HOME/.local/state/underground/services"
 out="$base/proof-services-$tag.marker"
 mkdir -p "$base"
@@ -1873,8 +1881,18 @@ SH
     "$c/proof-services/slow.sh" "$c/proof-services/always.sh" \
     "$c/proof-services/flaky.sh" "$c/proof-services/owner/own.sh" ||
     ps_die 'cannot mark fixture programs executable' 1
+  local previous="$PS_FOLDER/config/current/proof-tools" retained=''
+  if [[ -e $previous || -L $previous ]]; then
+    [[ -d $previous && ! -L $previous && -f $previous/marker.txt && ! -L $previous/marker.txt ]] &&
+      /usr/bin/grep -Eq '^proof-tools-marker [0-9a-f]{32}$' "$previous/marker.txt" ||
+      ps_die 'invalid retained tool proof marker' 77
+    /bin/mkdir "$c/proof-tools" && /bin/cp "$previous/marker.txt" "$c/proof-tools/marker.txt" ||
+      ps_die 'cannot preserve the retained tool proof marker' 1
+    retained='  - from: proof-tools/marker.txt'
+  fi
   cat >"$c/places.yml" <<YAML || ps_die 'cannot write places.yml' 1
 places:
+$retained
   - from: $PS_MARKER_NAME/marker.txt
   - from: proof-services/always.sh
   - from: proof-services/config.txt

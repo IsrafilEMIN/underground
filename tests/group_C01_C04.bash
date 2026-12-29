@@ -584,7 +584,8 @@ t_60_8() {
   assert_contains '<integer>30</integer>' "$text" 'the production daemon checks every 30 seconds'
   assert_contains '<string>/var/log/underground.firewall-production.log</string>' "$text" 'the production daemon has its own log'
   log=$(<"$CA_ST/launchctl.log")
-  assert_contains 'enable system/underground.firewall-production' "$log" 'the production install enables its daemon'
+  if grep -q '^enable system/underground.firewall-production$' "$CA_ST/launchctl.log"; then fail 'the production install does not auto-enable its daemon'; fi
+  assert_contains 'print-disabled system' "$log" 'the production install checks launchd enablement'
   assert_contains "bootstrap system $plist" "$log" 'the production install bootstraps its daemon'
   assert_contains 'kickstart -k system/underground.firewall-production' "$log" 'the production install kickstarts its daemon'
   assert_contains 'print system/underground.firewall-production' "$log" 'the production install checks the loaded job'
@@ -2182,6 +2183,7 @@ t_60_26() {
   c04_guard_expect "$current/a.txt" 'is writable' || fail 'writable target not refused'
   /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rguard - "$CP_ROOT" "$CP_ME" "$CP_T" "$home/a.txt" <<'RUBY' || fail 'guard did not distinguish a home alias from its writable target'
 root, owner, home, link = ARGV
+root = File.realpath(root)
 guard = UG::Guard.new({'account'=>{'name'=>'agent','owner'=>owner,'folder'=>root}},
   users: {'owner'=>{uid: Process.uid, home: home}, 'agent'=>nil, 'live'=>nil})
 [[link, 78, 'outside the protected folder'], [File.realpath(link), 77, 'is writable']].each do |path, code, text|
@@ -2933,6 +2935,20 @@ t_60_45() {
   g60_c04c_refused 'mixed layout'
   assert_eq flat "$(<"$flat/alpha")" 'flat marker is intact'
   rm "$flat/alpha" && rmdir "$flat" || fail 'cannot remove flat release marker'
+  local tool=$SV_ROOT/tools/alpha
+  local meta=$tool/.manifest-1.0 rule=$tool/.test-1.0
+  printf 'archive %064d\n' 0 >"$meta" || fail 'cannot write release metadata'
+  printf 'seconds 15\narg --version\n' >"$rule" || fail 'cannot write start rule metadata'
+  chmod 444 "$meta" "$rule" || fail 'cannot protect release metadata'
+  mv "$meta" "$SV_T/manifest-real" && ln -s "$SV_T/manifest-real" "$meta" || fail 'cannot link release metadata'
+  g60_c04c_refused 'mixed layout'
+  rm "$meta" && mv "$SV_T/manifest-real" "$meta" || fail 'cannot restore release metadata'
+  chmod 644 "$meta" || fail 'cannot make release metadata writable'
+  g60_c04c_refused 'mixed layout'
+  chmod 444 "$meta" || fail 'cannot protect restored release metadata'
+  chmod 555 "$rule" || fail 'cannot make start rule metadata executable'
+  g60_c04c_refused 'mixed layout'
+  chmod 444 "$rule" || fail 'cannot protect restored start rule metadata'
   g60_c04c_restored
 }
 

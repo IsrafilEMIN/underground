@@ -423,3 +423,63 @@ t_66_6() {
   if grep -q 'bootout system/underground.sources' "$CA_ST/launchctl.log"; then fail 'a dangling plist link still unloaded the job'; fi
   assert_eq "$before_rec" "$(<"$CA_FS/opt/underground/record")" 'the dangling-link refusal leaves the record unchanged'
 }
+
+# C09.112/C09.113: GUI remove-sync and rollback verify the loaded LaunchAgent
+# path, script and config before booting it out.
+t_66_7() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  local marker rec uid rc=0 proof_rc=0 sp
+  local gui_plist=$CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist
+  uid=$(ug_user_uid "$CA_USER")
+  for marker in sync_agent_wrong_identity sync_agent_wrong_args sync_agent_wrong_config; do
+    : >"$CA_ST/$marker"
+    rc=0; ug_sync_item_check syncagent "$(ug_sync_agent_logical)" || rc=$?
+    assert_eq 1 "$rc" "$marker fails the sync agent check"
+    proof_rc=0; ug_sync_proof >/dev/null 2>&1 || proof_rc=$?
+    assert_eq 1 "$proof_rc" "$marker fails the sync proof"
+    rec=$(<"$CA_FS/opt/underground/record")
+    : >"$CA_ST/launchctl.log"
+    ca_root remove-sync
+    assert_eq 77 "$CA_RC" "$marker refuses remove-sync"
+    assert_eq 'FAIL remove-sync' "$(tail -n 1 "$CA_OUT")" "$marker refusal ends FAIL remove-sync"
+    assert_contains 'LaunchAgent underground.sources is loaded but does not match this installation' "$(<"$CA_ERR")" "$marker refusal names the loaded mismatch"
+    if grep -q "bootout gui/$uid/underground.sources" "$CA_ST/launchctl.log"; then fail "$marker booted out a wrong GUI job"; fi
+    assert_eq "$rec" "$(<"$CA_FS/opt/underground/record")" "$marker leaves the record unchanged"
+    [[ -f $gui_plist && -e $CA_ST/sync_agent_loaded ]] || fail "$marker removed the installed GUI job"
+    /bin/rm -f "$CA_ST/$marker"
+  done
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "matching GUI identity allows remove-sync ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'matching GUI identity remove-sync ends PASS'
+  csetup_assert_sync_runtime_gone
+
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
+  : >"$CA_ST/sync_agent_wrong_identity"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a wrong loaded GUI identity fails the install'
+  assert_eq 'FAIL sync-agent' "$(tail -n 1 "$CA_OUT")" 'the wrong loaded GUI identity names the sync agent step'
+  assert_contains 'LaunchAgent underground.sources loaded identity or arguments do not match' "$(<"$CA_ERR")" 'the GUI install refusal names the loaded mismatch'
+  uid=$(ug_user_uid "$CA_USER")
+  if grep -q "bootout gui/$uid/underground.sources" "$CA_ST/launchctl.log"; then fail 'rollback booted out a wrong GUI job'; fi
+  [[ -e $CA_ST/sync_agent_loaded ]] || fail 'rollback unloaded the wrong GUI job'
+  [[ ! -e $gui_plist ]] || fail 'rollback left the GUI sync plist'
+  [[ $(<"$CA_FS/opt/underground/record") != *'syncagent '* ]] || fail 'rollback kept a syncagent record line'
+
+  csetup_fixture
+  csetup_install_account
+  g66_system_config 30
+  csetup_stage_sync
+  ca_root install
+  assert_eq 0 "$CA_RC" "system sync install succeeds before lost system plist coverage ($(<"$CA_ERR"))"
+  sp=$CA_FS/Library/LaunchDaemons/underground.sources.plist
+  /bin/rm -f "$sp" || fail 'cannot remove the system sync plist'
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync unloads the recorded system job whose plist is missing ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'lost system plist remove-sync ends PASS'
+  csetup_assert_sync_runtime_gone
+  [[ $(<"$CA_FS/opt/underground/record") != *'syncagent '* && $(<"$CA_FS/opt/underground/record") != *'toolsdaemon '* ]] || fail 'lost system plist remove-sync drops the system daemon records'
+}

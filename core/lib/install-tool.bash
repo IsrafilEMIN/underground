@@ -30,6 +30,11 @@ fi
 # Root reads staged files only after all non-system staging processes have ended.
 
 ins_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# A non-root installer serves a store owned by its caller: the files it writes
+# belong to that user, so that user is the trusted owner for verification.
+if (( EUID != 0 )) && [[ -z ${ug_trusted_owner:-} ]]; then
+  ug_trusted_owner=$(/usr/bin/id -un 2>/dev/null) || ug_trusted_owner=
+fi
 # shellcheck source=core/lib/base.bash disable=SC1091
 source "$ins_lib_dir/base.bash"
 ins_src_root=$(cd "$ins_lib_dir/.." && pwd -P)

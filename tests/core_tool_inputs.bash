@@ -92,13 +92,13 @@ t_49_19() {
   mkdir -p "$IN47_TOOLS/demo/1.0.0" || fail 'make demo tool folder'
   printf 'demo\n' >"$IN47_TOOLS/demo/1.0.0/demo"
   chmod 555 "$IN47_TOOLS/demo/1.0.0/demo"
+  ln -s 1.0.0 "$IN47_TOOLS/demo/current" || fail 'cannot link the archived tool current'
   chmod 555 "$IN47_TOOLS/demo/1.0.0" "$IN47_TOOLS/demo"
-  ln -s 1.0.0 "$IN47_TOOLS/demo/current"
   printf 'keep\n' >"$IN47_TOOLS/keep.txt"
   mkdir -p "$IN47_TOOLS/guard/1.0" || fail 'make guard tool folder'
   printf 'guard\n' >"$IN47_TOOLS/guard/1.0/guard"
   chmod 555 "$IN47_TOOLS/guard/1.0/guard"
-  ln -s 1.0 "$IN47_TOOLS/guard/current"
+  ln -s 1.0 "$IN47_TOOLS/guard/current" || fail 'cannot link the refused tool current'
   printf 'unexpected\n' >"$IN47_TOOLS/guard/unrelated.txt"
   chmod 555 "$IN47_TOOLS/guard/1.0" "$IN47_TOOLS/guard"
   local c1=1111111111111111111111111111111111111111
@@ -172,8 +172,8 @@ t_49_19() {
   mkdir -p "$IN47_TOOLS/stay/2.0" || fail 'make stay tool folder'
   printf 'stay\n' >"$IN47_TOOLS/stay/2.0/stay"
   chmod 555 "$IN47_TOOLS/stay/2.0/stay"
+  ln -s 2.0 "$IN47_TOOLS/stay/current" || fail 'cannot link the stay tool current'
   chmod 555 "$IN47_TOOLS/stay/2.0" "$IN47_TOOLS/stay"
-  ln -s 2.0 "$IN47_TOOLS/stay/current"
   local stay_mode stay_dir_mode
   stay_mode=$(ug_mode "$IN47_TOOLS/stay/2.0/stay")
   stay_dir_mode=$(ug_mode "$IN47_TOOLS/stay")

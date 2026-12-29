@@ -1,7 +1,34 @@
 # shellcheck shell=bash
 
 sv_marker_program() {
-  printf '#!/bin/sh\nprintf "ran\\n" >> "%s"\n' "$SV_T/receipt" >"$1" || fail 'write the receiver'
+  printf '#!/bin/sh\nprintf "ran\\n" >> "$HOME/receipt"\n' >"$1" || fail 'write the receiver'
+}
+
+sv_stdout_marker_program() {
+  printf '#!/bin/sh\nprintf "ran\\n"\n' >"$1" || fail 'write the receiver'
+}
+
+sv_c09_tool_program() {
+  local dir=$SV_ROOT/tools/demo/current/bin
+  local state_root=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions
+  mkdir -p "$dir" "$state_root" || fail 'cannot make the tool fixture'
+  chmod 755 "$SV_ROOT/tools" "$SV_ROOT/tools/demo" "$SV_ROOT/tools/demo/current" "$dir" \
+    "$SV_AGENT_HOME/.local" "$SV_AGENT_HOME/.local/state" \
+    "$SV_AGENT_HOME/.local/state/ug-data" "$SV_AGENT_HOME/.local/state/ug-data/demo" ||
+    fail 'cannot open the tool fixture folders'
+  chmod 700 "$state_root" || fail 'cannot protect the tool state folder'
+  export SV_WRITABLE='{"state":[".local/state/ug-data/demo/sessions"],"cache":[],"writes":[]}'
+  SV_C09_TOOL=$dir/run
+}
+
+sv_c09_agent_service() {
+  local tool=$1 limit=${2:-30}
+  sv_agent_service "$limit" | /usr/bin/ruby -rjson -e '
+    d = JSON.parse(STDIN.read)
+    d[0]["argv"][0] = ARGV[0]
+    d[0]["paths"] = [ARGV[0]]
+    puts JSON.generate(d)
+  ' "$tool"
 }
 
 sv_agent_request() {
@@ -13,30 +40,36 @@ sv_agent_request() {
 
 t_50_77() {
   sv_runner_fixture
-  sv_marker_program "$SV_ROOT/prog.sh"
-  local svc
-  svc=$(sv_agent_service 30)
+  local tool svc receipt=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions/receipt
+  sv_c09_tool_program
+  tool=$SV_C09_TOOL
+  sv_marker_program "$tool"
+  chmod 555 "$tool" || fail 'cannot protect the marker program'
+  svc=$(sv_c09_agent_service "$tool" 30)
   SV_ROOT=$SV_ROOT/other SV_SERVICES="$svc" /usr/bin/ruby "$SV_T/manifest.rb" || fail 'write the mismatched manifest'
   sv_agent_request "$SV_CORE/bin/ug-run" --root "$SV_ROOT" --json ask
   assert_eq 2 "$SV_RUN_RC" 'refuse a manifest for another folder'
   assert_contains 'this account cannot run' "$(sv_jget stderr <"$SV_T/run.out")" 'name the account refusal'
-  [[ ! -e $SV_T/receipt && ! -e $SV_AGENT_HOME/.local/state/underground/services/ask.json ]] || fail 'a mismatched manifest started a run'
+  [[ ! -e $receipt && ! -e $SV_AGENT_HOME/.local/state/underground/services/ask.json ]] || fail 'a mismatched manifest started a run'
   sv_runner_run "$svc" --json ask
   assert_eq 0 "$SV_RUN_RC" 'accept the same service with the matching folder'
-  assert_eq ran "$(<"$SV_T/receipt")" 'the matching service reached the receiver'
+  assert_eq ran "$(<"$receipt")" 'the matching service reached the receiver'
 }
 
 t_50_78() {
   sv_runner_fixture
-  sv_marker_program "$SV_ROOT/prog.sh"
-  chmod 644 "$SV_ROOT/prog.sh" || fail 'remove execute permission'
-  sv_runner_run "$(sv_agent_service 30)" --json ask
+  local tool receipt=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions/receipt
+  sv_c09_tool_program
+  tool=$SV_C09_TOOL
+  sv_marker_program "$tool"
+  chmod 644 "$tool" || fail 'remove execute permission'
+  sv_runner_run "$(sv_c09_agent_service "$tool" 30)" --json ask
   assert_eq 2 "$SV_RUN_RC" 'refuse a non-executable program'
   /usr/bin/ruby -rjson -e '
     d = JSON.parse(STDIN.read)
     abort unless d.fetch("child_exit").nil? && d.fetch("stderr").include?("program could not be started")
   ' <"$SV_T/run.out" || fail 'report a start refusal without a child exit'
-  [[ ! -e $SV_T/receipt ]] || fail 'the non-executable program ran'
+  [[ ! -e $receipt ]] || fail 'the non-executable program ran'
 }
 
 t_50_79() {
@@ -46,7 +79,7 @@ t_50_79() {
   local prog=$SV_STORE/$SV_COMMIT/bin/run runner=$UG_REPO_ROOT/core/bin/ug-run
   mkdir -p "$SV_STORE/$SV_COMMIT/bin"
   chmod 755 "$SV_STORE/$SV_COMMIT" "$SV_STORE/$SV_COMMIT/bin"
-  sv_marker_program "$prog"
+  sv_stdout_marker_program "$prog"
   chmod 555 "$prog"
   cat >"$SV_STORE/services-agent.json" <<JSON
 {"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","argv":["$prog"],"paths":["$prog"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
@@ -57,21 +90,24 @@ JSON
   chmod 755 "$SV_ROOT" || fail 'close the protected folder'
   assert_eq 77 "$SV_RUN_RC" 'an open protected folder blocks a start'
   assert_contains "protected folder $SV_ROOT is open to group or others" "$(<"$SV_T/run.err")" 'name the open wall'
-  [[ ! -e $SV_T/receipt ]] || fail 'the open wall allowed a start'
+  [[ ! -s $SV_T/run.out ]] || fail 'the open wall allowed a start'
   sv_agent_request "$runner" --root "$SV_ROOT" ask
   assert_eq 0 "$SV_RUN_RC" "the repaired wall permits the start ($(<"$SV_T/run.err"))"
-  assert_eq ran "$(<"$SV_T/receipt")" 'the service ran after repair'
+  assert_eq ran "$(<"$SV_T/run.out")" 'the service ran after repair'
 }
 
 t_50_80() {
   sv_runner_fixture
-  sv_marker_program "$SV_ROOT/prog.sh"
-  local i args=()
+  local tool receipt=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions/receipt i args=()
+  sv_c09_tool_program
+  tool=$SV_C09_TOOL
+  sv_marker_program "$tool"
+  chmod 555 "$tool" || fail 'cannot protect the marker program'
   for ((i=0; i<51; i++)); do args+=(--status); done
-  sv_runner_run "$(sv_agent_service 30)" --json ask "${args[@]}"
+  sv_runner_run "$(sv_c09_agent_service "$tool" 30)" --json ask "${args[@]}"
   assert_eq 2 "$SV_RUN_RC" 'refuse 51 individually allowed arguments'
   assert_contains 'too many arguments' "$(sv_jget stderr <"$SV_T/run.out")" 'name the count limit'
-  [[ ! -e $SV_T/receipt ]] || fail 'too many arguments reached the receiver'
+  [[ ! -e $receipt ]] || fail 'too many arguments reached the receiver'
 }
 
 sv_invalid_delivery() {
@@ -107,19 +143,23 @@ t_50_82() {
 
 t_50_83() {
   sv_runner_fixture
-  local svc state=$SV_AGENT_HOME/.local/state/underground pid i
-  svc=$(sv_agent_service 1)
-  cat >"$SV_ROOT/prog.sh" <<SH
+  local tool svc state=$SV_AGENT_HOME/.local/state/underground
+  local state_root=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions pid i
+  sv_c09_tool_program
+  tool=$SV_C09_TOOL
+  svc=$(sv_c09_agent_service "$tool" 1)
+  cat >"$tool" <<SH
 #!/bin/sh
-printf 'started\n' >"$SV_T/receipt"
+printf 'started\n' >"\$HOME/receipt"
 sleep 30 &
-echo \$! >"$SV_T/pid"
+echo \$! >"\$HOME/pid"
 exec sleep 30
 SH
+  chmod 555 "$tool" || fail 'cannot protect the timeout program'
   sv_runner_run "$svc" --json ask
   assert_eq 124 "$SV_RUN_RC" 'the time limit stops the service'
-  assert_eq started "$(<"$SV_T/receipt")" 'the pre-timeout effect remains'
-  pid=$(<"$SV_T/pid")
+  assert_eq started "$(<"$state_root/receipt")" 'the pre-timeout effect remains'
+  pid=$(<"$state_root/pid")
   [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'the service did not record its descendant'
   for ((i=0; i<20; i++)); do
     kill -0 "$pid" 2>/dev/null || break
@@ -140,8 +180,9 @@ SH
   assert_eq 76 "$SV_RUN_RC" 'a timed-out side effect blocks a blind repeat'
   assert_contains 'effect uncertain' "$(<"$SV_T/run.err")" 'the timeout repeat refusal names the uncertainty'
   assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["runs"]' "$state/services/ask.json")" 'the refused repeat added no run'
-  printf '#!/bin/sh\nexec sleep 30\n' >"$SV_ROOT/prog.sh"
-  chmod 755 "$SV_ROOT/prog.sh"
+  chmod 755 "$tool" || fail 'cannot reopen the timeout program'
+  printf '#!/bin/sh\nexec sleep 30\n' >"$tool"
+  chmod 755 "$tool"
   local svc2
   svc2=$(printf '%s' "$svc" | sed 's/"name":"ask"/"name":"ask2"/')
   sv_runner_run "$svc2" ask2
@@ -151,17 +192,21 @@ SH
 
 t_50_84() {
   sv_runner_fixture
-  sv_marker_program "$SV_ROOT/prog.sh"
+  local tool receipt=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions/receipt
+  sv_c09_tool_program
+  tool=$SV_C09_TOOL
+  sv_marker_program "$tool"
+  chmod 555 "$tool" || fail 'cannot protect the marker program'
   sv_config
   printf 'alert: ["%s/missing-notifier"]\n' "$SV_T" >>"$SV_T/host.yml"
   chmod 644 "$SV_T/host.yml"
-  SV_SERVICES="$(sv_agent_service 30)" /usr/bin/ruby "$SV_T/manifest.rb" || fail 'write the agent manifest'
+  SV_SERVICES="$(sv_c09_agent_service "$tool" 30)" /usr/bin/ruby "$SV_T/manifest.rb" || fail 'write the agent manifest'
   sv_agent_request "$SV_CORE/bin/ug-run" --config "$SV_T/host.yml" --json ask --status
   assert_eq 0 "$SV_RUN_RC" 'a missing notifier does not block a service'
   sv_run_result "$SV_T/run.out" ok 0 0 false '' 'service success without a notifier'
   assert_eq '' "$(<"$SV_T/run.err")" 'no notifier error on stderr'
   assert_eq '' "$(sv_jget stderr <"$SV_T/run.out")" 'no notifier error in JSON'
-  printf 'ran\n' | cmp -s - "$SV_T/receipt" || fail 'the receiver must see exactly one request'
+  printf 'ran\n' | cmp -s - "$receipt" || fail 'the receiver must see exactly one request'
 }
 
 t_50_85() {

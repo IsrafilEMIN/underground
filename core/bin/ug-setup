@@ -16,7 +16,8 @@ setup_preview_error() {
   local json=$1 rc=$2 out text action what
   out=$(UG_PREVIEW="$json" /usr/bin/ruby -rjson -e '
 begin
-  e = JSON.parse(ENV.fetch("UG_PREVIEW"))["error"]
+  doc = JSON.parse(ENV.fetch("UG_PREVIEW"))
+  e = doc.fetch("error", doc)
   raise unless e.is_a?(Hash)
   text = e["text"]
   action = e["do"]
@@ -120,15 +121,17 @@ if (( approve_set )); then
   [[ -x $sync_bin ]] || ug_stop ug-setup refused 'sync is not installed; run ug-setup once without --approve-withdrawal'
   preview=''; rc=0
   preview=$("$sync_bin" --check --json --config "$config" 2>/dev/null) || rc=$?
+  if (( rc != 0 )); then
+    setup_preview_error "$preview" "$rc"
+    exit "$rc"
+  fi
   msg=''
-  msg=$(UG_PREVIEW="$preview" UG_PREVIEW_RC="$rc" /usr/bin/ruby -I "$src/lib" -rplaces -rjson - "$cfg_folder/owner" "$approve" <<'RUBY'
+  msg=$(UG_PREVIEW="$preview" /usr/bin/ruby -I "$src/lib" -rplaces -rjson - "$cfg_folder/owner" "$approve" <<'RUBY'
 data, plan = ARGV
 raw = ENV.fetch('UG_PREVIEW', '')
 if raw.strip.empty?
-  code = ENV.fetch('UG_PREVIEW_RC', '70').to_i
-  code = 70 if code.zero?
-  warn "ug-setup: the withdrawal preview failed with exit #{code}; check the installation"
-  exit code
+  warn "ug-setup: the withdrawal preview was empty; check the installation"
+  exit 70
 end
 begin
   UG::Places.approve_withdrawal(data, raw, plan)

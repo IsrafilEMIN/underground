@@ -151,7 +151,13 @@ ug_keys_check() {
   local f c='' l; f=$(ug_keys_file_path); [[ -f $f && ! -L $f && $(ug_mode_of "$f") == 444 ]] || return 1
   for l in "${cfg_key_lines[@]}"; do c+="$l"$'\n'; done; [[ $(<"$f") == "${c%$'\n'}" ]]
 }
-ug_keys_undo() { ug_rm_exact "$(ug_keys_file_path)" || return 1; }
+ug_keys_undo() {
+  local dir
+  dir=$(ug_keys_dir_path)
+  [[ ! -L $dir ]] || return 1
+  ug_rm_exact "$(ug_keys_file_path)" || return 1
+  [[ ! -d $dir ]] || rmdir -- "$dir"
+}
 ug_stage_name=_ugstage
 ug_group_primary_gid() {
   local raw v

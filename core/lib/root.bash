@@ -263,6 +263,7 @@ ug_root_install() {
   if (( ${cfg_sync:-0} )); then
     if ! ug_sync_install_steps; then sync_rc=$(ug_sync_fail_rc); ug_fail_step "${ug_step_name:-install}" "$sync_rc"; return "$sync_rc"; fi
   else
+    ug_record_snapshot_prior
     install_rc=0
     ug_install_steps || install_rc=$?
     if (( install_rc != 0 )) || ! ug_walls_step; then

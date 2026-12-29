@@ -800,9 +800,6 @@ module UG
         if missing.include?('tools.yml')
           raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
         end
-        unless withdrawal['dependents'].empty?
-          raise Error.new(2, 'withdrawal-dependents', 'dependent items remain', 'remove dependents with owner approval')
-        end
         approval = nil
         if !removals.empty? || missing.include?('places.yml') || missing.include?('services.yml')
           approval = UG::Places.read_approval(@data)
@@ -817,6 +814,9 @@ module UG
             end
           end
           approved_withdrawal = true
+        end
+        unless withdrawal['dependents'].empty?
+          raise Error.new(2, 'withdrawal-dependents', 'dependent items remain', 'remove dependents with owner approval')
         end
         if !removals.empty?
           unless approved
@@ -2358,15 +2358,9 @@ module UG
       '"' + value.gsub(/[\\"]/) { |c| "\\#{c}" } + '"'
     end
 
-    def validator_profile(source)
-      deny = [source, @data, @key_dir]
-      begin
-        deny << Etc.getpwuid(Process.euid).dir
-      rescue ArgumentError, SystemCallError
-        nil
-      end
+    def sandbox_paths(values)
       paths = []
-      deny.compact.each do |path|
+      values.compact.each do |path|
         next unless path.is_a?(String) && path.start_with?('/') && path != '/'
         paths << path
         begin
@@ -2376,10 +2370,33 @@ module UG
           nil
         end
       end
+      paths.uniq
+    end
+
+    def sandbox_under?(path, roots)
+      roots.any? { |root| path == root || path.start_with?("#{root}/") }
+    end
+
+    def validator_profile(source)
+      sensitive = sandbox_paths([source, @data, @key_dir])
+      deny = [source, @data, @key_dir]
+      begin
+        deny << Etc.getpwuid(Process.euid).dir
+      rescue ArgumentError, SystemCallError
+        nil
+      end
+      paths = sandbox_paths(deny)
+      allowed = sandbox_paths(@validator_allow_paths || []).reject do |path|
+        sandbox_under?(path, sensitive)
+      end
       lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
                '(allow file-write*', '  (literal "/dev/null")', ')']
-      paths.uniq.each do |path|
+      paths.each do |path|
         lines << "(deny file-read* (subpath #{sandbox_quote(path)}))"
+      end
+      allowed.each do |path|
+        next unless sandbox_under?(path, paths)
+        lines << "(allow file-read* (subpath #{sandbox_quote(path)}))"
       end
       lines.join("\n") + "\n"
     end
@@ -2430,6 +2447,7 @@ module UG
         rescue SystemCallError
           unsafe!('validator not isolated', 'hold change or approve isolated validator')
         end
+        @validator_allow_paths = [staged]
         argv = [[sandbox, sandbox], '-p', validator_profile(source),
                 RbConfig.ruby, '-e', code, spec['harness'], staged]
         result = run_bounded_command(argv, validator_env, spec['seconds'])
@@ -2459,6 +2477,7 @@ module UG
         unsafe!('validator not isolated', 'hold change or approve isolated validator')
       end
       sandbox = validator_sandbox!
+      @validator_allow_paths = [staged, program]
       argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args'], staged]
       result = run_bounded_command(argv, validator_env, spec['seconds'])
       if result == :timeout

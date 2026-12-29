@@ -107,7 +107,7 @@ t_44_2() {
   assert_contains '"id":"moved"' "$CM_OUT" 'moved items make a moved message'
   assert_contains 'moved 1 existing item(s) aside' "$CM_OUT" 'the moved message gives a count'
   [[ $CM_OUT != *'notes.txt'* ]] || fail 'the status does not name moved paths'
-  [[ $CM_OUT != *'"id":"held"'* ]] || fail 'the held message ends when nothing is held'
+  /usr/bin/ruby -rjson -e 'exit 1 if (JSON.parse(ARGV[0])["messages"] || []).any? { |m| m["id"] == "held" }' "$CM_OUT" || fail 'the held message ends when nothing is held'
   cm_record ok abc1234 ''
   assert_contains '"state":"ok"' "$CM_OUT" 'an empty result clears held and moved'
 }

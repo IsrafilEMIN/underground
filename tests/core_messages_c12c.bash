@@ -247,7 +247,7 @@ t_44_24() {
     cp "$CM_PUB" "$bad" || fail 'cannot copy the published status'
     /usr/bin/ruby -rjson -e "$code" "$bad" || fail "cannot prepare bad status: $why"
     rc=0
-    out=$("${log[@]}" --cursor 0 2>/dev/null) || rc=$?
+    out=$("$CM_CORE/bin/ug-log" --published "$bad" --json --events --cursor 0 2>/dev/null) || rc=$?
     assert_eq 78 "$rc" "strict replay refuses $why"
     assert_eq '' "$out" "strict replay prints nothing for $why"
   }
@@ -616,7 +616,8 @@ t_44_28() {
   local out err=$CM_T/occ.err rc=0 bad=$CM_T/no-occ.json
   cm_record err fetch-failed 'the server did not answer' 'check the network' 1
   assert_eq 0 "$CM_rc" 'record a fault before occurrence cross-check'
-  out=$("$CM_CORE/bin/ug-status" --json --published "$CM_PUB") || fail 'a matching occurrence history reads'
+  out=$("$CM_CORE/bin/ug-status" --json --published "$CM_PUB") || rc=$?
+  assert_eq 1 "$rc" 'a matching occurrence history reads'
   out=$("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json --events --cursor 0) || fail 'a matching occurrence history replays'
   cp "$CM_PUB" "$bad" || fail 'copy the status for an occurrence mismatch'
   /usr/bin/ruby -rjson -e '

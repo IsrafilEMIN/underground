@@ -387,7 +387,7 @@ cs_prod_install() {
   mkdir "$CS_PROD_OWNER" || fail 'cannot make the production owner data folder'
   chmod 700 "$CS_PROD_OWNER" || fail 'cannot set the production owner data mode'
   cp -R "$UG_REPO_ROOT/core/bin" "$UG_REPO_ROOT/core/lib" "$CS_PROD/" || fail 'cannot stage production code'
-  cat >"$CS_PROD/lib/links.rb" <<'RUBY' || fail 'cannot install the production links observer'
+  cat >>"$CS_PROD/lib/links.rb" <<'RUBY' || fail 'cannot install the production links observer'
 require 'fileutils'
 module UG
   class Links
@@ -1745,10 +1745,22 @@ YAML
   [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'the withdrawal preview wrote an approval'
 
   local wrong=0000000000000000000000000000000000000000000000000000000000000000
+  local busy=0
+  /usr/bin/ruby -e '
+    File.open(ARGV.shift, "r+") do |lock|
+      lock.flock(File::LOCK_EX | File::LOCK_NB) or abort "cannot hold sync lock"
+      system(*ARGV)
+      exit $?.exitstatus
+    end
+  ' "$CS_PROD_OWNER/sync.lock" "$UG_REPO_ROOT/core/bin/ug-setup" --config "$CS_PROD_CONFIG" \
+    --approve-withdrawal "$plan" 2>"$CS_PROD_SETUP_ERR" || busy=$?
+  assert_eq 75 "$busy" 'a busy withdrawal preview remains retryable'
+  assert_contains 'sync already running' "$(<"$CS_PROD_SETUP_ERR")" 'busy approval reports the lock'
+  [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'busy preview wrote an approval'
   [[ $plan != "$wrong" ]] || fail 'the withdrawal plan id is all zeros'
   cs_prod_setup --approve-withdrawal "$wrong"
   assert_eq '78' "$CS_PROD_SETUP_RC" "a wrong withdrawal plan is refused: $CS_PROD_SETUP_OUT $CS_PROD_SETUP_ERR"
-  assert_contains 'withdrawal not approved' "$CS_PROD_SETUP_ERR" 'the wrong withdrawal plan is named'
+  assert_contains 'withdrawal not approved' "$(<"$CS_PROD_SETUP_ERR")" 'the wrong withdrawal plan is named'
   [[ ! -e "$CS_PROD_OWNER/withdrawal-approval.json" ]] || fail 'a wrong withdrawal plan wrote an approval'
   assert_eq "$tip1" "$(readlink "$current")" 'a wrong withdrawal plan keeps the old delivery'
 

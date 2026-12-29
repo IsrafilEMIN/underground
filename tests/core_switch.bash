@@ -1,5 +1,5 @@
 sv_old_plist() {
-  local path=$1 label=$2 keep=${3:-}
+  local path=$1 label=$2 keep=${3:-} mode=${4:-}
   mkdir -p "$(dirname "$path")"
   if [[ -n $keep ]]; then
     cat >"$path" <<XML
@@ -10,6 +10,23 @@ sv_old_plist() {
   <string>$label</string>
   <key>KeepAlive</key>
   <true/>
+</dict>
+</plist>
+XML
+  elif [[ $mode == at ]]; then
+    cat >"$path" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$label</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>1</integer>
+    <key>Minute</key>
+    <integer>2</integer>
+  </dict>
 </dict>
 </plist>
 XML
@@ -37,7 +54,7 @@ sv_sw_line() {
 
 sv_sw_old_fixture() {
   local plist=$1 label=$2 mode=${3:-at} state=${4:-loaded}
-  sv_old_plist "$plist" "$label"
+  sv_old_plist "$plist" "$label" '' "$mode"
   mkdir -p "$SV_ST/loaded" "$SV_ST/mode"
   if [[ $state == loaded ]]; then
     : >"$SV_ST/loaded/$(printf '%s' "gui/501/$label" | tr '/.' '__')"
@@ -192,6 +209,8 @@ t_50_33() {
   [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the unproven at migration left the new plist'
   [[ -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the unproven at migration did not restore the old job'
   [[ ! -e $SV_ST/disabled/gui_501_com_old_one ]] || fail 'the restored old job after the at timeout is disabled'
+  printf 'move2\n' >"$SV_ST/proof_receipt_move"
+  SV_PROOF_FLAGS=(--resource "$SV_PROOF_RES" --receipt "$SV_PROOF_REC" --move-id move2)
   printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
   : >"$SV_ST/at_runs"
   sv_sw_run --old gui/501/com.old.one "$plist" "${SV_PROOF_FLAGS[@]}" on one
@@ -863,7 +882,7 @@ def sw6_hold(st)
   ready = File.join(st, 'holder_ready')
   File.delete(ready) if File.exist?(ready)
   code = "f=File.open(#{res.inspect}, 'r+'); exit 1 unless f.flock(File::LOCK_EX); File.write(#{pidfile.inspect}, Process.pid.to_s); File.write(#{ready.inspect}, '1'); sleep 4"
-  pid = Process.spawn('/usr/bin/ruby', '-e', code)
+  pid = Process.spawn('/usr/bin/ruby', '-e', code, in: File::NULL, out: File::NULL, err: File::NULL)
   Process.detach(pid)
   deadline = Time.now + 2
   sleep 0.01 until File.file?(ready) || Time.now >= deadline
@@ -1459,6 +1478,14 @@ t_50_73() {
 }
 
 t_50_75() {
+  local signal
+  for signal in INT TERM HUP; do
+    sw6_interrupt "$signal"
+  done
+}
+
+sw6_interrupt() {
+  local signal=$1
   sw6_prep
   local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid pid rc=0 ready=0 i out
   uid=$(id -u)
@@ -1479,12 +1506,12 @@ t_50_75() {
   if ((ready == 0)); then
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    fail "the replacement never started before SIGINT ($(<"$SV_T/sw.err"))"
+    fail "the replacement never started before SIG$signal ($(<"$SV_T/sw.err"))"
   fi
-  kill -INT "$pid"
+  kill -"$signal" "$pid"
   wait "$pid" || rc=$?
   out=$(<"$SV_T/sw.out")
-  assert_eq 1 "$rc" "SIGINT rolls the move back and exits 1 ($out $(<"$SV_T/sw.err"))"
+  assert_eq 1 "$rc" "SIG$signal rolls the move back and exits 1 ($out $(<"$SV_T/sw.err"))"
   assert_eq switch-interrupted "$(printf '%s' "$out" | sv_jget id)" 'the interrupted switch error id'
   assert_contains 'interrupted' "$(printf '%s' "$out" | sv_jget text)" 'the interrupted switch names interruption'
   assert_contains 'rolled back' "$(printf '%s' "$out" | sv_jget do)" 'the interrupted switch reports rollback'
@@ -1495,6 +1522,50 @@ t_50_75() {
   assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts File.readlines(ARGV[0]).reject(&:empty?).length' "$rec")" 'the interrupted rollback recorded one fresh old receipt'
   assert_contains '"move_id":"move1"' "$(/usr/bin/ruby -rjson -e 'l=File.readlines(ARGV[0]).reject(&:empty?); puts(l.empty? ? "" : l.last)' "$rec")" 'the interrupted rollback receipt carries the move id'
   [[ ! -e $SV_DATA/services.switch.json ]] || fail 'the interrupted switch recorded a completed switch'
+}
+
+t_50_92() {
+  sw6_prep
+  local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST old_disabled=$SV_ST/disabled/gui_501_com_old_one
+  mkdir -p "$SV_ST/disabled"
+  printf '%s\n' "$SW6_TARGET" >"$old_disabled"
+  : >"$SV_ST/overrides_unreadable"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id unreadable on one
+  assert_eq 77 "$SW6_RC" "unreadable launch policy must stop the move ($SW6_OUT)"
+  assert_contains 'enablement could not be read' "$SW6_OUT" 'the policy failure names the missing evidence'
+  [[ -f $old_disabled && -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'unreadable policy changed the old job'
+  rm -f "$SV_ST/overrides_unreadable"
+  sw6_mode new_receipt none
+  sw6_mode old_receipt fresh
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 1 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one
+  assert_eq 124 "$SW6_RC" "a failed new proof with a pre-disabled old job times out ($SW6_OUT)"
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the pre-disabled rollback left the new service off'
+  [[ -f $old_disabled ]] || fail 'rollback re-enabled a previously disabled old job'
+  [[ -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'rollback did not restore the pre-disabled old job'
+
+  rm -f "$SV_ST/loaded/gui_501_com_old_one"
+  : >"$rec"
+  chmod 600 "$rec"
+  printf 'move2\n' >"$SV_ST/move_id"
+  sw6_mode new_receipt none
+  sw6_mode old_receipt fresh
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 2 on one
+  assert_eq 0 "$SW6_RC" "the replacement switches on beside the disabled old job ($SW6_OUT)"
+  : >"$rec"
+  chmod 600 "$rec"
+  printf 'move3\n' >"$SV_ST/move_id"
+  sw6_mode old_receipt fresh
+  : >"$SV_ST/launchctl.log"
+  sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move3 off one
+  assert_eq 0 "$SW6_RC" "the reverse move restores the pre-disabled old job ($SW6_OUT)"
+  [[ -f $old_disabled ]] || fail 'switch off re-enabled a previously disabled old job'
+  [[ -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'switch off did not restore the pre-disabled old job'
+  local boot_old disable_old
+  boot_old=$(sv_sw_line "bootstrap gui/501 $plist") || fail 'switch off did not bootstrap the old job'
+  disable_old=$(grep -n -x -F -- "disable $SW6_TARGET" "$SV_ST/launchctl.log" | tail -1 | cut -d: -f1)
+  [[ -n $disable_old && $boot_old -lt $disable_old ]] || fail 'switch off left the old job enabled after restoring it'
 }
 
 t_50_76() {

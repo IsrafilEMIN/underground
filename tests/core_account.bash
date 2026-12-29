@@ -491,6 +491,24 @@ case "$1" in
         exit 0 ;;
       *) exit 1 ;;
     esac ;;
+  print-disabled)
+    if [ "$2" = system ]; then
+      if [ -e "$st/firewall_disabled_unreadable" ]; then exit 1; fi
+      printf 'disabled services = {\n'
+      if [ -e "$st/firewall_disabled" ]; then
+        printf '\t"underground.firewall" => disabled\n'
+      else
+        printf '\t"underground.firewall" => enabled\n'
+      fi
+      if [ -e "$st/firewall_prod_disabled" ]; then
+        printf '\t"underground.firewall-production" => disabled\n'
+      else
+        printf '\t"underground.firewall-production" => enabled\n'
+      fi
+      printf '}\n'
+      exit 0
+    fi
+    exit 1 ;;
   enable) exit 0 ;;
   bootstrap)
     if [ -e "$st/launchctl_unsupported" ]; then printf 'Unrecognized subcommand: bootstrap\n' >&2; exit 64; fi

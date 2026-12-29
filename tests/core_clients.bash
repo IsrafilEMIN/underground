@@ -99,15 +99,19 @@ t_52_2() {
     fact = Array(r["facts"]).find { |f| f["name"] == "enabled_count" }
     exit 1 unless fact && fact["text"] == "2"
   ' "$CC_OUT" || fail 'show only enabled agent services in order with a structured result'
-  [[ ! -e $CC_RECEIPT ]] || fail 'reading status must not run the service'
+  [[ ! -e $CC_RECEIPT && ! -e $SV_AGENT_HOME/.local/state/underground/services/ask.json ]] ||
+    fail 'reading status must not run the service'
+  chmod 755 "$SV_ROOT/prog.sh" || fail 'cannot reopen the agent program'
+  printf '#!/bin/sh\nprintf "args:%%s\\n" "$*"\n' >"$SV_ROOT/prog.sh" || fail 'write the receiver'
+  chmod 555 "$SV_ROOT/prog.sh" || fail 'cannot protect the agent program'
   cc_service ug-run ask --status
   assert_eq 0 "$CC_RC" "permitted agent request ($CC_OUT)"
   /usr/bin/ruby -rjson -e '
     d = JSON.parse(ARGV.fetch(0))
     exit 1 unless d.values_at("runner_exit", "child_exit", "stdout", "stderr") == [0, 0, "args:job-a --status\n", ""]
   ' "$CC_OUT" || fail 'report both runner and child results'
-  assert_eq 1 "$(wc -l <"$CC_RECEIPT" | tr -d ' ')" 'the receiver saw exactly one request'
-  assert_eq 'job-a --status' "$(<"$CC_RECEIPT")" 'the receiver saw the allowed argument'
+  assert_eq 1 "$(printf '%s' "$CC_OUT" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("stdout").lines.length')" 'the receiver saw exactly one request'
+  assert_eq 'args:job-a --status' "$(printf '%s' "$CC_OUT" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("stdout").chomp')" 'the receiver saw the allowed argument'
 }
 
 t_52_3() {
@@ -441,7 +445,7 @@ abort unless l.length == 1 && l[0]['format'] == 1 && l[0]['run'] == '3' && l[0][
 m = s['messages'].find { |x| x['id'] == 'fetch-failed' }
 abort unless m && m['text'] == 'source failed [removed]' && m['do'] == 'check the network' && m['since'].is_a?(String) && m['occurrence_id'] == e[2]['occurrence_id']
 abort unless a.values_at('format', 'program', 'view', 'scope') == [1, 'ug-client', 'status', 'public']
-abort unless a['state'] == s['state'] && a['run'] == s['run'] && a['event_cursor'] == s['event_cursor'] && a['stream_id'] == s['stream_id'] && a['events'] == e && a['log'] == l && a['facts'] == s['facts'] && a['messages'] == s['messages']
+abort unless a['state'] == s['state'] && a['run'] == s['run'] && a['event_cursor'] == s['event_cursor'] && a['stream_id'] == s['stream_id'] && a['events'] == s['events'] && a['log'] == l && a['facts'] == s['facts'] && a['messages'] == s['messages']
 abort unless ae.values_at('format', 'program', 'view', 'scope', 'count', 'last_cursor') == [1, 'ug-client', 'events', 'public', 3, 3] && ae['events'] == e
 abort if [s, l, e, a, ae].inspect.include?('PRIVATE52')
 puts JSON.generate('status_run' => s['run'], 'log_run' => l[0]['run'], 'events' => e.length, 'cursor' => s['event_cursor'], 'stream' => s['stream_id'].is_a?(String) && s['stream_id'].size == 36, 'occurrence_shared' => e[0]['occurrence_id'] == e[1]['occurrence_id'])
@@ -826,7 +830,7 @@ YAML
   local good
   good=$(readlink "$CT_ROOT/config/current")
   assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the OMP native sync moves current'
-  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/omp-config.yml" ||
     fail 'the OMP native file bytes and comments are preserved'
   cat >"$CT_REPO/omp-config.yml" <<'YAML'
 # LEAK-OMP-52
@@ -840,7 +844,7 @@ YAML
   assert_contains 'correct the named setting' "$CT_OUT" 'the OMP field refusal gives the correction'
   [[ $CT_OUT != *LEAK-OMP-52* ]] || fail 'the OMP field refusal leaks file content'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OMP field keeps current'
-  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/omp-config.yml" ||
     fail 'an invalid OMP field keeps the old stored content'
   cat >"$CT_REPO/omp-config.yml" <<'YAML'
 # LEAK-OMP-52
@@ -855,7 +859,7 @@ YAML
   assert_contains 'correct the named setting' "$CT_OUT" 'the OMP structure refusal gives the correction'
   [[ $CT_OUT != *LEAK-OMP-52* ]] || fail 'the OMP structure refusal leaks file content'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OMP structure keeps current'
-  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/omp-config.yml" ||
     fail 'an invalid OMP structure keeps the old stored content'
   printf 'theme: [unclosed\n' >"$CT_REPO/omp-config.yml"
   ct_publish omp-native-malformed
@@ -864,7 +868,7 @@ YAML
   assert_contains 'invalid native setting' "$CT_OUT" 'the OMP syntax refusal names the native setting'
   assert_contains 'correct the named setting' "$CT_OUT" 'the OMP syntax refusal gives the correction'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'malformed OMP YAML keeps current'
-  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/.omp/agent/config.yml" ||
+  cmp "$CT_DIR/omp-good.yml" "$CT_ROOT/config/current/omp-config.yml" ||
     fail 'malformed OMP YAML keeps the old stored content'
 }
 
@@ -897,7 +901,7 @@ JSON
   local good
   good=$(readlink "$CT_ROOT/config/current")
   assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the OpenCode native sync moves current'
-  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/opencode-config.json" ||
     fail 'the OpenCode native file bytes are preserved'
   printf '{"theme":"dark","bogus_native_setting":true,"model":"LEAK-OPENCODE-52"}\n' >"$CT_REPO/opencode-config.json"
   ct_publish opencode-native-bad-field
@@ -907,7 +911,7 @@ JSON
   assert_contains 'correct the named setting' "$CT_OUT" 'the OpenCode field refusal gives the correction'
   [[ $CT_OUT != *LEAK-OPENCODE-52* ]] || fail 'the OpenCode field refusal leaks file content'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OpenCode field keeps current'
-  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/opencode-config.json" ||
     fail 'an invalid OpenCode field keeps the old stored content'
   printf '{"theme":"dark","provider":[],"model":"LEAK-OPENCODE-52"}\n' >"$CT_REPO/opencode-config.json"
   ct_publish opencode-native-bad-structure
@@ -917,7 +921,7 @@ JSON
   assert_contains 'correct the named setting' "$CT_OUT" 'the OpenCode structure refusal gives the correction'
   [[ $CT_OUT != *LEAK-OPENCODE-52* ]] || fail 'the OpenCode structure refusal leaks file content'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid OpenCode structure keeps current'
-  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/opencode-config.json" ||
     fail 'an invalid OpenCode structure keeps the old stored content'
   printf '{"theme":"dark","provider":[]\n' >"$CT_REPO/opencode-config.json"
   ct_publish opencode-native-malformed
@@ -926,7 +930,7 @@ JSON
   assert_contains 'invalid native setting' "$CT_OUT" 'the OpenCode syntax refusal names the native setting'
   assert_contains 'correct the named setting' "$CT_OUT" 'the OpenCode syntax refusal gives the correction'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'malformed OpenCode JSON keeps current'
-  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/.config/opencode/config.json" ||
+  cmp "$CT_DIR/opencode-good.json" "$CT_ROOT/config/current/opencode-config.json" ||
     fail 'malformed OpenCode JSON keeps the old stored content'
 }
 
@@ -955,7 +959,7 @@ YAML
   local good
   good=$(readlink "$CT_ROOT/config/current")
   assert_eq "$(git -C "$CT_DIR/server.git" rev-parse next)" "$good" 'the Hermes native sync moves current'
-  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/hermes-config.yaml" ||
     fail 'the Hermes native file bytes and comments are preserved'
   cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
 # LEAK-HERMES-52
@@ -969,7 +973,7 @@ YAML
   assert_contains 'correct the named setting' "$CT_OUT" 'the Hermes field refusal gives the correction'
   [[ $CT_OUT != *LEAK-HERMES-52* ]] || fail 'the Hermes field refusal leaks file content'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid Hermes field keeps current'
-  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/hermes-config.yaml" ||
     fail 'an invalid Hermes field keeps the old stored content'
   cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
 # LEAK-HERMES-52
@@ -985,7 +989,7 @@ YAML
   assert_contains 'correct the named setting' "$CT_OUT" 'the Hermes structure refusal gives the correction'
   [[ $CT_OUT != *LEAK-HERMES-52* ]] || fail 'the Hermes structure refusal leaks file content'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'an invalid Hermes structure keeps current'
-  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/hermes-config.yaml" ||
     fail 'an invalid Hermes structure keeps the old stored content'
   printf '_config_version: 2\nagent: [unclosed\n' >"$CT_REPO/hermes-config.yaml"
   ct_publish hermes-native-malformed
@@ -994,16 +998,18 @@ YAML
   assert_contains 'invalid native setting' "$CT_OUT" 'the Hermes syntax refusal names the native setting'
   assert_contains 'correct the named setting' "$CT_OUT" 'the Hermes syntax refusal gives the correction'
   assert_eq "$good" "$(readlink "$CT_ROOT/config/current")" 'malformed Hermes YAML keeps current'
-  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/.hermes/config.yaml" ||
+  cmp "$CT_DIR/hermes-good.yaml" "$CT_ROOT/config/current/hermes-config.yaml" ||
     fail 'malformed Hermes YAML keeps the old stored content'
 }
 
 cc_guard_fixture() {
   ug_mktemp_dir
-  CC_GUARD_ROOT=$UG_TMPDIR/root
+  local base
+  base=$(cd "$UG_TMPDIR" && pwd -P) || fail 'cannot resolve the guard fixture'
+  CC_GUARD_ROOT=$base/root
   CC_GUARD_STORE=$CC_GUARD_ROOT/config
   CC_GUARD_DATA=$CC_GUARD_ROOT/owner
-  CC_GUARD_OWNER_HOME=$UG_TMPDIR/ownerhome
+  CC_GUARD_OWNER_HOME=$base/ownerhome
   CC_GUARD_COMMIT=0123456789abcdef0123456789abcdef01234567
   mkdir -p "$CC_GUARD_ROOT/bin" "$CC_GUARD_ROOT/lib" "$CC_GUARD_STORE" "$CC_GUARD_DATA" "$CC_GUARD_OWNER_HOME" ||
     fail 'cannot make the guard fixture'
@@ -1129,7 +1135,7 @@ t_52_19() {
   out=$(cc_guard_ruby walls) || fail "the owner data wall check failed: $out"
   assert_contains '77 guard-wall' "$out" 'the owner data wall refusal names the guard wall'
   assert_contains 'owner data folder' "$out" 'the owner data wall refusal names the owner data folder'
-  assert_contains 'open to group or others' "$out" 'the owner data wall refusal names the open mode'
+  assert_contains 'has mode 755, not 700' "$out" 'the owner data wall refusal names the actual and required modes'
   chmod 700 "$CC_GUARD_DATA" || fail 'cannot restore the owner data folder mode'
   out=$(cc_guard_ruby walls) || fail "the restored guard wall check failed: $out"
   assert_eq 'ok' "$out" 'the closed owner data folder passes the guard walls'

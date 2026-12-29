@@ -201,7 +201,7 @@ cfg = {
   'account' => { 'owner' => ENV.fetch('P64_OWNER'), 'folder' => ENV.fetch('SV_ROOT') },
   'every' => 60, 'log_days' => 30
 }
-result = JSON.parse(File.read(ENV.fetch('P64_RESULT')))
+result = { 'services' => JSON.parse(File.read(ENV.fetch('P64_RESULT'))) }
 status = UG::Messages.new(cfg, ENV.fetch('SV_DATA'), ENV.fetch('P64_PUBLISH')).record(
   commit: '0123456789abcdef0123456789abcdef01234567', result: result, error: nil
 )
@@ -379,6 +379,16 @@ File.define_singleton_method(:writable?) do |path|
   p = path.to_s
   (p == P64_ROOT || p.start_with?(P64_ROOT + '/')) ? false : P64_REAL_WRITABLE.call(path)
 end
+\$LOAD_PATH.unshift(File.join(P64_ROOT, 'lib'))
+require 'links'
+module P64ReceiverHome
+  def verify_request(req)
+    req = req.dup
+    req['home'] = P64_AGENT_HOME
+    super(req)
+  end
+end
+UG::Links::Receiver.prepend(P64ReceiverHome)
 RUBY
   cat >"$stub_dir/ssh" <<SH || fail 'cannot write the receiver transport stub'
 #!/bin/sh

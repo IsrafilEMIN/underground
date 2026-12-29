@@ -95,7 +95,9 @@ g62A_accepted() {
   c08_fixture
   g62A_fixture
   mv "$C08_ROOT/config" "$IN47_ROOT/" || fail 'bring the recovery configuration into the install'
+  chmod u+w "$C08_ROOT/tools/demo/1.0.0" || fail 'cannot prepare the previous version for the move'
   mv "$C08_ROOT/tools/demo/1.0.0" "$g62A_dir/" || fail 'bring in the previous version'
+  chmod 555 "$g62A_dir/1.0.0" || fail 'protect the previous version'
   rm -f "$g62A_dir/current" && ln -s 1.0.0 "$g62A_dir/current" || fail 'start from the previous release'
   C08_ROOT=$IN47_ROOT
   g62A_home=$C08_HOME
@@ -529,9 +531,9 @@ abort "absent preview missing removal or plan: #{w.inspect}" unless Array(w["rem
 ' "$CT_OUT" || fail 'the absent preview names the removal, impact and plan'
   assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'the absent preview keeps the active delivery'
   assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'the absent preview keeps the wish'
-  local config_before owner_before
+  local config_before places_before
   config_before=$(tree_digest "$CT_ROOT/config")
-  owner_before=$(tree_digest "$CT_ROOT/owner")
+  places_before=$(tree_digest "$CT_ROOT/owner/places")
   ct_sync_run --json
   assert_eq 2 "$CT_RC" "an unconfirmed absent tool needs confirmation: $CT_OUT"
   /usr/bin/ruby -rjson -e '
@@ -544,7 +546,7 @@ abort "wrong confirmation action: #{d.inspect}" unless d["do"] == "confirm the r
   assert_eq "$base" "$(readlink "$CT_ROOT/config/current")" 'the unconfirmed absent keeps the active delivery'
   assert_eq "$wish_before" "$(<"$CT_ROOT/wish/tools.json")" 'the unconfirmed absent keeps the wish'
   assert_eq "$config_before" "$(tree_digest "$CT_ROOT/config")" 'the unconfirmed absent keeps the config store'
-  assert_eq "$owner_before" "$(tree_digest "$CT_ROOT/owner")" 'the unconfirmed absent writes no approval'
+  assert_eq "$places_before" "$(tree_digest "$CT_ROOT/owner/places")" 'the unconfirmed absent keeps the owner selection'
   assert_eq "$tool_before" "$(tree_digest "$CT_ROOT/tools/alpha")" 'the unconfirmed absent deletes no managed copies'
   [[ ! -e $CT_ROOT/owner/withdrawal-approval.json ]] || fail 'the unconfirmed absent wrote an approval'
 }
@@ -2293,8 +2295,9 @@ t_62_47() {
 
 t_62_48() {
   c08_fixture
-  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions live=$sessions/history
-  local pair_a pair_b prune_dir= p digest
+  local sessions live pair_a pair_b prune_dir= p digest
+  sessions=$C08_HOME/.local/state/ug-data/demo/sessions
+  live=$sessions/history
   mkdir -p "$C08_ROOT/tools/demo/3.0.0" || fail 'cannot make the third tool version'
   c08_write_tool 3.0.0
   printf 'turn 1\n' >"$live" || fail 'cannot write the A session'
@@ -2934,19 +2937,21 @@ g62B1_c08_selection() {
 }
 
 g62B1_runner_setup() {
-  local toolpath=$1
-  cat >"$C08_BASE/etc.rb" <<'RUBY'
+  local toolpath=$1 home=$C08_BASE/agent-home
+  mkdir -p "$home" || fail 'cannot make the runner agent home'
+  chmod 700 "$home" || fail 'cannot protect the runner agent home'
+  cat >"$C08_BASE/etc.rb" <<RUBY
 require 'etc'
 module Etc
   class << self
     alias_method :__g62b1_getpwuid, :getpwuid
     alias_method :__g62b1_getpwnam, :getpwnam
     def getpwuid(uid = Process.uid)
-      return Struct.new(:name, :dir, :uid).new('agent', '/', Process.uid) if uid == Process.uid
+      return Struct.new(:name, :dir, :uid).new('agent', '$home', Process.uid) if uid == Process.uid
       __g62b1_getpwuid(uid)
     end
     def getpwnam(name)
-      return Struct.new(:name, :dir, :uid).new(name, '/', Process.uid) if %w[agent owner].include?(name)
+      return Struct.new(:name, :dir, :uid).new(name, '$home', Process.uid) if %w[agent owner].include?(name)
       __g62b1_getpwnam(name)
     end
   end

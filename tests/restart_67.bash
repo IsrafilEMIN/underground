@@ -86,11 +86,11 @@ r67_clear_backoff() {
 }
 
 r67_iso_shift() {
-  /usr/bin/ruby -rtime -e 'puts (Time.now.utc + ARGV[0].to_i).strftime("%Y-%m-%dT%H:%M:%SZ")' "$1"
+  /usr/bin/ruby -rtime -e 'puts (Time.now.utc + ARGV[0].to_i).strftime("%Y-%m-%dT%H:%M:%SZ")' -- "$1"
 }
 
 r67_iso_gt_now() {
-  /usr/bin/ruby -rtime -e 'exit(Time.iso8601(ARGV[0]) > Time.now.utc ? 0 : 1)' "$1"
+  /usr/bin/ruby -rtime -e 'exit(Time.iso8601(ARGV[0]) > Time.now.utc ? 0 : 1)' -- "$1"
 }
 
 r67_service_json() {
@@ -143,17 +143,18 @@ SH
 }
 
 r67_crash_runner() {
-  local out=$1 err=$2 runner_pid i child_pid
-  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" --json ask \
+  local out=$1 err=$2 started=${3:-$SV_T/started} pid_file=${4:-$SV_T/child.pid} role=${5:-owner}
+  local runner_pid i child_pid
+  SV_AS=$role /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" --json ask \
     >"$out" 2>"$err" &
   runner_pid=$!
   for ((i = 0; i < 200; i++)); do
-    [[ -e $SV_T/started ]] && break
+    [[ -e $started ]] && break
     kill -0 "$runner_pid" 2>/dev/null || break
     sleep 0.05
   done
-  [[ -e $SV_T/started ]] || fail 'the side-effecting service did not start before the crash'
-  child_pid=$(<"$SV_T/child.pid")
+  [[ -e $started ]] || fail 'the side-effecting service did not start before the crash'
+  child_pid=$(<"$pid_file")
   kill -KILL "$runner_pid" 2>/dev/null || true
   wait "$runner_pid" 2>/dev/null || true
   kill -KILL "$child_pid" 2>/dev/null || true
@@ -351,9 +352,9 @@ t_67_5() {
   assert_eq 2 "$(r67_state_field "$state" attempts)" 'the crashed attempt incremented attempts'
   assert_eq '2026-01-01T00:00:01Z' "$(r67_state_field "$state" last_end)" 'the last confirmed result survived the crash'
   status_out=$(r67_status ask)
-  assert_eq uncertain "$(printf '%s' "$status_out" | sv_jget pending.state)" 'status reports the uncertain effect'
-  assert_contains ask "$(printf '%s' "$status_out" | sv_jget pending.effect)" 'status names the service effect'
-  assert_eq 'reconcile receiver evidence before retrying' "$(printf '%s' "$status_out" | sv_jget pending.next)" 'status reports the next action'
+  assert_eq uncertain "$(printf '%s' "$status_out" | sv_jget pending state)" 'status reports the uncertain effect'
+  assert_contains ask "$(printf '%s' "$status_out" | sv_jget pending effect)" 'status names the service effect'
+  assert_eq 'reconcile receiver evidence before retrying' "$(printf '%s' "$status_out" | sv_jget pending next)" 'status reports the next action'
   assert_eq 2 "$(printf '%s' "$status_out" | sv_jget attempts)" 'status reports attempts'
   assert_eq 0 "$(printf '%s' "$status_out" | sv_jget last_exit)" 'status reports the last confirmed exit'
   assert_eq '2026-01-01T00:00:01Z' "$(printf '%s' "$status_out" | sv_jget last_end)" 'status reports the last confirmed time'
@@ -433,7 +434,7 @@ t_67_5() {
   assert_eq 2 "$(r67_state_field "$state" attempts)" 'confirmation keeps the attempt count'
   status_out=$(r67_status ask)
   assert_eq true "$(printf '%s' "$status_out" | sv_jget completed)" 'status reports completion after confirmation'
-  assert_eq '' "$(printf '%s' "$status_out" | sv_jget pending.state)" 'status clears the pending effect'
+  assert_eq '' "$(printf '%s' "$status_out" | sv_jget pending state)" 'status clears the pending effect'
   assert_eq 2 "$(printf '%s' "$status_out" | sv_jget runs)" 'status shows the confirmed run'
 }
 
@@ -462,7 +463,7 @@ SH
   assert_eq uncertain "$(r67_state_field "$state" pending.state)" 'the crash left a pending effect'
   assert_eq 1 "$(r67_state_field "$state" attempts)" 'the crashed attempt was counted once'
   status_out=$(r67_status ask)
-  assert_eq uncertain "$(printf '%s' "$status_out" | sv_jget pending.state)" 'status reports the uncertain effect'
+  assert_eq uncertain "$(printf '%s' "$status_out" | sv_jget pending state)" 'status reports the uncertain effect'
   assert_eq false "$(printf '%s' "$status_out" | sv_jget completed)" 'status reports no completion before reconciliation'
   r67_run owner --json ask
   assert_eq 76 "$SV_RUN_RC" 'the pending effect refuses a blind retry before proof'
@@ -592,10 +593,10 @@ SH
   read -r now_hour now_minute < <(/usr/bin/ruby -rtime -e 't = Time.now; printf("%d %d\n", t.hour, t.min)')
   when=$(printf 'at %02d:%02d' "$hour" "$minute")
   now_when=$(printf 'at %02d:%02d' "$now_hour" "$now_minute")
-  early=$(r67_service_json early 'every 120s' owner skip)
-  ats=$(r67_service_json ats "$when" owner skip | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
-  atc=$(r67_service_json atc "$when" owner coalesce | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
-  atn=$(r67_service_json atn "$now_when" owner coalesce | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$now_hour" "$now_minute")
+  early=$(r67_service_json early 'every 120s' owner skip bin/early)
+  ats=$(r67_service_json ats "$when" owner skip bin/ats | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
+  atc=$(r67_service_json atc "$when" owner coalesce bin/atc | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
+  atn=$(r67_service_json atn "$now_when" owner coalesce bin/atn | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$now_hour" "$now_minute")
   sv_manifest "$SV_COMMIT" "$(/usr/bin/ruby -rjson -e 'docs=ARGV.map{|x| JSON.parse(x)}; doc=docs[0]; doc["services"]=docs.map{|d| d["services"][0]}; puts JSON.generate(doc)' "$early" "$ats" "$atc" "$atn")"
   sv_engine_run "$SV_COMMIT" 'early,ats,atc,atn'
   local early_state next_before ats_state atc_state atn_state past at_early
@@ -760,24 +761,36 @@ SH
 
 t_67_10() {
   sv_runner_fixture
-  r67_start_skill_program
+  local bin_dir=$SV_ROOT/tools/demo/1.0/bin
+  local state_root=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions
+  mkdir -p "$bin_dir" "$state_root" || fail 'cannot make the agent tool fixture'
+  chmod 755 "$SV_ROOT/tools" "$SV_ROOT/tools/demo" "$SV_ROOT/tools/demo/1.0" "$bin_dir" \
+    "$SV_AGENT_HOME/.local" "$SV_AGENT_HOME/.local/state" "$SV_AGENT_HOME/.local/state/ug-data" \
+    "$SV_AGENT_HOME/.local/state/ug-data/demo" || fail 'cannot open the agent tool folders'
+  chmod 700 "$state_root" || fail 'cannot protect the agent state folder'
+  ln -s 1.0 "$SV_ROOT/tools/demo/current" || fail 'cannot select the agent tool version'
+  cat >"$bin_dir/run" <<'SH'
+#!/bin/sh
+printf '%s %s\n' "$UG_RUN_ACTION" "$UG_RUN_GENERATION" >> "$HOME/effects.log"
+printf '%s\n' "$$" > "$HOME/child.pid"
+: > "$HOME/started"
+exec sleep 30
+SH
+  chmod 555 "$bin_dir/run" || fail 'cannot protect the agent side-effecting program'
   r67_manifest_one ask 'on call' agent
+  /usr/bin/ruby -rjson -e '
+    path = ARGV[0]
+    d = JSON.parse(File.read(path))
+    d["services"][0]["run"] = ["tool:demo/bin/run"]
+    d["writable"] = { "state" => [".local/state/ug-data/demo/sessions"], "cache" => [], "writes" => [] }
+    d["protected"] = []
+    File.write(path, JSON.generate(d) + "\n")
+  ' "$SV_DATA/services/$SV_COMMIT.json" || fail 'cannot add the agent writable layout'
+  chmod 600 "$SV_DATA/services/$SV_COMMIT.json"
   sv_engine_run "$SV_COMMIT" 'ask'
-  local state receipt real_dir i child_pid
+  local state receipt real_dir effects=$state_root/effects.log
   state=$(r67_state_path agent ask)
-  SV_AS=agent /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" --json ask \
-    >"$SV_T/crash.out" 2>"$SV_T/crash.err" &
-  local runner_pid=$!
-  for ((i = 0; i < 200; i++)); do
-    [[ -e $SV_T/started ]] && break
-    kill -0 "$runner_pid" 2>/dev/null || break
-    sleep 0.05
-  done
-  [[ -e $SV_T/started ]] || fail 'the agent side effect did not start'
-  child_pid=$(<"$SV_T/child.pid")
-  kill -KILL "$runner_pid" 2>/dev/null || true
-  wait "$runner_pid" 2>/dev/null || true
-  kill -KILL "$child_pid" 2>/dev/null || true
+  r67_crash_runner "$SV_T/crash.out" "$SV_T/crash.err" "$state_root/started" "$state_root/child.pid" agent
   assert_eq uncertain "$(r67_state_field "$state" pending.state)" 'the agent crash left a pending effect'
   /usr/bin/ruby -rjson -e '
     state = JSON.parse(File.read(ARGV[0]))
@@ -813,7 +826,7 @@ t_67_10() {
   assert_eq 0 "$SV_RUN_RC" "the fixed agent receipt reconciles ($(<"$SV_T/run.err"))"
   assert_eq confirmed "$(r67_state_field "$state" last_reconcile)" 'the agent confirmation is recorded'
   assert_eq '' "$(r67_state_field "$state" pending.state)" 'the agent confirmation cleared pending'
-  assert_eq 1 "$(wc -l <"$SV_OWNER_HOME/effects.log" | tr -d ' ')" 'the agent confirmation did not repeat the effect'
+  assert_eq 1 "$(wc -l <"$effects" | tr -d ' ')" 'the agent confirmation did not repeat the effect'
 }
 
 t_67_11() {
@@ -898,7 +911,7 @@ printf 'ran\n' >> "$SV_T/tick.effect"
 exit 0
 SH
   chmod 555 "$SV_STORE/$SV_COMMIT/bin/tick" || fail 'cannot protect the periodic program'
-  r67_manifest_one tick 'every 120s' owner skip
+  r67_manifest_one tick 'every 120s' owner skip bin/tick
   sv_engine_run "$SV_COMMIT" 'tick'
   local state next
   state=$(r67_state_path owner tick)
@@ -933,7 +946,7 @@ printf 'ran\n' >> "$SV_T/fast.effect"
 exit 0
 SH
   chmod 555 "$SV_STORE/$SV_COMMIT/bin/fast" || fail 'cannot protect the fast program'
-  r67_manifest_one fast 'every 1s' owner skip
+  r67_manifest_one fast 'every 1s' owner skip bin/fast
   sv_engine_run "$SV_COMMIT" 'fast'
   local state now_sec
   state=$(r67_state_path owner fast)
@@ -966,8 +979,8 @@ SH
   chmod 555 "$SV_STORE/$SV_COMMIT/bin/atskip" "$SV_STORE/$SV_COMMIT/bin/atcoal" || fail 'cannot protect the boot-at programs'
   read -r hour minute past <<<"$(/usr/bin/ruby -rtime -e 't=Time.now-7200; c=Time.local(t.year,t.month,t.day,t.hour,t.min,0); print "#{t.hour} #{t.min} #{c.utc.strftime("%Y-%m-%dT%H:%M:%SZ")}"')"
   when=$(printf 'at %02d:%02d' "$hour" "$minute")
-  atskip_json=$(r67_service_json atskip "$when" owner skip | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
-  atcoal_json=$(r67_service_json atcoal "$when" owner coalesce | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
+  atskip_json=$(r67_service_json atskip "$when" owner skip bin/atskip | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
+  atcoal_json=$(r67_service_json atcoal "$when" owner coalesce bin/atcoal | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["services"][0]["calendar"]=[ARGV[0].to_i,ARGV[1].to_i]; puts JSON.generate(d)' "$hour" "$minute")
   sv_manifest "$SV_COMMIT" "$(/usr/bin/ruby -rjson -e 'docs=ARGV.map{|x| JSON.parse(x)}; doc=docs[0]; doc["services"]=docs.map{|d| d["services"][0]}; puts JSON.generate(doc)' "$atskip_json" "$atcoal_json")"
   sv_engine_run "$SV_COMMIT" 'atskip,atcoal'
   local plist
