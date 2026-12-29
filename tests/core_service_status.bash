@@ -31,6 +31,36 @@ svs_marker() {
   printf '%s-marker %s\n' "$2" "$3" >"$dir/marker.txt"
 }
 
+t_50_93() {
+  ug_mktemp_dir
+  (
+    source "$UG_REPO_ROOT/tests/prove-services" || exit 90
+    PS_OWNER_UID=$(/usr/bin/id -u)
+    ps_make_work
+    local work=$PS_WORK rc=0
+    trap 'if [[ -d $work && ! -L $work ]]; then
+      /bin/rm -f -- "$work"/{.prove-services-owned,.unrecognized,withdraw-check.err,withdraw-approve.log,proof-services-old.marker.sh,install.log,checkout/evidence}
+      /bin/rmdir "$work/checkout" "$work" 2>/dev/null || :
+    fi' EXIT
+    mkdir "$work/checkout" || exit 91
+    printf 'keep\n' >"$work/checkout/evidence"
+    : >"$work/withdraw-check.err"
+    : >"$work/withdraw-approve.log"
+    : >"$work/proof-services-old.marker.sh"
+    : >"$work/.unrecognized"
+    ps_remove_work 2>"$UG_TMPDIR/err" || rc=$?
+    [[ $rc == 1 && $(<"$UG_TMPDIR/err") == *'.unrecognized'* ]] || exit 92
+    [[ -f $work/.unrecognized && -f $work/checkout/evidence && -f $work/.prove-services-owned ]] || exit 93
+    /bin/rm "$work/.unrecognized" || exit 94
+    ln -s "$UG_TMPDIR/err" "$work/install.log" || exit 95
+    if ps_remove_work 2>"$UG_TMPDIR/link.err"; then exit 96; fi
+    [[ -L $work/install.log && -f $UG_TMPDIR/err && -f $work/withdraw-approve.log ]] || exit 97
+    /bin/rm "$work/install.log" || exit 98
+    ps_remove_work || exit 99
+    [[ ! -e $work && -z $PS_WORK ]]
+  ) || fail "proof cleanup failed at step $?: unknown entries and links must preserve evidence; known artifacts must be removed"
+}
+
 t_50_43() {
   ug_mktemp_dir
   SVS_T=$UG_TMPDIR

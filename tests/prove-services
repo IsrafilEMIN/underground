@@ -608,7 +608,8 @@ ps_make_work() {
 }
 
 ps_remove_work() {
-  local real left name me p entries
+  local real name me p
+  local -a dirs=() files=()
   if [[ -z ${PS_WORK:-} || -z ${PS_WORK_REAL:-} || -z ${PS_WORK_TOKEN:-} ]]; then return 0; fi
   if [[ ! -e $PS_WORK && ! -L $PS_WORK ]]; then PS_WORK=''; PS_WORK_REAL=''; return 0; fi
   if [[ -L $PS_WORK || ! -d $PS_WORK ]]; then
@@ -628,42 +629,39 @@ ps_remove_work() {
     printf 'cleanup: ownership marker is missing or different in %s\n' "$real" >&2
     return 1
   fi
-  for name in remote.git checkout installed-guard installed-matrix; do
-    p="$real/$name"
-    if [[ -e $p || -L $p ]]; then
-      if [[ -L $p || ! -d $p ]] || [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-        printf 'cleanup: %s is not an owner folder\n' "$p" >&2
-        return 1
-      fi
-      /bin/rm -rf -- "$p" || return 1
+  # Validate the full inventory before removing evidence or the ownership marker.
+  for p in "$real"/* "$real"/.[!.]* "$real"/..?*; do
+    [[ -e $p || -L $p ]] || continue
+    name=${p##*/}
+    if [[ -L $p || $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
+      printf 'cleanup: unsafe entry %q; left in place\n' "$p" >&2
+      return 1
     fi
+    case $name in
+      .prove-services-owned) continue ;;
+      remote.git|checkout|installed-guard|installed-matrix)
+        [[ -d $p ]] || { printf 'cleanup: expected a folder at %q\n' "$p" >&2; return 1; }
+        dirs+=("$p")
+        continue ;;
+      ssh.sock)
+        [[ -S $p ]] || { printf 'cleanup: expected a socket at %q\n' "$p" >&2; return 1; } ;;
+      host.yml|no-proxy.yml|alert.sh|alert-capture.jsonl|proof-marker|known_hosts|\
+      serve-baseline.json|out|err|agent.out|agent.err|owner-run.out|owner-run.err|owner-log.out|\
+      owner-log.err|switch.json|switch.err|agent-run.json|agent-state.json|\
+      status.json|plist.json|agent-plist.xml|agent-plist-after.xml|\
+      owner-print.out|retained-tool.json|live-jobs-before.txt|live-jobs-after.txt|\
+      install.log|remove-sync.log|remove-sync-refuse.log|lock.out|lock.pid|\
+      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
+        [[ -f $p ]] || { printf 'cleanup: expected a file at %q\n' "$p" >&2; return 1; } ;;
+      *)
+        printf 'cleanup: unexpected entry %q; left in place\n' "$p" >&2
+        return 1 ;;
+    esac
+    files+=("$p")
   done
-  for name in host.yml no-proxy.yml alert.sh alert-capture.jsonl proof-marker known_hosts ssh.sock \
-              serve-baseline.json \
-              out err agent.out agent.err owner-run.out owner-run.err owner-log.out \
-              owner-log.err switch.json switch.err agent-run.json agent-state.json \
-              status.json plist.json agent-plist.xml agent-plist-after.xml \
-              owner-print.out retained-tool.json live-jobs-before.txt \
-              live-jobs-after.txt install.log remove-sync.log remove-sync-refuse.log \
-              lock.out lock.pid .prove-services-owned; do
-    p="$real/$name"
-    if [[ -e $p || -L $p || -S $p ]]; then
-      if [[ -L $p || ( ! -f $p && ! -S $p ) ]]; then
-        printf 'cleanup: unexpected entry %s\n' "$p" >&2
-        return 1
-      fi
-      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-        printf 'cleanup: owner changed on %s\n' "$p" >&2
-        return 1
-      fi
-      /bin/rm -f -- "$p" || return 1
-    fi
-  done
-  left=$(/bin/ls -A "$real" 2>/dev/null) || return 1
-  if [[ -n $left ]]; then
-    printf 'cleanup: work folder %s has unexpected entries; left in place\n' "$real" >&2
-    return 1
-  fi
+  for p in ${dirs[@]+"${dirs[@]}"}; do /bin/rm -rf -- "$p" || return 1; done
+  for p in ${files[@]+"${files[@]}"}; do /bin/rm -f -- "$p" || return 1; done
+  /bin/rm -f -- "$real/.prove-services-owned" || return 1
   /bin/rmdir -- "$real" || return 1
   PS_WORK=''
   PS_WORK_REAL=''
