@@ -318,6 +318,10 @@ names.each do |name|
   if req['action'] == 'status'
     runs = File.exist?(File.join(st, 'noruns')) ? 0 : 1
     out['jobs'][name] = { 'loaded' => true, 'state' => 'running', 'pid' => 999, 'runs' => runs, 'last_exit' => 0 }
+    if File.exist?(File.join(st, 'pending-action'))
+      out['jobs'][name] = { 'loaded' => false, 'attempts' => 2,
+                            'pending' => { 'effect' => "service #{name} started work" } }
+    end
   else
     out['jobs'][name] = { 'state' => 'ok', 'text' => 'loaded' }
   end
@@ -1044,6 +1048,23 @@ t_50_12() {
   chmod 755 "$SV_ROOT/prog.sh"
   sv_runner_run "$svc" --json ask
   assert_eq 124 "$SV_RUN_RC" 'a timed-out run uses 124'
+  local state=$SV_AGENT_HOME/.local/state/underground/services/ask.json
+  assert_eq timeout "$(sv_jget pending.reason <"$state")" 'the timed-out side effect stays pending'
+  sv_runner_run "$svc" --json ask
+  assert_eq 76 "$SV_RUN_RC" 'a timed-out side effect refuses a blind retry'
+  mkdir -p "$SV_STORE/receipts" || fail 'cannot make the receipt folder'
+  chmod 755 "$SV_STORE/receipts"
+  /usr/bin/ruby -rjson -e '
+    st = JSON.parse(File.read(ARGV[0]))
+    p = st.fetch("pending")
+    receipt = { "format" => 1, "service" => "ask", "action" => p["id"],
+                "generation" => p["generation"], "outcome" => "confirmed" }
+    File.write(ARGV[1], JSON.generate(receipt) + "\n")
+  ' "$state" "$SV_STORE/receipts/ask.receipt.json" || fail 'cannot write the test receipt'
+  chmod 600 "$SV_STORE/receipts/ask.receipt.json"
+  SV_AS=agent /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" --reconcile ask \
+    >"$SV_T/reconcile.out" 2>"$SV_T/reconcile.err" || fail 'reconcile after timeout failed'
+  assert_contains 'effect confirmed' "$(<"$SV_T/reconcile.out")" 'the timeout receipt reconciled the action'
   sv_runner_run "$svc" --job ask
   assert_eq 2 "$SV_RUN_RC" 'a launchd job cannot invoke an on-call service'
   printf '#!/bin/sh\nprintf "\\\\377"\n' >"$SV_ROOT/prog.sh"

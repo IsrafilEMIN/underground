@@ -23,7 +23,8 @@ end
 
 def run_fail(program, json, code, message, action)
   if json
-    run_json(program, code, nil, '', message.to_s, false)
+    text = action ? "#{message}; #{action}" : message.to_s
+    run_json(program, code, nil, '', text, false)
   else
     warn "#{program}: #{message}; #{action}"
   end
@@ -41,6 +42,7 @@ runner_code = false
 root = nil
 config_path = nil
 job_name = nil
+reconcile_name = nil
 args = ARGV.dup
 positional = []
 stop_options = false
@@ -62,12 +64,19 @@ until args.empty?
   when '--job'
     job_name = args.shift
     run_fail(program, json_out, 64, '--job needs a service name', 'call it as the message shows') if job_name.nil? || job_name.empty?
+  when '--reconcile'
+    reconcile_name = args.shift
+    run_fail(program, json_out, 64, '--reconcile needs a service name', 'call it as the message shows') if reconcile_name.nil? || reconcile_name.empty?
   when /\A--/
     run_fail(program, json_out, 64, "unknown option #{arg}", 'call it as the message shows')
   else
     positional << arg
     stop_options = true
   end
+end
+
+if reconcile_name && (job_name || !positional.empty?)
+  run_fail(program, json_out, 64, 'usage: ug-run [--json] [--root PATH] --reconcile NAME', 'call it as the message shows')
 end
 
 begin
@@ -103,6 +112,19 @@ begin
   end
   runner = UG::Services::Runner.new(root, manifest, role)
   home = pw.dir
+  if reconcile_name
+    rec_entry = runner.find(reconcile_name)
+    runner.check_role!(rec_entry)
+    rec = runner.with_service_lock(rec_entry, home) do
+      runner.reconcile(rec_entry, home)
+    end
+    if json_out
+      puts JSON.generate(rec)
+    else
+      puts "service #{reconcile_name}: effect #{rec['state']}"
+    end
+    exit 0
+  end
   if job_name
     entry = runner.find(job_name)
     runner.check_role!(entry)
@@ -131,7 +153,6 @@ begin
   warn 'ug-run: the service exceeded its time limit; check the service log and time limit' if res['timed_out']
   exit(runner_code ? res['runner_exit'].to_i : res['child_exit'].to_i)
 rescue UG::Error => e
-  runner.record_state(entry, home, started, e.code, false, entry['limit'], start_failed: true) if started
   run_fail(program, json_out, e.code, e.message, e.action || 'read the reason')
 rescue StandardError
   run_fail(program, json_out, 70, 'the service runner failed unexpectedly', 'read the log and fix the program')

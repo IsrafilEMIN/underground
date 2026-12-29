@@ -431,9 +431,22 @@ module UG
       JSON.generate(result) + "\n"
     end
 
-    def plain_result_ok?
-      st = lstat_or_nil(@result_file)
-      !!(st && st.file? && st.size > 0)
+    def publish_result(result)
+      atomic_write(@result_file, result, 0o644)
+    rescue SystemCallError => e
+      stop('failed', "cannot publish tool result (#{e.class}); check result.json and retry ug-tools")
+    end
+
+    # Commit retry deadlines before publishing. On restart the public copy can
+    # be rebuilt from private state without running the installer again.
+    def commit_result(state_doc, result)
+      atomic_write(@state_file, state_doc, 0o600)
+      publish_result(result)
+    end
+
+    def repair_result(state, tools)
+      expected = result_text(state['commit'], state['at'], state['state'], state['text'], state['tools'], tools)
+      publish_result(expected) unless safe_read_plain(@result_file, MAX_STATE) == expected
     end
 
     def refuse(commit, reason)
@@ -443,11 +456,10 @@ module UG
       text = 'the wish was refused' if text.empty?
       key = "refused:#{Digest::SHA256.hexdigest(text)}"
       state = load_state(key, result_commit)
-      return if state && state['state'] == 'refused' && plain_result_ok?
+      return repair_result(state, []) if state && state['state'] == 'refused'
       result = result_text(result_commit, at, 'refused', text, [], [])
       state_doc = state_text(key, result_commit, at, 'refused', text, [])
-      atomic_write(@result_file, result, 0o644)
-      atomic_write(@state_file, state_doc, 0o600)
+      commit_result(state_doc, result)
       warn "#{PROGRAM}: refused: #{text}"
     end
 
@@ -455,8 +467,7 @@ module UG
       at = at_time(@now)
       result = result_text(commit, at, 'done', '', [], [])
       state_doc = state_text(key, commit, at, 'done', '', [])
-      atomic_write(@result_file, result, 0o644)
-      atomic_write(@state_file, state_doc, 0o600)
+      commit_result(state_doc, result)
     end
 
     def due?(entry)
@@ -551,8 +562,7 @@ module UG
       state['state'] = new_state
       state['at'] = at
       result = result_text(commit, at, new_state, '', tools_state, wish_tools)
-      atomic_write(@result_file, result, 0o644)
-      atomic_write(@state_file, state_text(key, commit, at, new_state, '', tools_state), 0o600)
+      commit_result(state_text(key, commit, at, new_state, '', tools_state), result)
       state
     end
 
@@ -986,23 +996,17 @@ module UG
           ran_any = true
           printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")
         end
+        return if ran_any
         if exact
-          unless plain_result_ok?
-            if state && %w[working done].include?(state['state'].to_s)
-              at = state['at'].to_s.empty? ? at_time(@now) : state['at'].to_s
-              result = result_text(commit, at, state['state'], '', state['tools'], tools)
-              atomic_write(@result_file, result, 0o644)
-            end
-          end
-        elsif !ran_any
+          repair_result(state, tools) if %w[working done].include?(state['state'])
+        else
           at = at_time(@now)
           included = result_tools(state['tools'], tools)
           new_state = included.length >= tools.length ? 'done' : 'working'
           state['state'] = new_state
           state['at'] = at
           result = result_text(commit, at, new_state, '', state['tools'], tools)
-          atomic_write(@result_file, result, 0o644)
-          atomic_write(@state_file, state_text(key, commit, at, new_state, '', state['tools']), 0o600)
+          commit_result(state_text(key, commit, at, new_state, '', state['tools']), result)
         end
       ensure
         @temps.each do |t|

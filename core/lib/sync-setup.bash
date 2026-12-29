@@ -22,8 +22,15 @@ ug_sync_host_logical() { printf '%s/owner/host.yml\n' "$cfg_folder"; }
 ug_sync_status_logical() { printf '/Users/Shared/underground-status\n'; }
 ug_sync_bin_logical() { printf '%s/bin\n' "$cfg_folder"; }
 ug_sync_lib_logical() { printf '%s/lib\n' "$cfg_folder"; }
-ug_sync_agent_dir_logical() { printf '%s/Library/LaunchAgents\n' "$cfg_owner_home"; }
-ug_sync_agent_logical() { printf '%s/underground.sources.plist\n' "$(ug_sync_agent_dir_logical)"; }
+ug_sync_boot_mode() { (( ${cfg_sync_at_boot:-0} )); }
+ug_sync_gui_agent_dir_logical() { printf '%s/Library/LaunchAgents\n' "$cfg_owner_home"; }
+ug_sync_gui_agent_logical() { printf '%s/underground.sources.plist\n' "$(ug_sync_gui_agent_dir_logical)"; }
+ug_sync_system_agent_dir_logical() { printf '/Library/LaunchDaemons\n'; }
+ug_sync_system_agent_logical() { printf '/Library/LaunchDaemons/underground.sources.plist\n'; }
+ug_sync_system_log_dir_logical() { printf '%s/logs\n' "$cfg_folder"; }
+ug_sync_system_log_logical() { printf '%s/ug-sync.log\n' "$(ug_sync_system_log_dir_logical)"; }
+ug_sync_agent_dir_logical() { if ug_sync_boot_mode; then ug_sync_system_agent_dir_logical; else ug_sync_gui_agent_dir_logical; fi; }
+ug_sync_agent_logical() { if ug_sync_boot_mode; then ug_sync_system_agent_logical; else ug_sync_gui_agent_logical; fi; }
 ug_sync_owner_dir_path() { ug_path "$(ug_sync_owner_dir_logical)"; }
 ug_sync_store_path() { ug_path "$(ug_sync_store_logical)"; }
 ug_sync_host_path() { ug_path "$(ug_sync_host_logical)"; }
@@ -32,6 +39,12 @@ ug_sync_bin_path() { ug_path "$(ug_sync_bin_logical)"; }
 ug_sync_lib_path() { ug_path "$(ug_sync_lib_logical)"; }
 ug_sync_agent_dir_path() { ug_path "$(ug_sync_agent_dir_logical)"; }
 ug_sync_agent_path() { ug_path "$(ug_sync_agent_logical)"; }
+ug_sync_gui_agent_dir_path() { ug_path "$(ug_sync_gui_agent_dir_logical)"; }
+ug_sync_gui_agent_path() { ug_path "$(ug_sync_gui_agent_logical)"; }
+ug_sync_system_agent_dir_path() { ug_path "$(ug_sync_system_agent_dir_logical)"; }
+ug_sync_system_agent_path() { ug_path "$(ug_sync_system_agent_logical)"; }
+ug_sync_system_log_dir_path() { ug_path "$(ug_sync_system_log_dir_logical)"; }
+ug_sync_system_log_path() { ug_path "$(ug_sync_system_log_logical)"; }
 ug_sync_host_key_path() { ug_path /etc/ssh/ssh_host_ed25519_key.pub; }
 
 ug_sync_item_value() {
@@ -129,8 +142,41 @@ ug_sync_path_owner_dir_ok() {
   mode=$(ug_mode_of "$p") || return 1
   (( (8#$mode & 022) == 0 ))
 }
+ug_sync_root_path_ok() {
+  local p=$1 path stop out
+  ug_is_root_owned_path "$p" || return 1
+  if [[ ${ug_os:-unknown} == Darwin && -x /bin/ls ]]; then
+    path=$p; stop=${ug_root_prefix:-}
+    while :; do
+      out=$(/bin/ls -lde "$path" 2>/dev/null) || return 1
+      [[ $out != *' allow '* ]] || return 1
+      [[ $path == / || ( -n $stop && $path == "${stop%/}" ) ]] && break
+      path=${path%/*}; [[ -n $path ]] || path=/
+    done
+  fi
+  return 0
+}
+ug_sync_system_log_ok() {
+  local dir log parent
+  dir=$(ug_sync_system_log_dir_path); log=$(ug_sync_system_log_path)
+  if [[ -e $dir || -L $dir ]]; then
+    [[ -d $dir && ! -L $dir ]] || return 1
+    ug_sync_root_path_ok "$dir" || return 1
+  else
+    parent=${dir%/*}
+    while [[ $parent != / && ! -e $parent && ! -L $parent ]]; do parent=${parent%/*}; done
+    [[ -d $parent && ! -L $parent ]] || return 1
+    ug_sync_root_path_ok "$parent" || return 1
+  fi
+  if [[ -e $log || -L $log ]]; then
+    [[ -f $log && ! -L $log ]] || return 1
+    ug_sync_root_path_ok "$log" || return 1
+  fi
+  return 0
+}
 ug_sync_launch_parent_safe() {
   local home lib agents
+  if ug_sync_boot_mode; then ug_sync_root_path_ok "$(ug_sync_system_agent_dir_path)"; return; fi
   home=$(ug_path "$cfg_owner_home")
   lib=$(ug_path "$cfg_owner_home/Library")
   agents=$(ug_path "$cfg_owner_home/Library/LaunchAgents")
@@ -145,6 +191,7 @@ ug_sync_launch_parent_safe() {
 ug_sync_launch_parent_ensure() {
   local lib agents
   ug_sync_launch_parent_safe || return 1
+  if ug_sync_boot_mode; then return 0; fi
   lib=$(ug_path "$cfg_owner_home/Library")
   agents=$(ug_path "$cfg_owner_home/Library/LaunchAgents")
   if [[ ! -e $lib && ! -L $lib ]]; then
@@ -194,11 +241,21 @@ ug_sync_xml_escape() {
   printf '%s' "$s"
 }
 ug_sync_render_agent() {
-  local tpl=$ug_core_src/lib/launchd/underground.sources.plist line bin conf log every
+  local tpl line bin conf log every owner home
+  if ug_sync_boot_mode; then
+    tpl=$ug_core_src/lib/launchd/underground.sources-system.plist
+    owner=$(ug_sync_xml_escape "$cfg_owner")
+    home=$(ug_sync_xml_escape "$cfg_owner_home")
+    log=$(ug_sync_xml_escape "$(ug_sync_system_log_logical)")
+    ug_sync_owner_uid >/dev/null || return 1
+  else
+    tpl=$ug_core_src/lib/launchd/underground.sources.plist
+    owner=''; home=''
+    log=$(ug_sync_xml_escape "$(ug_sync_owner_dir_logical)/sources.log")
+  fi
   [[ -f $tpl && ! -L $tpl ]] || return 1
   bin=$(ug_sync_xml_escape "$cfg_folder/bin")
   conf=$(ug_sync_xml_escape "$cfg_folder/owner/host.yml")
-  log=$(ug_sync_xml_escape "$cfg_folder/owner/sources.log")
   every=${cfg_every:-}
   [[ $every =~ ^[1-9][0-9]*$ ]] || return 1
   while IFS= read -r line || [[ -n $line ]]; do
@@ -209,14 +266,84 @@ ug_sync_render_agent() {
     line=${line//@BIN@/$bin}
     line=${line//@CONFIG@/$conf}
     line=${line//@LOG@/$log}
+    line=${line//@OWNER@/$owner}
+    line=${line//@HOME@/$home}
     printf '%s\n' "$line"
   done <"$tpl"
 }
 
-ug_sync_agent_print() {
+ug_sync_agent_domain() {
   local uid
+  if ug_sync_boot_mode; then printf 'system\n'; return 0; fi
   uid=$(ug_sync_owner_uid) || return 1
-  launchctl print "gui/$uid/underground.sources" 2>/dev/null
+  printf 'gui/%s\n' "$uid"
+}
+ug_sync_agent_domain_for_value() {
+  local uid
+  case $1 in
+    "$(ug_sync_system_agent_logical)") printf 'system\n' ;;
+    "$(ug_sync_gui_agent_logical)") uid=$(ug_sync_owner_uid) || return 1; printf 'gui/%s\n' "$uid" ;;
+    *) return 1 ;;
+  esac
+}
+ug_sync_agent_print_domain() { launchctl print "$1/underground.sources" 2>/dev/null; }
+ug_sync_gui_agent_present() {
+  local uid
+  if [[ -e $(ug_sync_gui_agent_path) || -L $(ug_sync_gui_agent_path) ]]; then return 0; fi
+  uid=$(ug_sync_owner_uid) || return 1
+  launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1
+}
+ug_sync_system_agent_boot_state() {
+  local out line
+  out=$(launchctl print-disabled system 2>/dev/null) || return 2
+  line=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*"underground\.sources"[[:space:]]*=>[[:space:]]*\([^[:space:];]*\).*$/\1/p' | head -1)
+  case $line in ''|enabled|false) return 0 ;; *) return 1 ;; esac
+}
+ug_sync_system_agent_boot_check() {
+  local state=0
+  ug_sync_system_agent_boot_state || state=$?
+  case $state in
+    0) return 0 ;;
+    1) printf 'LaunchDaemon underground.sources is disabled in the system domain; enable it explicitly before installing sync_at_boot' ;;
+    *) printf 'cannot verify system LaunchDaemon enablement for underground.sources' ;;
+  esac
+  return 1
+}
+ug_sync_system_agent_enabled() {
+  ug_sync_system_agent_boot_state
+}
+ug_sync_system_loaded_expected() {
+  local out=$1 rendered_file=${2:-} expected=${3:-} path program user conf p
+  [[ -n $out ]] || return 1
+  path=${expected:-$(ug_sync_agent_logical)}
+  p=$(ug_path "$path") || return 1
+  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
+  if [[ -L $p ]]; then return 1; fi
+  if [[ -e $p && ! -f $p ]]; then return 1; fi
+  if [[ -n $rendered_file ]]; then
+    [[ -f $p && -f $rendered_file ]] || return 1
+    [[ $(<"$p") == $(<"$rendered_file") ]] || return 1
+  fi
+  printf '%s\n' "$out" | awk -v daemon="$path" -v program="$program" -v user="$user" -v conf="$conf" '
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    {
+      line = trim($0)
+      if (line == "path = " daemon) has_path = 1
+      if (line == "program = " program) has_prog = 1
+      if (line == "username = " user) has_user = 1
+      if (line == "arguments = {") { in_args = 1; next }
+      if (in_args) {
+        if (line == "}") { in_args = 0; next }
+        n++; args[n] = line
+      }
+    }
+    END { exit !(has_path && has_prog && has_user && n == 3 && args[1] == program && args[2] == "--config" && args[3] == conf) }
+  '
+}
+ug_sync_agent_print() {
+  local domain
+  domain=$(ug_sync_agent_domain) || return 1
+  ug_sync_agent_print_domain "$domain"
 }
 ug_sync_agent_loaded() {
   ug_sync_agent_print >/dev/null
@@ -265,27 +392,44 @@ exit(ok ? 0 : 1)
 ug_sync_agent_status_ok() {
   local out code runs pub
   out=$(ug_sync_agent_print) || return 1
+  if ug_sync_boot_mode; then
+    ug_sync_system_agent_enabled || return 1
+    if ug_sync_gui_agent_present; then return 1; fi
+    [[ -f $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
+    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
+  fi
   code=$(ug_sync_agent_last_exit_out "$out")
   runs=$(ug_sync_agent_runs_out "$out")
   [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 ]] || return 1
   pub=$(ug_sync_published_path)
   ug_sync_published_ok "$pub"
 }
-ug_sync_agent_wait_idle() {
-  local out i=0 tries=${ug_sync_idle_wait:-180}
+ug_sync_agent_wait_idle_domain() {
+  local domain=$1 out i=0 tries=${ug_sync_idle_wait:-180}
   while :; do
-    out=$(ug_sync_agent_print) || return 0
+    out=$(ug_sync_agent_print_domain "$domain") || return 0
     if ! ug_sync_agent_running_out "$out"; then return 0; fi
-    (( i < tries )) || { printf 'the underground.sources LaunchAgent is still running; not booted out\n' >&2; return 1; }
-    i=$((i + 1)); sleep 1
+    if (( i < tries )); then i=$((i + 1)); sleep 1; continue; fi
+    if [[ $domain == system ]]; then printf 'the underground.sources LaunchDaemon is still running; not booted out\n' >&2
+    else printf 'the underground.sources LaunchAgent is still running; not booted out\n' >&2; fi
+    return 1
   done
 }
+ug_sync_agent_wait_idle() {
+  local domain
+  domain=$(ug_sync_agent_domain) || return 1
+  ug_sync_agent_wait_idle_domain "$domain"
+}
 ug_sync_agent_wait_initial_success() {
-  local mark=$1 pub out code runs now status_ok i=0 tries=${ug_sync_run_wait:-${ug_sync_idle_wait:-180}}
+  local mark=$1 pub out code runs now status_ok i=0 tries=${ug_sync_run_wait:-${ug_sync_idle_wait:-180}} boot_error
   ug_sync_launch_rc=''
   pub=$(ug_sync_published_path)
   while :; do
-    out=$(ug_sync_agent_print) || { printf 'LaunchAgent underground.sources is not loaded after launch\n' >&2; return 1; }
+    if ! out=$(ug_sync_agent_print); then
+      if ug_sync_boot_mode; then printf 'LaunchDaemon underground.sources is not loaded after launch\n' >&2
+      else printf 'LaunchAgent underground.sources is not loaded after launch\n' >&2; fi
+      return 1
+    fi
     if ug_sync_agent_running_out "$out"; then
       if (( i >= tries )); then printf 'the first sync run did not finish within %s s\n' "$tries" >&2; return 1; fi
       i=$((i + 1)); sleep 1; continue
@@ -307,6 +451,15 @@ ug_sync_agent_wait_initial_success() {
       fi
     fi
     if [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 && $status_ok == 1 ]]; then
+      if ug_sync_boot_mode; then
+        if [[ ! -f $(ug_sync_agent_path) || -L $(ug_sync_agent_path) ]]; then
+          printf 'LaunchDaemon underground.sources plist is missing or unsafe\n' >&2; return 1
+        fi
+        if ! ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)"; then
+          printf 'LaunchDaemon underground.sources loaded identity or arguments do not match\n' >&2; return 1
+        fi
+        if ! boot_error=$(ug_sync_system_agent_boot_check); then printf '%s\n' "$boot_error" >&2; return 1; fi
+      fi
       return 0
     fi
     if (( i >= tries )); then
@@ -369,7 +522,12 @@ ug_sync_item_plan() {
     synchost) printf 'write %s (owner, mode 600, normalized host settings)\n' "$(ug_sync_host_logical)" ;;
     syncbin) printf 'install commands under %s (root-owned, mode 555): %s\n' "$(ug_sync_bin_logical)" "${ug_sync_commands[*]}" ;;
     synclib) printf 'install libraries under %s (root-owned, mode 444): %s, known_hosts\n' "$(ug_sync_lib_logical)" "${ug_sync_libs[*]}" ;;
-    syncagent) printf 'install LaunchAgent underground.sources for %s (every %s s, --config %s)\n' "$cfg_owner" "${cfg_every:-60}" "$(ug_sync_host_logical)" ;;
+    syncagent)
+      if ug_sync_boot_mode; then
+        printf 'install LaunchDaemon underground.sources in system running as %s (every %s s, --config %s, log %s)\n' "$cfg_owner" "${cfg_every:-60}" "$(ug_sync_host_logical)" "$(ug_sync_system_log_logical)"
+      else
+        printf 'install LaunchAgent underground.sources for %s (every %s s, --config %s)\n' "$cfg_owner" "${cfg_every:-60}" "$(ug_sync_host_logical)"
+      fi ;;
     toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_plan "$1" ;;
     *) return 1 ;;
   esac
@@ -381,34 +539,69 @@ ug_sync_item_exists() {
 }
 
 ug_sync_agent_make() {
-  local p agents uid rendered tmp i tries before_mark
+  local p parent domain uid rendered tmp i tries before_mark boot_error loaded
   ug_sync_launch_rc=''
-  p=$(ug_sync_agent_path); agents=$(ug_sync_agent_dir_path)
-  ug_sync_launch_parent_ensure || { printf 'owner LaunchAgents folder %s is not safe\n' "$(ug_sync_agent_dir_logical)" >&2; return 1; }
+  p=$(ug_sync_agent_path)
   uid=$(ug_sync_owner_uid) || { printf 'cannot read the real uid of owner %s\n' "$cfg_owner" >&2; return 1; }
+  if ug_sync_boot_mode; then
+    parent=${p%/*}; domain=system
+    ug_sync_launch_parent_safe || { printf 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write\n' >&2; return 1; }
+    ug_sync_system_log_ok || { printf 'system sync log path %s or its folder is not a root-owned path without group or other write\n' "$(ug_sync_system_log_logical)" >&2; return 1; }
+    [[ -d $(ug_sync_system_log_dir_path) && ! -L $(ug_sync_system_log_dir_path) ]] || { printf 'system sync log folder %s is missing or unsafe\n' "$(ug_sync_system_log_dir_logical)" >&2; return 1; }
+    if ug_sync_gui_agent_present; then
+      printf 'owner LaunchAgent underground.sources exists or is loaded; remove it before enabling sync_at_boot\n' >&2; return 1
+    fi
+    if ! boot_error=$(ug_sync_system_agent_boot_check); then printf '%s\n' "$boot_error" >&2; return 1; fi
+  else
+    parent=$(ug_sync_agent_dir_path); domain="gui/$uid"
+    ug_sync_launch_parent_ensure || { printf 'owner LaunchAgents folder %s is not safe\n' "$(ug_sync_agent_dir_logical)" >&2; return 1; }
+    if [[ -e $(ug_sync_system_agent_path) || -L $(ug_sync_system_agent_path) ]] || launchctl print system/underground.sources >/dev/null 2>&1; then
+      printf 'LaunchDaemon underground.sources is present; remove it before installing the LaunchAgent\n' >&2; return 1
+    fi
+  fi
   rendered=$(mktemp "${ug_root_work:-${TMPDIR:-/tmp}}/ug-agent.XXXXXX") || return 1
   if ! ug_sync_render_agent >"$rendered"; then rm -f -- "$rendered"; return 1; fi
   if [[ -x /usr/bin/plutil ]] && ! /usr/bin/plutil -lint "$rendered" >/dev/null 2>&1; then
-    printf 'the LaunchAgent plist is not valid\n' >&2; rm -f -- "$rendered"; return 1
+    if ug_sync_boot_mode; then printf 'the LaunchDaemon plist is not valid\n' >&2
+    else printf 'the LaunchAgent plist is not valid\n' >&2; fi
+    rm -f -- "$rendered"; return 1
   fi
-  if launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1; then
-    if ! ug_sync_agent_wait_idle; then rm -f -- "$rendered"; return 1; fi
-    if ! launchctl bootout "gui/$uid/underground.sources" >/dev/null 2>&1; then
-      printf 'cannot unload LaunchAgent underground.sources\n' >&2; rm -f -- "$rendered"; return 1
+  if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then
+    if ug_sync_boot_mode; then
+      loaded=$(launchctl print system/underground.sources 2>/dev/null) || loaded=''
+      if ! ug_sync_system_loaded_expected "$loaded" "$rendered" "$(ug_sync_system_agent_logical)"; then
+        printf 'LaunchDaemon underground.sources is already loaded and does not match this installation; not booting it out\n' >&2
+        rm -f -- "$rendered"; return 1
+      fi
+    fi
+    if ! ug_sync_agent_wait_idle_domain "$domain"; then rm -f -- "$rendered"; return 1; fi
+    if ! launchctl bootout "$domain/underground.sources" >/dev/null 2>&1; then
+      if ug_sync_boot_mode; then printf 'cannot unload LaunchDaemon underground.sources\n' >&2
+      else printf 'cannot unload LaunchAgent underground.sources\n' >&2; fi
+      rm -f -- "$rendered"; return 1
     fi
   fi
-  tmp=$(mktemp "$agents/.underground.sources.XXXXXX") || { rm -f -- "$rendered"; return 1; }
-  if ! cp -- "$rendered" "$tmp" || ! chmod 644 "$tmp" || ! chown "$cfg_owner:staff" "$tmp" || ! mv -f -- "$tmp" "$p"; then
-    rm -f -- "$tmp" "$rendered"; return 1
+  tmp=$(mktemp "$parent/.underground.sources.XXXXXX") || { rm -f -- "$rendered"; return 1; }
+  if ug_sync_boot_mode; then
+    if ! cp -- "$rendered" "$tmp" || ! chmod 644 "$tmp" || ! chown "$ug_trusted_owner:wheel" "$tmp" || ! mv -f -- "$tmp" "$p"; then
+      rm -f -- "$tmp" "$rendered"; return 1
+    fi
+  else
+    if ! cp -- "$rendered" "$tmp" || ! chmod 644 "$tmp" || ! chown "$cfg_owner:staff" "$tmp" || ! mv -f -- "$tmp" "$p"; then
+      rm -f -- "$tmp" "$rendered"; return 1
+    fi
   fi
   rm -f -- "$rendered"
   ug_sync_created_files+=("$p")
   before_mark=$(ug_sync_status_mark)
-  launchctl enable "gui/$uid/underground.sources" >/dev/null 2>&1 || true
+  if ! ug_sync_boot_mode; then launchctl enable "gui/$uid/underground.sources" >/dev/null 2>&1 || true; fi
   tries=${ug_sync_bootstrap_tries:-5}; i=0
   while (( i < tries )); do
     ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
-    if launchctl bootstrap "gui/$uid" "$p" >/dev/null 2>&1; then break; fi
+    if ug_sync_boot_mode; then
+      if ! boot_error=$(ug_sync_system_agent_boot_check); then printf '%s\n' "$boot_error" >&2; return 1; fi
+    fi
+    if launchctl bootstrap "$domain" "$p" >/dev/null 2>&1; then break; fi
     i=$((i + 1)); (( i < tries )) && sleep 1
   done
   (( i < tries )) || { printf 'launchctl bootstrap of underground.sources failed\n' >&2; return 1; }
@@ -491,8 +684,15 @@ ug_sync_item_check() {
     syncagent)
       rendered=$(ug_sync_render_agent) || return 1
       p=$(ug_sync_agent_path)
-      ug_sync_file_is "$p" "$cfg_owner" 644 || return 1
-      [[ $(<"$p") == "$rendered" ]] || return 1
+      if ug_sync_boot_mode; then
+        ug_sync_file_is "$p" "$ug_trusted_owner" 644 || return 1
+        [[ $(<"$p") == "$rendered" ]] || return 1
+        [[ -d $(ug_sync_system_log_dir_path) && ! -L $(ug_sync_system_log_dir_path) ]] || return 1
+        ug_sync_system_log_ok || return 1
+      else
+        ug_sync_file_is "$p" "$cfg_owner" 644 || return 1
+        [[ $(<"$p") == "$rendered" ]] || return 1
+      fi
       ug_sync_agent_status_ok ;;
     toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_check "$kind" ;;
     *) return 1 ;;
@@ -500,20 +700,41 @@ ug_sync_item_check() {
 }
 
 ug_sync_item_undo() {
-  local kind=$1 p file uid
+  local kind=$1 value=${2:-} p file uid domain label rendered
   case $kind in
     toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" || return 1 ;;
     syncagent)
-      p=$(ug_sync_agent_path)
-      if ug_sync_agent_loaded; then
-        ug_sync_agent_wait_idle || return 1
-        uid=$(ug_sync_owner_uid) || return 1
-        launchctl bootout "gui/$uid/underground.sources" >/dev/null 2>&1 || { printf 'cannot unload LaunchAgent underground.sources\n' >&2; return 1; }
-        if ug_sync_agent_loaded; then printf 'LaunchAgent underground.sources is still loaded\n' >&2; return 1; fi
+      if [[ -z $value ]]; then value=$(ug_record_value syncagent 2>/dev/null || true); fi
+      if [[ -z $value ]]; then value=$(ug_sync_agent_logical) || return 1; fi
+      p=$(ug_path "$value") || return 1
+      domain=$(ug_sync_agent_domain_for_value "$value") || { printf '%s is not a sync launchd plist\n' "$value" >&2; return 1; }
+      if [[ $domain == system ]]; then label=LaunchDaemon; else label=LaunchAgent; fi
+      if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then
+        if [[ $domain == system ]]; then
+          local loaded=''
+          loaded=$(launchctl print system/underground.sources 2>/dev/null) || loaded=''
+          if ! ug_sync_system_loaded_expected "$loaded" "" "$value"; then
+            if (( ${ug_sync_explicit_undo:-0} == 1 )); then
+              printf 'LaunchDaemon underground.sources is already loaded and does not match this installation; not booting it out\n' >&2; return 1
+            fi
+          elif (( ${ug_sync_explicit_undo:-0} == 1 )) || [[ -e $p || -L $p ]]; then
+            ug_sync_agent_wait_idle_domain "$domain" || return 1
+            launchctl bootout "$domain/underground.sources" >/dev/null 2>&1 || { printf 'cannot unload %s underground.sources\n' "$label" >&2; return 1; }
+            if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then printf '%s underground.sources is still loaded\n' "$label" >&2; return 1; fi
+          fi
+        else
+          ug_sync_agent_wait_idle_domain "$domain" || return 1
+          launchctl bootout "$domain/underground.sources" >/dev/null 2>&1 || { printf 'cannot unload %s underground.sources\n' "$label" >&2; return 1; }
+          if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then printf '%s underground.sources is still loaded\n' "$label" >&2; return 1; fi
+        fi
       fi
       if [[ -e $p || -L $p ]]; then
         if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_file_created "$p"; then return 0; fi
-        [[ -f $p && ! -L $p ]] || { printf '%s is not a plain file\n' "$(ug_sync_agent_logical)" >&2; return 1; }
+        [[ -f $p && ! -L $p ]] || { printf '%s is not a plain file\n' "$value" >&2; return 1; }
+        if (( ${ug_sync_explicit_undo:-0} == 0 )); then
+          rendered=$(ug_sync_render_agent) || return 1
+          [[ $(<"$p") == "$rendered" ]] || return 0
+        fi
         rm -f -- "$p" || return 1
       fi ;;
     synchost)
@@ -720,7 +941,7 @@ RUBY
 }
 
 ug_sync_plan_refusals() {
-  local kind value logical p entry meta mode uid line
+  local kind value logical p entry meta mode uid line boot_error
   local -a live=()
   if ! ug_sync_account_ready; then
     ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
@@ -736,11 +957,18 @@ ug_sync_plan_refusals() {
   fi
   ug_sync_known_hosts_content >/dev/null || ug_refuse 77 "cannot read the Mac public ed25519 SSH host key /etc/ssh/ssh_host_ed25519_key.pub"
   [[ -d $(ug_path "$cfg_owner_home") && ! -L $(ug_path "$cfg_owner_home") ]] || ug_refuse 77 "owner home $cfg_owner_home is not a plain folder"
-  ug_sync_launch_parent_safe || ug_refuse 77 "owner LaunchAgents folder $cfg_owner_home/Library/LaunchAgents is not safe"
+  if ug_sync_boot_mode; then
+    ug_sync_owner_uid >/dev/null || ug_refuse 77 "owner $cfg_owner is not an unprivileged local user; sync_at_boot runs underground.sources as $cfg_owner, not root"
+    ug_sync_launch_parent_safe || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
+    ug_sync_system_log_ok || ug_refuse 77 "system sync log path $(ug_sync_system_log_logical) or its folder $(ug_sync_system_log_dir_logical) is not a root-owned path without group or other write"
+    if ! boot_error=$(ug_sync_system_agent_boot_check); then ug_refuse 77 "$boot_error"; fi
+    if ug_sync_gui_agent_present; then ug_refuse 77 "owner LaunchAgent underground.sources exists or is loaded; remove it before enabling sync_at_boot"; fi
+  else
+    ug_sync_launch_parent_safe || ug_refuse 77 "owner LaunchAgents folder $cfg_owner_home/Library/LaunchAgents is not safe"
+  fi
   ug_sync_shared_parent_ok || ug_refuse 77 "parent folder /Users/Shared is not a sticky folder owned by root"
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   for kind in "${ug_sync_kinds[@]}"; do
-    [[ $kind == syncagent ]] && continue
     logical=$(ug_sync_item_value "$kind") || continue
     for entry in ${live[@]+"${live[@]}"}; do
       ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && ug_refuse 77 "new path $logical conflicts with live path $entry"
@@ -786,7 +1014,11 @@ ug_sync_plan_refusals() {
       [[ -f $p && ! -L $p ]] || { ug_refuse 77 "$logical is not a plain file"; p=''; }
       if [[ -n $p ]]; then
         meta=$(ug_owner_of "$p") || meta=''
-        case ${meta%%:*} in "$cfg_owner"|"$ug_trusted_owner"|root) ;; *) ug_refuse 77 "$logical has an unexpected owner" ;; esac
+        if ug_sync_boot_mode; then
+          case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) ug_refuse 77 "$logical has an unexpected owner" ;; esac
+        else
+          case ${meta%%:*} in "$cfg_owner"|"$ug_trusted_owner"|root) ;; *) ug_refuse 77 "$logical has an unexpected owner" ;; esac
+        fi
         mode=$(ug_mode_of "$p") || mode=''
         [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode & 022) == 0 )) || ug_refuse 77 "$logical can be written by group or others"
       fi
@@ -795,9 +1027,26 @@ ug_sync_plan_refusals() {
     fi
   fi
   if ! (( ${ug_record_present:-0} )) || ! ug_record_has "syncagent $logical"; then
-    uid=$(ug_sync_owner_uid 2>/dev/null) || uid=''
-    if [[ -n $uid ]] && launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1; then
-      ug_refuse 77 "LaunchAgent underground.sources is loaded and the record does not name it"
+    if ug_sync_boot_mode; then
+      if launchctl print "system/underground.sources" >/dev/null 2>&1; then
+        ug_refuse 77 "LaunchDaemon underground.sources is loaded and the record does not name it"
+      fi
+    else
+      uid=$(ug_sync_owner_uid 2>/dev/null) || uid=''
+      if [[ -n $uid ]] && launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1; then
+        ug_refuse 77 "LaunchAgent underground.sources is loaded and the record does not name it"
+      fi
+      if launchctl print "system/underground.sources" >/dev/null 2>&1; then
+        ug_refuse 77 "LaunchDaemon underground.sources is loaded and the record does not name it"
+      fi
+    fi
+  fi
+  if ! ug_sync_boot_mode; then
+    logical=$(ug_sync_system_agent_logical); p=$(ug_sync_system_agent_path)
+    if [[ -e $p || -L $p ]]; then
+      if ! (( ${ug_record_present:-0} )) || ! ug_record_has "syncagent $logical"; then
+        ug_refuse 77 "$logical already exists and the record does not name it"
+      fi
     fi
   fi
   ug_tools_plan_refusals
@@ -877,8 +1126,12 @@ end
 }
 
 ug_sync_runtime_gone() {
-  [[ ! -e $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
-  ! ug_sync_agent_loaded || return 1
+  local uid
+  [[ ! -e $(ug_sync_system_agent_path) && ! -L $(ug_sync_system_agent_path) ]] || return 1
+  if launchctl print system/underground.sources >/dev/null 2>&1; then return 1; fi
+  [[ ! -e $(ug_sync_gui_agent_path) && ! -L $(ug_sync_gui_agent_path) ]] || return 1
+  uid=$(ug_sync_owner_uid 2>/dev/null) || uid=''
+  if [[ -n $uid ]] && launchctl print "gui/$uid/underground.sources" >/dev/null 2>&1; then return 1; fi
   [[ ! -e $(ug_tools_daemon_path) && ! -L $(ug_tools_daemon_path) ]] || return 1
   ! ug_tools_daemon_loaded || return 1
   [[ ! -e $(ug_sync_host_path) && ! -L $(ug_sync_host_path) ]] || return 1
@@ -892,7 +1145,7 @@ ug_sync_remove_runtime() {
   local kind value line prev=${ug_sync_explicit_undo:-0}
   ug_sync_explicit_undo=1
   for kind in "${ug_sync_runtime_order[@]}"; do
-    value=$(ug_sync_item_value "$kind") || { ug_sync_explicit_undo=$prev; return 1; }
+    value=$(ug_record_value "$kind" 2>/dev/null) || value=$(ug_sync_item_value "$kind") || { ug_sync_explicit_undo=$prev; return 1; }
     line="$kind $value"
     ug_record_has "$line" || continue
     if ! ug_sync_item_undo "$kind" "$value"; then ug_sync_explicit_undo=$prev; return 1; fi
@@ -916,8 +1169,13 @@ ug_sync_proof() {
   if (( ok )); then ug_proof "sync libraries" "$lib_count libraries and known_hosts pinned from the host key" "ok" PASS; else ug_proof "sync libraries" "$lib_count libraries and known_hosts pinned from the host key" "missing or different" FAIL; bad=1; fi
   ok=1; ug_sync_item_check syncagent "$(ug_sync_agent_logical)" || ok=0
   uid=$(ug_sync_owner_uid 2>/dev/null) || uid=none
-  if (( ok )); then ug_proof "sync agent" "underground.sources loaded in gui/$uid every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "loaded" PASS
-  else ug_proof "sync agent" "underground.sources loaded in gui/$uid every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "not loaded" FAIL; bad=1; fi
+  if ug_sync_boot_mode; then
+    if (( ok )); then ug_proof "sync daemon" "underground.sources LaunchDaemon registered and loaded in system as $cfg_owner (not root) every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "loaded" PASS
+    else ug_proof "sync daemon" "underground.sources LaunchDaemon registered and loaded in system as $cfg_owner (not root) every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "missing, disabled or different" FAIL; bad=1; fi
+  else
+    if (( ok )); then ug_proof "sync agent" "underground.sources loaded in gui/$uid every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "loaded" PASS
+    else ug_proof "sync agent" "underground.sources loaded in gui/$uid every ${cfg_every:-60} s with --config $(ug_sync_host_logical)" "not loaded" FAIL; bad=1; fi
+  fi
   ug_tools_proof || bad=1
   return "$bad"
 }
@@ -949,7 +1207,7 @@ ug_sync_prove_body() {
 }
 
 ug_sync_remove_prepare() {
-  local line kind p
+  local line kind p value domain out
   ug_record_error=''
   if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then ug_record_error="no record at $(ug_record_path)"; return 2; fi
   ug_record_load || return 1
@@ -965,15 +1223,20 @@ ug_sync_remove_prepare() {
   if (( ! any )); then ug_record_error="the record does not name a sync installation"; return 2; fi
   if (( ! runtime )); then
     if ug_sync_runtime_gone; then return 3; fi
-    ug_record_error="sync runtime files or the LaunchAgent remain without record lines; remove them before remove-sync"
+    ug_record_error="sync runtime files or the sync launchd job remain without record lines; remove them before remove-sync"
     return 1
   fi
   for kind in "${ug_sync_runtime_order[@]}"; do
-    p=$(ug_sync_item_path "$kind") || return 1
+    if [[ $kind == syncagent ]]; then
+      line=$(ug_record_value syncagent 2>/dev/null) || line=$(ug_sync_agent_logical) || return 1
+      p=$(ug_path "$line") || return 1
+    else
+      p=$(ug_sync_item_path "$kind") || return 1
+    fi
     [[ -e $p || -L $p ]] || continue
     case $kind in
       syncagent)
-        [[ -f $p && ! -L $p ]] || { ug_record_error="$(ug_sync_agent_logical) is not a plain file"; return 1; } ;;
+        [[ -f $p && ! -L $p ]] || { ug_record_error="$line is not a plain file"; return 1; } ;;
       synchost)
         [[ -f $p && ! -L $p ]] || { ug_record_error="$(ug_sync_host_logical) is not a plain file"; return 1; } ;;
       toolsdaemon)
@@ -988,27 +1251,46 @@ ug_sync_remove_prepare() {
         ug_sync_entries_plain "$p" "${ug_sync_lib_files[@]}" || { ug_record_error="$(ug_sync_lib_logical) holds a file that is not plain"; return 1; } ;;
     esac
   done
-  if ug_sync_agent_loaded; then ug_sync_agent_wait_idle || { ug_record_error="LaunchAgent underground.sources is still running"; return 1; }; fi
-  if ug_tools_daemon_loaded; then ug_tools_daemon_wait_idle || { ug_record_error="LaunchDaemon underground.tools is still running"; return 1; }; fi
+  if value=$(ug_record_value syncagent 2>/dev/null); then
+    domain=$(ug_sync_agent_domain_for_value "$value") || { ug_record_error="the record names an unknown syncagent path $value"; return 1; }
+    if launchctl print "$domain/underground.sources" >/dev/null 2>&1; then
+      if [[ $domain == system ]]; then
+        out=$(launchctl print system/underground.sources 2>/dev/null) || { ug_record_error="cannot read LaunchDaemon underground.sources"; return 1; }
+        if ! ug_sync_system_loaded_expected "$out" "" "$value"; then
+          ug_record_error="LaunchDaemon underground.sources is loaded but does not match this installation"; return 1
+        fi
+      fi
+      ug_sync_agent_wait_idle_domain "$domain" || {
+        if [[ $domain == system ]]; then ug_record_error="LaunchDaemon underground.sources is still running"
+        else ug_record_error="LaunchAgent underground.sources is still running"; fi
+        return 1
+      }
+    fi
+  fi
+  if ug_tools_daemon_loaded; then
+    out=$(ug_tools_daemon_print 2>/dev/null) || { ug_record_error="cannot read LaunchDaemon underground.tools"; return 1; }
+    if ! ug_tools_daemon_loaded_expected "$out"; then ug_record_error="LaunchDaemon underground.tools is loaded but does not match this installation"; return 1; fi
+    ug_tools_daemon_wait_idle || { ug_record_error="LaunchDaemon underground.tools is still running"; return 1; }
+  fi
   return 0
 }
 
 ug_sync_normalize_root_config() {
   local json=$1 out line tag val key file found
-  local name='' owner='' folder='' branch='' source='' every='' log_days='' proxy_port=''
+  local name='' owner='' folder='' branch='' source='' every='' log_days='' proxy_port='' sync_at_boot=''
   local -a keys=()
   [[ -n $json ]] || return 1
-  out=$(printf '%s\n' "$json" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); a=d["account"] || {}; puts "name\t#{a["name"]}"; puts "owner\t#{a["owner"]}"; puts "folder\t#{a["folder"]}"; puts "every\t#{d["every"]}"; puts "branch\t#{d["branch"]}"; puts "source\t#{d["source"]}"; puts "log_days\t#{d["log_days"]}"; puts "proxy_port\t#{d["proxy_port"]}" if d.key?("proxy_port"); (a["login_keys"] || []).each { |k| puts "key\t#{k}" }' 2>/dev/null) || return 1
+  out=$(printf '%s\n' "$json" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); a=d["account"] || {}; puts "name\t#{a["name"]}"; puts "owner\t#{a["owner"]}"; puts "folder\t#{a["folder"]}"; puts "every\t#{d["every"]}"; puts "branch\t#{d["branch"]}"; puts "source\t#{d["source"]}"; puts "log_days\t#{d["log_days"]}"; puts "proxy_port\t#{d["proxy_port"]}" if d.key?("proxy_port"); puts "sync_at_boot\t#{d["sync_at_boot"] == true ? 1 : 0}"; (a["login_keys"] || []).each { |k| puts "key\t#{k}" }' 2>/dev/null) || return 1
   while IFS=$'\t' read -r tag val; do
     case $tag in
       name) name=$val ;; owner) owner=$val ;; folder) folder=$val ;;
-      every) every=$val ;; branch) branch=$val ;; source) source=$val ;; log_days) log_days=$val ;; proxy_port) proxy_port=$val ;;
+      every) every=$val ;; branch) branch=$val ;; source) source=$val ;; log_days) log_days=$val ;; proxy_port) proxy_port=$val ;; sync_at_boot) sync_at_boot=$val ;;
       key) keys+=("$val") ;;
       *) return 1 ;;
     esac
   done <<<"$out"
   [[ $name == "$cfg_name" && $owner == "$cfg_owner" && $folder == "$cfg_folder" ]] || return 1
-  [[ $every =~ ^[1-9][0-9]*$ && $log_days =~ ^[1-9][0-9]*$ && -n $source && ( -z $proxy_port || $proxy_port =~ ^[1-9][0-9]*$ ) ]] || return 1
+  [[ $every =~ ^[1-9][0-9]*$ && $log_days =~ ^[1-9][0-9]*$ && -n $source && ( -z $proxy_port || $proxy_port =~ ^[1-9][0-9]*$ ) && ( $sync_at_boot == 0 || $sync_at_boot == 1 ) ]] || return 1
   ((${#keys[@]})) || return 1
   ((${#keys[@]} == ${#cfg_key_files[@]})) || return 1
   for key in "${keys[@]}"; do
@@ -1024,7 +1306,7 @@ ug_sync_normalize_root_config() {
   done
   cfg_sync_name=$name; cfg_sync_owner=$owner; cfg_sync_folder=$folder
   cfg_sync_branch=$branch; cfg_sync_source=$source; cfg_sync_every=$every; cfg_sync_log_days=$log_days
-  cfg_every=$every; cfg_source=$source; cfg_branch=$branch; cfg_log_days=$log_days; cfg_proxy_port=$proxy_port
+  cfg_every=$every; cfg_source=$source; cfg_branch=$branch; cfg_log_days=$log_days; cfg_proxy_port=$proxy_port; cfg_sync_at_boot=$sync_at_boot
   return 0
 }
 

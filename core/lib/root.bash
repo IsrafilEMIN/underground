@@ -5,6 +5,7 @@ ug_root_load_values() {
   cfg_name=''; cfg_owner=''; cfg_owner_home=''; cfg_folder=''; cfg_ssh_auth_sock=''
   cfg_key_files=(); cfg_key_lines=()
   cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
+  cfg_sync_at_boot=0
   [[ -f $file && ! -L $file ]] || { printf 'values file is missing\n' >&2; return 1; }
   while IFS=$'\t' read -r k v || [[ -n $k ]]; do
     [[ -n $k ]] || continue

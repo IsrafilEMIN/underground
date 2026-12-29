@@ -148,12 +148,26 @@ SH
     kill -KILL "$pid" 2>/dev/null || true
     fail 'a descendant that ignored TERM survived the timeout'
   fi
-  g63c09_run_observed 124 124 true timeout
+  sv_run_result "$SV_T/run.out" attention 124 124 true timeout 'ug-run timeout result'
+  /usr/bin/ruby -rjson -e '
+    run, state = ARGV.take(2).map { |path| JSON.parse(File.read(path)) }
+    abort unless run.values_at("runner_exit", "child_exit", "stdout", "stderr") == [124, 124, "", ""]
+    abort unless state.values_at("timeout", "runs", "failures") == [true, 1, 1]
+    p = state["pending"]
+    abort unless p.is_a?(Hash) && p["reason"] == "timeout" && p["exit"] == 124 && state["last_exit"].nil?
+  ' "$SV_T/run.out" "$SV_AGENT_HOME/.local/state/underground/services/ask.json" ||
+    fail 'the timeout leaves the side effect pending'
   assert_eq ran "$(<"$SV_T/receiver")" 'the timeout preserves the pre-timeout effect'
   assert_contains 'service ask timed out' "$(<"$SV_AGENT_HOME/.local/state/underground/log.jsonl")" 'log the timeout'
-  printf '#!/bin/sh\nexec sleep 30\n' >"$SV_ROOT/prog.sh"
   sv_runner_run "$svc" ask --status
-  assert_eq 124 "$SV_RUN_RC" 'plain ug-run timeout'
+  assert_eq 76 "$SV_RUN_RC" 'a timed-out side effect blocks a blind repeat'
+  assert_contains 'effect uncertain' "$(<"$SV_T/run.err")" 'the repeat refusal names the uncertainty'
+  printf '#!/bin/sh\nexec sleep 30\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  local svc2
+  svc2=$(printf '%s' "$svc" | sed 's/"name":"ask"/"name":"ask2"/')
+  sv_runner_run "$svc2" ask2 --status
+  assert_eq 124 "$SV_RUN_RC" 'plain ug-run timeout with independent state'
   assert_contains 'ug-run: the service exceeded its time limit; check the service log and time limit' "$(<"$SV_T/run.err")" 'plain timeout advice'
 }
 

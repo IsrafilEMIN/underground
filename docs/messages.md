@@ -18,6 +18,8 @@ The owner data folder is `<account.folder>/owner` (mode 0700). It holds `message
 
 ## Published status
 
+When the source is unreachable, `failed source attempts` counts failed fetches across restarts. `source next action` gives the current repair step. The first successful delivery reports `source recovery time` in seconds from the first observed failure. This is not the time the network was down.
+
 `UG::Messages#record(commit:, result:, error:)` returns and publishes a format-1 status:
 
 ```json

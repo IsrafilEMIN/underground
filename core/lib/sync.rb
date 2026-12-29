@@ -729,7 +729,8 @@ module UG
   end
 
   def self.config(path, c = yaml(path))
-    fields(c, %w[account source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port], 'host')
+    fields(c, %w[account source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port sync_at_boot], 'host')
+    invalid('sync_at_boot') if c.key?('sync_at_boot') && c['sync_at_boot'] != true && c['sync_at_boot'] != false
     a = c.fetch('account', {})
     fields(a, %w[name owner folder login_keys], 'account')
     c['account'] = a

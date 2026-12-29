@@ -148,6 +148,8 @@ The root service trusts nothing in the wish: it opens the file without following
 
 The root service keeps one private record per tool in `<root>/tools/.tools-state.json`, keyed by a digest of the normalized tool entry rather than by the wish or commit. The record survives a changed wish or commit for every unchanged tool; a tool removed from the list has no record in the next result.
 
+The service saves this record before it publishes `result.json`. If publication fails, `ug-tools` exits `1`. Correct the reported file problem. On the next run with the same request, the service replaces a missing or stale result from the saved record. This does not restart the retry clock or repeat a completed installation.
+
 - `exit` `0`: the tool is not run again while its entry stays unchanged.
 - `retry` in a failed result entry is `none` for a deterministic failure, `next-look` for exit `75` and a held selection refusal (exit `2`), and `after-300s` for exit `69`.
 - `exit` `69`: the tool waits until 300 seconds after that result, then runs on the first service run at or after that time. A changed wish or commit keeps the original wait end; a further `69` starts a new 300-second wait.

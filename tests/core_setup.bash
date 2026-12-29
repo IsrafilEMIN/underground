@@ -30,9 +30,113 @@ case $1 in
     case $2 in
       system/underground.tools)
         [ ! -e "$st/launchctl_system_print_fail" ] || exit 1
+        if [ -e "$st/tools_daemon_appear_after_plan" ]; then
+          n=$(cat "$st/tools_print_count" 2>/dev/null || printf 0)
+          n=$((n + 1))
+          printf '%s' "$n" >"$st/tools_print_count"
+          if [ "$n" -lt 2 ]; then exit 1; fi
+          if [ -e "$st/tools_daemon_unrelated" ]; then
+            printf 'path = /tmp/unrelated-tools.plist\nprogram = /usr/bin/true\nusername = root\nstate = waiting\n'
+            exit 0
+          fi
+        fi
         [ -e "$st/tools_daemon_loaded" ] || exit 1
+        if [ -e "$st/tools_daemon_wrong_identity" ]; then
+          printf 'path = /Library/LaunchDaemons/underground.tools.plist\n'
+          printf 'program = /opt/underground/bin/ug-tools\n'
+          printf 'username = %s\n' "$CA_USER"
+          printf 'arguments = {\n'
+          printf '/opt/underground/bin/ug-tools\n'
+          printf -- '--root\n'
+          printf '/opt/underground\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        if [ -e "$st/tools_daemon_wrong_args" ]; then
+          printf 'path = /Library/LaunchDaemons/underground.tools.plist\n'
+          printf 'program = /opt/underground/bin/ug-tools\n'
+          printf 'username = root\n'
+          printf 'arguments = {\n'
+          printf '/opt/underground/bin/ug-tools\n'
+          printf -- '--root\n'
+          printf '/tmp/wrong-root\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        printf 'path = /Library/LaunchDaemons/underground.tools.plist\n'
+        printf 'program = /opt/underground/bin/ug-tools\n'
+        printf 'username = root\n'
+        printf 'arguments = {\n'
+        printf '/opt/underground/bin/ug-tools\n'
+        printf -- '--root\n'
+        printf '/opt/underground\n'
+        printf '}\n'
         if [ -e "$st/tools_daemon_running" ]; then printf 'state = running\n\tpid = 999\n'; exit 0; fi
         printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'; exit 0 ;;
+      system/underground.sources)
+        [ ! -e "$st/launchctl_print_fail" ] || exit 1
+        if [ -e "$st/sync_system_appear_after_plan" ]; then
+          n=$(cat "$st/sync_system_print_count" 2>/dev/null || printf 0)
+          n=$((n + 1))
+          printf '%s' "$n" >"$st/sync_system_print_count"
+          if [ "$n" -lt 2 ]; then exit 1; fi
+          if [ -e "$st/sync_system_unrelated" ]; then
+            printf 'path = /tmp/unrelated.plist\nprogram = /usr/bin/true\nusername = root\nstate = waiting\n'
+            exit 0
+          fi
+        fi
+        [ -e "$st/sync_system_loaded" ] || exit 1
+        printf 'print\n' >>"$st/launchctl_print_count"
+        if [ -e "$st/sync_system_wrong_identity" ]; then
+          printf 'path = /Library/LaunchDaemons/underground.sources.plist\n'
+          printf 'program = /opt/underground/bin/ug-sync\n'
+          printf 'username = root\n'
+          printf 'arguments = {\n'
+          printf '/opt/underground/bin/ug-sync\n'
+          printf -- '--config\n'
+          printf '/opt/underground/owner/host.yml\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        if [ -e "$st/sync_system_wrong_args" ]; then
+          printf 'path = /Library/LaunchDaemons/underground.sources.plist\n'
+          printf 'program = /opt/underground/bin/ug-sync\n'
+          printf 'username = %s\n' "$CA_USER"
+          printf 'arguments = {\n'
+          printf '/opt/underground/bin/ug-sync\n'
+          printf -- '--config\n'
+          printf '/tmp/wrong-host.yml\n'
+          printf '}\n'
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        printf 'path = /Library/LaunchDaemons/underground.sources.plist\n'
+        printf 'program = /opt/underground/bin/ug-sync\n'
+        printf 'username = %s\n' "$CA_USER"
+        printf 'arguments = {\n'
+        printf '/opt/underground/bin/ug-sync\n'
+        printf -- '--config\n'
+        printf '/opt/underground/owner/host.yml\n'
+        printf '}\n'
+        if [ -e "$st/sync_system_running" ]; then printf 'state = running\n\tpid = 999\n'; exit 0; fi
+        if [ -e "$st/launchctl_no_fields" ]; then printf 'state = waiting\n'; exit 0; fi
+        if [ -e "$st/launchctl_run_pending" ]; then
+          if [ "$(cat "$st/launchctl_runs" 2>/dev/null || printf 1)" = 0 ]; then
+            printf '1' >"$st/launchctl_runs"
+            printf '0' >"$st/launchctl_exit"
+            write_status ok
+            printf 'state = running\n\tpid = 999\n\truns = 1\n\tlast exit code = 0\n'
+            exit 0
+          fi
+          rm -f "$st/launchctl_run_pending"
+          printf 'state = waiting\n\truns = 1\n\tlast exit code = 0\n'
+          exit 0
+        fi
+        printf 'state = waiting\n\truns = %s\n\tlast exit code = %s\n' "$(cat "$st/launchctl_runs" 2>/dev/null || printf 1)" "$(cat "$st/launchctl_exit" 2>/dev/null || printf 0)"
+        exit 0 ;;
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_print_fail" ] || exit 1
         [ -e "$st/sync_agent_loaded" ] || exit 1
@@ -109,6 +213,28 @@ case $1 in
         exit 0 ;;
       *) exit 1 ;;
     esac ;;
+  print-disabled)
+    if [ "$2" = system ]; then
+      if [ -e "$st/sync_system_disabled_unreadable" ]; then exit 1; fi
+      if [ -e "$st/sync_system_disabled_toggle" ]; then
+        n=$(cat "$st/print_disabled_count" 2>/dev/null || printf 0)
+        n=$((n + 1))
+        printf '%s' "$n" >"$st/print_disabled_count"
+        if [ "$n" -ge 3 ]; then
+          printf 'disabled services = {\n\t"underground.sources" => disabled\n}\n'
+        else
+          printf 'disabled services = {\n\t"underground.sources" => enabled\n}\n'
+        fi
+        exit 0
+      fi
+      if [ -e "$st/sync_system_disabled" ]; then
+        printf 'disabled services = {\n\t"underground.sources" => disabled\n}\n'
+      else
+        printf 'disabled services = {\n\t"underground.sources" => enabled\n}\n'
+      fi
+      exit 0
+    fi
+    exit 1 ;;
   enable) exit 0 ;;
   kickstart)
     if [ -e "$st/launchctl_unsupported" ]; then printf 'Unrecognized subcommand: kickstart\n' >&2; exit 64; fi
@@ -139,6 +265,11 @@ case $1 in
         [ ! -e "$st/launchctl_system_bootout_fail" ] || exit 1
         if [ -e "$st/tools_daemon_running" ]; then printf 'still running\n' >&2; exit 1; fi
         if [ -e "$st/tools_daemon_loaded" ]; then rm -f "$st/tools_daemon_loaded"; exit 0; fi
+        exit 3 ;;
+      system/underground.sources)
+        [ ! -e "$st/launchctl_bootout_fail" ] || exit 1
+        if [ -e "$st/sync_system_running" ]; then printf 'still running\n' >&2; exit 1; fi
+        if [ -e "$st/sync_system_loaded" ]; then rm -f "$st/sync_system_loaded" "$st/launchctl_runs" "$st/launchctl_exit"; exit 0; fi
         exit 3 ;;
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_bootout_fail" ] || exit 1
@@ -178,6 +309,38 @@ case $1 in
             [ ! -e "$st/launchctl_system_bootstrap_fail" ] || exit 1
             [ -f "$3" ] || exit 1
             touch "$st/tools_daemon_loaded"
+            exit 0 ;;
+          */underground.sources.plist)
+            if [ -e "$st/launchctl_bootstrap_fail" ]; then
+              if [ -e "$st/launchctl_sync_writes" ] && [ -d "$CA_FS/opt/underground/owner" ]; then
+                mkdir -p "$CA_FS/opt/underground/owner/fetched" "$CA_FS/opt/underground/config/commit0" "$CA_FS/Users/Shared/underground-status"
+                printf 'data\n' >"$CA_FS/opt/underground/owner/fetched/blob"
+                printf 'store\n' >"$CA_FS/opt/underground/config/commit0/keep"
+                ln -s commit0 "$CA_FS/opt/underground/config/current"
+                printf '{"format":1}\n' >"$CA_FS/Users/Shared/underground-status/underground.json"
+              fi
+              exit 1
+            fi
+            [ -f "$3" ] || exit 1
+            touch "$st/sync_system_loaded"
+            if [ -e "$st/launchctl_run_pending" ]; then
+              printf '0' >"$st/launchctl_runs"
+              printf '0' >"$st/launchctl_exit"
+              exit 0
+            fi
+            code=0
+            if [ -e "$st/launchctl_run_fail" ]; then
+              code=$(cat "$st/launchctl_run_fail" 2>/dev/null || printf 1)
+              [ -n "$code" ] || code=1
+            fi
+            printf '1' >"$st/launchctl_runs"
+            printf '%s' "$code" >"$st/launchctl_exit"
+            if [ -e "$st/launchctl_skip_status_write" ]; then exit 0; fi
+            if [ -e "$st/launchctl_bad_status_json" ]; then write_status invalid
+            elif [ -e "$st/launchctl_missing_commit" ]; then write_status no_commit
+            elif [ -e "$st/launchctl_attention_status" ]; then write_status attention
+            elif [ "$code" = 0 ]; then write_status ok
+            else write_status attention; fi
             exit 0 ;;
           *) exit 1 ;;
         esac ;;
@@ -224,7 +387,7 @@ csetup_fixture() {
   source "$UG_REPO_ROOT/core/lib/tools-setup.bash" || fail 'cannot read tools-setup.bash'
   CS_HOME=/Users/$CA_NAME
   source "$UG_REPO_ROOT/core/lib/sync-setup.bash" || fail 'cannot read sync-setup.bash'
-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
+  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''; cfg_sync_at_boot=0
   ug_sync_bootstrap_tries=1
   ug_sync_idle_wait=1
   ug_sync_run_wait=3
@@ -286,6 +449,8 @@ csetup_assert_sync_runtime_gone() {
   [[ ! -e $CA_FS/opt/underground/owner/host.yml && ! -L $CA_FS/opt/underground/owner/host.yml ]] || fail 'installed host.yml remains'
   [[ ! -e $CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist ]] || fail 'LaunchAgent plist remains'
   [[ ! -e $CA_ST/sync_agent_loaded ]] || fail 'LaunchAgent is still loaded'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.sources.plist ]] || fail 'sync LaunchDaemon plist remains'
+  [[ ! -e $CA_ST/sync_system_loaded ]] || fail 'sync LaunchDaemon is still loaded'
   [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'tools LaunchDaemon plist remains'
   [[ ! -e $CA_ST/tools_daemon_loaded ]] || fail 'tools LaunchDaemon is still loaded'
 }

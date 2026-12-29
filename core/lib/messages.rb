@@ -565,6 +565,13 @@ module UG
 
       history = prune_history(history, now)
       state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => state['stream_id'] }
+      outage = state['source_outage']
+      if error && error.id == 'source-unreachable'
+        outage ||= { 'since' => stamp, 'attempts' => 0 }
+        outage['attempts'] += 1
+      end
+      recovered = outage && !error && !commit.to_s.empty?
+      state_out['source_outage'] = outage if outage && !recovered
       save_state(state_out)
       alert_failed = false
       alert_held = false
@@ -619,6 +626,15 @@ module UG
       ]
       unless held.empty?
         facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
+      end
+      if outage
+        facts << { 'name' => 'failed source attempts', 'text' => outage['attempts'].to_s }
+        if recovered
+          elapsed = now.to_i - self.class.parse_time(outage['since']).to_i
+          facts << { 'name' => 'source recovery time', 'text' => elapsed.negative? ? 'clock changed' : "#{elapsed} seconds" }
+        elsif error
+          facts << { 'name' => 'source next action', 'text' => current.fetch(error_id(error))['do'] }
+        end
       end
       facts.concat(tool_facts)
       facts.concat(recovery_facts(@config['account']['folder']))
@@ -1033,7 +1049,13 @@ module UG
         stream_id = parsed['stream_id']
         stream_id = previous_stream_id unless self.class.valid_stream_id?(stream_id)
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
-        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => stream_id }, false]
+        outage = parsed['source_outage']
+        unless outage.is_a?(Hash) && self.class.parse_time(outage['since']) &&
+               outage['attempts'].is_a?(Integer) && outage['attempts'].positive?
+          outage = nil
+        end
+        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor,
+                  'event_history' => history, 'stream_id' => stream_id, 'source_outage' => outage }, false]
       end
       [seed_state, false]
     end

@@ -130,11 +130,22 @@ SH
   /usr/bin/ruby -rjson -e '
     run, state = ARGV.map { |path| JSON.parse(File.read(path)) }
     abort unless run.values_at("runner_exit", "child_exit") == [124, 124]
-    abort unless state.values_at("timeout", "last_exit", "runs") == [true, 124, 1]
-  ' "$SV_T/run.out" "$state/services/ask.json" || fail 'record one timed-out run'
+    abort unless state.values_at("timeout", "runs", "failures") == [true, 1, 1]
+    pending = state["pending"]
+    abort unless pending.is_a?(Hash) && pending["reason"] == "timeout" && pending["exit"] == 124
+    abort unless pending["generation"].is_a?(Integer) && state["last_exit"].nil?
+  ' "$SV_T/run.out" "$state/services/ask.json" || fail 'record one timed-out uncertain side effect'
   assert_contains 'service ask timed out' "$(<"$state/log.jsonl")" 'log the timeout'
   sv_runner_run "$svc" ask
-  assert_eq 124 "$SV_RUN_RC" 'plain timeout exits 124'
+  assert_eq 76 "$SV_RUN_RC" 'a timed-out side effect blocks a blind repeat'
+  assert_contains 'effect uncertain' "$(<"$SV_T/run.err")" 'the timeout repeat refusal names the uncertainty'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["runs"]' "$state/services/ask.json")" 'the refused repeat added no run'
+  printf '#!/bin/sh\nexec sleep 30\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  local svc2
+  svc2=$(printf '%s' "$svc" | sed 's/"name":"ask"/"name":"ask2"/')
+  sv_runner_run "$svc2" ask2
+  assert_eq 124 "$SV_RUN_RC" 'plain timeout exits 124 with independent state'
   assert_contains 'exceeded its time limit' "$(<"$SV_T/run.err")" 'plain stderr explains the timeout'
 }
 

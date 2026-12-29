@@ -579,6 +579,82 @@ exit 1 unless state["pending"] == [] && state["active"] == {}
 ' "$capture" "$occ" "$CM_ALERTS" "$CM_DATA/messages.json" || fail 'the retried alert JSON is identical across restarts and the end shares the occurrence'
 }
 
+t_70_4() {
+  cm_fixture
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'initial delivery'
+  local i
+  for i in 1 2; do
+    cm_record err source-unreachable 'cannot fetch the source' 'check network' 69
+    assert_eq 0 "$CM_rc" 'offline status written'
+    /usr/bin/ruby -rjson -e '
+      facts = JSON.parse(ARGV[0])["facts"].map { |f| f.values_at("name", "text") }.to_h
+      abort unless facts["failed source attempts"] == ARGV[1] && facts["source next action"] == "check network" &&
+                   facts["delivered commit"] == "abc1234" && !facts.key?("source recovery time")
+    ' "$CM_OUT" "$i" || fail 'offline status lost attempt count, old delivery or repair advice'
+    if [[ $i == 1 ]]; then
+      /usr/bin/ruby -rjson -e '
+        path = ARGV.fetch(0)
+        doc = JSON.parse(File.read(path))
+        doc.fetch("source_outage")["since"] = "2026-01-01T00:00:00Z"
+        File.write(path, JSON.generate(doc))
+      ' "$CM_DATA/messages.json" || fail 'cannot seed a known outage start'
+    fi
+  done
+  cm_record err settings 'invalid settings' 'fix the settings' 78
+  assert_eq 0 "$CM_rc" 'different failure is not a successful delivery'
+  cm_record ok def5678 ''
+  /usr/bin/ruby -rjson -e '
+    facts = JSON.parse(ARGV[0])["facts"].map { |f| f.values_at("name", "text") }.to_h
+    require "time"
+    finish = Time.iso8601(JSON.parse(ARGV[0]).fetch("last_run"))
+    elapsed = finish.to_i - Time.utc(2026, 1, 1).to_i
+    abort unless facts["failed source attempts"] == "2" && facts["source recovery time"] == "#{elapsed} seconds" &&
+                 facts["delivered commit"] == "def5678" && !facts.key?("source next action")
+  ' "$CM_OUT" || fail 'new delivery did not report recovery from the first failed attempt'
+  cm_record ok def5678 ''
+  [[ $CM_OUT != *'source recovery time'* ]] || fail 'a later sync claimed the same recovery'
+}
+
+t_70_1() {
+  cm_fixture
+  local receiver=$CM_T/bin/receiver
+  cat >"$receiver" <<'RUBY'
+require 'json'
+dir, state_path = ARGV
+payload = STDIN.read
+id = JSON.parse(payload).fetch('event_id')
+queued = JSON.parse(File.read(state_path)).fetch('pending').first
+abort unless queued && queued.fetch('event_id') == id
+File.open(File.join(dir, 'attempts'), 'a') { |f| f.write(payload) }
+begin
+  File.open(File.join(dir, id), File::WRONLY | File::CREAT | File::EXCL, 0600) { |f| f.write(payload) }
+rescue Errno::EEXIST
+  exit(File.read(File.join(dir, id)) == payload ? 0 : 1)
+end
+# The effect was committed but the first acknowledgement was lost.
+exit 1
+RUBY
+  mkdir "$CM_T/receiver" || fail 'cannot create receiver ledger'
+  printf 'alert:\n  - /usr/bin/ruby\n  - %s\n  - %s\n  - %s\n' \
+    "$receiver" "$CM_T/receiver" "$CM_DATA/messages.json" >>"$CM_CONFIG"
+  local attempt
+  for attempt in 1 2 3; do
+    cm_record err fetch-failed 'the server did not answer' '' 69
+    assert_eq 0 "$CM_rc" 'record completes with a pending or acknowledged alert'
+    /usr/bin/ruby -rjson -e '
+      dir, path, n = ARGV
+      attempts = File.readlines(File.join(dir, "attempts"))
+      abort unless attempts.size == [n.to_i, 2].min && attempts.uniq.size == 1
+      event = JSON.parse(attempts.first)
+      abort unless event["id"] == "fetch-failed" && event["event"] == "begin"
+      id = event.fetch("event_id")
+      abort unless Dir.children(dir).sort == ["attempts", id].sort && File.read(File.join(dir, id)) == attempts.first
+      abort unless JSON.parse(File.read(path)).fetch("pending").map { |row| row.fetch("event_id") } == (n == "1" ? [id] : [])
+    ' "$CM_T/receiver" "$CM_DATA/messages.json" "$attempt" || fail "lost acknowledgement: wrong effect or pending queue on run $attempt"
+  done
+}
+
 t_44_19() {
   cm_fixture
   printf 'alert:\n  - %s\n  - %s\n  - %s\n' "$CM_ALERT" "$CM_ALERTS" "$CM_FAIL" >>"$CM_CONFIG"

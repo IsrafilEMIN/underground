@@ -447,7 +447,7 @@ ps_preflight_owner_state() {
       fi
     done
     for name in "${PS_FIXTURE_NAMES[@]}"; do
-      for f in "$base/$name.json" "$base/$name.log"; do
+      for f in "$base/$name.json" "$base/$name.log" "$base/$name.lock"; do
         if [[ -e $f || -L $f ]]; then
           ps_die "owner service state ${f##*/} already exists; resolve it before the proof" 77
         fi
@@ -1218,6 +1218,18 @@ ps_owner_state_field() {
   ps_json_scalar "$file" "$key"
 }
 
+ps_expect_pending_timeout() {
+  local file="$PS_OWNER_HOME/.local/state/underground/services/$1.json"
+  [[ -f $file && ! -L $file ]] || ps_die "$1 timeout state missing" 1
+  "$PS_RUBY" -rjson -rtime -e '
+    state = JSON.parse(File.read(ARGV[0]))
+    pending = state.fetch("pending")
+    abort unless state["timeout"] == true && state["last_exit"].nil? && state["last_end"].nil?
+    abort unless pending["reason"] == "timeout" && pending["exit"] == 124 && state["runs"] == 1
+    abort unless pending["started"] == state["last_start"] && Time.iso8601(pending["started"]) >= Time.iso8601(ARGV[1])
+  ' "$file" "$PS_START_UTC" || ps_die "$1 did not retain one fresh unresolved timeout" 1
+}
+
 ps_agent_state_file() {
   local name=$1 local=$PS_WORK/agent-state.json
   ps_agent_capture "/bin/cat $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.json")"
@@ -1382,9 +1394,11 @@ ps_stop_fixture_jobs() {
     if (( ! owned )) && ps_manifest_has_service "$name"; then owned=1; fi
     if (( owned )); then
       /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services/$name.json" \
-        "$PS_OWNER_HOME/.local/state/underground/services/$name.log" 2>/dev/null || true
+        "$PS_OWNER_HOME/.local/state/underground/services/$name.log" \
+        "$PS_OWNER_HOME/.local/state/underground/services/$name.lock" || return 1
       if (( PS_SSH_OPEN )); then
-        ps_agent_capture "/bin/rm -f -- $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.json") $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.log") 2>/dev/null || true" || true
+        ps_agent_capture "/bin/rm -f -- $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.json") $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.log") $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.lock")"
+        (( PS_AGENT_RC == 0 )) || return 1
       fi
     fi
   done
@@ -1472,7 +1486,7 @@ exit(bad ? 1 : 0)
     if [[ -e $p || -L $p ]]; then printf 'owner proof marker %s remains\n' "${p##*/}" >&2; return 1; fi
   done
   for name in "${PS_FIXTURE_NAMES[@]}"; do
-    for p in "$base/$name.json" "$base/$name.log"; do
+    for p in "$base/$name.json" "$base/$name.log" "$base/$name.lock"; do
       if [[ -e $p || -L $p ]]; then printf 'owner service state %s remains\n' "${p##*/}" >&2; return 1; fi
     done
   done
@@ -1481,6 +1495,7 @@ exit(bad ? 1 : 0)
     for name in "${PS_FIXTURE_NAMES[@]}"; do
       cmd="$cmd [ ! -e \"\$d/$name.json\" ] && [ ! -L \"\$d/$name.json\" ] || exit 43;"
       cmd="$cmd [ ! -e \"\$d/$name.log\" ] && [ ! -L \"\$d/$name.log\" ] || exit 43;"
+      cmd="$cmd [ ! -e \"\$d/$name.lock\" ] && [ ! -L \"\$d/$name.lock\" ] || exit 43;"
     done
     cmd="$cmd /bin/ls \"\$d\"/proof-services-*.marker >/dev/null 2>&1 && exit 44; fi; exit 0"
     ps_agent_sh "$cmd"
@@ -1990,6 +2005,7 @@ ps_agent_leftover_check() {
   for name in "${PS_FIXTURE_NAMES[@]}"; do
     cmd="$cmd [ ! -e \"\$d/$name.json\" ] && [ ! -L \"\$d/$name.json\" ] || exit 43;"
     cmd="$cmd [ ! -e \"\$d/$name.log\" ] && [ ! -L \"\$d/$name.log\" ] || exit 43;"
+    cmd="$cmd [ ! -e \"\$d/$name.lock\" ] && [ ! -L \"\$d/$name.lock\" ] || exit 43;"
   done
   cmd="$cmd /bin/ls \"\$d\"/proof-services-*.marker >/dev/null 2>&1 && exit 44; fi; exit 0"
   ps_agent_sh "$cmd"
@@ -2918,7 +2934,7 @@ File.write(path, lines.join)
   [[ -f $pat_plist && ! -L $pat_plist ]] || ps_die 'owner pat plist is missing' 1
   ps_owner_loaded pat || ps_die 'owner pat job is not loaded' 1
   ps_plist_to_json "$pat_plist" "$PS_WORK/plist.json" || ps_die 'cannot parse the owner pat plist' 1
-  ps_expect_eq false "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'at plist RunAtLoad'
+  ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'at job checks for missed work when loaded'
   "$PS_RUBY" -rjson -e '
 d=JSON.parse(File.read(ARGV[0])); c=d["StartCalendarInterval"]
 exit(c.is_a?(Hash) && c["Hour"] == ARGV[1].to_i && c["Minute"] == ARGV[2].to_i && d["StartInterval"].nil? ? 0 : 1)
@@ -3015,8 +3031,10 @@ ps_proof_oncall_timeout_and_route() {
   ps_expect_eq 124 "$(ps_json_scalar "$PS_WORK/agent-run.json" runner_exit)" 'timeout json runner_exit'
   ps_expect_eq 124 "$(ps_json_scalar "$PS_WORK/agent-run.json" child_exit)" 'timeout json child_exit'
   (( elapsed < 15 )) || ps_die "on-call timeout took ${elapsed}s, expected under 15s" 1
-  ps_expect_eq true "$(ps_owner_state_field "$PS_OWNER_HOME/.local/state/underground/services/pslow.json" timeout)" 'pslow state timeout'
-  ps_expect_eq 124 "$(ps_owner_state_field "$PS_OWNER_HOME/.local/state/underground/services/pslow.json" last_exit)" 'pslow state last_exit'
+  ps_owner_ug_run --json pslow
+  ps_expect_eq 76 "$PS_OWNER_RC" 'an unresolved timeout blocks a repeated on-call action'
+  ps_expect_contains 'effect uncertain' "$PS_OWNER_OUT" 'a blocked retry names the uncertain effect'
+  ps_expect_pending_timeout pslow
   "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pslow --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
     ps_die 'owner ug-log pslow failed' 1
   ps_expect_log_since 'service pslow timed out' "$(<"$PS_WORK/owner-log.out")" 'timeout log line'
@@ -3039,7 +3057,7 @@ ps_proof_oncall_timeout_and_route() {
 }
 
 ps_proof_timed_timeout_rollback() {
-  local old_before old_after state_file
+  local old_before old_after
   ps_step 'Proof: user-triggered exclusive switch rollback with old test job'
   ps_prepare_old_job
   old_before=$(ps_owner_marker_count old)
@@ -3055,18 +3073,7 @@ ps_proof_timed_timeout_rollback() {
   ps_wait_owner_marker old $((old_before + 1)) 15 ||
     ps_die 'old test job did not run again after rollback' 1
   [[ $(ps_old_disabled_line) != disabled ]] || ps_die 'old test job stayed disabled after rollback restore' 1
-  state_file="$PS_OWNER_HOME/.local/state/underground/services/pslowtick.json"
-  [[ -f $state_file && ! -L $state_file ]] || ps_die 'pslowtick state file missing after timeout' 1
-  ps_expect_eq true "$(ps_owner_state_field "$state_file" timeout)" 'pslowtick state timeout'
-  ps_expect_eq 124 "$(ps_owner_state_field "$state_file" last_exit)" 'pslowtick state last_exit'
-  local pslow_runs pslow_end
-  pslow_runs=$(ps_owner_state_field "$state_file" runs)
-  [[ $pslow_runs =~ ^[0-9]+$ && $pslow_runs -ge 1 ]] || ps_die "pslowtick state runs is not fresh (got $pslow_runs)" 1
-  pslow_end=$(ps_owner_state_field "$state_file" last_end)
-  [[ $pslow_end =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T && $pslow_end != *[[:cntrl:]]* ]] ||
-    ps_die "pslowtick state last_end is missing or invalid" 1
-  [[ $pslow_end > $PS_START_UTC || $pslow_end == "$PS_START_UTC" ]] ||
-    ps_die "pslowtick state last_end is before the proof start ($pslow_end < $PS_START_UTC)" 1
+  ps_expect_pending_timeout pslowtick
   "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pslowtick --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
     ps_die 'owner ug-log pslowtick failed' 1
   ps_expect_log_since 'service pslowtick timed out' "$(<"$PS_WORK/owner-log.out")" 'pslowtick timeout log line'

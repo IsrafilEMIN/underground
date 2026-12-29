@@ -3744,8 +3744,8 @@
 +      nil
 
 @ 42.57 core/lib/services.rb
--          opts = { chdir: home, pgroup: true, unsetenv_others: true }
-+          opts = { chdir: home, pgroup: true, unsetenv_others: false }
+-        opts = { chdir: home, pgroup: true, unsetenv_others: true }
++        opts = { chdir: home, pgroup: true, unsetenv_others: false }
 
 @ 40.51 core/lib/live.bash
 -      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
@@ -3756,8 +3756,12 @@
 +    exit 0
 
 @ 50.78 core/lib/services.rb
--            raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
-+            raise UG::Error.new(2, 'service-start', 'wrong start failure', 'check the program path and permissions')
+-        raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
++        raise UG::Error.new(2, 'service-start', 'wrong start failure', 'check the program path and permissions')
+
+@ 50.79 core/lib/services.rb
+-        guard_check!(entry)
++        nil
 
 @ 50.80 core/lib/services.rb
 -        raise UG::Error.new(2, 'service-refused', 'too many arguments', 'use at most 50 short arguments') if args.length > 50
@@ -3770,6 +3774,10 @@
 @ 50.82 core/lib/services.rb
 -      invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
 +      invalid!("#{where}: limit is too large") if false
+
+@ 50.83 core/lib/services.rb
+-            pending['reason'] = timed_out ? 'timeout' : 'signal'
++            pending['reason'] = 'signal'
 
 @ 50.84 core/bin/ug-run
 -    root = config['account']['folder'] if root.nil?
@@ -4937,3 +4945,254 @@
 -      when 75 then true
 +      when 69 then @now.to_i >= entry['retry_at'].to_i
 +      when 75 then false
+@ 66.1 core/lib/launchd/underground.sources-system.plist
+-  <key>UserName</key>
+-  <string>@OWNER@</string>
++  <key>UserName</key>
++  <string>root</string>
+
+@ 66.2 core/lib/sync-setup.bash
+-    ug_sync_system_log_ok || ug_refuse 77 "system sync log path $(ug_sync_system_log_logical) or its folder $(ug_sync_system_log_dir_logical) is not a root-owned path without group or other write"
++    :
+
+@ 66.3 core/lib/sync-setup.bash
+-    ug_sync_system_agent_enabled || return 1
++    :
+
+@ 66.4 core/lib/sync-setup.bash
+-ug_sync_boot_mode() { (( ${cfg_sync_at_boot:-0} )); }
++ug_sync_boot_mode() { (( 1 )); }
+
+@ 66.5 core/lib/sync-setup.bash
+-    if ! boot_error=$(ug_sync_system_agent_boot_check); then ug_refuse 77 "$boot_error"; fi
++    :
+
+@ 66.6 core/lib/sync-setup.bash
+-          if ! ug_sync_system_loaded_expected "$loaded" "" "$value"; then
++          if ! ug_sync_system_loaded_expected "$loaded"; then
+
+@ 66.6 core/lib/sync-setup.bash
+-    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
++    :
+
+@ 66.6 core/lib/tools-setup.bash
+-      out=$(ug_tools_daemon_print) || return 1
+-      ug_tools_daemon_loaded_expected "$out" ;;
++      ug_tools_daemon_loaded ;;
+
+@ 66.6 core/lib/tools-setup.bash
+-        elif (( ${ug_sync_explicit_undo:-0} == 1 )); then
++        elif (( ${ug_sync_explicit_undo:-0} == 0 )); then
+
+@ 66.6 core/lib/tools-setup.bash
+-          [[ $(<"$p") == "$rendered" ]] || return 0
++          :
+
+@ 66.6 core/lib/sync-setup.bash
+-          [[ $(<"$p") == "$rendered" ]] || return 0
++          :
+
+@ 66.6 core/lib/sync-setup.bash
+-  if [[ -L $p ]]; then return 1; fi
+-  if [[ -e $p && ! -f $p ]]; then return 1; fi
++  [[ -f $p && ! -L $p ]] || return 1
+
+@ 66.6 core/lib/tools-setup.bash
+-  if [[ -L $p ]]; then return 1; fi
+-  if [[ -e $p && ! -f $p ]]; then return 1; fi
++  [[ -f $p && ! -L $p ]] || return 1
+@ 67.13 core/lib/services.rb
+-            record_start_failure(entry, home, started, e.code)
++            nil
+
+@ 67.14 core/lib/services.rb
+-      %w[crash_loop unready cause restart_after rapid_exits failures
+-         schedule next_run missed missed_total missed_policy].each do |key|
++      %w[crash_loop unready cause restart_after rapid_exits failures].each do |key|
+
+@ 67.15 core/lib/services.rb
+-        now = Time.at(now.to_f.floor).utc if kind == 'every'
++        nil
+
+@ 67.16 core/lib/services.rb
+-        line << '  <key>RunAtLoad</key>'
+-        line << '  <true/>'
+-        line << '  <key>StartCalendarInterval</key>'
++        line << '  <key>RunAtLoad</key>'
++        line << '  <false/>'
++        line << '  <key>StartCalendarInterval</key>'
+
+@ 67.17 core/lib/services.rb
+-      payload = if job_digest.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(job_digest)
++      payload = if false
+@ 67.1 core/lib/services.rb
+-          if policy == 'skip'
+-            next_at = next_schedule_time(entry, now)
+-            return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+-          end
++          if policy == 'skip'
++            next_at = next_schedule_time(entry, now)
++            return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
++          end
+
+@ 67.2 core/lib/services.rb
+-          end
+-          next_at = next_schedule_time(entry, now)
+-          return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
++          end
++          next_at = next_schedule_time(entry, now)
++          return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+
+@ 67.3 core/lib/services.rb
+-          unless file.flock(File::LOCK_EX | File::LOCK_NB)
+-            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
+-          end
++          if false
++            nil
++          end
+
+@ 67.4 core/lib/services.rb
+-          unless file.flock(File::LOCK_EX | File::LOCK_NB)
+-            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
+-          end
++          if false
++            nil
++          end
+
+@ 67.5 core/lib/services.rb
+-            state['runs'] = state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1
++            state['runs'] = state['runs'].is_a?(Integer) ? state['runs'] : 1
+
+@ 67.6 core/lib/services.rb
+-        if outcome == 'confirmed'
++        if true
+
+@ 67.7 core/lib/services.rb
+-            if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
+-              state['crash_loop'] = true
++            if false
++              state['crash_loop'] = true
+
+@ 67.8 core/lib/services.rb
+-            if previous && (now - previous) < 60.0
++            if previous
+
+@ 67.9 core/lib/services.rb
+-        uncertain = entry['when_kind'] != 'always' && !start_failed && (timed_out || signaled)
++        uncertain = false
+
+@ 67.10 core/lib/services.rb
+-        parts = agent ? %w[config receipts] : %w[owner receipts]
++        parts = %w[owner receipts]
+
+@ 67.11 core/lib/services.rb
+-      def ensure_no_pending!(_entry, state)
+-        return unless state.is_a?(Hash) && state.key?('pending')
+-        raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+-      end
++      def ensure_no_pending!(entry, state)
++        return if entry['when_kind'] == 'always'
++        pending = state['pending']
++        return unless pending.is_a?(Hash)
++        raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
++      end
+
+@ 67.12 core/lib/services.rb
+-          env['UG_RUN_GENERATION'] = pending['generation'].to_s
++          nil
+@ 68.1 tests/proof-drivers/c09-restart-recovery.bash
+-  exit 77
++  exit 0
+
+@ 68.2 tests/proof-drivers/c09-restart-recovery.bash
+-    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_one_effect ;;
++    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_broken ;;
+
+@ 68.3 tests/proof-drivers/c09-restart-recovery.bash
+-  if prior.include?(token) || prior.include?(command_id)
++  if false
+
+@ 68.4 tests/proof-drivers/c09-restart-recovery.bash
+-  if source['host'] == fixture['host']
++  if false
+
+@ 68.5 tests/proof-drivers/c09-restart-recovery.bash
+-if session['gui_login_before_prelogin_check'] == true
++if false
+
+@ 68.6 tests/proof-drivers/c09-restart-recovery.bash
+-  return if index == sequence.length
++  return
+
+@ 68.7 tests/proof-drivers/c09-restart-recovery.bash
+-unless checker['effect'].is_a?(String) && checker['effect'] == exp_effect
++if false
+
+@ 68.8 tests/proof-drivers/c09-restart-recovery.bash
+-    if counts[id] != 1
++    if counts[id] < 1
+
+@ 68.9 tests/proof-drivers/c09-restart-recovery.bash
+-  fail_case!(case_id, exp_effect, 'locked volume exposed Tern before unlock') unless locked['exposed'] == false
++  nil
+
+@ 68.10 tests/proof-drivers/c09-restart-recovery.bash
+-  fail_case!(case_id, exp_effect, 'daemon crash case did not observe the daemon as the crashed component') unless crash['component'] == 'daemon'
++  nil
+@ 69.1 tests/proof-drivers/c09-restart-driver.bash
+-      fail!('GUI login started a second sync or tools job/process')
++      nil
+
+@ 69.2 tests/proof-drivers/c09-restart-driver.bash
+-    fail!("#{label}: #{commit} exposed a partial or mixed delivery") unless source_entries == delivered_entries
++    fail!("#{label}: #{commit} exposed a partial or mixed delivery") if false
+
+@ 69.3 tests/proof-drivers/c09-restart-driver.bash
+-    check_config_delivery!(commit: previous, prefix: 'host/snapshots/offline', label: 'offline last-good sync delivery')
++    nil
+
+@ 69.4 tests/proof-drivers/c09-restart-driver.bash
+-    expected = policy == 'skip' ? 0 : 1
++    expected = 0
+
+@ 69.5 tests/proof-drivers/c09-restart-driver.bash
+-    fail!('alert retry changed the payload') unless payloads.uniq.length == 1
++    fail!('alert retry changed the payload') if false
+
+@ 69.6 tests/proof-drivers/c09-restart-driver.bash
+-    fail!("expected one active on-call process for #{o}, got #{po.length}") unless po.length == 1
++    fail!("expected one active on-call process for #{o}, got #{po.length}") if false
+
+@ 69.7 tests/proof-drivers/c09-restart-driver.bash
+-      fail!('blind retry started without proving the effect absent') unless evidence
++      fail!('blind retry started without proving the effect absent') if false
+
+@ 69.8 tests/proof-drivers/c09-restart-driver.bash
+-      fail!("disabled service #{dname} showed #{kind} activity") unless bad.empty?
++      fail!("disabled service #{dname} showed #{kind} activity") if false
+
+@ 69.9 tests/proof-drivers/c09-restart-driver.bash
+-  exit 64
++  exit 0
+@ 70.6 core/lib/services.rb
+-        return saved if lock.flock(File::LOCK_SH | File::LOCK_NB)
++        return saved
+@ 70.5 core/lib/services.rb
+-        agent_names = desired.select { |_n, s| s['as'] == 'agent' }.keys.sort
++        agent_names = desired.select { |_n, s| s['as'] == 'agent' && s['when_kind'] != 'on_call' }.keys.sort
+@ 70.4 core/lib/messages.rb
+-        outage['attempts'] += 1
++        outage['attempts'] = 1
+@ 70.3 tests/proof-drivers/boot-registration.rb
+-    if !enabled && (override || plist['Disabled'] == true)
++    if !enabled && plist['Disabled'] == true
+@ 70.2 core/lib/tools-service.rb
+-      atomic_write(@state_file, state_doc, 0o600)
+-      publish_result(result)
++      publish_result(result)
++      atomic_write(@state_file, state_doc, 0o600)
+@ 70.1 core/lib/messages.rb
+-      save_state(state_out)
+-      alert_failed = false
++      save_state(state_out.merge('pending' => []))
++      alert_failed = false

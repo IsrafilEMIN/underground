@@ -133,7 +133,7 @@ ug_record_valid() {
     synchost) [[ $value == "$cfg_folder/owner/host.yml" ]] ;;
     syncbin) [[ $value == "$cfg_folder/bin" ]] ;;
     synclib) [[ $value == "$cfg_folder/lib" ]] ;;
-    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" ]] ;;
+    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" || $value == /Library/LaunchDaemons/underground.sources.plist ]] ;;
     stagegroup) [[ $value =~ ^_ugstage\ [0-9]+$ ]] ;;
     stageuser) [[ $value =~ ^_ugstage\ [0-9]+\ [0-9]+$ ]] ;;
     toolswish) [[ $value == "$cfg_folder/wish" ]] ;;

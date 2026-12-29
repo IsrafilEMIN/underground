@@ -294,6 +294,32 @@ in47_bin_payload() {
 
 in47_sha() { _ug_sha256 <"$1"; }
 
+t_70_2() {
+  in47_daemon_fixture
+  local commit=1111111111111111111111111111111111111111
+  in47_write_wish "$commit"
+  IN47_NOW=1000000
+  in47_reply demo 69 'try later'
+  mkdir "$IN47_TOOLS/result.json" || fail 'cannot block result publication'
+  in47_tools_run
+  assert_eq 1 "$in47_rc" 'failed publication must be visible'
+  assert_contains 'cannot publish tool result' "$in47_err" 'the error names the interrupted step'
+  assert_eq 1 "$(in47_calls)" 'installer attempted once'
+  mv "$IN47_TOOLS/result.json" "$IN47_TOOLS/blocked" || fail 'cannot unblock publication'
+  printf '%s\n' '{"state":"done","tools":[]}' >"$IN47_TOOLS/result.json"
+  in47_reply demo 0
+  IN47_NOW=1000299
+  in47_tools_run
+  assert_eq 0 "$in47_rc" 'restart repairs the stale result'
+  assert_eq 1 "$(in47_calls)" 'restart does not forget the retry deadline'
+  assert_eq "$commit" "$(in47_result .commit)" 'published result matches the original request'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" 'stale success cannot conceal a pending retry'
+  IN47_NOW=1000300
+  in47_tools_run
+  assert_eq 2 "$(in47_calls)" 'only one retry when due'
+  assert_eq 0 "$(in47_result '.tools[0].exit')" 'retry publishes success'
+}
+
 t_47_1() {
   in47_daemon_fixture
   local c1=1111111111111111111111111111111111111111

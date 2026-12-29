@@ -214,7 +214,12 @@ JSON
 }
 
 p64_run_permitted_job() {
-  local want=$1
+  local want=$1 state=$SV_OWNER_HOME/.local/state/underground/services/demo.json
+  if [[ -f $state ]]; then
+    /usr/bin/ruby -rjson -rtime -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["next_run"]=(Time.now.utc - 1).strftime("%Y-%m-%dT%H:%M:%SZ"); File.write(p, JSON.generate(d) + "\n")' "$state" ||
+      fail 'cannot make the demo service due'
+    chmod 600 "$state" || fail 'cannot protect the demo service state'
+  fi
   SV_AS=owner sv_runner_run "$(<"$SV_T/svc.json")" --job demo
   assert_eq "$want" "$SV_RUN_RC" "the permitted demo job exits $want ($(<"$SV_T/run.err"))"
 }

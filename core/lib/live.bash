@@ -162,6 +162,10 @@ ug_plan_refusal_checks() {
       if (( ${cfg_sync:-0} )); then continue; fi
       if (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist"; then continue; fi
     fi
+    if [[ ${f##*/} == underground.sources.plist ]]; then
+      if (( ${cfg_sync:-0} )); then continue; fi
+      if (( ug_record_present )) && ug_record_has "syncagent /Library/LaunchDaemons/underground.sources.plist"; then continue; fi
+    fi
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
   if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
