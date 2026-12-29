@@ -281,17 +281,18 @@ t_47_33() {
 }
 
 t_47_34() {
-  ug_mktemp_dir
-  local root=$UG_TMPDIR/root home=$UG_TMPDIR/home out rc=0
-  mkdir -m 755 "$root" "$home" || fail 'cannot make recovery verify fixture'
-  mkdir -m 755 "$root/tools" || fail 'cannot make recovery verify tools folder'
-  out=$("$UG_REPO_ROOT/core/bin/ug-recover" verify --root "$root" --test-mode --home "$home" --tool demo --json 2>&1) || rc=$?
-  assert_eq 78 "$rc" 'recovery verify refuses a tool without accepted pair'
-  assert_contains 'no accepted pair is recorded' "$out" 'recovery verify names missing accepted pair'
-  rc=0
-  out=$("$UG_REPO_ROOT/core/bin/ug-recover" verify --root "$root" --test-mode --home "$home" --tool '../bad' --json 2>&1) || rc=$?
-  assert_eq 64 "$rc" 'recovery verify rejects an unsafe tool name'
-  assert_contains '--tool needs a valid tool name' "$out" 'recovery verify names the bad tool'
+  c08_fixture
+  c08_run verify --tool demo --json
+  assert_eq 78 "$C08_RC" 'recovery verify refuses a tool without accepted pair'
+  assert_contains 'no accepted pair is recorded' "$C08_OUT" 'recovery verify names missing accepted pair'
+  c08_run verify --tool '../bad' --json
+  assert_eq 64 "$C08_RC" 'recovery verify rejects an unsafe tool name'
+  assert_contains '--tool needs a valid tool name' "$C08_OUT" 'recovery verify names the bad tool'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "recovery prepare records an accepted pair ($C08_OUT)"
+  c08_run verify --tool demo --json
+  assert_eq 2 "$C08_RC" "recovery verify checks the state after an accepted pair is recorded ($C08_OUT)"
+  assert_contains 'a trial or cleanup is pending for demo' "$C08_OUT" 'recovery verify names the pending selection'
 }
 
 t_47_43() {
