@@ -521,7 +521,8 @@ t_65_5() {
   cp "$G65/main-only.db" "$G65/bad/data/sessions.db" || fail 'cannot copy the incomplete database'
   chmod 600 "$G65/good/data/sessions.db" "$G65/bad/data/sessions.db" ||
     fail 'cannot set the database modes'
-  assert_eq 'newest old' "$(/usr/bin/sqlite3 "$G65/good/data/sessions.db" 'select v from t order by v;' | paste -sd ' ' -)" \
+  # Keep SQLite from creating WAL sidecars in just one of the two inventory trees.
+  assert_eq 'newest old' "$(/usr/bin/sqlite3 "file:$G65/good/data/sessions.db?immutable=1" 'select v from t order by v;' | paste -sd ' ' -)" \
     'the complete database has both rows'
   local manifest=$G65/manifest.json evidence=$G65/evidence.json
   g65_scan_now "$good" "$manifest" "$now" "$((now - 10 * 86400))"

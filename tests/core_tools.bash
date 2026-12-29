@@ -889,7 +889,8 @@ require 'json'
 sha = 'a' * 64
 entries = (0...100).map do |i|
   { 'name' => "t#{i}", 'version' => '1.0', 'kind' => 'bin', 'url' => 'https://x.invalid/a',
-    'sha256' => sha, 'program' => "t#{i}", 'strip' => 0, 'test' => Array.new(20) { 'x' }, 'test_seconds' => 15 }
+    'sha256' => sha, 'program' => "t#{i}", 'strip' => 0, 'test' => Array.new(20) { 'x' }, 'test_seconds' => 15,
+    'state' => 'active' }
 end
 target = 262_144 - 10
 size = lambda { JSON.generate({ 'format' => 1, 'commit' => '0' * 40, 'tools' => entries }).bytesize + 1 }

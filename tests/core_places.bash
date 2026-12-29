@@ -1220,6 +1220,8 @@ writes:
     path: .local/state/ug-data/alpha/sessions/one
 YAML
   cp_run 0; cp_err 77 'a write without declarations is unsafe'
+  assert_contains 'places.yml: writes[0] is outside the declared data directories' \
+    "$(cp_field_path error.message)" 'undeclared write names the places.yml write'
   cp_run 1; cp_err 77 'check mode refuses a write without declarations'
   cat >"$CP_SRC/places.yml" <<'YAML'
 state:
@@ -1585,6 +1587,9 @@ YAML
   cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/../escape
   cp_err 77 'a traversal write is refused'
   assert_contains 'data path outside assigned subdir' "$(cp_field_path error.message)" 'traversal write message'
+  cp_boundary "$doc" "$CP_HOME" write alpha state .local/state/ug-data/alpha/sessions/missing/../escape
+  cp_err 77 'a traversal below a missing folder is refused'
+  assert_contains 'data path outside assigned subdir' "$(cp_field_path error.message)" 'missing traversal message'
   cp_boundary "$doc" "$CP_HOME" write alpha state /tmp/ug-escape
   cp_err 77 'an absolute write outside home is refused'
   cp_boundary "$doc" "$CP_HOME" write alpha state "$CP_HOME/../escape"
@@ -2449,8 +2454,9 @@ c04_store_fixture() {
 }
 
 c04_guard_expect() {
-  local path=$1 expected=$2
-  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rguard - "$CP_ROOT" "$CP_ME" "$CP_T" "$path" "$expected" <<'RUBY'
+  local path=$1 expected=$2 out
+  out=$(
+    /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rguard - "$CP_ROOT" "$CP_ME" "$CP_T" "$path" "$expected" 2>&1 <<'RUBY'
 root, owner, home, path, expected = ARGV
 g = UG::Guard.new({ 'account' => { 'name' => 'agent', 'owner' => owner, 'folder' => root } },
                   users: { 'owner' => { uid: Process.uid, home: home }, 'agent' => nil, 'live' => nil })
@@ -2462,6 +2468,7 @@ rescue UG::Error => e
   abort "wrong refusal #{e.message}" unless e.message.include?(expected)
 end
 RUBY
+  ) || fail "guard expectation for $path failed: $out"
 }
 
 t_42_52() {

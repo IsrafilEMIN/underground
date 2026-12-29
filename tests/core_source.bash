@@ -633,6 +633,14 @@ t_41_4() {
   assert_eq 'source-settings' "$(cs_error_field id)" 'the missing git_auth error is named'
   cs_error_safe "$CS_BASE/no-key"
   cs_error_safe 'example.invalid'
+  local unreadable=$CS_BASE/unreadable-key
+  : >"$unreadable" || fail 'cannot create the credential fixture'
+  chmod 000 "$unreadable" || fail 'cannot close the credential fixture'
+  cs_request capture 'ssh://git@example.invalid/repo.git' main "$CS_DATA" nil "$unreadable" "$CS_FAKE"
+  cs_run
+  assert_eq 78 "$(cs_error_field code)" 'an existing unreadable git_auth is refused'
+  assert_eq source-settings "$(cs_error_field id)" 'the unreadable credential is a settings error'
+  cs_error_safe "$unreadable"
 }
 
 t_41_5() {
