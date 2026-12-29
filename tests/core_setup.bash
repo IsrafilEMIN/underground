@@ -1,6 +1,6 @@
 csetup_sync_config() {
   local every=${1:-30}
-  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nevery: %s\nlog_days: 14\n' \
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nevery: %s\nlog_days: 14\nproxy_port: 8443\n' \
     "$CA_NAME" "$CA_USER" "$CA_KEY" "$every" >"$CS_SYNC" || fail 'cannot write the sync config'
 }
 
@@ -128,7 +128,7 @@ csetup_fixture() {
   source "$UG_REPO_ROOT/core/lib/tools-setup.bash" || fail 'cannot read tools-setup.bash'
   CS_HOME=/Users/$CA_NAME
   source "$UG_REPO_ROOT/core/lib/sync-setup.bash" || fail 'cannot read sync-setup.bash'
-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
   ug_sync_bootstrap_tries=1
   ug_sync_idle_wait=1
   ug_sync_run_wait=3
@@ -226,14 +226,29 @@ t_45_2() {
   local rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: main\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?
-  assert_eq 78 "$rc" 'a branch other than next is refused'
-  assert_contains 'branch (expected next)' "$ug_config_error" 'the branch refusal names next'
-  [[ $ug_config_error != *"$CA_KEY_LINE"* ]] || fail 'the error does not disclose a public key line'
+  assert_eq 0 "$rc" "an explicit main branch loads ($ug_config_error)"
+  assert_eq main "$cfg_branch" 'explicit main branch is kept'
+  rc=0
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: release/2026-12\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 0 "$rc" "an explicit custom branch loads ($ug_config_error)"
+  assert_eq release/2026-12 "$cfg_branch" 'explicit custom branch is kept'
   rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?
   assert_eq 78 "$rc" 'a missing branch is refused'
-  assert_contains 'branch (expected next)' "$ug_config_error" 'the missing branch is named'
+  assert_contains 'missing branch' "$ug_config_error" 'the missing branch is named'
+  [[ $ug_config_error != *"$CA_KEY_LINE"* ]] || fail 'the error does not disclose a public key line'
+  rc=0
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: ../bad\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 78 "$rc" 'an invalid branch is refused'
+  assert_contains 'branch' "$ug_config_error" 'the invalid branch is named'
+  rc=0
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: https://example.invalid/config.git\nbranch: HEAD\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
+  ug_config_load "$CS_SYNC" || rc=$?
+  assert_eq 78 "$rc" 'the reserved HEAD branch is refused'
+  assert_contains 'branch' "$ug_config_error" 'the reserved branch is named'
   rc=0
   printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nbranch: next\n' "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CS_SYNC"
   ug_config_load "$CS_SYNC" || rc=$?

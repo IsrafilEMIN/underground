@@ -61,9 +61,7 @@ line() {
 find_pull
 case ${1:-} in
   start)
-    if only_documents; then
-      comment "**Mac tests: not needed** for commit $commit. Only documents outside \`tests\` change."
-      status success 'not needed: only documents changed'
+    if [[ ${UG_SKIP_DOCS:-0} == 1 ]] && only_documents; then
       printf 'skip\n'
     else
       comment "**Mac tests: running** for commit $commit since $(date -u '+%Y-%m-%d %H:%M') UTC."
@@ -74,6 +72,11 @@ case ${1:-} in
     run=$2
     [[ $(field commit) == "$commit" ]] || quit "the run tested another commit than ${commit:0:7}, so nothing is reported"
     code=$(field 'exit code')
+    if [[ $code == '66 (missing)' && $(field skipped) == 'only documents outside tests change' ]]; then
+      comment "**Mac tests: skipped** for commit $commit. No test ran: only documents outside \`tests\` change. This is not a pass; run without UG_SKIP_DOCS (for example \`tests/mac-pr <pull>\`) to execute the required tests."
+      status error 'skipped: only documents changed'
+      exit 0
+    fi
     if [[ $code == '0 (done)' && -s $run/complete ]]; then
       result=passed state=success
     elif [[ $code == '1 (failed)' || $code == '65 (missed)' ]]; then

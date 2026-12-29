@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
 require 'yaml'
 require 'etc'
-LATER = %w[modules guard_extra proxy_port env_keys].freeze
-SYNC = %w[source branch every git_auth alert secrets key_dir log_days].freeze
+LATER = %w[modules guard_extra env_keys].freeze
+SYNC = %w[source branch every git_auth alert secrets key_dir log_days proxy_port].freeze
 ACCOUNT = %w[name owner folder login_keys].freeze
 class Bad < StandardError; end
 def bad!(t); raise Bad, t; end
@@ -39,6 +39,10 @@ begin
       require_relative 'sync'
       UG.config(path)
     rescue StandardError, LoadError => e
+      if e.respond_to?(:code) && e.respond_to?(:action)
+        warn "#{e.message}; #{e.action}"
+        exit e.code
+      end
       bad!(e.is_a?(LoadError) ? 'sync validation is missing' : e.message)
     end
   end

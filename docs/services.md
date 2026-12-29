@@ -1,0 +1,140 @@
+# Services: list, runner, ug-run and ug-switch
+
+`services.yml` in the config repo declares background services. The sync validates the whole file before it switches `current`, copies the closed owner-only files and writes the service manifest. A declared service is **off by default**. Only the owner changes that with `ug-switch`; nothing in `services.yml` can turn a service on.
+
+## services.yml
+
+```yaml
+format: 1
+services:
+  - name: ask
+    run: ["store:bin/ask", --config, "store:ask.yml"]
+    as: agent
+    when: on call
+    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
+    limit: 30m
+  - name: report
+    run: ["tool:report/bin/report", --config, "store:report.yml"]
+    as: agent
+    when: every 3600s
+    requires_tool: report@2.1.0
+    route: /report
+    upstream: 127.0.0.1:8123
+  - name: backup
+    run: ["source:owner/backup.sh", --config, "source:owner/backup.yml"]
+    as: owner
+    when: at 20:00
+    limit: 4h
+```
+
+The top level is a map with optional `format: 1` and `services` (at most 200). Unknown fields, wrong types or duplicate names stop the sync with `78` (`services-invalid`) before anything switches.
+
+| Field | Rule |
+|---|---|
+| `name` | Required, `^[a-z0-9][a-z0-9._-]{0,63}$`, unique after case folding. The launchd label is `underground.svc.<name>`. |
+| `run` | Required argv list (1 to 101 strings, at most 500 characters each, no control characters). The first token is the program, the rest are its fixed arguments. |
+| `as` | `agent` (default) or `owner`. |
+| `when` | Required: `always` (KeepAlive), `every <N>s` (1 to 86400), `at HH:MM` (local time), or `on call` (only `ug-run` starts it). |
+| `requires_tool` | Optional `<name>@<version>` or `<name>` bound to `tools.yml`. An enabled service whose required version is not installed is held back; its previous launcher and arguments stay active until the version is installed. |
+| `route` | Optional URL subpath such as `/report` (no trailing slash, no `.` or `..` segment, unique). It needs `upstream`. |
+| `upstream` | Required with `route`: a loopback port (`8080`, `127.0.0.1:8080`, `localhost:8080`) or `unix:/absolute/path`. Other hosts are refused. |
+| `allowed_args` | For `when: on call` only: up to 50 regular expressions. Each extra argument must match one expression in full, regardless of position. In the example, job names must start with a letter or digit so an unknown flag cannot match a name. |
+| `limit` | `none` or `<N>s|m|h` (at most 7 days). Default `none` for `always`, `30m` otherwise. The `ug-run` wrapper enforces it and returns `124` on timeout. |
+
+### Run tokens
+
+A `run` token is one of:
+
+- `store:<relative path>`: a read-only file placed in the protected store (`<folder>/config/<commit>/<path>`). The program is the first token; `--config` must be followed by a `store:` file.
+- `tool:<name>/<relative path>`: an installed tool through `<folder>/tools/<name>/current/<path>`. A `tool:` program must include `--config` followed by a `store:` file.
+- `source:<relative path>`: only with `as: owner` and only inside an `owner_only` item of `places.yml`. It points to the closed owner commit copy (`<folder>/owner/commits/<commit>/<path>`, mode `0700` on every folder and `0400`/`0500` on files, verified before the commit copy becomes visible).
+- Any other argument is passed literally. Programs run directly without a shell.
+
+## Default off and `ug-switch`
+
+The owner enables one service at a time with an explicit action:
+
+```bash
+core/bin/ug-switch --config ~/.config/underground/host.yml status
+core/bin/ug-switch --config ~/.config/underground/host.yml on report
+core/bin/ug-switch --config ~/.config/underground/host.yml off report
+```
+
+To move one service from the old installation to the new account, name the old launchd job and its plist:
+
+```bash
+core/bin/ug-switch --config ~/.config/underground/host.yml \
+  --old system/com.underground.mac-ci \
+  --old-plist /Library/LaunchDaemons/com.underground.mac-ci.plist \
+  --wait 90 on mac-ci
+```
+
+`--wait` defaults to 60 seconds.
+
+`--old` takes a `system/label`, `gui/uid/label` or `user/uid/label` and requires a protected plist with that exact label. System jobs need a root-owned system plist and use `/usr/bin/sudo /bin/launchctl` for inspection and changes. An `on call` service has no launchd job, so it refuses `--old` in either direction (exit `2`).
+
+`on` refuses a service that is already on. It waits for a running one-shot old job to finish, disables the old job across restarts, unloads it and verifies absence before enabling the new job. An unknown launchd state is not proof of absence. Held services and failed routes fail the switch.
+
+`always` must be running. `every` must be loaded and complete a new successful run. `at` must be loaded; with `--old` it must also complete a new successful run at the scheduled time. Set `--wait` long enough for this. A new run must end after the switch starts and increase the recorded count. `on call` needs an enabled manifest with a command.
+
+A failure or interruption triggers rollback. The old job is restored only after the new job and route are confirmed off. If that cannot be confirmed the command reports `switch-rollback` (exit `1`) rather than risk a duplicate.
+
+`off` refuses a service that is already off. It waits for a one-shot periodic job to become idle, but an `always` service is unloaded directly. It then switches the service off, verifies with live launchd that the job is not loaded and with applied state that no route for the service remains, and starts the old job again when `--old` and `--old-plist` are given. A failed job or route removal, or a failed old start, switches the new service back on and verifies it is loaded and routed; a rollback that cannot be confirmed ends with `switch-rollback`.
+
+The owner controls `<folder>/owner/services.state.json` (`0600`). Removing a name or changing its account turns it off. Adding the same name later does not turn it back on.
+
+## Start, reconcile and stop
+
+An `always` job reloads when its command, delivered commit or selected tool version changes. A held job keeps its previous command and the store files it uses. The switch checks that the running wrapper has started its child, not just that launchd has assigned a process ID.
+
+A successful `bootout` can return before the job stops. For removal or replacement, the runner waits up to three seconds for launchd to confirm that the job is gone. When moving an old job with `--old`, the switch uses `--wait` for this check. A timeout or unreadable state stops the change.
+
+The owner-side sync reconciles services after it switches `current`:
+
+- Owner services (`as: owner`): plists under `<owner home>/Library/LaunchAgents/underground.svc.<name>.plist`, loaded in `user/<owner uid>` with `LimitLoadToSessionType Background` (the domain available to a headless account).
+- Agent services (`as: agent`): the owner sends the desired schedules to `<folder>/bin/ug-service` over the pinned owner SSH connection, like `ug-link`. The receiver runs as the agent account, validates the request and the walls, writes plists only under `/Users/<agent>/Library/LaunchAgents/underground.svc.*.plist`, and loads them in `user/<agent uid>`. It never runs a declared program. The agent never runs a root command.
+- A removed or switched-off service is unloaded and its plist is removed only after `bootout`, a `launchctl print` that proves the job is not loaded, and `disable` succeed. A failure keeps the plist and the previous job in the applied state, reports a `service:<name>` problem, and is retried on the next sync; an unreachable agent receiver during removal is reported the same way and keeps the previous agent job for retry. Only files with the `underground.svc.` prefix are touched.
+- Owner sync checks `tailscale serve status --json` before and after each change. It refuses a port with handlers it does not manage, even if the path and upstream match. If someone changes an upstream, sync reports `service-route:<name>` instead of replacing or removing that handler. Sync uses `--set-path` for both setup and removal. Other services can share the port on separate managed paths.
+- Without `proxy_port`, sync removes previous managed routes and reports each enabled route that needs a port. A failed start does not open a route. A held job keeps its previous route. If removal cannot be confirmed, sync keeps the record for retry.
+
+Every launchd job runs `/usr/bin/ruby <folder>/bin/ug-run --job <name> --root <folder>`. The wrapper reads the protected runtime manifest, checks the guard (`UG::Guard#check_start!`) before it starts the program, enforces `limit`, writes its stdout/stderr to `<account home>/.local/state/underground/services/<name>.log`, and keeps a small state file with exit code, run count, timeout and consecutive failures.
+
+Use a dedicated HTTPS port for these routes. Do not edit that port with another client while sync is running. The owner account needs access to Tailscale Serve. A route can make its upstream available to other users on the tailnet.
+
+## `ug-run`
+
+```bash
+core/bin/ug-run --root /opt/underground ask --status
+core/bin/ug-run --root /opt/underground --json ask --status
+```
+
+- Runs only `when: on call` entries, only for the account named in `as`, only while the service is enabled, and only with arguments matching `allowed_args`. Owner entries are refused when the caller is the agent (`refused`, `2`).
+- By default prints the child's stdout and stderr and exits with the child's exit code (`0` to `255`). `--runner-code` exits with the runner code instead (`0` when the program ran).
+- `--json` prints `{"runner_exit": 0, "child_exit": N, "stdout": "...", "stderr": "..."}` and exits `0` when the child ran. Runner errors use `2`, `64`, `75`, `77`, `78`, `124`.
+- `--config PATH` reads the owner settings; `--root PATH` is the installation folder and is what plists pass.
+
+## Logs, status and hold-back
+
+If a switch holds the service lock, `ug-sync` returns `75` without replacing the published status or sending an alert. The next scheduled sync tries again. Delivery can already have completed.
+
+Missing state files mean no saved state. If an existing `services.state.json` or `services.applied.json` is unreadable or invalid, the runner refuses to change jobs or routes. Restore the affected file from a known good copy before trying again.
+
+- `ug-sync` calls the service step after delivery. A service problem does not undo the delivered config; it adds a message `service:<name>` (or `service-route:<name>`) to the published status and a fact `service <name>` with `on`, `off`, `held: needs <tool>@<version>` or `error: ...`.
+- Service lifecycle lines go to the account log in format 1 with `block` equal to the service name, so `ug-log <service>` shows them. Owner service lines are in `<folder>/owner/log.jsonl`; agent service lines are in the agent-owned `~/.local/state/underground/log.jsonl`, read by the agent with `ug-log --config <folder>/config/services-agent.json <service>`. The agent reader accepts only a plain agent-owned `0600` file in the agent state folder.
+- A failure to start, a timeout or three consecutive failed runs produce a `service:<name>` message. A removal that cannot unload, disable, read launchd state, or reach the agent receiver becomes a `service:<name>` (or `services-agent`) message and keeps the previous job for retry.
+- A service whose `requires_tool` is not installed yet is held: its previous launcher stays active only when a previous job exists; otherwise the runtime manifest marks it `enabled: false` and `held: true` and `ug-run` refuses it. A `service-held` message is published and the service appears under `held`; switching it on fails and rolls back.
+- Removing an entry from `services.yml` stops its job, removes its route, and prunes it from the enabled list on the next sync. Removing `services.yml` stops all enabled services.
+
+## Installed service checks
+
+Run `tests/prove-services --config <host.yml>` only on the separate proof installation after the tools proof. It tests a rejected service update, file protections, scheduling, rollback and refusal of a route without a proxy port. It removes the test runtime and retains the proof account and stores.
+
+Add `--serve` to publish a temporary HTTPS test page on an otherwise unused port. Do not change Serve during the run. The proof compares Serve settings before and after removal. Tailscale can request a certificate for the node. Its name can appear in public certificate logs, and the certificate can stay cached after removal. This is not a test of external firewall access or a production switch.
+
+## Setup and exit codes
+
+- Every start calls the mandatory guard (`UG::Guard#check_start!`) from `<folder>/lib/guard.rb`; an open wall or unsafe path stops the start with `77`. Guard is loaded directly; no optional module is needed for startup checks.
+- `ug-setup` installs `ug-run`, `ug-switch` and `ug-service` in `<folder>/bin` (root-owned, mode `555`) and `services.rb`, `switch.rb` and `guard.rb` in `<folder>/lib` (mode `444`). It installs no root daemon for services and creates no service plist. `host.yml` accepts optional `proxy_port` (integer 1 to 65535); there is no implicit live default, and routes require it explicitly.
+- `ug-setup --remove-sync` refuses with `77` before any write while any service is enabled, marked on in the runtime manifests, still recorded as an applied job or route, or has an `underground.svc.*.plist` in the owner LaunchAgents folder. Turn services off and sync first; the removal proof repeats the same check.
+
+- `ug-switch` and `ug-run` print the shared exit-code table with `help exits`: `0` done, `1` failed, `2` refused, `64` usage, `69` unreachable, `70` crashed, `75` busy, `77` unsafe, `78` settings, `124` timeout. `ug-switch` uses the error id `switch-rollback` (exit `1`) when a rollback cannot be verified or completed.

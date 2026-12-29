@@ -13,7 +13,7 @@ git_auth: /Users/owner/.ssh/id_ed25519
 ```
 
 - `source`: an SSH or HTTPS Git URL (`ssh://`, `git@host:path`, `https://`), an explicit local `file:///absolute/path.git` URL, an absolute local Git repository path (with a remote), or a plain local folder.
-- `branch`: the branch to fetch. It defaults to `main` when omitted and is used exactly: a missing branch is refused, never replaced by another branch.
+- `branch`: the branch to fetch. Required for Git sources and used exactly: an explicit valid name such as `main`, `next` or `release-test`. A missing branch is refused, never guessed or replaced by another branch. A plain local folder must omit `branch`.
 - `git_auth`: optional absolute owner SSH identity file. When set, only that identity is offered.
 
 A local Git repository path reads its remote (`origin`, or the first remote) and fetches the configured branch from it. Its checked-out files, uncommitted changes and unpushed commits are not delivered; the remote branch tip is the snapshot. A local folder that is not a Git repository is copied as a snapshot with an identifier `local-<sha256>`; it is allowed only without a branch in the settings.

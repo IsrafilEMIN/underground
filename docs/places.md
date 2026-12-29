@@ -36,6 +36,8 @@ Each `places` entry:
 
 `from` folders and files are checked for symlinks, hard links and special files; any such item stops the sync (`unsafe`, exit `77`). A missing `from` path is `settings` (`78`).
 
+`services.yml` is validated as a whole before `current` switches (`refused` is never used for it; invalid content exits `78`). Every commit also gets a closed owner copy of the `owner_only` items under `<folder>/owner/commits/<commit>` (mode `0700`, every copied subfolder `0700`, executable files `0500` and other files `0400`; the staged tree is checked for owner, link count, mode and access lists before it becomes visible), and a parsed manifest under `<folder>/owner/services/<commit>.json`. Neither is placed in the agent home. The sync step for the service runner is in [services.md](./services.md).
+
 ## Store layout
 
 - `<folder>/config/<commit>/...` holds the placed items of that commit, at their `from` path. A `from: tool:<name>/<path>` place is stored at `tool/<name>/<path>` and linked through `current/tool/<name>/<path>`. A legacy step-2 held snapshot found at the real commit folder stays unchanged; release is allowed only for a previously held paired entry whose requirements are now satisfied, and the released tree is published under a 64-hex generation folder with `real_commit` in its manifest.
@@ -53,8 +55,9 @@ When an entry is removed from `places.yml` (or `places.yml` is absent), its link
 
 ## Refusals in this step
 
-- `refused` (`2`): `prepare`, a nonempty `services.yml` list. The service runner is built in a later step.
+- `refused` (`2`): `prepare`.
 - `unsafe` (`77`): symlink, hard link or special file in a source tree or tool source; `owner_only` overlap; unsafe store, data, manifest or key paths or modes; damaged `current` link; commit path that is a symlink or holds different content.
 - `settings` (`78`): invalid YAML or unknown fields; bad `from`/`to`/`requires_tool` or tool place path; missing source; missing or unreadable manifest for the current commit; key issues such as a missing/empty/open/symlinked key or key folder.
 - `tools-invalid` (`78`): `tools.yml` breaks a rule; checked as a whole before any switch, leaving the old wish and the old store untouched.
+- `services-invalid` (`78`): invalid [services.yml](services.md); nothing switches.
 - `unreachable` (`69`): the links transport failed; the switch and manifest are left unchanged.

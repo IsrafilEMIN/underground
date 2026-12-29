@@ -1137,8 +1137,8 @@
 +((missed == 0)) || exit "$ug_exit_failed"
 
 @ 25.5 tests/ci
--  [[ $want == "$got" ]] || stop missing "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
-+  [[ $want == "$got" ]] || stop failed "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
+-    stop missing "$where did not run each planned test and break once: $detail"
++    stop failed "$where did not run each planned test and break once: $detail"
 
 @ 25.6 tests/ci
 -    *) stop usage 'tests/ci linux|local-mac|counted|install|final [results folder]' ;;
@@ -1292,12 +1292,16 @@
 +  rm -rf "$1" 2>/dev/null
 
 @ 25.12 tests/lib.bash
--  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
+-  /usr/bin/find -P "$target" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
 +  :
 
 @ 25.13 tests/run
--  ug_remove "$run_dir"
+-  ug_remove "$run_dir" || clean=$?
 +  rm -rf "$run_dir"
+
+@ 25.23 tests/lib.bash
+-    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
++    :
 
 @ 33.1 host/agent/automation-extension.ts
 -    if (Object.hasOwn(given, name)) values[name] = checkInput(name, spec, given[name]);
@@ -1845,8 +1849,8 @@
 +        :
 
 @ 45.17 core/lib/config.bash
--  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
-+  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''
+-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
++  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
 
 @ 45.18 core/lib/sync-setup.bash
 -      printf 'the first sync run failed with exit code %s\n' "$code" >&2
@@ -2149,8 +2153,8 @@
 +        seen.clear
 
 @ 46.3 core/lib/sync.rb
--    invalid('branch (expected next)') unless c['branch'] == 'next'
-+    invalid('branch (expected next)') unless c['branch']
+-    elsif !valid_branch?(c['branch'])
++    elsif false
 
 @ 46.4 core/bin/ug-sync
 -        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
@@ -2523,3 +2527,257 @@
 @ 40.46 core/lib/root.bash
 -    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
 +    :
+
+@ 50.1 core/lib/services.rb
+-        invalid!("#{where}: name #{name} repeats") if names.key?(folded)
++        invalid!("#{where}: name #{name} repeats") if false
+
+@ 50.2 core/lib/services.rb
+-        invalid!("#{where}: a tool run needs --config with a store file")
++        nil
+
+@ 50.3 core/lib/services.rb
+-          invalid!("#{where}: upstream needs route")
++          nil
+
+@ 50.4 core/lib/places.rb
+-          copy_private_item(source, rel, stage, rel)
++          copy_tree_item(source, rel, stage, rel)
+
+@ 50.5 core/lib/services.rb
+-          enabled_now = enabled.include?(name)
++          enabled_now = true
+
+@ 50.6 core/lib/services.rb
+-                enabled, = run('enable', target(uid, name))
++                enabled = true
+
+@ 50.7 core/lib/services.rb
+-          raise Refused.new('unsafe_job') unless valid_spec?(name, spec)
++          nil
+
+@ 50.8 core/lib/services.rb
+-          request['jobs'][name] = plist_filter(spec, home)
++          nil
+
+@ 50.9 core/lib/services.rb
+-          if entry['requires'].is_a?(Hash) &&
+-             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
++          if false &&
++             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
+
+@ 50.10 core/lib/services.rb
+-          unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
++          unless true
+
+@ 50.11 core/lib/messages.rb
+-      if svc && svc['problems'].is_a?(Array)
++      if false
+
+@ 50.12 core/lib/services.rb
+-          unless ok
+-            raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
+-          end
++          unless ok
++            nil
++          end
+
+@ 50.13 core/lib/switch.rb
+-          @engine.set_enabled(enabled + [name])
++          @engine.set_enabled(enabled)
+
+@ 50.14 core/lib/switch.rb
+-          stop_old! if @old_target
++          nil
+
+@ 50.15 core/lib/sync.rb
+-      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
++      nil
+
+@ 50.16 core/bin/ug-log
+-      log_path = File.join(home, '.local/state/underground/log.jsonl')
++      log_path = File.join(folder, 'owner', 'log.jsonl')
+
+@ 50.17 core/lib/services.rb
+-        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
++        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : 443
+
+@ 50.18 core/lib/services.rb
+-        UG::Guard.new(guard_config).check_start!(paths: paths)
++        true
+
+@ 50.19 core/lib/live.bash
+-    for port in $ug_live_ports; do [[ $port == "$cfg_proxy_port" ]] && ug_refuse 77 "proxy_port $cfg_proxy_port is a live port; choose another port until the live installation is off"; done
++    :
+
+@ 50.20 core/lib/switch.rb
+-      unless new_stopped?(name, entry)
++      if false
+
+@ 50.21 core/lib/switch.rb
+-          unless !blocked && !route_left && new_stopped?(name, entry)
++          if false
+
+@ 50.22 core/lib/services.rb
+-            status = bootout(uid, name, timeout)
++            status = :absent
+
+@ 50.22 core/lib/services.rb
+-          results['@agent'] = { 'state' => 'error', 'text' => text }
++          results['@agent'] = { 'state' => 'error', 'text' => text } if jobs.empty?
+
+@ 50.23 core/lib/switch.rb
+-      return true if entry['when_kind'] == 'always' || entry['when_kind'] == 'on_call'
++      return true if entry['when_kind'] == 'on_call'
+
+@ 50.24 core/lib/switch.rb
+-      return false unless last_end.is_a?(String) && !last_end.empty?
+-      return false if started_at.is_a?(String) && last_end < started_at
+-      return false if baseline_runs.is_a?(Integer) && runs <= baseline_runs
++      true
+
+@ 50.25 core/lib/services.rb
+-            built['held'] = held_set[name] == true || missing_tool
++            built['held'] = false
+
+@ 50.26 core/lib/services.rb
+-          set_enabled(kept_enabled) unless check
++          nil
+
+@ 50.27 core/lib/services.rb
+-          next if excluded.is_a?(Hash) && excluded[name] == true
++          nil
+
+@ 50.28 core/lib/sync-setup.bash
+-  if [[ -n $out ]]; then ug_record_error=$out; return 1; fi
++  if false; then ug_record_error=$out; return 1; fi
+
+@ 50.29 core/lib/switch.rb
+-            unless start_old!
++            if false
+
+@ 50.30 core/lib/switch.rb
+-      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
+-      'unknown'
++      'absent'
+
+@ 50.31 core/lib/switch.rb
+-      unless raw == label
++      unless true
+
+@ 50.32 core/lib/switch.rb
+-      ok, = run_cmd(old_cmd('disable', @old_target))
++      ok = true
+
+@ 50.33 core/lib/switch.rb
+-        return true unless @old_target
++        return true
+
+@ 50.34 core/lib/switch.rb
+-        return true if start_old!
++        return true
+
+@ 50.35 core/lib/services.rb
+-          desired_names.sort.each do |name|
+-            spec = jobs[name]
+-            log = spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
+-            ensure_log_parent!(home, uid, log)
+-          end
++          nil
+
+@ 50.36 core/lib/services.rb
+-            unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
++            unless st.directory? && st.uid == uid
+
+@ 50.37 core/lib/services.rb
+-          missing(nil)
++          missing(false)
+
+@ 50.41 core/lib/places.rb
+-        next if old == keep_commit || referenced.nil? || referenced.include?(old)
++        next if old == keep_commit
+
+@ 50.42 core/lib/services.rb
+-        line << "  <!-- underground job digest: #{digest} -->"
++        nil
+
+@ 50.47 core/lib/services.rb
+-          return "port #{port} has other serve handlers" if expected.nil?
++          return nil if expected.nil?
+
+@ 50.48 core/lib/services.rb
+-          post, post_error = read_port_status(bin, key[0])
++          post, post_error = state, nil
+
+@ 50.49 core/lib/services.rb
+-          return "the route #{path} was changed outside underground" unless proxy_handler_matches?(handler, expected)
++          nil
+
+@ 50.50 core/lib/services.rb
+-          post, post_error = read_port_status(bin, route['port'])
++          post, post_error = state, nil
+
+@ 50.52 core/bin/ug-sync
+-          raise e if e.code == 75 && e.id == 'services-busy'
++          nil
+@ 50.53 core/lib/services.rb
+-        doc = Services.read_owner_json!(state_path, 262_144, label)
++        doc = Services.read_json(state_path, 262_144) || :missing
+@ 50.54 core/lib/switch.rb
+-      enabled = @engine.enabled_names
++      enabled = []
+@ 50.51 core/lib/services.rb
+-            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
++            pid = Process.spawn(bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+
+@ 25.18 tests/ci
+-test_ids() { (ug_load_tests && ug_test_ids) | sort; }
++test_ids() { sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort; }
+
+@ 25.19 tests/ci
+-  want_tests=$(sed 's/^/ok /' <<<"$ids" | sort)
+-  want_breaks=$(sed 's/^/caught /' <<<"$ids" | sort)
+-  got_tests=$(sort "$dir/tests")
+-  got_breaks=$(sort "$dir/breaks")
+-  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
+-    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p' || true); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p' || true)"
+-    stop missing "$where did not run each planned test and break once: $detail"
+-  fi
++  want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
++  got=$(sort "$dir/tests" "$dir/breaks")
++  if [[ $want != "$got" ]]; then
++    stop missing "$where did not run each planned test and break once"
++  fi
+
+@ 25.20 tests/ci
+-  failed_count=$((tests_failed + breaks_missed + crashed_count + missing_count))
++  failed_count=$((tests_failed + breaks_missed))
+
+@ 25.21 tests/ci
+-  phase tests start "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
++  :
+
+@ 25.22 tests/ci
+-      cp "${dirs[0]}/tests" "$run/tests"
++      :
+
+@ 50.55 core/lib/guard.rb
+-            current = resolve_tool_current!(current, next_path, id)
++            current = resolve_tool_current!(File.dirname(current), next_path, id)
+
+@ 50.46 tests/prove-services
+-  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
++  while false; do
+
+@ 50.45 tests/prove-services
+-    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
++    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]
+
+@ 50.44 core/lib/services.rb
+-            return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
++            return :loaded
+
+@ 50.43 tests/prove-services
+-exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
++exit(v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/) ? 0 : 1)
+

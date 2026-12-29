@@ -915,11 +915,11 @@ verify_installed() {
     die "tools folder is not root 755"
   [[ -d $folder/logs && ! -L $folder/logs && $(mode_of "$folder/logs") == 755 && $(uid_of "$folder/logs") == 0 ]] ||
     die "tools log folder is not root 755"
-  for p in ug-tools ug-install-tool ug-link ug-log ug-secret ug-status ug-sync; do
+  for p in ug-tools ug-install-tool ug-link ug-log ug-secret ug-status ug-sync ug-run ug-switch ug-service; do
     [[ -f $folder/bin/$p && ! -L $folder/bin/$p && $(mode_of "$folder/bin/$p") == 555 && $(uid_of "$folder/bin/$p") == 0 ]] ||
       die "installed command $p is missing or not root 555"
   done
-  for p in tools.rb tools-service.rb install-tool.bash base.bash exit-codes sync.rb source.rb places.rb links.rb messages.rb known_hosts; do
+  for p in tools.rb tools-service.rb install-tool.bash base.bash exit-codes sync.rb source.rb places.rb links.rb messages.rb known_hosts services.rb switch.rb guard.rb; do
     [[ -f $folder/lib/$p && ! -L $folder/lib/$p && $(mode_of "$folder/lib/$p") == 444 && $(uid_of "$folder/lib/$p") == 0 ]] ||
       die "installed library $p is missing or not root 444"
   done

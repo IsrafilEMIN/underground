@@ -516,7 +516,7 @@ t_40_1() {
 t_40_2() {
   ca_fixture
   local rc=0
-  for v in modules guard_extra proxy_port env_keys; do
+  for v in modules guard_extra env_keys; do
     printf 'account:\n  name: %s\n  owner: %s\n  login_keys: [%s]\n%s: x\n' "$CA_NAME" "$CA_USER" "$CA_KEY" "$v" >"$CA_CONFIG"
     rc=0
     ug_config_load "$CA_CONFIG" || rc=$?

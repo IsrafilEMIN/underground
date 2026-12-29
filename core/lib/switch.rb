@@ -1,0 +1,590 @@
+require 'json'
+require_relative 'services'
+
+module UG
+  class Switch
+    TARGET_RE = /\A(?:(system)\/([A-Za-z0-9._-]{1,120})|(gui|user)\/([1-9][0-9]{0,9})\/([A-Za-z0-9._-]{1,120}))\z/.freeze
+    PLUTIL = '/usr/bin/plutil'.freeze
+    SYSTEM_LAUNCHCTL = '/bin/launchctl'.freeze
+    SUDO = '/usr/bin/sudo'.freeze
+
+    def initialize(config)
+      @config = config
+      account = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account'] : {}
+      @root = account['folder'].to_s
+      @data = File.join(@root, 'owner')
+      @store = File.join(@root, 'config')
+      @engine = Services::Engine.new(config, @data, @store)
+      @wait = 60
+      @old_target = nil
+      @old_plist = nil
+      @old_keepalive = false
+      @old_disabled = false
+      @old_changed = false
+      @old_was_loaded = false
+      @old_restore_safe = true
+    end
+
+    attr_accessor :old_target, :old_plist, :wait
+
+    def lock_path
+      File.join(@data, 'services.lock')
+    end
+
+    def with_lock
+      File.open(lock_path, File::CREAT | File::RDWR | File::NOFOLLOW, 0o600) do |f|
+        unless f.flock(File::LOCK_EX | File::LOCK_NB)
+          raise UG::Error.new(75, 'switch-busy', 'another service update is running', 'try again later')
+        end
+        yield
+      end
+    end
+
+    def validate_owner_files!
+      enabled = @engine.enabled_names
+      @engine.read_applied
+      enabled
+    end
+
+    def validate_old_args!
+      @old_keepalive = false
+      @old_disabled = false
+      @old_changed = false
+      @old_was_loaded = false
+      @old_restore_safe = true
+      return if @old_target.nil? && @old_plist.nil?
+      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? || @old_plist.nil?
+      validate_old_plist!
+    end
+
+    def old_parts
+      m = TARGET_RE.match(@old_target.to_s)
+      bad = m.nil?
+      if m
+        label = m[1] ? m[2] : m[5]
+        bad = label == '.' || label == '..'
+        bad ||= !m[1] && m[4].to_i > 4_294_967_294
+      end
+      if bad
+        raise UG::Error.new(78, 'switch-settings', '--old must be a launchd target such as system/label, gui/<uid>/label or user/<uid>/label', 'fix the old service target')
+      end
+      m[1] ? ['system', m[2]] : ["#{m[3]}/#{m[4]}", m[5]]
+    end
+
+    def safe_lstat(path)
+      Services.lstat(path.to_s)
+    rescue SystemCallError, ArgumentError
+      nil
+    end
+
+    def validate_old_plist!
+      domain, label = old_parts
+      st = safe_lstat(@old_plist)
+      unless st && st.file? && !st.symlink?
+        raise UG::Error.new(78, 'switch-settings', '--old-plist is not a plain plist file', 'fix the old service plist path')
+      end
+      if st.size > 1_048_576
+        raise UG::Error.new(78, 'switch-settings', '--old-plist is too large', 'fix the old service plist path')
+      end
+      if domain == 'system'
+        check_system_plist!(st)
+      elsif (st.mode & 0o022) != 0 || !(st.uid == Process.uid || st.uid == 0)
+        raise UG::Error.new(77, 'switch-old', 'the old plist is writable or owned by another user', 'fix the old service plist ownership and mode')
+      end
+      raw = plutil_value(@old_plist, 'Label', 'raw')
+      unless raw == label
+        raise UG::Error.new(78, 'switch-settings', '--old-plist does not hold the old label', 'fix the old service plist path')
+      end
+      keep = plutil_value(@old_plist, 'KeepAlive', 'xml1')
+      @old_keepalive = !keep.nil? && keep =~ /<plist\b[^>]*>\s*(?:<true\s*\/>|<dict\b)/
+      true
+    end
+
+    def check_system_plist!(st)
+      path = @old_plist.to_s
+      unless path.start_with?('/Library/LaunchDaemons/', '/System/Library/LaunchDaemons/') && File.expand_path(path) == path
+        raise UG::Error.new(77, 'switch-old', 'a system old plist must be a plain file in /Library/LaunchDaemons', 'move the old plist there or use a user or gui target')
+      end
+      dir = File.dirname(path)
+      cur = ''
+      dir.split('/').reject(&:empty?).each do |part|
+        cur = "#{cur}/#{part}"
+        s = safe_lstat(cur)
+        unless s && s.directory? && !s.symlink? && s.uid == 0 && (s.mode & 0o022) == 0
+          raise UG::Error.new(77, 'switch-old', 'the system old plist folder is not safe for root', 'fix the old service plist location')
+        end
+      end
+      unless st.uid == 0 && (st.mode & 0o022) == 0
+        raise UG::Error.new(77, 'switch-old', 'the system old plist is not owned by root or is writable', 'fix the old service plist ownership and mode')
+      end
+    end
+
+    def plutil_value(path, key, format)
+      ok, out, = run_cmd([PLUTIL, '-extract', key, format, '-o', '-', path])
+      return nil unless ok
+      format == 'raw' ? out.chomp : out
+    end
+
+    def launchctl_bin
+      Services.find_in_path('launchctl') || SYSTEM_LAUNCHCTL
+    end
+
+    def run_cmd(argv)
+      out = nil
+      status = nil
+      begin
+        IO.popen(argv, err: [:child, :out]) { |io| out = io.read }
+        status = $?
+      rescue SystemCallError
+        return [false, '', nil]
+      end
+      [status ? status.success? : false, out.to_s, status]
+    end
+
+    def old_cmd(*args)
+      domain, = old_parts
+      if domain == 'system'
+        [SUDO, SYSTEM_LAUNCHCTL, *args]
+      else
+        [launchctl_bin, *args]
+      end
+    end
+
+    def old_state
+      ok, out, status = run_cmd(old_cmd('print', @old_target))
+      if ok
+        running = false
+        out.each_line do |line|
+          running = true if line =~ /\A\s*pid = [1-9][0-9]*/
+          running = true if line =~ /\A\s*state = running\b/
+        end
+        return running ? 'running' : 'idle'
+      end
+      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
+      'unknown'
+    end
+
+    def restore_old_enable!
+      return true unless @old_disabled
+      ok, = run_cmd(old_cmd('enable', @old_target))
+      return false unless ok
+      @old_disabled = false
+      true
+    end
+
+    def stop_old!
+      state = old_state
+      if state == 'unknown'
+        raise UG::Error.new(77, 'switch-old', 'the old service state could not be read', 'nothing was changed; check the old service target as its owner')
+      end
+      if state == 'running' && !@old_keepalive
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
+        while state == 'running'
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            raise UG::Error.new(75, 'switch-busy', 'the old service is still running', 'wait until it is idle, then run the switch again; nothing was changed')
+          end
+          sleep 0.25
+          state = old_state
+          if state == 'unknown'
+            raise UG::Error.new(77, 'switch-old', 'the old service state could not be read', 'nothing was changed; check the old service target as its owner')
+          end
+        end
+      end
+      @old_was_loaded = state == 'running' || state == 'idle'
+      ok, = run_cmd(old_cmd('disable', @old_target))
+      unless ok
+        raise UG::Error.new(77, 'switch-old', 'the old service could not be disabled', 'nothing was changed; check the old service target as its owner')
+      end
+      @old_disabled = true
+      @old_changed = true
+      run_cmd(old_cmd('bootout', @old_target)) if @old_was_loaded
+      after = Services::Engine::Launchd.wait_until_absent(@old_was_loaded ? @wait : 0) do
+        case old_state
+        when 'absent' then :absent
+        when 'unknown' then :error
+        else :loaded
+        end
+      end
+      return true if after == :absent
+      if after == :error
+        raise UG::Error.new(77, 'switch-old', 'the old service state could not be read after the stop', 'the new service was not started; check the old service as its owner')
+      end
+      raise UG::Error.new(77, 'switch-old', 'the old service could not be stopped', 'the new service was not started; the old service is still loaded')
+    end
+
+    def undo_old_enable!
+      undone, = run_cmd(old_cmd('disable', @old_target))
+      @old_disabled = undone
+      undone
+    end
+
+    def abort_old_start!
+      state = old_state
+      undone = undo_old_enable!
+      @old_restore_safe = undone && state == 'absent'
+      undone
+    end
+
+    def start_old!
+      @old_restore_safe = true
+      begin
+        validate_old_plist!
+      rescue UG::Error
+        @old_restore_safe = false
+        return false
+      end
+      state = old_state
+      if state == 'unknown'
+        @old_restore_safe = false
+        return false
+      end
+      if state == 'running' || state == 'idle'
+        @old_restore_safe = false
+        ok, = run_cmd(old_cmd('enable', @old_target))
+        return false unless ok
+        @old_disabled = false
+        return true
+      end
+      @old_restore_safe = false
+      ok, = run_cmd(old_cmd('enable', @old_target))
+      unless ok
+        @old_restore_safe = true
+        return false
+      end
+      @old_disabled = false
+      begin
+        domain, = old_parts
+        loaded = false
+        5.times do
+          run_cmd(old_cmd('bootstrap', domain, @old_plist))
+          now = old_state
+          if now == 'running' || now == 'idle'
+            loaded = true
+            break
+          end
+          break if now == 'unknown'
+          sleep 0.1
+        end
+        if loaded
+          final = old_state
+          return true if final == 'running' || final == 'idle'
+        end
+      rescue StandardError, SignalException
+        abort_old_start!
+        raise
+      end
+      abort_old_start!
+      false
+    end
+
+    def recover_old_before_new!
+      return true unless @old_target && @old_changed
+      if @old_was_loaded
+        return true if start_old!
+        restore_old_enable!
+        return false
+      end
+      restore_old_enable!
+    end
+
+    def validate_old_migration!(name, entry)
+      return unless @old_target
+      kind = entry['when_kind']
+      return if kind == 'always' || kind == 'every' || kind == 'at'
+      if kind == 'on_call'
+        raise UG::Error.new(2, 'switch-unsupported', "service #{name} cannot use --old: an on-call service is not a launchd job", 'run ug-switch without --old')
+      end
+      raise UG::Error.new(2, 'switch-unsupported', "service #{name} cannot use --old with this schedule", 'run ug-switch without --old')
+    end
+
+    def switch_failure(error)
+      return error if error.is_a?(UG::Error)
+      if error.is_a?(Interrupt) || error.is_a?(SignalException)
+        UG::Error.new(1, 'switch-interrupted', 'the switch was interrupted', 'the change was rolled back')
+      else
+        UG::Error.new(1, 'switch-failed', 'the switch failed unexpectedly', 'try again')
+      end
+    end
+
+    def entry_for(commit, name)
+      manifest = @engine.manifest_for(commit)
+      entry = manifest['services'].find { |e| e.is_a?(Hash) && e['name'] == name }
+      raise UG::Error.new(78, 'switch-settings', "service #{name} is not listed in services.yml", 'add it to services.yml and run ug-sync first') unless entry
+      entry
+    end
+
+    def problem_for(applied, id)
+      return nil unless applied.is_a?(Hash) && applied['problems'].is_a?(Array)
+      applied['problems'].find { |p| p.is_a?(Hash) && p['id'] == id }
+    end
+
+    def routes_for(applied, name)
+      return [] unless applied.is_a?(Hash) && applied['routes'].is_a?(Array)
+      applied['routes'].select { |r| r.is_a?(Hash) && r['name'] == name }
+    end
+
+    def route_ok_for_on?(applied, entry, name)
+      has = routes_for(applied, name)
+      if entry['route'].is_a?(String)
+        has.any? { |r| r['path'] == entry['route'] && r['upstream'] == entry['upstream'] }
+      else
+        has.empty?
+      end
+    end
+
+    def runtime_item(name)
+      doc = Services.read_json(File.join(@store, 'services.json'), 2_097_152)
+      return nil unless doc.is_a?(Hash) && doc['services'].is_a?(Array)
+      doc['services'].find { |s| s.is_a?(Hash) && s['name'] == name }
+    end
+
+    def fresh_run_ok?(info, started_at, baseline_runs)
+      runs = info['runs']
+      return false unless runs.is_a?(Integer) && runs >= 1 && info['last_exit'] == 0
+      return false if info['start_failed'] == true
+      last_end = info['last_end']
+      return false unless last_end.is_a?(String) && !last_end.empty?
+      return false if started_at.is_a?(String) && last_end < started_at
+      return false if baseline_runs.is_a?(Integer) && runs <= baseline_runs
+      true
+    end
+
+    def proof_ok?(name, entry, started_at = nil, baseline_runs = nil)
+      kind = entry['when_kind']
+      if kind == 'on_call'
+        item = runtime_item(name)
+        return item.is_a?(Hash) && item['enabled'] == true && item['held'] != true &&
+               item['argv'].is_a?(Array) && !item['error']
+      end
+      info = @engine.job_status(name)
+      return false unless info.is_a?(Hash)
+      return false unless info['loaded'] == true
+      if kind == 'always'
+        return false if info['start_failed'] == true
+        pid = info['pid']
+        return false unless pid.is_a?(Integer) && pid > 0
+        info['start_pid'] == pid
+      elsif kind == 'at'
+        return true unless @old_target
+        fresh_run_ok?(info, started_at, baseline_runs)
+      elsif kind == 'every'
+        fresh_run_ok?(info, started_at, baseline_runs)
+      else
+        false
+      end
+    end
+
+    def wait_proof(name, entry, started_at = nil, baseline_runs = nil)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
+      loop do
+        return true if proof_ok?(name, entry, started_at, baseline_runs)
+        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        sleep 0.25
+      end
+    end
+
+    def wait_new_idle(name, entry)
+      return true if entry['when_kind'] == 'always' || entry['when_kind'] == 'on_call'
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
+      loop do
+        info = @engine.live_job_info(name, entry['as'])
+        unless info.is_a?(Hash) && (info['loaded'] == true || info['loaded'] == false)
+          raise UG::Error.new(77, 'switch-state', 'the service state could not be read', 'nothing was changed; check launchd and try again')
+        end
+        running = info['loaded'] == true && (info['pid'].to_i > 0 || info['state'] == 'running')
+        return true unless running
+        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        sleep 0.25
+      end
+    end
+
+    def new_stopped?(name, entry)
+      if entry['when_kind'] != 'on_call'
+        live = @engine.live_job_loaded?(name, entry['as'])
+        return false unless live == false
+      end
+      applied = @engine.read_applied
+      routes_for(applied, name).empty?
+    end
+
+    def on_confirmed?(applied, name, entry)
+      state = applied.is_a?(Hash) && applied['states'].is_a?(Hash) ? applied['states'][name] : nil
+      return false unless state.is_a?(Hash) && state['state'] == 'on'
+      return false if problem_for(applied, "service-route:#{name}")
+      return false unless route_ok_for_on?(applied, entry, name)
+      if entry['when_kind'] == 'on_call'
+        item = runtime_item(name)
+        return item.is_a?(Hash) && item['enabled'] == true && item['held'] != true &&
+               item['argv'].is_a?(Array) && !item['error']
+      end
+      @engine.live_job_loaded?(name, entry['as']) == true
+    end
+
+    def rollback_error(text)
+      UG::Error.new(1, 'switch-rollback', "rollback failed: #{text}",
+                    'the old and new service must not both run; check both services and the route, then fix by hand')
+    end
+
+    def rollback_on!(commit, enabled_before, name, entry)
+      begin
+        @engine.set_enabled(enabled_before)
+      rescue StandardError
+        raise rollback_error('the off state could not be recorded')
+      end
+      begin
+        @engine.apply(commit: commit, lock: false)
+      rescue StandardError
+        raise rollback_error("service #{name} could not be stopped")
+      end
+      unless new_stopped?(name, entry)
+        raise rollback_error("service #{name} or its route is still active")
+      end
+      if @old_target && @old_changed
+        restored = @old_was_loaded ? start_old! : restore_old_enable!
+        raise rollback_error('the old service could not be started again') unless restored
+      end
+      true
+    end
+
+    def rollback_off!(commit, enabled_before, name, entry)
+      raise rollback_error('the old service could not be disabled after a failed start') if @old_restore_safe == false
+      applied = nil
+      begin
+        @engine.set_enabled(enabled_before)
+        applied = @engine.apply(commit: commit, lock: false)
+      rescue StandardError
+        raise rollback_error("service #{name} could not be switched back on")
+      end
+      unless on_confirmed?(applied, name, entry)
+        raise rollback_error("service #{name} is not confirmed on after rollback")
+      end
+      true
+    end
+
+    def on(name)
+      validate_old_args!
+      with_lock do
+        enabled = validate_owner_files!
+        commit = @engine.current_commit
+        raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
+        entry = entry_for(commit, name)
+        raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
+        validate_old_migration!(name, entry)
+        new_phase = false
+        begin
+          stop_old! if @old_target
+          new_phase = true
+          started_at = Services.now_iso
+          baseline = @engine.saved_job_state(name, entry['as'])
+          baseline_runs = baseline['runs'].is_a?(Integer) ? baseline['runs'] : nil
+          @engine.set_enabled(enabled + [name])
+          applied = @engine.apply(commit: commit, lock: false)
+          state = applied['states'].is_a?(Hash) ? applied['states'][name] : nil
+          if state.is_a?(Hash) && state['state'] == 'held'
+            req = entry['requires'].is_a?(Hash) ? " #{entry['requires']['name']}@#{entry['requires']['version']}" : ''
+            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'install the required tool version, then run the switch again')
+          end
+          if state.is_a?(Hash) && state['state'] == 'error'
+            reason = state['text'].is_a?(String) ? state['text'] : 'the service did not start'
+            raise UG::Error.new(1, 'switch-failed', "service #{name} did not start: #{reason}", 'fix the service and run the switch again')
+          end
+          route_problem = problem_for(applied, "service-route:#{name}")
+          if route_problem
+            text = route_problem['text'].is_a?(String) ? route_problem['text'] : 'the route failed'
+            raise UG::Error.new(1, 'switch-failed', "service #{name} route failed: #{text}", 'fix the route and run the switch again')
+          end
+          unless route_ok_for_on?(applied, entry, name)
+            raise UG::Error.new(1, 'switch-failed', "service #{name} route was not applied", 'fix the route and run the switch again')
+          end
+          unless wait_proof(name, entry, started_at, baseline_runs)
+            raise UG::Error.new(124, 'switch-timeout', "service #{name} did not prove a good run in time", 'the switch takes too long')
+          end
+        rescue StandardError, SignalException => original
+          original = switch_failure(original)
+          if new_phase
+            rollback_on!(commit, enabled, name, entry)
+            action = if @old_target && @old_plist
+                       @old_was_loaded ? 'rolled back: the new service is off and the old service was restored' : 'rolled back: the new service is off and the old service was not started'
+                     else
+                       'rolled back: the new service is off'
+                     end
+            raise UG::Error.new(original.code, original.id, original.message, action)
+          end
+          restored = recover_old_before_new!
+          if restored
+            action = @old_changed ? 'the new service was not started; the old service was re-enabled; check its launchd state' : 'nothing was changed'
+            raise UG::Error.new(original.code, original.id, original.message, action)
+          end
+          raise rollback_error('the old service could not be restored')
+        end
+        record_switch(name, 'on')
+        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'on', 'old' => @old_target.to_s }
+      end
+    end
+
+    def off(name)
+      validate_old_args!
+      with_lock do
+        enabled = validate_owner_files!
+        commit = @engine.current_commit
+        raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
+        entry = entry_for(commit, name)
+        raise UG::Error.new(2, 'switch-refused', "service #{name} is already off", 'nothing was changed') unless enabled.include?(name)
+        validate_old_migration!(name, entry)
+        idle = begin
+          wait_new_idle(name, entry)
+        rescue SignalException
+          raise UG::Error.new(1, 'switch-interrupted', 'the switch was interrupted', 'nothing was changed')
+        end
+        unless idle
+          raise UG::Error.new(75, 'switch-busy', "service #{name} is still running", 'wait until it is idle, then run the switch again; nothing was changed')
+        end
+        begin
+          @engine.set_enabled(enabled - [name])
+          applied = @engine.apply(commit: commit, lock: false)
+          blocked = applied['problems'].is_a?(Array) && applied['problems'].any? do |p|
+            p.is_a?(Hash) && ["service:#{name}", "service-route:#{name}", 'services-agent'].include?(p['id'])
+          end
+          route_left = !routes_for(applied, name).empty?
+          unless !blocked && !route_left && new_stopped?(name, entry)
+            reason = if applied['problems'].is_a?(Array)
+                       found = applied['problems'].find { |p| p.is_a?(Hash) && ["service:#{name}", "service-route:#{name}", 'services-agent'].include?(p['id']) }
+                       found && found['text'].is_a?(String) ? found['text'] : 'the job or route is still active'
+                     else
+                       'the job or route is still active'
+                     end
+            raise UG::Error.new(1, 'switch-failed', "service #{name} did not stop cleanly: #{reason}", 'the service did not stop')
+          end
+          if @old_target && @old_plist
+            unless start_old!
+              raise UG::Error.new(1, 'switch-failed', 'the old service could not be started', 'the old service could not be started')
+            end
+          end
+        rescue StandardError, SignalException => e
+          e = switch_failure(e)
+          rollback_off!(commit, enabled, name, entry)
+          raise UG::Error.new(e.code, e.id, e.message, 'rolled back: the new service is on again')
+        end
+        record_switch(name, 'off')
+        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'off', 'old' => @old_target.to_s }
+      end
+    end
+
+    def record_switch(name, state)
+      path = File.join(@data, 'services.switch.json')
+      prev = Services.read_json(path, 262_144)
+      history = prev.is_a?(Hash) && prev['history'].is_a?(Array) ? prev['history'].last(19) : []
+      history << { 'service' => name, 'state' => state, 'at' => Services.now_iso, 'old' => @old_target.to_s }
+      Services.atomic_write(path, JSON.generate('format' => Services::FORMAT, 'history' => history) + "\n", 0o600)
+    rescue StandardError
+      nil
+    end
+
+    def status
+      {
+        'format' => Services::FORMAT, 'enabled' => @engine.enabled_names,
+        'commit' => @engine.current_commit.to_s, 'routes' => @engine.read_applied['routes']
+      }
+    end
+  end
+end

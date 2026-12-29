@@ -87,8 +87,32 @@ def log_emit(obj, line, json_out)
 end
 
 begin
-  config = UG.config(config_path)
-  owner = config['account'].is_a?(Hash) ? config['account']['owner'].to_s : ''
+  config_error = nil
+  begin
+    config = UG.config(config_path)
+  rescue UG::Error => e
+    config = nil
+    config_error = e
+  end
+  if config.nil?
+    manifest = begin
+      st = File.lstat(config_path)
+      if st.file? && !st.symlink? && st.size <= 1_048_576
+        JSON.parse(File.read(config_path, 1_048_577))
+      end
+    rescue StandardError
+      nil
+    end
+    account = manifest.is_a?(Hash) && manifest['format'] == 1 ? manifest['account'] : nil
+    unless account.is_a?(Hash) && account['name'].is_a?(String) &&
+           account['owner'].is_a?(String) && account['folder'].is_a?(String)
+      raise config_error
+    end
+    config = { 'account' => account }
+  end
+  account = config['account'].is_a?(Hash) ? config['account'] : {}
+  owner = account['owner'].to_s
+  agent = account['name'].to_s
   owner_uid = begin
     Etc.getpwnam(owner).uid
   rescue ArgumentError
@@ -97,12 +121,52 @@ begin
   if owner_uid.nil?
     UG::Messages.stop(program, 'settings', 'account.owner is not a known user')
   end
-  if Process.uid != owner_uid
-    UG::Messages.stop(program, 'refused', "this command runs as the owner #{owner} only")
+  agent_uid = begin
+    Etc.getpwnam(agent).uid
+  rescue ArgumentError
+    nil
   end
-  folder = config['account'].is_a?(Hash) ? config['account']['folder'].to_s : ''
+  folder = account['folder'].to_s
   folder = '/opt/underground' if folder.empty?
   log_path = File.join(folder, 'owner', 'log.jsonl')
+  agent_log = false
+  if Process.uid != owner_uid
+    if !agent.empty? && agent_uid && Process.uid == agent_uid
+      pw = Etc.getpwuid(Process.uid)
+      home = pw && pw.dir.is_a?(String) ? pw.dir : ''
+      if home.empty? || !home.start_with?('/') || home == '/'
+        UG::Messages.stop(program, 'settings', 'the agent home is not valid')
+      end
+      log_path = File.join(home, '.local/state/underground/log.jsonl')
+      agent_log = true
+      st = begin
+        File.lstat(log_path)
+      rescue SystemCallError
+        nil
+      end
+      if st
+        if st.symlink? || !st.file? || st.uid != Process.uid || (st.mode & 0o077) != 0
+          UG::Messages.stop(program, 'settings', 'the agent log file is not a safe agent-owned file')
+        end
+        real_home = begin
+          File.realpath(home)
+        rescue SystemCallError
+          nil
+        end
+        real_parent = begin
+          File.realpath(File.dirname(log_path))
+        rescue SystemCallError
+          nil
+        end
+        expected = real_home ? File.join(real_home, '.local/state/underground') : nil
+        if expected.nil? || real_parent != expected
+          UG::Messages.stop(program, 'settings', 'the agent log folder is not safe')
+        end
+      end
+    else
+      UG::Messages.stop(program, 'refused', "this command runs as the owner #{owner} only")
+    end
+  end
   limit = last || 50
   initial = []
   offset = 0
@@ -143,6 +207,15 @@ begin
     $stdout.sync = true
     loop do
       begin
+        lst = begin
+          File.lstat(log_path)
+        rescue SystemCallError
+          nil
+        end
+        if agent_log && (!lst || lst.symlink? || !lst.file? || lst.uid != Process.uid || (lst.mode & 0o077) != 0)
+          sleep 0.5
+          next
+        end
         st = File.stat(log_path)
         if seen_ino != st.ino || st.size < offset
           seen_ino = st.ino

@@ -194,7 +194,7 @@ safe_remove_work() {
       /bin/rm -rf -- "$p" || return 1
     fi
   done
-  for name in host.yml no-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock .prove-sync-owned; do
+  for name in host.yml no-branch.yml bad-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock .prove-sync-owned; do
     p="$work_real/$name"
     if [[ -e $p || -L $p || -S $p ]]; then
       if [[ -L $p ]]; then
@@ -801,7 +801,7 @@ verify_installed() {
   if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
     die "installed bin folder is not root 755"
   fi
-  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool; do
+  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service; do
     if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
       die "installed command $p is missing or not root 555"
     fi
@@ -809,7 +809,7 @@ verify_installed() {
   if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
     die "installed lib folder is not root 755"
   fi
-  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash; do
+  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash services.rb switch.rb guard.rb; do
     if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
       die "installed library $p is missing or not root 444"
     fi
@@ -1422,10 +1422,10 @@ File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAM
 
 branch_fallback_refusal() {
   local bad out rc
-  step "Branch fallback is refused (branch next is required)"
+  step "Explicit branch is required; main is accepted"
   make_bad_config "$work/no-branch.yml" omit
-  make_bad_config "$work/main-branch.yml" main
-  for bad in no-branch main-branch; do
+  make_bad_config "$work/bad-branch.yml" '../bad'
+  for bad in no-branch bad-branch; do
     rc=0
     out=$( ( umask 022; "$repo/core/bin/ug-setup" --config "$work/$bad.yml" --check ) 2>&1 ) || rc=$?
     if [[ $rc != 78 ]]; then
@@ -1436,17 +1436,24 @@ branch_fallback_refusal() {
       *) die "branch test $bad did not name the branch refusal" 1 ;;
     esac
   done
+  make_bad_config "$work/main-branch.yml" main
+  out=$("$RUBY" "$repo/core/lib/sync.rb" --validate "$work/main-branch.yml" 2>&1) ||
+    die "an explicit main branch must pass validation: $out" 1
+  case $out in
+    *'"branch":"main"'*) ;;
+    *) die "main branch validation did not keep the explicit branch: $out" 1 ;;
+  esac
   assert_status "$previous_commit" ok ""
   if [[ $(current_target) != "$previous_commit" ]]; then
-    die "a refused branch config changed the current link"
+    die "a check with another branch changed the current link"
   fi
   if [[ $(mode_of "$published") != 644 || $(uid_of "$published") != "$owner_uid" ]]; then
-    die "a refused branch config changed the status file ownership or mode"
+    die "a branch check changed the status file ownership or mode"
   fi
   if [[ $(mode_of "$status_dir") != 755 || $(uid_of "$status_dir") != "$owner_uid" ]]; then
-    die "a refused branch config changed the status folder ownership or mode"
+    die "a branch check changed the status folder ownership or mode"
   fi
-  ok "configs without branch or branch main refused with exit 78; status stays ok at the previous commit"
+  ok "missing and invalid branch refused with exit 78; explicit main accepted; status stays ok at the previous commit"
 }
 
 missing_branch() {

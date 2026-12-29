@@ -1,0 +1,1802 @@
+sv_write_etc() {
+  cat >"$SV_T/etc.rb" <<'RUBY'
+require 'etc'
+require 'json'
+module Etc
+  class << self
+    alias_method :__sv_getpwuid, :getpwuid
+    alias_method :__sv_getpwnam, :getpwnam
+    def getpwuid(uid = Process.uid)
+      if uid == Process.uid
+        role = ENV['SV_AS'] || 'agent'
+        name = role == 'owner' ? 'owner' : 'underground'
+        dir = role == 'owner' ? ENV['SV_OWNER_HOME'] : ENV['SV_AGENT_HOME']
+        return Struct.new(:name, :dir, :uid).new(name, dir, Process.uid)
+      end
+      __sv_getpwuid(uid)
+    end
+    def getpwnam(name)
+      if name == 'owner'
+        uid = ENV['SV_OWNER_UID'].to_s =~ /\A[0-9]+\z/ ? ENV['SV_OWNER_UID'].to_i : Process.uid
+        return Struct.new(:name, :dir, :uid).new('owner', ENV['SV_OWNER_PW_HOME'] || ENV['SV_OWNER_HOME'], uid)
+      elsif name == 'underground'
+        uid = ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/ ? ENV['SV_AGENT_UID'].to_i : (ENV['SV_FAKE_UID'] || Process.uid).to_i
+        return Struct.new(:name, :dir, :uid).new('underground', ENV['SV_AGENT_HOME'], uid)
+      elsif name == 'ugagent'
+        return nil if ENV['SV_NO_LIVE'] == '1'
+        return Struct.new(:name, :dir, :uid).new('ugagent', ENV['SV_LIVE_HOME'], 501)
+      end
+      __sv_getpwnam(name)
+    end
+  end
+end
+if ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ || ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/
+  SV_FAKE = ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ ? ENV['SV_FAKE_UID'].to_i : nil
+  class SVStat
+    def initialize(stat, uid)
+      @stat = stat
+      @uid = uid
+    end
+    def uid; @uid; end
+    def directory?; @stat.directory?; end
+    def symlink?; @stat.symlink?; end
+    def file?; @stat.file?; end
+    def mode; @stat.mode; end
+    def size; @stat.size; end
+    def nlink; @stat.nlink; end
+  end
+  if SV_FAKE
+    Process.define_singleton_method(:uid) { SV_FAKE }
+    Process.define_singleton_method(:euid) { SV_FAKE }
+  end
+  SV_REAL_LSTAT = File.method(:lstat)
+  File.define_singleton_method(:lstat) do |path|
+    st = SV_REAL_LSTAT.call(path)
+    p = path.to_s
+    agent_path = p == ENV['SV_AGENT_HOME'] || p.start_with?(ENV['SV_AGENT_HOME'] + '/')
+    root_path = p == ENV['SV_ROOT'] || p.start_with?(ENV['SV_ROOT'] + '/')
+    if SV_FAKE && agent_path
+      SVStat.new(st, SV_FAKE)
+    elsif SV_FAKE && root_path
+      SVStat.new(st, 0)
+    elsif agent_path && ENV['SV_AGENT_UID'].to_s =~ /\A[0-9]+\z/
+      SVStat.new(st, ENV['SV_AGENT_UID'].to_i)
+    else
+      st
+    end
+  end
+end
+RUBY
+}
+
+sv_write_stubs() {
+  cat >"$SV_B/launchctl" <<'SH'
+#!/bin/bash
+st=$SV_STATE
+printf '%s\n' "$*" >>"$st/launchctl.log"
+key() { printf '%s' "$1" | tr '/.' '__'; }
+case $1 in
+  print)
+    if [[ -f $st/print_error ]]; then echo "Operation not permitted"; exit 1; fi
+    k=$(key "$2")
+    if [[ -f $st/lingering/$k ]]; then
+      left=$(<"$st/lingering/$k")
+      if ((left > 0)); then
+        printf '%s\n' "$((left - 1))" >"$st/lingering/$k"
+      else
+        rm -f "$st/lingering/$k" "$st/loaded/$k" "$st/mode/$k"
+      fi
+    fi
+    [[ -f $st/loaded/$k ]] || { echo "Could not find service"; exit 113; }
+    if [[ -f $st/mode/$k ]]; then mode=$(<"$st/mode/$k"); else mode=always; fi
+    case $mode in
+      always) echo "	state = running"; echo "	pid = 4242";;
+      every) echo "	state = not running"; if [[ -f $st/noruns ]]; then echo "	runs = 0"; else echo "	runs = 1"; fi; echo "	last exit code = 0";;
+      at) echo "	state = not running";;
+      *) echo "	state = not running";;
+    esac
+    exit 0 ;;
+  bootstrap)
+    plist=$3
+    label=$(awk '
+      /<key>[[:space:]]*Label[[:space:]]*<\/key>[[:space:]]*<string>/ {
+        s=$0
+        sub(/.*<key>[[:space:]]*Label[[:space:]]*<\/key>[[:space:]]*<string>/, "", s)
+        sub(/<\/string>.*/, "", s)
+        print s
+        exit
+      }
+      /<key>[[:space:]]*Label[[:space:]]*<\/key>/ { want=1; next }
+      want && /<string>/ {
+        s=$0
+        sub(/.*<string>/, "", s)
+        sub(/<\/string>.*/, "", s)
+        print s
+        exit
+      }
+    ' "$plist")
+    [[ -n $label ]] || label=$(basename "$plist" .plist)
+    if [[ -f $st/bootstrap_fail ]] && grep -qxF "$label" "$st/bootstrap_fail"; then exit 1; fi
+    k=$(key "$2/$label")
+    if [[ -f $st/lingering/$k ]]; then echo "service is already loaded"; exit 1; fi
+    if [[ -f $st/disabled/$k ]]; then echo "service is disabled"; exit 1; fi
+    mkdir -p "$st/loaded" "$st/mode"
+    : >"$st/loaded/$k"
+    if grep -q '<key>KeepAlive</key>' "$plist"; then echo always >"$st/mode/$k"
+    elif grep -q '<key>StartInterval</key>' "$plist"; then echo every >"$st/mode/$k"
+    elif grep -q '<key>StartCalendarInterval</key>' "$plist"; then echo at >"$st/mode/$k"
+    else echo always >"$st/mode/$k"; fi
+    write_run=0
+    if grep -q '<key>StartInterval</key>' "$plist"; then write_run=1; fi
+    if [[ -f $st/at_runs ]] && grep -q '<key>StartCalendarInterval</key>' "$plist"; then write_run=1; fi
+    if [[ ${SV_AS:-} == owner && $label == underground.svc.* && ! -f $st/noruns && $write_run == 1 ]]; then
+      name=${label#underground.svc.}
+      dir=$SV_OWNER_HOME/.local/state/underground/services
+      mkdir -p "$dir"
+      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      /usr/bin/ruby -rjson -e 'p,name,now=ARGV; prev=(JSON.parse(File.read(p)) rescue {}); prev={} unless prev.is_a?(Hash); runs=prev["runs"].is_a?(Integer) ? prev["runs"]+1 : 1; st={"format"=>1,"name"=>name,"last_start"=>now,"last_end"=>now,"last_exit"=>0,"timeout"=>false,"limit"=>nil,"runs"=>runs,"failures"=>0,"start_failed"=>false}; File.write(p, JSON.generate(st)+"\n")' "$dir/$name.json" "$name" "$now"
+    fi
+    if [[ ${SV_AS:-} == owner && $label == underground.svc.* && ! -f $st/noruns ]] && grep -q '<key>KeepAlive</key>' "$plist"; then
+      name=${label#underground.svc.}
+      dir=$SV_OWNER_HOME/.local/state/underground/services
+      mkdir -p "$dir"
+      /usr/bin/ruby -rjson -e 'p,name,pid=ARGV; prev=(JSON.parse(File.read(p)) rescue {}); prev={} unless prev.is_a?(Hash); st={"format"=>1,"name"=>name,"commit"=>prev["commit"],"last_start"=>prev["last_start"],"last_end"=>prev["last_end"],"last_exit"=>prev["last_exit"],"timeout"=>prev["timeout"]==true,"limit"=>prev["limit"],"runs"=>prev["runs"].is_a?(Integer) ? prev["runs"] : 0,"failures"=>prev["failures"].is_a?(Integer) ? prev["failures"] : 0,"start_failed"=>false,"start_pid"=>pid.to_i}; File.write(p, JSON.generate(st)+"\n")' "$dir/$name.json" "$name" 4242
+    fi
+    exit 0 ;;
+  bootout)
+    if [[ $2 == *underground.svc.* ]]; then
+      [[ -f $st/bootout_fail ]] && exit 1
+    else
+      [[ -f $st/bootout_old_fail ]] && exit 1
+    fi
+    k=$(key "$2")
+    if [[ -f $st/bootout_stuck ]]; then exit 0; fi
+    if [[ -f $st/bootout_unreadable ]]; then
+      : >"$st/print_error"
+      exit 0
+    fi
+    if [[ -f $st/bootout_delay && -f $st/loaded/$k ]]; then
+      delay=$(<"$st/bootout_delay")
+      mkdir -p "$st/lingering"
+      printf '%s\n' "$delay" >"$st/lingering/$k"
+      [[ -e $st/bootout_in_progress ]] && exit 36
+      exit 0
+    fi
+    rm -f "$st/loaded/$k" "$st/mode/$k"
+    exit 0 ;;
+  disable)
+    if [[ $2 == *underground.svc.* ]]; then
+      [[ -f $st/disable_fail ]] && exit 1
+    else
+      [[ -f $st/disable_old_fail ]] && exit 1
+    fi
+    k=$(key "$2")
+    if [[ -f $st/lingering/$k ]]; then echo "service is still loaded"; exit 1; fi
+    mkdir -p "$st/disabled"
+    : >"$st/disabled/$k"
+    exit 0 ;;
+  enable)
+    k=$(key "$2")
+    if [[ -f $st/lingering/$k ]]; then echo "service is still loaded"; exit 1; fi
+    rm -f "$st/disabled/$k"
+    exit 0 ;;
+  kickstart)
+    exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+  cat >"$SV_B/sudo" <<'SH'
+#!/bin/bash
+printf 'sudo %s\n' "$*" >>"$SV_STATE/sudo.log"
+exec "$@"
+SH
+  sed "s|@ST@|$SV_ST|g" >"$SV_B/tailscale" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+st = '@ST@'
+host = 'mac.example.ts.net'
+if ENV['SHLVL'].to_s.empty? && ENV['TAILSCALE_BE_CLI'] != '1'
+  puts 'The Tailscale GUI failed to start'
+  exit 0
+end
+File.open(File.join(st, 'tailscale.log'), 'a') { |f| f.puts(ARGV.join(' ')) }
+state_path = File.join(st, 'tailscale_serve.json')
+def load_serve(path)
+  doc = (JSON.parse(File.read(path)) rescue nil)
+  doc = {} unless doc.is_a?(Hash)
+  doc['TCP'] = {} unless doc['TCP'].is_a?(Hash)
+  doc['Web'] = {} unless doc['Web'].is_a?(Hash)
+  doc
+end
+def save_serve(path, doc)
+  File.write(path, JSON.generate(doc) + "\n")
+end
+def serve_status_output(doc)
+  out = {}
+  out['TCP'] = doc['TCP'] unless doc['TCP'].empty?
+  out['Web'] = doc['Web'] unless doc['Web'].empty?
+  out['AllowFunnel'] = doc['AllowFunnel'] if doc['AllowFunnel'].is_a?(Hash) && !doc['AllowFunnel'].empty?
+  out
+end
+if ARGV == %w[serve status --json]
+  if File.exist?(File.join(st, 'tailscale_fail')) || File.exist?(File.join(st, 'tailscale_status_fail'))
+    STDERR.puts 'failed to get serve config'
+    exit 1
+  end
+  if File.exist?(File.join(st, 'tailscale_status_malformed'))
+    puts '{not json'
+    exit 0
+  end
+  puts JSON.generate(serve_status_output(load_serve(state_path)))
+  exit 0
+end
+exit 1 if File.exist?(File.join(st, 'tailscale_fail'))
+exit 1 unless ARGV[0] == 'serve'
+port = nil
+path = nil
+rest = []
+i = 1
+while i < ARGV.length
+  arg = ARGV[i]
+  case arg
+  when '--bg', '--yes' then nil
+  when /\A--https=(.+)\z/ then port = Regexp.last_match(1)
+  when '--https' then i += 1; port = ARGV[i]
+  when /\A--set-path=(.+)\z/ then path = Regexp.last_match(1)
+  when '--set-path' then i += 1; path = ARGV[i]
+  else rest << arg
+  end
+  i += 1
+end
+target = rest.last
+if target == 'off'
+  exit 1 if File.exist?(File.join(st, 'tailscale_off_fail'))
+  exit 0 if File.exist?(File.join(st, 'tailscale_nochange'))
+  doc = load_serve(state_path)
+  web = "#{host}:#{port}"
+  handlers = doc['Web'][web].is_a?(Hash) && doc['Web'][web]['Handlers'].is_a?(Hash) ? doc['Web'][web]['Handlers'] : {}
+  if path
+    handlers.delete(path)
+  else
+    handlers = {}
+  end
+  if handlers.empty?
+    doc['Web'].delete(web)
+    doc['TCP'].delete(port.to_s)
+  else
+    doc['Web'][web]['Handlers'] = handlers
+  end
+  save_serve(state_path, doc)
+  exit 0
+end
+exit 1 if target.nil? || port.nil?
+exit 0 if File.exist?(File.join(st, 'tailscale_nochange'))
+path ||= '/'
+doc = load_serve(state_path)
+web = "#{host}:#{port}"
+doc['TCP'][port.to_s] = { 'HTTPS' => true }
+doc['Web'][web] = { 'Handlers' => {} } unless doc['Web'][web].is_a?(Hash) && doc['Web'][web]['Handlers'].is_a?(Hash)
+proxy = target.start_with?('http://', 'https://', 'unix:') ? target : "http://#{target}"
+doc['Web'][web]['Handlers'][path] = { 'Proxy' => proxy }
+save_serve(state_path, doc)
+exit 0
+RUBY
+  sed "s|@ST@|$SV_ST|g" >"$SV_B/ssh" <<'RUBY'
+#!/usr/bin/ruby
+require 'json'
+st = '@ST@'
+input = STDIN.read
+File.open(File.join(st, 'ssh.log'), 'a') { |f| f.puts(input) }
+exit 255 if File.exist?(File.join(st, 'ssh_fail'))
+req = JSON.parse(input) rescue {}
+jobs = req['jobs'].is_a?(Hash) ? req['jobs'] : {}
+names = req['names'].is_a?(Array) ? req['names'] : jobs.keys
+out = { 'format' => 1, 'ok' => true, 'jobs' => {} }
+names.each do |name|
+  if req['action'] == 'status'
+    runs = File.exist?(File.join(st, 'noruns')) ? 0 : 1
+    out['jobs'][name] = { 'loaded' => true, 'state' => 'running', 'pid' => 999, 'runs' => runs, 'last_exit' => 0 }
+  else
+    out['jobs'][name] = { 'state' => 'ok', 'text' => 'loaded' }
+  end
+end
+STDOUT.write(JSON.generate(out))
+RUBY
+  chmod +x "$SV_B/launchctl" "$SV_B/sudo" "$SV_B/tailscale" "$SV_B/ssh"
+}
+
+sv_fixture() {
+  ug_mktemp_dir
+  SV_T=$UG_TMPDIR
+  SV_B=$SV_T/bin
+  SV_ST=$SV_T/state
+  SV_OWNER_HOME=$SV_T/owner_home
+  SV_AGENT_HOME=$SV_T/agent_home
+  SV_LIVE_HOME=$SV_T/live_home
+  SV_ROOT=$SV_T/opt
+  SV_STORE=$SV_ROOT/config
+  SV_DATA=$SV_ROOT/owner
+  SV_COMMIT=0123456789abcdef0123456789abcdef01234567
+  SV_COMMIT2=89abcdef0123456789abcdef0123456789abcdef
+  mkdir -p "$SV_B" "$SV_ST" "$SV_OWNER_HOME" "$SV_AGENT_HOME" "$SV_LIVE_HOME" \
+    "$SV_ROOT/bin" "$SV_ROOT/lib" "$SV_STORE/$SV_COMMIT" "$SV_DATA/services" \
+    "$SV_DATA/commits" "$SV_DATA/places" "$SV_T/svc" || fail 'cannot make service fixture'
+  chmod 700 "$SV_OWNER_HOME" "$SV_AGENT_HOME" "$SV_DATA" "$SV_LIVE_HOME"
+  chmod 755 "$SV_ROOT" "$SV_STORE" "$SV_ROOT/bin" "$SV_ROOT/lib" "$SV_T"
+  printf '127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' \
+    >"$SV_ROOT/lib/known_hosts"
+  chmod 444 "$SV_ROOT/lib/known_hosts"
+  printf '#!/usr/bin/ruby\nexit 0\n' >"$SV_ROOT/bin/ug-service"
+  chmod 555 "$SV_ROOT/bin/ug-service"
+  printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/bin/ug-run"
+  chmod 555 "$SV_ROOT/bin/ug-run"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' \
+    >"$SV_T/id_test.pub"
+  printf 'PRIVATE KEY\n' >"$SV_T/id_test"
+  chmod 600 "$SV_T/id_test"
+  ln -s "$SV_COMMIT" "$SV_STORE/current"
+  sv_write_etc
+  sv_write_stubs
+  export SV_STATE=$SV_ST SV_AS=agent SV_OWNER_HOME SV_AGENT_HOME SV_LIVE_HOME SV_ROOT SV_ST SV_STORE SV_DATA SV_T SV_B
+  PATH="$SV_B:$PATH"
+  export PATH
+}
+
+sv_config() {
+  cat >"$SV_T/host.yml" <<YAML
+account:
+  name: underground
+  owner: owner
+  folder: $SV_ROOT
+  login_keys:
+    - $SV_T/id_test.pub
+source: file://$SV_T/server.git
+branch: next
+proxy_port: 8443
+YAML
+}
+
+sv_manifest() {
+  local commit=$1 json=$2
+  printf '%s\n' "$json" >"$SV_DATA/services/$commit.json"
+  chmod 600 "$SV_DATA/services/$commit.json"
+}
+
+sv_place_prog() {
+  local commit=$1 rel=$2
+  mkdir -p "$SV_STORE/$commit/$(dirname "$rel")"
+  printf '#!/bin/sh\nexit 0\n' >"$SV_STORE/$commit/$rel"
+  chmod 555 "$SV_STORE/$commit/$rel"
+}
+
+sv_service_json() {
+  local name=$1 when=$2 as=${3:-agent} program=${4:-bin/run}
+  local kind=on_call interval=null cal=null
+  case $when in
+    always) kind=always ;;
+    every\ *) kind=every; interval=${when#every }; interval=${interval%s} ;;
+    at\ *) kind=at; cal='[1,2]' ;;
+  esac
+  printf '{"format":1,"commit":"%s","owner_only":[],"tools":{},"services":[{"name":"%s","run":["store:%s"],"as":"%s","when":"%s","when_kind":"%s","interval":%s,"calendar":%s,"requires":null,"route":null,"upstream":null,"allowed_args":[],"limit":null}]}' \
+    "$SV_COMMIT" "$name" "$program" "$as" "$when" "$kind" "$interval" "$cal"
+}
+
+sv_route_manifest() {
+  local commit=$1 file=$SV_DATA/services/$1.json
+  shift
+  /usr/bin/ruby -rjson -e '
+    path, commit, *rest = ARGV
+    services = []
+    until rest.empty?
+      name, route, upstream = rest.shift(3)
+      services << {
+        "name" => name, "run" => ["store:bin/run"], "as" => "owner",
+        "when" => "always", "when_kind" => "always", "interval" => nil,
+        "calendar" => nil, "requires" => nil, "route" => route,
+        "upstream" => upstream, "allowed_args" => [], "limit" => nil
+      }
+    end
+    File.write(path, JSON.generate("format" => 1, "commit" => commit, "owner_only" => [], "tools" => {}, "services" => services))
+  ' "$file" "$commit" "$@"
+  chmod 600 "$file"
+}
+
+sv_engine_rb() {
+  cat >"$SV_T/engine.rb" <<'RUBY'
+require 'json'
+require 'services'
+root = ENV['SV_ROOT']
+account = { 'name' => 'underground', 'owner' => 'owner', 'folder' => root, 'login_keys' => [File.join(ENV['SV_T'], 'id_test.pub')] }
+config = { 'account' => account, 'source' => 'file:///tmp/example.git', 'branch' => 'next' }
+config['proxy_port'] = ENV['SV_PROXY'].to_i if ENV['SV_PROXY'].to_s =~ /\A[0-9]+\z/
+commit = ARGV[0]
+enabled = ARGV[1].to_s.split(',').reject(&:empty?)
+data = File.join(root, 'owner')
+store = File.join(root, 'config')
+unless ENV['SV_KEEP_STATE'] == '1'
+  File.write(File.join(data, 'services.state.json'), JSON.generate('format' => 1, 'enabled' => enabled))
+end
+begin
+  engine = UG::Services::Engine.new(config, data, store)
+  result = engine.apply(commit: commit)
+  puts JSON.generate(result)
+rescue UG::Error => e
+  puts JSON.generate('error' => { 'code' => e.code, 'id' => e.id, 'message' => e.message })
+end
+RUBY
+}
+
+sv_engine_run() {
+  local commit=$1 enabled=$2
+  sv_engine_rb
+  sv_engine_out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/engine.rb" "$commit" "$enabled" 2>"$SV_T/engine.err") || fail "engine crashed: $(<"$SV_T/engine.err")"
+}
+
+sv_parse_services() {
+  local yaml=$1 tools=${2:-'{}'} owner_only=${3:-'[]'}
+  mkdir -p "$SV_T/svc"
+  printf '%s\n' "$yaml" >"$SV_T/svc/services.yml"
+  cat >"$SV_T/parse.rb" <<'RUBY'
+require 'json'
+require 'services'
+src = ARGV[0]
+tools = JSON.parse(ARGV[1])
+owner_only = JSON.parse(ARGV[2])
+begin
+  list = UG::Services.parse_services(src, tools, owner_only)
+  puts JSON.generate('ok' => true, 'services' => list)
+rescue UG::Error => e
+  puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message)
+end
+RUBY
+  sv_parse_out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" "$SV_T/parse.rb" "$SV_T/svc" "$tools" "$owner_only" 2>"$SV_T/parse.err") || fail "parse crashed: $(<"$SV_T/parse.err")"
+}
+
+sv_jget() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); v=ARGV.inject(d){|x,k| x.is_a?(Hash) ? x[k] : nil}; puts(v.is_a?(Array) ? v.join(",") : v.to_s)' "$@"
+}
+
+sv_parse_ok() {
+  assert_eq true "$(printf '%s' "$sv_parse_out" | sv_jget ok)" "$1 parses ($sv_parse_out)"
+}
+
+sv_parse_bad() {
+  local code=$1 what=$2
+  assert_eq false "$(printf '%s' "$sv_parse_out" | sv_jget ok)" "$what is refused ($sv_parse_out)"
+  assert_eq "$code" "$(printf '%s' "$sv_parse_out" | sv_jget code)" "$what exits $code"
+}
+
+sv_launch_count() {
+  if [[ -f $SV_ST/launchctl.log ]]; then grep -c -- "$1" "$SV_ST/launchctl.log" || true; else printf 0; fi
+}
+
+sv_fact() {
+  printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); f=d["facts"].find{|x| x["name"]=="service "+ARGV[0]}; puts f ? f["text"].to_s : ""' "$1"
+}
+
+sv_ts_host=mac.example.ts.net
+
+sv_ts_add() {
+  local port=$1 path=$2 upstream=$3
+  SV_TSP=$SV_ST/tailscale_serve.json SV_TPORT=$port SV_TPATH=$path SV_TUP=$upstream SV_THOST=$sv_ts_host \
+    /usr/bin/ruby -rjson -e '
+      p, port, path, upstream, host = ENV.values_at("SV_TSP", "SV_TPORT", "SV_TPATH", "SV_TUP", "SV_THOST")
+      doc = (JSON.parse(File.read(p)) rescue nil)
+      doc = {} unless doc.is_a?(Hash)
+      doc["TCP"] = {} unless doc["TCP"].is_a?(Hash)
+      doc["Web"] = {} unless doc["Web"].is_a?(Hash)
+      doc["TCP"][port] = { "HTTPS" => true }
+      web = host + ":" + port
+      doc["Web"][web] = { "Handlers" => {} } unless doc["Web"][web].is_a?(Hash)
+      doc["Web"][web]["Handlers"][path] = { "Proxy" => upstream.start_with?("http://", "https://", "unix:") ? upstream : "http://" + upstream }
+      File.write(p, JSON.generate(doc) + "\n")
+    '
+}
+
+sv_ts_paths() {
+  local port=$1
+  SV_TSP=$SV_ST/tailscale_serve.json SV_TPORT=$port SV_THOST=$sv_ts_host \
+    /usr/bin/ruby -rjson -e '
+      p, port, host = ENV.values_at("SV_TSP", "SV_TPORT", "SV_THOST")
+      doc = (JSON.parse(File.read(p)) rescue nil)
+      doc = {} unless doc.is_a?(Hash)
+      web = doc["Web"].is_a?(Hash) ? doc["Web"][host + ":" + port] : nil
+      h = web.is_a?(Hash) && web["Handlers"].is_a?(Hash) ? web["Handlers"] : {}
+      puts h.keys.sort.map { |k| "#{k}=#{h[k]["Proxy"]}" }.join(",")
+    '
+}
+
+sv_ts_funnel() {
+  local port=$1 on=${2:-on}
+  SV_TSP=$SV_ST/tailscale_serve.json SV_TPORT=$port SV_TON=$on SV_THOST=$sv_ts_host \
+    /usr/bin/ruby -rjson -e '
+      p, port, on, host = ENV.values_at("SV_TSP", "SV_TPORT", "SV_TON", "SV_THOST")
+      doc = (JSON.parse(File.read(p)) rescue nil)
+      doc = {} unless doc.is_a?(Hash)
+      doc["AllowFunnel"] = {} unless doc["AllowFunnel"].is_a?(Hash)
+      key = host + ":" + port
+      if on == "on"
+        doc["AllowFunnel"][key] = true
+      else
+        doc["AllowFunnel"].delete(key)
+      end
+      File.write(p, JSON.generate(doc) + "\n")
+    '
+}
+
+sv_ts_line() {
+  [[ -f $SV_ST/tailscale.log ]] || return 1
+  local line
+  line=$(grep -n -F -- "$1" "$SV_ST/tailscale.log" | head -1 | cut -d: -f1)
+  [[ -n $line ]] || return 1
+  printf '%s\n' "$line"
+}
+
+sv_ts_mutations() {
+  [[ -f $SV_ST/tailscale.log ]] || { printf 0; return 0; }
+  grep -c -E '^serve .*--bg' "$SV_ST/tailscale.log" || true
+}
+
+sv_has_problem() {
+  printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].to_a.any?{|p| p["id"]==ARGV[0]}.to_s' "$1"
+}
+
+t_50_1() {
+  sv_fixture
+  sv_parse_services $'format: 1\nservices:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n  - name: two\n    run: ["store:bin/two"]\n    as: owner\n    when: at 20:00\n    limit: 4h\n'
+  sv_parse_ok 'a valid services list'
+  assert_eq one,two "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"].map{|s| s["name"]}.join(",")')" 'two services parse'
+  assert_eq 14400 "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][1]["limit"]')" 'limit is converted to seconds'
+  sv_parse_services $'services:\n  - name: Bad\n    run: ["store:bin/x"]\n    when: always\n'
+  sv_parse_bad 78 'an invalid name'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/x"]\n    when: always\n  - name: one\n    run: ["store:bin/y"]\n    when: on call\n'
+  sv_parse_bad 78 'a repeated name'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/x"]\n    when: always\n    extra: 1\n'
+  sv_parse_bad 78 'an unknown field'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/x"]\n    when: always\n    when: on call\n'
+  sv_parse_bad 78 'a duplicate YAML field'
+}
+
+t_50_2() {
+  sv_fixture
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one", --config, "store:one.yml"]\n    when: on call\n'
+  sv_parse_ok 'a store program with a store config'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n'
+  sv_parse_ok 'a store program without a config'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one", --config, /etc/passwd]\n    when: always\n'
+  sv_parse_bad 78 'a --config outside the store'
+  sv_parse_services $'services:\n  - name: one\n    run: ["tool:demo/bin/demo"]\n    when: always\n'
+  sv_parse_bad 78 'a tool run without --config'
+  sv_parse_services $'services:\n  - name: one\n    run: ["tool:demo/bin/demo", --config, "store:demo.yml"]\n    when: always\n'
+  sv_parse_ok 'a tool run with a store config'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:owner/run.sh"]\n    as: agent\n    when: always\n'
+  sv_parse_bad 78 'source: for the agent'
+  mkdir -p "$SV_T/svc/owner"
+  printf '#!/bin/sh\n' >"$SV_T/svc/owner/run.sh"
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:owner/run.sh"]\n    as: owner\n    when: always\n'
+  sv_parse_bad 78 'source: without an owner_only list'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:owner/run.sh"]\n    as: owner\n    when: always\n' '{}' '["owner"]'
+  sv_parse_ok 'source: for the owner inside owner_only'
+  sv_parse_services $'services:\n  - name: one\n    run: ["source:other/run.sh"]\n    as: owner\n    when: always\n' '{}' '["owner"]'
+  sv_parse_bad 78 'source: outside owner_only'
+}
+
+t_50_3() {
+  sv_fixture
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: every 0s\n'
+  sv_parse_bad 78 'every zero seconds'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: at 24:00\n'
+  sv_parse_bad 78 'an invalid time'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: on call\n    allowed_args: ["[unclosed"]\n'
+  sv_parse_bad 78 'an invalid allowed argument pattern'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    allowed_args: [ok]\n'
+  sv_parse_bad 78 'allowed_args without on call'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    route: /one\n'
+  sv_parse_bad 78 'a route without upstream'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    upstream: 8080\n'
+  sv_parse_bad 78 'an upstream without route'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    route: /one\n    upstream: 10.0.0.5:8080\n'
+  sv_parse_bad 78 'a non-loopback upstream'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n    route: /same\n    upstream: 8080\n  - name: two\n    run: ["store:bin/two"]\n    when: always\n    route: /same\n    upstream: 8081\n'
+  sv_parse_bad 78 'a repeated route'
+  sv_parse_services $'services:\n  - name: one\n    run: ["store:bin/one"]\n    when: every 10s\n    route: /one/two\n    upstream: unix:/tmp/one.sock\n    limit: 5m\n  - name: two\n    run: ["store:bin/two"]\n    when: every 5s\n'
+  sv_parse_ok 'a nested route with a unix upstream'
+  assert_eq 300 "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][0]["limit"]')" 'limit is seconds'
+  assert_eq 1800 "$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][1]["limit"]')" 'default limit is 30m'
+}
+
+t_50_4() {
+  cp_fixture
+  printf 'services:\n  - name: one\n    run: ["store:bin/run"]\n    when: always\n' >"$CP_SRC/services.yml"
+  mkdir -p "$CP_SRC/bin" "$CP_SRC/owner/sub"
+  printf '#!/bin/sh\n' >"$CP_SRC/bin/run"
+  printf 'secret\n' >"$CP_SRC/owner/conf.yml"
+  printf 'nested secret\n' >"$CP_SRC/owner/sub/note.txt"
+  printf '#!/bin/sh\necho nested\n' >"$CP_SRC/owner/sub/run.sh"
+  chmod 644 "$CP_SRC/owner/sub/note.txt"
+  chmod 755 "$CP_SRC/owner/sub/run.sh"
+  printf 'places: []\nowner_only:\n  - owner\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local m=$CP_DATA/services/$CP_COMMIT.json
+  local copy=$CP_DATA/commits/$CP_COMMIT
+  [[ -f $m && ! -L $m ]] || fail 'services manifest missing'
+  assert_eq 600 "$(stat -f '%Lp' "$m")" 'services manifest is private'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"][0]["name"]' "$m")" 'manifest holds the service'
+  assert_eq 700 "$(stat -f '%Lp' "$copy")" 'owner commit copy is closed'
+  assert_eq 700 "$(stat -f '%Lp' "$copy/owner")" 'owner subfolder is private'
+  assert_eq 700 "$(stat -f '%Lp' "$copy/owner/sub")" 'nested owner subfolder is private'
+  assert_eq 400 "$(stat -f '%Lp' "$copy/owner/sub/note.txt")" 'nested private file is owner read only'
+  assert_eq 500 "$(stat -f '%Lp' "$copy/owner/sub/run.sh")" 'nested private program is owner read and run only'
+  assert_eq secret "$(<"$copy/owner/conf.yml")" 'owner_only file is in the closed copy'
+  assert_eq 'nested secret' "$(<"$copy/owner/sub/note.txt")" 'nested owner_only file is in the closed copy'
+  [[ ! -e $CP_STORE/$CP_COMMIT/owner ]] || fail 'owner_only file reached the agent store'
+  printf 'services:\n  - name: one\n    run: ["store:bin/run"]\n    when: nonsense\n' >"$CP_SRC2/services.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'invalid services stop the delivery'
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'bad services kept the old current'
+  [[ ! -e $CP_DATA/services/$CP_COMMIT2.json ]] || fail 'a refused services manifest was written'
+}
+
+t_50_5() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always owner)"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq off "$(sv_fact one)" 'a declared service is off by default'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'an off service wrote a plist'
+  assert_eq 0 "$(sv_launch_count bootstrap)" 'an off service did not bootstrap'
+  [[ -f $SV_STORE/services.json && -f $SV_STORE/services-agent.json ]] || fail 'runtime manifests missing'
+  assert_eq 600 "$(stat -f '%Lp' "$SV_STORE/services.json")" 'owner runtime manifest is private'
+  assert_eq 444 "$(stat -f '%Lp' "$SV_STORE/services-agent.json")" 'agent runtime manifest is read only'
+  assert_eq '' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"].map{|s| s["name"]}.join(",")' "$SV_STORE/services-agent.json")" 'owner service is not in the agent manifest'
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always agent)"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"].map{|s| s["name"]}.join(",")' "$SV_STORE/services-agent.json")" 'agent service is in the agent manifest'
+  assert_eq false "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"][0]["enabled"].to_s' "$SV_STORE/services-agent.json")" 'agent manifest says off by default'
+}
+
+t_50_6() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always owner)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  local plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  [[ -f $plist && ! -L $plist ]] || fail 'owner service plist missing'
+  assert_eq 644 "$(stat -f '%Lp' "$plist")" 'plist mode is 644'
+  grep -q '<string>underground.svc.one</string>' "$plist" || fail 'plist label is wrong'
+  grep -q '<string>Background</string>' "$plist" || fail 'plist lacks the headless session type'
+  grep -q '<key>KeepAlive</key>' "$plist" || fail 'always service lacks KeepAlive'
+  grep -q '<string>--job</string>' "$plist" || fail 'plist does not run ug-run --job'
+  grep -q "$SV_ROOT/bin/ug-run" "$plist" || fail 'plist does not name the installed runner'
+  assert_eq 1 "$(sv_launch_count 'bootstrap user/')" 'owner service bootstrapped in the user domain'
+  assert_eq 1 "$(sv_launch_count 'enable user/')" 'owner service enabled'
+  assert_eq 'on (always)' "$(sv_fact one)" 'status fact says on'
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq 1 "$(sv_launch_count 'bootstrap user/')" 'unchanged service is not bootstrapped again'
+  sv_engine_run "$SV_COMMIT" ''
+  [[ ! -e $plist ]] || fail 'switched-off service plist remains'
+  assert_eq 1 "$(sv_launch_count 'bootout user/')" 'switched-off service was booted out'
+}
+
+t_50_7() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  cj_receiver_walls_env
+  cat >"$SV_T/recv.rb" <<'RUBY'
+require 'json'
+require 'services'
+raw = ARGV[0]
+begin
+  out = UG::Services::Receiver.new(raw).run
+  puts JSON.generate('ok' => true, 'result' => out)
+rescue UG::Services::Receiver::Refused => e
+  puts JSON.generate('ok' => false, 'reason' => e.reason)
+end
+RUBY
+  cat >"$SV_T/job.rb" <<'RUBY'
+require 'json'
+name = ARGV[0] || 'one'
+kind = ARGV[1] || 'every'
+spec = { 'name' => name, 'when_kind' => kind, 'interval' => (kind == 'every' ? 60 : nil),
+         'calendar' => (kind == 'at' ? [1, 2] : nil),
+         'log' => File.join(ENV['SV_AGENT_HOME'], '.local/state/underground/services', "#{name}.log") }
+req = { 'format' => 1, 'user' => 'underground', 'owner' => 'owner', 'home' => ENV['SV_AGENT_HOME'],
+        'root' => ENV['SV_ROOT'], 'store' => File.join(ENV['SV_ROOT'], 'config'), 'action' => 'apply',
+        'jobs' => { name => spec } }
+puts JSON.generate(req)
+RUBY
+  local req out
+  req=$(/usr/bin/ruby "$SV_T/job.rb" one every)
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req" 2>"$SV_T/recv.err") || fail "receiver crashed: $(<"$SV_T/recv.err")"
+  assert_eq true "$(printf '%s' "$out" | sv_jget ok)" "receiver accepts a valid job ($out)"
+  local plist=$SV_AGENT_HOME/Library/LaunchAgents/underground.svc.one.plist
+  [[ -f $plist && ! -L $plist ]] || fail 'agent plist missing'
+  grep -q '<string>underground.svc.one</string>' "$plist" || fail 'agent plist label is wrong'
+  grep -q '<integer>60</integer>' "$plist" || fail 'agent plist lost the interval'
+  grep -q '<string>Background</string>' "$plist" || fail 'agent plist lacks the headless session type'
+  local shell_req='{"format":1,"user":"underground","owner":"owner","home":"'$SV_AGENT_HOME'","root":"'$SV_ROOT'","store":"'$SV_STORE'","action":"status","names":["one"]}'
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$shell_req" 2>/dev/null) || fail 'receiver status crashed'
+  local status_out=$out
+  local valid_req=$req
+  req=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["log"]="/tmp/x.log"; puts JSON.generate(d)' <<<"$valid_req")
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req" 2>/dev/null) || fail 'receiver crashed on a bad job'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a log outside the agent state folder is refused'
+  assert_eq unsafe_job "$(printf '%s' "$out" | sv_jget reason)" 'bad job reason is unsafe_job'
+  req=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["name"]="two"; puts JSON.generate(d)' <<<"$valid_req")
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req" 2>/dev/null) || fail 'receiver crashed on a mismatched name'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a job spec with another name is refused'
+  assert_eq unsafe_job "$(printf '%s' "$out" | sv_jget reason)" 'a mismatched job name is unsafe_job'
+  local req_at
+  req_at=$(/usr/bin/ruby "$SV_T/job.rb" one at)
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req_at" 2>/dev/null) || fail 'receiver crashed on an at job'
+  assert_eq true "$(printf '%s' "$out" | sv_jget ok)" 'receiver accepts a valid at job'
+  local bad_at
+  bad_at=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["calendar"]=[24,0]; puts JSON.generate(d)' <<<"$req_at")
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$bad_at" 2>/dev/null) || fail 'receiver crashed on a bad hour'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'an hour outside 0..23 is refused'
+  assert_eq unsafe_job "$(printf '%s' "$out" | sv_jget reason)" 'a bad hour is unsafe_job'
+  bad_at=$(/usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); d["jobs"]["one"]["calendar"]=[1,60]; puts JSON.generate(d)' <<<"$req_at")
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$bad_at" 2>/dev/null) || fail 'receiver crashed on a bad minute'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a minute outside 0..59 is refused'
+  assert_eq unsafe_job "$(printf '%s' "$out" | sv_jget reason)" 'a bad minute is unsafe_job'
+  chmod 755 "$SV_AGENT_HOME"
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req_at" 2>/dev/null) || fail 'receiver crashed on an open agent home'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'an agent home open to others is refused'
+  assert_eq wall "$(printf '%s' "$out" | sv_jget reason)" 'an open agent home is a wall refusal'
+  chmod 700 "$SV_AGENT_HOME"
+  chmod 555 "$SV_ROOT"
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req_at" 2>/dev/null) || fail 'receiver crashed on an unsafe root'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a protected root with the wrong mode is refused'
+  assert_eq wall "$(printf '%s' "$out" | sv_jget reason)" 'an unsafe protected root is a wall refusal'
+  chmod 755 "$SV_ROOT"
+  out=$(SV_OWNER_UID=1 /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req_at" 2>/dev/null) || fail 'receiver crashed on an untrusted owner'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a folder owned by another user is refused'
+  assert_eq wall "$(printf '%s' "$out" | sv_jget reason)" 'an untrusted owner is a wall refusal'
+  out=$(SV_OWNER_PW_HOME=$SV_T/missing_owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req_at" 2>/dev/null) || fail 'receiver crashed on a missing owner home'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a missing owner home is refused'
+  assert_eq wall "$(printf '%s' "$out" | sv_jget reason)" 'a missing owner home is a wall refusal'
+  chmod 755 "$SV_ROOT/bin/ug-run"
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/recv.rb" "$req_at" 2>/dev/null) || fail 'receiver crashed on a writable runner'
+  assert_eq false "$(printf '%s' "$out" | sv_jget ok)" 'a writable service runner is refused'
+  assert_eq unsafe_store "$(printf '%s' "$out" | sv_jget reason)" 'a writable runner is an unsafe_store refusal'
+  chmod 555 "$SV_ROOT/bin/ug-run"
+  cj_receiver_walls_done
+  assert_eq true "$(printf '%s' "$status_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts (d["ok"] && d["result"]["jobs"]["one"]["loaded"]).to_s')" 'receiver reports a loaded job'
+}
+
+t_50_8() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' agent)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  [[ -s $SV_ST/ssh.log ]] || fail 'agent service did not reach the receiver over ssh'
+  local req
+  req=$(/usr/bin/ruby -rjson -e 'lines=File.readlines(ARGV[0]).map{|l| JSON.parse(l)}; puts JSON.generate(lines.find{|r| r["action"]=="apply"} || {})' "$SV_ST/ssh.log")
+  assert_eq apply "$(printf '%s' "$req" | sv_jget action)" 'receiver request is apply'
+  assert_eq 60 "$(printf '%s' "$req" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["jobs"]["one"]["interval"]')" 'receiver got the schedule'
+  assert_eq "on (every 60s)" "$(sv_fact one)" 'agent service status is on'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"].map{|s| s["name"]}.join(",")' "$SV_STORE/services-agent.json")" 'agent manifest lists the agent service'
+  : >"$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].any?{|p| p["id"]=="service:one"}.to_s')" 'an unreachable agent is a service problem, not a sync crash'
+}
+
+t_50_9() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  mkdir -p "$SV_ROOT/tools/demo/1.0" "$SV_ROOT/tools/demo"
+  ln -s 1.0 "$SV_ROOT/tools/demo/current"
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["services"][0]["requires"]={"name"=>"demo","version"=>"1.0"}; File.write(p, JSON.generate(d))' "$SV_DATA/services/$SV_COMMIT.json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq '' "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["held"].join(",")')" 'installed required tool starts the service'
+  mkdir -p "$SV_STORE/$SV_COMMIT2/bin"
+  printf '#!/bin/sh\nexit 2\n' >"$SV_STORE/$SV_COMMIT2/bin/run"
+  chmod 555 "$SV_STORE/$SV_COMMIT2/bin/run"
+  sv_manifest "$SV_COMMIT2" "$(sv_service_json one 'every 60s' owner)"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["commit"]=ARGV[1]; d["services"][0]["requires"]={"name"=>"demo","version"=>"2.0"}; File.write(p, JSON.generate(d))' "$SV_DATA/services/$SV_COMMIT2.json" "$SV_COMMIT2"
+  sv_engine_run "$SV_COMMIT2" 'one'
+  assert_eq one "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["held"].join(",")')" 'a missing tool version holds the service'
+  assert_eq "$SV_COMMIT" "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"]["one"]["commit"]' "$SV_DATA/services.applied.json")" 'held service keeps the previous launcher'
+  mkdir -p "$SV_ROOT/tools/demo/2.0"
+  ln -sfn 2.0 "$SV_ROOT/tools/demo/current"
+  sv_engine_run "$SV_COMMIT2" 'one'
+  assert_eq "$SV_COMMIT2" "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"]["one"]["commit"]' "$SV_DATA/services.applied.json")" 'installing the tool version starts the new launcher'
+}
+
+t_50_10() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"0123456789abcdef0123456789abcdef01234567","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"owner","when":"always","when_kind":"always","interval":null,"calendar":null,"requires":null,"route":"/web","upstream":"http://127.0.0.1:8123","allowed_args":[],"limit":null}]}'
+  sv_engine_run "$SV_COMMIT" 'web'
+  grep -q -- 'serve --bg --yes --https=8443 --set-path=/web http://127.0.0.1:8123' "$SV_ST/tailscale.log" || fail 'route was not set with the proxy port'
+  assert_eq 8443 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"][0]["port"]' "$SV_DATA/services.applied.json")" 'applied route remembers the port'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq 0 "$(sv_ts_mutations)" 'unchanged route is not set again'
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'sync restores a missing route on a free port'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  grep -q -- 'set-path=/web off' "$SV_ST/tailscale.log" || fail 'removed route was not turned off'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removed route leaves applied state'
+  : >"$SV_ST/tailscale_fail"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].any?{|p| p["id"].to_s.start_with?("service-route:")}.to_s')" 'a tailscale failure is reported'
+  rm -f "$SV_ST/tailscale_fail"
+}
+
+t_50_11() {
+  sv_fixture
+  local owner
+  owner=$(id -un)
+  cat >"$SV_T/msgs.rb" <<'RUBY'
+require 'json'
+require 'messages'
+cfg = { 'account' => { 'owner' => ENV['SV_REAL_OWNER'], 'folder' => ENV['SV_T'] }, 'every' => 60, 'log_days' => 30 }
+data = ENV['SV_DATA']
+pub = File.join(ENV['SV_T'], 'published.json')
+result = {
+  'placed' => ['a'], 'held' => [], 'moved' => [], 'unpushed' => false,
+  'services' => {
+    'facts' => [{ 'name' => 'service web', 'text' => 'on (always)' }],
+    'held' => ['slow'],
+    'problems' => [{ 'id' => 'service:web', 'text' => 'service web failed: it keeps crashing', 'do' => 'read the log with: ug-log web' }]
+  }
+}
+status = UG::Messages.new(cfg, data, pub).record(commit: 'a' * 40, result: result, error: nil)
+puts JSON.generate(status)
+RUBY
+  sv_engine_out=$(SV_REAL_OWNER="$owner" SV_DATA="$SV_DATA" SV_T="$SV_T" /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" "$SV_T/msgs.rb" 2>"$SV_T/msgs.err") || fail "messages crashed: $(<"$SV_T/msgs.err")"
+  assert_eq attention "$(printf '%s' "$sv_engine_out" | sv_jget state)" 'service problems make the status attention'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["facts"].any?{|f| f["name"]=="service web" && f["text"]=="on (always)"}.to_s')" 'status carries the service fact'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["messages"].any?{|m| m["id"]=="service:web"}.to_s')" 'status carries the service problem'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts (d["messages"].any?{|m| m["id"]=="service-held"} && d["facts"].any?{|f| f["name"]=="services held"}).to_s')" 'status carries held services'
+}
+
+sv_runner_fixture() {
+  sv_fixture
+  local copy=$SV_T/core
+  cp -R "$UG_REPO_ROOT/core" "$copy" || fail 'cannot copy core'
+  cat >"$copy/lib/guard.rb" <<'RUBY'
+module UG
+  class Guard
+    def initialize(config)
+      @config = config
+    end
+    def check_start!(paths: [])
+      if ENV['SV_GUARD_LOG']
+        File.open(ENV['SV_GUARD_LOG'], 'a') do |f|
+          f.puts(JSON.generate('folder' => @config['account']['folder'], 'paths' => paths))
+        end
+      end
+      raise UG::Error.new(77, 'guard-wall', 'a wall is open', 'fix the walls') if ENV['SV_GUARD_FAIL'] == '1'
+      true
+    end
+  end
+end
+RUBY
+  SV_CORE=$copy
+  printf '#!/bin/sh\necho "args:$*"\nexit 0\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  cat >"$SV_T/manifest.rb" <<'RUBY'
+require 'json'
+role = ENV['SV_AS'] || 'agent'
+acct = { 'name' => 'underground', 'owner' => 'owner', 'folder' => ENV['SV_ROOT'] }
+services = JSON.parse(ENV['SV_SERVICES'])
+doc = { 'format' => 1, 'commit' => '0123456789abcdef0123456789abcdef01234567', 'account' => acct, 'services' => services }
+File.write(File.join(ENV['SV_STORE'], role == 'owner' ? 'services.json' : 'services-agent.json'), JSON.generate(doc))
+RUBY
+  export SV_STORE
+}
+
+sv_runner_run() {
+  local json=$1
+  shift
+  SV_SERVICES="$json" /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_T/manifest.rb" || fail 'cannot write runner manifest'
+  SV_RUN_RC=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" "$@" >"$SV_T/run.out" 2>"$SV_T/run.err" || SV_RUN_RC=$?
+}
+
+sv_agent_service() {
+  local limit=${1:-1}
+  printf '[{"name":"ask","as":"agent","when_kind":"on_call","allowed_args":["--status","job-[a-z]+"],"limit":%s,"argv":["%s","job-a"],"paths":["%s"],"enabled":true,"held":false}]' \
+    "$limit" "$SV_ROOT/prog.sh" "$SV_ROOT/prog.sh"
+}
+
+t_50_12() {
+  sv_runner_fixture
+  local svc
+  svc=$(sv_agent_service 1)
+  export SV_AS=agent
+  sv_runner_run "$svc" ask --status
+  assert_eq 0 "$SV_RUN_RC" "allowed on-call run succeeds ($(<"$SV_T/run.err"))"
+  assert_contains 'args:job-a --status' "$(<"$SV_T/run.out")" 'child receives the allowed argument'
+  sv_runner_run "$svc" ask --bad
+  assert_eq 2 "$SV_RUN_RC" 'a disallowed argument is refused'
+  sv_runner_run "$svc" --json ask --status
+  assert_eq 0 "$SV_RUN_RC" 'json on-call run succeeds'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d["runner_exit"]==0 && d["child_exit"]==0 && d["stdout"].include?("args:job-a --status") && d.key?("stderr"))' "$SV_T/run.out" || fail 'json output shape is wrong'
+  printf '#!/bin/sh\nexit 3\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  sv_runner_run "$svc" ask --status
+  assert_eq 3 "$SV_RUN_RC" 'default exit is the child exit code'
+  sv_runner_run "$svc" --runner-code ask --status
+  assert_eq 0 "$SV_RUN_RC" 'runner-code exits the runner code'
+  printf '#!/bin/sh\nsleep 5\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  sv_runner_run "$svc" --json ask
+  assert_eq 124 "$SV_RUN_RC" 'a timed-out run uses 124'
+  sv_runner_run "$svc" --job ask
+  assert_eq 2 "$SV_RUN_RC" 'a launchd job cannot invoke an on-call service'
+  printf '#!/bin/sh\nprintf "\\\\377"\n' >"$SV_ROOT/prog.sh"
+  sv_runner_run "$svc" --json ask
+  assert_eq 0 "$SV_RUN_RC" 'non-UTF8 child output still gives a JSON response'
+  assert_eq ' ' "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0])).fetch("stdout")' "$SV_T/run.out")" 'unreadable bytes are scrubbed'
+  printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  local owner_svc='[{"name":"own","as":"owner","when_kind":"on_call","allowed_args":[],"limit":30,"argv":["'$SV_ROOT/prog.sh'"],"paths":[],"enabled":true,"held":false}]'
+  sv_runner_run "$owner_svc" own
+  assert_eq 2 "$SV_RUN_RC" 'the agent is refused an owner service'
+  sv_runner_run '[{"name":"off","as":"agent","when_kind":"on_call","allowed_args":[],"limit":30,"argv":["'$SV_ROOT/prog.sh'"],"paths":[],"enabled":false,"held":false}]' off
+  assert_eq 2 "$SV_RUN_RC" 'a switched-off service is refused'
+  export SV_GUARD_FAIL=1
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'an open wall stops the start'
+  sv_runner_run "${svc/on_call/always}" --job ask
+  assert_eq 77 "$SV_RUN_RC" 'a scheduled start refuses an open wall'
+  assert_eq true "$(sv_jget start_failed <"$SV_AGENT_HOME/.local/state/underground/services/ask.json")" 'a refused scheduled start reaches service state'
+  unset SV_GUARD_FAIL
+  export SV_GUARD_LOG=$SV_T/guard.log
+  : >"$SV_GUARD_LOG"
+  sv_runner_run "$svc" ask
+  assert_eq 0 "$SV_RUN_RC" 'a guarded start succeeds'
+  grep -q "$SV_ROOT/prog.sh" "$SV_GUARD_LOG" || fail 'guard did not see the program path'
+  unset SV_GUARD_LOG
+  printf '#!/bin/sh\necho job\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  sv_runner_run "${svc/on_call/always}" --job ask
+  assert_eq 0 "$SV_RUN_RC" "job mode runs the wrapper ($(<"$SV_T/run.err"))"
+  assert_eq false "$(sv_jget start_failed <"$SV_AGENT_HOME/.local/state/underground/services/ask.json")" 'a good run clears the start failure'
+  grep -q 'service ask exited 0' "$SV_AGENT_HOME/.local/state/underground/log.jsonl" || fail 'job mode writes a common log line'
+}
+
+t_50_13() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'at 01:02' owner)"
+  sv_config
+  cat >"$SV_T/sw.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'switch'
+cfg = UG.config(ENV['SV_T'] + '/host.yml')
+sw = UG::Switch.new(cfg)
+sw.wait = 2
+  action = ARGV.shift
+  begin
+    r = action == 'on' ? sw.on(ARGV[0]) : (action == 'off' ? sw.off(ARGV[0]) : sw.status)
+    puts JSON.generate('ok' => true, 'result' => r)
+  rescue UG::Error => e
+    puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action.to_s)
+  end
+RUBY
+  cat >"$SV_T/prep.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'services'
+cfg = UG.config(ENV['SV_T'] + '/host.yml')
+e = UG::Services::Engine.new(cfg, File.join(ENV['SV_ROOT'], 'owner'), File.join(ENV['SV_ROOT'], 'config'))
+e.set_enabled([])
+e.apply(commit: ARGV[0])
+RUBY
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  local out plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  local sdir=$SV_OWNER_HOME/.local/state/underground/services
+  mkdir -p "$SV_OWNER_HOME/.local" "$SV_OWNER_HOME/.local/state" "$SV_OWNER_HOME/.local/state/underground" "$sdir"
+  chmod 700 "$SV_OWNER_HOME/.local" "$SV_OWNER_HOME/.local/state" "$SV_OWNER_HOME/.local/state/underground" "$sdir"
+  printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":2,"timeout":false,"limit":null,"runs":4,"failures":2,"start_failed":true}\n' "$SV_COMMIT" >"$sdir/one.json"
+  chmod 600 "$sdir/one.json"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json status 2>"$SV_T/sw.err") || fail "switch cli crashed: $(<"$SV_T/sw.err")"
+  assert_eq 1 "$(printf '%s' "$out" | sv_jget format)" 'switch cli prints format 1 status'
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" on one 2>"$SV_T/sw.err") || fail "switch on crashed: $(<"$SV_T/sw.err")"
+  assert_eq true "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["ok"].to_s')" "switch on succeeds ($out)"
+  assert_eq true "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["start_failed"].to_s' "$sdir/one.json")" 'an at switch on does not veto on stale start_failed'
+  [[ -f $plist ]] || fail 'switch on did not write the plist'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'switch on records the enabled service'
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" on one 2>"$SV_T/sw.err") || fail "switch on twice crashed: $(<"$SV_T/sw.err")"
+  assert_eq 2 "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["code"]')" 'switching on twice is refused'
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" off one 2>"$SV_T/sw.err") || fail "switch off crashed: $(<"$SV_T/sw.err")"
+  assert_eq true "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["ok"].to_s')" "switch off succeeds ($out)"
+  [[ ! -e $plist ]] || fail 'switch off did not remove the plist'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'switch off clears the enabled list'
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" off one 2>"$SV_T/sw.err") || fail "switch off twice crashed: $(<"$SV_T/sw.err")"
+  assert_eq 2 "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["code"]')" 'switching off twice is refused'
+}
+
+t_50_14() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  sv_config
+  mkdir -p "$SV_T/old"
+  printf '<plist><dict><key>Label</key><string>com.old.one</string></dict></plist>\n' >"$SV_T/old/old.plist"
+  cat >"$SV_T/sw.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'switch'
+cfg = UG.config(ENV['SV_T'] + '/host.yml')
+sw = UG::Switch.new(cfg)
+args = ARGV.dup
+sw.wait = 1
+if args[0] == '--old'
+  sw.old_target = args[1]
+  sw.old_plist = args[2]
+  args = args[3..-1]
+end
+action = args.shift
+begin
+  r = action == 'on' ? sw.on(args[0]) : sw.off(args[0])
+  puts JSON.generate('ok' => true, 'result' => r)
+rescue UG::Error => e
+  puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message)
+end
+RUBY
+  cat >"$SV_T/prep.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'services'
+cfg = UG.config(ENV['SV_T'] + '/host.yml')
+e = UG::Services::Engine.new(cfg, File.join(ENV['SV_ROOT'], 'owner'), File.join(ENV['SV_ROOT'], 'config'))
+e.set_enabled([])
+e.apply(commit: ARGV[0])
+RUBY
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  mkdir -p "$SV_ST/loaded" "$SV_ST/mode"
+  : >"$SV_ST/loaded/gui_501_com_old_one"
+  printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
+  : >"$SV_ST/noruns"
+  local out plist=$SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
+  assert_eq 124 "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["code"]')" 'a missing good run times out'
+  [[ ! -e $plist ]] || fail 'failed switch left the new plist behind'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'failed switch restored the off state'
+  [[ -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'rollback did not restart the old service'
+  rm -f "$SV_ST/noruns"
+  printf 'always\n' >"$SV_ST/mode/gui_501_com_old_one"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
+  assert_eq 75 "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["code"]')" 'a running old service blocks the switch'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'blocked switch left the new service off'
+  printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" on one 2>"$SV_T/sw.err") || fail "switch crashed: $(<"$SV_T/sw.err")"
+  assert_eq true "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["ok"].to_s')" "switch on with a good run succeeds ($out)"
+  [[ -f $plist && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'switch on did not replace the old service'
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" --old gui/501/com.old.one "$SV_T/old/old.plist" off one 2>"$SV_T/sw.err") || fail "switch off crashed: $(<"$SV_T/sw.err")"
+  assert_eq true "$(printf '%s' "$out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["ok"].to_s')" "switch off starts the old service again ($out)"
+  [[ ! -e $plist && -f $SV_ST/loaded/gui_501_com_old_one ]] || fail 'switch off did not restore the old service'
+  [[ ! -s $SV_ST/sudo.log ]] || fail 'a gui old target does not use sudo'
+}
+
+t_50_15() {
+  sv_fixture
+  local owner out rc
+  owner=$(id -un)
+  cat >"$SV_T/host.yml" <<YAML
+account:
+  name: underground
+  owner: $owner
+  folder: $SV_ROOT
+  login_keys:
+    - $SV_T/id_test.pub
+source: file:///tmp/example.git
+branch: next
+proxy_port: 8443
+YAML
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$SV_T/host.yml" 2>"$SV_T/v.err") || fail "validate failed: $(<"$SV_T/v.err")"
+  assert_eq 8443 "$(printf '%s' "$out" | sv_jget proxy_port)" 'proxy_port is normalized'
+  sed 's/^proxy_port: 8443$/proxy_port: 70000/' "$SV_T/host.yml" >"$SV_T/bad.yml"
+  rc=0
+  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$SV_T/bad.yml" >/dev/null 2>&1 || rc=$?
+  assert_eq 78 "$rc" 'a proxy_port above 65535 is refused'
+  sed '/^proxy_port:/d' "$SV_T/host.yml" >"$SV_T/default.yml"
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$SV_T/default.yml" 2>/dev/null) || fail 'default proxy_port validate failed'
+  assert_eq '' "$(printf '%s' "$out" | sv_jget proxy_port)" 'an omitted proxy_port has no implicit default'
+  rc=0
+  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/config.rb" "$SV_T/host.yml" >/dev/null 2>"$SV_T/c.err" || rc=$?
+  assert_eq 0 "$rc" "config.rb accepts proxy_port ($(<"$SV_T/c.err"))"
+  rc=0
+  /usr/bin/ruby "$UG_REPO_ROOT/core/lib/config.rb" "$SV_T/default.yml" >/dev/null 2>"$SV_T/c2.err" || rc=$?
+  assert_eq 0 "$rc" "config.rb accepts a missing proxy_port ($(<"$SV_T/c2.err"))"
+}
+
+t_50_16() {
+  sv_fixture
+  export SV_AS=agent SV_OWNER_UID=600
+  mkdir -p "$SV_AGENT_HOME/.local/state/underground"
+  chmod 700 "$SV_AGENT_HOME/.local" "$SV_AGENT_HOME/.local/state" "$SV_AGENT_HOME/.local/state/underground"
+  local log=$SV_AGENT_HOME/.local/state/underground/log.jsonl
+  printf '%s\n' \
+    '{"format":1,"time":"2026-12-26T01:00:00Z","level":"info","run":"1","block":"ask","text":"service ask exited 0"}' \
+    '{"format":1,"time":"2026-12-26T01:00:01Z","level":"info","run":"2","block":"other","text":"another line"}' >"$log"
+  chmod 600 "$log"
+  printf '{"format":1,"commit":"0123456789abcdef0123456789abcdef01234567","account":{"name":"underground","owner":"owner","folder":"%s"},"services":[]}\n' "$SV_ROOT" >"$SV_STORE/services-agent.json"
+  chmod 444 "$SV_STORE/services-agent.json"
+  local out rc
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-log" --config "$SV_STORE/services-agent.json" ask 2>"$SV_T/log.err") || fail "agent ug-log failed: $(<"$SV_T/log.err")"
+  assert_contains 'service ask exited 0' "$out" 'the agent reads its own service log'
+  [[ $out != *another\ line* ]] || fail 'the agent ug-log did not filter the service name'
+  chmod 644 "$log"
+  rc=0; /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-log" --config "$SV_STORE/services-agent.json" ask >/dev/null 2>&1 || rc=$?
+  assert_eq 78 "$rc" 'an agent log open to others is refused'
+  chmod 600 "$log"
+  mv "$log" "$log.real"
+  ln -s "$log.real" "$log"
+  rc=0; /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-log" --config "$SV_STORE/services-agent.json" ask >/dev/null 2>&1 || rc=$?
+  assert_eq 78 "$rc" 'a symlinked agent log is refused'
+}
+
+t_50_17() {
+  sv_fixture
+  unset SV_PROXY
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"0123456789abcdef0123456789abcdef01234567","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"owner","when":"always","when_kind":"always","interval":null,"calendar":null,"requires":null,"route":"/web","upstream":"http://127.0.0.1:8123","allowed_args":[],"limit":null}]}'
+  sv_engine_run "$SV_COMMIT" 'web'
+  [[ ! -e $SV_ST/tailscale.log || ! -s $SV_ST/tailscale.log ]] || fail 'a route was applied without proxy_port'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].any?{|p| p["id"]=="service-route:web" && p["text"].include?("proxy_port")}.to_s')" 'a missing proxy_port reports a route problem'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'no route is recorded without proxy_port'
+  export SV_PROXY=8443
+  sv_engine_run "$SV_COMMIT" 'web'
+  grep -q -- '--https=8443 --set-path=/web http://127.0.0.1:8123' "$SV_ST/tailscale.log" || fail 'an explicit proxy_port applies the route'
+  unset SV_PROXY
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  grep -q -- 'set-path=/web off' "$SV_ST/tailscale.log" || fail 'removing proxy_port turns the old route off'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'no route is recorded after proxy_port removal'
+}
+
+t_50_18() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  export SV_AS=agent SV_AGENT_UID=503 SV_NO_LIVE=1
+  unset SV_PROXY
+  sv_place_prog "$SV_COMMIT" bin/run
+  chmod 755 "$SV_STORE/$SV_COMMIT" "$SV_STORE/$SV_COMMIT/bin"
+  local prog=$SV_STORE/$SV_COMMIT/bin/run
+  local sdir=$SV_STORE/$SV_COMMIT/bin/data
+  mkdir -p "$sdir"
+  chmod 755 "$sdir"
+  cat >"$SV_STORE/services-agent.json" <<JSON
+{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","interval":null,"calendar":null,"argv":["$prog","$sdir"],"paths":["$prog","$sdir"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
+JSON
+  chmod 444 "$SV_STORE/services-agent.json"
+  local out rc
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask 2>"$SV_T/run.err") || rc=$?
+  rc=${rc:-0}
+  assert_eq 0 "$rc" "the real guard permits a safe start ($(<"$SV_T/run.err"))"
+  chmod 755 "$prog"
+  rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run2.err" || rc=$?
+  assert_eq 77 "$rc" 'the real guard refuses a writable store program'
+  assert_contains 'writable' "$(<"$SV_T/run2.err")" 'the guard names the unsafe store file'
+  chmod 555 "$prog"
+  rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run_data.err" || rc=$?
+  assert_eq 0 "$rc" "the real guard permits a directory store path ($(<"$SV_T/run_data.err"))"
+  chmod 775 "$sdir"
+  rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run_data2.err" || rc=$?
+  assert_eq 77 "$rc" 'the real guard refuses a group-writable directory store path'
+  assert_contains 'writable' "$(<"$SV_T/run_data2.err")" 'the guard names the writable directory store path'
+  chmod 755 "$sdir"
+  mkdir -p "$SV_DATA/commits/$SV_COMMIT/owner"
+  chmod 700 "$SV_DATA/commits" "$SV_DATA/commits/$SV_COMMIT" "$SV_DATA/commits/$SV_COMMIT/owner"
+  local own=$SV_DATA/commits/$SV_COMMIT/owner/sub/own.sh
+  mkdir -p "$SV_DATA/commits" "$SV_DATA/commits/$SV_COMMIT/owner/sub"
+  chmod 700 "$SV_DATA/commits" "$SV_DATA/commits/$SV_COMMIT" "$SV_DATA/commits/$SV_COMMIT/owner" "$SV_DATA/commits/$SV_COMMIT/owner/sub"
+  printf '#!/bin/sh\nexit 0\n' >"$own"
+  chmod 500 "$own"
+  local odir=$SV_DATA/commits/$SV_COMMIT/owner/data
+  mkdir -p "$odir"
+  chmod 700 "$odir"
+  cat >"$SV_STORE/services.json" <<JSON
+{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"own","as":"owner","when_kind":"on_call","interval":null,"calendar":null,"argv":["$own","--data","$odir"],"paths":["$own","$odir"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
+JSON
+  chmod 600 "$SV_STORE/services.json"
+  export SV_AS=owner
+  rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" own >/dev/null 2>"$SV_T/run3.err" || rc=$?
+  assert_eq 0 "$rc" "the real guard permits an owner_only source start ($(<"$SV_T/run3.err"))"
+  chmod 775 "$SV_DATA/commits/$SV_COMMIT/owner/sub"
+  rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" own >/dev/null 2>"$SV_T/run4.err" || rc=$?
+  assert_eq 77 "$rc" 'the real guard refuses a group-writable nested owner folder'
+  assert_contains 'writable' "$(<"$SV_T/run4.err")" 'the guard names the writable nested folder'
+  chmod 700 "$SV_DATA/commits/$SV_COMMIT/owner/sub"
+  chmod 775 "$odir"
+  rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" own >/dev/null 2>"$SV_T/run5.err" || rc=$?
+  assert_eq 77 "$rc" 'the real guard refuses a group-writable directory argv path'
+  assert_contains 'writable' "$(<"$SV_T/run5.err")" 'the guard names the writable directory path'
+  chmod 700 "$odir"
+}
+
+t_50_19() {
+  csetup_fixture
+  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nproxy_port: 443\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  ca_load_config
+  assert_eq 443 "$cfg_proxy_port" 'proxy_port is loaded'
+  ug_plan_refusal_checks
+  local found=0 msg
+  for msg in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
+    [[ $msg == *'proxy_port 443 is a live port'* ]] && found=1
+  done
+  assert_eq 1 "$found" 'setup refuses an explicit live proxy_port'
+  sed 's/^proxy_port: 443$/proxy_port: 8443/' "$CA_CONFIG" >"$CA_CONFIG.tmp"
+  mv "$CA_CONFIG.tmp" "$CA_CONFIG"
+  ca_load_config
+  ug_plan_refusals=()
+  ug_plan_refusal_checks
+  found=0
+  for msg in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
+    [[ $msg == *'proxy_port'* ]] && found=1
+  done
+  assert_eq 0 "$found" 'a separate explicit proxy_port is allowed'
+  sed '/^proxy_port:/d' "$CA_CONFIG" >"$CA_CONFIG.tmp"
+  mv "$CA_CONFIG.tmp" "$CA_CONFIG"
+  ca_load_config
+  assert_eq '' "$cfg_proxy_port" 'proxy_port is optional during coexistence'
+  ug_plan_refusals=()
+  ug_plan_refusal_checks
+  found=0
+  for msg in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
+    [[ $msg == *'proxy_port'* ]] && found=1
+  done
+  assert_eq 0 "$found" 'an omitted proxy_port is not refused by setup'
+}
+
+sv_switch_scripts() {
+  cat >"$SV_T/sw.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'switch'
+cfg = UG.config(ENV['SV_T'] + '/host.yml')
+sw = UG::Switch.new(cfg)
+args = ARGV.dup
+sw.wait = 1
+if args[0] == '--old'
+  sw.old_target = args[1]
+  sw.old_plist = args[2]
+  args = args[3..-1]
+end
+action = args.shift
+begin
+  r = action == 'on' ? sw.on(args[0]) : (action == 'off' ? sw.off(args[0]) : sw.status)
+  puts JSON.generate('ok' => true, 'result' => r)
+rescue UG::Error => e
+  puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action.to_s)
+end
+RUBY
+  cat >"$SV_T/prep.rb" <<'RUBY'
+require 'json'
+require 'etc'
+require 'services'
+cfg = UG.config(ENV['SV_T'] + '/host.yml')
+e = UG::Services::Engine.new(cfg, File.join(ENV['SV_ROOT'], 'owner'), File.join(ENV['SV_ROOT'], 'config'))
+e.set_enabled([])
+e.apply(commit: ARGV[0])
+RUBY
+}
+
+sv_sw_run() {
+  SV_SW_OUT=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/sw.rb" "$@" 2>"$SV_T/sw.err") || { SV_SW_RC=$?; SV_SW_OUT=''; return 0; }
+  SV_SW_RC=0
+}
+
+sv_sw_field() {
+  printf '%s' "$SV_SW_OUT" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); v=ARGV[0].split(".").inject(d){|x,k| x.is_a?(Hash) ? x[k] : nil}; puts(v.nil? ? "" : v.to_s)' "$1"
+}
+
+sv_set_enabled_file() {
+  printf '{"format":1,"enabled":%s}\n' "$1" >"$SV_DATA/services.state.json"
+  chmod 600 "$SV_DATA/services.state.json"
+}
+
+sv_runtime_item() {
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); s=d["services"].find{|x| x["name"]==ARGV[1]}; puts s.nil? ? "" : JSON.generate(s)' "$1" "$2"
+}
+
+t_50_20() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  mkdir -p "$SV_T/old" "$SV_ST/loaded" "$SV_ST/mode"
+  printf '<plist><dict><key>Label</key><string>com.old.one</string></dict></plist>\n' >"$SV_T/old/old.plist"
+  : >"$SV_ST/loaded/gui_501_com_old_one"
+  printf 'at\n' >"$SV_ST/mode/gui_501_com_old_one"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$SV_ST/noruns"
+  : >"$SV_ST/bootout_fail"
+  sv_sw_run --old gui/501/com.old.one "$SV_T/old/old.plist" on one
+  assert_eq 1 "$(sv_sw_field code)" 'the rollback failure is a distinct switch failure'
+  assert_eq switch-rollback "$(sv_sw_field id)" 'the rollback failure id is switch-rollback'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the failed rollback records the service off'
+  [[ ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the old service was started while the new one is still active'
+  [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the new plist was removed despite a failed bootout'
+  "$SV_B/launchctl" print "user/$(id -u)/underground.svc.one" >/dev/null 2>&1 || fail 'the new job is not still loaded'
+}
+
+t_50_21() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"0123456789abcdef0123456789abcdef01234567","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"owner","when":"at 01:02","when_kind":"at","interval":null,"calendar":[1,2],"requires":null,"route":"/web","upstream":"http://127.0.0.1:8123","allowed_args":[],"limit":null}]}'
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  : >"$SV_ST/tailscale_fail"
+  sv_sw_run on web
+  assert_eq 1 "$(sv_sw_field code)" 'a failed route stops the switch'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the failed route switch left the service off'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist ]] || fail 'the failed route switch left the job plist'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'the failed route switch left no route'
+  rm -f "$SV_ST/tailscale_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_sw_run on web
+  assert_eq true "$(sv_sw_field ok)" "a good route switch succeeds ($SV_SW_OUT)"
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the good switch records the route'
+  : >"$SV_ST/tailscale_off_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_sw_run off web
+  assert_eq 1 "$(sv_sw_field code)" 'a failed route removal stops the switch off'
+  assert_contains 'rolled back' "$(sv_sw_field action)" 'the failed route off says rolled back'
+  grep -q -- 'set-path=/web off' "$SV_ST/tailscale.log" || fail 'switch off did not try to remove the route'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the failed route off restored the enabled service'
+  [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist ]] || fail 'the failed route off left the job stopped'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the failed route off kept the route recorded'
+  rm -f "$SV_ST/tailscale_off_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_sw_run off web
+  assert_eq true "$(sv_sw_field ok)" "a good switch off succeeds ($SV_SW_OUT)"
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the good switch off cleared enabled'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.web.plist ]] || fail 'the good switch off left the plist'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'the good switch off cleared the route'
+}
+
+t_50_22() {
+  sv_fixture
+  sv_config
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'at 01:02' owner)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  : >"$SV_ST/bootout_fail"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].any?{|p| p["id"]=="service:one"}.to_s')" 'a failed bootout during removal reports a service problem'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.join(",")' "$SV_DATA/services.applied.json")" 'a failed removal keeps the previous job recorded'
+  [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'a failed bootout unlinked the plist'
+  rm -f "$SV_ST/bootout_fail"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.inspect' "$SV_DATA/services.applied.json")" 'a retried removal clears the applied job'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'a successful retry left the plist'
+  sv_engine_run "$SV_COMMIT" 'one'
+  sv_switch_scripts
+  : >"$SV_ST/bootout_fail"
+  sv_sw_run off one
+  assert_eq 1 "$(sv_sw_field code)" 'switch off fails when the job cannot be unloaded'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'switch off rollback records the service on'
+  [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'switch off rollback left the plist gone'
+  rm -f "$SV_ST/bootout_fail"
+  sv_sw_run off one
+  assert_eq true "$(sv_sw_field ok)" 'the on service switches off cleanly before the agent phase'
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' agent)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  : >"$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.join(",")' "$SV_DATA/services.applied.json")" 'an unreachable receiver keeps the previous agent job for retry'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].any?{|p| p["id"]=="services-agent"}.to_s')" 'an unreachable receiver during removal reports a problem'
+  rm -f "$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.inspect' "$SV_DATA/services.applied.json")" 'a retried agent removal clears the applied job'
+  sv_engine_run "$SV_COMMIT" 'one'
+  sv_manifest "$SV_COMMIT" "$(sv_service_json two 'every 60s' agent)"
+  : >"$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" 'two'
+  assert_eq one,two "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.sort.join(",")' "$SV_DATA/services.applied.json")" 'a replacement cannot hide an unconfirmed removal'
+  rm -f "$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" 'two'
+  assert_eq two "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["jobs"].keys.join(",")' "$SV_DATA/services.applied.json")" 'the previous job clears after the receiver answers'
+}
+
+t_50_23() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always owner)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  sv_sw_run off one
+  assert_eq true "$(sv_sw_field ok)" "a kept-alive service switches off directly ($SV_SW_OUT)"
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the always service is off'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the always service plist remains'
+  mkdir -p "$SV_T/old" "$SV_ST/loaded" "$SV_ST/mode"
+  printf '<plist><dict><key>Label</key><string>com.old.keep</string><key>KeepAlive</key><true/></dict></plist>\n' >"$SV_T/old/keep.plist"
+  : >"$SV_ST/loaded/gui_501_com_old_keep"
+  printf 'always\n' >"$SV_ST/mode/gui_501_com_old_keep"
+  local sdir=$SV_OWNER_HOME/.local/state/underground/services state=$SV_OWNER_HOME/.local/state/underground/services/one.json
+  mkdir -p "$SV_OWNER_HOME/.local" "$SV_OWNER_HOME/.local/state" "$SV_OWNER_HOME/.local/state/underground" "$sdir"
+  chmod 700 "$SV_OWNER_HOME/.local" "$SV_OWNER_HOME/.local/state" "$SV_OWNER_HOME/.local/state/underground" "$sdir"
+  printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":0,"timeout":false,"limit":null,"runs":3,"failures":2,"start_failed":false,"start_pid":9999}\n' "$SV_COMMIT" >"$state"
+  chmod 600 "$state"
+  : >"$SV_ST/noruns"
+  sv_sw_run --old gui/501/com.old.keep "$SV_T/old/keep.plist" on one
+  assert_eq 124 "$(sv_sw_field code)" 'an always proof does not pass before the wrapper records a matching start pid'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the unproven always start restored the off state'
+  [[ -f $SV_ST/loaded/gui_501_com_old_keep ]] || fail 'the unproven always start did not restore the old job'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the unproven always start left the new plist'
+  rm -f "$SV_ST/noruns"
+  printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":2,"timeout":false,"limit":null,"runs":3,"failures":2,"start_failed":true}\n' "$SV_COMMIT" >"$state"
+  chmod 600 "$state"
+  sv_sw_run --old gui/501/com.old.keep "$SV_T/old/keep.plist" on one
+  assert_eq true "$(sv_sw_field ok)" "a KeepAlive old job switches without an idle wait ($SV_SW_OUT)"
+  assert_eq false "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["start_failed"].to_s' "$state")" 'the wrapper start cleared stale start_failed'
+  assert_eq 4242 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["start_pid"]' "$state")" 'the wrapper start recorded the launchd pid'
+  assert_eq 3 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["runs"]' "$state")" 'the wrapper start kept the previous run count'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["failures"]' "$state")" 'the wrapper start preserved crash counting'
+  [[ ! -e $SV_ST/loaded/gui_501_com_old_keep ]] || fail 'the KeepAlive old job is still loaded'
+  [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the new plist is missing'
+}
+
+t_50_24() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'every 60s' owner)"
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/prep.rb" "$SV_COMMIT" || fail 'prep failed'
+  local sdir=$SV_OWNER_HOME/.local/state/underground/services
+  mkdir -p "$SV_OWNER_HOME/.local" "$SV_OWNER_HOME/.local/state" "$SV_OWNER_HOME/.local/state/underground" "$sdir"
+  chmod 700 "$SV_OWNER_HOME/.local" "$SV_OWNER_HOME/.local/state" "$SV_OWNER_HOME/.local/state/underground" "$sdir"
+  printf '{"format":1,"name":"one","commit":"%s","last_start":"2020-01-01T00:00:00Z","last_end":"2020-01-01T00:00:00Z","last_exit":0,"timeout":false,"limit":1800,"runs":5,"failures":0}\n' "$SV_COMMIT" >"$sdir/one.json"
+  chmod 600 "$sdir/one.json"
+  : >"$SV_ST/noruns"
+  sv_sw_run on one
+  assert_eq 124 "$(sv_sw_field code)" 'a stale successful run does not prove the switched service'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the stale proof was rolled back'
+  rm -f "$SV_ST/noruns"
+  sv_sw_run on one
+  assert_eq true "$(sv_sw_field ok)" "a new successful run proves the service ($SV_SW_OUT)"
+  assert_eq 6 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["runs"]' "$sdir/one.json")" 'the proof used the new run count'
+}
+
+t_50_25() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'on call' owner)"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["services"][0]["requires"]={"name"=>"demo","version"=>"2.0"}; File.write(p, JSON.generate(d))' "$SV_DATA/services/$SV_COMMIT.json"
+  mkdir -p "$SV_ROOT/tools/demo/1.0"
+  ln -s 1.0 "$SV_ROOT/tools/demo/current"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq held "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["states"]["one"]["state"]')" 'the held on-call service is marked held'
+  local item
+  item=$(sv_runtime_item "$SV_STORE/services.json" one)
+  assert_eq false "$(printf '%s' "$item" | sv_jget enabled)" 'the held service without a previous job is disabled in the runtime manifest'
+  assert_eq true "$(printf '%s' "$item" | sv_jget held)" 'the runtime manifest marks the service held'
+  local rc=0
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" one >/dev/null 2>&1 || rc=$?
+  assert_eq 2 "$rc" 'ug-run refuses a held service without a previous job'
+  sv_set_enabled_file '[]'
+  sv_sw_run on one
+  assert_eq 1 "$(sv_sw_field code)" 'the switch refuses a held service'
+  assert_contains 'held' "$(sv_sw_field message)" 'the held switch failure names the held state'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the held switch rollback leaves the service off'
+  item=$(sv_runtime_item "$SV_STORE/services.json" one)
+  assert_eq true "$(printf '%s' "$item" | sv_jget held)" 'the runtime manifest keeps the held flag after rollback'
+}
+
+t_50_26() {
+  sv_fixture
+  sv_config
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always owner)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the service is on before removal from the list'
+  printf '{"format":1,"commit":"%s","owner_only":[],"tools":{},"services":[]}\n' "$SV_COMMIT2" >"$SV_DATA/services/$SV_COMMIT2.json"
+  chmod 600 "$SV_DATA/services/$SV_COMMIT2.json"
+  export SV_KEEP_STATE=1
+  sv_engine_run "$SV_COMMIT2" ''
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'an enabled name missing from services.yml is pruned'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the removed service plist stays'
+  local c3=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  sv_place_prog "$c3" bin/run
+  sv_manifest "$c3" "$(sv_service_json one always owner)"
+  /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["commit"]=ARGV[1]; File.write(p, JSON.generate(d))' "$SV_DATA/services/$c3.json" "$c3"
+  sv_engine_run "$c3" ''
+  assert_eq off "$(sv_fact one)" 'a re-added service starts off'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the re-added service started without a switch'
+  unset SV_KEEP_STATE
+  sv_engine_run "$c3" 'one'
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one always agent)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  assert_eq off "$(sv_fact one)" 'a change of account requires a new switch'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the old account still has a job'
+}
+
+t_50_27() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"0123456789abcdef0123456789abcdef01234567","owner_only":[],"tools":{},"services":[{"name":"web","run":["store:bin/run"],"as":"agent","when":"every 60s","when_kind":"every","interval":60,"calendar":null,"requires":null,"route":"/web","upstream":"http://127.0.0.1:8123","allowed_args":[],"limit":null}]}'
+  : >"$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" 'web'
+  [[ ! -e $SV_ST/tailscale.log || ! -s $SV_ST/tailscale.log ]] || fail 'a route was opened for a service whose start failed'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a failed start records no route'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["problems"].any?{|p| p["id"]=="service:web"}.to_s')" 'the failed start is reported'
+  rm -f "$SV_ST/ssh_fail"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'a good start records the route'
+  : >"$SV_ST/ssh_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  grep -q -- 'set-path=/web off' "$SV_ST/tailscale.log" || fail 'a failed start did not close its old route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a failed start leaves no route recorded'
+}
+
+t_50_28() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  local state=$CA_FS/opt/underground/owner/services.state.json plist=$CA_FS$CA_HOME/Library/LaunchAgents/underground.svc.one.plist
+  printf '{"format":1,"enabled":["one"]}\n' >"$state"
+  chmod 600 "$state"
+  ca_root remove-sync
+  assert_eq 77 "$CA_RC" 'remove-sync refuses while a service is enabled'
+  assert_contains 'services are enabled' "$(<"$CA_ERR")" 'remove-sync names the enabled service refusal'
+  [[ -f $CA_FS/opt/underground/bin/ug-sync && -f $CA_FS/opt/underground/lib/services.rb ]] || fail 'remove-sync changed the runtime before refusing'
+  printf '{"format":1,"enabled":[]}\n' >"$state"
+  chmod 600 "$state"
+  mkdir -p "$(dirname "$plist")"
+  printf '<plist/>\n' >"$plist"
+  ca_root remove-sync
+  assert_eq 77 "$CA_RC" 'remove-sync refuses while a service plist remains'
+  assert_contains 'service plist' "$(<"$CA_ERR")" 'remove-sync names the remaining service plist'
+  [[ -f $CA_FS/opt/underground/bin/ug-sync ]] || fail 'remove-sync changed the runtime before refusing on a plist'
+  rm -f "$plist"
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync succeeds when services are off and gone ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove-sync ends PASS'
+  csetup_assert_sync_runtime_gone
+}
+
+t_50_29() {
+  sv_fixture
+  sv_config
+  sv_switch_scripts
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_manifest "$SV_COMMIT" "$(sv_service_json one 'at 01:02' owner)"
+  sv_engine_run "$SV_COMMIT" 'one'
+  mkdir -p "$SV_T/old" "$SV_ST/loaded" "$SV_ST/mode"
+  printf '<plist><dict><key>Label</key><string>com.old.fail</string></dict></plist>\n' >"$SV_T/old/old.plist"
+  printf 'at\n' >"$SV_ST/mode/gui_501_com_old_fail"
+  printf 'com.old.fail\n' >"$SV_ST/bootstrap_fail"
+  sv_sw_run --old gui/501/com.old.fail "$SV_T/old/old.plist" off one
+  assert_eq 1 "$(sv_sw_field code)" 'switch off fails when the old service cannot start'
+  assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the failed old start rollback kept the new service on'
+  [[ -f $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the failed old start rollback left the new plist gone'
+  "$SV_B/launchctl" print "user/$(id -u)/underground.svc.one" >/dev/null 2>&1 || fail 'the new job is not loaded after rollback'
+  [[ ! -e $SV_ST/loaded/gui_501_com_old_fail ]] || fail 'the old job is loaded despite the failed start'
+  rm -f "$SV_ST/bootstrap_fail"
+  sv_sw_run --old gui/501/com.old.fail "$SV_T/old/old.plist" off one
+  assert_eq true "$(sv_sw_field ok)" "the retried switch off succeeds ($SV_SW_OUT)"
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the retried switch off cleared enabled'
+  [[ ! -e $SV_OWNER_HOME/Library/LaunchAgents/underground.svc.one.plist ]] || fail 'the retried switch off left the new plist'
+  [[ -f $SV_ST/loaded/gui_501_com_old_fail ]] || fail 'the retried switch off did not start the old service'
+}
+
+t_50_47() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  local before status_line mutation_line
+  sv_ts_add 8443 /other http://127.0.0.1:8123
+  before=$(sv_ts_paths 8443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a foreign handler on the port refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a refused route is not recorded'
+  assert_eq "$before" "$(sv_ts_paths 8443)" 'refusing the route left the foreign handler unchanged'
+  assert_eq 0 "$(sv_ts_mutations)" 'refusing the route did not change tailscale'
+  status_line=$(sv_ts_line 'serve status') || fail 'the route check did not read serve status'
+  [[ $status_line -ge 1 ]] || fail 'the status query line is invalid'
+
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_ts_add 8443 /web http://127.0.0.1:8123
+  before=$(sv_ts_paths 8443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a foreign handler at the desired path and upstream refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a matching foreign handler is not claimed'
+  assert_eq "$before" "$(sv_ts_paths 8443)" 'a matching foreign handler is left unchanged'
+  assert_eq 0 "$(sv_ts_mutations)" 'a matching foreign handler is not overwritten or removed'
+
+  rm -f "$SV_ST/tailscale_serve.json"
+  sv_ts_add 9443 /other http://127.0.0.1:8123
+  before=$(sv_ts_paths 9443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq false "$(sv_has_problem service-route:web)" "a foreign handler on another port does not refuse the route ($sv_engine_out)"
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the route on the free port is recorded'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the route is set on its port'
+  assert_eq "$before" "$(sv_ts_paths 9443)" 'a foreign handler on another port is preserved'
+  status_line=$(sv_ts_line 'serve status') || fail 'applying a route did not query serve status'
+  mutation_line=$(grep -n -E '^serve .*--bg' "$SV_ST/tailscale.log" | head -1 | cut -d: -f1)
+  [[ -n $mutation_line && $status_line -lt $mutation_line ]] || fail 'the route changed before serve status was read'
+}
+
+t_50_48() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" alpha /alpha http://127.0.0.1:8123 beta /beta http://127.0.0.1:8124
+  sv_ts_add 9443 /other http://127.0.0.1:8123
+  sv_ts_funnel 9443 on
+  local foreign
+  foreign=$(sv_ts_paths 9443)
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'alpha,beta'
+  assert_eq false "$(sv_has_problem service-route:alpha)" "alpha applies on a shared managed port ($sv_engine_out)"
+  assert_eq false "$(sv_has_problem service-route:beta)" "beta applies on a shared managed port ($sv_engine_out)"
+  assert_eq '/alpha=http://127.0.0.1:8123,/beta=http://127.0.0.1:8124' "$(sv_ts_paths 8443)" 'both managed paths exist on one port'
+  assert_eq 2 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'both managed routes are recorded'
+  assert_eq "$foreign" "$(sv_ts_paths 9443)" 'the foreign handler on another port is preserved'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'alpha'
+  assert_eq false "$(sv_has_problem service-route:beta)" "removing one shared path has no route problem ($sv_engine_out)"
+  assert_eq '/alpha=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'removing beta keeps the shared alpha path'
+  assert_eq alpha "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'removing beta keeps only the alpha route recorded'
+  assert_eq "$foreign" "$(sv_ts_paths 9443)" 'removing a shared path keeps the foreign handler'
+  if ! grep -q -F -- '--https=8443 --set-path=/beta off' "$SV_ST/tailscale.log"; then
+    fail 'removing a shared path did not turn off only that path'
+  fi
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:alpha)" "removing the last managed path has no route problem ($sv_engine_out)"
+  assert_eq '' "$(sv_ts_paths 8443)" 'removing the last managed path clears the port'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removing the last managed path clears recorded routes'
+  assert_eq "$foreign" "$(sv_ts_paths 9443)" 'removing managed paths keeps the foreign handler'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq '' "$(<"$SV_ST/tailscale.log")" 'no tailscale command runs when there are no routes'
+}
+
+t_50_49() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the initial route is set'
+  sv_ts_add 8443 /web http://127.0.0.1:9999
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a changed upstream refuses route removal'
+  assert_eq '/web=http://127.0.0.1:9999' "$(sv_ts_paths 8443)" 'a changed upstream is preserved'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'a refused removal keeps the applied route recorded'
+  assert_eq 0 "$(sv_ts_mutations)" 'a changed upstream is not turned off'
+  local status_line
+  status_line=$(sv_ts_line 'serve status') || fail 'route removal did not query serve status'
+  [[ $status_line -ge 1 ]] || fail 'the status query line is invalid'
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'the changed upstream still refuses a retried removal'
+  assert_eq '/web=http://127.0.0.1:9999' "$(sv_ts_paths 8443)" 'the retried removal preserves the changed upstream'
+}
+
+t_50_50() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  : >"$SV_ST/tailscale_status_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'an unreadable serve status refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'an unreadable status records no route'
+  assert_eq 0 "$(sv_ts_mutations)" 'an unreadable status does not change tailscale'
+  assert_eq '' "$(sv_ts_paths 8443)" 'an unreadable status leaves no handler'
+  rm -f "$SV_ST/tailscale_status_fail"
+  : >"$SV_ST/tailscale_status_malformed"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a malformed serve status refuses the route'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a malformed status records no route'
+  assert_eq 0 "$(sv_ts_mutations)" 'a malformed status does not change tailscale'
+  assert_eq '' "$(sv_ts_paths 8443)" 'a malformed status leaves no handler'
+  rm -f "$SV_ST/tailscale_status_malformed"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq false "$(sv_has_problem service-route:web)" "a readable status sets the route ($sv_engine_out)"
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'the readable status route is set'
+  assert_eq 1 "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].length' "$SV_DATA/services.applied.json")" 'the readable status route is recorded'
+  : >"$SV_ST/tailscale_status_fail"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'an unreadable status refuses route removal'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'an unreadable status preserves the handler'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'an unreadable status keeps the applied route'
+  assert_eq 0 "$(sv_ts_mutations)" 'an unreadable status does not turn off the route'
+  rm -f "$SV_ST/tailscale_status_fail"
+  sv_ts_funnel 8443 on
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a Funnel on the port refuses route removal'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'a Funnel preserves the handler'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'a Funnel keeps the applied route'
+  assert_eq 0 "$(sv_ts_mutations)" 'a Funnel is not turned off'
+  assert_eq true "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); puts d["AllowFunnel"].to_a.any?{|k,v| k.end_with?(":8443") && v==true}.to_s' "$SV_ST/tailscale_serve.json")" 'the Funnel setting is preserved'
+  sv_ts_funnel 8443 off
+  : >"$SV_ST/tailscale_nochange"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq true "$(sv_has_problem service-route:web)" 'a removal that leaves the handler refuses the off'
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'a removal that leaves the handler keeps it'
+  assert_eq web "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].map{|r| r["name"]}.join(",")' "$SV_DATA/services.applied.json")" 'a removal that leaves the handler keeps the applied route'
+  rm -f "$SV_ST/tailscale_nochange"
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:web)" "a verified removal clears the route ($sv_engine_out)"
+  assert_eq '' "$(sv_ts_paths 8443)" 'the verified removal clears the handler'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'the verified removal clears applied routes'
+  rm -f "$SV_ST/tailscale_serve.json"
+  : >"$SV_ST/tailscale_nochange"
+  : >"$SV_ST/tailscale.log"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(sv_has_problem service-route:web)" 'a set that leaves no handler refuses the route'
+  assert_eq '' "$(sv_ts_paths 8443)" 'a set that leaves no handler keeps no handler'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a set that leaves no handler records no route'
+  rm -f "$SV_ST/tailscale_nochange"
+}
+
+t_50_51() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  unset SHLVL TAILSCALE_BE_CLI
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq false "$(sv_has_problem service-route:web)" "setting a route without a shell has no problem ($sv_engine_out)"
+  assert_eq '/web=http://127.0.0.1:8123' "$(sv_ts_paths 8443)" 'setting a route without a shell creates the handler'
+  sv_engine_run "$SV_COMMIT" ''
+  assert_eq false "$(sv_has_problem service-route:web)" "removing a route without a shell has no problem ($sv_engine_out)"
+  assert_eq '' "$(sv_ts_paths 8443)" 'removing a route without a shell clears the handler'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'removing a route without a shell clears applied routes'
+}
+
+t_50_55() {
+  local saved_tmp=${TMPDIR:-}
+  TMPDIR=/private/tmp
+  sv_fixture
+  TMPDIR=$saved_tmp
+  export SV_AS=agent SV_AGENT_UID=503 SV_NO_LIVE=1
+  unset SV_PROXY
+  mkdir -p "$SV_ROOT/tools/demo/1.0/bin" || fail 'cannot make the tool folder'
+  chmod 755 "$SV_ROOT/tools" "$SV_ROOT/tools/demo" "$SV_ROOT/tools/demo/1.0" "$SV_ROOT/tools/demo/1.0/bin"
+  printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/tools/demo/1.0/bin/demo"
+  chmod 555 "$SV_ROOT/tools/demo/1.0/bin/demo"
+  ln -s 1.0 "$SV_ROOT/tools/demo/current"
+  local tool=$SV_ROOT/tools/demo/current/bin/demo
+  cat >"$SV_STORE/services-agent.json" <<JSON
+{"format":1,"commit":"$SV_COMMIT","account":{"name":"underground","owner":"owner","folder":"$SV_ROOT"},"services":[{"name":"ask","as":"agent","when_kind":"on_call","interval":null,"calendar":null,"argv":["$tool"],"paths":["$tool"],"limit":30,"allowed_args":[],"enabled":true,"held":false}]}
+JSON
+  chmod 444 "$SV_STORE/services-agent.json"
+  local rc=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-run" --root "$SV_ROOT" ask >/dev/null 2>"$SV_T/run_tool.err" || rc=$?
+  assert_eq 0 "$rc" "the real guard permits a tool current path ($(<"$SV_T/run_tool.err"))"
+}

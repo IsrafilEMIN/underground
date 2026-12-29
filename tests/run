@@ -10,7 +10,7 @@ stop() {
 
 ug_load_tests || stop crashed 'a test file cannot be read'
 
-dups=$(grep -hoE '^t_[0-9_]+\(\)' "$TESTS_DIR"/*.bash | sort | uniq -d)
+dups=$(ug_file_test_ids | sort | uniq -d)
 [[ -z $dups ]] || stop crashed "duplicate test ids: $dups"
 
 ids=()
@@ -66,11 +66,24 @@ finish() {
   exit 0
 }
 
+cleanup_tmp() {
+  local rc=$? bad=0 d
+  trap - EXIT
+  for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do
+    if ! ug_remove "$d" || [[ -e $d || -L $d ]]; then bad=1; fi
+  done
+  if ((bad)); then
+    printf 'run: cannot delete a test temp folder\n' >&2
+    [[ $rc != 0 ]] || exit "$ug_exit_crashed"
+  fi
+  exit "$rc"
+}
+
 run_test() {
   UG_TEST_ID=$1
   UG_TMPDIRS=()
   unset UG_RUN_DIR
-  trap 'for d in ${UG_TMPDIRS[@]+"${UG_TMPDIRS[@]}"}; do ug_remove "$d"; done' EXIT
+  trap cleanup_tmp EXIT
   "t_${1//./_}"
 }
 
@@ -99,31 +112,41 @@ done
 live_ids=()
 live_pids=()
 cleanup() {
+  local code=$? clean=0 i
   trap - EXIT INT TERM
-  local i
   for i in ${live_pids[@]+"${!live_pids[@]}"}; do
     kill -TERM -- "-${live_pids[i]}" 2>/dev/null || kill -TERM "${live_pids[i]}" 2>/dev/null
   done
   for i in ${live_pids[@]+"${!live_pids[@]}"}; do
     wait "${live_pids[i]}" 2>/dev/null
   done
-  exec 3>&-
-  ug_remove "$run_dir"
+  { exec 3>&-; } 2>/dev/null || true
+  ug_remove "$run_dir" || clean=$?
+  if ((clean != 0)) || [[ -e $run_dir || -L $run_dir ]]; then
+    printf 'run: cannot delete %s\n' "$run_dir" >&2
+    ug_note warning tests/run "cannot delete all of $run_dir"
+    [[ $code != 0 ]] || code=$ug_exit_crashed
+  fi
+  exit "$code"
 }
 trap cleanup EXIT
 trap 'exit "$ug_exit_interrupted"' INT
 trap 'exit "$ug_exit_stopped"' TERM
 
 run_one() {
-  local id=$1 dir=$run_dir/tmp/$1 rc=0 out
+  local id=$1 dir=$run_dir/tmp/$1 rc=0 out clean=0
   out=$(
     exec 3>&- 2>"$run_dir/err/$id"
     TMPDIR=$dir
     run_test "$id"
   ) || rc=$?
   printf '%s\n' "$out" >"$run_dir/out/$id" || rc=$ug_exit_crashed
+  ug_remove "$dir" 2>>"$run_dir/err/$id" || clean=$?
+  if ((clean != 0)) || [[ -e $dir || -L $dir ]]; then
+    printf 'run: cannot delete a test temp folder\n' >>"$run_dir/err/$id"
+    [[ $rc != 0 ]] || rc=$ug_exit_crashed
+  fi
   printf '%s\n' "$rc" >"$run_dir/rc/$id"
-  ug_remove "$dir" 2>>"$run_dir/err/$id"
 }
 
 slot() {

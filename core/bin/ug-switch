@@ -1,0 +1,108 @@
+#!/usr/bin/ruby
+require 'json'
+require 'etc'
+require_relative '../lib/services'
+require_relative '../lib/switch'
+require_relative '../lib/messages'
+
+program = 'ug-switch'
+if ARGV == ['help', 'exits']
+  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  exit 0
+end
+
+json_out = false
+config_path = nil
+old_target = nil
+old_plist = nil
+wait = 60
+args = ARGV.dup
+positional = []
+until args.empty?
+  arg = args.shift
+  case arg
+  when '--json' then json_out = true
+  when '--config'
+    config_path = args.shift
+    UG::Messages.stop(program, 'usage', '--config needs a path') if config_path.nil? || config_path.empty?
+  when /\A--config=(.*)\z/
+    config_path = Regexp.last_match(1)
+  when '--old'
+    old_target = args.shift
+    UG::Messages.stop(program, 'usage', '--old needs a launchd target') if old_target.nil? || old_target.empty?
+  when '--old-plist'
+    old_plist = args.shift
+    UG::Messages.stop(program, 'usage', '--old-plist needs a path') if old_plist.nil? || old_plist.empty?
+  when '--wait'
+    wait = args.shift.to_s
+    UG::Messages.stop(program, 'usage', '--wait needs a positive number of seconds') unless wait =~ /\A[0-9]+\z/ && wait.to_i >= 1
+    wait = wait.to_i
+  when /\A--/
+    UG::Messages.stop(program, 'usage', "unknown option #{arg}")
+  else
+    positional << arg
+  end
+end
+
+begin
+  raise UG::Error.new(78, 'switch-settings', 'missing --config <path>', 'give the host.yml path') if config_path.nil?
+  config = UG.config(config_path)
+  owner = config['account']['owner']
+  pw = begin
+    Etc.getpwuid(Process.uid)
+  rescue StandardError
+    nil
+  end
+  if Process.uid == 0 || pw.nil? || pw.name != owner
+    raise UG::Error.new(2, 'switch-refused', 'this command runs as the owner only', 'run it as the owner account')
+  end
+  switch = UG::Switch.new(config)
+  switch.old_target = old_target
+  switch.old_plist = old_plist
+  switch.wait = wait
+  action = positional.shift
+  case action
+  when 'status'
+    raise UG::Error.new(64, 'usage', 'status takes no service name', 'call it as the message shows') unless positional.empty?
+    result = switch.status
+    if json_out
+      puts JSON.generate(result)
+    else
+      puts "services on: #{result['enabled'].join(', ')}"
+    end
+    exit 0
+  when 'on', 'off'
+    name = positional.shift
+    raise UG::Error.new(64, 'usage', "#{action} needs one service name", 'call it as the message shows') if name.nil? || !positional.empty?
+    result = action == 'on' ? switch.on(name) : switch.off(name)
+    if json_out
+      puts JSON.generate(result)
+    else
+      puts "service #{name}: #{result['state']}"
+    end
+    exit 0
+  else
+    raise UG::Error.new(64, 'usage', 'usage: ug-switch --config PATH [--json] [--old TARGET --old-plist PATH] [--wait N] on|off NAME | status', 'call it as the message shows')
+  end
+rescue UG::Error => e
+  if json_out
+    puts JSON.generate('format' => 1, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action)
+  else
+    warn "#{program}: #{e.message}; #{e.action || 'read the reason'}"
+  end
+  exit e.code
+rescue Interrupt, SignalException
+  if json_out
+    puts JSON.generate('format' => 1, 'code' => 1, 'id' => 'switch-interrupted', 'text' => 'the switch was interrupted', 'do' => 'check the service state before trying again')
+  else
+    warn "#{program}: the switch was interrupted; check the service state before trying again"
+  end
+  exit 1
+rescue StandardError
+  if json_out
+    puts JSON.generate('format' => 1, 'code' => 70, 'id' => 'switch-crashed', 'text' => 'the switch failed unexpectedly', 'do' => 'read the log and fix the program')
+  else
+    warn "#{program}: the switch failed unexpectedly; read the log and fix the program"
+  end
+  exit 70
+end

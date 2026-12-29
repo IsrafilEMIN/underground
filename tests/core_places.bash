@@ -288,8 +288,9 @@ t_42_6() {
   /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d.fetch("error")["id"]=="tools-invalid")' "$CP_OUT" || fail 'invalid tools list uses tools-invalid'
   rm "$CP_SRC/tools.yml"
   printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
-  cp_run 0; cp_err 2 'nonempty services are refused'
-  [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places ]] || fail 'a refused list changed the store'
+  cp_run 0; cp_err 78 'invalid services are refused'
+  /usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); exit(d.fetch("error")["id"]=="services-invalid")' "$CP_OUT" || fail 'invalid services list uses services-invalid'
+  [[ ! -e $CP_STORE/current && ! -e $CP_DATA/places && ! -e $CP_DATA/services ]] || fail 'a refused list changed the store'
   rm "$CP_SRC/services.yml"
   printf 'places:\n  - from: tool:gh/bin/gh\n    to: .config/gh\n' >"$CP_SRC/places.yml"
   cp_run 0 '' "$CP_SRC" "$CP_COMMIT2"; cp_ok
@@ -829,4 +830,62 @@ t_42_28() {
   assert_eq old "$(<"$CP_STORE/$gen2/settings.yml")" 'the previous content is kept once'
   assert_eq 2 "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["placements"].length' "$CP_DATA/places/$gen2.json")" 'both preserved placements stay in the manifest'
   assert_eq "$CP_COMMIT2" "$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["real_commit"]' "$CP_DATA/places/$gen2.json")" 'the held manifest keeps the real commit'
+}
+
+t_50_41() {
+  cp_fixture
+  printf 'one\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local old gen stale stale_gen id
+  old=dddddddddddddddddddddddddddddddddddddddd
+  gen=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  stale=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  stale_gen=ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+  for id in "$old" "$gen" "$stale" "$stale_gen"; do
+    mkdir -p "$CP_STORE/$id" "$CP_DATA/commits/$id/owner"
+    chmod 700 "$CP_DATA/commits" "$CP_DATA/commits/$id" "$CP_DATA/commits/$id/owner"
+    printf 'old\n' >"$CP_STORE/$id/a"
+    printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$id" >"$CP_DATA/places/$id.json"
+    printf '{"format":1,"commit":"%s","services":[]}\n' "$id" >"$CP_DATA/services/$id.json"
+    printf 'secret\n' >"$CP_DATA/commits/$id/owner/secret.txt"
+    chmod 600 "$CP_DATA/places/$id.json" "$CP_DATA/services/$id.json"
+    chmod 400 "$CP_DATA/commits/$id/owner/secret.txt"
+    touch -t 202001010000 "$CP_STORE/$id/a" "$CP_DATA/places/$id.json" "$CP_DATA/services/$id.json" \
+      "$CP_DATA/commits/$id/owner/secret.txt" || fail 'cannot age commit files'
+    touch -t 202001010000 "$CP_STORE/$id" "$CP_DATA/commits/$id/owner" "$CP_DATA/commits/$id" ||
+      fail 'cannot age commit folders'
+  done
+  /usr/bin/ruby -rjson -e '
+out, store, data, old, gen, commit = ARGV
+doc = {
+  "format" => 1, "commit" => commit,
+  "jobs" => {
+    "one" => {
+      "commit" => old,
+      "argv" => ["#{store}/#{old}/a"],
+      "paths" => [File.join(data, "commits", old, "owner", "secret.txt")]
+    },
+    "two" => {
+      "argv" => ["#{store}/#{gen}/a"],
+      "paths" => [File.join(data, "commits", gen, "owner", "secret.txt")]
+    }
+  },
+  "routes" => []
+}
+File.write(out, JSON.generate(doc))
+' "$CP_DATA/services.applied.json" "$CP_STORE" "$CP_DATA" "$old" "$gen" "$CP_COMMIT" || fail 'cannot write applied services'
+  chmod 600 "$CP_DATA/services.applied.json"
+  printf 'places: []\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  [[ -d $CP_STORE/$old && -f $CP_DATA/places/$old.json && -f $CP_DATA/services/$old.json && -f $CP_DATA/commits/$old/owner/secret.txt ]] ||
+    fail 'an old commit referenced by an applied job keeps its store, manifests and private copy'
+  [[ -d $CP_STORE/$gen && -f $CP_DATA/places/$gen.json && -f $CP_DATA/services/$gen.json && -f $CP_DATA/commits/$gen/owner/secret.txt ]] ||
+    fail 'an old 64-hex generation referenced by an applied job path keeps its files'
+  [[ ! -e $CP_STORE/$stale && ! -e $CP_DATA/places/$stale.json && ! -e $CP_DATA/services/$stale.json && ! -e $CP_DATA/commits/$stale ]] ||
+    fail 'an unreferenced old commit and its private copy are pruned'
+  [[ ! -e $CP_STORE/$stale_gen && ! -e $CP_DATA/places/$stale_gen.json && ! -e $CP_DATA/services/$stale_gen.json && ! -e $CP_DATA/commits/$stale_gen ]] ||
+    fail 'an unreferenced old 64-hex generation and its private copy are pruned'
 }

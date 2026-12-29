@@ -5,6 +5,7 @@ require 'tmpdir'
 require_relative 'sync'
 require_relative 'tools'
 require_relative 'links'
+require_relative 'services'
 
 module UG
   class Places
@@ -20,6 +21,8 @@ module UG
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     KEYS_DIR = 'keys'.freeze
     MANIFEST_DIR = 'places'.freeze
+    SERVICES_DIR = 'services'.freeze
+    COMMITS_DIR = 'commits'.freeze
     PRIOR_SECONDS = 30 * 24 * 60 * 60
 
     attr_reader :tools_info
@@ -76,10 +79,10 @@ module UG
       tools = parse_tools(source)
       @had_tools = @tools_info[:present]
       @wish_pending = !@tools_info[:present] && @tools_info[:needed]
-      parse_services(source, tools)
       manifest = parse_places(source, tools)
       entries = manifest[:entries]
       owner_only = manifest[:owner_only]
+      services = parse_services(source, tools, owner_only)
       owner_real = owner_only_realpaths(source, owner_only)
 
       groups = group_entries(entries)
@@ -143,6 +146,11 @@ module UG
       manifest_old = nil
       manifest_existed = false
       manifest_written = false
+      services_manifest_path = nil
+      services_manifest_old = nil
+      services_manifest_existed = false
+      services_manifest_written = false
+      commit_copy_created = nil
       links_applied = false
       switched = false
       begin
@@ -210,6 +218,7 @@ module UG
         keys_dir = File.join(@store, KEYS_DIR)
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
         mpath = manifest_path(commit)
+        services_manifest_path = File.join(@data, SERVICES_DIR, "#{commit}.json")
         if exists_lstat?(mpath)
           st = File.lstat(mpath)
           unless st.file? && !st.symlink? && st.uid == Process.euid
@@ -232,6 +241,18 @@ module UG
 
         write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements)
         manifest_written = true
+
+        commit_copy_created = stage_owner_only!(source, owner_only, commit)
+        if exists_lstat?(services_manifest_path)
+          st = File.lstat(services_manifest_path)
+          unless st.file? && !st.symlink? && st.uid == Process.euid
+            unsafe!('the services manifest path is not a plain owner file')
+          end
+          services_manifest_existed = true
+          services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
+        end
+        write_services_manifest!(services_manifest_path, commit, services, owner_only, tools)
+        services_manifest_written = true
 
         if reuse
           target = nil
@@ -277,6 +298,20 @@ module UG
         if manifest_written
           begin
             restore_manifest!(mpath, manifest_existed, manifest_old)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        if services_manifest_written
+          begin
+            restore_manifest!(services_manifest_path, services_manifest_existed, services_manifest_old)
+          rescue StandardError
+            rollback_failed = true
+          end
+        end
+        if commit_copy_created
+          begin
+            FileUtils.rm_rf(commit_copy_created)
           rescue StandardError
             rollback_failed = true
           end
@@ -433,6 +468,8 @@ module UG
       validate_owner_dir!(@store, 0o022, 'the config store', create, 0o755)
       manifest_dir = File.join(@data, MANIFEST_DIR)
       validate_owner_dir!(manifest_dir, 0o077, 'the places manifest folder', create, 0o700)
+      validate_owner_dir!(File.join(@data, SERVICES_DIR), 0o077, 'the services manifest folder', create, 0o700)
+      validate_owner_dir!(File.join(@data, COMMITS_DIR), 0o077, 'the owner commit copy folder', false, 0o700)
       keys = File.join(@store, KEYS_DIR)
       if exists_lstat?(keys)
         st = File.lstat(keys)
@@ -729,28 +766,60 @@ module UG
       map
     end
 
-    def parse_services(source, _tools = nil)
-      parse_empty_list(source, 'services.yml', 'services')
+    def parse_services(source, tools = nil, owner_only = nil)
+      UG::Services.parse_services(source, tools, owner_only)
     end
 
-    def parse_empty_list(source, name, list_key)
-      path = File.join(source, name)
-      return unless exists_lstat?(path)
-      st = File.lstat(path)
-      unsafe!("#{name} is not a plain file") unless st.file? && !st.symlink?
-      doc = UG.yaml(path)
-      doc = {} if doc.nil?
-      settings_error!("#{name} must hold a map") unless doc.is_a?(Hash)
-      doc.each_key do |k|
-        unless ['format', list_key].include?(k)
-          settings_error!("#{name}: unknown field #{safe_field(k)}")
-        end
+    def stage_owner_only!(source, owner_only, commit)
+      root = File.join(@data, COMMITS_DIR)
+      items = owner_only.reject do |rel|
+        owner_only.any? { |other| other != rel && under_any?(rel, [other]) }
       end
-      settings_error!("#{name}: format must be 1") if doc.key?('format') && doc['format'] != 1
-      list = doc.key?(list_key) ? doc[list_key] : []
-      settings_error!("#{name}: #{list_key} must be a list") unless list.is_a?(Array)
-      refused!("#{name} lists #{list_key}, which are not supported in this step") unless list.empty?
-      nil
+      return nil if items.empty?
+      unless exists_lstat?(root)
+        Dir.mkdir(root, 0o700)
+        File.chmod(0o700, root)
+      end
+      target = File.join(root, commit)
+      if exists_lstat?(target)
+        st = File.lstat(target)
+        unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
+          unsafe!('the owner commit copy is not a plain owner folder')
+        end
+        verify_private_tree!(target)
+        return nil
+      end
+      stage = Dir.mktmpdir('.owner-', root)
+      File.chmod(0o700, stage)
+      begin
+        items.each do |rel|
+          src = File.join(source, rel)
+          next unless exists_lstat?(src)
+          st = File.lstat(src)
+          if st.symlink? || !(st.file? || st.directory?)
+            unsafe!("owner_only #{rel} holds a link or special file")
+          end
+          copy_private_item(source, rel, stage, rel)
+        end
+        verify_private_tree!(stage)
+        File.chmod(0o700, stage)
+        File.rename(stage, target)
+        stage = nil
+        target
+      ensure
+        FileUtils.rm_rf(stage) if stage && exists_lstat?(stage)
+      end
+    end
+
+    def write_services_manifest!(path, commit, services, owner_only, tools)
+      doc = { 'format' => 1, 'commit' => commit, 'services' => services,
+              'owner_only' => owner_only, 'tools' => tools }
+      UG.atomic(path, JSON.generate(doc), 0o600)
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(70, 'places-services', 'the services manifest cannot be written',
+                          'check the owner data folder and run the sync again')
     end
 
     def parse_places(source, tools)
@@ -1440,6 +1509,118 @@ module UG
       end
     end
 
+    def copy_private_item(root, rel, dest_root, dest_rel)
+      src_abs = File.join(root, rel)
+      st = File.lstat(src_abs)
+      dst_abs = File.join(dest_root, dest_rel)
+      make_private_parent_dirs(dest_root, dest_rel)
+      if st.directory?
+        Dir.mkdir(dst_abs, 0o700) unless exists_lstat?(dst_abs)
+        File.chmod(0o700, dst_abs)
+        copy_private_children(src_abs, dst_abs)
+      elsif st.file?
+        if st.symlink? || st.nlink > 1
+          unsafe!('places.yml: a source holds a link or hard link')
+        end
+        copy_private_file(src_abs, dst_abs, (st.mode & 0o111) != 0)
+      else
+        unsafe!('places.yml: a source is not a plain file or folder')
+      end
+    end
+    def make_private_parent_dirs(root, rel)
+      parts = rel.split('/')
+      parts[0...-1].each_with_index do |part, index|
+        path = File.join(root, parts[0..index].join('/'))
+        if exists_lstat?(path)
+          st = File.lstat(path)
+          unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
+            unsafe!('places.yml: a private parent path is not a closed folder')
+          end
+        else
+          Dir.mkdir(path, 0o700)
+          File.chmod(0o700, path)
+        end
+      end
+    end
+    def copy_private_children(src_dir, dst_dir)
+      Dir.entries(src_dir).sort.each do |name|
+        next if name == '.' || name == '..'
+        if CONTROL_RE.match?(name)
+          unsafe!('places.yml: a source holds a name with a control character')
+        end
+        if reserved_segment?(name)
+          unsafe!('places.yml: a source holds a reserved name')
+        end
+        src = File.join(src_dir, name)
+        dst = File.join(dst_dir, name)
+        st = File.lstat(src)
+        if st.symlink?
+          unsafe!('places.yml: a source holds a link')
+        elsif st.directory?
+          Dir.mkdir(dst, 0o700) unless exists_lstat?(dst)
+          File.chmod(0o700, dst)
+          copy_private_children(src, dst)
+        elsif st.file?
+          if st.nlink > 1
+            unsafe!('places.yml: a source holds a hard-linked file')
+          end
+          copy_private_file(src, dst, (st.mode & 0o111) != 0)
+        else
+          unsafe!('places.yml: a source holds a special file')
+        end
+      end
+    end
+    def copy_private_file(src, dst, executable)
+      File.open(src, 'rb') do |input|
+        File.open(dst, 'wb', 0o600) do |out|
+          IO.copy_stream(input, out)
+          out.flush
+          out.fsync
+        end
+      end
+      File.chmod(executable ? 0o500 : 0o400, dst)
+    end
+    def private_acl?(path)
+      out = nil
+      ok = false
+      begin
+        IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL) { |io| out = io.read }
+        ok = $?.nil? || $?.success?
+      rescue StandardError
+        ok = false
+      end
+      return false unless ok && out
+      lines = out.split("\n")
+      return false if lines.length <= 1
+      lines[1..-1].any? { |line| line =~ /\A\s*\d+:/ && line =~ /\ballow\b/ }
+    end
+    def verify_private_tree!(root)
+      st = File.lstat(root)
+      unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700 && !private_acl?(root)
+        unsafe!('the owner commit copy is not a closed folder')
+      end
+      Dir.entries(root).sort.each do |name|
+        next if name == '.' || name == '..'
+        if CONTROL_RE.match?(name) || reserved_segment?(name)
+          unsafe!('the owner commit copy holds an unsafe name')
+        end
+        path = File.join(root, name)
+        child = File.lstat(path)
+        if child.symlink?
+          unsafe!('the owner commit copy holds a link')
+        elsif child.directory?
+          verify_private_tree!(path)
+        elsif child.file?
+          mode = child.mode & 0o777
+          unless child.uid == Process.euid && child.nlink == 1 && (child.mode & 0o7000) == 0 &&
+                 [0o400, 0o500].include?(mode) && !private_acl?(path)
+            unsafe!('the owner commit copy holds a file that is not a closed private file')
+          end
+        else
+          unsafe!('the owner commit copy holds a special file')
+        end
+      end
+    end
     def copy_tree_item(root, rel, dest_root, dest_rel)
       src_abs = File.join(root, rel)
       st = File.lstat(src_abs)
@@ -1770,13 +1951,14 @@ module UG
 
     def prune_commits(keep_commit)
       cutoff = Time.now - PRIOR_SECONDS
+      referenced = applied_service_commits
       mdir = File.join(@data, MANIFEST_DIR)
       return unless exists_lstat?(mdir)
       Dir.entries(mdir).sort.each do |name|
         match = /\A([0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\.json\z/.match(name)
         next unless match
         old = match[1]
-        next if old == keep_commit
+        next if old == keep_commit || referenced.nil? || referenced.include?(old)
         mpath = File.join(mdir, name)
         begin
           mst = File.lstat(mpath)
@@ -1795,10 +1977,67 @@ module UG
             next
           end
           File.unlink(mpath) rescue nil
+          prune_commit_private!(old)
         elsif mst.mtime < cutoff
           File.unlink(mpath) rescue nil
+          prune_commit_private!(old)
         end
       end
+    end
+
+    def prune_commit_private!(commit)
+      copy = File.join(@data, COMMITS_DIR, commit)
+      begin
+        cst = File.lstat(copy)
+        FileUtils.rm_rf(copy) if cst.directory? && !cst.symlink? && cst.uid == Process.euid
+      rescue SystemCallError
+        nil
+      end
+      manifest = File.join(@data, SERVICES_DIR, "#{commit}.json")
+      begin
+        mst = File.lstat(manifest)
+        File.unlink(manifest) if mst.file? && !mst.symlink? && mst.uid == Process.euid
+      rescue SystemCallError
+        nil
+      end
+    end
+
+    def applied_service_commits
+      path = File.join(@data, 'services.applied.json')
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return []
+      end
+      unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 1_048_576
+        return nil
+      end
+      doc = Services.read_json(path, 1_048_576)
+      return nil unless doc.is_a?(Hash) && doc['format'] == 1
+      refs = {}
+      add = lambda do |value|
+        refs[value] = true if value.is_a?(String) && COMMIT_RE.match?(value)
+      end
+      add.call(doc['commit'])
+      jobs = doc['jobs'].is_a?(Hash) ? doc['jobs'] : {}
+      jobs.each_value do |spec|
+        next unless spec.is_a?(Hash)
+        add.call(spec['commit'])
+        %w[argv paths].each do |field|
+          list = spec[field]
+          next unless list.is_a?(Array)
+          list.each do |item|
+            next unless item.is_a?(String)
+            [@store + '/', File.join(@data, COMMITS_DIR) + '/'].each do |prefix|
+              next unless item.start_with?(prefix)
+              add.call(item[prefix.length..-1].split('/', 2).first)
+            end
+          end
+        end
+      end
+      refs.keys
+    rescue StandardError
+      nil
     end
   end
 end

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-ug_sync_commands=(ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-install-tool)
-ug_sync_libs=(sync.rb source.rb places.rb links.rb messages.rb exit-codes base.bash tools.rb tools-service.rb install-tool.bash)
+ug_sync_commands=(ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-install-tool ug-run ug-switch ug-service)
+ug_sync_libs=(sync.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb install-tool.bash)
 ug_sync_kept_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog)
 ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 ug_sync_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog synchost syncbin synclib syncagent toolsdaemon)
@@ -661,6 +661,58 @@ ug_sync_install_steps() {
   return 0
 }
 
+ug_sync_services_refusal() {
+  local state applied owner agent out rc=0 plist
+  state=$(ug_path "$(ug_sync_owner_dir_logical)/services.state.json")
+  applied=$(ug_path "$(ug_sync_owner_dir_logical)/services.applied.json")
+  owner=$(ug_path "$(ug_sync_store_logical)/services.json")
+  agent=$(ug_path "$(ug_sync_store_logical)/services-agent.json")
+  out=$(/usr/bin/ruby -rjson -e '
+def load_json(path)
+  return nil unless File.exist?(path) || File.symlink?(path)
+  st = File.lstat(path)
+  return :bad unless st.file? && !st.symlink?
+  d = JSON.parse(File.read(path, 2_097_153))
+  d.is_a?(Hash) ? d : :bad
+rescue StandardError
+  :bad
+end
+def fail_with(msg)
+  puts msg
+  exit 0
+end
+state, applied, owner, agent = ARGV
+d = load_json(state)
+fail_with("services state is unreadable; resolve services before remove-sync") if d == :bad
+if d.is_a?(Hash)
+  fail_with("services state is invalid; resolve services before remove-sync") unless d["enabled"].is_a?(Array)
+  fail_with("services are enabled; turn them off with ug-switch and run ug-sync, then --remove-sync") unless d["enabled"].empty?
+end
+d = load_json(applied)
+fail_with("services applied state is unreadable; resolve services before remove-sync") if d == :bad
+if d.is_a?(Hash)
+  fail_with("services still have applied jobs or routes; turn them off with ug-switch and run ug-sync, then --remove-sync") if (d["jobs"].is_a?(Hash) && !d["jobs"].empty?) || (d["routes"].is_a?(Array) && !d["routes"].empty?)
+end
+[owner, agent].each do |path|
+  d = load_json(path)
+  next if d.nil?
+  fail_with("services runtime manifest is unreadable; run ug-sync before remove-sync") if d == :bad
+  if d.is_a?(Hash) && d["services"].is_a?(Array) && d["services"].any? { |s| s.is_a?(Hash) && s["enabled"] == true }
+    fail_with("services are marked on; turn them off with ug-switch and run ug-sync, then --remove-sync")
+  end
+end
+' "$state" "$applied" "$owner" "$agent" 2>/dev/null) || rc=$?
+  if (( rc != 0 )); then ug_record_error="services state could not be checked; resolve services before remove-sync"; return 1; fi
+  if [[ -n $out ]]; then ug_record_error=$out; return 1; fi
+  for plist in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.svc.*.plist; do
+    if [[ -e $plist || -L $plist ]]; then
+      ug_record_error="service plist ${plist##*/} remains; resolve services before remove-sync"
+      return 1
+    fi
+  done
+  return 0
+}
+
 ug_sync_runtime_gone() {
   [[ ! -e $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
   ! ug_sync_agent_loaded || return 1
@@ -669,6 +721,7 @@ ug_sync_runtime_gone() {
   [[ ! -e $(ug_sync_host_path) && ! -L $(ug_sync_host_path) ]] || return 1
   [[ ! -e $(ug_sync_bin_path) && ! -L $(ug_sync_bin_path) ]] || return 1
   [[ ! -e $(ug_sync_lib_path) && ! -L $(ug_sync_lib_path) ]] || return 1
+  ug_sync_services_refusal || return 1
   return 0
 }
 
@@ -716,6 +769,7 @@ ug_sync_prove_body() {
   ug_step_name=live-compare
   if ! ug_root_look "$before" 'live after install'; then ug_fail_step live-compare; return 1; fi
   ug_step_name=sync-remove
+  if ! ug_sync_services_refusal; then printf '%s\n' "$ug_record_error" >&2; ug_fail_step sync-remove; return 1; fi
   if ! ug_sync_remove_runtime; then ug_fail_step sync-remove; return 1; fi
   if ! ug_sync_runtime_gone; then printf 'sync files remain after remove-sync\n' >&2; ug_fail_step sync-remove; return 1; fi
   ug_stage_row 'remove sync' 'taken back' 'ok' PASS
@@ -736,6 +790,7 @@ ug_sync_remove_prepare() {
   ug_record_error=''
   if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then ug_record_error="no record at $(ug_record_path)"; return 2; fi
   ug_record_load || return 1
+  if ! ug_sync_services_refusal; then return 1; fi
   local any=0 runtime=0
   for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
     kind=${line%% *}
@@ -777,20 +832,20 @@ ug_sync_remove_prepare() {
 
 ug_sync_normalize_root_config() {
   local json=$1 out line tag val key file found
-  local name='' owner='' folder='' branch='' source='' every='' log_days=''
+  local name='' owner='' folder='' branch='' source='' every='' log_days='' proxy_port=''
   local -a keys=()
   [[ -n $json ]] || return 1
-  out=$(printf '%s\n' "$json" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); a=d["account"] || {}; puts "name\t#{a["name"]}"; puts "owner\t#{a["owner"]}"; puts "folder\t#{a["folder"]}"; puts "every\t#{d["every"]}"; puts "branch\t#{d["branch"]}"; puts "source\t#{d["source"]}"; puts "log_days\t#{d["log_days"]}"; (a["login_keys"] || []).each { |k| puts "key\t#{k}" }' 2>/dev/null) || return 1
+  out=$(printf '%s\n' "$json" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); a=d["account"] || {}; puts "name\t#{a["name"]}"; puts "owner\t#{a["owner"]}"; puts "folder\t#{a["folder"]}"; puts "every\t#{d["every"]}"; puts "branch\t#{d["branch"]}"; puts "source\t#{d["source"]}"; puts "log_days\t#{d["log_days"]}"; puts "proxy_port\t#{d["proxy_port"]}" if d.key?("proxy_port"); (a["login_keys"] || []).each { |k| puts "key\t#{k}" }' 2>/dev/null) || return 1
   while IFS=$'\t' read -r tag val; do
     case $tag in
       name) name=$val ;; owner) owner=$val ;; folder) folder=$val ;;
-      every) every=$val ;; branch) branch=$val ;; source) source=$val ;; log_days) log_days=$val ;;
+      every) every=$val ;; branch) branch=$val ;; source) source=$val ;; log_days) log_days=$val ;; proxy_port) proxy_port=$val ;;
       key) keys+=("$val") ;;
       *) return 1 ;;
     esac
   done <<<"$out"
   [[ $name == "$cfg_name" && $owner == "$cfg_owner" && $folder == "$cfg_folder" ]] || return 1
-  [[ $branch == next && $every =~ ^[1-9][0-9]*$ && $log_days =~ ^[1-9][0-9]*$ && -n $source ]] || return 1
+  [[ $every =~ ^[1-9][0-9]*$ && $log_days =~ ^[1-9][0-9]*$ && -n $source && ( -z $proxy_port || $proxy_port =~ ^[1-9][0-9]*$ ) ]] || return 1
   ((${#keys[@]})) || return 1
   ((${#keys[@]} == ${#cfg_key_files[@]})) || return 1
   for key in "${keys[@]}"; do
@@ -806,7 +861,7 @@ ug_sync_normalize_root_config() {
   done
   cfg_sync_name=$name; cfg_sync_owner=$owner; cfg_sync_folder=$folder
   cfg_sync_branch=$branch; cfg_sync_source=$source; cfg_sync_every=$every; cfg_sync_log_days=$log_days
-  cfg_every=$every; cfg_source=$source; cfg_branch=$branch; cfg_log_days=$log_days
+  cfg_every=$every; cfg_source=$source; cfg_branch=$branch; cfg_log_days=$log_days; cfg_proxy_port=$proxy_port
   return 0
 }
 

@@ -66,6 +66,17 @@ t_25_13() {
   assert_eq '' "$(ls "$UG_TMPDIR/tmp")" 'a stopped run leaves no locked link behind'
 }
 
+t_25_23() {
+  rn_fixture
+  rn_test "  ug_mktemp_dir
+  mkdir \"\$UG_TMPDIR/stuck\" && printf x > \"\$UG_TMPDIR/stuck/file\" && chmod 555 \"\$UG_TMPDIR/stuck\" || fail \"cannot make a read-only folder\"
+  assert_eq good \"\$(<\"\$UG_REPO_ROOT/value\")\" \"the value is good\""
+  mkdir "$UG_TMPDIR/tmp"
+  TMPDIR=$UG_TMPDIR/tmp rn_ci local-mac
+  assert_eq 0 "$rn_rc" "a run with a read-only test folder ends with 0 ($rn_out)"
+  assert_eq '' "$(ls "$UG_TMPDIR/tmp")" 'tests and breaks remove read-only test folders'
+}
+
 t_25_1() {
   rn_fixture
   rn_ci local-mac
@@ -209,4 +220,65 @@ t_25_17() {
   PATH="$UG_TMPDIR/bin:$PATH" rn_ci counted
   [[ $rn_rc != 0 ]] || fail 'counted mode must refuse root'
   assert_contains 'does not run as root' "$(rn_file errors)" 'root cannot run the test command'
+}
+
+t_25_18() {
+  rn_fixture
+  printf 't_1_1() {\n  :\n}\nt_1_2 () {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  rn_ci local-mac
+  assert_eq 78 "$rn_rc" "a spaced test definition is planned ($rn_out)"
+  assert_contains 'must name each test once' "$(rn_file errors)" 'the unplaced spaced test is reported'
+  printf 't_1_1() {\n  :\n}\nt_1_1() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  rn_ci local-mac
+  assert_eq 78 "$rn_rc" "a duplicate test definition is refused ($rn_out)"
+  assert_contains 'duplicate test ids' "$(rn_file errors)" 'the duplicate definition is reported'
+}
+
+t_25_19() {
+  rn_fixture
+  printf 'linux|small|1.1 1.2\n' >"$RN_TREE/tests/places"
+  printf 't_1_1() {\n  :\n}\nt_1_2() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  mkdir -p "$RN_BASE/linux/one-run" || fail 'cannot make the Linux result'
+  printf 'ok 1.1\n' >"$RN_BASE/linux/one-run/tests"
+  printf 'ok 1.2\ncaught 1.1\ncaught 1.2\n' >"$RN_BASE/linux/one-run/breaks"
+  RN_LINUX=success rn_ci final
+  assert_eq 66 "$rn_rc" "a phase line in the wrong file is refused ($rn_out)"
+  assert_contains 'did not run each planned test and break once' "$(rn_file errors)" 'the wrong-file result is reported'
+}
+
+t_25_20() {
+  rn_fixture
+  rn_test 'exit 9'
+  rn_counted 70 '{"planned":2,"passed":0,"failed":1}'
+}
+
+t_25_21() {
+  rn_fixture
+  rn_ci local-mac
+  assert_eq 0 "$rn_rc" "an evidence run passes ($rn_out)"
+  assert_contains 'tests start ' "$(rn_file phases)" 'the phase ledger records the test phase start'
+  assert_contains 'tests end 0 ' "$(rn_file phases)" 'the phase ledger records the test phase end'
+  assert_contains 'breaks start ' "$(rn_file phases)" 'the phase ledger records the break phase start'
+  assert_contains 'breaks end 0 ' "$(rn_file phases)" 'the phase ledger records the break phase end'
+  assert_contains 'digest:' "$(rn_file inputs)" 'the inputs file records a digest'
+  assert_contains 'system:' "$(rn_file environment)" 'the environment file records the system'
+  local digest
+  digest=$(sed -n 's/^digest: //p' "$rn_run/inputs")
+  assert_contains "inputs: $digest" "$(rn_file summary)" 'the summary prints the exact inputs digest'
+  assert_contains 'environment:' "$(rn_file summary)" 'the summary carries the environment'
+  assert_contains 'cleanup: completed' "$(rn_file summary)" 'the summary records cleanup'
+  assert_contains 'status: completed' "$(rn_file cleanup)" 'the cleanup record is accurate'
+}
+
+t_25_22() {
+  rn_fixture
+  printf 'linux|small|1.1 1.2\n' >"$RN_TREE/tests/places"
+  printf 't_1_1() {\n  :\n}\nt_1_2() {\n  :\n}\n' >"$RN_TREE/tests/small.bash"
+  mkdir -p "$RN_BASE/linux/one-run" || fail 'cannot make the Linux result'
+  printf 'ok 1.1\nok 1.2\n' >"$RN_BASE/linux/one-run/tests"
+  printf 'caught 1.1\ncaught 1.2\n' >"$RN_BASE/linux/one-run/breaks"
+  RN_LINUX=success rn_ci final
+  assert_eq 0 "$rn_rc" "a complete final artifact passes ($rn_out)"
+  assert_contains 'tests passed: 2' "$(rn_file summary)" 'the final summary counts the tests from the artifact'
+  assert_contains 'breaks caught: 2' "$(rn_file summary)" 'the final summary counts the breaks from the artifact'
 }

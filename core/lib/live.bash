@@ -39,6 +39,9 @@ ug_plan_refusal_checks() {
   live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
   [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
   for port in $ug_live_ports; do [[ $port == "$ug_pf_port" ]] && ug_refuse 77 "port $ug_pf_port is a live port"; done
+  if (( ${cfg_sync:-0} )) && [[ -n ${cfg_proxy_port:-} ]]; then
+    for port in $ug_live_ports; do [[ $port == "$cfg_proxy_port" ]] && ug_refuse 77 "proxy_port $cfg_proxy_port is a live port; choose another port until the live installation is off"; done
+  fi
   for logical in "$cfg_folder" "/Users/$cfg_name" "$ug_ssh_file_logical"; do
     parent=${logical%/*}; [[ -n $parent ]] || parent=/; canon_code=$(ug_path "$parent"); canon_code=$(ug_canon "$canon_code") || { ug_refuse 77 "cannot resolve parent folder of $logical"; continue; }
     ug_is_root_owned_path "$canon_code" || ug_refuse 77 "parent folder $parent of $logical can be written by someone other than root"
@@ -84,6 +87,7 @@ ug_plan_refusal_checks() {
   done
   for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
+    case ${f##*/} in underground.svc.*.plist) continue ;; esac
     if [[ ${f##*/} == underground.sources.plist ]]; then
       if (( ${cfg_sync:-0} )); then continue; fi
       if (( ug_record_present )) && ug_record_has "syncagent $cfg_owner_home/Library/LaunchAgents/underground.sources.plist"; then continue; fi

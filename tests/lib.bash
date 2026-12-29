@@ -58,9 +58,15 @@ ug_sed() {
 }
 
 ug_remove() {
-  rm -rf "$1" 2>/dev/null && return 0
-  /usr/bin/find "$1" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
-  rm -rf "$1"
+  local target=$1
+  [[ -n $target && $target != / && $target != . && $target != .. ]] || return 1
+  rm -rf -- "$target" 2>/dev/null && return 0
+  [[ -e $target || -L $target ]] || return 0
+  /usr/bin/find -P "$target" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
+  if [[ -d $target && ! -L $target ]]; then
+    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+  fi
+  rm -rf -- "$target" 2>/dev/null
 }
 
 ug_mktemp_dir() {
@@ -150,6 +156,20 @@ ug_test_ids() {
     [[ $fn == t_* ]] || continue
     printf '%s\n' "${fn#t_}" | tr '_' '.'
   done
+}
+
+ug_file_test_ids() {
+  local file dir=${BASH_SOURCE[0]%/*}
+  for file in "$dir"/*.bash; do
+    [[ -f $file && ${file##*/} != lib.bash ]] || continue
+    awk '
+      match($0, /^[[:space:]]*(function[[:space:]]+)?t_[0-9_]+[[:space:]]*\(\)/) {
+        line = $0
+        sub(/^[[:space:]]*(function[[:space:]]+)?/, "", line)
+        sub(/[[:space:]]*\(\).*/, "", line)
+        print substr(line, 3)
+      }' "$file"
+  done | tr '_' '.'
 }
 
 ug_shard_ids() {

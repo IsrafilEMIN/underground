@@ -7,6 +7,7 @@ baseline=c5c4460b8acb0dbb4f4e71165c802d5b079f4491
 bash_version=3.2.57
 bash_sha256=3fa9daf85ebf35068f090ce51283ddeeb3c75eb5bc70b1a4a7cb05868bfe06a4
 keep_runs=20
+skipped=0
 mode=${1:-}
 base=${2:-${RUNNER_TEMP:+$RUNNER_TEMP/results}}
 base=${base:-$HOME/.local/state/underground/test-runs}
@@ -16,11 +17,15 @@ stop() {
   ug_stop ci "$1" "$2"
 }
 
-test_ids() { sed -n 's/^t_\([0-9_]*\)().*/\1/p' tests/*.bash | tr _ . | sort; }
+phase() { local name=$1 event=$2; shift 2; printf '%s %s %s\n' "$name" "$event" "$*" >>"$run/phases"; }
+
+test_ids() { (ug_load_tests && ug_test_ids) | sort; }
 place_ids() { awk -F '|' -v places=" $* " 'index(places, " " $1 " ") { print $3 }' tests/places | tr ' ' '\n' | sort; }
 
 check_places() {
-  local wrong
+  local wrong dups
+  dups=$(ug_file_test_ids | sort | uniq -d)
+  [[ -z $dups ]] || stop settings "duplicate test ids: $dups"
   wrong=$(diff <(test_ids) <(place_ids linux mac both)) ||
     stop settings "tests/places must name each test once: $wrong"
 }
@@ -58,26 +63,44 @@ save() {
 }
 
 run_tests() {
+  local rc=0
   # Count each test and its break before either phase can stop the run.
   if [[ $mode == counted ]]; then
     printf '%s\n' "$((2 * $#))" >"$run/planned"
   fi
-  save tests tests/run "$@"
-  save breaks tests/breaks/run "$@"
+  printf '%s\n' "$@" >"$run/plan"
+  phase tests start "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  save tests tests/run "$@" || rc=$?
+  phase tests end "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ((rc == 0)) || return "$rc"
+  phase breaks start "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  save breaks tests/breaks/run "$@" || rc=$?
+  phase breaks end "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  return "$rc"
 }
 
 complete() {
-  local where=$1 ids=$2 dir=$3 want got count
+  local where=$1 ids=$2 dir=$3 want_tests want_breaks got_tests got_breaks count detail
   [[ -f $dir/tests && -f $dir/breaks ]] || stop missing "$where left no results"
-  want=$({ sed 's/^/ok /' <<<"$ids"; sed 's/^/caught /' <<<"$ids"; } | sort)
-  got=$(sort "$dir/tests" "$dir/breaks")
-  [[ $want == "$got" ]] || stop missing "$where did not run each planned test and break once: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed -n '1,20p')"
+  want_tests=$(sed 's/^/ok /' <<<"$ids" | sort)
+  want_breaks=$(sed 's/^/caught /' <<<"$ids" | sort)
+  got_tests=$(sort "$dir/tests")
+  got_breaks=$(sort "$dir/breaks")
+  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
+    detail="tests $(diff <(printf '%s\n' "$want_tests") <(printf '%s\n' "$got_tests") | sed -n '1,10p' || true); breaks $(diff <(printf '%s\n' "$want_breaks") <(printf '%s\n' "$got_breaks") | sed -n '1,10p' || true)"
+    stop missing "$where did not run each planned test and break once: $detail"
+  fi
   count=$(wc -l <<<"$ids" | tr -d ' ')
   printf '%s: %s tests passed and %s breaks were caught\n' "$where" "$count" "$count"
 }
 
 work() {
   local ids dirs old=() code=0 kind
+  if ((skipped)); then
+    ug_note missing 'tests/ci local-mac' 'skipped: only documents outside tests change; record the skip'
+    printf 'the Mac tests are skipped: only documents outside tests change; record the skip\n'
+    return "$ug_exit_missing"
+  fi
   case $mode in
     linux)
       check_places
@@ -117,9 +140,12 @@ work() {
       esac
       check_places
       ids=$(planned linux)
+      printf '%s\n' "$ids" >"$run/plan"
       dirs=("$base"/linux/*/)
       ((${#dirs[@]} == 1)) || stop missing "expected one Linux result folder, found ${#dirs[@]}"
       complete linux "$ids" "${dirs[0]%/}"
+      cp "${dirs[0]}/tests" "$run/tests"
+      cp "${dirs[0]}/breaks" "$run/breaks"
       ;;
     *) stop usage 'tests/ci linux|local-mac|counted|install|final [results folder]' ;;
   esac
@@ -135,9 +161,9 @@ drop_old_runs() {
   done
 }
 
-if [[ $mode == local-mac && $(tests/report start) == skip ]]; then
-  printf 'the Mac tests are not needed: only documents outside tests change\n'
-  exit 0
+if [[ $mode == local-mac ]]; then
+  report_start=$(tests/report start) || report_start=
+  [[ $report_start == skip ]] && skipped=1
 fi
 started=$(date +%s)
 commit=$(git rev-parse HEAD 2>/dev/null) || commit=none
@@ -159,6 +185,13 @@ set +e
 ) 2>&1 | ug_redact | tee "$run/log"
 code=${PIPESTATUS[0]}
 set -e
+test_bash=$(/bin/bash -c 'printf %s "$BASH_VERSION"' 2>/dev/null) || test_bash=$BASH_VERSION
+{
+  printf 'system: %s\n' "$(uname -s)"
+  printf 'machine: %s\n' "$(uname -m)"
+  printf 'bash: %s\n' "$test_bash"
+  printf 'commit: %s\n' "$commit"
+} >"$run/environment"
 name=$(ug_exit_name "$code") || name=unknown
 case $name in
   done | interrupted | stopped) ;;
@@ -175,26 +208,64 @@ tests_passed=$(lines ok tests)
 tests_failed=$(lines failed failures)
 breaks_caught=$(lines caught breaks)
 breaks_missed=$(lines missed failures)
+crashed_count=$(lines crashed errors)
+missing_count=$(lines missing errors)
+{
+  printf 'mode: %s\n' "$mode"
+  printf 'commit: %s\n' "$commit"
+  if [[ -f $run/plan && -s $run/plan ]]; then
+    printf 'plan:\n'
+    sed 's/^/  /' "$run/plan"
+  fi
+  input_list=$(find tests host/lib/exit-codes host/lib/exit.bash host/agent/secret-pattern -type f 2>/dev/null | LC_ALL=C sort || true)
+  while IFS= read -r local_input; do
+    [[ -n $local_input && -f $local_input ]] || continue
+    printf 'input %s %s\n' "$local_input" "$(_ug_sha256 <"$local_input")"
+  done <<<"$input_list"
+} >"$run/inputs"
+printf 'digest: %s\n' "$(_ug_sha256 <"$run/inputs")" >>"$run/inputs"
+inputs_digest=$(sed -n 's/^digest: //p' "$run/inputs")
+cleanup_status=completed
+if grep -q 'cannot delete' "$run/warnings" "$run/errors" "$run/failures" 2>/dev/null; then
+  cleanup_status=incomplete
+fi
 {
   printf 'command: tests/ci %s\n' "$mode"
   printf 'commit: %s\n' "$commit"
   printf 'files changed after the commit: %s\n' "$changed"
   printf 'seconds: %s\n' "$(($(date +%s) - started))"
   printf 'exit code: %s (%s)\n' "$code" "$name"
+  printf 'environment: %s %s, bash %s\n' "$(uname -s)" "$(uname -m)" "$test_bash"
+  printf 'inputs: %s\n' "$inputs_digest"
   printf 'tests passed: %s\n' "$tests_passed"
   printf 'tests failed: %s\n' "$tests_failed"
   printf 'breaks caught: %s\n' "$breaks_caught"
   printf 'breaks missed: %s\n' "$breaks_missed"
-  printf 'crashed: %s\n' "$(lines crashed errors)"
-  printf 'results missing: %s\n' "$(lines missing errors)"
+  printf 'crashed: %s\n' "$crashed_count"
+  printf 'results missing: %s\n' "$missing_count"
   printf 'warnings: %s\n' "$(lines warning warnings)"
+  if ((skipped)); then
+    printf 'skipped: only documents outside tests change\n'
+  else
+    printf 'skipped: none\n'
+  fi
+  printf 'cleanup: %s; run folder kept\n' "$cleanup_status"
 } | ug_redact | tee "$run/summary"
+{
+  printf 'run folder: %s\n' "$run"
+  if [[ $cleanup_status == completed ]]; then
+    printf 'temporary folders: removed by the runner\n'
+  else
+    printf 'temporary folders: some leftovers could not be removed\n'
+  fi
+  printf 'status: %s\n' "$cleanup_status"
+} >"$run/cleanup"
 [[ $mode != local-mac ]] || tests/report finish "$run" || true
 printf 'results: %s\n' "$run"
 if [[ $mode == counted && -s $run/planned ]]; then
   planned_count=$(<"$run/planned")
   passed_count=$((tests_passed + breaks_caught))
-  failed_count=$((tests_failed + breaks_missed))
+  failed_count=$((tests_failed + breaks_missed + crashed_count + missing_count))
   printf '{"planned":%s,"passed":%s,"failed":%s}\n' "$planned_count" "$passed_count" "$failed_count"
 fi
 exit "$code"

@@ -73,6 +73,20 @@ module UG
       rescue StandardError
         failure = Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation')
       end
+      if !check && result
+        begin
+          # current can be a held generation, so let the engine read its commit.
+          svc = Services::Engine.new(@config, @data, @store).apply(lock: true)
+          result = result.merge('services' => svc)
+        rescue Error => e
+          raise e if e.code == 75 && e.id == 'services-busy'
+          id = e.id.to_s.empty? ? 'services-error' : e.id.to_s
+          result = result.merge('services' => {
+            'facts' => [], 'held' => [],
+            'problems' => [{ 'id' => "services:#{id}", 'text' => e.message, 'do' => e.action || 'read the log and run: ug-sync' }]
+          })
+        end
+      end
       unless check
         Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)
       end
