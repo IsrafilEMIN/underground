@@ -1782,7 +1782,7 @@ t_40_50() {
   assert_eq 1 "$rc" 'a planned stage gid held by another local group is refused'
   assert_contains 'identity number already used' "$(<"$err")" 'the stage gid refusal names the collision'
   assert_contains 'choose another identity' "$(<"$err")" 'the stage gid refusal says to choose another identity'
-  ug_group_exists _ugstage && fail 'the refused stage group was created'
+  if ug_group_exists _ugstage; then fail 'the refused stage group was created'; fi
 }
 
 t_40_51() {
