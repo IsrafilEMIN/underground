@@ -1,6 +1,4 @@
 # shellcheck shell=bash
-# The work of core/bin/ug-install-tool. Start that program, not this file: it
-# empties the environment first. Anything more than what it passes on is refused.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   set -uo pipefail
   umask 022
@@ -19,19 +17,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   done
 fi
 
-# Installs one pinned tool version into a store, or goes back to a stored one:
-#   STORE/NAME/VERSION/            the files, read-only
-#   STORE/NAME/.manifest-VERSION   what was installed: archive hash, file hashes
-#   STORE/NAME/current             link to the version in use
-#   STORE/install.log              one JSON line for each run that got the lock and
-#                                  changed or failed: at, tool, version, archive,
-#                                  event (installed, switched, failed), exit, reason
-# Only _ugstage downloads, unpacks and starts tools for the root installer.
-# Root reads staged files only after all non-system staging processes have ended.
-
 ins_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-# A non-root installer serves a store owned by its caller: the files it writes
-# belong to that user, so that user is the trusted owner for verification.
 if (( EUID != 0 )) && [[ -z ${ug_trusted_owner:-} ]]; then
   ug_trusted_owner=$(/usr/bin/id -un 2>/dev/null) || ug_trusted_owner=
 fi
@@ -40,72 +26,30 @@ source "$ins_lib_dir/base.bash"
 ins_src_root=$(cd "$ins_lib_dir/.." && pwd -P)
 
 ins_reset() {
-  ins_name=
-  ins_version=
-  ins_url=
-  ins_sha256=
-  ins_kind=bin
-  ins_program=
-  ins_store=
-  ins_stage_user=_ugstage
-  ins_stage_only=0
-  ins_test_seconds=15
-  ins_max_files=5000
-  ins_max_bytes=$((512 * 1024 * 1024))
-  ins_unpack_seconds=300
-  ins_test_args=(--version)
-  ins_has_test_args=0
-  ins_tools=
-  ins_strip=0
-  ins_reason=
-  ins_hook=
-  ins_event=failed
-  ins_uid=
-  ins_stage_uid=
-  ins_tool_dir=
-  ins_dest=
-  ins_current_link=
-  ins_manifest=
-  ins_test_file=
-  ins_timeout_bin=
-  ins_stage=
-  ins_verified=
-  ins_fail_stage=check
-  ins_fail_error=
-  ins_fail_action=
-  ins_fail_retry=none
-  ins_net_mode=none
-  ins_net_bin=
-  ins_net_ready=0
+  ins_name= ins_version= ins_url= ins_sha256= ins_kind=bin ins_program= ins_store= ins_tools=
+  ins_stage_user=_ugstage ins_stage_only=0 ins_test_seconds=15 ins_max_files=5000 ins_strip=0
+  ins_max_bytes=$((512 * 1024 * 1024)) ins_unpack_seconds=300 ins_test_args=(--version)
+  ins_has_test_args=0 ins_reason= ins_hook= ins_event=failed ins_uid= ins_stage_uid= ins_tool_dir=
+  ins_dest= ins_current_link= ins_manifest= ins_test_file= ins_timeout_bin= ins_stage= ins_verified=
+  ins_fail_stage=check ins_fail_error= ins_fail_action= ins_fail_retry=none ins_net_mode=none
+  ins_net_bin= ins_net_ready=0
   ins_net_profile='(version 1)(allow default)(deny network*)'
 }
 
 ins_fail_at() {
-  ins_fail_stage=$1
-  ins_fail_error=$2
-  ins_fail_action=$3
-  ins_fail_retry=$4
-}
-
-ins_detail_safe() {
-  local v=$1
-  v=${v//[^A-Za-z0-9 .,:;_-]/ }
-  printf '%s' "$v"
+  ins_fail_stage=$1 ins_fail_error=$2 ins_fail_action=$3 ins_fail_retry=$4
 }
 
 ins_emit_detail() {
-  local kind=$1 t action
-  action=$ins_fail_action
+  local kind=$1 t action=${ins_fail_action:-} stage=${ins_fail_stage:-check} retry=${ins_fail_retry:-none}
+  local bad='[^A-Za-z0-9 .,:;_-]' error=${ins_fail_error:-$1}
   if [[ -z $action ]]; then
     t=ug_todo_$kind
     action=${!t}
     [[ -n $action ]] || action='read the failure and fix it'
   fi
   printf 'ug-install-tool-detail: {"stage":"%s","error":"%s","action":"%s","retry":"%s"}\n' \
-    "$(ins_detail_safe "${ins_fail_stage:-check}")" \
-    "$(ins_detail_safe "${ins_fail_error:-$kind}")" \
-    "$(ins_detail_safe "$action")" \
-    "$(ins_detail_safe "${ins_fail_retry:-none}")" >&2
+    "${stage//$bad/ }" "${error//$bad/ }" "${action//$bad/ }" "${retry//$bad/ }" >&2
 }
 
 ins_die() {
@@ -135,9 +79,6 @@ ins_acl_bad() {
   [[ $out == *' allow '* ]]
 }
 
-# As root: $1 and every folder above it belong to ug_trusted_owner and nobody
-# else can write in them. Above $1 a sticky folder such as /private/var/tmp is
-# safe too, because others cannot rename in it. A test root prefix stops the walk.
 ins_check_folders() {
   local top=$1 folder=$1 mode owner meta stop=''
   ins_is_root || return 0
@@ -152,8 +93,8 @@ ins_check_folders() {
     if (( (8#$mode & 8#022) != 0 )) && { [[ $folder == "$top" ]] || (( (8#$mode & 8#1000) == 0 )); }; then
       ins_die unsafe "$folder must be writable by $ug_trusted_owner only"
     fi
-    if ins_acl_bad "$folder"; then ins_die unsafe "$folder has an access list that gives extra rights"; fi
-    if [[ $folder == / || ( -n $stop && $folder == "${stop%/}" ) ]]; then return 0; fi
+    ins_acl_bad "$folder" && ins_die unsafe "$folder has an access list that gives extra rights"
+    [[ $folder == / || ( -n $stop && $folder == "${stop%/}" ) ]] && return 0
     folder=${folder%/*}
     folder=${folder:-/}
   done
@@ -167,15 +108,15 @@ ins_check_file() {
   mode=$(ug_mode_of "$file") || ins_die unsafe "$file cannot be read"
   [[ ${meta%%:*} == "$ug_trusted_owner" ]] || ins_die unsafe "$file must belong to $ug_trusted_owner"
   (( (8#$mode & 8#022) == 0 )) || ins_die unsafe "$file must not be writable by group or others"
-  if ins_acl_bad "$file"; then ins_die unsafe "$file has an access list that gives extra rights"; fi
+  ins_acl_bad "$file" && ins_die unsafe "$file has an access list that gives extra rights"
+  return 0
 }
-# Refuses before the store changes when recovery blocks, cleans up or holds
-# this tool. A missing recovery folder means there is no recovery state.
 ins_recovery_gate() {
   local root="${ins_store%/}" out rc=0
   root=${root%/*}
-  [[ -n $root ]] || root=/
-  out=$(/usr/bin/ruby -I "$ins_lib_dir" -rtools -e '
+  root=${root:-/}
+  [[ -e $root/recovery || -L $root/recovery ]] || return 0
+  out=$(/usr/bin/ruby --disable-gems -rrbconfig -I "$ins_lib_dir" -rtools -e '
 result = UG::Tools.recovery_gate(ARGV[0], ARGV[1], ARGV[2])
 exit 0 unless result
 puts result[1]
@@ -190,7 +131,6 @@ exit result[0]
   esac
 }
 
-# A process that foreign code left behind could still change files of _ugstage.
 ins_end_stage_processes() {
   local try rows pid name
   [[ $ins_stage_user != none ]] || return 0
@@ -198,7 +138,6 @@ ins_end_stage_processes() {
     rows=$(ug_stage_leftovers "$ins_stage_uid") || return 1
     [[ -n $rows ]] || return 0
     while read -r pid name; do
-      # Signal as the staging user, never as root against a possibly reused PID.
       ins_run_as_stage /bin/kill -KILL "$pid" 2>/dev/null || true
     done <<<"$rows"
     sleep 0.1
@@ -207,12 +146,10 @@ ins_end_stage_processes() {
 }
 
 ins_clear_stage_user() {
-  if ! ins_end_stage_processes; then
+  ins_end_stage_processes ||
     ins_fail cleanup stage-processes 'remove the lingering staging process' none unsafe 'cannot end the processes of _ugstage'
-  fi
 }
 
-# Takes a folder away from _ugstage: closed first, then no process is left in it.
 ins_take_back() {
   [[ $ins_stage_user != none ]] || return 0
   ins_must chown "$ug_trusted_owner" "$1"
@@ -221,7 +158,6 @@ ins_take_back() {
 }
 
 ins_run_as_stage() {
-  # Without file 9, so that foreign code cannot keep the lock.
   if [[ $ins_stage_user == none ]]; then
     "$@" 9>&-
   else
@@ -229,34 +165,25 @@ ins_run_as_stage() {
   fi
 }
 
-# Unpacking and the start test run without network through the system's own
-# control (Seatbelt on macOS, a network namespace on Linux) when available and
-# its probe passes; without that control, no untrusted code runs.
 ins_net_probe() {
-  local mode=$1 bin=$2 noun=$3 probe_ok=0
+  local mode=$1 bin=$2 noun=$3
   ins_check_file "$bin"
   [[ -x $bin ]] || ins_die unsafe "the network $noun $bin is not executable"
   if [[ $mode == sandbox ]]; then
-    ins_run_as_stage "$bin" -p "$ins_net_profile" /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+    ins_run_as_stage "$bin" -p "$ins_net_profile" /usr/bin/true >/dev/null 2>&1 || return 0
   elif [[ $ins_stage_user != none && ${ins_uid:-} -eq 0 ]]; then
-    "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+    "$bin" -n -- /usr/bin/true >/dev/null 2>&1 || return 0
   else
-    ins_run_as_stage "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+    ins_run_as_stage "$bin" -n -- /usr/bin/true >/dev/null 2>&1 || return 0
   fi
-  if (( probe_ok == 1 )); then
-    ins_net_bin=$bin
-    ins_net_mode=$mode
-  fi
+  ins_net_bin=$bin ins_net_mode=$mode
 }
 
 ins_net_detect() {
-  local bin='' action='fix the system network isolation tool'
-  if [[ $ug_os == Darwin ]]; then
-    action='fix the system network sandbox'
-  fi
+  local bin action='fix the system network isolation tool'
+  [[ $ug_os == Darwin ]] && action='fix the system network sandbox'
   ins_fail_at check network-control "$action" none
-  ins_net_mode=none
-  ins_net_bin=
+  ins_net_mode=none ins_net_bin=
   if command -v sandbox-exec >/dev/null 2>&1; then
     bin=$(command -v sandbox-exec)
     ins_fail_at check network-control 'fix the system network sandbox' none
@@ -270,14 +197,10 @@ ins_net_detect() {
 
 ins_net_ensure() {
   [[ $ins_net_ready == 0 ]] || return 0
-  local -a saved
-  saved=("$ins_fail_stage" "$ins_fail_error" "$ins_fail_action" "$ins_fail_retry")
+  local -a saved=("$ins_fail_stage" "$ins_fail_error" "$ins_fail_action" "$ins_fail_retry")
   ins_net_detect
-  [[ $ins_net_mode == none ]] && ins_die failed 'network isolation is unavailable; no untrusted code was run'
-  ins_fail_stage=${saved[0]}
-  ins_fail_error=${saved[1]}
-  ins_fail_action=${saved[2]}
-  ins_fail_retry=${saved[3]}
+  [[ $ins_net_mode != none ]] || ins_die failed 'network isolation is unavailable; no untrusted code was run'
+  ins_fail_stage=${saved[0]} ins_fail_error=${saved[1]} ins_fail_action=${saved[2]} ins_fail_retry=${saved[3]}
   ins_net_ready=1
 }
 
@@ -307,7 +230,6 @@ ins_sweep() {
 
 ins_finish() {
   local rc=$? sanitized
-  # With a foreign process still alive, root removes nothing; the next run does.
   if ins_end_stage_processes; then
     ins_sweep
   fi
@@ -318,19 +240,15 @@ ins_finish() {
   fi
 }
 
-# Everything that must stay the same in an installed version: the wish it came
-# from, each folder, each file with its hash, and anything with a wrong type,
-# mode or owner.
 ins_describe() {
-  local p="$1"
+  local p="$1" spec
   printf 'archive %s\nkind %s\nstrip %s\nprogram %s\n' "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program"
   (
     cd "$p" || exit 1
-    find . -type d | LC_ALL=C sort | sed 's/^/folder /' &&
-      find . -type f -perm 555 | LC_ALL=C sort | sed 's/^/runs /' &&
-      find . ! -type d ! -type f | LC_ALL=C sort | sed 's/^/special /' &&
-      find . ! -perm 555 ! -perm 444 | LC_ALL=C sort | sed 's/^/mode /' &&
-      find . -type d ! -perm 555 | LC_ALL=C sort | sed 's/^/mode /' &&
+    for spec in '-type d|folder' '-type f -perm 555|runs' '! -type d ! -type f|special' \
+    '! -perm 555 ! -perm 444|mode' '-type d ! -perm 555|mode'; do
+      find . ${spec%|*} | LC_ALL=C sort | sed "s/^/${spec#*|} /" || exit 1
+    done &&
       find . ! -user "$ug_trusted_owner" | LC_ALL=C sort | sed 's/^/owner /' &&
       if command -v shasum >/dev/null 2>&1; then
         find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
@@ -340,7 +258,6 @@ ins_describe() {
   ) || return 1
 }
 
-# Makes a tree read-only: 555 for folders and programs, 444 for other files.
 ins_lock_down() {
   find "$1" -type f \( -perm -100 -o -perm -010 -o -perm -001 \) -exec chmod 555 {} + &&
     find "$1" -type f ! -perm 555 -exec chmod 444 {} + &&
@@ -367,10 +284,8 @@ ins_smoke_test() {
   local -a ended
   ins_fail_at start start-test-failed 'fix the release or test' none
   ins_net_ensure
-  # Keep only the first line. Drain the rest without logging it or giving the
-  # program SIGPIPE. Bound the reader too: a child can keep stdout open.
   ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
-    "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby -I "$ins_lib_dir" -rtools -e '
+    "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby --disable-gems -rrbconfig -I "$ins_lib_dir" -rtools -e '
       name, pin = ARGV
       line = STDIN.binmode.gets(4098).to_s.chomp
       IO.copy_stream(STDIN, File::NULL)
@@ -399,7 +314,6 @@ ins_smoke_test() {
   fi
 }
 
-# One rename(2) replaces the link itself, so "current" is never missing.
 ins_link_mode() {
   local m
   m=$(/usr/bin/ruby -e 'begin; print(File.lstat(ARGV[0]).mode & 0o777); rescue SystemCallError; exit 1; end' "$1" 2>/dev/null) || return 1
@@ -424,14 +338,11 @@ ins_unpack_tar() {
   if (( entries > ins_max_files )); then
     ins_fail unpack archive-too-many-entries 'use a smaller archive' none unsafe "the archive lists more than $ins_max_files entries"
   fi
-  # tar's own messages can carry names from the archive, so they are not shown.
   if ! ins_run_isolated "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" /usr/bin/tar -xf "$1" -C "$ins_stage/unpack" 2>/dev/null; then
     ins_fail unpack archive-unpack-failed 'replace the release archive' none failed 'cannot unpack the archive'
   fi
 }
 
-# Expands into one file of root, up to the limit only, so a small archive cannot
-# fill the disk, whatever it says about its own size.
 ins_unpack_expanded() {
   local size
   local -a ended
@@ -446,8 +357,6 @@ ins_unpack_expanded() {
   ins_unpack_tar "$ins_stage/plain"
 }
 
-# The folder of an archived tool is closed to other users, so test a stored
-# version through a locked-down copy under the store when needed.
 ins_smoke_test_stored() {
   local dir=$1 parent=${1%/*} mode parent_mode direct=1 stage
   [[ $parent == "$dir" ]] && parent=.
@@ -466,7 +375,6 @@ ins_smoke_test_stored() {
   rm -rf -- "$stage" 2>/dev/null || true
 }
 
-# A closed folder would install fine and then be useless for the agent.
 ins_announce() {
   if (( ! ins_stage_only )) && ins_is_root; then
     ins_must chmod 755 "$ins_tool_dir"
@@ -513,10 +421,8 @@ ug_install_main() {
   [[ -n $ins_name && -n $ins_version && -n $ins_url && -n $ins_sha256 && -n $ins_store ]] || ins_usage
   [[ -n $ins_program ]] || ins_program=$ins_name
   ins_fail_at input invalid-request 'correct tools.yml and push it again' none
-
-  # Strict input validation: trust nothing in the request.
   local contract
-  contract=$(/usr/bin/ruby -I "$ins_lib_dir" -rtools -e 'print UG::Tools.install_check(ARGV)' -- \
+  contract=$(/usr/bin/ruby --disable-gems -rrbconfig -I "$ins_lib_dir" -rtools -e 'print UG::Tools.install_check(ARGV)' -- \
     "$ins_name" "$ins_version" "$ins_url" "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program" "$ins_test_seconds" "$ins_has_test_args" "${ins_test_args[@]}" 2>/dev/null) ||
     ins_die crashed 'cannot check the request fields'
   case $contract in
@@ -549,12 +455,9 @@ ug_install_main() {
     ins_die refused "the staging user $ins_stage_user needs root"
   fi
 
-  ins_tool_dir=$ins_store/$ins_name
-  ins_dest=$ins_tool_dir/$ins_version
-  ins_current_link=$ins_tool_dir/current
-  ins_manifest=$ins_tool_dir/.manifest-$ins_version
+  ins_tool_dir=$ins_store/$ins_name ins_dest=$ins_tool_dir/$ins_version
+  ins_current_link=$ins_tool_dir/current ins_manifest=$ins_tool_dir/.manifest-$ins_version
   ins_test_file=$ins_tool_dir/.test-$ins_version
-
   umask 022
   if ins_is_root; then
     for given in "$ins_src_root" "$ins_src_root/bin" "$ins_src_root/lib"; do ins_check_folders "$given"; done
@@ -563,7 +466,7 @@ ug_install_main() {
   [[ -d $ins_store && ! -L $ins_store ]] || ins_die unsafe "$ins_store must be an existing folder"
   ins_check_folders "$ins_store"
   for given in "$ins_store/install.log" "$ins_store/.install.lock"; do
-    if [[ -L $given || ( -e $given && ! -f $given ) ]]; then ins_die unsafe "$given must be a plain file"; fi
+    [[ -L $given || ( -e $given && ! -f $given ) ]] && ins_die unsafe "$given must be a plain file"
   done
   if [[ -e $ins_store/install.log ]] && ins_is_root; then
     mode=$(ug_mode_of "$ins_store/install.log") || ins_die unsafe "cannot read the mode of $ins_store/install.log"
@@ -577,10 +480,6 @@ ug_install_main() {
     mode=$(ug_mode_of "$ins_store") || ins_die unsafe "cannot read the mode of $ins_store"
     (( (8#$mode & 8#005) == 5 )) || ins_die settings "other users cannot open the store $ins_store; give it mode 755"
   fi
-
-  # One installation at a time. The lock belongs to this process through file 9
-  # and ends with it. Another account that could open the lock file could hold it
-  # and block every update.
   local lock=$ins_store/.install.lock
   ( umask 077; : >>"$lock" ) || ins_die failed "cannot write $lock"
   ins_must chmod 600 "$lock"
@@ -590,14 +489,12 @@ ug_install_main() {
   ins_fail_at lock busy 'try again later' next-look
   if (( rc == 75 )); then ins_die busy "another installation uses $ins_store"; fi
   (( rc == 0 )) || ins_die crashed "cannot lock $lock (exit $rc)"
-
   ins_event=failed
   trap ins_finish EXIT
   ins_must cd /
   ins_clear_stage_user
   ins_sweep
   test_spec=$(ins_test_spec) || ins_die failed 'cannot describe the start test'
-
   if [[ -e $ins_dest || -L $ins_dest ]]; then
     ins_fail_at verify store-mismatch 'reinstall the exact release' none
     if [[ -L $ins_dest || ! -d $ins_dest || -L $ins_manifest || ! -f $ins_manifest ]] ||
@@ -612,9 +509,7 @@ ug_install_main() {
       ins_event=unchanged
     else
       ins_smoke_test_stored "$ins_dest"
-      if (( test_changed == 1 )); then
-        ins_must ins_store_test_spec "$test_spec"
-      fi
+      (( test_changed == 0 )) || ins_must ins_store_test_spec "$test_spec"
       if (( current_ok == 1 || ins_stage_only )); then
         ins_event=unchanged
       else
@@ -625,36 +520,27 @@ ug_install_main() {
     ins_announce
     exit 0
   fi
-
   ins_stage=$(mktemp -d "$ins_store/.stage.XXXXXX") || ins_die failed "cannot make a staging folder in $ins_store"
   ins_must mkdir -p "$ins_stage/dl" "$ins_stage/unpack" "$ins_stage/copy"
-
   if [[ $ins_stage_user != none ]]; then
-    # Traverse-only parent so _ugstage can reach its own 0700 subdirs without listing siblings.
     ins_must chmod 711 "$ins_stage"
     ins_must chown "$ins_stage_user" "$ins_stage/dl"
-    # For a single file root writes into unpack itself, so _ugstage must not own it.
     [[ $ins_kind == bin ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
     ins_must chmod 700 "$ins_stage/dl" "$ins_stage/unpack"
     ins_must chmod 755 "$ins_stage/copy"
   fi
-
   archive=$ins_stage/dl/payload
   answer=
   ins_fail_at download download-unreachable 'check the network and address, then retry' after-300s
   if ! answer=$(ins_run_as_stage env -i PATH="$PATH" curl -q -fsSL --proto '=https' --connect-timeout 10 --max-time 120 --max-filesize "$ins_max_bytes" -w '%{http_code}' -o "$archive" "$ins_url"); then
-    # Without what follows a question mark: that part can hold a key.
     shown=${ins_url%%\?*}
     [[ $answer == 4[0-9][0-9] ]] && ins_fail_at download download-not-found 'fix the release URL' none
-    # The server answered that the file is not there or not for us: waiting does not help.
     [[ $answer != 4[0-9][0-9] ]] || ins_die failed "the server answers $answer for $shown; the version in use stays"
     ins_fail download download-unreachable 'check the network and address, then retry' after-300s unreachable "the download failed: $shown; the version in use stays"
   fi
   ins_fail_at download download-invalid-file 'replace the release archive' none
   ins_take_back "$ins_stage/dl"
   [[ -f $archive && ! -L $archive ]] || ins_die unsafe 'the downloaded archive is not a regular file'
-
-  # Hash and unpack a file that belongs to root, so _ugstage cannot swap it.
   ins_verified=$ins_stage/verified
   ins_fail_at verify download-unreadable 'replace the release archive' none
   ins_must cp -- "$archive" "$ins_verified"
@@ -667,10 +553,7 @@ ug_install_main() {
   ins_fail_at unpack archive-invalid 'use a plain archive' none
 
   case $ins_kind in
-    zip)
-      # The tar of macOS turns a zip into a tar stream; other systems have no such tar.
-      ins_unpack_expanded /usr/bin/tar -cf - "@$ins_verified"
-      ;;
+    zip) ins_unpack_expanded /usr/bin/tar -cf - "@$ins_verified" ;;
     bin)
       ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
       ins_must cp "$ins_verified" "$ins_stage/unpack/$ins_program"
@@ -680,41 +563,35 @@ ug_install_main() {
     tar.gz) ins_unpack_expanded /usr/bin/gzip -dc ;;
   esac
   ins_take_back "$ins_stage/unpack"
-  # A hard link could bring a file into the store that only root may read.
   ins_fail_at unpack archive-hard-link 'use a plain archive' none
   linked=$(find "$ins_stage/unpack" -type f -links +1) || ins_die failed 'cannot read the unpacked files'
   [[ -z $linked ]] || ins_die unsafe 'the archive contains a hard link'
   ins_fail_at unpack archive-unsafe 'use a plain archive' none
-
-  # Validate the unpacked tree: no links, no special files, no setuid/setgid, bounded count and size.
   count=0
   total_bytes=0
   while IFS= read -r -d '' entry; do
     shown=${entry#"$ins_stage/unpack/"}
-    # Such a name could control the terminal that shows the message.
     if [[ $shown == *[[:cntrl:]]* ]]; then ins_die unsafe 'a file name in the archive has a control character'; fi
     count=$((count + 1))
     (( count <= ins_max_files )) || ins_die unsafe "the archive has more than $ins_max_files entries"
     [[ ! -L $entry ]] || ins_die unsafe "the archive contains the link $shown"
     [[ -f $entry || -d $entry ]] || ins_die unsafe "the archive contains the special file $shown"
     [[ ! -u $entry && ! -g $entry ]] || ins_die unsafe "the archive contains the setuid/setgid file $shown"
-    if [[ -f $entry ]]; then
-      if [[ -z $ins_hook ]]; then
-        case ${shown##*/} in
-          post_install|post-install|pre_install|pre-install|postinstall|preinstall|postinst|preinst|postinst.sh|preinst.sh|postrm|prerm|postrm.sh|prerm.sh|post_install.sh|post-install.sh|pre_install.sh|pre-install.sh|postinstall.sh|preinstall.sh|setup_hook|setup-hook|setup_hook.sh|setup-hook.sh|install_hook|install-hook|install_hook.sh|install-hook.sh)
-            ins_hook=$shown ;;
-        esac
-      fi
-      size=$(wc -c <"$entry") || ins_die failed "cannot read $shown"
-      total_bytes=$((total_bytes + size))
-      (( total_bytes <= ins_max_bytes )) || ins_die unsafe 'the archive is too large'
+    [[ -f $entry ]] || continue
+    if [[ -z $ins_hook ]]; then
+      case ${shown##*/} in
+        post_install|post-install|pre_install|pre-install|postinstall|preinstall|postinst|preinst|postinst.sh|preinst.sh|postrm|prerm|postrm.sh|prerm.sh|post_install.sh|post-install.sh|pre_install.sh|pre-install.sh|postinstall.sh|preinstall.sh|setup_hook|setup-hook|setup_hook.sh|setup-hook.sh|install_hook|install-hook|install_hook.sh|install-hook.sh)
+          ins_hook=$shown ;;
+      esac
     fi
+    size=$(wc -c <"$entry") || ins_die failed "cannot read $shown"
+    total_bytes=$((total_bytes + size))
+    (( total_bytes <= ins_max_bytes )) || ins_die unsafe 'the archive is too large'
   done < <(find "$ins_stage/unpack" -mindepth 1 -print0)
   [[ -n $ins_hook ]] && ins_fail unpack root-hook 'remove the hook' none unsafe "root hook: remove the hook $ins_hook from the package"
   from=$ins_stage/unpack
   if [[ $ins_strip == 1 ]]; then
     ins_fail_at unpack archive-strip-invalid 'use a plain archive' none
-    # Exactly one folder at the top, which is left out: its name often has the version.
     top=$(find "$ins_stage/unpack" -mindepth 1 -maxdepth 1) || ins_die failed 'cannot read the unpacked files'
     [[ -n $top && $top != *$'\n'* && -d $top ]] || ins_die unsafe 'the archive does not have exactly one folder at its top'
     from=$top
@@ -722,15 +599,11 @@ ug_install_main() {
   if [[ ! -f $from/$ins_program ]]; then
     ins_fail unpack archive-no-program 'fix the release archive' none failed "the archive has no program $ins_program"
   fi
-
-  # The start test runs on a copy that _ugstage cannot change.
   ins_fail_at unpack archive-invalid 'replace the release archive' none
   ins_must cp -R "$from/." "$ins_stage/copy/"
   ins_must ins_lock_down "$ins_stage/copy"
   tested=$(ins_describe "$ins_stage/copy") || ins_die failed 'cannot read the unpacked files'
   ins_smoke_test "$ins_stage/copy"
-
-  # Build the version on the store's own disk, compare it with what was tested, then switch.
   ins_fail_at activate staged-changed 'do not change the staged copy' none
   tmp_dest=$ins_tool_dir/.new-$ins_version-$$
   ins_must mkdir "$tmp_dest"
