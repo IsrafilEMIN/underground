@@ -41,7 +41,7 @@ ug_tools_daemon_loaded_expected() {
   else
     ug_record_has "toolsdaemon $daemon" || return 1
   fi
-  ug_launchd_identity_check "$out" --label "$ug_tools_daemon_label" --type LaunchDaemon --domain system --path "$daemon" --program "$program" --root --strict --exact -- "$program" --root "$root"
+  ug_launchd_identity_check "$out" --label "$ug_tools_daemon_label" --type LaunchDaemon --domain system --path "$daemon" --program "$program" --root -- "$program" --root "$root"
 }
 ug_tools_daemon_wait_idle() {
   ug_launchd_wait_idle ug_tools_daemon_print "${ug_tools_idle_wait:-180}" ug_tools_daemon_loaded_expected 0 LaunchDaemon "$ug_tools_daemon_label"

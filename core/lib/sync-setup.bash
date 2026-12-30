@@ -297,17 +297,18 @@ ug_sync_system_loaded_expected() {
     [[ -f $p && -f $rendered_file ]] || return 1
     [[ $(<"$p") == $(<"$rendered_file") ]] || return 1
   fi
-  ug_launchd_identity_check "$out" --exact --path "$path" --program "$program" --user "$user" -- "$program" --config "$conf"
+  ug_launchd_identity_check "$out" --path "$path" --program "$program" --user "$user" -- "$program" --config "$conf"
 }
 ug_sync_gui_loaded_expected() {
-  local out=$1 expected=${2:-} path script conf p
+  local out=$1 expected=${2:-} path script conf p domain
   [[ -n $out && -n $expected ]] || return 1
   path=$expected
   p=$(ug_path "$path") || return 1
   script=$cfg_folder/bin/ug-sync; conf=$cfg_folder/owner/host.yml
   if [[ -L $p ]]; then return 1; fi
   if [[ -e $p && ! -f $p ]]; then return 1; fi
-  ug_launchd_identity_check "$out" --exact --path "$path" --program /usr/bin/ruby -- /usr/bin/ruby "$script" --config "$conf"
+  domain=$(ug_sync_agent_domain_for_value "$path") || return 1
+  ug_launchd_identity_check "$out" --domain "$domain" --path "$path" --program /usr/bin/ruby -- /usr/bin/ruby "$script" --config "$conf"
 }
 ug_sync_agent_print() {
   local domain

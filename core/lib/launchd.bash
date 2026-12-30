@@ -49,7 +49,6 @@ ug_launchd_identity_check() {
   shift
   while (($#)); do
     case $1 in
-      --exact|--contains|--strict) shift ;;
       --path) daemon=$2; shift 2 ;;
       --program) program=$2; shift 2 ;;
       --user) user=$2; user_mode=exact; shift 2 ;;
@@ -64,6 +63,7 @@ ug_launchd_identity_check() {
   if [[ -z $label && -n $daemon ]]; then label=${daemon##*/}; label=${label%.plist}; fi
   [[ -n $want_type ]] || case $daemon in */Library/LaunchDaemons/*) want_type=LaunchDaemon ;; */Library/LaunchAgents/*) want_type=LaunchAgent ;; esac
   [[ -n $want_domain || $want_type != LaunchDaemon ]] || want_domain=system
+  [[ -n $label && -n $want_type && -n $want_domain && -n $daemon && -n $program ]] || return 1
   local IFS=$'\n'
   want_args="${args[*]}"
   printf '%s\n' "$out" | env \
@@ -77,15 +77,10 @@ ug_launchd_identity_check() {
       root_mode = ENVIRON["UG_LAUNCHD_ROOT"] == "1"; label = ENVIRON["UG_LAUNCHD_LABEL"]
       want_type = ENVIRON["UG_LAUNCHD_TYPE"]; want_domain = ENVIRON["UG_LAUNCHD_DOMAIN"]
       want = ENVIRON["UG_LAUNCHD_WANT"]; nw = split(want, w, "\n")
-      need_gui_domain = (want_domain == "" && want_type == "LaunchAgent")
     }
     {
       line = trim($0)
-      if (NR == 1) {
-        if (label == "") bad = 1
-        else if (need_gui_domain && line ~ ("^gui/[0-9]+/" label " = \\{$")) { first_domain = line; sub("/" label " = \\{$", "", first_domain) }
-        else if (need_gui_domain || line != want_domain "/" label " = {") bad = 1
-      }
+      if (NR == 1 && line != want_domain "/" label " = {") bad = 1
       if (line == "path = " daemon) paths++
       if (line == "program = " program) programs++
       if (line ~ /^path = / && line != "path = " daemon) bad = 1
@@ -96,15 +91,8 @@ ug_launchd_identity_check() {
         if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
         if (line ~ /^uid[[:space:]]*=/ && line != "uid = 0") bad = 1
       }
-      if (want_type != "" && line == "type = " want_type) types++
-      if (line ~ /^type = / && want_type != "" && line != "type = " want_type) bad = 1
-      if (line ~ /^domain = /) {
-        domains++
-        if (need_gui_domain) {
-          domain_name = substr(line, 10)
-          if (domain_name !~ /^gui\/[0-9]+$/) bad = 1
-        } else if (want_domain != "" && line != "domain = " want_domain) bad = 1
-      }
+      if (line ~ /^type = /) { types++; if (line != "type = " want_type) bad = 1 }
+      if (line ~ /^domain = /) { domains++; if (line != "domain = " want_domain) bad = 1 }
       if (line == "arguments = {") { blocks++; in_args = 1; next }
       if (in_args) {
         if (line == "}") { in_args = 0; next }
@@ -113,9 +101,7 @@ ug_launchd_identity_check() {
     }
     END {
       ok = !bad && paths == 1 && programs == 1 && blocks == 1 && !in_args
-      if (want_type != "") ok = ok && types == 1
-      if (need_gui_domain) ok = ok && first_domain != "" && domains == 1 && domain_name == first_domain
-      else if (want_domain != "") ok = ok && domains == 1
+      ok = ok && types == 1 && domains == 1
       if (user_mode == "exact") ok = ok && has_user
       if (n != nw) ok = 0
       for (i = 1; i <= nw && i <= n; i++) if (args[i] != w[i]) ok = 0
