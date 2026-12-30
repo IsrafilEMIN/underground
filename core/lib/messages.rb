@@ -5,217 +5,84 @@ require 'time'
 require 'fileutils'
 require 'securerandom'
 require_relative 'sync'
+require_relative 'result'
+require_relative 'events'
 
 module UG
   class Messages
-    PROGRAM = 'underground'
-    DEFAULT_PUBLISHED = '/Users/Shared/underground-status/underground.json'
+    PROGRAM = Events::PROGRAM
+    DEFAULT_PUBLISHED = Events::DEFAULT_PUBLISHED
     ALERT_TIMEOUT = 10
-    MAX_STATUS = 1_048_576
+    MAX_STATUS = Events::MAX_STATUS
     MAX_HISTORY_BYTES = 131_072
-    UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
-    PUBLIC_EVENT_FIELDS = %w[format time run event id since occurrence_id cursor].freeze
-    RESYNC_MESSAGES = {
-      'stream_mismatch' => ['the event stream changed', 'reload the status snapshot and resume from its event_cursor'],
-      'cursor_future' => ['the event cursor is ahead of the published snapshot', 'reload the status snapshot and resume from its event_cursor'],
-      'cursor_expired' => ['the requested event cursor is outside the retained event history', 'reload the status snapshot and resume from its event_cursor'],
-      'out_of_retention' => ['the retained event history no longer covers the requested cursor', 'reload the status snapshot and resume from its event_cursor']
-    }.freeze
-
-    SECRET_PATTERN = Regexp.new(
-      'gh[pousr]_[A-Za-z0-9]{20,}' \
-      '|github_pat_[A-Za-z0-9_]{20,}' \
-      '|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}' \
-      '|xox[abprs]-[A-Za-z0-9-]{10,}' \
-      '|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}' \
-      '|AIza[0-9A-Za-z_-]{35}' \
-      '|npm_[A-Za-z0-9]{20,}' \
-      '|glpat-[A-Za-z0-9_-]{20,}' \
-      '|(?:password|passwd|secret|token)[[:space:]]*=[[:space:]]*[^[:space:]]+' \
-      '|-----BEGIN [A-Z ]*PRIVATE KEY-----' \
-      '|-----BEGIN PGP PRIVATE KEY BLOCK-----' \
-      '|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}',
-      Regexp::IGNORECASE
-    )
+    UUID = Events::UUID
 
     def self.codes
-      @codes ||= begin
-        table = {}
-        File.foreach(File.join(__dir__, 'exit-codes')) do |line|
-          name, code, what, todo = line.chomp.split('|', 4)
-          table[name] = [code.to_i, what, todo]
-        end
-        table
-      end
+      Result.codes
     end
 
     def self.codes_text
-      File.read(File.join(__dir__, 'exit-codes'))
+      Result.codes_text
     end
 
     def self.stop(program, name, detail)
-      code, what, todo = codes.fetch(name)
-      warn "#{program}: #{what}: #{detail}; #{todo}"
-      exit code
-    end
-
-    def self.valid_stream_id?(value)
-      value.is_a?(String) && UUID.match?(value)
-    end
-
-    def self.resync(reason)
-      text, advice = RESYNC_MESSAGES.fetch(reason)
-      code = codes.fetch('settings')[0]
-      payload = {
-        'format' => 1,
-        'program' => PROGRAM,
-        'id' => 'resync',
-        'resync' => true,
-        'reason' => reason,
-        'text' => text,
-        'do' => advice,
-        'exit' => code
-      }
-      $stderr.puts(JSON.generate(payload))
-      exit code
+      Result.stop(program, name, detail)
     end
 
     def self.fail_with(program, error)
-      code = error.code
-      pair = codes.values.find { |value| value[0] == code }
-      raise "unknown exit code #{code}" unless pair
-      detail = clean(error.message, 300)
-      action = error.action ? clean(error.action, 200) : ''
-      hint = action.empty? ? pair[2] : action
-      warn "#{program}: #{pair[1]}: #{detail}; #{hint}"
-      exit code
+      Result.fail_with(program, error)
     end
 
     def self.clean(text, limit = 400)
-      value = text.to_s.dup.scrub(' ')
-      value = value.gsub(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/, ' ')
-      value = value.gsub(/\s+/, ' ').strip
-      value = value.gsub(SECRET_PATTERN, '[removed]')
-      value = value.gsub(%r{(?<![A-Za-z0-9._~+/-])/(?:[A-Za-z0-9._~%@+-]+/)+[A-Za-z0-9._~%@+-]+}, '[removed]')
-      value = value[0, limit] if value.length > limit
-      value
+      Result.clean(text, limit)
+    end
+
+    def self.resync(reason)
+      Events.resync(reason)
     end
 
     def self.parse_time(value)
-      return nil unless value.is_a?(String)
-      begin
-        Time.iso8601(value).utc
-      rescue ArgumentError
-        nil
-      end
+      Events.parse_time(value)
+    end
+
+    def self.valid_stream_id?(value)
+      Events.valid_stream_id?(value)
     end
 
     def self.valid_public_event?(row, latest: false, run: nil, time: nil, require_cursor: false)
-      return false unless row.is_a?(Hash)
-      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
-      return false unless row['format'] == 1
-      return false unless %w[begin end].include?(row['event'])
-      return false unless row['run'].is_a?(String) && row['run'].match?(/\A[0-9]+\z/)
-      return false unless row['id'].is_a?(String) && !row['id'].empty?
-      return false unless parse_time(row['time']) && parse_time(row['since'])
-      if row.key?('occurrence_id')
-        return false unless row['occurrence_id'].is_a?(String) && UUID =~ row['occurrence_id']
-      end
-      if row.key?('cursor')
-        return false unless row['cursor'].is_a?(Integer) && row['cursor'] >= 1
-      elsif require_cursor
-        return false
-      end
-      if latest
-        return false unless row['run'] == run && row['time'] == time
-      end
-      true
+      Events.valid_public_event?(row, latest: latest, run: run, time: time, require_cursor: require_cursor)
     end
 
     def self.valid_public_events?(events, latest: false, run: nil, time: nil, require_cursor: false)
-      return false unless events.is_a?(Array)
-      present = events.map { |row| row.is_a?(Hash) && row.key?('cursor') }
-      return false if present.any? && !present.all?
-      previous = nil
-      events.each do |row|
-        return false unless valid_public_event?(row, latest: latest, run: run, time: time, require_cursor: require_cursor)
-        cursor = row['cursor']
-        next if cursor.nil?
-        return false if previous && cursor != previous + 1
-        previous = cursor
-      end
-      valid_event_occurrences?(events)
+      Events.valid_public_events?(events, latest: latest, run: run, time: time, require_cursor: require_cursor)
     end
 
     def self.valid_event_occurrences?(events)
-      active = {}
-      started = {}
-      ended = {}
-      events.each do |row|
-        occurrence = row['occurrence_id']
-        next unless occurrence
-        id = row['id']
-        owner = started[occurrence] || ended[occurrence]
-        return false if owner && owner != id
-        if row['event'] == 'begin'
-          return false if started.key?(occurrence) || ended.key?(occurrence) || active.key?(id)
-          started[occurrence] = id
-          active[id] = occurrence
-        else
-          return false if ended.key?(occurrence)
-          return false if active.key?(id) && active[id] != occurrence
-          active.delete(id)
-          ended[occurrence] = id
-        end
-      end
-      true
+      Events.valid_event_occurrences?(events)
     end
 
     def self.valid_status_occurrences?(messages, history)
-      return false unless messages.is_a?(Array) && history.is_a?(Array)
-      active = {}
-      seen_ids = {}
-      ended = {}
-      history.each do |row|
-        occurrence = row['occurrence_id']
-        next unless occurrence
-        id = row['id']
-        seen_ids[id] = true
-        if row['event'] == 'begin'
-          active[id] = occurrence
-        else
-          active.delete(id) if active[id] == occurrence
-          ended[occurrence] = true
-        end
-      end
-      active_by_occurrence = {}
-      active.each { |id, occurrence| active_by_occurrence[occurrence] = id }
-      seen = {}
-      messages.each do |msg|
-        next unless msg.is_a?(Hash)
-        occurrence = msg['occurrence_id']
-        next unless occurrence
-        return false unless occurrence.is_a?(String) && UUID =~ occurrence
-        id = msg['id']
-        return false if seen[occurrence] || ended[occurrence]
-        if active.key?(id)
-          return false unless active[id] == occurrence
-        elsif seen_ids[id]
-          return false
-        elsif active_by_occurrence.key?(occurrence) && active_by_occurrence[occurrence] != id
-          return false
-        end
-        seen[occurrence] = true
-      end
-      true
+      Events.valid_status_occurrences?(messages, history)
     end
 
     def self.valid_event_history?(history, latest_cursor = nil)
-      return false unless valid_public_events?(history, require_cursor: true)
-      return true if latest_cursor.nil?
-      return false unless latest_cursor.is_a?(Integer) && latest_cursor >= 0
-      return true if history.empty?
-      history.last['cursor'] == latest_cursor
+      Events.valid_event_history?(history, latest_cursor)
+    end
+
+    def self.validate_status!(data)
+      Events.validate_status!(data)
+    end
+
+    def self.apply_stale(status, now)
+      Events.apply_stale(status, now)
+    end
+
+    def self.load_public_status(path = DEFAULT_PUBLISHED)
+      Events.load_public_status(path)
+    end
+
+    def self.read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
+      Events.read_status(path, now: now)
     end
 
     def self.secret_message(name, problem, hint)
@@ -224,12 +91,11 @@ module UG
 
     def self.secret_check(path, name, owner_uid)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return secret_message(name, 'is missing', 'restore the secret file as its owner, then run: ug-secret check')
+        Files.lstat(path)
       rescue SystemCallError
         return secret_message(name, 'cannot be checked', 'ask the owner to check the secret file, then run: ug-secret check')
       end
+      return secret_message(name, 'is missing', 'restore the secret file as its owner, then run: ug-secret check') unless st
       if st.symlink? || !st.file?
         return secret_message(name, 'is not a plain file', 'replace it with a plain file as its owner, then run: ug-secret check')
       end
@@ -247,8 +113,11 @@ module UG
       end
       dir = File.dirname(path)
       dst = begin
-        File.lstat(dir)
+        Files.lstat(dir)
       rescue SystemCallError
+        nil
+      end
+      unless dst
         return secret_message(name, 'is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file, then run: ug-secret check')
       end
       if dst.symlink? || !dst.directory?
@@ -289,114 +158,6 @@ module UG
         result << problem if problem
       end
       result
-    end
-
-    def self.validate_status!(data)
-      bad = lambda do |why|
-        raise UG::Error.new(78, 'status', "the published status is not valid: #{why}", 'run ug-sync to publish it again')
-      end
-      bad.call('not a map') unless data.is_a?(Hash)
-      bad.call('not format 1') unless data['format'] == 1
-      bad.call('wrong program') unless data['program'] == PROGRAM
-      bad.call('wrong state') unless data['state'] == 'ok' || data['state'] == 'attention'
-      bad.call('facts is not a list') unless data['facts'].is_a?(Array)
-      data['facts'].each do |fact|
-        bad.call('a fact is not a map') unless fact.is_a?(Hash)
-        bad.call('a fact name is not text') unless fact['name'].is_a?(String)
-        bad.call('a fact text is not text') unless fact['text'].is_a?(String)
-      end
-      bad.call('messages is not a list') unless data['messages'].is_a?(Array)
-      data['messages'].each do |msg|
-        bad.call('a message is not a map') unless msg.is_a?(Hash)
-        ['id', 'text', 'do', 'since'].each do |field|
-          bad.call("a message #{field} is not text") unless msg[field].is_a?(String)
-        end
-        if msg.key?('occurrence_id')
-          bad.call('a message occurrence_id is not a UUID') unless msg['occurrence_id'].is_a?(String) && UUID =~ msg['occurrence_id']
-        end
-      end
-      data
-    end
-
-    def self.apply_stale(status, now)
-      status['state'] = 'attention' unless status['messages'].empty?
-      observed = parse_time(status['last_run'])
-      age = (now - observed).floor if observed && observed <= now
-      status['age_seconds'] = age
-      cursor = status['event_cursor']
-      status['event_cursor'] = nil unless cursor.is_a?(Integer) && cursor >= 0
-      after = status['stale_after']
-      limit = parse_time(after)
-      status['stale'] = limit ? now.utc > limit : nil
-      return status unless status['stale']
-      unless status['messages'].any? { |msg| msg['id'] == 'stale' }
-        status['messages'] << {
-          'id' => 'stale',
-          'text' => 'the last sync is too old',
-          'do' => 'run: ug-sync and check the service',
-          'since' => after
-        }
-      end
-      status['state'] = 'attention'
-      status
-    end
-
-    def self.load_public_status(path = DEFAULT_PUBLISHED)
-      path = DEFAULT_PUBLISHED if path.nil? || path.to_s.empty?
-      st = begin
-        File.lstat(path)
-      rescue SystemCallError
-        raise UG::Error.new(78, 'status', 'the published status is missing or unreadable', 'run ug-sync and check the service')
-      end
-      if st.symlink? || !st.file?
-        raise UG::Error.new(78, 'status', 'the published status is not a plain file', 'run ug-sync to publish it again')
-      end
-      if st.size > MAX_STATUS
-        raise UG::Error.new(78, 'status', 'the published status is too large', 'run ug-sync to publish it again')
-      end
-      raw = begin
-        File.binread(path).force_encoding('UTF-8')
-      rescue SystemCallError
-        raise UG::Error.new(78, 'status', 'the published status is unreadable', 'run ug-sync and check the service')
-      end
-      unless raw.valid_encoding?
-        raise UG::Error.new(78, 'status', 'the published status is not valid JSON', 'run ug-sync to publish it again')
-      end
-      data = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
-        raise UG::Error.new(78, 'status', 'the published status is not valid JSON', 'run ug-sync to publish it again')
-      end
-      validate_status!(data)
-      data
-    end
-
-    def self.read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
-      data = load_public_status(path)
-      if data.key?('event_history')
-        history = data['event_history']
-        cursor = data['event_cursor']
-        history_ok = history.is_a?(Array) && valid_public_events?(history, require_cursor: true)
-        history_ok &&= valid_event_history?(history, cursor) if cursor.is_a?(Integer) && cursor >= 0
-        unless history_ok
-          raise UG::Error.new(78, 'status', 'the published status has an invalid event history', 'run ug-sync to publish it again')
-        end
-        if data.key?('events')
-          events = data['events']
-          unless valid_public_events?(events)
-            raise UG::Error.new(78, 'status', 'the published status has invalid public events', 'run ug-sync to publish it again')
-          end
-          overlap = [events.size, history.size].min
-          if !events.empty? && (overlap == 0 || history.last(overlap) != events.last(overlap))
-            raise UG::Error.new(78, 'status', 'the event history does not match the status', 'run ug-sync to publish it again')
-          end
-        end
-        unless valid_status_occurrences?(data['messages'], history)
-          raise UG::Error.new(78, 'missing-occurrence', 'the published status has a missing occurrence in the event stream', 'run ug-sync')
-        end
-      end
-      apply_stale(data, now)
-      data
     end
 
     def initialize(config, data, published)
@@ -860,20 +621,7 @@ module UG
     end
 
     def scrub(text, limit = 400)
-      raw = text.to_s.dup
-      @redact_values.each do |value|
-        next if value.nil? || value.empty?
-        begin
-          raw = raw.gsub(value.dup.force_encoding(Encoding::UTF_8).scrub(''), '[removed]')
-        rescue Encoding::CompatibilityError, ArgumentError
-          next
-        end
-      end
-      @redact_paths.each do |path|
-        next if path.empty?
-        raw = raw.gsub(/#{Regexp.escape(path)}(?:\/[^\s,;:()\[\]"']*)?/, '[removed]')
-      end
-      self.class.clean(raw, limit)
+      Result.scrub(text, paths: @redact_paths, values: @redact_values, limit: limit)
     end
 
     def stale_after_seconds
@@ -1105,7 +853,7 @@ module UG
       begin
         unless File.directory?(dir)
           begin
-            Dir.mkdir(dir, 0o755)
+            Dir.mkdir(dir, 0o0755)
           rescue Errno::EEXIST
             nil
           end
