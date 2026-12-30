@@ -1,16 +1,16 @@
 #!/usr/bin/ruby
 require 'json'
-require_relative '../lib/public_reader'
-require_relative '../lib/messages'
+require_relative '../lib/events'
+require_relative '../lib/result'
 
-program = UG::PublicReader::API_PROGRAM
+program = 'ug-api'
 if ARGV == ['help', 'exits']
-  print UG::Messages.codes_text
+  print UG::Result.codes_text
   exit 0
 end
 
 def api_usage(program, detail)
-  UG::Messages.stop(program, 'usage', detail)
+  UG::Result.stop(program, 'usage', detail)
 end
 
 action = nil
@@ -82,18 +82,18 @@ case action
 when 'status'
   api_usage(program, 'status takes only --published PATH') if !filters.empty? || run_filter || last_filter
   view = begin
-    UG::PublicReader.status_view(published, program: program)
+    UG::Events.api_status_view(published, program: program)
   rescue UG::Error => error
-    UG::Messages.fail_with(program, error)
+    UG::Result.fail_with(program, error)
   rescue StandardError
-    UG::Messages.stop(program, 'crashed', 'the public status could not be read')
+    UG::Result.stop(program, 'crashed', 'the public status could not be read')
   end
   puts JSON.generate(view)
   exit(view['state'] == 'ok' ? 0 : 1)
 when 'log'
   api_usage(program, 'log needs --published PATH') if published.nil? || published.empty?
   api_usage(program, 'log takes only --published PATH, --run ID and --last N') unless filters.empty?
-  result = UG::PublicReader.log_result(published, run: run_filter, last: last_filter, program: program)
+  result = UG::Events.log_result(published, run: run_filter, last: last_filter, program: program)
   unless result['code'] == 0
     $stdout.write(result['stdout']) unless result['stdout'].to_s.empty?
     $stderr.write(result['stderr']) unless result['stderr'].to_s.empty?
@@ -119,7 +119,7 @@ when 'events'
     end
   end
   api_usage(program, 'use either --cursor or --all, not both') if !cursor.nil? && all
-  result = UG::PublicReader.events_result(published, cursor: cursor, all: all, stream: stream, run: run_filter, last: last_filter, program: program)
+  result = UG::Events.events_result(published, cursor: cursor, all: all, stream: stream, run: run_filter, last: last_filter, program: program)
   if result['view']
     puts JSON.generate(result['view'])
     exit result['code']

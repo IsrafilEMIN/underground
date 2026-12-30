@@ -36,7 +36,7 @@ g65_inv() {
 
 g65_ev() {
   G65_RC=0
-  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" "$@" 2>"$G65_ERR_FILE") || G65_RC=$?
+  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/tests/evidence/ug-evidence" "$@" 2>"$G65_ERR_FILE") || G65_RC=$?
   G65_ERR=$(<"$G65_ERR_FILE")
 }
 

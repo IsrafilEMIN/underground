@@ -10,7 +10,7 @@ require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
 TOOL = File.join(ROOT, "core", "bin", "ug-inventory")
-EVIDENCE_TOOL = File.join(ROOT, "core", "bin", "ug-evidence")
+EVIDENCE_TOOL = File.join(ROOT, "tests", "evidence", "ug-evidence")
 RETIRE_TOOL = File.join(ROOT, "core", "bin", "ug-retire-check")
 NOW = Time.now.to_i
 DAY = 86_400

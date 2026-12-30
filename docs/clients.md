@@ -25,7 +25,7 @@ Within format 1, readers accept additive snapshot and adapter fields and keep ex
 
 ## Public adapter
 
-`ug-client` is a harness-neutral adapter over the same public primitives. It reads no settings file, private state, harness configuration, prompt or vendor policy, and needs no model, network or notification provider. It prints one JSON object on stdout for each view, with `"format":1`, `"program":"ug-client"` and `"scope":"public"` or `"agent"`. `ug-setup` installs `<root>/bin/ug-client`, `<root>/bin/ug-api` and `<root>/bin/ug-mcp`; the helper modules `core/lib/client_adapter.rb` and `core/lib/public_reader.rb` build the same views in Ruby. The existing `ug-status`, `ug-log`, `ug-switch` and `ug-run` outputs are unchanged.
+`ug-client` is a harness-neutral adapter over the same public primitives. It reads no settings file, private state, harness configuration, prompt or vendor policy, and needs no model, network or notification provider. It prints one JSON object on stdout for each view, with `"format":1`, `"program":"ug-client"` and `"scope":"public"` or `"agent"`. `ug-setup` installs `<root>/bin/ug-client`, `<root>/bin/ug-api` and `<root>/bin/ug-mcp`; the helper modules `core/lib/events.rb`, `core/lib/result.rb` and `core/lib/public_reader.rb` build the same views in Ruby. The existing `ug-status`, `ug-log`, `ug-switch` and `ug-run` outputs are unchanged.
 
 ```bash
 core/bin/ug-client status --published /Users/Shared/underground-status/underground.json

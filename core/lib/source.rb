@@ -141,13 +141,6 @@ module UG
       end
     end
 
-    def self.binding_status(config, data: nil)
-      source = new(config, '')
-      binding = source.binding
-      stored = data.nil? ? nil : read_binding(data)
-      binding_state(binding, stored).merge('binding' => binding)
-    end
-
     def self.binding_preview(binding, state, commit: nil)
       core = binding_core(binding) || {}
       core.merge(
@@ -574,7 +567,7 @@ module UG
       if raw_branch.is_a?(String) && raw_branch =~ /[\x00-\x1f\x7f]/
         raise settings_error('branch has a control character')
       end
-      if raw_branch.is_a?(String) && !raw_branch.empty? && !valid_branch_name?(raw_branch)
+      if raw_branch.is_a?(String) && !raw_branch.empty? && !UG.valid_branch?(raw_branch)
         raise settings_error('branch is not valid')
       end
 
@@ -609,10 +602,6 @@ module UG
           'git-url'
         end
       { branch: branch, git_auth: auth, mode: mode }.merge(kind)
-    end
-
-    def valid_branch_name?(branch)
-      UG.valid_branch?(branch)
     end
 
     def credential_guard_error
