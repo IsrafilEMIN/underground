@@ -117,7 +117,7 @@ def ruby_closure(lib_dir, start)
 end
 lib_dir = File.join(repo, "core", "lib")
 {
-  "ug-tools" => ["tools-service.rb", ["process.rb"]],
+  "ug-tools" => ["tools-service.rb", ["exit-codes"]],
   "ug-recover" => ["recovery.rb", ["exit-codes", "code_search.json"]],
 }.each do |command, (start, extra)|
   checked = checked_libs(File.join(repo, "core", "bin", command))
