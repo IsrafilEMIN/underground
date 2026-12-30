@@ -1,3 +1,7 @@
+@ 25.32 tests/product_policy.py
+-        if remaining[key]:
++        if True:
+
 @ 1.1 host/lib/sources.bash
 -    '~/'*) printf '%s\n' "$2/${1#\~/}" ;;
 +    '~/'*) printf '%s\n' "$1" ;;

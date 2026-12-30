@@ -39,6 +39,7 @@ while IFS= read -r file; do
 done < <(git ls-files)
 
 shellcheck --shell=bash --severity=error --exclude=SC2316 "${shell_files[@]}" || bad shellcheck
+python3 tests/product_policy.py || bad 'production literal policy failed'
 
 tests=$( (ug_load_tests && ug_test_ids) | sort)
 dups=$(ug_file_test_ids | sort | uniq -d)

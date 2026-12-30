@@ -4,6 +4,7 @@ both|counted runner counts without reporting|25.14 25.15 25.16 25.17
 both|offline evidence gate cases|25.18 25.19 25.20 25.21 25.22 25.23 25.24 25.25 25.26 25.27
 both|missing runner result and final artifact gates|25.28 25.29 25.30
 both|two matching local-mac tests and breaks|25.31
+both|deployment-specific literals must not spread|25.32
 both|account retirement evidence checker|53.1 53.2 53.3 53.4 53.5
 both|offline inventory manifest, restore copy, space, compact copy, reauthorization, maintenance, torn journal, return gate and evidence gates|54.1 54.2 54.3 54.4 54.5 54.6 54.7 54.8 54.9 54.10 54.11 54.12 54.13 54.14 54.15 54.16 54.17 54.18
 both|recovery store staging account denial|54.19
