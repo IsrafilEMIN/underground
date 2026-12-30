@@ -1,4 +1,3 @@
-# shellcheck shell=bash
 ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
 ug_kinds+=(pfloader pfdaemon)
 ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_made=(); ug_record_error=''
@@ -234,39 +233,33 @@ ug_record_snapshot_prior() {
 ug_record_has_sync() {
   local line
   for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
-    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
+    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
   done
   return 1
 }
 ug_takeback() {
   local i line kind value failures=0 shown='' kept p sync_blocked=0 stage_blocked=0 firewall_blocked=0
+  local sync_kinds='syncowner syncconfig syncstatus synchost syncbin synclib syncagent toolswish toolstools toolslog toolsdaemon'
+  local keep_dirs='syncowner syncconfig syncstatus toolswish toolstools toolslog'
+  local fire_kinds='pfconf anchor pfloader pfdaemon'
   local -a kept_lines=()
   i=$((${#ug_made[@]} - 1))
   while (( i >= 0 )); do
     line=${ug_made[i]}; i=$((i - 1)); kind=${line%% *}; value=${line#"$kind" }; value=${value# }
-    case $kind in
-      syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon|stageuser)
-        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
-      stagegroup)
-        if (( sync_blocked || stage_blocked )); then kept_lines+=("$line"); continue; fi ;;
-    esac
-    case $kind in
-      syncowner|syncconfig|syncstatus|toolswish|toolstools|toolslog)
-        p=$(ug_path "$value")
-        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
-    esac
-    if (( firewall_blocked )); then
-      case $kind in
-        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
-      esac
+    [[ " $sync_kinds stageuser stagegroup " == *" $kind "* ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
+    [[ $kind == stagegroup ]] && (( stage_blocked )) && { kept_lines+=("$line"); continue; }
+    if [[ " $keep_dirs " == *" $kind "* ]]; then
+      p=$(ug_path "$value")
+      if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi
     fi
+    if (( firewall_blocked )) && [[ " $fire_kinds folder " == *" $kind "* ]]; then kept_lines+=("$line"); continue; fi
     if ! ug_item_undo "$kind" "$value"; then
       printf 'takeback: cannot undo %s\n' "$line" >&2
       failures=1
       kept_lines+=("$line")
-      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) sync_blocked=1 ;; esac
-      case $kind in stageuser) stage_blocked=1 ;; esac
-      case $kind in pfconf|anchor|pfloader|pfdaemon) firewall_blocked=1 ;; esac
+      [[ " $sync_kinds " != *" $kind "* ]] || sync_blocked=1
+      [[ $kind != stageuser ]] || stage_blocked=1
+      [[ " $fire_kinds " != *" $kind "* ]] || firewall_blocked=1
       continue
     fi
     shown+="$kind; "
@@ -346,8 +339,11 @@ ug_plan_build() {
   local kind value walls
   ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_record_error=''
   ug_plan_refusal_checks
-  if [[ $cfg_owner == "$ug_live_user" ]]; then walls="check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name"
-  else walls="check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"; fi
+  if [[ $cfg_owner == "$ug_live_user" ]]; then
+    walls="check walls: $cfg_name cannot list $cfg_owner_home, and $ug_live_user cannot list /Users/$cfg_name"
+  else
+    walls="check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"
+  fi
   if (( ${cfg_sync:-0} )); then
     ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
     for kind in "${ug_sync_kinds[@]}" stagegroup stageuser; do
@@ -382,7 +378,5 @@ ug_plan_code() {
 }
 ug_plan_print_refusals() {
   local e
-  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
-    ug_error ug-setup "${e%%|*}" "${e#*|}"
-  done
+  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do ug_error ug-setup "${e%%|*}" "${e#*|}"; done
 }

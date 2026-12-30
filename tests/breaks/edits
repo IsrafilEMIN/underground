@@ -1906,8 +1906,8 @@
 +  if false; then
 
 @ 45.14 core/lib/plan.bash
--        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
-+        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then continue; fi ;;
+-      if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi
++      if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then continue; fi
 
 @ 45.15 core/lib/sync-setup.bash
 -  ug_sync_shared_parent_ok || ug_refuse 77 "parent folder /Users/Shared is not a sticky folder owned by root"
@@ -1918,8 +1918,8 @@
 +        :
 
 @ 45.17 core/lib/config.bash
--  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
-+  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
+-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''; cfg_sync_at_boot=0
++  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''; cfg_sync_at_boot=0
 
 @ 45.18 core/lib/sync-setup.bash
 -      printf 'the first sync run failed with exit code %s\n' "$code" >&2
@@ -1934,7 +1934,7 @@
 +    return 3
 
 @ 45.21 core/lib/plan.bash
--      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) sync_blocked=1 ;; esac
+-      [[ " $sync_kinds " != *" $kind "* ]] || sync_blocked=1
 +      :
 
 @ 45.22 core/lib/sync-setup.bash
@@ -2173,7 +2173,7 @@
 +  : || return 1
 
 @ 48.14 core/lib/plan.bash
--    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
+-    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
 +    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
 
 @ 48.15 core/lib/account.bash
@@ -2203,8 +2203,10 @@
 +  :
 
 @ 48.20 core/lib/plan.bash
--        if (( sync_blocked || stage_blocked )); then kept_lines+=("$line"); continue; fi ;;
-+        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
+-    [[ " $sync_kinds stageuser stagegroup " == *" $kind "* ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
+-    [[ $kind == stagegroup ]] && (( stage_blocked )) && { kept_lines+=("$line"); continue; }
++    [[ " $sync_kinds stageuser stagegroup " == *" $kind "* ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
++    [[ $kind == stagegroup ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
 
 @ 48.21 core/lib/account.bash
 -  ug_stage_group_clean || return 1
@@ -2377,7 +2379,7 @@
 +    next
 
 @ 40.3 core/lib/config.bash
--    [[ -f $file && ! -L $file && -r $file ]] || { ug_config_error="account.login_keys cannot read $file as a plain file"; ug_config_rc=78; return 78; }
+-    [[ -f $file && ! -L $file && -r $file ]] || { ug_config_fail "account.login_keys cannot read $file as a plain file"; return 78; }
 +    :
 
 @ 40.4 core/lib/live.bash
@@ -2401,8 +2403,8 @@
 +  :
 
 @ 40.47 core/lib/live.bash
--    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
-+    [[ -n $line && $line != "$ug_anchor" ]] || continue
+-    [[ -n $line && $line != "$a" && $line != "${a%/*}" ]] || continue
++    [[ -n $line && $line != "$a" ]] || continue
 
 @ 40.47 core/lib/firewall.bash
 -ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
@@ -2417,7 +2419,7 @@
 +  until true; do
 
 @ 40.48 core/lib/walls.bash
--    ug_user_runs "$user" || { extra+="cannot run a command as $user; "; bad=1; continue; }
+-    ug_user_runs "$user" || { extra+="cannot run a command as $user; "; continue; }
 +    :
 
 @ 40.10 core/lib/account.bash
@@ -2519,7 +2521,7 @@
 +  :
 
 @ 40.16 core/lib/walls.bash
--    if ug_user_can_list "$user" "$(ug_path "$target")"; then extra+="$user can list $target; "; bad=1; fi
+-    ug_user_can_list "$user" "$(ug_path "$target")" && extra+="$user can list $target; "
 +    :
 
 @ 40.16 core/lib/live.bash
@@ -2705,8 +2707,8 @@
 +  bad!("#{f} holds a control character") if v =~ /[\x00-\x1f\x7f]/
 
 @ 40.44 core/lib/config.bash
--      [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
-+      [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
+-      [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_fail "account.login_keys $file holds a line that is not an ssh public key"; return 78; }
++      [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_fail "account.login_keys $file holds a line that is not an ssh public key"; return 78; }
 
 @ 40.44 core/lib/root.bash
 -    [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
@@ -3175,8 +3177,8 @@
 +    if false; then
 
 @ 51.19 core/lib/live.bash
--      elif ! "$f"; then
-+      elif false; then
+-    "$f" || ug_refuse 77 "LaunchDaemon $label is loaded but does not match the protected firewall loader and plist"
++    : || ug_refuse 77 "LaunchDaemon $label is loaded but does not match the protected firewall loader and plist"
 
 @ 42.41 core/lib/places.rb
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
@@ -5233,10 +5235,8 @@
 -      ok ? 0 : 1
 +      0
 @ 51.26 core/lib/plan.bash
--      case $kind in
--        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
--      esac
-+      :
+-    if (( firewall_blocked )) && [[ " $fire_kinds folder " == *" $kind "* ]]; then kept_lines+=("$line"); continue; fi
++    if (( firewall_blocked )) && false; then kept_lines+=("$line"); continue; fi
 @ 51.51 core/bin/ug-firewall
 -    (($# == 0)) || usage
 +    (($# >= 0)) || usage
