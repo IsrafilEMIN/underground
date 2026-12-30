@@ -373,14 +373,19 @@ ug_firewall_verify_rules_for() {
 }
 ug_firewall_verify() { ug_firewall_verify_rules_for coexistence; }
 ug_firewall_prod_verify_rules() { ug_firewall_verify_rules_for production; }
+ug_firewall_boot_files() {
+  if [[ $1 == production ]]; then
+    ug_firewall_conf_check_for "$1" || return 1
+  fi
+  ug_firewall_loader_check_for "$1" && ug_firewall_daemon_check_for "$1" && ug_firewall_loaded_check_for "$1"
+}
 ug_firewall_start_check_for() {
   local policy=$1 status=0 reason='' boot_error='' label
   label=$(ug_fw_field "$policy" daemon_label)
   ug_pf_status || status=$?
-  if [[ $policy == production ]]; then
-    ug_firewall_conf_check_for production && ug_firewall_loader_check_for production && ug_firewall_daemon_check_for production && ug_firewall_loaded_check_for production || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
-  else
-    ug_firewall_loader_check_for coexistence && ug_firewall_daemon_check_for coexistence && ug_firewall_loaded_check_for coexistence || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
+  if ! ug_firewall_boot_files "$policy"; then
+    printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2
+    return 77
   fi
   boot_error=$(ug_firewall_system_daemon_boot_check "$label") || { printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2; return 77; }
   case $status in
@@ -388,7 +393,8 @@ ug_firewall_start_check_for() {
       if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
       elif [[ $policy == production ]] && ! ug_firewall_prod_coexist_check >/dev/null 2>&1; then reason='production firewall anchor conflict'
       elif ug_firewall_verify_rules_for "$policy"; then return 0
-      else if [[ $policy == production ]]; then reason="cannot verify $ug_prod_anchor"; else reason="cannot verify $ug_anchor"; fi; fi ;;
+      else reason="cannot verify $(ug_fw_field "$policy" anchor)"
+      fi ;;
     1) reason='pf is disabled' ;;
     *) reason='cannot read pf status' ;;
   esac

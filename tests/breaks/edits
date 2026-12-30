@@ -3144,8 +3144,8 @@
 +  'Status: Disabled'|'Status: Disabled '*) ;;
 
 @ 51.13 core/lib/firewall.bash
--    ug_firewall_loader_check_for coexistence && ug_firewall_daemon_check_for coexistence && ug_firewall_loaded_check_for coexistence || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
-+    true || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
+-  if ! ug_firewall_boot_files "$policy"; then
++  if [[ $policy != coexistence ]] && ! ug_firewall_boot_files "$policy"; then
 
 @ 51.14 core/bin/ug-setup
 -(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
@@ -4840,8 +4840,8 @@
 -    if [[ $host == 127.* || $host == ::1 || $host == localhost ]]; then
 +    if false; then
 @ 60.8 core/lib/firewall.bash
--    ug_firewall_conf_check_for production && ug_firewall_loader_check_for production && ug_firewall_daemon_check_for production && ug_firewall_loaded_check_for production || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
-+    true || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
+-  if ! ug_firewall_boot_files "$policy"; then
++  if [[ $policy != production ]] && ! ug_firewall_boot_files "$policy"; then
 @ 60.9 core/lib/firewall.bash
 -      elif ug_firewall_verify_rules_for "$policy"; then return 0
 +      elif true; then return 0
