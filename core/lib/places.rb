@@ -1563,9 +1563,8 @@ module UG
       rescue SystemCallError
         unsafe!('the previous services manifest cannot be read')
       end
-      unless st && Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152).nil?
-        unsafe!('the previous services manifest is not a plain owner file')
-      end
+      return [[], false] unless st
+      unsafe!('the previous services manifest is not a plain owner file') if Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152)
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
       doc = JSON.parse(raw)
       unless doc.is_a?(Hash) && doc['format'] == 1 && doc['services'].is_a?(Array)

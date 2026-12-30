@@ -2685,7 +2685,7 @@ t_60_38() {
   cs_prod_install
   cs_prod_config "file://$CS_REMOTE" main
   mkdir -m 755 "$CS_PROD/wish"
-  printf 'validators:\n  omp-native: {harness: omp, seconds: 5}\n' >>"$CS_PROD_CONFIG"
+  printf 'validators:\n  omp-native:\n    schema:\n      format: yaml\n      keys:\n        theme: string\n        model: string\n    seconds: 5\n' >>"$CS_PROD_CONFIG"
   g60_c04b_tool "$CS_PROD" "$CS_WORK" "$CS_PROD_CONFIG"
   printf '#!/bin/sh\n/usr/bin/grep -q "^theme: dark" "$1"\n' >"$G60_C04B_TOOL"
   chmod 755 "$G60_C04B_TOOL"
