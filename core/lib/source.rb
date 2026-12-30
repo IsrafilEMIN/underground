@@ -955,12 +955,13 @@ module UG
     end
 
     def run_command(cmd, env, timeout)
-      dir = @data.empty? ? Dir.tmpdir : @data
-      code, out = UG::Proc.run(cmd, env: env, timeout: timeout, max_output: OUT_LIMIT + 1, dir: dir)
-      raise timeout_error if code == 124
-      raise failed_error if code == 77 && out.empty?
+      status, out, err = ChildProcess.run(cmd, env: env, timeout: timeout, max_output: OUT_LIMIT + 1, stderr: ERR_LIMIT)
       raise failed_error if out.bytesize > OUT_LIMIT
-      [code, out, code == 0 ? '' : out]
+      [status.exitstatus || 1, out, err]
+    rescue Timeout::Error
+      raise timeout_error
+    rescue SystemCallError, ArgumentError
+      raise failed_error
     end
 
     def read_tree(mirror, commit, env)

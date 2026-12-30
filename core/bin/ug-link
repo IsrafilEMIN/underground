@@ -1,21 +1,4 @@
 #!/usr/bin/ruby
-require 'json'
 require_relative '../lib/links'
 
-begin
-  raw = STDIN.read(UG::Links::MAX_REQUEST + 1)
-  result = UG::Links::Receiver.new(raw).run
-  STDOUT.write(JSON.generate(result))
-  STDOUT.write("\n")
-  exit 0
-rescue UG::Links::Receiver::Refused => e
-  code = UG::Links::FAILURES[e.reason][0]
-  STDOUT.write(JSON.generate('format' => UG::Links::FORMAT, 'ok' => false, 'code' => code, 'reason' => e.reason))
-  STDOUT.write("\n")
-  exit code
-rescue StandardError
-  code = UG::Links::FAILURES['io_error'][0]
-  STDOUT.write(JSON.generate('format' => UG::Links::FORMAT, 'ok' => false, 'code' => code, 'reason' => 'io_error'))
-  STDOUT.write("\n")
-  exit code
-end
+UG::Links::Receiver.main

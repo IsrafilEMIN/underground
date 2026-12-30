@@ -1706,9 +1706,14 @@ module UG
     end
 
     def run_command_captured!(program, args, env, chdir)
-      UG::Proc.run([program, *args], env: env, chdir: (@root_mode ? @root : chdir),
-                      user: (@root_mode ? @account_name : nil), timeout: TRIAL_SECONDS,
-                      max_output: MAX_OUTPUT, dir: store)
+      status, out = ChildProcess.run([program, *args], env: env, chdir: (@root_mode ? @root : chdir),
+                                     user: (@root_mode ? @account_name : nil), timeout: TRIAL_SECONDS,
+                                     max_output: MAX_OUTPUT)
+      [status.exitstatus || 128 + status.termsig, out]
+    rescue Timeout::Error
+      [124, '']
+    rescue SystemCallError, ArgumentError
+      [77, '']
     end
 
     def accept_action(opts)

@@ -338,6 +338,7 @@ module Etc
       __p64_getpwuid(uid)
     end
     def getpwnam(name)
+      return getpwuid if name == 'agentx'
       if name == '$owner_name' || name == 'owner' || name == 'ugagent'
         return Struct.new(:name, :dir, :uid).new(name, '$owner_home', Process.uid)
       end

@@ -3237,7 +3237,7 @@
 +        ok = true
 
 @ 44.25 core/lib/messages.rb
--      stream_id = prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
+-      stream_id = prev && Events.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
 +      stream_id = SecureRandom.uuid
 
 @ 44.26 core/lib/events.rb
@@ -3340,7 +3340,7 @@
 +      raise settings_error('the local source has more than one remote') if false
 
 @ 52.6 core/bin/ug-client
--  exit(status['state'] == 'ok' ? 0 : 1)
+-  exit(view['state'] == 'ok' ? 0 : 1)
 +  exit(0)
 
 @ 52.7 tests/clients/acceptance.rb
@@ -3840,8 +3840,9 @@
 +        event = public_event(run, stamp, 'begin', prev, cursor)
 
 @ 47.64 core/lib/process.rb
--        out_path = File.join(dir || File.dirname(chdir.to_s), ".out.#{::Process.pid}.#{rand(1_000_000)}")
-+        out_path = File.join(File.dirname(chdir.to_s), ".out.#{::Process.pid}.#{rand(1_000_000)}")
+-      opts[:chdir] = chdir if chdir
++      opts[:chdir] = chdir if chdir
++      opts[:out] = File.join(File.dirname(chdir), ".out.#{Process.pid}") if chdir
 
 @ 47.65 core/lib/recovery.rb
 -        raise unsafe!("#{trial_root} must not be writable by group or others") if (st.mode & 0o022) != 0

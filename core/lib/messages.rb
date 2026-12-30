@@ -778,9 +778,9 @@ module UG
 
     def run_alert(ev, argv)
       payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).compact) + "\n"
-      code, = UG::Proc.run(argv, env: ENV.to_h, timeout: ALERT_TIMEOUT, max_output: 1, dir: @data, stdin: payload)
-      code.zero?
-    rescue SystemCallError
+      status, = ChildProcess.run(argv, env: ENV.to_h, timeout: ALERT_TIMEOUT, max_output: 0, stdin: payload)
+      status.success?
+    rescue SystemCallError, Timeout::Error, ArgumentError
       false
     end
   end

@@ -84,6 +84,7 @@ module Etc
       __cl_getpwuid(uid)
     end
     def getpwnam(name)
+      return Struct.new(:name, :dir, :uid).new(name, '@HOME@', Process.uid) if name == 'underground'
       return Struct.new(:name, :dir).new('owner', '@OWNER@') if name == 'owner'
       return Struct.new(:name, :dir).new('ugagent', '@LIVE@') if name == 'ugagent'
       __cl_getpwnam(name)

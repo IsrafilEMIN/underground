@@ -1782,17 +1782,8 @@ module UG
       end
     end
 
-    class Receiver
-      class Refused < StandardError
-        attr_reader :reason, :action
-
-        def initialize(reason, text = nil, action = nil)
-          @reason = reason
-          @action = action
-          super(text || reason)
-        end
-      end
-
+    class Receiver < Links::AgentRequest
+      INCLUDE_ID = true
       FAILURES = {
         'bad_request' => [78, 'service_bad_request'],
         'identity' => [2, 'service_identity'],
@@ -1805,62 +1796,18 @@ module UG
       }.freeze
       MAX_REQUEST = 1_048_576
 
-      def initialize(raw)
-        @raw = raw
-        @home = nil
-        @root = nil
-        @uid = nil
-      end
-
       def run
         req = parse_request(@raw)
+        raise Refused.new('bad_request') unless %w[apply status].include?(req['action'])
         verify_request(req)
-        case req['action']
-        when 'apply' then apply_jobs(req['jobs'])
-        when 'status' then status_jobs(req['names'])
-        else raise Refused.new('bad_request')
-        end
+        req['action'] == 'apply' ? apply_jobs(req['jobs']) : status_jobs(req['names'])
       end
 
       private
 
-      def parse_request(raw)
-        raise Refused.new('bad_request') unless raw.is_a?(String) && !raw.empty? && raw.bytesize <= MAX_REQUEST
-        begin
-          req = Files.strict_json(raw)
-        rescue JSON::ParserError, EncodingError
-          raise Refused.new('bad_request')
-        end
-        raise Refused.new('bad_request') unless req.is_a?(Hash) && req['format'] == FORMAT
-        %w[user owner home root store action].each do |key|
-          raise Refused.new('bad_request') unless req[key].is_a?(String)
-        end
-        raise Refused.new('bad_request') unless %w[apply status].include?(req['action'])
-        req
-      end
-
       def verify_request(req)
-        user = req['user']
-        owner = req['owner']
-        home = req['home']
-        root = req['root']
-        store = req['store']
-        ok = Links.valid_user?(user) && Links.valid_user?(owner) && owner != user &&
-             Links.safe_root?(home) && Links.safe_root?(root) && store == File.join(root, 'config')
-        raise Refused.new('bad_request') unless ok
-        raise Refused.new('identity') unless Process.uid == Process.euid && Process.uid != 0
-        pw = begin
-          Etc.getpwuid(Process.uid)
-        rescue StandardError
-          nil
-        end
-        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
-        agent = begin
-          Etc.getpwnam(user)
-        rescue StandardError
-          nil
-        end
-        raise Refused.new('identity') unless agent && agent.name == user && agent.uid.is_a?(Integer) && agent.dir == home
+        agent = super
+        user, owner, home, root = req.values_at('user', 'owner', 'home', 'root')
         guard = begin
           UG::Services.guard_class!.new('account' => { 'name' => user, 'owner' => owner, 'folder' => root })
         rescue UG::Error

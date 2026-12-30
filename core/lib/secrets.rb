@@ -403,13 +403,16 @@ module UG
         end,
         'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin'
       }
-      dir = ENV['TMPDIR'].to_s.empty? ? '/tmp' : ENV['TMPDIR']
-      code, out, err = UG::Proc.run(argv, env: env, timeout: BROKER_TIMEOUT, max_output: BROKER_LIMIT, dir: dir, separate: true)
-      if code == 124 && out.empty? && err.empty?
+      begin
+        status, out, err = ChildProcess.run(argv, env: env, timeout: BROKER_TIMEOUT, max_output: BROKER_LIMIT, stderr: BROKER_LIMIT)
+      rescue Timeout::Error
         raise UG::Error.new(124, 'secret-broker', 'the brokered operation timed out', 'request a faster approved operation')
-      end
-      if code == 77 && out.empty? && err.empty?
+      rescue SystemCallError, ArgumentError
         raise UG::Error.new(77, 'secret-broker', 'the brokered operation could not start', 'ask the owner to check the operation')
+      end
+      code = status.exitstatus
+      unless code
+        raise UG::Error.new(77, 'secret-broker', 'the brokered operation ended abnormally', 'ask the owner to check the operation')
       end
       {
         'format' => 1, 'program' => 'ug-secret', 'state' => code.zero? ? 'ok' : 'attention',

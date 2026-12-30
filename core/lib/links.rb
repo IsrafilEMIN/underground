@@ -1,8 +1,7 @@
 require 'json'
 require 'etc'
 require 'shellwords'
-require 'timeout'
-require 'tmpdir'
+require_relative 'process'
 require_relative 'paths'
 require_relative 'sync'
 require_relative 'transaction'
@@ -277,74 +276,18 @@ module UG
     end
 
     def transport(local, request)
-      payload = JSON.generate(request)
-      Dir.mktmpdir('ug-link.') do |dir|
-        input = File.join(dir, 'in')
-        output = File.join(dir, 'out')
-        File.open(input, File::WRONLY | File::CREAT | File::EXCL, 0600) { |f| f.write(payload) }
-        File.open(output, File::WRONLY | File::CREAT | File::EXCL, 0600) {}
-        env = {
-          'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin',
-          'LC_ALL' => 'C',
-          'LANG' => 'C',
-          'HOME' => local[:owner_home]
-        }
-        sock = ENV['SSH_AUTH_SOCK']
-        env['SSH_AUTH_SOCK'] = sock if sock.is_a?(String) && !sock.empty?
-        argv = ssh_argv(local)
-        pid = nil
-        status = nil
-        timed_out = false
-        begin
-          begin
-            pid = Process.spawn(env, *argv, in: input, out: output, err: '/dev/null',
-                                unsetenv_others: true, pgroup: true, rlimit_fsize: MAX_REPLY)
-          rescue SystemCallError
-            raise self.class.failure('unreachable')
-          end
-          begin
-            Timeout.timeout(SSH_TIMEOUT) do
-              _, status = Process.wait2(pid)
-              pid = nil
-            end
-          rescue Timeout::Error
-            timed_out = true
-            if pid
-              begin
-                Process.kill('KILL', -pid)
-              rescue StandardError
-              end
-              begin
-                Process.waitpid(pid)
-              rescue StandardError
-              end
-              pid = nil
-            end
-          end
-        ensure
-          if pid
-            begin
-              Process.kill('KILL', -pid)
-            rescue StandardError
-            end
-            begin
-              Process.waitpid(pid)
-            rescue StandardError
-            end
-          end
-        end
-        raise self.class.failure('timeout') if timed_out
-        raw = begin
-          File.open(output, 'rb') do |f|
-            data = f.read(MAX_REPLY + 1)
-            data && data.bytesize <= MAX_REPLY ? data : nil
-          end
-        rescue StandardError
-          nil
-        end
-        code = status && status.exitstatus
-        [raw, code]
-      end
+      env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL' => 'C',
+              'LANG' => 'C', 'HOME' => local[:owner_home] }
+      sock = ENV['SSH_AUTH_SOCK']
+      env['SSH_AUTH_SOCK'] = sock unless sock.to_s.empty?
+      status, raw = ChildProcess.run(ssh_argv(local), env: env, stdin: JSON.generate(request),
+                                     timeout: SSH_TIMEOUT, max_output: MAX_REPLY + 1,
+                                     stderr: 0, file_limit: MAX_REPLY)
+      [raw.bytesize <= MAX_REPLY ? raw : nil, status.exitstatus]
+    rescue Timeout::Error
+      raise self.class.failure('timeout')
+    rescue SystemCallError
+      raise self.class.failure('unreachable')
     end
 
     def parse_json(raw)
@@ -382,50 +325,84 @@ module UG
       end
     end
 
-    class Receiver
+    class AgentRequest
       class Refused < StandardError
-        attr_reader :reason
+        attr_reader :reason, :action
 
-        def initialize(reason)
-          @reason = reason
-          super(reason)
+        def initialize(reason, text = nil, action = nil)
+          @reason, @action = reason, action
+          super(text || reason)
         end
+      end
+
+      def self.main
+        result = new(STDIN.read(self::MAX_REQUEST + 1)).run
+        puts JSON.generate(result)
+      rescue Refused => e
+        refuse(e)
+      rescue StandardError
+        refuse(Refused.new('io_error'))
+      end
+
+      def self.refuse(error)
+        code, id = self::FAILURES.fetch(error.reason, self::FAILURES.fetch('io_error'))
+        out = { 'format' => FORMAT, 'ok' => false, 'code' => code, 'reason' => error.reason }
+        out['id'] = id if self::INCLUDE_ID
+        out['message'] = error.message if error.message != error.reason
+        out['action'] = error.action if error.action.is_a?(String) && !error.action.empty?
+        puts JSON.generate(out)
+        exit code
       end
 
       def initialize(raw)
         @raw = raw
-        @home = nil
-        @store = nil
-      end
-
-      def run
-        req = parse_request(@raw)
-        verify_request(req)
-        old_map = map_or_refuse(req['old'])
-        new_map = map_or_refuse(req['new'])
-        apply_maps(old_map, new_map)
       end
 
       private
 
       def parse_request(raw)
-        raise Refused.new('bad_request') unless raw.is_a?(String) && !raw.empty? && raw.bytesize <= MAX_REQUEST
-        begin
-          req = JSON.parse(raw)
-        rescue JSON::ParserError, EncodingError
-          raise Refused.new('bad_request')
-        end
+        raise Refused.new('bad_request') unless raw.is_a?(String) && raw.bytesize <= self.class::MAX_REQUEST
+        req = Files.strict_json(raw)
         raise Refused.new('bad_request') unless req.is_a?(Hash) && req['format'] == FORMAT
-        %w[user owner home root store old new].each do |key|
-          raise Refused.new('bad_request') unless req.key?(key)
-        end
         %w[user owner home root store].each do |key|
           raise Refused.new('bad_request') unless req[key].is_a?(String)
         end
-        raise Refused.new('bad_request') unless req['old'].nil? || req['old'].is_a?(Hash)
-        raise Refused.new('bad_request') unless req['new'].nil? || req['new'].is_a?(Hash)
         req
+      rescue JSON::ParserError, EncodingError
+        raise Refused.new('bad_request')
       end
+
+      def verify_request(req)
+        user, owner, home, root, store = req.values_at('user', 'owner', 'home', 'root', 'store')
+        ok = Links.valid_user?(user) && Links.valid_user?(owner) && owner != user &&
+             Links.safe_root?(home) && Links.safe_root?(root) && store == File.join(root, 'config')
+        raise Refused.new('bad_request') unless ok
+        raise Refused.new('identity') unless Process.uid == Process.euid && Process.uid != 0
+        pw = Etc.getpwuid(Process.uid)
+        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
+        agent = Etc.getpwnam(user)
+        raise Refused.new('identity') unless agent && agent.name == user && agent.uid == Process.uid && agent.dir == pw.dir
+        agent
+      rescue ArgumentError, SystemCallError
+        raise Refused.new('identity')
+      end
+    end
+
+    class Receiver < AgentRequest
+      MAX_REQUEST = Links::MAX_REQUEST
+      FAILURES = Links::FAILURES
+      INCLUDE_ID = false
+
+      def run
+        req = parse_request(@raw)
+        %w[old new].each do |key|
+          raise Refused.new('bad_request') unless req.key?(key) && (req[key].nil? || req[key].is_a?(Hash))
+        end
+        verify_request(req)
+        apply_maps(map_or_refuse(req['old']), map_or_refuse(req['new']))
+      end
+
+      private
 
       def map_or_refuse(value)
         Links.link_map(value, @store)
@@ -477,21 +454,8 @@ module UG
       end
 
       def verify_request(req)
-        user = req['user']
-        owner = req['owner']
-        home = req['home']
-        root = req['root']
-        store = req['store']
-        ok = Links.valid_user?(user) && Links.valid_user?(owner) && owner != user &&
-             Links.safe_root?(home) && Links.safe_root?(root) && store == File.join(root, 'config')
-        raise Refused.new('bad_request') unless ok
-        raise Refused.new('identity') unless Process.uid == Process.euid && Process.uid != 0
-        pw = begin
-          Etc.getpwuid(Process.uid)
-        rescue StandardError
-          nil
-        end
-        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
+        super
+        owner, home, root, store = req.values_at('owner', 'home', 'root', 'store')
         hst = Files.lstat(home, SystemCallError)
         raise Refused.new('identity') unless Paths.dir_problem(home, hst, uids: [Process.uid], mask: 0o022).nil?
         owner_home = check_home_wall!(owner, home)
