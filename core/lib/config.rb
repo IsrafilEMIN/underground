@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-require 'yaml'
+require_relative 'schema'
 require 'etc'
 LATER = %w[modules guard_extra env_keys].freeze
 SYNC = %w[source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port sync_at_boot].freeze
@@ -18,9 +18,10 @@ begin
   bad!('missing --config <path>') if path.nil? || path.empty?
   bad!("#{path} is not a readable file") unless File.file?(path) && File.readable?(path)
   begin
-    doc = YAML.safe_load(File.read(path))
-  rescue Psych::Exception => e
-    bad!("#{path} is not valid YAML: #{e.message.lines.first.to_s.strip}")
+    doc = UG::Schema.load_yaml(UG::Schema.read_config(path))
+  rescue UG::Schema::Invalid => e
+    bad!('missing or invalid YAML field') if %i[key duplicate].include?(e.reason)
+    bad!("#{path} is not valid YAML: #{(e.cause || e).message.lines.first.to_s.strip}")
   end
   doc = {} if doc.nil?
   bad!("#{path} must hold a map") unless doc.is_a?(Hash)
@@ -37,7 +38,7 @@ begin
   if sync_field
     begin
       require_relative 'sync'
-      UG.config(path)
+      UG.config(path, doc.merge('account' => doc.fetch('account', {}).dup))
     rescue StandardError, LoadError => e
       if e.respond_to?(:code) && e.respond_to?(:action)
         warn "#{e.message}; #{e.action}"

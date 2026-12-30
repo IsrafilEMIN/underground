@@ -70,9 +70,9 @@ module UG
       nil
     end
 
-    def strict_json(text)
-      JSON.parse(text, object_class: StrictHash)
-      JSON.parse(text)
+    def strict_json(text, max_nesting: 100)
+      JSON.parse(text, object_class: StrictHash, max_nesting: max_nesting)
+      JSON.parse(text, max_nesting: max_nesting)
     end
 
     def read_json(path, max = 1_048_576, uid: nil)

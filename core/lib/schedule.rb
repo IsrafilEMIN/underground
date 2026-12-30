@@ -112,35 +112,20 @@ module UG
       state
     end
 
-    def next_calendar_occurrence(calendar, from)
-      hour, minute = calendar
-      local = from.getlocal
-      date = Date.new(local.year, local.month, local.day)
-      candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
-      while candidate <= from
-        date += 1
-        candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
+    def calendar_occurrence(calendar, from, previous: false)
+      date = from.getlocal.to_date
+      loop do
+        candidate = Time.new(date.year, date.month, date.day, *calendar)
+        return candidate.utc if (candidate <= from) == previous
+        date += previous ? -1 : 1
       end
-      candidate.utc
-    end
-
-    def previous_calendar_occurrence(calendar, from)
-      hour, minute = calendar
-      local = from.getlocal
-      date = Date.new(local.year, local.month, local.day)
-      candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
-      while candidate > from
-        date -= 1
-        candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
-      end
-      candidate.utc
     end
 
     def next_schedule_time(entry, now)
       if entry['when_kind'] == 'every'
         Time.at(now.to_f.floor + entry['interval'].to_i).utc
       else
-        next_calendar_occurrence(entry['calendar'], now)
+        calendar_occurrence(entry['calendar'], now)
       end
     end
 
@@ -175,9 +160,9 @@ module UG
       prev = Time.at(prev.to_f.floor).utc if prev && kind == 'every'
       if prev.nil?
         if kind == 'at'
-          previous = previous_calendar_occurrence(entry['calendar'], now)
+          previous = calendar_occurrence(entry['calendar'], now, previous: true)
           if previous && (now - previous) < 60.0
-            next_at = next_calendar_occurrence(entry['calendar'], previous)
+            next_at = calendar_occurrence(entry['calendar'], previous)
             return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
           end
           next_at = next_schedule_time(entry, now)
@@ -212,7 +197,7 @@ module UG
         while cur <= now && guard < 10_000
           due += 1
           latest = cur
-          cur = next_calendar_occurrence(entry['calendar'], cur)
+          cur = calendar_occurrence(entry['calendar'], cur)
           guard += 1
         end
         grace = 60.0
@@ -226,7 +211,7 @@ module UG
           next_at = if kind == 'every'
                       Time.at(latest.to_f + step).utc
                     else
-                      next_calendar_occurrence(entry['calendar'], latest)
+                      calendar_occurrence(entry['calendar'], latest)
                     end
           return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
         end
@@ -240,7 +225,7 @@ module UG
       next_at = if kind == 'every'
                   Time.at(latest.to_f + step).utc
                 else
-                  next_calendar_occurrence(entry['calendar'], latest)
+                  calendar_occurrence(entry['calendar'], latest)
                 end
       { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
     end

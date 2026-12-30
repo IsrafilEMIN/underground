@@ -391,11 +391,7 @@ module UG
       label = "#{Services::LABEL_PREFIX}#{spec['name']}"
       args = plist_args(spec['name'], root)
       log = spec['log'] || File.join(home, Services::STATE_DIR, "#{spec['name']}.log")
-      line = []
-      line << '<?xml version="1.0" encoding="UTF-8"?>'
-      line << '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
-      line << '<plist version="1.0">'
-      line << '<dict>'
+      line = Services::PLIST_HEADER.dup
       line << '  <key>Label</key>'
       line << "  <string>#{xml_escape(label)}</string>"
       line << '  <key>LimitLoadToSessionType</key>'

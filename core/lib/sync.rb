@@ -7,6 +7,7 @@ require 'tempfile'
 require_relative 'result'
 require_relative 'tools'
 require_relative 'paths'
+require_relative 'schema'
 
 module UG
   LIVE_PORTS = [22, 8377, 443].freeze
@@ -31,8 +32,6 @@ module UG
   GRANT_ACCESS = %w[readable mediated owner_only].freeze
   GRANT_OPERATION_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
   VALIDATOR_NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-  VALIDATOR_TYPES = %w[string map array boolean integer any].freeze
-  VALIDATOR_FORMATS = %w[yaml json].freeze
 
   # Owner-pinned native validators. A repo can only name one of these; it cannot
   # add a program, timeout or grant.
@@ -51,21 +50,8 @@ module UG
       if spec.key?('schema')
         invalid(section) if spec.key?('tool') || spec.key?('program') || spec.key?('args')
         schema = spec['schema']
-        invalid(section) unless schema.is_a?(Hash) && schema.keys.sort == %w[format keys]
-        format = schema['format']
-        invalid(section) unless format.is_a?(String) && VALIDATOR_FORMATS.include?(format)
-        keys = schema['keys']
-        invalid(section) unless keys.is_a?(Hash) && keys.length <= 1000
-        keys.each do |key, type|
-          valid_type = if type.is_a?(String)
-                         VALIDATOR_TYPES.include?(type)
-                       else
-                         type.is_a?(Array) && !type.empty? &&
-                           type.all? { |one| one.is_a?(String) && VALIDATOR_TYPES.include?(one) }
-                       end
-          invalid(section) unless text?(key) && key.length <= 200 && valid_type
-        end
-        out[name] = { 'schema' => { 'format' => format, 'keys' => keys.dup }, 'seconds' => seconds }
+        invalid(section) unless Schema.schema_ok?(schema)
+        out[name] = { 'schema' => schema, 'seconds' => seconds }
         next
       end
       tool = spec['tool']
@@ -192,28 +178,10 @@ module UG
     raise Error.new(78, 'settings', "#{name} is not valid YAML", "correct #{name}")
   end
 
-  def self.check_node(node, path, depth = 0)
-    invalid_yaml!(path) if depth > 48 || node.alias? || node.tag
-    if node.mapping?
-      seen = {}
-      node.children.each_slice(2) do |key, value|
-        invalid('YAML field') unless key.scalar? && key.value != '<<' && !seen.key?(key.value)
-        seen[key.value] = true
-        check_node(value, path, depth + 1)
-      end
-    elsif node.sequence?
-      node.children.each { |child| check_node(child, path, depth + 1) }
-    end
-  end
-
   def self.yaml(path)
-    raw = File.read(path, 2_097_153).to_s.force_encoding('UTF-8')
-    invalid_yaml!(path) unless raw.valid_encoding? && raw.bytesize <= 2_097_152
-    docs = YAML.parse_stream(raw).children
-    invalid_yaml!(path) unless docs.size == 1 && docs.first.root
-    check_node(docs.first.root, path)
-    YAML.safe_load(raw)
-  rescue Psych::Exception, ArgumentError, SystemCallError
+    Schema.load_yaml(Schema.read_config(path))
+  rescue Schema::Invalid => e
+    invalid('YAML field') if %i[key duplicate].include?(e.reason)
     invalid_yaml!(path)
   end
 

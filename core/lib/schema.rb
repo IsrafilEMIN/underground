@@ -34,12 +34,12 @@ module UG
     end
 
     def check_node(node, depth)
-      invalid!(:depth) if depth > 64
+      invalid!(:depth) if depth > 48
       invalid!(:node) if node.nil? || node.alias? || node.tag
       if node.mapping?
         seen = {}
         node.children.each_slice(2) do |key, value|
-          invalid!(:key) unless key.scalar?
+          invalid!(:key) unless key.scalar? && !key.tag
           name = key.value
           invalid!(:duplicate) if name == '<<' || seen.key?(name)
           seen[name] = true
@@ -52,45 +52,37 @@ module UG
       end
     end
 
-    def check_string_keys(value)
-      case value
-      when Hash
-        value.each do |key, child|
-          invalid!(:key) unless key.is_a?(String)
-          check_string_keys(child)
-        end
-      when Array
-        value.each { |child| check_string_keys(child) }
-      end
-    end
-
-    def check_json_depth(value, depth)
-      invalid!(:depth) if depth > 64
-      case value
-      when Hash
-        value.each_value { |child| check_json_depth(child, depth + 1) }
-      when Array
-        value.each { |child| check_json_depth(child, depth + 1) }
-      end
-    end
-
-    def parse_yaml(raw)
+    def load_yaml(raw)
       docs = YAML.parse_stream(raw).children
-      invalid!(:document) unless docs.length == 1 && docs.first && docs.first.root
+      invalid!(:document) unless docs.length == 1 && docs.first.root
       check_node(docs.first.root, 0)
-      doc = YAML.safe_load(raw, permitted_classes: [], permitted_symbols: [], aliases: false)
-      invalid!(:root) unless doc.is_a?(Hash)
-      check_string_keys(doc)
-      doc
+      YAML.safe_load(raw)
     rescue Psych::Exception, ArgumentError
       invalid!(:syntax)
     end
 
-    def parse_json(raw)
-      doc = Files.strict_json(raw)
+    def parse_yaml(raw)
+      doc = load_yaml(raw)
       invalid!(:root) unless doc.is_a?(Hash)
-      check_json_depth(doc, 0)
-      check_string_keys(doc)
+      check_keys(doc)
+      doc
+    end
+
+    def check_keys(value)
+      case value
+      when Hash
+        value.each do |key, child|
+          invalid!(:key) unless key.is_a?(String)
+          check_keys(child)
+        end
+      when Array
+        value.each { |child| check_keys(child) }
+      end
+    end
+
+    def parse_json(raw)
+      doc = Files.strict_json(raw, max_nesting: 64)
+      invalid!(:root) unless doc.is_a?(Hash)
       doc
     rescue JSON::ParserError, EncodingError
       invalid!(:syntax)
@@ -123,8 +115,11 @@ module UG
     def schema_ok?(schema)
       schema.is_a?(Hash) && schema.keys.sort == %w[format keys] &&
         schema['format'].is_a?(String) && FORMATS.include?(schema['format']) &&
-        schema['keys'].is_a?(Hash) &&
-        schema['keys'].all? { |key, type| key.is_a?(String) && !key.empty? && types_ok?(type) }
+        schema['keys'].is_a?(Hash) && schema['keys'].length <= 1000 &&
+        schema['keys'].all? do |key, type|
+          key.is_a?(String) && key.length <= 200 && !key.strip.empty? &&
+            !key.match?(/[\p{Cc}\p{Cf}]/) && types_ok?(type)
+        end
     end
 
     def validate_config(schema, path)
@@ -240,8 +235,8 @@ end
 if __FILE__ == $PROGRAM_NAME
   exit 1 if Process.euid == 0 || ARGV.length != 2
   result = begin
-    UG::Schema.validate_config(JSON.parse(ARGV[0]), ARGV[1])
-  rescue Exception
+    UG::Schema.validate_config(UG::Files.strict_json(ARGV[0]), ARGV[1])
+  rescue JSON::ParserError, UG::Schema::Invalid, ArgumentError
     false
   end
   exit(result ? 0 : 1)

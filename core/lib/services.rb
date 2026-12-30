@@ -26,6 +26,12 @@ module UG
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env missed].freeze
     LABEL_PREFIX = 'underground.svc.'.freeze
+    PLIST_HEADER = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0">',
+      '<dict>'
+    ].freeze
     LOG_PATH = '.local/state/underground/log.jsonl'.freeze
     STATE_DIR = '.local/state/underground/services'.freeze
     MAX_LIMIT = Schedule::MAX_LIMIT
