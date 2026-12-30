@@ -448,6 +448,18 @@ module UG
       end
     end
 
+    def account_child_error(ctl_r)
+      message = read_account_message(ctl_r)
+      return nil if message[0] == 'done'
+      begin
+        raise_account_payload(message)
+      rescue UG::Error => error
+        error
+      end
+    rescue UG::Error
+      nil
+    end
+
     def copy_tree_account(source_root, ordered, dest_root, reader:, rel_paths:, file_mode:, dir_mode:,
                           max_bytes:, account_target:, error_code:, after_file: nil)
       files = ordered.select { |e| e['type'] == 'file' }
@@ -459,6 +471,7 @@ module UG
           stream_files!(source_root, files, data_w, max_bytes, error_code)
         else
           prepare_copy_target(dest_root, ordered, rel_paths)
+          ctl_w.puts(JSON.generate([:ready]))
           receive_files!(data_r, dest_root, files, file_mode, account_target, error_code)
           finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
         end
@@ -471,19 +484,15 @@ module UG
           receive_files!(data_r, dest_root, files, file_mode, account_target, error_code, after_file)
           finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
         else
+          message = read_account_message(ctl_r)
+          raise_account_payload(message) unless message[0] == 'ready'
           stream_files!(source_root, files, data_w, max_bytes, error_code)
         end
         message = read_account_message(ctl_r)
         raise_account_payload(message) unless message[0] == 'done'
       rescue StandardError => parent_error
         close_io(data_parent)
-        child_error = begin
-          message = read_account_message(ctl_r)
-          raise_account_payload(message) unless message[0] == 'done'
-          nil
-        rescue UG::Error => error
-          error
-        end
+        child_error = account_child_error(ctl_r)
         failure = reader ? parent_error.message.include?('copy ended early') :
           (parent_error.is_a?(SystemCallError) || parent_error.is_a?(IOError))
         raise child_error if child_error && failure

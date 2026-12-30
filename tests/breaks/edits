@@ -5574,3 +5574,7 @@
 @ 51.31 core/lib/launchd.rb
 -        elsif depth > 1
 +        elsif false
+
+@ 62.59 core/lib/snapshot.rb
+-          message = read_account_message(ctl_r)
+-          raise_account_payload(message) unless message[0] == 'ready'

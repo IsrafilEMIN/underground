@@ -3211,3 +3211,51 @@ t_62_23() {
   assert_eq "$(printf 'turn 1\nturn 2')" "$(<"$live")" 'the held C refusal keeps the live session on B'
   [[ -d $failed && ! -L $failed ]] || fail 'the held C refusal removed the preserved C work'
 }
+
+t_62_59() {
+  ug_mktemp_dir
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$UG_TMPDIR" <<'RUBY'
+require 'digest'
+require 'fileutils'
+require File.join(ARGV[0], 'lib', 'recovery')
+base = ARGV[1]
+root = File.join(base, 'root')
+home = File.join(base, 'home')
+source = File.join(base, 'source')
+sessions = File.join(source, 'sessions')
+FileUtils.mkdir_p([root, home, sessions])
+[root, home, source, sessions].each { |path| File.chmod(0o755, path) }
+payload = 'x' * (4 * 1024 * 1024)
+file = File.join(sessions, 'history')
+File.binwrite(file, payload)
+st = File.stat(file)
+entry = {
+  'path' => 'sessions/history', 'type' => 'file', 'size' => st.size, 'mode' => 0o644,
+  'uid' => st.uid, 'gid' => st.gid, 'sha256' => Digest::SHA256.hexdigest(payload)
+}
+target = File.join(base, 'target')
+File.write(target, 'keep')
+File.symlink(target, File.join(home, 'sessions'))
+rec = UG::Recovery.new(root: root, test_mode: true, home: home)
+rec.instance_variable_set(:@home, home)
+rec.instance_variable_set(:@root_mode, true)
+rec.instance_variable_set(:@in_account, false)
+rec.instance_variable_set(:@account_uid, Process.uid)
+rec.instance_variable_set(:@account_gid, Process.gid)
+begin
+  rec.copy_tree(source, [entry], home,
+                rel_paths: ['sessions'], reader: :local, writer: :account,
+                file_mode: ->(e) { e['mode'] }, max_bytes: 64 * 1024 * 1024, error_code: 1)
+  abort 'the copy accepted a symlink target'
+rescue UG::Error => error
+  abort "wrong child error #{error.code} #{error.id}: #{error.message}" unless
+    error.code == 77 && error.id == 'unsafe' &&
+    error.message == 'symlink in the data boundary at sessions; replace it with a real path'
+end
+abort 'the symlink target changed' unless File.read(target) == 'keep'
+puts 'ok'
+RUBY
+  ) || fail "the account writer symlink refusal failed: $out"
+  assert_eq ok "$out" 'a symlink target fails the account write with the child error'
+}
