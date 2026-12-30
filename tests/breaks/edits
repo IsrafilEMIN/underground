@@ -2813,8 +2813,8 @@
 +    :
 
 @ 50.20 core/lib/switch.rb
--      unless new_stopped?(name, entry)
-+      if false
+-      raise rollback_error("service #{name} or its route is still active") unless new_stopped?(name, entry)
++      raise rollback_error("service #{name} or its route is still active") unless true
 
 @ 50.21 core/lib/switch.rb
 -          unless !blocked && !route_left && new_stopped?(name, entry)
@@ -2833,10 +2833,10 @@
 +      return true if entry['when_kind'] == 'on_call'
 
 @ 50.24 core/lib/switch.rb
--      return false unless last_end.is_a?(String) && !last_end.empty?
--      return false if started_at.is_a?(String) && last_end < started_at
--      return false if baseline_runs.is_a?(Integer) && runs <= baseline_runs
-+      true
+-        last_end.is_a?(String) && !last_end.empty? &&
+-        (!started_at.is_a?(String) || last_end >= started_at) &&
+-        (!baseline_runs.is_a?(Integer) || runs > baseline_runs)
++        true
 
 @ 50.25 core/lib/services.rb
 -            built['held'] = held.include?(name) || !Services.required_tool_installed?(@root, entry)
@@ -2872,8 +2872,8 @@
 +      ok = true
 
 @ 50.33 core/lib/switch.rb
--        return true unless hooks&.fresh_at?
-+        return true
+-        hooks&.fresh_at? ? fresh_run_ok?(info, started_at, baseline_runs) : true
++        true
 
 @ 50.34 migrate/handover.rb
 -      raise UG::Error.new(77, 'switch-old', 'the old service could not be stopped', 'the new service was not started; the old service is still loaded')
@@ -3077,7 +3077,7 @@
 +        nil
 
 @ 50.57 core/lib/switch.rb
--          receipt_error!('the receipt file has a mismatched record') if record['service'] != @name || record['move_id'] != @move_id
+-          rerr!(:mis) if record['service'] != @name || record['move_id'] != @move_id
 +          nil
 
 @ 50.58 core/lib/launchd.rb
@@ -3707,8 +3707,10 @@
 +      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? && @old_plist.nil?
 
 @ 50.89 core/lib/switch.rb
--            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'install the required tool version, then run the switch again')
-+            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'run the switch again')
+-            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}",
+-                                'install the required tool version, then run the switch again')
++            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}",
++                                'run the switch again')
 
 @ 42.52 core/lib/guard.rb
 -        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
@@ -4299,9 +4301,9 @@
 +  nil if res['timed_out']
 
 @ 63.6 core/lib/switch.rb
--      elsif kind == 'every'
+-      when 'every'
 -        fresh_run_ok?(info, started_at, baseline_runs)
-+      elsif kind == 'every'
++      when 'every'
 +        false
 
 @ 63.7 core/lib/switch.rb
@@ -4322,15 +4324,15 @@
 +        info['loaded'] == true
 
 @ 63.10 core/lib/switch.rb
--          @identity = [lst.dev, lst.ino]
-+          @identity = [lst.dev, lst.ino]; @offset = 0
+-        @identity = [lst.dev, lst.ino]
++        @identity = [lst.dev, lst.ino]; @offset = 0
 
 @ 63.11 core/lib/switch.rb
--          receipt_error!('the receipt file has a duplicate record for this move') if @matches > 1
+-          rerr!(:dup) if @matches > 1
 +          nil if @matches > 1
 
 @ 63.12 core/lib/switch.rb
--          receipt_error!('the receipt file has a mismatched record') if record['service'] != @name || record['move_id'] != @move_id
+-          rerr!(:mis) if record['service'] != @name || record['move_id'] != @move_id
 +          nil if record['service'] != @name || record['move_id'] != @move_id
 
 @ 63.13 core/lib/services.rb
@@ -4370,8 +4372,8 @@
 +      true
 
 @ 63.18 core/lib/switch.rb
--            if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route', 'install the required tool version')
-+            if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route')
+-            fix = original.action.to_s.start_with?('fix the route', 'install the required tool version')
++            fix = original.action.to_s.start_with?('fix the route')
 
 @ 63.19 core/lib/switch.rb
 -        rescue StandardError, SignalException => original
@@ -4406,7 +4408,7 @@
 +          nil unless proxy_handler_matches?(handler, expected)
 
 @ 63.27 core/lib/switch.rb
--          if route_problem
+-          if rp
 +          if false
 
 @ 63.28 core/lib/services.rb
@@ -4580,8 +4582,8 @@
 +      return
 
 @ 65.7 core/lib/switch.rb
--        receipt_error!('the receipt file has a duplicate record for this move') if @existing_matches > 1 + allowed
-+        receipt_error!('the receipt file has a duplicate record for this move') if false
+-        rerr!(:dup) if @existing_matches > 1 + allowed
++        rerr!(:dup) if false
 
 @ 65.8 migrate/rules.rb
 -      fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(record['credential_references'])

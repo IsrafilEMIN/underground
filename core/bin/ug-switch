@@ -11,8 +11,7 @@ exit UG::SwitchCommand.execute(ARGV) { |config, values, action, names|
     UG::SwitchCommand.usage!('usage: ug-switch --root PATH [--json] status') unless action == 'status'
     UG::SwitchCommand.usage!('status takes no service name') unless names.empty?
     manifest = UG::Services::Runner.load_manifest(root, 'agent')
-    account = manifest['account']
-    agent_name = account['name']
+    agent_name = manifest['account']['name']
     invalid = lambda do |why|
       raise UG::Error.new(78, 'services-manifest', "the service list is invalid: #{why}", 'run ug-sync and try again')
     end
@@ -26,7 +25,9 @@ exit UG::SwitchCommand.execute(ARGV) { |config, values, action, names|
       invalid.call("service #{name} appears twice") if seen[name]
       seen[name] = true
       invalid.call("service #{name} is not an agent service") unless entry['as'] == 'agent'
-      invalid.call("service #{name} has an invalid enabled value") unless entry['enabled'] == true || entry['enabled'] == false
+      unless entry['enabled'] == true || entry['enabled'] == false
+        invalid.call("service #{name} has an invalid enabled value")
+      end
       if entry.key?('held') && !(entry['held'] == true || entry['held'] == false)
         invalid.call("service #{name} has an invalid held value")
       end
