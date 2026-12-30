@@ -3115,7 +3115,7 @@
 -        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
 +        approval['sha256'] == backup['sha256'] &&
 
-@ 54.1 migrate/account.rb
+@ 54.1 core/lib/snapshot.rb
 -              'bytes' => bytes, 'sha256' => sha,
 +              'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
 
@@ -3495,9 +3495,9 @@
 -      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
 +      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
 
-@ 54.8 migrate/account.rb
--    def self.remove_created_tree(path)
-+    def self.remove_created_tree(path)
+@ 54.8 core/lib/snapshot.rb
+-    def self.remove_tree_node(path)
++    def self.remove_tree_node(path)
 +      return
 
 @ 54.9 core/lib/evidence.rb
