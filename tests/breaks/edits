@@ -5545,6 +5545,10 @@
 -            file.write(chunk)
 +            file.write(chunk.gsub("\n", "\r\n"))
 
+@ 50.102 core/lib/process.rb
+-        buffer << io.read(room).to_s if room.positive?
++        nil
+
 @ 50.98 core/lib/launchd.rb
 -      'last_start' => 64, 'last_end' => 64,
 +      'state' => 64, 'last_start' => 64, 'last_end' => 64,

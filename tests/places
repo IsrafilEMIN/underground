@@ -73,3 +73,4 @@ mac|C05-C07 tool, installer, retry and staging contract gaps|61.1 61.2 61.3 61.4
 both|proof declaration table runner|71.1
 mac|shared primitive contract regressions|40.52 46.6 50.99 52.20
 mac|primitive regressions for safe chains, wish flags, private modes, stdin EPIPE and ESRCH|52.22 52.21 49.43 50.101 50.100
+mac|process output left in the pipe after exit is drained|50.102

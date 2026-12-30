@@ -120,7 +120,8 @@ module UG
         sender = sender.close
       end
       streams.each do |io, (buffer, limit)|
-        buffer << io.read(room).to_s if (room = [io.nread, limit - buffer.bytesize].min).positive?
+        room = [io.nread, limit - buffer.bytesize].min
+        buffer << io.read(room).to_s if room.positive?
       end
       [status, out, err, timed_out]
     ensure

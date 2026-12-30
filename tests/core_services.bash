@@ -2817,3 +2817,16 @@ RUBY
 ) || fail "signal ESRCH handling failed: $out"
   assert_eq 'ok' "$out" 'only ESRCH is ignored when signaling a process group'
 }
+
+t_50_102() {
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'process')
+status, text, = UG::ChildProcess.run(['/bin/sh', '-c', 'printf left-in-pipe'], env: {}, timeout: 10,
+                                     max_output: 100) { sleep 0.3 }
+abort "the child failed: #{status.inspect}" unless status.success?
+puts text
+RUBY
+) || fail "the final output drain failed: $out"
+  assert_eq 'left-in-pipe' "$out" 'output still in the pipe after the child exits is kept'
+}
