@@ -181,13 +181,25 @@ module UG
       end
     end
 
+    # Never deserialize Ruby objects from a process running as the tool account.
+    def read_account_message(source)
+      raw = source.is_a?(String) ? source : source.gets(MAX_STATE + 1)
+      if raw && raw.bytesize <= MAX_STATE
+        message = JSON.parse(raw, max_nesting: 32)
+        return message if message.is_a?(Array) && message.first.is_a?(String)
+      end
+      raise unsafe!('the account helper returned an invalid result')
+    rescue JSON::ParserError
+      raise unsafe!('the account helper returned invalid JSON')
+    end
+
     def raise_account_payload(payload)
       case payload[0]
-      when :ug_error
+      when 'ug_error'
         raise UG::Error.new(payload[1], payload[2], payload[3], payload[4])
-      when :system_error
+      when 'system_error'
         raise SystemCallError.new(payload[1])
-      when :error
+      when 'error'
         raise unsafe!("the account helper failed: #{payload[1]}: #{payload[2]}")
       else
         raise unsafe!('the account helper returned an invalid result')
@@ -202,10 +214,10 @@ module UG
         begin
           prepare_account_child!
           value = yield
-          wr.write(Marshal.dump([:ok, value]))
+          wr.puts(JSON.generate([:ok, value]))
         rescue Exception => error
           begin
-            wr.write(Marshal.dump(account_error_payload(error)))
+            wr.puts(JSON.generate(account_error_payload(error)))
           rescue StandardError
             nil
           end
@@ -220,7 +232,7 @@ module UG
       end
       wr.close
       raw = begin
-        rd.read
+        rd.read(MAX_STATE + 1)
       ensure
         begin
           rd.close
@@ -232,8 +244,8 @@ module UG
       if raw.nil? || raw.empty?
         raise unsafe!("the account helper failed without a result (#{status.inspect})")
       end
-      message = Marshal.load(raw)
-      raise_account_payload(message) unless message[0] == :ok
+      message = read_account_message(raw)
+      raise_account_payload(message) unless message[0] == 'ok'
       message[1]
     end
 
@@ -1484,7 +1496,7 @@ module UG
         begin
           prepare_account_child!
           files.each_with_index do |entry, index|
-            ctl_w.write(Marshal.dump([:file, index]))
+            ctl_w.puts(JSON.generate([:file, index]))
             src = File.join(base, entry['path'])
             lst = File.lstat(src)
             unless lst.file? && !lst.symlink?
@@ -1510,10 +1522,10 @@ module UG
               raise snapshot_bad!("snapshot verification: #{src} changed while copying", 1)
             end
           end
-          ctl_w.write(Marshal.dump([:done]))
+          ctl_w.puts(JSON.generate([:done]))
         rescue Exception => error
           begin
-            ctl_w.write(Marshal.dump(account_error_payload(error)))
+            ctl_w.puts(JSON.generate(account_error_payload(error)))
           rescue StandardError
             nil
           end
@@ -1542,8 +1554,8 @@ module UG
           end
         end
         files.each_with_index do |entry, index|
-          message = Marshal.load(ctl_r)
-          unless message[0] == :file && message[1] == index
+          message = read_account_message(ctl_r)
+          unless message[0] == 'file' && message[1] == index
             raise_account_payload(message)
           end
           dst = File.join(dst_root, entry['path'])
@@ -1571,8 +1583,8 @@ module UG
           end
           File.chmod(file_mode_for.call(entry), dst)
         end
-        final = Marshal.load(ctl_r)
-        raise_account_payload(final) unless final[0] == :done
+        final = read_account_message(ctl_r)
+        raise_account_payload(final) unless final[0] == 'done'
       ensure
         [data_r, ctl_r].each do |io|
           begin
@@ -1741,7 +1753,7 @@ module UG
       root = File.join(@home, rel_root)
       rst = lstat_or_nil(root)
       if rst.nil?
-        status_w.write(Marshal.dump([:none]))
+        status_w.puts(JSON.generate([:none]))
         return
       end
       raise unsafe!("#{root} must be a plain folder") unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
@@ -1751,7 +1763,7 @@ module UG
       file = begin
         File.open(lock, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
       rescue SystemCallError => e
-        status_w.write(Marshal.dump([:busy, "writer active for #{tool}: #{e.message}"]))
+        status_w.puts(JSON.generate([:busy, "writer active for #{tool}: #{e.message}"]))
         return
       end
       unless lst
@@ -1763,12 +1775,12 @@ module UG
         end
       end
       if file.flock(File::LOCK_EX | File::LOCK_NB)
-        status_w.write(Marshal.dump([:locked]))
+        status_w.puts(JSON.generate([:locked]))
         sock_child.send_io(file)
         file.close
       else
         file.close
-        status_w.write(Marshal.dump([:busy, "writer active for #{tool}; stop trial writers first"]))
+        status_w.puts(JSON.generate([:busy, "writer active for #{tool}; stop trial writers first"]))
       end
     end
 
@@ -1783,7 +1795,7 @@ module UG
           writer_lock_child(tool, status_w, sock_child)
         rescue Exception => error
           begin
-            status_w.write(Marshal.dump(account_error_payload(error)))
+            status_w.puts(JSON.generate(account_error_payload(error)))
           rescue StandardError
             nil
           end
@@ -1804,7 +1816,7 @@ module UG
       sock_child.close
       status_w.close
       raw = begin
-        status_r.read
+        status_r.read(MAX_STATE + 1)
       ensure
         begin
           status_r.close
@@ -1813,11 +1825,11 @@ module UG
         end
       end
       message = if raw.nil? || raw.empty?
-                  [:error, 'RuntimeError', 'the account helper returned no status']
+                  ['error', 'RuntimeError', 'the account helper returned no status']
                 else
-                  Marshal.load(raw)
+                  read_account_message(raw)
                 end
-      if message[0] == :locked
+      if message[0] == 'locked'
         handle = begin
           sock_parent.recv_io(File)
         rescue StandardError
@@ -1839,9 +1851,9 @@ module UG
         nil
       end
       case message[0]
-      when :none
+      when 'none'
         nil
-      when :busy
+      when 'busy'
         raise busy!(message[1])
       else
         raise_account_payload(message)
@@ -3258,7 +3270,7 @@ module UG
             parent_dir = File.dirname(dst)
             Dir.mkdir(parent_dir) unless exists_lstat?(parent_dir)
             File.chmod(0o700, parent_dir)
-            ctl_w.write(Marshal.dump([:file, entry['path']]))
+            ctl_w.puts(JSON.generate([:file, entry['path']]))
             copy_stream_to_account_file!(data_r, dst, entry['size'].to_i, entry['mode'], entry['sha256'], entry['path'])
           end
         end
@@ -3284,10 +3296,10 @@ module UG
         begin
           prepare_account_child!
           deploy_data_entries_child!(rel_paths, ordered, canonical, ctl_w, data_r)
-          ctl_w.write(Marshal.dump([:done]))
+          ctl_w.puts(JSON.generate([:done]))
         rescue Exception => error
           begin
-            ctl_w.write(Marshal.dump(account_error_payload(error)))
+            ctl_w.puts(JSON.generate(account_error_payload(error)))
           rescue StandardError
             nil
           end
@@ -3309,18 +3321,14 @@ module UG
       data_r.close
       begin
         loop do
-          message = begin
-            Marshal.load(ctl_r)
-          rescue EOFError, ArgumentError, TypeError
-            raise unsafe!('the account helper failed before restoring the data')
-          end
+          message = read_account_message(ctl_r)
           case message[0]
-          when :file
+          when 'file'
             rel = message[1]
             entry = ordered.find { |e| e['path'] == rel && e['type'] == 'file' }
             raise unsafe!('the account helper requested an unknown file') unless entry
             stream_root_entry_to_account!(File.join(source_root, rel), entry, data_w)
-          when :done
+          when 'done'
             break
           else
             raise_account_payload(message)

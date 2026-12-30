@@ -43,7 +43,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 umask 077
 
-PR_REPO=${PR_REPO:-$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)}
+PR_REPO=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=tests/prove-tools
 source "$PR_REPO/tests/prove-tools" || {
   printf 'prove-recovery: cannot read %s/tests/prove-tools\n' "$PR_REPO" >&2
@@ -138,7 +138,7 @@ pr_parse_args() {
 pr_bin_allowed() {
   case ${1:-} in
     /bin/cp|/bin/chmod|/bin/chown|/bin/mkdir|/bin/ln|/bin/rm|/bin/rmdir|\
-    /usr/bin/mktemp|/usr/bin/stat|/usr/bin/find|\
+    /usr/bin/mktemp|/usr/bin/stat|/usr/bin/find|/bin/cat|/usr/bin/tar|\
     /opt/underground/bin/ug-recover|/opt/underground/bin/ug-tools)
       return 0
       ;;
@@ -1030,7 +1030,11 @@ def tree_snapshot(root, skip_top)
         out[relp] = ['dir', st.uid, st.mode & 0o7777]
         walk.call(path, relp)
       elsif st.file?
-        out[relp] = ['file', st.uid, st.mode & 0o7777, Digest::SHA256.file(path).hexdigest]
+        if rel.empty? && %w[.tools.lock .install.lock].include?(name)
+          out[relp] = ['lock', st.uid, st.mode & 0o7777, st.ino, st.size]
+        else
+          out[relp] = ['file', st.uid, st.mode & 0o7777, Digest::SHA256.file(path).hexdigest]
+        end
       else
         bad!("unexpected entry #{relp}")
       end
@@ -1096,8 +1100,7 @@ pr_check_installed_recovery() {
 
 pr_copy_root_file() {
   local src=$1 dest=$2
-  pr_sudo /bin/cp -- "$src" "$dest" || return 1
-  pr_sudo /bin/chown "$owner_uid" "$dest" || return 1
+  pr_sudo /bin/cat "$src" >"$dest" || return 1
 }
 
 pr_clear_account_tree() {
@@ -1121,16 +1124,13 @@ pr_cleanup_proof_root() {
         return 1
         ;;
     esac
-    pr_agent_run "$account_name" /bin/rm -rf -- "$data" 2>/dev/null || true
+    pr_agent_run "$account_name" /bin/rm -rf -- "$data" || return 1
     PR_AGENT_DATA_CREATED=0
   fi
   [[ -n $root ]] || return 0
   pr_check_proof_root_path "$root" || return 1
   local uid_out=''
-  uid_out=$(pr_sudo_n /usr/bin/stat -f '%u' -- "$root" 2>/dev/null) || {
-    PR_ROOT=''
-    return 0
-  }
+  uid_out=$(/usr/bin/stat -f '%u' -- "$root") || return 1
   [[ $uid_out == 0 ]] || {
     printf 'cleanup: proof root %s is not root-owned\n' "$root" >&2
     return 1
@@ -1261,8 +1261,7 @@ pr_create_proof_root() {
   pr_sudo /bin/chmod 700 "$root/owner" || return 1
   pr_sudo /bin/chown "$owner_uid" "$root/owner" "$root/wish" || return 1
   pr_sudo /bin/chmod 755 "$root/wish" || return 1
-  pr_sudo /bin/mkdir -m 700 "$root/owner/places" || return 1
-  pr_sudo /bin/chown "$owner_uid" "$root/owner/places" || return 1
+  /bin/mkdir -m 700 "$root/owner/places" || return 1
 
   pr_sudo /bin/mkdir -m 755 "$root/tools/$PR_TOOL" || return 1
   for d in "$OMP_OLD" "$OMP_NEW"; do
@@ -1320,9 +1319,9 @@ pr_seed_sessions() {
     transcript="$stage/prior-$name.jsonl"
     printf '%s\n' "{\"type\":\"user\",\"uuid\":\"450a2163-040b-4e5c-93a1-06148ac019a0\",\"sessionId\":\"ed239321-25a2-4dc6-bbc3-ee9cbef58339\",\"timestamp\":\"2026-12-27T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"$marker\"}}" >"$transcript" || return 1
     chmod 600 "$transcript" || return 1
-    pr_sudo /bin/cp "$transcript" "$root/seed/transcripts/prior-$name.jsonl" || return 1
-    pr_sudo /bin/chown "$account_uid" "$root/seed/transcripts/prior-$name.jsonl" || return 1
-    pr_sudo /bin/chmod 400 "$root/seed/transcripts/prior-$name.jsonl" || return 1
+    pr_agent_run "$account_name" /usr/bin/ruby -e '
+      File.open(ARGV.fetch(0), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0400) { |io| IO.copy_stream(STDIN, io) }
+    ' "$root/seed/transcripts/prior-$name.jsonl" <"$transcript" || return 1
     imported=$(pr_agent_run "$account_name" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
       HOME="$root/seed/home" TMPDIR="$root/seed/tmp" PI_CODING_AGENT_DIR="$root/seed/agent" \
       "$root/tools/$PR_TOOL/$OMP_OLD/omp" session import-claude \
@@ -1421,10 +1420,7 @@ pr_run_recovery() {
   printf 'ug-recover try: %s\n' "$out"
   pr_assert_metadata "$root/recovery.json" "$tool" "$OMP_OLD" "$OMP_NEW" trial "$digest" || return 1
 
-  pr_copy_root_file "$root/trial/$tool/$OMP_NEW/data/.local/state/ug-data/$tool/sessions/trial-timings.json" \
-    "$work/pr-trial-timings.json" || return 1
-  printf 'timings trial: %s\n' "$(<"$work/pr-trial-timings.json")"
-  /bin/rm -f "$work/pr-trial-timings.json"
+  # Read timing data only from the verified, preserved copy after rollback.
 
   out=$(pr_recover_action revert) || return 1
   t4=$(pr_now_ms)
@@ -1470,10 +1466,9 @@ pr_run_recovery() {
     return 1
   }
   /bin/rm -f "$work/pr-recovery-state.json"
-  pr_sudo /bin/cp -R "$root/recovery/failed/$tool/$slot/data/.local/state/ug-data/$tool/sessions" \
-    "$work/pr-failed-sessions" || return 1
-  pr_sudo /bin/chown -R "$owner_uid" "$work/pr-failed-sessions" || return 1
-  pr_sudo /bin/chmod -R u+rwX "$work/pr-failed-sessions" || return 1
+  mkdir -m 700 "$work/pr-failed-sessions" || return 1
+  pr_sudo /usr/bin/tar -C "$root/recovery/failed/$tool/$slot/data/.local/state/ug-data/$tool/sessions" -cf - . |
+    /usr/bin/tar -C "$work/pr-failed-sessions" -xf - || return 1
   local failed_timings
   failed_timings=$(pr_verify_failed_bundle "$work/pr-failed-sessions" \
     "synthetic-recovery-appended-turn-${work_token}" \
@@ -1504,6 +1499,7 @@ pr_run_recovery() {
 
 pr_main() {
   pr_parse_args "$@"
+  PR_PROOF_PREFIX=/private/tmp/ug-prove-recovery.
   [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]] || pr_die 'run tests/prove-recovery on macOS' 77
   [[ $(/usr/bin/id -u) != 0 ]] || pr_die 'run as the Mac owner, not root' 77
 
