@@ -1,11 +1,12 @@
 #!/usr/bin/ruby
 require 'json'
 require_relative '../lib/public_reader'
-require_relative '../lib/messages'
+require_relative '../lib/events'
+require_relative '../lib/result'
 
 program = UG::PublicReader::MCP_PROGRAM
 if ARGV == ['help', 'exits']
-  print UG::Messages.codes_text
+  print UG::Result.codes_text
   exit 0
 end
 
@@ -16,16 +17,16 @@ until args.empty?
   case arg
   when '--published'
     value = args.shift
-    UG::Messages.stop(program, 'usage', '--published needs a path') if value.nil? || value.empty?
+    UG::Result.stop(program, 'usage', '--published needs a path') if value.nil? || value.empty?
     default_published = value
   when /\A--published=(.*)\z/
     value = Regexp.last_match(1)
-    UG::Messages.stop(program, 'usage', '--published needs a path') if value.empty?
+    UG::Result.stop(program, 'usage', '--published needs a path') if value.empty?
     default_published = value
   when '--json'
     nil
   else
-    UG::Messages.stop(program, 'usage', "unknown option or argument #{arg}")
+    UG::Result.stop(program, 'usage', "unknown option or argument #{arg}")
   end
 end
 
