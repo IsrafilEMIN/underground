@@ -4,27 +4,22 @@ ug_ssh_file_logical=/etc/ssh/sshd_config.d/021-opt-underground.conf
 ug_ssh_group=com.apple.access_ssh
 ug_ssh_file_path() { ug_path "$ug_ssh_file_logical"; }
 ug_sshd_config_path() { ug_path /etc/ssh/sshd_config; }
-ug_sshd_dir_path() { ug_path /etc/ssh/sshd_config.d; }
 ug_group_exists() { dscl . -read "/Groups/$1" >/dev/null 2>&1; }
 ug_group_attr_list() { ug_group_tokens "$(ug_group_attr "$1" "$2" 2>/dev/null)"; }
 ug_group_value() {
   local raw value
-  if raw=$(dscl . -read "/Groups/$ug_ssh_group" "$1" 2>&1); then
-    # Only this explicit answer permits rollback to delete an attribute.
-    [[ $raw != "No such key: $1" ]] || return 0
-    value=${raw#"$1: "}
-    if [[ $value != "$raw" && $value =~ ^[[:alnum:]_.-]+(\ [[:alnum:]_.-]+)*$ ]]; then printf '%s\n' "$value"; return 0; fi
+  raw=$(dscl . -read "/Groups/$ug_ssh_group" "$1" 2>&1) || raw=''
+  [[ $raw == "No such key: $1" ]] && return 0
+  value=${raw#"$1: "}
+  if [[ $value != "$raw" && $value =~ ^[[:alnum:]_.-]+(\ [[:alnum:]_.-]+)*$ ]]; then
+    printf '%s\n' "$value"
+    return 0
   fi
   printf 'cannot read %s of %s safely\n' "$1" "$ug_ssh_group" >&2
   return 1
 }
 ug_group_tokens() { printf '%s\n' "$1" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort; }
 ug_group_expect() { local b=$1 op=$2 t=$3; if [[ $op == add ]]; then { ug_group_tokens "$b"; [[ -z $t ]] || printf '%s\n' "$t"; } | LC_ALL=C sort -u; else ug_group_tokens "$b" | awk -v x="$t" 'x=="" || $0 != x'; fi; }
-ug_group_snap() {
-  ug_gm=$(ug_group_value GroupMembership) || return 1
-  ug_ng=$(ug_group_value NestedGroups) || return 1
-  ug_gm2=$(ug_group_value GroupMembers) || return 1
-}
 ug_group_attr_tokens() { ug_group_tokens "$(ug_group_value "$1" 2>/dev/null || true)"; }
 ug_group_restore_attr() {
   local g=$1 attr=$2 val=$3; local -a vals=()
@@ -33,13 +28,12 @@ ug_group_restore_attr() {
   else dscl . -delete "/Groups/$g" "$attr" >/dev/null 2>&1 || true; fi
 }
 ug_group_restore() {
-  local g=$ug_ssh_group rc=0
-  ug_group_restore_attr "$g" GroupMembership "$1" || rc=1
-  ug_group_restore_attr "$g" NestedGroups "$2" || rc=1
-  ug_group_restore_attr "$g" GroupMembers "$3" || rc=1
-  [[ $(ug_group_attr_tokens GroupMembership) == "$(ug_group_tokens "$1")" ]] || rc=1
-  [[ $(ug_group_attr_tokens NestedGroups) == "$(ug_group_tokens "$2")" ]] || rc=1
-  [[ $(ug_group_attr_tokens GroupMembers) == "$(ug_group_tokens "$3")" ]] || rc=1
+  local g=$ug_ssh_group rc=0 i
+  local -a attrs=(GroupMembership NestedGroups GroupMembers) vals=("$1" "$2" "$3")
+  for i in 0 1 2; do
+    ug_group_restore_attr "$g" "${attrs[$i]}" "${vals[$i]}" || rc=1
+    [[ $(ug_group_attr_tokens "${attrs[$i]}") == "$(ug_group_tokens "${vals[$i]}")" ]] || rc=1
+  done
   ug_ssh_group_member "$cfg_owner" || rc=1
   ug_ssh_group_member "$ug_live_user" || rc=1
   (( rc == 0 )) || printf 'cannot verify restore of %s; check it with dscl . -read /Groups/%s\n' "$g" "$g" >&2
@@ -53,30 +47,24 @@ ug_ssh_key_file_set() { printf '%s\n' "$1" | grep -qix "sshd $cfg_name authorize
 ug_sshd_users() { printf '%s\n' "$cfg_owner"; [[ $ug_live_user == "$cfg_owner" ]] || printf '%s\n' "$ug_live_user"; }
 ug_sshd_user_settings() { local cfg=$1 user=$2; sshd -T -f "$cfg" -C "user=$user,host=localhost,addr=$ug_loopback" 2>/dev/null | awk -v u="$user" '{ printf "sshd %s %s\n", u, $0 }'; }
 ug_ssh_settings_all() {
-  local cfg=$1 u rc=0 out
+  local cfg=$1 u out
   for u in $(ug_sshd_users); do
-    out=$(ug_sshd_user_settings "$cfg" "$u") && [[ -n $out ]] || { rc=1; break; }
+    out=$(ug_sshd_user_settings "$cfg" "$u") && [[ -n $out ]] || return 1
     printf '%s\n' "$out"
   done
-  return "$rc"
 }
 ug_ssh_other() { ug_ssh_settings_all "$1" | LC_ALL=C sort; }
-ug_ssh_precheck() {
-  local work=$1 tmp=$1/sshd f settings
+ug_ssh_make() {
+  local tmp=$ug_root_work/sshd file before=$ug_root_work/ssh-before other=$ug_root_work/ssh-other after=$ug_root_work/ssh-after placed f settings
   rm -rf -- "$tmp"; mkdir -p "$tmp/sshd_config.d" || return 1
   cp -- "$(ug_sshd_config_path)" "$tmp/sshd_config" || return 1
-  for f in "$(ug_sshd_dir_path)"/*; do [[ -e $f || -L $f ]] || continue; [[ ${f##*/} == "${ug_ssh_file_logical##*/}" ]] && continue; cp -- "$f" "$tmp/sshd_config.d/${f##*/}" || return 1; done
+  for f in "$(ug_path /etc/ssh/sshd_config.d)"/*; do [[ -e $f || -L $f ]] || continue; [[ ${f##*/} == "${ug_ssh_file_logical##*/}" ]] && continue; cp -- "$f" "$tmp/sshd_config.d/${f##*/}" || return 1; done
   sed "s|^[[:space:]]*Include[[:space:]][[:space:]]*/etc/ssh/sshd_config.d/.*|Include $tmp/sshd_config.d/*|" "$tmp/sshd_config" >"$tmp/sshd_config.new" || return 1
   mv -f -- "$tmp/sshd_config.new" "$tmp/sshd_config" || return 1
   ug_ssh_render >"$tmp/sshd_config.d/${ug_ssh_file_logical##*/}" || return 1
   if ! settings=$(sshd -t -f "$tmp/sshd_config" 2>&1); then printf 'sshd -t rejects the new ssh file in a copy of the configuration: %s\n' "$settings" >&2; return 1; fi
   settings=$(ug_sshd_user_settings "$tmp/sshd_config" "$cfg_name") || { printf 'sshd -T cannot read the new ssh file in a copy of the configuration\n' >&2; return 1; }
   ug_ssh_key_file_set "$settings" || { printf 'sshd -T in a copy of the configuration does not give %s AuthorizedKeysFile %s\n' "$cfg_name" "$(ug_keys_file_logical)" >&2; return 1; }
-  return 0
-}
-ug_ssh_make() {
-  local work=$ug_root_work tmp=$ug_root_work/sshd file before=$ug_root_work/ssh-before other=$ug_root_work/ssh-other after=$ug_root_work/ssh-after placed
-  ug_ssh_precheck "$work" || return 1
   file=$(ug_ssh_file_path); local parent=${file%/*}
   [[ -d $parent && ! -L $parent ]] || { printf '%s is not a plain folder\n' "$parent" >&2; return 1; }
   ug_ssh_other "$(ug_sshd_config_path)" >"$before" || { printf 'cannot read the existing ssh settings for %s and %s\n' "$cfg_owner" "$ug_live_user" >&2; return 1; }
@@ -105,7 +93,9 @@ ug_ssh_group_edit() {
     return 1
   fi
   ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
-  ug_group_snap || return 1
+  ug_gm=$(ug_group_value GroupMembership) || return 1
+  ug_ng=$(ug_group_value NestedGroups) || return 1
+  ug_gm2=$(ug_group_value GroupMembers) || return 1
   if [[ $op == add ]]; then
     if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; added=1; fi
     if ! ug_ssh_group_member "$name"; then (( added )) && dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" >/dev/null 2>&1 || true; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi

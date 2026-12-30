@@ -6,14 +6,12 @@ while IFS='|' read -r _n _c _w _t; do
   printf -v "ug_what_$_n" %s "$_w"
   printf -v "ug_todo_$_n" %s "$_t"
 done <"$ug_exit_file"
-unset _n _c _w _t
 ug_error() {
-  local name=settings key what todo
-  if [[ $2 =~ ^[0-9]+$ ]]; then
-    key=ug_name_$2
-    name=${!key:-settings}
-  fi
-  what=ug_what_$name; todo=ug_todo_$name
+  local name=settings what todo key=ug_name_$2
+  [[ $2 =~ ^[0-9]+$ ]] || key=ug_name_settings
+  name=${!key:-settings}
+  what=ug_what_$name
+  todo=ug_todo_$name
   printf '%s: %s: %s; %s\n' "$1" "${!what}" "$3" "${4:-${!todo}}" >&2
 }
 ug_stop() {
@@ -104,7 +102,6 @@ ug_stage_ps() {
 ug_stage_domain() {
   /bin/launchctl print "user/$1"
 }
-
 ug_stage_service_pids() {
   local uid=$1 rows=$2 domain entries pid label job
   domain=$(ug_stage_domain "$uid" 2>&1) || {
@@ -122,7 +119,6 @@ ug_stage_service_pids() {
   while read -r pid label; do
     [[ -n $pid && $'\n'$rows == *$'\n1 '"$pid "* ]] || continue
     job=$(ug_stage_domain "$uid/$label") || return 1
-    # A user can choose an Apple-looking label but not install a system plist.
     /usr/bin/awk -v pid="$pid" '
       /^\tpath = \/System\/Library\/LaunchAgents\/[a-zA-Z0-9_.-]+[.]plist$/ { system_plist = 1 }
       /^\tpid = / && $3 == pid { same_pid = 1 }
@@ -130,8 +126,6 @@ ug_stage_service_pids() {
     ' <<<"$job" || return 1
   done <<<"$entries"
 }
-
-# A detached tool can also have parent 1. Only launchd can identify its own jobs.
 ug_stage_leftovers() {
   local uid=$1 rows services=''
   [[ $uid =~ ^[1-9][0-9]*$ ]] || return 1
