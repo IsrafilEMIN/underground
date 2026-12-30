@@ -8,19 +8,15 @@ module UG
       attr_reader :reason, :path, :role
 
       def initialize(reason, path = [], role = nil)
-        @reason = reason
-        @path = path
-        @role = role
         super(reason.to_s)
+        @reason, @path, @role = reason, path, role
       end
     end
 
-    HOST_FIELDS = %w[account source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port sync_at_boot].freeze
+    HOST_FIELDS = %w[account source branch every git_auth alert secrets secret_grants
+                     validators security_rules key_dir log_days proxy_port sync_at_boot].freeze
     ACCOUNT_FIELDS = %w[name owner folder login_keys].freeze
     DEFAULT_FOLDER = '/opt/underground'.freeze
-    MAX_BYTES = 1_048_576
-    FORMATS = %w[yaml json].freeze
-    TYPES = %w[string map array boolean integer any].freeze
 
     module_function
 
@@ -29,11 +25,8 @@ module UG
     end
 
     def read_config(path)
-      raw = Files.read(path, MAX_BYTES)
-      invalid!(:unreadable) unless raw.is_a?(String)
-      raw.force_encoding(Encoding::UTF_8)
-      invalid!(:encoding) unless raw.valid_encoding?
-      raw
+      raw = Files.read(path, 1_048_576) || invalid!(:unreadable)
+      raw.force_encoding(Encoding::UTF_8).valid_encoding? ? raw : invalid!(:encoding)
     end
 
     def check_node(node, depth)
@@ -48,16 +41,13 @@ module UG
           seen[name] = true
           check_node(value, depth + 1)
         end
-      elsif node.sequence?
-        node.children.each { |child| check_node(child, depth + 1) }
-      elsif !node.scalar?
-        invalid!(:node)
+      elsif node.sequence? then node.children.each { |child| check_node(child, depth + 1) }
+      elsif !node.scalar? then invalid!(:node)
       end
     end
 
     def load_yaml(raw)
-      docs = YAML.parse_stream(raw).children
-      invalid!(:document) unless docs.length == 1 && docs.first.root
+      invalid!(:document) unless (docs = YAML.parse_stream(raw).children).length == 1 && docs.first.root
       check_node(docs.first.root, 0)
       YAML.safe_load(raw)
     rescue Psych::Exception, ArgumentError
@@ -66,27 +56,17 @@ module UG
 
     def parse_yaml(raw)
       doc = load_yaml(raw)
-      invalid!(:root) unless doc.is_a?(Hash)
-      check_keys(doc)
-      doc
+      doc.is_a?(Hash) ? check_keys(doc) && doc : invalid!(:root)
     end
 
     def check_keys(value)
-      case value
-      when Hash
-        value.each do |key, child|
-          invalid!(:key) unless key.is_a?(String)
-          check_keys(child)
-        end
-      when Array
-        value.each { |child| check_keys(child) }
-      end
+      invalid!(:key) if value.is_a?(Hash) && value.keys.any? { |key| !key.is_a?(String) }
+      (value.is_a?(Hash) ? value.values : value.is_a?(Array) ? value : []).each { |child| check_keys(child) }
     end
 
     def parse_json(raw)
       doc = Files.strict_json(raw, max_nesting: 64)
-      invalid!(:root) unless doc.is_a?(Hash)
-      doc
+      doc.is_a?(Hash) ? doc : invalid!(:root)
     rescue JSON::ParserError, EncodingError
       invalid!(:syntax)
     end
@@ -97,128 +77,76 @@ module UG
 
     def type_ok?(value, type)
       case type.to_s
-      when 'any' then true
-      when 'string' then value.is_a?(String)
       when 'map' then value.is_a?(Hash)
-      when 'array' then value.is_a?(Array)
       when 'boolean' then value == true || value == false
-      when 'integer' then value.is_a?(Integer)
-      else false
-      end
-    end
-
-    def types_ok?(type)
-      if type.is_a?(Array)
-        !type.empty? && type.all? { |one| one.is_a?(String) && TYPES.include?(one) }
-      else
-        type.is_a?(String) && TYPES.include?(type)
+      when 'any' then true
+      else !!(klass = { 'string' => String, 'array' => Array, 'integer' => Integer }[type.to_s]) && value.is_a?(klass)
       end
     end
 
     def schema_ok?(schema)
-      schema.is_a?(Hash) && schema.keys.sort == %w[format keys] &&
-        schema['format'].is_a?(String) && FORMATS.include?(schema['format']) &&
-        schema['keys'].is_a?(Hash) && schema['keys'].length <= 1000 &&
-        schema['keys'].all? do |key, type|
-          key.is_a?(String) && key.length <= 200 && !key.strip.empty? &&
-            !key.match?(/[\p{Cc}\p{Cf}]/u) && types_ok?(type)
+      schema.is_a?(Hash) && schema.keys.sort == %w[format keys] && %w[yaml json].include?(schema['format']) &&
+        (keys = schema['keys']).is_a?(Hash) && keys.length <= 1000 && keys.all? do |key, type|
+          types = type.is_a?(Array) ? type : [type]
+          key.is_a?(String) && key.length <= 200 && !key.strip.empty? && key !~ /[\p{Cc}\p{Cf}]/u && !types.empty? &&
+            types.all? { |one| one.is_a?(String) && %w[string map array boolean integer any].include?(one) }
         end
     end
 
     def validate_config(schema, path)
-      invalid!(:schema) unless schema_ok?(schema)
-      raw = read_config(path)
-      doc = parse_strict(schema['format'], raw)
-      keys = schema['keys']
-      doc.each do |key, value|
-        invalid!(:unknown, [key]) unless keys.key?(key)
-        types = keys[key]
-        ok = types.is_a?(Array) ? types.any? { |one| type_ok?(value, one) } : type_ok?(value, types)
-        invalid!(:type, [key]) unless ok
-      end
+      doc = schema_ok?(schema) ? parse_strict(schema['format'], read_config(path)) : invalid!(:schema)
+      doc.each_key { |key| invalid!(:unknown, [key]) unless schema['keys'].key?(key) }
+      doc.each { |key, value| invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) } }
       true
     end
 
     def check(doc, table, allow_extra: false, path: [])
       invalid!(:type, path, :root) unless doc.is_a?(Hash)
-      doc.each_key do |field|
-        invalid!(:unknown, path + [field], :field) unless allow_extra || table.key?(field)
-      end
+      doc.each_key { |field| invalid!(:unknown, path + [field], :field) unless allow_extra || table.key?(field) }
       table.each do |field, spec|
-        unless doc.key?(field)
-          invalid!(:missing, path + [field], :field) if spec[:required]
-          next
-        end
-        validate(doc[field], spec, path + [field], :field, doc)
+        next validate(doc[field], spec, path + [field], :field, doc) if doc.key?(field)
+        invalid!(:missing, path + [field], :field) if spec[:required]
       end
       doc
     end
 
     def valid?(doc, table, allow_extra: false)
-      check(doc, table, allow_extra: allow_extra)
-      true
+      check(doc, table, allow_extra: allow_extra) && true
     rescue Invalid
       false
     end
 
-    def validate(value, spec, path, role, _parent = nil)
+    def validate_map(value, spec, path)
+      check(value, spec[:fields], allow_extra: spec[:extra] == true, path: path) if spec[:fields]
+      value.each do |key, child|
+        validate(key, spec[:key], path + [key], :key) if spec[:key]
+        validate(child, spec[:values], path + [key], :value) if spec[:values]
+      end if spec[:values] || spec[:key]
+      invalid!(:duplicate, path, :key) if (spec[:unique_fold] || spec[:no_nested]) &&
+        Files.key_conflict?(value.each_key, unique: spec[:unique_fold], nested: spec[:no_nested])
+    end
+
+    def validate(value, spec, path, role, parent = nil)
       invalid!(:type, path, role) if value.nil? && !spec[:allow_nil]
       return if value.nil?
-      if spec.key?(:value)
-        allowed = spec[:value].is_a?(Array) ? spec[:value] : [spec[:value]]
-        invalid!(:value, path, role) unless allowed.include?(value)
-      end
-      types = Array(spec[:type]).map(&:to_s)
-      invalid!(:type, path, role) unless types.any? { |type| type_ok?(value, type) }
-      if spec[:pattern]
-        pattern = spec[:pattern]
-        ok = if pattern.is_a?(Regexp)
-               pattern.match?(value.to_s)
-             elsif pattern.arity == 2
-               pattern.call(value, _parent)
-             else
-               pattern.call(value)
-             end
+      invalid!(:value, path, role) if spec.key?(:value) && !Array(spec[:value]).include?(value)
+      invalid!(:type, path, role) unless Array(spec[:type]).any? { |type| type_ok?(value, type) }
+      if (pattern = spec[:pattern])
+        ok = pattern.is_a?(Regexp) ? pattern.match?(value.to_s) :
+          pattern.arity == 2 ? pattern.call(value, parent) : pattern.call(value)
         invalid!(:pattern, path, role) unless ok
       end
-      if spec[:max] && value.respond_to?(:length) && value.length > spec[:max]
-        invalid!(:max, path, role)
-      end
-      if spec[:min] && value.respond_to?(:length) && value.length < spec[:min]
-        invalid!(:min, path, role)
+      if value.respond_to?(:length)
+        invalid!(:max, path, role) if spec[:max] && value.length > spec[:max]
+        invalid!(:min, path, role) if spec[:min] && value.length < spec[:min]
       end
       if value.is_a?(Hash)
-        check(value, spec[:fields], allow_extra: spec[:extra] == true, path: path) if spec[:fields]
         validate_map(value, spec, path)
       elsif value.is_a?(Array)
-        validate_array(value, spec, path)
-      end
-    end
-
-    def validate_map(value, spec, path)
-      values_spec = spec[:values]
-      key_spec = spec[:key]
-      if values_spec || key_spec
-        value.each do |key, child|
-          validate(key, key_spec, path + [key], :key) if key_spec
-          validate(child, values_spec, path + [key], :value) if values_spec
-        end
-      end
-      if (spec[:unique_fold] || spec[:no_nested]) &&
-         Files.key_conflict?(value.each_key, unique: spec[:unique_fold], nested: spec[:no_nested])
-        invalid!(:duplicate, path, :key)
-      end
-    end
-
-    def validate_array(value, spec, path)
-      item_spec = spec[:of]
-      if item_spec
-        value.each_with_index { |item, index| validate(item, item_spec, path + [index], :item) }
-      end
-      invalid!(:duplicate, path, :item) if spec[:unique] && value.uniq.length != value.length
-      if spec[:unique_fold]
-        folds = value.map { |item| Files.fold(item.to_s) }
-        invalid!(:duplicate, path, :item) if folds.uniq.length != folds.length
+        value.each_with_index { |item, index| validate(item, spec[:of], path + [index], :item) if spec[:of] }
+        invalid!(:duplicate, path, :item) if spec[:unique] && value.uniq.length != value.length
+        folds = value.map { |item| Files.fold(item.to_s) } if spec[:unique_fold]
+        invalid!(:duplicate, path, :item) if folds && folds.uniq.length != folds.length
       end
     end
   end
