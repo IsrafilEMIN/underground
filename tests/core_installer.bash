@@ -1149,7 +1149,14 @@ t_47_19() {
   /usr/bin/ruby -e 'File.write(ARGV[0], "File.write(#{ARGV[1].dump}, %q(loaded))\n")' \
     "$lib/tools-service.rb" "$marker" || fail 'cannot write fake ruby lib'
   printf 'module UG; module Tools; end; end\n' >"$lib/tools.rb" || fail 'cannot write fake tools lib'
-  chmod 644 "$lib/tools-service.rb" "$lib/tools.rb"
+  printf 'module UG; module Files; end; end\n' >"$lib/files.rb" || fail 'cannot write fake files lib'
+  chmod 644 "$lib/tools-service.rb" "$lib/tools.rb" "$lib/files.rb"
+  chmod 664 "$lib/files.rb"
+  rc=0
+  "$wrapper" --root "$root" --stage-user none >/dev/null 2>"$base/err" || rc=$?
+  assert_eq 77 "$rc" "a group-writable files lib is refused before loading ($(<"$base/err"))"
+  [[ ! -e $marker ]] || fail 'the wrapper loaded ruby code before checking the files lib'
+  chmod 644 "$lib/files.rb"
   chmod 664 "$lib/tools.rb"
   rc=0
   "$wrapper" --root "$root" --stage-user none >/dev/null 2>"$base/err" || rc=$?
