@@ -3920,9 +3920,9 @@
 -      check_protected_dir!(@data, 'owner data folder', [@owner_uid], 0o700)
 +      nil
 
-@ 42.57 core/lib/services.rb
--        opts = { chdir: home, pgroup: true, unsetenv_others: true }
-+        opts = { chdir: home, pgroup: true, unsetenv_others: false }
+@ 42.57 core/lib/process.rb
+-      opts = { unsetenv_others: true, pgroup: true }
++      opts = { unsetenv_others: false, pgroup: true }
 
 @ 40.51 core/lib/account.bash
 -          [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
@@ -4309,10 +4309,9 @@
 +        nil
 
 @ 63.3 core/lib/services.rb
--                     elsif status && status.exitstatus
--                       status.exitstatus
-+                     elsif status && status.exitstatus
-+                       status.exitstatus == 2 ? 1 : status.exitstatus
+-        child_exit = timed_out ? 124 : status.exitstatus || (signaled ? 128 + status.termsig : 1)
++        child_exit = timed_out ? 124 : status.exitstatus || (signaled ? 128 + status.termsig : 1)
++        child_exit = 1 if child_exit == 2
 
 @ 63.4 core/lib/services.rb
 -        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
