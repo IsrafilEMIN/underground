@@ -1699,8 +1699,8 @@
 +      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if false
 
 @ 43.5 core/lib/links.rb
--        raise failure('unsafe_path') unless inside
-+        raise failure('unsafe_path') if false
+-        prefix && allowed.call(source) && Paths.plain_relative?(source.delete_prefix(prefix))
++        allowed.call(source) && Paths.plain_relative?(source.delete_prefix(prefix || '/'))
 
 @ 43.6 core/lib/links.rb
 -      raw, code = transport(local, request)
@@ -1745,6 +1745,10 @@
 @ 43.16 core/lib/links.rb
 -    SSH_TIMEOUT = 5
 +    SSH_TIMEOUT = 50
+
+@ 43.18 core/lib/files.rb
+-          File.unlink(tmp) if tmp && lstat(tmp)&.symlink? && File.readlink(tmp) == target
++          nil
 
 @ 43.17 core/lib/paths.rb
 -      :reserved if parts.any? { |part| Files.reserved?(part) }
@@ -3047,8 +3051,8 @@
 +    *) return 0 ;;
 
 @ 51.9 core/lib/sync-setup.bash
--    ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check '' || return 1
-+    ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" true '' || return 1
+-  ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check "$boot_fn" || return 1
++  ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" true "$boot_fn" || return 1
 
 @ 51.10 core/lib/tools-setup.bash
 -  ug_launchd_bootstrap system "$p" "$ug_tools_daemon_label" "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check '' || return 1
@@ -3410,8 +3414,8 @@
 -        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
 +        'hold_active' => false
 
-@ 41.17 core/lib/source.rb
--      (st.uid == Process.euid || st.uid == 0) && (st.mode & 0o022).zero?
+@ 41.17 core/lib/files.rb
+-      trusted_owner?(st) && (st.mode & 0o022).zero?
 +      true
 
 @ 41.18 core/lib/source.rb
@@ -4553,7 +4557,9 @@
 +      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args']]
 
 @ 64.18 core/lib/places.rb
--      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+-    def owner_config_file!(st, rel)
+-      unless Files.protected_entry?(st)
++    def owner_config_file!(st, rel)
 +      if false
 
 @ 64.19 tests/proof-drivers/c13-51-independent-automation.bash

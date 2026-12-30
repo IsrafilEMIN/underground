@@ -831,19 +831,17 @@ module UG
         if Files.lstat(final)
           if conflict.call(slot, value)
             discard_partial!(partial)
-            partial = nil
-          else
-            slot = "#{slot}-#{rand(1_000_000)}"
-            File.rename(partial, File.join(parent, slot))
-            partial = nil
+            return slot
           end
-        else
-          File.rename(partial, final)
-          partial = nil
+          slot = "#{slot}-#{rand(1_000_000)}"
+          final = File.join(parent, slot)
         end
+        File.rename(partial, final)
         slot
-      ensure
-        discard_partial!(partial) if partial
+      rescue UG::Error, SystemCallError
+        # A signal leaves the partial bundle for recovery under the writer lock.
+        remove_managed_tree!(partial) if Files.lstat(partial)
+        raise
       end
     end
 

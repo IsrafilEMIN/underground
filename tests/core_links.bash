@@ -707,3 +707,33 @@ t_43_17() {
   cl_refuse_recv 77 unsafe_path 'folded overlap in the receiver'
   assert_eq 0 "$(cl_ssh_count)" 'folded path refusals never start ssh'
 }
+
+t_43_18() {
+  /usr/bin/ruby -rtmpdir -r "$UG_REPO_ROOT/core/lib/files.rb" -e '
+    Dir.mktmpdir do |dir|
+      current, tmp = %w[current staging].map { |name| File.join(dir, name) }
+      File.symlink("old", current)
+      begin
+        UG::Files.publish_link(current, "candidate", tmp) do |staged|
+          abort "published before validation" unless File.readlink(current) == "old" && File.readlink(staged) == "candidate"
+          raise Errno::EACCES
+        end
+        abort "accepted failed validation"
+      rescue Errno::EACCES
+        abort "left a staging link" if File.symlink?(tmp)
+        abort "lost previous selection" unless File.readlink(current) == "old"
+      end
+      File.symlink("foreign", tmp)
+      begin
+        UG::Files.publish_link(current, "candidate", tmp)
+        abort "overwrote another operation"
+      rescue Errno::EEXIST
+        abort "removed another link" unless File.readlink(tmp) == "foreign"
+        abort "changed current on collision" unless File.readlink(current) == "old"
+      end
+      File.unlink(tmp)
+      UG::Files.publish_link(current, "candidate", tmp)
+      abort "failed to publish" unless File.readlink(current) == "candidate" && !File.symlink?(tmp)
+    end
+  ' || fail 'atomic link replacement must clean only its own failed staging link'
+}

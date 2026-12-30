@@ -2338,14 +2338,14 @@ module UG
     end
 
     def owner_config_file!(st, rel)
-      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+      unless Files.protected_entry?(st)
         settings_error!("places.yml: from #{rel} is not an owner config file",
                         'place it from the owner config repository')
       end
     end
 
     def tool_source_file!(st, label)
-      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+      unless Files.protected_entry?(st)
         unsafe!("places.yml: from #{label} is not protected")
       end
     end

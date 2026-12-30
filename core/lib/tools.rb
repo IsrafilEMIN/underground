@@ -242,7 +242,7 @@ module UG
     end
 
     def self.check_release_dir!(st, what, id)
-      release_unsafe!("#{what} is not a plain protected folder", id) unless st.directory? && !st.symlink? && [0, Process.euid].include?(st.uid)
+      release_unsafe!("#{what} is not a plain protected folder", id) unless st.directory? && !st.symlink? && Files.trusted_owner?(st)
       if (st.mode & 0o022) != 0
         release_unsafe!("#{what} is writable by group or others", id)
       end
@@ -255,7 +255,7 @@ module UG
       version = match[1]
       return false unless valid_version?(version)
       st.file? && !st.symlink? && st.nlink == 1 &&
-        [0, Process.euid].include?(st.uid) &&
+        Files.trusted_owner?(st) &&
         (st.mode & 0o222) == 0 && (st.mode & 0o111) == 0
     end
 
@@ -327,7 +327,7 @@ module UG
           check_release_dir!(st, 'the validator program parent', id)
           next
         end
-        unless st.file? && st.nlink == 1 && [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+        unless st.file? && st.nlink == 1 && Files.protected_entry?(st)
           release_unsafe!('the validator program is not a plain protected file', id)
         end
         return nil unless (st.mode & 0o111) != 0
@@ -379,10 +379,15 @@ module UG
       invalid!("#{where} (#{name}): state must be active, archived or absent", source) unless valid_lifecycle_state?(state)
       kind = item.key?('kind') ? item['kind'] : 'bin'
       invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source) unless valid_kind?(kind)
-      url = item['url']
-      invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source) unless (state == 'active' || item.key?('url')) && valid_url?(url)
-      sha256 = item['sha256']
-      invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source) unless (state == 'active' || item.key?('sha256')) && valid_sha256?(sha256)
+      entry = { 'name' => name, 'version' => version, 'kind' => kind }
+      if state == 'active' || item.key?('url')
+        invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source) unless valid_url?(item['url'])
+        entry['url'] = item['url']
+      end
+      if state == 'active' || item.key?('sha256')
+        invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source) unless valid_sha256?(item['sha256'])
+        entry['sha256'] = item['sha256']
+      end
       program = item.key?('program') ? item['program'] : name
       invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source) unless valid_program_path?(program)
       strip = item.key?('strip') ? item['strip'] : 0
@@ -393,9 +398,6 @@ module UG
       test.each { |word| invalid!("#{where} (#{name}): every test word must be text without control characters, at most 200 characters", source) unless valid_test_word?(word) }
       test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
       invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source) unless valid_test_seconds?(test_seconds)
-      entry = { 'name' => name, 'version' => version, 'kind' => kind }
-      entry['url'] = url if state == 'active' || item.key?('url')
-      entry['sha256'] = sha256 if state == 'active' || item.key?('sha256')
       entry['program'] = program
       entry['strip'] = strip
       entry['test'] = test.map { |word| word.dup }

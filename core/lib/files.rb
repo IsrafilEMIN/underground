@@ -35,6 +35,14 @@ module UG
       nil
     end
 
+    def trusted_owner?(st)
+      st.uid.zero? || st.uid == Process.euid
+    end
+
+    def protected_entry?(st)
+      trusted_owner?(st) && (st.mode & 0o022).zero?
+    end
+
     def exist?(path)
       !lstat(path).nil?
     end

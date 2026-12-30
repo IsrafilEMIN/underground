@@ -519,10 +519,6 @@ module UG
       UG::Error.new(77, 'source-checkout', "protected checkout ref refused: the #{what} is not owner-protected", 'ask the owner to fix its ownership and mode')
     end
 
-    def protected_local_entry?(st)
-      (st.uid == Process.euid || st.uid == 0) && (st.mode & 0o022).zero?
-    end
-
     def guard_credential!(auth)
       st = Files.lstat(auth, SystemCallError)
       raise settings_error('git_auth cannot be read') unless st
@@ -543,7 +539,7 @@ module UG
     end
 
     def guard_local_tree!(path, root_st, kind)
-      raise checkout_guard_error(kind) unless protected_local_entry?(root_st)
+      raise checkout_guard_error(kind) unless Files.protected_entry?(root_st)
       stack = [path]
       until stack.empty?
         current = stack.pop
@@ -554,7 +550,7 @@ module UG
           raise checkout_guard_error(:git) if current == path && name == '.git' && st.symlink?
           next if st.symlink?
           next unless st.directory? || st.file?
-          raise checkout_guard_error(kind) unless protected_local_entry?(st)
+          raise checkout_guard_error(kind) unless Files.protected_entry?(st)
           stack << child if st.directory?
         end
       end
