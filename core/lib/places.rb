@@ -736,7 +736,7 @@ module UG
       end
       decl[:tool_removals].each do |removal|
         name = removal.sub(/\Atool:/, '')
-        next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
+        next unless ChildProcess.path_in_use?(UG::Tools.tool_dir(@root, name))
         raise Error.new(2, 'tool-in-use', "tool #{name} is in use", 'stop the consumer first')
       end
       preserved_keys = plans.select { |p| p[:held] }.flat_map { |p| p[:preserved] }
@@ -767,7 +767,6 @@ module UG
     def stage_delivery(source, commit, old_commit, decl, plan, state)
       @tree_hash = nil
       validate_store!(true)
-      legacy_release = false
       plans = plan[:plans]
       owner_only = decl[:owner_only]
       recovery_files = decl[:recovery_files]
@@ -780,49 +779,40 @@ module UG
         commit = @real_commit
       end
       target = File.join(@store, commit)
-      reuse = false
       if Files.lstat(target)
         check_plain_target!(target)
-        if state[:stage]
-          unless Paths.same_item?(state[:stage], target)
-            settings_error!('the store already holds different content for this commit')
-          end
-          reuse = true
-          drop_stage!(state)
-        elsif plans.none? { |item| item[:requires] }
+        if !state[:stage] && plans.none? { |item| item[:requires] }
           check_stage_owner_only!(target, owner_only)
           unless target_matches_plans?(source, plans, target, recovery_files)
             settings_error!('the store already holds different content for this commit')
           end
-          reuse = true
         else
-          state[:stage] = build_stage!(source, plans, old_commit, owner_only, recovery_files)
-          @tree_hash = tree_digest(state[:stage])
-          unless Paths.same_item?(state[:stage], target)
-            legacy_release = legacy_release?(commit, plans)
-            unless legacy_release
-              settings_error!('the store already holds different content for this commit')
-            end
+          built_here = state[:stage].nil?
+          if built_here
+            state[:stage] = build_stage!(source, plans, old_commit, owner_only, recovery_files)
+            @tree_hash = tree_digest(state[:stage])
           end
-          reuse = true
-          drop_stage!(state) unless legacy_release
+          if Paths.same_item?(state[:stage], target)
+            drop_stage!(state)
+          elsif built_here && legacy_release?(commit, plans)
+            commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
+            target = File.join(@store, commit)
+            if Files.lstat(target)
+              check_plain_target!(target)
+              unless Paths.same_item?(state[:stage], target)
+                settings_error!('the store already holds different content for this commit')
+              end
+              drop_stage!(state)
+            end
+          else
+            settings_error!('the store already holds different content for this commit')
+          end
         end
       elsif state[:stage].nil?
         state[:stage] = build_stage!(source, plans, old_commit, owner_only, recovery_files)
       end
-      if legacy_release
-        commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
-        target = File.join(@store, commit)
-        if Files.lstat(target)
-          check_plain_target!(target)
-          unless Paths.same_item?(state[:stage], target)
-            settings_error!('the store already holds different content for this commit')
-          end
-          reuse = true
-          drop_stage!(state)
-        end
-      end
-      @tree_hash = tree_digest(state[:stage] || target) if @tree_hash.nil?
+      reuse = state[:stage].nil?
+      @tree_hash ||= tree_digest(state[:stage] || target)
       validate_native_entries!(state[:stage] || target, plans, source)
       keys_dir = File.join(@store, KEYS_DIR)
       snapshot_keys!(keys_dir, plan[:stale_keys], plan[:prepare_keys].keys, state[:key_snapshot])
@@ -854,7 +844,7 @@ module UG
         'stale_keys' => plan[:stale_keys],
         'keys_before' => keys_before,
         'old_drop' => decl[:old_drop] || [],
-        'target_reused' => reuse == true,
+        'target_reused' => reuse,
         'owner_copy_existed' => owner_copy_existed,
         'places_existed' => manifest_existed,
         'places_backup' => manifest_existed ? Base64.strict_encode64(manifest_old) : nil,
@@ -1027,9 +1017,13 @@ module UG
     end
 
     def read_journal(path)
-      raw = read_owner_bytes!(path, 'withdrawal journal', JOURNAL_MAX, 0o600)
-      return nil unless raw
-      journal_invalid! unless raw.bytesize <= JOURNAL_MAX
+      st = safe_lstat(path, 'the withdrawal journal cannot be read')
+      return nil unless st
+      if Paths.file_problem(path, st, uid: Process.euid, mode: 0o600, max: JOURNAL_MAX)
+        withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
+      end
+      raw = Files.read(path, JOURNAL_MAX, uid: Process.euid)
+      withdrawal_unsafe!('the withdrawal journal cannot be read') unless raw
       doc = begin
         JSON.parse(raw)
       rescue JSON::ParserError, EncodingError
@@ -1108,19 +1102,6 @@ module UG
       Files.lstat(path)
     rescue SystemCallError
       block.call
-    end
-
-    def read_owner_bytes!(path, label, max, mode = nil)
-      st = safe_lstat(path, "the #{label} cannot be read")
-      return nil unless st
-      if Paths.file_problem(path, st, uid: Process.euid, mode: mode, max: max)
-        withdrawal_unsafe!("the #{label} is not a plain owner file")
-      end
-      begin
-        File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(max + 1) }
-      rescue SystemCallError
-        withdrawal_unsafe!("the #{label} cannot be read")
-      end
     end
 
     def restore_keys!(snapshot, state = nil)
@@ -3216,68 +3197,7 @@ module UG
     def active_reader?(commit)
       targets = [File.join(@store, commit), File.join(@data, COMMITS_DIR, commit),
                  manifest_path(commit), File.join(@data, SERVICES_DIR, "#{commit}.json")]
-      targets = targets.select { |path| Files.lstat(path) }
-      return false if targets.empty?
-      if File.directory?('/proc')
-        targets.any? { |target| proc_reader?(target) }
-      else
-        lsof_reader?(targets)
-      end
-    end
-
-    def proc_reader?(target)
-      prefix = File.directory?(target) ? "#{target}/" : nil
-      match = lambda do |path|
-        next false if path.nil? || path.empty?
-        prefix ? (path == target || path.start_with?(prefix)) : path == target
-      end
-      Dir.glob('/proc/[0-9]*').sort.each do |dir|
-        pid = File.basename(dir).to_i
-        next if pid == Process.pid
-        begin
-          return true if match.call(File.readlink(File.join(dir, 'cwd')))
-          Dir.glob(File.join(dir, 'fd', '*')).sort.each do |fd|
-            begin
-              return true if match.call(File.readlink(fd))
-            rescue SystemCallError
-              next
-            end
-          end
-        rescue SystemCallError
-          next
-        end
-      end
-      false
-    end
-
-    def lsof_reader?(targets)
-      lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find do |path|
-        st = begin
-          File.lstat(path)
-        rescue SystemCallError
-          nil
-        end
-        st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
-      end
-      return true if lsof.nil?
-      targets.each do |target|
-        cmd = [lsof, '-nP', '-F', 'p']
-        cmd += File.directory?(target) ? ['+D', target] : [target]
-        out = nil
-        status = nil
-        begin
-          Timeout.timeout(5) do
-            out = IO.popen(cmd, err: File::NULL, &:read)
-            status = $?
-          end
-        rescue Timeout::Error, SystemCallError
-          return true
-        end
-        text = out.to_s
-        return true if text.each_line.any? { |line| line.start_with?('p') }
-        return true if status.nil? || (!status.success? && status.exitstatus != 1)
-      end
-      false
+      targets.any? { |path| ChildProcess.path_in_use?(path) }
     end
 
     def prune_commit_private!(commit)

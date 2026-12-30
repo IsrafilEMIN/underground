@@ -1,9 +1,52 @@
 require 'timeout'
 require 'io/wait'
+require_relative 'files'
 
 module UG
   module ChildProcess
     module_function
+
+    def path_in_use?(target)
+      return false unless target.is_a?(String) && target.start_with?('/') && target != '/'
+      st = Files.lstat(target)
+      return false unless st
+      return proc_reader?(target, st.directory?) if File.directory?('/proc')
+      lsof = %w[/usr/sbin/lsof /usr/bin/lsof].find do |path|
+        meta = Files.lstat(path)
+        meta&.file? && (meta.mode & 0o022).zero? && File.executable?(path)
+      end
+      return true unless lsof
+      args = [lsof, '-nP', '-F', 'p']
+      args << '+D' if st.directory?
+      status, out = run(args << target, env: {}, timeout: 5, max_output: 65_536, stderr: 0)
+      return true unless [0, 1].include?(status.exitstatus)
+      out.each_line.any? { |line| line.start_with?('p') }
+    rescue Timeout::Error, SystemCallError
+      true
+    end
+
+    def proc_reader?(target, directory)
+      prefix = "#{target}/" if directory
+      matches = lambda do |path|
+        clean = path.sub(/ \(deleted\)\z/, '')
+        clean == target || (prefix && clean.start_with?(prefix))
+      end
+      Dir.glob('/proc/[0-9]*').each do |folder|
+        next if File.basename(folder).to_i == Process.pid
+        Dir.glob("#{folder}/{cwd,exe,fd/*}").each do |link|
+          return true if matches.call(File.readlink(link))
+        rescue SystemCallError
+          next
+        end
+        File.foreach(File.join(folder, 'maps')) do |line|
+          path = line.chomp.split(/\s+/, 6)[5]
+          return true if path && matches.call(path)
+        end
+      rescue SystemCallError
+        next
+      end
+      false
+    end
 
     def monotonic
       Process.clock_gettime(Process::CLOCK_MONOTONIC)

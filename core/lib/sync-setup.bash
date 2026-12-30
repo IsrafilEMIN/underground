@@ -132,41 +132,27 @@ ug_sync_path_owner_dir_ok() {
   mode=$(ug_mode_of "$p") || return 1
   (( (8#$mode & 022) == 0 ))
 }
-ug_sync_root_path_ok() {
-  local p=$1 path stop out
-  ug_is_root_owned_path "$p" || return 1
-  if [[ ${ug_os:-unknown} == Darwin && -x /bin/ls ]]; then
-    path=$p; stop=${ug_root_prefix:-}
-    while :; do
-      out=$(/bin/ls -lde "$path" 2>/dev/null) || return 1
-      [[ $out != *' allow '* ]] || return 1
-      [[ $path == / || ( -n $stop && $path == "${stop%/}" ) ]] && break
-      path=${path%/*}; [[ -n $path ]] || path=/
-    done
-  fi
-  return 0
-}
 ug_sync_system_log_ok() {
   local dir log parent
   dir=$(ug_sync_system_log_dir_path); log=$(ug_sync_system_log_path)
   if [[ -e $dir || -L $dir ]]; then
     [[ -d $dir && ! -L $dir ]] || return 1
-    ug_sync_root_path_ok "$dir" || return 1
+    ug_is_root_owned_path "$dir" || return 1
   else
     parent=${dir%/*}
     while [[ $parent != / && ! -e $parent && ! -L $parent ]]; do parent=${parent%/*}; done
     [[ -d $parent && ! -L $parent ]] || return 1
-    ug_sync_root_path_ok "$parent" || return 1
+    ug_is_root_owned_path "$parent" || return 1
   fi
   if [[ -e $log || -L $log ]]; then
     [[ -f $log && ! -L $log ]] || return 1
-    ug_sync_root_path_ok "$log" || return 1
+    ug_is_root_owned_path "$log" || return 1
   fi
   return 0
 }
 ug_sync_launch_parent_safe() {
   local home lib agents
-  if ug_sync_boot_mode; then ug_sync_root_path_ok "$(ug_sync_system_agent_dir_path)"; return; fi
+  if ug_sync_boot_mode; then ug_is_root_owned_path "$(ug_sync_system_agent_dir_path)"; return; fi
   home=$(ug_path "$cfg_owner_home")
   lib=$(ug_path "$cfg_owner_home/Library")
   agents=$(ug_path "$cfg_owner_home/Library/LaunchAgents")

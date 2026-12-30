@@ -144,22 +144,6 @@ ug_firewall_render_daemon_for() {
 }
 ug_firewall_render_daemon() { ug_firewall_render_daemon_for coexistence; }
 ug_firewall_render_prod_daemon() { ug_firewall_render_daemon_for production; }
-ug_firewall_launch_parent_ok() {
-  local p path stop out
-  p=$(ug_path /Library/LaunchDaemons)
-  [[ -d $p && ! -L $p ]] || return 1
-  ug_is_root_owned_path "$p" || return 1
-  if [[ $ug_os == Darwin && -x /bin/ls ]]; then
-    path=$p; stop=${ug_root_prefix:-}
-    while :; do
-      out=$(/bin/ls -lde "$path" 2>/dev/null) || return 1
-      [[ $out != *' allow '* ]] || return 1
-      [[ $path == / || ( -n $stop && $path == "${stop%/}" ) ]] && break
-      path=${path%/*}; [[ -n $path ]] || path=/
-    done
-  fi
-  return 0
-}
 ug_fw_field() {
   local policy=$1 field=$2
   case $field in
@@ -192,7 +176,7 @@ ug_firewall_prod_loader_write() {
 ug_firewall_daemon_write_for() {
   local policy=$1 p rendered
   p=$(ug_fw_field "$policy" daemon_path)
-  ug_firewall_launch_parent_ok || { printf 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write\n' >&2; return 1; }
+  ug_launchd_parent_ok || { printf 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write\n' >&2; return 1; }
   ug_launchd_render_checked rendered ug-firewall-daemon 'the firewall LaunchDaemon plist is not valid' "$(ug_fw_field "$policy" render_daemon)" || return 1
   if ! ug_launchd_write_plist "$rendered" "$p" "$ug_trusted_owner:wheel" "$(ug_fw_field "$policy" daemon_label)"; then
     rm -f -- "$rendered"; return 1
@@ -211,7 +195,7 @@ ug_firewall_daemon_check_for() {
   local policy=$1 p rendered
   p=$(ug_fw_field "$policy" daemon_path)
   rendered=$("$(ug_fw_field "$policy" render_daemon)") || return 1
-  ug_firewall_file_check "$p" 644 "$rendered" && ug_firewall_launch_parent_ok
+  ug_firewall_file_check "$p" 644 "$rendered" && ug_launchd_parent_ok
 }
 ug_firewall_daemon_check() { ug_firewall_daemon_check_for coexistence; }
 ug_firewall_prod_daemon_check() { ug_firewall_daemon_check_for production; }

@@ -376,7 +376,7 @@ ug_root_repair_firewall_loader() {
       pfloader)
         if [[ $fw_mode == production ]]; then ug_firewall_render_prod_loader >/dev/null; else ug_firewall_render_loader >/dev/null; fi || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; } ;;
       pfdaemon)
-        ug_firewall_launch_parent_ok || { ug_repair_refusal "$ug_exit_unsafe" 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write'; return $?; }
+        ug_launchd_parent_ok || { ug_repair_refusal "$ug_exit_unsafe" 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write'; return $?; }
         if [[ $fw_mode == production ]]; then ug_firewall_render_prod_daemon >/dev/null; else ug_firewall_render_daemon >/dev/null; fi || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; } ;;
     esac
   done

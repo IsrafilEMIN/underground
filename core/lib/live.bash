@@ -122,7 +122,7 @@ ug_plan_refusal_checks() {
       ug_refuse 77 "firewall activation is unsupported on ${ug_os:-unknown}; account setup needs macOS launchd"
     elif ! command -v launchctl >/dev/null 2>&1; then
       ug_refuse 77 "firewall activation is unsupported without launchctl"
-    elif ! ug_firewall_launch_parent_ok; then
+    elif ! ug_launchd_parent_ok; then
       ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
     fi
   fi

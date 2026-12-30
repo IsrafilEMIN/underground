@@ -588,7 +588,7 @@ t_48_23() {
   assert_contains 'LaunchDaemons' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the LaunchDaemons refusal names the folder'
   [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'planning does not create a daemon plist'
   chmod 755 "$CA_FS/Library/LaunchDaemons" || fail 'cannot restore the LaunchDaemons folder mode'
-  ug_tools_launch_parent_ok || fail 'a root-owned LaunchDaemons folder passes'
+  ug_launchd_parent_ok || fail 'a root-owned LaunchDaemons folder passes'
   ug_plan_build
   assert_eq 0 "${#ug_plan_refusals[@]}" 'a safe LaunchDaemons folder allows the plan'
   ca_root install

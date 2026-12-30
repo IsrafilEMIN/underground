@@ -2226,6 +2226,12 @@ t_45_30() {
   printf '{bad\n' >"$journal"
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
   cp_err 77 'malformed journal JSON is refused'
+  : >"$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'an empty journal cannot be treated as an absent journal'
+  assert_eq withdrawal-unsafe "$(cp_err_field id)" 'the empty journal reports unsafe withdrawal'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the empty journal keeps the active delivery'
+  [[ ! -e $CP_CALLS && -f $journal && ! -s $journal ]] || fail 'the empty journal must remain untouched'
   cp "$save" "$journal" || fail 'cannot restore the saved journal'
   /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["format"]=2; File.write(p, JSON.generate(d))' "$journal"
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"

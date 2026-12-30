@@ -43,6 +43,12 @@ ug_launchd_write_plist() {
   fi
 }
 
+ug_launchd_parent_ok() {
+  local parent
+  parent=$(ug_path /Library/LaunchDaemons) || return 1
+  [[ -d $parent && ! -L $parent ]] && ug_is_root_owned_path "$parent"
+}
+
 ug_launchd_identity_check() {
   local out=$1 user_mode=none label='' want_type='' want_domain='' daemon='' program='' user='' root_mode=0 want_args=''
   local -a args=()

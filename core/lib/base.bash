@@ -46,7 +46,7 @@ ug_paths_conflict() {
 }
 ug_names_conflict() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
 ug_is_root_owned_path() {
-  local path=$1 meta mode owner stop=''
+  local path=$1 meta mode owner stop='' acl
   if [[ -n $ug_root_prefix ]]; then
     stop=$(ug_canon "$ug_root_prefix") || return 1
     path=$(ug_canon "$path") || return 1
@@ -55,6 +55,10 @@ ug_is_root_owned_path() {
     meta=$(ug_owner_of "$path") || return 1; owner=${meta%%:*}; mode=$(ug_mode_of "$path") || return 1
     [[ $owner == "$ug_trusted_owner" ]] || return 1
     (( (8#$mode & 022) == 0 )) || return 1
+    if [[ $ug_os == Darwin ]]; then
+      acl=$(/bin/ls -lde "$path" 2>/dev/null) || return 1
+      [[ -n $acl && $acl != *' allow '* ]] || return 1
+    fi
     [[ $path == / || ( -n $stop && $path == "${stop%/}" ) ]] && return 0
     path=${path%/*}; [[ -n $path ]] || path=/
   done

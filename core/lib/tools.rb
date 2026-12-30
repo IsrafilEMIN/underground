@@ -1,5 +1,4 @@
 require 'json'
-require 'timeout'
 require 'uri'
 require_relative 'files'
 
@@ -83,88 +82,6 @@ module UG
 
     def self.tool_state_path(root, name)
       File.join(root, 'tools', name, '.lifecycle.json')
-    end
-
-    def self.path_in_use?(target)
-      return false unless target.is_a?(String) && target.start_with?('/') && target != '/'
-      st = begin
-        Files.lstat(target)
-      rescue SystemCallError
-        return true
-      end
-      return false unless st
-      dir = st.directory? && !st.symlink?
-      if File.directory?('/proc')
-        proc_path_in_use?(target, dir)
-      else
-        lsof_path_in_use?(target, dir)
-      end
-    end
-
-    def self.path_match?(path, target, dir)
-      return false if path.nil? || path.empty?
-      clean = path.sub(/ \(deleted\)\z/, '')
-      dir ? (clean == target || clean.start_with?("#{target}/")) : clean == target
-    end
-
-    def self.proc_path_in_use?(target, dir)
-      Dir.glob('/proc/[0-9]*').sort.each do |folder|
-        pid = File.basename(folder).to_i
-        next if pid == Process.pid
-        %w[cwd exe].each do |name|
-          begin
-            return true if path_match?(File.readlink(File.join(folder, name)), target, dir)
-          rescue SystemCallError
-            next
-          end
-        end
-        begin
-          Dir.glob(File.join(folder, 'fd', '*')).sort.each do |fd|
-            begin
-              return true if path_match?(File.readlink(fd), target, dir)
-            rescue SystemCallError
-              next
-            end
-          end
-        rescue SystemCallError
-          nil
-        end
-        begin
-          File.foreach(File.join(folder, 'maps')) do |line|
-            fields = line.chomp.split(/\s+/, 6)
-            next unless fields.length == 6
-            return true if path_match?(fields[5], target, dir)
-          end
-        rescue SystemCallError
-          next
-        end
-      end
-      false
-    end
-
-    def self.lsof_path_in_use?(target, dir)
-      lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find do |path|
-        st = Files.lstat(path)
-        st&.file? && (st.mode & 0o022) == 0 && File.executable?(path)
-      rescue SystemCallError
-        false
-      end
-      return true if lsof.nil?
-      cmd = [lsof, '-nP', '-F', 'p']
-      cmd += dir ? ['+D', target] : [target]
-      out = nil
-      status = nil
-      begin
-        Timeout.timeout(5) do
-          out = IO.popen(cmd, err: File::NULL, &:read)
-          status = $?
-        end
-      rescue Timeout::Error, SystemCallError
-        return true
-      end
-      pids = out.to_s.each_line.select { |line| line.start_with?('p') }.map { |line| line[1..-1].to_i }
-      return true if pids.any? { |pid| pid != Process.pid }
-      !status.is_a?(Process::Status) || (!status.success? && status.exitstatus != 1)
     end
 
     def self.entry_state(entry)

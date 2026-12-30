@@ -46,26 +46,10 @@ ug_tools_daemon_loaded_expected() {
 ug_tools_daemon_wait_idle() {
   ug_launchd_wait_idle ug_tools_daemon_print "${ug_tools_idle_wait:-180}" ug_tools_daemon_loaded_expected 0 LaunchDaemon "$ug_tools_daemon_label"
 }
-ug_tools_launch_parent_ok() {
-  local p path stop out
-  p=$(ug_path /Library/LaunchDaemons)
-  [[ -d $p && ! -L $p ]] || return 1
-  ug_is_root_owned_path "$p" || return 1
-  if [[ $ug_os == Darwin && -x /bin/ls ]]; then
-    path=$p; stop=${ug_root_prefix:-}
-    while :; do
-      out=$(/bin/ls -lde "$path" 2>/dev/null) || return 1
-      [[ $out != *' allow '* ]] || return 1
-      [[ $path == / || ( -n $stop && $path == "${stop%/}" ) ]] && break
-      path=${path%/*}; [[ -n $path ]] || path=/
-    done
-  fi
-  return 0
-}
 ug_tools_daemon_make() {
   local p rendered out
   p=$(ug_tools_daemon_path)
-  ug_tools_launch_parent_ok || { printf 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write\n' >&2; return 1; }
+  ug_launchd_parent_ok || { printf 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write\n' >&2; return 1; }
   ug_launchd_render_checked rendered ug-tools-daemon 'the LaunchDaemon plist is not valid' ug_tools_render_daemon || return 1
   if ! ug_launchd_unload system "$ug_tools_daemon_label" ug_tools_daemon_print ug_tools_daemon_loaded_expected ug_tools_daemon_wait_idle \
     "LaunchDaemon $ug_tools_daemon_label is already loaded and does not match this installation; not booting it out" \
@@ -125,7 +109,7 @@ ug_tools_item_undo() { ug_item_undo "$1" "$2"; }
 
 ug_tools_plan_refusals() {
   local kind logical p meta mode wishfile wishowner
-  ug_tools_launch_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
+  ug_launchd_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
   for kind in "${ug_tools_kept_kinds[@]}"; do
     logical=$(ug_tools_item_value "$kind"); p=$(ug_tools_item_path "$kind")
     [[ -e $p || -L $p ]] || continue

@@ -2212,7 +2212,7 @@
 +    ug_item_check "$kind" "$value" || ug_refuse 77 "staging account $ug_stage_name does not match the record; run ug-setup without source to repair it"
 
 @ 48.23 core/lib/tools-setup.bash
--  ug_tools_launch_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
+-  ug_launchd_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
 +  : || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
 @ 49.1 core/lib/tools.rb
 -      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
@@ -3683,7 +3683,7 @@
 +          elsif false
 
 @ 49.28 core/lib/places.rb
--        next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
+-        next unless ChildProcess.path_in_use?(UG::Tools.tool_dir(@root, name))
 +        next
 
 @ 49.29 core/lib/install-tool.bash

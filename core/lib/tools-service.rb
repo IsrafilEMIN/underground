@@ -498,7 +498,7 @@ module UG
       unless protected_directory?(st, dir)
         return [77, "the tool folder #{name} is not a protected folder"]
       end
-      if UG::Tools.path_in_use?(dir)
+      if ChildProcess.path_in_use?(dir)
         return [2, "the tool #{name} is in use"]
       end
       entries = begin
