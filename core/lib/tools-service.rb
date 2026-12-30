@@ -449,35 +449,10 @@ module UG
     end
 
     def check_absent_tree(path)
-      stack = [path]
-      until stack.empty?
-        dir = stack.pop
-        entries = begin
-          Dir.children(dir)
-        rescue SystemCallError
-          return false
-        end
-        entries.each do |entry|
-          child = File.join(dir, entry)
-          st = Files.lstat(child)
-          return false unless st && (st.directory? || st.file?)
-          stack << child if st.directory?
-        end
-      end
+      Paths.walk(path, hardlink: true)
       true
-    end
-
-    def remove_absent_tree(path)
-      st = Files.lstat(path)
-      if st.directory?
-        File.chmod(0o700, path)
-        Dir.children(path).each do |entry|
-          remove_absent_tree(File.join(path, entry))
-        end
-        Dir.rmdir(path)
-      else
-        File.unlink(path)
-      end
+    rescue Files::Unsafe, SystemCallError
+      false
     end
 
     def apply_archive(tool)
@@ -546,8 +521,7 @@ module UG
             return [77, "the tool folder #{name} holds an unexpected lifecycle file"]
           end
         elsif entry.start_with?('.manifest-', '.test-')
-          version = entry.sub(/\A\.(?:manifest|test)-/, '')
-          unless UG::Tools.valid_version?(version) && est.file? && !est.symlink?
+          unless UG::Tools.protected_release_metadata?(entry, est)
             return [77, "the tool folder #{name} holds an unexpected file #{UG::Tools.safe_name(entry)}"]
           end
         elsif UG::Tools.valid_version?(entry)
@@ -562,7 +536,7 @@ module UG
         end
       end
       begin
-        remove_absent_tree(dir)
+        Files.remove_tree(dir)
       rescue SystemCallError => e
         return [77, "cannot remove #{name}: #{e.message}"]
       end
@@ -603,12 +577,6 @@ module UG
       [:ok, nil]
     end
 
-    def same_wish_state?(one, two)
-      one && two && one.file? && two.file? && one.dev == two.dev && one.ino == two.ino &&
-        one.uid == two.uid && one.mode == two.mode && one.size == two.size &&
-        one.mtime == two.mtime && one.ctime == two.ctime
-    end
-
     def read_wish(owner_uid)
       path = File.join(@wish_dir, 'tools.json')
       before = Files.lstat(path)
@@ -627,18 +595,17 @@ module UG
         return [:refused, '', 'the wish is not owned by the owner of the wish folder'] unless st.uid == owner_uid
         return [:refused, '', 'the wish is larger than 256 KB'] if st.size > MAX_WISH
         return [:refused, '', 'the wish is writable by group or others'] if ((st.mode & 0o7777) & 0o022) != 0
-        return [:changed, nil] unless same_wish_state?(before, st)
+        return [:changed, nil] unless Files.unchanged?(before, st)
         dir_before = Files.lstat(@wish_dir)
         bad_acl = Files.acl_allows?(path)
         after = Files.lstat(path)
         dir_after = Files.lstat(@wish_dir)
-        unless same_wish_state?(after, st) && dir_before && dir_after &&
-               dir_before.dev == dir_after.dev && dir_before.ino == dir_after.ino &&
-               dir_before.ctime == dir_after.ctime && dir_before.mtime == dir_after.mtime
+        unless Files.unchanged?(st, after) && Files.unchanged?(dir_before, dir_after)
           return [:changed, nil]
         end
         return [:refused, '', 'the wish has an access list that gives extra rights'] if bad_acl
         data = fd.read(MAX_WISH + 1) || ''
+        return [:changed, nil] unless Files.unchanged?(st, fd.stat) && Files.unchanged?(st, Files.lstat(path))
         return [:refused, '', 'the wish is larger than 256 KB'] if data.bytesize > MAX_WISH
       ensure
         begin

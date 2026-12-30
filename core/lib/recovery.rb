@@ -228,29 +228,6 @@ module UG
       message[1]
     end
 
-    def remove_account_tree_as_root!(path)
-      st = File.lstat(path)
-      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if st.symlink?
-      if st.directory?
-        if Process.euid == 0
-          File.chown(0, 0, path)
-          File.chmod(0o700, path)
-        end
-        Dir.children(path).sort.each do |name|
-          child = File.join(path, name)
-          cst = File.lstat(child)
-          if cst.directory? && !cst.symlink?
-            remove_account_tree_as_root!(child)
-          else
-            File.unlink(child)
-          end
-        end
-        Dir.rmdir(path)
-      else
-        File.unlink(path)
-      end
-    end
-
     def remove_trial_dir!(path)
       return unless Files.lstat(path)
       if @root_mode && !@in_account
@@ -259,7 +236,10 @@ module UG
         unless pst.directory? && !pst.symlink? && pst.uid == Process.euid && (pst.mode & 0o022).zero?
           raise unsafe!("#{parent} must be a protected folder", 'check the protected paths')
         end
-        remove_account_tree_as_root!(path)
+        if File.lstat(path).symlink?
+          raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths')
+        end
+        Files.remove_tree(path, reclaim: true)
       else
         remove_managed_tree!(path)
       end
@@ -319,23 +299,11 @@ module UG
       File.chown(uid, gid, path)
     end
 
-    def remove_any!(path)
-      st = Files.lstat(path)
-      return unless st
-      if st.directory? && !st.symlink?
-        File.chmod(0o700, path)
-        Dir.children(path).sort.each { |child| remove_any!(File.join(path, child)) }
-        Dir.rmdir(path)
-      else
-        File.unlink(path)
-      end
-    end
-
     def remove_managed_tree!(path)
       st = Files.lstat(path)
       return unless st
       raise unsafe!("#{path} is a link; refusing to remove it", 'check the protected recovery store') if st.symlink?
-      remove_any!(path)
+      Files.remove_tree(path)
     end
 
     def ensure_dir!(path, mode)

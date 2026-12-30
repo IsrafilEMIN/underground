@@ -41,6 +41,29 @@ module UG
       one.dev == two.dev && one.ino == two.ino
     end
 
+    def unchanged?(before, after)
+      before && after && same?(before, after) && before.uid == after.uid &&
+        before.gid == after.gid && before.mode == after.mode && before.size == after.size &&
+        before.ctime == after.ctime && before.mtime == after.mtime
+    end
+
+    def remove_tree(path, cleanup: false, reclaim: false)
+      st = File.lstat(path)
+      return File.unlink(path) unless st.directory?
+      begin
+        File.chown(0, 0, path) if reclaim && Process.euid.zero?
+        File.chmod(0o700, path) unless reclaim && !Process.euid.zero?
+      rescue SystemCallError
+        raise unless cleanup
+      end
+      Dir.children(path).sort.each do |name|
+        remove_tree(File.join(path, name), cleanup: cleanup, reclaim: reclaim)
+      end
+      Dir.rmdir(path)
+    rescue SystemCallError
+      raise unless cleanup
+    end
+
     def fold(name)
       text = name.dup.force_encoding(Encoding::UTF_8)
       text.valid_encoding? ? text.downcase.unicode_normalize(:nfc) : name.b.downcase

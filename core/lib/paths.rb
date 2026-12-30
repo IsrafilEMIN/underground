@@ -168,7 +168,7 @@ module UG
           problem!(error, :hardlink, path, st) if hardlink && st.file? && st.nlink > 1
           bad = validate&.call(rel, path, st)
           problem!(error, bad, path, st) if bad
-          yield rel, path, st
+          yield rel, path, st if block
           walk_dir(path, rel, names, hardlink, validate, error, &block) if st.directory?
         else
           problem!(error, :special, path, st)
@@ -280,7 +280,7 @@ module UG
       size = 0
       File.open(source, File::RDONLY | File::NOFOLLOW) do |inp|
         st = inp.stat
-        unless st.file? && st.dev == before.dev && st.ino == before.ino && st.size == before.size
+        unless st.file? && Files.unchanged?(before, st)
           problem!(error, :changed, source, before)
         end
         inp.binmode
@@ -295,8 +295,7 @@ module UG
         end
       end
       after = Files.lstat(source)
-      unchanged = after && after.file? && !after.symlink? && after.dev == before.dev && after.ino == before.ino &&
-                  after.size == size && before.size == size
+      unchanged = Files.unchanged?(before, after) && before.size == size
       problem!(error, :changed, source, before) unless unchanged
       problem!(error, :owner, source, after) if src_uid && after.uid != src_uid
       problem!(error, :owner, source, after) if src_gid && after.gid != src_gid

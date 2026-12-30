@@ -3500,9 +3500,8 @@
 +      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
 
 @ 54.8 core/lib/snapshot.rb
--    def self.remove_tree_node(path)
-+    def self.remove_tree_node(path)
-+      return
+-        Files.remove_tree(stage, cleanup: true) unless renamed
++        nil
 
 @ 54.9 tests/evidence/evidence.rb
 -        unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
@@ -4032,7 +4031,7 @@
 +          seed(key, commit)
 
 @ 62.11 core/lib/tools-service.rb
--        remove_absent_tree(dir)
+-        Files.remove_tree(dir)
 +        apply_archive(tool)
 
 @ 62.12 core/lib/tools-service.rb

@@ -291,12 +291,6 @@ module UG
       'ok'
     end
 
-    def self.fold_segment(value)
-      value.to_s.downcase.unicode_normalize(:nfc)
-    rescue ArgumentError, Encoding::CompatibilityError
-      value.to_s.downcase
-    end
-
     def self.valid_program_path?(value)
       return false unless string_field?(value) && PROGRAM_RE.match?(value)
       value.split('/', -1).none? { |part| part == '.' || part == '..' || Files.reserved?(part) }

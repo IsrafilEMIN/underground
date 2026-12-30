@@ -108,23 +108,6 @@ module UG
       error ? error.call(:io, target, nil) : raise(Files::Unsafe, "io: #{target}")
     end
 
-    def self.remove_tree_node(path)
-      st = File.lstat(path)
-      if st.directory? && !st.symlink?
-        begin
-          File.chmod(0o700, path)
-        rescue SystemCallError
-          nil
-        end
-        Dir.children(path).each { |name| remove_tree_node(File.join(path, name)) }
-        Dir.rmdir(path)
-      else
-        File.unlink(path)
-      end
-    rescue SystemCallError
-      nil
-    end
-
     def self.publish_tree(target, error: nil)
       ensure_target_absent!(target, error: error)
       stage = stage_candidate(target, 'ug-restore', error: error) { |path| Dir.mkdir(path, 0o700) }
@@ -134,7 +117,7 @@ module UG
         rename_staged(stage, target, error: error)
         renamed = true
       ensure
-        remove_tree_node(stage) unless renamed
+        Files.remove_tree(stage, cleanup: true) unless renamed
       end
       target
     end
@@ -588,7 +571,7 @@ module UG
           if st
             raise unsafe!("symlink in the data boundary at #{rel}; replace it with a real path") if st.symlink?
             validate_no_symlinks!(dest, rel)
-            remove_any!(dest)
+            Files.remove_tree(dest)
           end
           mkdir_parents_for_account!(File.dirname(rel)) unless Files.lstat(File.dirname(dest))
         end

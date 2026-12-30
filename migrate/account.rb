@@ -1026,7 +1026,7 @@ module UG
                 'copy newer work separately before return')
         end
       rescue StandardError
-        UG::Snapshot.remove_tree_node(held) if created_held && path_exists?(held)
+        UG::Files.remove_tree(held, cleanup: true) if created_held && path_exists?(held)
         raise
       end
       [has_newer, has_newer && !held.nil?]
