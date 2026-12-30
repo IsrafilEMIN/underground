@@ -29,12 +29,13 @@ module UG
     end
 
     def fold(name)
-      name.downcase.unicode_normalize(:nfc)
+      text = name.dup.force_encoding(Encoding::UTF_8)
+      text.valid_encoding? ? text.downcase.unicode_normalize(:nfc) : name.b.downcase
     end
 
     def reserved?(name)
-      folded = fold(name)
-      folded == '.git' || folded.start_with?('.ug-')
+      folded = fold(name).b
+      folded == '.git'.b || folded.start_with?('.ug-'.b)
     end
 
     def acl_allows?(path)

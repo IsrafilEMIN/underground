@@ -97,7 +97,7 @@ module UG
 
     def self.pick_tools(source)
       path = File.join(source, 'tools.yml')
-      return {} unless lstat(path)
+      return {} unless Files.lstat(path)
       doc = UG.yaml(path)
       return {} unless doc.is_a?(Hash) && doc['tools'].is_a?(Array)
       out = {}
