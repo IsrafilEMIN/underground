@@ -1535,10 +1535,8 @@
 +      elsif source.include?('://')
 
 @ 41.13 core/lib/source.rb
--        bad = raw_path.empty? || raw_path.start_with?('/'.b) || Paths.parts_problem(parts)
--        raise Source.error(:unsafe, 'the source contains an unsafe path') if bad
-+        bad = raw_path.empty? || raw_path.start_with?('/'.b) || parts.empty?
-+        raise Source.error(:unsafe, 'the source contains an unsafe path') if bad
+-      raise Source.error(:unsafe, 'the source contains an unsafe path') if Paths.parts_problem(parts)
++      raise Source.error(:unsafe, 'the source contains an unsafe path') if parts.empty?
 
 @ 42.1 core/lib/paths.rb
 -        mode = if private
@@ -5559,6 +5557,16 @@
 -  [[ $PROOF_ACTUAL_EXIT == "$want_exit" ]] ||
 -    die "proof table case $id exit is $PROOF_ACTUAL_EXIT, expected $want_exit"
 +  :
+
+@ 41.20 core/lib/source.rb
+-      if Files.key_conflict?(entries.map { |entry| entry[3] })
+-        raise Source.error(:unsafe, 'the source contains an unsafe path')
+-      end
++      nil
+
+@ 41.21 core/lib/source.rb
+-            file.write(chunk)
++            file.write(chunk.gsub("\n", "\r\n"))
 
 @ 51.31 core/lib/launchd.rb
 -        elsif depth > 1

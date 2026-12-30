@@ -673,27 +673,46 @@ module UG
       end
     end
 
+    def safe_parts(raw_path)
+      raise Source.error(:unsafe, 'the source contains an unsafe path') if raw_path.empty? || raw_path.start_with?('/'.b)
+      parts = raw_path.split('/'.b, -1)
+      raise Source.error(:unsafe, 'the source contains an unsafe path') if Paths.parts_problem(parts)
+      parts
+    end
+
+    def create_parents(snapshot, parts)
+      rel = parts.join('/')
+      error = lambda { |_reason, _path, _st| raise Source.error(:unsafe, 'the source contains an unsafe path') }
+      begin
+        Paths.make_copy_parents(snapshot, rel, true, nil, nil, error)
+      rescue SystemCallError
+        raise Source.error(:failed)
+      end
+      File.join(snapshot, rel)
+    end
+
     def materialize_git_tree(mirror, commit, snapshot, env)
-      read_tree(mirror, commit, env).each do |mode, type, _sha, raw_path|
+      entries = read_tree(mirror, commit, env)
+      entries.each do |mode, type, _sha, raw_path|
         unless (mode == '100644' || mode == '100755') && type == 'blob'
           raise Source.error(:unsafe, 'the source contains a link or submodule')
         end
-        parts = raw_path.split('/'.b, -1)
-        bad = raw_path.empty? || raw_path.start_with?('/'.b) || Paths.parts_problem(parts)
-        raise Source.error(:unsafe, 'the source contains an unsafe path') if bad
+        safe_parts(raw_path)
       end
-      git_dir = '--git-dir=' + mirror
-      work_tree = '--work-tree=' + snapshot
-      status, _, _ = git(env, git_dir, work_tree, 'read-tree', commit)
-      raise Source.error(:failed) unless status == 0
-      status, _, _ = git(env, git_dir, work_tree, 'checkout-index', '-a', '-f')
-      raise Source.error(:failed) unless status == 0
-      Paths.walk(snapshot) do |_rel, path, st|
-        mode = st.directory? ? 0o700 : ((st.mode & 0o111) != 0 ? 0o500 : 0o400)
-        File.chmod(mode, path)
+      if Files.key_conflict?(entries.map { |entry| entry[3] })
+        raise Source.error(:unsafe, 'the source contains an unsafe path')
       end
-    rescue Files::Unsafe, SystemCallError
-      raise Source.error(:failed)
+      reader = CatFile.new(mirror, env, failed: -> { Source.error(:failed) }, timeout: -> { Source.error(:timeout) })
+      begin
+        entries.each do |mode, _type, sha, raw_path|
+          parts = safe_parts(raw_path)
+          dest = create_parents(snapshot, parts)
+          reader.write_blob(sha, dest, mode == '100755' ? 0o500 : 0o400)
+        end
+        reader.finish
+      ensure
+        reader.close
+      end
     end
 
     def fill_folder_snapshot(src, snapshot)
@@ -724,5 +743,127 @@ module UG
       raise Source.error(:failed)
     end
 
+    class CatFile
+      def initialize(mirror, env, failed:, timeout:)
+        @failed = failed
+        @timeout = timeout
+        @deadline = ChildProcess.monotonic + FETCH_TIMEOUT
+        @buf = ''.b
+        @pid = nil
+        in_r, @in = IO.pipe
+        @out, out_w = IO.pipe
+        @pid = Process.spawn(
+          env, GIT_BIN, *GIT_OPTIONS,
+          "--git-dir=#{mirror}", 'cat-file', '--batch',
+          in: in_r, out: out_w, err: '/dev/null', pgroup: true, unsetenv_others: true
+        )
+        in_r.close
+        out_w.close
+      rescue StandardError
+        [in_r, out_w, @in, @out].each { |io| close_io(io) }
+        ChildProcess.stop(@pid, grace: 0.5) if @pid
+        @pid = nil
+        raise @failed.call
+      end
+
+      def write_blob(sha, dest, mode)
+        @in.write(sha + "\n")
+        @in.flush
+        line = read_line
+        match = /\A([0-9a-f]{40,64}) blob ([0-9]+)\z/.match(line)
+        raise @failed.call unless match && match[1] == sha
+        size = match[2].to_i
+        file = File.open(dest, File::WRONLY | File::CREAT | File::EXCL, 0o600)
+        begin
+          file.binmode
+          left = size
+          while left > 0
+            chunk = take_bytes([left, 65_536].min)
+            file.write(chunk)
+            left -= chunk.bytesize
+          end
+          raise @failed.call unless take_bytes(1) == "\n"
+          file.flush
+          file.chmod(mode)
+        ensure
+          close_io(file)
+        end
+      rescue SystemCallError, IOError
+        raise @failed.call
+      end
+
+      def finish
+        close_io(@in)
+        status = wait_exit
+        raise @failed.call unless status && status.exitstatus == 0
+      end
+
+      def close
+        close_io(@in)
+        close_io(@out)
+        ChildProcess.stop(@pid, grace: 0.5) if @pid
+        @pid = nil
+      end
+
+      private
+
+      def close_io(io)
+        io.close if io && !io.closed?
+      rescue StandardError
+        nil
+      end
+
+      def wait_exit
+        status = ChildProcess.wait_until(@pid, @deadline)
+        unless status
+          ChildProcess.stop(@pid, grace: 0.5)
+          raise @timeout.call
+        end
+        status
+      rescue Errno::ECHILD
+        nil
+      ensure
+        @pid = nil
+      end
+
+      def read_line
+        loop do
+          idx = @buf.index("\n")
+          if idx
+            line = @buf.slice!(0, idx)
+            @buf.slice!(0, 1)
+            return line
+          end
+          raise @failed.call if @buf.bytesize > 1024
+          fill
+        end
+      end
+
+      def take_bytes(count)
+        out = ''.b
+        while out.bytesize < count
+          fill if @buf.empty?
+          take = [count - out.bytesize, @buf.bytesize].min
+          out << @buf.slice!(0, take)
+        end
+        out
+      end
+
+      def fill
+        remaining = @deadline - ChildProcess.monotonic
+        raise @timeout.call if remaining <= 0
+        ready = IO.select([@out], nil, nil, remaining)
+        raise @timeout.call unless ready
+        chunk = begin
+          @out.read_nonblock(65_536)
+        rescue IO::WaitReadable
+          return
+        rescue EOFError
+          raise @failed.call
+        end
+        raise @failed.call if chunk.nil? || chunk.empty?
+        @buf << chunk
+      end
+    end
   end
 end
