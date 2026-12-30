@@ -60,54 +60,16 @@ ug_launchd_system_boot_state() {
   ' <<<"$out"
 }
 
-ug_launchd_scan() {
-  awk '
-    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
-    function opens(s) { return length(s) > 4 && substr(s, length(s) - 3) == " = {" }
-    function fail() { if (!bad) { print "X"; bad = 1 } }
-    BEGIN { depth = 0; header = 0; in_args = 0; closed = 0; bad = 0 }
-    {
-      if (bad) next
-      line = trim($0)
-      if (NR == 1) {
-        if (opens(line) && line != "arguments = {") {
-          header = 1; depth = 1; print "H\t" line; next
-        }
-        if (line == "") { depth = 1; next }
-        if (line == "}") { fail(); next }
-        depth = 1
-      }
-      if (depth == 0) { if (line != "") fail(); next }
-      if (in_args) {
-        if (line == "}") { in_args = 0; depth = 1; next }
-        print "A\t" line; next
-      }
-      if (depth > 1) {
-        if (line == "}") { depth--; next }
-        if (line == "") next
-        if (opens(line)) { depth++; next }
-        if (line ~ /[{}]/) fail()
-        next
-      }
-      if (line == "") next
-      if (line == "}") {
-        if (header && !closed) { closed = 1; depth = 0; print "C"; next }
-        fail(); next
-      }
-      if (line == "arguments = {") { print "B"; in_args = 1; depth = 2; next }
-      if (opens(line)) { depth = 2; next }
-      if (line ~ /[{}]/) { fail(); next }
-      p = index(line, " = ")
-      if (p > 1) print "K\t" substr(line, 1, p - 1) "\t" substr(line, p + 3)
-    }
-    END {
-      if (!bad && (header ? depth != 0 : depth > 1)) print "X"
-    }
-  '
+ug_launchd_ruby() {
+  local src=${BASH_SOURCE[0]}
+  case $src in
+    */*) /usr/bin/ruby --disable-gems "${src%/*}/launchd.rb" "$@" ;;
+    *) /usr/bin/ruby --disable-gems launchd.rb "$@" ;;
+  esac
 }
 
 ug_launchd_identity_check() {
-  local out=$1 user_mode=none label='' want_type='' want_domain='' daemon='' program='' user='' root_mode=0 want_args=''
+  local out=$1 user_mode=none label='' want_type='' want_domain='' daemon='' program='' user='' root_mode=0
   local -a args=()
   shift
   while (($#)); do
@@ -127,85 +89,12 @@ ug_launchd_identity_check() {
   [[ -n $want_type ]] || case $daemon in */Library/LaunchDaemons/*) want_type=LaunchDaemon ;; */Library/LaunchAgents/*) want_type=LaunchAgent ;; esac
   [[ -n $want_domain || $want_type != LaunchDaemon ]] || want_domain=system
   [[ -n $label && -n $want_type && -n $want_domain && -n $daemon && -n $program ]] || return 1
-  local IFS=$'\n'
-  want_args="${args[*]}"
-  printf '%s\n' "$out" | ug_launchd_scan | env \
-    UG_LAUNCHD_DAEMON="$daemon" UG_LAUNCHD_PROGRAM="$program" UG_LAUNCHD_USER="$user" \
-    UG_LAUNCHD_USER_MODE="$user_mode" UG_LAUNCHD_ROOT="$root_mode" UG_LAUNCHD_LABEL="$label" \
-    UG_LAUNCHD_TYPE="$want_type" UG_LAUNCHD_DOMAIN="$want_domain" UG_LAUNCHD_WANT="$want_args" awk '
-    function ok_domain(v, w) {
-      if (v == w) return 1
-      if (index(v, w " [") != 1) return 0
-      v = substr(v, length(w) + 3)
-      return v ~ /^[0-9]+\]$/
-    }
-    BEGIN {
-      daemon = ENVIRON["UG_LAUNCHD_DAEMON"]; program = ENVIRON["UG_LAUNCHD_PROGRAM"]
-      user = ENVIRON["UG_LAUNCHD_USER"]; user_mode = ENVIRON["UG_LAUNCHD_USER_MODE"]
-      root_mode = ENVIRON["UG_LAUNCHD_ROOT"] == "1"; label = ENVIRON["UG_LAUNCHD_LABEL"]
-      want_type = ENVIRON["UG_LAUNCHD_TYPE"]; want_domain = ENVIRON["UG_LAUNCHD_DOMAIN"]
-      want = ENVIRON["UG_LAUNCHD_WANT"]; nw = split(want, w, "\n")
-    }
-    $1 == "H" {
-      headers++
-      if (substr($0, 3) != want_domain "/" label " = {") bad = 1
-      next
-    }
-    $1 == "X" { bad = 1; next }
-    $1 == "C" { closed++; next }
-    $1 == "B" { blocks++; next }
-    $1 == "A" { n++; args[n] = substr($0, 3); next }
-    $1 == "K" {
-      rest = substr($0, 3)
-      p = index(rest, "\t")
-      if (!p) { bad = 1; next }
-      key = substr(rest, 1, p - 1); val = substr(rest, p + 1)
-      if (key == "path") { paths++; if (val != daemon) bad = 1 }
-      else if (key == "program") { programs++; if (val != program) bad = 1 }
-      else if (key == "type") { types++; if (val != want_type) bad = 1 }
-      else if (key == "domain") { domains++; if (!ok_domain(val, want_domain)) bad = 1 }
-      else if (key == "username") {
-        users++
-        if (user_mode == "exact") { if (val != user) bad = 1 }
-        else if (root_mode) { if (val != "root") bad = 1 }
-        else bad = 1
-      }
-      else if (key == "uid") {
-        uids++
-        if (root_mode) { if (val != "0") bad = 1 }
-        else if (val !~ /^[0-9]+$/) bad = 1
-      }
-      next
-    }
-    END {
-      ok = !bad && headers == 1 && closed == 1
-      ok = ok && paths == 1 && programs == 1 && types == 1 && domains == 1
-      ok = ok && blocks == 1 && n == nw
-      if (user_mode == "exact") ok = ok && users == 1 && uids <= 1
-      else if (root_mode) ok = ok && users <= 1 && uids <= 1
-      else ok = ok && users == 0 && uids == 0
-      for (i = 1; i <= nw && i <= n; i++) if (args[i] != w[i]) ok = 0
-      exit !ok
-    }
-  '
+  printf '%s\n' "$out" | ug_launchd_ruby identity \
+    "$daemon" "$program" "$label" "$want_type" "$want_domain" "$user" "$user_mode" "$root_mode" -- ${args[@]+"${args[@]}"}
 }
 
 ug_launchd_job_state() {
-  printf '%s\n' "$1" | ug_launchd_scan | awk '
-    BEGIN { FS = "\t"; state = ""; runs = ""; code = ""; pid = "" }
-    $1 == "K" {
-      rest = substr($0, 3)
-      p = index(rest, FS)
-      if (!p) next
-      key = substr(rest, 1, p - 1); val = substr(rest, p + 1)
-      if (state == "" && key == "state" && val != "") state = val
-      if (runs == "" && key == "runs" && val ~ /^[0-9]+$/) runs = val
-      if (code == "" && key == "last exit code" && val ~ /^-?[0-9]+$/) code = val
-      if (code == "" && key == "last exit status" && val ~ /^-?[0-9]+$/) code = val
-      if (pid == "" && key == "pid" && val ~ /^[1-9][0-9]*$/) pid = val
-    }
-    END { printf "%s|%s|%s|%s\n", state, runs, code, pid }
-  '
+  printf '%s\n' "$1" | ug_launchd_ruby state
 }
 
 ug_launchd_job_running() {

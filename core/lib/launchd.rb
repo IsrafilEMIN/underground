@@ -1,3 +1,159 @@
+module UG
+  module Launchd
+    module_function
+
+    def opens?(line)
+      line.length > 4 && line.end_with?(' = {')
+    end
+
+    def scan_print(text)
+      raw = text.to_s.lines.map(&:strip)
+      res = { rooted: false, valid: true, header: nil, lines: raw, scalars: [], arguments: [], argument_blocks: 0 }
+      pos = raw.index { |line| !line.empty? }
+      return res unless pos && raw[pos].split(/[ \t]/, 2).first.to_s.include?('/')
+      header = raw[pos]
+      key = opens?(header) ? header[0...-4] : ''
+      res[:rooted] = true
+      res[:header] = header
+      return res.merge(valid: false, lines: []) unless pos.zero? && key.match?(/\A[^\/\s]+(?:\/[^\/\s]+)+\z/)
+      lines = []
+      scalars = []
+      arguments = []
+      blocks = 0
+      depth = 1
+      in_args = closed = bad = false
+      raw.each_with_index do |line, index|
+        next if index <= pos || bad
+        if closed
+          bad = true unless line.empty?
+        elsif in_args
+          if line == '}'
+            in_args = false
+            depth = 1
+          else
+            arguments << line
+          end
+        elsif depth > 1
+          if line == '}'
+            depth -= 1
+          elsif opens?(line) || (line.length > 5 && line.end_with?(' => {'))
+            depth += 1
+          elsif line.match?(/[{}]/)
+            bad = true
+          end
+        elsif !line.empty?
+          if line == '}'
+            closed = true
+            depth = 0
+          elsif line == 'arguments = {'
+            blocks += 1
+            in_args = true
+            depth = 2
+          elsif opens?(line)
+            bad = true if line.split(/[ \t]/, 2).first.to_s.include?('/')
+            depth = 2 unless bad
+          elsif line.match?(/[{}]/) || (line.include?('=') && !line.include?(' = '))
+            bad = true
+          elsif (at = line.index(' = '))
+            name = line[0...at]
+            val = line[(at + 3)..-1]
+            if at.zero? || name != name.strip || name.empty? || val.empty? || val.start_with?(' ', "\t")
+              bad = true
+            else
+              lines << line
+              scalars << [name, val]
+            end
+          end
+        end
+      end
+      res[:valid] = !bad && closed && depth.zero? && !in_args
+      res.merge(lines: lines, scalars: scalars, arguments: arguments, argument_blocks: blocks)
+    end
+
+    def domain_ok?(value, want)
+      return true if value == want
+      prefix = "#{want} ["
+      return false unless value.start_with?(prefix) && value.end_with?(']')
+      value[prefix.length...-1].match?(/\A[0-9]+\z/)
+    end
+
+    def identity_ok?(text, daemon, program, label, type, domain, user, user_mode, root, expected_args)
+      scan = scan_print(text)
+      return false unless scan[:rooted] && scan[:valid] &&
+                          scan[:header] == "#{domain}/#{label} = {" &&
+                          scan[:argument_blocks] == 1 && scan[:arguments] == expected_args
+      expected = { 'path' => daemon, 'program' => program, 'type' => type }
+      counts = Hash.new(0)
+      bad = false
+      scan[:scalars].each do |key, val|
+        case key
+        when 'path', 'program', 'type'
+          counts[key] += 1
+          bad = true if val != expected[key]
+        when 'domain'
+          counts[key] += 1
+          bad = true unless domain_ok?(val, domain)
+        when 'username'
+          counts[key] += 1
+          if user_mode == 'exact'
+            bad = true if val != user
+          elsif root
+            bad = true if val != 'root'
+          else
+            bad = true
+          end
+        when 'uid'
+          counts[key] += 1
+          bad = true if (root ? val != '0' : val !~ /\A[0-9]+\z/)
+        end
+      end
+      ok = !bad && %w[path program type domain].all? { |name| counts[name] == 1 }
+      if user_mode == 'exact'
+        ok && counts['username'] == 1 && counts['uid'] <= 1
+      elsif root
+        ok && counts['username'] <= 1 && counts['uid'] <= 1
+      else
+        ok && counts['username'].zero? && counts['uid'].zero?
+      end
+    end
+
+    def identity_command(argv, text)
+      return 2 unless argv.length >= 9 && argv[8] == '--'
+      daemon, program, label, type, domain, user, user_mode, root_mode = argv[0, 8]
+      root = root_mode == '1'
+      return 2 unless %w[none exact].include?(user_mode) && %w[0 1].include?(root_mode)
+      ok = identity_ok?(text, daemon, program, label, type, domain, user, user_mode, root, argv[9..-1] || [])
+      ok ? 0 : 1
+    end
+
+    def job_state_fields(text)
+      scan = scan_print(text)
+      return ['', '', '', ''] if scan[:rooted] && !scan[:valid]
+      state = runs = code = pid = ''
+      scan[:lines].each do |line|
+        state = $1 if state.empty? && line =~ /\Astate = (.*)\z/
+        runs = $1 if runs.empty? && line =~ /\Aruns = ([0-9]+)\z/
+        code = $1 if code.empty? && line =~ /\Alast exit (?:code|status) = (-?[0-9]+)\z/
+        pid = $1 if pid.empty? && line =~ /\Apid = ([1-9][0-9]*)\z/
+      end
+      [state, runs, code, pid]
+    end
+
+    def cli(argv, text)
+      return identity_command(argv[1..-1] || [], text) if argv[0] == 'identity'
+      return 2 unless argv[0] == 'state'
+      puts job_state_fields(text).join('|')
+      0
+    end
+
+    private_class_method :opens?, :scan_print, :domain_ok?, :identity_ok?, :identity_command, :job_state_fields
+  end
+end
+
+if __FILE__ == $PROGRAM_NAME
+  exit UG::Launchd.cli(ARGV, STDIN.read)
+end
+
 require_relative 'paths'
 require_relative 'process'
 
@@ -52,9 +208,11 @@ module UG
     def job_state(domain, target)
       ok, out, status = capture(old_cmd(domain, 'print', target))
       if ok
+        scan = scan_print(out)
+        return 'unknown' if scan[:rooted] && !scan[:valid]
         running = false
         idle = false
-        top_level_lines(out).each do |line|
+        scan[:lines].each do |line|
           running = true if line =~ /\A\s*pid = [1-9][0-9]*/
           running = true if line =~ /\A\s*state = running\b/
           idle = true if line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/
@@ -83,9 +241,11 @@ module UG
     end
 
     def parse(text)
+      scan = scan_print(text)
+      return missing(nil) if scan[:rooted] && !scan[:valid]
       out = missing(true)
       recognized = false
-      top_level_lines(text).each do |line|
+      scan[:lines].each do |line|
         case line
         when /\A\s*state = (\S+)/ then out['state'] = $1
         when /\A\s*(pid|runs) = ([0-9]+)/ then out[$1] = $2.to_i
@@ -97,66 +257,6 @@ module UG
       end
       recognized ? out : missing(nil)
     end
-
-    def top_level_lines(text)
-      out = []
-      started = false
-      header = false
-      depth = 0
-      in_args = false
-      text.to_s.each_line.with_index do |raw, index|
-        line = raw.strip
-        opens = line.length > 4 && line.end_with?(' = {')
-        if index.zero? && opens && line != 'arguments = {'
-          header = true
-          started = true
-          depth = 1
-          next
-        end
-        next if started && depth.zero?
-        unless started
-          next if line.empty?
-          started = true
-          depth = 1
-        end
-        if in_args
-          if line == '}'
-            in_args = false
-            depth = 1
-          end
-          next
-        end
-        if depth > 1
-          if line == '}'
-            depth -= 1
-          elsif opens
-            depth += 1
-          elsif line.include?('{') || line.include?('}')
-            break
-          end
-          next
-        end
-        next if line.empty?
-        if line == '}'
-          break unless header
-          depth = 0
-          next
-        end
-        if line == 'arguments = {'
-          in_args = true
-          depth = 2
-          next
-        end
-        if opens
-          depth = 2
-          next
-        end
-        break if line.include?('{') || line.include?('}')
-        out << line
-      end
-      out
-    end
-    private_class_method :top_level_lines
 
     def missing(loaded)
       { 'loaded' => loaded, 'pid' => nil, 'state' => nil, 'runs' => nil, 'last_exit' => nil }

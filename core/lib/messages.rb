@@ -575,7 +575,7 @@ module UG
             fields = %w[event id text do since]
             fields += %w[occurrence_id event_id] if ids
             fields << 'cursor' if item.key?('cursor')
-            pending << item.slice(*fields)
+            pending << item.select { |key, _| fields.include?(key) }
           end
         end
         history = parsed.fetch('event_history', [])

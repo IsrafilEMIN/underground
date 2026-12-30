@@ -1960,6 +1960,11 @@ SH
   }
   base=$(printf '%s\n' \
     'system/underground.firewall = {' \
+    $'\tevent triggers = {' \
+    $'\t\tlabel => {' \
+    $'\t\t\tstate = active' \
+    $'\t\t}' \
+    $'\t}' \
     $'\tactive count = 0' \
     $'\tpath = /Library/LaunchDaemons/underground.firewall.plist' \
     $'\ttype = LaunchDaemon' \
@@ -2010,6 +2015,12 @@ want = {
   'path' => '/Library/LaunchDaemons/underground.firewall.plist'
 }
 want.each { |key, value| abort "parse #{key}=#{info[key].inspect}" unless info[key] == value }
+RUBY
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlaunchd <<'RUBY' || fail 'UG::Launchd.parse mishandles flat braces or a malformed rooted output'
+flat = UG::Launchd.parse("program = {}\nruns = 7\n")
+abort "flat program/runs parse: #{flat.inspect}" unless flat['loaded'] == true && flat['program'] == '{}' && flat['runs'] == 7
+broken = UG::Launchd.parse("system/underground.firewall = {\n\tstate = waiting\n")
+abort "malformed rooted parse: #{broken.inspect}" unless broken['loaded'].nil? && broken['state'].nil?
 RUBY
   fw_refuse 'changed top-level type' $'\ttype = LaunchDaemon\n' $'\ttype = LaunchAgent\n'
   fw_refuse 'changed top-level path' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n' $'\tpath = /tmp/underground.firewall.plist\n'

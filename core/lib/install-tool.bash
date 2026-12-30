@@ -40,14 +40,13 @@ source "$ins_lib_dir/base.bash"
 ins_src_root=$(cd "$ins_lib_dir/.." && pwd -P)
 
 ins_reset() {
-  local v
-  for v in ins_name ins_version ins_url ins_sha256 ins_program ins_store ins_tools \
-    ins_reason ins_hook ins_uid ins_stage_uid ins_tool_dir ins_dest ins_current_link \
-    ins_manifest ins_test_file ins_timeout_bin ins_stage ins_verified ins_fail_error \
-    ins_fail_action ins_net_bin; do
-    printf -v "$v" ''
-  done
+  ins_name=
+  ins_version=
+  ins_url=
+  ins_sha256=
   ins_kind=bin
+  ins_program=
+  ins_store=
   ins_stage_user=_ugstage
   ins_stage_only=0
   ins_test_seconds=15
@@ -56,11 +55,27 @@ ins_reset() {
   ins_unpack_seconds=300
   ins_test_args=(--version)
   ins_has_test_args=0
+  ins_tools=
   ins_strip=0
+  ins_reason=
+  ins_hook=
   ins_event=failed
+  ins_uid=
+  ins_stage_uid=
+  ins_tool_dir=
+  ins_dest=
+  ins_current_link=
+  ins_manifest=
+  ins_test_file=
+  ins_timeout_bin=
+  ins_stage=
+  ins_verified=
   ins_fail_stage=check
+  ins_fail_error=
+  ins_fail_action=
   ins_fail_retry=none
   ins_net_mode=none
+  ins_net_bin=
   ins_net_ready=0
   ins_net_profile='(version 1)(allow default)(deny network*)'
 }

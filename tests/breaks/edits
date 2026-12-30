@@ -1837,7 +1837,7 @@
 +            fields += %w[occurrence_id] if ids
 
 @ 44.19 core/lib/messages.rb
--            pending << item.slice(*fields)
+-            pending << item.select { |key, _| fields.include?(key) }
 +            pending << item.merge('event_id' => SecureRandom.uuid)
 
 @ 44.20 core/lib/events.rb
@@ -2131,9 +2131,9 @@
 -  <integer>30</integer>
 +  <integer>60</integer>
 
-@ 48.24 core/lib/launchd.bash
--        else if (root_mode) { if (val != "root") bad = 1 }
-+        else if (root_mode) { if (val == "root") bad = 1 }
+@ 48.24 core/lib/launchd.rb
+-            bad = true if val != 'root'
++            bad = true if val == 'root'
 
 @ 48.25 core/lib/tools-setup.bash
 -  if (( rc != 113 )); then
@@ -5232,9 +5232,9 @@
 -  allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
 +  allowed_named+='proof-services-old.marker.sh'
 
-@ 66.7 core/lib/launchd.bash
--      exit !ok
-+      exit 0
+@ 66.7 core/lib/launchd.rb
+-      ok ? 0 : 1
++      0
 @ 51.26 core/lib/plan.bash
 -      case $kind in
 -        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
@@ -5571,6 +5571,6 @@
 -    die "proof table case $id exit is $PROOF_ACTUAL_EXIT, expected $want_exit"
 +  :
 
-@ 51.31 core/lib/launchd.bash
--      if (depth > 1) {
-+      if (0) {
+@ 51.31 core/lib/launchd.rb
+-        elsif depth > 1
++        elsif false
