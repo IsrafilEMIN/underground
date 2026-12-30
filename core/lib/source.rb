@@ -941,9 +941,7 @@ module UG
     def safe_parts(raw_path)
       raise unsafe_error('the source contains an unsafe path') if raw_path.empty? || raw_path.start_with?('/'.b)
       parts = raw_path.split('/'.b, -1)
-      if parts.empty? || parts.any? { |part| !Paths.plain_part?(part) }
-        raise unsafe_error('the source contains an unsafe path')
-      end
+      raise unsafe_error('the source contains an unsafe path') if Paths.parts_problem(parts)
       parts
     end
 

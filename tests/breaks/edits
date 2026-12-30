@@ -1535,8 +1535,8 @@
 +      return source
 
 @ 41.13 core/lib/source.rb
--      if parts.empty? || parts.any? { |part| !Paths.plain_part?(part) }
-+      if parts.empty?
+-      raise unsafe_error('the source contains an unsafe path') if Paths.parts_problem(parts)
++      raise unsafe_error('the source contains an unsafe path') if parts.empty?
 
 @ 42.1 core/lib/paths.rb
 -        mode = if private
@@ -1631,8 +1631,8 @@
 +      if false
 
 @ 42.23 core/lib/paths.rb
--      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME && !Files.reserved?(part)
-+      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME
+-      :reserved if parts.any? { |part| Files.reserved?(part) }
++      nil
 
 @ 42.24 core/lib/places.rb
 -        (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
@@ -1747,8 +1747,8 @@
 +    SSH_TIMEOUT = 50
 
 @ 43.17 core/lib/paths.rb
--      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME && !Files.reserved?(part)
-+      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME
+-      :reserved if parts.any? { |part| Files.reserved?(part) }
++      nil
 
 @ 44.1 core/lib/messages.rb
 -        'state' => messages.empty? ? 'ok' : 'attention',

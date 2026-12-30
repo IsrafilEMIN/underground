@@ -47,16 +47,14 @@ module UG
       return :shape unless value.is_a?(String) && !value.empty? && value.valid_encoding?
       return :shape if value.bytesize > MAX_PATH || value.strip.empty? || CONTROL.match?(value)
       return :shape if value.start_with?('/', ' ') || value.end_with?('/', ' ')
-      parts = value.split('/', -1)
-      return :shape if parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > MAX_NAME }
-      return :reserved if parts.any? { |part| Files.reserved?(part) }
-      nil
+      parts_problem(value.split('/', -1))
     rescue ArgumentError
       :shape
     end
 
-    def plain_part?(part)
-      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME && !Files.reserved?(part)
+    def parts_problem(parts)
+      return :shape if parts.empty? || parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > MAX_NAME }
+      :reserved if parts.any? { |part| Files.reserved?(part) }
     end
 
     def plain_absolute?(value)
