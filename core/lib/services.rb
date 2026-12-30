@@ -536,6 +536,8 @@ module UG
 
     def self.installed_version(root, name)
       Tools.inspect_installed_release(root, name)['version']
+    rescue Tools::UnavailableRelease
+      nil
     end
 
     def self.find_in_path(name, extra = [])

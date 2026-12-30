@@ -180,21 +180,12 @@ module UG
         rotated! unless [lst.dev, lst.ino] == @identity
         truncated! if lst.size < @offset
         too_large! if lst.size - @offset > MAX_BYTES
-        raw = Files.read(@path, @offset + MAX_BYTES + 1)
-        unless raw
-          now = Files.lstat(@path)
-          unsafe!("the receipt file #{@path} could not be read") unless now
-          rotated! unless [now.dev, now.ino] == @identity
-          truncated! if now.size < @offset
-          too_large! if now.size - @offset > MAX_BYTES
-          unsafe!("the receipt file #{@path} could not be read")
-        end
+        chunk = Files.read(@path, MAX_BYTES, offset: @offset, before: lst)
         after = Files.lstat(@path)
-        unsafe!("the receipt file #{@path} could not be read") unless after
-        rotated! unless [after.dev, after.ino] == @identity
-        truncated! if raw.bytesize < @offset
-        chunk = raw.byteslice(@offset, raw.bytesize - @offset) || ''.b
-        too_large! if chunk.bytesize > MAX_BYTES
+        rotated! unless after && [after.dev, after.ino] == @identity
+        truncated! if after.size < @offset
+        too_large! if after.size - @offset > MAX_BYTES
+        unsafe!("the receipt file #{@path} could not be read") unless chunk
         chunk
       rescue UG::Error
         raise

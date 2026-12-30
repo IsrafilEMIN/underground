@@ -83,11 +83,12 @@ module UG
       true
     end
 
-    def read(path, max, uid: nil)
-      before = lstat(path)
-      return nil unless before&.file? && before.size <= max && (uid.nil? || before.uid == uid)
+    def read(path, max, uid: nil, offset: 0, before: nil)
+      before ||= lstat(path)
+      return nil unless before&.file? && before.size.between?(offset, offset + max) && (uid.nil? || before.uid == uid)
       File.open(path, READ) do |file|
         return nil unless same?(before, file.stat)
+        file.seek(offset) unless offset.zero?
         data = file.read(max + 1) || ''
         data.bytesize > max ? nil : data
       end
@@ -151,14 +152,14 @@ module UG
       end
     end
 
-    def lock(path, uid: Process.euid, repair: false)
-      before = lstat(path)
+    def lock(path, uid: Process.euid, repair: false, probe: nil)
+      before = probe || lstat(path)
       raise Unsafe, 'must be a plain file' if before && !before.file?
-      file = File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600)
+      file = probe ? File.open(path, READ) : File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600)
       held = false
       begin
         st = file.stat
-        raise Unsafe, 'must be a plain file' unless st.file?
+        raise Unsafe, 'must be a plain file' unless st.file? && (!before || same?(before, st))
         raise Unsafe, 'belongs to another user' unless st.uid == uid
         if repair
           file.chmod(0o600) unless (st.mode & 0o7777) == 0o600

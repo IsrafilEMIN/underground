@@ -5231,9 +5231,7 @@
 -  if [[ -e $p && ! -f $p ]]; then return 1; fi
 +  [[ -f $p && ! -L $p ]] || return 1
 @ 50.95 migrate/handover.rb
--        unless ours && theirs && Digest::SHA256.hexdigest(ours) == Digest::SHA256.hexdigest(theirs)
--          version_fail!
--        end
+-        version_fail! unless ours && theirs == ours
 +        nil
 
 @ 50.94 tests/prove-services

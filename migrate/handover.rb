@@ -502,8 +502,8 @@ module UG
       end
       resource_unreadable! unless lst && lst.file? && !lst.symlink? && (lst.mode & 0o444) != 0
       handle = begin
-        Files.lock(path, uid: lst.uid)
-      rescue Files::Unsafe
+        Files.lock(path, uid: lst.uid, probe: lst)
+      rescue Files::Unsafe, SystemCallError, IOError
         resource_unreadable!
       end
       if handle
@@ -557,51 +557,24 @@ module UG
       raise UG::Error.new(77, 'handover-version', 'the installed Underground is not the same build as this checkout', 'use the checkout of the installed revision; nothing was changed')
     end
 
-    def self.checkout_files
-      base = File.expand_path('..', __dir__)
-      files = []
-      %w[lib bin].each do |part|
-        root = File.join(base, 'core', part)
-        next unless File.directory?(root)
-        walk = lambda do |dir, rel|
-          Dir.entries(dir).sort.each do |name|
-            next if name == '.' || name == '..'
-            path = File.join(dir, name)
-            st = Files.lstat(path)
-            next unless st
-            child = rel.empty? ? name : "#{rel}/#{name}"
-            if st.directory? && !st.symlink?
-              walk.call(path, child)
-            elsif st.file? || st.symlink?
-              files << [part, child, path]
-            end
-          end
-        end
-        walk.call(root, '')
-      end
-      files
-    end
-
     def self.check_version!(root)
-      root = root.to_s
+      core = File.expand_path('../core', __dir__)
+      raw = Files.read(File.join(core, 'lib/install-manifest'), 65_536)
+      manifest = raw && Files.install_manifest(raw)
+      version_fail! unless manifest
       %w[lib bin].each do |part|
-        dir = File.join(root, part)
-        st = Files.lstat(dir)
-        version_fail! unless st && st.directory? && !st.symlink?
+        version_fail! unless Files.lstat(File.join(root, part))&.directory?
       end
-      compared = 0
-      checkout_files.each do |part, rel, path|
-        installed = File.join(root, part, rel)
-        st = Files.lstat(installed)
-        next unless st
-        ours = Files.read(path, 8_388_608)
+      manifest.each_key do |rel|
+        installed = File.join(root, rel)
+        version_fail! unless Files.lstat(installed)&.file?
+        next if rel == 'lib/known_hosts'
+        ours = Files.read(File.join(core, rel), 8_388_608)
         theirs = Files.read(installed, 8_388_608)
-        unless ours && theirs && Digest::SHA256.hexdigest(ours) == Digest::SHA256.hexdigest(theirs)
-          version_fail!
-        end
-        compared += 1
+        version_fail! unless ours && theirs == ours
       end
-      version_fail! if compared.zero?
+    rescue SystemCallError, IOError
+      version_fail!
     end
 
     def self.main(argv)

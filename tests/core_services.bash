@@ -366,14 +366,8 @@ sv_fixture() {
   printf '127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' \
     >"$SV_ROOT/lib/known_hosts"
   chmod 444 "$SV_ROOT/lib/known_hosts"
-  printf '#!/usr/bin/ruby\nexit 0\n' >"$SV_ROOT/bin/ug-service"
-  chmod 555 "$SV_ROOT/bin/ug-service"
-  printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/bin/ug-run"
-  chmod 555 "$SV_ROOT/bin/ug-run"
-  cp "$UG_REPO_ROOT/core/lib/services.rb" "$SV_ROOT/lib/services.rb"
-  rm -f "$SV_ROOT/bin/ug-run" "$SV_ROOT/bin/ug-service"
-  cp "$UG_REPO_ROOT/core/bin/ug-run" "$SV_ROOT/bin/ug-run"
-  cp "$UG_REPO_ROOT/core/bin/ug-service" "$SV_ROOT/bin/ug-service"
+  cp -R "$UG_REPO_ROOT/core/lib/." "$SV_ROOT/lib/" || fail 'cannot stage service libraries'
+  cp -R "$UG_REPO_ROOT/core/bin/." "$SV_ROOT/bin/" || fail 'cannot stage service commands'
   chmod 555 "$SV_ROOT/bin/ug-run" "$SV_ROOT/bin/ug-service"
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' \
     >"$SV_T/id_test.pub"

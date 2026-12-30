@@ -229,8 +229,10 @@ module UG
       value.split('/', -1).none? { |part| part == '.' || part == '..' || Files.reserved?(part) }
     end
 
+    class UnavailableRelease < UG::Error; end
+
     def self.release_unsafe!(text, id = 'tools-unsafe', action = 'restore the protected tool release or reinstall the selected version')
-      raise UG::Error.new(77, id, text, action)
+      raise UnavailableRelease.new(77, id, text, action)
     end
 
     def self.release_lstat(path, id)
@@ -274,8 +276,8 @@ module UG
         st.file? || st.symlink? || %w[bin lib share].include?(entry)
       end
       if versioned && flat
-        release_unsafe!("mixed layout: tool #{name} has both flat and versioned release markers", id,
-                        'remove the flat release files and reinstall the tool')
+        raise UG::Error.new(77, id, "mixed layout: tool #{name} has both flat and versioned release markers",
+                            'remove the flat release files and reinstall the tool')
       end
       true
     end

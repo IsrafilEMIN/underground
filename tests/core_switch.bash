@@ -1026,6 +1026,7 @@ t_50_62() {
 t_50_63() {
   sw6_prep
   local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid
+  chmod 444 "$res" || fail 'cannot make the resource read-only'
   uid=$(id -u)
   sw6_mode new_receipt fresh
   sw6_mode old_receipt none
@@ -1033,6 +1034,7 @@ t_50_63() {
   : >"$SV_ST/launchctl.log"
   sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id forward on one
   assert_eq 0 "$SW6_RC" "the forward move for the reverse fixture succeeds ($SW6_OUT)"
+  /usr/bin/ruby -e 'exit((File.stat(ARGV.first).mode & 0777) == 0444)' "$res" || fail 'the resource probe changed the read-only file mode'
   assert_eq one "$(sw6_enabled)" 'the reverse fixture recorded the new service on'
   [[ -f $SW6_NEW_PLIST && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the reverse fixture did not replace the old job'
 
