@@ -12,6 +12,22 @@ module UG
       [%w[--wait], :wait, :positive, { inline: false, message: '--wait needs a positive number of seconds' }]
     ].freeze
 
+    PUBLIC_OPTIONS = [
+      [%w[--json], :json, :flag],
+      [%w[--published], :published, :path],
+      [%w[--run], :run, :run],
+      [%w[--last], :last, :positive],
+      [%w[--cursor], :cursor, :nonneg],
+      [%w[--all], :all, :flag],
+      [%w[--stream --stream-id], :stream, :stream, { message: '--stream needs a stream id' }]
+    ].freeze
+    PUBLIC_VIEWS = {
+      unknown: 'unknown option %s', choices: %w[status log events],
+      choice_multiple: 'only one view is allowed',
+      choice_unknown: 'unknown view or argument %s',
+      options: PUBLIC_OPTIONS
+    }.freeze
+
     SPECS = {
       'ug-status' => {
         usage: 'usage: ug-status [--json] [--published PATH]',
@@ -40,39 +56,14 @@ module UG
         positional_limit: 1,
         positional_error: 'only one block or service name is allowed'
       },
-      'ug-client' => {
+      'ug-client' => PUBLIC_VIEWS.merge(
         usage: 'usage: ug-client status [--published PATH] | log --published PATH | events --published PATH [--cursor N | --all] [--stream ID] [--run ID] [--last N] | services --root PATH',
-        unknown: 'unknown option %s',
-        choices: %w[status log events services],
-        choice_multiple: 'only one view is allowed',
-        choice_unknown: 'unknown view or argument %s',
-        options: [
-          [%w[--json], :json, :flag],
-          [%w[--published], :published, :path],
-          [%w[--root], :root, :path],
-          [%w[--run], :run, :run],
-          [%w[--last], :last, :positive],
-          [%w[--cursor], :cursor, :nonneg],
-          [%w[--all], :all, :flag],
-          [%w[--stream --stream-id], :stream, :stream, { message: '--stream needs a stream id' }]
-        ]
-      },
-      'ug-api' => {
-        usage: 'usage: ug-api status [--published PATH] | log --published PATH | events --published PATH [--cursor N | --all] [--stream ID] [--run ID] [--last N]',
-        unknown: 'unknown option %s',
-        choices: %w[status log events],
-        choice_multiple: 'only one view is allowed',
-        choice_unknown: 'unknown view or argument %s',
-        options: [
-          [%w[--json], :json, :flag],
-          [%w[--published], :published, :path],
-          [%w[--run], :run, :run],
-          [%w[--last], :last, :positive],
-          [%w[--cursor], :cursor, :nonneg],
-          [%w[--all], :all, :flag],
-          [%w[--stream --stream-id], :stream, :stream, { message: '--stream needs a stream id' }]
-        ]
-      },
+        choices: PUBLIC_VIEWS[:choices] + ['services'],
+        options: PUBLIC_OPTIONS + [[%w[--root], :root, :path]]
+      ),
+      'ug-api' => PUBLIC_VIEWS.merge(
+        usage: 'usage: ug-api status [--published PATH] | log --published PATH | events --published PATH [--cursor N | --all] [--stream ID] [--run ID] [--last N]'
+      ),
       'ug-mcp' => {
         usage: 'usage: ug-mcp [--published PATH] [--json]',
         unknown: 'unknown option or argument %s',

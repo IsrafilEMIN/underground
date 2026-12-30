@@ -3,6 +3,7 @@ require 'open3'
 require 'rbconfig'
 require_relative 'events'
 require_relative 'result'
+require_relative 'cli'
 
 module UG
   module PublicReader
@@ -10,6 +11,75 @@ module UG
     API_PROGRAM = 'ug-api'
     MCP_PROGRAM = 'ug-mcp'
     SCOPE = Events::SCOPE
+
+    def self.command(program, argv)
+      if argv == ['help', 'exits']
+        print Result.codes_text
+        return 0
+      end
+      args = CLI.parse(program, argv)
+      usage = ->(text) { Result.stop(program, 'usage', text) }
+      usage.call(args[:error]) if args[:error]
+      action = args[:positional].first
+      usage.call(CLI::SPECS.fetch(program)[:usage]) unless action
+      opts = args[:values]
+      published = opts[:published]
+      root = opts[:root]
+      filters = opts.keys & %i[run last cursor all stream]
+      api = program == API_PROGRAM
+      case action
+      when 'status'
+        usage.call('status takes only --published PATH') if root || !filters.empty?
+        view = begin
+          Events.status_read(published, gap: api, program: program)
+        rescue Error => error
+          Result.fail_with(program, error)
+        rescue StandardError
+          Result.stop(program, 'crashed', 'the public status could not be read')
+        end
+        puts JSON.generate(view)
+        return view['state'] == 'ok' ? 0 : 1
+      when 'services'
+        usage.call('services needs --root PATH') unless root
+        usage.call('services takes only --root PATH') if published || !filters.empty?
+        return service_status(program, root)
+      end
+      usage.call("#{action} needs --published PATH") unless published
+      if action == 'log'
+        usage.call('log takes only --published PATH, --run ID and --last N') if root || (filters & %i[cursor all stream]).any?
+        result = Events.log_result(published, run: opts[:run], last: opts[:last], program: program)
+      else
+        usage.call('events takes only --published PATH and event filters') if root
+        usage.call('use either --cursor or --all, not both') if api && opts[:cursor] && opts[:all]
+        result = Events.events_result(published, cursor: opts[:cursor], all: opts.fetch(:all, false),
+                                      stream: opts[:stream], run: opts[:run], last: opts[:last],
+                                      program: program, gap: api, complete: api)
+      end
+      if result['view']
+        puts JSON.generate(result['view'])
+      else
+        $stderr.write(result['stderr'].to_s)
+      end
+      result['code']
+    end
+
+    def self.service_status(program, root)
+      out, err, code = run_public('ug-switch', ['--root', root, '--json', 'status'])
+      if code == 70 && err.start_with?('the public command could not be run:')
+        Result.stop(program, 'crashed', err.strip)
+      end
+      unless code.zero?
+        $stdout.write(out)
+        $stderr.write(err)
+        return code
+      end
+      result = JSON.parse(out)
+      Result.stop(program, 'crashed', 'the public service status is not an object') unless result.is_a?(Hash)
+      puts JSON.generate(Events.services_view(result))
+      0
+    rescue JSON::ParserError
+      Result.stop(program, 'crashed', 'the public service status returned invalid JSON')
+    end
 
     def self.sibling(name)
       path = File.expand_path("../bin/#{name}", __dir__)
