@@ -105,13 +105,18 @@ module UG
     end
 
     def known_hosts(path = '/etc/ssh/ssh_host_ed25519_key.pub')
-      raw = read(path, 65_536)
-      return unless raw
-      lines = raw.lines.map(&:chomp).reject(&:empty?)
-      key = lines.first
-      return unless lines.size == 1 && !key.match?(/[[:cntrl:]]/) &&
-                    key.match?(%r{\Assh-ed25519 +[A-Za-z0-9+/=]+( .*)?\z})
-      "#{LOOPBACK} #{key}\n"
+      st = lstat(path)
+      return unless st&.file?
+      read(path, st.size, before: st) do |file|
+        key = nil
+        file.binmode.each_line do |line|
+          line.chomp!
+          next if line.empty?
+          return if key || line.match?(/[[:cntrl:]]/) || !line.match?(%r{\Assh-ed25519 +[A-Za-z0-9+/=]+( .*)?\z})
+          key = line
+        end
+        "#{LOOPBACK} #{key}\n" if key && unchanged?(st, lstat(path))
+      end
     end
 
     def install_manifest(raw)

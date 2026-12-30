@@ -141,14 +141,14 @@ ug_ssh_login_proof() {
     fi
     opts=(-i "$priv" -o IdentitiesOnly=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15)
     if [[ -n $sock ]]; then opts+=(-o "IdentityAgent=$sock");     senv=(/usr/bin/env SSH_AUTH_SOCK="$sock" HOME="$cfg_owner_home"); else senv=(); fi
-    rc=0; out=$(sudo -n -u "$cfg_owner" -H ${senv[@]+"${senv[@]}"} /usr/bin/ssh -o BatchMode=yes "${opts[@]}" "$name@127.0.0.1" /usr/bin/true 2>&1) || rc=$?
+    rc=0; out=$(sudo -n -u "$cfg_owner" -H ${senv[@]+"${senv[@]}"} /usr/bin/ssh -o BatchMode=yes "${opts[@]}" "$name@$ug_loopback" /usr/bin/true 2>&1) || rc=$?
     if (( rc == 0 )); then pass=1; ug_proof "ssh login" "login as $name from $cfg_owner with $priv (BatchMode)" "login ok" PASS; break; fi
     if (( needs )); then
       if ug_has_tty; then
         printf '  ssh login needs your passphrase for %s; type it once on this terminal:\n' "$priv" >&2
         local tin=/dev/null; ( : </dev/tty ) 2>/dev/null && tin=/dev/tty
         rc=0
-        sudo -n -u "$cfg_owner" -H ${senv[@]+"${senv[@]}"} /usr/bin/ssh "${opts[@]}" "$name@127.0.0.1" /usr/bin/true <"$tin" >&2 || rc=$?
+        sudo -n -u "$cfg_owner" -H ${senv[@]+"${senv[@]}"} /usr/bin/ssh "${opts[@]}" "$name@$ug_loopback" /usr/bin/true <"$tin" >&2 || rc=$?
         if (( rc == 0 )); then pass=1; ug_proof "ssh login" "login as $name from $cfg_owner with $priv (typed passphrase)" "login ok" PASS; break; fi
         open=1; open_key=$priv; open_reason="interactive login failed"
       else
@@ -196,8 +196,8 @@ ug_root_proof() {
   before_ssh=$(grep '^sshd ' "$ug_root_work/before" 2>/dev/null | LC_ALL=C sort)
   current_ssh=$(ug_ssh_settings_all "$(ug_sshd_config_path)" | LC_ALL=C sort)
   if [[ -n $before_ssh && $before_ssh == "$current_ssh" ]]; then status=PASS; else status=FAIL; bad=1; fi
-  port_real=$(ssh-keyscan -T 5 127.0.0.1 2>/dev/null) || port_real=''
-  [[ $port_real == *ssh-* && $port_real == *127.0.0.1* ]] && port_ok=1 || bad=1
+  port_real=$(ssh-keyscan -T 5 "$ug_loopback" 2>/dev/null) || port_real=''
+  [[ $port_real == *ssh-* && $port_real == *"$ug_loopback"* ]] && port_ok=1 || bad=1
   ug_proof "ssh other users" "owner $cfg_owner and $ug_live_user have the same ssh settings; port 22 answers" \
     "settings=$status port22=$( ((port_ok)) && printf answers || printf no-answer )" "$( [[ $status == PASS && $port_ok == 1 ]] && printf PASS || printf FAIL )"
   fw_mode=$(ug_firewall_policy_mode 2>/dev/null) || fw_mode=coexistence

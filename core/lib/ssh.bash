@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+ug_loopback=$(/usr/bin/ruby -r "${BASH_SOURCE[0]%/*}/files.rb" -e 'print UG::LOOPBACK') || return 1
 ug_ssh_file_logical=/etc/ssh/sshd_config.d/021-opt-underground.conf
 ug_ssh_group=com.apple.access_ssh
 ug_ssh_file_path() { ug_path "$ug_ssh_file_logical"; }
@@ -57,7 +58,7 @@ ug_ssh_render() { printf 'Match User %s\n    AuthorizedKeysFile %s\nMatch all\n'
 ug_sshd_users() { printf '%s\n' "$cfg_owner"; [[ $ug_live_user == "$cfg_owner" ]] || printf '%s\n' "$ug_live_user"; }
 ug_sshd_user_settings() {
   local cfg=$1 user=$2
-  sshd -T -f "$cfg" -C "user=$user,host=localhost,addr=127.0.0.1" 2>/dev/null | awk -v u="$user" '{ printf "sshd %s %s\n", u, $0 }'
+  sshd -T -f "$cfg" -C "user=$user,host=localhost,addr=$ug_loopback" 2>/dev/null | awk -v u="$user" '{ printf "sshd %s %s\n", u, $0 }'
 }
 ug_ssh_settings_all() {
   local cfg=$1 u rc=0 out

@@ -569,8 +569,7 @@ module UG
         installed = File.join(root, rel)
         version_fail! unless Files.lstat(installed)&.file?
         ours = rel == 'lib/known_hosts' ? Files.known_hosts : Files.read(File.join(core, rel), 8_388_608)
-        theirs = Files.read(installed, 8_388_608)
-        version_fail! unless ours && theirs == ours
+        version_fail! unless ours && Files.read(installed, ours.bytesize) == ours
       end
     rescue SystemCallError, IOError
       version_fail!

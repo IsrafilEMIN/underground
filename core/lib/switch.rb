@@ -119,8 +119,7 @@ module UG
             unsafe!("the receipt file #{@path} is not a plain readable file")
           end
           @offset = Files.read(@path, lst.size, before: lst) do |file|
-            while file.pos < lst.size && (line = file.gets("\n", MAX_BYTES + 1))
-              too_large! if line.bytesize > MAX_BYTES
+            while file.pos < lst.size && (line = file.gets("\n", lst.size - file.pos))
               next unless line.end_with?("\n") && line.force_encoding(Encoding::UTF_8).valid_encoding?
               begin
                 record = Files.strict_json(line)
