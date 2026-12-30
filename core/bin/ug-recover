@@ -44,21 +44,15 @@ w_check_meta() {
   w_acl "$p"
 }
 w_check_dir() {
-  local p=$1
+  local p=$1 kind=${2:-dir}
   [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
   [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
-  w_check_meta "$p" dir
-}
-w_check_ancestor() {
-  local p=$1
-  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
-  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
-  w_check_meta "$p" ancestor
+  w_check_meta "$p" "$kind"
 }
 w_check_ancestors() {
   local p=$1
   while :; do
-    w_check_ancestor "$p"
+    w_check_dir "$p" ancestor
     [[ $p == / ]] && break
     p=${p%/*}
     p=${p:-/}
@@ -99,6 +93,7 @@ if (( EUID == 0 )); then
   w_check_file "$lib/guard.rb"
   w_check_file "$lib/launchd.rb"
   w_check_file "$lib/schedule.rb"
+  w_check_file "$lib/cli.rb"
   w_check_file "$lib/exit-codes"
   w_check_file "$lib/code_search.json"
   exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /usr/bin/ruby "$lib/recovery.rb" "$@"

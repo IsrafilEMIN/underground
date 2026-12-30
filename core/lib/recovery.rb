@@ -8,6 +8,7 @@ require_relative 'snapshot'
 require_relative 'result'
 require_relative 'schema'
 require_relative 'process'
+require_relative 'cli'
 
 module UG
   class Recovery
@@ -19,12 +20,8 @@ module UG
     MAX_OUTPUT = 65_536
     TRIAL_SECONDS = 120
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-    DIGEST_RE = /\A[0-9a-f]{64}\z/.freeze
     STAGES = %w[prepared preparing protecting protected trying trial reverting accepted].freeze
-    DATA_ROOTS = {
-      'state' => '.local/state/ug-data/',
-      'cache' => '.cache/ug-data/'
-    }.freeze
+    DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
     RECOVERY_KEYS = %w[stateless trial external shared dependencies].freeze
     METADATA_TABLE = {
       'format' => { required: true, type: 'integer', value: 1 },
@@ -35,6 +32,20 @@ module UG
       version tool_digest data_digest config_commit config_digest
       external_plan_digest dependencies stateless access
     ].freeze
+    CLI_SPEC = {
+      usage: 'usage: ug-recover --root DIR <prepare|protect|try|accept|revert|recover|resolve|verify|status> [options]',
+      unknown: 'unknown option %s',
+      dash: '--',
+      options: [
+        [%w[--test-mode], :test_mode, :flag], [%w[--json], :json, :flag],
+        [%w[--root], :root, :any], [%w[--home], :home, :any], [%w[--store], :store, :any],
+        [%w[--tool], :tool, :any], [%w[--version], :version, :any], [%w[--confirm], :confirm, :any],
+        [%w[--test-stop-at], :stop_at, :any], [%w[--test-pause-at], :pause_at, :any],
+        [%w[--test-pause-file], :pause_file, :any],
+        [%w[--test-free-bytes], :free_bytes, :nonneg, { message: '--test-free-bytes needs a whole number' }],
+        [%w[--free-bytes], :free_bytes, :nonneg, { message: '--free-bytes needs a whole number' }]
+      ]
+    }.freeze
 
     def self.stop(code_name, detail)
       UG::Result.stop(PROGRAM, code_name, detail)
@@ -49,38 +60,73 @@ module UG
     end
 
     def self.safe_time?(value)
-      return false unless value.is_a?(String) && /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/.match?(value)
-      parsed = begin
-        Time.utc(*value.scan(/\d+/).map(&:to_i))
-      rescue ArgumentError
-        nil
-      end
-      parsed && parsed.utc.strftime('%Y-%m-%dT%H:%M:%SZ') == value
+      UG::Tools.valid_utc_time?(value)
     end
 
     def self.safe_digest?(value)
-      value.is_a?(String) && DIGEST_RE.match?(value)
+      UG::Tools.valid_sha256?(value)
     end
 
     def self.safe_stage?(value)
       value.is_a?(String) && STAGES.include?(value)
     end
 
-    def self.sanitize_tool(item)
-      safe = {}
-      %w[running accepted pending held].each do |key|
-        safe[key] = item[key] if safe_version?(item[key])
+    def self.tool_meta(source, state: false)
+      out = {}
+      out['running'] = source['running'] if safe_version?(source['running'])
+      value = ->(raw) { state ? (raw.is_a?(Hash) ? raw['version'] : nil) : raw }
+      accepted = value.call(source['accepted'])
+      out['accepted'] = accepted if safe_version?(accepted)
+      pending_version = value.call(source['pending'])
+      out['pending'] = pending_version if safe_version?(pending_version)
+      held = value.call(source['held'])
+      out['held'] = held if safe_version?(held)
+      pending = state ? source['pending'] : source
+      if pending.is_a?(Hash)
+        out['stage'] = pending['stage'] if safe_stage?(pending['stage'])
+        out['trial_digest'] = pending['trial_digest'] if safe_digest?(pending['trial_digest'])
       end
-      safe['stage'] = item['stage'] if safe_stage?(item['stage'])
-      safe['trial_digest'] = item['trial_digest'] if safe_digest?(item['trial_digest'])
-      safe['pairs'] = item['pairs'].select { |v| safe_version?(v) }.uniq if item['pairs'].is_a?(Array)
-      safe['failed'] = item['failed'].select { |v| safe_version?(v) }.uniq if item['failed'].is_a?(Array)
-      safe['cleanup_pending'] = true if item['cleanup_pending'] == true
-      safe['blocked'] = true if item['blocked'] == true
-      safe
+      %w[pairs failed].each do |key|
+        list = source[key]
+        next unless list.is_a?(Array)
+        entries = list.map { |entry| state ? (entry.is_a?(Hash) ? entry['version'] : nil) : entry }
+        entries = entries.select { |v| safe_version?(v) }
+        out[key] = state ? entries : entries.uniq
+      end
+      if state
+        out['cleanup_pending'] = true if source['cleanup'].is_a?(Hash)
+        out['blocked'] = true if source['blocked'].is_a?(Hash)
+      else
+        out['cleanup_pending'] = true if source['cleanup_pending'] == true
+        out['blocked'] = true if source['blocked'] == true
+      end
+      out
     end
 
-    def self.sanitize_metadata(doc)
+    def self.read_metadata(root)
+      root = root.to_s
+      raise UG::Error.new(64, 'usage', '--root needs a path', 'call it as the message shows') if root.empty?
+      path = File.join(File.expand_path(root), 'recovery.json')
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return { 'format' => 1, 'tools' => {} }
+      rescue SystemCallError
+        raise UG::Error.new(77, 'unsafe', "#{path} cannot be checked", 'check the protected root')
+      end
+      bad = ->(text) { raise UG::Error.new(77, 'unsafe', text, 'check the protected root') }
+      unless st.file? && !st.symlink? && st.size <= MAX_META && (st.mode & 0o022).zero?
+        bad.call("#{path} must be a plain protected metadata file")
+      end
+      raw = Files.read(path, MAX_META + 1, before: st)
+      bad.call("#{path} cannot be read") if raw.nil?
+      raw = raw.force_encoding(Encoding::UTF_8)
+      bad.call("#{path} is not valid metadata") unless raw.valid_encoding? && raw.bytesize <= MAX_META
+      doc = begin
+        UG::Schema.parse_json(raw)
+      rescue UG::Schema::Invalid
+        bad.call("#{path} is not valid JSON")
+      end
       begin
         UG::Schema.check(doc, METADATA_TABLE, allow_extra: true)
       rescue UG::Schema::Invalid
@@ -90,41 +136,13 @@ module UG
       out['updated_at'] = doc['updated_at'] if safe_time?(doc['updated_at'])
       doc['tools'].each do |name, item|
         next unless name.is_a?(String) && NAME_RE.match?(name) && item.is_a?(Hash)
-        out['tools'][name] = sanitize_tool(item)
+        out['tools'][name] = tool_meta(item)
       end
       out
     end
 
-    def self.read_metadata(root)
-      root = root.to_s
-      raise UG::Error.new(64, 'usage', '--root needs a path', 'call it as the message shows') if root.empty?
-      root = File.expand_path(root)
-      path = File.join(root, 'recovery.json')
-      st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return { 'format' => 1, 'tools' => {} }
-      rescue SystemCallError
-        raise UG::Error.new(77, 'unsafe', "#{path} cannot be checked", 'check the protected root')
-      end
-      unless st.file? && !st.symlink? && st.size <= MAX_META && (st.mode & 0o022) == 0
-        raise UG::Error.new(77, 'unsafe', "#{path} must be a plain protected metadata file", 'check the protected root')
-      end
-      raw = Files.read(path, MAX_META + 1, before: st)
-      raise UG::Error.new(77, 'unsafe', "#{path} cannot be read", 'check the protected root') if raw.nil?
-      raw = raw.force_encoding(Encoding::UTF_8)
-      unless raw.valid_encoding? && raw.bytesize <= MAX_META
-        raise UG::Error.new(77, 'unsafe', "#{path} is not valid metadata", 'check the protected root')
-      end
-      doc = begin
-        UG::Schema.parse_json(raw)
-      rescue UG::Schema::Invalid
-        raise UG::Error.new(77, 'unsafe', "#{path} is not valid JSON", 'check the protected root')
-      end
-      sanitize_metadata(doc)
-    end
-
-    def initialize(root:, test_mode:, home: nil, store: nil, free_bytes: nil, stop_at: nil, pause_at: nil, pause_file: nil)
+    def initialize(root:, test_mode:, home: nil, store: nil, free_bytes: nil, stop_at: nil,
+                   pause_at: nil, pause_file: nil)
       @root = root
       @test_mode = test_mode
       @home_override = home
@@ -150,22 +168,6 @@ module UG
       unless Process.uid == @account_uid && Process.euid == @account_uid &&
              Process.gid == @account_gid && Process.egid == @account_gid
         raise 'privilege drop failed'
-      end
-    end
-
-    def prepare_account_child!
-      drop_to_account!
-      @root_mode = false
-      @in_account = true
-    end
-
-    def account_error_payload(error)
-      if error.is_a?(UG::Error)
-        [:ug_error, error.code, error.id, error.message, error.action]
-      elsif error.is_a?(SystemCallError)
-        [:system_error, error.message]
-      else
-        [:error, error.class.name, error.message]
       end
     end
 
@@ -198,11 +200,20 @@ module UG
       fork do
         close_io(*drop)
         begin
-          prepare_account_child!
+          drop_to_account!
+          @root_mode = false
+          @in_account = true
           yield
         rescue Exception => error
+          payload = if error.is_a?(UG::Error)
+                      [:ug_error, error.code, error.id, error.message, error.action]
+                    elsif error.is_a?(SystemCallError)
+                      [:system_error, error.message]
+                    else
+                      [:error, error.class.name, error.message]
+                    end
           begin
-            error_io.puts(JSON.generate(account_error_payload(error)))
+            error_io.puts(JSON.generate(payload))
           rescue StandardError
             nil
           end
@@ -229,9 +240,7 @@ module UG
       wr.close
       raw = read_account_stream(rd)
       _, status = Process.wait2(pid)
-      if raw.nil? || raw.empty?
-        raise unsafe!("the account helper failed without a result (#{status.inspect})")
-      end
+      raise unsafe!("the account helper failed without a result (#{status.inspect})") if raw.nil? || raw.empty?
       message = read_account_message(raw)
       raise_account_payload(message) unless message[0] == 'ok'
       message[1]
@@ -279,28 +288,12 @@ module UG
       File.join(@root, 'config')
     end
 
-    def metadata_file
-      File.join(@root, 'recovery.json')
-    end
-
-    def state_file
-      File.join(store, 'state.json')
-    end
-
-    def pairs_dir
-      File.join(store, 'pairs')
-    end
-
-    def failed_dir
-      File.join(store, 'failed')
-    end
-
-    def staging_dir
-      File.join(store, 'staging')
-    end
-
     def trial_root
       File.join(@root, 'trial')
+    end
+
+    { state_file: 'state.json', pairs_dir: 'pairs', failed_dir: 'failed', staging_dir: 'staging' }.each do |name, leaf|
+      define_method(name) { File.join(store, leaf) }
     end
 
     def chown_if_root!(path, uid, gid)
@@ -328,15 +321,14 @@ module UG
                         gid: (@root_mode ? trusted_gid : nil), error: error)
     end
 
-    def protected_dir?(st, path)
-      Paths.dir_problem(path, st, uids: [trusted_uid], mask: 0o022, acl: true, real: true).nil?
-    rescue SystemCallError
-      false
-    end
-
     def protected_folder!(path, message)
       st = Files.lstat(path)
-      raise unsafe!(message) unless st && protected_dir?(st, path)
+      ok = begin
+        st && Paths.dir_problem(path, st, uids: [trusted_uid], mask: 0o022, acl: true, real: true).nil?
+      rescue SystemCallError
+        false
+      end
+      raise unsafe!(message) unless ok
       st
     end
 
@@ -377,41 +369,18 @@ module UG
       paths.map(&:to_s).sort == decls[:rel_paths].sort
     end
 
-    def metadata_for(state)
+    def write_metadata(state)
       tools = {}
       (state['tools'] || {}).sort.each do |name, ts|
-        next unless ts.is_a?(Hash)
-        item = {}
-        item['running'] = ts['running'] if self.class.safe_version?(ts['running'])
-        accepted = ts['accepted']
-        item['accepted'] = accepted['version'] if accepted.is_a?(Hash) && self.class.safe_version?(accepted['version'])
-        pending = ts['pending']
-        if pending.is_a?(Hash)
-          item['pending'] = pending['version'] if self.class.safe_version?(pending['version'])
-          item['stage'] = pending['stage'] if self.class.safe_stage?(pending['stage'])
-          item['trial_digest'] = pending['trial_digest'] if self.class.safe_digest?(pending['trial_digest'])
-        end
-        held = ts['held']
-        item['held'] = held['version'] if held.is_a?(Hash) && self.class.safe_version?(held['version'])
-        %w[pairs failed].each do |key|
-          list = ts[key]
-          next unless list.is_a?(Array)
-          item[key] = list.map { |e| e.is_a?(Hash) ? e['version'] : nil }
-            .select { |v| self.class.safe_version?(v) }
-        end
-        item['cleanup_pending'] = true if ts['cleanup'].is_a?(Hash)
-        item['blocked'] = true if ts['blocked'].is_a?(Hash)
-        tools[name] = item
+        tools[name] = self.class.tool_meta(ts, state: true) if ts.is_a?(Hash)
       end
-      { 'format' => 1, 'updated_at' => iso, 'tools' => tools }
-    end
-
-    def write_metadata(state)
-      path = metadata_file
+      meta = { 'format' => 1, 'updated_at' => iso, 'tools' => tools }
+      path = File.join(@root, 'recovery.json')
       st = Files.lstat(path)
-      raise unsafe!("#{path} must not be a folder or link", 'check the protected root') if st && (st.symlink? || !st.file?)
-      data = JSON.generate(metadata_for(state)) + "\n"
-      Files.write(path, data, 0o644)
+      if st && (st.symlink? || !st.file?)
+        raise unsafe!("#{path} must not be a folder or link", 'check the protected root')
+      end
+      Files.write(path, JSON.generate(meta) + "\n", 0o644)
     end
 
     def staging_uid
@@ -430,8 +399,7 @@ module UG
       [store, pairs_dir, failed_dir, staging_dir, state_file].each do |path|
         st = Files.lstat(path)
         next unless st
-        if (st.mode & 0o077) != 0 ||
-           (stage_uid && st.uid == stage_uid) ||
+        if (st.mode & 0o077) != 0 || (stage_uid && st.uid == stage_uid) ||
            (st.directory? && Files.acl_allows?(path))
           raise UG::Error.new(77, 'recovery-store-denied',
                               "recovery store denied: the staging account _ugstage can access #{path}",
@@ -467,108 +435,112 @@ module UG
       unless Paths.plain_absolute?(@root)
         raise unsafe!('the root must be an absolute path without a link or trailing slash')
       end
-      raise unsafe!("#{@root} must be an existing folder with no link in its path") unless Paths.real_path(@root) == @root
+      unless Paths.real_path(@root) == @root
+        raise unsafe!("#{@root} must be an existing folder with no link in its path")
+      end
       st = Files.lstat(@root)
       raise unsafe!("#{@root} must be an existing folder") unless st && st.directory? && !st.symlink?
-      raise unsafe!("#{@root} must belong to #{@root_mode ? 'root' : 'its owner'}") unless st.uid == trusted_uid
+      owner = @root_mode ? 'root' : 'its owner'
+      raise unsafe!("#{@root} must belong to #{owner}") unless st.uid == trusted_uid
       if (st.mode & 0o022) != 0
-        raise unsafe!(@root_mode ? "#{@root} must be writable by root only" : "#{@root} must not be writable by group or others")
+        raise unsafe!("#{@root} must be writable by root only") if @root_mode
+        raise unsafe!("#{@root} must not be writable by group or others")
       end
       raise unsafe!("#{@root} has an access list that gives extra rights") if Files.acl_allows?(@root)
-
       tools = File.join(@root, 'tools')
       tst = Files.lstat(tools)
-      raise unsafe!("#{tools} must be an existing folder") unless tst && tst.directory? && !tst.symlink? && Paths.real_path(tools) == tools
-      raise unsafe!("#{tools} must belong to #{@root_mode ? 'root' : 'its owner'}") unless tst.uid == trusted_uid
+      unless tst && tst.directory? && !tst.symlink? && Paths.real_path(tools) == tools
+        raise unsafe!("#{tools} must be an existing folder")
+      end
+      raise unsafe!("#{tools} must belong to #{owner}") unless tst.uid == trusted_uid
       raise unsafe!("#{tools} must not be writable by group or others") if (tst.mode & 0o022) != 0
       raise unsafe!("#{tools} has an access list that gives extra rights") if Files.acl_allows?(tools)
-
       cfg = config_store
       cst = Files.lstat(cfg)
       if cst
-        raise unsafe!("#{cfg} must be a plain folder") unless cst.directory? && !cst.symlink? && Paths.real_path(cfg) == cfg
+        unless cst.directory? && !cst.symlink? && Paths.real_path(cfg) == cfg
+          raise unsafe!("#{cfg} must be a plain folder")
+        end
         raise unsafe!("#{cfg} has an access list that gives extra rights") if Files.acl_allows?(cfg)
       end
+      @root_mode ? validate_installed_root! : validate_test_root!
+    end
 
-      if @root_mode
-        uid, stage_uid = Paths.installed_owner(@root) do |kind, detail|
-          raise(kind == 'settings' ? settings!(detail) : unsafe!(detail))
-        end
-        record = File.join(@root, 'record')
-        rst = Files.lstat(record)
-        unless rst && rst.file? && !rst.symlink? && rst.uid == 0 &&
-               (rst.mode & 0o022).zero? && rst.size <= 65_536
-          raise unsafe!("#{record} must be a plain root-owned record file", 'run ug-setup to repair the installation')
-        end
-        raw = (Files.read(record, 65_536, uid: 0) || ''.b).force_encoding(Encoding::UTF_8)
-        unless raw.valid_encoding? && raw.bytesize <= 65_536
-          raise unsafe!("#{record} is not valid", 'run ug-setup to repair the installation')
-        end
-        rows = raw.each_line.map(&:split)
-        user_lines = rows.select { |parts| parts[0] == 'user' }
-        home_lines = rows.select { |parts| parts[0] == 'home' }
-        unless user_lines.length == 1 && user_lines[0].length == 3 &&
-               user_lines[0][1].match?(/\A[a-z][a-z0-9_-]{0,30}\z/) &&
-               user_lines[0][2].match?(/\A\d+\z/) &&
-               (home_lines.empty? || (home_lines.length == 1 && home_lines[0][1] == "/Users/#{user_lines[0][1]}"))
-          raise unsafe!("#{record} must name one installed account user", 'run ug-setup to repair the installation')
-        end
-        account = begin
-          Etc.getpwnam(user_lines[0][1])
-        rescue ArgumentError
-          nil
-        end
-        raise settings!("#{record} names a user that does not exist") unless account
-        unless account.uid == user_lines[0][2].to_i && account.name == user_lines[0][1] &&
-               account.uid != 0 && account.name != '_ugstage' &&
-               account.uid != stage_uid && account.uid != uid
-          raise unsafe!("#{record} account does not match the installed user", 'run ug-setup to repair the installation')
-        end
-        @account_uid = account.uid
-        @account_gid = account.gid
-        @account_name = account.name
-        @owner_uid = uid
-        @home = account.dir
-        hst = Files.lstat(@home)
-        unless hst && hst.directory? && !hst.symlink? && hst.uid == account.uid &&
-               Paths.real_path(@home) == @home && (hst.mode & 0o022).zero?
-          raise unsafe!("#{@home} does not belong to the installed account")
-        end
-      else
-        @account_uid = Process.uid
-        @account_gid = Process.gid
-        @account_name = begin
-          Etc.getpwuid(Process.uid).name
-        rescue ArgumentError
-          'owner'
-        end
-        @owner_uid = Process.uid
-        @home = @home_override
-        raise unsafe!('the test home path must be absolute') unless Paths.plain_absolute?(@home)
-        hst = Files.lstat(@home)
-        raise unsafe!("#{@home} must be an existing folder with no link") unless hst && hst.directory? && !hst.symlink? && Paths.real_path(@home) == @home
-        raise unsafe!("#{@home} must belong to the test owner") unless hst.uid == Process.uid
-        raise unsafe!("#{@home} must not be writable by group or others") if (hst.mode & 0o022) != 0
+    def validate_installed_root!
+      uid, stage_uid = Paths.installed_owner(@root) do |kind, detail|
+        raise(kind == 'settings' ? settings!(detail) : unsafe!(detail))
       end
+      repair = 'run ug-setup to repair the installation'
+      record = File.join(@root, 'record')
+      rst = Files.lstat(record)
+      unless rst && rst.file? && !rst.symlink? && rst.uid == 0 && (rst.mode & 0o022).zero? && rst.size <= 65_536
+        raise unsafe!("#{record} must be a plain root-owned record file", repair)
+      end
+      raw = (Files.read(record, 65_536, uid: 0) || ''.b).force_encoding(Encoding::UTF_8)
+      raise unsafe!("#{record} is not valid", repair) unless raw.valid_encoding? && raw.bytesize <= 65_536
+      rows = raw.each_line.map(&:split)
+      users = rows.select { |parts| parts[0] == 'user' }
+      homes = rows.select { |parts| parts[0] == 'home' }
+      user_ok = users.length == 1 && users[0].length == 3 &&
+                users[0][1].match?(/\A[a-z][a-z0-9_-]{0,30}\z/) && users[0][2].match?(/\A\d+\z/) &&
+                (homes.empty? || (homes.length == 1 && homes[0][1] == "/Users/#{users[0][1]}"))
+      raise unsafe!("#{record} must name one installed account user", repair) unless user_ok
+      account = begin
+        Etc.getpwnam(users[0][1])
+      rescue ArgumentError
+        nil
+      end
+      raise settings!("#{record} names a user that does not exist") unless account
+      match = account.uid == users[0][2].to_i && account.name == users[0][1] &&
+              account.uid != 0 && account.name != '_ugstage' && account.uid != stage_uid && account.uid != uid
+      raise unsafe!("#{record} account does not match the installed user", repair) unless match
+      @account_uid = account.uid
+      @account_gid = account.gid
+      @account_name = account.name
+      @owner_uid = uid
+      @home = account.dir
+      hst = Files.lstat(@home)
+      unless hst && hst.directory? && !hst.symlink? && hst.uid == account.uid &&
+             Paths.real_path(@home) == @home && (hst.mode & 0o022).zero?
+        raise unsafe!("#{@home} does not belong to the installed account")
+      end
+    end
+
+    def validate_test_root!
+      @account_uid = Process.uid
+      @account_gid = Process.gid
+      @account_name = begin
+        Etc.getpwuid(Process.uid).name
+      rescue ArgumentError
+        'owner'
+      end
+      @owner_uid = Process.uid
+      @home = @home_override
+      raise unsafe!('the test home path must be absolute') unless Paths.plain_absolute?(@home)
+      hst = Files.lstat(@home)
+      unless hst && hst.directory? && !hst.symlink? && Paths.real_path(@home) == @home
+        raise unsafe!("#{@home} must be an existing folder with no link")
+      end
+      raise unsafe!("#{@home} must belong to the test owner") unless hst.uid == Process.uid
+      raise unsafe!("#{@home} must not be writable by group or others") if (hst.mode & 0o022) != 0
     end
 
     def check_store_separation!
       cfg = config_store
       st = store
       raise unsafe!('the recovery store path must be absolute') unless Paths.plain_absolute?(st)
-      if Paths.same_or_nested_path?(st, cfg)
+      separate = lambda do |detail|
         raise UG::Error.new(77, 'recovery-store',
-                            "recovery store separate: #{st} must not be or contain the protected config store #{cfg}",
+                            "recovery store separate: #{st} #{detail} the protected config store #{cfg}",
                             'choose a separate recovery store')
+      end
+      if Paths.same_or_nested_path?(st, cfg)
+        separate.call('must not be or contain')
       end
       if Files.lstat(st) && Files.lstat(cfg)
         rst = Paths.real_path(st)
         rcfg = Paths.real_path(cfg)
-        if rst && rcfg && Paths.same_or_nested_path?(rst, rcfg)
-          raise UG::Error.new(77, 'recovery-store',
-                              "recovery store separate: #{st} resolves into the protected config store #{cfg}",
-                              'choose a separate recovery store')
-        end
+        separate.call('resolves into') if rst && rcfg && Paths.same_or_nested_path?(rst, rcfg)
       end
     end
 
@@ -614,15 +586,6 @@ module UG
       save_state(state)
     end
 
-    def tool_state(state, name)
-      entry = state['tools'][name]
-      unless entry.is_a?(Hash)
-        entry = {}
-        state['tools'][name] = entry
-      end
-      entry
-    end
-
     def config_revision!
       cur = File.join(config_store, 'current')
       st = Files.lstat(cur)
@@ -632,7 +595,9 @@ module UG
       raise unsafe!('the active config version is not a valid commit') unless COMMIT_RE.match?(target)
       dir = File.join(config_store, target)
       dst = Files.lstat(dir)
-      raise unsafe!("#{dir} must be a protected commit folder") unless dst && dst.directory? && !dst.symlink? && Paths.real_path(dir) == dir
+      unless dst && dst.directory? && !dst.symlink? && Paths.real_path(dir) == dir
+        raise unsafe!("#{dir} must be a protected commit folder")
+      end
       places = File.join(dir, 'places.yml')
       pst = Files.lstat(places)
       raise settings!('places.yml is missing; restore places.yml or declare the tool stateless') unless pst
@@ -678,7 +643,9 @@ module UG
         end
       end
       real = Paths.real_path(path)
-      raise unsafe!("the #{what} #{rel} must stay inside the protected config store") unless real && real.start_with?(config_dir + '/')
+      unless real && real.start_with?(config_dir + '/')
+        raise unsafe!("the #{what} #{rel} must stay inside the protected config store")
+      end
       if executable && (File.lstat(path).mode & 0o111).zero?
         raise settings!("places.yml: trial check #{rel} must be an executable plain file")
       end
@@ -701,24 +668,19 @@ module UG
           unless name && child && NAME_RE.match?(name) && Paths.plain_relative?(child)
             raise settings!("places.yml: #{field} path #{safe_field(path)} must name a tool folder")
           end
-          by_tool[name] ||= []
-          by_tool[name] << path
+          (by_tool[name] ||= []) << path
         end
       end
       rel_paths = (by_field.values.flat_map { |by_tool| by_tool[tool] || [] }).uniq.sort
       raise settings!('places.yml: data boundaries repeat or nest') if Files.key_conflict?(rel_paths, fold: false)
-
       rec = doc.key?('recovery') ? doc['recovery'] : {}
       raise settings!('places.yml: recovery must be a map') unless rec.is_a?(Hash)
       rec.each_key do |key|
-        unless key.is_a?(String) && RECOVERY_KEYS.include?(key)
-          raise settings!("places.yml: unknown recovery field #{safe_field(key)}")
-        end
+        next if key.is_a?(String) && RECOVERY_KEYS.include?(key)
+        raise settings!("places.yml: unknown recovery field #{safe_field(key)}")
       end
-
       stateless_list = validate_tool_list!(rec['stateless'], 'places.yml: recovery.stateless')
       stateless = stateless_list.include?(tool)
-
       shared = rec.key?('shared') ? rec['shared'] : []
       raise settings!('places.yml: recovery.shared must be a list of tool groups') unless shared.is_a?(Array)
       shared.each do |group|
@@ -728,11 +690,10 @@ module UG
         if group.include?(tool)
           others = group.reject { |n| n == tool }.join(', ')
           raise UG::Error.new(2, 'shared-store',
-                              "shared store: #{tool} shares state with #{others}; stop and recover all affected consumers together",
-                              'stop all consumers together')
+                              "shared store: #{tool} shares state with #{others}; stop and recover all affected " \
+                              'consumers together', 'stop all consumers together')
         end
       end
-
       recovery_map = lambda do |key|
         value = rec.key?(key) ? rec[key] : {}
         raise settings!("places.yml: recovery.#{key} must be a map") unless value.is_a?(Hash)
@@ -748,14 +709,12 @@ module UG
       elsif !stateless
         raise settings!("trial check must be declared for #{tool} in places.yml recovery.trial")
       end
-
       external_map = recovery_map.call('external')
       plan_digest = nil
       if external_map.key?(tool)
         rel = external_map[tool]
         plan_error = lambda do |reason|
-          raise UG::Error.new(2, 'recovery-plan',
-                              "recovery plan required for #{tool}: #{reason}",
+          raise UG::Error.new(2, 'recovery-plan', "recovery plan required for #{tool}: #{reason}",
                               'provide a separate recovery plan')
         end
         plan_error.call('a local snapshot cannot undo external effects') if rel.nil? || rel == ''
@@ -764,36 +723,28 @@ module UG
         pst = Files.lstat(path)
         plan_error.call('the plan file is missing or empty') unless pst && pst.file? && !pst.symlink? && pst.size > 0
         real = Paths.real_path(path)
-        plan_error.call('the plan is outside the protected config store') unless real && real.start_with?(config_dir + '/')
+        unless real && real.start_with?(config_dir + '/')
+          plan_error.call('the plan is outside the protected config store')
+        end
         plan_digest = sha256_file(path)
       end
-
       dep_map = recovery_map.call('dependencies')
       deps = dep_map.key?(tool) ? dep_map[tool] : []
       raise settings!('places.yml: recovery.dependencies must be a list of tools') unless deps.is_a?(Array)
       deps.each do |name|
-        raise settings!('places.yml: recovery.dependencies must name tools') unless name.is_a?(String) && NAME_RE.match?(name)
+        unless name.is_a?(String) && NAME_RE.match?(name)
+          raise settings!('places.yml: recovery.dependencies must name tools')
+        end
       end
-
       if stateless && !rel_paths.empty?
         raise settings!("#{tool} cannot be both stateless and declare data paths")
       end
       if !stateless && rel_paths.empty?
         raise settings!("#{tool}: declare the data boundary in places.yml state or cache, or mark it stateless")
       end
-      abs_paths = rel_paths.map { |rel| File.join(@home, rel) }
-      {
-        tool: tool,
-        config_commit: config_commit,
-        config_dir: config_dir,
-        config_digest: config_digest,
-        rel_paths: rel_paths,
-        abs_paths: abs_paths,
-        stateless: stateless,
-        trial_path: trial_path,
-        external_plan_digest: plan_digest,
-        deps: deps
-      }
+      { tool: tool, config_commit: config_commit, config_dir: config_dir, config_digest: config_digest,
+        rel_paths: rel_paths, abs_paths: rel_paths.map { |rel| File.join(@home, rel) }, stateless: stateless,
+        trial_path: trial_path, external_plan_digest: plan_digest, deps: deps }
     end
 
     def pending_declarations!(tool, pending, message)
@@ -891,7 +842,9 @@ module UG
         root = File.join(@home, rel_root)
         rst = Files.lstat(root)
         next unless rst
-        raise unsafe!("#{root} must be a plain folder") unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
+        unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
+          raise unsafe!("#{root} must be a plain folder")
+        end
         walk_boundary_root(root, rel_root, declared, lock)
       end
     end
@@ -967,7 +920,8 @@ module UG
       end
     end
 
-    def with_lock(path, uid:, repair: false, busy: nil, unsafe_action: 'fix what the message names; nothing was changed')
+    def with_lock(path, uid:, repair: false, busy: nil,
+                  unsafe_action: 'fix what the message names; nothing was changed')
       Files.with_lock(path, uid: uid, repair: repair, busy: busy) { |file| yield file }
     rescue Files::Unsafe => e
       raise unsafe!("#{path} #{e.message}", unsafe_action)
@@ -1179,23 +1133,26 @@ module UG
       File.join(@root, 'owner', 'places', "#{commit}.json")
     end
 
-    def managed_artifacts_present?(commit)
-      Files.lstat(owner_manifest_path(commit)) ||
-        Files.lstat(File.join(@root, 'wish', 'tools.json')) ||
-        Files.exist?(File.join(@root, 'tools', 'result.json'))
-    end
-
     def owner_bad!(path, detail)
       raise unsafe!("#{path} #{detail}; ask the owner", 'ask the owner to repair the owner places manifest')
     end
 
-    def read_owner_manifest!(commit)
-      dir = File.join(@root, 'owner', 'places')
-      dst = Files.lstat(dir)
-      if dst.nil?
-        raise refused!("owner approval: the owner places manifest for commit #{commit} is missing; approve the update in tools.yml and run ug-sync",
+    def verify_owner_staged_candidate!(tool, version, decls)
+      unless @root_mode || Files.lstat(owner_manifest_path(decls[:config_commit])) ||
+             Files.lstat(File.join(@root, 'wish', 'tools.json')) ||
+             Files.exist?(File.join(@root, 'tools', 'result.json'))
+        return
+      end
+      @owner_uid ||= Process.uid
+      commit = decls[:config_commit]
+      missing = lambda do
+        raise refused!("owner approval: the owner places manifest for commit #{commit} is missing; " \
+                       'approve the update in tools.yml and run ug-sync',
                        'approve the exact tool in tools.yml and run ug-sync')
       end
+      dir = File.join(@root, 'owner', 'places')
+      dst = Files.lstat(dir)
+      missing.call if dst.nil?
       unless dst.directory? && !dst.symlink? && dst.uid == @owner_uid &&
              (dst.mode & 0o077).zero? && Paths.real_path(dir) == dir
         raise unsafe!("#{dir} is not an owner-only selection folder; ask the owner",
@@ -1204,8 +1161,7 @@ module UG
       path = owner_manifest_path(commit)
       st = Files.lstat(path)
       if st.nil?
-        raise refused!("owner approval: the owner places manifest for commit #{commit} is missing; approve the update in tools.yml and run ug-sync",
-                       'approve the exact tool in tools.yml and run ug-sync')
+        missing.call
       end
       unless st.file? && !st.symlink? && st.uid == @owner_uid &&
              (st.mode & 0o022).zero? && st.size <= 1_048_576
@@ -1215,22 +1171,15 @@ module UG
       owner_bad!(path, 'cannot be read') unless raw
       raw = raw.force_encoding(Encoding::UTF_8)
       owner_bad!(path, 'is not valid UTF-8') unless raw.valid_encoding?
-      doc = begin
+      manifest = begin
         JSON.parse(raw)
       rescue JSON::ParserError
         owner_bad!(path, 'is not valid JSON')
       end
-      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit &&
-             doc['tools'].is_a?(Array) && doc['tools'].length <= UG::Tools::MAX_TOOLS
+      unless manifest.is_a?(Hash) && manifest['format'] == 1 && manifest['commit'] == commit &&
+             manifest['tools'].is_a?(Array) && manifest['tools'].length <= UG::Tools::MAX_TOOLS
         owner_bad!(path, 'is not a valid owner places manifest')
       end
-      doc
-    end
-
-    def verify_owner_staged_candidate!(tool, version, decls)
-      return unless @root_mode || managed_artifacts_present?(decls[:config_commit])
-      @owner_uid ||= Process.uid
-      manifest = read_owner_manifest!(decls[:config_commit])
       entry = manifest['tools'].find { |item| item.is_a?(Hash) && item['name'] == tool }
       unless entry && entry['version'] == version && (entry['state'] || 'active') == 'active'
         raise refused!("owner approval: the owner did not select #{tool}@#{version} as active",
@@ -1238,8 +1187,8 @@ module UG
       end
       request = entry['request']
       unless self.class.safe_digest?(request)
-        raise refused!("owner approval: the owner places manifest for #{tool}@#{version} has no request digest; run ug-sync",
-                       'run ug-sync to record the owner request')
+        raise refused!("owner approval: the owner places manifest for #{tool}@#{version} has no request digest; " \
+                       'run ug-sync', 'run ug-sync to record the owner request')
       end
       wish_path = File.join(@root, 'wish', 'tools.json')
       wst = Files.lstat(wish_path)
@@ -1256,14 +1205,14 @@ module UG
                        'approve the exact name and version in tools.yml and run ug-sync')
       end
       unless Digest::SHA256.hexdigest(JSON.generate(wish_entry)) == request
-        raise refused!("owner approval: the owner wish request does not match the owner places manifest for #{tool}@#{version}",
-                       'run ug-sync and retry')
+        raise refused!("owner approval: the owner wish request does not match the owner places manifest " \
+                       "for #{tool}@#{version}", 'run ug-sync and retry')
       end
       return if entry['stateless'] == true || decls[:stateless]
       result = UG::Tools.read_result(@root)
       unless result.is_a?(Hash) && result['tools'].is_a?(Array)
-        raise refused!("trial-required: the tools service has no staged result for #{tool}@#{version}; let ug-tools stage the owner-approved update",
-                       'run the tools service and retry')
+        raise refused!("trial-required: the tools service has no staged result for #{tool}@#{version}; " \
+                       'let ug-tools stage the owner-approved update', 'run the tools service and retry')
       end
       if result['commit'] != wish_doc['commit']
         raise refused!("trial-required: the staged result is for another wish commit, not #{tool}@#{version}",
@@ -1272,12 +1221,12 @@ module UG
       staged = result['tools'].find { |item| item.is_a?(Hash) && item['name'] == tool && item['version'] == version }
       unless staged && staged['exit'] == 2 && staged['stage'] == 'recovery' &&
              staged['error'] == 'trial-required'
-        raise refused!("trial-required: #{tool}@#{version} is not staged for trial; let ug-tools stage the owner-approved update",
-                       'run the tools service and retry')
+        raise refused!("trial-required: #{tool}@#{version} is not staged for trial; " \
+                       'let ug-tools stage the owner-approved update', 'run the tools service and retry')
       end
       unless staged['request'] == request
-        raise refused!("owner approval: the staged result request does not match the owner places manifest for #{tool}@#{version}",
-                       'run ug-sync and stage the exact owner-approved request again')
+        raise refused!("owner approval: the staged result request does not match the owner places manifest " \
+                       "for #{tool}@#{version}", 'run ug-sync and stage the exact owner-approved request again')
       end
     end
 
@@ -1288,8 +1237,8 @@ module UG
       ensure_no_cleanup!(state)
       decls = declarations(tool)
       verify_owner_staged_candidate!(tool, version, decls)
-      ts_existing = state['tools'][tool]
-      accepted_existing = ts_existing.is_a?(Hash) ? ts_existing['accepted'] : nil
+      existing = state['tools'][tool]
+      accepted_existing = existing.is_a?(Hash) ? existing['accepted'] : nil
       if accepted_existing.is_a?(Hash) && !accepted_layout_matches?(accepted_existing, decls)
         raise snapshot_bad!('mixed layout: the candidate data boundary does not match the accepted pair', 77)
       end
@@ -1299,7 +1248,8 @@ module UG
       check_space!(decls, tool, version)
       with_writer_lock(tool, !decls[:stateless]) do
         check_boundary!(decls) unless decls[:stateless]
-        ts = tool_state(state, tool)
+        ts = state['tools'][tool]
+        ts = state['tools'][tool] = {} unless ts.is_a?(Hash)
         accepted = initialize_accepted!(ts, tool, decls)
         if accepted['version'] == version
           raise refused!("no upgrade: #{tool}@#{version} is already accepted")
@@ -1316,19 +1266,14 @@ module UG
                         -> { unsafe!('integrity: the staged candidate does not match the installed version') },
                         seal: true)
         ts['pending'] = {
-          'version' => version,
-          'stage' => 'prepared',
-          'from_version' => accepted['version'],
-          'tool_digest' => tool_digest,
-          'config_commit' => decls[:config_commit],
-          'config_digest' => decls[:config_digest],
-          'dependencies' => decls[:deps],
-          'rel_paths' => decls[:rel_paths],
-          'stateless' => decls[:stateless],
-          'prepared_at' => iso
+          'version' => version, 'stage' => 'prepared', 'from_version' => accepted['version'],
+          'tool_digest' => tool_digest, 'config_commit' => decls[:config_commit],
+          'config_digest' => decls[:config_digest], 'dependencies' => decls[:deps],
+          'rel_paths' => decls[:rel_paths], 'stateless' => decls[:stateless], 'prepared_at' => iso
         }
         save_state(state)
-        puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'from' => accepted['version'], 'stage' => 'prepared')
+        puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version,
+                           'from' => accepted['version'], 'stage' => 'prepared')
       end
     end
 
@@ -1336,14 +1281,16 @@ module UG
       tool, version, state = action_state!(opts)
       ts, pending = pending_action!(tool, state, version, missing: "prepare #{tool}@#{version} first")
       if %w[protected trial].include?(pending['stage'])
-        puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'stage' => pending['stage'],
-                           'pair' => pending['from_pair'], 'pair_digest' => pending['pair_digest'])
+        puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version,
+                           'stage' => pending['stage'], 'pair' => pending['from_pair'],
+                           'pair_digest' => pending['pair_digest'])
         return
       end
       unless %w[prepared protecting].include?(pending['stage'])
         raise refused!("prepare #{tool}@#{version} first")
       end
-      decls = pending_declarations!(tool, pending, "the data boundary changed during prepare; prepare #{tool}@#{version} again")
+      message = "the data boundary changed during prepare; prepare #{tool}@#{version} again"
+      decls = pending_declarations!(tool, pending, message)
       check_dependencies!(decls)
       check_boundary!(decls) unless decls[:stateless]
       check_space!(decls, tool, version)
@@ -1358,8 +1305,8 @@ module UG
         pending['from_pair'] = pair['slot']
         pending['pair_digest'] = pair['pair_digest']
         save_pending_stage!(state, pending, 'protected', at_key: 'protected_at')
-        puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'stage' => 'protected',
-                           'pair' => pair['slot'], 'pair_digest' => pair['pair_digest'])
+        puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version,
+                           'stage' => 'protected', 'pair' => pair['slot'], 'pair_digest' => pair['pair_digest'])
       end
     end
 
@@ -1372,7 +1319,8 @@ module UG
       unless pending['stage'] == 'protected'
         raise refused!("protect #{tool}@#{version} before the trial")
       end
-      decls = pending_declarations!(tool, pending, 'the protected config revision changed during the trial setup; revert or prepare again')
+      message = 'the protected config revision changed during the trial setup; revert or prepare again'
+      decls = pending_declarations!(tool, pending, message)
       with_writer_lock(tool, !pending['stateless']) do
         pair_rec = verify_pair!(pending['from_pair'], tool)
         accepted_for_pending!(ts, pending)
@@ -1413,7 +1361,8 @@ module UG
              end
         if rc != 0
           save_pending_stage!(state, ts['pending'], 'protected')
-          raise UG::Error.new(1, 'failed', "the trial check for #{tool}@#{version} ended with exit #{rc}", 'fix the release or test')
+          raise UG::Error.new(1, 'failed', "the trial check for #{tool}@#{version} ended with exit #{rc}",
+                              'fix the release or test')
         end
         trial_entries = []
         unless pending['stateless']
@@ -1429,7 +1378,8 @@ module UG
           end
           if content_entries(trial_entries) == content_entries(pair_rec['data_entries'])
             save_pending_stage!(state, ts['pending'], 'protected')
-            raise refused!("useful result: the trial did not change the isolated data for #{tool}@#{version}", 'complete the reopen trial')
+            raise refused!("useful result: the trial did not change the isolated data for #{tool}@#{version}",
+                           'complete the reopen trial')
           end
           check_live_data!(decls[:rel_paths], pair_rec['data_digest'],
                            'snapshot verification: the live data changed during the trial; revert and retry', 1)
@@ -1439,8 +1389,7 @@ module UG
         trial_digest = Digest::SHA256.hexdigest(JSON.generate(
           'format' => 1, 'tool' => tool, 'version' => version,
           'tool_digest' => pending['tool_digest'], 'trial_data_digest' => trial_data_digest,
-          'config_commit' => pending['config_commit'],
-          'check_digest' => check_digest
+          'config_commit' => pending['config_commit'], 'check_digest' => check_digest
         ))
         pending['trial_data_digest'] = trial_data_digest
         pending['trial_digest'] = trial_digest
@@ -1469,14 +1418,10 @@ module UG
 
     def run_trial_check!(tool, version, check_path, trial_home, trial_data, trial_tmp)
       env = {
-        'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin',
-        'HOME' => trial_home,
-        'TMPDIR' => trial_tmp,
+        'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => trial_home, 'TMPDIR' => trial_tmp,
         'UG_TRIAL_TOOL_DIR' => File.join(@root, 'tools', tool, version),
         'UG_TRIAL_PROGRAM' => discover_program!(tool, version),
-        'UG_TRIAL_DATA' => trial_data,
-        'UG_TRIAL_HOME' => trial_home,
-        'UG_TRIAL_VERSION' => version
+        'UG_TRIAL_DATA' => trial_data, 'UG_TRIAL_HOME' => trial_home, 'UG_TRIAL_VERSION' => version
       }
       run_command_captured!(check_path, [], env, trial_home)
     end
@@ -1504,16 +1449,19 @@ module UG
         missing: "useful result: complete the trial and reopen #{tool}@#{version} before accepting",
         missing_action: 'complete the reopen trial',
         mismatch: 'useful result: the pending trial is %s, not %s',
-        mismatch_action: 'complete the reopen trial',
-        stage: 'trial'
+        mismatch_action: 'complete the reopen trial', stage: 'trial'
       )
       if opts[:confirm].to_s.empty? || opts[:confirm] != pending['trial_digest']
-        raise refused!("owner acceptance: record explicit owner acceptance of the exact trial #{pending['trial_digest']}", 'record explicit owner acceptance')
+        raise refused!("owner acceptance: record explicit owner acceptance of the exact trial " \
+                       "#{pending['trial_digest']}", 'record explicit owner acceptance')
       end
-      decls = pending_declarations!(tool, pending, 'the protected config revision changed during the trial; resolve it before accepting')
+      message = 'the protected config revision changed during the trial; resolve it before accepting'
+      decls = pending_declarations!(tool, pending, message)
       with_writer_lock(tool, !pending['stateless']) do
         pair_slot = pending['from_pair'] || active_pair_slot(ts, pending['from_version'])
-        raise snapshot_bad!("snapshot verification: no protected pair for #{pending['from_version']}", 77) unless pair_slot
+        unless pair_slot
+          raise snapshot_bad!("snapshot verification: no protected pair for #{pending['from_version']}", 77)
+        end
         pair = verify_pair!(pair_slot, tool)
         verify_candidate!(tool, version, pending, "integrity: #{tool}@#{version} changed after its trial")
         trial_data = File.join(trial_root, tool, version, 'data')
@@ -1542,12 +1490,8 @@ module UG
         )
         promote = nil
         unless pending['stateless']
-          promote = {
-            'trial_slot' => version,
-            'version' => version,
-            'trial_data_digest' => pending['trial_data_digest'],
-            'paths' => decls[:rel_paths]
-          }
+          promote = { 'trial_slot' => version, 'version' => version,
+                      'trial_data_digest' => pending['trial_data_digest'], 'paths' => decls[:rel_paths] }
         end
         ts['accepted'] = accepted
         ts['running'] = version
@@ -1555,14 +1499,9 @@ module UG
         ts['pending'] = nil
         ts['held'] = nil
         ts['blocked'] = nil
-        ts['cleanup'] = {
-          'keep_slot' => pair_slot,
-          'keep_version' => pending['from_version'],
-          'prune_slots' => prune_slots,
-          'accepted_version' => version,
-          'decision_at' => iso,
-          'promote' => promote
-        }
+        ts['cleanup'] = { 'keep_slot' => pair_slot, 'keep_version' => pending['from_version'],
+                          'prune_slots' => prune_slots, 'accepted_version' => version,
+                          'decision_at' => iso, 'promote' => promote }
         save_state(state)
         test_stop!('acceptance')
         finish_cleanup!(tool, ts, state)
@@ -1655,7 +1594,7 @@ module UG
         end
       end
       if recovered && pair_record.nil?
-        remove_partials!(tool)
+        remove_prefixed!(File.join(pairs_dir, tool), '.partial-')
         staging_target = File.join(staging_dir, tool, pending['version'])
         remove_managed_tree!(staging_target) if Files.lstat(staging_target)
         ts['pending'] = nil
@@ -1708,7 +1647,9 @@ module UG
           end
           switch_current(tool, previous_version)
           current = current_version(tool)
-          raise snapshot_bad!('snapshot verification: the switched version is not the restored pair', 77) unless current == previous_version
+          unless current == previous_version
+            raise snapshot_bad!('snapshot verification: the switched version is not the restored pair', 77)
+          end
           accepted = accepted_from_record(record)
         else
           accepted = ts['accepted']
@@ -1724,7 +1665,8 @@ module UG
       rescue UG::Error, SystemCallError => e
         block_tool!(ts, state, e.message, 'restoring')
         raise if e.is_a?(UG::Error) && e.code == 77
-        raise UG::Error.new(1, 'restore-failed', "restore failed: #{e.message}", 'keep starts blocked and report the failed step')
+        raise UG::Error.new(1, 'restore-failed', "restore failed: #{e.message}",
+                            'keep starts blocked and report the failed step')
       end
     end
 
@@ -1804,10 +1746,6 @@ module UG
       end
     end
 
-    def remove_partials!(tool)
-      remove_prefixed!(File.join(pairs_dir, tool), '.partial-')
-    end
-
     def resolve_action(opts)
       tool = validate_tool!(opts[:tool])
       state = load_state
@@ -1867,7 +1805,10 @@ module UG
 
     def validate_candidate_exists!(tool, version)
       dir = File.join(@root, 'tools', tool, version)
-      raise settings!("the candidate #{tool}@#{version} is not installed in the tool store; install it without switching first") unless Files.lstat(dir)
+      unless Files.lstat(dir)
+        raise settings!("the candidate #{tool}@#{version} is not installed in the tool store; " \
+                        'install it without switching first')
+      end
       protected_folder!(dir, "#{dir} is not a protected version folder")
       tool_entries_for(version, tool)
     end
@@ -1928,61 +1869,36 @@ if $PROGRAM_NAME == __FILE__
     puts UG::Result.codes_text
     exit 0
   end
-  opts = { test_mode: false, json: false }
-  positional = []
-  need = lambda do |args_left, flag|
-    value = args_left.shift
-    UG::Recovery.usage("#{flag} needs a value") if value.nil? || value.empty?
-    value
-  end
-  value_options = {
-    '--root' => :root, '--home' => :home, '--store' => :store, '--tool' => :tool,
-    '--version' => :version, '--confirm' => :confirm, '--test-stop-at' => :stop_at,
-    '--test-pause-at' => :pause_at, '--test-pause-file' => :pause_file
-  }
-  number_options = { '--test-free-bytes' => :free_bytes, '--free-bytes' => :free_bytes }
-  inline_options = %w[--root --home --store --tool --version --confirm --test-free-bytes --free-bytes]
-  until args.empty?
-    arg = args.shift
-    if arg == '--test-mode'
-      opts[:test_mode] = true
-    elsif arg == '--json'
-      opts[:json] = true
-    elsif value_options.key?(arg)
-      opts[value_options[arg]] = need.call(args, arg)
-    elsif number_options.key?(arg)
-      value = need.call(args, arg)
-      UG::Recovery.usage("#{arg} needs a whole number") unless value =~ /\A\d+\z/
-      opts[number_options[arg]] = value.to_i
-    elsif arg.start_with?('--') && arg.include?('=') && inline_options.include?(arg.split('=', 2).first)
-      flag, value = arg.split('=', 2)
-      if number_options.key?(flag)
-        UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
-        opts[:free_bytes] = value.to_i
-      else
-        opts[value_options[flag]] = value
-      end
-    elsif arg.start_with?('--')
-      UG::Recovery.usage("unknown option #{arg}")
-    else
-      positional << arg
+  value_names = %w[--root --home --store --tool --version --confirm --test-stop-at --test-pause-at
+                   --test-pause-file --test-free-bytes --free-bytes]
+  pending = nil
+  args.each do |arg|
+    if pending
+      UG::Recovery.usage("#{pending} needs a value") if arg.empty?
+      pending = nil
+    elsif value_names.include?(arg)
+      pending = arg
+    elsif arg.start_with?('--test-free-bytes=', '--free-bytes=')
+      value = arg.split('=', 2).last
+      UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
     end
   end
-
+  UG::Recovery.usage("#{pending} needs a value") if pending
+  parsed = UG::CLI.parse('ug-recover', args, UG::Recovery::CLI_SPEC)
+  UG::Recovery.usage(parsed[:error]) if parsed[:error]
+  opts = { test_mode: false, json: false }.merge(parsed[:values])
+  positional = parsed[:positional]
   action = positional.shift
   if action.nil? || action.empty?
-    UG::Recovery.usage('usage: ug-recover --root DIR <prepare|protect|try|accept|revert|recover|resolve|verify|status> [options]')
+    UG::Recovery.usage(UG::Recovery::CLI_SPEC[:usage])
   end
   unless positional.empty?
     UG::Recovery.usage("unexpected argument #{positional.first}")
   end
-  unless opts[:root]
-    UG::Recovery.usage('--root needs a path')
-  end
+  UG::Recovery.usage('--root needs a path') unless opts[:root]
   if opts[:pause_at].nil? != opts[:pause_file].nil?
     UG::Recovery.usage('--test-pause-at and --test-pause-file must be given together')
   end
-
   begin
     if action == 'status'
       recovery = UG::Recovery.new(root: opts[:root], test_mode: false)
@@ -1990,17 +1906,10 @@ if $PROGRAM_NAME == __FILE__
       exit 0
     end
     commands = %w[prepare protect try accept revert recover resolve verify]
-    unless commands.include?(action)
-      UG::Recovery.usage("unknown command #{action}")
-    end
+    UG::Recovery.usage("unknown command #{action}") unless commands.include?(action)
     recovery = UG::Recovery.new(
-      root: opts[:root],
-      test_mode: opts[:test_mode],
-      home: opts[:home],
-      store: opts[:store],
-      free_bytes: opts[:free_bytes],
-      stop_at: opts[:stop_at],
-      pause_at: opts[:pause_at],
+      root: opts[:root], test_mode: opts[:test_mode], home: opts[:home], store: opts[:store],
+      free_bytes: opts[:free_bytes], stop_at: opts[:stop_at], pause_at: opts[:pause_at],
       pause_file: opts[:pause_file]
     )
     recovery.authorize!
