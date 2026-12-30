@@ -1547,16 +1547,16 @@
 +        mode = 0o644
 
 @ 42.2 core/lib/places.rb
--        switch_current(commit)
-+        switch_current(old_commit || commit)
+-                run: ->(_) { switch_current(commit) },
++                run: ->(_) { switch_current(old_commit || commit) },
 
 @ 42.3 core/lib/places.rb
 -      if !Files.lstat(path)
 +      if false
 
 @ 42.4 core/lib/places.rb
--        make_link_readable(File.join(@store, 'current')) if old_commit
-+        nil
+-                  make_link_readable(File.join(@store, 'current')) if old_commit
++                  nil
 
 @ 42.5 core/lib/places.rb
 -      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
@@ -1607,8 +1607,8 @@
 +            if false
 
 @ 42.17 core/lib/places.rb
--        attempt.call { call_links(state[:links_from], state[:links_to], false) }
-+        nil
+-                undo: ->(_) { call_links(new_links, old_links, false) })
++                undo: ->(_) { nil })
 
 @ 42.18 core/lib/places.rb
 -            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
@@ -1725,8 +1725,8 @@
 +            if false
 
 @ 43.12 core/lib/links.rb
--              moved << backup_key
-+              moved << key
+-              moved << extra
++              moved << _key
 
 @ 43.13 core/lib/links.rb
 -        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
@@ -1737,7 +1737,7 @@
 +        raise Refused.new('bad_request')
 
 @ 43.15 core/lib/links.rb
--              put_symlink(path, target) if st.nil? || st.symlink?
+-              put_symlink(path, extra) if st.nil? || st.symlink?
 +              nil
 
 @ 43.16 core/lib/links.rb
@@ -2961,7 +2961,7 @@
 +      missing << 'places.yml' if false
 
 @ 42.30 core/lib/places.rb
--          UG::Places.remove_approval(@data) rescue nil
+-          UG::Places.remove_approval(@data) rescue nil if approved_withdrawal
 +          nil
 
 @ 42.31 core/lib/places.rb
@@ -3310,16 +3310,16 @@
 +      state['revoked'][name] = nil if false
 
 @ 45.28 core/lib/places.rb
--      attempt.call { restore_keys!(state[:keys], state[:keys_state]) } if state[:keys]
-+      nil
+-      tx.step('keys', priority: 2, undo: ->(_) { restore_keys!(keys, effective) })
++      tx.step('keys', priority: 2, undo: ->(_) { nil })
 
 @ 45.28 core/lib/places.rb
 -      %w[switched cleanup].include?(doc['phase'])
 +      true
 
 @ 45.29 core/lib/places.rb
--      remove_stale_keys!(keys_dir, doc['stale_keys'])
-+      nil
+-        remove_stale_keys!(keys_dir, doc['stale_keys'])
++        nil
 
 @ 45.30 core/lib/places.rb
 -        'phase' => { type: :string, pattern: ->(v) { JOURNAL_PHASES.include?(v) }, required: true },

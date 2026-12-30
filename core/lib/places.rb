@@ -7,6 +7,7 @@ require 'tmpdir'
 require_relative 'paths'
 require_relative 'schema'
 require_relative 'sync'
+require_relative 'transaction'
 require_relative 'tools'
 require_relative 'links'
 require_relative 'services'
@@ -907,90 +908,92 @@ module UG
           'services_existed' => services_manifest_existed,
           'services_backup' => services_manifest_existed ? Base64.strict_encode64(services_manifest_old) : nil
         }
-        write_journal(journal)
+        moved = []
+        tx = Transaction.new(journal: journal, write: ->(doc) { write_journal(doc) },
+                             advance: ->(doc, phase) { advance_journal!(doc, phase) },
+                             clear: -> { clear_journal! rescue nil })
+        tx.step('links', priority: 1,
+                run: ->(_) {
+                  UG::Secrets.record_grants!(@data, @secret_grants, prepare_keys.keys)
+                  make_link_readable(File.join(@store, 'current')) if old_commit
+                  moved = call_links(old_links, new_links, false)
+                },
+                undo: ->(_) { call_links(new_links, old_links, false) })
+        tx.step('keys', priority: 2,
+                run: ->(_) {
+                  ensure_keys_dir!(keys_dir)
+                  prepare_keys.keys.sort.each do |name|
+                    UG::Secrets.ensure_not_revoked!(@data, name)
+                    path = File.join(keys_dir, name)
+                    next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
+                    write_key_file!(path, prepare_keys[name])
+                  end
+                },
+                undo: ->(_) { restore_keys!(key_snapshot) unless key_snapshot.empty? })
+        tx.step('manifest', priority: 3,
+                run: ->(_) {
+                  write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements, writable_doc)
+                },
+                undo: ->(_) { restore_manifest_file!(mpath, manifest_existed, manifest_old, nil, 'places manifest') })
+        tx.step('owner', priority: 5,
+                run: ->(_) { commit_copy_created = stage_owner_only!(source, owner_only, commit) },
+                undo: ->(_) { remove_owner_tree!(commit_copy_created, 'owner commit copy') })
+        tx.step('services', priority: 4,
+                run: ->(_) {
+                  write_services_manifest!(services_manifest_path, commit, services, owner_only, tools,
+                                           writable_doc, protected_paths)
+                },
+                undo: ->(_) {
+                  restore_manifest_file!(services_manifest_path, services_manifest_existed,
+                                         services_manifest_old, nil, 'services manifest')
+                })
+        tx.step('target', priority: 6,
+                run: ->(_) {
+                  unless reuse
+                    File.rename(stage, target)
+                    stage = nil
+                    created_target = target
+                  end
+                },
+                undo: ->(_) { remove_owner_tree!(created_target, 'new commit folder') })
+        tx.step('switched', priority: 0,
+                run: ->(_) { switch_current(commit) },
+                undo: ->(_) { switch_current(old_commit) })
+        tx.step(run: ->(_) { verify_pair!(commit, plans) })
+        tx.step('cleanup', run: ->(_) {
+          remove_stale_keys!(keys_dir, stale_keys)
+          unless stale_keys.empty? && old_drop.empty?
+            write_manifest!(mpath, commit, new_links, keep_keys, [], placements, writable_doc)
+          end
+          prune_commits(commit, [old_commit])
+          UG::Places.remove_approval(@data) rescue nil if approved_withdrawal
+          begin
+            clear_journal!
+          rescue StandardError
+            nil
+          end
+          journal_written = false
+          begin
+            prune_commits(commit)
+          rescue StandardError
+            nil
+          end
+        })
+        tx.write_initial!
         journal_written = true
-        advance_journal!(journal, 'links')
-
-        UG::Secrets.record_grants!(@data, @secret_grants, prepare_keys.keys) unless check
-        make_link_readable(File.join(@store, 'current')) if old_commit
-        moved = call_links(old_links, new_links, false)
-        links_applied = true
-        advance_journal!(journal, 'keys')
-
-        ensure_keys_dir!(keys_dir)
-        prepare_keys.keys.sort.each do |name|
-          UG::Secrets.ensure_not_revoked!(@data, name)
-          path = File.join(keys_dir, name)
-          next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
-          write_key_file!(path, prepare_keys[name])
-        end
-        advance_journal!(journal, 'manifest')
-
-        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements, writable_doc)
-        manifest_written = true
-        advance_journal!(journal, 'owner')
-
-        commit_copy_created = stage_owner_only!(source, owner_only, commit)
-        advance_journal!(journal, 'services')
-        write_services_manifest!(services_manifest_path, commit, services, owner_only, tools, writable_doc, protected_paths)
-        services_manifest_written = true
-        advance_journal!(journal, 'target')
-
-        if reuse
-          target = nil
-        else
-          File.rename(stage, target)
-          stage = nil
-          created_target = target
-        end
-        advance_journal!(journal, 'switched')
-
-        switch_current(commit)
-        switched = true
-        verify_pair!(commit, plans)
-        advance_journal!(journal, 'cleanup')
-
-        remove_stale_keys!(keys_dir, stale_keys)
-        unless stale_keys.empty? && old_drop.empty?
-          write_manifest!(mpath, commit, new_links, keep_keys, [], placements, writable_doc)
-        end
-        prune_commits(commit, [old_commit])
-        if approved_withdrawal
-          UG::Places.remove_approval(@data) rescue nil
-        end
-        begin
-          clear_journal!
-        rescue StandardError
-          nil
-        end
-        journal_written = false
-        begin
-          prune_commits(commit)
-        rescue StandardError
-          nil
-        end
-        links_applied = false
+        tx.run!
         result = { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
         result['writable'] = Writable.report(writable_doc) unless Writable.empty?(writable_doc)
         result
       rescue StandardError
-        manifests = []
-        if manifest_written
-          manifests << [mpath, manifest_existed, manifest_old, nil, 'places manifest']
+        failures = tx ? tx.undo!(clear: journal_written) : []
+        if !key_snapshot.empty? && !(tx && tx.done?('keys'))
+          begin
+            restore_keys!(key_snapshot)
+          rescue StandardError => error
+            failures << error
+          end
         end
-        if services_manifest_written
-          manifests << [services_manifest_path, services_manifest_existed, services_manifest_old, nil,
-                        'services manifest']
-        end
-        failures = rollback_state!(
-          switched: switched, switch_to: old_commit,
-          links: links_applied, links_from: new_links, links_to: old_links,
-          keys: key_snapshot.empty? ? nil : key_snapshot,
-          manifests: manifests,
-          owner_copy: commit_copy_created ? [commit_copy_created, 'owner commit copy'] : nil,
-          target: created_target ? [created_target, 'new commit folder'] : nil,
-          journal: journal_written
-        )
         unless failures.empty?
           raise UG::Error.new(70, 'places-rollback',
                               'the places step failed and could not be rolled back',
@@ -1355,30 +1358,6 @@ module UG
       FileUtils.rm_rf(path)
     end
 
-    def rollback_state!(state)
-      failures = []
-      attempt = lambda do |&step|
-        begin
-          step.call
-        rescue StandardError => error
-          failures << error
-        end
-      end
-      attempt.call { switch_current(state[:switch_to]) } if state[:switched]
-      if state[:links]
-        attempt.call { call_links(state[:links_from], state[:links_to], false) }
-      end
-      attempt.call { restore_keys!(state[:keys], state[:keys_state]) } if state[:keys]
-      Array(state[:manifests]).each do |path, existed, bytes, max, label|
-        attempt.call { restore_manifest_file!(path, existed, bytes, max, label) }
-      end
-      if state[:owner_copy]
-        attempt.call { remove_owner_tree!(state[:owner_copy][0], state[:owner_copy][1]) }
-      end
-      attempt.call { remove_owner_tree!(state[:target][0], state[:target][1]) } if state[:target]
-      attempt.call { clear_journal! } if failures.empty? && state[:journal]
-      failures
-    end
 
     def read_journal_target_manifest!(commit)
       mpath = manifest_path(commit)
@@ -1418,7 +1397,7 @@ module UG
       true
     end
 
-    def finalize_journal!(doc, path)
+    def finalize_journal!(doc, _path)
       commit = doc['new']
       target = File.join(@store, commit)
       tst = begin
@@ -1443,18 +1422,20 @@ module UG
       if doc['remove_approval']
         check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval')
       end
-
-      call_links(doc['old_links'], doc['new_links'], false)
       keys_dir = File.join(@store, KEYS_DIR)
-      ensure_keys_dir!(keys_dir)
-      remove_stale_keys!(keys_dir, doc['stale_keys'])
-      if stored_drop != []
-        raw['drop'] = []
-        Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
-      end
-      prune_commits(commit)
-      remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
-      clear_journal!
+      tx = Transaction.new(clear: -> { clear_journal! })
+      tx.step('links', finish: ->(_) { call_links(doc['old_links'], doc['new_links'], false) })
+      tx.step('cleanup', finish: ->(_) {
+        ensure_keys_dir!(keys_dir)
+        remove_stale_keys!(keys_dir, doc['stale_keys'])
+        if stored_drop != []
+          raw['drop'] = []
+          Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
+        end
+        prune_commits(commit)
+        remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
+      })
+      tx.finish!
     end
 
     def rollback_journal!(doc, _path)
@@ -1466,25 +1447,29 @@ module UG
       doc['keys_before'].each do |name, value|
         keys[name] = value.nil? ? nil : journal_bytes(value, 4_194_304)
       end
-      manifests = [
-        [manifest_path(doc['new']), doc['places_existed'],
-         doc['places_existed'] ? journal_bytes(doc['places_backup'], 1_048_576) : nil,
-         1_048_576, 'places manifest'],
-        [File.join(@data, SERVICES_DIR, "#{doc['new']}.json"), doc['services_existed'],
-         doc['services_existed'] ? journal_bytes(doc['services_backup'], 2_097_152) : nil,
-         2_097_152, 'services manifest']
-      ]
-      failures = rollback_state!(
-        switched: false,
-        links: true, links_from: doc['new_links'], links_to: doc['old_links'],
-        keys: keys, keys_state: effective,
-        manifests: manifests,
-        owner_copy: doc['owner_copy_existed'] ? nil :
-          [File.join(@data, COMMITS_DIR, doc['new']), 'owner commit copy'],
-        target: doc['target_reused'] || doc['new'] == doc['old'] ? nil :
-          [File.join(@store, doc['new']), 'new commit folder'],
-        journal: true
-      )
+      places_backup = doc['places_existed'] ? journal_bytes(doc['places_backup'], 1_048_576) : nil
+      services_backup = doc['services_existed'] ? journal_bytes(doc['services_backup'], 2_097_152) : nil
+      tx = Transaction.new(clear: -> { clear_journal! })
+      tx.step('links', priority: 1,
+              undo: ->(_) { call_links(doc['new_links'], doc['old_links'], false) })
+      tx.step('keys', priority: 2, undo: ->(_) { restore_keys!(keys, effective) })
+      tx.step('manifest', priority: 3, undo: ->(_) {
+        restore_manifest_file!(manifest_path(doc['new']), doc['places_existed'], places_backup,
+                               1_048_576, 'places manifest')
+      })
+      tx.step('services', priority: 4, undo: ->(_) {
+        restore_manifest_file!(File.join(@data, SERVICES_DIR, "#{doc['new']}.json"),
+                               doc['services_existed'], services_backup, 2_097_152, 'services manifest')
+      })
+      tx.step('owner', priority: 5, undo: ->(_) {
+        path = doc['owner_copy_existed'] ? nil : File.join(@data, COMMITS_DIR, doc['new'])
+        remove_owner_tree!(path, 'owner commit copy')
+      })
+      tx.step('target', priority: 6, undo: ->(_) {
+        path = doc['target_reused'] || doc['new'] == doc['old'] ? nil : File.join(@store, doc['new'])
+        remove_owner_tree!(path, 'new commit folder')
+      })
+      failures = tx.undo!(all: true, clear: true, fail_fast: true)
       raise failures.first unless failures.empty?
     end
 
