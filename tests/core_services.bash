@@ -2762,3 +2762,58 @@ t_42_57() {
   [[ $receipt != *RUBYLIB* && $receipt != *NODE_PATH* && $receipt != *PYTHONPATH* && $receipt != *LD_PRELOAD* ]] ||
     fail 'hostile plugin/library search variables leaked into the verified release launch'
 }
+
+t_50_101() {
+  local out
+  out=$(/usr/bin/ruby -rtimeout - "$UG_REPO_ROOT/core" <<'RUBY'
+require 'timeout'
+require File.join(ARGV[0], 'lib', 'process')
+begin
+  status, _out, _err, timed_out = Timeout.timeout(3) do
+    UG::ChildProcess.run(['/usr/bin/true'], env: { 'PATH' => '/usr/bin:/bin' }, timeout: 5,
+                         max_output: 65_536, stdin: 'x' * 1_048_576)
+  end
+  abort 'stdin EPIPE handling timed out' if timed_out
+  abort 'stdin EPIPE handling changed the exit status' unless status.success?
+rescue Timeout::Error
+  abort 'stdin EPIPE handling stalled'
+end
+class IO
+  alias_method :prim_write_nonblock, :write_nonblock
+  def write_nonblock(*)
+    raise Errno::EIO, 'stub'
+  end
+end
+begin
+  UG::ChildProcess.run(['/usr/bin/true'], env: { 'PATH' => '/usr/bin:/bin' }, timeout: 5,
+                       max_output: 65_536, stdin: 'x' * 1024)
+  abort 'a non-EPIPE stdin write error was swallowed'
+rescue Errno::EIO
+end
+puts 'ok'
+RUBY
+) || fail "stdin EPIPE handling failed: $out"
+  assert_eq 'ok' "$out" 'child stdin EPIPE closes the sender and other errors raise'
+}
+
+t_50_100() {
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'process')
+abort 'a missing process raised' unless UG::ChildProcess.stop(999_999_999, grace: 0).nil?
+class << Process
+  alias_method :prim_orig_kill, :kill
+  def kill(*)
+    raise Errno::EPERM, 'stub'
+  end
+end
+begin
+  UG::ChildProcess.stop(999_999_999, grace: 0)
+  abort 'EPERM from a process signal was swallowed'
+rescue Errno::EPERM
+  puts 'ok'
+end
+RUBY
+) || fail "signal ESRCH handling failed: $out"
+  assert_eq 'ok' "$out" 'only ESRCH is ignored when signaling a process group'
+}

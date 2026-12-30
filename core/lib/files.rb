@@ -106,8 +106,7 @@ module UG
     end
 
     def strict_json(text, max_nesting: 100)
-      JSON.parse(text, object_class: StrictHash, max_nesting: max_nesting)
-      JSON.parse(text, max_nesting: max_nesting)
+      JSON.parse(text, object_class: StrictHash, max_nesting: max_nesting) && JSON.parse(text, max_nesting: max_nesting)
     end
 
     def known_hosts(path = '/etc/ssh/ssh_host_ed25519_key.pub')
@@ -147,10 +146,10 @@ module UG
         retry
       end
       begin
+        file.binmode
         file.write(bytes)
         file.chmod(mode)
-        file.flush
-        file.fsync
+        file.fsync if file.flush
         file.close
         File.rename(tmp, path)
         tmp = nil

@@ -1702,3 +1702,33 @@ EOF
     fail 'the package hook refusal activated a release'
   in47_cleanup_fixture
 }
+
+t_49_43() {
+  ug_mktemp_dir
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$UG_TMPDIR" <<'RUBY'
+require 'json'
+require File.join(ARGV[0], 'lib', 'places')
+base = ARGV[1]
+root = File.join(base, 'root')
+data = File.join(root, 'owner')
+store = File.join(root, 'config')
+wish = File.join(root, 'wish')
+[root, data, store, File.join(data, 'places'), wish].each { |d| Dir.mkdir(d) unless Dir.exist?(d) }
+File.write(File.join(wish, 'tools.json'), JSON.generate('format' => 1, 'tools' => []))
+p = UG::Places.new({ 'account' => { 'name' => 'agent', 'owner' => 'owner', 'folder' => root } }, data, store)
+pending = p.send(:tools_wish_pending?)
+abort "tools_wish_pending? is not a boolean: #{pending.inspect}" unless pending == true
+p.instance_variable_set(:@wish_pending, pending)
+p.instance_variable_set(:@real_commit, '0123456789abcdef0123456789abcdef01234567')
+p.instance_variable_set(:@tools_manifest, [])
+p.define_singleton_method(:configured_source_id) { 'a' * 64 }
+path = File.join(data, 'places', '0123456789abcdef0123456789abcdef01234567.json')
+p.send(:write_manifest!, path, '0123456789abcdef0123456789abcdef01234567', {}, [], [], [])
+doc = JSON.parse(File.read(path))
+abort "manifest wish_pending is #{doc['wish_pending'].inspect}" unless doc['wish_pending'] == true
+puts 'ok'
+RUBY
+) || fail "wish pending manifest check failed: $out"
+  assert_eq 'ok' "$out" 'a present wish records wish_pending true in the places manifest'
+}

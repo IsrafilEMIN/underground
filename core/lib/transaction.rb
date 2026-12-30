@@ -4,9 +4,8 @@ module UG
     attr_reader :done
 
     def initialize(journal: nil, write: nil, advance: nil, clear: nil, undo_order: :forward)
-      @journal, @write, @clear, @undo_order = journal, write, clear, undo_order
+      @journal, @write, @clear, @undo_order, @steps, @done = journal, write, clear, undo_order, [], []
       @advance = advance || (write && ->(doc, phase) { doc['phase'] = phase; write.call(doc) })
-      @steps, @done = [], []
     end
 
     def step(phase = nil, run: nil, undo: nil, priority: nil)
@@ -25,8 +24,7 @@ module UG
     end
 
     def undo!(all: false, clear: false, fail_fast: false)
-      failures = []
-      steps = all ? @steps : @done
+      failures, steps = [], all ? @steps : @done
       steps = @undo_order == :reverse ? steps.reverse :
         steps.each_with_index.sort_by { |step, index| [step.priority || (1_000 + index), index] }.map(&:first)
       steps.each do |step|

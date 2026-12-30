@@ -1190,3 +1190,48 @@ t_52_19() {
       ;;
   esac
 }
+
+t_52_22() {
+  cc_guard_fixture
+  local out
+  out=$(cc_guard_ruby walls) || fail "the guard wall check failed: $out"
+  assert_eq 'ok' "$out" 'a safe guard wall chain passes'
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'paths')
+abort 'the safe parent chain returned a value' unless UG::Paths.chain_problem('/usr/bin/true', uids: [0], acl: false).nil?
+puts 'ok'
+RUBY
+) || fail "the safe parent chain check failed: $out"
+  assert_eq 'ok' "$out" 'a safe parent chain returns nil'
+}
+
+cc_private_tree_result() {
+  /usr/bin/ruby - "$UG_REPO_ROOT/core" "$1" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'paths')
+error = ->(reason, path, _st) { raise "#{reason}: #{path}" }
+begin
+  UG::Paths.verify_private_tree!(ARGV[1], error: error)
+  puts 'ok'
+rescue StandardError => e
+  puts e.message
+end
+RUBY
+}
+
+t_52_21() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR/tree file=$UG_TMPDIR/tree/rules.json out mode
+  mkdir -m 700 "$root" || fail 'cannot make the private tree'
+  printf '{}\n' >"$file" || fail 'cannot write the private file'
+  for mode in 400 500; do
+    chmod "$mode" "$file" || fail "cannot set private file mode $mode"
+    out=$(cc_private_tree_result "$root") || fail "private tree check crashed: $out"
+    assert_eq 'ok' "$out" "private tree mode $mode is accepted"
+  done
+  for mode in 000 100; do
+    chmod "$mode" "$file" || fail "cannot set private file mode $mode"
+    out=$(cc_private_tree_result "$root") || fail "private tree check crashed: $out"
+    assert_contains 'mode:' "$out" "private tree mode $mode is refused"
+  done
+  chmod 400 "$file" || fail 'cannot restore the private file mode'
+}

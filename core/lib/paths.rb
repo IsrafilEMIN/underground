@@ -94,9 +94,7 @@ module UG
     end
 
     def chain_problem(path, uids:, acl: true, sticky: true)
-      parts = path.to_s.split('/')[1..-1] || []
-      current = ''
-      allowed = Array(uids)
+      parts, current, allowed = path.to_s.split('/')[1..-1] || [], '', Array(uids)
       parts[0...-1].each do |part|
         current += "/#{part}"
         st = Files.lstat(current, Errno::EACCES, Errno::ELOOP)
@@ -107,6 +105,7 @@ module UG
         return [:owner, current, st] if !open && !allowed.include?(st.uid)
         return [:acl, current, st] if acl && Files.acl_allows?(current)
       end
+      nil
     end
 
     def real_path(path)
@@ -120,8 +119,7 @@ module UG
 
     def walk(root, names: false, hardlink: false, validate: nil, error: nil, prefix: '', &block)
       Dir.children(root).sort.each do |name|
-        rel = prefix.empty? ? name : "#{prefix}/#{name}"
-        path = File.join(root, name)
+        rel, path = prefix.empty? ? name : "#{prefix}/#{name}", File.join(root, name)
         problem!(error, :missing, path) unless (st = Files.lstat(path))
         problem!(error, (name_problem(name) if names), path, st)
         problem!(error, :link, path, st) if st.symlink?
@@ -135,12 +133,11 @@ module UG
     end
 
     def verify_private_tree!(root, error: nil)
-      st = Files.lstat(root)
-      problem!(error, dir_problem(root, st, uids: [Process.euid], mode: 0o700, acl: true), root, st)
+      problem!(error, dir_problem(root, st = Files.lstat(root), uids: [Process.euid], mode: 0o700, acl: true), root, st)
       validate = lambda do |_rel, path, st|
         next dir_problem(path, st, uids: [Process.euid], mode: 0o700, acl: true) if st.directory?
         bad = file_problem(path, st, uid: Process.euid, hardlink: true) ||
-              ((st.mode & 0o7277).zero? ? nil : :mode)
+              ((st.mode & 0o7000) == 0 && [0o400, 0o500].include?(st.mode & 0o777) ? nil : :mode)
         bad || (Files.acl_allows?(path) ? :acl : nil)
       end
       walk(root, names: true, validate: validate, error: error)
@@ -197,12 +194,11 @@ module UG
       problem!(error, :owner, source, before) if src_uid && before.uid != src_uid || src_gid && before.gid != src_gid
       problem!(error, :mode, source, before) if src_mode && (before.mode & 0o777) != src_mode
       problem!(error, :large, source, before) if max_bytes && before.size > max_bytes
-      size = 0
+      size, buffer = 0, String.new
       File.open(source, File::RDONLY | File::NOFOLLOW) do |inp|
         problem!(error, :changed, source, before) unless (st = inp.stat).file? && Files.unchanged?(before, st)
         inp.binmode
         before_read&.call
-        buffer = String.new
         while inp.read(READ_CHUNK, buffer)
           size += buffer.bytesize
           problem!(error, :size, source, before) if expected_size && size > expected_size
@@ -277,8 +273,7 @@ module UG
       rel.split('/')[0...-1].each do |part|
         current = File.join(current, part)
         next copy_dir!(current, private, error) unless (st = Files.lstat(current))
-        bad = private ? dir_problem(current, st, uids: [Process.euid], mode: 0o700, acl: true) :
-                        (st.symlink? || !st.directory? ? :not_folder : nil)
+        bad = private ? dir_problem(current, st, uids: [Process.euid], mode: 0o700, acl: true) : !st.directory?
         problem!(error, bad && :parent, current, st)
       end
     end

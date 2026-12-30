@@ -543,7 +543,7 @@ module UG
     end
 
     def tools_wish_pending?
-      @previous_had_tools || @previous_wish_pending || Files.lstat(wish_tools_path)
+      @previous_had_tools || @previous_wish_pending || !Files.lstat(wish_tools_path).nil?
     end
 
     def read_declarations(source, old_commit, old)
