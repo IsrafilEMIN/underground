@@ -1,10 +1,59 @@
 # shellcheck shell=bash
-ug_sync_commands=(ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp)
-ug_sync_libs=(files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb cli.rb transaction.rb launchd.rb schedule.rb code_search.json sync.rb events.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb)
+ug_sync_commands=()
+ug_sync_libs=()
+ug_sync_lib_files=()
+ug_manifest_paths=()
+ug_manifest_modes=()
+ug_manifest_generated=()
+ug_manifest_load() {
+  local file=$1 line rel mode extra name re='^(bin/[a-z0-9][a-z0-9-]*|lib/[A-Za-z0-9][A-Za-z0-9._-]*) (555|444)$'
+  local -a names=()
+  ug_sync_commands=(); ug_sync_libs=(); ug_sync_lib_files=()
+  ug_manifest_paths=(); ug_manifest_modes=(); ug_manifest_generated=()
+  [[ -f $file && ! -L $file && -r $file ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    extra=''
+    if [[ $line == *' generated' ]]; then
+      extra=generated
+      line=${line% generated}
+    fi
+    [[ $line =~ $re ]] || return 1
+    rel=${BASH_REMATCH[1]}; mode=${BASH_REMATCH[2]}
+    case $rel in
+      bin/*) [[ $mode == 555 && -z $extra ]] || return 1 ;;
+      lib/*) [[ $mode == 444 ]] && [[ -z $extra || $rel == lib/known_hosts ]] || return 1 ;;
+    esac
+    for name in ${names[@]+"${names[@]}"}; do
+      [[ $name == "$rel" ]] && return 1
+    done
+    names+=("$rel")
+    ug_manifest_paths+=("$rel")
+    ug_manifest_modes+=("$mode")
+    [[ -z $extra ]] || ug_manifest_generated+=("$rel")
+    case $rel in
+      bin/*) ug_sync_commands+=("${rel#bin/}") ;;
+      lib/*)
+        [[ -n $extra ]] || ug_sync_libs+=("${rel#lib/}")
+        ug_sync_lib_files+=("${rel#lib/}") ;;
+    esac
+  done < "$file"
+  (( ${#ug_sync_commands[@]} )) && (( ${#ug_sync_libs[@]} )) || return 1
+  [[ " ${ug_manifest_generated[*]-} " == *' lib/known_hosts '* ]] || return 1
+  for name in ${ug_manifest_paths[@]+"${ug_manifest_paths[@]}"}; do
+    [[ $name == lib/install-manifest ]] && return 0
+  done
+  return 1
+}
+ug_manifest_file=${ug_manifest_file:-${ug_core_src:+$ug_core_src/lib/install-manifest}}
+[[ -n $ug_manifest_file ]] || ug_manifest_file=${BASH_SOURCE[0]%/*}/install-manifest
+if ! ug_manifest_load "$ug_manifest_file"; then
+  if declare -F ug_stop >/dev/null 2>&1; then ug_stop ug-setup unsafe "the install manifest $ug_manifest_file is not valid"; fi
+  printf 'ug-setup: refused because it could open a security wall: the install manifest %s is not valid; fix what the message names; nothing was changed\n' "$ug_manifest_file" >&2
+  return 1
+fi
 ug_sync_kept_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog)
 ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 ug_sync_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog synchost syncbin synclib syncagent toolsdaemon)
-ug_sync_lib_files=("${ug_sync_libs[@]}" known_hosts)
 ug_sync_created_dirs=()
 ug_sync_created_files=()
 
@@ -535,27 +584,41 @@ ug_sync_host_make() {
   ug_sync_staged_binding_install || return 1
   return 0
 }
-ug_sync_bin_make() {
-  local p file src
-  p=$(ug_sync_bin_path)
-  ug_sync_make_dir "$p" "$ug_trusted_owner:wheel" 755 || return 1
-  for file in "${ug_sync_commands[@]}"; do
-    src=$ug_core_src/bin/$file
-    [[ -f $src && ! -L $src ]] || { printf 'the program is missing bin/%s\n' "$file" >&2; return 1; }
-    ug_sync_copy_file "$src" "$p/$file" 555 "$ug_trusted_owner:wheel" || return 1
+ug_manifest_path() {
+  case $1 in
+    bin) ug_sync_bin_path ;;
+    lib) ug_sync_lib_path ;;
+  esac
+}
+ug_manifest_logical() {
+  case $1 in
+    bin) ug_sync_bin_logical ;;
+    lib) ug_sync_lib_logical ;;
+  esac
+}
+ug_manifest_names() {
+  local kind=$1 rel
+  for rel in ${ug_manifest_paths[@]+"${ug_manifest_paths[@]}"}; do
+    [[ $rel == "$kind/"* ]] && printf '%s\n' "${rel#*/}"
   done
 }
-ug_sync_lib_make() {
-  local p file src kh
-  p=$(ug_sync_lib_path)
+ug_manifest_make() {
+  local kind=$1 p rel mode generated kh i=0 n=${#ug_manifest_paths[@]}
+  p=$(ug_manifest_path "$kind")
   ug_sync_make_dir "$p" "$ug_trusted_owner:wheel" 755 || return 1
-  for file in "${ug_sync_libs[@]}"; do
-    src=$ug_core_src/lib/$file
-    [[ -f $src && ! -L $src ]] || { printf 'the program is missing lib/%s\n' "$file" >&2; return 1; }
-    ug_sync_copy_file "$src" "$p/$file" 444 "$ug_trusted_owner:wheel" || return 1
+  while (( i < n )); do
+    rel=${ug_manifest_paths[i]}; mode=${ug_manifest_modes[i]}; i=$((i+1))
+    [[ $rel == "$kind/"* ]] || continue
+    generated=0
+    case " ${ug_manifest_generated[*]-} " in *" $rel "*) generated=1 ;; esac
+    if (( generated )); then
+      kh=$(ug_sync_known_hosts_content) || { printf 'cannot read the Mac public ed25519 SSH host key\n' >&2; return 1; }
+      ug_put_file "$p/${rel#*/}" "$mode" "$ug_trusted_owner:wheel" "$kh"$'\n' || return 1
+      continue
+    fi
+    [[ -f $ug_core_src/$rel && ! -L $ug_core_src/$rel ]] || { printf 'the program is missing %s\n' "$rel" >&2; return 1; }
+    ug_sync_copy_file "$ug_core_src/$rel" "$p/${rel#*/}" "$mode" "$ug_trusted_owner:wheel" || return 1
   done
-  kh=$(ug_sync_known_hosts_content) || { printf 'cannot read the Mac public ed25519 SSH host key\n' >&2; return 1; }
-  ug_put_file "$p/known_hosts" 444 "$ug_trusted_owner:wheel" "$kh"$'\n' || return 1
 }
 ug_sync_item_make() { ug_item_make "$1" "$2"; }
 
@@ -566,31 +629,27 @@ ug_sync_host_check() {
   p=$(ug_sync_host_path)
   ug_sync_file_is "$p" "$cfg_owner" 600 && [[ $(<"$p") == "$cfg_sync_json" ]]
 }
-ug_sync_bin_check() {
-  local p file src
-  p=$(ug_sync_bin_path)
+ug_manifest_check() {
+  local kind=$1 p rel mode want kh='' i=0 n=${#ug_manifest_paths[@]}
+  local -a names=()
+  p=$(ug_manifest_path "$kind")
   ug_sync_dir_is "$p" "$ug_trusted_owner" 755 || return 1
-  ug_sync_entries_only "$p" "${ug_sync_commands[@]}" || return 1
-  for file in "${ug_sync_commands[@]}"; do
-    src=$ug_core_src/bin/$file
-    [[ -f $src && ! -L $src ]] || return 1
-    ug_sync_file_is "$p/$file" "$ug_trusted_owner" 555 || return 1
-    cmp -s "$src" "$p/$file" || return 1
-  done
-}
-ug_sync_lib_check() {
-  local p file src kh
-  p=$(ug_sync_lib_path)
-  ug_sync_dir_is "$p" "$ug_trusted_owner" 755 || return 1
-  kh=$(ug_sync_known_hosts_content) || return 1
-  ug_sync_entries_only "$p" "${ug_sync_lib_files[@]}" || return 1
-  ug_sync_file_is "$p/known_hosts" "$ug_trusted_owner" 444 || return 1
-  [[ $(<"$p/known_hosts") == "$kh" ]] || return 1
-  for file in "${ug_sync_libs[@]}"; do
-    src=$ug_core_src/lib/$file
-    [[ -f $src && ! -L $src ]] || return 1
-    ug_sync_file_is "$p/$file" "$ug_trusted_owner" 444 || return 1
-    cmp -s "$src" "$p/$file" || return 1
+  while IFS= read -r rel; do
+    [[ -n $rel ]] && names+=("$rel")
+  done < <(ug_manifest_names "$kind")
+  ug_sync_entries_only "$p" ${names[@]+"${names[@]}"} || return 1
+  if [[ $kind == lib ]]; then kh=$(ug_sync_known_hosts_content) || return 1; fi
+  while (( i < n )); do
+    rel=${ug_manifest_paths[i]}; mode=${ug_manifest_modes[i]}; i=$((i+1))
+    [[ $rel == "$kind/"* ]] || continue
+    want=$p/${rel#*/}
+    ug_sync_file_is "$want" "$ug_trusted_owner" "$mode" || return 1
+    case " ${ug_manifest_generated[*]-} " in
+      *" $rel "*) [[ $(<"$want") == "$kh" ]] || return 1 ;;
+      *)
+        [[ -f $ug_core_src/$rel && ! -L $ug_core_src/$rel ]] || return 1
+        cmp -s "$ug_core_src/$rel" "$want" || return 1 ;;
+    esac
   done
 }
 ug_sync_agent_check() {
@@ -665,38 +724,32 @@ ug_sync_host_undo() {
     rm -f -- "$p" || return 1
   fi
 }
-ug_sync_bin_undo() {
-  local p file
-  p=$(ug_sync_bin_path)
+ug_manifest_undo() {
+  local kind=$1 p logical rel
+  local -a names=()
+  p=$(ug_manifest_path "$kind"); logical=$(ug_manifest_logical "$kind")
   if [[ -e $p || -L $p ]]; then
     if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_dir_created "$p"; then return 0; fi
     [[ -d $p && ! -L $p ]] || return 1
-    ug_sync_entries_only "$p" "${ug_sync_commands[@]}" || { printf '%s holds files ug-setup did not make\n' "$(ug_sync_bin_logical)" >&2; return 1; }
-    for file in "${ug_sync_commands[@]}"; do
-      if [[ -e $p/$file || -L $p/$file ]]; then
-        [[ -f $p/$file && ! -L $p/$file ]] || return 1
-        rm -f -- "$p/$file" || return 1
+    while IFS= read -r rel; do
+      [[ -n $rel ]] && names+=("$rel")
+    done < <(ug_manifest_names "$kind")
+    ug_sync_entries_only "$p" ${names[@]+"${names[@]}"} || { printf '%s holds files ug-setup did not make\n' "$logical" >&2; return 1; }
+    for rel in ${names[@]+"${names[@]}"}; do
+      if [[ -e $p/$rel || -L $p/$rel ]]; then
+        [[ -f $p/$rel && ! -L $p/$rel ]] || return 1
+        rm -f -- "$p/$rel" || return 1
       fi
     done
     rmdir -- "$p" || return 1
   fi
 }
-ug_sync_lib_undo() {
-  local p file
-  p=$(ug_sync_lib_path)
-  if [[ -e $p || -L $p ]]; then
-    if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_dir_created "$p"; then return 0; fi
-    [[ -d $p && ! -L $p ]] || return 1
-    ug_sync_entries_only "$p" "${ug_sync_lib_files[@]}" || { printf '%s holds files ug-setup did not make\n' "$(ug_sync_lib_logical)" >&2; return 1; }
-    for file in "${ug_sync_lib_files[@]}"; do
-      if [[ -e $p/$file || -L $p/$file ]]; then
-        [[ -f $p/$file && ! -L $p/$file ]] || return 1
-        rm -f -- "$p/$file" || return 1
-      fi
-    done
-    rmdir -- "$p" || return 1
-  fi
-}
+ug_sync_bin_make() { ug_manifest_make bin; }
+ug_sync_lib_make() { ug_manifest_make lib; }
+ug_sync_bin_check() { ug_manifest_check bin; }
+ug_sync_lib_check() { ug_manifest_check lib; }
+ug_sync_bin_undo() { ug_manifest_undo bin; }
+ug_sync_lib_undo() { ug_manifest_undo lib; }
 ug_sync_item_undo() { ug_item_undo "$1" "$2"; }
 
 ug_sync_source_binding_info() {
