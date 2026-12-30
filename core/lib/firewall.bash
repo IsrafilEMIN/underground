@@ -453,8 +453,12 @@ ug_firewall_clear() {
 }
 ug_firewall_prod_conf_write() { ug_put_file "$(ug_fw_prod_conf_path)" 444 root:wheel "$(ug_firewall_prod_rules)"$'\n'; }
 ug_firewall_prod_conf_check() {
-  local f; f=$(ug_fw_prod_conf_path)
-  [[ -f $f && ! -L $f && $(ug_mode_of "$f") == 444 && $(<"$f") == "$(ug_firewall_prod_rules)" ]]
+  local f meta
+  f=$(ug_fw_prod_conf_path)
+  [[ -f $f && ! -L $f ]] || return 1
+  meta=$(ug_owner_of "$f") || return 1
+  case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) return 1 ;; esac
+  [[ $(ug_mode_of "$f") == 444 && $(<"$f") == "$(ug_firewall_prod_rules)" ]]
 }
 ug_firewall_prod_loader_write() {
   local content
@@ -798,6 +802,100 @@ _ug_firewall_prod_ipv6_ok() {
   esac
   return 0
 }
+_ug_firewall_prod_ipv6_groups() {
+  local ip=$1 left right part out='' missing i
+  local -a left_parts=() right_parts=()
+  if [[ $ip == *::* ]]; then
+    left=${ip%%::*}
+    right=${ip#*::}
+    if [[ -n $left ]]; then
+      IFS=: read -r -a left_parts <<<"$left" || return 1
+    fi
+    if [[ -n $right ]]; then
+      IFS=: read -r -a right_parts <<<"$right" || return 1
+    fi
+    missing=$((8 - ${#left_parts[@]} - ${#right_parts[@]}))
+    (( missing >= 0 )) || return 1
+    for part in ${left_parts[@]+"${left_parts[@]}"}; do out+="${out:+ }$part"; done
+    for ((i = 0; i < missing; i++)); do out+="${out:+ }0"; done
+    for part in ${right_parts[@]+"${right_parts[@]}"}; do out+="${out:+ }$part"; done
+  else
+    IFS=: read -r -a left_parts <<<"$ip" || return 1
+    for part in ${left_parts[@]+"${left_parts[@]}"}; do out+="${out:+ }$part"; done
+  fi
+  printf '%s\n' "$out"
+}
+_ug_firewall_prod_ipv6_scope_ok() {
+  local scope=$1 addr=$2 groups part g0 g1 g2 g7 all_zero=1 loops=1 i
+  local -a g=()
+  [[ $addr == *.* ]] && return 1
+  groups=$(_ug_firewall_prod_ipv6_groups "$addr") || return 1
+  IFS=' ' read -r -a g <<<"$groups" || return 1
+  (( ${#g[@]} == 8 )) || return 1
+  for part in ${g[@]+"${g[@]}"}; do
+    [[ $part =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+  done
+  g0=$((16#${g[0]}))
+  g1=$((16#${g[1]}))
+  g2=$((16#${g[2]}))
+  g7=$((16#${g[7]}))
+  for part in ${g[@]+"${g[@]}"}; do
+    (( 16#$part == 0 )) || all_zero=0
+  done
+  for i in 0 1 2 3 4 5 6; do
+    (( 16#${g[$i]} == 0 )) || loops=0
+  done
+  case $scope in
+    loopback)
+      (( loops == 1 && g7 == 1 )) ;;
+    tailnet)
+      (( g0 == 0xfd7a && g1 == 0x115c && g2 == 0xa1e0 )) ;;
+    lan)
+      (( (g0 & 0xfe00) == 0xfc00 || (g0 & 0xffc0) == 0xfe80 )) || return 1
+      (( g0 == 0xfd7a && g1 == 0x115c && g2 == 0xa1e0 )) && return 1
+      return 0 ;;
+    internet)
+      (( all_zero == 0 )) || return 1
+      (( loops == 1 && g7 == 1 )) && return 1
+      (( (g0 & 0xfe00) == 0xfc00 )) && return 1
+      (( (g0 & 0xffc0) == 0xfe80 )) && return 1
+      (( (g0 & 0xff00) == 0xff00 )) && return 1
+      (( g0 == 0 && g1 == 0 && g2 == 0 && 16#${g[3]} == 0 && 16#${g[4]} == 0 && 16#${g[5]} == 0xffff )) && return 1
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+_ug_firewall_prod_ipv4_scope_ok() {
+  local scope=$1 addr=$2 a b c d
+  IFS=. read -r a b c d <<<"$addr"
+  a=$((10#$a)); b=$((10#$b)); c=$((10#$c)); d=$((10#$d))
+  case $scope in
+    loopback) (( a == 127 )) ;;
+    tailnet) (( a == 100 && b >= 64 && b <= 127 )) ;;
+    lan)
+      (( a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) ))
+      ;;
+    internet)
+      (( a >= 1 && a <= 223 )) || return 1
+      if (( a == 10 || a == 127 || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) )); then
+        return 1
+      fi
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+_ug_firewall_prod_path_scope_ok() {
+  local scope=$1 addr=$2 fam=$3
+  if [[ $addr == localhost ]]; then
+    [[ $scope == loopback ]] && return 0
+    return 1
+  fi
+  if [[ $fam == 4 ]]; then
+    _ug_firewall_prod_ipv4_scope_ok "$scope" "$addr"
+  else
+    _ug_firewall_prod_ipv6_scope_ok "$scope" "$addr"
+  fi
+}
 ug_firewall_prod_listeners_check() {
   local line tag kind address pid rest host port proto bracketed host_ok
   local seen_tcp22=0 seen_udp8377=0 seen_tcp443=0 missing=0 port_num
@@ -939,12 +1037,10 @@ ug_firewall_prod_parse_lsof() {
         [[ $port_part =~ ^[0-9]{1,5}$ ]] || continue
         (( 10#$port_part >= 1 && 10#$port_part <= 65535 )) || continue
         [[ -n $pid && -n $cmd ]] || continue
-        if [[ -n $proto ]]; then
-          case $proto in
-            *"$want"*) ;;
-            *) continue ;;
-          esac
-        fi
+        case $proto in
+          *"$want"*) ;;
+          *) continue ;;
+        esac
         printf 'listener %s %s %s %s\n' "$kind" "$addr" "$pid" "$cmd"
         ;;
       *)
@@ -1003,7 +1099,7 @@ ug_firewall_prod_evidence_check() {
   local scan_tcp4=0 scan_tcp6=0 scan_udp4=0 scan_udp6=0 scan_timeout=0 scan_bad=0
   local listener_lines='' ipv6_count=0 ipv6_value='' ipv6_bad=0
   local service_ssh=0 service_tern=0 service_https=0 service_stopped=0 service_bad=0
-  local path_timeout=0 path_silent=0 path_unknown=0 path_malformed=0
+  local path_timeout=0 path_silent=0 path_unknown=0 path_malformed=0 path_scope_bad=0
   local path_external_opening=0 path_outside_reachable=0 path_mismatch=0 path_incomplete=0
   local m_tcp22_4=0 m_tcp22_6=0 m_udp8377_4=0 m_udp8377_6=0 m_tcp443_4=0 m_tcp443_6=0
   local tag kind decision extra value sname sproto sport sstate
@@ -1107,6 +1203,10 @@ ug_firewall_prod_evidence_check() {
             continue
           fi
         fi
+        if ! _ug_firewall_prod_path_scope_ok "$pscope" "$paddr" "$pfam"; then
+          path_scope_bad=1
+          continue
+        fi
         case $pdecision in
           silent) path_silent=1; continue ;;
           unknown) path_unknown=1; continue ;;
@@ -1208,6 +1308,10 @@ ug_firewall_prod_evidence_check() {
   fi
   if (( path_malformed )); then
     printf 'path evidence is malformed\n' >&2
+    return 1
+  fi
+  if (( path_scope_bad )); then
+    printf 'path address does not match scope\n' >&2
     return 1
   fi
   if (( path_external_opening )); then

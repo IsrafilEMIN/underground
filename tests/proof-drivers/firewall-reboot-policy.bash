@@ -53,15 +53,6 @@ usage() {
   exit 64
 }
 
-work=''
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    case $work in
-      */ug-firewall-reboot-policy.*) rm -rf -- "$work" 2>/dev/null || true ;;
-    esac
-  fi
-}
-trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -115,6 +106,12 @@ contains() {
     *) return 1 ;;
   esac
 }
+line_equals() {
+  printf '%s\n' "$2" | awk -v want="$1" '
+    { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line); if (line == want) found = 1 }
+    END { exit !found }
+  '
+}
 read_anchor() {
   local raw rc=0
   raw=$(root_cmd /sbin/pfctl -a com.apple/opt-underground-prod -sr 2>&1) || rc=$?
@@ -141,6 +138,18 @@ run_start_check() {
   START_RC=$rc
   START_TEXT=$out
 }
+capture_anchor() {
+  read_anchor
+  BEFORE_ANCHOR_RC=$ANCHOR_RC
+  BEFORE_ANCHOR_NORM=$ANCHOR_NORM
+}
+assert_anchor_unchanged() {
+  local what=$1
+  read_anchor
+  if (( ANCHOR_RC != BEFORE_ANCHOR_RC )) || [[ $ANCHOR_NORM != "$BEFORE_ANCHOR_NORM" ]]; then
+    die "$what changed the production anchor rules"
+  fi
+}
 
 expected=$(expected_rules)
 case $mode in
@@ -150,26 +159,33 @@ case $mode in
     read_anchor
     (( ANCHOR_RC == 0 )) || die "cannot read production anchor rules: $ANCHOR_RAW"
     [[ $ANCHOR_NORM == "$expected" ]] || die "production anchor rules differ: [$ANCHOR_NORM]"
+    capture_anchor
     run_start_check
     (( START_RC == 0 )) || die "restored start check exited $START_RC instead of 0: $START_TEXT"
     [[ -z $START_TEXT ]] || die "restored start check was not quiet: $START_TEXT"
+    assert_anchor_unchanged 'the restored start check'
     job=$(root_cmd /bin/launchctl print system/underground.firewall-production 2>&1) ||
       die "production LaunchDaemon job is not loaded after reboot: $job"
-    contains 'path = /Library/LaunchDaemons/underground.firewall-production.plist' "$job" ||
+    line_equals 'path = /Library/LaunchDaemons/underground.firewall-production.plist' "$job" ||
       die 'loaded production job path differs from the protected plist'
-    contains 'program = /opt/underground/pf-load-production' "$job" ||
+    line_equals 'program = /opt/underground/pf-load-production' "$job" ||
       die 'loaded production job program differs from the production loader'
-    contains '--root' "$job" || die 'loaded production job arguments lack --root'
-    contains '/opt/underground' "$job" || die 'loaded production job arguments lack the account root'
+    line_equals '/opt/underground/pf-load-production' "$job" ||
+      die 'loaded production job arguments lack the production loader'
+    line_equals '--root' "$job" || die 'loaded production job arguments lack --root'
+    line_equals '/opt/underground' "$job" || die 'loaded production job arguments lack the account root'
     ;;
   loader-absent)
     [[ ! -e $loader && ! -L $loader ]] || skip 'the production loader is present; stage loader-absent before reboot'
+    [[ -f $plist && ! -L $plist ]] || skip 'the production plist is absent; stage loader-absent with the plist present'
+    capture_anchor
     run_start_check
     (( START_RC == 77 )) || die "loader-absent start check exited $START_RC instead of 77: $START_TEXT"
     contains 'policy lost after restart' "$START_TEXT" ||
       die "loader-absent refusal does not name lost policy: $START_TEXT"
     contains 'restore loader then retest' "$START_TEXT" ||
       die "loader-absent refusal does not say to restore the loader: $START_TEXT"
+    assert_anchor_unchanged 'the loader-absent start check'
     ;;
   policy-dropped)
     [[ -f $loader && ! -L $loader && -f $plist && ! -L $plist ]] ||
@@ -178,17 +194,14 @@ case $mode in
     if (( ANCHOR_RC == 0 )) && [[ $ANCHOR_NORM == "$expected" ]]; then
       skip 'the production anchor is still exact; stage policy-dropped before running'
     fi
-    before_norm=$ANCHOR_NORM
+    capture_anchor
     run_start_check
     (( START_RC == 77 )) || die "policy-dropped start check exited $START_RC instead of 77: $START_TEXT"
     if ! contains 'restore firewall before exposure' "$START_TEXT" &&
        ! contains 'policy lost after restart' "$START_TEXT"; then
       die "policy-dropped refusal does not name the firewall restore: $START_TEXT"
     fi
-    read_anchor
-    if (( ANCHOR_RC == 0 )); then
-      [[ $ANCHOR_NORM == "$before_norm" ]] || die 'the start check changed the production anchor rules'
-    fi
+    assert_anchor_unchanged 'the policy-dropped start check'
     ;;
 esac
 

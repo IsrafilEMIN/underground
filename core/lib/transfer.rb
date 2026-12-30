@@ -186,6 +186,13 @@ module UG
       fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
     end
 
+    def self.approval_valid?(approval, data, review_at, now)
+      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
+        approval['action'] == 'remove' && approval['account'] == data['old_account'] &&
+        approval['sha256'] == data['backup']['sha256'] && time?(approval['approved_at'], now) &&
+        approval['approved_at'] >= review_at && approval['approved_at'] >= data['restore']['accepted_at']
+    end
+
     def self.check_retire(data, now)
       handovers = data['handovers']
       inactive = data['inactive_since']
@@ -200,7 +207,7 @@ module UG
       if text?(old) && data['items'].is_a?(Array)
         data['items'].each do |item|
           next unless item.is_a?(Hash)
-          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback']]
+          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback'], item['reason'], item['replacement']]
           values.concat(item['consumers']) if item['consumers'].is_a?(Array)
           hit = values.any? { |value| value.is_a?(String) && value.include?(old) }
           fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement') if hit
@@ -639,9 +646,13 @@ module UG
       }.merge(reauthorization_result_fields(evidence))
     end
 
-    def self.contains_old_dependency?(path, name, old_account)
+    def self.old_reference?(text, old_account)
+      return false unless text?(text) && text?(old_account)
       marker = Regexp.new("(?<![A-Za-z0-9_])#{Regexp.escape(old_account)}(?![A-Za-z0-9_])")
-      label_re = /com\.(?:old|underground)\.[A-Za-z0-9._-]+/
+      marker.match?(text) || /com\.(?:old|underground)\.[A-Za-z0-9._-]+/.match?(text)
+    end
+
+    def self.contains_old_dependency?(path, name, old_account)
       carry = ''.b
       File.open(path, 'rb') do |file|
         loop do
@@ -650,7 +661,7 @@ module UG
           window = carry + chunk
           text = window.dup.force_encoding(Encoding::UTF_8)
           text = text.scrub('') unless text.valid_encoding?
-          return true if marker.match?(text) || label_re.match?(text)
+          return true if old_reference?(text, old_account)
           if name.end_with?('.plist')
             text.scan(%r{<key>\s*Label\s*</key>\s*<string>([^<]+)</string>}) do |match|
               return true unless match[0].strip.start_with?('underground.svc.')
@@ -668,6 +679,9 @@ module UG
     def self.check_old_dependencies!(manifest, roots, old_account)
       return unless text?(old_account)
       manifest['items'].each do |item|
+        if old_reference?(item['name'], old_account) || (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
+          fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement')
+        end
         next unless item['kind'] == 'file'
         path = File.join(roots.fetch(item['category']), item['name'])
         next unless contains_old_dependency?(path, item['name'], old_account)
@@ -1290,11 +1304,7 @@ module UG
       review_at = [last, inactive].max + HOLD
       hold_elapsed = now >= review_at
       state = hold_elapsed && failures.empty? ? 'review' : 'held'
-      approval = evidence['approval']
-      approval_valid = approval.is_a?(Hash) && approval['action'] == 'remove' &&
-        approval['account'] == evidence['old_account'] && approval['sha256'] == backup['sha256'] &&
-        time?(approval['approved_at'], now) && approval['approved_at'] >= review_at &&
-        approval['approved_at'] >= evidence['restore']['accepted_at']
+      approval_valid = approval_valid?(evidence['approval'], evidence, review_at, now)
       path_state = maintenance_paths_state(paths)
       preserved = {}
       %w[old_account final_backup snapshot].each do |key|

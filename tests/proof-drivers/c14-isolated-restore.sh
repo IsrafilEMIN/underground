@@ -16,7 +16,7 @@ die() {
   exit 1
 }
 usage() {
-  printf 'usage: c14-isolated-restore.sh --restored ROOT --manifest FILE --evidence FILE --program PATH --old-home ABSENT_PATH\n' >&2
+  printf 'usage: c14-isolated-restore.sh --restored ROOT --manifest FILE --evidence FILE --program PATH --old-home ABSENT_PATH [--old-account NAME] [--backup-source ABSENT_PATH]\n' >&2
 }
 
 restored=''
@@ -24,6 +24,8 @@ manifest=''
 evidence=''
 program=''
 old_home=''
+old_account_arg=''
+backup_source=''
 if [[ $# -eq 0 ]]; then
   skip 'deferred proof: run tests/proof-drivers/c14-isolated-restore.sh on macOS after the archive restore with --restored ROOT --manifest FILE --evidence FILE --program PATH --old-home ABSENT_PATH while the old account home is absent'
 fi
@@ -34,6 +36,8 @@ while [[ $# -gt 0 ]]; do
     --evidence) [[ $# -ge 2 ]] || { usage; exit 64; }; evidence=$2; shift 2 ;;
     --program) [[ $# -ge 2 ]] || { usage; exit 64; }; program=$2; shift 2 ;;
     --old-home) [[ $# -ge 2 ]] || { usage; exit 64; }; old_home=$2; shift 2 ;;
+    --old-account) [[ $# -ge 2 ]] || { usage; exit 64; }; old_account_arg=$2; shift 2 ;;
+    --backup-source) [[ $# -ge 2 ]] || { usage; exit 64; }; backup_source=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 64 ;;
   esac
@@ -51,6 +55,10 @@ done
   skip '--program must name the matching installed program that reopens the restored stores and journal'
 [[ -n $old_home && $old_home == /* && ! -e $old_home && ! -L $old_home ]] ||
   skip '--old-home must name the absent old account home path; hide or remove the old account first'
+if [[ -n $backup_source ]]; then
+  [[ $backup_source == /* && ! -e $backup_source && ! -L $backup_source ]] ||
+    skip '--backup-source must name the absent old backup source path'
+fi
 
 script=${BASH_SOURCE[0]}
 [[ $script == */* ]] || script=./$script
@@ -64,6 +72,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
+old_account=$old_account_arg
+if [[ -z $old_account ]]; then
+  old_account=$(/usr/bin/ruby -rjson -e '
+    doc = JSON.parse(File.read(ARGV[0]))
+    print doc["old_account"].is_a?(String) ? doc["old_account"] : ""
+  ' "$evidence" 2>/dev/null || true)
+fi
+if [[ -n $old_account ]]; then
+  [[ $old_account =~ ^[A-Za-z0-9._-]+$ ]] || skip '--old-account must be a plain account name'
+  if /usr/bin/id -u "$old_account" >/dev/null 2>&1; then
+    skip "the old account $old_account still exists; remove or disable it before the isolated restore proof"
+  fi
+fi
+
 digest_tree() {
   /usr/bin/ruby -rdigest -e '
     root = ARGV[0]
@@ -75,7 +97,8 @@ digest_tree() {
       st = File.lstat(path)
       kind = st.symlink? ? "l" : (st.directory? ? "d" : "f")
       hash = st.file? ? Digest::SHA256.file(path).hexdigest : ""
-      puts "#{kind} #{path.sub(root, "")} #{hash}"
+      detail = st.symlink? ? File.readlink(path) : ""
+      puts "#{kind} #{format("%04o", st.mode & 0o7777)} #{path.sub(root, "")} #{hash} #{detail}"
     end
   ' "$1"
 }
@@ -100,6 +123,11 @@ n=0
 for db in "${stores[@]}"; do
   copy=$work/store-$n.db
   cp -- "$db" "$copy" || die "cannot copy the restored store $(basename "$db")"
+  for suffix in -wal -journal; do
+    if [[ -f $db$suffix ]]; then
+      cp -- "$db$suffix" "$copy$suffix" || die "cannot copy the restored store sidecar $(basename "$db$suffix")"
+    fi
+  done
   check=$(/usr/bin/sqlite3 "$copy" 'pragma integrity_check;' 2>&1) ||
     die "the restored store $(basename "$db") did not open: $check"
   [[ $check == ok ]] || die "the restored store $(basename "$db") failed integrity_check: $check"
@@ -114,17 +142,23 @@ done < <(find "$restored" -type f \( -name 'journal.jsonl' -o -name '*.journal.j
   skip '--restored must hold at least one copied journal.jsonl to reopen'
 for journal in "${journals[@]}"; do
   /usr/bin/ruby -rjson -e '
-    File.binread(ARGV[0]).split("\n", -1).each do |line|
-      next if line.empty?
+    raw = File.binread(ARGV[0])
+    exit 0 if raw.empty?
+    abort "journal does not end with a newline" unless raw.end_with?("\n")
+    lines = raw.split("\n", -1)
+    lines.pop if lines.last == ""
+    lines.each do |line|
+      line = line.byteslice(0, line.bytesize - 1) if line.end_with?("\r")
       text = line.force_encoding(Encoding::UTF_8)
       abort "journal line is not UTF-8" unless text.valid_encoding?
+      abort "journal line is empty" if text.empty?
       JSON.parse(text)
     end
   ' "$journal" || die "the restored journal $(basename "$journal") did not reopen"
 done
 
-env -i PATH="$PATH" HOME="$restored" TMPDIR="$work" "$program" --version >/dev/null 2>"$work/program.err" ||
-  die "the matching program did not run without the old account: $(<"$work/program.err")"
+env -i PATH="$PATH" HOME="$restored" TMPDIR="$work" "$program" >"$work/program.out" 2>"$work/program.err" ||
+  die "the matching program did not reopen the restored stores without the old account: $(<"$work/program.err")"
 
 after=$(digest_tree "$restored")
 [[ $before == "$after" ]] || die 'reopening the restored stores changed the restored root'

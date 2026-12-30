@@ -63,18 +63,48 @@ rc=0
 
 /usr/bin/ruby -rjson -e '
   doc = JSON.parse(File.read(ARGV[0]))
-  r = doc["restore"]
-  r = r["reauthorization"] if r.is_a?(Hash) && r["reauthorization"].is_a?(Hash)
+  restore = doc["restore"]
+  r = restore.is_a?(Hash) && restore["reauthorization"].is_a?(Hash) ? restore["reauthorization"] : restore
   abort "no reauthorization object" unless r.is_a?(Hash)
-  r["credential_values_copied"] = true
-  File.write(ARGV[1], JSON.generate(doc))
-' "$evidence" "$work/copied.json" || die 'cannot prepare the copied-credential evidence'
+  refs = r["credential_references"]
+  abort "no credential references" unless refs.is_a?(Array) && !refs.empty? && refs.all? { |value| value.is_a?(String) && !value.strip.empty? }
+  abort "credential reference repeats" unless refs.uniq.size == refs.size
+  abort "credential values copied" unless r["credential_values_copied"] == false
+  abort "session copied" unless r["session_copied"] == false
+  abort "old account not preserved" unless r["old_account_preserved"] == true
+' "$evidence" || die 'restore evidence does not record separate credential references and reauthorization'
 
+for field in credential_values_copied session_copied; do
+  /usr/bin/ruby -rjson - "$evidence" "$work/copied-$field.json" "$field" <<'RUBY' || die "cannot prepare the copied-$field evidence"
+doc_path, out, field = ARGV
+doc = JSON.parse(File.read(doc_path))
+restore = doc["restore"]
+r = restore.is_a?(Hash) && restore["reauthorization"].is_a?(Hash) ? restore["reauthorization"] : restore
+abort "no reauthorization object" unless r.is_a?(Hash)
+r[field] = true
+File.write(out, JSON.generate(doc))
+RUBY
+  rc=0
+  "$repo/core/bin/ug-retire-check" restore <"$work/copied-$field.json" >"$work/copied-$field.out" 2>"$work/copied-$field.err" || rc=$?
+  [[ $rc == 76 ]] || die "$field evidence was not refused with 76: exit $rc $(<"$work/copied-$field.err")"
+  [[ ! -s $work/copied-$field.out && $(<"$work/copied-$field.err") == *'unsafe restore'* ]] ||
+    die "$field evidence did not name unsafe restore"
+done
+
+/usr/bin/ruby -rjson - "$evidence" "$work/old-account.json" <<'RUBY' || die 'cannot prepare the unpreserved old-account evidence'
+doc_path, out = ARGV
+doc = JSON.parse(File.read(doc_path))
+restore = doc["restore"]
+r = restore.is_a?(Hash) && restore["reauthorization"].is_a?(Hash) ? restore["reauthorization"] : restore
+abort "no reauthorization object" unless r.is_a?(Hash)
+r["old_account_preserved"] = false
+File.write(out, JSON.generate(doc))
+RUBY
 rc=0
-"$repo/core/bin/ug-retire-check" restore <"$work/copied.json" >"$work/copied.out" 2>"$work/copied.err" || rc=$?
-[[ $rc == 76 ]] || die "copied credential evidence was not refused with 76: exit $rc $(<"$work/copied.err")"
-[[ ! -s $work/copied.out && $(<"$work/copied.err") == *'unsafe restore'* ]] ||
-  die 'copied credential evidence did not name unsafe restore'
+"$repo/core/bin/ug-retire-check" restore <"$work/old-account.json" >"$work/old-account.out" 2>"$work/old-account.err" || rc=$?
+[[ $rc == 76 ]] || die "unpreserved old-account evidence was not refused with 76: exit $rc $(<"$work/old-account.err")"
+[[ ! -s $work/old-account.out && $(<"$work/old-account.err") == *'unsafe restore'* ]] ||
+  die 'unpreserved old-account evidence did not name unsafe restore'
 
 rc=0
 env -i PATH="$PATH" HOME="$restored_home" TMPDIR="$work" "$probe" >"$work/probe.out" 2>"$work/probe.err" || rc=$?

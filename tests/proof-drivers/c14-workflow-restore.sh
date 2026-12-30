@@ -69,16 +69,33 @@ while IFS= read -r -d '' file; do
   stores+=("$file")
 done < <(find "$restored" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)
 [[ ${#stores[@]} -gt 0 ]] || skip '--restored must hold at least one restored SQLite database with committed rows'
-db=${stores[0]}
-copy=$work/store.db
-cp -- "$db" "$copy" || die 'cannot copy the restored database for a read-only row check'
-check=$(/usr/bin/sqlite3 "$copy" 'pragma integrity_check;' 2>&1) ||
-  die "the restored database did not open: $check"
-[[ $check == ok ]] || die "the restored database failed integrity_check: $check"
-table=$(/usr/bin/sqlite3 "$copy" "select name from sqlite_master where type='table' order by name limit 1;")
-[[ -n $table ]] || die 'the restored database has no table with committed rows'
-rows=$(/usr/bin/sqlite3 "$copy" "select count(*) from \"$table\";")
-[[ $rows =~ ^[0-9]+$ ]] && ((rows >= 1)) || die 'the restored database table has no committed rows'
+found_rows=0
+n=0
+for db in "${stores[@]}"; do
+  copy=$work/store-$n.db
+  cp -- "$db" "$copy" || die 'cannot copy the restored database for a read-only row check'
+  for suffix in -wal -journal; do
+    if [[ -f $db$suffix ]]; then
+      cp -- "$db$suffix" "$copy$suffix" || die 'cannot copy a restored database sidecar for a read-only row check'
+    fi
+  done
+  check=$(/usr/bin/sqlite3 "$copy" 'pragma integrity_check;' 2>&1) ||
+    die "the restored database did not open: $check"
+  [[ $check == ok ]] || die "the restored database failed integrity_check: $check"
+  while IFS= read -r table; do
+    [[ -n $table ]] || continue
+    rows=$(/usr/bin/sqlite3 "$copy" "select count(*) from \"$table\";")
+    if [[ $rows =~ ^[0-9]+$ ]] && ((rows >= 1)); then
+      found_rows=1
+      break
+    fi
+  done < <(/usr/bin/sqlite3 "$copy" "select name from sqlite_master where type='table' order by name;")
+  if ((found_rows)); then
+    break
+  fi
+  n=$((n + 1))
+done
+((found_rows)) || die 'the restored database has no table with committed rows'
 
 rc=0
 env -i PATH="$PATH" HOME="$restored" TMPDIR="$work" "$workflow" >"$work/workflow.out" 2>"$work/workflow.err" || rc=$?

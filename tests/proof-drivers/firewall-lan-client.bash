@@ -10,11 +10,14 @@
 #   (ug-setup install). From a separate non-root Mac on the same LAN, run this
 #   driver with the production Mac's real LAN IPv4 address (loopback,
 #   unspecified, link-local, Tailscale 100.64/10 and multicast/reserved ranges
-#   are refused as arguments). The driver opens read-only TCP connections to
-#   port 443 and then port 22 with Socket.tcp connect_timeout 3 and PASSes only
-#   when every attempt is refused, times out, or has no route. Any accepted
-#   connection prints FAIL with the accepted tcp port. Exit 77 prints skip
-#   (not Darwin, root, missing Ruby). It never writes to the target.
+#   are refused as arguments). The driver opens read-only TCP probes to ports
+#   443, 22, 8377, 8378 and 9999 and UDP probes to ports 8377 and 8378 with
+#   Socket.tcp connect_timeout 3. It PASSes only when every TCP connection and
+#   every UDP datagram is actively refused by the host (ECONNREFUSED). A
+#   timeout, unreachable error, UDP silence or unexpected reply is reported as
+#   an unobserved or reachable path, never as isolation. Exit 77 prints skip
+#   (not Darwin, root, missing Ruby or no route); exit 1 prints FAIL with the
+#   accepted port or unobserved path. It never writes to the target.
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -40,15 +43,6 @@ reject() {
   exit 2
 }
 
-work=''
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    case $work in
-      */ug-firewall-lan-client.*) rm -rf -- "$work" 2>/dev/null || true ;;
-    esac
-  fi
-}
-trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -76,56 +70,106 @@ IFS=. read -r o1 o2 o3 o4 <<<"$target"
 (( 10#$o1 == 169 && 10#$o2 == 254 )) && reject 'target must not be link-local 169.254.0.0/16'
 (( 10#$o1 == 100 && 10#$o2 >= 64 && 10#$o2 <= 127 )) && reject 'target must not be Tailscale 100.64.0.0/10'
 
+route_reaches() {
+  local out
+  out=$(/sbin/route -n get "$1" 2>/dev/null) || return 1
+  printf '%s\n' "$out" | grep -q 'interface:'
+}
+
 [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]] || skip 'run on macOS'
 [[ ${EUID:-$(/usr/bin/id -u)} -ne 0 ]] || skip 'run as a non-root LAN Mac account'
 [[ -x /usr/bin/ruby ]] || skip 'system Ruby is not available'
-
-script=${BASH_SOURCE[0]}
-[[ $script == */* ]] || script=./$script
-repo=$(CDPATH='' cd -P "${script%/*}/../.." && pwd -P) || reject 'cannot find the source tree'
-[[ -f $repo/core/lib/firewall.bash ]] || reject 'core/lib/firewall.bash is missing'
+route_reaches "$target" || skip "no route to LAN target $target"
 
 result=$(/usr/bin/ruby -rsocket -e '
   host = ARGV[0]
-  accepted = nil
-  error = nil
-  [443, 22].each do |port|
-    begin
-      sock = Socket.tcp(host, port, connect_timeout: 3)
-      sock.close
-      accepted = port
-      break
-    rescue Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ETIMEDOUT,
-           Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EHOSTDOWN,
-           Errno::ENETDOWN, Errno::EADDRNOTAVAIL
-      next
-    rescue StandardError => e
-      if e.class.name =~ /Timeout/
-        next
-      else
-        error = "#{e.class}: #{e.message}"
-        break
+  failures = []
+  [443, 22, 8377, 8378, 9999].each do |port|
+    status =
+      begin
+        sock = Socket.tcp(host, port, connect_timeout: 3)
+        sock.close
+        "accepted"
+      rescue Errno::ECONNREFUSED
+        "refused"
+      rescue Errno::ECONNRESET, Errno::ETIMEDOUT, Errno::EHOSTUNREACH,
+             Errno::ENETUNREACH, Errno::EHOSTDOWN, Errno::ENETDOWN,
+             Errno::EADDRNOTAVAIL
+        "unreachable"
+      rescue StandardError => e
+        if e.class.name =~ /Timeout/
+          "unreachable"
+        else
+          "error #{e.class}: #{e.message}"
+        end
       end
+    if status == "accepted"
+      failures << "accepted tcp #{port}"
+    elsif status != "refused"
+      failures << "tcp #{port} was #{status}; not refused by the host"
     end
   end
-  if accepted
-    puts "accepted #{accepted}"
-    exit 1
-  elsif error
-    puts "error #{error}"
-    exit 2
-  else
+  [8377, 8378].each do |port|
+    outcome = nil
+    udp = nil
+    begin
+      udp = UDPSocket.new
+      udp.connect(host, port)
+      udp.send("", 0)
+      if IO.select([udp], nil, nil, 0.5)
+        begin
+          udp.recv_nonblock(64)
+          outcome = "response"
+        rescue IO::WaitReadable
+          outcome = "silent"
+        rescue Errno::ECONNREFUSED
+          outcome = "refused"
+        rescue StandardError => e
+          outcome = e.class.name =~ /ECONNREFUSED/ ? "refused" : "error #{e.class}: #{e.message}"
+        end
+      else
+        begin
+          udp.send("", 0)
+          udp.recv_nonblock(64)
+          outcome = "response"
+        rescue IO::WaitReadable
+          outcome = "silent"
+        rescue Errno::ECONNREFUSED
+          outcome = "refused"
+        rescue StandardError => e
+          outcome = e.class.name =~ /ECONNREFUSED/ ? "refused" : "error #{e.class}: #{e.message}"
+        end
+      end
+    rescue Errno::ECONNREFUSED
+      outcome = "refused"
+    rescue Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EHOSTDOWN,
+           Errno::ENETDOWN, Errno::EADDRNOTAVAIL, Errno::ETIMEDOUT
+      outcome = "unreachable"
+    rescue StandardError => e
+      outcome = e.class.name =~ /Timeout/ ? "unreachable" : "error #{e.class}: #{e.message}"
+    ensure
+      udp.close if udp && !udp.closed?
+    end
+    if outcome == "response"
+      failures << "udp #{port} answered outside the tailnet"
+    elsif outcome != "refused"
+      failures << "udp #{port} was #{outcome}; silence or upstream block is not proof of refusal"
+    end
+  end
+  if failures.empty?
     exit 0
+  else
+    puts failures.join("; ")
+    exit 1
   end
 ' "$target" 2>&1)
 src=$?
 if (( src == 1 )); then
-  port=$(printf '%s\n' "$result" | sed -n 's/^accepted //p' | head -n 1)
-  [[ -n $port ]] || port='unknown'
-  die "external connection accepted on tcp $port"
-fi
-if (( src == 2 )); then
-  die "network probe failed: $result"
+  port=$(printf '%s\n' "$result" | sed -n 's/^accepted tcp //p' | head -n 1)
+  if [[ -n $port ]]; then
+    die "external connection accepted on tcp $port"
+  fi
+  die "outside path not proven refused: $result"
 fi
 (( src == 0 )) || die "network probe exited $src: $result"
 

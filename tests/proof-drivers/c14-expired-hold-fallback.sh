@@ -58,7 +58,7 @@ now=$(date +%s)
   inactive = doc["inactive_since"]
   handovers = doc["handovers"]
   abort "missing inactive_since" unless inactive.is_a?(Integer)
-  abort "missing handovers" unless handovers.is_a?(Array) && !handovers.empty?
+  abort "missing handovers" unless handovers.is_a?(Array) && !handovers.empty? && handovers.all? { |t| t.is_a?(Integer) }
   review = [handovers.max, inactive].max + (30 * 86_400)
   abort "hold active" if ARGV[1].to_i < review
 ' "$evidence" "$now" 2>/dev/null ||
@@ -75,7 +75,8 @@ digest_tree() {
       st = File.lstat(path)
       kind = st.symlink? ? "l" : (st.directory? ? "d" : "f")
       hash = st.file? ? Digest::SHA256.file(path).hexdigest : ""
-      puts "#{kind} #{path.sub(root, "")} #{hash}"
+      detail = st.symlink? ? File.readlink(path) : ""
+      puts "#{kind} #{format("%04o", st.mode & 0o7777)} #{path.sub(root, "")} #{hash} #{detail}"
     end
   ' "$1"
 }
@@ -109,7 +110,9 @@ out=$("$repo/core/bin/ug-inventory" return --manifest "$manifest" --source "$old
 /usr/bin/ruby -rjson -e '
   doc = JSON.parse(ARGV[0])
   abort "return was not accepted" unless doc["ok"] == true && doc["return_gate"] == true &&
-    doc["restored_old_copy"] == true && doc["newer_work_preserved_separately"] == true
+    doc["restored_old_copy"] == true && doc["newer_work_preserved_separately"] == true &&
+    doc["old_copy_verified"] == true && doc["held_copy_verified"] == true &&
+    doc["no_merge"] == true && doc["merged"] == false && doc["remove"] == false
 ' "$out" || die 'fallback return did not report the restored old copy and held newer copy'
 
 [[ $(digest_tree "$work/restored-old") == "$old_before" ]] || die 'restored old copy differs from the intact old account'

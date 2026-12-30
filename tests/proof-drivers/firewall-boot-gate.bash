@@ -13,19 +13,22 @@
 #   observer BEFORE rebooting the target:
 #     UG_FIREWALL_VERIFIED_MARKER=/path/marker \
 #       tests/proof-drivers/firewall-boot-gate.bash <target-ipv4> [target-ipv6] &
-#   The observer waits until the target goes down (two consecutive polls with
-#   no accepted TCP 22/443/8377 connection), then polls TCP 22, TCP 443 and
-#   TCP 8377 with connect_timeout 1 and records every accept timestamp.
-#   After the target boots, the operator verifies on the target that
+#   Loopback, unspecified, link-local, multicast and reserved targets are
+#   refused before any probe. The observer waits until every TCP probe to
+#   ports 22, 443, 8377, 8378 and 9999 stops getting either an accept or an
+#   active refusal (two consecutive polls must be unreachable or timed out),
+#   then records every accept timestamp after that point. After the target
+#   boots, the operator verifies on the target that
 #   "pfctl -a com.apple/opt-underground-prod -sr" equals the 11 approved rules
 #   and "launchctl print system/underground.firewall-production" shows the
 #   loaded job, then creates the marker on the client host (touch "$marker").
 #   The marker mtime is the anchor-verified checkpoint. The driver PASSes only
-#   when the marker appears and no TCP accept happened at or before that
-#   checkpoint; any accept before the checkpoint or a missing marker within
-#   UG_FIREWALL_GATE_SECONDS (default 120) fails. Exit 77 prints skip (not
-#   Darwin, root, missing Ruby, no route, stale marker or bad timeout/marker).
-#   The observer never writes to the target.
+#   when the marker appears as a plain file, the target was observed reachable
+#   on TCP after it went down, and no TCP accept happened at or before that
+#   checkpoint; any accept before the checkpoint, a missing marker or an
+#   unobserved target within UG_FIREWALL_GATE_SECONDS (default 120) fails. Exit
+#   77 prints skip (not Darwin, root, missing Ruby, no route, stale marker or
+#   bad timeout/marker). The observer never writes to the target.
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -46,16 +49,11 @@ usage() {
   printf 'usage: firewall-boot-gate.bash <target-ipv4> [target-ipv6]\n' >&2
   exit 64
 }
-
-work=''
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    case $work in
-      */ug-firewall-boot-gate.*) rm -rf -- "$work" 2>/dev/null || true ;;
-    esac
-  fi
+reject() {
+  printf 'firewall-boot-gate: %s\n' "$1" >&2
+  exit 2
 }
-trap cleanup EXIT
+
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -63,20 +61,55 @@ trap 'exit 143' TERM HUP
 target4=$1
 target6=${2:-}
 
-valid_ipv4() {
-  local ip=$1 a
-  [[ $ip =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
-  for a in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
-    [[ $a == 0 || $a != 0* ]] || return 1
-    (( 10#$a <= 255 )) || return 1
-  done
-  return 0
-}
-valid_ipv6() {
-  local ip=$1
-  [[ -n $ip && $ip == *:* && $ip =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
-  return 0
-}
+[[ -x /usr/bin/ruby ]] || skip 'system Ruby is not available'
+validation=$(/usr/bin/ruby -ripaddr -rsocket -e '
+  v4, v6 = ARGV
+  def parse_addr(text, family)
+    return nil if text.empty? || text.include?(".") && family == Socket::AF_INET6
+    IPAddr.new(text, family)
+  rescue IPAddr::InvalidAddressError, ArgumentError
+    nil
+  end
+  def blocked4?(addr)
+    o = addr.to_s.split(".").map(&:to_i)
+    o[0] == 0 || o[0] == 127 || o[0] >= 224 || (o[0] == 169 && o[1] == 254)
+  end
+  def blocked6?(addr)
+    [IPAddr.new("::/128", Socket::AF_INET6),
+     IPAddr.new("::1/128", Socket::AF_INET6),
+     IPAddr.new("fe80::/10", Socket::AF_INET6),
+     IPAddr.new("ff00::/8", Socket::AF_INET6)].any? { |net| net.include?(addr) }
+  end
+  a4 = parse_addr(v4, Socket::AF_INET)
+  exit 64 unless a4
+  a6 = nil
+  unless v6.empty?
+    a6 = parse_addr(v6, Socket::AF_INET6)
+    exit 64 unless a6
+  end
+  if blocked4?(a4)
+    puts "target-ipv4 #{v4} must not be loopback, unspecified, link-local, multicast or reserved"
+    exit 2
+  end
+  if a6 && blocked6?(a6)
+    puts "target-ipv6 #{v6} must not be loopback, unspecified, link-local or multicast"
+    exit 2
+  end
+  exit 0
+' "$target4" "$target6" 2>&1)
+vrc=$?
+if (( vrc == 64 )); then usage; fi
+if (( vrc == 2 )); then reject "$validation"; fi
+(( vrc == 0 )) || die "target validation failed: $validation"
+
+marker=${UG_FIREWALL_VERIFIED_MARKER:-${TMPDIR:-/tmp}/ug-firewall-anchor-verified}
+while [[ $marker == */ && $marker != / ]]; do marker=${marker%/}; done
+[[ -n $marker && $marker == /* ]] || skip 'UG_FIREWALL_VERIFIED_MARKER must be an absolute path'
+gate_seconds=${UG_FIREWALL_GATE_SECONDS:-120}
+down_seconds=${UG_FIREWALL_GATE_DOWN_SECONDS:-90}
+[[ $gate_seconds =~ ^[1-9][0-9]*$ ]] || skip 'UG_FIREWALL_GATE_SECONDS must be a positive integer'
+[[ $down_seconds =~ ^[1-9][0-9]*$ ]] || skip 'UG_FIREWALL_GATE_DOWN_SECONDS must be a positive integer'
+
 route_reaches() {
   local addr=$1 family=$2 out
   if [[ $family == 6 ]]; then
@@ -87,22 +120,8 @@ route_reaches() {
   printf '%s\n' "$out" | grep -q 'interface:'
 }
 
-valid_ipv4 "$target4" || usage
-if [[ -n $target6 ]]; then
-  valid_ipv6 "$target6" || usage
-fi
-
-marker=${UG_FIREWALL_VERIFIED_MARKER:-${TMPDIR:-/tmp}/ug-firewall-anchor-verified}
-while [[ $marker == */ && $marker != / ]]; do marker=${marker%/}; done
-[[ -n $marker && $marker == /* ]] || skip 'UG_FIREWALL_VERIFIED_MARKER must be an absolute path'
-gate_seconds=${UG_FIREWALL_GATE_SECONDS:-120}
-down_seconds=${UG_FIREWALL_GATE_DOWN_SECONDS:-90}
-[[ $gate_seconds =~ ^[1-9][0-9]*$ ]] || skip 'UG_FIREWALL_GATE_SECONDS must be a positive integer'
-[[ $down_seconds =~ ^[1-9][0-9]*$ ]] || skip 'UG_FIREWALL_GATE_DOWN_SECONDS must be a positive integer'
-
 [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]] || skip 'run on macOS'
 [[ ${EUID:-$(/usr/bin/id -u)} -ne 0 ]] || skip 'run as a non-root client account'
-[[ -x /usr/bin/ruby ]] || skip 'system Ruby is not available'
 route_reaches "$target4" 4 || skip "no route to IPv4 target $target4"
 if [[ -n $target6 ]]; then
   route_reaches "$target6" 6 || skip "no route to IPv6 target $target6"
@@ -116,32 +135,28 @@ if ! result=$(/usr/bin/ruby -rsocket -e '
   down_limit = down_limit.to_f
   hosts = [["ipv4", v4]]
   hosts << ["ipv6", v6] unless v6.empty?
-  ports = [22, 443, 8377]
-  def tcp_accepted?(host, port, timeout)
-    sock = Socket.tcp(host, port, connect_timeout: timeout)
+  ports = [22, 443, 8377, 8378, 9999]
+  def probe(host, port)
+    sock = Socket.tcp(host, port, connect_timeout: 1)
     sock.close
-    true
-  rescue Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ETIMEDOUT,
-         Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EHOSTDOWN,
-         Errno::ENETDOWN, Errno::EADDRNOTAVAIL
-    false
+    :accepted
+  rescue Errno::ECONNREFUSED, Errno::ECONNRESET
+    :refused
+  rescue Errno::ETIMEDOUT, Errno::EHOSTUNREACH, Errno::ENETUNREACH,
+         Errno::EHOSTDOWN, Errno::ENETDOWN, Errno::EADDRNOTAVAIL
+    :unreachable
   rescue StandardError => e
-    if e.class.name =~ /Timeout/
-      false
-    else
-      raise
-    end
+    raise unless e.class.name =~ /Timeout/
+    :unreachable
   end
   down_start = Time.now.to_f
   down_streak = 0
   loop do
-    any_accept = false
+    states = []
     hosts.each do |_label, host|
-      ports.each do |port|
-        any_accept = true if tcp_accepted?(host, port, 1)
-      end
+      ports.each { |port| states << probe(host, port) }
     end
-    if any_accept
+    if states.any? { |s| s == :accepted || s == :refused }
       down_streak = 0
     else
       down_streak += 1
@@ -155,26 +170,40 @@ if ! result=$(/usr/bin/ruby -rsocket -e '
   end
   window_start = Time.now.to_f
   accepts = []
+  host_up = false
   loop do
     hosts.each do |label, host|
       ports.each do |port|
-        if tcp_accepted?(host, port, 1)
+        state = probe(host, port)
+        if state == :accepted
           accepts << [Time.now.to_f, label, host, port]
+          host_up = true
+        elsif state == :refused
+          host_up = true
         end
       end
     end
-    if File.exist?(marker)
-      marker_time = File.mtime(marker).to_f
-      early = accepts.select { |t, _label, _host, _port| t <= marker_time }
-      unless early.empty?
-        t, label, host, port = early.first
-        puts "accept before anchor verified: tcp #{port} on #{host} (#{label}) at #{format("%.3f", t)} before marker #{format("%.3f", marker_time)}"
+    if File.exist?(marker) || File.symlink?(marker)
+      stat = File.lstat(marker)
+      unless stat.file? && !stat.symlink?
+        puts "verification marker #{marker} is not a plain file"
         exit 1
       end
-      exit 0
+      if host_up
+        marker_time = stat.mtime.to_f
+        early = accepts.select { |t, _label, _host, _port| t <= marker_time }
+        unless early.empty?
+          t, label, host, port = early.first
+          puts "accept before anchor verified: tcp #{port} on #{host} (#{label}) at #{format("%.3f", t)} before marker #{format("%.3f", marker_time)}"
+          exit 1
+        end
+        exit 0
+      end
     end
     if Time.now.to_f - window_start > gate_limit
-      if accepts.empty?
+      if File.exist?(marker) || File.symlink?(marker)
+        puts "anchor verification marker #{marker} appeared but the target was not observed reachable on TCP within #{gate_limit.to_i} s"
+      elsif accepts.empty?
         puts "anchor verification marker #{marker} was not created within #{gate_limit.to_i} s"
       else
         t, label, host, port = accepts.first
