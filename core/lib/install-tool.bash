@@ -40,13 +40,14 @@ source "$ins_lib_dir/base.bash"
 ins_src_root=$(cd "$ins_lib_dir/.." && pwd -P)
 
 ins_reset() {
-  ins_name=
-  ins_version=
-  ins_url=
-  ins_sha256=
+  local v
+  for v in ins_name ins_version ins_url ins_sha256 ins_program ins_store ins_tools \
+    ins_reason ins_hook ins_uid ins_stage_uid ins_tool_dir ins_dest ins_current_link \
+    ins_manifest ins_test_file ins_timeout_bin ins_stage ins_verified ins_fail_error \
+    ins_fail_action ins_net_bin; do
+    printf -v "$v" ''
+  done
   ins_kind=bin
-  ins_program=
-  ins_store=
   ins_stage_user=_ugstage
   ins_stage_only=0
   ins_test_seconds=15
@@ -55,27 +56,11 @@ ins_reset() {
   ins_unpack_seconds=300
   ins_test_args=(--version)
   ins_has_test_args=0
-  ins_tools=
   ins_strip=0
-  ins_reason=
-  ins_hook=
   ins_event=failed
-  ins_uid=
-  ins_stage_uid=
-  ins_tool_dir=
-  ins_dest=
-  ins_current_link=
-  ins_manifest=
-  ins_test_file=
-  ins_timeout_bin=
-  ins_stage=
-  ins_verified=
   ins_fail_stage=check
-  ins_fail_error=
-  ins_fail_action=
   ins_fail_retry=none
   ins_net_mode=none
-  ins_net_bin=
   ins_net_ready=0
   ins_net_profile='(version 1)(allow default)(deny network*)'
 }
@@ -152,9 +137,7 @@ ins_check_folders() {
     if (( (8#$mode & 8#022) != 0 )) && { [[ $folder == "$top" ]] || (( (8#$mode & 8#1000) == 0 )); }; then
       ins_die unsafe "$folder must be writable by $ug_trusted_owner only"
     fi
-    if ins_acl_bad "$folder"; then
-      ins_die unsafe "$folder has an access list that gives extra rights"
-    fi
+    if ins_acl_bad "$folder"; then ins_die unsafe "$folder has an access list that gives extra rights"; fi
     if [[ $folder == / || ( -n $stop && $folder == "${stop%/}" ) ]]; then return 0; fi
     folder=${folder%/*}
     folder=${folder:-/}
@@ -234,9 +217,25 @@ ins_run_as_stage() {
 # Unpacking and the start test run without network through the system's own
 # control (Seatbelt on macOS, a network namespace on Linux) when available and
 # its probe passes; without that control, no untrusted code runs.
+ins_net_probe() {
+  local mode=$1 bin=$2 noun=$3 probe_ok=0
+  ins_check_file "$bin"
+  [[ -x $bin ]] || ins_die unsafe "the network $noun $bin is not executable"
+  if [[ $mode == sandbox ]]; then
+    ins_run_as_stage "$bin" -p "$ins_net_profile" /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+  elif [[ $ins_stage_user != none && ${ins_uid:-} -eq 0 ]]; then
+    "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+  else
+    ins_run_as_stage "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
+  fi
+  if (( probe_ok == 1 )); then
+    ins_net_bin=$bin
+    ins_net_mode=$mode
+  fi
+}
+
 ins_net_detect() {
-  local bin='' probe_ok=0
-  local action='fix the system network isolation tool'
+  local bin='' action='fix the system network isolation tool'
   if [[ $ug_os == Darwin ]]; then
     action='fix the system network sandbox'
   fi
@@ -246,44 +245,24 @@ ins_net_detect() {
   if command -v sandbox-exec >/dev/null 2>&1; then
     bin=$(command -v sandbox-exec)
     ins_fail_at check network-control 'fix the system network sandbox' none
-    ins_check_file "$bin"
-    [[ -x $bin ]] || ins_die unsafe "the network sandbox $bin is not executable"
-    probe_ok=0
-    ins_run_as_stage "$bin" -p "$ins_net_profile" /usr/bin/true >/dev/null 2>&1 && probe_ok=1
-    if (( probe_ok == 1 )); then
-      ins_net_bin=$bin
-      ins_net_mode=sandbox
-    fi
+    ins_net_probe sandbox "$bin" sandbox
   elif command -v unshare >/dev/null 2>&1; then
     bin=$(command -v unshare)
     ins_fail_at check network-control 'fix the system network isolation tool' none
-    ins_check_file "$bin"
-    [[ -x $bin ]] || ins_die unsafe "the network isolator $bin is not executable"
-    probe_ok=0
-    if [[ $ins_stage_user != none && ${ins_uid:-} -eq 0 ]]; then
-      "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
-    else
-      ins_run_as_stage "$bin" -n -- /usr/bin/true >/dev/null 2>&1 && probe_ok=1
-    fi
-    if (( probe_ok == 1 )); then
-      ins_net_bin=$bin
-      ins_net_mode=unshare
-    fi
+    ins_net_probe unshare "$bin" isolator
   fi
 }
 
 ins_net_ensure() {
   [[ $ins_net_ready == 0 ]] || return 0
-  ins_net_saved_stage=$ins_fail_stage
-  ins_net_saved_error=$ins_fail_error
-  ins_net_saved_action=$ins_fail_action
-  ins_net_saved_retry=$ins_fail_retry
+  local -a saved
+  saved=("$ins_fail_stage" "$ins_fail_error" "$ins_fail_action" "$ins_fail_retry")
   ins_net_detect
   [[ $ins_net_mode == none ]] && ins_die failed 'network isolation is unavailable; no untrusted code was run'
-  ins_fail_stage=$ins_net_saved_stage
-  ins_fail_error=$ins_net_saved_error
-  ins_fail_action=$ins_net_saved_action
-  ins_fail_retry=$ins_net_saved_retry
+  ins_fail_stage=${saved[0]}
+  ins_fail_error=${saved[1]}
+  ins_fail_action=${saved[2]}
+  ins_fail_retry=${saved[3]}
   ins_net_ready=1
 }
 
@@ -472,6 +451,14 @@ ins_smoke_test_stored() {
   rm -rf -- "$stage" 2>/dev/null || true
 }
 
+# A closed folder would install fine and then be useless for the agent.
+ins_announce() {
+  if (( ! ins_stage_only )) && ins_is_root; then
+    ins_must chmod 755 "$ins_tool_dir"
+  fi
+  printf '%s@%s\n' "$ins_name" "$ins_version"
+}
+
 ug_install_main() {
   ins_reset
   local given rc mode got found linked count total_bytes entry shown top tested tmp_dest answer archive from
@@ -620,11 +607,7 @@ ug_install_main() {
         ins_event=switched
       fi
     fi
-    if (( ! ins_stage_only )) && ins_is_root; then
-      # A closed folder would install fine and then be useless for the agent.
-      ins_must chmod 755 "$ins_tool_dir"
-    fi
-    printf '%s@%s\n' "$ins_name" "$ins_version"
+    ins_announce
     exit 0
   fi
 
@@ -753,12 +736,7 @@ ug_install_main() {
   ins_fail_at activate activate-failed 'check the tool store and try again' none
   ins_switch_current
   ins_event=installed
-  if ins_is_root; then
-    # A closed folder would install fine and then be useless for the agent.
-    ins_must chmod 755 "$ins_tool_dir"
-  fi
-
-  printf '%s@%s\n' "$ins_name" "$ins_version"
+  ins_announce
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

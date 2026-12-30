@@ -437,6 +437,9 @@ RUBY
 #!/bin/sh
 st=$CA_STATE
 printf '%s\n' "$*" >>"$st/launchctl.log"
+print_open=0
+close_print() { [ "$print_open" = 0 ] || printf '}\n'; }
+trap 'close_print' 0
 case "$1" in
   list) cat "$st/launchctl" ;;
   print)
@@ -446,6 +449,7 @@ case "$1" in
       system/underground.firewall)
         [ -e "$st/firewall_loaded" ] || exit 1
         printf 'system/underground.firewall = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/firewall_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall.plist\n'
@@ -470,6 +474,7 @@ case "$1" in
       system/underground.firewall-production)
         [ -e "$st/firewall_prod_loaded" ] || exit 1
         printf 'system/underground.firewall-production = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/firewall_prod_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_prod_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall-production.plist\n'

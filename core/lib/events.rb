@@ -13,7 +13,6 @@ module UG
     DEFAULT_PUBLISHED = '/Users/Shared/underground-status/underground.json'
     MAX_STATUS = 1_048_576
     UUID = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
-    PUBLIC_EVENT_FIELDS = %w[format time run event id since occurrence_id cursor].freeze
     RESYNC_MESSAGES = {
       'stream_mismatch' => ['the event stream changed', 'reload the status snapshot and resume from its event_cursor'],
       'cursor_future' => ['the event cursor is ahead of the published snapshot', 'reload the status snapshot and resume from its event_cursor'],
@@ -61,6 +60,14 @@ module UG
 
     def base_view(program, view, scope: SCOPE)
       { 'format' => FORMAT, 'program' => program, 'view' => view, 'scope' => scope }
+    end
+
+    def view(program, name, fields = {}, scope: SCOPE)
+      base_view(program, name, scope: scope).merge(fields)
+    end
+
+    def attention_view(program, name, detail, action, code)
+      view(program, name, { 'state' => 'attention', 'error' => detail, 'action' => action, 'exit' => code })
     end
 
     def status_fail!(message, action = 'run ug-sync to publish it again', id: 'status')
@@ -116,22 +123,10 @@ module UG
 
     def resync_payload(reason)
       text, advice = RESYNC_MESSAGES.fetch(reason)
-      code = Result.codes.fetch('settings')[0]
       {
-        'format' => FORMAT,
-        'program' => PROGRAM,
-        'id' => 'resync',
-        'resync' => true,
-        'reason' => reason,
-        'text' => text,
-        'do' => advice,
-        'exit' => code
+        'format' => FORMAT, 'program' => PROGRAM, 'id' => 'resync', 'resync' => true,
+        'reason' => reason, 'text' => text, 'do' => advice, 'exit' => Result.codes.fetch('settings')[0]
       }
-    end
-
-    def resync(reason)
-      $stderr.puts(JSON.generate(resync_payload(reason)))
-      exit 78
     end
 
     def valid_public_event?(row, latest: false, run: nil, time: nil, require_cursor: false)
@@ -143,16 +138,20 @@ module UG
 
     def valid_public_events?(events, latest: false, run: nil, time: nil, require_cursor: false)
       return false unless events.is_a?(Array)
-      present = events.map { |row| row.is_a?(Hash) && row.key?('cursor') }
-      return false if present.any? && !present.all?
+      any_cursor = false
+      all_cursor = true
       previous = nil
       events.each do |row|
+        has_cursor = row.is_a?(Hash) && row.key?('cursor')
+        any_cursor ||= has_cursor
+        all_cursor &&= has_cursor
         return false unless valid_public_event?(row, latest: latest, run: run, time: time, require_cursor: require_cursor)
         cursor = row['cursor']
         next if cursor.nil?
         return false if previous && cursor != previous + 1
         previous = cursor
       end
+      return false if any_cursor && !all_cursor
       valid_event_occurrences?(events)
     end
 
@@ -171,8 +170,7 @@ module UG
           started[occurrence] = id
           active[id] = occurrence
         else
-          return false if ended.key?(occurrence)
-          return false if active.key?(id) && active[id] != occurrence
+          return false if ended.key?(occurrence) || (active.key?(id) && active[id] != occurrence)
           active.delete(id)
           ended[occurrence] = id
         end
@@ -197,8 +195,7 @@ module UG
           ended[occurrence] = true
         end
       end
-      active_by_occurrence = {}
-      active.each { |id, occurrence| active_by_occurrence[occurrence] = id }
+      by_occurrence = active.invert
       seen = {}
       messages.each do |msg|
         next unless msg.is_a?(Hash)
@@ -209,9 +206,7 @@ module UG
         return false if seen[occurrence] || ended[occurrence]
         if active.key?(id)
           return false unless active[id] == occurrence
-        elsif seen_ids[id]
-          return false
-        elsif active_by_occurrence.key?(occurrence) && active_by_occurrence[occurrence] != id
+        elsif seen_ids[id] || (by_occurrence.key?(occurrence) && by_occurrence[occurrence] != id)
           return false
         end
         seen[occurrence] = true
@@ -234,13 +229,11 @@ module UG
       when 'format' then 'not format 1'
       when 'program' then 'wrong program'
       when 'state' then 'wrong state'
-      when 'facts'
-        return 'facts is not a list' if path.length == 1
-        return 'a fact is not a map' if path.length == 2
-        path[2] == 'name' ? 'a fact name is not text' : 'a fact text is not text'
-      when 'messages'
-        return 'messages is not a list' if path.length == 1
-        return 'a message is not a map' if path.length == 2
+      when 'facts', 'messages'
+        head = path[0]
+        return "#{head} is not a list" if path.length == 1
+        return head == 'facts' ? 'a fact is not a map' : 'a message is not a map' if path.length == 2
+        return (path[2] == 'name' ? 'a fact name is not text' : 'a fact text is not text') if head == 'facts'
         path[2] == 'occurrence_id' ? 'a message occurrence_id is not a UUID' : "a message #{path[2]} is not text"
       end
     end
@@ -281,27 +274,27 @@ module UG
       st = begin
         Files.lstat(path)
       rescue SystemCallError
-        status_fail!('the published status is missing or unreadable', 'run ug-sync and check the service')
+        nil
       end
       case Paths.file_problem(path, st, uid: nil, max: MAX_STATUS)
-      when :missing
-        status_fail!('the published status is missing or unreadable', 'run ug-sync and check the service')
-      when :not_file
-        status_fail!('the published status is not a plain file')
-      when :large
-        status_fail!('the published status is too large')
+      when :missing then status_fail!('the published status is missing or unreadable', 'run ug-sync and check the service')
+      when :not_file then status_fail!('the published status is not a plain file')
+      when :large then status_fail!('the published status is too large')
       end
       raw = Files.read(path, MAX_STATUS, before: st)
       status_fail!('the published status is unreadable', 'run ug-sync and check the service') unless raw
       raw = raw.force_encoding(Encoding::UTF_8)
       status_fail!('the published status is not valid JSON') unless raw.valid_encoding?
-      data = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
-        status_fail!('the published status is not valid JSON')
-      end
+      data = JSON.parse(raw)
       validate_status!(data)
       data
+    rescue JSON::ParserError
+      status_fail!('the published status is not valid JSON')
+    end
+
+    def events_match_history?(events, history)
+      overlap = [events.size, history.size].min
+      events.empty? || (overlap > 0 && history.last(overlap) == events.last(overlap))
     end
 
     def read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
@@ -310,15 +303,12 @@ module UG
         history = data['event_history']
         cursor = data['event_cursor']
         history_ok = history.is_a?(Array) && valid_public_events?(history, require_cursor: true)
-        history_ok &&= valid_event_history?(history, cursor) if cursor.is_a?(Integer) && cursor >= 0
+        history_ok &&= history.empty? || history.last['cursor'] == cursor if history_ok && cursor.is_a?(Integer) && cursor >= 0
         status_fail!('the published status has an invalid event history') unless history_ok
         if data.key?('events')
           events = data['events']
           status_fail!('the published status has invalid public events') unless valid_public_events?(events)
-          overlap = [events.size, history.size].min
-          if !events.empty? && (overlap == 0 || history.last(overlap) != events.last(overlap))
-            status_fail!('the event history does not match the status')
-          end
+          status_fail!('the event history does not match the status') unless events_match_history?(events, history)
         end
         unless valid_status_occurrences?(data['messages'], history)
           status_fail!('the published status has a missing occurrence in the event stream', 'run ug-sync', id: 'missing-occurrence')
@@ -330,9 +320,8 @@ module UG
 
     def history_gap(snapshot)
       history = snapshot['event_history']
-      return nil unless history.is_a?(Array) && !history.empty?
       cursor = snapshot['event_cursor']
-      return nil unless cursor.is_a?(Integer) && cursor >= 0
+      return nil unless history.is_a?(Array) && !history.empty? && cursor.is_a?(Integer) && cursor >= 0
       return nil unless history.all? { |row| valid_public_event?(row, require_cursor: true) }
       return nil unless history.last['cursor'] == cursor
       previous = nil
@@ -348,8 +337,7 @@ module UG
     def gap_snapshot(published)
       snapshot = load_public_status(published)
       run = snapshot['run']
-      last_run = snapshot['last_run']
-      return nil unless run.is_a?(String) && run.match?(/\A[0-9]+\z/) && parse_time(last_run)
+      return nil unless run.is_a?(String) && run.match?(/\A[0-9]+\z/) && parse_time(snapshot['last_run'])
       gap = history_gap(snapshot)
       gap ? [snapshot, gap] : nil
     rescue StandardError
@@ -366,17 +354,12 @@ module UG
                snapshot['events'].is_a?(Array) ? snapshot['events'] : []
              end
       rows = rows.select { |row| row.is_a?(Hash) && row['run'] == run } if run
-      rows = rows.last(last) if last.is_a?(Integer) && last < rows.size
-      rows
+      last.is_a?(Integer) && last < rows.size ? rows.last(last) : rows
     end
 
     def mark_gap(view, gap, since)
       view.merge!(
-        'state' => 'attention',
-        'complete' => false,
-        'error' => GAP_TEXT,
-        'action' => GAP_ACTION,
-        'exit' => 1,
+        'state' => 'attention', 'complete' => false, 'error' => GAP_TEXT, 'action' => GAP_ACTION, 'exit' => 1,
         'facts' => (view['facts'] || []) + [{ 'name' => 'complete', 'text' => 'false' }],
         'messages' => (view['messages'] || []) + [{ 'id' => GAP_ID, 'text' => GAP_TEXT, 'do' => GAP_ACTION, 'since' => since }],
         'gap' => { 'after' => gap[0], 'before' => gap[1] }
@@ -385,13 +368,9 @@ module UG
 
     def gap_view(snapshot, gap, rows, program: 'ug-api')
       stamp = snapshot['last_run'].is_a?(String) ? snapshot['last_run'] : ''
-      view = base_view(program, 'events')
-      mark_gap(view, gap, stamp)
-      view.merge(
-        'count' => rows.length,
-        'last_cursor' => rows.last && rows.last['cursor'],
-        'events' => rows
-      )
+      doc = view(program, 'events')
+      mark_gap(doc, gap, stamp)
+      doc.merge('count' => rows.length, 'last_cursor' => rows.last && rows.last['cursor'], 'events' => rows)
     end
 
     def status_view(status, program: CLIENT_PROGRAM)
@@ -399,30 +378,22 @@ module UG
 
       base_view(program, 'status').merge(
         'state' => status['state'],
-        'last_run' => status['last_run'],
-        'stale_after' => status['stale_after'],
-        'age_seconds' => status['age_seconds'],
-        'stale' => status['stale'],
-        'event_cursor' => status['event_cursor'],
-        'stream_id' => status['stream_id'],
+        'last_run' => status['last_run'], 'stale_after' => status['stale_after'],
+        'age_seconds' => status['age_seconds'], 'stale' => status['stale'],
+        'event_cursor' => status['event_cursor'], 'stream_id' => status['stream_id'],
         'last_verified_success' => last_verified_success(status),
-        'facts' => facts_view(status['facts']),
-        'messages' => messages_view(status['messages']),
-        'run' => status.key?('run') ? status['run'] : nil,
-        'log' => status.key?('log') ? status['log'] : nil,
-        'events' => status.key?('events') ? status['events'] : nil
+        'facts' => facts_view(status['facts']), 'messages' => messages_view(status['messages']),
+        'run' => status['run'], 'log' => status['log'], 'events' => status['events']
       )
     end
 
     def status_read(published, gap: true, program: 'ug-api')
       path = published || DEFAULT_PUBLISHED
-      if gap
-        found = gap_snapshot(path)
-        if found
-          snapshot, gap_pair = found
-          apply_stale(snapshot, Time.now.utc)
-          return mark_gap(status_view(snapshot, program: program), gap_pair, snapshot['last_run'].to_s)
-        end
+      found = gap ? gap_snapshot(path) : nil
+      if found
+        snapshot, gap_pair = found
+        apply_stale(snapshot, Time.now.utc)
+        return mark_gap(status_view(snapshot, program: program), gap_pair, snapshot['last_run'].to_s)
       end
       status = read_status(path)
       status_view(status, program: program)
@@ -430,52 +401,43 @@ module UG
 
     def log_view(rows, program: CLIENT_PROGRAM)
       raise ArgumentError, 'log rows must be an Array' unless rows.is_a?(Array)
-
-      base_view(program, 'log').merge('count' => rows.length, 'log' => rows)
+      view(program, 'log', { 'count' => rows.length, 'log' => rows })
     end
 
     def events_view(rows, program: CLIENT_PROGRAM)
       raise ArgumentError, 'event rows must be an Array' unless rows.is_a?(Array)
-
       last = nil
       rows.reverse_each do |row|
         next unless row.is_a?(Hash) && row['cursor'].is_a?(Integer)
         last = row['cursor']
         break
       end
-      base_view(program, 'events').merge('count' => rows.length, 'last_cursor' => last, 'events' => rows)
+      view(program, 'events', { 'count' => rows.length, 'last_cursor' => last, 'events' => rows })
     end
 
     def services_view(result)
       raise ArgumentError, 'service view must be a Hash' unless result.is_a?(Hash)
-
-      base_view(CLIENT_PROGRAM, 'services', scope: 'agent').merge(
+      view(CLIENT_PROGRAM, 'services', {
         'enabled' => result['enabled'],
         'result' => result['result']
-      )
+      }, scope: 'agent')
+    end
+
+    def record_view(item, keys)
+      return nil unless item.is_a?(Hash)
+      keys.each_with_object({}) { |key, out| out[key] = item[key] }
     end
 
     def facts_view(facts)
       return [] unless facts.is_a?(Array)
-
-      facts.map do |fact|
-        next nil unless fact.is_a?(Hash)
-        { 'name' => fact['name'], 'text' => fact['text'] }
-      end.compact
+      facts.map { |fact| record_view(fact, %w[name text]) }.compact
     end
 
     def messages_view(messages)
       return [] unless messages.is_a?(Array)
-
       messages.map do |msg|
-        next nil unless msg.is_a?(Hash)
-        item = {
-          'id' => msg['id'],
-          'text' => msg['text'],
-          'do' => msg['do'],
-          'since' => msg['since']
-        }
-        item['occurrence_id'] = msg['occurrence_id'] if msg['occurrence_id'].is_a?(String)
+        item = record_view(msg, %w[id text do since])
+        item['occurrence_id'] = msg['occurrence_id'] if item && msg['occurrence_id'].is_a?(String)
         item
       end.compact
     end
@@ -483,17 +445,10 @@ module UG
     def last_verified_success(status)
       log = status['log']
       return nil unless log.is_a?(Array)
-      row = log.find do |entry|
-        entry.is_a?(Hash) && entry['level'] == 'info' && entry['text'] == PUBLIC_LOG_SUCCESS
-      end
+      row = log.find { |entry| entry.is_a?(Hash) && entry['level'] == 'info' && entry['text'] == PUBLIC_LOG_SUCCESS }
       return nil unless row
       value = fact_text(status, DELIVERED_COMMIT_FACT)
-      delivered = value if value && value != 'none'
-      {
-        'run' => row['run'],
-        'time' => row['time'],
-        'delivered_commit' => delivered
-      }
+      { 'run' => row['run'], 'time' => row['time'], 'delivered_commit' => value && value != 'none' ? value : nil }
     end
 
     def settings_failure(detail)
@@ -515,30 +470,25 @@ module UG
       end
       run_id = snapshot['run']
       last_run = snapshot['last_run']
-      replay = events && (!cursor.nil? || all)
       base_valid = run_id.is_a?(String) && run_id.match?(/\A[0-9]+\z/) && parse_time(last_run)
-      if events
-        records = snapshot['events']
-        valid = base_valid && valid_public_events?(records, latest: true, run: run_id, time: last_run)
-      else
-        records = snapshot['log']
-        valid = base_valid && records.is_a?(Array) && records.size == 1 && records.all? do |row|
-          row.is_a?(Hash) && row['format'] == 1 && row['run'] == run_id &&
-            row['time'] == last_run && row['block'] == 'sync' &&
-            %w[info error].include?(row['level']) && row['text'].is_a?(String)
-        end
-      end
+      records = events ? snapshot['events'] : snapshot['log']
+      valid = if events
+                base_valid && valid_public_events?(records, latest: true, run: run_id, time: last_run)
+              else
+                base_valid && records.is_a?(Array) && records.size == 1 && records.all? do |row|
+                  row.is_a?(Hash) && row['format'] == 1 && row['run'] == run_id &&
+                    row['time'] == last_run && row['block'] == 'sync' &&
+                    %w[info error].include?(row['level']) && row['text'].is_a?(String)
+                end
+              end
       return settings_failure('missing or invalid public records; run ug-sync') unless valid
       return resync_result('stream_mismatch') if events && !stream_ok?(snapshot, stream)
-      if replay
+      if events && (!cursor.nil? || all)
         event_cursor = snapshot['event_cursor']
         return settings_failure('missing or invalid event cursor; run ug-sync') unless event_cursor.is_a?(Integer) && event_cursor >= 0
         history = snapshot['event_history']
         return settings_failure('missing or invalid event history; run ug-sync') unless valid_event_history?(history, event_cursor)
-        overlap = [records.size, history.size].min
-        if !records.empty? && (overlap == 0 || history.last(overlap) != records.last(overlap))
-          return settings_failure('the event history does not match the status; run ug-sync')
-        end
+        return settings_failure('the event history does not match the status; run ug-sync') unless events_match_history?(records, history)
         if all
           return resync_result('out_of_retention') unless full_history?(event_cursor, history)
           records = history
@@ -573,22 +523,16 @@ module UG
         if !agent.empty? && agent_uid && Process.uid == agent_uid
           pw = Etc.getpwuid(Process.uid)
           home = pw && pw.dir.is_a?(String) ? pw.dir : ''
-          if home.empty? || !home.start_with?('/') || home == '/'
-            Result.stop(program, 'settings', 'the agent home is not valid')
-          end
+          Result.stop(program, 'settings', 'the agent home is not valid') if home.empty? || !home.start_with?('/') || home == '/'
           log_path = File.join(home, '.local/state/underground/log.jsonl')
           agent_log = true
           st = Files.lstat(log_path)
           if st
             bad = Paths.file_problem(log_path, st, uid: Process.uid)
-            if bad || (st.mode & 0o077) != 0
-              Result.stop(program, 'settings', 'the agent log file is not a safe agent-owned file')
-            end
+            Result.stop(program, 'settings', 'the agent log file is not a safe agent-owned file') if bad || (st.mode & 0o077) != 0
             real_home = Paths.real_path(home)
-            expected = real_home ? File.join(real_home, '.local/state/underground') : nil
-            if expected.nil? || Paths.real_path(File.dirname(log_path)) != expected
-              Result.stop(program, 'settings', 'the agent log folder is not safe')
-            end
+            expected = real_home && File.join(real_home, '.local/state/underground')
+            Result.stop(program, 'settings', 'the agent log folder is not safe') unless expected && Paths.real_path(File.dirname(log_path)) == expected
           end
         else
           Result.stop(program, 'refused', "this command runs as the owner #{owner} only")
@@ -605,8 +549,7 @@ module UG
         nil
       end
       return nil unless obj.is_a?(Hash) && obj['format'] == 1
-      return nil unless obj['time'].is_a?(String) && obj['level'].is_a?(String)
-      return nil unless obj['text'].is_a?(String) && obj['run'].is_a?(String) && obj['block'].is_a?(String)
+      return nil unless %w[time level text run block].all? { |key| obj[key].is_a?(String) }
       return nil if name && obj['block'] != name
       return nil if run_filter && obj['run'] != run_filter
       [obj, line]
@@ -629,13 +572,7 @@ module UG
       event_cursor = snapshot['event_cursor']
       history = snapshot['event_history']
       return nil if cursor && cursor > event_cursor
-      retained = if all
-                   full_history?(event_cursor, history)
-                 elsif cursor
-                   retains_from?(history, cursor)
-                 else
-                   true
-                 end
+      retained = all ? full_history?(event_cursor, history) : (cursor ? retains_from?(history, cursor) : true)
       return nil unless retained
       rows = select_gap_rows(snapshot, cursor: cursor, all: all, run: run, last: last)
       { 'code' => 1, 'gap' => true, 'view' => gap_view(snapshot, gap, rows, program: program) }

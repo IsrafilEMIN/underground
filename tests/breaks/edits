@@ -1595,8 +1595,8 @@
 +      stale_keys = (decl[:old_keys] - keep_keys).sort.uniq
 
 @ 42.14 core/lib/places.rb
--      settings_error!('the places manifest for the current commit is missing') unless st
-+      unsafe!('the places manifest for the current commit is missing') unless st
+-        settings_error!('the places manifest for the current commit is missing')
++        unsafe!('the places manifest for the current commit is missing')
 
 @ 42.15 core/lib/places.rb
 -            FileUtils.rm_rf(cdir)
@@ -1611,8 +1611,8 @@
 +              undo: ->(_) { nil })
 
 @ 42.18 core/lib/places.rb
--            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
-+            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
+-          links[to] = "#{@store}/current/#{placement['store']}"
++          links[to] = "#{@store}/#{placement['store']}"
 
 @ 42.19 core/lib/places.rb
 -        settings_error!("places.yml: from #{label} is missing #{where}") unless st
@@ -1679,8 +1679,8 @@
 +        nil if problem == :shape
 
 @ 42.40 core/lib/places.rb
--        self.class.protected_path! if protected_overlap?(rel)
-+        nil if protected_overlap?(rel)
+-        self.class.protected_path! if self.class.overlap_any?(rel, @protected)
++        nil if self.class.overlap_any?(rel, @protected)
 
 @ 43.1 core/lib/links.rb
 -      argv << LOOPBACK
@@ -1833,11 +1833,11 @@
 +        'event' => name, 'event_id' => msg['occurrence_id']
 
 @ 44.18 core/lib/messages.rb
--            fields += %w[occurrence_id event_id] if item.key?('occurrence_id') || item.key?('event_id')
-+            fields += %w[occurrence_id] if item.key?('occurrence_id') || item.key?('event_id')
+-            fields += %w[occurrence_id event_id] if ids
++            fields += %w[occurrence_id] if ids
 
 @ 44.19 core/lib/messages.rb
--            pending << item.select { |key, _| fields.include?(key) }
+-            pending << item.slice(*fields)
 +            pending << item.merge('event_id' => SecureRandom.uuid)
 
 @ 44.20 core/lib/events.rb
@@ -1933,7 +1933,7 @@
 +      return 0
 
 @ 45.19 core/lib/sync-setup.bash
--    if ug_sync_agent_running_out "$out"; then
+-    if ug_launchd_job_running "$out"; then
 +    if false; then
 
 @ 45.20 core/lib/sync-setup.bash
@@ -1945,8 +1945,8 @@
 +      :
 
 @ 45.22 core/lib/sync-setup.bash
--    if ! ug_sync_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
-+    if ! ug_sync_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
+-    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
++    if ! ug_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
 
 @ 45.23 core/lib/sync-setup.bash
 -    ug_refuse_existing "$kind" "$logical" ug_item_check "$kind" "$logical"
@@ -2132,8 +2132,8 @@
 +  <integer>60</integer>
 
 @ 48.24 core/lib/launchd.bash
--        if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
-+        if (line == "username = root") bad = 1
+-        else if (root_mode) { if (val != "root") bad = 1 }
++        else if (root_mode) { if (val == "root") bad = 1 }
 
 @ 48.25 core/lib/tools-setup.bash
 -  if (( rc != 113 )); then
@@ -2163,7 +2163,7 @@
 -  ug_user_check "$ug_stage_name" "$uid" "$gid" /usr/bin/false /var/empty || return 1
 +  ug_user_check "$ug_stage_name" "$uid" "$gid" /bin/zsh /var/empty || return 1
 
-@ 48.10 core/lib/tools-setup.bash
+@ 48.10 core/lib/sync-setup.bash
 -    ug_record_add "$line" || return 1
 +    : || return 1
 
@@ -2191,9 +2191,15 @@
 -    toolswish) printf 'create or keep wish folder %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
 +    toolswish) printf 'create or keep wish directory %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
 
-@ 48.17 core/lib/tools-setup.bash
--    rm -f -- "$p" || return 1
-+    : || return 1
+@ 48.17 core/lib/sync-setup.bash
+-    rendered=$("$render") || return 1
+-    [[ $(<"$p") == "$rendered" ]] || return 0
+-  fi
+-  rm -f -- "$p" || return 1
++    rendered=$("$render") || return 1
++    [[ $(<"$p") == "$rendered" ]] || return 0
++  fi
++  : || return 1
 
 @ 48.18 core/lib/sync-setup.bash
 -    elsif d["state"] == "attention" && d["messages"].length == 1
@@ -2259,7 +2265,7 @@
 +          if false
 
 @ 49.9 core/lib/places.rb
--        commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
+-        commit = generation_commit(stage_hash)
 +        commit = @real_commit
 
 @ 49.10 core/lib/places.rb
@@ -2308,8 +2314,8 @@
 -      if (( current_ok == 1 || ins_stage_only )); then
 +      if (( current_ok == 1 )); then
 @ 49.37 core/lib/tools-service.rb
--              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
-+              stage_only = false
+-          stage_only = choice && choice['stateless'] != true && active && active != tool['version']
++          stage_only = false
 @ 49.38 core/lib/services.rb
 -          next unless item && (item['blocked'] || item['pending'] || item['stage'] || item['cleanup_pending'])
 +          next unless item && (item['blocked'] || item['pending'] || item['stage'])
@@ -2730,8 +2736,8 @@
 +        invalid!("#{where}: name #{name} repeats") if false
 
 @ 50.2 core/lib/services.rb
--        invalid!("#{where}: a tool run needs --config with a store file")
-+        nil
+-      invalid!("#{where}: a tool run needs --config with a store file") if first[0] == :tool && !has_store_config
++      nil if first[0] == :tool && !has_store_config
 
 @ 50.3 core/lib/services.rb
 -          invalid!("#{where}: upstream needs route")
@@ -2762,20 +2768,18 @@
 +          if false
 
 @ 50.10 core/lib/services.rb
--          unless tailscale_serve(bin, key[0], key[1], 'off')
-+          unless true
+-        return [:failed, "the route #{old['path']} could not be removed"] unless tailscale_serve(bin, key[0], key[1], 'off')
++        return [:failed, "the route #{old['path']} could not be removed"] unless true
 
 @ 50.11 core/lib/messages.rb
 -      if svc && svc['problems'].is_a?(Array)
 +      if false
 
 @ 50.12 core/lib/services.rb
--          unless ok
--            raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
--          end
-+          unless ok
-+            nil
-+          end
+-          next if ok
+-          raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
++          next if ok
++          nil
 
 @ 50.13 core/lib/switch.rb
 -          @engine.set_enabled(enabled + [name])
@@ -2899,16 +2903,16 @@
 +          return nil if expected.nil?
 
 @ 50.48 core/lib/services.rb
--          post, post_error = read_port_status(bin, key[0])
-+          post, post_error = state, nil
+-        post, post_error = read_port_status(bin, key[0])
++        post, post_error = state, nil
 
 @ 50.49 core/lib/services.rb
 -          return "the route #{path} was changed outside underground" unless proxy_handler_matches?(handler, expected)
 +          nil
 
 @ 50.50 core/lib/services.rb
--          post, post_error = read_port_status(bin, route['port'])
-+          post, post_error = state, nil
+-        post, post_error = read_port_status(bin, route['port'])
++        post, post_error = state, nil
 
 @ 50.52 core/bin/ug-sync
 -          raise e if result && e.code == 75 && e.id == 'services-busy'
@@ -3191,7 +3195,7 @@
 -  ins_recovery_gate
 +  :
 @ 47.31 core/lib/places.rb
--        Schema.check(spec, RECOVERY_TABLE)
+-        Schema.check(spec, recovery_table(tools))
 +        Schema.invalid!(:type)
 
 @ 47.32 core/lib/recovery.rb
@@ -3269,8 +3273,8 @@
 +          nil
 
 @ 50.72 core/lib/services.rb
--          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
-+          if false
+-        unless handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
++        if true
 
 @ 50.73 core/lib/services.rb
 -          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
@@ -3284,12 +3288,8 @@
 +      grant ||= { 'audience' => 'agent', 'access' => 'readable' }
 
 @ 42.43 core/lib/places.rb
--      if doc.keys.any? { |k| REPO_GRANT_TOP_FIELDS.include?(k.to_s) }
--        unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
--      end
-+      if false
-+        unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
-+      end
+-      unsafe!('places.yml: repo cannot grant', 'grant only in host policy') if hash.keys.any? { |k| fields.include?(k.to_s) }
++      nil if hash.keys.any? { |k| fields.include?(k.to_s) }
 
 @ 42.44 core/lib/places.rb
 -      unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation') if mediated
@@ -3445,14 +3445,8 @@
 +        rescue StandardError => original
 
 @ 50.76 core/lib/services.rb
--              state['problems'] << route_problem(route['name'], conflict)
--            end
--          else
--            fail_set.call("the route #{route['path']} could not be set")
-+              nil
-+            end
-+          else
-+            fail_set.call("the route #{route['path']} could not be set")
+-        state['problems'] << route_problem(route['name'], conflict)
++        nil
 
 @ 44.28 core/lib/events.rb
 -        return false if seen[occurrence] || ended[occurrence]
@@ -3674,8 +3668,8 @@
 +    end
 
 @ 49.27 core/lib/tools-service.rb
--          elsif selection && !owner_selected?(selection, tool)
-+          elsif false
+-      elsif selection && !owner_selected?(selection, tool)
++      elsif false
 
 @ 49.28 core/lib/places.rb
 -        next unless ChildProcess.path_in_use?(UG::Tools.tool_dir(@root, name))
@@ -3956,8 +3950,8 @@
 +    root = '/nonexistent' if root.nil?
 
 @ 50.85 core/lib/services.rb
--          unless ok
-+          if ok
+-          next if ok
++          next unless ok
 
 @ 50.91 core/lib/services.rb
 -          unless route.is_a?(String) && valid_route?(route)
@@ -4396,12 +4390,12 @@
 +        rescue StandardError => original
 
 @ 63.20 core/lib/services.rb
--          ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
-+          ok = tailscale_serve(bin, route['port'], '/', route['upstream'])
+-        ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
++        ok = tailscale_serve(bin, route['port'], '/', route['upstream'])
 
 @ 63.21 core/lib/services.rb
--          ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
-+          ok = tailscale_serve(bin, route['port'], route['path'], 'http://127.0.0.1:1')
+-        ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
++        ok = tailscale_serve(bin, route['port'], route['path'], 'http://127.0.0.1:1')
 
 @ 63.22 core/lib/sync.rb
 -      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
@@ -4434,8 +4428,8 @@
 +        [{ 'web' => [], 'tcp' => {}, 'foreign' => false }, nil]
 
 @ 63.29 core/lib/services.rb
--          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
-+          if true
+-        unless handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
++        if false
 
 @ 63.30 core/lib/services.rb
 -        raise 'status' unless doc.is_a?(Hash)
@@ -4497,12 +4491,12 @@
 +      exit 3 if reported == pin
 
 @ 64.3 core/lib/places.rb
--            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
-+            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
+-          links[to] = "#{@store}/current/#{placement['store']}"
++          links[to] = "#{@store}/#{placement['store']}"
 
 @ 64.4 core/lib/services.rb
--          elsif info['failures'].is_a?(Integer) && info['failures'] >= 3
-+          elsif info['failures'].is_a?(Integer) && info['failures'] >= 4
+-        elsif info['failures'].is_a?(Integer) && info['failures'] >= 3
++        elsif info['failures'].is_a?(Integer) && info['failures'] >= 4
 
 @ 64.5 core/lib/messages.rb
 -        event = public_event(run, stamp, 'end', prev, cursor)
@@ -4553,8 +4547,8 @@
 +PROOF_NAME=harness_swaps_preserve_ids_and_os_walls_broken
 
 @ 64.17 core/lib/places.rb
--      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args'], staged]
-+      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args']]
+-        command = [program, *spec['args'], staged]
++        command = [program, *spec['args']]
 
 @ 64.18 core/lib/places.rb
 -    def owner_config_file!(st, rel)
@@ -4571,8 +4565,8 @@
 +PROOF_NAME=api_mcp_readers_match_all_harnesses_broken
 
 @ 64.21 core/lib/places.rb
--      validator_status!(result, entry, "validation failed for #{entry[:display_from]}", 'fix setting or hold change')
-+      validator_status!(result.is_a?(Integer) && result != 0 ? 0 : result, entry, "validation failed for #{entry[:display_from]}", 'fix setting or hold change')
+-      validator_status!(result, entry, message, action)
++      validator_status!(result.is_a?(Integer) && result != 0 ? 0 : result, entry, message, action)
 @ 65.1 host/agent/agent-home-tar
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /bin/cp "$db" "$tmp/c$n.db" || die "could not copy the database $rel"
@@ -5197,8 +5191,8 @@
 +    :
 
 @ 66.6 core/lib/sync-setup.bash
--      if ! ug_sync_system_loaded_expected "$loaded" "" "$value"; then
-+      if ! ug_sync_system_loaded_expected "$loaded"; then
+-  if [[ $1 == system ]]; then ug_sync_system_loaded_expected "$2" "" "$3"; else ug_sync_gui_loaded_expected "$2" "$3"; fi
++  if [[ $1 == system ]]; then ug_sync_system_loaded_expected "$2"; else ug_sync_gui_loaded_expected "$2" "$3"; fi
 
 @ 66.6 core/lib/sync-setup.bash
 -    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
@@ -5214,19 +5208,17 @@
 +    :
 
 @ 66.6 core/lib/sync-setup.bash
--      [[ $(<"$p") == "$rendered" ]] || return 0
-+      :
+-    [[ $(<"$p") == "$rendered" ]] || return 0
++    :
 
 @ 66.6 core/lib/sync-setup.bash
 -  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
--  if [[ -L $p ]]; then return 1; fi
--  if [[ -e $p && ! -f $p ]]; then return 1; fi
+-  ug_sync_plist_plain "$p" || return 1
 +  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
 +  [[ -f $p && ! -L $p ]] || return 1
 
 @ 66.6 core/lib/tools-setup.bash
--  if [[ -L $p ]]; then return 1; fi
--  if [[ -e $p && ! -f $p ]]; then return 1; fi
+-  ug_sync_plist_plain "$p" || return 1
 +  [[ -f $p && ! -L $p ]] || return 1
 @ 50.95 migrate/handover.rb
 -        version_fail! unless ours && Files.read(installed, ours.bytesize) == ours
@@ -5342,8 +5334,8 @@
 -        return %w[disabled true].include?(match[1]) if match
 +        return false if match
 @ 67.13 core/lib/services.rb
--            record_start_failure(entry, home, started, e.code)
-+            nil
+-        record_start_failure(entry, home, started, e.code) if job && !START_FAILURE_IGNORED_IDS.include?(e.id)
++        nil
 
 @ 67.14 core/lib/schedule.rb
 -      %w[crash_loop unready cause restart_after rapid_exits failures
@@ -5416,8 +5408,8 @@
 +      end
 
 @ 67.12 core/lib/services.rb
--          env['UG_RUN_GENERATION'] = pending['generation'].to_s
-+          nil
+-        env['UG_RUN_ACTION'], env['UG_RUN_GENERATION'] = pending['id'], pending['generation'].to_s if pending
++        env['UG_RUN_ACTION'] = pending['id'] if pending
 @ 68.1 tests/proof-lib/c09.bash
 -  exit 77
 +  exit 0
@@ -5578,3 +5570,7 @@
 -  [[ $PROOF_ACTUAL_EXIT == "$want_exit" ]] ||
 -    die "proof table case $id exit is $PROOF_ACTUAL_EXIT, expected $want_exit"
 +  :
+
+@ 51.31 core/lib/launchd.bash
+-      if (depth > 1) {
++      if (0) {

@@ -12,38 +12,27 @@ module UG
     API_PROGRAM = 'ug-api'
     MCP_PROGRAM = 'ug-mcp'
     SCOPE = Events::SCOPE
-    MCP_CHECKS = {
-      'published' => [->(value) { value.is_a?(String) && !value.empty? }, 'published must be a non-empty path'],
-      'run' => [->(value) { value.is_a?(String) && !value.empty? }, 'run must be a non-empty string'],
-      'last' => [->(value) { value.is_a?(Integer) && value >= 1 }, 'last must be a positive integer'],
-      'cursor' => [->(value) { value.is_a?(Integer) && value >= 0 }, 'cursor must be a non-negative integer'],
-      'all' => [->(value) { value == true || value == false }, 'all must be true or false'],
-      'stream' => [->(value) { value.is_a?(String) && !value.empty? }, 'stream must be a non-empty string']
+    MCP_FIELDS = {
+      'published' => [{ 'type' => 'string' }, 'published must be a non-empty path',
+                      ->(value) { value.is_a?(String) && !value.empty? }],
+      'run' => [{ 'type' => 'string' }, 'run must be a non-empty string',
+                ->(value) { value.is_a?(String) && !value.empty? }],
+      'last' => [{ 'type' => 'integer', 'minimum' => 1 }, 'last must be a positive integer',
+                 ->(value) { value.is_a?(Integer) && value >= 1 }],
+      'cursor' => [{ 'type' => 'integer', 'minimum' => 0 }, 'cursor must be a non-negative integer',
+                   ->(value) { value.is_a?(Integer) && value >= 0 }],
+      'all' => [{ 'type' => 'boolean' }, 'all must be true or false',
+                ->(value) { value == true || value == false }],
+      'stream' => [{ 'type' => 'string' }, 'stream must be a non-empty string',
+                   ->(value) { value.is_a?(String) && !value.empty? }]
     }.freeze
     MCP_TOOLS = {
-      'status' => {
-        'description' => 'Read the published Underground status snapshot (read-only).',
-        'properties' => { 'published' => { 'type' => 'string' } }
-      },
-      'log' => {
-        'description' => 'Read the published public sync log summary (read-only).',
-        'properties' => {
-          'published' => { 'type' => 'string' },
-          'run' => { 'type' => 'string' },
-          'last' => { 'type' => 'integer', 'minimum' => 1 }
-        }
-      },
-      'events' => {
-        'description' => 'Read ordered public message events from a cursor (read-only).',
-        'properties' => {
-          'published' => { 'type' => 'string' },
-          'cursor' => { 'type' => 'integer', 'minimum' => 0 },
-          'all' => { 'type' => 'boolean' },
-          'stream' => { 'type' => 'string' },
-          'run' => { 'type' => 'string' },
-          'last' => { 'type' => 'integer', 'minimum' => 1 }
-        }
-      }
+      'status' => { 'description' => 'Read the published Underground status snapshot (read-only).',
+                    'arguments' => %w[published] },
+      'log' => { 'description' => 'Read the published public sync log summary (read-only).',
+                 'arguments' => %w[published run last] },
+      'events' => { 'description' => 'Read ordered public message events from a cursor (read-only).',
+                    'arguments' => %w[published cursor all stream run last] }
     }.freeze
 
     def self.cli(program, argv)
@@ -90,11 +79,7 @@ module UG
                                       stream: opts[:stream], run: opts[:run], last: opts[:last],
                                       program: program, gap: api, complete: api)
       end
-      if result['view']
-        puts JSON.generate(result['view'])
-      else
-        $stderr.write(result['stderr'].to_s)
-      end
+      result['view'] ? puts(JSON.generate(result['view'])) : $stderr.write(result['stderr'].to_s)
       result['code']
     end
 
@@ -119,11 +104,7 @@ module UG
         puts "underground: #{status['state']}"
         age = status['age_seconds']
         puts "  age: #{age ? "#{age}s" : 'unknown'}"
-        stale = case status['stale']
-                when true then 'yes'
-                when false then 'no'
-                else 'unknown'
-                end
+        stale = { true => 'yes', false => 'no' }[status['stale']] || 'unknown'
         puts "  stale: #{stale}"
         puts "  event cursor: #{status['event_cursor'] || 'unknown'}"
         status['facts'].each { |fact| puts "  #{fact['name']}: #{fact['text']}" }
@@ -185,24 +166,21 @@ module UG
       local_log(program, config_path, name, run_filter, last, follow, json_out)
     end
 
+    def self.local_config(config_path)
+      UG.config(config_path)
+    rescue UG::Error => error
+      manifest = Files.read_json(config_path, 1_048_576)
+      account = manifest.is_a?(Hash) && manifest['format'] == 1 ? manifest['account'] : nil
+      unless account.is_a?(Hash) && account['name'].is_a?(String) &&
+             account['owner'].is_a?(String) && account['folder'].is_a?(String)
+        raise error
+      end
+      { 'account' => account }
+    end
+
     def self.local_log(program, config_path, name, run_filter, last, follow, json_out)
       require_relative 'sync'
-      config_error = nil
-      begin
-        config = UG.config(config_path)
-      rescue UG::Error => e
-        config = nil
-        config_error = e
-      end
-      if config.nil?
-        manifest = Files.read_json(config_path, 1_048_576)
-        account = manifest.is_a?(Hash) && manifest['format'] == 1 ? manifest['account'] : nil
-        unless account.is_a?(Hash) && account['name'].is_a?(String) &&
-               account['owner'].is_a?(String) && account['folder'].is_a?(String)
-          raise config_error
-        end
-        config = { 'account' => account }
-      end
+      config = local_config(config_path)
       account = config['account'].is_a?(Hash) ? config['account'] : {}
       log_path, agent_log = Events.log_access(account, program)
       limit = last || 50
@@ -272,8 +250,7 @@ module UG
         message = begin
           JSON.parse(text)
         rescue JSON::ParserError
-          response = { 'jsonrpc' => '2.0', 'id' => nil, 'error' => { 'code' => -32700, 'message' => 'Parse error' } }
-          $stdout.puts(JSON.generate(response))
+          $stdout.puts(JSON.generate(rpc(nil, error: [-32700, 'Parse error'])))
           $stdout.flush
           next
         end
@@ -319,12 +296,7 @@ module UG
     end
 
     def self.attention_view(program, view, detail, action, code)
-      Events.base_view(program, view).merge(
-        'state' => 'attention',
-        'error' => detail,
-        'action' => action,
-        'exit' => code
-      )
+      Events.attention_view(program, view, detail, action, code)
     end
 
     def self.error_doc(error, program:, view:)
@@ -335,8 +307,7 @@ module UG
       line = err.to_s.lines.find { |item| item.strip.start_with?('{') }
       return nil unless line
       doc = JSON.parse(line)
-      return doc if doc.is_a?(Hash) && doc['format'] == 1 && doc['id'] == 'resync' && doc['resync'] == true
-      nil
+      doc.is_a?(Hash) && doc['format'] == 1 && doc['id'] == 'resync' && doc['resync'] == true ? doc : nil
     rescue JSON::ParserError
       nil
     end
@@ -346,19 +317,22 @@ module UG
       detail = line
       action = 'run ug-sync'
       if line =~ /\A[^:]+: [^:]+: (.*)\z/
-        rest = Regexp.last_match(1)
-        parts = rest.split('; ', 2)
+        parts = Regexp.last_match(1).split('; ', 2)
         detail = parts[0]
         action = parts[1] if parts[1] && !parts[1].empty?
       end
       UG::Error.new(code, 'public', Result.clean(detail, 300), Result.clean(action, 200))
     end
 
+    def self.rpc(id, result: nil, error: nil)
+      doc = { 'jsonrpc' => '2.0', 'id' => id }
+      error ? doc.merge('error' => { 'code' => error[0], 'message' => error[1] }) : doc.merge('result' => result)
+    end
+
     def self.mcp_tool_result(view, code: 0, is_error: false)
       {
         'content' => [{ 'type' => 'text', 'text' => JSON.generate(view) }],
-        'structuredContent' => view,
-        'isError' => !!is_error
+        'structuredContent' => view, 'isError' => !!is_error
       }
     end
 
@@ -377,14 +351,10 @@ module UG
     def self.mcp_tools
       tools = []
       MCP_TOOLS.each do |name, spec|
+        properties = spec['arguments'].each_with_object({}) { |key, out| out[key] = MCP_FIELDS.fetch(key)[0].dup }
         tools << {
-          'name' => name,
-          'description' => spec['description'],
-          'inputSchema' => {
-            'type' => 'object',
-            'properties' => spec['properties'].dup,
-            'additionalProperties' => false
-          }
+          'name' => name, 'description' => spec['description'],
+          'inputSchema' => { 'type' => 'object', 'properties' => properties, 'additionalProperties' => false }
         }
       end
       tools
@@ -395,19 +365,15 @@ module UG
       return mcp_arg_error(name, 'arguments must be an object') unless args
       spec = MCP_TOOLS[name]
       return mcp_arg_error('error', 'unknown tool; use status, log or events') unless spec
-      return mcp_arg_error(name, 'unknown argument') unless (args.keys - spec['properties'].keys).empty?
-      %w[published run last cursor all stream].each do |key|
+      return mcp_arg_error(name, 'unknown argument') unless (args.keys - spec['arguments']).empty?
+      MCP_FIELDS.each do |key, (_, message, check)|
         next unless args.key?(key)
-        check, message = MCP_CHECKS[key]
         return mcp_arg_error(name, message) unless check.call(args[key])
       end
       return mcp_arg_error(name, 'cursor and all cannot be combined') if args.key?('cursor') && args.key?('all')
-      published = args.key?('published') ? args['published'] : default_published
-      run = args['run']
-      last = args['last']
-      cursor = args['cursor']
-      all = args.key?('all') ? args['all'] : false
-      stream = args['stream']
+      published = args.fetch('published', default_published)
+      run, last, cursor, stream = args.values_at('run', 'last', 'cursor', 'stream')
+      all = args.fetch('all', false)
       case name
       when 'status'
         begin
@@ -434,19 +400,16 @@ module UG
 
     def self.mcp_handle(message, default_published = nil)
       return nil unless message.is_a?(Hash)
-      id = message.key?('id') ? message['id'] : nil
+      id = message['id']
       method = message['method']
-      unless method.is_a?(String)
-        return { 'jsonrpc' => '2.0', 'id' => id, 'error' => { 'code' => -32600, 'message' => 'Invalid Request' } }
-      end
+      return rpc(id, error: [-32600, 'Invalid Request']) unless method.is_a?(String)
       return nil if method.start_with?('notifications/') || !message.key?('id')
       params = message['params'].is_a?(Hash) ? message['params'] : {}
       result = case method
                when 'initialize'
                  version = params['protocolVersion'].is_a?(String) && !params['protocolVersion'].empty? ? params['protocolVersion'] : '2024-11-05'
                  {
-                   'protocolVersion' => version,
-                   'capabilities' => { 'tools' => {} },
+                   'protocolVersion' => version, 'capabilities' => { 'tools' => {} },
                    'serverInfo' => { 'name' => MCP_PROGRAM, 'version' => '1' },
                    'instructions' => 'Read-only Underground public primitives: status, log and events.'
                  }
@@ -456,14 +419,12 @@ module UG
                  { 'tools' => mcp_tools }
                when 'tools/call'
                  tool = params['name']
-                 unless tool.is_a?(String)
-                   return { 'jsonrpc' => '2.0', 'id' => id, 'result' => mcp_arg_error('error', 'missing tool name') }
-                 end
+                 return rpc(id, result: mcp_arg_error('error', 'missing tool name')) unless tool.is_a?(String)
                  mcp_call(tool, params['arguments'], default_published)
                else
-                 return { 'jsonrpc' => '2.0', 'id' => id, 'error' => { 'code' => -32601, 'message' => 'Method not found' } }
+                 return rpc(id, error: [-32601, 'Method not found'])
                end
-      { 'jsonrpc' => '2.0', 'id' => id, 'result' => result }
+      rpc(id, result: result)
     end
   end
 end

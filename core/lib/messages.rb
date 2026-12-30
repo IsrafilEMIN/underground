@@ -51,9 +51,7 @@ module UG
         out[name] = path if name.is_a?(String) && path.is_a?(String)
       end
       begin
-        UG.secret_grant_paths(config).each do |name, path|
-          map[name] = path unless map.key?(name)
-        end
+        UG.secret_grant_paths(config).each { |name, path| map[name] ||= path }
       rescue UG::Error
         nil
       end
@@ -78,9 +76,7 @@ module UG
       account = @config.is_a?(Hash) && @config['account'].is_a?(Hash) ? @config['account'] : {}
       paths = Secrets.secret_paths(@config)
       folder = account['folder']
-      if folder.is_a?(String) && !folder.empty?
-        paths += [folder, File.join(folder, 'owner'), File.join(folder, 'secrets')]
-      end
+      paths += [folder, File.join(folder, 'owner'), File.join(folder, 'secrets')] if folder.is_a?(String) && !folder.empty?
       source = @config.is_a?(Hash) ? @config['source'] : nil
       paths << source if source.is_a?(String) && !source.empty?
       @redact_paths = paths.select { |path| path.is_a?(String) && !path.empty? }.uniq.sort_by { |path| -path.length }
@@ -192,10 +188,9 @@ module UG
         new_pending << event('end', prev, cursor) if alert_argv && prev['alerted'] == true
       end
       unless new_pending.empty?
-        ordered = new_pending.each_with_index.sort_by do |ev, idx|
+        pending.concat(new_pending.each_with_index.sort_by do |ev, idx|
           [ev['cursor'].is_a?(Integer) ? ev['cursor'] : 0, idx]
-        end.map(&:first)
-        pending.concat(ordered)
+        end.map(&:first))
       end
 
       history = prune_history(history, now)
@@ -233,10 +228,10 @@ module UG
         log << log_line(run, stamp, 'sync', 'warning', current[id]['text'])
       end
       (old_secret - current_secret).sort.each do |id|
-        name = id.sub(/\Asecret:/, '')
-        log << log_line(run, stamp, 'sync', 'info', "the secret problem ended for #{name}")
+        log << log_line(run, stamp, 'sync', 'info', "the secret problem ended for #{id.sub(/\Asecret:/, '')}")
       end
 
+      given_commit = commit.nil? ? '' : scrub(commit.to_s, 70)
       if error
         log << log_line(run, stamp, 'sync', 'error', nonempty(scrub(error.message, 400), 'the sync failed'))
       else
@@ -245,58 +240,42 @@ module UG
         parts << "moved #{moved.length}" unless moved.empty?
         parts << "held #{held.length}" unless held.empty?
         parts << 'local commits not pushed' if unpushed
-        base = 'sync finished'
-        given = commit.nil? ? '' : scrub(commit.to_s, 70)
-        base = "sync finished at #{given}" unless given.empty?
+        base = given_commit.empty? ? 'sync finished' : "sync finished at #{given_commit}"
         base = "#{base}: #{parts.join(', ')}" unless parts.empty?
         log << log_line(run, stamp, 'sync', 'info', base)
       end
 
       prev_commit = previous_commit
-      given_commit = commit.nil? ? '' : scrub(commit.to_s, 70)
       delivered = given_commit.empty? ? (prev_commit || 'none') : given_commit
-      facts = [
-        { 'name' => Events::DELIVERED_COMMIT_FACT, 'text' => delivered },
-        { 'name' => 'last look', 'text' => stamp }
-      ]
-      unless held.empty?
-        facts << { 'name' => 'held back', 'text' => "#{held.length} item(s)" }
-      end
+      facts = [fact(Events::DELIVERED_COMMIT_FACT, delivered), fact('last look', stamp)]
+      facts << fact('held back', "#{held.length} item(s)") unless held.empty?
       if outage
-        facts << { 'name' => 'failed source attempts', 'text' => outage['attempts'].to_s }
+        facts << fact('failed source attempts', outage['attempts'].to_s)
         if recovered
           elapsed = now.to_i - Events.parse_time(outage['since']).to_i
-          facts << { 'name' => 'source recovery time', 'text' => elapsed.negative? ? 'clock changed' : "#{elapsed} seconds" }
+          facts << fact('source recovery time', elapsed.negative? ? 'clock changed' : "#{elapsed} seconds")
         elsif error
-          facts << { 'name' => 'source next action', 'text' => current.fetch(error_id(error))['do'] }
+          facts << fact('source next action', current.fetch(error_id(error))['do'])
         end
       end
       facts.concat(tool_facts)
       facts.concat(recovery_facts(@config['account']['folder']))
-      unless svc_held.empty?
-        facts << { 'name' => 'services held', 'text' => "#{svc_held.length} service(s)" }
-      end
+      facts << fact('services held', "#{svc_held.length} service(s)") unless svc_held.empty?
       if svc && svc['facts'].is_a?(Array)
-        svc['facts'].each do |fact|
-          next unless fact.is_a?(Hash) && fact['name'].is_a?(String) && fact['text'].is_a?(String)
-          facts << { 'name' => scrub(fact['name'], 80), 'text' => scrub(fact['text'], 300) }
+        svc['facts'].each do |item|
+          next unless item.is_a?(Hash) && item['name'].is_a?(String) && item['text'].is_a?(String)
+          facts << fact(scrub(item['name'], 80), scrub(item['text'], 300))
         end
       end
 
       status = {
-        'format' => 1,
-        'program' => PROGRAM,
+        'format' => 1, 'program' => PROGRAM,
         'state' => messages.empty? ? 'ok' : 'attention',
-        'facts' => facts,
-        'messages' => messages,
-        'run' => run.to_s,
+        'facts' => facts, 'messages' => messages, 'run' => run.to_s,
         'log' => [log_line(run, stamp, 'sync', error ? 'error' : 'info', error ? 'sync failed' : 'sync finished')],
-        'events' => events,
-        'event_history' => history,
-        'last_run' => stamp,
+        'events' => events, 'event_history' => history, 'last_run' => stamp,
         'event_cursor' => cursor,
-        'stream_id' => state['stream_id'],
-        'stale_after' => iso(now + stale_after_seconds)
+        'stream_id' => state['stream_id'], 'stale_after' => iso(now + stale_after_seconds)
       }
       publish(status)
       write_log(log, now)
@@ -317,6 +296,10 @@ module UG
       { 'id' => id, 'text' => text, 'do' => action }
     end
 
+    def fact(name, text)
+      { 'name' => name, 'text' => text }
+    end
+
     def valid_message?(msg)
       msg.is_a?(Hash) && msg['id'].is_a?(String) && msg['text'].is_a?(String) &&
         msg['do'].is_a?(String) && msg['since'].is_a?(String)
@@ -327,8 +310,7 @@ module UG
       root = @config['account']['folder']
       problems = sync_result.is_a?(Hash) && sync_result['tool_problems'].is_a?(Array) ? sync_result['tool_problems'] : []
       problems.each do |item|
-        next unless item.is_a?(Hash) && item['id'] == 'wish-missing'
-        next unless item['text'].is_a?(String) && item['do'].is_a?(String)
+        next unless item.is_a?(Hash) && item['id'] == 'wish-missing' && item['text'].is_a?(String) && item['do'].is_a?(String)
         current['wish-missing'] = problem_entry('wish-missing',
                                                 nonempty(scrub(item['text'], 400), 'the wish folder is missing'),
                                                 nonempty(scrub(item['do'], 200), 'run ug-setup to repair the wish folder'))
@@ -362,39 +344,28 @@ module UG
       return facts unless wish_pair
       wish, mtime = wish_pair
       elapsed = now.utc - mtime.utc
-      names = {}
-      wish['tools'].each { |entry| names[entry['name']] = entry }
+      names = wish['tools'].each_with_object({}) { |entry, out| out[entry['name']] = entry }
       if matched && matched['state'] != 'refused'
         matched['tools'].each do |tool|
           next unless names.key?(tool['name'])
           if tool['exit'] == 0
             entry = names[tool['name']]
             state = entry['state'] || 'active'
-            text = if state == 'archived'
-                     "#{tool['version']} archived"
-                   elsif state == 'absent'
-                     'absent'
-                   else
-                     tool['version']
-                   end
+            text = { 'archived' => "#{tool['version']} archived", 'absent' => 'absent' }.fetch(state, tool['version'])
             facts << { 'name' => "tool #{tool['name']}", 'text' => text }
             next
           end
           code = tool['exit']
           failed_elapsed = elapsed
-          if tool['failed_at'].is_a?(String)
-            failed_at = Events.parse_time(tool['failed_at'])
-            if failed_at && (delta = now.utc - failed_at.utc) >= 0
-              failed_elapsed = delta
-            end
+          if (failed_at = Events.parse_time(tool['failed_at'])) && (delta = now.utc - failed_at.utc) >= 0
+            failed_elapsed = delta
           end
           next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
           detail = scrub(tool['text'].to_s, 300)
           text = "tool #{tool['name']} #{tool['version']} failed with exit #{code}"
           if tool.key?('active_version')
             active = tool['active_version']
-            clause = active.nil? ? 'no active version' : "active version #{active}"
-            text = "#{text}; #{clause}"
+            text = "#{text}; #{active.nil? ? 'no active version' : "active version #{active}"}"
           end
           stage = tool['stage']
           if stage.is_a?(String) && UG::Tools::FAILURE_STAGES.include?(stage)
@@ -467,6 +438,18 @@ module UG
       UUID === value ? value : SecureRandom.uuid
     end
 
+    def active_state(msg, alerted: false, begin_cursor: nil, clean: false)
+      {
+        'id' => msg['id'],
+        'text' => clean ? scrub(msg['text'], 400) : msg['text'],
+        'do' => clean ? scrub(msg['do'], 200) : msg['do'],
+        'since' => msg['since'],
+        'occurrence_id' => occurrence_for(msg),
+        'alerted' => alerted,
+        'begin_cursor' => begin_cursor
+      }
+    end
+
     def event(name, msg, cursor)
       result = msg.slice('id', 'text', 'do', 'since', 'occurrence_id').merge(
         'event' => name, 'event_id' => SecureRandom.uuid
@@ -494,8 +477,7 @@ module UG
       total = 2 + encoded.inject(0) { |sum, row| sum + row.bytesize } + [kept.size - 1, 0].max
       start = 0
       while start < kept.size && total > MAX_HISTORY_BYTES
-        total -= encoded[start].bytesize
-        total -= 1 if kept.size - start > 1
+        total -= encoded[start].bytesize + (kept.size - start > 1 ? 1 : 0)
         start += 1
       end
       kept[start, kept.size - start] || []
@@ -553,14 +535,7 @@ module UG
       if prev && prev['messages'].is_a?(Array)
         prev['messages'].each do |msg|
           next unless valid_message?(msg)
-          active[msg['id']] = {
-            'id' => msg['id'],
-            'text' => scrub(msg['text'], 400),
-            'do' => scrub(msg['do'], 200),
-            'since' => msg['since'],
-            'occurrence_id' => occurrence_for(msg),
-            'alerted' => false
-          }
+          active[msg['id']] = active_state(msg, clean: true)
         end
       end
       cursor = prev && prev['event_cursor']
@@ -586,15 +561,7 @@ module UG
         if parsed['active'].is_a?(Hash)
           parsed['active'].each do |id, msg|
             next unless id.is_a?(String) && valid_message?(msg)
-            active[id] = {
-              'id' => msg['id'],
-              'text' => msg['text'],
-              'do' => msg['do'],
-              'since' => msg['since'],
-              'occurrence_id' => occurrence_for(msg),
-              'alerted' => msg['alerted'] == true,
-              'begin_cursor' => msg['begin_cursor']
-            }
+            active[id] = active_state(msg, alerted: msg['alerted'] == true, begin_cursor: msg['begin_cursor'])
           end
         end
         pending = []
@@ -602,28 +569,22 @@ module UG
           parsed['pending'].each do |item|
             next unless item.is_a?(Hash) && (item['event'] == 'begin' || item['event'] == 'end') && valid_message?(item)
             # A pre-upgrade delivery may already have taken effect without IDs.
-            if item.key?('occurrence_id') || item.key?('event_id')
-              next unless UUID === item['occurrence_id'] && UUID === item['event_id']
-            end
-            if item.key?('cursor') && !(item['cursor'].is_a?(Integer) && item['cursor'] >= 0)
-              next
-            end
+            ids = item.key?('occurrence_id') || item.key?('event_id')
+            next if ids && !(UUID === item['occurrence_id'] && UUID === item['event_id'])
+            next if item.key?('cursor') && !(item['cursor'].is_a?(Integer) && item['cursor'] >= 0)
             fields = %w[event id text do since]
-            fields += %w[occurrence_id event_id] if item.key?('occurrence_id') || item.key?('event_id')
+            fields += %w[occurrence_id event_id] if ids
             fields << 'cursor' if item.key?('cursor')
-            pending << item.select { |key, _| fields.include?(key) }
+            pending << item.slice(*fields)
           end
         end
         history = parsed.fetch('event_history', [])
         return [seed_state, true] unless Events.valid_event_history?(history, cursor)
-        stream_id = parsed['stream_id']
-        stream_id = previous_stream_id unless Events.valid_stream_id?(stream_id)
+        stream_id = Events.valid_stream_id?(parsed['stream_id']) ? parsed['stream_id'] : previous_stream_id
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
         outage = parsed['source_outage']
-        unless outage.is_a?(Hash) && Events.parse_time(outage['since']) &&
-               outage['attempts'].is_a?(Integer) && outage['attempts'].positive?
-          outage = nil
-        end
+        outage = nil unless outage.is_a?(Hash) && Events.parse_time(outage['since']) &&
+                           outage['attempts'].is_a?(Integer) && outage['attempts'].positive?
         return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor,
                   'event_history' => history, 'stream_id' => stream_id, 'source_outage' => outage }, false]
       end
@@ -647,16 +608,15 @@ module UG
       return if entries.empty?
       ensure_data_dir
       path = log_path
-      days = @config['log_days']
-      cutoff = now - (days * 86_400)
+      cutoff = now - (@config['log_days'] * 86_400)
       fresh = entries.map { |entry| JSON.generate(entry) + "\n" }.join
-      need_prune = false
       if File.symlink?(path) || (File.exist?(path) && !File.file?(path))
         raise UG::Error.new(70, 'log', 'the log file is not a plain file', 'fix the log folder')
       end
+      need_prune = false
       if File.file?(path)
         first = begin
-          File.open(path, 'r') { |file| file.gets }
+          File.open(path, 'r', &:gets)
         rescue SystemCallError
           nil
         end
@@ -670,8 +630,7 @@ module UG
           File.foreach(path) do |raw|
             obj = log_object(raw)
             time = obj && Events.parse_time(obj['time'])
-            next if time.nil? || time < cutoff
-            kept << JSON.generate(obj) + "\n"
+            kept << JSON.generate(obj) + "\n" if time && time >= cutoff
           end
         end
         Files.write(path, kept.join + fresh, 0o600)
@@ -683,23 +642,19 @@ module UG
     def publish(status)
       dir = File.dirname(@published)
       begin
-        unless File.directory?(dir)
-          begin
-            Dir.mkdir(dir, 0o0755)
-          rescue Errno::EEXIST
-            nil
-          end
-        end
-        payload = JSON.generate(status) + "\n"
-        if payload.bytesize > MAX_STATUS
-          raise UG::Error.new(70, 'status', 'the status is too large to publish', 'reduce the number of published items')
-        end
-        Files.write(@published, payload, 0o644)
-      rescue UG::Error
-        raise
-      rescue StandardError
-        raise UG::Error.new(70, 'status', 'cannot publish the status file', 'check the status folder owner and mode')
+        Dir.mkdir(dir, 0o0755) unless File.directory?(dir)
+      rescue Errno::EEXIST
+        nil
       end
+      payload = JSON.generate(status) + "\n"
+      if payload.bytesize > MAX_STATUS
+        raise UG::Error.new(70, 'status', 'the status is too large to publish', 'reduce the number of published items')
+      end
+      Files.write(@published, payload, 0o644)
+    rescue UG::Error
+      raise
+    rescue StandardError
+      raise UG::Error.new(70, 'status', 'cannot publish the status file', 'check the status folder owner and mode')
     end
 
     def run_alert(ev, argv)

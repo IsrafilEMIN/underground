@@ -87,9 +87,7 @@ module UG
       stop('unsafe', "#{path} must be an existing folder") unless st && st.directory? && !st.symlink?
       stop('unsafe', "#{path} must have no link in its path") if real && Paths.real_path(path) != path
       stop('unsafe', "#{path} must belong to root") unless st.uid == 0
-      if (st.mode & 0o022) != 0 && (top || (st.mode & 0o1000) == 0)
-        stop('unsafe', "#{path} must be writable by root only")
-      end
+      stop('unsafe', "#{path} must be writable by root only") if (st.mode & 0o022) != 0 && (top || (st.mode & 0o1000) == 0)
       stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
     end
 
@@ -214,11 +212,14 @@ module UG
       Digest::SHA256.hexdigest(JSON.generate(tool))
     end
 
-    def state_text(key, commit, at, state, text, tools)
-      JSON.generate(
-        'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at,
-        'state' => state, 'text' => text, 'tools' => tools
-      ) + "\n"
+    def state_doc(key, commit, at, state, text, tools)
+      { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at,
+        'state' => state, 'text' => text, 'tools' => tools }
+    end
+
+    def save_state(key, commit, at, state, text, tools, wish_tools = tools)
+      result = result_text(commit, at, state, state == 'refused' ? text : '', tools, wish_tools)
+      commit_result(JSON.generate(state_doc(key, commit, at, state, text, tools)) + "\n", result)
     end
 
     def protected_directory?(stat, path)
@@ -285,9 +286,7 @@ module UG
       key = "refused:#{Digest::SHA256.hexdigest(text)}"
       state = parse_state
       return repair_result(state, []) if state && state['wish'] == key && state['commit'] == result_commit && state['state'] == 'refused'
-      result = result_text(result_commit, at, 'refused', text, [], [])
-      state_doc = state_text(key, result_commit, at, 'refused', text, [])
-      commit_result(state_doc, result)
+      save_state(key, result_commit, at, 'refused', text, [], [])
       warn "#{PROGRAM}: refused: #{text}"
     end
 
@@ -296,15 +295,14 @@ module UG
     end
 
     def new_state(key, commit, at = at_time(@now))
-      { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
+      state_doc(key, commit, at, 'working', '', [])
     end
 
     def finish_state!(state, key, commit, wish_tools, at = at_time(@now))
       included = result_tools(state['tools'], wish_tools)
       state['state'] = included.length >= wish_tools.length ? 'done' : 'working'
       state['at'] = at
-      result = result_text(commit, at, state['state'], '', state['tools'], wish_tools)
-      commit_result(state_text(key, commit, at, state['state'], '', state['tools']), result)
+      save_state(key, commit, at, state['state'], '', state['tools'], wish_tools)
       state
     end
 
@@ -460,9 +458,7 @@ module UG
       return [:unsafe, 'the wish folder is not owned by the owner of the Mac'] unless st.uid == owner_uid
       return [:unsafe, 'the wish folder must have mode 755'] unless (st.mode & 0o7777) == 0o755
       return [:unsafe, 'the wish folder has an access list that gives extra rights'] if Files.acl_allows?(@wish_dir)
-      if @root_mode && Paths.real_path(@wish_dir) != @wish_dir
-        return [:unsafe, 'the wish folder must have no link in its path']
-      end
+      return [:unsafe, 'the wish folder must have no link in its path'] if @root_mode && Paths.real_path(@wish_dir) != @wish_dir
       [:ok, nil]
     end
 
@@ -489,9 +485,7 @@ module UG
         bad_acl = Files.acl_allows?(path)
         after = Files.lstat(path)
         dir_after = Files.lstat(@wish_dir)
-        unless Files.unchanged?(st, after) && Files.unchanged?(dir_before, dir_after)
-          return [:changed, nil]
-        end
+        return [:changed, nil] unless Files.unchanged?(st, after) && Files.unchanged?(dir_before, dir_after)
         return [:refused, '', 'the wish has an access list that gives extra rights'] if bad_acl
         data = fd.read(MAX_WISH + 1) || ''
         return [:changed, nil] unless Files.unchanged?(st, fd.stat) && Files.unchanged?(st, Files.lstat(path))
@@ -547,6 +541,58 @@ module UG
       choice['version'] == tool['version'] && choice['state'] == state
     end
 
+    def apply_tool(state, key, commit, tools, tool, selection, exact)
+      entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
+      return [state, false] unless due?(entry)
+      quiet = false
+      gate = UG::Tools.recovery_gate(@root, tool['name'], tool['version'],
+                                     uid: @root_mode ? 0 : Process.uid, state: UG::Tools.entry_state(tool))
+      if gate
+        rc, text, detail = gate
+        gate_flag = true
+      elsif selection && !owner_selected?(selection, tool)
+        rc = 2
+        text = 'not selected by owner'
+        detail = { 'stage' => 'check', 'error' => 'not-selected-by-owner',
+                   'action' => 'add the exact selection to tools.yml', 'retry' => 'none' }
+        gate_flag = false
+      else
+        gate_flag = false
+        case UG::Tools.entry_state(tool)
+        when 'archived'
+          rc, text = apply_archive(tool)
+          detail = nil
+        when 'absent'
+          rc, text = apply_absent(tool)
+          detail = rc == 2 ? { 'stage' => 'check', 'error' => 'tool-in-use',
+                               'action' => 'stop the consumer first', 'retry' => 'none' } : nil
+        else
+          active = active_version(tool['name'])
+          choice = selection && selection[tool['name']]
+          stage_only = choice && choice['stateless'] != true && active && active != tool['version']
+          return [state, false] if stage_only && entry && entry['error'] == 'trial-required' && exact
+          rc, text, detail = run_installer(tool, stage_only: stage_only)
+          if rc.zero? && stage_only
+            rc = 2
+            text = "staged #{tool['name']}@#{tool['version']}; protect data and run the trial with ug-recover"
+            detail = { 'stage' => 'recovery', 'error' => 'trial-required',
+                       'action' => 'prepare, protect, try and accept with ug-recover', 'retry' => 'next-look' }
+            gate_flag = true
+            quiet = true
+          elsif rc.zero?
+            ok, why = restore_active_access(tool['name'])
+            unless ok
+              rc = 77
+              text = why
+            end
+          end
+        end
+      end
+      state = record(state, key, commit, tools, tool, rc, text, gate: gate_flag, detail: detail)
+      printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}") unless quiet
+      [state, true]
+    end
+
     def run!
       @root_mode ? check_root_paths_root_mode! : check_root_paths_test_mode!
       owner_uid = load_account_owner!
@@ -583,56 +629,8 @@ module UG
         selection = owner_selection(owner_uid)
         ran_any = false
         tools.each do |tool|
-          entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
-          next unless due?(entry)
-          gate = UG::Tools.recovery_gate(@root, tool['name'], tool['version'],
-                                         uid: @root_mode ? 0 : Process.uid, state: UG::Tools.entry_state(tool))
-          if gate
-            rc, text, detail = gate
-            state = record(state, key, commit, tools, tool, rc, text, gate: true, detail: detail)
-          elsif selection && !owner_selected?(selection, tool)
-            rc = 2
-            text = 'not selected by owner'
-            detail = { 'stage' => 'check', 'error' => 'not-selected-by-owner',
-                       'action' => 'add the exact selection to tools.yml', 'retry' => 'none' }
-            state = record(state, key, commit, tools, tool, rc, text, detail: detail)
-          else
-            case UG::Tools.entry_state(tool)
-            when 'archived'
-              rc, text = apply_archive(tool)
-              state = record(state, key, commit, tools, tool, rc, text)
-            when 'absent'
-              rc, text = apply_absent(tool)
-              detail = rc == 2 ? { 'stage' => 'check', 'error' => 'tool-in-use',
-                                   'action' => 'stop the consumer first', 'retry' => 'none' } : nil
-              state = record(state, key, commit, tools, tool, rc, text, detail: detail)
-            else
-              active = active_version(tool['name'])
-              choice = selection && selection[tool['name']]
-              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
-              next if stage_only && entry && entry['error'] == 'trial-required' && exact
-              rc, text, detail = run_installer(tool, stage_only: stage_only)
-              if rc.zero? && stage_only
-                rc = 2
-                text = "staged #{tool['name']}@#{tool['version']}; protect data and run the trial with ug-recover"
-                detail = { 'stage' => 'recovery', 'error' => 'trial-required',
-                           'action' => 'prepare, protect, try and accept with ug-recover', 'retry' => 'next-look' }
-                state = record(state, key, commit, tools, tool, rc, text, gate: true, detail: detail)
-                ran_any = true
-                next
-              end
-              if rc.zero?
-                ok, why = restore_active_access(tool['name'])
-                unless ok
-                  rc = 77
-                  text = why
-                end
-              end
-              state = record(state, key, commit, tools, tool, rc, text, detail: detail)
-            end
-          end
-          ran_any = true
-          printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")
+          state, ran = apply_tool(state, key, commit, tools, tool, selection, exact)
+          ran_any ||= ran
         end
         return if ran_any
         if exact
@@ -682,10 +680,6 @@ if root_mode
 else
   UG::ToolsService.stop('refused', "the staging user #{stage_user} needs root; run as a normal user with --stage-user none") unless stage_user == 'none'
 end
-if now.nil?
-  now_i = Time.now.to_i
-else
-  now_i = Integer(now, 10) rescue UG::ToolsService.stop('usage', "--now must be a time in seconds, not #{now}")
-  UG::ToolsService.stop('usage', "--now must be a time in seconds, not #{now}") if now_i < 0
-end
+now_i = now.nil? ? Time.now.to_i : (Integer(now, 10) rescue UG::ToolsService.stop('usage', "--now must be a time in seconds, not #{now}"))
+UG::ToolsService.stop('usage', "--now must be a time in seconds, not #{now}") if now_i < 0
 UG::ToolsService.new(root: root, stage_user: stage_user, now: now_i, root_mode: root_mode).run!

@@ -39,18 +39,18 @@ module UG
     FAILURE_STAGES = %w[input check lock recovery download verify unpack start activate cleanup run].freeze
     RETRY_DECISIONS = %w[none next-look after-300s].freeze
     ERROR_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version failed_at stage error action retry request requested_at].freeze
-    RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
-    FAILURE_FIELD_TEXT = {
-      'active_version' => 'be an exact version or null',
-      'failed_at' => 'be a UTC timestamp',
-      'stage' => 'be a known stage',
-      'error' => 'be a stable error id',
-      'action' => 'be printable ASCII, at most 200 characters',
-      'retry' => 'be a known decision',
-      'request' => 'be a 64 hex digest',
-      'requested_at' => 'be a UTC timestamp'
+    FAILURE_FIELDS = {
+      'active_version' => ['be an exact version or null', ->(value) { value.nil? || valid_version?(value) }],
+      'failed_at' => ['be a UTC timestamp', ->(value) { valid_utc_time?(value) }],
+      'stage' => ['be a known stage', ->(value) { valid_failure_stage?(value) }],
+      'error' => ['be a stable error id', ->(value) { valid_error_id?(value) }],
+      'action' => ['be printable ASCII, at most 200 characters', ->(value) { valid_action?(value) }],
+      'retry' => ['be a known decision', ->(value) { string_field?(value) && RETRY_DECISIONS.include?(value) }],
+      'request' => ['be a 64 hex digest', ->(value) { valid_sha256?(value) }],
+      'requested_at' => ['be a UTC timestamp', ->(value) { valid_utc_time?(value) }]
     }.freeze
+    RESULT_TOOL_OPTIONAL_FIELDS = FAILURE_FIELDS.keys.freeze
+    RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
 
     def self.wish_dir(root)
       File.join(root, 'wish')
@@ -190,16 +190,8 @@ module UG
     end
 
     def self.failure_field_valid?(key, value)
-      case key
-      when 'active_version' then value.nil? || valid_version?(value)
-      when 'failed_at', 'requested_at' then valid_utc_time?(value)
-      when 'stage' then valid_failure_stage?(value)
-      when 'error' then valid_error_id?(value)
-      when 'action' then valid_action?(value)
-      when 'retry' then string_field?(value) && RETRY_DECISIONS.include?(value)
-      when 'request' then valid_sha256?(value)
-      else false
-      end
+      rule = FAILURE_FIELDS[key]
+      !rule.nil? && rule[1].call(value)
     end
 
     def self.install_check(args)
@@ -212,8 +204,7 @@ module UG
       return 'kind' unless valid_kind?(kind)
       return 'strip' unless string_field?(strip) && %w[0 1].include?(strip) && !strip_conflict?(strip.to_i, kind)
       return 'program' unless valid_program_path?(program)
-      return 'seconds' unless string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/)
-      return 'seconds' unless valid_test_seconds?(Integer(seconds, 10))
+      return 'seconds' unless string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/) && valid_test_seconds?(Integer(seconds, 10))
       if given == '1'
         return 'test-count' if words.length < 1 || words.length > TEST_WORD_MAX
         words.each do |word|
@@ -282,25 +273,20 @@ module UG
     # Missing pieces mean "not installed"; unsafe pieces are refused.
     def self.inspect_installed_release(root, name, id: 'tools-unsafe')
       return { 'status' => 'missing' } unless root.is_a?(String) && root.start_with?('/') && valid_name?(name)
-      root_st = release_lstat(root, id)
-      return { 'status' => 'missing' } if root_st.nil?
-      check_release_dir!(root_st, 'the tool installation root', id)
-      tools_st = release_lstat(File.join(root, 'tools'), id)
-      return { 'status' => 'missing' } if tools_st.nil?
-      check_release_dir!(tools_st, 'the tool store', id)
       tool_dir = File.join(root, 'tools', name)
-      name_st = release_lstat(tool_dir, id)
-      return { 'status' => 'missing' } if name_st.nil?
-      check_release_dir!(name_st, 'the tool folder', id)
+      [[root, 'the tool installation root'], [File.join(root, 'tools'), 'the tool store'],
+       [tool_dir, 'the tool folder']].each do |path, what|
+        st = release_lstat(path, id)
+        return { 'status' => 'missing' } if st.nil?
+        check_release_dir!(st, what, id)
+      end
       check_mixed_layout!(tool_dir, name, id)
       current = File.join(tool_dir, 'current')
       curr_st = release_lstat(current, id)
       return { 'status' => 'missing' } if curr_st.nil?
       release_unsafe!('an installed tool current path is not a link', id) unless curr_st.symlink?
       target = File.readlink(current) rescue release_unsafe!('an installed tool current link cannot be read', id)
-      unless valid_version?(target)
-        release_unsafe!('a tool current link does not point to a version folder', id)
-      end
+      release_unsafe!('a tool current link does not point to a version folder', id) unless valid_version?(target)
       vdir = File.join(tool_dir, target)
       vst = release_lstat(vdir, id)
       release_unsafe!('an installed tool current link is broken', id) if vst.nil?
@@ -486,7 +472,7 @@ module UG
         next unless item.key?(key)
         invalid!("#{where}: #{key} is only allowed on a failed entry", 'result') if code == 0
         value = item[key]
-        invalid!("#{where}: #{key} must #{FAILURE_FIELD_TEXT.fetch(key)}", 'result') unless failure_field_valid?(key, value)
+        invalid!("#{where}: #{key} must #{FAILURE_FIELDS.fetch(key)[0]}", 'result') unless failure_field_valid?(key, value)
         entry[key] = value
       end
       entry
@@ -534,11 +520,10 @@ module UG
       return nil if read.nil?
       return damaged unless read.is_a?(Array)
       text = read[0].dup.force_encoding(Encoding::UTF_8)
-      return damaged unless text.valid_encoding?
       doc = begin
-        Files.strict_json(text)
+        text.valid_encoding? ? Files.strict_json(text) : nil
       rescue JSON::ParserError, EncodingError
-        return damaged
+        nil
       end
       return damaged unless doc.is_a?(Hash) && doc['format'].is_a?(Integer) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
       doc['tools'].each do |name, item|
@@ -572,9 +557,9 @@ module UG
     def self.read_bytes(path, max_bytes, expected_uid = nil)
       st = Files.lstat(path)
       return nil unless st
-      return :invalid unless st.file? && st.size <= max_bytes && (st.mode & 0o022) == 0
-      return :invalid if expected_uid && st.uid != expected_uid
-      bytes = Files.read(path, max_bytes, uid: expected_uid)
+      return :invalid unless st.file? && st.size <= max_bytes && (st.mode & 0o022) == 0 &&
+                           (expected_uid.nil? || st.uid == expected_uid)
+      bytes = Files.read(path, max_bytes, uid: expected_uid, before: st)
       return :invalid unless bytes
       [bytes, st.mtime.utc]
     rescue SystemCallError

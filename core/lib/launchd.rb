@@ -54,7 +54,7 @@ module UG
       if ok
         running = false
         idle = false
-        out.each_line do |line|
+        top_level_lines(out).each do |line|
           running = true if line =~ /\A\s*pid = [1-9][0-9]*/
           running = true if line =~ /\A\s*state = running\b/
           idle = true if line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/
@@ -85,7 +85,7 @@ module UG
     def parse(text)
       out = missing(true)
       recognized = false
-      text.to_s.each_line do |line|
+      top_level_lines(text).each do |line|
         case line
         when /\A\s*state = (\S+)/ then out['state'] = $1
         when /\A\s*(pid|runs) = ([0-9]+)/ then out[$1] = $2.to_i
@@ -97,6 +97,66 @@ module UG
       end
       recognized ? out : missing(nil)
     end
+
+    def top_level_lines(text)
+      out = []
+      started = false
+      header = false
+      depth = 0
+      in_args = false
+      text.to_s.each_line.with_index do |raw, index|
+        line = raw.strip
+        opens = line.length > 4 && line.end_with?(' = {')
+        if index.zero? && opens && line != 'arguments = {'
+          header = true
+          started = true
+          depth = 1
+          next
+        end
+        next if started && depth.zero?
+        unless started
+          next if line.empty?
+          started = true
+          depth = 1
+        end
+        if in_args
+          if line == '}'
+            in_args = false
+            depth = 1
+          end
+          next
+        end
+        if depth > 1
+          if line == '}'
+            depth -= 1
+          elsif opens
+            depth += 1
+          elsif line.include?('{') || line.include?('}')
+            break
+          end
+          next
+        end
+        next if line.empty?
+        if line == '}'
+          break unless header
+          depth = 0
+          next
+        end
+        if line == 'arguments = {'
+          in_args = true
+          depth = 2
+          next
+        end
+        if opens
+          depth = 2
+          next
+        end
+        break if line.include?('{') || line.include?('}')
+        out << line
+      end
+      out
+    end
+    private_class_method :top_level_lines
 
     def missing(loaded)
       { 'loaded' => loaded, 'pid' => nil, 'state' => nil, 'runs' => nil, 'last_exit' => nil }

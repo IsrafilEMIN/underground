@@ -14,6 +14,7 @@ module UG
     JOURNAL_RE = /-(?:journal|wal|shm)\z/.freeze
     MASTER_JOURNAL_RE = /-mj [0-9A-Fa-f]{8}\z/.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
+    ENTRY_MODE = ->(entry) { entry['mode'] }.freeze
 
     def self.scan_tree(category, root, error: nil)
       problem = lambda do |reason, detail, path|
@@ -332,8 +333,7 @@ module UG
 
     def tool_entries_for(version, tool_name = @tool)
       dir = File.join(@root, 'tools', tool_name, version)
-      fst = Files.lstat(dir)
-      raise unsafe!("#{dir} is not a protected version folder") unless fst && protected_dir?(fst, dir)
+      protected_folder!(dir, "#{dir} is not a protected version folder")
       entries = []
       owner = @root_mode ? 'root' : 'its owner'
       error = lambda do |reason, path, _st|
@@ -590,12 +590,8 @@ module UG
         else
           parent = File.dirname(dst)
           next if Files.lstat(parent)
-          if rel_paths
-            Dir.mkdir(parent)
-          else
-            make_target_parents!(dest_root, entry['path'])
-            Dir.mkdir(parent) unless Files.lstat(parent)
-          end
+          make_target_parents!(dest_root, entry['path']) if rel_paths.nil?
+          Dir.mkdir(parent) unless Files.lstat(parent)
           File.chmod(0o700, parent)
         end
       end
@@ -627,12 +623,12 @@ module UG
       writer = :local unless @root_mode
       options = { rel_paths: rel_paths, file_mode: file_mode, dir_mode: dir_mode, max_bytes: max_bytes,
                   account_target: account_target, error_code: error_code }
-      if reader == :account && writer == :local
-        copy_tree_account(source_root, ordered, dest_root, reader: true, **options, after_file: after_file)
-      elsif reader == :local && writer == :account
-        copy_tree_account(source_root, ordered, dest_root, reader: false, **options)
-      elsif reader == :account && writer == :account
+      if reader == :account && writer == :account
         run_as_account { copy_tree_local(source_root, ordered, dest_root, **options, after_file: nil) }
+      elsif reader == :account
+        copy_tree_account(source_root, ordered, dest_root, reader: true, **options, after_file: after_file)
+      elsif writer == :account
+        copy_tree_account(source_root, ordered, dest_root, reader: false, **options)
       else
         copy_tree_local(source_root, ordered, dest_root, **options, after_file: after_file)
       end
@@ -709,67 +705,63 @@ module UG
       nil
     end
 
+    def stream_files!(source_root, files, out, max_bytes, error_code)
+      files.each do |entry|
+        stream_entry_from_source!(File.join(source_root, entry['path']), entry, out, max_bytes, error_code)
+      end
+    end
+
+    def receive_files!(inp, dest_root, files, file_mode, account_target, error_code, after_file = nil)
+      files.each do |entry|
+        check_entry_target!(entry, account_target)
+        dst = File.join(dest_root, entry['path'])
+        receive_entry_to_file!(inp, dst, entry, file_mode.call(entry), error_code)
+        after_file.call(entry) if after_file
+      end
+    end
+
     def copy_tree_account(source_root, ordered, dest_root, reader:, rel_paths:, file_mode:, dir_mode:,
                           max_bytes:, account_target:, error_code:, after_file: nil)
       files = ordered.select { |e| e['type'] == 'file' }
       ctl_r, ctl_w = IO.pipe
       data_r, data_w = IO.pipe
-      if reader
-        prepare_copy_target(dest_root, ordered, rel_paths)
-        pid = account_child(ctl_w, ctl_r, data_w, data_r) do |_ctl, out|
-          files.each do |entry|
-            stream_entry_from_source!(File.join(source_root, entry['path']), entry, out, max_bytes, error_code)
-          end
-        end
-        close_io(data_w, ctl_w)
-        begin
-          files.each do |entry|
-            check_entry_target!(entry, account_target)
-            dst = File.join(dest_root, entry['path'])
-            receive_entry_to_file!(data_r, dst, entry, file_mode.call(entry), error_code)
-            after_file.call(entry) if after_file
-          end
+      prepare_copy_target(dest_root, ordered, rel_paths) if reader
+      pid = if reader
+              account_child(ctl_w, ctl_r, data_w, data_r) do |_ctl, out|
+                stream_files!(source_root, files, out, max_bytes, error_code)
+              end
+            else
+              account_child(ctl_w, ctl_r, data_r, data_w) do |ctl, inp|
+                prepare_copy_target(dest_root, ordered, rel_paths)
+                ctl.puts(JSON.generate([:ready]))
+                receive_files!(inp, dest_root, files, file_mode, account_target, error_code)
+                finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
+              end
+            end
+      close_io(reader ? data_w : data_r, ctl_w)
+      data_parent = reader ? data_r : data_w
+      begin
+        if reader
+          receive_files!(data_r, dest_root, files, file_mode, account_target, error_code, after_file)
           finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
           message = read_account_message(ctl_r)
           raise_account_payload(message) unless message[0] == 'done'
-        rescue StandardError => parent_error
-          close_io(data_r)
-          child_error = account_child_error(ctl_r)
-          raise child_error if child_error && parent_error.message.include?('copy ended early')
-          raise parent_error
-        ensure
-          close_io(data_r, ctl_r)
-          wait_child(pid)
-        end
-      else
-        pid = account_child(ctl_w, ctl_r, data_r, data_w) do |ctl, inp|
-          prepare_copy_target(dest_root, ordered, rel_paths)
-          ctl.puts(JSON.generate([:ready]))
-          files.each do |entry|
-            check_entry_target!(entry, account_target)
-            dst = File.join(dest_root, entry['path'])
-            receive_entry_to_file!(inp, dst, entry, file_mode.call(entry), error_code)
-          end
-          finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
-        end
-        close_io(data_r, ctl_w)
-        begin
+        else
           message = read_account_message(ctl_r)
           raise_account_payload(message) unless message[0] == 'ready'
-          files.each do |entry|
-            stream_entry_from_source!(File.join(source_root, entry['path']), entry, data_w, max_bytes, error_code)
-          end
+          stream_files!(source_root, files, data_w, max_bytes, error_code)
           message = read_account_message(ctl_r)
           raise_account_payload(message) unless message[0] == 'done'
-        rescue StandardError => parent_error
-          close_io(data_w)
-          child_error = account_child_error(ctl_r)
-          raise child_error if child_error && (parent_error.is_a?(SystemCallError) || parent_error.is_a?(IOError))
-          raise parent_error
-        ensure
-          close_io(data_w, ctl_r)
-          wait_child(pid)
         end
+      rescue StandardError => parent_error
+        close_io(data_parent)
+        child_error = account_child_error(ctl_r)
+        failure = reader ? parent_error.message.include?('copy ended early') : (parent_error.is_a?(SystemCallError) || parent_error.is_a?(IOError))
+        raise child_error if child_error && failure
+        raise parent_error
+      ensure
+        close_io(data_parent, ctl_r)
+        wait_child(pid)
       end
     end
 
@@ -845,6 +837,12 @@ module UG
       end
     end
 
+    def remember_slot!(ts, key, slot)
+      list = ts[key].is_a?(Array) ? ts[key] : []
+      list << yield unless list.any? { |item| item.is_a?(Hash) && item['slot'] == slot }
+      ts[key] = list
+    end
+
     def create_pair!(tool, ts, _pending, decls, accepted)
       @tool = tool
       version = accepted['version']
@@ -852,11 +850,8 @@ module UG
         snapshot_bundle!(tool, version, File.join(pairs_dir, tool), 'pair', 'pair',
                          digest: ->(record) { pair_digest_for(record) },
                          conflict: ->(slot_name, digest) { verify_pair!(slot_name, tool)['pair_digest'] == digest }) do |partial, data_dst, tool_entries|
-          stopped = false
           stop_after = lambda do |_entry = nil|
-            next if stopped || !(@stop_at == 'snapshot' || @pause_at == 'snapshot')
-            stopped = true
-            test_stop!('snapshot')
+            test_stop!('snapshot') if @stop_at == 'snapshot' || @pause_at == 'snapshot'
           end
           data_entries = []
           if decls[:stateless]
@@ -894,18 +889,11 @@ module UG
         raise snapshot_bad!("snapshot verification: #{e.message}", 1)
       end
       verified = verify_pair!(slot, tool)
-      pairs = ts['pairs'].is_a?(Array) ? ts['pairs'] : []
-      unless pairs.any? { |p| p.is_a?(Hash) && p['slot'] == slot }
-        pairs << {
-          'version' => version,
-          'slot' => slot,
-          'pair_digest' => verified['pair_digest'],
-          'tool_digest' => verified['tool_digest'],
-          'data_digest' => verified['data_digest'],
-          'created_at' => iso
-        }
+      remember_slot!(ts, 'pairs', slot) do
+        { 'version' => version, 'slot' => slot, 'pair_digest' => verified['pair_digest'],
+          'tool_digest' => verified['tool_digest'], 'data_digest' => verified['data_digest'],
+          'created_at' => iso }
       end
-      ts['pairs'] = pairs
       { 'slot' => slot, 'pair_digest' => verified['pair_digest'] }
     end
 
@@ -934,8 +922,7 @@ module UG
           unless pending['stateless']
             copy_tree(File.join(trial_dir, 'data'), data_entries, data_dst,
                       reader: :account, writer: :local,
-                      file_mode: ->(entry) { entry['mode'] },
-                      dir_mode: ->(entry) { entry['mode'] },
+                      file_mode: ENTRY_MODE, dir_mode: ENTRY_MODE,
                       max_bytes: MAX_FILE, error_code: 1)
           end
           [data_entries, { 'rejected_at' => iso, 'trial_digest' => pending['trial_digest'] }]
@@ -943,19 +930,16 @@ module UG
       rescue SystemCallError => e
         raise unsafe!("preserve failed trial work: #{e.message}; the previous pair was not changed")
       end
-      failed = ts['failed'].is_a?(Array) ? ts['failed'] : []
-      unless failed.any? { |f| f.is_a?(Hash) && f['slot'] == slot }
-        failed << { 'version' => version, 'slot' => slot, 'at' => iso, 'trial_digest' => pending['trial_digest'] }
+      remember_slot!(ts, 'failed', slot) do
+        { 'version' => version, 'slot' => slot, 'at' => iso, 'trial_digest' => pending['trial_digest'] }
       end
-      ts['failed'] = failed
       remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
     end
 
     def restore_tool_version!(tool, record, pair_slot)
       version = record['version']
       dir = File.join(@root, 'tools', tool)
-      fst = Files.lstat(dir)
-      raise unsafe!("#{dir} must be a protected tool folder") unless fst && protected_dir?(fst, dir)
+      protected_folder!(dir, "#{dir} must be a protected tool folder")
       target = File.join(dir, version)
       existing = Files.lstat(target)
       if existing && existing.directory? && !existing.symlink?
@@ -971,7 +955,7 @@ module UG
       begin
         copy_tool_tree!(File.join(pair_path(pair_slot, tool), 'tool'), record['tool_entries'], staged,
                         -> { snapshot_bad!('snapshot verification: restored tool bytes do not match the protected pair', 77) },
-                        file_mode: ->(entry) { entry['mode'] }, dir_mode: ->(entry) { entry['mode'] })
+                        file_mode: ENTRY_MODE, dir_mode: ENTRY_MODE)
         File.rename(staged, target)
         staged = nil
       ensure
@@ -985,11 +969,9 @@ module UG
 
     def deploy_data_entries!(rel_paths, source_root, entries)
       canonical = entries.sort_by { |e| e['path'] }
-      ordered = entries.sort_by { |e| [e['path'].split('/').length, e['path']] }
-      copy_tree(source_root, ordered, @home,
+      copy_tree(source_root, entries, @home,
                 rel_paths: rel_paths, reader: :local, writer: :account,
-                file_mode: ->(entry) { entry['mode'] },
-                dir_mode: ->(entry) { entry['mode'] },
+                file_mode: ENTRY_MODE, dir_mode: ENTRY_MODE,
                 max_bytes: MAX_FILE, account_target: true, error_code: 1)
       live = walk_home_entries(rel_paths)
       unless digest_entries(live) == digest_entries(canonical)

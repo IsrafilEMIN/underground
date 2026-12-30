@@ -1925,3 +1925,134 @@ t_51_30() {
   [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the unreadable production start check leaves the daemon loaded'
   if grep -q '^enable ' "$CA_ST/launchctl.log"; then fail 'no step auto-enables the production firewall daemon'; fi
 }
+
+t_51_31() {
+  ca_fixture
+  ca_load_config
+  local calls=0 base spoof args truncated
+  mkdir -p "$CA_T/fwbin" || fail 'cannot make the firewall print stub folder'
+  cat >"$CA_T/fwbin/launchctl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CA_STATE/fw_print_calls"
+[ "$1" = print ] && [ "$2" = system/underground.firewall ] || exit 2
+cat "$CA_STATE/fw_print"
+SH
+  chmod 755 "$CA_T/fwbin/launchctl" || fail 'cannot make the firewall print stub executable'
+  : >"$CA_ST/fw_print_calls"
+  fw_put() { printf '%s\n' "$1" >"$CA_ST/fw_print" || fail 'cannot write the firewall print fixture'; }
+  fw_expect() {
+    local want="$1" what="$2" rc=0 saved="$PATH"
+    calls=$((calls + 1))
+    PATH=$CA_T/fwbin:$PATH
+    ug_firewall_loaded_check >/dev/null 2>&1 || rc=$?
+    PATH=$saved
+    if [[ $want == accept ]]; then
+      assert_eq 0 "$rc" "$what is accepted"
+    else
+      assert_eq 1 "$rc" "$what is refused"
+    fi
+  }
+  fw_refuse() {
+    local what="$1" old="$2" new="$3" text="$base"
+    [[ $text == *"$old"* ]] || fail "the firewall print fixture lacks $what"
+    fw_put "${text/$old/$new}"
+    fw_expect refuse "$what"
+  }
+  base=$(printf '%s\n' \
+    'system/underground.firewall = {' \
+    $'\tactive count = 0' \
+    $'\tpath = /Library/LaunchDaemons/underground.firewall.plist' \
+    $'\ttype = LaunchDaemon' \
+    $'\tstate = waiting' \
+    $'\tdomain = system' \
+    $'\tpid = 4242' \
+    $'\truns = 7' \
+    $'\tlast exit code = 0' \
+    $'\tprogram = /opt/underground/pf-load' \
+    $'\targuments = {' \
+    $'\t\t/opt/underground/pf-load' \
+    $'\t\t--root' \
+    $'\t\t/opt/underground' \
+    $'\t}' \
+    $'\tenvironment = {' \
+    $'\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin' \
+    $'\t}' \
+    $'\tresource coalition = {' \
+    $'\t\ttype = resource' \
+    $'\t\tid = 1234' \
+    $'\t}' \
+    $'\tnested = {' \
+    $'\t\tstate = active' \
+    $'\t\tpid = 9999' \
+    $'\t\truns = 99' \
+    $'\t\tprogram = /tmp/nested-program' \
+    $'\t\tpath = /tmp/nested.plist' \
+    $'\t}' \
+    $'\tjetsam coalition = {' \
+    $'\t\ttype = jetsam' \
+    $'\t\tid = 5678' \
+    $'\t}' \
+    $'\tusername = root' \
+    $'\tuid = 0' \
+    '}')
+  fw_put "$base"
+  fw_expect accept 'the captured matching root firewall daemon'
+  assert_eq 'print system/underground.firewall' "$(<"$CA_ST/fw_print_calls")" 'the isolated launchctl stub served the loaded job print'
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlaunchd - "$CA_ST/fw_print" <<'RUBY' || fail 'UG::Launchd.parse does not keep the top-level job fields'
+info = UG::Launchd.parse(File.read(ARGV.fetch(0)))
+want = {
+  'loaded' => true,
+  'state' => 'waiting',
+  'pid' => 4242,
+  'runs' => 7,
+  'last_exit' => 0,
+  'program' => '/opt/underground/pf-load',
+  'path' => '/Library/LaunchDaemons/underground.firewall.plist'
+}
+want.each { |key, value| abort "parse #{key}=#{info[key].inspect}" unless info[key] == value }
+RUBY
+  fw_refuse 'changed top-level type' $'\ttype = LaunchDaemon\n' $'\ttype = LaunchAgent\n'
+  fw_refuse 'changed top-level path' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n' $'\tpath = /tmp/underground.firewall.plist\n'
+  fw_refuse 'changed top-level program' $'\tprogram = /opt/underground/pf-load\n' $'\tprogram = /tmp/other-loader\n'
+  fw_refuse 'changed top-level domain' $'\tdomain = system\n' $'\tdomain = gui/501\n'
+  fw_refuse 'changed top-level argument value' $'\t\t/opt/underground\n' $'\t\t/tmp\n'
+  fw_refuse 'an extra top-level argument' $'\t\t--root\n' $'\t\t--root\n\t\t--extra\n'
+  fw_refuse 'changed top-level root user' $'\tusername = root\n' $'\tusername = nobody\n'
+  fw_refuse 'changed top-level root uid' $'\tuid = 0\n' $'\tuid = 501\n'
+  fw_refuse 'duplicated top-level type' $'\ttype = LaunchDaemon\n' $'\ttype = LaunchDaemon\n\ttype = LaunchDaemon\n'
+  fw_refuse 'duplicated top-level path' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n\tpath = /Library/LaunchDaemons/underground.firewall.plist\n'
+  fw_refuse 'duplicated top-level program' $'\tprogram = /opt/underground/pf-load\n' $'\tprogram = /opt/underground/pf-load\n\tprogram = /opt/underground/pf-load\n'
+  fw_refuse 'duplicated top-level domain' $'\tdomain = system\n' $'\tdomain = system\n\tdomain = system\n'
+  fw_refuse 'duplicated top-level username' $'\tusername = root\n' $'\tusername = root\n\tusername = root\n'
+  fw_refuse 'duplicated top-level uid' $'\tuid = 0\n' $'\tuid = 0\n\tuid = 0\n'
+  args=$'\targuments = {\n\t\t/opt/underground/pf-load\n\t\t--root\n\t\t/opt/underground\n\t}\n'
+  fw_refuse 'duplicated top-level arguments' "$args" "$args$args"
+  truncated=${base%?}
+  [[ $truncated != "$base" ]] || fail 'the firewall print fixture has no closing root'
+  fw_put "$truncated"
+  fw_expect refuse 'a truncated root brace'
+  fw_refuse 'an unclosed nested coalition' $'\t\ttype = resource\n\t\tid = 1234\n\t}\n' $'\t\ttype = resource\n\t\tid = 1234\n'
+  fw_refuse 'an extra closing brace' $'\tuid = 0\n}' $'\tuid = 0\n\t}\n}'
+  spoof=$(printf '%s\n' \
+    'system/underground.firewall = {' \
+    $'\tactive count = 0' \
+    $'\tspoof = {' \
+    $'\t\tpath = /Library/LaunchDaemons/underground.firewall.plist' \
+    $'\t\tprogram = /opt/underground/pf-load' \
+    $'\t\ttype = LaunchDaemon' \
+    $'\t\tdomain = system' \
+    $'\t\tusername = root' \
+    $'\t\tuid = 0' \
+    $'\t\targuments = {' \
+    $'\t\t\t/opt/underground/pf-load' \
+    $'\t\t\t--root' \
+    $'\t\t\t/opt/underground' \
+    $'\t\t}' \
+    $'\t}' \
+    $'\tstate = waiting' \
+    '}')
+  fw_put "$spoof"
+  fw_expect refuse 'a spoofed nested-only identity'
+  assert_eq "$calls" "$(wc -l <"$CA_ST/fw_print_calls" | tr -d ' ')" 'the isolated matcher exercised launchctl once per fixture'
+  if grep -qvxF 'print system/underground.firewall' "$CA_ST/fw_print_calls"; then fail 'the matcher used an unexpected launchctl request'; fi
+}
