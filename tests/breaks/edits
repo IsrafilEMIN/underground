@@ -1758,7 +1758,7 @@
 +          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
 +        } if false
 
-@ 44.3 core/lib/messages.rb
+@ 44.3 core/lib/events.rb
 -      return status unless status['stale']
 +      return status
 
@@ -1780,9 +1780,9 @@
 -      secret_messages.each do |msg|
 +      [].each do |msg|
 
-@ 44.8 core/bin/ug-log
--  return nil if run_filter && obj['run'] != run_filter
-+  return nil if false
+@ 44.8 core/lib/events.rb
+-      return nil if run_filter && obj['run'] != run_filter
++      return nil if false
 
 @ 44.9 core/lib/messages.rb
 -        need_prune = first_time.nil? || first_time < cutoff
@@ -1796,9 +1796,9 @@
 -    exit(messages.empty? ? 0 : 1)
 +    exit 0
 
-@ 44.12 core/bin/ug-log
--  if Process.uid != owner_uid
-+  if false
+@ 44.12 core/lib/events.rb
+-      if Process.uid != owner_uid
++      if false
 
 @ 44.13 core/lib/messages.rb
 -        return [seed_state, true] unless parsed.is_a?(Hash)
@@ -1828,7 +1828,7 @@
 -            pending << item.select { |key, _| fields.include?(key) }
 +            pending << item.merge('event_id' => SecureRandom.uuid)
 
-@ 44.20 core/lib/messages.rb
+@ 44.20 core/lib/events.rb
 -      status['age_seconds'] = age
 +      status['age_seconds'] = nil
 
@@ -1840,9 +1840,9 @@
 -      history = state['event_history'].dup
 +      history = []
 
-@ 44.23 core/bin/ug-log
--      records = history.select { |row| row['cursor'] > cursor_filter }
-+      records = history.select { |row| row['cursor'] >= cursor_filter }
+@ 44.23 core/lib/events.rb
+-          records = history.select { |row| row['cursor'] > cursor }
++          records = history.select { |row| row['cursor'] >= cursor }
 
 @ 44.24 core/lib/messages.rb
 -        time && time >= cutoff
@@ -2779,9 +2779,9 @@
 -      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
 +      nil
 
-@ 50.16 core/bin/ug-log
--      log_path = File.join(home, '.local/state/underground/log.jsonl')
-+      log_path = File.join(folder, 'owner', 'log.jsonl')
+@ 50.16 core/lib/events.rb
+-          log_path = File.join(home, '.local/state/underground/log.jsonl')
++          log_path = File.join(folder, 'owner', 'log.jsonl')
 
 @ 50.17 core/lib/services.rb
 -        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
@@ -2990,9 +2990,9 @@
 -  runner.check_args!(entry, positional)
 +  runner.check_args!(entry, [])
 
-@ 52.4 core/bin/ug-log
--    exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
-+    exit 0 if name && name != 'sync'
+@ 52.4 core/lib/events.rb
+-        return { 'code' => 0, 'rows' => [] } if (run && run != run_id) || (name && name != 'sync')
++        return { 'code' => 0, 'rows' => [] } if name && name != 'sync'
 
 @ 52.5 core/bin/ug-switch
 -    unless pw && pw.name.is_a?(String) && pw.name == agent_name
@@ -3232,13 +3232,13 @@
 -      stream_id = prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
 +      stream_id = SecureRandom.uuid
 
-@ 44.26 core/bin/ug-log
--      unless UG::Messages.valid_stream_id?(stream_id) && stream_id == stream_filter
-+      unless true
+@ 44.26 core/lib/events.rb
+-          unless valid_stream_id?(stream_id) && stream_id == stream
++          unless true
 
-@ 44.27 core/bin/ug-log
--    elsif cursor_filter > event_cursor
-+    elsif false
+@ 44.27 core/lib/events.rb
+-        elsif cursor > event_cursor
++        elsif false
 
 @ 50.68 core/lib/switch.rb
 -      resource_unreadable! if handover? && @resource.nil?
@@ -3339,7 +3339,7 @@
 -CLIENT = ARGV.shift.to_s
 +CLIENT = 'terminal'
 
-@ 52.8 core/lib/client_adapter.rb
+@ 52.8 core/lib/events.rb
 -        'state' => status['state'],
 +        'state' => ENV['OMP_HOME'].to_s.empty? ? status['state'] : 'ok',
 
@@ -3453,7 +3453,7 @@
 +          else
 +            fail_set.call("the route #{route['path']} could not be set")
 
-@ 44.28 core/lib/messages.rb
+@ 44.28 core/lib/events.rb
 -        return false if seen[occurrence] || ended[occurrence]
 +        next
 
@@ -3465,7 +3465,7 @@
 -          recognized ? out : missing(nil)
 +          out
 
-@ 52.9 core/lib/client_adapter.rb
+@ 52.9 core/lib/events.rb
 -        'view' => 'status',
 -        'scope' => 'public',
 +        'view' => 'status',
@@ -3549,11 +3549,11 @@
 +    voice stt tts bogus_native_setting
 +  ].freeze
 
-@ 44.31 core/lib/messages.rb
+@ 44.31 core/lib/result.rb
 -      value = value.gsub(SECRET_PATTERN, '[removed]')
 +      value = value
 
-@ 44.32 core/lib/public_reader.rb
+@ 44.32 core/lib/events.rb
 -        return [previous, current] if previous && current > previous + 1
 +        return nil if previous && current > previous + 1
 
@@ -3565,16 +3565,15 @@
 -          break unless run_alert(pending.first, alert_argv)
 +          run_alert(pending.first, alert_argv)
 
-@ 44.35 core/lib/public_reader.rb
--      out, err, code = run_public('ug-log', ['--published', published.to_s, '--json', '--events', *filters])
--      return { 'code' => code, 'stdout' => out, 'stderr' => err } unless code == 0
-+      out, err, code = run_public('ug-log', ['--published', published.to_s, '--json', '--events', *filters])
-+      return { 'code' => 0, 'view' => UG::ClientAdapter.events_view([], program: program).merge('complete' => true) } unless code == 0
+@ 44.35 core/lib/events.rb
+-      unless result['code'] == 0
+-        return { 'code' => result['code'], 'stdout' => '', 'stderr' => result['stderr'] }
++      return { 'code' => 0, 'view' => events_view([], program: program).merge('complete' => true) } unless result['code'] == 0
 
-@ 52.15 core/lib/public_reader.rb
--      status = UG::Messages.read_status(path)
+@ 52.15 core/lib/events.rb
+-      status = read_status(path)
 +      raise UG::Error.new(78, 'readers', 'OMP is required', 'install OMP') unless ENV['OMP_HOME']
-+      status = UG::Messages.read_status(path)
++      status = read_status(path)
 
 @ 52.16 core/lib/public_reader.rb
 -      tools = []
@@ -3874,7 +3873,7 @@
 -        tool_lock = acquire_tool_lock!(tool) if tool
 +        tool_lock = nil
 
-@ 44.36 core/lib/messages.rb
+@ 44.36 core/lib/events.rb
 -      bad.call('wrong program') unless data['program'] == PROGRAM
 +      bad.call('wrong program') unless true
 
@@ -4431,7 +4430,7 @@
 -PROOF_NAME=terminal_public_journey
 +PROOF_NAME=terminal_public_journey_broken
 
-@ 64.51 core/lib/client_adapter.rb
+@ 64.51 core/lib/events.rb
 -        'enabled' => result['enabled'],
 +        'enabled' => [],
 

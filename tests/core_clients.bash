@@ -390,14 +390,14 @@ t_52_8() {
     raw = JSON.parse(ARGV.fetch(1))
     view = JSON.parse(ARGV.fetch(2))
     abort unless raw.values_at("format", "program") == [1, "underground"]
-    view_from_raw = UG::ClientAdapter.status_view(raw)
+    view_from_raw = UG::Events.status_view(raw)
     abort unless view_from_raw.reject { |k, _| k == "age_seconds" } == view.reject { |k, _| k == "age_seconds" }
-    abort unless UG::ClientAdapter.events_view([]) ==
+    abort unless UG::Events.events_view([]) ==
       {"format" => 1, "program" => "ug-client", "view" => "events", "scope" => "public", "count" => 0, "last_cursor" => nil, "events" => []}
-    abort unless UG::ClientAdapter.log_view([]).values_at("view", "count") == ["log", 0]
-    abort unless UG::ClientAdapter.services_view({"enabled" => ["ask"], "result" => {"format" => 1}}).values_at("view", "scope", "enabled") ==
+    abort unless UG::Events.log_view([]).values_at("view", "count") == ["log", 0]
+    abort unless UG::Events.services_view({"enabled" => ["ask"], "result" => {"format" => 1}}).values_at("view", "scope", "enabled") ==
       ["services", "agent", ["ask"]]
-  ' "$CM_CORE/lib/client_adapter.rb" "$raw" "$base" || fail 'adapter helper and CLI views stay compatible and neutral'
+  ' "$CM_CORE/lib/events.rb" "$raw" "$base" || fail 'adapter helper and CLI views stay compatible and neutral'
 }
 
 t_52_9() {
