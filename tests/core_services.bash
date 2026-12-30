@@ -2649,6 +2649,34 @@ t_50_74() {
   [[ ! -e $marker ]] || fail 'the JSON child ran without the required guard'
 }
 
+t_50_96() {
+  sv_fixture
+  sv_parse_services 'false'
+  sv_parse_bad 78 'a false services file is refused'
+  assert_eq services-invalid "$(printf '%s' "$sv_parse_out" | sv_jget id)" 'a false services file is invalid input'
+  assert_eq 'services.yml must hold a map' "$(printf '%s' "$sv_parse_out" | sv_jget message)" 'a false services file keeps the map refusal'
+}
+
+t_50_97() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  mv "$SV_B/tailscale" "$SV_B/tailscale.real"
+  cat >"$SV_B/tailscale" <<'SH'
+#!/bin/bash
+if [[ ${1:-} == serve && ${2:-} == status && ${3:-} == --json ]]; then
+  printf 'false\n'
+  exit 0
+fi
+exec "$SV_B/tailscale.real" "$@"
+SH
+  chmod 755 "$SV_B/tailscale"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].any?{|p| p["id"]=="service-route:web" && p["text"].include?("the tailscale serve status is malformed")}.to_s')" 'a false Serve status is reported malformed'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a false Serve status records no route'
+}
+
 t_42_50() {
   local saved_tmp=${TMPDIR:-}
   TMPDIR=/private/tmp

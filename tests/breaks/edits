@@ -3923,9 +3923,11 @@
 
 @ 50.78 core/lib/services.rb
 -        unless File.file?(program) && File.executable?(program)
--          raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
+-          raise UG::Error.new(2, 'service-start', 'the program could not be started',
+-                              'check the program path and permissions')
 +        unless File.file?(program) && File.executable?(program)
-+          raise UG::Error.new(2, 'service-start', 'wrong start failure', 'check the program path and permissions')
++          raise UG::Error.new(2, 'service-start', 'wrong start failure',
++                              'check the program path and permissions')
 
 @ 50.79 core/lib/services.rb
 -        guard_check!(entry)
@@ -3956,8 +3958,8 @@
 +          next unless ok
 
 @ 50.91 core/lib/services.rb
--          invalid!("#{where}: route must be a plain subpath such as /example") unless route.is_a?(String) && valid_route?(route)
-+          nil unless route.is_a?(String) && valid_route?(route)
+-            invalid!("#{where}: route must be a plain subpath such as /example")
++            nil
 
 @ 62.1 core/lib/sync.rb
 -    elsif c['branch'].nil? || (c['branch'].is_a?(String) && c['branch'].empty?)
@@ -5574,6 +5576,16 @@
 -  [[ $PROOF_ACTUAL_EXIT == "$want_exit" ]] ||
 -    die "proof table case $id exit is $PROOF_ACTUAL_EXIT, expected $want_exit"
 +  :
+
+@ 50.96 core/lib/services.rb
+-      doc = UG.yaml(path)
+-      doc = {} if doc.nil?
++      doc = UG.yaml(path) || {}
+
+@ 50.97 core/lib/services.rb
+-        doc = Files.strict_json(text)
+-        doc = {} if doc.nil?
++        doc = Files.strict_json(text) || {}
 
 @ 51.31 core/lib/launchd.rb
 -        elsif depth > 1

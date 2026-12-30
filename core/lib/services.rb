@@ -38,7 +38,10 @@ module UG
     INTERVAL_SPEC = { type: 'integer', allow_nil: true, pattern: ->(v) { v.between?(1, 86_400) } }.freeze
     CALENDAR_SPEC = {
       type: 'array', allow_nil: true,
-      pattern: ->(v) { v.length == 2 && v[0].is_a?(Integer) && v[0].between?(0, 23) && v[1].is_a?(Integer) && v[1].between?(0, 59) }
+      pattern: lambda do |v|
+        v.length == 2 && v[0].is_a?(Integer) && v[0].between?(0, 23) &&
+          v[1].is_a?(Integer) && v[1].between?(0, 59)
+      end
     }.freeze
     CODE_SEARCH = begin
       doc = Files.read_json(File.join(__dir__, 'code_search.json'), 65_536)
@@ -46,7 +49,9 @@ module UG
       keys = %w[env_containers native_keys system_path option_flags letter_flags option_prefixes]
       ok = doc.is_a?(Hash) && keys.all? { |k| list.call(doc[k]) } &&
            doc['env_keys'].is_a?(Hash) && doc['env_keys'].values.all?(&list)
-      raise UG::Error.new(77, 'service-confinement', 'the code search rules are not available', 'run ug-setup') unless ok
+      unless ok
+        raise UG::Error.new(77, 'service-confinement', 'the code search rules are not available', 'run ug-setup')
+      end
       doc
     end
 
@@ -164,9 +169,12 @@ module UG
       st = Files.lstat(path)
       return [] unless st
       unsafe!('services.yml is not a plain file') unless st.file? && !st.symlink?
-      doc = UG.yaml(path) || {}
+      doc = UG.yaml(path)
+      doc = {} if doc.nil?
       invalid!('services.yml must hold a map') unless doc.is_a?(Hash)
-      doc.each_key { |k| invalid!("services.yml: unknown field #{safe_field(k)}") unless %w[format services].include?(k) }
+      doc.each_key do |k|
+        invalid!("services.yml: unknown field #{safe_field(k)}") unless %w[format services].include?(k)
+      end
       invalid!('services.yml: format must be 1') if doc.key?('format') && doc['format'] != 1
       list = doc.key?('services') ? doc['services'] : []
       invalid!('services.yml: services must be a list') unless list.is_a?(Array)
@@ -180,16 +188,22 @@ module UG
         where = "services.yml item #{index + 1}"
         bad = ->(text) { invalid!("#{where}: #{text}") }
         invalid!("#{where} must be a map") unless raw.is_a?(Hash)
-        raw.each_key { |k| invalid!("#{where}: unknown field #{safe_field(k)}") unless FIELDS.include?(k) && k.is_a?(String) }
+        raw.each_key do |k|
+          invalid!("#{where}: unknown field #{safe_field(k)}") unless FIELDS.include?(k) && k.is_a?(String)
+        end
         name = raw['name']
-        bad.call('name must be lowercase letters, digits, dot, dash or underscore') unless name.is_a?(String) && NAME_RE =~ name
+        unless name.is_a?(String) && NAME_RE =~ name
+          bad.call('name must be lowercase letters, digits, dot, dash or underscore')
+        end
         folded = Paths.fold(name)
         bad.call("name #{name} repeats") if names.key?(folded)
         names[folded] = true
         as = raw.key?('as') ? raw['as'] : 'agent'
         bad.call('as must be agent or owner') unless %w[agent owner].include?(as)
         run = raw['run']
-        bad.call('run must be a list of the program and its arguments') unless run.is_a?(Array) && run.length.between?(1, 101)
+        unless run.is_a?(Array) && run.length.between?(1, 101)
+          bad.call('run must be a list of the program and its arguments')
+        end
         run.each { |t| bad.call('run tokens must be short text without control characters') unless text?(t, 500) }
         check_run!(run, as, owner_only, source, where)
         when_raw = raw['when']
@@ -205,7 +219,9 @@ module UG
         route = upstream = nil
         if raw.key?('route')
           route = raw['route']
-          invalid!("#{where}: route must be a plain subpath such as /example") unless route.is_a?(String) && valid_route?(route)
+          unless route.is_a?(String) && valid_route?(route)
+            invalid!("#{where}: route must be a plain subpath such as /example")
+          end
           froute = Paths.fold(route)
           bad.call("route #{route} repeats") if routes.key?(froute)
           routes[froute] = true
@@ -218,7 +234,9 @@ module UG
         if raw.key?('allowed_args')
           bad.call('allowed_args needs when: on call') unless schedule['kind'] == 'on_call'
           list_args = raw['allowed_args']
-          bad.call('allowed_args must be a list of words or regular expressions') unless list_args.is_a?(Array) && list_args.length <= 50
+          unless list_args.is_a?(Array) && list_args.length <= 50
+            bad.call('allowed_args must be a list of words or regular expressions')
+          end
           list_args.each do |pat|
             bad.call('allowed_args entries must be text without control characters') unless text?(pat, 200)
             begin
@@ -233,10 +251,13 @@ module UG
         env = nil
         if raw.key?('env')
           env_raw = raw['env']
-          bad.call('env must be a map of at most 100 environment variables') unless env_raw.is_a?(Hash) && env_raw.length <= 100
+          unless env_raw.is_a?(Hash) && env_raw.length <= 100
+            bad.call('env must be a map of at most 100 environment variables')
+          end
           env = {}
           env_raw.each do |key, value|
-            bad.call('env entries must be short text without control characters') unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && text?(value, 500)
+            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && text?(value, 500)
+            bad.call('env entries must be short text without control characters') unless ok
             env[key] = value
           end
         end
@@ -533,7 +554,8 @@ module UG
       def self.redirect_env(home, layout, tool)
         env = {}
         return env if tool.nil?
-        state_root = Array(layout['state']).find { |p| p.is_a?(String) && p.start_with?(".local/state/ug-data/#{tool}/") }
+        prefix = ".local/state/ug-data/#{tool}/"
+        state_root = Array(layout['state']).find { |p| p.is_a?(String) && p.start_with?(prefix) }
         cache_root = Array(layout['cache']).find { |p| p.is_a?(String) && p.start_with?(".cache/ug-data/#{tool}/") }
         if state_root
           env['HOME'] = File.join(home, state_root)
@@ -619,9 +641,13 @@ module UG
                              values: { type: 'string', pattern: ->(version) { Tools.valid_version?(version) } } },
         'env' => { type: 'map', max: 100, key: { type: 'string', pattern: /\A[A-Za-z_][A-Za-z0-9_]*\z/ },
                    values: PRINTABLE_SPEC.merge(max: 500) },
-        'requires' => { type: 'map', allow_nil: true, fields: {
-          'name' => NAME_SPEC, 'version' => { type: 'string', pattern: ->(version) { Tools.valid_version?(version) }, required: true }
-        } },
+        'requires' => {
+          type: 'map', allow_nil: true,
+          fields: {
+            'name' => NAME_SPEC,
+            'version' => { type: 'string', pattern: ->(version) { Tools.valid_version?(version) }, required: true }
+          }
+        },
         'route' => { type: 'string', allow_nil: true, pattern: ->(v) { Services.valid_route?(v) } },
         'upstream' => { type: 'string', allow_nil: true, pattern: ->(v) { Services.valid_upstream?(v) } },
         'log' => PRINTABLE_SPEC.merge(allow_nil: true), 'commit' => COMMIT_SPEC,
@@ -656,7 +682,8 @@ module UG
 
       def set_enabled(names)
         clean = names.select { |n| n.is_a?(String) && Services::NAME_RE =~ n }.uniq.sort
-        Files.write(File.join(@data, 'services.state.json'), JSON.generate('format' => FORMAT, 'enabled' => clean) + "\n", 0o600)
+        doc = JSON.generate('format' => FORMAT, 'enabled' => clean) + "\n"
+        Files.write(File.join(@data, 'services.state.json'), doc, 0o600)
       end
 
       def read_applied
@@ -779,7 +806,9 @@ module UG
           item['allowed_args'] ||= []
           item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
           item['tool_versions'] = built['tool_versions'] if built['tool_versions']
-          item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip' if %w[every at].include?(built['when_kind'])
+          if %w[every at].include?(built['when_kind'])
+            item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
+          end
           job_digest = nil
           if built['when_kind'] == 'always'
             job_digest = built['job_digest']
@@ -800,7 +829,8 @@ module UG
           meta['writable'] = manifest['writable']
           meta['protected'] = manifest['protected'].is_a?(Array) ? manifest['protected'] : []
         end
-        runtime = [meta.merge('services' => owner_services + agent_services), meta.merge('services' => agent_services)]
+        owner_doc = meta.merge('services' => owner_services + agent_services)
+        runtime = [owner_doc, meta.merge('services' => agent_services)]
         route_plan_data = plan_routes(desired, error_names, prev_applied['routes'])
         route_state = { 'current' => route_plan_data['previous'].dup, 'withdrawn' => {}, 'failed' => {},
                         'problems' => route_plan_data['problems'].dup }
@@ -810,7 +840,8 @@ module UG
         unless route_state['failed'].empty?
           abort_routes = route_result(route_plan_data, route_state, {}, route_plan_data['previous'].keys, false)
           unless route_state['withdrawn'].empty?
-            abort_commit = prev_applied['commit'].is_a?(String) && COMMIT_RE =~ prev_applied['commit'] ? prev_applied['commit'] : commit
+            prior = prev_applied['commit']
+            abort_commit = prior.is_a?(String) && COMMIT_RE =~ prior ? prior : commit
             write_applied(abort_commit, prev_applied['jobs'], abort_routes)
           end
           return reply.call(abort_routes, problems + route_state['problems'])
@@ -1297,7 +1328,8 @@ module UG
 
       def parse_port_status(text, port)
         bad = [nil, 'the tailscale serve status is malformed']
-        doc = Files.strict_json(text) || {}
+        doc = Files.strict_json(text)
+        doc = {} if doc.nil?
         raise 'status' unless doc.is_a?(Hash)
         web, tcp, funnel, services, foreground = %w[Web TCP AllowFunnel Services Foreground].map { |k| doc[k].nil? ? {} : doc[k] }
         raise 'status' unless [web, tcp, funnel, services, foreground].all? { |v| v.is_a?(Hash) }
@@ -1567,14 +1599,17 @@ module UG
 
       def find(name)
         entry = NAME_RE =~ name.to_s && @manifest['services'].find { |s| s.is_a?(Hash) && s['name'] == name }
-        Services.error!(2, 'service-refused', 'no such service is allowed for this account', 'check the service name') unless entry
+        unless entry
+          Services.error!(2, 'service-refused', 'no such service is allowed for this account', 'check the service name')
+        end
         entry
       end
 
       def guard_config
         account = @manifest['account'].is_a?(Hash) ? @manifest['account'] : {}
-        { 'account' => { 'name' => account['name'].to_s, 'owner' => account['owner'].to_s, 'folder' => account['folder'].to_s },
-          'modules' => [], 'guard_extra' => nil }
+        account_doc = { 'name' => account['name'].to_s, 'owner' => account['owner'].to_s,
+                        'folder' => account['folder'].to_s }
+        { 'account' => account_doc, 'modules' => [], 'guard_extra' => nil }
       end
 
       def guard_check!(entry)
@@ -1907,7 +1942,8 @@ module UG
                           'reactivate the tool and try again')
         end
         unless File.file?(program) && File.executable?(program)
-          raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
+          raise UG::Error.new(2, 'service-start', 'the program could not be started',
+                              'check the program path and permissions')
         end
         locks = []
         argv = lock_tool_writers(entry, argv, locks)
