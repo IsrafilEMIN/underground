@@ -1567,8 +1567,8 @@
 +      raise UG::Error.new(78, 'places-unsupported', text, action)
 
 @ 42.7 core/lib/places.rb
--          unsafe!('places.yml: a place names an owner_only item')
-+          settings_error!('places.yml: a place names an owner_only item')
+-        unsafe!('places.yml: a place names an owner_only item') if entry[:kind] == :path && under_any?(entry[:from_rel], owner_only)
++        settings_error!('places.yml: a place names an owner_only item') if entry[:kind] == :path && under_any?(entry[:from_rel], owner_only)
 
 @ 42.8 core/lib/places.rb
 -      raise UG::Error.new(77, 'places-unsafe', text, action)
@@ -1579,16 +1579,16 @@
 +        File.chmod(0o644, tmp)
 
 @ 42.10 core/lib/places.rb
--        unsafe!('a key file is open to group or others')
-+        nil
+-      unsafe!('a key file is open to group or others') if (st.mode & 0o077) != 0
++      nil
 
 @ 42.11 core/lib/places.rb
 -        File.unlink(path) if st.file?
 +        nil
 
 @ 42.12 core/lib/places.rb
--      installed_version(entry[:requires][:name]) != entry[:requires][:version]
-+      false
+-      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
++      entry[:requires][:version].nil? ? installed.nil? : false
 
 @ 42.13 core/lib/places.rb
 -      stale_keys = (decl[:old_keys] | decl[:old_drop]).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
@@ -1623,7 +1623,7 @@
 +  COMMIT_RE = /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.freeze
 
 @ 42.21 core/lib/places.rb
--      load_manifest(commit)['source_id']
+-      load_manifest(active_commit!(commit))['source_id']
 +      nil
 
 @ 42.22 core/lib/places.rb
@@ -1639,7 +1639,7 @@
 +        nil
 
 @ 42.25 core/lib/places.rb
--        plan[:preserved] = candidates.map { |_i, p| p }
+-        plan[:preserved] = candidates.map { |_index, placement| placement }
 +        plan[:preserved] = []
 
 @ 42.26 core/lib/places.rb
@@ -1651,8 +1651,12 @@
 +      return false
 
 @ 42.28 core/lib/places.rb
--      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
-+      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }
+-      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }.map do |placement|
+-        placement['store']
+-      end.uniq
++      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }.map do |placement|
++        placement['store']
++      end
 
 @ 42.35 core/lib/places.rb
 -          return if directories[path] == writer
@@ -1671,14 +1675,12 @@
 +        self.class.write_outside!
 
 @ 42.39 core/lib/places.rb
--        if rel.empty? || !rel.valid_encoding? || Paths::CONTROL.match?(rel) ||
--           rel.start_with?(' ', '/') || rel.end_with?(' ', '/') ||
--           parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > Paths::MAX_NAME }
-+        if false
+-        self.class.subdir_unsafe! if problem == :shape
++        nil if problem == :shape
 
 @ 42.40 core/lib/places.rb
--        if protected_overlap?(rel)
-+        if false
+-        self.class.protected_path! if protected_overlap?(rel)
++        nil if protected_overlap?(rel)
 
 @ 43.1 core/lib/links.rb
 -      argv << '127.0.0.1'
@@ -2241,8 +2243,8 @@
 +      return
 
 @ 49.7 core/lib/places.rb
--        if kind == :tool && requires.nil?
-+        if false
+-        requires = { name: tool_name, version: tools[tool_name] } if kind == :tool && requires.nil?
++        requires = { name: tool_name, version: tools[tool_name] } if false
 
 @ 49.8 core/lib/messages.rb
 -          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
@@ -2257,8 +2259,8 @@
 +        commit = @real_commit
 
 @ 49.10 core/lib/places.rb
--          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
-+          nil
+-        raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml') if decl[:missing].include?('tools.yml')
++        nil if decl[:missing].include?('tools.yml')
 
 @ 49.11 core/lib/places.rb
 -      load_manifest(target_id)['tree_hash'].nil?
@@ -2961,7 +2963,7 @@
 +      missing << 'places.yml' if false
 
 @ 42.30 core/lib/places.rb
--      UG::Places.remove_approval(@data) rescue nil if plan[:approved_withdrawal]
+-      ignore_errors { UG::Places.remove_approval(@data) } if plan[:approved_withdrawal]
 +      nil
 
 @ 42.31 core/lib/places.rb
@@ -2977,7 +2979,7 @@
 +      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + []).uniq.sort
 
 @ 42.34 core/lib/places.rb
--      unless withdrawal_doc?(doc)
+-      unless withdrawal_doc?(withdrawal)
 +      unless true
 
 @ 50.46 tests/prove-services
@@ -3124,12 +3126,12 @@
 +        approval['sha256'] == backup['sha256'] &&
 
 @ 54.1 core/lib/snapshot.rb
--              'bytes' => bytes, 'sha256' => sha,
-+              'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
+-        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => sha,
++        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
 
 @ 54.2 migrate/account.rb
--               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-+               got['mode'] == want['mode'] &&
+-                got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
++                got['mode'] == want['mode'] &&
 
 @ 54.3 migrate/rules.rb
 -      review = [last, inactive].max + HOLD
@@ -3276,9 +3278,7 @@
 
 @ 42.42 core/lib/places.rb
 -      if grant.nil?
--        if state['grants'].is_a?(Hash) && state['grants'].key?(name)
--          unsafe!('grant revoked', 'request explicit owner grant')
--        end
+-        unsafe!('grant revoked', 'request explicit owner grant') if state['grants'].is_a?(Hash) && state['grants'].key?(name)
 -        unsafe!('places.yml: key not granted', 'ask owner to grant opaque key')
 -      end
 +      grant ||= { 'audience' => 'agent', 'access' => 'readable' }
@@ -3292,12 +3292,8 @@
 +      end
 
 @ 42.44 core/lib/places.rb
--      if mediated
--        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
--      end
-+      if false
-+        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
-+      end
+-      unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation') if mediated
++      nil if mediated
 
 @ 42.45 core/lib/places.rb
 -          unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
@@ -3316,8 +3312,8 @@
 +      tx.step('keys', priority: 2, undo: ->(_) { nil })
 
 @ 45.28 core/lib/places.rb
--      %w[switched cleanup].include?(doc['phase'])
-+      true
+-      current == doc['new'] && (doc['old'] != doc['new'] || %w[switched cleanup].include?(doc['phase']))
++      current == doc['new'] && (doc['old'] != doc['new'] || true)
 
 @ 45.29 core/lib/places.rb
 -        remove_stale_keys!(keys_dir, doc['stale_keys'])
@@ -3414,8 +3410,8 @@
 +  if false; then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
 @ 54.4 core/lib/paths.rb
--              out.write(buffer)
-+              out.write('')
+-        out_io.write(buffer)
++        out_io.write('')
 
 @ 54.5 migrate/account.rb
 -        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
@@ -3520,12 +3516,12 @@
 +    raise Error.new(78, 'settings', "#{name} is bad YAML", "correct #{name}")
 
 @ 49.25 core/lib/places.rb
--          unless @validators.key?(vname)
--            unsafe!('validator not isolated', 'hold change or approve isolated validator')
--          end
-+          unless @validators.key?(vname)
-+            settings_error!("#{where}: validator #{vname} is not pinned in host settings")
-+          end
+-      unless @validators.key?(vname)
+-        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+-      end
++      unless @validators.key?(vname)
++        settings_error!("#{where}: validator #{vname} is not pinned in host settings")
++      end
 
 @ 49.26 core/lib/tools.rb
 -    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
@@ -3592,12 +3588,12 @@
 +  response = ENV['OMP_HOME'] ? UG::PublicReader.mcp_handle(message, default_published) : nil
 
 @ 54.10 migrate/account.rb
--      combined = shared + old_only + snapshot_only
-+      combined = old_logical + snapshot_logical
+-        'combined_bytes' => shared + old_only + snapshot_only,
++        'combined_bytes' => old_logical + snapshot_logical,
 
 @ 54.11 migrate/account.rb
--      if free < stats['additional_bytes']
-+      if false
+-      free = require_free_space!(target, free_bytes, stats['additional_bytes'])
++      free = require_free_space!(target, free_bytes, 0)
 
 @ 54.12 migrate/account.rb
 -    def self.compact(manifest, source_root, target_path, evidence, now)
@@ -3606,8 +3602,8 @@
 +      validate_restore_evidence(manifest, evidence, now) if false
 
 @ 54.13 migrate/account.rb
--        'compact_accepted' => false,
-+        'compact_accepted' => true,
+-        'compact_created' => true, 'compact_copy' => true, 'compact_accepted' => false,
++        'compact_created' => true, 'compact_copy' => true, 'compact_accepted' => true,
 
 @ 54.14 migrate/rules.rb
 -        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
@@ -3631,8 +3627,8 @@
 +      has_newer = false
 
 @ 54.18 migrate/account.rb
--        'merged' => false,
-+        'merged' => true,
+-        'merged' => false, 'merge' => false, 'remove' => false
++        'merged' => true, 'merge' => false, 'remove' => false
 
 @ 25.24 tests/evidence/evidence.rb
 -    if missing || shared
@@ -3864,12 +3860,12 @@
 +      path = File.join(@root, 'tools')
 
 @ 47.71 core/lib/snapshot.rb
--          File.chmod((st.mode & 0o111) != 0 ? 0o500 : 0o400, path)
-+          File.chmod(0o644, path)
+-        File.chmod(st.directory? ? 0o500 : ((st.mode & 0o111) != 0 ? 0o500 : 0o400), path)
++        File.chmod(0o644, path)
 
 @ 47.72 core/lib/snapshot.rb
--          raise unsafe!("#{rel} is a hard link in the trial folder") if st.nlink > 1
-+          raise unsafe!("#{rel} is a hard link in the trial folder") if false
+-      raise unsafe!("#{rel} #{hard_text}") if st.nlink > 1
++      raise unsafe!("#{rel} #{hard_text}") if false
 
 @ 47.73 core/lib/snapshot.rb
 -                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
@@ -4072,12 +4068,12 @@
 +          'rollback' => 'retained'
 
 @ 62.20 core/lib/places.rb
--        raise UG::Error.new(78, 'tools-invalid', "tools.yml: #{e.message}", 'correct tools.yml and push it again')
+-        raise UG::Error.new(78, 'tools-invalid', "tools.yml: #{error.message}", 'correct tools.yml and push it again')
 +        raise UG::Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
 
 @ 62.21 core/lib/places.rb
--      installed_version(entry[:requires][:name]) != entry[:requires][:version]
-+      false
+-      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
++      entry[:requires][:version].nil? ? installed.nil? : false
 
 @ 62.25 core/lib/recovery.rb
 -      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
@@ -4149,8 +4145,14 @@
 +          ensure_no_open_journal!(st, rel, name) if path != lock
 
 @ 62.29 core/lib/snapshot.rb
--      fields = %w[tool version tool_digest data_digest config_commit dependencies external_plan_digest access tool_entries data_entries stateless]
-+      fields = %w[tool version tool_digest data_digest config_commit external_plan_digest tool_entries data_entries stateless]
+-      fields = %w[
+-        tool version tool_digest data_digest config_commit dependencies
+-        external_plan_digest access tool_entries data_entries stateless
+-      ]
++      fields = %w[
++        tool version tool_digest data_digest config_commit
++        external_plan_digest tool_entries data_entries stateless
++      ]
 
 @ 62.30 core/lib/snapshot.rb
 -      if free.nil? || free < need
@@ -4572,18 +4574,8 @@
 +PROOF_NAME=api_mcp_readers_match_all_harnesses_broken
 
 @ 64.21 core/lib/places.rb
--      elsif result == :unavailable
--        unsafe!('validator not isolated', 'hold change or approve isolated validator')
--      elsif result != 0
--        raise UG::Error.new(78, 'places-invalid',
--                            "validation failed for #{entry[:display_from]}",
--                            'fix setting or hold change')
-+      elsif result == :unavailable
-+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
-+      elsif false
-+        raise UG::Error.new(78, 'places-invalid',
-+                            "validation failed for #{entry[:display_from]}",
-+                            'fix setting or hold change')
+-      validator_status!(result, entry, "validation failed for #{entry[:display_from]}", 'fix setting or hold change')
++      validator_status!(result.is_a?(Integer) && result != 0 ? 0 : result, entry, "validation failed for #{entry[:display_from]}", 'fix setting or hold change')
 @ 65.1 host/agent/agent-home-tar
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /bin/cp "$db" "$tmp/c$n.db" || die "could not copy the database $rel"
@@ -4593,18 +4585,18 @@
 +      if false && handover? && @old_plist
 
 @ 65.3 migrate/account.rb
--        'credential_references' => reauth['credential_references'].length,
-+        'credential_references' => reauth['credential_references'].length + 1,
+-      { 'reauthorization_required' => true, 'credential_references' => reauth['credential_references'].length,
++      { 'reauthorization_required' => true, 'credential_references' => reauth['credential_references'].length + 1,
 
 @ 65.4 host/agent/agent-home-tar
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || true
 
 @ 65.5 migrate/account.rb
--        unless got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
--               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-+        unless got['kind'] == want['kind'] && true &&
-+               true && got['mode'] == want['mode'] &&
+-        match = got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
+-                got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
++        match = got['kind'] == want['kind'] && true &&
++                true && got['mode'] == want['mode'] &&
 
 @ 65.6 core/lib/snapshot.rb
 -      return unless st.file? && st.size > 0 && journal_sidecar?(name)
@@ -4667,16 +4659,16 @@
 +        key = [:content, item['sha256'], item['bytes']]
 
 @ 65.20 migrate/account.rb
--        'archive_restore' => archive,
-+        'archive_restore' => false,
+-        'source_preserved' => true, 'account_restore' => true, 'archive_restore' => archive,
++        'source_preserved' => true, 'account_restore' => true, 'archive_restore' => false,
 
 @ 65.21 migrate/rules.rb
 -      if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
 +      if false
 
 @ 65.22 migrate/account.rb
--               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-+               got['sha256'] == want['sha256'] && true &&
+-                got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
++                got['sha256'] == want['sha256'] && true &&
 
 @ 65.23 migrate/rules.rb
 -      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
@@ -4688,24 +4680,22 @@
 +      if handover? && @old_plist
 
 @ 65.25 migrate/account.rb
--        'restored_old_copy' => true,
-+        'restored_old_copy' => false,
+-        'command' => command, 'return_gate' => true, 'restored_old_copy' => true, 'old_copy_verified' => true,
++        'command' => command, 'return_gate' => true, 'restored_old_copy' => false, 'old_copy_verified' => true,
 
 @ 65.26 migrate/account.rb
--        preserved[key] = path_state.key?(key) ? path_state[key] != 'missing' : true
-+        preserved[key] = false
+-        out[key] = path_state.key?(key) ? path_state[key] != 'missing' : true
++        out[key] = false
 
 @ 65.27 migrate/account.rb
--        'credential_values_copied' => false,
-+        'credential_values_copied' => true,
+-        'credential_values_copied' => false, 'session_copied' => false, 'old_account_preserved' => true }
++        'credential_values_copied' => true, 'session_copied' => false, 'old_account_preserved' => true }
 
 @ 65.28 migrate/account.rb
--      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
--      if free < evidence['restore']['required_bytes']
--        fail!(76, 'free_space', 'free space', 'free space or choose another target')
--      end
--      target_owner = evidence['restore']['target_owner']
-+      target_owner = evidence['restore']['target_owner']
+-      require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
+-      category_meta = category_meta_for(source)
++      nil
++      category_meta = category_meta_for(source)
 
 @ 65.29 tests/ci
 -    printf '%s\n' "$((2 * $#))" >"$run/planned"
@@ -4793,11 +4783,12 @@
 +  abort "no credential references" if false
 
 @ 65.50 migrate/account.rb
--        'merged' => false,
-+        'merged' => true,
+-        'merged' => false
++        'merged' => true
 
 @ 65.51 migrate/account.rb
--        if old_reference?(item['name'], old_account) || (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
+-        if old_reference?(item['name'], old_account) ||
+-           (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
 +        if false
 
 @ 65.52 migrate/rules.rb
@@ -4879,8 +4870,8 @@
 +        if false && !removals.empty?
 
 @ 60.18 core/lib/places.rb
--        if kind == :tool && requires.nil?
-+        if false && kind == :tool && requires.nil?
+-        requires = { name: tool_name, version: tools[tool_name] } if kind == :tool && requires.nil?
++        requires = { name: tool_name, version: tools[tool_name] } if false && kind == :tool && requires.nil?
 
 @ 60.19 core/lib/paths.rb
 -        mode = if private
@@ -4891,8 +4882,8 @@
 +        mode = 0o755
 
 @ 60.20 core/lib/places.rb
--      installed_version(entry[:requires][:name]) != entry[:requires][:version]
-+      false
+-      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
++      entry[:requires][:version].nil? ? installed.nil? : false
 
 @ 60.21 core/lib/places.rb
 -      lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
@@ -4919,11 +4910,11 @@
 +        nil
 
 @ 60.27 core/lib/places.rb
--        next unless DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
+-        next unless folded && DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
 +        next
 
 @ 60.28 core/lib/places.rb
--        plan[:preserved] = candidates.map { |_i, p| p }
+-        plan[:preserved] = candidates.map { |_index, placement| placement }
 +        plan[:preserved] = []
 
 @ 60.29 core/lib/places.rb
@@ -4943,12 +4934,18 @@
 +      nil
 
 @ 60.33 core/lib/places.rb
--          if Process.euid == 0
-+          if false
+-      if Process.euid == 0
+-        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+-      end
+-      unless @validators.key?(vname)
++      if false
++        unsafe!('validator not isolated', 'hold change or approve isolated validator')
++      end
++      unless @validators.key?(vname)
 
 @ 60.34 core/lib/places.rb
--      deny = [source, @data, @key_dir]
-+      deny = [source]
+-      paths = sandbox_paths([source, @data, @key_dir, home])
++      paths = sandbox_paths([source, home])
 
 @ 60.35 core/lib/places.rb
 -      secret_scan_values.each do |value|
@@ -4964,8 +4961,8 @@
 +        File.chmod(0o755, stage)
 
 @ 60.38 core/lib/paths.rb
--              out.write(buffer)
-+              out.write(buffer.strip + "\n".b)
+-        out_io.write(buffer)
++        out_io.write(buffer.strip + "\n".b)
 
 @ 60.39 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
@@ -4996,7 +4993,7 @@
 +      if false
 
 @ 60.46 core/lib/places.rb
--          self.class.unsafe!("executable in data boundary: #{full}") if (st.mode & 0o111) != 0
+-          self.class.unsafe!("executable in data boundary: #{rel_root}/#{child_rel}") if st.file? && (st.mode & 0o111) != 0
 +          nil
 
 @ 60.47 core/lib/services.rb
