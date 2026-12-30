@@ -3187,8 +3187,8 @@
 -  ins_recovery_gate
 +  :
 @ 47.31 core/lib/places.rb
--        unless key.is_a?(String) && RECOVERY_FIELDS.include?(key)
-+        unless false
+-        Schema.check(spec, RECOVERY_TABLE)
++        Schema.invalid!(:type)
 
 @ 47.32 core/lib/recovery.rb
 -        puts JSON.generate(doc)
@@ -3298,8 +3298,8 @@
 +      end
 
 @ 42.45 core/lib/places.rb
--              unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
-+              settings_error!("#{where}: to must be a plain relative path inside the agent home")
+-          unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
++          settings_error!("#{where}: to must be a plain relative path inside the agent home")
 
 @ 42.46 core/lib/sync.rb
 -      unless args.is_a?(Array) && args.empty?
@@ -3322,8 +3322,8 @@
 +      nil
 
 @ 45.30 core/lib/places.rb
--      journal_invalid! unless JOURNAL_PHASES.include?(doc['phase'])
-+      nil
+-        'phase' => { type: :string, pattern: ->(v) { JOURNAL_PHASES.include?(v) }, required: true },
++        'phase' => { type: :string, required: true },
 
 @ 41.14 core/lib/source.rb
 -        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => true, 'plan_id' => computed }
@@ -3541,17 +3541,17 @@
 -  ins_net_profile='(version 1)(allow default)(deny network*)'
 +  ins_net_profile='(version 1)(allow default)'
 
-@ 52.12 core/lib/harness-validator.rb
--    when 'map' then value.is_a?(Hash)
-+    when 'map' then true
+@ 52.12 core/lib/schema.rb
+-      when 'map' then value.is_a?(Hash)
++      when 'map' then true
 
-@ 52.13 core/lib/harness-validator.rb
--    doc = JSON.parse(raw, object_class: StrictMap, max_nesting: 64, allow_duplicate_key: false)
-+    doc = {}
+@ 52.13 core/lib/schema.rb
+-      doc = Files.strict_json(raw)
++      doc = {}
 
-@ 52.14 core/lib/harness-validator.rb
--    doc = schema['format'] == 'json' ? parse_json(raw) : parse_yaml(raw)
-+    doc = schema['format'] == 'json' ? parse_json(raw) : {}
+@ 52.14 core/lib/schema.rb
+-      format == 'json' ? parse_json(raw) : parse_yaml(raw)
++      format == 'json' ? parse_json(raw) : {}
 
 @ 44.31 core/lib/result.rb
 -      value = value.gsub(SECRET_PATTERN, '[removed]')
