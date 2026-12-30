@@ -14,7 +14,6 @@ require_relative 'services'
 
 module UG
   class Places
-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
     IDENT_RE = /\A[a-z_][a-z0-9_-]{0,30}\z/.freeze
     SYSTEM_USERS = %w[root daemon nobody operator].freeze
     CHMOD_BIN = '/bin/chmod'.freeze
@@ -47,7 +46,7 @@ module UG
       'dependents' => { type: :array, max: 0, required: true },
       'source_id' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
       'branch' => { type: :string, allow_nil: true },
-      'active' => { type: :string, pattern: /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/,
+      'active' => { type: :string, pattern: COMMIT_RE,
                     allow_nil: true },
       'candidate' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
       'installation' => { type: :string, pattern: ->(v) { !v.empty? }, required: true }

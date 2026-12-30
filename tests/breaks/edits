@@ -1618,9 +1618,9 @@
 -        settings_error!("places.yml: from #{label} is missing #{where}") unless st
 +        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
-@ 42.20 core/lib/places.rb
--    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
-+    COMMIT_RE = /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.freeze
+@ 42.20 core/lib/files.rb
+-  COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
++  COMMIT_RE = /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.freeze
 
 @ 42.21 core/lib/places.rb
 -      load_manifest(commit)['source_id']
@@ -2264,9 +2264,9 @@
 -      load_manifest(target_id)['tree_hash'].nil?
 +      false
 
-@ 49.12 core/lib/tools.rb
--    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
-+    COMMIT_RE = /\A[0-9a-f]{40}\z/.freeze
+@ 49.12 core/lib/files.rb
+-  COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
++  COMMIT_RE = /\A[0-9a-f]{40}\z/.freeze
 
 @ 49.13 core/lib/messages.rb
 -          if wish_time && result_time &&
@@ -2347,9 +2347,9 @@
 -    elsif !valid_branch?(c['branch'])
 +    elsif false
 
-@ 46.4 core/bin/ug-sync
--        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
-+        if false
+@ 46.4 core/lib/files.rb
+-        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++        held = true
 
 @ 46.5 core/bin/ug-sync
 -        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)

@@ -673,7 +673,7 @@ module UG
       rescue SystemCallError
         return {}
       end
-      return {} unless UG::Tools::COMMIT_RE.match?(target)
+      return {} unless UG::COMMIT_RE.match?(target)
       path = File.join(@root, 'owner', 'places', "#{target}.json")
       mst = Files.lstat(path)
       return {} unless mst

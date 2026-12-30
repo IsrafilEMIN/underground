@@ -34,12 +34,10 @@ module UG
       safe_dir(account['folder'], 0, 0755)
       safe_dir(@data, Process.uid, 0700)
       safe_dir(File.dirname(@published), Process.uid, 0755)
-      File.open(File.join(@data, 'sync.lock'), File::CREAT | File::RDWR | File::NOFOLLOW, 0600) do |lock|
-        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
-          raise Error.new(75, 'busy', 'sync already running', 'try again later')
-        end
-        deliver(check)
-      end
+      busy = -> { raise Error.new(75, 'busy', 'sync already running', 'try again later') }
+      Files.with_lock(File.join(@data, 'sync.lock'), busy: busy) { deliver(check) }
+    rescue Files::Unsafe
+      raise Error.new(77, 'unsafe', 'unsafe sync lock', 'check the installation')
     end
 
     def deliver(check)
@@ -59,7 +57,7 @@ module UG
         current_target = nil
         if File.symlink?(current)
           target = File.readlink(current)
-          unless Places::COMMIT_RE.match?(target) && File.directory?(current)
+          unless COMMIT_RE.match?(target) && File.directory?(current)
             raise Error.new(77, 'unsafe', 'invalid active version', 'check the protected store')
           end
           current_target = target

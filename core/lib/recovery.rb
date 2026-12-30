@@ -19,7 +19,6 @@ module UG
     MAX_OUTPUT = 65_536
     TRIAL_SECONDS = 120
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
     STAGES = %w[prepared preparing protecting protected trying trial reverting accepted].freeze
     DATA_ROOTS = {
       'state' => '.local/state/ug-data/',
@@ -1054,17 +1053,9 @@ module UG
     end
 
     def with_lock(path, uid:, repair: false, busy: nil, unsafe_action: 'fix what the message names; nothing was changed')
-      file = begin
-        Files.lock(path, uid: uid, repair: repair)
-      rescue Files::Unsafe => e
-        raise unsafe!("#{path} #{e.message}", unsafe_action)
-      end
-      return busy ? busy.call : nil if file.nil?
-      begin
-        yield file
-      ensure
-        Files.unlock(file)
-      end
+      Files.with_lock(path, uid: uid, repair: repair, busy: busy) { |file| yield file }
+    rescue Files::Unsafe => e
+      raise unsafe!("#{path} #{e.message}", unsafe_action)
     end
 
     def with_writer_lock(tool, stateful)

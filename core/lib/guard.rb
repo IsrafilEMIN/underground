@@ -7,7 +7,6 @@ require_relative 'tools'
 module UG
   class Guard
     LIVE_USER = 'ugagent'.freeze
-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
     DIRECTORY_ERRORS = {
       not_folder: 'is not a plain folder', owner: 'belongs to another user',
       open: 'is open to group or others', acl: 'has an access list'

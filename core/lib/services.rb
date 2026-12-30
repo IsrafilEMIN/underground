@@ -36,7 +36,6 @@ module UG
     STATE_DIR = '.local/state/underground/services'.freeze
     MAX_LIMIT = Schedule::MAX_LIMIT
     MAX_LIST = 200
-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
     CODE_SEARCH = begin
       doc = Files.read_json(File.join(__dir__, 'code_search.json'), 65_536)
       valid = doc.is_a?(Hash) &&
@@ -512,6 +511,13 @@ module UG
       false
     end
 
+    def self.with_lock(path, id, text, action = 'try again later')
+      busy = -> { raise UG::Error.new(75, id, text, action) }
+      Files.with_lock(path, busy: busy) { yield }
+    rescue Files::Unsafe
+      raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
+    end
+
     def self.observe_intent(saved, home, name)
       return saved unless saved.is_a?(Hash) && saved['pending'].is_a?(Hash)
       path = File.join(home, STATE_DIR, "#{name}.lock")
@@ -767,7 +773,7 @@ module UG
         'route' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_route?(value) } },
         'upstream' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_upstream?(value) } },
         'log' => { type: 'string', allow_nil: true, pattern: PRINTABLE_RE },
-        'commit' => { type: 'string', pattern: Services::COMMIT_RE, required: true },
+        'commit' => { type: 'string', pattern: COMMIT_RE, required: true },
         'enabled' => { type: 'boolean', value: true, required: true },
         'held' => { type: 'boolean' },
         'error' => { type: 'string', allow_nil: true, pattern: PRINTABLE_RE },
@@ -796,7 +802,7 @@ module UG
         doc = Services.read_owner_json!(applied_path, 1_048_576, label)
         return nil if doc == :missing
         validate_header!(doc, label, APPLIED_FIELDS)
-        unless doc['commit'].is_a?(String) && Services::COMMIT_RE =~ doc['commit']
+        unless doc['commit'].is_a?(String) && COMMIT_RE =~ doc['commit']
           Services.owner_unsafe!(label, 'services.applied.json commit must be a commit id')
         end
         jobs = doc['jobs']
@@ -852,15 +858,10 @@ module UG
       end
 
       def apply(commit: nil, check: false, lock: true, &before_routes)
-        if lock && !check
-          File.open(File.join(@data, 'services.lock'), File::CREAT | File::RDWR | File::NOFOLLOW, 0o600) do |f|
-            unless f.flock(File::LOCK_EX | File::LOCK_NB)
-              raise UG::Error.new(75, 'services-busy', 'another service update is running', 'try again later')
-            end
-            return apply_inner(commit: commit, check: check, &before_routes)
-          end
+        return apply_inner(commit: commit, check: check, &before_routes) if check || !lock
+        Services.with_lock(File.join(@data, 'services.lock'), 'services-busy', 'another service update is running') do
+          apply_inner(commit: commit, check: false, &before_routes)
         end
-        apply_inner(commit: commit, check: check, &before_routes)
       end
 
       def apply_inner(commit:, check:)
@@ -951,7 +952,7 @@ module UG
           unless route_state['failed'].empty?
             abort_routes = route_result(route_plan_data, route_state, {}, route_plan_data['previous'].keys, false)
             unless route_state['withdrawn'].empty?
-              abort_commit = prev_applied['commit'].is_a?(String) && Services::COMMIT_RE =~ prev_applied['commit'] ? prev_applied['commit'] : commit
+              abort_commit = prev_applied['commit'].is_a?(String) && COMMIT_RE =~ prev_applied['commit'] ? prev_applied['commit'] : commit
               abort_doc = {
                 'format' => FORMAT, 'commit' => abort_commit,
                 'jobs' => prev_applied['jobs'], 'routes' => abort_routes
@@ -2488,17 +2489,8 @@ module UG
         sdir = File.join(home, STATE_DIR)
         FileUtils.mkdir_p(sdir, mode: 0o700)
         path = File.join(sdir, "#{name}.lock")
-        file = begin
-          Files.lock(path)
-        rescue Files::Unsafe
-          raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
-        end
-        raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again') unless file
-        begin
-          yield
-        ensure
-          Files.unlock(file)
-        end
+        Services.with_lock(path, 'service-busy', "service #{name} is busy: already running",
+                           'wait for the running service to finish and try again') { yield }
       end
 
       def load_runner_state(entry, home)

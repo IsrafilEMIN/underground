@@ -186,13 +186,7 @@ module UG
     end
 
     def with_lock
-      file = Files.lock(lock_path)
-      raise UG::Error.new(75, 'switch-busy', 'another service update is running', 'try again later') unless file
-      yield
-    rescue Files::Unsafe
-      raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
-    ensure
-      Files.unlock(file)
+      Services.with_lock(lock_path, 'switch-busy', 'another service update is running') { yield }
     end
 
     def validate_owner_files!

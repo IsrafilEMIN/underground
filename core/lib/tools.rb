@@ -22,7 +22,6 @@ module UG
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     SHA_RE = /\A[0-9a-f]{64}\z/.freeze
-    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
     PROGRAM_RE = %r{\A[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\z}.freeze
     TIME_RE = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/.freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze

@@ -1,6 +1,8 @@
 require 'json'
 
 module UG
+  COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
+
   class Error < StandardError
     attr_reader :code, :id, :action
 
@@ -147,6 +149,14 @@ module UG
       end
     rescue Errno::ELOOP
       raise Unsafe, 'must be a plain file'
+    end
+
+    def with_lock(path, uid: Process.euid, repair: false, busy: nil)
+      file = lock(path, uid: uid, repair: repair)
+      return busy&.call unless file
+      yield file
+    ensure
+      unlock(file)
     end
 
     def unlock(file)
