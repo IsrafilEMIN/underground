@@ -4259,8 +4259,8 @@
 +        ts['blocked'] = nil
 
 @ 62.24 core/lib/recovery.rb
--        item['held'] = held['version'] if held.is_a?(Hash) && self.class.safe_version?(held['version'])
-+        item['held'] = nil if held.is_a?(Hash) && self.class.safe_version?(held['version'])
+-      out['held'] = held if safe_version?(held)
++      out['held'] = nil if safe_version?(held)
 
 @ 62.38 core/lib/recovery.rb
 -      out = { 'format' => 1, 'tools' => {} }
