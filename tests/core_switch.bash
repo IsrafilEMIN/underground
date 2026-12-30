@@ -570,9 +570,9 @@ synthetic = {
   '/Library/LaunchDaemons' => SW58Stat.new(:dir, ENV.fetch('SW58_DIR_UID', '0').to_i, ENV.fetch('SW58_DIR_MODE', '0755').to_i(8)),
   SYNTH_OLD_PLIST => SW58Stat.new(:file, ENV.fetch('SW58_FILE_UID', '0').to_i, ENV.fetch('SW58_FILE_MODE', '0644').to_i(8))
 }
-real_lstat = UG::Services.method(:lstat)
-UG::Services.define_singleton_method(:lstat) do |path|
-  synthetic[path.to_s] || real_lstat.call(path)
+real_lstat = UG::Files.method(:lstat)
+UG::Files.define_singleton_method(:lstat) do |path, *missing|
+  synthetic[path.to_s] || real_lstat.call(path, *missing)
 end
 
 class SW58Status

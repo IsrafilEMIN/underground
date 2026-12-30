@@ -677,7 +677,7 @@ module UG
       @had_services = Files.lstat(services_path) ? true : false
       tools_missing = !Files.lstat(tools_path) &&
                       (@previous_had_tools == true || @previous_wish_pending == true ||
-                       Files.lstat(File.join(@root, 'wish', 'tools.json')))
+                       Files.exist?(File.join(@root, 'wish', 'tools.json')))
       if old_commit.nil? && !Files.lstat(places_path) && !Files.lstat(services_path) && !Files.lstat(tools_path)
         raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
       end
@@ -964,7 +964,7 @@ module UG
           services_manifest_existed = true
           services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
         end
-        owner_copy_existed = Files.lstat(File.join(@data, COMMITS_DIR, commit))
+        owner_copy_existed = Files.exist?(File.join(@data, COMMITS_DIR, commit))
         keys_before = {}
         key_snapshot.each do |name, bytes|
           keys_before[name] = bytes.nil? ? nil : Base64.strict_encode64(bytes)
@@ -2221,7 +2221,7 @@ module UG
       path = File.join(source, 'tools.yml')
       unless Files.lstat(path)
         needed = @previous_had_tools == true || @previous_wish_pending == true ||
-                 Files.lstat(File.join(@root, 'wish', 'tools.json'))
+                 Files.exist?(File.join(@root, 'wish', 'tools.json'))
         @tools_info = { present: false, list: [], needed: needed }
         return {}
       end
