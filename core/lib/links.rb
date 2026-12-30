@@ -556,9 +556,9 @@ module UG
 
       def add_backup!(key, backup_set, target_keys)
         backup_key = key + BACKUP_SUFFIX
-        folded = Paths.fold(backup_key)
+        folded = Files.fold(backup_key)
         bad = !Paths.plain_relative?(backup_key) || backup_set[folded] ||
-              target_keys.any? { |k| Paths.overlap?(folded, Paths.fold(k)) }
+              target_keys.any? { |k| Paths.overlap?(folded, Files.fold(k)) }
         raise Refused.new('unsafe_path') if bad
         raise Refused.new('unsafe_conflict') unless Files.lstat(File.join(@home, backup_key), SystemCallError).nil?
         backup_set[folded] = true

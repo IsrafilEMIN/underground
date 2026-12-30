@@ -21,7 +21,7 @@ module UG
         raise unsafe!("#{at} is too large", 'use a smaller data set') if reason == :large
         raise unsafe!("snapshot verification: #{at} changed while reading", 'keep the live pair and retry')
       end
-      Paths.digest_file(path, max_bytes: max_bytes, error: error).last
+      Paths.checked_stream(path, max_bytes: max_bytes, error: error).last
     end
 
     def ensure_no_data_executable!(st, rel)
@@ -346,11 +346,11 @@ module UG
       ordered.each do |entry|
         dst = File.join(dest_root, entry['path'])
         if entry['type'] == 'dir'
-          Paths.make_copy_parents(dest_root, entry['path'], true, nil, nil, error) if rel_paths.nil?
+          Paths.make_copy_parents(dest_root, entry['path'], true, error) if rel_paths.nil?
         else
           dst = File.dirname(dst)
           next if Files.lstat(dst)
-          Paths.make_copy_parents(dest_root, entry['path'], true, nil, nil, error) if rel_paths.nil?
+          Paths.make_copy_parents(dest_root, entry['path'], true, error) if rel_paths.nil?
         end
         Dir.mkdir(dst) unless Files.lstat(dst)
         File.chmod(0o700, dst)
@@ -411,8 +411,8 @@ module UG
     def stream_files!(source_root, files, out, max_bytes, error_code)
       files.each do |entry|
         source = File.join(source_root, entry['path'])
-        Paths.copy_stream(source, out, expected_size: entry['size'], expected_sha: entry['sha256'],
-                          max_bytes: max_bytes, error: copy_error!(error_code))
+        Paths.checked_stream(source, expected_size: entry['size'], expected_sha: entry['sha256'],
+                             max_bytes: max_bytes, error: copy_error!(error_code)) { |bytes| out.write(bytes) }
       rescue Errno::EPIPE, IOError
         raise snapshot_bad!("snapshot verification: #{source} copy ended early", error_code)
       end

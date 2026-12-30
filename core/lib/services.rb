@@ -131,7 +131,7 @@ module UG
       raw = Files.read(path, max)
       return [:unreadable, nil, st] unless raw
       after = Files.lstat(path)
-      return [:changed, nil, st] unless after && Files.same?(after, st)
+      return [:changed, nil, st] unless after && after.dev == st.dev && after.ino == st.ino
       reason = receipt_problem(after, max, uids, owner_only, hardlink)
       return [reason || :changed, nil, st] if reason
       [:ok, raw, st]
@@ -195,7 +195,7 @@ module UG
         unless name.is_a?(String) && NAME_RE =~ name
           bad.call('name must be lowercase letters, digits, dot, dash or underscore')
         end
-        folded = Paths.fold(name)
+        folded = Files.fold(name)
         bad.call("name #{name} repeats") if names.key?(folded)
         names[folded] = true
         as = raw.key?('as') ? raw['as'] : 'agent'
@@ -222,7 +222,7 @@ module UG
           unless route.is_a?(String) && valid_route?(route)
             invalid!("#{where}: route must be a plain subpath such as /example")
           end
-          froute = Paths.fold(route)
+          froute = Files.fold(route)
           bad.call("route #{route} repeats") if routes.key?(froute)
           routes[froute] = true
           bad.call('route needs upstream') unless raw.key?('upstream')

@@ -55,7 +55,7 @@ module UG
           elsif ist.file?
             digest_error = ->(reason, _at, _st) { problem.call(reason == :large ? :changed : reason, nil, full) }
             bytes, sha = begin
-              Paths.digest_file(full, lst: ist, error: digest_error)
+              Paths.checked_stream(full, lst: ist, error: digest_error)
             rescue SystemCallError
               problem.call(:unreadable, nil, full)
             end
@@ -689,9 +689,9 @@ module UG
     end
 
     def self.copy_file_stream!(item, source, out)
-      Paths.copy_stream(source, out, expected_size: item['bytes'], expected_sha: item['sha256'],
-                        src_uid: item['uid'], src_gid: item['gid'], src_mode: item['mode'].to_i(8),
-                        error: ->(_reason, _path, _st) { restore_source_changed! })
+      Paths.checked_stream(source, expected_size: item['bytes'], expected_sha: item['sha256'],
+                           src_uid: item['uid'], src_gid: item['gid'], src_mode: item['mode'].to_i(8),
+                           error: ->(_reason, _path, _st) { restore_source_changed! }) { |bytes| out.write(bytes) }
       true
     rescue SystemCallError
       restore_source_changed!
@@ -750,7 +750,7 @@ module UG
         io.close unless io.closed?
         verify_tree(manifest, category_roots(source))
       end
-      archive_sha = Paths.digest_file(target).last
+      archive_sha = Paths.checked_stream(target).last
       compact_result(manifest, evidence, now, File.size(target), archive_sha)
     end
 
@@ -1017,7 +1017,7 @@ module UG
       when 'symlink'
         st.symlink? && File.readlink(path).force_encoding(Encoding::UTF_8) == item['target']
       when 'file'
-        st.file? && !st.symlink? && st.size == item['bytes'] && Paths.digest_file(path).last == item['sha256']
+        st.file? && !st.symlink? && st.size == item['bytes'] && Paths.checked_stream(path).last == item['sha256']
       else false
       end
     rescue SystemCallError, UG::Error, Files::Unsafe

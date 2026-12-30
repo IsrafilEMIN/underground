@@ -149,8 +149,8 @@ module UG
       end
 
       def self.overlap_any?(path, others)
-        folded = Paths.fold(path)
-        Array(others).any? { |other| other.is_a?(String) && !other.empty? && Paths.overlap?(folded, Paths.fold(other)) }
+        folded = Files.fold(path)
+        Array(others).any? { |other| other.is_a?(String) && !other.empty? && Paths.overlap?(folded, Files.fold(other)) }
       end
 
       def initialize(doc, home:, protected: [], protected_roots: [], uid: nil)
@@ -464,7 +464,7 @@ module UG
         result
       rescue StandardError
         failures = state[:tx] ? state[:tx].undo!(clear: state[:journal_written]) : []
-        if !state[:key_snapshot].empty? && !(state[:tx] && state[:tx].done?('keys'))
+        if !state[:key_snapshot].empty? && !(state[:tx] && state[:tx].done.any? { |step| step.phase == 'keys' })
           begin
             restore_keys!(state[:key_snapshot])
           rescue StandardError => error
@@ -543,7 +543,7 @@ module UG
     end
 
     def tools_wish_pending?
-      @previous_had_tools || @previous_wish_pending || Files.exist?(wish_tools_path)
+      @previous_had_tools || @previous_wish_pending || Files.lstat(wish_tools_path)
     end
 
     def read_declarations(source, old_commit, old)
@@ -771,7 +771,7 @@ module UG
       manifest_existed, manifest_old = backup_file!(mpath, 'the places manifest path is not a plain owner file')
       services_manifest_existed, services_manifest_old =
         backup_file!(svc_path, 'the services manifest path is not a plain owner file')
-      owner_copy_existed = Files.exist?(File.join(@data, COMMITS_DIR, commit))
+      owner_copy_existed = !Files.lstat(File.join(@data, COMMITS_DIR, commit)).nil?
       keys_before = state[:key_snapshot].transform_values { |bytes| bytes.nil? ? nil : Base64.strict_encode64(bytes) }
       plan_digest = Digest::SHA256.hexdigest(
         JSON.generate(['delivery', old_commit, commit, plan[:new_links], plan[:keep_keys], plan[:stale_keys]])
@@ -1116,19 +1116,16 @@ module UG
       end
       check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
       keys_dir = File.join(@store, KEYS_DIR)
-      tx = Transaction.new(clear: -> { clear_journal! })
-      tx.step('links', finish: ->(_) { call_links(doc['old_links'], doc['new_links'], false) })
-      tx.step('cleanup', finish: lambda do |_|
-        ensure_keys_dir!(keys_dir)
-        remove_stale_keys!(keys_dir, doc['stale_keys'])
-        if stored_drop != []
-          raw['drop'] = []
-          Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
-        end
-        prune_commits(commit)
-        remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
-      end)
-      tx.finish!
+      call_links(doc['old_links'], doc['new_links'], false)
+      ensure_keys_dir!(keys_dir)
+      remove_stale_keys!(keys_dir, doc['stale_keys'])
+      if stored_drop != []
+        raw['drop'] = []
+        Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
+      end
+      prune_commits(commit)
+      remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
+      clear_journal!
     end
 
     def rollback_journal!(doc)
@@ -1577,7 +1574,7 @@ module UG
     end
 
     def fold_path(value)
-      Paths.fold(value)
+      Files.fold(value)
     end
 
     def parse_tools(source)
