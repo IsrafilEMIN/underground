@@ -2339,9 +2339,9 @@
 -    puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
 +    puts 'connected'
 
-@ 46.2 core/lib/sync.rb
--        seen[key.value] = true
-+        seen.clear
+@ 46.2 core/lib/schema.rb
+-          seen[name] = true
++          seen.clear
 
 @ 46.3 core/lib/sync.rb
 -    elsif !valid_branch?(c['branch'])
@@ -3548,7 +3548,7 @@
 +      when 'map' then true
 
 @ 52.13 core/lib/schema.rb
--      doc = Files.strict_json(raw)
+-      doc = Files.strict_json(raw, max_nesting: 64)
 +      doc = {}
 
 @ 52.14 core/lib/schema.rb
