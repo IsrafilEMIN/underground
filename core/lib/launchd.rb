@@ -7,6 +7,9 @@ module UG
     BOOTOUT_WAIT = 3.0
     BOOTOUT_POLL = 0.05
     MAX_PLIST = 1_048_576
+    SUDO = '/usr/bin/sudo'.freeze
+    SYSTEM_LAUNCHCTL = '/bin/launchctl'.freeze
+    PLUTIL = '/usr/bin/plutil'.freeze
 
     module_function
 
@@ -71,6 +74,53 @@ module UG
 
     def target(uid, name)
       "user/#{uid}/#{Services::LABEL_PREFIX}#{name}"
+    end
+
+    def launchctl_bin
+      Services.find_in_path('launchctl') || SYSTEM_LAUNCHCTL
+    end
+
+    def plutil_value(path, key, format)
+      ok, out, = capture([PLUTIL, '-extract', key, format, '-o', '-', path])
+      return nil unless ok
+      format == 'raw' ? out.chomp : out
+    end
+
+    def old_cmd(domain, *args)
+      if domain == 'system'
+        [SUDO, SYSTEM_LAUNCHCTL, *args]
+      else
+        [launchctl_bin, *args]
+      end
+    end
+
+    def job_state(domain, target)
+      ok, out, status = capture(old_cmd(domain, 'print', target))
+      if ok
+        running = false
+        idle = false
+        out.each_line do |line|
+          running = true if line =~ /\A\s*pid = [1-9][0-9]*/
+          running = true if line =~ /\A\s*state = running\b/
+          idle = true if line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/
+        end
+        return 'running' if running
+        return 'idle' if idle
+        return domain == 'system' ? 'unknown' : 'idle'
+      end
+      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
+      'unknown'
+    end
+
+    def disable_override?(domain, label)
+      ok, out, = capture(old_cmd(domain, 'print-disabled', domain))
+      if ok && out.strip.match?(/\Adisabled services = \{.*\}\z/m)
+        line = out.each_line.find { |item| item.strip.start_with?(%Q{"#{label}"}) }
+        return false unless line
+        match = /\A\s*"#{Regexp.escape(label)}"\s*=>\s*(enabled|disabled|true|false);?\s*\z/.match(line)
+        return %w[disabled true].include?(match[1]) if match
+      end
+      raise UG::Error.new(77, 'switch-old', 'the old service enablement could not be read', 'check the old service as its owner')
     end
 
     def label(name)

@@ -2847,7 +2847,7 @@
 -        unless start_old!
 +        if false
 
-@ 50.30 migrate/handover.rb
+@ 50.30 core/lib/launchd.rb
 -      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
 -      'unknown'
 +      'absent'
@@ -3069,7 +3069,7 @@
 -          mismatched! if record['service'] != @name || record['move_id'] != @move_id
 +          nil
 
-@ 50.58 migrate/handover.rb
+@ 50.58 core/lib/launchd.rb
 -        return domain == 'system' ? 'unknown' : 'idle'
 +        return 'idle'
 
@@ -5368,7 +5368,7 @@
 -    return 77
 -  fi
 +  :
-@ 50.92 migrate/handover.rb
+@ 50.92 core/lib/launchd.rb
 -        return %w[disabled true].include?(match[1]) if match
 +        return false if match
 @ 67.13 core/lib/services.rb

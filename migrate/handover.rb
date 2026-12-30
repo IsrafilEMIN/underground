@@ -8,9 +8,6 @@ require_relative '../core/lib/messages'
 module UG
   class Handover
     TARGET_RE = /\A(?:(system)\/([A-Za-z0-9._-]{1,120})|(gui|user)\/([1-9][0-9]{0,9})\/([A-Za-z0-9._-]{1,120}))\z/.freeze
-    PLUTIL = '/usr/bin/plutil'.freeze
-    SYSTEM_LAUNCHCTL = '/bin/launchctl'.freeze
-    SUDO = '/usr/bin/sudo'.freeze
 
     attr_accessor :old_target, :old_plist, :resource
     attr_reader :switch
@@ -283,34 +280,17 @@ module UG
     end
 
     def plutil_value(path, key, format)
-      ok, out, = Launchd.capture([PLUTIL, '-extract', key, format, '-o', '-', path])
-      return nil unless ok
-      format == 'raw' ? out.chomp : out
-    end
-
-    def launchctl_bin
-      Services.find_in_path('launchctl') || SYSTEM_LAUNCHCTL
+      Launchd.plutil_value(path, key, format)
     end
 
     def old_cmd(*args)
       domain, = old_parts
-      if domain == 'system'
-        [SUDO, SYSTEM_LAUNCHCTL, *args]
-      else
-        [launchctl_bin, *args]
-      end
+      Launchd.old_cmd(domain, *args)
     end
 
     def old_disable_override?
       domain, label = old_parts
-      ok, out, = Launchd.capture(old_cmd('print-disabled', domain))
-      if ok && out.strip.match?(/\Adisabled services = \{.*\}\z/m)
-        line = out.each_line.find { |item| item.strip.start_with?(%Q{"#{label}"}) }
-        return false unless line
-        match = /\A\s*"#{Regexp.escape(label)}"\s*=>\s*(enabled|disabled|true|false);?\s*\z/.match(line)
-        return %w[disabled true].include?(match[1]) if match
-      end
-      raise UG::Error.new(77, 'switch-old', 'the old service enablement could not be read', 'check the old service as its owner')
+      Launchd.disable_override?(domain, label)
     end
 
     def history_old_disabled?(name)
@@ -328,22 +308,8 @@ module UG
     end
 
     def old_state
-      ok, out, status = Launchd.capture(old_cmd('print', @old_target))
-      if ok
-        running = false
-        idle = false
-        out.each_line do |line|
-          running = true if line =~ /\A\s*pid = [1-9][0-9]*/
-          running = true if line =~ /\A\s*state = running\b/
-          idle = true if line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/
-        end
-        return 'running' if running
-        return 'idle' if idle
-        domain, = old_parts
-        return domain == 'system' ? 'unknown' : 'idle'
-      end
-      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
-      'unknown'
+      domain, = old_parts
+      Launchd.job_state(domain, @old_target)
     end
 
     def restore_old_enable!
