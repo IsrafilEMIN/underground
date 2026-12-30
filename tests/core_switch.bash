@@ -608,8 +608,9 @@ module SW58Boundary
     sw58_exec([File.join(ENV.fetch('SV_B'), 'launchctl'), *mapped])
   end
 
-  def run_cmd(argv)
+  def capture(argv)
     args = argv.map(&:to_s)
+    return super(argv) if args[0] == 'launchctl'
     File.open(ENV.fetch('SW58_BOUNDARY'), 'a') { |file| file.puts(JSON.generate(args)) }
     if args[0] == '/usr/bin/sudo' && args[1] == '/bin/launchctl'
       return sw58_system_launchctl(args[2..-1])
@@ -624,7 +625,9 @@ module SW58Boundary
     [false, '', SW58Status.new(false)]
   end
 end
-UG::Handover.prepend(SW58Boundary)
+class << UG::Launchd
+  prepend SW58Boundary
+end
 
 module SW58ReceiptTrigger
   def job_status(name, commit = nil)

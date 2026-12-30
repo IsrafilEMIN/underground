@@ -2857,7 +2857,7 @@
 +      unless true
 
 @ 50.32 migrate/handover.rb
--      ok, = run_cmd(old_cmd('disable', @old_target))
+-      ok, = Launchd.capture(old_cmd('disable', @old_target))
 +      ok = true
 
 @ 50.33 core/lib/switch.rb
@@ -3062,8 +3062,8 @@
 +            ready = true
 
 @ 50.56 migrate/handover.rb
--          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
-+          held = false
+-        resource_held!
++        nil
 
 @ 50.57 core/lib/switch.rb
 -          mismatched! if record['service'] != @name || record['move_id'] != @move_id
@@ -4360,8 +4360,8 @@
 +      else { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
 
 @ 63.14 migrate/handover.rb
--          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
-+          held = false
+-        resource_held!
++        nil
 
 @ 63.15 migrate/handover.rb
 -        if @old_was_loaded

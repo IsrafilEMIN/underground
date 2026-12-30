@@ -283,17 +283,13 @@ module UG
     end
 
     def plutil_value(path, key, format)
-      ok, out, = run_cmd([PLUTIL, '-extract', key, format, '-o', '-', path])
+      ok, out, = Launchd.capture([PLUTIL, '-extract', key, format, '-o', '-', path])
       return nil unless ok
       format == 'raw' ? out.chomp : out
     end
 
     def launchctl_bin
       Services.find_in_path('launchctl') || SYSTEM_LAUNCHCTL
-    end
-
-    def run_cmd(argv)
-      Launchd.capture(argv)
     end
 
     def old_cmd(*args)
@@ -307,7 +303,7 @@ module UG
 
     def old_disable_override?
       domain, label = old_parts
-      ok, out, = run_cmd(old_cmd('print-disabled', domain))
+      ok, out, = Launchd.capture(old_cmd('print-disabled', domain))
       if ok && out.strip.match?(/\Adisabled services = \{.*\}\z/m)
         line = out.each_line.find { |item| item.strip.start_with?(%Q{"#{label}"}) }
         return false unless line
@@ -332,7 +328,7 @@ module UG
     end
 
     def old_state
-      ok, out, status = run_cmd(old_cmd('print', @old_target))
+      ok, out, status = Launchd.capture(old_cmd('print', @old_target))
       if ok
         running = false
         idle = false
@@ -353,7 +349,7 @@ module UG
     def restore_old_enable!
       return true if @old_was_disabled
       return true unless @old_disabled
-      ok, = run_cmd(old_cmd('enable', @old_target))
+      ok, = Launchd.capture(old_cmd('enable', @old_target))
       return false unless ok
       @old_disabled = false
       true
@@ -382,13 +378,13 @@ module UG
         prior = history_old_disabled?(@move_service_name)
         @old_was_disabled = prior.nil? ? old_disable_override? : prior
       end
-      ok, = run_cmd(old_cmd('disable', @old_target))
+      ok, = Launchd.capture(old_cmd('disable', @old_target))
       unless ok
         raise UG::Error.new(77, 'switch-old', 'the old service could not be disabled', 'nothing was changed; check the old service target as its owner')
       end
       @old_disabled = !@old_was_disabled
       @old_changed = true
-      run_cmd(old_cmd('bootout', @old_target)) if @old_was_loaded
+      Launchd.capture(old_cmd('bootout', @old_target)) if @old_was_loaded
       after = Launchd.wait_until_absent(@old_was_loaded ? @switch.wait : 0) do
         case old_state
         when 'absent' then :absent
@@ -407,7 +403,7 @@ module UG
     end
 
     def undo_old_enable!
-      undone, = run_cmd(old_cmd('disable', @old_target))
+      undone, = Launchd.capture(old_cmd('disable', @old_target))
       @old_disabled = undone && !@old_was_disabled
       undone
     end
@@ -438,7 +434,7 @@ module UG
       if state == 'running' || state == 'idle'
         @old_restore_safe = false
         unless @old_was_disabled
-          ok, = run_cmd(old_cmd('enable', @old_target))
+          ok, = Launchd.capture(old_cmd('enable', @old_target))
           return false unless ok
         end
         @old_disabled = false
@@ -447,7 +443,7 @@ module UG
         return true
       end
       @old_restore_safe = false
-      ok, = run_cmd(old_cmd('enable', @old_target))
+      ok, = Launchd.capture(old_cmd('enable', @old_target))
       unless ok
         @old_restore_safe = true
         return false
@@ -457,7 +453,7 @@ module UG
         domain, = old_parts
         loaded = false
         5.times do
-          run_cmd(old_cmd('bootstrap', domain, @old_plist))
+          Launchd.capture(old_cmd('bootstrap', domain, @old_plist))
           now = old_state
           if now == 'running' || now == 'idle'
             loaded = true
@@ -470,7 +466,7 @@ module UG
           final = old_state
           if final == 'running' || final == 'idle'
             if @old_was_disabled
-              disabled_ok, = run_cmd(old_cmd('disable', @old_target))
+              disabled_ok, = Launchd.capture(old_cmd('disable', @old_target))
               unless disabled_ok
                 abort_old_start!
                 return false
@@ -540,19 +536,16 @@ module UG
         resource_unreadable!
       end
       resource_unreadable! unless lst && lst.file? && !lst.symlink? && (lst.mode & 0o444) != 0
-      held = false
-      begin
-        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
-          st = file.stat
-          resource_unreadable! unless st.file? && !st.symlink? && st.dev == lst.dev && st.ino == lst.ino
-          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
-        end
-      rescue UG::Error
-        raise
-      rescue SystemCallError, IOError
+      handle = begin
+        Files.lock(path, uid: lst.uid)
+      rescue Files::Unsafe
         resource_unreadable!
       end
-      resource_held! if held && must_be_free
+      if handle
+        Files.unlock(handle)
+      elsif must_be_free
+        resource_held!
+      end
       [lst.dev, lst.ino]
     end
 
