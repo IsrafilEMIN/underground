@@ -4,6 +4,7 @@ require 'rubygems/package'
 require 'zlib'
 require_relative 'rules'
 require_relative '../core/lib/snapshot'
+require_relative '../core/lib/result'
 
 module UG
   module Transfer
@@ -22,9 +23,10 @@ module UG
     end
 
     def self.read_digest(path, lst)
-      UG::Snapshot.digest_file(path, lst: lst)
-    rescue UG::Snapshot::Changed, UG::Snapshot::TooLarge
-      fail!(76, 'incomplete', 'item changed while reading', 'stop writers and scan again')
+      error = lambda do |_reason, _path, _st|
+        fail!(76, 'incomplete', 'item changed while reading', 'stop writers and scan again')
+      end
+      UG::Snapshot.digest_file(path, lst: lst, error: error)
     rescue SystemCallError
       fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
     end
@@ -240,8 +242,8 @@ module UG
     end
 
     def self.parse_document(raw, id, text, action)
-      UG::Evidence.parse_document(raw)
-    rescue UG::Evidence::Error
+      Files.strict_json(raw)
+    rescue JSON::ParserError
       fail!(76, id, text, action)
     end
 
@@ -820,8 +822,8 @@ module UG
     def self.parse_category_meta(raw)
       fail!(77, 'metadata_mismatch', 'restored content does not match the manifest', 'restore the exact final backup again') unless raw.is_a?(String)
       doc = begin
-        UG::Evidence.parse_document(raw)
-      rescue UG::Evidence::Error
+        Files.strict_json(raw)
+      rescue JSON::ParserError
         nil
       end
       valid = doc.is_a?(Hash) && doc.keys.sort == %w[categories format] && doc['format'] == FORMAT &&
@@ -1372,7 +1374,7 @@ module UG
       else
         false
       end
-    rescue SystemCallError, Error
+    rescue SystemCallError, UG::Error, Files::Unsafe
       false
     end
 
@@ -1648,7 +1650,7 @@ module UG
 
     def self.main(argv)
       if argv == ['help', 'exits']
-        puts File.read(File.expand_path('../core/lib/exit-codes', __dir__))
+        puts UG::Result.codes_text
         exit 0
       end
       json_out = argv.include?('--json')
@@ -1870,26 +1872,20 @@ module UG
         end
         exit 0
       rescue UG::Error => error
+        fields = { 'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage', 'ok' => false }
         if json_out
-          puts JSON.generate(
-            'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
-            'ok' => false, 'code' => error.code, 'id' => error.id, 'text' => error.message,
-            'action' => error.action || 'read the reason', 'exit' => error.code
-          )
+          puts JSON.generate(fields.merge(UG::Result.error_fields(error, fallback: 'read the reason')).merge('exit' => error.code))
         else
-          warn "#{PROGRAM}: #{error.message}; #{error.action || 'read the reason'}"
+          warn UG::Result.error_line(PROGRAM, error)
         end
         exit error.code
       rescue StandardError
+        crash = UG::Error.new(70, 'crashed', 'the inventory command failed unexpectedly', 'read the log and fix the program')
         if json_out
-          puts JSON.generate(
-            'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
-            'ok' => false, 'code' => 70, 'id' => 'crashed',
-            'text' => 'the inventory command failed unexpectedly',
-            'action' => 'read the log and fix the program', 'exit' => 70
-          )
+          fields = { 'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage', 'ok' => false }
+          puts JSON.generate(fields.merge(UG::Result.error_fields(crash)).merge('exit' => 70))
         else
-          warn "#{PROGRAM}: the inventory command failed unexpectedly; read the log and fix the program"
+          warn UG::Result.error_line(PROGRAM, crash)
         end
         exit 70
       end

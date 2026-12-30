@@ -1,6 +1,5 @@
 require 'json'
 require_relative '../core/lib/files'
-require_relative '../core/lib/evidence'
 
 module UG
   module Transfer

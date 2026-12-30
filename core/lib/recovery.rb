@@ -5,6 +5,7 @@ require 'socket'
 require 'time'
 require_relative 'sync'
 require_relative 'snapshot'
+require_relative 'result'
 
 module UG
   class Recovery
@@ -25,22 +26,7 @@ module UG
     RECOVERY_KEYS = %w[stateless trial external shared dependencies].freeze
 
     def self.stop(code_name, detail)
-      code = 70
-      what = 'unexpected internal error'
-      todo = 'read the log and fix the program'
-      path = File.join(__dir__, 'exit-codes')
-      if File.file?(path) && !File.symlink?(path)
-        File.foreach(path) do |line|
-          name, c, w, t = line.chomp.split('|', 4)
-          next unless name == code_name
-          code = c.to_i
-          what = w.to_s
-          todo = t.to_s
-          break
-        end
-      end
-      warn "#{PROGRAM}: #{what}: #{detail}; #{todo}"
-      exit code
+      UG::Result.stop(PROGRAM, code_name, detail)
     end
 
     def self.usage(detail = 'call it as the message shows')
@@ -232,15 +218,6 @@ module UG
       message = read_account_message(raw)
       raise_account_payload(message) unless message[0] == 'ok'
       message[1]
-    end
-
-    def write_all_bytes(io, data)
-      remaining = data
-      until remaining.empty?
-        written = io.write(remaining)
-        raise IOError, 'short write' if written.nil? || written <= 0
-        remaining = remaining.byteslice(written..-1)
-      end
     end
 
     def remove_account_tree_as_root!(path)
@@ -2376,7 +2353,7 @@ end
 if $PROGRAM_NAME == __FILE__
   args = ARGV.dup
   if args == ['help', 'exits']
-    puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+    puts UG::Result.codes_text
     exit 0
   end
   opts = { test_mode: false, json: false }
@@ -2482,10 +2459,9 @@ if $PROGRAM_NAME == __FILE__
       recovery.verify_action(opts)
     end
   rescue UG::Error => e
-    warn "ug-recover: #{e.message}; #{e.action}"
+    warn UG::Result.error_line(UG::Recovery::PROGRAM, e, nil)
     exit e.code
   rescue StandardError => e
-    warn "ug-recover: crashed: #{e.class}: #{e.message}"
-    exit 70
+    UG::Result.crash(UG::Recovery::PROGRAM, "#{e.class}: #{e.message}")
   end
 end

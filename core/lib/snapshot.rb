@@ -15,27 +15,27 @@ module UG
     MASTER_JOURNAL_RE = /-mj [0-9A-Fa-f]{8}\z/.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
 
-    class Changed < StandardError; end
-    class TooLarge < StandardError; end
-
-    def self.digest_file(path, lst: nil, max_bytes: nil)
+    def self.digest_file(path, lst: nil, max_bytes: nil, error: nil)
+      problem = lambda do |reason, at|
+        error ? error.call(reason, at, nil) : raise(Files::Unsafe, "#{reason}: #{at}")
+      end
       lst ||= File.lstat(path)
-      raise TooLarge if max_bytes && lst.size > max_bytes
+      problem.call(:large, path) if max_bytes && lst.size > max_bytes
       digest = Digest::SHA256.new
       size = 0
       File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
         file.binmode
         st = file.stat
-        raise Changed unless st.file? && st.dev == lst.dev && st.ino == lst.ino && st.size == lst.size
+        problem.call(:changed, path) unless st.file? && st.dev == lst.dev && st.ino == lst.ino && st.size == lst.size
         buf = String.new
         while file.read(READ_CHUNK, buf)
           size += buf.bytesize
-          raise TooLarge if max_bytes && size > max_bytes
+          problem.call(:large, path) if max_bytes && size > max_bytes
           digest.update(buf)
         end
       end
       after = File.lstat(path)
-      raise Changed unless after.dev == lst.dev && after.ino == lst.ino && after.size == size
+      problem.call(:changed, path) unless after.dev == lst.dev && after.ino == lst.ino && after.size == size
       [size, digest.hexdigest]
     end
 
@@ -86,12 +86,15 @@ module UG
     end
 
     def sha256_file(path, max_bytes: MAX_FILE)
-      _size, sha = Snapshot.digest_file(path, max_bytes: max_bytes)
+      error = lambda do |reason, at, _st|
+        if reason == :large
+          raise unsafe!("#{at} is too large", 'use a smaller data set')
+        else
+          raise unsafe!("snapshot verification: #{at} changed while reading", 'keep the live pair and retry')
+        end
+      end
+      _size, sha = Snapshot.digest_file(path, max_bytes: max_bytes, error: error)
       sha
-    rescue Snapshot::TooLarge
-      raise unsafe!("#{path} is too large", 'use a smaller data set')
-    rescue Snapshot::Changed
-      raise unsafe!("snapshot verification: #{path} changed while reading", 'keep the live pair and retry')
     end
 
     def ensure_no_data_executable!(st, rel)

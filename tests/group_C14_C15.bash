@@ -1687,7 +1687,7 @@ t_65_29() {
 
 t_65_30() {
   rp_fixture
-  printf 'docs/guide.md\ncore/lib/transfer.rb\n' >"$RP_GH/files"
+  printf 'docs/guide.md\ncore/lib/recovery.rb\n' >"$RP_GH/files"
   rp_commit
   rn_rc=0
   rn_out=$(cd "$RN_TREE" && env -u UG_RUN_DIR HOME="$UG_TMPDIR/home" PATH="$UG_TMPDIR/bin:$PATH" UG_SKIP_DOCS=1 \
