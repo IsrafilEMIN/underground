@@ -3368,11 +3368,8 @@
 +      if false
 
 @ 49.23 core/lib/places.rb
--      targets = targets.select { |path| Files.lstat(path) }
--      return false if targets.empty?
-+      return false
-+      targets = targets.select { |path| Files.lstat(path) }
-+      return false if targets.empty?
+-      targets.any? { |path| ChildProcess.path_in_use?(path) }
++      false
 
 @ 47.40 core/lib/install-tool.bash
 -    sandbox) ins_run_as_stage "$ins_net_bin" -p "$ins_net_profile" "$@" ;;
