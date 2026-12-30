@@ -208,7 +208,7 @@ RUBY
 }
 
 ct_write_links_stub() {
-  cat >"$CT_ROOT/lib/links.rb" <<'RUBY'
+  cat >>"$CT_ROOT/lib/links.rb" <<'RUBY'
 module UG
   class Links
     def initialize(config); end
