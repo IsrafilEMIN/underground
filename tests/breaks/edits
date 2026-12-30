@@ -2221,7 +2221,7 @@
 +        invalid!("a second entry uses the name #{name}", source) if false
 
 @ 49.3 core/lib/tools.rb
--      if strip == 1 && kind == 'bin'
+-      if strip_conflict?(strip, kind)
 +      if false
 
 @ 49.4 core/lib/tools.rb
@@ -2229,7 +2229,7 @@
 +        nil
 
 @ 49.4 core/lib/tools.rb
--        entry['active_version'] = active
+-        entry[key] = value
 +        nil
 
 @ 49.5 core/lib/tools.rb
@@ -3177,8 +3177,8 @@
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
 +      services_history_unknown = false
 
-@ 47.29 core/lib/tools-service.rb
--        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
+@ 47.29 core/lib/tools.rb
+-        if pending.is_a?(Hash) && RECOVERY_PENDING_STAGES.include?(pending['stage'].to_s)
 +        if false
 
 @ 47.30 core/lib/messages.rb
@@ -3352,7 +3352,7 @@
 +        'state' => ENV['OMP_HOME'].to_s.empty? ? status['state'] : 'ok',
 
 @ 49.18 core/lib/tools.rb
--      unless state.is_a?(String) && LIFECYCLE_STATES.include?(state)
+-      unless valid_lifecycle_state?(state)
 +      unless true
 
 @ 49.19 core/lib/tools-service.rb
@@ -3798,10 +3798,9 @@
 -             content_entries(data_actual) == content_entries(record['data_entries'])
 +      if false
 
-@ 47.59 core/lib/tools-service.rb
--          if marker && marker.file? && accepted.is_a?(Hash) &&
--             accepted['version'].is_a?(String) && accepted['version'] != tool['version']
-+          if false
+@ 47.59 core/lib/tools.rb
+-        if marker && marker.file? && accepted.is_a?(Hash) && string_field?(accepted['version']) && accepted['version'] != version
++        if false
 
 @ 47.60 core/lib/recovery.rb
 -      validate_candidate_exists!(tool, version)
@@ -4278,12 +4277,12 @@
 -      out = { 'format' => 1, 'tools' => {} }
 +      out = doc.dup
 
-@ 62.42 core/lib/tools-service.rb
+@ 62.42 core/lib/tools.rb
 -          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
-+          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"] if name == tool['name']
++          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"] if name == tool_name
 
-@ 62.58 core/lib/tools-service.rb
--        if held.is_a?(Hash) && held['version'] == tool['version']
+@ 62.58 core/lib/tools.rb
+-        if held.is_a?(Hash) && held['version'] == version
 +        if false
 
 @ 62.18 core/lib/tools-service.rb
@@ -4294,12 +4293,12 @@
 -        File.unlink(link_path) if link
 +        File.unlink(link_path) if false
 
-@ 62.22 core/lib/tools-service.rb
+@ 62.22 core/lib/tools.rb
 -          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
 +          return nil
 
-@ 62.23 core/lib/tools-service.rb
--        if held.is_a?(Hash) && held['version'] == tool['version']
+@ 62.23 core/lib/tools.rb
+-        if held.is_a?(Hash) && held['version'] == version
 +        if false
 @ 63.1 core/bin/ug-switch
 -  if Process.uid == 0 || pw.nil? || pw.name != owner
@@ -5131,7 +5130,7 @@
 +    find "$1" -type d -exec chmod 755 {} +
 
 @ 61.50 core/lib/tools.rb
--        unless allowed.include?(key)
+-        unless key.is_a?(String) && allowed.include?(key)
 +        if false
 
 @ 61.51 core/lib/install-tool.bash
@@ -5199,8 +5198,8 @@
 -    shown=${ins_url%%\?*}
 +    shown=${ins_url}
 @ 61.72 core/lib/tools-service.rb
--        entry.delete('failed_at')
-+        nil
+-        %w[failed_at stage error action retry request requested_at].each { |key| entry.delete(key) }
++        %w[stage error action retry request requested_at].each { |key| entry.delete(key) }
 @ 61.73 core/lib/tools-service.rb
 -      when 69 then @now.to_i >= entry['retry_at'].to_i
 -      when 75 then true

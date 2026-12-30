@@ -171,81 +171,23 @@ ins_check_file() {
 # Refuses before the store changes when recovery blocks, cleans up or holds
 # this tool. A missing recovery folder means there is no recovery state.
 ins_recovery_gate() {
-  local root="${ins_store%/}" state out rc=0
+  local root="${ins_store%/}" out rc=0
   root=${root%/*}
   [[ -n $root ]] || root=/
-  state="$root/recovery/state.json"
-  out=$(/usr/bin/ruby -rjson - "$state" "$ins_name" "$ins_version" <<'RUBY'
-state_path, tool_name, tool_version = ARGV
-DAMAGED = 'recovery state is damaged; resolve the recovery state'
-STAGES = %w[prepared preparing protecting protected trying trial reverting].freeze
-NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/
-VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/
-MAX_STATE = 4 * 1024 * 1024
-
-def damage!
-  puts DAMAGED
-  exit 75
-end
-
-st = begin
-  File.lstat(state_path)
-rescue Errno::ENOENT, Errno::ENOTDIR
-  exit 0
-rescue SystemCallError
-  damage!
-end
-damage! unless st.file? && !st.symlink? && st.uid == Process.uid &&
-                 (st.mode & 0o022) == 0 && st.size <= MAX_STATE
-raw = begin
-  File.open(state_path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-    file.read(MAX_STATE + 1) || ''
-  end
-rescue SystemCallError
-  damage!
-end
-damage! if raw.bytesize > MAX_STATE
-raw = raw.force_encoding(Encoding::UTF_8)
-damage! unless raw.valid_encoding?
-doc = begin
-  JSON.parse(raw)
-rescue JSON::ParserError
-  damage!
-end
-damage! unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
-doc['tools'].each do |name, item|
-  damage! unless name.is_a?(String) && NAME_RE.match?(name) && item.is_a?(Hash)
-  if item['blocked'].is_a?(Hash)
-    puts "recovery blocked for #{name}; resolve the recovery state"
-    exit 75
-  end
-  if item['cleanup'].is_a?(Hash)
-    puts "recovery cleanup pending for #{name}; finish the recovery step"
-    exit 75
-  end
-  pending = item['pending']
-  if pending.is_a?(Hash) && STAGES.include?(pending['stage'].to_s)
-    version = pending['version']
-    damage! unless version.is_a?(String) && VERSION_RE.match?(version)
-    puts "trial in progress for #{name}@#{version}; finish the trial decision"
-    exit 75
-  end
-  next unless name == tool_name
-  held = item['held']
-  if held.is_a?(Hash) && held['version'] == tool_version
-    puts "rejected selection held for #{name}@#{tool_version}; resolve it explicitly"
-    exit 2
-  end
-end
-exit 0
-RUBY
-) || rc=$?
+  out=$(/usr/bin/ruby -I "$ins_lib_dir" -rtools -e '
+result = UG::Tools.recovery_gate(ARGV[0], ARGV[1], ARGV[2])
+exit 0 unless result
+puts result[1]
+exit result[0]
+' -- "$root" "$ins_name" "$ins_version" 2>/dev/null) || rc=$?
   case $rc in
     0) ;;
     2) ins_fail_at recovery selection-held 'resolve the held selection with ug-recover' next-look
       ins_die refused "$out" ;;
     75) ins_fail_at recovery recovery-blocked 'resolve the recovery state before installing' next-look
       ins_die busy "$out" ;;
+    77) ins_fail_at recovery archived-mismatch 'restore the accepted tool version and verify recovery before starting' none
+      ins_die unsafe "$out" ;;
     *) ins_fail_at recovery recovery-check 'resolve the recovery state before installing' none
       ins_die failed "cannot check the recovery state: exit $rc" ;;
   esac
@@ -438,7 +380,7 @@ ins_smoke_test() {
   # Keep only the first line. Drain the rest without logging it or giving the
   # program SIGPIPE. Bound the reader too: a child can keep stdout open.
   ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
-    "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby -e '
+    "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby -I "$ins_lib_dir" -rtools -e '
       name, pin = ARGV
       line = STDIN.binmode.gets(4098).to_s.chomp
       IO.copy_stream(STDIN, File::NULL)
@@ -450,7 +392,7 @@ ins_smoke_test() {
         reported = words.first
         reported = reported[name.size + 1..] if reported.start_with?("#{name}/")
       end
-      exit 2 unless reported && reported.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/)
+      exit 2 unless reported && UG::Tools::VERSION_RE.match?(reported)
       exit 3 unless reported == pin
     ' "$ins_name" "$ins_version" 2>/dev/null
   ended=("${PIPESTATUS[@]}")
@@ -771,7 +713,6 @@ ug_install_main() {
   case $ins_kind in
     zip)
       # The tar of macOS turns a zip into a tar stream; other systems have no such tar.
-      [[ $ug_os == Darwin ]] || ins_die settings 'the kind zip works on macOS only'
       ins_unpack_expanded /usr/bin/tar -cf - "@$ins_verified"
       ;;
     bin)

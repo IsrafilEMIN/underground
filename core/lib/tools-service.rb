@@ -4,6 +4,9 @@ require 'digest'
 require 'etc'
 require 'time'
 require 'rbconfig'
+require_relative 'paths'
+require_relative 'result'
+require_relative 'schema'
 require_relative 'tools'
 
 module UG
@@ -14,24 +17,13 @@ module UG
     MAX_ERR = 1_048_576
     DARWIN = RbConfig::CONFIG['host_os'].to_s.include?('darwin')
     DETAIL_PREFIX = 'ug-install-tool-detail: '.freeze
+    STATE_SCHEMA = {
+      'format' => { required: true, type: 'integer', value: 1 },
+      'tools' => { required: true, type: 'array' }
+    }.freeze
 
     def self.stop(code_name, detail)
-      code = 70
-      what = 'unexpected internal error'
-      todo = 'read the log and fix the program'
-      path = File.join(__dir__, 'exit-codes')
-      if File.file?(path) && !File.symlink?(path)
-        File.foreach(path) do |line|
-          name, c, w, t = line.chomp.split('|', 4)
-          next unless name == code_name
-          code = c.to_i
-          what = w.to_s
-          todo = t.to_s
-          break
-        end
-      end
-      warn "#{PROGRAM}: #{what}: #{detail}; #{todo}"
-      exit code
+      UG::Result.stop(PROGRAM, code_name, detail)
     end
 
     def self.usage
@@ -57,46 +49,21 @@ module UG
     end
 
     def check_root_paths_root_mode!
-      unless @root.start_with?('/') && @root != '/' && File.expand_path(@root) == @root
-        stop('unsafe', 'the root must be an absolute path without a link or trailing slash')
-      end
-      real = begin
-        File.realpath(@root)
-      rescue SystemCallError
-        nil
-      end
-      stop('unsafe', "#{@root} must be an existing folder with no link in its path") unless real == @root
+      stop('unsafe', 'the root must be an absolute path without a link or trailing slash') unless Paths.plain_absolute?(@root)
+      stop('unsafe', "#{@root} must be an existing folder with no link in its path") unless Paths.real_path(@root) == @root
       folder = @root
       top = true
       loop do
-        st = Files.lstat(folder)
-        stop('unsafe', "#{folder} must be an existing folder") unless st && st.directory?
-        stop('unsafe', "#{folder} must belong to root") unless st.uid == 0
-        mode = st.mode & 0o7777
-        if (mode & 0o022) != 0 && (top || (mode & 0o1000) == 0)
-          stop('unsafe', "#{folder} must be writable by root only")
-        end
-        stop('unsafe', "#{folder} has an access list that gives extra rights") if Files.acl_allows?(folder)
+        check_root_folder!(folder, top)
         break if folder == '/'
         folder = File.dirname(folder)
         top = false
       end
       %w[bin lib tools].each do |leaf|
-        path = File.join(@root, leaf)
-        st = Files.lstat(path)
-        stop('unsafe', "#{path} must be an existing folder") unless st && st.directory?
-        real = begin
-          File.realpath(path)
-        rescue SystemCallError
-          nil
-        end
-        stop('unsafe', "#{path} must have no link in its path") unless real == path
-        stop('unsafe', "#{path} must belong to root") unless st.uid == 0
-        stop('unsafe', "#{path} must be writable by root only") if ((st.mode & 0o7777) & 0o022) != 0
-        stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
+        check_root_folder!(File.join(@root, leaf), true, real: true)
       end
       tools = File.join(@root, 'tools')
-      tst = File.lstat(tools)
+      tst = Files.lstat(tools)
       unless ((tst.mode & 0o7777) & 0o005) == 0o005
         stop('settings', "other users cannot open #{tools}; give it mode 755")
       end
@@ -126,13 +93,23 @@ module UG
       end
     end
 
+    def check_root_folder!(path, top, real: false)
+      st = Files.lstat(path)
+      stop('unsafe', "#{path} must be an existing folder") unless st && st.directory? && !st.symlink?
+      stop('unsafe', "#{path} must have no link in its path") if real && Paths.real_path(path) != path
+      stop('unsafe', "#{path} must belong to root") unless st.uid == 0
+      if (st.mode & 0o022) != 0 && (top || (st.mode & 0o1000) == 0)
+        stop('unsafe', "#{path} must be writable by root only")
+      end
+      stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
+    end
+
     def check_root_paths_test_mode!
-      st = Files.lstat(@root)
-      stop('unsafe', "#{@root} must be an existing folder") unless st && st.directory? && st.uid == Process.uid
-      stop('unsafe', "#{@root} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
-      tst = Files.lstat(@tools_dir)
-      stop('unsafe', "#{@tools_dir} must be an existing folder") unless tst && tst.directory? && tst.uid == Process.uid
-      stop('unsafe', "#{@tools_dir} must not be writable by group or others") if ((tst.mode & 0o7777) & 0o022) != 0
+      [@root, @tools_dir].each do |path|
+        st = Files.lstat(path)
+        stop('unsafe', "#{path} must be an existing folder") unless st && st.directory? && st.uid == Process.uid
+        stop('unsafe', "#{path} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
+      end
       ist = Files.lstat(@installer)
       stop('unsafe', "#{@installer} must be an executable plain file") unless ist && ist.file? && ist.uid == Process.uid && File.executable?(@installer)
       stop('unsafe', "#{@installer} must not be writable by group or others") if ((ist.mode & 0o7777) & 0o022) != 0
@@ -143,12 +120,7 @@ module UG
       ost = Files.lstat(owner_dir)
       stop('settings', "#{owner_dir} is missing; run ug-setup") unless ost
       stop('unsafe', "#{owner_dir} must be a plain folder") unless ost.directory?
-      real = begin
-        File.realpath(owner_dir)
-      rescue SystemCallError
-        nil
-      end
-      stop('unsafe', "#{owner_dir} must have no link in its path") unless real == owner_dir
+      stop('unsafe', "#{owner_dir} must have no link in its path") unless Paths.real_path(owner_dir) == owner_dir
       stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
       stop('unsafe', "#{owner_dir} has an access list that gives extra rights") if Files.acl_allows?(owner_dir)
       uid = ost.uid
@@ -172,17 +144,11 @@ module UG
       record = File.join(@root, 'record')
       rst = Files.lstat(record)
       if rst && rst.file? && rst.uid == 0 && ((rst.mode & 0o7777) & 0o022) == 0 && rst.size <= 65_536
-        text = begin
-          File.open(record, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) { |f| f.read(65_537) } || ''
-        rescue SystemCallError
-          ''
-        end
-        if text.bytesize <= 65_536
-          text.each_line do |line|
-            parts = line.split
-            if (parts[0] == 'user' || parts[0] == 'stageuser') && parts[2] == uid.to_s
-              stop('unsafe', "#{owner_dir} must belong to the owner of the Mac")
-            end
+        text = Files.read(record, 65_536, uid: 0) || ''
+        text.each_line do |line|
+          parts = line.split
+          if (parts[0] == 'user' || parts[0] == 'stageuser') && parts[2] == uid.to_s
+            stop('unsafe', "#{owner_dir} must belong to the owner of the Mac")
           end
         end
       end
@@ -201,9 +167,8 @@ module UG
       ['.wish.*', '.err.*', '.*.tmp.*'].each do |pat|
         Dir.glob(File.join(@tools_dir, pat)).each do |path|
           begin
-            st = File.lstat(path)
-            next if st.directory?
-            File.unlink(path)
+            st = Files.lstat(path)
+            File.unlink(path) if st && !st.directory?
           rescue SystemCallError
             nil
           end
@@ -283,13 +248,11 @@ module UG
       fallback = failure_fallback(code, gate)
       doc = detail.is_a?(Hash) ? detail : {}
       stage = doc['stage']
-      stage = fallback[0] unless stage.is_a?(String) && UG::Tools::FAILURE_STAGES.include?(stage)
+      stage = fallback[0] unless UG::Tools.valid_failure_stage?(stage)
       error = doc['error']
-      error = fallback[1] unless error.is_a?(String) && error.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
+      error = fallback[1] unless UG::Tools.valid_error_id?(error)
       action = doc['action']
-      unless action.is_a?(String) && action.length.between?(1, 200) && action.match?(/\A[\x20-\x7e]+\z/)
-        action = fallback[2]
-      end
+      action = fallback[2] unless UG::Tools.valid_action?(action)
       [stage, error, action, fallback[3]]
     end
 
@@ -297,12 +260,10 @@ module UG
       raw = Files.read(@state_file, MAX_STATE)
       return nil unless raw
       doc = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
+        UG::Schema.check(UG::Schema.parse_json(raw), STATE_SCHEMA, allow_extra: true)
+      rescue UG::Schema::Invalid
         return nil
       end
-      return nil unless doc.is_a?(Hash) && doc['format'] == 1
-      return nil unless doc['tools'].is_a?(Array)
       doc['tools'] = doc['tools'].select do |t|
         t.is_a?(Hash) && t['name'].is_a?(String) && t['version'].is_a?(String) &&
           t['exit'].is_a?(Integer) && t['exit'].between?(0, 255)
@@ -345,8 +306,7 @@ module UG
       return nil unless link
       return :unknown unless link.symlink? && link.uid == Process.uid
       version = File.readlink(path).b
-      return :unknown unless UG::Tools::VERSION_RE.match?(version)
-      return :unknown if %w[current latest].include?(version.downcase)
+      return :unknown unless UG::Tools.valid_version?(version)
       release = File.join(dir, version)
       target = Files.lstat(release)
       return :unknown unless target && protected_directory?(target, release)
@@ -358,8 +318,7 @@ module UG
     def result_tools(state_tools, wish_tools)
       wish_tools.map do |w|
         t = state_tools.find { |e| e['name'] == w['name'] && e['version'] == w['version'] }
-        t && t.slice('name', 'version', 'exit', 'text', 'active_version', 'failed_at',
-                     'stage', 'error', 'action', 'retry', 'request', 'requested_at')
+        t && t.slice(*UG::Tools::RESULT_TOOL_ALLOWED_FIELDS)
       end.compact
     end
 
@@ -403,10 +362,20 @@ module UG
     end
 
     def seed(key, commit)
-      at = at_time(@now)
-      result = result_text(commit, at, 'done', '', [], [])
-      state_doc = state_text(key, commit, at, 'done', '', [])
-      commit_result(state_doc, result)
+      finish_state!(new_state(key, commit), key, commit, [])
+    end
+
+    def new_state(key, commit, at = at_time(@now))
+      { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
+    end
+
+    def finish_state!(state, key, commit, wish_tools, at = at_time(@now))
+      included = result_tools(state['tools'], wish_tools)
+      state['state'] = included.length >= wish_tools.length ? 'done' : 'working'
+      state['at'] = at
+      result = result_text(commit, at, state['state'], '', state['tools'], wish_tools)
+      commit_result(state_text(key, commit, at, state['state'], '', state['tools']), result)
+      state
     end
 
     def due?(entry)
@@ -455,9 +424,7 @@ module UG
 
     def record(state, key, commit, wish_tools, tool, code, text, gate: false, detail: nil)
       at = at_time(@now)
-      if state.nil? || state['state'] == 'refused'
-        state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
-      end
+      state = new_state(key, commit, at) if state.nil? || state['state'] == 'refused'
       tools_state = state['tools']
       entry = tools_state.find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
       if entry.nil?
@@ -475,13 +442,7 @@ module UG
       end
       entry['text'] = printable_text(text)
       if code.zero?
-        entry.delete('failed_at')
-        entry.delete('stage')
-        entry.delete('error')
-        entry.delete('action')
-        entry.delete('retry')
-        entry.delete('request')
-        entry.delete('requested_at')
+        %w[failed_at stage error action retry request requested_at].each { |key| entry.delete(key) }
       else
         entry['failed_at'] ||= at
         entry['requested_at'] ||= at
@@ -498,74 +459,12 @@ module UG
       else
         entry.delete('retry_gate')
       end
-      included = result_tools(tools_state, wish_tools)
-      new_state = included.length >= wish_tools.length ? 'done' : 'working'
-      state['state'] = new_state
-      state['at'] = at
-      result = result_text(commit, at, new_state, '', tools_state, wish_tools)
-      commit_result(state_text(key, commit, at, new_state, '', tools_state), result)
-      state
+      finish_state!(state, key, commit, wish_tools, at)
     end
 
     def recovery_gate(tool)
-      path = File.join(@root, 'recovery', 'state.json')
-      st = Files.lstat(path)
-      return nil unless st
-      raw = Files.read(path, MAX_STATE)
-      if !st.file? || st.symlink? || st.uid != (@root_mode ? 0 : Process.uid) ||
-         (st.mode & 0o022) != 0 || st.size > MAX_STATE || raw.nil?
-        return [75, 'recovery state is damaged; resolve the recovery state']
-      end
-      doc = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
-        return [75, 'recovery state is damaged; resolve the recovery state']
-      end
-      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
-        return [75, 'recovery state is damaged; resolve the recovery state']
-      end
-      pending_stages = %w[prepared preparing protecting protected trying trial reverting]
-      doc['tools'].each do |name, item|
-        unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/) && item.is_a?(Hash)
-          return [75, 'recovery state is damaged; resolve the recovery state']
-        end
-        if item['blocked'].is_a?(Hash)
-          return [75, "recovery blocked for #{name}; resolve the recovery state"]
-        end
-        if item['cleanup'].is_a?(Hash)
-          return [75, "recovery cleanup pending for #{name}; finish the recovery step"]
-        end
-        pending = item['pending']
-        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
-          unless pending['version'].is_a?(String) && pending['version'].match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/)
-            return [75, 'recovery state is damaged; resolve the recovery state']
-          end
-          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
-        end
-        next unless name == tool['name']
-        held = item['held']
-        if held.is_a?(Hash) && held['version'] == tool['version']
-          return [2, "rejected selection held for #{name}@#{tool['version']}; resolve it explicitly"]
-        end
-        if UG::Tools.entry_state(tool) == 'active'
-          marker = Files.lstat(UG::Tools.tool_state_path(@root, name))
-          accepted = item['accepted']
-          if marker && marker.file? && accepted.is_a?(Hash) &&
-             accepted['version'].is_a?(String) && accepted['version'] != tool['version']
-            return [77,
-                    "archived mismatch: reactivating #{name}@#{tool['version']} does not match the accepted session data for #{name}@#{accepted['version']}; restore the accepted version and verify",
-                    { 'stage' => 'recovery', 'error' => 'archived-mismatch',
-                      'action' => 'restore the accepted tool version and verify recovery before starting',
-                      'retry' => 'none' }]
-          end
-        end
-      end
-      nil
-    end
-
-    def absent_version?(text)
-      text.is_a?(String) && UG::Tools::VERSION_RE.match?(text) &&
-        !%w[current latest].include?(text.downcase)
+      UG::Tools.recovery_gate(@root, tool['name'], tool['version'],
+                              uid: @root_mode ? 0 : Process.uid, state: UG::Tools.entry_state(tool))
     end
 
     def check_absent_tree(path)
@@ -588,7 +487,7 @@ module UG
     end
 
     def remove_absent_tree(path)
-      st = File.lstat(path)
+      st = Files.lstat(path)
       if st.directory?
         File.chmod(0o700, path)
         Dir.children(path).each do |entry|
@@ -667,10 +566,10 @@ module UG
           end
         elsif entry.start_with?('.manifest-', '.test-')
           version = entry.sub(/\A\.(?:manifest|test)-/, '')
-          unless absent_version?(version) && est.file? && !est.symlink?
+          unless UG::Tools.valid_version?(version) && est.file? && !est.symlink?
             return [77, "the tool folder #{name} holds an unexpected file #{UG::Tools.safe_name(entry)}"]
           end
-        elsif absent_version?(entry)
+        elsif UG::Tools.valid_version?(entry)
           unless est.directory? && !est.symlink?
             return [77, "the tool folder #{name} holds an unexpected entry #{UG::Tools.safe_name(entry)}"]
           end
@@ -717,15 +616,16 @@ module UG
       return [:unsafe, 'the wish folder is not owned by the owner of the Mac'] unless st.uid == owner_uid
       return [:unsafe, 'the wish folder must have mode 755'] unless (st.mode & 0o7777) == 0o755
       return [:unsafe, 'the wish folder has an access list that gives extra rights'] if Files.acl_allows?(@wish_dir)
-      if @root_mode
-        real = begin
-          File.realpath(@wish_dir)
-        rescue SystemCallError
-          nil
-        end
-        return [:unsafe, 'the wish folder must have no link in its path'] unless real == @wish_dir
+      if @root_mode && Paths.real_path(@wish_dir) != @wish_dir
+        return [:unsafe, 'the wish folder must have no link in its path']
       end
       [:ok, nil]
+    end
+
+    def same_wish_state?(one, two)
+      one && two && one.file? && two.file? && one.dev == two.dev && one.ino == two.ino &&
+        one.uid == two.uid && one.mode == two.mode && one.size == two.size &&
+        one.mtime == two.mtime && one.ctime == two.ctime
     end
 
     def read_wish(owner_uid)
@@ -746,19 +646,13 @@ module UG
         return [:refused, '', 'the wish is not owned by the owner of the wish folder'] unless st.uid == owner_uid
         return [:refused, '', 'the wish is larger than 256 KB'] if st.size > MAX_WISH
         return [:refused, '', 'the wish is writable by group or others'] if ((st.mode & 0o7777) & 0o022) != 0
-        unless before && before.file? && before.dev == st.dev && before.ino == st.ino &&
-               before.uid == st.uid && before.mode == st.mode && before.size == st.size &&
-               before.mtime == st.mtime && before.ctime == st.ctime
-          return [:changed, nil]
-        end
+        return [:changed, nil] unless same_wish_state?(before, st)
         dir_before = Files.lstat(@wish_dir)
         bad_acl = Files.acl_allows?(path)
         after = Files.lstat(path)
         dir_after = Files.lstat(@wish_dir)
-        unless after && after.file? && after.dev == st.dev && after.ino == st.ino &&
-               after.uid == st.uid && after.mode == st.mode && after.size == st.size &&
-               after.mtime == st.mtime && after.ctime == st.ctime &&
-               dir_before && dir_after && dir_before.dev == dir_after.dev && dir_before.ino == dir_after.ino &&
+        unless same_wish_state?(after, st) && dir_before && dir_after &&
+               dir_before.dev == dir_after.dev && dir_before.ino == dir_after.ino &&
                dir_before.ctime == dir_after.ctime && dir_before.mtime == dir_after.mtime
           return [:changed, nil]
         end
@@ -773,33 +667,17 @@ module UG
         end
       end
       copy = temp_file('.wish.')
-      File.open(copy, File::WRONLY | File::TRUNC, 0o600) do |out|
-        out.write(data)
-        out.flush
-        out.fsync
-      end
+      Files.write(copy, data, 0o600)
       @temps << copy
-      bytes = begin
-        File.open(copy, 'rb') { |f| f.read(MAX_WISH + 1) } || ''
-      rescue SystemCallError
-        return [:refused, '', 'cannot read the wish copy']
-      end
+      bytes = Files.read(copy, MAX_WISH + 1)
+      return [:refused, '', 'cannot read the wish copy'] unless bytes
       return [:refused, '', 'the wish is larger than 256 KB'] if bytes.bytesize > MAX_WISH
-      commit = ''
-      begin
-        doc = JSON.parse(bytes)
-        if doc.is_a?(Hash) && doc['commit'].is_a?(String) && UG::Tools::COMMIT_RE.match?(doc['commit'])
-          commit = doc['commit']
-        end
-      rescue JSON::ParserError
-        commit = ''
-      end
       begun = begin
         UG::Tools.parse_wish_bytes(bytes, max_bytes: MAX_WISH)
       rescue UG::Error => e
-        return [:refused, commit, e.message.to_s]
+        return [:refused, UG::Tools.wish_commit(bytes), e.message.to_s]
       rescue StandardError => e
-        return [:refused, commit, "the wish cannot be checked: #{e.class}"]
+        return [:refused, UG::Tools.wish_commit(bytes), "the wish cannot be checked: #{e.class}"]
       end
       [:ok, begun, Digest::SHA256.hexdigest(bytes)]
     end
@@ -822,29 +700,31 @@ module UG
              (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
         stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
       end
-      raw = Files.read(path, MAX_STATE)
+      raw = Files.read(path, MAX_STATE, uid: owner_uid)
       return {} unless raw
-      doc = JSON.parse(raw)
-      return {} unless doc.is_a?(Hash) && doc['format'] == 1
-      return {} unless doc['tools'].is_a?(Array)
+      doc = begin
+        UG::Schema.check(UG::Schema.parse_json(raw), STATE_SCHEMA, allow_extra: true)
+      rescue UG::Schema::Invalid
+        return {}
+      end
       out = {}
       doc['tools'].each do |item|
         return {} unless item.is_a?(Hash) && UG::Tools.valid_name?(item['name']) &&
-                          item['version'].is_a?(String) && UG::Tools::VERSION_RE.match?(item['version'])
+                          UG::Tools.valid_version?(item['version'])
         state = item.key?('state') ? item['state'] : 'active'
-        return {} unless state.is_a?(String) && UG::Tools::LIFECYCLE_STATES.include?(state)
+        return {} unless UG::Tools.valid_lifecycle_state?(state)
         return {} if out.key?(item['name'])
         out[item['name']] = item.merge('state' => state)
       end
       out
-    rescue JSON::ParserError, SystemCallError
+    rescue SystemCallError
       {}
     end
 
     def owner_selected?(selection, tool)
       choice = selection[tool['name']]
       return false unless choice.is_a?(Hash)
-      state = tool['state'].is_a?(String) ? tool['state'] : 'active'
+      state = UG::Tools.entry_state(tool)
       return false if (@root_mode || choice.key?('request')) && choice['request'] != tool_digest(tool)
       choice['version'] == tool['version'] && choice['state'] == state
     end
@@ -892,8 +772,7 @@ module UG
           # A new commit changes the result envelope, not an unchanged tool's retry clock.
           prior = {}
           raw_state['tools'].each { |entry| prior[entry['key']] = entry } if raw_state
-          at0 = at_time(@now)
-          state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at0, 'state' => 'working', 'text' => '', 'tools' => [] }
+          state = new_state(key, commit)
           tools.each do |tool|
             entry = prior[tool_digest(tool)]
             state['tools'] << entry if entry
@@ -956,13 +835,7 @@ module UG
         if exact
           repair_result(state, tools) if %w[working done].include?(state['state'])
         else
-          at = at_time(@now)
-          included = result_tools(state['tools'], tools)
-          new_state = included.length >= tools.length ? 'done' : 'working'
-          state['state'] = new_state
-          state['at'] = at
-          result = result_text(commit, at, new_state, '', state['tools'], tools)
-          commit_result(state_text(key, commit, at, new_state, '', state['tools']), result)
+          finish_state!(state, key, commit, tools)
         end
       ensure
         @temps.each do |t|
