@@ -295,7 +295,7 @@ module UG
         return item.is_a?(Hash) && item['enabled'] == true && item['held'] != true &&
                item['argv'].is_a?(Array) && !item['error']
       end
-      info = @engine.job_status(name)
+      info = @engine.job_status(name, entry)
       return false unless info.is_a?(Hash)
       return false unless info['loaded'] == true
       if kind == 'always'

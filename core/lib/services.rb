@@ -13,6 +13,7 @@ require_relative 'sync'
 require_relative 'links'
 require_relative 'tools'
 require_relative 'paths'
+require_relative 'schema'
 require_relative 'launchd'
 require_relative 'schedule'
 
@@ -707,11 +708,65 @@ module UG
 
       STATE_FIELDS = %w[format enabled].freeze
       APPLIED_FIELDS = %w[format commit jobs routes].freeze
-      ROUTE_FIELDS = %w[name path upstream port].freeze
-      JOB_FIELDS = %w[
-        name as when_kind when interval calendar argv paths limit missed
-        allowed_args requires route upstream log commit enabled held error job_digest tool_versions env
-      ].freeze
+      ROUTE_SCHEMA = {
+        'name' => { type: 'string', pattern: NAME_RE, required: true },
+        'path' => { type: 'string', pattern: ->(value) { Services.valid_route?(value) }, required: true },
+        'upstream' => { type: 'string', pattern: ->(value) { Services.valid_upstream?(value) }, required: true },
+        'port' => { type: 'integer', pattern: ->(value) { value.between?(1, 65_535) }, required: true }
+      }.freeze
+      JOB_SCHEMA = {
+        'name' => { type: 'string', pattern: NAME_RE, required: true },
+        'as' => { type: 'string', value: %w[owner agent], required: true },
+        'when_kind' => { type: 'string', value: %w[always every at on_call], required: true },
+        'when' => { type: 'string', pattern: PRINTABLE_RE },
+        'interval' => { type: 'integer', allow_nil: true, pattern: ->(value) { value.between?(1, 86_400) } },
+        'calendar' => {
+          type: 'array', allow_nil: true,
+          pattern: lambda do |value|
+            value.length == 2 &&
+              value[0].is_a?(Integer) && value[0].between?(0, 23) &&
+              value[1].is_a?(Integer) && value[1].between?(0, 59)
+          end
+        },
+        'argv' => { type: 'array', required: true, min: 1, of: { type: 'string', pattern: PRINTABLE_RE } },
+        'paths' => { type: 'array', required: true, of: { type: 'string', pattern: PRINTABLE_RE } },
+        'limit' => { type: 'integer', allow_nil: true, pattern: ->(value) { value.between?(1, Services::MAX_LIMIT) } },
+        'missed' => { type: 'string', allow_nil: true, value: %w[skip coalesce] },
+        'allowed_args' => {
+          type: 'array',
+          of: { type: 'string', pattern: PRINTABLE_RE, min: 1, max: 200 }
+        },
+        'tool_versions' => {
+          type: 'map',
+          key: { type: 'string', pattern: ->(key) { UG::Tools.valid_name?(key) } },
+          values: {
+            type: 'string',
+            pattern: lambda do |version|
+              VERSION_RE.match?(version) && !%w[latest current].include?(version.downcase)
+            end
+          }
+        },
+        'env' => {
+          type: 'map', max: 100,
+          key: { type: 'string', pattern: /\A[A-Za-z_][A-Za-z0-9_]*\z/ },
+          values: { type: 'string', pattern: PRINTABLE_RE, max: 500 }
+        },
+        'requires' => {
+          type: 'map', allow_nil: true,
+          fields: {
+            'name' => { type: 'string', pattern: NAME_RE, required: true },
+            'version' => { type: 'string', pattern: VERSION_RE, required: true }
+          }
+        },
+        'route' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_route?(value) } },
+        'upstream' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_upstream?(value) } },
+        'log' => { type: 'string', allow_nil: true, pattern: PRINTABLE_RE },
+        'commit' => { type: 'string', pattern: Services::COMMIT_RE, required: true },
+        'enabled' => { type: 'boolean', value: true, required: true },
+        'held' => { type: 'boolean' },
+        'error' => { type: 'string', allow_nil: true, pattern: PRINTABLE_RE },
+        'job_digest' => { type: 'string', allow_nil: true, pattern: /\A[0-9a-f]{64}\z/ }
+      }.freeze
 
       def load_state!
         label = 'services.state.json'
@@ -757,71 +812,11 @@ module UG
       end
 
       def valid_applied_job?(name, spec)
-        spec.each do |key, value|
-          return false unless key.is_a?(String) && JOB_FIELDS.include?(key)
-          ok = case key
-               when 'name' then value.is_a?(String) && Services::NAME_RE =~ value && value == name
-               when 'as' then value == 'owner' || value == 'agent'
-               when 'when_kind' then %w[always every at on_call].include?(value)
-               when 'when' then value.is_a?(String) && Services::PRINTABLE_RE =~ value
-               when 'interval' then value.nil? || (value.is_a?(Integer) && value.between?(1, 86_400))
-               when 'calendar'
-                 value.nil? || (value.is_a?(Array) && value.length == 2 &&
-                   value[0].is_a?(Integer) && value[0].between?(0, 23) &&
-                   value[1].is_a?(Integer) && value[1].between?(0, 59))
-               when 'argv'
-                 value.is_a?(Array) &&
-                   value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x }
-               when 'paths'
-                 value.is_a?(Array) && value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x }
-               when 'limit' then value.nil? || (value.is_a?(Integer) && value.between?(1, Services::MAX_LIMIT))
-               when 'missed' then value.nil? || %w[skip coalesce].include?(value)
-               when 'allowed_args'
-                 value.is_a?(Array) &&
-                   value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x && x.length.between?(1, 200) }
-               when 'tool_versions'
-                 value.is_a?(Hash) && value.all? do |tool, version|
-                   UG::Tools.valid_name?(tool) && version.is_a?(String) && VERSION_RE.match?(version) &&
-                     !%w[latest current].include?(version.downcase)
-                 end
-               when 'env'
-                 value.is_a?(Hash) && value.length <= 100 && value.all? do |var, text|
-                   var.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(var) &&
-                     text.is_a?(String) && PRINTABLE_RE.match?(text) && text.length <= 500
-                 end
-               when 'requires'
-                 value.nil? ||
-                   (value.is_a?(Hash) &&
-                    value.keys.all? { |k| k.is_a?(String) && %w[name version].include?(k) } &&
-                    value['name'].is_a?(String) && Services::NAME_RE =~ value['name'] &&
-                    value['version'].is_a?(String) && Services::VERSION_RE =~ value['version'])
-               when 'route' then value.nil? || (value.is_a?(String) && Services.valid_route?(value))
-               when 'upstream' then value.nil? || (value.is_a?(String) && Services.valid_upstream?(value))
-               when 'log' then value.nil? || (value.is_a?(String) && Services::PRINTABLE_RE =~ value)
-               when 'commit' then value.is_a?(String) && Services::COMMIT_RE =~ value
-               when 'enabled', 'held' then value == true || value == false
-               when 'error' then value.nil? || (value.is_a?(String) && Services::PRINTABLE_RE =~ value)
-               when 'job_digest'
-                 value.nil? || (value.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(value))
-               else false
-               end
-          return false unless ok
-        end
-        spec['name'] == name && spec['as'] && spec['when_kind'] && spec['commit'] &&
-          spec['argv'] && !spec['argv'].empty? && spec['paths'] && spec['enabled'] == true
+        spec.is_a?(Hash) && UG::Schema.valid?(spec, JOB_SCHEMA) && spec['name'] == name
       end
 
       def valid_applied_route?(route)
-        return false unless route.is_a?(Hash)
-        return false unless route.keys.all? { |k| k.is_a?(String) && ROUTE_FIELDS.include?(k) }
-        name = route['name']
-        path = route['path']
-        upstream = route['upstream']
-        port = route['port']
-        name.is_a?(String) && Services::NAME_RE =~ name &&
-          path.is_a?(String) && Services.valid_route?(path) &&
-          upstream.is_a?(String) && Services.valid_upstream?(upstream) &&
-          port.is_a?(Integer) && port.between?(1, 65_535)
+        route.is_a?(Hash) && UG::Schema.valid?(route, ROUTE_SCHEMA)
       end
 
       def enabled_names
@@ -1765,9 +1760,8 @@ module UG
         end
       end
 
-      def job_status(name, commit = nil)
-        applied = read_applied
-        spec = applied['jobs'][name]
+      def job_status(name, spec = nil)
+        spec ||= read_applied['jobs'][name]
         return { 'state' => 'off' } unless spec.is_a?(Hash)
         home = spec['as'] == 'owner' ? owner_home : agent_home
         if spec['as'] == 'owner'
