@@ -475,7 +475,7 @@ t_63_19() {
   g63c10_no_result
   local pid uid
   uid=$(id -u)
-  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" \
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover \
     --config "$SV_T/host.yml" --json --wait 30 --old "$SW6_TARGET" --old-plist "$SW6_PLIST" \
     --resource "$SW6_RES" --receipt "$SW6_REC" --move-id move1 on one >"$SV_T/sw6.out" 2>"$SV_T/sw6.err" &
   pid=$!

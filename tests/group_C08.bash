@@ -2030,11 +2030,7 @@ s="$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions"
 printf 'legacy rollback journal\n' >"$s/state.db-journal" || exit 7
 echo $$ >"$TMPDIR/check.pid" || exit 8
 echo ready >"$TMPDIR/check.ready" || exit 9
-while [ ! -f "$TMPDIR/check.stop" ]; do
-  sleep 0.05
-done
-echo stopped >"$TMPDIR/check.stopped" || exit 10
-exit 0
+exec /bin/sleep 30
 SH
   chmod 555 "$path" || fail 'cannot make the torn trial check executable'
 }
@@ -2152,14 +2148,12 @@ t_62_45() {
   local child
   child=$(<"$trial_tmp/check.pid")
   [[ $child =~ ^[0-9]+$ ]] || fail "the torn trial did not report its PID: [$child]"
+  kill -0 "$child" || fail 'the torn trial exited before the interrupt'
   g62d4_send_term 'the torn migration interrupt'
-  : >"$trial_tmp/check.stop" || fail 'cannot tell the torn trial to stop'
-  local stopped=0 i
-  for ((i = 0; i < 100; i++)); do
-    if [[ -s $trial_tmp/check.stopped ]]; then stopped=1; break; fi
-    sleep 0.05
-  done
-  assert_eq 1 "$stopped" 'the torn trial stopped after the controller SIGTERM'
+  if kill -0 "$child" 2>/dev/null; then
+    kill -TERM "$child" 2>/dev/null || true
+    fail 'the torn trial survived the controller SIGTERM'
+  fi
   assert_eq trying "$(c08_state '.tools.demo.pending.stage')" 'the torn migration records the trying stage'
   assert_eq 2.0.0 "$(c08_state '.tools.demo.pending.trial_slot')" 'the torn migration records the trial slot'
   assert_eq 1.0.0 "$(c08_state '.tools.demo.accepted.version')" 'the torn migration keeps A accepted'
