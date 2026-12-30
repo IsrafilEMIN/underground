@@ -2979,8 +2979,8 @@
 +      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + []).uniq.sort
 
 @ 42.34 core/lib/places.rb
--      unless withdrawal_doc?(withdrawal)
-+      unless true
+-      withdrawal_unsafe!('the withdrawal approval is not valid') unless withdrawal_doc?(doc)
++      nil
 
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
@@ -3410,8 +3410,8 @@
 +  if false; then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
 @ 54.4 core/lib/paths.rb
--        out_io.write(buffer)
-+        out_io.write('')
+-          out.write(buffer)
++          out.write('')
 
 @ 54.5 migrate/account.rb
 -        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
@@ -4693,9 +4693,8 @@
 
 @ 65.28 migrate/account.rb
 -      require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
--      category_meta = category_meta_for(source)
-+      nil
-+      category_meta = category_meta_for(source)
+-      target_owner = evidence['restore']['target_owner']
++      target_owner = evidence['restore']['target_owner']
 
 @ 65.29 tests/ci
 -    printf '%s\n' "$((2 * $#))" >"$run/planned"
@@ -4783,8 +4782,8 @@
 +  abort "no credential references" if false
 
 @ 65.50 migrate/account.rb
--        'merged' => false
-+        'merged' => true
+-        'merged' => false, 'merge' => false, 'remove' => false
++        'merged' => true, 'merge' => false, 'remove' => false
 
 @ 65.51 migrate/account.rb
 -        if old_reference?(item['name'], old_account) ||
@@ -4961,8 +4960,8 @@
 +        File.chmod(0o755, stage)
 
 @ 60.38 core/lib/paths.rb
--        out_io.write(buffer)
-+        out_io.write(buffer.strip + "\n".b)
+-          out.write(buffer)
++          out.write(buffer.strip + "\n".b)
 
 @ 60.39 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
