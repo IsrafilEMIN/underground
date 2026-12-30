@@ -1797,3 +1797,44 @@ YAML
   assert_eq 'keep' "$(<"$CS_PROD/agent-home/.config/keep.txt")" 'the remaining link still reads its content'
   [[ ! -e "$approval" ]] || fail 'the committed withdrawal did not consume the approval'
 }
+
+t_41_20() {
+  cs_fixture
+  local blob inner tree commit
+  blob=$(printf 'same\n' | cs_git -C "$CS_WORK" hash-object -w --stdin) ||
+    fail 'cannot write the collision blob'
+  inner=$(printf '100644 blob %s\trun\n' "$blob" | cs_git -C "$CS_WORK" mktree) ||
+    fail 'cannot make the collision subfolder'
+  tree=$(printf '040000 tree %s\tBin\n100644 blob %s\tTools.yml\n100644 blob %s\tbin\n100644 blob %s\tcafe\314\201.txt\n100644 blob %s\tcaf\303\251.txt\n100644 blob %s\ttools.yml\n' \
+    "$inner" "$blob" "$blob" "$blob" "$blob" "$blob" | cs_git -C "$CS_WORK" mktree) ||
+    fail 'cannot make the collision tree'
+  commit=$(cs_git -C "$CS_WORK" commit-tree "$tree" -m collision) ||
+    fail 'cannot make the collision commit'
+  cs_git -C "$CS_WORK" push -q "$CS_REMOTE" "$commit:refs/heads/collision" ||
+    fail 'cannot push the collision commit'
+  cs_prod_install
+  cs_prod_config "file://$CS_REMOTE" collision
+  cs_prod_run --json
+  assert_eq '77' "$CS_PROD_RC" "colliding names are refused: $CS_PROD_OUT"
+  cs_save_prod_out
+  assert_eq 'source-unsafe' "$(cs_file_get "$CS_PROD_JSON" id)" 'collisions keep the source-unsafe error id'
+  [[ ! -e "$CS_PROD/config/current" && ! -L "$CS_PROD/config/current" ]] || fail 'a colliding source was delivered'
+  [[ ! -e "$CS_PROD/agent-home" ]] || fail 'a colliding source created agent files'
+}
+
+t_41_21() {
+  cs_fixture
+  printf '%s\n' '* text eol=crlf' '* ident' >"$CS_WORK/.gitattributes" ||
+    fail 'cannot write .gitattributes'
+  printf 'line1\nline2\n$Id$\n' >"$CS_WORK/bytes.txt" || fail 'cannot write filtered bytes'
+  printf 'places:\n  - from: bytes.txt\n' >"$CS_WORK/places.yml" || fail 'cannot write places'
+  cs_publish attributes
+  cs_prod_install
+  cs_prod_config "file://$CS_REMOTE" main
+  cs_prod_run --json
+  assert_eq '0' "$CS_PROD_RC" "a commit with text and ident attributes delivers: $CS_PROD_OUT"
+  local current=$CS_PROD/config/current
+  assert_eq "$CS_TIP" "$(readlink "$current")" 'the filtered commit is the active delivery'
+  printf 'line1\nline2\n$Id$\n' >"$CS_BASE/expected-blob" || fail 'cannot write expected blob bytes'
+  cmp "$CS_BASE/expected-blob" "$current/bytes.txt" || fail 'eol or ident changed the delivered blob bytes'
+}
