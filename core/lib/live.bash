@@ -22,8 +22,18 @@ ug_live_paths() {
   done
   while read -r u home; do [[ -n $u && -n $home && $u != "$cfg_name" && $home == /* ]] && printf '%s\n' "$home"; done < <(dscl . -list /Users NFSHomeDirectory 2>/dev/null)
 }
+ug_refuse_plain_file() {
+  local logical=$1 kind=$2 display=$3 p
+  p=$(ug_path "$logical")
+  [[ -e $p || -L $p ]] || return 0
+  if (( ug_record_present )) && ug_record_has "$kind $logical"; then
+    [[ -f $p && ! -L $p ]] || ug_refuse 77 "$display is not a plain file"
+  else
+    ug_refuse 77 "$display already exists and the record does not name it"
+  fi
+}
 ug_plan_refusal_checks() {
-  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record recorded sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader
+  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record recorded sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader spec
   local -a live=()
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   ug_record_present=0
@@ -72,77 +82,41 @@ ug_plan_refusal_checks() {
     elif [[ $logical_fs == "$pfconf" ]]; then (( ug_record_present )) && ug_record_has "pfconf $cfg_folder/pf.conf" && continue; fi
     ug_refuse 77 "$logical_fs already exists and the record does not name it"
   done
-  logical_fs=$(ug_fw_loader_path)
-  if [[ -e $logical_fs || -L $logical_fs ]]; then
-    if (( ug_record_present )) && ug_record_has "pfloader $(ug_fw_loader_logical)"; then
-      [[ -f $logical_fs && ! -L $logical_fs ]] || ug_refuse 77 "file $(ug_fw_loader_logical) is not a plain file"
-    else
-      ug_refuse 77 "file $(ug_fw_loader_logical) already exists and the record does not name it"
-    fi
-  fi
+  logical_fs=$(ug_fw_loader_logical)
+  ug_refuse_plain_file "$logical_fs" pfloader "file $logical_fs"
   fw_conf=$(ug_fw_prod_conf_logical)
-  f=$(ug_path "$fw_conf")
-  if [[ -e $f || -L $f ]]; then
-    if (( ug_record_present )) && ug_record_has "pfconf $fw_conf"; then
-      [[ -f $f && ! -L $f ]] || ug_refuse 77 "file $fw_conf is not a plain file"
-    else
-      ug_refuse 77 "file $fw_conf already exists and the record does not name it"
-    fi
-  fi
+  ug_refuse_plain_file "$fw_conf" pfconf "file $fw_conf"
   fw_loader=$(ug_fw_prod_loader_logical)
-  f=$(ug_path "$fw_loader")
-  if [[ -e $f || -L $f ]]; then
-    if (( ug_record_present )) && ug_record_has "pfloader $fw_loader"; then
-      [[ -f $f && ! -L $f ]] || ug_refuse 77 "file $fw_loader is not a plain file"
-    else
-      ug_refuse 77 "file $fw_loader already exists and the record does not name it"
-    fi
-  fi
+  ug_refuse_plain_file "$fw_loader" pfloader "file $fw_loader"
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_item_check sshfile "$ug_ssh_file_logical" || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
   rules=$(ug_pf_anchor_rules "$ug_prod_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_prod_anchor" || ug_refuse 77 "anchor $ug_prod_anchor already holds rules and the record does not name it"; }
   for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
-    if [[ ${f##*/} == underground.firewall.plist ]]; then
-      if (( ug_record_present )) && ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
-        [[ -f $f && ! -L $f ]] || ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist is not a plain file"
-        continue
-      fi
-      ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist already exists and the record does not name it"
-      continue
-    fi
-    if [[ ${f##*/} == underground.firewall-production.plist ]]; then
-      if (( ug_record_present )) && ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
-        [[ -f $f && ! -L $f ]] || ug_refuse 77 "/Library/LaunchDaemons/underground.firewall-production.plist is not a plain file"
-        continue
-      fi
-      ug_refuse 77 "/Library/LaunchDaemons/underground.firewall-production.plist already exists and the record does not name it"
-      continue
-    fi
-    if [[ ${f##*/} == underground.tools.plist ]]; then
-      if (( ${cfg_sync:-0} )); then continue; fi
-      if (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist"; then continue; fi
-    fi
-    if [[ ${f##*/} == underground.sources.plist ]]; then
-      if (( ${cfg_sync:-0} )); then continue; fi
-      if (( ug_record_present )) && ug_record_has "syncagent /Library/LaunchDaemons/underground.sources.plist"; then continue; fi
-    fi
+    case ${f##*/} in
+      underground.firewall.plist|underground.firewall-production.plist)
+        logical=/Library/LaunchDaemons/${f##*/}
+        ug_refuse_plain_file "$logical" pfdaemon "$logical"
+        continue ;;
+      underground.tools.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist" && continue ;;
+      underground.sources.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "syncagent /Library/LaunchDaemons/underground.sources.plist" && continue ;;
+    esac
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
-  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
-    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"
-    elif ! ug_firewall_loaded_check; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded but does not match the protected firewall loader and plist"
+  for spec in "$ug_fw_loader_label|/Library/LaunchDaemons/underground.firewall.plist|ug_firewall_loaded_check" "$ug_fw_prod_daemon_label|/Library/LaunchDaemons/underground.firewall-production.plist|ug_firewall_prod_loaded_check"; do
+    IFS='|' read -r line logical_fs f <<<"$spec"
+    if launchctl print "system/$line" >/dev/null 2>&1; then
+      if ! (( ug_record_present )) || ! ug_record_has "pfdaemon $logical_fs"; then
+        ug_refuse 77 "LaunchDaemon $line is loaded and the record does not name it"
+      elif ! "$f"; then
+        ug_refuse 77 "LaunchDaemon $line is loaded but does not match the protected firewall loader and plist"
+      fi
     fi
-  fi
-  if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
-    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_prod_daemon_label is loaded and the record does not name it"
-    elif ! ug_firewall_prod_loaded_check; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_prod_daemon_label is loaded but does not match the protected firewall loader and plist"
-    fi
-  fi
+  done
   if (( ${cfg_sync:-0} == 0 )); then
     if [[ ${ug_os:-unknown} != Darwin ]]; then
       ug_refuse 77 "firewall activation is unsupported on ${ug_os:-unknown}; account setup needs macOS launchd"
@@ -154,11 +128,12 @@ ug_plan_refusal_checks() {
   fi
   for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
-    case ${f##*/} in underground.svc.*.plist) continue ;; esac
-    if [[ ${f##*/} == underground.sources.plist ]]; then
-      if (( ${cfg_sync:-0} )); then continue; fi
-      if (( ug_record_present )) && ug_record_has "syncagent $cfg_owner_home/Library/LaunchAgents/underground.sources.plist"; then continue; fi
-    fi
+    case ${f##*/} in
+      underground.svc.*.plist) continue ;;
+      underground.sources.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "syncagent $cfg_owner_home/Library/LaunchAgents/underground.sources.plist" && continue ;;
+    esac
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
   ug_account_plan_check sshgroup
@@ -204,14 +179,13 @@ ug_live_snapshot() {
 }
 ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v skipu="userguid $cfg_name " -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / { next } index($0, skipu) == 1 { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
 ug_live_compare() {
-  local before=$1 after=$2 diff secret_changed=0 moving rel h1 h2 seen s
+  local before=$1 after=$2 diff secret_changed=0 moving rel h1 h2
   local -a secrets=()
   moving=$(awk -F '\t' '/^moving\t/ { print $2 }' "$before" | tr '\n' ' ')
   diff=$(diff <(ug_live_filter "$before") <(ug_live_filter "$after")) || true
-  while IFS=$'\t' read -r _ rel _ _; do
-    [[ -n $rel && $rel != '(absent)' && $rel != '(empty)' ]] || continue; seen=0
-    for s in ${secrets[@]+"${secrets[@]}"}; do [[ $s == "$rel" ]] && { seen=1; break; }; done; (( seen )) || secrets+=("$rel")
-  done < <(awk -F '\t' 'index($0, "\tsecret=") { print }' "$before" "$after")
+  while IFS= read -r rel; do
+    [[ $rel == '(absent)' || $rel == '(empty)' ]] || secrets+=("$rel")
+  done < <(awk -F '\t' 'index($0, "\tsecret=") && !seen[$2]++ { print $2 }' "$before" "$after")
   for rel in ${secrets[@]+"${secrets[@]}"}; do h1=$(awk -F '\t' -v r="$rel" 'index($0, "\tsecret=") && $2 == r { print $4 }' "$before" | head -1); h2=$(awk -F '\t' -v r="$rel" 'index($0, "\tsecret=") && $2 == r { print $4 }' "$after" | head -1); if [[ $h1 == "$h2" ]]; then printf '  live secret %s: same\n' "$rel"; else printf '  live secret %s: changed\n' "$rel"; secret_changed=1; fi; done
   [[ -z $moving ]] || printf '  moving (not compared): %s\n' "${moving% }"
   if [[ -n $diff ]]; then printf '  live side changed:\n%s\n' "$diff"; return 1; fi

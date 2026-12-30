@@ -76,8 +76,8 @@ ug_pf_status() {
   local out
   out=$(pfctl -s info 2>/dev/null) || return 2
   case ${out%%$'\n'*} in
-    'Status: Enabled'|'Status: Enabled '*) return 0 ;;
-    'Status: Disabled'|'Status: Disabled '*) return 1 ;;
+    'Status: Enabled'*) return 0 ;;
+    'Status: Disabled'*) return 1 ;;
   esac
   return 2
 }
@@ -102,26 +102,30 @@ ug_pf_rules_cover() {
 # Command substitution strips the newline that pfctl requires after the last rule.
 ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"$'\n'; }
 ug_firewall_prod_conf_write() { ug_put_file "$(ug_fw_prod_conf_path)" 444 root:wheel "$(ug_firewall_prod_rules)"$'\n'; }
-ug_firewall_conf_check_for() {
-  local policy=$1 f meta
-  f=$(ug_fw_field "$policy" conf_path)
+ug_firewall_file_check() {
+  local f=$1 mode=$2 rendered=$3 meta
   [[ -f $f && ! -L $f ]] || return 1
   meta=$(ug_owner_of "$f") || return 1
   case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) return 1 ;; esac
-  [[ $(ug_mode_of "$f") == 444 && $(<"$f") == "$(ug_fw_field "$policy" rules)" ]]
+  [[ $(ug_mode_of "$f") == "$mode" && $(<"$f") == "$rendered" ]]
+}
+ug_firewall_conf_check_for() {
+  local policy=$1 f
+  f=$(ug_fw_field "$policy" conf_path)
+  ug_firewall_file_check "$f" 444 "$(ug_fw_field "$policy" rules)"
 }
 ug_firewall_check_conf() { ug_firewall_conf_check_for coexistence; }
 ug_firewall_prod_conf_check() { ug_firewall_conf_check_for production; }
-_ug_firewall_render_loader() {
-  local mode=$1 conf=$2 anchor=$3 rules_fn=$4 tpl=$ug_core_src/lib/firewall-load line
+ug_firewall_render_loader_for() {
+  local policy=$1 tpl=$ug_core_src/lib/firewall-load line anchor conf
+  anchor=$(ug_fw_field "$policy" anchor); conf=$(ug_fw_field "$policy" conf_name)
   [[ -f $tpl && ! -L $tpl ]] || return 1
   while IFS= read -r line || [[ -n $line ]]; do
-    if [[ $line == '@RULES@' ]]; then
-      "$rules_fn"
+    if [[ $line == '@RULES@' ]]; then ug_fw_field "$policy" rules
     else
       line=${line//@ANCHOR@/$anchor}
       line=${line//@OWNER@/$ug_trusted_owner}
-      line=${line//@MODE@/$mode}
+      line=${line//@MODE@/$policy}
       line=${line//@CONF@/$conf}
       line=${line//@TEST_ANCHOR@/$ug_anchor}
       line=${line//@LIVE_ANCHOR@/$ug_live_anchor}
@@ -129,25 +133,17 @@ _ug_firewall_render_loader() {
     fi
   done <"$tpl"
 }
-ug_firewall_render_loader() {
-  _ug_firewall_render_loader coexistence pf.conf "$ug_anchor" ug_firewall_rules
-}
-ug_firewall_render_prod_loader() {
-  _ug_firewall_render_loader production "$ug_prod_conf_name" "$ug_prod_anchor" ug_firewall_prod_rules
-}
-_ug_firewall_render_daemon() {
-  local label=$1 loader_logical=$2 log_logical=$3 tpl=$ug_core_src/lib/launchd/underground.firewall.plist loader root log
-  loader=$(ug_launchd_xml_escape "$loader_logical")
+ug_firewall_render_loader() { ug_firewall_render_loader_for coexistence; }
+ug_firewall_render_prod_loader() { ug_firewall_render_loader_for production; }
+ug_firewall_render_daemon_for() {
+  local policy=$1 tpl=$ug_core_src/lib/launchd/underground.firewall.plist loader root log
+  loader=$(ug_launchd_xml_escape "$(ug_fw_field "$policy" loader_logical)")
   root=$(ug_launchd_xml_escape "$cfg_folder")
-  log=$(ug_launchd_xml_escape "$log_logical")
-  ug_launchd_render "$tpl" LABEL="$label" LOADER="$loader" ROOT="$root" LOG="$log"
+  log=$(ug_launchd_xml_escape "$(ug_fw_field "$policy" log_logical)")
+  ug_launchd_render "$tpl" LABEL="$(ug_fw_field "$policy" daemon_label)" LOADER="$loader" ROOT="$root" LOG="$log"
 }
-ug_firewall_render_daemon() {
-  _ug_firewall_render_daemon "$ug_fw_loader_label" "$(ug_fw_loader_logical)" "$(ug_fw_log_logical)"
-}
-ug_firewall_render_prod_daemon() {
-  _ug_firewall_render_daemon "$ug_fw_prod_daemon_label" "$(ug_fw_prod_loader_logical)" "$(ug_fw_prod_log_logical)"
-}
+ug_firewall_render_daemon() { ug_firewall_render_daemon_for coexistence; }
+ug_firewall_render_prod_daemon() { ug_firewall_render_daemon_for production; }
 ug_firewall_launch_parent_ok() {
   local p path stop out
   p=$(ug_path /Library/LaunchDaemons)
@@ -176,7 +172,6 @@ ug_fw_field() {
     daemon_logical) if [[ $policy == production ]]; then ug_fw_prod_daemon_logical; else ug_fw_daemon_logical; fi ;;
     daemon_path) if [[ $policy == production ]]; then ug_fw_prod_daemon_path; else ug_fw_daemon_path; fi ;;
     daemon_label) if [[ $policy == production ]]; then printf '%s\n' "$ug_fw_prod_daemon_label"; else printf '%s\n' "$ug_fw_loader_label"; fi ;;
-    daemon_tmp) if [[ $policy == production ]]; then printf 'underground.firewall-production\n'; else printf 'underground.firewall\n'; fi ;;
     log_logical) if [[ $policy == production ]]; then ug_fw_prod_log_logical; else ug_fw_log_logical; fi ;;
     rules) if [[ $policy == production ]]; then ug_firewall_prod_rules; else ug_firewall_rules; fi ;;
     render_loader) if [[ $policy == production ]]; then printf 'ug_firewall_render_prod_loader\n'; else printf 'ug_firewall_render_loader\n'; fi ;;
@@ -199,42 +194,29 @@ ug_firewall_daemon_write_for() {
   p=$(ug_fw_field "$policy" daemon_path)
   ug_firewall_launch_parent_ok || { printf 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write\n' >&2; return 1; }
   ug_launchd_render_checked rendered ug-firewall-daemon 'the firewall LaunchDaemon plist is not valid' "$(ug_fw_field "$policy" render_daemon)" || return 1
-  if ! ug_launchd_write_plist "$rendered" "$p" "$ug_trusted_owner:wheel" "$(ug_fw_field "$policy" daemon_tmp)"; then
+  if ! ug_launchd_write_plist "$rendered" "$p" "$ug_trusted_owner:wheel" "$(ug_fw_field "$policy" daemon_label)"; then
     rm -f -- "$rendered"; return 1
   fi
   rm -f -- "$rendered"
 }
-ug_firewall_daemon_write() { ug_firewall_daemon_write_for coexistence; }
-ug_firewall_prod_daemon_write() { ug_firewall_daemon_write_for production; }
 ug_firewall_loader_check_for() {
-  local policy=$1 p rendered meta
+  local policy=$1 p rendered
   p=$(ug_fw_field "$policy" loader_path)
-  [[ -f $p && ! -L $p ]] || return 1
-  meta=$(ug_owner_of "$p") || return 1
-  case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) return 1 ;; esac
-  [[ $(ug_mode_of "$p") == 555 ]] || return 1
   rendered=$("$(ug_fw_field "$policy" render_loader)") || return 1
-  [[ $(<"$p") == "$rendered" ]]
+  ug_firewall_file_check "$p" 555 "$rendered"
 }
 ug_firewall_loader_check() { ug_firewall_loader_check_for coexistence; }
 ug_firewall_prod_loader_check() { ug_firewall_loader_check_for production; }
 ug_firewall_daemon_check_for() {
-  local policy=$1 p rendered meta
+  local policy=$1 p rendered
   p=$(ug_fw_field "$policy" daemon_path)
-  [[ -f $p && ! -L $p ]] || return 1
-  meta=$(ug_owner_of "$p") || return 1
-  case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) return 1 ;; esac
-  [[ $(ug_mode_of "$p") == 644 ]] || return 1
   rendered=$("$(ug_fw_field "$policy" render_daemon)") || return 1
-  [[ $(<"$p") == "$rendered" ]] || return 1
-  ug_firewall_launch_parent_ok
+  ug_firewall_file_check "$p" 644 "$rendered" && ug_firewall_launch_parent_ok
 }
 ug_firewall_daemon_check() { ug_firewall_daemon_check_for coexistence; }
 ug_firewall_prod_daemon_check() { ug_firewall_daemon_check_for production; }
-ug_firewall_daemon_print() { launchctl print "system/$ug_fw_loader_label" 2>/dev/null; }
-ug_firewall_daemon_loaded() { ug_firewall_daemon_print >/dev/null; }
-ug_firewall_prod_daemon_print() { launchctl print "system/$ug_fw_prod_daemon_label" 2>/dev/null; }
-ug_firewall_prod_daemon_loaded() { ug_firewall_prod_daemon_print >/dev/null; }
+ug_firewall_daemon_loaded() { launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; }
+ug_firewall_prod_daemon_loaded() { launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; }
 ug_firewall_system_daemon_boot_state() {
   local label=$1 out
   out=$(launchctl print-disabled system 2>/dev/null) || return 2
@@ -277,7 +259,7 @@ ug_firewall_loaded_check_for() {
   [[ -n $out ]] || return 1
   daemon=$(ug_fw_field "$policy" daemon_logical)
   loader=$(ug_fw_field "$policy" loader_logical)
-  ug_launchd_identity_check "$out" --contains --path "$daemon" --program "$loader" -- "$loader" --root "${cfg_folder:-}"
+  ug_launchd_identity_check "$out" --path "$daemon" --program "$loader" --root -- "$loader" --root "${cfg_folder:-}"
 }
 ug_firewall_loaded_check() { ug_firewall_loaded_check_for coexistence; }
 ug_firewall_prod_loaded_check() { ug_firewall_loaded_check_for production; }
@@ -288,102 +270,58 @@ ug_firewall_run_state_for() {
   rs=$(ug_launchd_job_state "$out") || return 1
   printf '%s\n' "${rs%|*}"
 }
-ug_firewall_run_state() { ug_firewall_run_state_for coexistence; }
-ug_firewall_prod_run_state() { ug_firewall_run_state_for production; }
 ug_firewall_launchctl_unsupported() {
   printf '%s\n' "${1:-}" | grep -qiE 'unrecognized subcommand|unknown subcommand|usage:'
 }
-ug_firewall_activate_for() {
-  local policy=$1 label loader_refuse daemon_refuse verify_refuse p out rc=0 rs state rest runs code before=0 tries=30 i
-  if [[ ${ug_os:-unknown} != Darwin ]]; then
-    printf 'firewall activation is unsupported on %s; account setup needs macOS launchd\n' "${ug_os:-unknown}" >&2
-    return "$ug_exit_unsafe"
+ug_firewall_launchctl() {
+  local verb=$1 label=$2 rc=0 out; shift 2
+  out=$("$@" 2>&1) || rc=$?
+  (( rc == 0 )) && return 0
+  if (( rc == 64 )) || ug_firewall_launchctl_unsupported "$out"; then
+    printf 'launchctl %s for %s is unsupported: %s\n' "$verb" "$label" "${out//$'\n'/ }" >&2
+  else
+    printf 'launchctl %s of %s failed: %s\n' "$verb" "$label" "${out//$'\n'/ }" >&2
   fi
-  if ! command -v launchctl >/dev/null 2>&1; then
-    printf 'firewall activation is unsupported without launchctl\n' >&2
+  return "$ug_exit_unsafe"
+}
+ug_firewall_activate_for() {
+  local policy=$1 label prefix='protected ' dprefix='' loader_refuse daemon_refuse verify_refuse p rs state runs code before=0 tries=30 i
+  if [[ ${ug_os:-unknown} != Darwin ]] || ! command -v launchctl >/dev/null 2>&1; then
+    if [[ ${ug_os:-unknown} != Darwin ]]; then printf 'firewall activation is unsupported on %s; account setup needs macOS launchd\n' "${ug_os:-unknown}" >&2
+    else printf 'firewall activation is unsupported without launchctl\n' >&2; fi
     return "$ug_exit_unsafe"
   fi
   label=$(ug_fw_field "$policy" daemon_label)
-  loader_refuse='the protected firewall loader does not match; activation refused'
-  daemon_refuse='the firewall LaunchDaemon does not match the protected plist; activation refused'
-  verify_refuse='the firewall anchor does not verify after activation; exposure is not established'
-  if [[ $policy == production ]]; then
-    loader_refuse='the production firewall loader does not match; activation refused'
-    daemon_refuse='the production firewall LaunchDaemon does not match the protected plist; activation refused'
-    verify_refuse='the production firewall anchor does not verify after activation; exposure is not established'
-    if ! ug_firewall_conf_check_for production; then
-      printf 'the production firewall configuration does not match; activation refused\n' >&2
-      return "$ug_exit_unsafe"
-    fi
-  fi
-  if ! ug_firewall_loader_check_for "$policy"; then
-    printf '%s\n' "$loader_refuse" >&2
-    return "$ug_exit_unsafe"
-  fi
-  if ! ug_firewall_daemon_check_for "$policy"; then
-    printf '%s\n' "$daemon_refuse" >&2
-    return "$ug_exit_unsafe"
-  fi
-  if [[ $policy == production ]]; then
-    if ! ug_firewall_prod_coexist_check; then return "$ug_exit_unsafe"; fi
-  fi
-  if ! ug_firewall_system_daemon_boot_check "$label" >&2; then
-    return "$ug_exit_unsafe"
-  fi
+  [[ $policy != production ]] || { prefix='production '; dprefix='production '; }
+  loader_refuse="the ${prefix}firewall loader does not match; activation refused"
+  daemon_refuse="the ${dprefix}firewall LaunchDaemon does not match the protected plist; activation refused"
+  verify_refuse="the ${dprefix}firewall anchor does not verify after activation; exposure is not established"
+  [[ $policy != production ]] || ug_firewall_conf_check_for production || { printf 'the production firewall configuration does not match; activation refused\n' >&2; return "$ug_exit_unsafe"; }
+  ug_firewall_loader_check_for "$policy" || { printf '%s\n' "$loader_refuse" >&2; return "$ug_exit_unsafe"; }
+  ug_firewall_daemon_check_for "$policy" || { printf '%s\n' "$daemon_refuse" >&2; return "$ug_exit_unsafe"; }
+  [[ $policy != production ]] || ug_firewall_prod_coexist_check || return "$ug_exit_unsafe"
+  ug_firewall_system_daemon_boot_check "$label" >&2 || return "$ug_exit_unsafe"
   p=$(ug_fw_field "$policy" daemon_path)
   if launchctl print "system/$label" >/dev/null 2>&1; then
-    if ! ug_firewall_loaded_check_for "$policy"; then
-      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
-      return "$ug_exit_unsafe"
-    fi
+    ug_firewall_loaded_check_for "$policy" || { printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2; return "$ug_exit_unsafe"; }
   else
-    rc=0
-    out=$(launchctl bootstrap system "$p" 2>&1) || rc=$?
-    if (( rc != 0 )); then
-      if (( rc == 64 )) || ug_firewall_launchctl_unsupported "$out"; then
-        printf 'launchctl bootstrap for %s is unsupported: %s\n' "$label" "${out//$'\n'/ }" >&2
-      else
-        printf 'launchctl bootstrap of %s failed: %s\n' "$label" "${out//$'\n'/ }" >&2
-      fi
-      return "$ug_exit_unsafe"
-    fi
-    if ! launchctl print "system/$label" >/dev/null 2>&1; then
-      printf 'LaunchDaemon %s is not loaded after bootstrap\n' "$label" >&2
-      return "$ug_exit_unsafe"
-    fi
-    if ! ug_firewall_loaded_check_for "$policy"; then
-      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
-      return "$ug_exit_unsafe"
-    fi
+    ug_firewall_launchctl bootstrap "$label" launchctl bootstrap system "$p" || return $?
+    launchctl print "system/$label" >/dev/null 2>&1 || { printf 'LaunchDaemon %s is not loaded after bootstrap\n' "$label" >&2; return "$ug_exit_unsafe"; }
+    ug_firewall_loaded_check_for "$policy" || { printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2; return "$ug_exit_unsafe"; }
   fi
-  if ! rs=$(ug_firewall_run_state_for "$policy"); then
-    printf 'cannot read the firewall loader run state; exposure is not established\n' >&2
-    return "$ug_exit_unsafe"
-  fi
-  state=${rs%%|*}; rest=${rs#*|}; runs=${rest%%|*}; code=${rest#*|}
+  rs=$(ug_firewall_run_state_for "$policy") || { printf 'cannot read the firewall loader run state; exposure is not established\n' >&2; return "$ug_exit_unsafe"; }
+  IFS='|' read -r state runs code <<<"$rs"
   before=${runs:-0}
   [[ $before =~ ^[0-9]+$ ]] || before=0
-  rc=0
-  out=$(launchctl kickstart -k "system/$label" 2>&1) || rc=$?
-  if (( rc != 0 )); then
-    if (( rc == 64 )) || ug_firewall_launchctl_unsupported "$out"; then
-      printf 'launchctl kickstart for %s is unsupported: %s\n' "$label" "${out//$'\n'/ }" >&2
-    else
-      printf 'launchctl kickstart of %s failed: %s\n' "$label" "${out//$'\n'/ }" >&2
-    fi
-    return "$ug_exit_unsafe"
-  fi
+  ug_firewall_launchctl kickstart "$label" launchctl kickstart -k "system/$label" || return $?
   [[ ${ug_fw_verify_tries:-30} =~ ^[0-9]+$ ]] && tries=${ug_fw_verify_tries:-30}
   for (( i = 0; i < tries; i++ )); do
     if ug_firewall_loaded_check_for "$policy" && rs=$(ug_firewall_run_state_for "$policy"); then
-      state=${rs%%|*}; rest=${rs#*|}; runs=${rest%%|*}; code=${rest#*|}
+      IFS='|' read -r state runs code <<<"$rs"
       if [[ -n $state && $state != running && -n $runs && -n $code ]]; then
-        if [[ $code != 0 ]]; then
-          printf 'the firewall loader run exited %s; exposure is not established\n' "$code" >&2
-          return "$ug_exit_unsafe"
-        fi
+        [[ $code == 0 ]] || { printf 'the firewall loader run exited %s; exposure is not established\n' "$code" >&2; return "$ug_exit_unsafe"; }
         if [[ $runs =~ ^[0-9]+$ ]] && (( runs > before )); then
-          if ug_firewall_verify_rules_for "$policy"; then return 0; fi
+          ug_firewall_verify_rules_for "$policy" && return 0
           printf '%s\n' "$verify_refuse" >&2
           return "$ug_exit_unsafe"
         fi
@@ -394,16 +332,7 @@ ug_firewall_activate_for() {
   printf 'the firewall loader did not report a successful run\n' >&2
   return "$ug_exit_unsafe"
 }
-ug_firewall_activate() {
-  if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then
-    ug_firewall_activate_for production
-    return $?
-  fi
-  ug_firewall_activate_for coexistence
-}
-ug_firewall_prod_activate() { ug_firewall_activate_for production; }
-ug_firewall_loader_undo() { ug_rm_exact "$(ug_fw_loader_path)" || return 1; }
-ug_firewall_prod_loader_undo() { ug_rm_exact "$(ug_fw_prod_loader_path)" || return 1; }
+ug_firewall_activate() { local policy=coexistence; [[ $(ug_firewall_policy_mode 2>/dev/null) != production ]] || policy=production; ug_firewall_activate_for "$policy"; }
 ug_firewall_daemon_undo_for() {
   local policy=$1 label
   label=$(ug_fw_field "$policy" daemon_label)
@@ -412,19 +341,11 @@ ug_firewall_daemon_undo_for() {
       printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
       return 1
     fi
-    if ! launchctl bootout "system/$label" >/dev/null 2>&1; then
-      printf 'cannot unload LaunchDaemon %s\n' "$label" >&2
-      return 1
-    fi
-    if launchctl print "system/$label" >/dev/null 2>&1; then
-      printf 'LaunchDaemon %s is still loaded after bootout\n' "$label" >&2
-      return 1
-    fi
+    launchctl bootout "system/$label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$label" >&2; return 1; }
+    launchctl print "system/$label" >/dev/null 2>&1 && { printf 'LaunchDaemon %s is still loaded after bootout\n' "$label" >&2; return 1; }
   fi
   ug_rm_exact "$(ug_fw_field "$policy" daemon_path)" || return 1
 }
-ug_firewall_daemon_undo() { ug_firewall_daemon_undo_for coexistence; }
-ug_firewall_prod_daemon_undo() { ug_firewall_daemon_undo_for production; }
 ug_firewall_verify_rules_for() {
   local policy=$1 anchor got expected line opening=0 total=0 expected_pass=0 got_count expected_count
   anchor=$(ug_fw_field "$policy" anchor)
@@ -432,31 +353,22 @@ ug_firewall_verify_rules_for() {
   expected=$(ug_fw_field "$policy" rules | ug_pf_normalize) || return 1
   got=$(printf '%s\n' "$got" | ug_pf_normalize) || return 1
   if [[ $got == "$expected" ]]; then return 0; fi
-  if [[ $policy == coexistence ]]; then
-    printf 'firewall rules differ for %s\n' "$anchor" >&2
-    return 1
-  fi
+  [[ $policy != coexistence ]] || { printf 'firewall rules differ for %s\n' "$anchor" >&2; return 1; }
   expected_pass=$(printf '%s\n' "$expected" | grep -c '^pass ' || true)
   while IFS= read -r line; do
     case $line in
       'pass '*)
         total=$((total + 1))
-        if ! grep -qxF -- "$line" <<<"$expected"; then
-          opening=1
+        if ! grep -qxF -- "$line" <<<"$expected"; then opening=1
         else
           got_count=$(grep -cxF -- "$line" <<<"$got") || got_count=0
           expected_count=$(grep -cxF -- "$line" <<<"$expected") || expected_count=0
-          if (( got_count > expected_count )); then opening=1; fi
-        fi
-        ;;
+          (( got_count <= expected_count )) || opening=1
+        fi ;;
     esac
   done <<<"$got"
   if (( total > expected_pass )); then opening=1; fi
-  if (( opening )); then
-    printf 'production firewall rules differ for %s; opening not allowed\n' "$anchor" >&2
-  else
-    printf 'production firewall rules differ for %s\n' "$anchor" >&2
-  fi
+  if (( opening )); then printf 'production firewall rules differ for %s; opening not allowed\n' "$anchor" >&2; else printf 'production firewall rules differ for %s\n' "$anchor" >&2; fi
   return 1
 }
 ug_firewall_verify() { ug_firewall_verify_rules_for coexistence; }
@@ -466,28 +378,17 @@ ug_firewall_start_check_for() {
   label=$(ug_fw_field "$policy" daemon_label)
   ug_pf_status || status=$?
   if [[ $policy == production ]]; then
-    if ! ug_firewall_conf_check_for production || ! ug_firewall_loader_check_for production || ! ug_firewall_daemon_check_for production || ! ug_firewall_loaded_check_for production; then
-      printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2
-      return 77
-    fi
+    ug_firewall_conf_check_for production && ug_firewall_loader_check_for production && ug_firewall_daemon_check_for production && ug_firewall_loaded_check_for production || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
   else
-    if ! ug_firewall_loader_check_for coexistence || ! ug_firewall_daemon_check_for coexistence || ! ug_firewall_loaded_check_for coexistence; then
-      printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2
-      return 77
-    fi
+    ug_firewall_loader_check_for coexistence && ug_firewall_daemon_check_for coexistence && ug_firewall_loaded_check_for coexistence || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
   fi
-  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$label"); then
-    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
-    return 77
-  fi
+  boot_error=$(ug_firewall_system_daemon_boot_check "$label") || { printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2; return 77; }
   case $status in
     0)
       if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
       elif [[ $policy == production ]] && ! ug_firewall_prod_coexist_check >/dev/null 2>&1; then reason='production firewall anchor conflict'
       elif ug_firewall_verify_rules_for "$policy"; then return 0
-      else
-        if [[ $policy == production ]]; then reason="cannot verify $ug_prod_anchor"; else reason="cannot verify $ug_anchor"; fi
-      fi ;;
+      else if [[ $policy == production ]]; then reason="cannot verify $ug_prod_anchor"; else reason="cannot verify $ug_anchor"; fi; fi ;;
     1) reason='pf is disabled' ;;
     *) reason='cannot read pf status' ;;
   esac
@@ -501,7 +402,6 @@ ug_firewall_start_check() {
   fi
   ug_firewall_start_check_for coexistence
 }
-ug_firewall_prod_start_check() { ug_firewall_start_check_for production; }
 ug_firewall_make_for() {
   local policy=$1 status=0 err anchor conf
   anchor=$(ug_fw_field "$policy" anchor)
@@ -509,17 +409,12 @@ ug_firewall_make_for() {
   ug_pf_status || status=$?
   if (( status == 1 )); then printf 'pf is disabled; the firewall is off, so nothing is loaded\n' >&2; return 2; fi
   (( status == 0 )) || { printf 'cannot read the pf status\n' >&2; return 1; }
-  if [[ $policy == production ]]; then
-    if ! ug_firewall_prod_coexist_check; then return 1; fi
-  fi
+  [[ $policy != production ]] || ug_firewall_prod_coexist_check || return 1
   if ! err=$(pfctl -q -a "$anchor" -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
   ug_firewall_verify_rules_for "$policy" || return 1
   [[ ${ug_prove:-0} == 1 ]] || printf 'anchor %s loaded; protected loader %s restores it at boot\n' "$anchor" "$(ug_fw_field "$policy" loader_logical)"
 }
-ug_firewall_make() { ug_firewall_make_for coexistence; }
-ug_firewall_prod_make() { ug_firewall_make_for production; }
 ug_firewall_conf_undo() { ug_rm_exact "$(ug_pf_conf_path)" || return 1; }
-ug_firewall_prod_conf_undo() { ug_rm_exact "$(ug_fw_prod_conf_path)" || return 1; }
 ug_firewall_clear_for() {
   local policy=$1 anchor rules status=0 empty
   anchor=$(ug_fw_field "$policy" anchor)
@@ -531,31 +426,19 @@ ug_firewall_clear_for() {
   (( status == 0 )) || { printf 'cannot read the pf status\n' >&2; return 1; }
   empty=$(mktemp "${TMPDIR:-/tmp}/ug-pf-empty.XXXXXX") || return 1
   : >"$empty"
-  if ! pfctl -q -a "$anchor" -f "$empty" 2>/dev/null; then rm -f -- "$empty"; printf 'pfctl cannot clear anchor %s\n' "$anchor" >&2; return 1; fi
+  pfctl -q -a "$anchor" -f "$empty" 2>/dev/null || { rm -f -- "$empty"; printf 'pfctl cannot clear anchor %s\n' "$anchor" >&2; return 1; }
   rm -f -- "$empty"
   rules=$(ug_pf_anchor_rules "$anchor") || { printf 'cannot read anchor %s\n' "$anchor" >&2; return 1; }
-  if [[ -n $(printf '%s\n' "$rules" | sed '/^[[:space:]]*$/d') ]]; then printf 'anchor %s still holds rules after clearing\n' "$anchor" >&2; return 1; fi
+  [[ -z $(printf '%s\n' "$rules" | sed '/^[[:space:]]*$/d') ]] || { printf 'anchor %s still holds rules after clearing\n' "$anchor" >&2; return 1; }
   [[ ${ug_prove:-0} == 1 ]] || printf 'anchor %s cleared\n' "$anchor"
 }
 ug_firewall_clear() { ug_firewall_clear_for coexistence; }
-ug_firewall_prod_clear() { ug_firewall_clear_for production; }
 ug_firewall_prod_coexist_check() {
   local anchors p found=0
   anchors=$(ug_pf_anchors) || { printf 'cannot read pf anchors\n' >&2; return 1; }
-  if grep -qxF -- "$ug_live_anchor" <<<"$anchors"; then
-    printf 'live anchor %s is present\n' "$ug_live_anchor" >&2
-    found=1
-  fi
-  if grep -qxF -- "$ug_anchor" <<<"$anchors"; then
-    printf 'coexistence test anchor %s is present\n' "$ug_anchor" >&2
-    found=1
-  fi
+  if grep -qxF -- "$ug_live_anchor" <<<"$anchors"; then printf 'live anchor %s is present\n' "$ug_live_anchor" >&2; found=1; fi
+  if grep -qxF -- "$ug_anchor" <<<"$anchors"; then printf 'coexistence test anchor %s is present\n' "$ug_anchor" >&2; found=1; fi
   (( found == 0 )) || return 1
-  for p in $ug_prod_ports; do
-    if [[ $p == "$ug_pf_port" ]]; then
-      printf 'production ports include test port %s\n' "$ug_pf_port" >&2
-      return 1
-    fi
-  done
+  case " $ug_prod_ports " in *" $ug_pf_port "*) printf 'production ports include test port %s\n' "$ug_pf_port" >&2; return 1 ;; esac
   return 0
 }

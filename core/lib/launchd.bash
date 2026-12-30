@@ -44,14 +44,12 @@ ug_launchd_write_plist() {
 }
 
 ug_launchd_identity_check() {
-  local out=$1 mode=exact user_mode=none label='' want_type='' want_domain='' daemon='' program='' user='' root_mode=0 strict=0
-  local a want_args=''
+  local out=$1 user_mode=none label='' want_type='' want_domain='' daemon='' program='' user='' root_mode=0 want_args=''
   local -a args=()
   shift
   while (($#)); do
     case $1 in
-      --exact) mode=exact; shift ;;
-      --contains) mode=contains; shift ;;
+      --exact|--contains|--strict) shift ;;
       --path) daemon=$2; shift 2 ;;
       --program) program=$2; shift 2 ;;
       --user) user=$2; user_mode=exact; shift 2 ;;
@@ -59,71 +57,68 @@ ug_launchd_identity_check() {
       --label) label=$2; shift 2 ;;
       --type) want_type=$2; shift 2 ;;
       --domain) want_domain=$2; shift 2 ;;
-      --strict) strict=1; shift ;;
       --) shift; args=("$@"); break ;;
       *) return 2 ;;
     esac
   done
-  if ((${#args[@]})); then
-    local IFS=$'\n'
-    want_args="${args[*]}"
-  fi
+  if [[ -z $label && -n $daemon ]]; then label=${daemon##*/}; label=${label%.plist}; fi
+  [[ -n $want_type ]] || case $daemon in */Library/LaunchDaemons/*) want_type=LaunchDaemon ;; */Library/LaunchAgents/*) want_type=LaunchAgent ;; esac
+  [[ -n $want_domain || $want_type != LaunchDaemon ]] || want_domain=system
+  local IFS=$'\n'
+  want_args="${args[*]}"
   printf '%s\n' "$out" | env \
     UG_LAUNCHD_DAEMON="$daemon" UG_LAUNCHD_PROGRAM="$program" UG_LAUNCHD_USER="$user" \
     UG_LAUNCHD_USER_MODE="$user_mode" UG_LAUNCHD_ROOT="$root_mode" UG_LAUNCHD_LABEL="$label" \
-    UG_LAUNCHD_TYPE="$want_type" UG_LAUNCHD_DOMAIN="$want_domain" UG_LAUNCHD_STRICT="$strict" \
-    UG_LAUNCHD_MODE="$mode" UG_LAUNCHD_WANT="$want_args" awk '
+    UG_LAUNCHD_TYPE="$want_type" UG_LAUNCHD_DOMAIN="$want_domain" UG_LAUNCHD_WANT="$want_args" awk '
     function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
     BEGIN {
       daemon = ENVIRON["UG_LAUNCHD_DAEMON"]; program = ENVIRON["UG_LAUNCHD_PROGRAM"]
       user = ENVIRON["UG_LAUNCHD_USER"]; user_mode = ENVIRON["UG_LAUNCHD_USER_MODE"]
       root_mode = ENVIRON["UG_LAUNCHD_ROOT"] == "1"; label = ENVIRON["UG_LAUNCHD_LABEL"]
       want_type = ENVIRON["UG_LAUNCHD_TYPE"]; want_domain = ENVIRON["UG_LAUNCHD_DOMAIN"]
-      strict = ENVIRON["UG_LAUNCHD_STRICT"] == "1"; mode = ENVIRON["UG_LAUNCHD_MODE"]
-      want = ENVIRON["UG_LAUNCHD_WANT"]; nw = 0
-      if (want != "") nw = split(want, w, "\n")
+      want = ENVIRON["UG_LAUNCHD_WANT"]; nw = split(want, w, "\n")
+      need_gui_domain = (want_domain == "" && want_type == "LaunchAgent")
     }
     {
       line = trim($0)
-      if (NR == 1 && label != "" && line != "system/" label " = {") bad = 1
-      if (line == "path = " daemon) { has_path = 1; paths++ }
-      if (line == "program = " program) { has_prog = 1; programs++ }
+      if (NR == 1) {
+        if (label == "") bad = 1
+        else if (need_gui_domain && line ~ ("^gui/[0-9]+/" label " = \\{$")) { first_domain = line; sub("/" label " = \\{$", "", first_domain) }
+        else if (need_gui_domain || line != want_domain "/" label " = {") bad = 1
+      }
+      if (line == "path = " daemon) paths++
+      if (line == "program = " program) programs++
       if (line ~ /^path = / && line != "path = " daemon) bad = 1
       if (line ~ /^program = / && line != "program = " program) bad = 1
       if (user_mode == "exact" && line == "username = " user) has_user = 1
+      if (user_mode == "exact" && line ~ /^username[[:space:]]*=/ && line != "username = " user) bad = 1
       if (root_mode) {
         if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
         if (line ~ /^uid[[:space:]]*=/ && line != "uid = 0") bad = 1
       }
-      if (want_type != "" && line == "type = " want_type) has_type = 1
-      if (want_domain != "" && line ~ /^domain = /) {
+      if (want_type != "" && line == "type = " want_type) types++
+      if (line ~ /^type = / && want_type != "" && line != "type = " want_type) bad = 1
+      if (line ~ /^domain = /) {
         domains++
-        if (line != "domain = " want_domain) bad = 1
+        if (need_gui_domain) {
+          domain_name = substr(line, 10)
+          if (domain_name !~ /^gui\/[0-9]+$/) bad = 1
+        } else if (want_domain != "" && line != "domain = " want_domain) bad = 1
       }
       if (line == "arguments = {") { blocks++; in_args = 1; next }
       if (in_args) {
         if (line == "}") { in_args = 0; next }
         n++; args[n] = line; next
       }
-      if (line ~ /^type = / && want_type != "" && line != "type = " want_type) bad = 1
     }
     END {
-      ok = !bad && has_path && has_prog
+      ok = !bad && paths == 1 && programs == 1 && blocks == 1 && !in_args
+      if (want_type != "") ok = ok && types == 1
+      if (need_gui_domain) ok = ok && first_domain != "" && domains == 1 && domain_name == first_domain
+      else if (want_domain != "") ok = ok && domains == 1
       if (user_mode == "exact") ok = ok && has_user
-      if (want_type != "") ok = ok && has_type
-      if (strict) ok = ok && paths == 1 && programs == 1 && blocks == 1 && domains == (want_domain != "" ? 1 : 0)
-      else ok = ok && blocks >= 1
-      if (in_args) ok = 0
-      if (mode == "exact") {
-        if (n != nw) ok = 0
-        for (i = 1; i <= nw && i <= n; i++) if (args[i] != w[i]) ok = 0
-      } else {
-        for (i = 1; i <= nw; i++) {
-          found = 0
-          for (j = 1; j <= n; j++) if (args[j] == w[i]) found = 1
-          if (!found) ok = 0
-        }
-      }
+      if (n != nw) ok = 0
+      for (i = 1; i <= nw && i <= n; i++) if (args[i] != w[i]) ok = 0
       exit !ok
     }
   '

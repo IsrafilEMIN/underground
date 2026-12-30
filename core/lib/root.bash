@@ -55,10 +55,7 @@ ug_live_before() {
 ug_root_preflight() {
   local owner_home_dscl status=0
   owner_home_dscl=$(dscl . -read "/Users/$cfg_owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || owner_home_dscl=''
-  if [[ $owner_home_dscl != "$cfg_owner_home" ]]; then
-    printf 'ug-setup: %s: owner home %s does not match %s; %s\n' "$ug_what_settings" "$owner_home_dscl" "$cfg_owner_home" "$ug_todo_settings" >&2
-    printf 'FAIL preflight\n'; return "$ug_exit_settings"
-  fi
+  [[ $owner_home_dscl == "$cfg_owner_home" ]] || { printf 'ug-setup: %s: owner home %s does not match %s; %s\n' "$ug_what_settings" "$owner_home_dscl" "$cfg_owner_home" "$ug_todo_settings" >&2; printf 'FAIL preflight\n'; return "$ug_exit_settings"; }
   ug_plan_build
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; printf 'FAIL preflight\n'; return "$(ug_plan_code)"; fi
   if (( ${cfg_sync:-0} )); then ug_firewall_start_check || { printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; }; return 0; fi
@@ -131,10 +128,7 @@ ug_install_steps() {
   ug_step_name=firewall-loader
   ug_firewall_activate || return $?
 }
-ug_walls_step() {
-  ug_step_name=walls
-  ug_walls_check
-}
+ug_walls_step() { ug_step_name=walls; ug_walls_check; }
 ug_ssh_login_proof() {
   local key priv rc out kg_rc kg_out pass=0 open=0 open_key='' open_reason='' sock=$cfg_ssh_auth_sock name=$cfg_name
   local -a opts=() senv=()
@@ -232,12 +226,9 @@ ug_root_proof() {
   return "$bad"
 }
 ug_open_line() {
-  if ((${#ug_open_steps[@]})); then
-    local IFS=,
-    printf 'OPEN %s\n' "${ug_open_steps[*]}"
-    return 0
-  fi
-  return 1
+  ((${#ug_open_steps[@]})) || return 1
+  local IFS=,
+  printf 'OPEN %s\n' "${ug_open_steps[*]}"
 }
 ug_root_install() {
   local prove=${1:-0} status=0 step sync_rc=1 install_rc=0
@@ -245,11 +236,9 @@ ug_root_install() {
   ug_root_make_work || { printf 'FAIL work\n'; return 1; }
   ug_made=(); ug_record_all=(); ug_rows=(); ug_open_steps=(); ug_prove=$prove
   trap 'ug_signal INT 130' INT; trap 'ug_signal TERM 143' TERM; trap 'ug_signal HUP 143' HUP
-  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
-    if (( ! ${cfg_sync:-0} )); then
-      printf 'ug-setup: %s: prove needs an empty install; run --remove first; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2
-      printf 'FAIL prove\n'; return "$ug_exit_unsafe"
-    fi
+  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]] && (( ! ${cfg_sync:-0} )); then
+    printf 'ug-setup: %s: prove needs an empty install; run --remove first; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2
+    printf 'FAIL prove\n'; return "$ug_exit_unsafe"
   fi
   ug_root_preflight || return $?
   ug_stage_row check 'no refusal' 'ok' PASS
@@ -304,13 +293,8 @@ ug_root_remove() {
   ug_root_make_work || { printf 'FAIL work\n'; return 1; }
   ug_remove_prepare || status=$?
   if (( status != 0 )); then
-    if (( status == 2 )); then
-      printf 'ug-setup: %s: %s; %s\n' "$ug_what_refused" "$ug_record_error" "$ug_todo_refused" >&2
-      rc=$ug_exit_refused
-    else
-      printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$ug_record_error" "$ug_todo_unsafe" >&2
-      rc=$ug_exit_unsafe
-    fi
+    if (( status == 2 )); then printf 'ug-setup: %s: %s; %s\n' "$ug_what_refused" "$ug_record_error" "$ug_todo_refused" >&2; rc=$ug_exit_refused
+    else printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$ug_record_error" "$ug_todo_unsafe" >&2; rc=$ug_exit_unsafe; fi
     printf 'FAIL remove\n'; return "$rc"
   fi
   ug_live_before || return 1
@@ -334,110 +318,53 @@ ug_root_repair_firewall_loader() {
   local kind value logical p uid status=0 owner_home_dscl fw_mode pfconf_value anchor_value
   local -a missing=()
   ug_root_load_values || { printf 'FAIL values\n'; return 1; }
-  if (( ${cfg_sync:-0} )); then
-    ug_repair_refusal "$ug_exit_refused" 'repair-firewall-loader needs an account-only config without source'; return $?
-  fi
+  (( ${cfg_sync:-0} == 0 )) || { ug_repair_refusal "$ug_exit_refused" 'repair-firewall-loader needs an account-only config without source'; return $?; }
   ug_root_make_work || { printf 'FAIL work\n'; return 1; }
   ug_record_all=(); ug_record_error=''; ug_made=(); ug_record_present=0
-  if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then
-    ug_repair_refusal "$ug_exit_refused" "account is not installed at $cfg_folder; run ug-setup once without source first"; return $?
-  fi
-  if ! ug_record_load; then
-    ug_repair_refusal "$ug_exit_unsafe" "$ug_record_error"; return $?
-  fi
+  [[ -e $(ug_record_path) || -L $(ug_record_path) ]] || { ug_repair_refusal "$ug_exit_refused" "account is not installed at $cfg_folder; run ug-setup once without source first"; return $?; }
+  ug_record_load || { ug_repair_refusal "$ug_exit_unsafe" "$ug_record_error"; return $?; }
   ug_record_present=1
   owner_home_dscl=$(dscl . -read "/Users/$cfg_owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || owner_home_dscl=''
-  if [[ $owner_home_dscl != "$cfg_owner_home" ]]; then
-    ug_repair_refusal "$ug_exit_unsafe" "owner home $owner_home_dscl does not match config $cfg_owner_home"; return $?
-  fi
-  if ! ug_folder_check "$cfg_folder" || ! ug_record_has "folder $cfg_folder"; then
-    ug_repair_refusal "$ug_exit_unsafe" "folder $cfg_folder does not match the installed account"; return $?
-  fi
-  if ! ug_user_exists "$cfg_name"; then
-    ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is missing from the installed account"; return $?
-  fi
+  [[ $owner_home_dscl == "$cfg_owner_home" ]] || { ug_repair_refusal "$ug_exit_unsafe" "owner home $owner_home_dscl does not match config $cfg_owner_home"; return $?; }
+  ug_folder_check "$cfg_folder" && ug_record_has "folder $cfg_folder" || { ug_repair_refusal "$ug_exit_unsafe" "folder $cfg_folder does not match the installed account"; return $?; }
+  ug_user_exists "$cfg_name" || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is missing from the installed account"; return $?; }
   uid=$(ug_user_uid "$cfg_name") || uid=''
-  if [[ ! $uid =~ ^[0-9]+$ ]] || ! ug_record_has "user $cfg_name $uid"; then
-    ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name does not match the record or config"; return $?
-  fi
-  if ! ug_item_check user "$cfg_name $uid" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name does not match the installed account"; return $?
-  fi
-  if ! ug_record_has "home /Users/$cfg_name" || ! ug_item_check home "/Users/$cfg_name" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "home /Users/$cfg_name does not match the installed account"; return $?
-  fi
-  if ! ug_record_has "keys $cfg_folder/authorized_keys/$cfg_name" || ! ug_item_check keys "$cfg_folder/authorized_keys/$cfg_name" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "keys file $(ug_keys_file_logical) does not match the installed account or config"; return $?
-  fi
-  if ! ug_record_has "sshfile $ug_ssh_file_logical" || ! ug_item_check sshfile "$ug_ssh_file_logical" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "ssh file $ug_ssh_file_logical does not match the installed account"; return $?
-  fi
-  if ! ug_record_has "groupmember $cfg_name" || ! ug_item_check groupmember "$cfg_name" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is not in $ug_ssh_group as the record says"; return $?
-  fi
+  [[ $uid =~ ^[0-9]+$ ]] && ug_record_has "user $cfg_name $uid" || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name does not match the record or config"; return $?; }
+  ug_item_check user "$cfg_name $uid" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name does not match the installed account"; return $?; }
+  ug_record_has "home /Users/$cfg_name" && ug_item_check home "/Users/$cfg_name" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "home /Users/$cfg_name does not match the installed account"; return $?; }
+  ug_record_has "keys $cfg_folder/authorized_keys/$cfg_name" && ug_item_check keys "$cfg_folder/authorized_keys/$cfg_name" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "keys file $(ug_keys_file_logical) does not match the installed account or config"; return $?; }
+  ug_record_has "sshfile $ug_ssh_file_logical" && ug_item_check sshfile "$ug_ssh_file_logical" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "ssh file $ug_ssh_file_logical does not match the installed account"; return $?; }
+  ug_record_has "groupmember $cfg_name" && ug_item_check groupmember "$cfg_name" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is not in $ug_ssh_group as the record says"; return $?; }
   fw_mode=$(ug_firewall_policy_mode 2>/dev/null) || fw_mode=coexistence
   pfconf_value=$(ug_item_value pfconf)
-  if ! ug_record_has "pfconf $pfconf_value" || ! ug_item_check pfconf "$pfconf_value" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "file $pfconf_value does not match the installed account"; return $?
-  fi
+  ug_record_has "pfconf $pfconf_value" && ug_item_check pfconf "$pfconf_value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "file $pfconf_value does not match the installed account"; return $?; }
   ug_pf_status || status=$?
-  if (( status == 1 )); then
-    ug_repair_refusal "$ug_exit_unsafe" 'pf is disabled; restore the firewall before repair'; return $?
-  elif (( status != 0 )); then
-    ug_repair_refusal "$ug_exit_unsafe" 'cannot read pf status'; return $?
-  fi
+  if (( status == 1 )); then ug_repair_refusal "$ug_exit_unsafe" 'pf is disabled; restore the firewall before repair'; return $?; fi
+  if (( status != 0 )); then ug_repair_refusal "$ug_exit_unsafe" 'cannot read pf status'; return $?; fi
   anchor_value=$(ug_item_value anchor)
-  if ! ug_record_has "anchor $anchor_value" || ! ug_item_check anchor "$anchor_value" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "anchor $anchor_value does not match the installed account"; return $?
-  fi
+  ug_record_has "anchor $anchor_value" && ug_item_check anchor "$anchor_value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "anchor $anchor_value does not match the installed account"; return $?; }
   for kind in pfloader pfdaemon; do
-    value=$(ug_item_value "$kind")
-    case $kind in
-      pfloader) logical=$value; p=$(ug_path "$value") ;;
-      pfdaemon) logical=$value; p=$(ug_path "$value") ;;
-    esac
+    value=$(ug_item_value "$kind"); logical=$value; p=$(ug_path "$value")
     if [[ -e $p || -L $p ]]; then
-      if [[ ! -f $p || -L $p ]]; then
-        ug_repair_refusal "$ug_exit_unsafe" "file $logical is not a plain file"; return $?
-      fi
-      if ! ug_record_has "$kind $value"; then
-        ug_repair_refusal "$ug_exit_unsafe" "file $logical already exists and the record does not name it"; return $?
-      fi
-      if ! ug_item_check "$kind" "$value" >/dev/null 2>&1; then
-        ug_repair_refusal "$ug_exit_unsafe" "file $logical exists but does not match the recorded firewall loader"; return $?
-      fi
+      [[ -f $p && ! -L $p ]] || { ug_repair_refusal "$ug_exit_unsafe" "file $logical is not a plain file"; return $?; }
+      ug_record_has "$kind $value" || { ug_repair_refusal "$ug_exit_unsafe" "file $logical already exists and the record does not name it"; return $?; }
+      ug_item_check "$kind" "$value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "file $logical exists but does not match the recorded firewall loader"; return $?; }
     else
       missing+=("$kind")
     fi
   done
-  if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_prod_daemon_label is loaded; boot it out before repair"; return $?
-  fi
-  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
-    ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_loader_label is loaded; boot it out before repair"; return $?
-  fi
+  launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_prod_daemon_label is loaded; boot it out before repair"; return $?; }
+  launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_loader_label is loaded; boot it out before repair"; return $?; }
   for kind in ${missing[@]+"${missing[@]}"}; do
     case $kind in
       pfloader)
-        if [[ $fw_mode == production ]]; then
-          ug_firewall_render_prod_loader >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; }
-        else
-          ug_firewall_render_loader >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; }
-        fi ;;
+        if [[ $fw_mode == production ]]; then ug_firewall_render_prod_loader >/dev/null; else ug_firewall_render_loader >/dev/null; fi || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the protected firewall loader'; return $?; } ;;
       pfdaemon)
         ug_firewall_launch_parent_ok || { ug_repair_refusal "$ug_exit_unsafe" 'parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write'; return $?; }
-        if [[ $fw_mode == production ]]; then
-          ug_firewall_render_prod_daemon >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; }
-        else
-          ug_firewall_render_daemon >/dev/null || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; }
-        fi ;;
+        if [[ $fw_mode == production ]]; then ug_firewall_render_prod_daemon >/dev/null; else ug_firewall_render_daemon >/dev/null; fi || { ug_repair_refusal "$ug_exit_unsafe" 'cannot render the firewall LaunchDaemon plist'; return $?; } ;;
     esac
   done
-  if (( ${#missing[@]} == 0 )); then
-    printf 'firewall loader is intact; nothing was changed\n'
-    printf 'PASS\n'
-    return 0
-  fi
+  (( ${#missing[@]} != 0 )) || { printf 'firewall loader is intact; nothing was changed\nPASS\n'; return 0; }
   ug_record_snapshot_prior
   ug_made=()
   for kind in "${missing[@]}"; do
@@ -452,12 +379,9 @@ ug_root_repair_firewall_loader() {
       ug_fail_step repair; return 1
     fi
   done
-  printf 'repaired firewall loader: %s\n' "${missing[*]}"
-  printf 'PASS\n'
+  printf 'repaired firewall loader: %s\nPASS\n' "${missing[*]}"
   return 0
 }
-# The root part holds the lock on open file 9 until it ends, also when the terminal of the owner is gone.
-# Only root can write in this folder; mode 600 keeps other users from taking the lock.
 # The root part holds the lock on open file 9 until it ends, also when the terminal of the owner is gone.
 # Only root can write in this folder; mode 600 keeps other users from taking the lock.
 ug_root_lock() {
