@@ -204,12 +204,6 @@ ug_sync_render_agent() {
   ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
 }
 
-ug_sync_agent_domain() {
-  local uid
-  if ug_sync_boot_mode; then printf 'system\n'; return 0; fi
-  uid=$(ug_sync_owner_uid) || return 1
-  printf 'gui/%s\n' "$uid"
-}
 ug_sync_agent_domain_for_value() {
   local uid
   case $1 in
@@ -265,7 +259,7 @@ ug_sync_gui_loaded_expected() {
 }
 ug_sync_agent_print() {
   local domain
-  domain=$(ug_sync_agent_domain) || return 1
+  domain=$(ug_sync_agent_domain_for_value "$(ug_sync_agent_logical)") || return 1
   ug_sync_agent_print_domain "$domain"
 }
 ug_sync_loaded_expected() {
@@ -276,7 +270,7 @@ ug_sync_status_mark() {
   local pub
   pub=$(ug_sync_published_path)
   if [[ -f $pub && ! -L $pub ]]; then
-    /usr/bin/ruby -e 'begin; print File.lstat(ARGV[0]).ino; rescue StandardError; print "absent"; end' "$pub" 2>/dev/null || printf absent
+    ug_stat '%i' '%i' "$pub" 2>/dev/null || printf absent
   else
     printf absent
   fi
@@ -302,19 +296,6 @@ rescue StandardError
   exit 1
 end
 RUBY
-}
-ug_sync_agent_status_ok() {
-  local out state runs code pid
-  out=$(ug_sync_agent_print) || return 1
-  if ug_sync_boot_mode; then
-    ug_sync_system_agent_enabled || return 1
-    if ug_sync_gui_agent_present; then return 1; fi
-    [[ -f $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
-    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
-  elif ! ug_sync_gui_loaded_expected "$out" "$(ug_sync_gui_agent_logical)"; then return 1; fi
-  IFS='|' read -r state runs code pid <<<"$(ug_launchd_job_state "$out")"
-  [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 ]] || return 1
-  ug_sync_published_ok "$(ug_sync_published_path)"
 }
 ug_sync_agent_wait_idle_domain() {
   local domain=$1 label=LaunchAgent
@@ -481,12 +462,10 @@ ug_sync_host_make() {
 }
 ug_manifest_path() { "ug_sync_$1_path"; }
 ug_manifest_logical() { "ug_sync_$1_logical"; }
-ug_manifest_names() { if [[ $1 == bin ]]; then printf '%s\n' ${ug_sync_commands[@]+"${ug_sync_commands[@]}"}; else printf '%s\n' ${ug_sync_lib_files[@]+"${ug_sync_lib_files[@]}"}; fi; }
 ug_manifest_rows() {
-  local kind=$1 i=0 n=${#ug_manifest_paths[@]}
-  while (( i < n )); do
+  local kind=$1 i
+  for (( i = 0; i < ${#ug_manifest_paths[@]}; i++ )); do
     [[ ${ug_manifest_paths[i]} == "$kind/"* ]] && printf '%s %s\n' "${ug_manifest_paths[i]}" "${ug_manifest_modes[i]}"
-    i=$((i+1))
   done
 }
 ug_manifest_make() {
@@ -530,7 +509,7 @@ ug_manifest_check() {
   done < <(ug_manifest_rows "$kind")
 }
 ug_sync_agent_check() {
-  local p rendered owner=$cfg_owner
+  local p rendered owner=$cfg_owner out state runs code pid
   rendered=$(ug_sync_render_agent) || return 1
   p=$(ug_sync_agent_path)
   if ug_sync_boot_mode; then owner=$ug_trusted_owner; fi
@@ -540,7 +519,16 @@ ug_sync_agent_check() {
     [[ -d $(ug_sync_system_log_dir_path) && ! -L $(ug_sync_system_log_dir_path) ]] || return 1
     ug_sync_system_log_ok || return 1
   fi
-  ug_sync_agent_status_ok
+  out=$(ug_sync_agent_print) || return 1
+  if ug_sync_boot_mode; then
+    ug_sync_system_agent_enabled || return 1
+    if ug_sync_gui_agent_present; then return 1; fi
+    [[ -f $(ug_sync_agent_path) && ! -L $(ug_sync_agent_path) ]] || return 1
+    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
+  elif ! ug_sync_gui_loaded_expected "$out" "$(ug_sync_gui_agent_logical)"; then return 1; fi
+  IFS='|' read -r state runs code pid <<<"$(ug_launchd_job_state "$out")"
+  [[ $code =~ ^[0-9]+$ && $code == 0 && $runs =~ ^[0-9]+$ && $runs -ge 1 ]] || return 1
+  ug_sync_published_ok "$(ug_sync_published_path)"
 }
 ug_sync_item_check() { ug_item_check "$1" "$2"; }
 
@@ -1065,8 +1053,6 @@ ug_sync_normalize_root_config() {
   ((${#keys[@]} == ${#cfg_key_files[@]})) || return 1
   for key in "${keys[@]}"; do [[ $key == /* ]] || return 1; done
   [[ $(printf '%s\n' "${keys[@]}" | LC_ALL=C sort) == "$(printf '%s\n' "${cfg_key_files[@]}" | LC_ALL=C sort)" ]] || return 1
-  cfg_sync_name=$name; cfg_sync_owner=$owner; cfg_sync_folder=$folder
-  cfg_sync_branch=$branch; cfg_sync_source=$source; cfg_sync_every=$every; cfg_sync_log_days=$log_days
   cfg_every=$every; cfg_source=$source; cfg_branch=$branch; cfg_log_days=$log_days; cfg_proxy_port=$proxy_port; cfg_sync_at_boot=$sync_at_boot
   return 0
 }
