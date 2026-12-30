@@ -2735,15 +2735,15 @@
 +    :
 
 @ 50.1 core/lib/services.rb
--        invalid!("#{where}: name #{name} repeats") if names.key?(folded)
-+        invalid!("#{where}: name #{name} repeats") if false
+-        bad.call("name #{name} repeats") if names.key?(folded)
++        bad.call("name #{name} repeats") if false
 
 @ 50.2 core/lib/services.rb
 -      invalid!("#{where}: a tool run needs --config with a store file") if first[0] == :tool && !has_store_config
 +      nil if first[0] == :tool && !has_store_config
 
 @ 50.3 core/lib/services.rb
--          invalid!("#{where}: upstream needs route")
+-          bad.call('upstream needs route')
 +          nil
 
 @ 50.4 core/lib/places.rb
@@ -2767,8 +2767,8 @@
 +          nil
 
 @ 50.9 core/lib/services.rb
--          if !Services.required_tool_installed?(@root, entry)
-+          if false
+-          elsif !Services.required_tool_installed?(@root, entry)
++          elsif false
 
 @ 50.10 core/lib/services.rb
 -        return [:failed, "the route #{old['path']} could not be removed"] unless tailscale_serve(bin, key[0], key[1], 'off')
@@ -2843,12 +2843,12 @@
 +            built['held'] = false
 
 @ 50.26 core/lib/services.rb
--          set_enabled(kept_enabled) unless check
-+          nil
+-        set_enabled(kept_enabled) if enabled_changed
++        nil
 
 @ 50.27 core/lib/services.rb
--          final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
-+          final_new_by_key = route_plan_data['new_by_key']
+-        final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
++        final_new_by_key = route_plan_data['new_by_key']
 
 @ 50.28 core/lib/sync-setup.bash
 -  if [[ -n $out ]]; then ug_record_error=$out; return 1; fi
@@ -3272,16 +3272,16 @@
 +          true
 
 @ 50.71 core/lib/services.rb
--          withdraw_routes(route_plan_data, initial_keys, route_state)
-+          nil
+-        withdraw_routes(route_plan_data, initial_keys, route_state)
++        nil
 
 @ 50.72 core/lib/services.rb
 -        unless handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
 +        if true
 
 @ 50.73 core/lib/services.rb
--          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
-+          initial_keys = []
+-        initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| prev_keys.key?(k) }
++        initial_keys = []
 
 @ 42.42 core/lib/places.rb
 -      if grant.nil?
@@ -3695,8 +3695,8 @@
 +        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
 
 @ 50.86 core/lib/services.rb
--      else owner_unsafe!(label, "#{label} is not valid JSON")
-+      else :missing
+-      when :invalid then owner_unsafe!(label, "#{label} is not valid JSON")
++      when :invalid then :missing
 
 @ 50.87 core/lib/services.rb
 -        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
@@ -3927,8 +3927,12 @@
 +    exit 0
 
 @ 50.78 core/lib/services.rb
--        raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
-+        raise UG::Error.new(2, 'service-start', 'wrong start failure', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
+-        unless File.file?(program) && File.executable?(program)
+-          raise UG::Error.new(2, 'service-start', 'the program could not be started',
+-                              'check the program path and permissions')
++        unless File.file?(program) && File.executable?(program)
++          raise UG::Error.new(2, 'service-start', 'wrong start failure',
++                              'check the program path and permissions')
 
 @ 50.79 core/lib/services.rb
 -        guard_check!(entry)
@@ -3959,8 +3963,8 @@
 +          next unless ok
 
 @ 50.91 core/lib/services.rb
--          unless route.is_a?(String) && valid_route?(route)
-+          if false
+-            invalid!("#{where}: route must be a plain subpath such as /example")
++            nil
 
 @ 62.1 core/lib/sync.rb
 -    elsif c['branch'].nil? || (c['branch'].is_a?(String) && c['branch'].empty?)
@@ -4293,8 +4297,10 @@
 +        child_exit = 1 if child_exit == 2
 
 @ 63.4 core/lib/services.rb
--        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
-+        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out || child_exit == 124 }
+-        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text,
+-          'stderr' => err_text, 'timed_out' => timed_out }
++        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text,
++          'stderr' => err_text, 'timed_out' => timed_out || child_exit == 124 }
 
 @ 63.5 core/bin/ug-run
 -  warn 'ug-run: the service exceeded its time limit; check the service log and time limit' if res['timed_out']
@@ -4336,8 +4342,8 @@
 +          nil if record['service'] != @name || record['move_id'] != @move_id
 
 @ 63.13 core/lib/services.rb
--      else owner_unsafe!(label, "#{label} is not valid JSON")
-+      else { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
+-      when :invalid then owner_unsafe!(label, "#{label} is not valid JSON")
++      when :invalid then { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
 
 @ 63.14 migrate/handover.rb
 -        resource_held!
@@ -4392,7 +4398,7 @@
 +      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(0, 65_535)
 
 @ 63.23 core/lib/services.rb
--          invalid!("#{where}: route #{route} repeats") if routes.key?(froute)
+-          bad.call("route #{route} repeats") if routes.key?(froute)
 +          nil if routes.key?(froute)
 
 @ 63.24 core/lib/services.rb
@@ -4426,8 +4432,8 @@
 +        raise 'status' unless doc.is_a?(Hash) && !doc.key?('Certificates')
 
 @ 63.31 core/lib/services.rb
--          withdraw_routes(route_plan_data, initial_keys, route_state)
-+          nil
+-        withdraw_routes(route_plan_data, initial_keys, route_state)
++        nil
 @ 64.1 tests/proof-drivers/c13-01-terminal-journey.bash
 -PROOF_NAME=terminal_public_journey
 +PROOF_NAME=terminal_public_journey_broken
@@ -5572,6 +5578,16 @@
 @ 41.21 core/lib/source.rb
 -            file.write(chunk)
 +            file.write(chunk.gsub("\n", "\r\n"))
+
+@ 50.96 core/lib/services.rb
+-      doc = UG.yaml(path)
+-      doc = {} if doc.nil?
++      doc = UG.yaml(path) || {}
+
+@ 50.97 core/lib/services.rb
+-        doc = Files.strict_json(text)
+-        doc = {} if doc.nil?
++        doc = Files.strict_json(text) || {}
 
 @ 51.31 core/lib/launchd.rb
 -        elsif depth > 1

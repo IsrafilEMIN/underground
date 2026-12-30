@@ -2,10 +2,6 @@ require 'fileutils'
 require 'json'
 require 'digest'
 require 'etc'
-require 'time'
-require 'date'
-require 'tmpdir'
-require 'timeout'
 require 'yaml'
 require 'shellwords'
 require 'securerandom'
@@ -25,16 +21,6 @@ module UG
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     DIGEST_RE = /\A[0-9a-f]{64}\z/.freeze
-    NAME_SPEC = { type: 'string', pattern: NAME_RE, required: true }.freeze
-    COMMIT_SPEC = { type: 'string', pattern: COMMIT_RE, required: true }.freeze
-    INTERVAL_SPEC = { type: 'integer', allow_nil: true, pattern: ->(value) { value.between?(1, 86_400) } }.freeze
-    CALENDAR_SPEC = {
-      type: 'array', allow_nil: true,
-      pattern: lambda do |value|
-        value.length == 2 && value[0].is_a?(Integer) && value[0].between?(0, 23) &&
-          value[1].is_a?(Integer) && value[1].between?(0, 59)
-      end
-    }.freeze
     FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env missed].freeze
     LABEL_PREFIX = 'underground.svc.'.freeze
     PLIST_HEADER = [
@@ -47,29 +33,32 @@ module UG
     STATE_DIR = '.local/state/underground/services'.freeze
     MAX_LIMIT = Schedule::MAX_LIMIT
     MAX_LIST = 200
+    NAME_SPEC = { type: 'string', pattern: NAME_RE, required: true }.freeze
+    COMMIT_SPEC = { type: 'string', pattern: COMMIT_RE, required: true }.freeze
+    INTERVAL_SPEC = { type: 'integer', allow_nil: true, pattern: ->(v) { v.between?(1, 86_400) } }.freeze
+    CALENDAR_SPEC = {
+      type: 'array', allow_nil: true,
+      pattern: lambda do |v|
+        v.length == 2 && v[0].is_a?(Integer) && v[0].between?(0, 23) &&
+          v[1].is_a?(Integer) && v[1].between?(0, 59)
+      end
+    }.freeze
     CODE_SEARCH = begin
       doc = Files.read_json(File.join(__dir__, 'code_search.json'), 65_536)
-      valid = doc.is_a?(Hash) &&
-              doc['env_containers'].is_a?(Array) &&
-              doc['env_containers'].all? { |key| key.is_a?(String) } &&
-              doc['env_keys'].is_a?(Hash) &&
-              doc['env_keys'].values.all? { |list| list.is_a?(Array) && list.all? { |key| key.is_a?(String) } } &&
-              %w[native_keys system_path option_flags letter_flags option_prefixes].all? do |key|
-                doc[key].is_a?(Array) && doc[key].all? { |item| item.is_a?(String) }
-              end
-      unless valid
+      list = ->(v) { v.is_a?(Array) && v.all? { |x| x.is_a?(String) } }
+      keys = %w[env_containers native_keys system_path option_flags letter_flags option_prefixes]
+      ok = doc.is_a?(Hash) && keys.all? { |k| list.call(doc[k]) } &&
+           doc['env_keys'].is_a?(Hash) && doc['env_keys'].values.all?(&list)
+      unless ok
         raise UG::Error.new(77, 'service-confinement', 'the code search rules are not available', 'run ug-setup')
       end
       doc
     end
 
-    # Only pass public facts and fixed messages, never the command's raw response.
     def self.public_result(program, facts, message)
-      {
-        'format' => FORMAT, 'program' => program, 'state' => message ? 'attention' : 'ok',
+      { 'format' => FORMAT, 'program' => program, 'state' => message ? 'attention' : 'ok',
         'facts' => facts.map { |name, text| { 'name' => name, 'text' => text } },
-        'messages' => message ? [message] : []
-      }
+        'messages' => message ? [message] : [] }
     end
 
     def self.text?(value, max = nil)
@@ -100,6 +89,11 @@ module UG
       unsafe!(text, "restore #{label} from a known good copy in the owner folder, then run ug-sync again")
     end
 
+    READ_ERRORS = {
+      not_plain: 'is not a plain file', unsafe: 'is not a plain file', unreadable_mode: 'is not readable',
+      large: 'is too large', disappeared: 'disappeared while reading', unreadable: 'could not be read'
+    }.freeze
+
     def self.read_state(path, max, uid: Process.uid)
       st = Files.lstat(path)
       return [:missing, nil] unless st
@@ -126,8 +120,7 @@ module UG
       return :owner unless Array(uids).include?(st.uid)
       return :owner_only if owner_only && (st.mode & 0o077) != 0
       return :mode if (st.mode & 0o022) != 0 || (st.mode & 0o444) == 0
-      return :large if max && st.size > max
-      nil
+      max && st.size > max ? :large : nil
     end
 
     def self.read_protected(path, max, uids:, owner_only: false, hardlink: true)
@@ -151,12 +144,10 @@ module UG
       case status
       when :ok then doc
       when :missing then :missing
-      when :not_plain, :unsafe then owner_unsafe!(label, "#{label} is not a plain file")
-      when :unreadable_mode then owner_unsafe!(label, "#{label} is not readable")
-      when :large then owner_unsafe!(label, "#{label} is too large")
-      when :disappeared then owner_unsafe!(label, "#{label} disappeared while reading")
-      when :unreadable then owner_unsafe!(label, "#{label} could not be read")
-      else owner_unsafe!(label, "#{label} is not valid JSON")
+      when :invalid then owner_unsafe!(label, "#{label} is not valid JSON")
+      else
+        text = READ_ERRORS[status]
+        owner_unsafe!(label, "#{label} #{text || 'is not valid JSON'}")
       end
     end
 
@@ -165,12 +156,10 @@ module UG
       return {} unless Files.lstat(path)
       doc = UG.yaml(path)
       return {} unless doc.is_a?(Hash) && doc['tools'].is_a?(Array)
-      out = {}
-      doc['tools'].each do |entry|
+      doc['tools'].each_with_object({}) do |entry, out|
         next unless entry.is_a?(Hash) && entry['name'].is_a?(String) && entry['version'].is_a?(String)
         out[entry['name']] = entry['version']
       end
-      out
     rescue UG::Error
       {}
     end
@@ -183,7 +172,9 @@ module UG
       doc = UG.yaml(path)
       doc = {} if doc.nil?
       invalid!('services.yml must hold a map') unless doc.is_a?(Hash)
-      doc.each_key { |key| invalid!("services.yml: unknown field #{safe_field(key)}") unless %w[format services].include?(key) }
+      doc.each_key do |k|
+        invalid!("services.yml: unknown field #{safe_field(k)}") unless %w[format services].include?(k)
+      end
       invalid!('services.yml: format must be 1') if doc.key?('format') && doc['format'] != 1
       list = doc.key?('services') ? doc['services'] : []
       invalid!('services.yml: services must be a list') unless list.is_a?(Array)
@@ -195,51 +186,59 @@ module UG
       routes = {}
       list.each_with_index.map do |raw, index|
         where = "services.yml item #{index + 1}"
+        bad = ->(text) { invalid!("#{where}: #{text}") }
         invalid!("#{where} must be a map") unless raw.is_a?(Hash)
-        raw.each_key { |key| invalid!("#{where}: unknown field #{safe_field(key)}") unless FIELDS.include?(key) && key.is_a?(String) }
+        raw.each_key do |k|
+          invalid!("#{where}: unknown field #{safe_field(k)}") unless FIELDS.include?(k) && k.is_a?(String)
+        end
         name = raw['name']
-        invalid!("#{where}: name must be lowercase letters, digits, dot, dash or underscore") unless name.is_a?(String) && NAME_RE =~ name
+        unless name.is_a?(String) && NAME_RE =~ name
+          bad.call('name must be lowercase letters, digits, dot, dash or underscore')
+        end
         folded = Paths.fold(name)
-        invalid!("#{where}: name #{name} repeats") if names.key?(folded)
+        bad.call("name #{name} repeats") if names.key?(folded)
         names[folded] = true
         as = raw.key?('as') ? raw['as'] : 'agent'
-        invalid!("#{where}: as must be agent or owner") unless %w[agent owner].include?(as)
+        bad.call('as must be agent or owner') unless %w[agent owner].include?(as)
         run = raw['run']
-        invalid!("#{where}: run must be a list of the program and its arguments") unless run.is_a?(Array) && run.length.between?(1, 101)
-        run.each { |token| invalid!("#{where}: run tokens must be short text without control characters") unless text?(token, 500) }
+        unless run.is_a?(Array) && run.length.between?(1, 101)
+          bad.call('run must be a list of the program and its arguments')
+        end
+        run.each { |t| bad.call('run tokens must be short text without control characters') unless text?(t, 500) }
         check_run!(run, as, owner_only, source, where)
         when_raw = raw['when']
         schedule = Schedule.parse_when(when_raw, where)
         missed = nil
         if raw.key?('missed')
-          invalid!("#{where}: missed needs when every or at") unless %w[every at].include?(schedule['kind'])
+          bad.call('missed needs when every or at') unless %w[every at].include?(schedule['kind'])
           missed = raw['missed']
-          invalid!("#{where}: missed must be skip or coalesce") unless %w[skip coalesce].include?(missed)
+          bad.call('missed must be skip or coalesce') unless %w[skip coalesce].include?(missed)
         end
         missed = 'skip' if missed.nil? && %w[every at].include?(schedule['kind'])
         requires = raw.key?('requires_tool') ? parse_requires(raw['requires_tool'], tools, where) : nil
-        route = nil
-        upstream = nil
+        route = upstream = nil
         if raw.key?('route')
           route = raw['route']
           unless route.is_a?(String) && valid_route?(route)
             invalid!("#{where}: route must be a plain subpath such as /example")
           end
           froute = Paths.fold(route)
-          invalid!("#{where}: route #{route} repeats") if routes.key?(froute)
+          bad.call("route #{route} repeats") if routes.key?(froute)
           routes[froute] = true
-          invalid!("#{where}: route needs upstream") unless raw.key?('upstream')
+          bad.call('route needs upstream') unless raw.key?('upstream')
           upstream = parse_upstream(raw['upstream'], where)
         elsif raw.key?('upstream')
-          invalid!("#{where}: upstream needs route")
+          bad.call('upstream needs route')
         end
         allowed = []
         if raw.key?('allowed_args')
-          invalid!("#{where}: allowed_args needs when: on call") unless schedule['kind'] == 'on_call'
+          bad.call('allowed_args needs when: on call') unless schedule['kind'] == 'on_call'
           list_args = raw['allowed_args']
-          invalid!("#{where}: allowed_args must be a list of words or regular expressions") unless list_args.is_a?(Array) && list_args.length <= 50
+          unless list_args.is_a?(Array) && list_args.length <= 50
+            bad.call('allowed_args must be a list of words or regular expressions')
+          end
           list_args.each do |pat|
-            invalid!("#{where}: allowed_args entries must be text without control characters") unless text?(pat, 200)
+            bad.call('allowed_args entries must be text without control characters') unless text?(pat, 200)
             begin
               Regexp.new(pat)
             rescue RegexpError
@@ -252,18 +251,20 @@ module UG
         env = nil
         if raw.key?('env')
           env_raw = raw['env']
-          invalid!("#{where}: env must be a map of at most 100 environment variables") unless env_raw.is_a?(Hash) && env_raw.length <= 100
+          unless env_raw.is_a?(Hash) && env_raw.length <= 100
+            bad.call('env must be a map of at most 100 environment variables')
+          end
           env = {}
           env_raw.each do |key, value|
-            invalid!("#{where}: env entries must be short text without control characters") unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && text?(value, 500)
+            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && text?(value, 500)
+            bad.call('env entries must be short text without control characters') unless ok
             env[key] = value
           end
         end
         entry = {
-          'name' => name, 'run' => run, 'as' => as, 'when' => when_raw,
-          'when_kind' => schedule['kind'], 'interval' => schedule['interval'],
-          'calendar' => schedule['calendar'], 'requires' => requires, 'route' => route,
-          'upstream' => upstream, 'allowed_args' => allowed, 'limit' => limit
+          'name' => name, 'run' => run, 'as' => as, 'when' => when_raw, 'when_kind' => schedule['kind'],
+          'interval' => schedule['interval'], 'calendar' => schedule['calendar'], 'requires' => requires,
+          'route' => route, 'upstream' => upstream, 'allowed_args' => allowed, 'limit' => limit
         }
         entry['missed'] = missed if missed
         entry['env'] = env if env
@@ -339,8 +340,7 @@ module UG
         invalid!("#{where}: store: needs a plain relative path") unless Paths.plain_relative?(rel)
         [:store, rel]
       elsif token.start_with?('tool:')
-        rest = token[5..-1]
-        parts = rest.split('/', 2)
+        parts = token[5..-1].split('/', 2)
         invalid!("#{where}: tool: needs <name>/<plain path>") unless parts.length == 2 && NAME_RE =~ parts[0] && Paths.plain_relative?(parts[1])
         [:tool, parts[0], parts[1]]
       elsif token.start_with?('source:')
@@ -365,16 +365,12 @@ module UG
       run.each_with_index do |token, index|
         next unless token == '--config'
         nxt = run[index + 1]
-        invalid!("#{where}: --config must name a store file") if nxt.nil?
-        if nxt.start_with?('store:')
-          invalid!("#{where}: --config must name a store file") unless Paths.plain_relative?(nxt[6..-1])
-          has_store_config = true
-        elsif nxt.start_with?('source:')
-          rel = nxt[7..-1]
-          invalid!("#{where}: --config must name a store file") unless as == 'owner' && owner_only.is_a?(Array) && Paths.under_any?(rel, owner_only)
-        else
-          invalid!("#{where}: --config must name a store file")
-        end
+        ok = nxt.is_a?(String) && if nxt.start_with?('store:')
+                                    has_store_config = Paths.plain_relative?(nxt[6..-1])
+                                  elsif nxt.start_with?('source:')
+                                    as == 'owner' && owner_only.is_a?(Array) && Paths.under_any?(nxt[7..-1], owner_only)
+                                  end
+        invalid!("#{where}: --config must name a store file") unless ok
       end
       invalid!("#{where}: a tool run needs --config with a store file") if first[0] == :tool && !has_store_config
     end
@@ -391,18 +387,16 @@ module UG
       unsafe!("#{where}: source:#{rel} is a link or special file") if st.symlink? || !(st.file? || st.directory?)
     end
 
-    def self.resolve_token(token, root, store, data, commit)
-      kind = token_kind(token, 'run')
-      case kind[0]
-      when :store then File.join(store, commit, kind[1])
-      when :tool then File.join(root, 'tools', kind[1], 'current', kind[2])
-      when :source then File.join(data, 'commits', commit, kind[1])
-      else token
-      end
-    end
-
     def self.resolve_argv(run, root, store, data, commit)
-      run.map { |token| resolve_token(token, root, store, data, commit) }
+      run.map do |token|
+        kind = token_kind(token, 'run')
+        case kind[0]
+        when :store then File.join(store, commit, kind[1])
+        when :tool then File.join(root, 'tools', kind[1], 'current', kind[2])
+        when :source then File.join(data, 'commits', commit, kind[1])
+        else token
+        end
+      end
     end
 
     def self.definition_payload(entry, fields, job = nil)
@@ -414,7 +408,8 @@ module UG
 
     def self.service_definition_digest(entry, job_digest = nil)
       return nil unless entry.is_a?(Hash)
-      definition_payload(entry, %w[name run as when when_kind interval calendar requires route upstream allowed_args limit env missed], job_digest)
+      fields = %w[name run as when when_kind interval calendar requires route upstream allowed_args limit env missed]
+      definition_payload(entry, fields, job_digest)
     end
 
     def self.tool_parts(root, arg)
@@ -441,10 +436,9 @@ module UG
       end
       requires = spec['requires'].is_a?(Hash) ? [spec['requires']['name'], spec['requires']['version']] : nil
       data = {
-        'name' => spec['name'], 'as' => spec['as'], 'commit' => spec['commit'],
-        'argv' => spec['argv'], 'paths' => spec['paths'], 'limit' => spec['limit'],
-        'allowed_args' => spec['allowed_args'], 'requires' => requires, 'log' => spec['log'],
-        'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
+        'name' => spec['name'], 'as' => spec['as'], 'commit' => spec['commit'], 'argv' => spec['argv'],
+        'paths' => spec['paths'], 'limit' => spec['limit'], 'allowed_args' => spec['allowed_args'],
+        'requires' => requires, 'log' => spec['log'], 'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
       }
       data['env'] = spec['env'] if spec['env'].is_a?(Hash) && !spec['env'].empty?
       Digest::SHA256.hexdigest(JSON.generate(data))
@@ -499,9 +493,7 @@ module UG
         'format' => 1, 'time' => now_iso, 'level' => level,
         'run' => run.to_s, 'block' => block.to_s, 'text' => clean
       }
-      File.open(path, File::WRONLY | File::CREAT | File::APPEND, 0o600) do |f|
-        f.write(JSON.generate(entry) + "\n")
-      end
+      File.open(path, File::WRONLY | File::CREAT | File::APPEND, 0o600) { |f| f.write(JSON.generate(entry) + "\n") }
       true
     rescue StandardError
       false
@@ -525,20 +517,14 @@ module UG
         candidate = File.join(dir, name)
         return candidate if File.file?(candidate) && File.executable?(candidate)
       end
-      extra.each do |candidate|
-        return candidate if File.file?(candidate) && File.executable?(candidate)
-      end
+      extra.each { |c| return c if File.file?(c) && File.executable?(c) }
       nil
     end
 
     class Confinement
       SANDBOX = '/usr/bin/sandbox-exec'.freeze
 
-      def self.sandbox_path
-        SANDBOX
-      end
-
-      def self.check_sandbox!(path = sandbox_path)
+      def self.check_sandbox!(path = SANDBOX)
         st = Files.lstat(path)
         ok = st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
         unless ok
@@ -562,15 +548,15 @@ module UG
         lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
                  '  (literal "/dev/null")']
         paths.each { |path| lines << "  (subpath #{quote(path)})" }
-        lines << ')'
-        lines.join("\n") + "\n"
+        (lines << ')').join("\n") + "\n"
       end
 
       def self.redirect_env(home, layout, tool)
         env = {}
         return env if tool.nil?
-        state_root = Array(layout['state']).find { |path| path.is_a?(String) && path.start_with?(".local/state/ug-data/#{tool}/") }
-        cache_root = Array(layout['cache']).find { |path| path.is_a?(String) && path.start_with?(".cache/ug-data/#{tool}/") }
+        prefix = ".local/state/ug-data/#{tool}/"
+        state_root = Array(layout['state']).find { |p| p.is_a?(String) && p.start_with?(prefix) }
+        cache_root = Array(layout['cache']).find { |p| p.is_a?(String) && p.start_with?(".cache/ug-data/#{tool}/") }
         if state_root
           env['HOME'] = File.join(home, state_root)
         end
@@ -589,41 +575,36 @@ module UG
       def initialize(config, data, store)
         @config = config.is_a?(Hash) ? config : {}
         account = @config['account'].is_a?(Hash) ? @config['account'] : {}
-        @owner = account['owner'].to_s
-        @agent = account['name'].to_s
-        @root = account['folder'].to_s
+        @owner, @agent, @root = account.values_at('owner', 'name', 'folder').map(&:to_s)
         @data = data.to_s
         @store = store.to_s
         @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
         UG.validate_proxy_port!(@proxy_port)
       end
 
-      attr_reader :root, :data, :store, :owner, :agent
-
-      def owner_home
-        pw = Etc.getpwnam(@owner)
-        pw && pw.dir.is_a?(String) ? pw.dir : nil
+      def passwd(name, field)
+        pw = Etc.getpwnam(name)
+        value = pw.public_send(field)
+        value.is_a?(field == :uid ? Integer : String) ? value : nil
       rescue StandardError
         nil
       end
 
+      def owner_home
+        passwd(@owner, :dir)
+      end
+
       def owner_uid
-        pw = Etc.getpwnam(@owner)
-        pw && pw.uid.is_a?(Integer) ? pw.uid : nil
-      rescue StandardError
-        nil
+        passwd(@owner, :uid)
+      end
+
+      def agent_home
+        passwd(@agent, :dir)
       end
 
       def owner_uid_here
         uid = owner_uid
         uid && Process.uid == uid ? uid : nil
-      end
-
-      def agent_home
-        pw = Etc.getpwnam(@agent)
-        pw && pw.dir.is_a?(String) ? pw.dir : nil
-      rescue StandardError
-        nil
       end
 
       def current_commit
@@ -633,51 +614,33 @@ module UG
         target = File.readlink(current)
         return nil unless COMMIT_RE =~ target
         dst = Files.lstat(File.join(@store, target))
-        return nil unless dst && dst.directory? && !dst.symlink?
-        target
+        dst && dst.directory? && !dst.symlink? ? target : nil
       rescue StandardError
         nil
       end
 
-      def state_path
-        File.join(@data, 'services.state.json')
-      end
-
-      def applied_path
-        File.join(@data, 'services.applied.json')
-      end
-
       STATE_FIELDS = %w[format enabled].freeze
       APPLIED_FIELDS = %w[format commit jobs routes].freeze
+      PRINTABLE_SPEC = { type: 'string', pattern: PRINTABLE_RE }.freeze
       ROUTE_SCHEMA = {
         'name' => NAME_SPEC,
-        'path' => { type: 'string', pattern: ->(value) { Services.valid_route?(value) }, required: true },
-        'upstream' => { type: 'string', pattern: ->(value) { Services.valid_upstream?(value) }, required: true },
-        'port' => { type: 'integer', pattern: ->(value) { value.between?(1, 65_535) }, required: true }
+        'path' => { type: 'string', pattern: ->(v) { Services.valid_route?(v) }, required: true },
+        'upstream' => { type: 'string', pattern: ->(v) { Services.valid_upstream?(v) }, required: true },
+        'port' => { type: 'integer', pattern: ->(v) { v.between?(1, 65_535) }, required: true }
       }.freeze
-      PRINTABLE_SPEC = { type: 'string', pattern: PRINTABLE_RE }.freeze
       JOB_SCHEMA = {
-        'name' => NAME_SPEC,
-        'as' => { type: 'string', value: %w[owner agent], required: true },
+        'name' => NAME_SPEC, 'as' => { type: 'string', value: %w[owner agent], required: true },
         'when_kind' => { type: 'string', value: %w[always every at on_call], required: true },
-        'when' => PRINTABLE_SPEC,
-        'interval' => INTERVAL_SPEC,
-        'calendar' => CALENDAR_SPEC,
+        'when' => PRINTABLE_SPEC, 'interval' => INTERVAL_SPEC, 'calendar' => CALENDAR_SPEC,
         'argv' => { type: 'array', required: true, min: 1, of: PRINTABLE_SPEC },
         'paths' => { type: 'array', required: true, of: PRINTABLE_SPEC },
-        'limit' => { type: 'integer', allow_nil: true, pattern: ->(value) { value.between?(1, Services::MAX_LIMIT) } },
+        'limit' => { type: 'integer', allow_nil: true, pattern: ->(v) { v.between?(1, Services::MAX_LIMIT) } },
         'missed' => { type: 'string', allow_nil: true, value: %w[skip coalesce] },
         'allowed_args' => { type: 'array', of: PRINTABLE_SPEC.merge(min: 1, max: 200) },
-        'tool_versions' => {
-          type: 'map',
-          key: { type: 'string', pattern: ->(key) { UG::Tools.valid_name?(key) } },
-          values: { type: 'string', pattern: ->(version) { Tools.valid_version?(version) } }
-        },
-        'env' => {
-          type: 'map', max: 100,
-          key: { type: 'string', pattern: /\A[A-Za-z_][A-Za-z0-9_]*\z/ },
-          values: PRINTABLE_SPEC.merge(max: 500)
-        },
+        'tool_versions' => { type: 'map', key: { type: 'string', pattern: ->(key) { UG::Tools.valid_name?(key) } },
+                             values: { type: 'string', pattern: ->(version) { Tools.valid_version?(version) } } },
+        'env' => { type: 'map', max: 100, key: { type: 'string', pattern: /\A[A-Za-z_][A-Za-z0-9_]*\z/ },
+                   values: PRINTABLE_SPEC.merge(max: 500) },
         'requires' => {
           type: 'map', allow_nil: true,
           fields: {
@@ -685,26 +648,13 @@ module UG
             'version' => { type: 'string', pattern: ->(version) { Tools.valid_version?(version) }, required: true }
           }
         },
-        'route' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_route?(value) } },
-        'upstream' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_upstream?(value) } },
-        'log' => PRINTABLE_SPEC.merge(allow_nil: true),
-        'commit' => COMMIT_SPEC,
-        'enabled' => { type: 'boolean', value: true, required: true },
-        'held' => { type: 'boolean' },
+        'route' => { type: 'string', allow_nil: true, pattern: ->(v) { Services.valid_route?(v) } },
+        'upstream' => { type: 'string', allow_nil: true, pattern: ->(v) { Services.valid_upstream?(v) } },
+        'log' => PRINTABLE_SPEC.merge(allow_nil: true), 'commit' => COMMIT_SPEC,
+        'enabled' => { type: 'boolean', value: true, required: true }, 'held' => { type: 'boolean' },
         'error' => PRINTABLE_SPEC.merge(allow_nil: true),
         'job_digest' => { type: 'string', allow_nil: true, pattern: DIGEST_RE }
       }.freeze
-
-      def load_state!
-        label = 'services.state.json'
-        doc = load_doc!(state_path, 262_144, label, STATE_FIELDS)
-        return nil if doc.nil?
-        names = doc['enabled']
-        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
-          Services.owner_unsafe!(label, "#{label} needs a list of unique service names")
-        end
-        doc
-      end
 
       def load_doc!(path, max, label, fields)
         doc = Services.read_owner_json!(path, max, label)
@@ -720,19 +670,25 @@ module UG
       end
 
       def enabled_names
-        doc = load_state!
-        return [] unless doc
+        label = 'services.state.json'
+        doc = load_doc!(File.join(@data, 'services.state.json'), 262_144, label, STATE_FIELDS)
+        return [] if doc.nil?
+        names = doc['enabled']
+        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
+          Services.owner_unsafe!(label, "#{label} needs a list of unique service names")
+        end
         doc['enabled'].sort
       end
 
       def set_enabled(names)
         clean = names.select { |n| n.is_a?(String) && Services::NAME_RE =~ n }.uniq.sort
-        Files.write(state_path, JSON.generate('format' => FORMAT, 'enabled' => clean) + "\n", 0o600)
+        doc = JSON.generate('format' => FORMAT, 'enabled' => clean) + "\n"
+        Files.write(File.join(@data, 'services.state.json'), doc, 0o600)
       end
 
       def read_applied
         label = 'services.applied.json'
-        doc = load_doc!(applied_path, 1_048_576, label, APPLIED_FIELDS)
+        doc = load_doc!(File.join(@data, 'services.applied.json'), 1_048_576, label, APPLIED_FIELDS)
         return { 'jobs' => {}, 'routes' => [] } unless doc
         unless doc['commit'].is_a?(String) && COMMIT_RE =~ doc['commit']
           Services.owner_unsafe!(label, 'services.applied.json commit must be a commit id')
@@ -765,14 +721,14 @@ module UG
         doc
       end
 
-      def apply(commit: nil, check: false, lock: true, &before_routes)
-        return apply_inner(commit: commit, check: check, &before_routes) if check || !lock
+      def apply(commit: nil, lock: true, &before_routes)
+        return apply_inner(commit: commit, &before_routes) unless lock
         Services.with_lock(File.join(@data, 'services.lock'), 'services-busy', 'another service update is running') do
-          apply_inner(commit: commit, check: false, &before_routes)
+          apply_inner(commit: commit, &before_routes)
         end
       end
 
-      def apply_inner(commit:, check:)
+      def apply_inner(commit:)
         enabled = enabled_names
         prev_applied = read_applied
         commit = current_commit if commit.nil?
@@ -780,7 +736,6 @@ module UG
         manifest = manifest_for(commit)
         entries = manifest['services']
         prev_jobs = prev_applied['jobs']
-        # Permission to run in one account does not transfer to another.
         kept_enabled = entries.each_with_object([]) do |entry, kept|
           name = entry['name']
           next unless enabled.include?(name)
@@ -792,7 +747,7 @@ module UG
         enabled = kept_enabled
         owner_home = owner_home()
         agent_home = agent_home()
-        if !check && !entries.empty? && (owner_home.nil? || agent_home.nil?)
+        if !entries.empty? && (owner_home.nil? || agent_home.nil?)
           raise UG::Error.new(78, 'services-settings', 'the account homes cannot be read', 'check the account settings')
         end
         desired = {}
@@ -802,6 +757,8 @@ module UG
         states = {}
         error_names = {}
         routes = []
+        owner_services = []
+        agent_services = []
         reply = lambda do |reply_routes, reply_problems|
           { 'facts' => facts.sort_by { |f| f['name'] }, 'problems' => reply_problems,
             'held' => held.uniq.sort, 'states' => states, 'routes' => reply_routes }
@@ -814,87 +771,113 @@ module UG
           states[name] = { 'state' => 'error', 'text' => text }
         end
         entries.each do |entry|
+          next unless entry.is_a?(Hash) && entry['name'].is_a?(String) && Services::NAME_RE =~ entry['name']
           name = entry['name']
-          next unless name.is_a?(String) && Services::NAME_RE =~ name
+          spec = build_spec(entry, commit, owner_home, agent_home)
           enabled_now = enabled.include?(name)
-          unless enabled_now
+          if !enabled_now
             facts << { 'name' => "service #{name}", 'text' => 'off' }
             states[name] = { 'state' => 'off' }
-            next
-          end
-          if !Services.required_tool_installed?(@root, entry)
+          elsif !Services.required_tool_installed?(@root, entry)
             held << name
             facts << { 'name' => "service #{name}", 'text' => "held: needs #{entry['requires']['name']}@#{entry['requires']['version']}" }
             prev = prev_jobs[name]
             desired[name] = prev.merge('held' => true, 'enabled' => true) if prev.is_a?(Hash)
             states[name] = { 'state' => 'held' }
-            next
-          end
-          spec = build_spec(entry, commit, owner_home, agent_home)
-          if spec['error']
+          elsif spec['error']
             prev = prev_jobs[name]
             desired[name] = prev.merge('enabled' => true, 'error' => spec['error']) if prev.is_a?(Hash)
             mark_error.call(name, spec['error'])
+          else
+            desired[name] = spec
+            facts << { 'name' => "service #{name}", 'text' => service_summary(spec) }
+            states[name] = { 'state' => 'on', 'when' => spec['when_kind'] }
+          end
+          if desired[name]
+            built = desired[name].dup
+            built['enabled'] = enabled.include?(name)
+            built['held'] = built['held'] == true
+          else
+            built = spec
+            built['enabled'] = false
+            built['held'] = held.include?(name) || !Services.required_tool_installed?(@root, entry)
+          end
+          item = ITEM_FIELDS.each_with_object({}) { |key, out| out[key] = built[key] }
+          item['allowed_args'] ||= []
+          item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
+          item['tool_versions'] = built['tool_versions'] if built['tool_versions']
+          if %w[every at].include?(built['when_kind'])
+            item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
+          end
+          job_digest = nil
+          if built['when_kind'] == 'always'
+            job_digest = built['job_digest']
+            unless job_digest.is_a?(String) && Services::DIGEST_RE.match?(job_digest)
+              job_digest = Services.job_digest(built, @root) if built['argv'].is_a?(Array) && !built['argv'].empty?
+            end
+            item['job_digest'] = job_digest if job_digest
+          end
+          item['definition_digest'] = Services.service_definition_digest(entry, job_digest)
+          item['error'] = built['error'] if built['error']
+          (built['as'] == 'agent' ? agent_services : owner_services) << item
+        end
+        meta = {
+          'format' => FORMAT, 'commit' => commit,
+          'account' => { 'name' => @agent, 'owner' => @owner, 'folder' => @root }
+        }
+        if manifest.is_a?(Hash) && manifest['writable'].is_a?(Hash) && !manifest['writable'].empty?
+          meta['writable'] = manifest['writable']
+          meta['protected'] = manifest['protected'].is_a?(Array) ? manifest['protected'] : []
+        end
+        owner_doc = meta.merge('services' => owner_services + agent_services)
+        runtime = [owner_doc, meta.merge('services' => agent_services)]
+        route_plan_data = plan_routes(desired, error_names, prev_applied['routes'])
+        route_state = { 'current' => route_plan_data['previous'].dup, 'withdrawn' => {}, 'failed' => {},
+                        'problems' => route_plan_data['problems'].dup }
+        prev_keys = route_plan_data['previous']
+        initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| prev_keys.key?(k) }
+        withdraw_routes(route_plan_data, initial_keys, route_state)
+        unless route_state['failed'].empty?
+          abort_routes = route_result(route_plan_data, route_state, {}, route_plan_data['previous'].keys, false)
+          unless route_state['withdrawn'].empty?
+            prior = prev_applied['commit']
+            abort_commit = prior.is_a?(String) && COMMIT_RE =~ prior ? prior : commit
+            write_applied(abort_commit, prev_applied['jobs'], abort_routes)
+          end
+          return reply.call(abort_routes, problems + route_state['problems'])
+        end
+        set_enabled(kept_enabled) if enabled_changed
+        write_runtime_manifests(runtime)
+        results = reconcile_role(desired, prev_jobs, 'owner', owner_home).merge(reconcile_role(desired, prev_jobs, 'agent', agent_home))
+        retained = {}
+        results.each do |name, res|
+          next unless res.is_a?(Hash) && res['state'] == 'error'
+          text = res['text'].is_a?(String) ? res['text'] : 'the service did not start'
+          if name == '@agent'
+            problems << { 'id' => 'services-agent', 'text' => text,
+                          'do' => 'check the agent login and pinned host key, then run: ug-sync' }
+            prev_jobs.each { |n, s| retained[n] = s if scheduled_job?(s, 'agent') }
             next
           end
-          desired[name] = spec
-          facts << { 'name' => "service #{name}", 'text' => service_summary(spec) }
-          states[name] = { 'state' => 'on', 'when' => spec['when_kind'] }
+          retained[name] = prev_jobs[name] if prev_jobs[name].is_a?(Hash)
+          mark_error.call(name, text)
         end
-        runtime = build_runtime(commit, entries, desired, enabled, manifest, owner_home, agent_home, held)
-        route_plan_data = nil
-        route_state = nil
-        unless check
-          route_plan_data = plan_routes(desired, error_names, prev_applied['routes'])
-          route_state = { 'current' => route_plan_data['previous'].dup, 'withdrawn' => {}, 'failed' => {},
-                          'problems' => route_plan_data['problems'].dup }
-          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
-          withdraw_routes(route_plan_data, initial_keys, route_state)
-          unless route_state['failed'].empty?
-            abort_routes = route_result(route_plan_data, route_state, {}, route_plan_data['previous'].keys, false)
-            unless route_state['withdrawn'].empty?
-              abort_commit = prev_applied['commit'].is_a?(String) && COMMIT_RE =~ prev_applied['commit'] ? prev_applied['commit'] : commit
-              write_applied(abort_commit, prev_applied['jobs'], abort_routes)
-            end
-            return reply.call(abort_routes, problems + route_state['problems'])
-          end
+        status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names, facts)
+        problems.concat(status_problems)
+        final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
+        final_removed = route_plan_data['previous'].keys.reject { |k| final_new_by_key.key?(k) }.sort
+        extra_keys = final_removed.reject do |k|
+          route_plan_data['removed'].include?(k) || route_plan_data['changed'].include?(k) ||
+            route_state['withdrawn'].key?(k) || route_state['failed'].key?(k)
         end
-        if enabled_changed
-          set_enabled(kept_enabled) unless check
+        withdraw_routes(route_plan_data, extra_keys, route_state) unless extra_keys.empty?
+        if block_given? && !yield(desired, states)
+          routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, false)
+        else
+          routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, true)
         end
-        unless check
-          write_runtime_manifests(runtime)
-          results = reconcile_role(desired, prev_jobs, 'owner', owner_home).merge(reconcile_role(desired, prev_jobs, 'agent', agent_home))
-          retained = {}
-          results.each do |name, res|
-            next unless res.is_a?(Hash) && res['state'] == 'error'
-            text = res['text'].is_a?(String) ? res['text'] : 'the service did not start'
-            if name == '@agent'
-              problems << { 'id' => 'services-agent', 'text' => text,
-                            'do' => 'check the agent login and pinned host key, then run: ug-sync' }
-              prev_jobs.each { |n, s| retained[n] = s if scheduled_job?(s, 'agent') }
-              next
-            end
-            retained[name] = prev_jobs[name] if prev_jobs[name].is_a?(Hash)
-            mark_error.call(name, text)
-          end
-          status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names, facts)
-          problems.concat(status_problems)
-          final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
-          final_removed = route_plan_data['previous'].keys.reject { |k| final_new_by_key.key?(k) }.sort
-          extra_keys = final_removed.reject do |k|
-            route_plan_data['removed'].include?(k) || route_plan_data['changed'].include?(k) ||
-              route_state['withdrawn'].key?(k) || route_state['failed'].key?(k)
-          end
-          withdraw_routes(route_plan_data, extra_keys, route_state) unless extra_keys.empty?
-          if block_given? && !yield(desired, states)
-            routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, false)
-          else
-            routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, true)
-          end
-          problems.concat(route_state['problems'])
-          write_applied(commit, desired.merge(retained), routes)
-        end
+        problems.concat(route_state['problems'])
+        write_applied(commit, desired.merge(retained), routes)
         reply.call(routes, problems)
       rescue UG::Error
         raise
@@ -942,14 +925,11 @@ module UG
       end
 
       def service_summary(spec)
-        case spec['when_kind']
-        when 'always' then 'on (always)'
-        when 'every' then "on (every #{spec['interval']}s)"
-        when 'at'
-          cal = spec['calendar'] || [0, 0]
-          format('on (at %02d:%02d)', cal[0].to_i, cal[1].to_i)
-        else 'on (on call)'
-        end
+        return 'on (always)' if spec['when_kind'] == 'always'
+        return "on (every #{spec['interval']}s)" if spec['when_kind'] == 'every'
+        return 'on (on call)' unless spec['when_kind'] == 'at'
+        cal = spec['calendar'] || [0, 0]
+        format('on (at %02d:%02d)', cal[0].to_i, cal[1].to_i)
       end
 
       def service_problem(name, text)
@@ -962,8 +942,10 @@ module UG
       end
 
       def plist_filter(spec, home)
-        out = { 'name' => spec['name'], 'when_kind' => spec['when_kind'], 'interval' => spec['interval'],
-                'calendar' => spec['calendar'], 'log' => spec['log'] }
+        out = {
+          'name' => spec['name'], 'when_kind' => spec['when_kind'], 'interval' => spec['interval'],
+          'calendar' => spec['calendar'], 'log' => spec['log']
+        }
         if spec['when_kind'] == 'always'
           digest = spec['job_digest']
           digest = Services.job_digest(spec, @root) unless digest.is_a?(String) && Services::DIGEST_RE.match?(digest)
@@ -979,53 +961,9 @@ module UG
       ITEM_FIELDS = %w[name as when_kind interval calendar argv paths limit allowed_args requires log
                        enabled held route upstream commit].freeze
 
-      def build_runtime(commit, entries, desired, enabled, manifest, owner_home, agent_home, held = [])
-        owner_services = []
-        agent_services = []
-        entries.each do |entry|
-          next unless entry.is_a?(Hash) && entry['name'].is_a?(String) && Services::NAME_RE =~ entry['name']
-          name = entry['name']
-          built = desired[name]
-          if built
-            built = built.dup
-            built['enabled'] = enabled.include?(name)
-            built['held'] = built['held'] == true
-          else
-            built = build_spec(entry, commit, owner_home, agent_home)
-            built['enabled'] = false
-            built['held'] = held.include?(name) || !Services.required_tool_installed?(@root, entry)
-          end
-          item = ITEM_FIELDS.each_with_object({}) { |key, out| out[key] = built[key] }
-          item['allowed_args'] ||= []
-          item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
-          item['tool_versions'] = built['tool_versions'] if built['tool_versions']
-          item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip' if %w[every at].include?(built['when_kind'])
-          job_digest = nil
-          if built['when_kind'] == 'always'
-            job_digest = built['job_digest']
-            unless job_digest.is_a?(String) && Services::DIGEST_RE.match?(job_digest)
-              job_digest = Services.job_digest(built, @root) if built['argv'].is_a?(Array) && !built['argv'].empty?
-            end
-            item['job_digest'] = job_digest if job_digest
-          end
-          item['definition_digest'] = Services.service_definition_digest(entry, job_digest)
-          item['error'] = built['error'] if built['error']
-          (built['as'] == 'agent' ? agent_services : owner_services) << item
-        end
-        meta = {
-          'format' => FORMAT, 'commit' => commit,
-          'account' => { 'name' => @agent, 'owner' => @owner, 'folder' => @root }
-        }
-        if manifest.is_a?(Hash) && manifest['writable'].is_a?(Hash) && !manifest['writable'].empty?
-          meta['writable'] = manifest['writable']
-          meta['protected'] = manifest['protected'].is_a?(Array) ? manifest['protected'] : []
-        end
-        [meta.merge('services' => owner_services + agent_services), meta.merge('services' => agent_services)]
-      end
-
       def write_applied(commit, jobs, routes)
         doc = { 'format' => FORMAT, 'commit' => commit, 'jobs' => jobs, 'routes' => routes }
-        Files.write(applied_path, JSON.generate(doc) + "\n", 0o600)
+        Files.write(File.join(@data, 'services.applied.json'), JSON.generate(doc) + "\n", 0o600)
       end
 
       def write_runtime_manifests(runtime)
@@ -1133,14 +1071,12 @@ module UG
         add.call('completion', 'in progress') if info['in_progress']
         pending = info['pending']
         if pending.is_a?(Hash)
-          last = if info['last_confirmed'].is_a?(String) && !info['last_confirmed'].empty?
-                   info['last_confirmed']
-                 elsif info['last_end'].is_a?(String) && !info['last_end'].empty?
-                   exit_text = info['last_exit'].is_a?(Integer) ? "exit #{info['last_exit']}" : 'result unknown'
-                   "#{exit_text} at #{info['last_end']}"
-                 else
-                   'none'
-                 end
+          last = info['last_confirmed'] if info['last_confirmed'].is_a?(String) && !info['last_confirmed'].empty?
+          if last.nil? && info['last_end'].is_a?(String) && !info['last_end'].empty?
+            exit_text = info['last_exit'].is_a?(Integer) ? "exit #{info['last_exit']}" : 'result unknown'
+            last = "#{exit_text} at #{info['last_end']}"
+          end
+          last ||= 'none'
           add.call('last confirmed result', last)
           add.call('uncertain effect', pending['effect'].is_a?(String) && !pending['effect'].empty? ? pending['effect'] : "service #{name}")
           add.call('attempts', info['attempts'].is_a?(Integer) ? info['attempts'] : 1)
@@ -1212,7 +1148,8 @@ module UG
           end
           declared << { 'name' => name, 'path' => spec['route'], 'upstream' => spec['upstream'] }
         end
-        bin = Services.find_in_path('tailscale', ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'])
+        bin = Services.find_in_path('tailscale', ['/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+                                                  '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'])
         routes = []
         if @proxy_port.is_a?(Integer)
           routes = declared.map { |r| r.merge('port' => @proxy_port) }
@@ -1305,7 +1242,14 @@ module UG
             end
           end
         end
-        apply_route_sets(plan, state, new_by_key, set_keys, applied) if apply_sets
+        if apply_sets
+          set_keys.each do |key|
+            route = new_by_key[key]
+            old = plan['previous'][key]
+            next if state['failed'].key?(key)
+            set_route(plan, state, key, route, old, !old.nil? && state['withdrawn'].key?(key), applied)
+          end
+        end
         applied.values_at(*new_by_key.keys, *removed).compact
       end
 
@@ -1316,15 +1260,9 @@ module UG
           applied[key] = old if old && !old_removed
         end
         bin = plan['bin']
-        if bin.nil?
-          fail_set.call('the tailscale command was not found')
-          return
-        end
+        return fail_set.call('the tailscale command was not found') if bin.nil?
         _, conflict = route_port_check(bin, route['port'], current)
-        if conflict
-          fail_set.call(conflict)
-          return
-        end
+        return fail_set.call(conflict) if conflict
         ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
         post, post_error = read_port_status(bin, route['port'])
         if post_error
@@ -1347,26 +1285,14 @@ module UG
         state['problems'] << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
         conflict = route_port_conflict(post, route['port'], routes_on_port(current, route['port']))
         return unless conflict
-        if cleanup_route_after_conflict(bin, route)
-          applied.delete(key)
-          current.delete(key)
+        if bin && tailscale_serve(bin, route['port'], route['path'], 'off')
+          post, error = read_port_status(bin, route['port'])
+          if !error && route_handler_at(post, route['path']).nil?
+            applied.delete(key)
+            current.delete(key)
+          end
         end
         state['problems'] << route_problem(route['name'], conflict)
-      end
-
-      def apply_route_sets(plan, state, new_by_key, set_keys, applied)
-        set_keys.each do |key|
-          route = new_by_key[key]
-          old = plan['previous'][key]
-          next if state['failed'].key?(key)
-          set_route(plan, state, key, route, old, !old.nil? && state['withdrawn'].key?(key), applied)
-        end
-      end
-
-      def cleanup_route_after_conflict(bin, route)
-        return false unless bin && tailscale_serve(bin, route['port'], route['path'], 'off')
-        post, error = read_port_status(bin, route['port'])
-        !error && route_handler_at(post, route['path']).nil?
       end
 
       def routes_on_port(current, port)
@@ -1673,15 +1599,17 @@ module UG
 
       def find(name)
         entry = NAME_RE =~ name.to_s && @manifest['services'].find { |s| s.is_a?(Hash) && s['name'] == name }
-        Services.error!(2, 'service-refused', 'no such service is allowed for this account', 'check the service name') unless entry
+        unless entry
+          Services.error!(2, 'service-refused', 'no such service is allowed for this account', 'check the service name')
+        end
         entry
       end
 
       def guard_config
         account = @manifest['account'].is_a?(Hash) ? @manifest['account'] : {}
-        { 'account' => { 'name' => account['name'].to_s, 'owner' => account['owner'].to_s,
-                         'folder' => account['folder'].to_s },
-          'modules' => [], 'guard_extra' => nil }
+        account_doc = { 'name' => account['name'].to_s, 'owner' => account['owner'].to_s,
+                        'folder' => account['folder'].to_s }
+        { 'account' => account_doc, 'modules' => [], 'guard_extra' => nil }
       end
 
       def guard_check!(entry)
@@ -1694,10 +1622,10 @@ module UG
         doc = @manifest['writable']
         return empty unless doc.is_a?(Hash) && !doc.empty?
         require_relative 'places' unless defined?(UG::Places::Writable)
-        boundary = UG::Places::Writable.new(doc, home: home,
-                                            protected: Array(@manifest['protected']).select { |p| p.is_a?(String) },
-                                            protected_roots: %w[config owner tools bin lib wish logs].map { |name| File.join(@root, name) },
-                                            uid: Process.uid)
+        boundary = UG::Places::Writable.new(
+          doc, home: home, protected: Array(@manifest['protected']).select { |p| p.is_a?(String) },
+          protected_roots: %w[config owner tools bin lib wish logs].map { |name| File.join(@root, name) }, uid: Process.uid
+        )
         tools = entry_tools(entry)
         check_package_redirects!(doc, home) if @role == 'agent'
         return empty if tools.empty?
@@ -1707,36 +1635,30 @@ module UG
       def check_package_redirects!(doc, home)
         tools_dir = File.join(@root, 'tools')
         roots = begin
-          Dir.children(tools_dir).sort.each_with_object([]) do |name, found|
+          Dir.children(tools_dir).sort.flat_map do |name|
             dir = File.join(tools_dir, name)
-            entries = (Dir.children(dir).sort rescue [])
-            entries.each do |entry|
-              next if entry == 'current' || entry == '.lifecycle.json'
+            entries = (Dir.children(dir).sort rescue []).reject { |e| e == 'current' || e == '.lifecycle.json' }
+            entries.map do |entry|
               path = File.join(dir, entry)
-              real = Paths.real_path(path) if Files.lstat(path)&.directory?
-              found << real if real
-            end
+              Paths.real_path(path) if Files.lstat(path)&.directory?
+            end.compact
           end
         rescue SystemCallError
           []
         end
-        %w[config/current owner].each do |rel|
-          real = Paths.real_path(File.join(@root, rel))
-          roots << real if real && File.directory?(real)
-        end
+        extra = %w[config/current owner].map { |rel| Paths.real_path(File.join(@root, rel)) }
+        roots += extra.select { |real| real && File.directory?(real) }
         roots = roots.map { |path| Paths.real_path(path) || path }.uniq
         return if roots.empty?
         paths = Array(doc['state']) + Array(doc['cache'])
-        Array(doc['writes']).each do |write|
-          paths << write['path'] if write.is_a?(Hash) && write['path'].is_a?(String)
-        end
+        writes = Array(doc['writes']).map { |w| w['path'] if w.is_a?(Hash) && w['path'].is_a?(String) }
+        paths += writes.compact
         paths.each do |rel|
           next unless rel.is_a?(String) && !rel.empty?
           real = Paths.real_path(rel.start_with?('/') ? rel : File.join(home, rel))
-          if real && roots.any? { |root| Paths.under?(real, root) }
-            Services.error!(77, 'service-confinement', 'data path inside verified package',
-                            'keep agent data outside the verified package')
-          end
+          next unless real && roots.any? { |root| Paths.under?(real, root) }
+          Services.error!(77, 'service-confinement', 'data path inside verified package',
+                          'keep agent data outside the verified package')
         end
       end
 
@@ -1774,13 +1696,13 @@ module UG
         raise UG::Error.new(2, 'service-refused', 'too many arguments', 'use at most 50 short arguments') if args.length > 50
         allowed = Array(entry['allowed_args'])
         args.each do |arg|
-          ok = Services.text?(arg, 200) && allowed.any? { |pat|
+          ok = Services.text?(arg, 200) && allowed.any? do |pat|
             begin
               Regexp.new("\\A(?:#{pat})\\z").match?(arg)
             rescue RegexpError
               false
             end
-          }
+          end
           next if ok
           raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
         end
@@ -1883,10 +1805,6 @@ module UG
         nil
       end
 
-      def path_like_token?(token)
-        token.start_with?('/', '.', '~') || token.include?('/')
-      end
-
       def check_env_value!(name, value, roots, home)
         return unless value.is_a?(String) && !value.empty?
         check = ->(item) { code_search_unsafe! unless inside_release?(item, roots, home) }
@@ -1907,7 +1825,7 @@ module UG
               check.call(token[flag.length..-1])
             elsif rules['option_prefixes'].any? { |prefix| token.start_with?(prefix) }
               check.call(token.split('=', 2)[1].to_s)
-            elsif path_like_token?(token)
+            elsif token.start_with?('/', '.', '~') || token.include?('/')
               check.call(token)
             end
           end
@@ -2023,7 +1941,10 @@ module UG
           Services.error!(2, 'archived', "the archived tool #{archived} cannot start; reactivate it before starting",
                           'reactivate the tool and try again')
         end
-        raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
+        unless File.file?(program) && File.executable?(program)
+          raise UG::Error.new(2, 'service-start', 'the program could not be started',
+                              'check the program path and permissions')
+        end
         locks = []
         argv = lock_tool_writers(entry, argv, locks)
         state = load_runner_state(entry, home)
@@ -2038,13 +1959,18 @@ module UG
                        "service #{entry['name']} skipped #{missed} missed scheduled runs",
                        state['runs'].is_a?(Integer) ? state['runs'] : 0)
           end
-          return { 'runner_exit' => 0, 'child_exit' => 0, 'stdout' => '', 'stderr' => '', 'timed_out' => false, 'skipped' => true }
+          return { 'runner_exit' => 0, 'child_exit' => 0, 'stdout' => '', 'stderr' => '',
+                   'timed_out' => false, 'skipped' => true }
         end
         guard_check!(entry)
         confine = confinement_for(entry, home)
         limit = entry['limit'].is_a?(Integer) ? entry['limit'] : nil
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
-        entry['env'].each { |key, value| env[key] = value if key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && Services.text?(value) } if entry['env'].is_a?(Hash)
+        if entry['env'].is_a?(Hash)
+          entry['env'].each do |key, value|
+            env[key] = value if key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && Services.text?(value)
+          end
+        end
         env = env.merge(confine['env']) if confine
         check_launch_code_search!(entry, argv, env, home)
         pending = record_intent(entry, home, started, decision ? decision['updates'] : nil)
@@ -2074,7 +2000,8 @@ module UG
         out_text = out.force_encoding('UTF-8').scrub!(' ')
         err_text = err.force_encoding('UTF-8').scrub!(' ')
         record_state(entry, home, started, child_exit, timed_out, limit, signaled: signaled)
-        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
+        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text,
+          'stderr' => err_text, 'timed_out' => timed_out }
       ensure
         locks&.each(&:close)
       end
@@ -2142,15 +2069,12 @@ module UG
       end
 
       def runner_state(entry, prev, started)
-        state = prev.dup
-        state['format'] = FORMAT
-        state['name'] = entry['name']
-        state['commit'] = entry['commit']
-        state['last_start'] = started
-        state['limit'] = entry['limit']
-        state['runs'] = prev['runs'].is_a?(Integer) ? prev['runs'] : 0
-        state['failures'] = prev['failures'].is_a?(Integer) ? prev['failures'] : 0
-        state
+        base = {
+          'format' => FORMAT, 'name' => entry['name'], 'commit' => entry['commit'], 'last_start' => started,
+          'limit' => entry['limit'], 'runs' => prev['runs'].is_a?(Integer) ? prev['runs'] : 0,
+          'failures' => prev['failures'].is_a?(Integer) ? prev['failures'] : 0
+        }
+        prev.merge(base)
       end
 
       def record_intent(entry, home, started, schedule_updates = nil)
@@ -2192,19 +2116,15 @@ module UG
         nil
       end
 
-      def owner_uid
-        account = @manifest.is_a?(Hash) && @manifest['account'].is_a?(Hash) ? @manifest['account'] : {}
-        name = account['owner'].to_s
-        return nil if name.empty?
-        pw = Etc.getpwnam(name)
-        pw && pw.uid.is_a?(Integer) ? pw.uid : nil
-      rescue StandardError
-        nil
-      end
-
       def read_receipt(entry, pending)
         name = entry['name']
-        owner = owner_uid
+        account = @manifest.is_a?(Hash) && @manifest['account'].is_a?(Hash) ? @manifest['account'] : {}
+        owner_name = account['owner'].to_s
+        owner = begin
+          owner_name.empty? ? nil : Etc.getpwnam(owner_name).uid
+        rescue StandardError
+          nil
+        end
         unsafe = ->(text, action) { Services.error!(77, 'service-unsafe', text, action) }
         unsafe.call('the receipt owner account is unknown', 'check the account settings') unless owner
         agent = entry['as'] != 'owner'
@@ -2244,11 +2164,9 @@ module UG
         rescue JSON::ParserError, EncodingError
           uncertain.call
         end
-        fields = %w[format service action generation outcome]
-        unless doc.is_a?(Hash) && doc.keys.sort == fields.sort &&
-               doc['format'] == FORMAT && doc['service'] == name &&
-               doc['action'] == pending['id'] && doc['generation'] == pending['generation'] &&
-               %w[confirmed absent].include?(doc['outcome'])
+        unless doc.is_a?(Hash) && doc.keys.sort == %w[format service action generation outcome].sort &&
+               doc['format'] == FORMAT && doc['service'] == name && doc['action'] == pending['id'] &&
+               doc['generation'] == pending['generation'] && %w[confirmed absent].include?(doc['outcome'])
           uncertain.call
         end
         doc['outcome']
@@ -2291,13 +2209,8 @@ module UG
         nil
       end
 
-      def record_start(entry, home, started)
-        prev = load_runner_state(entry, home)
-        state = runner_state(entry, prev, started).merge(
-          'last_end' => prev['last_end'].is_a?(String) ? prev['last_end'] : nil,
-          'last_exit' => prev['last_exit'].is_a?(Integer) ? prev['last_exit'] : nil,
-          'timeout' => prev['timeout'] == true, 'start_failed' => false, 'start_pid' => Process.pid
-        )
+      def record_start(entry, home, _started)
+        state = load_runner_state(entry, home).merge('start_pid' => Process.pid)
         write_runner_state(entry, home, state)
         true
       rescue StandardError
