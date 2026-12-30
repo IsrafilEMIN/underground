@@ -798,16 +798,25 @@ t_52_12() {
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   omp-native:
-    harness: bogus
+    schema:
+      format: xml
+      keys: {}
 YAML
   ct_sync_run --check
-  assert_eq 78 "$CT_RC" "an invalid host harness name is refused: $CT_OUT"
-  assert_contains 'validators.omp-native' "$CT_OUT" 'the invalid harness validator is named'
+  assert_eq 78 "$CT_RC" "an invalid validator schema format is refused: $CT_OUT"
+  assert_contains 'validators.omp-native' "$CT_OUT" 'the invalid validator schema is named'
   cp "$CT_DIR/host-base.yml" "$CT_CONFIG" || fail 'restore the host config'
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   omp-native:
-    harness: omp
+    schema:
+      format: yaml
+      keys:
+        theme: string
+        model: string
+        modelRoles: map
+        memory: map
+        extensions: array
     seconds: 5
 YAML
   cat >"$CT_REPO/omp-config.yml" <<'YAML'
@@ -877,7 +886,16 @@ t_52_13() {
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   opencode-native:
-    harness: opencode
+    schema:
+      format: json
+      keys:
+        $schema: string
+        theme: string
+        model: string
+        provider: map
+        instructions: [string, array]
+        plugin: array
+        permission: map
     seconds: 5
 YAML
   cat >"$CT_REPO/opencode-config.json" <<'JSON'
@@ -939,7 +957,13 @@ t_52_14() {
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   hermes-native:
-    harness: hermes
+    schema:
+      format: yaml
+      keys:
+        _config_version: integer
+        agent: map
+        model: map
+        telemetry: map
 YAML
   cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
 # Hermes keeps this comment
