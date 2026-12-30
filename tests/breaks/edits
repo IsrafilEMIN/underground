@@ -3095,35 +3095,35 @@
 -      facts['enabled_count'] = result['enabled'].length.to_s
 +      facts['enabled_count'] = 'wrong'
 
-@ 53.1 core/lib/transfer.rb
+@ 53.1 migrate/rules.rb
 -      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
 +      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'].is_a?(Array)
 
-@ 53.2 core/lib/transfer.rb
+@ 53.2 migrate/rules.rb
 -      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
 +      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed)
 
-@ 53.3 core/lib/transfer.rb
+@ 53.3 migrate/rules.rb
 -      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
 +      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) &&
 
-@ 53.4 core/lib/transfer.rb
+@ 53.4 migrate/rules.rb
 -      review = [last, inactive].max + HOLD
 +      review = inactive + HOLD
 
-@ 53.5 core/lib/transfer.rb
+@ 53.5 migrate/rules.rb
 -        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
 +        approval['sha256'] == backup['sha256'] &&
 
-@ 54.1 core/lib/transfer.rb
+@ 54.1 migrate/account.rb
 -              'bytes' => bytes, 'sha256' => sha,
 +              'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
 
-@ 54.2 core/lib/transfer.rb
+@ 54.2 migrate/account.rb
 -               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
 +               got['mode'] == want['mode'] &&
 
-@ 54.3 core/lib/transfer.rb
+@ 54.3 migrate/rules.rb
 -      review = [last, inactive].max + HOLD
 +      review = inactive + HOLD
 
@@ -3204,11 +3204,11 @@
 -        ts['held'] = { 'version' => rejected_version, 'at' => iso, 'reason' => 'rejected' }
 +        ts['held'] = nil
 
-@ 47.37 core/lib/recovery.rb
+@ 47.37 core/lib/snapshot.rb
 -      unless digest_entries(live) == pair_record['data_digest']
 +      if false
 
-@ 47.38 core/lib/recovery.rb
+@ 47.38 core/lib/snapshot.rb
 -      raise unsafe!("executable in data boundary: #{rel}") if (st.mode & 0o111) != 0
 +      nil
 
@@ -3405,11 +3405,11 @@
 -  if ! err=$(pfctl -q -a "$ug_prod_anchor" -f "$(ug_fw_prod_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
 +  if false; then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
 
-@ 54.4 core/lib/transfer.rb
--                outfile.write(chunk)
-+                outfile.write('')
+@ 54.4 core/lib/paths.rb
+-              out.write(buffer)
++              out.write('')
 
-@ 54.5 core/lib/transfer.rb
+@ 54.5 migrate/account.rb
 -        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
 +        'hold_active' => false
 
@@ -3483,7 +3483,7 @@
 -        prune_slots = pairs.map { |p| p.is_a?(Hash) ? p['slot'] : nil }.compact.reject { |s| s == pair_slot }
 +        prune_slots = []
 
-@ 47.45 core/lib/recovery.rb
+@ 47.45 core/lib/snapshot.rb
 -      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
 +      false
 
@@ -3491,11 +3491,11 @@
 -      return file if file.flock(File::LOCK_EX | File::LOCK_NB)
 +      return file if true
 
-@ 54.7 core/lib/transfer.rb
+@ 54.7 migrate/account.rb
 -      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
 +      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
 
-@ 54.8 core/lib/transfer.rb
+@ 54.8 migrate/account.rb
 -    def self.remove_created_tree(path)
 +    def self.remove_created_tree(path)
 +      return
@@ -3584,46 +3584,46 @@
 -  response = UG::PublicReader.mcp_handle(message, default_published)
 +  response = ENV['OMP_HOME'] ? UG::PublicReader.mcp_handle(message, default_published) : nil
 
-@ 54.10 core/lib/transfer.rb
+@ 54.10 migrate/account.rb
 -      combined = shared + old_only + snapshot_only
 +      combined = old_logical + snapshot_logical
 
-@ 54.11 core/lib/transfer.rb
+@ 54.11 migrate/account.rb
 -      if free < stats['additional_bytes']
 +      if false
 
-@ 54.12 core/lib/transfer.rb
+@ 54.12 migrate/account.rb
 -    def self.compact(manifest, source_root, target_path, evidence, now)
 -      validate_restore_evidence(manifest, evidence, now)
 +    def self.compact(manifest, source_root, target_path, evidence, now)
 +      validate_restore_evidence(manifest, evidence, now) if false
 
-@ 54.13 core/lib/transfer.rb
+@ 54.13 migrate/account.rb
 -        'compact_accepted' => false,
 +        'compact_accepted' => true,
 
-@ 54.14 core/lib/transfer.rb
+@ 54.14 migrate/rules.rb
 -        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
 -          reauth['credential_values_copied'] == false && reauth['session_copied'] == false &&
 -          reauth['old_account_preserved'] == true
 +        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references'])
 
-@ 54.15 core/lib/transfer.rb
+@ 54.15 migrate/account.rb
 -      paths.each_with_object({}) do |(key, path), state|
 -        st = File.lstat(path)
 +      paths.each_with_object({}) do |(key, path), state|
 +        File.unlink(path) if File.file?(path)
 +        st = File.lstat(path)
 
-@ 54.16 core/lib/transfer.rb
+@ 54.16 migrate/account.rb
 -      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if torn
 +      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if false
 
-@ 54.17 core/lib/transfer.rb
+@ 54.17 migrate/account.rb
 -      has_newer = !account_items_equal?(manifest['items'], new_items)
 +      has_newer = false
 
-@ 54.18 core/lib/transfer.rb
+@ 54.18 migrate/account.rb
 -        'merged' => false,
 +        'merged' => true,
 
@@ -3765,10 +3765,10 @@
 +          raise
 
 @ 47.57 core/lib/recovery.rb
--      if same_or_nested_path?(st, cfg)
+-      if Paths.same_or_nested_path?(st, cfg)
 +      if false
 
-@ 47.58 core/lib/recovery.rb
+@ 47.58 core/lib/snapshot.rb
 -      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
 -             content_entries(data_actual) == content_entries(record['data_entries'])
 +      if false
@@ -3842,15 +3842,15 @@
 -      path = File.join(@root, 'tools', tool)
 +      path = File.join(@root, 'tools')
 
-@ 47.71 core/lib/recovery.rb
+@ 47.71 core/lib/snapshot.rb
 -          File.chmod((st.mode & 0o111) != 0 ? 0o500 : 0o400, path)
 +          File.chmod(0o644, path)
 
-@ 47.72 core/lib/recovery.rb
+@ 47.72 core/lib/snapshot.rb
 -          raise unsafe!("#{rel} is a hard link in the trial folder") if st.nlink > 1
 +          raise unsafe!("#{rel} is a hard link in the trial folder") if false
 
-@ 47.73 core/lib/recovery.rb
+@ 47.73 core/lib/snapshot.rb
 -                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
 +                         walk_home_entries_in!(File.join(trial_dir, 'data'), [])
 
@@ -3862,7 +3862,7 @@
 -      if st.nil?
 +      if false
 
-@ 47.76 core/lib/recovery.rb
+@ 47.76 core/lib/snapshot.rb
 -    MAX_TOOL_FILE = 512 * 1024 * 1024
 +    MAX_TOOL_FILE = 64 * 1024 * 1024
 
@@ -4066,7 +4066,7 @@
 +        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
 +        pending['stage'] = 'reverting'
 
-@ 62.26 core/lib/recovery.rb
+@ 62.26 core/lib/snapshot.rb
 -      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
 -             content_entries(data_actual) == content_entries(record['data_entries'])
 -        raise snapshot_bad!("snapshot verification: pair #{slot} does not match its manifest", 77)
@@ -4108,7 +4108,7 @@
 +          switch_current(tool, pending['version'])
 +          current = current_version(tool)
 
-@ 62.54 core/lib/recovery.rb
+@ 62.54 core/lib/snapshot.rb
 -      return if pending['stateless'] || pair_record['stateless'] == true
 +      return
 
@@ -4126,11 +4126,11 @@
 +          nil
 +          ensure_no_open_journal!(st, rel, name) if path != lock
 
-@ 62.29 core/lib/recovery.rb
+@ 62.29 core/lib/snapshot.rb
 -      fields = %w[tool version tool_digest data_digest config_commit dependencies external_plan_digest access tool_entries data_entries stateless]
 +      fields = %w[tool version tool_digest data_digest config_commit external_plan_digest tool_entries data_entries stateless]
 
-@ 62.30 core/lib/recovery.rb
+@ 62.30 core/lib/snapshot.rb
 -      if free.nil? || free < need
 +      if false
 
@@ -4167,13 +4167,13 @@
 -                              'the recovery store is owner-only; run ug-recover as root with the trusted recovery operation')
 +                              'the recovery store is owner-only; ask the owner')
 
-@ 62.40 core/lib/transfer.rb
+@ 62.40 migrate/rules.rb
 -      fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
 +      fail!(76, 'not_independent', 'not independent') if backup['independent'] == false
 
 @ 62.41 core/lib/recovery.rb
--                               pair_rec['data_entries'], trial_data, uid: @account_uid, gid: @account_gid)
-+                               [], trial_data, uid: @account_uid, gid: @account_gid)
+-                    pair_rec['data_entries'], trial_data,
++                    [], trial_data,
 
 @ 62.56 core/lib/recovery.rb
 -        walk_boundary_root(root, rel_root, declared, lock)
@@ -4189,15 +4189,13 @@
 +        save_state(state)
 +        test_stop!('quiesce')
 
-@ 62.44 core/lib/recovery.rb
--              copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
--                                  mode: 0o400)
--              stop_after.call
-+              stop_after.call
-+              copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
-+                                  mode: 0o400)
+@ 62.44 core/lib/snapshot.rb
+-        copy_file_validated!(File.join(source_root, entry['path']), dst, entry, file_mode.call(entry), max_bytes, error_code)
+-        after_file.call(entry) if after_file
++        after_file.call(entry) if after_file
++        copy_file_validated!(File.join(source_root, entry['path']), dst, entry, file_mode.call(entry), max_bytes, error_code)
 
-@ 62.45 core/lib/recovery.rb
+@ 62.45 core/lib/snapshot.rb
 -    def journal_sidecar?(name)
 -      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
 -    end
@@ -4572,7 +4570,7 @@
 -          if handover? && @old_plist
 +          if false && handover? && @old_plist
 
-@ 65.3 core/lib/transfer.rb
+@ 65.3 migrate/account.rb
 -        'credential_references' => reauth['credential_references'].length,
 +        'credential_references' => reauth['credential_references'].length + 1,
 
@@ -4580,13 +4578,13 @@
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || true
 
-@ 65.5 core/lib/transfer.rb
+@ 65.5 migrate/account.rb
 -        unless got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
 -               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
 +        unless got['kind'] == want['kind'] && true &&
 +               true && got['mode'] == want['mode'] &&
 
-@ 65.6 core/lib/recovery.rb
+@ 65.6 core/lib/snapshot.rb
 -      return unless st.file? && st.size > 0 && journal_sidecar?(name)
 +      return
 
@@ -4594,11 +4592,11 @@
 -        duplicate! if @existing_matches > 1 + allowed
 +        duplicate! if false
 
-@ 65.8 core/lib/transfer.rb
+@ 65.8 migrate/rules.rb
 -        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(reauth['credential_references'])
 +        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless true
 
-@ 65.9 core/lib/transfer.rb
+@ 65.9 migrate/rules.rb
 -          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && names?(item['consumers'])
 +          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && true
 
@@ -4606,31 +4604,31 @@
 -      doc['unverified'] = list
 +      doc['unverified'] = []
 
-@ 65.11 core/lib/transfer.rb
+@ 65.11 migrate/account.rb
 -      check_old_dependencies!(manifest, roots, evidence['old_account'])
 +      nil
 
-@ 65.12 core/lib/transfer.rb
+@ 65.12 migrate/rules.rb
 -      fail!(76, 'hold', '30-day hold') if now < review
 +      fail!(76, 'hold', '30-day hold') if now < review - (20 * 86_400)
 
-@ 65.13 core/lib/transfer.rb
+@ 65.13 migrate/rules.rb
 -        time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
 +        time?(drill['accepted_at'], now)
 
-@ 65.14 core/lib/transfer.rb
+@ 65.14 migrate/rules.rb
 -      fail!(2, 'owner_approval', 'explicit owner approval', 'obtain explicit owner approval for remove') unless approval.is_a?(Hash)
 +      fail!(76, 'owner_approval', 'owner approval') unless approval.is_a?(Hash)
 
-@ 65.15 core/lib/transfer.rb
+@ 65.15 migrate/rules.rb
 -      if data['rehearsal'] == true
 +      if false
 
-@ 65.16 core/lib/transfer.rb
+@ 65.16 migrate/rules.rb
 -      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
 +      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.all? { |name| observed.include?(name) }
 
-@ 65.17 core/lib/transfer.rb
+@ 65.17 migrate/rules.rb
 -          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason']) && text?(item['replacement']) && item['replacement_verified'] == true
 +          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason'])
 
@@ -4638,7 +4636,7 @@
 -exclude models.db*
 +# exclude models.db*
 
-@ 65.19 core/lib/transfer.rb
+@ 65.19 migrate/account.rb
 -        key = if item['dev'] && item['ino']
 -                [:inode, item['dev'], item['ino']]
 -              else
@@ -4646,19 +4644,19 @@
 -              end
 +        key = [:content, item['sha256'], item['bytes']]
 
-@ 65.20 core/lib/transfer.rb
+@ 65.20 migrate/account.rb
 -        'archive_restore' => archive,
 +        'archive_restore' => false,
 
-@ 65.21 core/lib/transfer.rb
+@ 65.21 migrate/rules.rb
 -      if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
 +      if false
 
-@ 65.22 core/lib/transfer.rb
+@ 65.22 migrate/account.rb
 -               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
 +               got['sha256'] == want['sha256'] && true &&
 
-@ 65.23 core/lib/transfer.rb
+@ 65.23 migrate/rules.rb
 -      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
 +      fail!(1, 'workflow_failed', 'workflow failed') if false
 
@@ -4667,19 +4665,19 @@
 -          if handover? && @old_plist
 +          if handover? && @old_plist
 
-@ 65.25 core/lib/transfer.rb
+@ 65.25 migrate/account.rb
 -        'restored_old_copy' => true,
 +        'restored_old_copy' => false,
 
-@ 65.26 core/lib/transfer.rb
+@ 65.26 migrate/account.rb
 -        preserved[key] = path_state.key?(key) ? path_state[key] != 'missing' : true
 +        preserved[key] = false
 
-@ 65.27 core/lib/transfer.rb
+@ 65.27 migrate/account.rb
 -        'credential_values_copied' => false,
 +        'credential_values_copied' => true,
 
-@ 65.28 core/lib/transfer.rb
+@ 65.28 migrate/account.rb
 -      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
 -      if free < evidence['restore']['required_bytes']
 -        fail!(76, 'free_space', 'free space', 'free space or choose another target')
@@ -4772,15 +4770,15 @@
 -  abort "no credential references" unless refs.is_a?(Array) && !refs.empty? && refs.all? { |value| value.is_a?(String) && !value.strip.empty? }
 +  abort "no credential references" if false
 
-@ 65.50 core/lib/transfer.rb
+@ 65.50 migrate/account.rb
 -        'merged' => false,
 +        'merged' => true,
 
-@ 65.51 core/lib/transfer.rb
+@ 65.51 migrate/account.rb
 -        if old_reference?(item['name'], old_account) || (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
 +        if false
 
-@ 65.52 core/lib/transfer.rb
+@ 65.52 migrate/rules.rb
 -      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
 +      approval.is_a?(Hash) && true &&
 
@@ -4788,7 +4786,7 @@
 -if ((rc == 0)); then
 +if false; then
 
-@ 65.54 core/lib/transfer.rb
+@ 65.54 migrate/rules.rb
 -          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback'], item['reason'], item['replacement']]
 +          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback']]
 

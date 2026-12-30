@@ -105,7 +105,7 @@ digest_tree() {
 
 before=$(digest_tree "$restored")
 rc=0
-out=$("$repo/core/bin/ug-inventory" verify --manifest "$manifest" --root "$restored" \
+out=$("$repo/migrate/ug-migrate" account verify --manifest "$manifest" --root "$restored" \
   --evidence "$evidence" --json 2>"$work/verify.err") || rc=$?
 [[ $rc == 0 ]] || die "manifest verify failed with exit $rc: $out $(<"$work/verify.err")"
 /usr/bin/ruby -rjson -e '

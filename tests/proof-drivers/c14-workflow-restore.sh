@@ -110,7 +110,7 @@ fi
 ' "$evidence" "$work/blocked-evidence.json" || die 'cannot prepare the failed-workflow evidence'
 
 rc=0
-out=$("$repo/core/bin/ug-inventory" verify --manifest "$manifest" --root "$restored" \
+out=$("$repo/migrate/ug-migrate" account verify --manifest "$manifest" --root "$restored" \
   --evidence "$work/blocked-evidence.json" --json 2>"$work/verify.err") || rc=$?
 [[ $rc == 1 ]] || die "verify did not return 1 for the failed workflow: exit $rc $out $(<"$work/verify.err")"
 /usr/bin/ruby -rjson -e '

@@ -1,0 +1,26 @@
+#!/usr/bin/ruby
+require 'json'
+require_relative 'rules'
+
+def refuse(reason, status = 76)
+  warn "ug-retire-check: #{reason}"
+  exit status
+end
+
+stage = ARGV.first
+refuse 'usage: ug-retire-check inventory|restore|retire', 64 unless ARGV.size == 1 && %w[inventory restore retire].include?(stage)
+begin
+  data = JSON.parse(STDIN.read, object_class: UG::Evidence::StrictHash, allow_duplicate_key: false)
+rescue JSON::ParserError
+  refuse 'invalid JSON'
+end
+refuse 'expected an evidence object' unless data.is_a?(Hash)
+now = Time.now.to_i
+begin
+  UG::Transfer.check_inventory(data)
+  UG::Transfer.check_restore(data, now) unless stage == 'inventory'
+  UG::Transfer.check_retire(data, now) if stage == 'retire'
+rescue UG::Error => error
+  refuse error.message, error.code
+end
+puts "#{stage}: passed"

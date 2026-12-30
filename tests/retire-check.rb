@@ -5,7 +5,7 @@ require "open3"
 require "rbconfig"
 
 ROOT = File.expand_path("..", __dir__)
-CHECKER = File.join(ROOT, "core", "bin", "ug-retire-check")
+CHECKER = File.join(ROOT, "migrate", "ug-retire-check")
 NOW = Time.now.to_i
 DAY = 86_400
 HOLD = 30 * DAY
