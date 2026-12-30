@@ -5025,19 +5025,8 @@
 +      end
 
 @ 61.5 core/lib/guard.rb
--      when :owner
--        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
 -        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
--      else
--        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
--        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
--      end
-+      when :owner
-+        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
-+      else
-+        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
-+        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-+      end
++        nil
 
 @ 61.6 core/lib/sync.rb
 -      raise Error.new(78, 'settings', 'missing branch', 'set explicit branch in host.yml')
@@ -5102,12 +5091,8 @@
 -  ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
 +  ins_run_isolated env -i PATH="$PATH" "$ins_timeout_bin" -k 5 "$ins_test_seconds" "${ins_program##*/}" "${ins_test_args[@]}" </dev/null 2>/dev/null |
 @ 61.32 core/lib/guard.rb
--      when :tools
--        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
--        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-+      when :tools
-+        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
-+        path!("#{path} is writable by group or others", id) if (st.mode & 0o002) != 0
+-          bad = Paths.dir_problem(child, st, uids: uids, mask: 0o022)
++          bad = Paths.dir_problem(child, st, uids: uids, mask: 0o002)
 
 @ 61.40 core/lib/install-tool.bash
 -    sudo -n -u "$ins_stage_user" -- "$@" 9>&-
@@ -5147,8 +5132,8 @@
 +      choice['state'] == state
 
 @ 61.56 core/lib/guard.rb
--      unless VERSION_RE.match?(target) && !%w[latest current].include?(target)
-+      if false
+-      valid = store ? COMMIT_RE.match?(name) : Tools.valid_version?(name)
++      valid = !store || COMMIT_RE.match?(name)
 
 @ 61.60 core/lib/messages.rb
 -          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
