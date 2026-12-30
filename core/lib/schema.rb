@@ -118,7 +118,7 @@ module UG
         schema['keys'].is_a?(Hash) && schema['keys'].length <= 1000 &&
         schema['keys'].all? do |key, type|
           key.is_a?(String) && key.length <= 200 && !key.strip.empty? &&
-            !key.match?(/[\p{Cc}\p{Cf}]/) && types_ok?(type)
+            !key.match?(/[\p{Cc}\p{Cf}]/u) && types_ok?(type)
         end
     end
 
