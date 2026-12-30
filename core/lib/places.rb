@@ -4,6 +4,7 @@ require 'fileutils'
 require 'json'
 require 'rbconfig'
 require 'tmpdir'
+require_relative 'paths'
 require_relative 'sync'
 require_relative 'tools'
 require_relative 'links'
@@ -54,12 +55,6 @@ module UG
         raise UG::Error.new(77, 'places-unsafe', text, action)
       end
 
-      def self.fold(value)
-        value.to_s.downcase.unicode_normalize(:nfc)
-      rescue ArgumentError, Encoding::CompatibilityError
-        value.to_s.downcase
-      end
-
       def self.empty_doc
         { 'state' => [], 'cache' => [], 'writes' => [] }
       end
@@ -74,14 +69,7 @@ module UG
       end
 
       def self.plain_relative?(value)
-        return false unless value.is_a?(String) && !value.empty? && value.bytesize <= MAX_PATH
-        return false unless PRINTABLE_RE =~ value
-        return false if value.start_with?('/') || value.end_with?('/')
-        return false if value.start_with?(' ') || value.end_with?(' ')
-        parts = value.split('/', -1)
-        return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
-        return false if parts.any? { |part| Files.reserved?(part) }
-        true
+        Paths.plain_relative?(value)
       end
 
       def self.tool_for(kind, path)
@@ -142,11 +130,9 @@ module UG
       end
 
       def self.overlap_any?(path, others)
-        folded = fold(path)
+        folded = Paths.fold(path)
         Array(others).any? do |other|
-          next false unless other.is_a?(String) && !other.empty?
-          o = fold(other)
-          folded == o || folded.start_with?(o + '/') || o.start_with?(folded + '/')
+          other.is_a?(String) && !other.empty? && Paths.overlap?(folded, Paths.fold(other))
         end
       end
 
@@ -191,11 +177,11 @@ module UG
       end
 
       def initialize(doc, home:, protected: [], protected_roots: [], uid: nil)
-        unless home.is_a?(String) && home.start_with?('/') && home.length > 1 && PRINTABLE_RE =~ home
+        @home = home.is_a?(String) && home.length > 1 && home.end_with?('/') ? home[0...-1] : home
+        unless Paths.plain_absolute?(@home)
           self.class.unsafe!('data parent not trusted',
                              'use a plain folder owned by the account without group or other write access')
         end
-        @home = home.end_with?('/') ? home[0...-1] : home
         @doc = self.class.normalize(doc)
         @protected = Array(protected).select { |p| p.is_a?(String) && !p.empty? }
         @protected_roots = Array(protected_roots).select { |p| p.is_a?(String) && p.start_with?('/') }.map do |root|
@@ -203,10 +189,6 @@ module UG
         end
         @uid = uid
         @real_home = nil
-      end
-
-      def report
-        self.class.report(@doc)
       end
 
       def check_write!(tool, kind, path)
@@ -292,14 +274,13 @@ module UG
         else
           rel = path
         end
-        if rel.empty?
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-        end
         parts = rel.split('/', -1)
-        if parts.any? { |part| part.empty? || part == '.' || part == '..' }
+        if rel.empty? || !rel.valid_encoding? || Paths::CONTROL.match?(rel) ||
+           rel.start_with?(' ', '/') || rel.end_with?(' ', '/') ||
+           parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > Paths::MAX_NAME }
           self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
         end
-        if parts.any? { |part| Files.reserved?(part) }
+        unless Paths.plain_relative?(rel)
           self.class.unsafe!('write path is outside the declared data directories',
                              'declare a separate state or cache directory for this tool and keep writes inside it')
         end
@@ -311,11 +292,11 @@ module UG
       end
 
       def overlaps_absolute?(path, root)
-        path == root || path.start_with?(root + '/') || root.start_with?(path + '/')
+        Paths.overlap?(path, root)
       end
 
       def inside_absolute?(path, root)
-        path == root || path.start_with?(root + '/')
+        Paths.under?(path, root)
       end
 
       def protected_roots_with_real
@@ -374,9 +355,7 @@ module UG
       end
 
       def lstat_path(path)
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         self.class.unsafe!('data parent not trusted',
                            'use a plain folder owned by the account without group or other write access')
@@ -564,22 +543,20 @@ module UG
       end
       dir = data.to_s
       st = begin
-        File.lstat(dir)
+        Files.lstat(dir)
       rescue SystemCallError
         nil
       end
-      unless st && st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
+      unless st && Paths.dir_problem(dir, st, uids: [Process.euid], mode: 0o700).nil?
         raise Error.new(77, 'withdrawal-unsafe', 'the owner data folder is missing or unsafe', 'check the installation')
       end
       path = approval_path(dir)
       existing = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval path cannot be read', 'fix what the message names')
       end
-      if existing && !(existing.file? && !existing.symlink? && existing.uid == Process.euid)
+      if existing && Paths.file_problem(path, existing, uid: Process.euid)
         raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not a plain owner file', 'fix what the message names')
       end
       doc = withdrawal.merge('approved_at' => now)
@@ -590,14 +567,12 @@ module UG
     def self.read_approval(data)
       path = approval_path(data)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval path cannot be read', 'fix what the message names')
       end
       return nil unless st
-      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600 && st.size <= 65_536
+      if Paths.file_problem(path, st, uid: Process.euid, mode: 0o600, max: 65_536)
         raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not a plain owner file', 'fix what the message names')
       end
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(65_537) }
@@ -897,7 +872,7 @@ module UG
         if Files.lstat(target)
           check_plain_target!(target)
           if stage
-            unless same_tree?(stage, target)
+            unless Paths.tree_equal?(stage, target)
               settings_error!('the store already holds different content for this commit')
             end
             reuse = true
@@ -912,7 +887,7 @@ module UG
           else
             stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
             @tree_hash = tree_digest(stage)
-            unless same_tree?(stage, target)
+            unless Paths.tree_equal?(stage, target)
               if legacy_release?(commit, plans)
                 legacy_release = true
               else
@@ -933,7 +908,7 @@ module UG
           target = File.join(@store, commit)
           if Files.lstat(target)
             check_plain_target!(target)
-            unless same_tree?(stage, target)
+            unless Paths.tree_equal?(stage, target)
               settings_error!('the store already holds different content for this commit')
             end
             reuse = true
@@ -1060,60 +1035,24 @@ module UG
         result['writable'] = Writable.report(writable_doc) unless Writable.empty?(writable_doc)
         result
       rescue StandardError
-        rollback_failed = false
-        if switched
-          begin
-            switch_current(old_commit)
-          rescue StandardError
-            rollback_failed = true
-          end
-        end
-        if links_applied
-          begin
-            call_links(new_links, old_links, false)
-          rescue StandardError
-            rollback_failed = true
-          end
-        end
-        unless key_snapshot.empty?
-          begin
-            restore_keys!(key_snapshot)
-          rescue StandardError
-            rollback_failed = true
-          end
-        end
+        manifests = []
         if manifest_written
-          begin
-            restore_manifest!(mpath, manifest_existed, manifest_old)
-          rescue StandardError
-            rollback_failed = true
-          end
+          manifests << [mpath, manifest_existed, manifest_old, nil, 'places manifest']
         end
         if services_manifest_written
-          begin
-            restore_manifest!(services_manifest_path, services_manifest_existed, services_manifest_old)
-          rescue StandardError
-            rollback_failed = true
-          end
+          manifests << [services_manifest_path, services_manifest_existed, services_manifest_old, nil,
+                        'services manifest']
         end
-        if commit_copy_created
-          begin
-            FileUtils.rm_rf(commit_copy_created)
-          rescue StandardError
-            rollback_failed = true
-          end
-        end
-        if created_target
-          begin
-            FileUtils.rm_rf(created_target)
-          rescue StandardError
-            rollback_failed = true
-          end
-        end
-        if journal_written && !rollback_failed
-          clear_journal! rescue nil
-        end
-        if rollback_failed
+        failures = rollback_state!(
+          switched: switched, switch_to: old_commit,
+          links: links_applied, links_from: new_links, links_to: old_links,
+          keys: key_snapshot.empty? ? nil : key_snapshot,
+          manifests: manifests,
+          owner_copy: commit_copy_created ? [commit_copy_created, 'owner commit copy'] : nil,
+          target: created_target ? [created_target, 'new commit folder'] : nil,
+          journal: journal_written
+        )
+        unless failures.empty?
           raise UG::Error.new(70, 'places-rollback',
                               'the places step failed and could not be rolled back',
                               'read the log and check the agent home links')
@@ -1310,15 +1249,12 @@ module UG
 
     def read_journal(path)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
+        Files.lstat(path)
       rescue SystemCallError
         withdrawal_unsafe!('the withdrawal journal cannot be read')
       end
       return nil unless st
-      unless st.file? && !st.symlink? && st.uid == Process.euid &&
-             (st.mode & 0o777) == 0o600 && st.size <= JOURNAL_MAX
+      if Paths.file_problem(path, st, uid: Process.euid, mode: 0o600, max: JOURNAL_MAX)
         withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
       end
       raw = begin
@@ -1399,13 +1335,12 @@ module UG
 
     def check_owner_file_path!(path, label)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
+        Files.lstat(path)
       rescue SystemCallError
         withdrawal_unsafe!("the #{label} cannot be read")
       end
-      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600
+      return nil unless st
+      if Paths.file_problem(path, st, uid: Process.euid, mode: 0o600)
         withdrawal_unsafe!("the #{label} is not a plain owner file")
       end
       st
@@ -1419,97 +1354,95 @@ module UG
       withdrawal_unsafe!("the #{label} cannot be removed")
     end
 
-    def restore_journal_keys!(doc)
+    def safe_lstat(path, text)
+      Files.lstat(path)
+    rescue SystemCallError
+      withdrawal_unsafe!(text)
+    end
+
+    def restore_keys!(snapshot, state = nil)
       keys_dir = File.join(@store, KEYS_DIR)
-      effective = UG::Secrets.reconcile!(@config, @data, check: true)
-      entries = doc['keys_before']
-      needs_dir = entries.any? { |_name, value| !value.nil? }
-      keys_st = begin
-        File.lstat(keys_dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
-      rescue SystemCallError
-        withdrawal_unsafe!('the store keys path cannot be read')
-      end
+      state ||= UG::Secrets.load_state(@data)
+      keys_st = safe_lstat(keys_dir, 'the store keys path cannot be read')
       if keys_st
-        unless keys_st.directory? && !keys_st.symlink? && keys_st.uid == Process.euid
+        unless Paths.dir_problem(keys_dir, keys_st, uids: [Process.euid]).nil?
           withdrawal_unsafe!('the store keys path is not a plain folder owned by the owner')
         end
-      elsif needs_dir
+      elsif snapshot.any? { |_name, bytes| !bytes.nil? }
         ensure_keys_dir!(keys_dir)
       end
-      entries.each do |name, encoded|
-        if UG::Secrets.revoked?(effective, name)
-          path = File.join(keys_dir, name)
-          st = begin
-            File.lstat(path)
-          rescue Errno::ENOENT, Errno::ENOTDIR
-            nil
-          rescue SystemCallError
-            withdrawal_unsafe!('a store key file cannot be read')
-          end
-          if st
-            unless st.file? && !st.symlink? && st.uid == Process.euid
-              withdrawal_unsafe!('a store key file is not a plain owner file')
-            end
-            File.unlink(path)
-          end
+      snapshot.each do |name, bytes|
+        path = File.join(keys_dir, name)
+        st = safe_lstat(path, 'a store key file cannot be read')
+        if st && Paths.file_problem(path, st, uid: Process.euid)
+          withdrawal_unsafe!('a store key file is not a plain owner file')
+        end
+        if bytes.nil? || UG::Secrets.revoked?(state, name)
+          File.unlink(path) if st
           next
         end
-        next if encoded.nil? && !Files.lstat(keys_dir)
-        path = File.join(keys_dir, name)
-        st = begin
-          File.lstat(path)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          nil
-        rescue SystemCallError
-          withdrawal_unsafe!('a store key file cannot be read')
+        if st && (st.mode & 0o777) == 0o600 && key_acl_safe?(path) &&
+           File.open(path, 'rb') { |f| f.read } == bytes
+          next
         end
-        if encoded.nil?
-          next unless st
-          unless st.file? && !st.symlink? && st.uid == Process.euid
-            withdrawal_unsafe!('a store key file is not a plain owner file')
-          end
-          File.unlink(path)
-        else
-          if st && !(st.file? && !st.symlink? && st.uid == Process.euid)
-            withdrawal_unsafe!('a store key file is not a plain owner file')
-          end
-          bytes = journal_bytes(encoded, 4_194_304)
-          if st && (st.mode & 0o777) == 0o600 && key_acl_safe?(path) &&
-             File.open(path, 'rb') { |f| f.read } == bytes
-            next
-          end
-          write_key_file!(path, bytes)
-        end
+        write_key_file!(path, bytes)
       end
     end
 
-    def restore_journal_manifest!(path, existed, encoded, label)
-      st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
-      rescue SystemCallError
-        withdrawal_unsafe!("the #{label} cannot be read")
-      end
+    def restore_manifest_file!(path, existed, bytes, max, label)
+      st = safe_lstat(path, "the #{label} cannot be read")
       if existed
-        if st && !(st.file? && !st.symlink? && st.uid == Process.euid)
+        if st && Paths.file_problem(path, st, uid: Process.euid)
           withdrawal_unsafe!("the #{label} is not a plain owner file")
         end
-        bytes = journal_bytes(encoded, label == 'places manifest' ? 1_048_576 : 2_097_152)
-        if st && (st.mode & 0o777) == 0o600 &&
-           File.open(path, 'rb') { |f| f.read } == bytes
+        bytes = bytes.to_s.b
+        journal_invalid! if max && bytes.bytesize > max
+        if st && (st.mode & 0o777) == 0o600 && File.open(path, 'rb') { |f| f.read } == bytes
           return
         end
         Files.write(path, bytes, 0o600)
       else
-        return if st.nil?
-        unless st.file? && !st.symlink? && st.uid == Process.euid
+        return unless st
+        if Paths.file_problem(path, st, uid: Process.euid)
           withdrawal_unsafe!("the #{label} is not a plain owner file")
         end
         File.unlink(path)
       end
+    end
+
+    def remove_owner_tree!(path, label)
+      return unless path
+      st = safe_lstat(path, "the #{label} cannot be read")
+      return unless st
+      unless Paths.dir_problem(path, st, uids: [Process.euid]).nil?
+        withdrawal_unsafe!("the #{label} is not a plain folder")
+      end
+      FileUtils.rm_rf(path)
+    end
+
+    def rollback_state!(state)
+      failures = []
+      attempt = lambda do |&step|
+        begin
+          step.call
+        rescue StandardError => error
+          failures << error
+        end
+      end
+      attempt.call { switch_current(state[:switch_to]) } if state[:switched]
+      if state[:links]
+        attempt.call { call_links(state[:links_from], state[:links_to], false) }
+      end
+      attempt.call { restore_keys!(state[:keys], state[:keys_state]) } if state[:keys]
+      Array(state[:manifests]).each do |path, existed, bytes, max, label|
+        attempt.call { restore_manifest_file!(path, existed, bytes, max, label) }
+      end
+      if state[:owner_copy]
+        attempt.call { remove_owner_tree!(state[:owner_copy][0], state[:owner_copy][1]) }
+      end
+      attempt.call { remove_owner_tree!(state[:target][0], state[:target][1]) } if state[:target]
+      attempt.call { clear_journal! } if failures.empty? && state[:journal]
+      failures
     end
 
     def read_journal_target_manifest!(commit)
@@ -1591,63 +1524,46 @@ module UG
       clear_journal!
     end
 
-    def rollback_journal!(doc, path)
+    def rollback_journal!(doc, _path)
       if doc['remove_approval']
         check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval')
       end
-
-      call_links(doc['new_links'], doc['old_links'], false)
-      restore_journal_keys!(doc)
-      restore_journal_manifest!(manifest_path(doc['new']), doc['places_existed'],
-                                doc['places_backup'], 'places manifest')
-      restore_journal_manifest!(File.join(@data, SERVICES_DIR, "#{doc['new']}.json"),
-                                doc['services_existed'], doc['services_backup'], 'services manifest')
-      if !doc['owner_copy_existed']
-        copy = File.join(@data, COMMITS_DIR, doc['new'])
-        st = begin
-          File.lstat(copy)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          nil
-        rescue SystemCallError
-          withdrawal_unsafe!('the owner commit copy cannot be read')
-        end
-        if st
-          unless st.directory? && !st.symlink? && st.uid == Process.euid
-            withdrawal_unsafe!('the owner commit copy is not a plain folder')
-          end
-          FileUtils.rm_rf(copy)
-        end
+      effective = UG::Secrets.reconcile!(@config, @data, check: true)
+      keys = {}
+      doc['keys_before'].each do |name, value|
+        keys[name] = value.nil? ? nil : journal_bytes(value, 4_194_304)
       end
-      if !doc['target_reused'] && doc['new'] != doc['old']
-        target = File.join(@store, doc['new'])
-        st = begin
-          File.lstat(target)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          nil
-        rescue SystemCallError
-          withdrawal_unsafe!('the new commit folder cannot be read')
-        end
-        if st
-          unless st.directory? && !st.symlink? && st.uid == Process.euid
-            withdrawal_unsafe!('the new commit folder is not a plain folder')
-          end
-          FileUtils.rm_rf(target)
-        end
-      end
-      clear_journal!
+      manifests = [
+        [manifest_path(doc['new']), doc['places_existed'],
+         doc['places_existed'] ? journal_bytes(doc['places_backup'], 1_048_576) : nil,
+         1_048_576, 'places manifest'],
+        [File.join(@data, SERVICES_DIR, "#{doc['new']}.json"), doc['services_existed'],
+         doc['services_existed'] ? journal_bytes(doc['services_backup'], 2_097_152) : nil,
+         2_097_152, 'services manifest']
+      ]
+      failures = rollback_state!(
+        switched: false,
+        links: true, links_from: doc['new_links'], links_to: doc['old_links'],
+        keys: keys, keys_state: effective,
+        manifests: manifests,
+        owner_copy: doc['owner_copy_existed'] ? nil :
+          [File.join(@data, COMMITS_DIR, doc['new']), 'owner commit copy'],
+        target: doc['target_reused'] || doc['new'] == doc['old'] ? nil :
+          [File.join(@store, doc['new']), 'new commit folder'],
+        journal: true
+      )
+      raise failures.first unless failures.empty?
     end
 
     def load_old_services(old_commit)
       return [[], true] if old_commit.nil?
       path = File.join(@data, SERVICES_DIR, "#{old_commit}.json")
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return [[], false]
+        Files.lstat(path)
       rescue SystemCallError
         unsafe!('the previous services manifest cannot be read')
       end
-      unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 2_097_152
+      unless st && Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152).nil?
         unsafe!('the previous services manifest is not a plain owner file')
       end
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
@@ -1820,13 +1736,11 @@ module UG
       withdrawal_unsafe!('the withdrawal journal is too large') if raw.bytesize > JOURNAL_MAX
       path = UG::Places.journal_path(@data)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         withdrawal_unsafe!('the withdrawal journal cannot be read')
       end
-      if st && !(st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600)
+      if st && Paths.file_problem(path, st, uid: Process.euid, mode: 0o600)
         withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
       end
       Files.write(path, raw, 0o600)
@@ -1841,14 +1755,12 @@ module UG
     def clear_journal!
       path = UG::Places.journal_path(@data)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
+        Files.lstat(path)
       rescue SystemCallError
         withdrawal_unsafe!('the withdrawal journal cannot be read')
       end
       return nil unless st
-      unless st.file? && !st.symlink? && st.uid == Process.euid
+      if Paths.file_problem(path, st, uid: Process.euid)
         withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
       end
       File.unlink(path)
@@ -1869,32 +1781,23 @@ module UG
     end
 
     def absolute_path(value, field)
-      unless value.is_a?(String) && PRINTABLE_RE =~ value
-        settings_error!("#{field} must be an absolute path")
-      end
-      unless value.start_with?('/') && value.length > 1 && !value.end_with?('/')
-        settings_error!("#{field} must be an absolute path without a trailing slash")
-      end
+      settings_error!("#{field} must be an absolute path") unless value.is_a?(String) && PRINTABLE_RE =~ value
       value.split('/').each do |part|
-        if part == '.' || part == '..'
-          settings_error!("#{field} has a . or .. part")
-        end
+        settings_error!("#{field} has a . or .. part") if part == '.' || part == '..'
+      end
+      unless Paths.plain_absolute?(value) && !value.end_with?('/')
+        settings_error!("#{field} must be an absolute path without a trailing slash")
       end
       value
     end
 
     def existing_directory(path, what)
-      unless path.is_a?(String) && path.start_with?('/')
+      unless path.is_a?(String) && Paths.plain_absolute?(path)
         settings_error!("#{what} is not an absolute folder")
       end
-      begin
-        st = File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        settings_error!("#{what} is missing")
-      end
-      unless st.directory? && !st.symlink?
-        unsafe!("#{what} is not a plain folder")
-      end
+      st = Files.lstat(path)
+      settings_error!("#{what} is missing") unless st
+      unsafe!("#{what} is not a plain folder") unless Paths.dir_problem(path, st, uids: nil).nil?
       path
     end
 
@@ -1907,14 +1810,11 @@ module UG
       validate_owner_dir!(File.join(@data, SERVICES_DIR), 0o077, 'the services manifest folder', create, 0o700)
       validate_owner_dir!(File.join(@data, COMMITS_DIR), 0o077, 'the owner commit copy folder', false, 0o700)
       keys = File.join(@store, KEYS_DIR)
-      if Files.lstat(keys)
-        st = File.lstat(keys)
-        unless st.directory? && !st.symlink? && st.uid == Process.euid
-          unsafe!('the store keys path is not a plain folder owned by the owner')
-        end
-        if (st.mode & 0o022) != 0
-          unsafe!('the store keys folder is writable by group or others')
-        end
+      st = Files.lstat(keys)
+      if st
+        bad = Paths.dir_problem(keys, st, uids: [Process.euid], mask: 0o022)
+        unsafe!('the store keys path is not a plain folder owned by the owner') if [:not_folder, :owner].include?(bad)
+        unsafe!('the store keys folder is writable by group or others') if bad == :open
       elsif create
         Dir.mkdir(keys, 0o755)
         File.chmod(0o755, keys)
@@ -1923,17 +1823,12 @@ module UG
     end
 
     def validate_owner_dir!(path, forbidden_mask, what, create, mode)
-      if Files.lstat(path)
-        st = File.lstat(path)
-        unless st.directory? && !st.symlink?
-          unsafe!("#{what} is not a plain folder")
-        end
-        unless st.uid == Process.euid
-          unsafe!("#{what} is not owned by the owner")
-        end
-        if (st.mode & forbidden_mask) != 0
-          unsafe!("#{what} is open to group or others")
-        end
+      st = Files.lstat(path)
+      if st
+        bad = Paths.dir_problem(path, st, uids: [Process.euid], mask: forbidden_mask)
+        unsafe!("#{what} is not a plain folder") if bad == :not_folder
+        unsafe!("#{what} is not owned by the owner") if bad == :owner
+        unsafe!("#{what} is open to group or others") if bad == :open
       elsif create
         begin
           Dir.mkdir(path, mode)
@@ -1946,24 +1841,14 @@ module UG
 
     def current_commit
       current = File.join(@store, 'current')
-      begin
-        st = File.lstat(current)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
-      end
-      unless st.symlink?
-        unsafe!('the config store current path is not a symlink')
-      end
+      st = Files.lstat(current)
+      return nil unless st
+      unsafe!('the config store current path is not a symlink') unless st.symlink?
       target = File.readlink(current)
-      unless COMMIT_RE =~ target
-        unsafe!('the config store current link points to an unexpected name')
-      end
+      unsafe!('the config store current link points to an unexpected name') unless COMMIT_RE =~ target
       dir = File.join(@store, target)
-      begin
-        dst = File.lstat(dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        unsafe!('the config store current link points to a missing folder')
-      end
+      dst = Files.lstat(dir)
+      unsafe!('the config store current link points to a missing folder') unless dst
       unless dst.directory? && !dst.symlink?
         unsafe!('the config store current link points to a non-folder')
       end
@@ -1981,16 +1866,10 @@ module UG
                 'writable' => Writable.empty_doc, 'tools' => [] }
       return empty if commit.nil?
       path = manifest_path(commit)
-      unless Files.lstat(path)
-        settings_error!('the places manifest for the current commit is missing')
-      end
-      st = File.lstat(path)
-      unless st.file? && !st.symlink? && st.uid == Process.euid
-        unsafe!('the places manifest is not a plain owner file')
-      end
-      if st.size > 1_048_576
-        settings_error!('the places manifest is too large')
-      end
+      st = Files.lstat(path)
+      settings_error!('the places manifest for the current commit is missing') unless st
+      unsafe!('the places manifest is not a plain owner file') if Paths.file_problem(path, st, uid: Process.euid)
+      settings_error!('the places manifest is too large') if st.size > 1_048_576
       begin
         doc = JSON.parse(File.open(path, 'rb') { |f| f.read })
       rescue JSON::ParserError
@@ -2180,27 +2059,13 @@ module UG
       value
     end
 
-    def restore_manifest!(path, existed, bytes)
-      if existed
-        Files.write(path, bytes, 0o600)
-      elsif Files.lstat(path)
-        File.unlink(path)
-      end
-    end
 
     def fold_path(value)
-      value.downcase.unicode_normalize(:nfc)
+      Paths.fold(value)
     end
 
     def relative_name?(value)
-      return false unless value.is_a?(String) && !value.empty?
-      return false unless PRINTABLE_RE =~ value
-      return false if value.start_with?('/') || value.end_with?('/')
-      return false if value.start_with?(' ') || value.end_with?(' ')
-      parts = value.split('/', -1)
-      return false if parts.any? { |p| p.empty? || p == '.' || p == '..' }
-      return false if parts.any? { |p| Files.reserved?(p) }
-      true
+      Paths.plain_relative?(value)
     end
 
     def valid_link_value?(value)
@@ -2429,7 +2294,7 @@ module UG
         unsafe!('validator not isolated', 'hold change or approve isolated validator')
       end
       spec = entry[:validator]
-      if spec['harness']
+      if spec['schema']
         sandbox = validator_sandbox!
         script = File.join(__dir__, 'harness-validator.rb')
         code = begin
@@ -2439,7 +2304,7 @@ module UG
         end
         @validator_allow_paths = [staged]
         argv = [[sandbox, sandbox], '-p', validator_profile(source),
-                RbConfig.ruby, '-e', code, spec['harness'], staged]
+                RbConfig.ruby, '-e', code, JSON.generate(spec['schema']), staged]
         result = run_bounded_command(argv, validator_env, spec['seconds'])
         if result == :timeout
           raise UG::Error.new(124, 'validator-timeout',
@@ -2618,9 +2483,9 @@ module UG
             unsafe!('validator not isolated', 'hold change or approve isolated validator')
           end
           spec = @validators[vname]
-          if spec['harness']
+          if spec['schema']
             validator = {
-              'name' => vname, 'harness' => spec['harness'], 'seconds' => spec['seconds']
+              'name' => vname, 'schema' => spec['schema'], 'seconds' => spec['seconds']
             }
           else
             unless tools.key?(spec['tool'])
@@ -2794,7 +2659,7 @@ module UG
         mixed_pair! unless info['status'] == 'ok' && version && info['version'] == version
         source = File.join(info['dir'], entry[:tool_path])
         stored = File.join(@store, commit, plan[:name])
-        mixed_pair! unless same_item?(source, stored, true)
+        mixed_pair! unless Paths.same_item?(source, stored, from_source: true)
       end
       true
     end
@@ -2876,11 +2741,7 @@ module UG
     end
 
     def under_any?(rel, names)
-      folded = fold_path(rel)
-      names.any? do |name|
-        other = fold_path(name)
-        folded == other || folded.start_with?(other + '/')
-      end
+      Paths.under_any?(rel, names)
     end
 
     def check_path_set!(values, message, allow_exact_duplicate, action = nil)
@@ -3101,51 +2962,33 @@ module UG
     end
 
     def walk_check_tree(dir, rel, owner_only, owner_real, tool_release = false)
-      Dir.entries(dir).sort.each do |name|
-        next if name == '.' || name == '..'
-        if CONTROL_RE.match?(name)
-          unsafe!("places.yml: from #{rel} holds a name with a control character")
+      error = lambda do |reason, _path, _st|
+        message = case reason
+                  when :control then 'holds a name with a control character'
+                  when :reserved then 'holds a reserved name'
+                  when :link then 'holds a link'
+                  when :special then 'holds a special file'
+                  else 'is missing'
+                  end
+        unsafe!("places.yml: from #{rel} #{message}")
+      end
+      Paths.walk(dir, names: true, error: error) do |child_rel, path, st|
+        full = rel.empty? ? child_rel : "#{rel}/#{child_rel}"
+        unsafe!("places.yml: from #{rel} contains an owner_only item") if under_any?(full, owner_only)
+        owner_config_file!(st, full) unless tool_release
+        if tool_release && (![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0)
+          unsafe!("places.yml: from #{rel} is not protected")
         end
-        if Files.reserved?(name)
-          unsafe!("places.yml: from #{rel} holds a reserved name")
-        end
-        path = File.join(dir, name)
-        child_rel = "#{rel}/#{name}"
-        if under_any?(child_rel, owner_only)
-          unsafe!("places.yml: from #{rel} contains an owner_only item")
-        end
-        st = File.lstat(path)
-        if st.symlink?
-          unsafe!("places.yml: from #{rel} holds a link")
-        end
-        owner_config_file!(st, child_rel) unless tool_release
-        if st.directory?
-          if tool_release && (![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0)
-            unsafe!("places.yml: from #{rel} is not protected")
-          end
-          check_real_under_owner!(path, owner_real)
-          walk_check_tree(path, child_rel, owner_only, owner_real, tool_release)
-        elsif st.file?
-          if tool_release && (![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0)
-            unsafe!("places.yml: from #{rel} is not protected")
-          end
-          check_real_under_owner!(path, owner_real)
-          if st.nlink > 1
-            unsafe!("places.yml: from #{rel} holds a hard-linked file")
-          end
-        else
-          unsafe!("places.yml: from #{rel} holds a special file")
-        end
+        check_real_under_owner!(path, owner_real)
+        unsafe!("places.yml: from #{rel} holds a hard-linked file") if st.file? && st.nlink > 1
       end
     end
 
     def check_real_under_owner!(path, owner_real)
       return if owner_real.empty?
-      real = File.realpath(path)
+      real = Paths.real_path(path)
       owner_real.each do |owner|
-        if real == owner || real.start_with?(owner + '/')
-          unsafe!('places.yml: a place reaches an owner_only item')
-        end
+        unsafe!('places.yml: a place reaches an owner_only item') if real && Paths.under?(real, owner)
       end
     end
 
@@ -3203,30 +3046,18 @@ module UG
         if @key_dir.nil?
           settings_error!('places.yml: a key place needs key_dir in the host settings')
         end
-        begin
-          dir_st = File.lstat(@key_dir)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          settings_error!('key_dir is missing')
-        end
-        unless dir_st.directory? && !dir_st.symlink?
-          unsafe!('key_dir is not a plain folder')
-        end
-        if (dir_st.mode & 0o077) != 0
-          unsafe!('key_dir is open to group or others')
-        end
+        dir_st = Files.lstat(@key_dir)
+        settings_error!('key_dir is missing') unless dir_st
+        bad = Paths.dir_problem(@key_dir, dir_st, uids: nil, mask: 0o077)
+        unsafe!('key_dir is not a plain folder') if bad == :not_folder
+        unsafe!('key_dir is open to group or others') if bad == :open
         path = File.join(@key_dir, name)
       end
-      begin
-        st = File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        settings_error!("places.yml: key #{name} is missing in key_dir")
-      end
-      unless st.file? && !st.symlink?
-        unsafe!('a key file is not a plain file')
-      end
-      unless st.uid == Process.euid
-        unsafe!('a key file belongs to another user')
-      end
+      st = Files.lstat(path)
+      settings_error!("places.yml: key #{name} is missing in key_dir") unless st
+      bad = Paths.file_problem(path, st, uid: Process.euid)
+      unsafe!('a key file is not a plain file') if [:missing, :not_file].include?(bad)
+      unsafe!('a key file belongs to another user') if bad == :owner
       if (st.mode & 0o077) != 0
         unsafe!('a key file is open to group or others')
       end
@@ -3611,7 +3442,7 @@ module UG
         checks << [rel, src]
       end
       return false unless tree_allowed?(target, '', allowed, leaf_dirs)
-      checks.all? { |rel, src| same_stored_item?(src, File.join(target, rel)) }
+      checks.all? { |rel, src| Paths.same_item?(src, File.join(target, rel), from_source: true) }
     end
 
     def tree_allowed?(dir, prefix, allowed, leaf_dirs)
@@ -3635,10 +3466,6 @@ module UG
       true
     end
 
-    def same_stored_item?(src, dst)
-      same_item?(src, dst, true)
-    end
-
     def preserve_held(plan, stage, dests, old_commit)
       return if plan[:kind] == :key
       rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
@@ -3656,229 +3483,66 @@ module UG
     end
 
     def copy_private_item(root, rel, dest_root, dest_rel)
-      src_abs = File.join(root, rel)
-      st = File.lstat(src_abs)
-      dst_abs = File.join(dest_root, dest_rel)
-      make_private_parent_dirs(dest_root, dest_rel)
-      if st.directory?
-        Dir.mkdir(dst_abs, 0o700) unless Files.lstat(dst_abs)
-        File.chmod(0o700, dst_abs)
-        copy_private_children(src_abs, dst_abs)
-      elsif st.file?
-        if st.symlink? || st.nlink > 1
-          unsafe!('places.yml: a source holds a link or hard link')
-        end
-        copy_private_file(src_abs, dst_abs, (st.mode & 0o111) != 0)
-      else
-        unsafe!('places.yml: a source is not a plain file or folder')
-      end
+      Paths.copy_item(root, rel, dest_root, dest_rel, private: true,
+                      error: ->(reason, _path, _st) { copy_error!(reason, true) })
     end
-    def make_private_parent_dirs(root, rel)
-      parts = rel.split('/')
-      parts[0...-1].each_with_index do |part, index|
-        path = File.join(root, parts[0..index].join('/'))
-        if Files.lstat(path)
-          st = File.lstat(path)
-          unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
-            unsafe!('places.yml: a private parent path is not a closed folder')
-          end
-        else
-          Dir.mkdir(path, 0o700)
-          File.chmod(0o700, path)
-        end
-      end
-    end
-    def copy_private_children(src_dir, dst_dir)
-      Dir.entries(src_dir).sort.each do |name|
-        next if name == '.' || name == '..'
-        if CONTROL_RE.match?(name)
-          unsafe!('places.yml: a source holds a name with a control character')
-        end
-        if Files.reserved?(name)
-          unsafe!('places.yml: a source holds a reserved name')
-        end
-        src = File.join(src_dir, name)
-        dst = File.join(dst_dir, name)
-        st = File.lstat(src)
-        if st.symlink?
-          unsafe!('places.yml: a source holds a link')
-        elsif st.directory?
-          Dir.mkdir(dst, 0o700) unless Files.lstat(dst)
-          File.chmod(0o700, dst)
-          copy_private_children(src, dst)
-        elsif st.file?
-          if st.nlink > 1
-            unsafe!('places.yml: a source holds a hard-linked file')
-          end
-          copy_private_file(src, dst, (st.mode & 0o111) != 0)
-        else
-          unsafe!('places.yml: a source holds a special file')
-        end
-      end
-    end
-    def copy_private_file(src, dst, executable)
-      File.open(src, 'rb') do |input|
-        File.open(dst, 'wb', 0o600) do |out|
-          IO.copy_stream(input, out)
-          out.flush
-          out.fsync
-        end
-      end
-      File.chmod(executable ? 0o500 : 0o400, dst)
-    end
-    def private_acl?(path)
-      out = nil
-      ok = false
-      begin
-        IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL) { |io| out = io.read }
-        ok = $?.nil? || $?.success?
-      rescue StandardError
-        ok = false
-      end
-      return false unless ok && out
-      lines = out.split("\n")
-      return false if lines.length <= 1
-      lines[1..-1].any? { |line| line =~ /\A\s*\d+:/ && line =~ /\ballow\b/ }
-    end
-    def verify_private_tree!(root)
-      st = File.lstat(root)
-      unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700 && !private_acl?(root)
-        unsafe!('the owner commit copy is not a closed folder')
-      end
-      Dir.entries(root).sort.each do |name|
-        next if name == '.' || name == '..'
-        if CONTROL_RE.match?(name) || Files.reserved?(name)
-          unsafe!('the owner commit copy holds an unsafe name')
-        end
-        path = File.join(root, name)
-        child = File.lstat(path)
-        if child.symlink?
-          unsafe!('the owner commit copy holds a link')
-        elsif child.directory?
-          verify_private_tree!(path)
-        elsif child.file?
-          mode = child.mode & 0o777
-          unless child.uid == Process.euid && child.nlink == 1 && (child.mode & 0o7000) == 0 &&
-                 [0o400, 0o500].include?(mode) && !private_acl?(path)
-            unsafe!('the owner commit copy holds a file that is not a closed private file')
-          end
-        else
-          unsafe!('the owner commit copy holds a special file')
-        end
-      end
-    end
+
     def copy_tree_item(root, rel, dest_root, dest_rel)
-      src_abs = File.join(root, rel)
-      st = File.lstat(src_abs)
-      dst_abs = File.join(dest_root, dest_rel)
-      make_parent_dirs(dest_root, dest_rel)
-      if st.directory?
-        Dir.mkdir(dst_abs, 0o755) unless Files.lstat(dst_abs)
-        File.chmod(0o755, dst_abs)
-        copy_children(src_abs, dst_abs)
-      elsif st.file?
-        if st.symlink? || st.nlink > 1
-          unsafe!('places.yml: a source holds a link or hard link')
-        end
-        copy_file(src_abs, dst_abs, (st.mode & 0o111) != 0)
+      Paths.copy_item(root, rel, dest_root, dest_rel, private: false,
+                      error: ->(reason, _path, _st) { copy_error!(reason, false) })
+    end
+
+    def copy_error!(reason, private)
+      case reason
+      when :link then unsafe!('places.yml: a source holds a link')
+      when :hardlink then unsafe!('places.yml: a source holds a hard-linked file')
+      when :control then unsafe!('places.yml: a source holds a name with a control character')
+      when :reserved then unsafe!('places.yml: a source holds a reserved name')
+      when :special then unsafe!('places.yml: a source holds a special file')
+      when :parent
+        unsafe!(private ? 'places.yml: a private parent path is not a closed folder' :
+                          'places.yml: a placed parent path is not a folder')
       else
         unsafe!('places.yml: a source is not a plain file or folder')
       end
     end
 
-    def copy_children(src_dir, dst_dir)
-      Dir.entries(src_dir).sort.each do |name|
-        next if name == '.' || name == '..'
-        if CONTROL_RE.match?(name)
-          unsafe!('places.yml: a source holds a name with a control character')
-        end
-        if Files.reserved?(name)
-          unsafe!('places.yml: a source holds a reserved name')
-        end
-        src = File.join(src_dir, name)
-        dst = File.join(dst_dir, name)
-        st = File.lstat(src)
-        if st.symlink?
-          unsafe!('places.yml: a source holds a link')
-        elsif st.directory?
-          Dir.mkdir(dst, 0o755) unless Files.lstat(dst)
-          File.chmod(0o755, dst)
-          copy_children(src, dst)
-        elsif st.file?
-          if st.nlink > 1
-            unsafe!('places.yml: a source holds a hard-linked file')
-          end
-          copy_file(src, dst, (st.mode & 0o111) != 0)
+    def verify_private_tree!(root)
+      error = lambda do |reason, _path, st|
+        case reason
+        when :control, :reserved then unsafe!('the owner commit copy holds an unsafe name')
+        when :link then unsafe!('the owner commit copy holds a link')
+        when :special then unsafe!('the owner commit copy holds a special file')
         else
-          unsafe!('places.yml: a source holds a special file')
+          unsafe!(st && st.file? ? 'the owner commit copy holds a file that is not a closed private file' :
+                                  'the owner commit copy is not a closed folder')
         end
       end
-    end
-
-    def copy_file(src, dst, executable)
-      File.open(src, 'rb') do |input|
-        File.open(dst, 'wb', 0o600) do |out|
-          IO.copy_stream(input, out)
-          out.flush
-          out.fsync
-        end
-      end
-      File.chmod(executable ? 0o555 : 0o444, dst)
-    end
-
-    def make_parent_dirs(root, rel)
-      parts = rel.split('/')
-      parts[0...-1].each_with_index do |part, index|
-        path = File.join(root, parts[0..index].join('/'))
-        if Files.lstat(path)
-          st = File.lstat(path)
-          unless st.directory? && !st.symlink?
-            unsafe!('places.yml: a placed parent path is not a folder')
-          end
-        else
-          Dir.mkdir(path, 0o755)
-          File.chmod(0o755, path)
-        end
-      end
+      Paths.verify_private_tree!(root, error: error)
     end
 
     def check_stage_owner_only!(stage, owner_only)
       return if owner_only.empty?
-      walk_stage(stage, '', owner_only)
-    end
-
-    def walk_stage(dir, rel, owner_only)
-      Dir.entries(dir).sort.each do |name|
-        next if name == '.' || name == '..'
-        child = rel.empty? ? name : "#{rel}/#{name}"
-        if under_any?(child, owner_only)
-          unsafe!('the prepared package contains an owner_only item')
-        end
-        path = File.join(dir, name)
-        st = File.lstat(path)
-        if st.symlink?
-          unsafe!('the prepared package contains a link')
-        elsif st.directory?
-          walk_stage(path, child, owner_only)
-        elsif !st.file?
-          unsafe!('the prepared package contains a special file')
-        end
+      error = lambda do |reason, _path, _st|
+        unsafe!(reason == :link ? 'the prepared package contains a link' :
+                                  'the prepared package contains a special file')
+      end
+      Paths.walk(stage, error: error) do |rel, _path, _st|
+        unsafe!('the prepared package contains an owner_only item') if under_any?(rel, owner_only)
       end
     end
 
     def check_plain_target!(target)
-      st = File.lstat(target)
-      unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o755
-        unsafe!('the store commit path is not a plain folder')
-      end
+      bad = Paths.dir_problem(target, Files.lstat(target), uids: [Process.euid], mode: 0o755)
+      unsafe!('the store commit path is not a plain folder') if bad
     end
 
     def legacy_target?(target_id)
       return false unless target_id == @real_commit
       path = manifest_path(target_id)
       return false unless Files.lstat(path)
-      st = File.lstat(path)
-      return false unless st.file? && !st.symlink? && st.uid == Process.euid
+      st = Files.lstat(path)
+      return false unless st && Paths.file_problem(path, st, uid: Process.euid).nil?
       load_manifest(target_id)['tree_hash'].nil?
     end
 
@@ -3892,63 +3556,10 @@ module UG
     end
 
     def tree_digest(root)
-      digest = Digest::SHA256.new
-      feed_tree_digest(digest, root, '')
-      digest.hexdigest
-    end
-
-    def feed_tree_digest(digest, dir, rel)
-      Dir.entries(dir).sort.each do |name|
-        next if name == '.' || name == '..'
-        child = rel.empty? ? name : "#{rel}/#{name}"
-        path = File.join(dir, name)
-        st = File.lstat(path)
-        if st.symlink?
-          unsafe!('the store stage holds a link')
-        elsif st.directory?
-          digest.update("d #{child.bytesize}:#{child} #{st.mode & 0o777}\n")
-          feed_tree_digest(digest, path, child)
-        elsif st.file?
-          file_digest = Digest::SHA256.new
-          File.open(path, 'rb') do |file|
-            buffer = ''
-            file_digest.update(buffer) while file.read(65_536, buffer)
-          end
-          digest.update("f #{child.bytesize}:#{child} #{st.mode & 0o777} #{st.size} #{file_digest.hexdigest}\n")
-        else
-          unsafe!('the store stage holds a special file')
-        end
+      error = lambda do |reason, _path, _st|
+        unsafe!(reason == :link ? 'the store stage holds a link' : 'the store stage holds a special file')
       end
-    end
-
-    def same_tree?(a, b)
-      same_item?(a, b, false)
-    end
-
-    def same_item?(a, b, from_source)
-      sa = File.lstat(a) rescue nil
-      sb = File.lstat(b) rescue nil
-      return false unless sa && sb
-      if sa.directory?
-        return false unless sb.directory?
-        expected = from_source ? 0o755 : (sa.mode & 0o777)
-        return false unless (sb.mode & 0o777) == expected
-        ea = Dir.entries(a).sort.reject { |n| n == '.' || n == '..' }
-        eb = Dir.entries(b).sort.reject { |n| n == '.' || n == '..' }
-        return false unless ea == eb
-        ea.all? { |n| same_item?(File.join(a, n), File.join(b, n), from_source) }
-      elsif sa.file?
-        return false unless sb.file?
-        expected = if from_source
-                     (sa.mode & 0o111) != 0 ? 0o555 : 0o444
-                   else
-                     sa.mode & 0o777
-                   end
-        return false unless (sb.mode & 0o777) == expected
-        File.open(a, 'rb') { |f| f.read } == File.open(b, 'rb') { |f| f.read }
-      else
-        false
-      end
+      Paths.digest(root, error: error)
     end
 
     def call_links(old_links, new_links, check)
@@ -4041,19 +3652,6 @@ module UG
       end
     end
 
-    def restore_keys!(snapshot)
-      keys_dir = File.join(@store, KEYS_DIR)
-      state = UG::Secrets.load_state(@data)
-      snapshot.each do |name, bytes|
-        path = File.join(keys_dir, name)
-        if bytes.nil? || UG::Secrets.revoked?(state, name)
-          File.unlink(path) if Files.lstat(path)
-        else
-          ensure_keys_dir!(keys_dir)
-          write_key_file!(path, bytes)
-        end
-      end
-    end
 
     def remove_stale_keys!(keys_dir, stale_names)
       stale_names.sort.each do |name|

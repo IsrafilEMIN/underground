@@ -3,6 +3,7 @@ require 'etc'
 require 'shellwords'
 require 'timeout'
 require 'tmpdir'
+require_relative 'paths'
 require_relative 'sync'
 
 module UG
@@ -33,7 +34,6 @@ module UG
       'reply' => [69, 'link_reply', 'the agent account returned an invalid link result', 'check the agent account and run again']
     }.freeze
     RECEIVER_REASONS = %w[unsafe_path unsafe_parent unsafe_store identity bad_request unsafe_conflict wall io_error].freeze
-    ROOT_RE = /\A\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\z/.freeze
     USER_RE = /\A[A-Za-z_][A-Za-z0-9._-]*\z/.freeze
 
     def self.failure(reason)
@@ -50,36 +50,19 @@ module UG
     end
 
     def self.safe_root?(path)
-      return false unless path.is_a?(String) && ROOT_RE.match?(path)
-      parts = path.split('/', -1)[1..-1]
-      !parts.nil? && !parts.empty? && parts.all? { |p| p != '.' && p != '..' }
+      Paths.safe_root?(path)
     end
 
     def self.relative_path?(path)
-      return false unless path.is_a?(String) && !path.empty? && path.valid_encoding?
-      return false if path.bytesize > 4096
-      return false if path =~ /[\p{Cc}\p{Cf}]/
-      return false if path.start_with?('/') || path.end_with?('/')
-      parts = path.split('/', -1)
-      return false if parts.empty?
-      parts.all? do |p|
-        next false if p.empty? || p == '.' || p == '..' || p.bytesize > 255
-        folded = p.downcase
-        folded != '.git' && !folded.start_with?('.ug-')
-      end
+      Paths.plain_relative?(path)
     end
 
     def self.fold_path(path)
-      path.split('/').map(&:downcase).join('/')
+      Paths.fold(path)
     end
 
     def self.safe_absolute?(path)
-      return false unless path.is_a?(String) && !path.empty? && path.valid_encoding?
-      return false if path.bytesize > 4096
-      return false if path =~ /[\p{Cc}\p{Cf}]/
-      return false unless path.start_with?('/') && !path.end_with?('/')
-      parts = path.split('/', -1)[1..-1]
-      !parts.nil? && !parts.empty? && parts.all? { |p| !p.empty? && p != '.' && p != '..' && p.bytesize <= 255 }
+      Paths.plain_absolute?(path)
     end
 
     def self.link_map(value, store)
@@ -89,8 +72,7 @@ module UG
       keys_prefix = store + '/keys/'
       out = {}
       value.each do |target, source|
-        raise failure('unsafe_path') unless relative_path?(target)
-        raise failure('unsafe_path') unless safe_absolute?(source)
+        raise failure('unsafe_path') unless relative_path?(target) && safe_absolute?(source)
         inside = source.start_with?(current_prefix) || source.start_with?(keys_prefix)
         raise failure('unsafe_path') unless inside
         prefix = source.start_with?(current_prefix) ? current_prefix : keys_prefix
@@ -105,10 +87,8 @@ module UG
       end
       folded.each_key do |fk|
         parts = fk.split('/')
-        acc = ''
-        parts[0...-1].each do |part|
-          acc = acc.empty? ? part : "#{acc}/#{part}"
-          raise failure('unsafe_path') if folded.key?(acc)
+        (1...parts.length).each do |index|
+          raise failure('unsafe_path') if folded.key?(parts[0...index].join('/'))
         end
       end
       out
@@ -519,8 +499,7 @@ module UG
         end
         raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
         hst = Files.lstat(home, SystemCallError)
-        home_ok = hst && hst.directory? && !hst.symlink? && hst.uid == Process.uid && (hst.mode & 022) == 0
-        raise Refused.new('identity') unless home_ok
+        raise Refused.new('identity') unless Paths.dir_problem(home, hst, uids: [Process.uid], mask: 0o022).nil?
         owner_home = check_home_wall!(owner, home)
         live = begin
           Etc.getpwnam(LIVE_USER)
@@ -610,9 +589,7 @@ module UG
             if st.nil?
               missing = true
               add_missing(missing_dirs, missing_set, parent)
-            elsif st.symlink? || !st.directory?
-              raise Refused.new('unsafe_parent')
-            elsif st.uid != Process.uid || (st.mode & 022) != 0
+            elsif Paths.dir_problem(parent, st, uids: [Process.uid], mask: 0o022)
               raise Refused.new('unsafe_parent')
             end
           end
@@ -758,10 +735,7 @@ module UG
         backup_path = File.join(@home, backup_key)
         raise Refused.new('unsafe_path') unless Links.relative_path?(backup_key)
         folded_backup = Links.fold_path(backup_key)
-        conflict = target_keys.any? do |k|
-          fk = Links.fold_path(k)
-          fk == folded_backup || fk.start_with?(folded_backup + '/') || folded_backup.start_with?(fk + '/')
-        end
+        conflict = target_keys.any? { |k| Paths.overlap?(folded_backup, Links.fold_path(k)) }
         raise Refused.new('unsafe_path') if conflict || backup_set[folded_backup]
         raise Refused.new('unsafe_conflict') unless Files.lstat(backup_path, SystemCallError).nil?
         backup_set[folded_backup] = true

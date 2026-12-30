@@ -31,7 +31,8 @@ module UG
   GRANT_ACCESS = %w[readable mediated owner_only].freeze
   GRANT_OPERATION_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
   VALIDATOR_NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-  HARNESS_VALIDATORS = %w[omp opencode hermes].freeze
+  VALIDATOR_TYPES = %w[string map array boolean integer any].freeze
+  VALIDATOR_FORMATS = %w[yaml json].freeze
 
   # Owner-pinned native validators. A repo can only name one of these; it cannot
   # add a program, timeout or grant.
@@ -44,14 +45,27 @@ module UG
       invalid('validators') unless name.is_a?(String) && VALIDATOR_NAME_RE.match?(name)
       section = "validators.#{name}"
       invalid(section) unless spec.is_a?(Hash)
-      fields(spec, %w[tool program args seconds harness], section)
+      fields(spec, %w[tool program args seconds schema], section)
       seconds = spec.key?('seconds') ? spec['seconds'] : 15
       invalid(section) unless seconds.is_a?(Integer) && seconds.between?(1, 120)
-      if spec.key?('harness')
+      if spec.key?('schema')
         invalid(section) if spec.key?('tool') || spec.key?('program') || spec.key?('args')
-        harness = spec['harness']
-        invalid(section) unless harness.is_a?(String) && HARNESS_VALIDATORS.include?(harness)
-        out[name] = { 'harness' => harness, 'seconds' => seconds }
+        schema = spec['schema']
+        invalid(section) unless schema.is_a?(Hash) && schema.keys.sort == %w[format keys]
+        format = schema['format']
+        invalid(section) unless format.is_a?(String) && VALIDATOR_FORMATS.include?(format)
+        keys = schema['keys']
+        invalid(section) unless keys.is_a?(Hash) && keys.length <= 1000
+        keys.each do |key, type|
+          valid_type = if type.is_a?(String)
+                         VALIDATOR_TYPES.include?(type)
+                       else
+                         type.is_a?(Array) && !type.empty? &&
+                           type.all? { |one| one.is_a?(String) && VALIDATOR_TYPES.include?(one) }
+                       end
+          invalid(section) unless text?(key) && key.length <= 200 && valid_type
+        end
+        out[name] = { 'schema' => { 'format' => format, 'keys' => keys.dup }, 'seconds' => seconds }
         next
       end
       tool = spec['tool']
