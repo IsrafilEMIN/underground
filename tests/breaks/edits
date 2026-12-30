@@ -4303,8 +4303,8 @@
 +  if Process.uid == 0 || pw.nil?
 
 @ 63.2 core/lib/guard.rb
--        wall!("the #{label} #{path} is open to group or others")
-+        nil
+-      wall!("#{subject} #{dir_text(bad, open)}")
++      nil
 
 @ 63.3 core/lib/services.rb
 -                     elsif status && status.exitstatus

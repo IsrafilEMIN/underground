@@ -159,41 +159,39 @@ module UG
       uid == 0 || uid == @owner_uid
     end
 
+    def dir_text(bad, open = 'is open to group or others')
+      {
+        not_folder: 'is not a plain folder', owner: 'belongs to another user',
+        open: open, acl: 'has an access list'
+      }.fetch(bad)
+    end
+
+    def wall_dir!(bad, subject, missing: 'is missing', mode_text: nil, open: 'is open to group or others')
+      return if bad.nil?
+      return settings!("#{subject} #{missing}") if bad == :missing
+      return wall!("#{subject} #{mode_text}") if bad == :mode
+      wall!("#{subject} #{dir_text(bad, open)}")
+    end
+
+    def path_dir!(bad, missing_subject, subject, id, open: 'is open to group or others')
+      return if bad.nil?
+      return settings!("#{missing_subject} is missing") if bad == :missing
+      return path!("#{subject} has an unexpected mode", id) if bad == :mode
+      path!("#{subject} #{dir_text(bad, open)}", id)
+    end
+
     def check_protected_dir!(path, label, allowed_uids, mode_required)
       st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
       uids = allowed_uids.reject { |uid| @agent_uid && uid == @agent_uid }
       bad = Paths.dir_problem(path, st, uids: uids, mask: 0o7022, mode: mode_required, acl: true)
-      case bad
-      when :missing
-        settings!("the #{label} #{path} is missing; run ug-setup first")
-      when :not_folder
-        wall!("the #{label} #{path} is not a plain folder")
-      when :owner
-        wall!("the #{label} #{path} belongs to another user")
-      when :open
-        wall!("the #{label} #{path} is open to group or others")
-      when :mode
-        wall!("the #{label} #{path} has mode #{format('%o', st.mode & 0o777)}, not #{format('%o', mode_required)}")
-      when :acl
-        wall!("the #{label} #{path} has an access list")
-      end
+      mode_text = bad == :mode ? "has mode #{format('%o', st.mode & 0o777)}, not #{format('%o', mode_required)}" : nil
+      wall_dir!(bad, "the #{label} #{path}", missing: 'is missing; run ug-setup first', mode_text: mode_text)
     end
 
     def check_home_wall!(path, label, expected_uid)
       st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
       bad = Paths.dir_problem(path, st, uids: expected_uid ? [expected_uid] : nil, mask: 0o077, acl: true)
-      case bad
-      when :missing
-        settings!("#{label} #{path} is missing")
-      when :not_folder
-        wall!("#{label} #{path} is not a plain folder")
-      when :owner
-        wall!("#{label} #{path} belongs to another user")
-      when :open
-        wall!("#{label} #{path} is open to group or others")
-      when :acl
-        wall!("#{label} #{path} has an access list")
-      end
+      wall_dir!(bad, "#{label} #{path}")
       check_parent_chain!(path, label)
     end
 
@@ -201,17 +199,11 @@ module UG
       bad = Paths.chain_problem(path, uids: [0, @owner_uid], acl: true)
       return unless bad
       reason, current, = bad
-      case reason
-      when :missing
-        settings!("the parent folder #{current} of #{label} is missing")
-      when :not_folder
-        wall!("the parent folder #{current} of #{label} is not a plain folder")
-      when :open
-        wall!("the parent folder #{current} of #{label} is writable by group or others")
-      when :owner
-        wall!("the parent folder #{current} of #{label} belongs to another user")
-      when :acl
-        wall!("the parent folder #{current} of #{label} has an access list")
+      subject = "the parent folder #{current} of #{label}"
+      if reason == :missing
+        settings!("#{subject} is missing")
+      else
+        wall!("#{subject} #{reason == :open ? 'is writable by group or others' : dir_text(reason)}")
       end
     end
 
@@ -233,20 +225,7 @@ module UG
     def check_commit_dir!(dir, id = 'guard-path')
       st = Files.lstat(dir, Errno::EACCES, Errno::ELOOP)
       bad = Paths.dir_problem(dir, st, uids: [@owner_uid], mask: 0o022, mode: 0o755, acl: true)
-      case bad
-      when :missing
-        settings!("the config commit folder #{dir} is missing")
-      when :not_folder
-        path!("#{dir} is not a plain folder", id)
-      when :owner
-        path!("#{dir} belongs to another user", id)
-      when :open
-        path!("#{dir} is open to group or others", id)
-      when :mode
-        path!("#{dir} has an unexpected mode", id)
-      when :acl
-        path!("#{dir} has an access list", id)
-      end
+      path_dir!(bad, "the config commit folder #{dir}", dir, id)
     end
 
     def resolve_tool_current!(tool_dir, current, id = 'guard-path')
@@ -269,18 +248,7 @@ module UG
       st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
       uids = [0, @owner_uid].reject { |uid| @agent_uid && uid == @agent_uid }
       bad = Paths.dir_problem(path, st, uids: uids, mask: 0o022, acl: true)
-      case bad
-      when :missing
-        settings!("#{label} #{path} is missing")
-      when :not_folder
-        path!("#{label} #{path} is not a plain folder", id)
-      when :owner
-        path!("#{label} #{path} belongs to another user", id)
-      when :open
-        path!("#{label} #{path} is writable by group or others", id)
-      when :acl
-        path!("#{label} #{path} has an access list", id)
-      end
+      path_dir!(bad, "#{label} #{path}", "#{label} #{path}", id, open: 'is writable by group or others')
       path!("#{label} #{path} is not readable by the agent", id) unless (st.mode & 0o005) == 0o005
     end
 
