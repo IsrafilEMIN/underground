@@ -746,16 +746,7 @@ begin
     stored = UG::Source.read_binding(owner_dir)
   end
   state = UG::Source.binding_state(binding, stored)
-  values = [
-    binding['mode'],
-    state['status'],
-    state['requires_approval'],
-    state['plan_id'],
-    binding['remote'],
-    binding['branch'],
-    Array(state['changes']).join(',')
-  ]
-  puts values.map { |value| value.nil? ? '' : value.to_s }.join("\t")
+  puts "#{state.fetch('status')}:#{state['plan_id']}"
 rescue UG::Error
   exit 77
 rescue StandardError
@@ -775,18 +766,15 @@ ug_sync_source_preview_json() {
     return 78
   fi
   if [[ -z $owner_dir ]]; then owner_dir=$(ug_sync_owner_dir_path) || return 70; fi
-  out=$(/usr/bin/ruby -I "$ug_core_src/lib" -rsync -rsource -rjson - "$path" "$owner_dir" <<'RUBY' 2>/dev/null
+  out=$(/usr/bin/ruby -I "$ug_core_src/lib" -rsync -rsource -rresult - "$path" "$owner_dir" <<'RUBY' 2>/dev/null
 path, owner_dir = ARGV
 begin
   raw = UG.yaml(path)
   config = UG.config(path, raw)
   puts JSON.generate(UG::Source.preview(config, data: owner_dir))
 rescue UG::Error => e
-  puts JSON.generate('error' => {'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action})
+  puts JSON.generate('error' => UG::Result.error_fields(e, action_key: 'do'))
   exit e.code
-rescue StandardError
-  puts JSON.generate('error' => {'code' => 70, 'id' => 'source-preview-crashed', 'text' => 'the source preview failed', 'do' => 'read the log and fix the program'})
-  exit 70
 end
 RUBY
 ) || rc=$?
@@ -798,8 +786,17 @@ RUBY
   return "$rc"
 }
 
+ug_sync_staged_binding() {
+  /usr/bin/ruby -I "$ug_core_src/lib" -rsource -e '
+    raw = UG::Files.read(ARGV.fetch(0), 65_536)
+    doc = raw && UG::Files.strict_json(raw)
+    exit 1 unless UG::Source.binding_doc?(doc)
+    puts ARGV.fetch(1) == "plan" ? doc.fetch("plan_id") : JSON.generate(doc)
+  ' "$1" "$2" 2>/dev/null
+}
+
 ug_sync_staged_binding_install() {
-  local staged dest doc rc=0
+  local staged dest doc
   [[ -n ${ug_root_dir:-} ]] || return 0
   staged=$ug_root_dir/source-binding.json
   [[ -e $staged || -L $staged ]] || return 0
@@ -807,21 +804,7 @@ ug_sync_staged_binding_install() {
     printf 'the staged source binding is not a plain file\n' >&2
     return 1
   fi
-  doc=$(/usr/bin/ruby -I "$ug_core_src/lib" -rsource -rjson - "$staged" <<'RUBY' 2>/dev/null
-path = ARGV.fetch(0)
-begin
-  data = JSON.parse(File.read(path, 2_097_153))
-  raise 'invalid' unless data.is_a?(Hash) && UG::Source.binding_doc?(data)
-  plan = data['plan_id']
-  raise 'invalid' unless plan.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(plan)
-  raise 'invalid' unless plan == UG::Source.plan_id(data)
-  puts JSON.generate(data)
-rescue StandardError
-  exit 1
-end
-RUBY
-) || rc=$?
-  if (( rc != 0 )) || [[ -z $doc ]]; then
+  if ! doc=$(ug_sync_staged_binding "$staged" document) || [[ -z $doc ]]; then
     printf 'the staged source binding is not valid\n' >&2
     return 1
   fi
@@ -837,15 +820,13 @@ ug_sync_source_binding_refusal() {
   (( ${cfg_sync:-0} )) || return 0
   [[ ${cfg_source:-} == /* ]] || return 0
   (( ${ug_sync_check_mode:-0} == 1 )) && return 0
-  local info status plan_id rest staged staged_plan
+  local info status plan_id staged staged_plan
   if ! info=$(ug_sync_source_binding_info); then
     ug_refuse 77 'cannot check the local source binding'
     return 0
   fi
-  rest=${info#*$'\t'}
-  status=${rest%%$'\t'*}; rest=${rest#*$'\t'}
-  rest=${rest#*$'\t'}
-  plan_id=${rest%%$'\t'*}
+  status=${info%%:*}
+  plan_id=${info#*:}
   case $status in approval-required|changed) ;; *) return 0 ;; esac
   if [[ -n ${ug_approve_source_plan:-} && ${ug_approve_source_plan:-} == "$plan_id" && $plan_id =~ ^[0-9a-f]{64}$ ]]; then
     return 0
@@ -853,18 +834,9 @@ ug_sync_source_binding_refusal() {
   if [[ -n ${ug_root_dir:-} ]]; then
     staged=$ug_root_dir/source-binding.json
     if [[ -f $staged && ! -L $staged ]]; then
-      staged_plan=$(/usr/bin/ruby -rjson - "$staged" <<'RUBY' 2>/dev/null
-begin
-  data = JSON.parse(File.read(ARGV.fetch(0), 2_097_153))
-  plan = data.is_a?(Hash) ? data['plan_id'] : nil
-  raise 'invalid' unless plan.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(plan)
-  puts plan
-rescue StandardError
-  exit 1
-end
-RUBY
-) || staged_plan=''
-      [[ $staged_plan == "$plan_id" ]] && return 0
+      if staged_plan=$(ug_sync_staged_binding "$staged" plan) && [[ $staged_plan == "$plan_id" ]]; then
+        return 0
+      fi
     fi
   fi
   if [[ $status == changed ]]; then

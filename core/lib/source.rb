@@ -50,7 +50,10 @@ module UG
 
     def self.plan_id(doc)
       core = binding_core(doc)
-      return nil unless core
+      binding_digest(core) if core
+    end
+
+    def self.binding_digest(core)
       Digest::SHA256.hexdigest(JSON.generate(core))
     end
 
@@ -60,7 +63,7 @@ module UG
       return false unless core && binding_core_valid?(core)
       plan = doc['plan_id']
       return false unless plan.is_a?(String) && HEX64.match?(plan)
-      return false unless plan == Digest::SHA256.hexdigest(JSON.generate(core))
+      return false unless plan == binding_digest(core)
       approved = doc['approved_at']
       approved.is_a?(String) && !approved.empty? && approved !~ /[\x00-\x1f\x7f]/
     end
@@ -126,8 +129,7 @@ module UG
       if mode == 'git-url'
         return { 'status' => 'explicit', 'changes' => [], 'requires_approval' => false, 'plan_id' => nil }
       end
-      core = binding_core(binding)
-      computed = core ? Digest::SHA256.hexdigest(JSON.generate(core)) : nil
+      computed = plan_id(binding)
       if stored.nil?
         if mode == 'folder'
           return { 'status' => 'plain-folder', 'changes' => [], 'requires_approval' => false, 'plan_id' => nil }
@@ -154,22 +156,20 @@ module UG
       )
     end
 
+    def self.binding_stat(path)
+      Files.lstat(path)
+    rescue SystemCallError
+      raise binding_unsafe('the source binding path cannot be read')
+    end
+
     def self.read_binding(data)
       dir = data.to_s
-      dir_st = begin
-        Files.lstat(dir)
-      rescue SystemCallError
-        raise binding_unsafe('the source binding path cannot be read')
-      end
+      dir_st = binding_stat(dir)
       if dir_st && (dir_st.symlink? || !dir_st.directory?)
         raise binding_unsafe('the owner data folder is missing or unsafe')
       end
       path = binding_path(dir)
-      st = begin
-        Files.lstat(path)
-      rescue SystemCallError
-        raise binding_unsafe('the source binding path cannot be read')
-      end
+      st = binding_stat(path)
       return nil unless st
       unless Paths.file_problem(path, st, uid: Process.euid, mode: 0o600).nil?
         raise binding_unsafe('the source binding is not a plain owner file')
@@ -191,7 +191,7 @@ module UG
       core = binding_core(doc)
       raise binding_unsafe('the source binding is not valid') unless core && binding_core_valid?(core)
       stored = core.merge(
-        'plan_id' => Digest::SHA256.hexdigest(JSON.generate(core)),
+        'plan_id' => binding_digest(core),
         'approved_at' => now
       )
       raise binding_unsafe('the source binding is not valid') unless binding_doc?(stored)
@@ -205,11 +205,7 @@ module UG
         raise binding_unsafe('the owner data folder is missing or unsafe')
       end
       path = binding_path(dir)
-      existing = begin
-        Files.lstat(path)
-      rescue SystemCallError
-        raise binding_unsafe('the source binding path cannot be read')
-      end
+      existing = binding_stat(path)
       if existing && !(existing.file? && !existing.symlink? && existing.uid == Process.euid)
         raise binding_unsafe('the source binding is not a plain owner file')
       end
@@ -253,7 +249,7 @@ module UG
       raise binding_not_approved unless %w[approval-required changed].include?(status) && preview['requires_approval'] == true
       core = binding_core(preview)
       raise binding_not_approved unless core && binding_core_valid?(core)
-      expected = Digest::SHA256.hexdigest(JSON.generate(core))
+      expected = binding_digest(core)
       raise binding_not_approved unless preview['plan_id'] == expected && plan_id == expected
       core.merge(
         'plan_id' => expected,
