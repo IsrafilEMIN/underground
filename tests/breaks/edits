@@ -1963,8 +1963,8 @@
 +      if true; then status_ok=1
 
 @ 47.1 core/lib/tools-service.rb
--          '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
-+          '--strip', tool['strip'].to_s, '--test-seconds', '0',
+-        '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
++        '--strip', tool['strip'].to_s, '--test-seconds', '0',
 
 @ 47.81 tests/prove-recovery
 -  bad!("#{where} #{path} belongs to uid #{st.uid}, not #{uid}") unless st.uid == uid
@@ -5144,8 +5144,8 @@
 +  :
 
 @ 61.53 core/lib/tools-service.rb
--          @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
-+          @installer, '--name', tool['name'], '--version', '2.5.0', '--kind', tool['kind'],
+-        @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
++        @installer, '--name', tool['name'], '--version', '2.5.0', '--kind', tool['kind'],
 
 @ 61.54 core/lib/tools.rb
 -      check_map_keys!(item, ENTRY_FIELDS, source, where)
