@@ -110,22 +110,8 @@ module UG
       stop('unsafe', "#{manifest} must have mode 444") unless (mst.mode & 0o7777) == 0o444
       raw = Files.read(manifest, 65_536, uid: 0)
       stop('unsafe', "#{manifest} cannot be read") unless raw
-      entries = {}
-      raw.each_line do |line|
-        m = /\A(bin\/[a-z0-9][a-z0-9-]*|lib\/[A-Za-z0-9][A-Za-z0-9._-]*) (555|444)( generated)?\z/.match(line.chomp)
-        stop('unsafe', "#{manifest} is not a valid install manifest") unless m
-        rel = m[1]
-        mode = m[2].to_i(8)
-        generated = !m[3].nil?
-        stop('unsafe', "#{manifest} is not a valid install manifest") if entries.key?(rel)
-        if rel.start_with?('bin/')
-          stop('unsafe', "#{manifest} is not a valid install manifest") unless mode == 0o555 && !generated
-        else
-          stop('unsafe', "#{manifest} is not a valid install manifest") unless mode == 0o444 && (!generated || rel == 'lib/known_hosts')
-        end
-        entries[rel] = mode
-      end
-      stop('unsafe', "#{manifest} is not a valid install manifest") if entries.empty? || !entries.key?('lib/install-manifest') || !entries.key?('lib/known_hosts')
+      entries = Files.install_manifest(raw)
+      stop('unsafe', "#{manifest} is not a valid install manifest") unless entries
       entries.each do |rel, mode|
         path = File.join(@root, rel)
         st = Files.lstat(path)

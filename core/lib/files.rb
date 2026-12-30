@@ -75,6 +75,25 @@ module UG
       JSON.parse(text, max_nesting: max_nesting)
     end
 
+    def install_manifest(raw)
+      entries = {}
+      raw.each_line do |line|
+        path, mode, flag = line.split
+        expected = case path
+                   when %r{\Abin/[a-z0-9][a-z0-9-]*\z} then '555'
+                   when %r{\Alib/[A-Za-z0-9][A-Za-z0-9._-]*\z} then '444'
+                   else return nil
+                   end
+        generated = path == 'lib/known_hosts' ? 'generated' : nil
+        return nil if entries.key?(path) || mode != expected || flag != generated
+        return nil unless line.chomp == [path, mode, generated].compact.join(' ')
+        entries[path] = mode.to_i(8)
+      end
+      return nil unless entries.key?('lib/install-manifest') && entries.key?('lib/known_hosts')
+      return nil unless entries.key?('bin/ug-tools') && entries.key?('bin/ug-recover')
+      entries
+    end
+
     def read_json(path, max = 1_048_576, uid: nil)
       raw = read(path, max, uid: uid)
       raw && JSON.parse(raw)

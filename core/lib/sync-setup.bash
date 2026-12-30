@@ -1,56 +1,29 @@
 # shellcheck shell=bash
 ug_sync_commands=()
-ug_sync_libs=()
 ug_sync_lib_files=()
 ug_manifest_paths=()
 ug_manifest_modes=()
-ug_manifest_generated=()
 ug_manifest_load() {
-  local file=$1 line rel mode extra name re='^(bin/[a-z0-9][a-z0-9-]*|lib/[A-Za-z0-9][A-Za-z0-9._-]*) (555|444)$'
-  local -a names=()
-  ug_sync_commands=(); ug_sync_libs=(); ug_sync_lib_files=()
-  ug_manifest_paths=(); ug_manifest_modes=(); ug_manifest_generated=()
-  [[ -f $file && ! -L $file && -r $file ]] || return 1
-  while IFS= read -r line || [[ -n $line ]]; do
-    extra=''
-    if [[ $line == *' generated' ]]; then
-      extra=generated
-      line=${line% generated}
-    fi
-    [[ $line =~ $re ]] || return 1
-    rel=${BASH_REMATCH[1]}; mode=${BASH_REMATCH[2]}
-    case $rel in
-      bin/*) [[ $mode == 555 && -z $extra ]] || return 1 ;;
-      lib/*) [[ $mode == 444 ]] && [[ -z $extra || $rel == lib/known_hosts ]] || return 1 ;;
-    esac
-    for name in ${names[@]+"${names[@]}"}; do
-      [[ $name == "$rel" ]] && return 1
-    done
-    names+=("$rel")
+  local dir=$1 rows rel mode
+  rows=$(/usr/bin/ruby -r "$dir/files.rb" -e '
+    raw = UG::Files.read(ARGV.fetch(0), 65_536)
+    entries = raw && UG::Files.install_manifest(raw)
+    exit 1 unless entries
+    entries.each { |path, mode| puts "#{path} #{mode.to_s(8)}" }
+  ' "$dir/install-manifest") || return 1
+  while read -r rel mode; do
     ug_manifest_paths+=("$rel")
     ug_manifest_modes+=("$mode")
-    [[ -z $extra ]] || ug_manifest_generated+=("$rel")
     case $rel in
       bin/*) ug_sync_commands+=("${rel#bin/}") ;;
-      lib/*)
-        [[ -n $extra ]] || ug_sync_libs+=("${rel#lib/}")
-        ug_sync_lib_files+=("${rel#lib/}") ;;
+      lib/*) ug_sync_lib_files+=("${rel#lib/}") ;;
     esac
-  done < "$file"
-  (( ${#ug_sync_commands[@]} )) && (( ${#ug_sync_libs[@]} )) || return 1
-  [[ " ${ug_manifest_generated[*]-} " == *' lib/known_hosts '* ]] || return 1
-  for name in ${ug_manifest_paths[@]+"${ug_manifest_paths[@]}"}; do
-    [[ $name == lib/install-manifest ]] && return 0
-  done
+  done <<<"$rows"
+}
+ug_manifest_load "${BASH_SOURCE[0]%/*}" || {
+  ug_stop ug-setup unsafe 'the install manifest is not valid'
   return 1
 }
-ug_manifest_file=${ug_manifest_file:-${ug_core_src:+$ug_core_src/lib/install-manifest}}
-[[ -n $ug_manifest_file ]] || ug_manifest_file=${BASH_SOURCE[0]%/*}/install-manifest
-if ! ug_manifest_load "$ug_manifest_file"; then
-  if declare -F ug_stop >/dev/null 2>&1; then ug_stop ug-setup unsafe "the install manifest $ug_manifest_file is not valid"; fi
-  printf 'ug-setup: refused because it could open a security wall: the install manifest %s is not valid; fix what the message names; nothing was changed\n' "$ug_manifest_file" >&2
-  return 1
-fi
 ug_sync_kept_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog)
 ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 ug_sync_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog synchost syncbin synclib syncagent toolsdaemon)
@@ -603,15 +576,13 @@ ug_manifest_names() {
   done
 }
 ug_manifest_make() {
-  local kind=$1 p rel mode generated kh i=0 n=${#ug_manifest_paths[@]}
+  local kind=$1 p rel mode kh i=0 n=${#ug_manifest_paths[@]}
   p=$(ug_manifest_path "$kind")
   ug_sync_make_dir "$p" "$ug_trusted_owner:wheel" 755 || return 1
   while (( i < n )); do
     rel=${ug_manifest_paths[i]}; mode=${ug_manifest_modes[i]}; i=$((i+1))
     [[ $rel == "$kind/"* ]] || continue
-    generated=0
-    case " ${ug_manifest_generated[*]-} " in *" $rel "*) generated=1 ;; esac
-    if (( generated )); then
+    if [[ $rel == lib/known_hosts ]]; then
       kh=$(ug_sync_known_hosts_content) || { printf 'cannot read the Mac public ed25519 SSH host key\n' >&2; return 1; }
       ug_put_file "$p/${rel#*/}" "$mode" "$ug_trusted_owner:wheel" "$kh"$'\n' || return 1
       continue
@@ -644,8 +615,8 @@ ug_manifest_check() {
     [[ $rel == "$kind/"* ]] || continue
     want=$p/${rel#*/}
     ug_sync_file_is "$want" "$ug_trusted_owner" "$mode" || return 1
-    case " ${ug_manifest_generated[*]-} " in
-      *" $rel "*) [[ $(<"$want") == "$kh" ]] || return 1 ;;
+    case $rel in
+      lib/known_hosts) [[ $(<"$want") == "$kh" ]] || return 1 ;;
       *)
         [[ -f $ug_core_src/$rel && ! -L $ug_core_src/$rel ]] || return 1
         cmp -s "$ug_core_src/$rel" "$want" || return 1 ;;
@@ -1133,7 +1104,7 @@ ug_sync_remove_runtime() {
 
 ug_sync_proof() {
   local kind ok bad=0 uid cmd_count lib_count
-  cmd_count=${#ug_sync_commands[@]}; lib_count=${#ug_sync_libs[@]}
+  cmd_count=${#ug_sync_commands[@]}; lib_count=$((${#ug_sync_lib_files[@]} - 1))
   ok=1
   for kind in syncowner syncconfig syncstatus; do ug_sync_item_check "$kind" "$(ug_sync_item_value "$kind")" || ok=0; done
   if (( ok )); then ug_proof "sync dirs" "owner 700, store 755, status 755" "ok" PASS; else ug_proof "sync dirs" "owner 700, store 755, status 755" "missing or wrong" FAIL; bad=1; fi
