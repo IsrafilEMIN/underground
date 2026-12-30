@@ -124,7 +124,7 @@ module UG
       s = settings
       old_map = self.class.link_map(old_links, s[:store])
       new_map = self.class.link_map(new_links, s[:store])
-      return planned_moves(old_map, new_map) if check
+      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if check
       local = local_checks(s)
       request = {
         'format' => FORMAT,
@@ -178,11 +178,6 @@ module UG
         home: "/Users/#{name}",
         login_keys: keys
       }
-    end
-
-    def planned_moves(old_map, new_map)
-      keys = (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }
-      keys.sort
     end
 
     def local_checks(s, command_name = 'ug-link')
@@ -339,20 +334,17 @@ module UG
           end
         end
         raise self.class.failure('timeout') if timed_out
-        raw = read_cap(output, MAX_REPLY)
+        raw = begin
+          File.open(output, 'rb') do |f|
+            data = f.read(MAX_REPLY + 1)
+            data && data.bytesize <= MAX_REPLY ? data : nil
+          end
+        rescue StandardError
+          nil
+        end
         code = status && status.exitstatus
         [raw, code]
       end
-    end
-
-    def read_cap(path, cap)
-      File.open(path, 'rb') do |f|
-        data = f.read(cap + 1)
-        return nil if data.nil? || data.bytesize > cap
-        data
-      end
-    rescue StandardError
-      nil
     end
 
     def parse_json(raw)
@@ -671,8 +663,8 @@ module UG
             end
           })
         end
-        placements.each do |_op, _key, path, desired, extra|
-          case _op
+        placements.each do |op, _key, path, desired, extra|
+          case op
           when :create
             tx.step(run: ->(_) {
               st = Files.lstat(path, SystemCallError)

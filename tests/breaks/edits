@@ -1547,16 +1547,16 @@
 +        mode = 0o644
 
 @ 42.2 core/lib/places.rb
--                run: ->(_) { switch_current(commit) },
-+                run: ->(_) { switch_current(old_commit || commit) },
+-              run: ->(_) { switch_current(commit) },
++              run: ->(_) { switch_current(old_commit || commit) },
 
 @ 42.3 core/lib/places.rb
--      if !Files.lstat(path)
-+      if false
+-      return { entries: [], owner_only: [], writable: Writable.empty_doc, recovery_files: [] } unless st
++      nil
 
 @ 42.4 core/lib/places.rb
--                  make_link_readable(File.join(@store, 'current')) if old_commit
-+                  nil
+-                make_link_readable(File.join(@store, 'current')) if old_commit
++                nil
 
 @ 42.5 core/lib/places.rb
 -      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
@@ -1591,8 +1591,8 @@
 +      false
 
 @ 42.13 core/lib/places.rb
--      stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
-+      stale_keys = (old_keys - keep_keys).sort.uniq
+-      stale_keys = (decl[:old_keys] | decl[:old_drop]).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
++      stale_keys = (decl[:old_keys] - keep_keys).sort.uniq
 
 @ 42.14 core/lib/places.rb
 -      settings_error!('the places manifest for the current commit is missing') unless st
@@ -1603,12 +1603,12 @@
 +            nil
 
 @ 42.16 core/lib/places.rb
--            unless target_matches_plans?(source, plans, target, recovery_files)
-+            if false
+-          unless target_matches_plans?(source, plans, target, recovery_files)
++          if false
 
 @ 42.17 core/lib/places.rb
--                undo: ->(_) { call_links(new_links, old_links, false) })
-+                undo: ->(_) { nil })
+-              undo: ->(_) { call_links(new_links, old_links, false) })
++              undo: ->(_) { nil })
 
 @ 42.18 core/lib/places.rb
 -            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
@@ -1663,8 +1663,8 @@
 +        return
 
 @ 42.37 core/lib/places.rb
--        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
-+        check_path_set!(writable, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
+-        check_path_set!(writable + protected_paths,
++        check_path_set!(writable,
 
 @ 42.38 core/lib/places.rb
 -        self.class.write_outside! unless roots.any? { |root| Paths.under?(rel, root) }
@@ -1693,8 +1693,8 @@
 +      raise self.class.failure('identity_key') if false
 
 @ 43.4 core/lib/links.rb
--      return planned_moves(old_map, new_map) if check
-+      return planned_moves(old_map, new_map) if false
+-      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if check
++      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if false
 
 @ 43.5 core/lib/links.rb
 -        raise failure('unsafe_path') unless inside
@@ -2253,8 +2253,8 @@
 +          if false
 
 @ 49.9 core/lib/places.rb
--          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
-+          commit = @real_commit
+-        commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
++        commit = @real_commit
 
 @ 49.10 core/lib/places.rb
 -          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
@@ -2957,12 +2957,12 @@
 +            current = resolve_tool_current!(File.dirname(current), next_path, id)
 
 @ 42.29 core/lib/places.rb
--      missing << 'places.yml' if !Files.lstat(places_path) && old_places_expected
+-      missing << 'places.yml' if places_st.nil? && old_places_expected
 +      missing << 'places.yml' if false
 
 @ 42.30 core/lib/places.rb
--          UG::Places.remove_approval(@data) rescue nil if approved_withdrawal
-+          nil
+-      UG::Places.remove_approval(@data) rescue nil if plan[:approved_withdrawal]
++      nil
 
 @ 42.31 core/lib/places.rb
 -        approved = !approval.nil? && approval_matches?(approval, withdrawal)
@@ -3362,8 +3362,8 @@
 +        next unless false
 
 @ 49.21 core/lib/places.rb
--        validate_native_entries!(stage || target, plans, source)
-+        nil
+-      validate_native_entries!(state[:stage] || target, plans, source)
++      nil
 
 @ 49.22 core/lib/tools.rb
 -      if (st.mode & 0o022) != 0
@@ -3685,8 +3685,8 @@
 +          elsif false
 
 @ 49.28 core/lib/places.rb
--          next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
-+          next
+-        next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
++        next
 
 @ 49.29 core/lib/install-tool.bash
 -  if [[ -n $ins_hook ]]; then
@@ -4021,7 +4021,8 @@
 +        raise Error.new(78, 'wrong-source-root', 'required root missing', 'push required declarations')
 
 @ 62.7 core/lib/places.rb
--      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
+-      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? ||
+-                            !old['placements'].empty?
 +      old_places_expected = false
 
 @ 62.8 core/lib/install-tool.bash
@@ -4871,8 +4872,8 @@
 +              'owner_only' => owner_only }
 
 @ 60.15 core/lib/places.rb
--      missing << 'services.yml' if !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
-+      missing << 'services.yml' if false && !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
+-      missing << 'services.yml' if services_st.nil? && (old_services_expected || services_history_unknown)
++      missing << 'services.yml' if false
 
 @ 60.16 core/lib/places.rb
 -        settings_error!("places.yml: from #{label} is missing #{where}") unless st
