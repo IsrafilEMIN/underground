@@ -11,7 +11,8 @@ sv_stdout_marker_program() {
 sv_c09_tool_program() {
   local dir=$SV_ROOT/tools/demo/current/bin
   local state_root=$SV_AGENT_HOME/.local/state/ug-data/demo/sessions
-  mkdir -p "$dir" "$state_root" || fail 'cannot make the tool fixture'
+  mkdir -p "$SV_ROOT/tools/demo/1.0/bin" "$state_root" || fail 'cannot make the tool fixture'
+  ln -s 1.0 "$SV_ROOT/tools/demo/current" || fail 'cannot pin the demo release'
   chmod 755 "$SV_ROOT/tools" "$SV_ROOT/tools/demo" "$SV_ROOT/tools/demo/current" "$dir" \
     "$SV_AGENT_HOME/.local" "$SV_AGENT_HOME/.local/state" \
     "$SV_AGENT_HOME/.local/state/ug-data" "$SV_AGENT_HOME/.local/state/ug-data/demo" ||

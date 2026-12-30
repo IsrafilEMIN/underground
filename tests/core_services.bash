@@ -2521,7 +2521,8 @@ sv_confined_setup() {
   export SV_AS=agent
   SV_CONF_STATE="$SV_AGENT_HOME/.local/state/ug-data/alpha/sessions"
   SV_CONF_CACHE="$SV_AGENT_HOME/.cache/ug-data/alpha/models"
-  mkdir -p "$SV_CONF_STATE" "$SV_CONF_CACHE" "$SV_ROOT/tools/alpha/current/bin" || fail 'cannot make confinement fixture'
+  mkdir -p "$SV_CONF_STATE" "$SV_CONF_CACHE" "$SV_ROOT/tools/alpha/1.0/bin" || fail 'cannot make confinement fixture'
+  ln -s 1.0 "$SV_ROOT/tools/alpha/current" || fail 'cannot pin the alpha release'
   chmod 755 "$SV_AGENT_HOME/.local" "$SV_AGENT_HOME/.local/state" "$SV_AGENT_HOME/.local/state/ug-data" \
     "$SV_AGENT_HOME/.local/state/ug-data/alpha" "$SV_AGENT_HOME/.cache" "$SV_AGENT_HOME/.cache/ug-data" \
     "$SV_AGENT_HOME/.cache/ug-data/alpha" || fail 'cannot set confinement parent modes'

@@ -3023,8 +3023,9 @@ module UG
         versions = {}
         names.each do |name|
           expected = entry.dig('tool_versions', name)
-          required_version = required['version'] if required && required['name'] == name
+          required_version = required && required['name'] == name ? required['version'] : nil
           selected = Services.installed_version(@root, name)
+          guard_check!(entry) unless selected
           if (expected && expected != selected) || (required_version && required_version != selected)
             raise UG::Error.new(75, 'service-busy', "tool selection changed for #{name}", 'run ug-sync before starting')
           end

@@ -2714,7 +2714,6 @@ t_60_38() {
 g60_c04c_setup() {
   sv_confined_setup
   local dir=$SV_ROOT/tools/alpha
-  mv "$dir/current" "$dir/1.0" && ln -s 1.0 "$dir/current" || fail 'cannot pin the alpha release'
   chmod 755 "$SV_ROOT/tools" "$dir" "$dir/1.0" "$dir/1.0/bin" || fail 'cannot protect the release parents'
   export SV_WRITABLE="$SV_CONF_WRITABLE"
 }
@@ -2989,7 +2988,7 @@ SH
   assert_eq pinned "$(<"$SV_CONF_CACHE/receipt")" 'the pinned release ran'
   [[ ! -e $SV_CONF_CACHE/shadow ]] || fail 'a shadow executable ran'
   assert_eq "PATH=/usr/bin:/bin:/usr/sbin:/sbin
-program=$SV_CONF_TOOL" "$(<"$SV_T/run.out")" 'the runner uses an absolute tool path and system PATH'
+program=$SV_ROOT/tools/alpha/1.0/bin/alpha" "$(<"$SV_T/run.out")" 'the runner uses an absolute tool path and system PATH'
   g60_c04c_unchanged
 }
 

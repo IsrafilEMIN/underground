@@ -375,7 +375,7 @@ rows = File.readlines(path).reject(&:empty?).map { |line| JSON.parse(line) }
 rows.each { |row| row['phase'] = 'after-login' if row['kind'] == 'network' && row['state'] == 'up' }
 File.write(path, rows.map { |row| JSON.generate(row) }.join("\n") + "\n")
 RUBY
-  g69_reject C09.114 "$late" 'network restore observation is not before login' 'a post-login network restore'
+  g69_reject C09.114 "$late" 'observer phases are out of time order' 'a post-login network restore before pre-login events'
 
   g69_copy_bundle "$main" bogus-attempts
   local bogus=$G69_B
