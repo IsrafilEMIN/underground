@@ -88,7 +88,7 @@ module UG
         return [:disappeared, nil] unless after
         return [after.size > max ? :large : :unreadable, nil]
       end
-      [:ok, JSON.parse(raw)]
+      [:ok, Files.strict_json(raw)]
     rescue JSON::ParserError, EncodingError
       [:invalid, nil]
     rescue SystemCallError
@@ -1219,7 +1219,7 @@ module UG
           return results
         end
         data = begin
-          JSON.parse(raw.to_s)
+          Files.strict_json(raw.to_s)
         rescue StandardError
           nil
         end
@@ -1255,7 +1255,7 @@ module UG
         }
         raw, code = Links.new(@config).call_receiver('ug-service', request)
         data = begin
-          JSON.parse(raw.to_s)
+          Files.strict_json(raw.to_s)
         rescue StandardError
           nil
         end
@@ -1616,7 +1616,7 @@ module UG
 
       def parse_port_status(text, port)
         bad = [nil, 'the tailscale serve status is malformed']
-        doc = JSON.parse(text)
+        doc = Files.strict_json(text)
         doc = {} if doc.nil?
         raise 'status' unless doc.is_a?(Hash)
         web, tcp, funnel, services, foreground = %w[Web TCP AllowFunnel Services Foreground].map { |k| doc[k].nil? ? {} : doc[k] }
@@ -1843,7 +1843,7 @@ module UG
       def parse_request(raw)
         raise Refused.new('bad_request') unless raw.is_a?(String) && !raw.empty? && raw.bytesize <= MAX_REQUEST
         begin
-          req = JSON.parse(raw)
+          req = Files.strict_json(raw)
         rescue JSON::ParserError, EncodingError
           raise Refused.new('bad_request')
         end
@@ -2348,7 +2348,7 @@ module UG
         return nil unless st && st.file? && !st.symlink? && st.size <= 4096
         raw = File.open(marker, File::RDONLY | File::NOFOLLOW) { |file| file.read(4097) }
         return nil unless raw.is_a?(String) && raw.bytesize <= 4096
-        doc = JSON.parse(raw)
+        doc = Files.strict_json(raw)
         doc.is_a?(Hash) && doc['state'] == 'archived' ? name : nil
       rescue SystemCallError, JSON::ParserError
         nil
@@ -2776,7 +2776,7 @@ module UG
           raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
         end
         doc = begin
-          JSON.parse(raw)
+          Files.strict_json(raw)
         rescue JSON::ParserError, EncodingError
           raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
         end

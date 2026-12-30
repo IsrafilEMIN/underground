@@ -36,7 +36,7 @@ module UG
             text = line.byteslice(0, line.bytesize - 1).force_encoding(Encoding::UTF_8)
             next unless text.valid_encoding?
             record = begin
-              JSON.parse(text)
+              Files.strict_json(text)
             rescue JSON::ParserError
               nil
             end
@@ -114,7 +114,7 @@ module UG
           text = line.dup.force_encoding(Encoding::UTF_8)
           malformed! unless text.valid_encoding?
           record = begin
-            JSON.parse(text)
+            Files.strict_json(text)
           rescue JSON::ParserError, EncodingError
             malformed!
           end
