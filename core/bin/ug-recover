@@ -91,6 +91,8 @@ if (( EUID == 0 )); then
   w_check_file "$lib/snapshot.rb"
   w_check_file "$lib/process.rb"
   w_check_file "$lib/result.rb"
+  w_check_file "$lib/schema.rb"
+  w_check_file "$lib/process.rb"
   w_check_file "$lib/exit-codes"
   exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /usr/bin/ruby "$lib/recovery.rb" "$@"
 fi
