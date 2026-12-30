@@ -1,5 +1,6 @@
 #!/bin/bash -p
-PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 unset CDPATH
 self=${BASH_SOURCE[0]}
 [[ $self == */* ]] || self=./$self
@@ -12,30 +13,23 @@ if ((EUID == 0)); then
 fi
 exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 expected_uid=0
-w_meta() {
-  if [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]]; then
+w_os() { /usr/bin/uname -s 2>/dev/null; }
+w_stat() {
+  if [[ $(w_os) == Darwin ]]; then
     /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
   else
     /usr/bin/stat -c '%u %a' -- "$1" 2>/dev/null
   fi
 }
-w_acl() {
-  local out os
-  os=$(/usr/bin/uname -s 2>/dev/null) || w_fail "cannot tell the system for $1"
-  [[ $os == Darwin ]] || return 0
-  out=$(/bin/ls -lde "$1" 2>/dev/null) || w_fail "cannot check the access list of $1"
-  [[ -n $out ]] || w_fail "cannot check the access list of $1"
-  [[ $out != *' allow '* ]] || w_fail "$1 has an access list that gives extra rights"
-}
 w_verify() {
-  local p=$1 kind=$2 strict=$3 meta uid mode
+  local p=$1 kind=$2 strict=$3 meta uid mode os out
   if [[ $kind == file ]]; then
     [[ -f $p && ! -L $p ]] || w_fail "$p must be a plain file"
   else
     [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
     [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
   fi
-  meta=$(w_meta "$p") || w_fail "cannot read $p"
+  meta=$(w_stat "$p") || w_fail "cannot read $p"
   read -r uid mode <<<"$meta"
   [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
   [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
@@ -44,7 +38,12 @@ w_verify() {
   elif (( (8#$mode & 8#022) != 0 && (strict || (8#$mode & 8#1000) == 0) )); then
     w_fail "$p must be writable by its owner only"
   fi
-  w_acl "$p"
+  os=$(w_os) || w_fail "cannot tell the system for $p"
+  if [[ $os == Darwin ]]; then
+    out=$(/bin/ls -lde "$p" 2>/dev/null) || w_fail "cannot check the access list of $p"
+    [[ -n $out ]] || w_fail "cannot check the access list of $p"
+    [[ $out != *' allow '* ]] || w_fail "$p has an access list that gives extra rights"
+  fi
 }
 w_check_dir() { w_verify "$1" folder 1; }
 w_check_ancestor() { w_verify "$1" folder 0; }
