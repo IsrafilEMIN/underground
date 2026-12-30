@@ -109,7 +109,7 @@ RUBY
 
 cp_fixture() {
   ug_mktemp_dir
-  CP_T=$UG_TMPDIR
+  CP_T=$(cd "$UG_TMPDIR" && pwd -P) || fail 'cannot resolve the placement fixture root'
   CP_ROOT=$CP_T/root
   CP_STORE=$CP_ROOT/config
   CP_DATA=$CP_ROOT/owner
