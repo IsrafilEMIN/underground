@@ -2024,8 +2024,8 @@
 -        fd = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
 +        fd = File.open(path, File::RDONLY | File::NONBLOCK)
 
-@ 47.4 core/lib/tools-service.rb
--      stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
+@ 47.4 core/lib/paths.rb
+-      yield 'unsafe', "#{path} must have mode 700" unless (st.mode & 0o7777) == 0o700
 +      nil
 
 @ 47.5 core/lib/tools-service.rb

@@ -13,7 +13,7 @@ for f in base launchd config account ssh firewall walls plan live root tools-set
 ug_root_prefix=''; ug_trusted_owner=root
 usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove|--repair-firewall-loader|--approve-withdrawal <plan-id>|--approve-source <plan-id>] | ug-setup help exits'; }
 setup_preview_error() {
-  local json=$1 rc=$2 out text action what
+  local json=$1 rc=$2 out text action
   out=$(UG_PREVIEW="$json" /usr/bin/ruby -rjson -e '
 begin
   doc = JSON.parse(ENV.fetch("UG_PREVIEW"))
@@ -27,22 +27,7 @@ rescue StandardError
   puts "the source preview failed\tcheck the settings and try again"
 end' 2>/dev/null) || out=$'the source preview failed\tcheck the settings and try again'
   text=${out%%$'\t'*}; action=${out#*$'\t'}
-  case $rc in
-    1) what=$ug_what_failed ;;
-    2) what=$ug_what_refused ;;
-    64) what=$ug_what_usage ;;
-    69) what=$ug_what_unreachable ;;
-    70) what=$ug_what_crashed ;;
-    75) what=$ug_what_busy ;;
-    76) what=$ug_what_open ;;
-    77) what=$ug_what_unsafe ;;
-    78) what=$ug_what_settings ;;
-    124) what=$ug_what_timeout ;;
-    130) what=$ug_what_interrupted ;;
-    143) what=$ug_what_stopped ;;
-    *) what=$ug_what_settings ;;
-  esac
-  printf 'ug-setup: %s: %s; %s\n' "$what" "$text" "$action" >&2
+  ug_error ug-setup "$rc" "$text" "$action"
 }
 setup_preview_print() {
   local json=$1 cfg=$2 out

@@ -22,7 +22,6 @@ module UG
   module Services
     FORMAT = 1
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-    VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env missed].freeze
@@ -314,21 +313,7 @@ module UG
     end
 
     def self.parse_requires(value, tools, where)
-      unless value.is_a?(String) && PRINTABLE_RE =~ value
-        invalid!("#{where}: requires_tool must be given as text")
-      end
-      match = /\A([a-z0-9][a-z0-9._-]{0,63})(?:@([A-Za-z0-9][A-Za-z0-9._+-]{0,63}))?\z/.match(value)
-      invalid!("#{where}: requires_tool must be name or name@version") unless match
-      name = match[1]
-      version = match[2]
-      if version.nil?
-        unless tools.key?(name)
-          invalid!("#{where}: requires_tool without a version needs a tools.yml entry")
-        end
-        version = tools[name]
-      elsif version == 'latest' || version == 'current' || !VERSION_RE.match?(version)
-        invalid!("#{where}: requires_tool version is not exact")
-      end
+      name, version = Tools.requirement(value, tools, where) { |message| invalid!(message) }
       { 'name' => name, 'version' => version }
     end
 
@@ -550,33 +535,7 @@ module UG
     end
 
     def self.installed_version(root, name)
-      return nil unless root.is_a?(String) && root.start_with?('/') && name.is_a?(String) && NAME_RE =~ name
-      root_st = Files.lstat(root)
-      return nil unless root_st && root_st.directory? && !root_st.symlink? &&
-                        (root_st.uid == 0 || root_st.uid == Process.uid) && (root_st.mode & 0o022) == 0
-      tools_path = File.join(root, 'tools')
-      tools_st = Files.lstat(tools_path)
-      return nil unless tools_st && tools_st.directory? && !tools_st.symlink? &&
-                        (tools_st.uid == 0 || tools_st.uid == Process.uid) && (tools_st.mode & 0o022) == 0
-      name_path = File.join(tools_path, name)
-      name_st = Files.lstat(name_path)
-      return nil unless name_st && name_st.directory? && !name_st.symlink? &&
-                        (name_st.uid == 0 || name_st.uid == Process.uid) && (name_st.mode & 0o022) == 0
-      UG::Tools.check_mixed_layout!(name_path, name, 'tools-unsafe')
-      path = File.join(name_path, 'current')
-      st = Files.lstat(path)
-      return nil unless st && st.symlink?
-      target = File.readlink(path)
-      return nil unless target == File.basename(target) && VERSION_RE =~ target && !%w[latest current].include?(target)
-      dir = File.join(name_path, target)
-      dst = Files.lstat(dir)
-      return nil unless dst && dst.directory? && !dst.symlink? &&
-                        (dst.uid == 0 || dst.uid == Process.uid) && (dst.mode & 0o022) == 0
-      target
-    rescue UG::Error
-      raise
-    rescue StandardError
-      nil
+      Tools.inspect_installed_release(root, name)['version']
     end
 
     def self.find_in_path(name, extra = [])
@@ -752,12 +711,7 @@ module UG
         'tool_versions' => {
           type: 'map',
           key: { type: 'string', pattern: ->(key) { UG::Tools.valid_name?(key) } },
-          values: {
-            type: 'string',
-            pattern: lambda do |version|
-              VERSION_RE.match?(version) && !%w[latest current].include?(version.downcase)
-            end
-          }
+          values: { type: 'string', pattern: ->(version) { Tools.valid_version?(version) } }
         },
         'env' => {
           type: 'map', max: 100,
@@ -768,7 +722,7 @@ module UG
           type: 'map', allow_nil: true,
           fields: {
             'name' => { type: 'string', pattern: NAME_RE, required: true },
-            'version' => { type: 'string', pattern: VERSION_RE, required: true }
+            'version' => { type: 'string', pattern: ->(version) { Tools.valid_version?(version) }, required: true }
           }
         },
         'route' => { type: 'string', allow_nil: true, pattern: ->(value) { Services.valid_route?(value) } },

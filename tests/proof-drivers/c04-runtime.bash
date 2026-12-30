@@ -41,7 +41,7 @@ begin
   program = entry['argv'].first
   dir = File.join(root, 'tools', program.delete_prefix(root + '/tools/').split('/').first)
   version = File.readlink(File.join(dir, 'current'))
-  skip 'requires a versioned release' unless UG::Services::VERSION_RE.match?(version) && version != '..'
+  skip 'requires a versioned release' unless UG::Tools.valid_version?(version)
   release = File.join(dir, version)
   skip 'requires root-controlled release parents' unless [root, File.join(root, 'tools'), dir, release].all? { |p| controlled(p, 0) && File.directory?(p) }
   binary = File.realpath(program)

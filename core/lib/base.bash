@@ -1,10 +1,25 @@
 # shellcheck shell=bash
 ug_exit_file=$(cd "${BASH_SOURCE[0]%/*}" && pwd)/exit-codes
-while IFS='|' read -r _n _c _w _t; do printf -v "ug_exit_$_n" %s "$_c"; printf -v "ug_what_$_n" %s "$_w"; printf -v "ug_todo_$_n" %s "$_t"; done <"$ug_exit_file"
+while IFS='|' read -r _n _c _w _t; do
+  printf -v "ug_exit_$_n" %s "$_c"
+  printf -v "ug_name_$_c" %s "$_n"
+  printf -v "ug_what_$_n" %s "$_w"
+  printf -v "ug_todo_$_n" %s "$_t"
+done <"$ug_exit_file"
 unset _n _c _w _t
+ug_error() {
+  local name=settings key what todo
+  if [[ $2 =~ ^[0-9]+$ ]]; then
+    key=ug_name_$2
+    name=${!key:-settings}
+  fi
+  what=ug_what_$name; todo=ug_todo_$name
+  printf '%s: %s: %s; %s\n' "$1" "${!what}" "$3" "${4:-${!todo}}" >&2
+}
 ug_stop() {
-  local p=$1 n=$2 d=$3 w=ug_what_$2 t=ug_todo_$2 c=ug_exit_$2
-  printf '%s: %s: %s; %s\n' "$p" "${!w}" "$d" "${!t}" >&2; exit "${!c}"
+  local code=ug_exit_$2
+  ug_error "$1" "${!code}" "$3"
+  exit "${!code}"
 }
 ug_codes() { cat "$ug_exit_file"; }
 ug_os=$(uname -s 2>/dev/null || printf unknown)

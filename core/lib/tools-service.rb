@@ -69,25 +69,21 @@ module UG
         stop('settings', "other users cannot open #{tools}; give it mode 755")
       end
       manifest = File.join(@root, 'lib', 'install-manifest')
-      mst = Files.lstat(manifest)
-      stop('unsafe', "#{manifest} must be a plain file") unless mst && mst.file?
-      stop('unsafe', "#{manifest} must belong to root") unless mst.uid == 0
-      stop('unsafe', "#{manifest} must not be writable by group or others") if ((mst.mode & 0o7777) & 0o022) != 0
-      stop('unsafe', "#{manifest} has an access list that gives extra rights") if Files.acl_allows?(manifest)
-      stop('unsafe', "#{manifest} must have mode 444") unless (mst.mode & 0o7777) == 0o444
+      check_root_file!(manifest, 0o444)
       raw = Files.read(manifest, 65_536, uid: 0)
       stop('unsafe', "#{manifest} cannot be read") unless raw
       entries = Files.install_manifest(raw)
       stop('unsafe', "#{manifest} is not a valid install manifest") unless entries
-      entries.each do |rel, mode|
-        path = File.join(@root, rel)
-        st = Files.lstat(path)
-        stop('unsafe', "#{path} must be a plain file") unless st && st.file?
-        stop('unsafe', "#{path} must belong to root") unless st.uid == 0
-        stop('unsafe', "#{path} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
-        stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
-        stop('unsafe', "#{path} must have mode #{mode.to_s(8)}") unless (st.mode & 0o7777) == mode
-      end
+      entries.each { |rel, mode| check_root_file!(File.join(@root, rel), mode) }
+    end
+
+    def check_root_file!(path, mode)
+      st = Files.lstat(path)
+      stop('unsafe', "#{path} must be a plain file") unless st&.file?
+      stop('unsafe', "#{path} must belong to root") unless st.uid.zero?
+      stop('unsafe', "#{path} must not be writable by group or others") unless (st.mode & 0o022).zero?
+      stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
+      stop('unsafe', "#{path} must have mode #{mode.to_s(8)}") unless (st.mode & 0o7777) == mode
     end
 
     def check_root_folder!(path, top, real: false)
@@ -114,30 +110,7 @@ module UG
 
     def load_account_owner!
       owner_dir = File.join(@root, 'owner')
-      ost = Files.lstat(owner_dir)
-      stop('settings', "#{owner_dir} is missing; run ug-setup") unless ost
-      stop('unsafe', "#{owner_dir} must be a plain folder") unless ost.directory?
-      stop('unsafe', "#{owner_dir} must have no link in its path") unless Paths.real_path(owner_dir) == owner_dir
-      stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
-      stop('unsafe', "#{owner_dir} has an access list that gives extra rights") if Files.acl_allows?(owner_dir)
-      uid = ost.uid
-      stop('unsafe', "#{owner_dir} must belong to the owner of the Mac") if uid == 0
-      pw = begin
-        Etc.getpwuid(uid)
-      rescue ArgumentError
-        nil
-      end
-      stop('settings', "#{owner_dir} belongs to a user that does not exist") unless pw
-      stage_pw = begin
-        Etc.getpwnam('_ugstage')
-      rescue ArgumentError
-        nil
-      end
-      if pw.name == 'root' || pw.name == '_ugstage' || pw.uid == 0 || (stage_pw && pw.uid == stage_pw.uid)
-        stop('unsafe', "#{owner_dir} must belong to the owner of the Mac")
-      end
-      home = Files.lstat(pw.dir)
-      stop('unsafe', "#{owner_dir} does not belong to a regular account") unless home && home.directory? && home.uid == pw.uid
+      uid, = Paths.installed_owner(@root) { |kind, detail| stop(kind, detail) }
       record = File.join(@root, 'record')
       rst = Files.lstat(record)
       if rst && rst.file? && rst.uid == 0 && ((rst.mode & 0o7777) & 0o022) == 0 && rst.size <= 65_536

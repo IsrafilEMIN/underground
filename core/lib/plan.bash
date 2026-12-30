@@ -406,10 +406,8 @@ ug_plan_code() {
   printf '%s\n' "$code"
 }
 ug_plan_print_refusals() {
-  local e c d w t
+  local e
   for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do
-    c=${e%%|*}; d=${e#*|}
-    case $c in 77) w=$ug_what_unsafe; t=$ug_todo_unsafe ;; 2) w=$ug_what_refused; t=$ug_todo_refused ;; *) w=$ug_what_settings; t=$ug_todo_settings ;; esac
-    printf 'ug-setup: %s: %s; %s\n' "$w" "$d" "$t" >&2
+    ug_error ug-setup "${e%%|*}" "${e#*|}"
   done
 }

@@ -118,6 +118,22 @@ module UG
       string_field?(name) && NAME_RE.match?(name) && !RESERVED_NAMES.include?(name)
     end
 
+    def self.requirement(value, tools, where)
+      unless control_free?(value) && !value.empty?
+        yield "#{where}: requires_tool must be given as text"
+      end
+      name, version = value.split('@', 2)
+      unless valid_name?(name) && (!version || VERSION_RE.match?(version))
+        yield "#{where}: requires_tool must be name or name@version"
+      end
+      if version.nil?
+        yield "#{where}: requires_tool without a version needs a tools.yml entry" unless tools.key?(name)
+        version = tools[name]
+      end
+      yield "#{where}: requires_tool version is not exact" unless valid_version?(version)
+      [name, version]
+    end
+
     def self.valid_version?(value)
       string_field?(value) && VERSION_RE.match?(value) && !%w[latest current].include?(value.downcase)
     end

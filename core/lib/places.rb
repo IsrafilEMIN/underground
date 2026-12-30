@@ -18,7 +18,6 @@ module UG
     SYSTEM_USERS = %w[root daemon nobody operator].freeze
     CHMOD_BIN = '/bin/chmod'.freeze
     LS_BIN = '/bin/ls'.freeze
-    VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
     REPO_GRANT_TOP_FIELDS = %w[secret_grants grants secrets keys key_grants audience consumers access].freeze
     REPO_OVERRIDE_FIELDS = %w[security_rules rules overrides override].freeze
@@ -1605,7 +1604,7 @@ module UG
     def tool_entry_table
       {
         'name' => { type: :string, pattern: ->(v) { UG::Tools.valid_name?(v) }, required: true },
-        'version' => { type: :string, pattern: VERSION_RE, required: true },
+        'version' => { type: :string, pattern: Tools::VERSION_RE, required: true },
         'state' => { type: :string, pattern: ->(v) { UG::Tools::LIFECYCLE_STATES.include?(v) } }
       }
     end
@@ -2333,15 +2332,7 @@ module UG
     end
 
     def parse_requires(value, tools, where)
-      match = /\A([a-z0-9][a-z0-9._-]{0,63})(?:@([A-Za-z0-9][A-Za-z0-9._+-]{0,63}))?\z/.match(value)
-      settings_error!("#{where}: requires_tool must be name or name@version") unless match
-      name, version = match[1], match[2]
-      if version.nil?
-        settings_error!("#{where}: requires_tool without a version needs a tools.yml entry") unless tools.key?(name)
-        version = tools[name]
-      elsif version == 'latest' || version == 'current'
-        settings_error!("#{where}: requires_tool version is not exact")
-      end
+      name, version = Tools.requirement(value, tools, where) { |message| settings_error!(message) }
       { name: name, version: version }
     end
 

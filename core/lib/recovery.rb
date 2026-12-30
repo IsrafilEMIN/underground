@@ -488,28 +488,8 @@ module UG
       end
 
       if @root_mode
-        owner_dir = File.join(@root, 'owner')
-        ost = Files.lstat(owner_dir)
-        raise settings!("#{owner_dir} is missing; run ug-setup") unless ost
-        raise unsafe!("#{owner_dir} must be a plain folder") unless ost.directory? && !ost.symlink?
-        raise unsafe!("#{owner_dir} must have no link in its path") unless File.realpath(owner_dir) == owner_dir
-        raise unsafe!("#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
-        raise unsafe!("#{owner_dir} has an access list that gives extra rights") if Files.acl_allows?(owner_dir)
-        uid = ost.uid
-        raise unsafe!("#{owner_dir} must belong to the owner of the Mac") if uid == 0
-        pw = begin
-          Etc.getpwuid(uid)
-        rescue ArgumentError
-          nil
-        end
-        raise settings!("#{owner_dir} belongs to a user that does not exist") unless pw
-        stage = begin
-          Etc.getpwnam('_ugstage')
-        rescue ArgumentError
-          nil
-        end
-        if pw.name == 'root' || pw.name == '_ugstage' || pw.uid == 0 || (stage && pw.uid == stage.uid)
-          raise unsafe!("#{owner_dir} must belong to the owner of the Mac")
+        uid, stage_uid = Paths.installed_owner(@root) do |kind, detail|
+          raise(kind == 'settings' ? settings!(detail) : unsafe!(detail))
         end
         record = File.join(@root, 'record')
         rst = Files.lstat(record)
@@ -517,17 +497,13 @@ module UG
                (rst.mode & 0o022).zero? && rst.size <= 65_536
           raise unsafe!("#{record} must be a plain root-owned record file", 'run ug-setup to repair the installation')
         end
-        raw = begin
-          File.open(record, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) { |file| file.read(65_537) } || ''
-        rescue SystemCallError
-          ''
-        end
-        raw = raw.force_encoding(Encoding::UTF_8)
+        raw = (Files.read(record, 65_536, uid: 0) || ''.b).force_encoding(Encoding::UTF_8)
         unless raw.valid_encoding? && raw.bytesize <= 65_536
           raise unsafe!("#{record} is not valid", 'run ug-setup to repair the installation')
         end
-        user_lines = raw.lines.map(&:split).select { |parts| parts[0] == 'user' }
-        home_lines = raw.lines.map(&:split).select { |parts| parts[0] == 'home' }
+        rows = raw.each_line.map(&:split)
+        user_lines = rows.select { |parts| parts[0] == 'user' }
+        home_lines = rows.select { |parts| parts[0] == 'home' }
         unless user_lines.length == 1 && user_lines[0].length == 3 &&
                user_lines[0][1].match?(/\A[a-z][a-z0-9_-]{0,30}\z/) &&
                user_lines[0][2].match?(/\A\d+\z/) &&
@@ -542,7 +518,7 @@ module UG
         raise settings!("#{record} names a user that does not exist") unless account
         unless account.uid == user_lines[0][2].to_i && account.name == user_lines[0][1] &&
                account.uid != 0 && account.name != '_ugstage' &&
-               (stage.nil? || account.uid != stage.uid) && account.uid != uid
+               account.uid != stage_uid && account.uid != uid
           raise unsafe!("#{record} account does not match the installed user", 'run ug-setup to repair the installation')
         end
         @account_uid = account.uid
@@ -967,7 +943,7 @@ module UG
         raise unsafe!("#{link_path} is not a protected link")
       end
       version = File.readlink(link_path)
-      unless VERSION_RE.match?(version) && !%w[current latest].include?(version.downcase)
+      unless Tools.valid_version?(version)
         raise unsafe!("#{link_path} does not name an exact version")
       end
       vdir = File.join(dir, version)
@@ -2112,7 +2088,7 @@ module UG
     end
 
     def validate_version!(value)
-      unless value.is_a?(String) && VERSION_RE.match?(value) && !%w[current latest].include?(value.downcase)
+      unless Tools.valid_version?(value)
         raise UG::Error.new(64, 'usage', '--version needs an exact version', 'call it as the message shows')
       end
       value

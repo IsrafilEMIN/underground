@@ -1,4 +1,5 @@
 require 'digest'
+require 'etc'
 require 'json'
 require_relative 'files'
 
@@ -101,6 +102,33 @@ module UG
       return :mode if mode && (st.mode & 0o777) != mode
       return :large if max && st.size > max
       nil
+    end
+
+    def installed_owner(root)
+      path = File.join(root, 'owner')
+      st = Files.lstat(path)
+      yield 'settings', "#{path} is missing; run ug-setup" unless st
+      yield 'unsafe', "#{path} must be a plain folder" unless st.directory?
+      yield 'unsafe', "#{path} must have no link in its path" unless real_path(path) == path
+      yield 'unsafe', "#{path} must have mode 700" unless (st.mode & 0o7777) == 0o700
+      yield 'unsafe', "#{path} has an access list that gives extra rights" if Files.acl_allows?(path)
+      not_owner = "#{path} must belong to the owner of the Mac"
+      yield 'unsafe', not_owner if st.uid.zero?
+      begin
+        owner = Etc.getpwuid(st.uid)
+      rescue ArgumentError
+        owner = nil
+      end
+      yield 'settings', "#{path} belongs to a user that does not exist" unless owner
+      stage = begin
+        Etc.getpwnam('_ugstage')
+      rescue ArgumentError
+        nil
+      end
+      yield 'unsafe', not_owner if %w[root _ugstage].include?(owner.name) || owner.uid.zero? || stage&.uid == owner.uid
+      home = Files.lstat(owner.dir)
+      yield 'unsafe', "#{path} does not belong to a regular account" unless home&.directory? && home.uid == owner.uid
+      [owner.uid, stage&.uid]
     end
 
     def chain_problem(path, uids:, acl: true, sticky: true)
