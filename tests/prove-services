@@ -3126,6 +3126,11 @@ RUBY
   ps_validate_services
   ps_commit_push 'proof: isolate one writable data directory'
   ps_wait_status_ok "$PS_LAST_COMMIT"
+  ps_agent_sh "p=\"\$HOME/.local/state/ug-data/$PS_TOOL_NAME/proof-$PS_PROOF_TOKEN\"
+    if [ -e \"\$p\" ] || [ -L \"\$p\" ]; then exit 2; fi
+    umask 077
+    /bin/mkdir -p -- \"\$p\" && /bin/chmod 700 -- \"\$p\""
+  [[ $PS_AGENT_RC == 0 ]] || ps_die 'cannot create the declared writable data directory' 1
   ps_switch_capture --wait 20 on aone
   ps_expect_eq 0 "$PS_SWITCH_RC" 'enable isolated on-call tool'
   ps_agent_ssh_in "UG_PROOF_ROOT=$(ps_shq "$PS_FOLDER") /bin/bash -s" "$PS_REPO/tests/proof-drivers/c04-runtime.bash" ||
