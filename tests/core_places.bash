@@ -1514,7 +1514,7 @@ cp_runner_check() {
     manifest_path, root, role, home, program = ARGV
     runner = UG::Services::Runner.new(root, JSON.parse(File.read(manifest_path)), role)
     out = begin
-      { "ok" => runner.writable_check!({ "argv" => [program] }, home) }
+      { "ok" => runner.writable_layout!({ "argv" => [program] }, home) }
     rescue UG::Error => e
       { "error" => { "code" => e.code, "id" => e.id, "message" => e.message, "action" => e.action } }
     end

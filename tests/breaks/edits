@@ -1538,9 +1538,13 @@
 -        down = seg.downcase
 +        down = seg
 
-@ 42.1 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(0o644, dst)
+@ 42.1 core/lib/paths.rb
+-        mode = if private
+-                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
+-               else
+-                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
+-               end
++        mode = 0o644
 
 @ 42.2 core/lib/places.rb
 -        switch_current(commit)
@@ -1591,8 +1595,8 @@
 +      stale_keys = (old_keys - keep_keys).sort.uniq
 
 @ 42.14 core/lib/places.rb
--        settings_error!('the places manifest for the current commit is missing')
-+        unsafe!('the places manifest for the current commit is missing')
+-      settings_error!('the places manifest for the current commit is missing') unless st
++      unsafe!('the places manifest for the current commit is missing') unless st
 
 @ 42.15 core/lib/places.rb
 -            FileUtils.rm_rf(cdir)
@@ -1603,16 +1607,16 @@
 +            if false
 
 @ 42.17 core/lib/places.rb
--            call_links(new_links, old_links, false)
-+            nil
+-        attempt.call { call_links(state[:links_from], state[:links_to], false) }
++        nil
 
 @ 42.18 core/lib/places.rb
 -            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
 +            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
 
 @ 42.19 core/lib/places.rb
--          settings_error!("places.yml: from #{rel} is missing in the commit")
-+          unsafe!("places.yml: from #{rel} is missing in the commit")
+-        settings_error!("places.yml: from #{label} is missing #{where}") unless st
++        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
 @ 42.20 core/lib/places.rb
 -    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
@@ -1626,9 +1630,9 @@
 -      unless ok && key_acl_safe?(path)
 +      if false
 
-@ 42.23 core/lib/places.rb
--      return false if parts.any? { |p| Files.reserved?(p) }
-+      nil
+@ 42.23 core/lib/paths.rb
+-      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME && !Files.reserved?(part)
++      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME
 
 @ 42.24 core/lib/places.rb
 -        (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
@@ -1663,11 +1667,13 @@
 +        check_path_set!(writable, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
 
 @ 42.38 core/lib/places.rb
--        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
-+        matched = false
+-        self.class.write_outside! unless roots.any? { |root| Paths.under?(rel, root) }
++        self.class.write_outside!
 
 @ 42.39 core/lib/places.rb
--        if parts.any? { |part| part.empty? || part == '.' || part == '..' }
+-        if rel.empty? || !rel.valid_encoding? || Paths::CONTROL.match?(rel) ||
+-           rel.start_with?(' ', '/') || rel.end_with?(' ', '/') ||
+-           parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > Paths::MAX_NAME }
 +        if false
 
 @ 42.40 core/lib/places.rb
@@ -1738,9 +1744,9 @@
 -    SSH_TIMEOUT = 5
 +    SSH_TIMEOUT = 50
 
-@ 43.17 core/lib/links.rb
--        folded != '.git' && !folded.start_with?('.ug-')
-+        true
+@ 43.17 core/lib/paths.rb
+-      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME && !Files.reserved?(part)
++      !part.empty? && part != '.' && part != '..' && part.bytesize <= MAX_NAME
 
 @ 44.1 core/lib/messages.rb
 -        'state' => messages.empty? ? 'ok' : 'attention',
@@ -3304,7 +3310,7 @@
 +      state['revoked'][name] = nil if false
 
 @ 45.28 core/lib/places.rb
--      restore_journal_keys!(doc)
+-      attempt.call { restore_keys!(state[:keys], state[:keys_state]) } if state[:keys]
 +      nil
 
 @ 45.28 core/lib/places.rb
@@ -3536,18 +3542,16 @@
 +  ins_net_profile='(version 1)(allow default)'
 
 @ 52.12 core/lib/harness-validator.rb
--    workspace worktree hooks permissions env logging
-+    workspace worktree hooks permissions env logging bogus_native_setting
+-    when 'map' then value.is_a?(Hash)
++    when 'map' then true
 
 @ 52.13 core/lib/harness-validator.rb
--    enabled_providers compaction watcher
-+    enabled_providers compaction watcher bogus_native_setting
+-    doc = JSON.parse(raw, object_class: StrictMap, max_nesting: 64, allow_duplicate_key: false)
++    doc = {}
 
 @ 52.14 core/lib/harness-validator.rb
--    voice stt tts
--  ].freeze
-+    voice stt tts bogus_native_setting
-+  ].freeze
+-    doc = schema['format'] == 'json' ? parse_json(raw) : parse_yaml(raw)
++    doc = schema['format'] == 'json' ? parse_json(raw) : {}
 
 @ 44.31 core/lib/messages.rb
 -      value = value.gsub(SECRET_PATTERN, '[removed]')
@@ -3726,17 +3730,37 @@
 +        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
 +        nil
 
-@ 42.53 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(executable ? 0o555 : 0o644, dst)
+@ 42.53 core/lib/paths.rb
+-        mode = if private
+-                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
+-               else
+-                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
+-               end
++        mode = if private
++                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
++               else
++                 (st.mode & 0o111) != 0 ? 0o555 : 0o644
++               end
 
-@ 42.54 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(0o444, dst)
+@ 42.54 core/lib/paths.rb
+-        mode = if private
+-                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
+-               else
+-                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
+-               end
++        mode = 0o444
 
-@ 42.55 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(executable ? 0o555 : 0o400, dst)
+@ 42.55 core/lib/paths.rb
+-        mode = if private
+-                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
+-               else
+-                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
+-               end
++        mode = if private
++                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
++               else
++                 (st.mode & 0o111) != 0 ? 0o555 : 0o400
++               end
 
 @ 42.56 core/lib/guard.rb
 -      path!("#{path} has special mode bits", id) unless (st.mode & 0o7000) == 0
@@ -4851,8 +4875,8 @@
 +      missing << 'services.yml' if false && !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
 
 @ 60.16 core/lib/places.rb
--          settings_error!("places.yml: from #{rel} is missing in the commit")
-+          unsafe!("places.yml: from #{rel} is missing in the commit")
+-        settings_error!("places.yml: from #{label} is missing #{where}") unless st
++        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
 @ 60.17 core/lib/places.rb
 -        if !removals.empty?
@@ -4862,9 +4886,13 @@
 -        if kind == :tool && requires.nil?
 +        if false && kind == :tool && requires.nil?
 
-@ 60.19 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(executable ? 0o755 : 0o644, dst)
+@ 60.19 core/lib/paths.rb
+-        mode = if private
+-                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
+-               else
+-                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
+-               end
++        mode = 0o755
 
 @ 60.20 core/lib/places.rb
 -      installed_version(entry[:requires][:name]) != entry[:requires][:version]
@@ -4879,20 +4907,12 @@
 +      names = Dir.entries(keys).reject { |n| n == '.' || n == '..' }
 
 @ 60.23 core/lib/places.rb
--          settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
-+          unsafe!("places.yml: from #{entry[:display_from]} is missing in the tool")
+-        settings_error!("places.yml: from #{label} is missing #{where}") unless st
++        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
 @ 60.24 core/lib/places.rb
--        if st.symlink?
--          unsafe!("places.yml: from #{rel} holds a link")
--        end
--        owner_config_file!(st, rel)
--        last = index == parts.length - 1
-+        if st.symlink?
-+          nil
-+        end
-+        owner_config_file!(st, rel)
-+        last = index == parts.length - 1
+-        unsafe!("places.yml: from #{label} holds a link") if st.symlink?
++        nil
 
 @ 60.25 core/lib/links.rb
 -          (stat.mode & 022) == 0 && !File.writable?(path)
@@ -4923,8 +4943,8 @@
 +    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'check the settings')
 
 @ 60.31 core/lib/places.rb
--        if UG::Secrets.revoked?(effective, name)
-+        if false
+-        if bytes.nil? || UG::Secrets.revoked?(state, name)
++        if bytes.nil?
 
 @ 60.32 core/lib/places.rb
 -      walk.call(@config)
@@ -4951,15 +4971,9 @@
 -        File.chmod(0o755, stage)
 +        File.chmod(0o755, stage)
 
-@ 60.38 core/lib/places.rb
--    def copy_file(src, dst, executable)
--      File.open(src, 'rb') do |input|
--        File.open(dst, 'wb', 0o600) do |out|
--          IO.copy_stream(input, out)
-+    def copy_file(src, dst, executable)
-+      File.open(src, 'rb') do |input|
-+        File.open(dst, 'wb', 0o600) do |out|
-+          out.write(input.read.strip + "\n")
+@ 60.38 core/lib/paths.rb
+-              out.write(buffer)
++              out.write(buffer.strip + "\n".b)
 
 @ 60.39 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
@@ -4982,16 +4996,16 @@
 +        nil
 
 @ 60.44 core/lib/places.rb
--        if @uid && st.uid != @uid
-+        if false
+-        @uid = uid
++        @uid = nil
 
 @ 60.45 core/lib/tools.rb
 -      if versioned && flat
 +      if false
 
 @ 60.46 core/lib/places.rb
--            if (st.mode & 0o111) != 0
-+            if false
+-          self.class.unsafe!("executable in data boundary: #{full}") if (st.mode & 0o111) != 0
++          nil
 
 @ 60.47 core/lib/services.rb
 -        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
