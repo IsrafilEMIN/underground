@@ -7,6 +7,7 @@ require 'tmpdir'
 require_relative 'paths'
 require_relative 'schema'
 require_relative 'sync'
+require_relative 'transaction'
 require_relative 'tools'
 require_relative 'links'
 require_relative 'services'
@@ -20,13 +21,11 @@ module UG
     LS_BIN = '/bin/ls'.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     KEY_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
-    PLACE_FIELDS = %w[from to prepare requires_tool validator].freeze
     REPO_GRANT_TOP_FIELDS = %w[secret_grants grants secrets keys key_grants audience consumers access].freeze
     REPO_OVERRIDE_FIELDS = %w[security_rules rules overrides override].freeze
     REPO_GRANT_ENTRY_FIELDS = %w[audience consumer consumers grant grants secret secrets key key_name access mediated as add_key].freeze
     MIN_SECRET_SCAN = 8
     DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
-    RECOVERY_FIELDS = %w[stateless trial external shared dependencies].freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     KEYS_DIR = 'keys'.freeze
@@ -37,12 +36,6 @@ module UG
     APPROVAL_FILE = 'withdrawal-approval.json'.freeze
     JOURNAL_FILE = 'withdrawal-journal.json'.freeze
     JOURNAL_PHASES = %w[prepared links keys manifest owner services target switched cleanup].freeze
-    JOURNAL_FIELDS = %w[
-      format kind phase plan_id old new remove_approval removals missing
-      old_links new_links keep_keys stale_keys keys_before old_drop
-      target_reused owner_copy_existed places_existed places_backup
-      services_existed services_backup
-    ].freeze
     JOURNAL_MAX = 16 * 1024 * 1024
     WITHDRAWAL_TABLE = {
       'format' => { type: :integer, value: 1, required: true },
@@ -564,9 +557,7 @@ module UG
     def deliver(dir, commit, check: false)
       check = check ? true : false
       commit = commit.to_s
-      unless COMMIT_RE =~ commit
-        settings_error!('the commit id is not a valid lowercase hex commit')
-      end
+      settings_error!('the commit id is not a valid lowercase hex commit') unless COMMIT_RE =~ commit
       @real_commit = commit
       source = existing_directory(dir, 'source snapshot')
       validate_store!(false)
@@ -582,415 +573,25 @@ module UG
       end
       old_commit = current_commit
       old = load_manifest(old_commit)
-      old_links = old['links']
-      old_keys = old['keys']
-      old_drop = old['drop']
-      @previous_had_tools = old['had_tools'] == true
-      @previous_wish_pending = old['wish_pending'] == true
-
-      tools_path = File.join(source, 'tools.yml')
-      places_path = File.join(source, 'places.yml')
-      services_path = File.join(source, 'services.yml')
-      @had_places = Files.lstat(places_path) ? true : false
-      @had_services = Files.lstat(services_path) ? true : false
-      tools_missing = !Files.lstat(tools_path) &&
-                      (@previous_had_tools == true || @previous_wish_pending == true ||
-                       Files.exist?(File.join(@root, 'wish', 'tools.json')))
-      if old_commit.nil? && !Files.lstat(places_path) && !Files.lstat(services_path) && !Files.lstat(tools_path)
-        raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
-      end
-      old_services, old_services_present = load_old_services(old_commit)
-
-      tools = parse_tools(source)
-      @had_tools = @tools_info[:present]
-      @wish_pending = !@tools_info[:present] && @tools_info[:needed]
-      @tools_manifest = @tools_info[:list].map do |entry|
-        { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active',
-          'request' => Digest::SHA256.hexdigest(JSON.generate(entry)) }
-      end
-      old_tools = Array(old['tools'])
-      if old_tools.empty?
-        wish_pair = UG::Tools.read_wish(@root)
-        if wish_pair.is_a?(Array) && wish_pair[0].is_a?(Hash) && wish_pair[0]['tools'].is_a?(Array)
-          old_tools = wish_pair[0]['tools'].select { |entry| entry.is_a?(Hash) && entry['name'].is_a?(String) }.map do |entry|
-            { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active' }
-          end
-        end
-      end
-      manifest = parse_places(source, tools)
-      entries = manifest[:entries]
-      owner_only = manifest[:owner_only]
-      recovery_files = manifest[:recovery_files] || []
-      services = parse_services(source, tools, owner_only)
-      tool_dependents = tool_dependents_for(@tools_info[:list], entries, services)
-      unless check
-        tool_dependents.each do |tool_name, deps|
-          next if deps.empty?
-          raise UG::Error.new(2, 'tool-dependents',
-                              "tool #{tool_name} is in use by #{deps.join(', ')}",
-                              'remove or change the dependent places or services first')
-        end
-      end
-      owner_real = owner_only_realpaths(source, owner_only)
-      scan_source_for_secrets!(source, recovery_files, owner_only)
-      check_grants_outside_source!(source)
-
-      groups = group_entries(entries)
-      validate_store_groups!(groups)
-      validate_sources!(source, groups, owner_only, owner_real)
-
-      plans = plan_groups(groups)
-      resolve_placements!(plans, old['placements'], old_links, old_keys)
-      new_links = build_links(plans, old_links)
-      writable_doc = manifest[:writable]
-      # A held placement can retain a different home name from the requested one.
-      protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys | @security_rules
-      writable = declared_writable_paths(writable_doc)
-      if !writable.empty?
-        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
-      end
-      unless Writable.empty?(writable_doc)
-        Writable.validate_lexical!(writable_doc, protected: protected_paths)
-      end
-      entries.each do |entry|
-        to = entry[:to]
-        next unless to.is_a?(String)
-        folded = fold_path(to)
-        next unless DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
-        unsafe!('places.yml: a managed setting cannot be placed in writable state',
-                'keep managed settings out of writable state folders')
-      end
-      placements = build_placements(plans)
-      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
-      missing = []
-      missing << 'places.yml' if !Files.lstat(places_path) && old_places_expected
-      old_services_expected = old['had_services'] == true || !old_services.empty?
-      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
-      if services_history_unknown && Files.lstat(services_path)
-        if old['had_services'] == true
-          settings_error!('the previous services manifest is missing', 'restore the previous services manifest before delivering')
-        else
-          settings_error!('service history is unknown', 'restore the previous services manifest before delivering')
-        end
-      end
-      missing << 'services.yml' if !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
-      missing << 'tools.yml' if tools_missing
-      old_tool_map = {}
-      old_tools.each { |entry| old_tool_map[entry['name']] = entry if entry.is_a?(Hash) && entry['name'].is_a?(String) }
-      tool_removals = @tools_info[:list].select do |entry|
-        next false unless entry['state'] == 'absent'
-        previous = old_tool_map[entry['name']]
-        previous_state = previous.nil? ? nil : (previous['state'] || 'active')
-        previous_state != 'absent'
-      end.map { |entry| "tool:#{entry['name']}" }
-      withdrawal = build_withdrawal(source, old_commit, old, old_services, services, placements, missing,
-                                    tool_removals, tool_dependents)
-      placed_names = []
-      held_names = []
-      plans.each do |plan|
-        plan[:entries].each do |entry|
-          name = entry_name(entry)
-          if plan[:held]
-            held_names << name
-          else
-            placed_names << name
-          end
-        end
-      end
-      placed_names = placed_names.sort.uniq
-      held_names = held_names.sort.uniq
-
-      if check
-        call_links(old_links, new_links, true)
-        result = { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
-        preview_dependents = tool_dependents_for(@tools_info[:list], entries, services, all: true)
-        result['tools'] = tool_lifecycle_preview(@tools_info[:list], old_tools, preview_dependents)
-        if withdrawal
-          result['withdrawal'] = withdrawal
-          result['removals'] = withdrawal['removals']
-          result['plan_id'] = withdrawal['plan_id']
-        end
-        return result
-      end
-
-      approved_withdrawal = false
-      if withdrawal
-        removals = withdrawal['removals']
-        if missing.include?('tools.yml')
-          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
-        end
-        approval = nil
-        if !removals.empty? || missing.include?('places.yml') || missing.include?('services.yml')
-          approval = UG::Places.read_approval(@data)
-        end
-        approved = !approval.nil? && approval_matches?(approval, withdrawal)
-        if (missing.include?('places.yml') || missing.include?('services.yml'))
-          unless approved
-            if missing.include?('places.yml')
-              settings_error!('missing places.yml', 'restore places.yml or approve withdrawal')
-            else
-              settings_error!('missing services.yml', 'restore services.yml or approve withdrawal')
-            end
-          end
-          approved_withdrawal = true
-        end
-        unless withdrawal['dependents'].empty?
-          raise Error.new(2, 'withdrawal-dependents', 'dependent items remain', 'remove dependents with owner approval')
-        end
-        if !removals.empty?
-          unless approved
-            if removals.any? { |removal| removal.is_a?(String) && removal.start_with?('tool:') }
-              raise Error.new(2, 'confirmation', 'confirm the removal',
-                              'confirm the removal with the previewed plan id')
-            end
-            raise Error.new(78, 'withdrawal', 'withdrawal not approved', 'record explicit owner withdrawal')
-          end
-          approved_withdrawal = true
-        end
-      end
-
-      unless check || tool_removals.empty?
-        tool_removals.each do |removal|
-          name = removal.sub(/\Atool:/, '')
-          next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
-          raise Error.new(2, 'tool-in-use', "tool #{name} is in use", 'stop the consumer first')
-        end
-      end
-
-      preserved_keys = plans.select { |plan| plan[:held] }
-                             .flat_map { |plan| plan[:preserved] }
-                             .select { |p| p['kind'] == 'key' }
-                             .map { |p| p['store'] }.uniq
-      prepare_keys = {}
-      plans.each do |plan|
-        if plan[:kind] == :key && !plan[:held]
-          UG::Secrets.ensure_not_revoked!(@data, plan[:name])
-          prepare_keys[plan[:name]] = read_key(plan[:name])
-        end
-      end
-      keep_keys = (prepare_keys.keys + preserved_keys).sort.uniq
-      keep_folds = keep_keys.map { |name| fold_path(name) }
-      stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
-
-      if old_commit && old['tree_hash'] &&
-         (plans.any? { |plan| plan[:held] } || (old['real_commit'] && old_commit != old['real_commit']))
-        current_hash = begin
-          tree_digest(File.join(@store, old_commit))
-        rescue SystemCallError
-          settings_error!('the store already holds different content for this commit')
-        end
-        if current_hash != old['tree_hash']
-          settings_error!('the store already holds different content for this commit')
-        end
-      end
-
-      @tree_hash = nil
-      stage = nil
-      created_target = nil
-      key_snapshot = {}
-      journal_written = false
-      manifest_old = nil
-      manifest_existed = false
-      manifest_written = false
-      services_manifest_path = nil
-      services_manifest_old = nil
-      services_manifest_existed = false
-      services_manifest_written = false
-      commit_copy_created = nil
-      links_applied = false
-      switched = false
+      decl = read_declarations(source, old_commit, old)
+      plan = plan_delivery(source, old_commit, old, decl, check)
+      return plan[:preview] if check
+      state = { stage: nil, key_snapshot: {}, journal_written: false, tx: nil, moved: [] }
       begin
-        validate_store!(true)
-        legacy_release = false
-        if plans.any? { |plan| plan[:held] }
-          stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
-          stage_hash = tree_digest(stage)
-          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
-          @tree_hash = stage_hash
-        else
-          commit = @real_commit
-        end
-        target = File.join(@store, commit)
-        reuse = false
-        if Files.lstat(target)
-          check_plain_target!(target)
-          if stage
-            unless Paths.tree_equal?(stage, target)
-              settings_error!('the store already holds different content for this commit')
-            end
-            reuse = true
-            FileUtils.rm_rf(stage)
-            stage = nil
-          elsif plans.none? { |plan| plan[:requires] }
-            check_stage_owner_only!(target, owner_only)
-            unless target_matches_plans?(source, plans, target, recovery_files)
-              settings_error!('the store already holds different content for this commit')
-            end
-            reuse = true
-          else
-            stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
-            @tree_hash = tree_digest(stage)
-            unless Paths.tree_equal?(stage, target)
-              if legacy_release?(commit, plans)
-                legacy_release = true
-              else
-                settings_error!('the store already holds different content for this commit')
-              end
-            end
-            unless legacy_release
-              reuse = true
-              FileUtils.rm_rf(stage)
-              stage = nil
-            end
-          end
-        elsif stage.nil?
-          stage = build_stage!(source, plans, old_commit, owner_only, recovery_files)
-        end
-        if legacy_release
-          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
-          target = File.join(@store, commit)
-          if Files.lstat(target)
-            check_plain_target!(target)
-            unless Paths.tree_equal?(stage, target)
-              settings_error!('the store already holds different content for this commit')
-            end
-            reuse = true
-            FileUtils.rm_rf(stage)
-            stage = nil
-          end
-        end
-        @tree_hash = tree_digest(stage || target) if @tree_hash.nil?
-        validate_native_entries!(stage || target, plans, source)
-
-        keys_dir = File.join(@store, KEYS_DIR)
-        snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
-        mpath = manifest_path(commit)
-        services_manifest_path = File.join(@data, SERVICES_DIR, "#{commit}.json")
-        st = Files.lstat(mpath)
-        if st
-          unsafe!('the places manifest path is not a plain owner file') if Paths.file_problem(mpath, st, uid: Process.euid)
-          manifest_existed = true
-          manifest_old = File.open(mpath, 'rb') { |f| f.read }
-        end
-        st = Files.lstat(services_manifest_path)
-        if st
-          unsafe!('the services manifest path is not a plain owner file') if Paths.file_problem(services_manifest_path, st, uid: Process.euid)
-          services_manifest_existed = true
-          services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
-        end
-        owner_copy_existed = Files.exist?(File.join(@data, COMMITS_DIR, commit))
-        keys_before = {}
-        key_snapshot.each do |name, bytes|
-          keys_before[name] = bytes.nil? ? nil : Base64.strict_encode64(bytes)
-        end
-        journal = {
-          'format' => 1,
-          'kind' => approved_withdrawal ? 'withdrawal' : 'delivery',
-          'phase' => 'prepared',
-          'plan_id' => approved_withdrawal ? withdrawal['plan_id'] :
-            Digest::SHA256.hexdigest(JSON.generate(['delivery', old_commit, commit, new_links, keep_keys, stale_keys])),
-          'old' => old_commit,
-          'new' => commit,
-          'remove_approval' => approved_withdrawal ? true : false,
-          'removals' => withdrawal ? withdrawal['removals'] : [],
-          'missing' => withdrawal ? withdrawal['missing'] : [],
-          'old_links' => old_links || {},
-          'new_links' => new_links,
-          'keep_keys' => keep_keys,
-          'stale_keys' => stale_keys,
-          'keys_before' => keys_before,
-          'old_drop' => old_drop || [],
-          'target_reused' => reuse == true,
-          'owner_copy_existed' => owner_copy_existed,
-          'places_existed' => manifest_existed,
-          'places_backup' => manifest_existed ? Base64.strict_encode64(manifest_old) : nil,
-          'services_existed' => services_manifest_existed,
-          'services_backup' => services_manifest_existed ? Base64.strict_encode64(services_manifest_old) : nil
-        }
-        write_journal(journal)
-        journal_written = true
-        advance_journal!(journal, 'links')
-
-        UG::Secrets.record_grants!(@data, @secret_grants, prepare_keys.keys) unless check
-        make_link_readable(File.join(@store, 'current')) if old_commit
-        moved = call_links(old_links, new_links, false)
-        links_applied = true
-        advance_journal!(journal, 'keys')
-
-        ensure_keys_dir!(keys_dir)
-        prepare_keys.keys.sort.each do |name|
-          UG::Secrets.ensure_not_revoked!(@data, name)
-          path = File.join(keys_dir, name)
-          next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
-          write_key_file!(path, prepare_keys[name])
-        end
-        advance_journal!(journal, 'manifest')
-
-        write_manifest!(mpath, commit, new_links, keep_keys, stale_keys, placements, writable_doc)
-        manifest_written = true
-        advance_journal!(journal, 'owner')
-
-        commit_copy_created = stage_owner_only!(source, owner_only, commit)
-        advance_journal!(journal, 'services')
-        write_services_manifest!(services_manifest_path, commit, services, owner_only, tools, writable_doc, protected_paths)
-        services_manifest_written = true
-        advance_journal!(journal, 'target')
-
-        if reuse
-          target = nil
-        else
-          File.rename(stage, target)
-          stage = nil
-          created_target = target
-        end
-        advance_journal!(journal, 'switched')
-
-        switch_current(commit)
-        switched = true
-        verify_pair!(commit, plans)
-        advance_journal!(journal, 'cleanup')
-
-        remove_stale_keys!(keys_dir, stale_keys)
-        unless stale_keys.empty? && old_drop.empty?
-          write_manifest!(mpath, commit, new_links, keep_keys, [], placements, writable_doc)
-        end
-        prune_commits(commit, [old_commit])
-        if approved_withdrawal
-          UG::Places.remove_approval(@data) rescue nil
-        end
-        begin
-          clear_journal!
-        rescue StandardError
-          nil
-        end
-        journal_written = false
-        begin
-          prune_commits(commit)
-        rescue StandardError
-          nil
-        end
-        links_applied = false
-        result = { 'placed' => placed_names, 'held' => held_names, 'moved' => moved }
-        result['writable'] = Writable.report(writable_doc) unless Writable.empty?(writable_doc)
+        staged = stage_delivery(source, commit, old_commit, decl, plan, state)
+        tx = switch_delivery(source, staged, plan, decl, state)
+        result = { 'placed' => plan[:placed], 'held' => plan[:held], 'moved' => state[:moved] }
+        result['writable'] = Writable.report(plan[:writable]) unless Writable.empty?(plan[:writable])
         result
       rescue StandardError
-        manifests = []
-        if manifest_written
-          manifests << [mpath, manifest_existed, manifest_old, nil, 'places manifest']
+        failures = state[:tx] ? state[:tx].undo!(clear: state[:journal_written]) : []
+        if !state[:key_snapshot].empty? && !(state[:tx] && state[:tx].done?('keys'))
+          begin
+            restore_keys!(state[:key_snapshot])
+          rescue StandardError => error
+            failures << error
+          end
         end
-        if services_manifest_written
-          manifests << [services_manifest_path, services_manifest_existed, services_manifest_old, nil,
-                        'services manifest']
-        end
-        failures = rollback_state!(
-          switched: switched, switch_to: old_commit,
-          links: links_applied, links_from: new_links, links_to: old_links,
-          keys: key_snapshot.empty? ? nil : key_snapshot,
-          manifests: manifests,
-          owner_copy: commit_copy_created ? [commit_copy_created, 'owner commit copy'] : nil,
-          target: created_target ? [created_target, 'new commit folder'] : nil,
-          journal: journal_written
-        )
         unless failures.empty?
           raise UG::Error.new(70, 'places-rollback',
                               'the places step failed and could not be rolled back',
@@ -998,9 +599,7 @@ module UG
         end
         raise
       ensure
-        if stage && Files.lstat(stage)
-          FileUtils.rm_rf(stage) rescue nil
-        end
+        FileUtils.rm_rf(state[:stage]) if state[:stage] && Files.lstat(state[:stage])
       end
     rescue UG::Error
       raise
@@ -1097,6 +696,431 @@ module UG
     end
 
     private
+
+    def read_declarations(source, old_commit, old)
+      @previous_had_tools = old['had_tools'] == true
+      @previous_wish_pending = old['wish_pending'] == true
+      tools_path = File.join(source, 'tools.yml')
+      places_path = File.join(source, 'places.yml')
+      services_path = File.join(source, 'services.yml')
+      places_st = Files.lstat(places_path)
+      services_st = Files.lstat(services_path)
+      tools_st = Files.lstat(tools_path)
+      @had_places = !places_st.nil?
+      @had_services = !services_st.nil?
+      tools_missing = tools_st.nil? &&
+                      (@previous_had_tools || @previous_wish_pending ||
+                       Files.exist?(File.join(@root, 'wish', 'tools.json')))
+      if old_commit.nil? && places_st.nil? && services_st.nil? && tools_st.nil?
+        raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
+      end
+      old_services, old_services_present = load_old_services(old_commit)
+      tools = parse_tools(source)
+      @had_tools = @tools_info[:present]
+      @wish_pending = !@tools_info[:present] && @tools_info[:needed]
+      @tools_manifest = @tools_info[:list].map do |entry|
+        { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active',
+          'request' => Digest::SHA256.hexdigest(JSON.generate(entry)) }
+      end
+      old_tools = Array(old['tools'])
+      if old_tools.empty?
+        wish_pair = UG::Tools.read_wish(@root)
+        if wish_pair.is_a?(Array) && wish_pair[0].is_a?(Hash) && wish_pair[0]['tools'].is_a?(Array)
+          old_tools = wish_pair[0]['tools'].select { |entry| entry.is_a?(Hash) && entry['name'].is_a?(String) }.map do |entry|
+            { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active' }
+          end
+        end
+      end
+      manifest = parse_places(source, tools)
+      entries = manifest[:entries]
+      owner_only = manifest[:owner_only]
+      recovery_files = manifest[:recovery_files] || []
+      services = UG::Services.parse_services(source, tools, owner_only)
+      tool_dependents = tool_dependents_for(@tools_info[:list], entries, services)
+      owner_real = owner_only_realpaths(source, owner_only)
+      scan_source_for_secrets!(source, recovery_files, owner_only)
+      check_grants_outside_source!(source)
+      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? ||
+                            !old['placements'].empty?
+      missing = []
+      missing << 'places.yml' if places_st.nil? && old_places_expected
+      old_services_expected = old['had_services'] == true || !old_services.empty?
+      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
+      if services_history_unknown && services_st
+        if old['had_services'] == true
+          settings_error!('the previous services manifest is missing', 'restore the previous services manifest before delivering')
+        else
+          settings_error!('service history is unknown', 'restore the previous services manifest before delivering')
+        end
+      end
+      missing << 'services.yml' if services_st.nil? && (old_services_expected || services_history_unknown)
+      missing << 'tools.yml' if tools_missing
+      old_tool_map = {}
+      old_tools.each { |entry| old_tool_map[entry['name']] = entry if entry.is_a?(Hash) && entry['name'].is_a?(String) }
+      tool_removals = @tools_info[:list].select do |entry|
+        next false unless entry['state'] == 'absent'
+        previous = old_tool_map[entry['name']]
+        previous_state = previous.nil? ? nil : (previous['state'] || 'active')
+        previous_state != 'absent'
+      end.map { |entry| "tool:#{entry['name']}" }
+      {
+        old_links: old['links'], old_keys: old['keys'], old_drop: old['drop'],
+        entries: entries, owner_only: owner_only, recovery_files: recovery_files,
+        owner_real: owner_real, services: services, writable: manifest[:writable],
+        tool_dependents: tool_dependents, tool_removals: tool_removals,
+        old_tools: old_tools, old_services: old_services, missing: missing, tools: tools
+      }
+    end
+
+    def plan_delivery(source, old_commit, old, decl, check)
+      entries = decl[:entries]
+      owner_only = decl[:owner_only]
+      services = decl[:services]
+      tool_dependents = decl[:tool_dependents]
+      unless check
+        tool_dependents.each do |tool_name, deps|
+          next if deps.empty?
+          raise UG::Error.new(2, 'tool-dependents',
+                              "tool #{tool_name} is in use by #{deps.join(', ')}",
+                              'remove or change the dependent places or services first')
+        end
+      end
+      groups = group_entries(entries)
+      validate_store_groups!(groups)
+      validate_sources!(source, groups, owner_only, decl[:owner_real])
+      plans = plan_groups(groups)
+      resolve_placements!(plans, old['placements'], decl[:old_links], decl[:old_keys])
+      new_links = build_links(plans, decl[:old_links])
+      writable_doc = decl[:writable]
+      protected_paths = entries.map { |entry| entry[:to] }.compact | new_links.keys | @security_rules
+      writable = declared_writable_paths(writable_doc)
+      if !writable.empty?
+        check_path_set!(writable + protected_paths,
+                        'places.yml: writable and protected paths must be separate: not an owner config file',
+                        false, 'place it from the owner config repository')
+      end
+      unless Writable.empty?(writable_doc)
+        Writable.validate_lexical!(writable_doc, protected: protected_paths)
+      end
+      entries.each do |entry|
+        to = entry[:to]
+        next unless to.is_a?(String)
+        folded = fold_path(to)
+        next unless DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
+        unsafe!('places.yml: a managed setting cannot be placed in writable state',
+                'keep managed settings out of writable state folders')
+      end
+      placements = build_placements(plans)
+      withdrawal = build_withdrawal(source, old_commit, old, decl[:old_services], services, placements,
+                                    decl[:missing], decl[:tool_removals], tool_dependents)
+      placed_names = []
+      held_names = []
+      plans.each do |plan|
+        plan[:entries].each do |entry|
+          name = entry_name(entry)
+          (plan[:held] ? held_names : placed_names) << name
+        end
+      end
+      placed_names = placed_names.sort.uniq
+      held_names = held_names.sort.uniq
+      if check
+        call_links(decl[:old_links], new_links, true)
+        result = { 'placed' => placed_names, 'held' => held_names, 'moved' => [] }
+        preview_dependents = tool_dependents_for(@tools_info[:list], entries, services, all: true)
+        result['tools'] = tool_lifecycle_preview(@tools_info[:list], decl[:old_tools], preview_dependents)
+        if withdrawal
+          result['withdrawal'] = withdrawal
+          result['removals'] = withdrawal['removals']
+          result['plan_id'] = withdrawal['plan_id']
+        end
+        return { preview: result }
+      end
+      approved_withdrawal = false
+      if withdrawal
+        removals = withdrawal['removals']
+        if decl[:missing].include?('tools.yml')
+          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
+        end
+        approval = nil
+        if !removals.empty? || decl[:missing].include?('places.yml') || decl[:missing].include?('services.yml')
+          approval = UG::Places.read_approval(@data)
+        end
+        approved = !approval.nil? && approval_matches?(approval, withdrawal)
+        if decl[:missing].include?('places.yml') || decl[:missing].include?('services.yml')
+          unless approved
+            if decl[:missing].include?('places.yml')
+              settings_error!('missing places.yml', 'restore places.yml or approve withdrawal')
+            else
+              settings_error!('missing services.yml', 'restore services.yml or approve withdrawal')
+            end
+          end
+          approved_withdrawal = true
+        end
+        unless withdrawal['dependents'].empty?
+          raise Error.new(2, 'withdrawal-dependents', 'dependent items remain', 'remove dependents with owner approval')
+        end
+        if !removals.empty?
+          unless approved
+            if removals.any? { |removal| removal.is_a?(String) && removal.start_with?('tool:') }
+              raise Error.new(2, 'confirmation', 'confirm the removal',
+                              'confirm the removal with the previewed plan id')
+            end
+            raise Error.new(78, 'withdrawal', 'withdrawal not approved', 'record explicit owner withdrawal')
+          end
+          approved_withdrawal = true
+        end
+      end
+      decl[:tool_removals].each do |removal|
+        name = removal.sub(/\Atool:/, '')
+        next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
+        raise Error.new(2, 'tool-in-use', "tool #{name} is in use", 'stop the consumer first')
+      end
+      preserved_keys = plans.select { |plan| plan[:held] }
+                             .flat_map { |plan| plan[:preserved] }
+                             .select { |p| p['kind'] == 'key' }
+                             .map { |p| p['store'] }.uniq
+      prepare_keys = {}
+      plans.each do |plan|
+        next unless plan[:kind] == :key && !plan[:held]
+        UG::Secrets.ensure_not_revoked!(@data, plan[:name])
+        prepare_keys[plan[:name]] = read_key(plan[:name])
+      end
+      keep_keys = (prepare_keys.keys + preserved_keys).sort.uniq
+      keep_folds = keep_keys.map { |name| fold_path(name) }
+      stale_keys = (decl[:old_keys] | decl[:old_drop]).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
+      if old_commit && old['tree_hash'] &&
+         (plans.any? { |plan| plan[:held] } || (old['real_commit'] && old_commit != old['real_commit']))
+        current_hash = begin
+          tree_digest(File.join(@store, old_commit))
+        rescue SystemCallError
+          settings_error!('the store already holds different content for this commit')
+        end
+        if current_hash != old['tree_hash']
+          settings_error!('the store already holds different content for this commit')
+        end
+      end
+      {
+        plans: plans, new_links: new_links, writable: writable_doc, placements: placements,
+        protected_paths: protected_paths, withdrawal: withdrawal, approved_withdrawal: approved_withdrawal,
+        prepare_keys: prepare_keys, keep_keys: keep_keys, stale_keys: stale_keys,
+        placed: placed_names, held: held_names
+      }
+    end
+
+    def stage_delivery(source, commit, old_commit, decl, plan, state)
+      @tree_hash = nil
+      validate_store!(true)
+      legacy_release = false
+      plans = plan[:plans]
+      owner_only = decl[:owner_only]
+      recovery_files = decl[:recovery_files]
+      if plans.any? { |plan| plan[:held] }
+        state[:stage] = build_stage!(source, plans, old_commit, owner_only, recovery_files)
+        stage_hash = tree_digest(state[:stage])
+        commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
+        @tree_hash = stage_hash
+      else
+        commit = @real_commit
+      end
+      target = File.join(@store, commit)
+      reuse = false
+      if Files.lstat(target)
+        check_plain_target!(target)
+        if state[:stage]
+          unless Paths.tree_equal?(state[:stage], target)
+            settings_error!('the store already holds different content for this commit')
+          end
+          reuse = true
+          FileUtils.rm_rf(state[:stage])
+          state[:stage] = nil
+        elsif plans.none? { |plan| plan[:requires] }
+          check_stage_owner_only!(target, owner_only)
+          unless target_matches_plans?(source, plans, target, recovery_files)
+            settings_error!('the store already holds different content for this commit')
+          end
+          reuse = true
+        else
+          state[:stage] = build_stage!(source, plans, old_commit, owner_only, recovery_files)
+          @tree_hash = tree_digest(state[:stage])
+          unless Paths.tree_equal?(state[:stage], target)
+            if legacy_release?(commit, plans)
+              legacy_release = true
+            else
+              settings_error!('the store already holds different content for this commit')
+            end
+          end
+          unless legacy_release
+            reuse = true
+            FileUtils.rm_rf(state[:stage])
+            state[:stage] = nil
+          end
+        end
+      elsif state[:stage].nil?
+        state[:stage] = build_stage!(source, plans, old_commit, owner_only, recovery_files)
+      end
+      if legacy_release
+        commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
+        target = File.join(@store, commit)
+        if Files.lstat(target)
+          check_plain_target!(target)
+          unless Paths.tree_equal?(state[:stage], target)
+            settings_error!('the store already holds different content for this commit')
+          end
+          reuse = true
+          FileUtils.rm_rf(state[:stage])
+          state[:stage] = nil
+        end
+      end
+      @tree_hash = tree_digest(state[:stage] || target) if @tree_hash.nil?
+      validate_native_entries!(state[:stage] || target, plans, source)
+      keys_dir = File.join(@store, KEYS_DIR)
+      snapshot_keys!(keys_dir, plan[:stale_keys], plan[:prepare_keys].keys, state[:key_snapshot])
+      mpath = manifest_path(commit)
+      services_manifest_path = File.join(@data, SERVICES_DIR, "#{commit}.json")
+      st = Files.lstat(mpath)
+      manifest_existed = !st.nil?
+      manifest_old = nil
+      if st
+        unsafe!('the places manifest path is not a plain owner file') if Paths.file_problem(mpath, st, uid: Process.euid)
+        manifest_old = File.open(mpath, 'rb') { |f| f.read }
+      end
+      st = Files.lstat(services_manifest_path)
+      services_manifest_existed = !st.nil?
+      services_manifest_old = nil
+      if st
+        unsafe!('the services manifest path is not a plain owner file') if Paths.file_problem(services_manifest_path, st, uid: Process.euid)
+        services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
+      end
+      owner_copy_existed = Files.exist?(File.join(@data, COMMITS_DIR, commit))
+      keys_before = {}
+      state[:key_snapshot].each do |name, bytes|
+        keys_before[name] = bytes.nil? ? nil : Base64.strict_encode64(bytes)
+      end
+      journal = {
+        'format' => 1,
+        'kind' => plan[:approved_withdrawal] ? 'withdrawal' : 'delivery',
+        'phase' => 'prepared',
+        'plan_id' => plan[:approved_withdrawal] ? plan[:withdrawal]['plan_id'] :
+          Digest::SHA256.hexdigest(JSON.generate(['delivery', old_commit, commit, plan[:new_links],
+                                                  plan[:keep_keys], plan[:stale_keys]])),
+        'old' => old_commit,
+        'new' => commit,
+        'remove_approval' => plan[:approved_withdrawal] ? true : false,
+        'removals' => plan[:withdrawal] ? plan[:withdrawal]['removals'] : [],
+        'missing' => plan[:withdrawal] ? plan[:withdrawal]['missing'] : [],
+        'old_links' => decl[:old_links] || {},
+        'new_links' => plan[:new_links],
+        'keep_keys' => plan[:keep_keys],
+        'stale_keys' => plan[:stale_keys],
+        'keys_before' => keys_before,
+        'old_drop' => decl[:old_drop] || [],
+        'target_reused' => reuse == true,
+        'owner_copy_existed' => owner_copy_existed,
+        'places_existed' => manifest_existed,
+        'places_backup' => manifest_existed ? Base64.strict_encode64(manifest_old) : nil,
+        'services_existed' => services_manifest_existed,
+        'services_backup' => services_manifest_existed ? Base64.strict_encode64(services_manifest_old) : nil
+      }
+      {
+        commit: commit, target: target, reuse: reuse, keys_dir: keys_dir, mpath: mpath,
+        services_manifest_path: services_manifest_path, manifest_existed: manifest_existed,
+        manifest_old: manifest_old, services_manifest_existed: services_manifest_existed,
+        services_manifest_old: services_manifest_old, journal: journal
+      }
+    end
+
+    def switch_delivery(source, staged, plan, decl, state)
+      journal = staged[:journal]
+      commit = staged[:commit]
+      old_commit = journal['old']
+      old_links = decl[:old_links]
+      new_links = plan[:new_links]
+      key_snapshot = state[:key_snapshot]
+      prepare_keys = plan[:prepare_keys]
+      tx = Transaction.new(journal: journal, write: ->(doc) { write_journal(doc) },
+                           advance: ->(doc, phase) { advance_journal!(doc, phase) },
+                           clear: -> { clear_journal! rescue nil })
+      state[:tx] = tx
+      tx.step('links', priority: 1,
+              run: ->(_) {
+                UG::Secrets.record_grants!(@data, @secret_grants, prepare_keys.keys)
+                make_link_readable(File.join(@store, 'current')) if old_commit
+                state[:moved] = call_links(old_links, new_links, false)
+              },
+              undo: ->(_) { call_links(new_links, old_links, false) })
+      tx.step('keys', priority: 2,
+              run: ->(_) {
+                ensure_keys_dir!(staged[:keys_dir])
+                prepare_keys.keys.sort.each do |name|
+                  UG::Secrets.ensure_not_revoked!(@data, name)
+                  path = File.join(staged[:keys_dir], name)
+                  next if key_snapshot[name] == prepare_keys[name] && key_acl_safe?(path)
+                  write_key_file!(path, prepare_keys[name])
+                end
+              },
+              undo: ->(_) { restore_keys!(key_snapshot) unless key_snapshot.empty? })
+      tx.step('manifest', priority: 3,
+              run: ->(_) {
+                write_manifest!(staged[:mpath], commit, new_links, plan[:keep_keys], plan[:stale_keys],
+                                plan[:placements], plan[:writable])
+              },
+              undo: ->(_) {
+                restore_manifest_file!(staged[:mpath], staged[:manifest_existed], staged[:manifest_old],
+                                       nil, 'places manifest')
+              })
+      tx.step('owner', priority: 5,
+              run: ->(_) { state[:copy_created] = stage_owner_only!(source, decl[:owner_only], commit) },
+              undo: ->(_) { remove_owner_tree!(state[:copy_created], 'owner commit copy') })
+      tx.step('services', priority: 4,
+              run: ->(_) {
+                write_services_manifest!(staged[:services_manifest_path], commit, decl[:services],
+                                         decl[:owner_only], decl[:tools], plan[:writable],
+                                         plan[:protected_paths])
+              },
+              undo: ->(_) {
+                restore_manifest_file!(staged[:services_manifest_path], staged[:services_manifest_existed],
+                                       staged[:services_manifest_old], nil, 'services manifest')
+              })
+      tx.step('target', priority: 6,
+              run: ->(_) {
+                unless staged[:reuse]
+                  File.rename(state[:stage], staged[:target])
+                  state[:stage] = nil
+                  state[:created_target] = staged[:target]
+                end
+              },
+              undo: ->(_) { remove_owner_tree!(state[:created_target], 'new commit folder') })
+      tx.step('switched', priority: 0,
+              run: ->(_) { switch_current(commit) },
+              undo: ->(_) { switch_current(old_commit) })
+      tx.step(run: ->(_) { verify_pair!(commit, plan[:plans]) })
+      tx.step('cleanup', run: ->(_) { cleanup_delivery(staged, plan, decl, state) })
+      tx.write_initial!
+      state[:journal_written] = true
+      tx.run!
+      tx
+    end
+
+    def cleanup_delivery(staged, plan, decl, state)
+      remove_stale_keys!(staged[:keys_dir], plan[:stale_keys])
+      unless plan[:stale_keys].empty? && decl[:old_drop].empty?
+        write_manifest!(staged[:mpath], staged[:commit], plan[:new_links], plan[:keep_keys], [],
+                        plan[:placements], plan[:writable])
+      end
+      prune_commits(staged[:commit], [staged[:journal]['old']])
+      UG::Places.remove_approval(@data) rescue nil if plan[:approved_withdrawal]
+      begin
+        clear_journal!
+      rescue StandardError
+        nil
+      end
+      state[:journal_written] = false
+      begin
+        prune_commits(staged[:commit])
+      rescue StandardError
+        nil
+      end
+    end
 
     def withdrawal_unsafe!(text)
       raise UG::Error.new(77, 'withdrawal-unsafe', text, 'fix what the message names')
@@ -1247,9 +1271,9 @@ module UG
       withdrawal_unsafe!('the withdrawal journal does not match the active generation') unless old_commit.nil? || old_commit == current
       validate_journal_consistency!(doc, current)
       if journal_finalize?(doc, current)
-        finalize_journal!(doc, path)
+        finalize_journal!(doc)
       else
-        rollback_journal!(doc, path)
+        rollback_journal!(doc)
       end
     end
 
@@ -1355,45 +1379,6 @@ module UG
       FileUtils.rm_rf(path)
     end
 
-    def rollback_state!(state)
-      failures = []
-      attempt = lambda do |&step|
-        begin
-          step.call
-        rescue StandardError => error
-          failures << error
-        end
-      end
-      attempt.call { switch_current(state[:switch_to]) } if state[:switched]
-      if state[:links]
-        attempt.call { call_links(state[:links_from], state[:links_to], false) }
-      end
-      attempt.call { restore_keys!(state[:keys], state[:keys_state]) } if state[:keys]
-      Array(state[:manifests]).each do |path, existed, bytes, max, label|
-        attempt.call { restore_manifest_file!(path, existed, bytes, max, label) }
-      end
-      if state[:owner_copy]
-        attempt.call { remove_owner_tree!(state[:owner_copy][0], state[:owner_copy][1]) }
-      end
-      attempt.call { remove_owner_tree!(state[:target][0], state[:target][1]) } if state[:target]
-      attempt.call { clear_journal! } if failures.empty? && state[:journal]
-      failures
-    end
-
-    def read_journal_target_manifest!(commit)
-      mpath = manifest_path(commit)
-      load_manifest(commit)
-      raw = File.open(mpath, 'rb') { |f| f.read }
-      doc = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
-        settings_error!('the places manifest is unreadable')
-      end
-      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit
-        settings_error!('the places manifest is invalid')
-      end
-      doc
-    end
 
     def validate_journal_target_services!(commit)
       path = File.join(@data, SERVICES_DIR, "#{commit}.json")
@@ -1415,10 +1400,9 @@ module UG
       unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit && doc['services'].is_a?(Array)
         settings_error!('the services manifest for the current commit is invalid')
       end
-      true
     end
 
-    def finalize_journal!(doc, path)
+    def finalize_journal!(doc)
       commit = doc['new']
       target = File.join(@store, commit)
       tst = begin
@@ -1430,7 +1414,8 @@ module UG
       if Paths.dir_problem(target, tst, uids: [Process.euid])
         withdrawal_unsafe!('the withdrawal journal target is not a plain folder')
       end
-      raw = read_journal_target_manifest!(commit)
+      raw = nil
+      load_manifest(commit, capture: ->(doc) { raw = doc })
       unless raw['links'] == doc['new_links'] && raw['keys'] == doc['keep_keys'].sort.uniq
         withdrawal_unsafe!('the withdrawal journal does not match the stored manifest')
       end
@@ -1443,21 +1428,23 @@ module UG
       if doc['remove_approval']
         check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval')
       end
-
-      call_links(doc['old_links'], doc['new_links'], false)
       keys_dir = File.join(@store, KEYS_DIR)
-      ensure_keys_dir!(keys_dir)
-      remove_stale_keys!(keys_dir, doc['stale_keys'])
-      if stored_drop != []
-        raw['drop'] = []
-        Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
-      end
-      prune_commits(commit)
-      remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
-      clear_journal!
+      tx = Transaction.new(clear: -> { clear_journal! })
+      tx.step('links', finish: ->(_) { call_links(doc['old_links'], doc['new_links'], false) })
+      tx.step('cleanup', finish: ->(_) {
+        ensure_keys_dir!(keys_dir)
+        remove_stale_keys!(keys_dir, doc['stale_keys'])
+        if stored_drop != []
+          raw['drop'] = []
+          Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
+        end
+        prune_commits(commit)
+        remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
+      })
+      tx.finish!
     end
 
-    def rollback_journal!(doc, _path)
+    def rollback_journal!(doc)
       if doc['remove_approval']
         check_owner_file_path!(UG::Places.approval_path(@data), 'withdrawal approval')
       end
@@ -1466,25 +1453,29 @@ module UG
       doc['keys_before'].each do |name, value|
         keys[name] = value.nil? ? nil : journal_bytes(value, 4_194_304)
       end
-      manifests = [
-        [manifest_path(doc['new']), doc['places_existed'],
-         doc['places_existed'] ? journal_bytes(doc['places_backup'], 1_048_576) : nil,
-         1_048_576, 'places manifest'],
-        [File.join(@data, SERVICES_DIR, "#{doc['new']}.json"), doc['services_existed'],
-         doc['services_existed'] ? journal_bytes(doc['services_backup'], 2_097_152) : nil,
-         2_097_152, 'services manifest']
-      ]
-      failures = rollback_state!(
-        switched: false,
-        links: true, links_from: doc['new_links'], links_to: doc['old_links'],
-        keys: keys, keys_state: effective,
-        manifests: manifests,
-        owner_copy: doc['owner_copy_existed'] ? nil :
-          [File.join(@data, COMMITS_DIR, doc['new']), 'owner commit copy'],
-        target: doc['target_reused'] || doc['new'] == doc['old'] ? nil :
-          [File.join(@store, doc['new']), 'new commit folder'],
-        journal: true
-      )
+      places_backup = doc['places_existed'] ? journal_bytes(doc['places_backup'], 1_048_576) : nil
+      services_backup = doc['services_existed'] ? journal_bytes(doc['services_backup'], 2_097_152) : nil
+      tx = Transaction.new(clear: -> { clear_journal! })
+      tx.step('links', priority: 1,
+              undo: ->(_) { call_links(doc['new_links'], doc['old_links'], false) })
+      tx.step('keys', priority: 2, undo: ->(_) { restore_keys!(keys, effective) })
+      tx.step('manifest', priority: 3, undo: ->(_) {
+        restore_manifest_file!(manifest_path(doc['new']), doc['places_existed'], places_backup,
+                               1_048_576, 'places manifest')
+      })
+      tx.step('services', priority: 4, undo: ->(_) {
+        restore_manifest_file!(File.join(@data, SERVICES_DIR, "#{doc['new']}.json"),
+                               doc['services_existed'], services_backup, 2_097_152, 'services manifest')
+      })
+      tx.step('owner', priority: 5, undo: ->(_) {
+        path = doc['owner_copy_existed'] ? nil : File.join(@data, COMMITS_DIR, doc['new'])
+        remove_owner_tree!(path, 'owner commit copy')
+      })
+      tx.step('target', priority: 6, undo: ->(_) {
+        path = doc['target_reused'] || doc['new'] == doc['old'] ? nil : File.join(@store, doc['new'])
+        remove_owner_tree!(path, 'new commit folder')
+      })
+      failures = tx.undo!(all: true, clear: true, fail_fast: true)
       raise failures.first unless failures.empty?
     end
 
@@ -1791,7 +1782,7 @@ module UG
       File.join(@data, MANIFEST_DIR, "#{commit}.json")
     end
 
-    def load_manifest(commit)
+    def load_manifest(commit, capture: nil)
       empty = { 'links' => {}, 'keys' => [], 'drop' => [], 'placements' => [], 'source_id' => nil,
                 'had_tools' => false, 'had_places' => false, 'had_services' => false,
                 'wish_pending' => false, 'real_commit' => nil, 'tree_hash' => nil,
@@ -1807,6 +1798,7 @@ module UG
       rescue JSON::ParserError
         settings_error!('the places manifest is unreadable')
       end
+      capture&.call(doc)
       begin
         Schema.check(doc, manifest_table(commit), allow_extra: true)
       rescue UG::Schema::Invalid => error
@@ -1995,13 +1987,13 @@ module UG
 
     def parse_tools(source)
       path = File.join(source, 'tools.yml')
-      unless Files.lstat(path)
+      st = Files.lstat(path)
+      unless st
         needed = @previous_had_tools == true || @previous_wish_pending == true ||
                  Files.exist?(File.join(@root, 'wish', 'tools.json'))
         @tools_info = { present: false, list: [], needed: needed }
         return {}
       end
-      st = Files.lstat(path)
       unsafe!('tools.yml is not a plain file') if Paths.file_problem(path, st, uid: nil)
       begin
         doc = UG.yaml(path)
@@ -2015,10 +2007,6 @@ module UG
       map = {}
       list.each { |entry| map[entry['name']] = entry['version'] }
       map
-    end
-
-    def parse_services(source, tools = nil, owner_only = nil)
-      UG::Services.parse_services(source, tools, owner_only)
     end
 
     def stage_owner_only!(source, owner_only, commit)
@@ -2077,13 +2065,6 @@ module UG
     rescue StandardError
       raise UG::Error.new(70, 'places-services', 'the services manifest cannot be written',
                           'check the owner data folder and run the sync again')
-    end
-
-    def selected_tool_version(tool)
-      entry = @tools_info[:list].find do |item|
-        item.is_a?(Hash) && item['name'] == tool && (item['state'] || 'active') == 'active'
-      end
-      entry && entry['version']
     end
 
     def validate_native_entries!(content_root, plans, source)
@@ -2228,7 +2209,10 @@ module UG
         end
         return
       end
-      version = selected_tool_version(spec['tool'])
+      entry = @tools_info[:list].find do |item|
+        item.is_a?(Hash) && item['name'] == spec['tool'] && (item['state'] || 'active') == 'active'
+      end
+      version = entry && entry['version']
       unless version
         settings_error!("places.yml: validator #{spec['name']} needs #{spec['tool']} listed in tools.yml")
       end
@@ -2259,13 +2243,9 @@ module UG
 
     def parse_places(source, tools)
       path = File.join(source, 'places.yml')
-      if !Files.lstat(path)
-        return { entries: [], owner_only: [], writable: Writable.empty_doc, recovery_files: [] }
-      end
-      st = File.lstat(path)
-      unless st.file? && !st.symlink?
-        unsafe!('places.yml is not a plain file')
-      end
+      st = Files.lstat(path)
+      return { entries: [], owner_only: [], writable: Writable.empty_doc, recovery_files: [] } unless st
+      unsafe!('places.yml is not a plain file') if Paths.file_problem(path, st, uid: nil)
       doc = UG.yaml(path)
       unless doc.is_a?(Hash)
         settings_error!('places.yml must hold a map')

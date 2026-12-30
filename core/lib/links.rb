@@ -5,6 +5,7 @@ require 'timeout'
 require 'tmpdir'
 require_relative 'paths'
 require_relative 'sync'
+require_relative 'transaction'
 
 module UG
   class Links
@@ -123,7 +124,7 @@ module UG
       s = settings
       old_map = self.class.link_map(old_links, s[:store])
       new_map = self.class.link_map(new_links, s[:store])
-      return planned_moves(old_map, new_map) if check
+      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if check
       local = local_checks(s)
       request = {
         'format' => FORMAT,
@@ -177,11 +178,6 @@ module UG
         home: "/Users/#{name}",
         login_keys: keys
       }
-    end
-
-    def planned_moves(old_map, new_map)
-      keys = (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }
-      keys.sort
     end
 
     def local_checks(s, command_name = 'ug-link')
@@ -338,20 +334,17 @@ module UG
           end
         end
         raise self.class.failure('timeout') if timed_out
-        raw = read_cap(output, MAX_REPLY)
+        raw = begin
+          File.open(output, 'rb') do |f|
+            data = f.read(MAX_REPLY + 1)
+            data && data.bytesize <= MAX_REPLY ? data : nil
+          end
+        rescue StandardError
+          nil
+        end
         code = status && status.exitstatus
         [raw, code]
       end
-    end
-
-    def read_cap(path, cap)
-      File.open(path, 'rb') do |f|
-        data = f.read(cap + 1)
-        return nil if data.nil? || data.bytesize > cap
-        data
-      end
-    rescue StandardError
-      nil
     end
 
     def parse_json(raw)
@@ -649,39 +642,54 @@ module UG
           removals << [key, path, old_map[key]] if link == old_map[key]
         end
 
-        undo = []
+        tx = Transaction.new(undo_order: :reverse)
         moved = []
-        begin
-          missing_dirs.sort_by { |d| [d.split('/').length, d] }.each do |dir|
-            Dir.mkdir(dir, 0700)
-            undo << [:rmdir, dir]
-            File.chmod(0700, dir)
-          end
-          removals.each do |key, path, old_value|
+        missing_dirs.sort_by { |d| [d.split('/').length, d] }.each do |dir|
+          tx.step(run: ->(_) { Dir.mkdir(dir, 0o700) }, undo: ->(_) { Dir.rmdir(dir) })
+          tx.step(run: ->(_) { File.chmod(0o700, dir) })
+        end
+        removals.each do |_key, path, old_value|
+          tx.step(run: ->(_) {
             st = Files.lstat(path, SystemCallError)
-            next if st.nil?
+            next :skip if st.nil?
             raise Refused.new('unsafe_conflict') unless st.symlink? && File.readlink(path) == old_value
             File.unlink(path)
-            undo << [:restore_unlinked, path, old_value]
-          end
-          placements.each do |op, key, path, desired, extra|
-            case op
-            when :create
+          }, undo: ->(_) {
+            st = Files.lstat(path, SystemCallError)
+            if st.nil?
+              File.symlink(old_value, path)
+            elsif st.symlink? && File.readlink(path) != old_value
+              put_symlink(path, old_value)
+            end
+          })
+        end
+        placements.each do |op, _key, path, desired, extra|
+          case op
+          when :create
+            tx.step(run: ->(_) {
               st = Files.lstat(path, SystemCallError)
               if st.nil?
                 File.symlink(desired, path)
-                undo << [:remove_created, path, desired]
               elsif st.symlink? && File.readlink(path) == desired
-                next
+                next :skip
               else
                 raise Refused.new('unsafe_conflict')
               end
-            when :replace
+            }, undo: ->(_) {
+              st = Files.lstat(path, SystemCallError)
+              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
+            })
+          when :replace
+            tx.step(run: ->(_) {
               st = Files.lstat(path, SystemCallError)
               raise Refused.new('unsafe_conflict') unless st && st.symlink? && File.readlink(path) == extra
               put_symlink(path, desired)
-              undo << [:restore_link, path, extra]
-            when :replace_dir
+            }, undo: ->(_) {
+              st = Files.lstat(path, SystemCallError)
+              put_symlink(path, extra) if st.nil? || st.symlink?
+            })
+          when :replace_dir
+            tx.step(run: ->(_) {
               st = Files.lstat(path, SystemCallError)
               raise Refused.new('unsafe_conflict') unless st && st.directory?
               entries = begin
@@ -691,25 +699,46 @@ module UG
               end
               raise Refused.new('unsafe_conflict') unless entries && (entries - ['.', '..']).empty?
               Dir.rmdir(path)
-              undo << [:restore_dir, path, extra]
-              File.symlink(desired, path)
-              undo << [:remove_created, path, desired]
-            when :backup_file, :backup_symlink
-              backup_key = extra
-              backup_path = File.join(@home, backup_key)
+            }, undo: ->(_) {
+              if Files.lstat(path, SystemCallError).nil?
+                Dir.mkdir(path, extra)
+                begin
+                  File.chmod(extra, path)
+                rescue StandardError
+                  nil
+                end
+              end
+            })
+            tx.step(run: ->(_) { File.symlink(desired, path) }, undo: ->(_) {
+              st = Files.lstat(path, SystemCallError)
+              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
+            })
+          when :backup_file, :backup_symlink
+            backup_path = File.join(@home, extra)
+            tx.step(run: ->(_) {
               raise Refused.new('unsafe_conflict') unless Files.lstat(backup_path, SystemCallError).nil?
               File.rename(path, backup_path)
-              undo << [:restore_backup, path, backup_path]
+            }, undo: ->(_) {
+              if Files.lstat(backup_path, SystemCallError) && Files.lstat(path, SystemCallError).nil?
+                File.rename(backup_path, path)
+              end
+            })
+            tx.step(run: ->(_) {
               File.symlink(desired, path)
-              undo << [:remove_created, path, desired]
-              moved << backup_key
-            end
+              moved << extra
+            }, undo: ->(_) {
+              st = Files.lstat(path, SystemCallError)
+              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
+            })
           end
+        end
+        begin
+          tx.run!
         rescue Refused
-          rollback(undo)
+          tx.undo!
           raise
         rescue SystemCallError, IOError
-          rollback(undo)
+          tx.undo!
           raise Refused.new('io_error')
         end
         { 'format' => FORMAT, 'ok' => true, 'moved' => moved.uniq.sort }
@@ -757,53 +786,6 @@ module UG
         end
       end
 
-      def rollback(undo)
-        undo.reverse_each do |entry|
-          begin
-            case entry[0]
-            when :rmdir
-              Dir.rmdir(entry[1])
-            when :restore_unlinked
-              path = entry[1]
-              target = entry[2]
-              st = Files.lstat(path, SystemCallError)
-              if st.nil?
-                File.symlink(target, path)
-              elsif st.symlink? && File.readlink(path) != target
-                put_symlink(path, target)
-              end
-            when :remove_created
-              path = entry[1]
-              desired = entry[2]
-              st = Files.lstat(path, SystemCallError)
-              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
-            when :restore_link
-              path = entry[1]
-              target = entry[2]
-              st = Files.lstat(path, SystemCallError)
-              put_symlink(path, target) if st.nil? || st.symlink?
-            when :restore_dir
-              path = entry[1]
-              mode = entry[2]
-              if Files.lstat(path, SystemCallError).nil?
-                Dir.mkdir(path, mode)
-                begin
-                  File.chmod(mode, path)
-                rescue StandardError
-                end
-              end
-            when :restore_backup
-              path = entry[1]
-              backup_path = entry[2]
-              if Files.lstat(backup_path, SystemCallError) && Files.lstat(path, SystemCallError).nil?
-                File.rename(backup_path, path)
-              end
-            end
-          rescue StandardError
-            nil
-          end
-        end
-      end
     end
   end
 end
