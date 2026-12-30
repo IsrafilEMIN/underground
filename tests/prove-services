@@ -854,7 +854,8 @@ ps_switch_once() {
   done
   if (( handover )); then
     [[ -x $PS_REPO/migrate/ug-migrate ]] || ps_die 'migrate/ug-migrate is missing' 1
-    proof_handover "$PS_REPO" "$PS_INSTALLED_HOST" "$PS_WORK/switch.json" "$PS_WORK/switch.err" "$@" || rc=$?
+    proof_handover_command "$PS_REPO" "$PS_INSTALLED_HOST"
+    "${PROOF_HANDOVER[@]}" "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
   else
     "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
   fi

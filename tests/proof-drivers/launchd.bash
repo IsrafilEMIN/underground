@@ -245,14 +245,8 @@ pd_case_uncertain_shutdown_old_not_restarted() {
 }
 
 pd_case_interrupted_move_rolled_back_verified() {
-  local handover=$PD_WORK/handover.sh
   pd_prepare_move pslowtick c10-20
-  cat >"$handover" <<SH || ps_die 'cannot write the handover wrapper' 1
-#!/bin/bash
-source "$PS_REPO/tests/proof-lib/setup.bash" || exit 70
-proof_handover "$PS_REPO" "$PS_INSTALLED_HOST" "$PS_WORK/switch.json" "$PS_WORK/switch.err" "\$@"
-SH
-  chmod 700 "$handover" || ps_die 'cannot protect the handover wrapper' 1
+  proof_handover_command "$PS_REPO" "$PS_INSTALLED_HOST"
   # Bash background jobs inherit SIGINT ignored. Spawn from foreground Ruby instead.
   PS_SWITCH_RC=0
   "$PS_RUBY" -rjson -e '
@@ -260,7 +254,7 @@ SH
     now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
     deadline = now.call + 20
     loop do
-      pid = Process.spawn(*command, out: output)
+      pid = Process.spawn(*command, out: output, err: File.join(File.dirname(output), "switch.err"))
       begin
         until File.size?(output)
           if File.file?(plist) && JSON.parse(File.read(applied)).fetch("jobs").key?("pslowtick") &&
@@ -280,7 +274,7 @@ SH
       sleep 0.2
     end
   ' "$PS_WORK/switch.json" "$(ps_owner_plist pslowtick)" "$PS_FOLDER/owner/services.applied.json" "user/$PS_OWNER_UID/underground.svc.pslowtick" \
-    "$handover" --wait 30 \
+    "${PROOF_HANDOVER[@]}" --wait 30 \
     --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
     --receipt "$PS_PROOF_REC" --move-id c10-20 on pslowtick || PS_SWITCH_RC=$?
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")

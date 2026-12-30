@@ -24,8 +24,6 @@ commit_and_push() {
   printf '%s\n' "$commit"
 }
 
-proof_handover() {
-  local repo=$1 config=$2 out=$3 err=$4
-  shift 4
-  "$repo/migrate/ug-migrate" handover --config "$config" --json "$@" >"$out" 2>"$err"
+proof_handover_command() {
+  PROOF_HANDOVER=("$1/migrate/ug-migrate" handover --config "$2" --json)
 }
