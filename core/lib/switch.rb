@@ -118,29 +118,24 @@ module UG
           if Services.receipt_problem(lst, nil, [0, Process.uid], false, true)
             unsafe!("the receipt file #{@path} is not a plain readable file")
           end
-          raw = Files.read(@path, lst.size)
-          unsafe!("the receipt file #{@path} could not be read") unless raw
-          st = Files.lstat(@path)
-          unsafe!('the receipt file changed while it was opened') unless st && Files.same?(st, lst)
-          if Services.receipt_problem(st, nil, [0, Process.uid], false, true)
-            unsafe!("the receipt file #{@path} is not a plain readable file")
-          end
-          seen = 0
-          raw.each_line("\n") do |line|
-            next unless line.end_with?("\n")
-            text = line.byteslice(0, line.bytesize - 1).force_encoding(Encoding::UTF_8)
-            next unless text.valid_encoding?
-            record = begin
-              Files.strict_json(text)
-            rescue JSON::ParserError
-              nil
+          @offset = Files.read(@path, lst.size, before: lst) do |file|
+            while file.pos < lst.size && (line = file.gets("\n", MAX_BYTES + 1))
+              too_large! if line.bytesize > MAX_BYTES
+              next unless line.end_with?("\n") && line.force_encoding(Encoding::UTF_8).valid_encoding?
+              begin
+                record = Files.strict_json(line)
+                @existing_matches += 1 if record.is_a?(Hash) && record['service'] == name && record['move_id'] == move_id
+              rescue JSON::ParserError
+                next
+              end
             end
-            next unless record.is_a?(Hash) && record['service'] == name && record['move_id'] == move_id
-            seen += 1
+            file.pos
           end
-          @existing_matches = seen
-          @identity = [st.dev, st.ino]
-          @offset = st.size
+          unsafe!("the receipt file #{@path} could not be read") unless @offset
+          unless @offset == lst.size && Files.unchanged?(lst, Files.lstat(@path))
+            unsafe!('the receipt file changed while it was opened')
+          end
+          @identity = [lst.dev, lst.ino]
           @matches = 0
         rescue UG::Error
           raise

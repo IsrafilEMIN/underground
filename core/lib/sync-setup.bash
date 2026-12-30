@@ -72,17 +72,11 @@ ug_sync_owner_uid() {
 }
 
 ug_sync_known_hosts_content() {
-  local file line='' l seen=0
-  file=$(ug_sync_host_key_path)
-  [[ -f $file && ! -L $file && -r $file ]] || return 1
-  while IFS= read -r l || [[ -n $l ]]; do
-    l=${l%$'\r'}
-    [[ -n $l ]] || continue
-    (( seen == 0 )) || return 1
-    seen=1; line=$l
-  done <"$file"
-  [[ $line != *[[:cntrl:]]* && $line =~ ^ssh-ed25519[[:space:]]+[A-Za-z0-9+/=]+([[:space:]].*)?$ ]] || return 1
-  printf '127.0.0.1 %s\n' "$line"
+  /usr/bin/ruby -r "${BASH_SOURCE[0]%/*}/files.rb" -e '
+    pin = UG::Files.known_hosts(ARGV.fetch(0))
+    exit 1 unless pin
+    print pin
+  ' "$(ug_sync_host_key_path)"
 }
 
 ug_sync_dir_is() {

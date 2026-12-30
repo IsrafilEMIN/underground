@@ -4342,8 +4342,8 @@
 +        info['loaded'] == true
 
 @ 63.10 core/lib/switch.rb
--          @offset = st.size
-+          @offset = 0
+-          @identity = [lst.dev, lst.ino]
++          @identity = [lst.dev, lst.ino]; @offset = 0
 
 @ 63.11 core/lib/switch.rb
 -          duplicate! if @matches > 1

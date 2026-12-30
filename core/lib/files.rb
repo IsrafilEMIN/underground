@@ -89,6 +89,7 @@ module UG
       File.open(path, READ) do |file|
         return nil unless same?(before, file.stat)
         file.seek(offset) unless offset.zero?
+        return yield(file) if block_given?
         data = file.read(max + 1) || ''
         data.bytesize > max ? nil : data
       end
@@ -99,6 +100,16 @@ module UG
     def strict_json(text, max_nesting: 100)
       JSON.parse(text, object_class: StrictHash, max_nesting: max_nesting)
       JSON.parse(text, max_nesting: max_nesting)
+    end
+
+    def known_hosts(path = '/etc/ssh/ssh_host_ed25519_key.pub')
+      raw = read(path, 65_536)
+      return unless raw
+      lines = raw.lines.map(&:chomp).reject(&:empty?)
+      key = lines.first
+      return unless lines.size == 1 && !key.match?(/[[:cntrl:]]/) &&
+                    key.match?(%r{\Assh-ed25519 +[A-Za-z0-9+/=]+( .*)?\z})
+      "127.0.0.1 #{key}\n"
     end
 
     def install_manifest(raw)

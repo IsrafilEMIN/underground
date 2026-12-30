@@ -2,6 +2,15 @@ sv_write_etc() {
   cat >"$SV_T/etc.rb" <<'RUBY'
 require 'etc'
 require 'json'
+module UG
+  module Files
+    singleton_class.prepend(Module.new do
+      def known_hosts
+        super(File.join(ENV.fetch('SV_T'), 'host.pub'))
+      end
+    end)
+  end
+end
 module Etc
   class << self
     alias_method :__sv_getpwuid, :getpwuid
@@ -366,6 +375,7 @@ sv_fixture() {
   printf '127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' \
     >"$SV_ROOT/lib/known_hosts"
   chmod 444 "$SV_ROOT/lib/known_hosts"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' >"$SV_T/host.pub"
   cp -R "$UG_REPO_ROOT/core/lib/." "$SV_ROOT/lib/" || fail 'cannot stage service libraries'
   cp -R "$UG_REPO_ROOT/core/bin/." "$SV_ROOT/bin/" || fail 'cannot stage service commands'
   chmod 555 "$SV_ROOT/bin/ug-run" "$SV_ROOT/bin/ug-service"

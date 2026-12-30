@@ -135,6 +135,13 @@ t_50_95() {
   [[ ! -e $SV_DATA/services.state.json && ! -e $SV_DATA/services.applied.json && ! -e $SV_DATA/services.switch.json ]] ||
     fail 'an incomplete build changed state'
   mv "$SV_T/saved-code-search" "$SV_ROOT/lib/code_search.json"
+  mv "$SV_ROOT/lib/known_hosts" "$SV_T/original-pin"
+  printf '127.0.0.1 ssh-ed25519 AAAAreplaced\n' >"$SV_ROOT/lib/known_hosts"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json on one 2>"$SV_T/version.err") || rc=$?
+  assert_eq 77 "$rc" 'a replaced installed host key is refused'
+  assert_eq handover-version "$(printf '%s' "$out" | sv_jget id)" 'a different host key fails before migration'
+  mv "$SV_T/original-pin" "$SV_ROOT/lib/known_hosts"
   rc=0
   out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json status 2>"$SV_T/version.err") || rc=$?
   assert_eq 64 "$rc" 'a matching installed build passes the version check'

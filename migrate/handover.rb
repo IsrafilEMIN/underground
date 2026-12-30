@@ -568,8 +568,7 @@ module UG
       manifest.each_key do |rel|
         installed = File.join(root, rel)
         version_fail! unless Files.lstat(installed)&.file?
-        next if rel == 'lib/known_hosts'
-        ours = Files.read(File.join(core, rel), 8_388_608)
+        ours = rel == 'lib/known_hosts' ? Files.known_hosts : Files.read(File.join(core, rel), 8_388_608)
         theirs = Files.read(installed, 8_388_608)
         version_fail! unless ours && theirs == ours
       end
