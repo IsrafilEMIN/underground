@@ -14,7 +14,7 @@ t_49_16() {
       GH_NEW_SHA=$3
       GH_SECOND_SHA=$3
       work_token=proof-inputs
-      for mode in old new revert missing-version bad-checksum bad-start missing-release recover; do
+      for mode in empty old new revert missing-version bad-checksum bad-start missing-release recover; do
         checkout=$root/$mode
         mkdir -p "$checkout" || exit 1
         write_tools_yml "$mode" || exit 1
@@ -27,7 +27,7 @@ require File.join(ARGV[0], 'lib', 'sync')
 root = ARGV[1]
 numeric = ARGV[2]
 zero = '0' * 64
-modes = %w[old new revert missing-version bad-checksum bad-start missing-release recover]
+modes = %w[empty old new revert missing-version bad-checksum bad-start missing-release recover]
 sha = lambda do |tools, name|
   entry = tools.find { |t| t['name'] == name }
   abort "#{name} is missing" unless entry
@@ -49,6 +49,10 @@ modes.each do |mode|
     next
   end
   tools = UG::Tools.validate_list(doc, source: 'tools.yml')['tools']
+  if mode == 'empty'
+    abort "empty: tools list is not empty" unless tools.empty?
+    next
+  end
   omp = sha.call(tools, 'omp')
   gh = sha.call(tools, 'gh')
   abort "#{mode}: omp sha256 is #{omp.inspect}, not the all-numeric hash" unless omp == numeric
