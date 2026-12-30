@@ -814,7 +814,7 @@ module UG
       ROUTE_FIELDS = %w[name path upstream port].freeze
       JOB_FIELDS = %w[
         name as when_kind when interval calendar argv paths limit missed
-        allowed_args requires route upstream log commit enabled held error job_digest
+        allowed_args requires route upstream log commit enabled held error job_digest tool_versions env
       ].freeze
 
       def load_state!
@@ -883,6 +883,16 @@ module UG
                when 'allowed_args'
                  value.is_a?(Array) &&
                    value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x && x.length.between?(1, 200) }
+               when 'tool_versions'
+                 value.is_a?(Hash) && value.all? do |tool, version|
+                   UG::Tools.valid_name?(tool) && version.is_a?(String) && VERSION_RE.match?(version) &&
+                     !%w[latest current].include?(version.downcase)
+                 end
+               when 'env'
+                 value.is_a?(Hash) && value.length <= 100 && value.all? do |var, text|
+                   var.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(var) &&
+                     text.is_a?(String) && PRINTABLE_RE.match?(text) && text.length <= 500
+                 end
                when 'requires'
                  value.nil? ||
                    (value.is_a?(Hash) &&
@@ -3007,7 +3017,7 @@ module UG
         metadata = UG::Recovery.read_metadata(@root).fetch('tools')
         names.each do |name|
           item = metadata[name]
-          next unless item && (item['blocked'] || item['pending'] || item['stage'])
+          next unless item && (item['blocked'] || item['pending'] || item['stage'] || item['cleanup_pending'])
           raise UG::Error.new(75, 'service-busy', "recovery blocks #{name}", 'finish recovery with ug-recover')
         end
         versions = {}

@@ -73,6 +73,8 @@ File.open(dir) do |lock|
 end
 File.write(File.join(root, 'recovery.json'), JSON.generate('format'=>1, 'tools'=>{'demo'=>{'pending'=>'2.0.0','stage'=>'trial'}}))
 refusal.call('blocks demo')
+File.write(File.join(root, 'recovery.json'), JSON.generate('format'=>1, 'tools'=>{'demo'=>{'cleanup_pending'=>true}}))
+refusal.call('blocks demo')
 abort 'writer touched state' if File.exist?(File.join(root, 'effect'))
 RUBY
 }
@@ -91,8 +93,13 @@ end
 current = File.join(dir, 'current')
 File.symlink('1', current)
 runner = UG::Services::Runner.new(root, {}, 'agent')
-entry = {'tool_versions'=>{'demo'=>'1'}}
-argv = [File.join(current, 'run')]
+engine = UG::Services::Engine.new({'account'=>{'folder'=>root}}, root, File.join(root, 'config'))
+spec = {'name'=>'writer', 'run'=>['tool:demo/run'], 'as'=>'agent', 'when_kind'=>'every',
+        'when'=>'every 5s', 'interval'=>5, 'allowed_args'=>[], 'env'=>{'MODE'=>'write'}}
+entry = engine.send(:build_spec, spec, 'a' * 40, root, root)
+abort 'applied version cannot be reloaded' unless engine.send(:valid_applied_job?, 'writer', entry)
+abort 'invalid version accepted' if engine.send(:valid_applied_job?, 'writer', entry.merge('tool_versions'=>{'demo'=>'../2'}))
+argv = entry.fetch('argv')
 locks = []
 swap = lambda { File.unlink(current); File.symlink('2', current) }
 if scenario == 'before'
