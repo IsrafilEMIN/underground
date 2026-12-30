@@ -16,6 +16,8 @@ module UG
     TEST_SECONDS_MAX = 120
     TEXT_MAX = 300
     ACTION_MAX = 200
+    MAX_RECOVERY_STATE = 1_048_576
+    RECOVERY_PENDING_STAGES = %w[prepared preparing protecting protected trying trial reverting].freeze
 
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
@@ -41,6 +43,16 @@ module UG
     ERROR_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version failed_at stage error action retry request requested_at].freeze
     RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
+    FAILURE_FIELD_TEXT = {
+      'active_version' => 'be an exact version or null',
+      'failed_at' => 'be a UTC timestamp',
+      'stage' => 'be a known stage',
+      'error' => 'be a stable error id',
+      'action' => 'be printable ASCII, at most 200 characters',
+      'retry' => 'be a known decision',
+      'request' => 'be a 64 hex digest',
+      'requested_at' => 'be a UTC timestamp'
+    }.freeze
 
     def self.wish_dir(root)
       File.join(root, 'wish')
@@ -77,12 +89,11 @@ module UG
     def self.path_in_use?(target)
       return false unless target.is_a?(String) && target.start_with?('/') && target != '/'
       st = begin
-        File.lstat(target)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return false
+        Files.lstat(target)
       rescue SystemCallError
         return true
       end
+      return false unless st
       dir = st.directory? && !st.symlink?
       if File.directory?('/proc')
         proc_path_in_use?(target, dir)
@@ -134,12 +145,10 @@ module UG
 
     def self.lsof_path_in_use?(target, dir)
       lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find do |path|
-        begin
-          st = File.lstat(path)
-          st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
-        rescue SystemCallError
-          false
-        end
+        st = Files.lstat(path)
+        st&.file? && (st.mode & 0o022) == 0 && File.executable?(path)
+      rescue SystemCallError
+        false
       end
       return true if lsof.nil?
       cmd = [lsof, '-nP', '-F', 'p']
@@ -175,10 +184,7 @@ module UG
 
     def self.check_map_keys!(doc, allowed, source, where)
       doc.each_key do |key|
-        unless key.is_a?(String)
-          invalid!("unknown field #{safe_name(key)} in #{where}", source)
-        end
-        unless allowed.include?(key)
+        unless key.is_a?(String) && allowed.include?(key)
           invalid!("unknown field #{safe_name(key)} in #{where}", source)
         end
       end
@@ -205,19 +211,63 @@ module UG
     end
 
     def self.valid_kind?(value)
-      value.is_a?(String) && KINDS.include?(value)
+      string_field?(value) && KINDS.include?(value)
+    end
+
+    def self.valid_lifecycle_state?(value)
+      string_field?(value) && LIFECYCLE_STATES.include?(value)
     end
 
     def self.valid_strip_value?(value)
       value.is_a?(Integer) && (value == 0 || value == 1)
     end
 
+    def self.strip_conflict?(value, kind)
+      value == 1 && kind == 'bin'
+    end
+
+    def self.test_word_error(word)
+      return 'test-length' unless string_field?(word) && !word.empty? && word.length <= TEST_WORD_LENGTH_MAX
+      return 'test-control' unless control_free?(word)
+      return 'test-length' if word.strip.empty?
+      nil
+    end
+
     def self.valid_test_word?(word)
-      control_free?(word) && !word.strip.empty? && word.length <= TEST_WORD_LENGTH_MAX
+      test_word_error(word).nil?
     end
 
     def self.valid_test_seconds?(value)
       value.is_a?(Integer) && value >= TEST_SECONDS_MIN && value <= TEST_SECONDS_MAX
+    end
+
+    def self.valid_failure_stage?(value)
+      string_field?(value) && FAILURE_STAGES.include?(value)
+    end
+
+    def self.valid_error_id?(value)
+      string_field?(value) && ERROR_RE.match?(value)
+    end
+
+    def self.valid_action?(value)
+      string_field?(value) && value.length.between?(1, ACTION_MAX) && PRINTABLE_ASCII_RE.match?(value)
+    end
+
+    def self.valid_text?(value)
+      string_field?(value) && value.length <= TEXT_MAX && PRINTABLE_ASCII_RE.match?(value)
+    end
+
+    def self.failure_field_valid?(key, value)
+      case key
+      when 'active_version' then value.nil? || valid_version?(value)
+      when 'failed_at', 'requested_at' then valid_utc_time?(value)
+      when 'stage' then valid_failure_stage?(value)
+      when 'error' then valid_error_id?(value)
+      when 'action' then valid_action?(value)
+      when 'retry' then string_field?(value) && RETRY_DECISIONS.include?(value)
+      when 'request' then valid_sha256?(value)
+      else false
+      end
     end
 
     def self.install_check(args)
@@ -228,16 +278,15 @@ module UG
       return 'url' unless valid_url?(url)
       return 'sha256' unless valid_sha256?(sha256)
       return 'kind' unless valid_kind?(kind)
-      return 'strip' unless string_field?(strip) && (strip == '0' || (strip == '1' && kind != 'bin'))
+      return 'strip' unless string_field?(strip) && %w[0 1].include?(strip) && !strip_conflict?(strip.to_i, kind)
       return 'program' unless valid_program_path?(program)
       return 'seconds' unless string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/)
       return 'seconds' unless valid_test_seconds?(Integer(seconds, 10))
       if given == '1'
         return 'test-count' if words.length < 1 || words.length > TEST_WORD_MAX
         words.each do |word|
-          return 'test-length' unless string_field?(word) && !word.empty? && word.length <= TEST_WORD_LENGTH_MAX
-          return 'test-control' unless control_free?(word)
-          return 'test-length' if word.strip.empty?
+          problem = test_word_error(word)
+          return problem if problem
         end
       end
       'ok'
@@ -251,10 +300,7 @@ module UG
 
     def self.valid_program_path?(value)
       return false unless string_field?(value) && PROGRAM_RE.match?(value)
-      parts = value.split('/', -1)
-      return false if parts.any? { |part| part == '.' || part == '..' }
-      return false if parts.any? { |part| Files.reserved?(part) }
-      true
+      value.split('/', -1).none? { |part| part == '.' || part == '..' || Files.reserved?(part) }
     end
 
     def self.release_unsafe!(text, id = 'tools-unsafe', action = 'restore the protected tool release or reinstall the selected version')
@@ -262,9 +308,7 @@ module UG
     end
 
     def self.release_lstat(path, id)
-      File.lstat(path)
-    rescue Errno::ENOENT, Errno::ENOTDIR
-      nil
+      Files.lstat(path)
     rescue SystemCallError
       release_unsafe!('the tool release path cannot be read', id)
     end
@@ -283,7 +327,7 @@ module UG
       match = /\A\.(?:manifest|test)-(.+)\z/.match(entry)
       return false unless match
       version = match[1]
-      return false unless VERSION_RE.match?(version) && !%w[latest current].include?(version.downcase)
+      return false unless valid_version?(version)
       st.file? && !st.symlink? && st.nlink == 1 &&
         [0, Process.euid].include?(st.uid) &&
         (st.mode & 0o222) == 0 && (st.mode & 0o111) == 0
@@ -334,7 +378,7 @@ module UG
       rescue SystemCallError
         release_unsafe!('an installed tool current link cannot be read', id)
       end
-      unless target == File.basename(target) && VERSION_RE.match?(target) && !%w[latest current].include?(target.downcase)
+      unless valid_version?(target)
         release_unsafe!('a tool current link does not point to a version folder', id)
       end
       vdir = File.join(tool_dir, target)
@@ -415,43 +459,31 @@ module UG
       invalid!("#{where} must be a map", source) unless item.is_a?(Hash)
       check_map_keys!(item, ENTRY_FIELDS, source, where)
       name = item['name']
-      unless valid_name?(name)
-        invalid!("#{where}: name must be a lowercase name, not a reserved store name", source)
-      end
+      invalid!("#{where}: name must be a lowercase name, not a reserved store name", source) unless valid_name?(name)
       version = item['version']
       invalid!("#{where}: version must be given", source) unless item.key?('version')
-      unless valid_version?(version)
-        invalid!("#{where} (#{name}): version must be exact text, not latest or current", source)
-      end
+      invalid!("#{where} (#{name}): version must be exact text, not latest or current", source) unless valid_version?(version)
       state = item.key?('state') ? item['state'] : 'active'
-      unless state.is_a?(String) && LIFECYCLE_STATES.include?(state)
+      unless valid_lifecycle_state?(state)
         invalid!("#{where} (#{name}): state must be active, archived or absent", source)
       end
       kind = item.key?('kind') ? item['kind'] : 'bin'
-      unless valid_kind?(kind)
-        invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source)
-      end
+      invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source) unless valid_kind?(kind)
       url = item['url']
       if state == 'active' || item.key?('url')
-        unless valid_url?(url)
-          invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source)
-        end
+        invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source) unless valid_url?(url)
       end
       sha256 = item['sha256']
       if state == 'active' || item.key?('sha256')
-        unless valid_sha256?(sha256)
-          invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source)
-        end
+        invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source) unless valid_sha256?(sha256)
       end
       program = item.key?('program') ? item['program'] : name
-      unless valid_program_path?(program)
-        invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source)
-      end
+      invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source) unless valid_program_path?(program)
       strip = item.key?('strip') ? item['strip'] : 0
       unless valid_strip_value?(strip)
         invalid!("#{where} (#{name}): strip must be 0 or 1", source)
       end
-      if strip == 1 && kind == 'bin'
+      if strip_conflict?(strip, kind)
         invalid!("#{where} (#{name}): strip cannot be 1 with bin", source)
       end
       test = item.key?('test') ? item['test'] : ['--version']
@@ -459,19 +491,11 @@ module UG
         invalid!("#{where} (#{name}): test must be a list of 1 to 20 words", source)
       end
       test.each do |word|
-        unless valid_test_word?(word)
-          invalid!("#{where} (#{name}): every test word must be text without control characters, at most 200 characters", source)
-        end
+        invalid!("#{where} (#{name}): every test word must be text without control characters, at most 200 characters", source) unless valid_test_word?(word)
       end
       test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
-      unless valid_test_seconds?(test_seconds)
-        invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source)
-      end
-      entry = {
-        'name' => name,
-        'version' => version,
-        'kind' => kind
-      }
+      invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source) unless valid_test_seconds?(test_seconds)
+      entry = { 'name' => name, 'version' => version, 'kind' => kind }
       entry['url'] = url if state == 'active' || item.key?('url')
       entry['sha256'] = sha256 if state == 'active' || item.key?('sha256')
       entry['program'] = program
@@ -508,34 +532,46 @@ module UG
       { 'format' => 1, 'tools' => tools }
     end
 
-    def self.parse_wish_bytes(bytes, max_bytes: MAX_WISH, source: 'wish')
+    def self.parse_map_bytes(bytes, max_bytes, source, action, what)
       unless bytes.is_a?(String) && bytes.bytesize <= max_bytes
-        invalid!("the wish is too large or not readable", source, 'check the wish folder and run ug-sync')
+        invalid!("#{what} is too large or not readable", source, action)
       end
       raw = bytes.dup.force_encoding('UTF-8')
-      unless raw.valid_encoding?
-        invalid!('the wish is not valid UTF-8', source, 'check the wish folder and run ug-sync')
-      end
+      invalid!("#{what} is not valid UTF-8", source, action) unless raw.valid_encoding?
       doc = begin
         Files.strict_json(raw)
-      rescue JSON::ParserError => e
+      rescue JSON::ParserError, EncodingError => e
         if e.message.start_with?('duplicate field ')
-          invalid!("the wish repeats the field #{safe_name(e.message.sub(/\Aduplicate field /, ''))}", source, 'check the wish folder and run ug-sync')
+          invalid!("#{what} repeats the field #{safe_name(e.message.sub(/\Aduplicate field /, ''))}", source, action)
         end
-        invalid!('the wish is not valid JSON', source, 'check the wish folder and run ug-sync')
+        invalid!("#{what} is not valid JSON", source, action)
       end
-      invalid!('the wish must be a map', source, 'check the wish folder and run ug-sync') unless doc.is_a?(Hash)
+      invalid!("#{what} must be a map", source, action) unless doc.is_a?(Hash)
+      doc
+    end
+
+    def self.parse_wish_bytes(bytes, max_bytes: MAX_WISH, source: 'wish')
+      action = 'check the wish folder and run ug-sync'
+      doc = parse_map_bytes(bytes, max_bytes, source, action, 'the wish')
       check_map_keys!(doc, WISH_FIELDS, source, 'the wish')
       unless doc.key?('format') && doc['format'].is_a?(Integer) && doc['format'] == 1
-        invalid!('format must be 1', source, 'check the wish folder and run ug-sync')
+        invalid!('format must be 1', source, action)
       end
       commit = doc['commit']
       unless string_field?(commit) && COMMIT_RE.match?(commit)
-        invalid!('commit must be 40 or 64 lowercase hex digits, or a local snapshot', source, 'check the wish folder and run ug-sync')
+        invalid!('commit must be 40 or 64 lowercase hex digits, or a local snapshot', source, action)
       end
-      invalid!('tools must be given as a list', source, 'check the wish folder and run ug-sync') unless doc.key?('tools')
+      invalid!('tools must be given as a list', source, action) unless doc.key?('tools')
       tools = validate_entries(doc['tools'], source)
       { 'format' => 1, 'commit' => commit, 'tools' => tools }
+    end
+
+    def self.wish_commit(bytes)
+      doc = JSON.parse(bytes)
+      commit = doc.is_a?(Hash) ? doc['commit'] : nil
+      string_field?(commit) && COMMIT_RE.match?(commit) ? commit : ''
+    rescue JSON::ParserError, EncodingError, TypeError
+      ''
     end
 
     def self.validate_result_tool(item, index)
@@ -552,91 +588,23 @@ module UG
       code = item['exit']
       invalid!("#{where}: exit must be a whole number from 0 to 255", 'result') unless code.is_a?(Integer) && code >= 0 && code <= 255
       text = item['text']
-      unless string_field?(text) && text.length <= 300 && PRINTABLE_ASCII_RE.match?(text)
-        invalid!("#{where}: text must be printable ASCII, at most 300 characters", 'result')
-      end
+      invalid!("#{where}: text must be printable ASCII, at most 300 characters", 'result') unless valid_text?(text)
       entry = { 'name' => name, 'version' => version, 'exit' => code, 'text' => text }
-      if item.key?('active_version')
-        invalid!("#{where}: active_version is only allowed on a failed entry", 'result') if code == 0
-        active = item['active_version']
-        reserved_active = string_field?(active) && %w[latest current].include?(active.downcase)
-        unless active.nil? || (string_field?(active) && VERSION_RE.match?(active) && !reserved_active)
-          invalid!("#{where}: active_version must be an exact version or null", 'result')
+      RESULT_TOOL_OPTIONAL_FIELDS.each do |key|
+        next unless item.key?(key)
+        invalid!("#{where}: #{key} is only allowed on a failed entry", 'result') if code == 0
+        value = item[key]
+        unless failure_field_valid?(key, value)
+          invalid!("#{where}: #{key} must #{FAILURE_FIELD_TEXT.fetch(key)}", 'result')
         end
-        entry['active_version'] = active
-      end
-      if item.key?('failed_at')
-        invalid!("#{where}: failed_at is only allowed on a failed entry", 'result') if code == 0
-        failed_at = item['failed_at']
-        valid_time = false
-        if string_field?(failed_at) && TIME_RE.match?(failed_at)
-          valid_time = begin
-            parsed = Time.utc(*failed_at.scan(/\d+/).map(&:to_i))
-            parsed.strftime('%Y-%m-%dT%H:%M:%SZ') == failed_at
-          rescue ArgumentError
-            false
-          end
-        end
-        invalid!("#{where}: failed_at must be a UTC timestamp", 'result') unless valid_time
-        entry['failed_at'] = failed_at
-      end
-      if item.key?('stage')
-        invalid!("#{where}: stage is only allowed on a failed entry", 'result') if code == 0
-        stage = item['stage']
-        invalid!("#{where}: stage must be a known stage", 'result') unless string_field?(stage) && FAILURE_STAGES.include?(stage)
-        entry['stage'] = stage
-      end
-      if item.key?('error')
-        invalid!("#{where}: error is only allowed on a failed entry", 'result') if code == 0
-        error = item['error']
-        invalid!("#{where}: error must be a stable error id", 'result') unless string_field?(error) && ERROR_RE.match?(error)
-        entry['error'] = error
-      end
-      if item.key?('action')
-        invalid!("#{where}: action is only allowed on a failed entry", 'result') if code == 0
-        action = item['action']
-        unless string_field?(action) && action.length.between?(1, 200) && PRINTABLE_ASCII_RE.match?(action)
-          invalid!("#{where}: action must be printable ASCII, at most 200 characters", 'result')
-        end
-        entry['action'] = action
-      end
-      if item.key?('retry')
-        invalid!("#{where}: retry is only allowed on a failed entry", 'result') if code == 0
-        retry_value = item['retry']
-        invalid!("#{where}: retry must be a known decision", 'result') unless string_field?(retry_value) && RETRY_DECISIONS.include?(retry_value)
-        entry['retry'] = retry_value
-      end
-      if item.key?('request')
-        invalid!("#{where}: request is only allowed on a failed entry", 'result') if code == 0
-        request = item['request']
-        invalid!("#{where}: request must be a 64 hex digest", 'result') unless string_field?(request) && SHA_RE.match?(request)
-        entry['request'] = request
-      end
-      if item.key?('requested_at')
-        invalid!("#{where}: requested_at is only allowed on a failed entry", 'result') if code == 0
-        requested_at = item['requested_at']
-        invalid!("#{where}: requested_at must be a UTC timestamp", 'result') unless valid_utc_time?(requested_at)
-        entry['requested_at'] = requested_at
+        entry[key] = value
       end
       entry
     end
 
     def self.parse_result_bytes(bytes, max_bytes: MAX_RESULT)
       action = 'check the tool service and run ug-sync again'
-      unless bytes.is_a?(String) && bytes.bytesize <= max_bytes
-        invalid!('the result is too large or not readable', 'result', action)
-      end
-      raw = bytes.dup.force_encoding('UTF-8')
-      invalid!('the result is not valid UTF-8', 'result', action) unless raw.valid_encoding?
-      doc = begin
-        Files.strict_json(raw)
-      rescue JSON::ParserError => e
-        if e.message.start_with?('duplicate field ')
-          invalid!("the result repeats the field #{safe_name(e.message.sub(/\Aduplicate field /, ''))}", 'result', action)
-        end
-        invalid!('the result is not valid JSON', 'result', action)
-      end
-      invalid!('the result must be a map', 'result', action) unless doc.is_a?(Hash)
+      doc = parse_map_bytes(bytes, max_bytes, 'result', action, 'the result')
       check_map_keys!(doc, RESULT_FIELDS, 'result', 'the result')
       unless doc.key?('format') && doc['format'].is_a?(Integer) && doc['format'] == 1
         invalid!('format must be 1', 'result', action)
@@ -645,36 +613,23 @@ module UG
       invalid!('state must be working, done or refused', 'result', action) unless state.is_a?(String) && STATES.include?(state)
       commit = doc['commit']
       valid_commit = string_field?(commit) && COMMIT_RE.match?(commit)
-      if state == 'refused' && commit == '-'
-        valid_commit = true
-      end
+      valid_commit = true if state == 'refused' && commit == '-'
       invalid!('commit must be 40 or 64 lowercase hex digits, a local snapshot, or the refused marker', 'result', action) unless valid_commit
       at = doc['at']
-      tm = if string_field?(at) && TIME_RE.match?(at)
-             begin
-               Time.utc(*at.scan(/\d+/).map(&:to_i))
-             rescue ArgumentError
-               nil
-             end
-           end
-      unless tm && tm.utc.strftime('%Y-%m-%dT%H:%M:%SZ') == at
-        invalid!('at must be a UTC timestamp', 'result', action)
-      end
+      invalid!('at must be a UTC timestamp', 'result', action) unless valid_utc_time?(at)
       raw_tools = doc.key?('tools') ? doc['tools'] : nil
       invalid!('tools must be a list', 'result', action) unless raw_tools.is_a?(Array)
       invalid!("tools has more than #{MAX_TOOLS} entries", 'result', action) if raw_tools.length > MAX_TOOLS
       seen = {}
-      tools = []
-      raw_tools.each_with_index do |item, index|
+      tools = raw_tools.each_with_index.map do |item, index|
         entry = validate_result_tool(item, index)
         invalid!("a second result entry uses the name #{entry['name']}", 'result', action) if seen[entry['name']]
         seen[entry['name']] = true
-        tools << entry
+        entry
       end
       if state == 'refused'
         invalid!('a refused result must have an empty tools list', 'result', action) unless tools.empty?
-        text = doc['text']
-        unless string_field?(text) && !text.empty? && text.length <= 300 && PRINTABLE_ASCII_RE.match?(text)
+        unless valid_text?(doc['text']) && !doc['text'].empty?
           invalid!('a refused result must carry a printable reason of at most 300 characters', 'result', action)
         end
       else
@@ -686,31 +641,75 @@ module UG
       out
     end
 
-    def self.read_bytes(path, max_bytes, expected_uid = nil)
+    def self.recovery_gate(root, tool_name, version, uid: Process.uid, state: 'active')
+      path = File.join(root, 'recovery', 'state.json')
+      damaged = [75, 'recovery state is damaged; resolve the recovery state']
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
+        Files.lstat(path)
       rescue SystemCallError
-        return :invalid
+        return damaged
       end
-      return :invalid unless st.file? && !st.symlink? && st.size <= max_bytes
-      return :invalid if (st.mode & 0o022) != 0
+      return nil unless st
+      raw = nil
+      if st.file? && st.size <= MAX_RECOVERY_STATE && (st.mode & 0o022) == 0 && st.uid == uid
+        raw = Files.read(path, MAX_RECOVERY_STATE, uid: uid)
+      end
+      return damaged unless raw
+      text = raw.dup.force_encoding(Encoding::UTF_8)
+      return damaged unless text.valid_encoding?
+      doc = begin
+        Files.strict_json(text)
+      rescue JSON::ParserError, EncodingError
+        return damaged
+      end
+      unless doc.is_a?(Hash) && doc['format'].is_a?(Integer) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+        return damaged
+      end
+      doc['tools'].each do |name, item|
+        unless name.is_a?(String) && valid_name?(name) && item.is_a?(Hash)
+          return damaged
+        end
+        return [75, "recovery blocked for #{name}; resolve the recovery state"] if item['blocked'].is_a?(Hash)
+        return [75, "recovery cleanup pending for #{name}; finish the recovery step"] if item['cleanup'].is_a?(Hash)
+        pending = item['pending']
+        if pending.is_a?(Hash) && RECOVERY_PENDING_STAGES.include?(pending['stage'].to_s)
+          return damaged unless valid_version?(pending['version'])
+          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
+        end
+        next unless name == tool_name
+        held = item['held']
+        if held.is_a?(Hash) && held['version'] == version
+          return [2, "rejected selection held for #{name}@#{version}; resolve it explicitly"]
+        end
+        next unless state == 'active'
+        marker = Files.lstat(tool_state_path(root, name))
+        accepted = item['accepted']
+        if marker && marker.file? && accepted.is_a?(Hash) && string_field?(accepted['version']) && accepted['version'] != version
+          return [77,
+                  "archived mismatch: reactivating #{name}@#{version} does not match the accepted session data for #{name}@#{accepted['version']}; restore the accepted version and verify",
+                  { 'stage' => 'recovery', 'error' => 'archived-mismatch',
+                    'action' => 'restore the accepted tool version and verify recovery before starting',
+                    'retry' => 'none' }]
+        end
+      end
+      nil
+    end
+
+    def self.read_bytes(path, max_bytes, expected_uid = nil)
+      st = Files.lstat(path)
+      return nil unless st
+      return :invalid unless st.file? && st.size <= max_bytes && (st.mode & 0o022) == 0
       return :invalid if expected_uid && st.uid != expected_uid
-      flags = File::RDONLY
-      flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-      bytes = begin
-        File.open(path, flags) { |file| file.binmode; file.read(max_bytes + 1) }
-      rescue SystemCallError
-        return :invalid
-      end
-      return :invalid unless bytes.is_a?(String) && bytes.bytesize <= max_bytes
+      bytes = Files.read(path, max_bytes, uid: expected_uid)
+      return :invalid unless bytes
       [bytes, st.mtime.utc]
+    rescue SystemCallError
+      :invalid
     end
 
     def self.read_result(root, with_time: false)
       dir_st = begin
-        File.lstat(tools_dir(root))
+        Files.lstat(tools_dir(root))
       rescue SystemCallError
         nil
       end
@@ -736,12 +735,10 @@ module UG
     end
 
     def self.wish_time(root)
-      st = begin
-        File.lstat(wish_path(root))
-      rescue SystemCallError
-        nil
-      end
+      st = Files.lstat(wish_path(root))
       st && st.mtime.utc
+    rescue SystemCallError
+      nil
     end
 
     def self.wish_bytes(commit, tools)
@@ -756,12 +753,11 @@ module UG
       bytes = wish_bytes(commit, tools).b
       dir = wish_dir(root)
       st = begin
-        File.lstat(dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        raise UG::Error.new(78, 'wish-missing', 'the wish folder is missing', 'run ug-setup to create the wish folder, then run ug-sync')
+        Files.lstat(dir)
       rescue SystemCallError
         raise UG::Error.new(78, 'wish-missing', 'the wish folder cannot be checked', 'run ug-setup to repair the wish folder, then run ug-sync')
       end
+      raise UG::Error.new(78, 'wish-missing', 'the wish folder is missing', 'run ug-setup to create the wish folder, then run ug-sync') unless st
       real_ok = begin
         File.realpath(dir) == dir
       rescue SystemCallError
@@ -772,9 +768,7 @@ module UG
       end
       path = wish_path(root)
       existing = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         raise UG::Error.new(78, 'wish-missing', 'the wish file cannot be checked', 'run ug-setup to repair the wish folder, then run ug-sync')
       end
@@ -782,28 +776,14 @@ module UG
         unless existing.file? && !existing.symlink? && existing.uid == Process.euid && (existing.mode & 0o022) == 0 && existing.size <= MAX_WISH
           raise UG::Error.new(78, 'wish-missing', 'the wish file is not a plain owner file', 'remove or repair the wish file, then run ug-sync')
         end
-        current = begin
-          File.open(path, File::RDONLY | (defined?(File::NOFOLLOW) ? File::NOFOLLOW : 0)) { |file| file.binmode; file.read(MAX_WISH + 1) }
-        rescue SystemCallError
-          raise UG::Error.new(78, 'wish-missing', 'the wish file cannot be read', 'remove or repair the wish file, then run ug-sync')
-        end
+        current = Files.read(path, MAX_WISH)
+        raise UG::Error.new(78, 'wish-missing', 'the wish file cannot be read', 'remove or repair the wish file, then run ug-sync') unless current
         return :unchanged if current == bytes
       end
-      tmp = File.join(dir, ".tools.json-#{Process.pid}-#{rand(1_000_000)}")
       begin
-        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
-          file.binmode
-          file.write(bytes)
-          file.flush
-          file.fsync
-        end
-        File.chmod(0o644, tmp)
-        File.rename(tmp, path)
-        tmp = nil
+        Files.write(path, bytes, 0o644)
       rescue SystemCallError
         raise UG::Error.new(78, 'wish-missing', 'the wish file cannot be written', 'check the wish folder owner and mode, then run ug-sync')
-      ensure
-        File.unlink(tmp) if tmp && File.exist?(tmp)
       end
       :written
     end
