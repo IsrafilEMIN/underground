@@ -589,16 +589,36 @@ printf '2101 1 owner ruby ug-sync --config /opt/underground/owner/host.yml\n'
 printf '2102 1 root ruby ug-tools --root /opt/underground\n'
 SH
   chmod 755 "$RF_BIN/ps" || fail 'cannot protect ps stub'
-  rf_snapshot_run --bundle "$RF_T/bundle" --case C09.112 --phase before-login \
+  mkdir "$RF_T/expected" || fail 'cannot create independent source'
+  printf 'delivered-one\n' >"$RF_T/expected/item.txt"
+  rf_snapshot_run --bundle "$RF_T/bundle" --case C09.112 --phase before-login --source-tree "$RF_T/expected" \
     --root "$RF_ROOT" --published "$RF_T/status.json" \
     --owner-home "$RF_OWNER" --agent-home "$RF_AGENT"
   assert_eq 0 "$RF_SNAP_RC" "snapshot writes before-login C09.112 evidence ($RF_SNAP_OUT)"
-  rf_snapshot_run --bundle "$RF_T/bundle" --case C09.112 --phase after-login \
+  rf_snapshot_run --bundle "$RF_T/bundle" --case C09.112 --phase after-login --source-tree "$RF_T/expected" \
     --root "$RF_ROOT" --published "$RF_T/status.json" \
     --owner-home "$RF_OWNER" --agent-home "$RF_AGENT"
   assert_eq 0 "$RF_SNAP_RC" "snapshot writes after-login C09.112 evidence ($RF_SNAP_OUT)"
   [[ -L $RF_T/bundle/host/config/current ]] || fail 'snapshot did not copy the config current link'
   rf_pass C09.112 "$RF_T/bundle"
+}
+
+t_70_60() {
+  rf_snapshot_setup
+  local commit=dddddddddddddddddddddddddddddddddddddddd
+  mkdir "$RF_ROOT/config/$commit" || fail 'cannot create installed delivery'
+  ln -s "$commit" "$RF_ROOT/config/current" || fail 'cannot select installed delivery'
+  printf '{"format":1,"program":"underground","state":"ok","facts":[],"messages":[]}\n' >"$RF_T/status.json"
+  rf_snapshot_run --bundle "$RF_T/self" --case C09.112 --phase before-login \
+    --root "$RF_ROOT" --published "$RF_T/status.json" --source-tree "$RF_ROOT/config/$commit" \
+    --owner-home "$RF_OWNER" --agent-home "$RF_AGENT"
+  assert_eq 77 "$RF_SNAP_RC" 'cannot use the actual delivery as its own reference'
+  assert_contains 'independent of the installation' "$RF_SNAP_OUT" 'the reason names the reference'
+  rf_snapshot_run --bundle "$RF_T/missing" --case C09.112 --phase before-login \
+    --root "$RF_ROOT" --published "$RF_T/status.json" \
+    --owner-home "$RF_OWNER" --agent-home "$RF_AGENT"
+  assert_eq 77 "$RF_SNAP_RC" 'a missing reference cannot count as evidence'
+  assert_contains 'independent --source-tree' "$RF_SNAP_OUT" 'the action requests an independent source'
 }
 
 t_70_58() {

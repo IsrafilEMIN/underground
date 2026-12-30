@@ -5589,6 +5589,9 @@
 @ 70.58 tests/proof-drivers/c09-restart-snapshot.bash
 -  skip!("unsafe bundle path #{bundle}")
 +  nil
+@ 70.60 tests/proof-drivers/c09-restart-snapshot.bash
+-        skip!('expected source must be independent of the installation')
++        nil
 @ 70.59 tests/proof-drivers/c09-restart-snapshot.bash
 -    if case_id == 'C09.119'
 +    if false

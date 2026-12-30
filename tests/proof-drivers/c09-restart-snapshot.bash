@@ -29,10 +29,10 @@
 #     export UG_C09_PROOF_STATUS=/Users/Shared/underground-status/underground.json
 #     bundle=$(umask 077; mktemp -d /private/tmp/c09-bundle.XXXXXX)
 #     tests/proof-drivers/c09-restart-snapshot.bash --bundle "$bundle" \
-#       --case C09.112 --phase before-login
+#       --case C09.112 --phase before-login --source-tree "$expected"
 #     # perform the approved GUI login only after the pre-login checkpoint
 #     tests/proof-drivers/c09-restart-snapshot.bash --bundle "$bundle" \
-#       --case C09.112 --phase after-login
+#       --case C09.112 --phase after-login --source-tree "$expected"
 #     tests/proof-drivers/c09-restart-driver.bash --observe "$bundle" --case C09.112
 #
 #   Options:
@@ -42,7 +42,7 @@
 #     --owner-home DIR       owner home when it cannot be derived from host.yml
 #     --agent-home DIR       agent home when it cannot be derived from host.yml
 #     --source-tree DIR      trusted expected placed files for the current commit
-#                            (default: copy the delivered tree into source/<commit>)
+#                            (independent input required for C09.112 through C09.114)
 #     --service NAME         service for job-status/state and artifact events
 #                            (default: selected from declaration.json and state)
 #     --receiver-ledger FILE raw JSONL receiver ledger to import as receiver events
@@ -420,6 +420,7 @@ config_commit = nil
 config_current = File.join(root, 'config', 'current')
 if File.symlink?(config_current)
   config_commit = File.readlink(config_current)
+  skip!('invalid configuration selector') unless /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.match?(config_commit)
   config_dir = File.join(root, 'config', config_commit)
   if File.directory?(config_dir) && !File.symlink?(config_dir)
     copy_tree(bundle, File.join('host/config', config_commit), config_dir)
@@ -427,9 +428,14 @@ if File.symlink?(config_current)
     if opts['source_tree']
       st = File.lstat(opts['source_tree'])
       skip!('source tree must be a real directory') unless st.directory? && !st.symlink?
-      copy_tree(bundle, File.join('source', config_commit), opts['source_tree'])
-    else
-      copy_tree(bundle, File.join('source', config_commit), config_dir)
+      source = File.realpath(opts['source_tree'])
+      installed = File.realpath(root)
+      if source == installed || source.start_with?(installed + '/') || installed.start_with?(source + '/')
+        skip!('expected source must be independent of the installation')
+      end
+      copy_tree(bundle, File.join('source', config_commit), source)
+    elsif %w[C09.112 C09.113 C09.114].include?(case_id)
+      skip!('provide an independent --source-tree for the delivery comparison')
     end
   end
 elsif %w[C09.112 C09.113 C09.114].include?(case_id)
