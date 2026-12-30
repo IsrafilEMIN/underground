@@ -3495,9 +3495,9 @@
 -      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
 +      false
 
-@ 47.46 core/lib/recovery.rb
--      return busy ? busy.call : nil if file.nil?
-+      return nil if file.nil?
+@ 47.46 core/lib/files.rb
+-      return busy&.call unless file
++      return nil unless file
 
 @ 54.7 migrate/account.rb
 -      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
