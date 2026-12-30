@@ -1567,8 +1567,8 @@
 +      raise UG::Error.new(78, 'places-unsupported', text, action)
 
 @ 42.7 core/lib/places.rb
--        unsafe!('places.yml: a place names an owner_only item') if entry[:kind] == :path && under_any?(entry[:from_rel], owner_only)
-+        settings_error!('places.yml: a place names an owner_only item') if entry[:kind] == :path && under_any?(entry[:from_rel], owner_only)
+-            unsafe!('places.yml: a place names an owner_only item')
++            settings_error!('places.yml: a place names an owner_only item')
 
 @ 42.8 core/lib/places.rb
 -        raise UG::Error.new(77, 'places-unsafe', text, action)
@@ -1595,8 +1595,8 @@
 +      stale_keys = (decl[:old_keys] - keep_keys).sort.uniq
 
 @ 42.14 core/lib/places.rb
--        settings_error!('the places manifest for the current commit is missing')
-+        unsafe!('the places manifest for the current commit is missing')
+-      settings_error!('the places manifest for the current commit is missing') if status == :missing
++      unsafe!('the places manifest for the current commit is missing') if status == :missing
 
 @ 42.15 core/lib/places.rb
 -            FileUtils.rm_rf(cdir)
@@ -1651,12 +1651,10 @@
 +      return false
 
 @ 42.28 core/lib/places.rb
--      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }.map do |placement|
--        placement['store']
--      end.uniq
-+      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }.map do |placement|
-+        placement['store']
-+      end
+-      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }
+-                           .map { |placement| placement['store'] }.uniq
++      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }
++                           .map { |placement| placement['store'] }
 
 @ 42.35 core/lib/places.rb
 -        return if roots.any? { |root| Paths.under?(path, root) }
@@ -2269,12 +2267,12 @@
 +        commit = @real_commit
 
 @ 49.10 core/lib/places.rb
--        raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml') if decl[:missing].include?('tools.yml')
-+        nil if decl[:missing].include?('tools.yml')
+-          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
++          nil
 
 @ 49.11 core/lib/places.rb
--      load_manifest(target_id)['tree_hash'].nil?
-+      false
+-      return false unless legacy['tree_hash'].nil?
++      return false
 
 @ 49.12 core/lib/files.rb
 -  COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
@@ -2744,8 +2742,8 @@
 +          nil
 
 @ 50.4 core/lib/places.rb
--          copy_private_item(source, rel, stage, rel)
-+          copy_tree_item(source, rel, stage, rel)
+-          copy_item(source, rel, stage, rel, true)
++          copy_item(source, rel, stage, rel, false)
 
 @ 50.5 core/lib/services.rb
 -          enabled_now = enabled.include?(name)
@@ -2979,8 +2977,10 @@
 +            nil
 
 @ 42.33 core/lib/places.rb
--      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
-+      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + []).uniq.sort
+-      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } +
+-                  (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
++      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } +
++                  []).uniq.sort
 
 @ 42.34 core/lib/places.rb
 -      withdrawal_unsafe!('the withdrawal approval is not valid') unless withdrawal_doc?(doc)
@@ -3282,14 +3282,16 @@
 
 @ 42.42 core/lib/places.rb
 -      if grant.nil?
--        unsafe!('grant revoked', 'request explicit owner grant') if state['grants'].is_a?(Hash) && state['grants'].key?(name)
+-        if state['grants'].is_a?(Hash) && state['grants'].key?(name)
+-          unsafe!('grant revoked', 'request explicit owner grant')
+-        end
 -        unsafe!('places.yml: key not granted', 'ask owner to grant opaque key')
 -      end
 +      grant ||= { 'audience' => 'agent', 'access' => 'readable' }
 
 @ 42.43 core/lib/places.rb
--      unsafe!('places.yml: repo cannot grant', 'grant only in host policy') if hash.keys.any? { |k| fields.include?(k.to_s) }
-+      nil if hash.keys.any? { |k| fields.include?(k.to_s) }
+-        unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
++        nil
 
 @ 42.44 core/lib/places.rb
 -      unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation') if mediated
@@ -4981,8 +4983,8 @@
 +      if false
 
 @ 60.46 core/lib/places.rb
--          self.class.unsafe!("executable in data boundary: #{rel_root}/#{child_rel}") if st.file? && (st.mode & 0o111) != 0
-+          nil
+-            self.class.unsafe!("executable in data boundary: #{rel_root}/#{child_rel}")
++            nil
 
 @ 60.47 core/lib/services.rb
 -        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
