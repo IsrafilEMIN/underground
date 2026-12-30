@@ -1,9 +1,6 @@
 #!/usr/bin/ruby
-# Read evidence only. Never invoke account, backup or service tools.
 require 'json'
-require_relative '../lib/transfer'
-
-class Evidence < UG::Transfer::StrictHash; end
+require_relative 'rules'
 
 def refuse(reason, status = 76)
   warn "ug-retire-check: #{reason}"
@@ -13,7 +10,7 @@ end
 stage = ARGV.first
 refuse 'usage: ug-retire-check inventory|restore|retire', 64 unless ARGV.size == 1 && %w[inventory restore retire].include?(stage)
 begin
-  data = JSON.parse(STDIN.read, object_class: Evidence, allow_duplicate_key: false)
+  data = UG::Files.strict_json(STDIN.read)
 rescue JSON::ParserError
   refuse 'invalid JSON'
 end
@@ -23,7 +20,7 @@ begin
   UG::Transfer.check_inventory(data)
   UG::Transfer.check_restore(data, now) unless stage == 'inventory'
   UG::Transfer.check_retire(data, now) if stage == 'retire'
-rescue UG::Transfer::Error => error
+rescue UG::Error => error
   refuse error.message, error.code
 end
 puts "#{stage}: passed"

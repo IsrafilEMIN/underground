@@ -1897,14 +1897,14 @@ t_62_40() {
   [[ $digest =~ ^[0-9a-f]{64}$ && -f $pair/pair.json ]] || fail 'local pair evidence is absent'
   run_start_notices
   assert_contains 'no good backup yet' "$st_notices" 'the local pair does not satisfy backup status'
-  result=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rtransfer -e '
+  result=$(/usr/bin/ruby -I "$UG_REPO_ROOT/migrate" -rrules -e '
     now = Time.now.to_i
     backup = {"sha256" => ARGV.fetch(0), "verified_at" => now, "encrypted" => true, "protected" => true}
     [{}, {"backup" => backup}, {"backup" => backup.merge("independent" => false)}].each do |data|
       begin
         UG::Transfer.check_restore(data, now)
         abort "accepted a local rollback pair"
-      rescue UG::Transfer::Error => e
+      rescue UG::Error => e
         puts "#{e.code} #{e.id}"
       end
     end

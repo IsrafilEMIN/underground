@@ -9,9 +9,9 @@ require "socket"
 require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
-TOOL = File.join(ROOT, "core", "bin", "ug-inventory")
+TOOL = File.join(ROOT, "migrate", "ug-migrate")
 EVIDENCE_TOOL = File.join(ROOT, "tests", "evidence", "ug-evidence")
-RETIRE_TOOL = File.join(ROOT, "core", "bin", "ug-retire-check")
+RETIRE_TOOL = File.join(ROOT, "migrate", "ug-retire-check")
 NOW = Time.now.to_i
 DAY = 86_400
 HOLD = 30 * DAY
@@ -28,7 +28,7 @@ def check!(condition, message)
 end
 
 def run_tool(*args)
-  Open3.capture3(RbConfig.ruby, TOOL, *args)
+  Open3.capture3(RbConfig.ruby, TOOL, "account", *args)
 end
 
 def run_evidence(*args)
