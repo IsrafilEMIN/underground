@@ -5,7 +5,6 @@ ug_ssh_file_path() { ug_path "$ug_ssh_file_logical"; }
 ug_sshd_config_path() { ug_path /etc/ssh/sshd_config; }
 ug_sshd_dir_path() { ug_path /etc/ssh/sshd_config.d; }
 ug_group_exists() { dscl . -read "/Groups/$1" >/dev/null 2>&1; }
-ug_ssh_group_exists() { ug_group_exists "$ug_ssh_group"; }
 ug_group_attr_list() { local raw; raw=$(dscl . -read "/Groups/$1" "$2" 2>/dev/null) || return 1; printf '%s\n' "$raw" | sed -n "s/^$2: //p" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort; }
 ug_group_value() {
   local raw value
@@ -27,35 +26,25 @@ ug_group_snap() {
   ug_gm=$(ug_group_value GroupMembership) || return 1
   ug_ng=$(ug_group_value NestedGroups) || return 1
   ug_gm2=$(ug_group_value GroupMembers) || return 1
-  ug_gm_has=${#ug_gm}
-  ug_ng_has=${#ug_ng}
-  ug_gm2_has=${#ug_gm2}
 }
 ug_group_restore_attr() {
-  local g=$1 attr=$2 has=$3 val=$4
+  local g=$1 attr=$2 val=$3
   local -a vals=()
-  if (( has )); then
-    read -r -a vals <<<"$val"
-    if ((${#vals[@]})); then
-      dscl . -create "/Groups/$g" "$attr" "${vals[@]}" || return 1
-    else
-      dscl . -delete "/Groups/$g" "$attr" >/dev/null 2>&1 || true
-    fi
-  else
-    dscl . -delete "/Groups/$g" "$attr" >/dev/null 2>&1 || true
-  fi
+  read -r -a vals <<<"$val"
+  if ((${#vals[@]})); then dscl . -create "/Groups/$g" "$attr" "${vals[@]}" || return 1
+  else dscl . -delete "/Groups/$g" "$attr" >/dev/null 2>&1 || true; fi
 }
 ug_group_restore() {
   local g=$ug_ssh_group rc=0 cur
-  ug_group_restore_attr "$g" GroupMembership "$1" "$2" || rc=1
-  ug_group_restore_attr "$g" NestedGroups "$3" "$4" || rc=1
-  ug_group_restore_attr "$g" GroupMembers "$5" "$6" || rc=1
+  ug_group_restore_attr "$g" GroupMembership "$1" || rc=1
+  ug_group_restore_attr "$g" NestedGroups "$2" || rc=1
+  ug_group_restore_attr "$g" GroupMembers "$3" || rc=1
   cur=$(ug_group_tokens "$(ug_group_value GroupMembership 2>/dev/null || true)")
-  [[ $cur == "$(ug_group_tokens "$2")" ]] || rc=1
+  [[ $cur == "$(ug_group_tokens "$1")" ]] || rc=1
   cur=$(ug_group_tokens "$(ug_group_value NestedGroups 2>/dev/null || true)")
-  [[ $cur == "$(ug_group_tokens "$4")" ]] || rc=1
+  [[ $cur == "$(ug_group_tokens "$2")" ]] || rc=1
   cur=$(ug_group_tokens "$(ug_group_value GroupMembers 2>/dev/null || true)")
-  [[ $cur == "$(ug_group_tokens "$6")" ]] || rc=1
+  [[ $cur == "$(ug_group_tokens "$3")" ]] || rc=1
   ug_ssh_group_member "$cfg_owner" || rc=1
   ug_ssh_group_member "$ug_live_user" || rc=1
   (( rc == 0 )) || printf 'cannot verify restore of %s; check it with dscl . -read /Groups/%s\n' "$g" "$g" >&2
@@ -95,7 +84,7 @@ ug_ssh_precheck() {
   return 0
 }
 ug_ssh_make() {
-  local work=$1 tmp=$1/sshd new=$1/new-ssh-file file before=$1/ssh-before other=$1/ssh-other after=$1/ssh-after placed
+  local work=$ug_root_work tmp=$ug_root_work/sshd new=$ug_root_work/new-ssh-file file before=$ug_root_work/ssh-before other=$ug_root_work/ssh-other after=$ug_root_work/ssh-after placed
   ug_ssh_precheck "$work" || return 1
   file=$(ug_ssh_file_path); local parent=${file%/*}
   [[ -d $parent && ! -L $parent ]] || { printf '%s is not a plain folder\n' "$parent" >&2; return 1; }
@@ -122,23 +111,25 @@ ug_ssh_undo() {
   [[ $(<"$file") == "$(ug_ssh_render)" ]] || { printf '%s does not hold what ug-setup wrote\n' "$file" >&2; return 1; }
   ug_rm_exact "$file"
 }
-ug_ssh_group_add() {
-  local name=$1 added=0 ob=0 lb=0 oa=0 la=0
-  if ! ug_ssh_group_exists; then printf 'group %s does not exist; it is not created because that would lock other users out\n' "$ug_ssh_group" >&2; return 1; fi
+ug_ssh_group_edit() {
+  local op=$1 name=$2 added=0 ob=0 lb=0 oa=0 la=0
+  if ! ug_group_exists "$ug_ssh_group"; then
+    [[ $op != add ]] || printf 'group %s does not exist; it is not created because that would lock other users out\n' "$ug_ssh_group" >&2
+    return 1
+  fi
   ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
   ug_group_snap || return 1
-  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
-  if ! ug_ssh_group_member "$name"; then (( added )) && dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" >/dev/null 2>&1 || true; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
-  ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1
-  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
+  if [[ $op == add ]]; then
+    if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; added=1; fi
+    if ! ug_ssh_group_member "$name"; then (( added )) && dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" >/dev/null 2>&1 || true; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi
+    ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1
+    if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi
+    ug_flush_users
+    return 0
+  fi
+  if ug_group_exists "$ug_ssh_group" && ug_ssh_group_member "$name"; then dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; fi
+  if ug_group_exists "$ug_ssh_group" && ug_ssh_group_member "$name"; then printf '%s is still in %s\n' "$name" "$ug_ssh_group" >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi
+  if ug_group_exists "$ug_ssh_group"; then ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1; if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify remove "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi; fi
 }
-ug_ssh_group_remove() {
-  local name=$1 ob=0 lb=0 oa=0 la=0
-  ug_ssh_group_exists || return 1
-  ug_ssh_group_member "$cfg_owner" && ob=1
-  ug_ssh_group_member "$ug_live_user" && lb=1
-  ug_group_snap || return 1
-  if ug_ssh_group_exists && ug_ssh_group_member "$name"; then dseditgroup -o edit -d "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; fi
-  if ug_ssh_group_exists && ug_ssh_group_member "$name"; then printf '%s is still in %s\n' "$name" "$ug_ssh_group" >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
-  if ug_ssh_group_exists; then ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1; if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify remove "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi; fi
-}
+ug_ssh_group_add() { ug_ssh_group_edit add "$1"; }
+ug_ssh_group_remove() { ug_ssh_group_edit remove "$1"; }

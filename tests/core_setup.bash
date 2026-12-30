@@ -104,6 +104,7 @@ case $1 in
           fi
         fi
         [ -e "$st/sync_system_loaded" ] || exit 1
+        printf 'system/underground.sources = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
         printf 'print\n' >>"$st/launchctl_print_count"
         if [ -e "$st/sync_system_wrong_identity" ]; then
           printf 'path = /Library/LaunchDaemons/underground.sources.plist\n'
@@ -156,6 +157,7 @@ case $1 in
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_print_fail" ] || exit 1
         [ -e "$st/sync_agent_loaded" ] || exit 1
+        printf '%s = {\n\ttype = LaunchAgent\n\tdomain = %s\n' "$2" "${2%/*}"
         printf 'print\n' >>"$st/launchctl_print_count"
         if [ -e "$st/sync_agent_wrong_identity" ]; then
           printf 'path = /Users/other/Library/LaunchAgents/underground.sources.plist\n'
@@ -227,6 +229,7 @@ case $1 in
         exit 0 ;;
       system/underground.firewall)
         [ -e "$st/firewall_loaded" ] || exit 1
+        printf 'system/underground.firewall = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
         if [ -e "$st/firewall_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall.plist\n'
@@ -250,6 +253,7 @@ case $1 in
         exit 0 ;;
       system/underground.firewall-production)
         [ -e "$st/firewall_prod_loaded" ] || exit 1
+        printf 'system/underground.firewall-production = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
         if [ -e "$st/firewall_prod_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_prod_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall-production.plist\n'

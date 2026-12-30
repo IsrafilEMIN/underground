@@ -20,17 +20,16 @@ ug_hash_file() {
   if command -v shasum >/dev/null 2>&1; then s=$(shasum -a 256 -- "$1") || return 1; else s=$(sha256sum -- "$1") || return 1; fi
   printf '%s\n' "${s%% *}"
 }
+ug_stat() {
+  if [[ $ug_os == Darwin ]]; then stat -f "$1" -- "$3" 2>/dev/null; else stat -c "$2" -- "$3" 2>/dev/null; fi
+}
 ug_mode_of() {
   local m
-  if [[ $ug_os == Darwin ]]; then m=$(stat -f '%p' -- "$1" 2>/dev/null) || return 1; else m=$(stat -c '%a' -- "$1" 2>/dev/null) || return 1; fi
+  m=$(ug_stat '%p' '%a' "$1") || return 1
   printf '%o\n' "$((8#$m & 07777))"
 }
-ug_owner_of() {
-  if [[ $ug_os == Darwin ]]; then stat -f '%Su:%Sg' -- "$1" 2>/dev/null; else stat -c '%U:%G' -- "$1" 2>/dev/null; fi
-}
-ug_size_of() {
-  if [[ $ug_os == Darwin ]]; then stat -f '%z' -- "$1" 2>/dev/null; else stat -c '%s' -- "$1" 2>/dev/null; fi
-}
+ug_owner_of() { ug_stat '%Su:%Sg' '%U:%G' "$1"; }
+ug_size_of() { ug_stat '%z' '%s' "$1"; }
 ug_canon() {
   local p=$1 rest='' link dir
   [[ -n $p ]] || return 1
@@ -43,7 +42,7 @@ ug_canon() {
 }
 ug_paths_conflict() {
   local a b; a=$(ug_canon "$1") || a=$1; b=$(ug_canon "$2") || b=$2; a=${a%/}; b=${b%/}; [[ -n $a ]] || a=/; [[ -n $b ]] || b=/
-  [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]
+  ug_names_conflict "$a" "$b"
 }
 ug_names_conflict() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
 ug_is_root_owned_path() {

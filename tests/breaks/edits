@@ -1935,7 +1935,7 @@
 +    return 3
 
 @ 45.21 core/lib/plan.bash
--      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
+-      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) sync_blocked=1 ;; esac
 +      :
 
 @ 45.22 core/lib/sync-setup.bash
@@ -2110,8 +2110,8 @@
 -      return :unknown unless target && protected_directory?(target, release)
 +      nil
 @ 48.1 core/lib/account.bash
--  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false; then
-+  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /bin/zsh; then
+-  ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false || { dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true; printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2; return 1; }
++  ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /bin/zsh || { dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true; printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2; return 1; }
 
 @ 48.2 core/lib/plan.bash
 -ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
@@ -2154,8 +2154,8 @@
 +        toolswish) : ;;
 
 @ 48.9 core/lib/account.bash
--  ug_account_compare "$(ug_account_inspect stageuser "$ug_stage_name")" "uid=$uid" "gid=$gid" hidden=1 shell=/usr/bin/false home=/var/empty password=locked admin=no || return 1
-+  ug_account_compare "$(ug_account_inspect stageuser "$ug_stage_name")" "uid=$uid" "gid=$gid" hidden=1 shell=/bin/zsh home=/var/empty password=locked admin=no || return 1
+-  [[ $(ug_user_uid "$ug_stage_name") == "$uid" && $(ug_user_attr "$ug_stage_name" PrimaryGroupID) == "$gid" && $(ug_user_attr "$ug_stage_name" IsHidden) == 1 && $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false && $(ug_user_attr "$ug_stage_name" NFSHomeDirectory) == /var/empty && $(ug_user_attr "$ug_stage_name" Password) == '*' ]] || return 1
++  [[ $(ug_user_uid "$ug_stage_name") == "$uid" && $(ug_user_attr "$ug_stage_name" PrimaryGroupID) == "$gid" && $(ug_user_attr "$ug_stage_name" IsHidden) == 1 && $(ug_user_attr "$ug_stage_name" UserShell) == /bin/zsh && $(ug_user_attr "$ug_stage_name" NFSHomeDirectory) == /var/empty && $(ug_user_attr "$ug_stage_name" Password) == '*' ]] || return 1
 
 @ 48.10 core/lib/tools-setup.bash
 -    ug_record_add "$line" || return 1
@@ -2376,7 +2376,7 @@
 +  for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && :; done; done
 
 @ 40.5 core/lib/base.bash
--  [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]
+-  ug_names_conflict "$a" "$b"
 +  return 1
 
 @ 40.5 core/lib/base.bash
@@ -2412,8 +2412,8 @@
 +    :
 
 @ 40.10 core/lib/account.bash
--ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$2: //p"; }
-+ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -n "s/^$2: //p"; }
+-ug_dscl_attr() { dscl . -read "/$1/$2" "$3" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$3: //p"; }
++ug_dscl_attr() { dscl . -read "/$1/$2" "$3" 2>/dev/null | sed -n "s/^$3: //p"; }
 
 @ 40.47 core/lib/root.bash
 -  ug_pf_anchors >/dev/null || { printf 'cannot read the pf anchors\n' >&2; printf 'FAIL preflight\n'; return 1; }
@@ -2438,7 +2438,7 @@
 +    *) return 0 ;;
 
 @ 40.8 core/lib/account.bash
--      ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
+-      ug_group_exists "$ug_ssh_group" || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
 +      :
 
 @ 40.8 core/lib/live.bash
@@ -2462,12 +2462,12 @@
 +tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
 
 @ 40.10 core/lib/account.bash
--    ug_user_create "$name" Password '*'
-+    ug_user_create "$name" Password '*' && ug_user_create "$name" GeneratedUID replacement
+-  attrs+=("Password:*")
++  attrs+=("Password:x")
 
 @ 40.10 core/lib/account.bash
--    ug_user_create "$name" IsHidden 1 &&
-+    ug_user_create "$name" IsHidden 0 &&
+-  attrs+=("IsHidden:1")
++  attrs+=("IsHidden:0")
 
 @ 40.10 core/lib/account.bash
 -  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
@@ -2482,12 +2482,12 @@
 +  if false; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
 
 @ 40.13 core/lib/account.bash
--      ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
+-      ug_group_exists "$ug_ssh_group" || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
 +      :
 
 @ 40.13 core/lib/ssh.bash
--  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
-+  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
+-    if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; added=1; fi
++    if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; added=1; fi
 
 @ 40.14 core/lib/firewall.bash
 -ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"$'\n'; }
@@ -2576,7 +2576,7 @@
 +  printf '%-20s %-44s %-44s %s\n' step expected real result
 
 @ 40.29 core/lib/root.bash
--  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
+-  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]] && (( ! ${cfg_sync:-0} )); then
 +  if false; then
 
 @ 40.30 core/lib/root.bash
@@ -2652,7 +2652,7 @@
 +  :
 
 @ 40.41 core/lib/ssh.bash
--  ug_ssh_group_member "$ug_live_user" && lb=1
+-  if ug_group_exists "$ug_ssh_group"; then ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1; if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify remove "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi; fi
 +  :
 
 @ 40.49 core/lib/ssh.bash
@@ -2712,8 +2712,8 @@
 +trap 'fwd HUP' HUP
 
 @ 40.45 core/lib/ssh.bash
--  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
-+  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
+-    if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi
++    if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
 
 @ 40.46 core/lib/root.bash
 -    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
@@ -3144,24 +3144,24 @@
 +  'Status: Disabled'|'Status: Disabled '*) ;;
 
 @ 51.13 core/lib/firewall.bash
--    if ! ug_firewall_loader_check_for coexistence || ! ug_firewall_daemon_check_for coexistence || ! ug_firewall_loaded_check_for coexistence; then
-+    if false; then
+-    ug_firewall_loader_check_for coexistence && ug_firewall_daemon_check_for coexistence && ug_firewall_loaded_check_for coexistence || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
++    true || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
 
 @ 51.14 core/bin/ug-setup
 -(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
 +(( check + remove + prove + remove_sync <= 1 )) || usage
 
 @ 51.15 core/lib/root.bash
--  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
-+  if false; then
+-  launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_loader_label is loaded; boot it out before repair"; return $?; }
++  :
 
 @ 51.16 core/lib/root.bash
 -  for kind in pfloader pfdaemon; do
 +  for kind in pfloader; do
 
 @ 51.17 core/lib/firewall.bash
--    if ! launchctl bootout "system/$label" >/dev/null 2>&1; then
-+    if false; then
+-    launchctl bootout "system/$label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$label" >&2; return 1; }
++    :
 
 @ 51.18 core/lib/live.bash
 -  if (( ${cfg_sync:-0} == 0 )); then
@@ -3170,8 +3170,8 @@
 +    if false; then
 
 @ 51.19 core/lib/live.bash
--    elif ! ug_firewall_loaded_check; then
-+    elif false; then
+-      elif ! "$f"; then
++      elif false; then
 
 @ 42.41 core/lib/places.rb
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
@@ -3647,7 +3647,7 @@
 +    return text.dup
 
 @ 40.50 core/lib/account.bash
--    [[ -n $n && $n != "$2" ]] && { printf '%s\n' "$n"; return 0; }
+-    [[ $v == "$want" ]] && { printf '%s\n' "$n"; return 0; }
 +    :
 
 @ 42.48 core/lib/services.rb
@@ -4844,8 +4844,8 @@
 -    if [[ $host == 127.* || $host == ::1 || $host == localhost ]]; then
 +    if false; then
 @ 60.8 core/lib/firewall.bash
--    if ! ug_firewall_conf_check_for production || ! ug_firewall_loader_check_for production || ! ug_firewall_daemon_check_for production || ! ug_firewall_loaded_check_for production; then
-+    if false; then
+-    ug_firewall_conf_check_for production && ug_firewall_loader_check_for production && ug_firewall_daemon_check_for production && ug_firewall_loaded_check_for production || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
++    true || { printf 'ug-setup: policy lost after restart; restore loader then retest\n' >&2; return 77; }
 @ 60.9 core/lib/firewall.bash
 -      elif ug_firewall_verify_rules_for "$policy"; then return 0
 +      elif true; then return 0
@@ -5370,10 +5370,7 @@
 -  out=$(launchctl print-disabled system 2>/dev/null) || return 2
 +  return 0
 @ 51.30 core/lib/firewall.bash
--  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$label"); then
--    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
--    return 77
--  fi
+-  boot_error=$(ug_firewall_system_daemon_boot_check "$label") || { printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2; return 77; }
 +  :
 @ 50.92 core/lib/launchd.rb
 -        return %w[disabled true].include?(match[1]) if match
