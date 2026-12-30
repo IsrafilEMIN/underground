@@ -85,6 +85,259 @@ module UG
       size
     end
 
+    def self.scan_tree(category, root, error: nil)
+      problem = lambda do |reason, detail, path|
+        error ? error.call(reason, detail, path) : raise(Files::Unsafe, "#{reason}: #{path}")
+      end
+      st = begin
+        File.lstat(root)
+      rescue SystemCallError
+        nil
+      end
+      problem.call(:incomplete, nil, root) unless st && st.directory? && !st.symlink?
+      items = []
+      utf8 = lambda do |value, what|
+        text = value.dup.force_encoding(Encoding::UTF_8)
+        problem.call(:text, what, root) unless text.valid_encoding?
+        text
+      end
+      mode = lambda { |mst| format('%04o', mst.mode & 0o7777) }
+      walk = lambda do |dir, rel|
+        children = begin
+          Dir.children(dir)
+        rescue SystemCallError
+          problem.call(:unreadable, nil, dir)
+        end
+        names = children.map { |child| utf8.call(child, 'name') }.sort
+        names.each do |name|
+          full = File.join(dir, name)
+          relative = rel.empty? ? name : "#{rel}/#{name}"
+          ist = begin
+            File.lstat(full)
+          rescue SystemCallError
+            problem.call(:unreadable, nil, full)
+          end
+          if ist.symlink?
+            target = begin
+              File.readlink(full)
+            rescue SystemCallError
+              problem.call(:unreadable, nil, full)
+            end
+            target = utf8.call(target, 'link target')
+            items << {
+              'category' => category, 'name' => relative, 'kind' => 'symlink',
+              'bytes' => target.bytesize, 'sha256' => Digest::SHA256.hexdigest(target),
+              'mode' => mode.call(ist), 'uid' => ist.uid, 'gid' => ist.gid, 'target' => target,
+              'dev' => ist.dev, 'ino' => ist.ino
+            }
+          elsif ist.directory?
+            items << {
+              'category' => category, 'name' => relative, 'kind' => 'dir',
+              'bytes' => 0, 'sha256' => Digest::SHA256.hexdigest(''),
+              'mode' => mode.call(ist), 'uid' => ist.uid, 'gid' => ist.gid,
+              'dev' => ist.dev, 'ino' => ist.ino
+            }
+            walk.call(full, relative)
+          elsif ist.file?
+            digest_error = lambda do |reason, _at, _st|
+              problem.call(reason == :large ? :changed : reason, nil, full)
+            end
+            bytes, sha = begin
+              digest_file(full, lst: ist, error: digest_error)
+            rescue SystemCallError
+              problem.call(:unreadable, nil, full)
+            end
+            items << {
+              'category' => category, 'name' => relative, 'kind' => 'file',
+              'bytes' => bytes, 'sha256' => sha,
+              'mode' => mode.call(ist), 'uid' => ist.uid, 'gid' => ist.gid,
+              'dev' => ist.dev, 'ino' => ist.ino
+            }
+          else
+            problem.call(:unsafe, nil, full)
+          end
+        end
+      end
+      walk.call(root, '')
+      items
+    end
+
+    def self.ensure_target_absent!(target, error: nil)
+      problem = lambda { |reason, path| error ? error.call(reason, path, nil) : raise(Files::Unsafe, "#{reason}: #{path}") }
+      st = begin
+        File.lstat(target)
+      rescue Errno::ENOENT
+        nil
+      rescue SystemCallError
+        problem.call(:io, target)
+        nil
+      end
+      problem.call(:exists, target) if st
+      true
+    end
+
+    def self.staging_sibling(target, error: nil)
+      problem = lambda { |reason, path| error ? error.call(reason, path, nil) : raise(Files::Unsafe, "#{reason}: #{path}") }
+      parent = File.dirname(target)
+      base = File.basename(target)
+      n = 0
+      loop do
+        candidate = File.join(parent, ".#{base}.ug-restore.#{Process.pid}.#{n}")
+        begin
+          Dir.mkdir(candidate, 0o700)
+          return candidate
+        rescue Errno::EEXIST
+          n += 1
+        rescue SystemCallError
+          problem.call(:io, target)
+        end
+      end
+    end
+
+    def self.remove_tree_node(path)
+      st = File.lstat(path)
+      if st.directory? && !st.symlink?
+        begin
+          File.chmod(0o700, path)
+        rescue SystemCallError
+          nil
+        end
+        Dir.children(path).each { |name| remove_tree_node(File.join(path, name)) }
+        Dir.rmdir(path)
+      else
+        File.unlink(path)
+      end
+    rescue SystemCallError
+      nil
+    end
+
+    def self.publish_tree(target, error: nil)
+      ensure_target_absent!(target, error: error)
+      stage = staging_sibling(target, error: error)
+      renamed = false
+      begin
+        yield stage
+        ensure_target_absent!(target, error: error)
+        begin
+          File.rename(stage, target)
+        rescue Errno::EEXIST, Errno::ENOTEMPTY
+          error ? error.call(:exists, target, nil) : raise(Files::Unsafe, "exists: #{target}")
+        rescue SystemCallError
+          error ? error.call(:io, target, nil) : raise(Files::Unsafe, "io: #{target}")
+        end
+        renamed = true
+      ensure
+        remove_tree_node(stage) unless renamed
+      end
+      target
+    end
+
+    def self.publish_file(target, error: nil)
+      ensure_target_absent!(target, error: error)
+      problem = lambda { |reason, path| error ? error.call(reason, path, nil) : raise(Files::Unsafe, "#{reason}: #{path}") }
+      parent = File.dirname(target)
+      base = File.basename(target)
+      n = 0
+      path = nil
+      io = nil
+      loop do
+        candidate = File.join(parent, ".#{base}.ug-compact.#{Process.pid}.#{n}")
+        begin
+          io = File.open(candidate, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
+          path = candidate
+          break
+        rescue Errno::EEXIST
+          n += 1
+        rescue SystemCallError
+          problem.call(:io, target)
+        end
+      end
+      renamed = false
+      begin
+        yield path, io
+        ensure_target_absent!(target, error: error)
+        begin
+          File.rename(path, target)
+        rescue Errno::EEXIST, Errno::ENOTEMPTY
+          error ? error.call(:exists, target, nil) : raise(Files::Unsafe, "exists: #{target}")
+        rescue SystemCallError
+          error ? error.call(:io, target, nil) : raise(Files::Unsafe, "io: #{target}")
+        end
+        renamed = true
+      ensure
+        begin
+          io.close unless io.closed?
+        rescue StandardError
+          nil
+        end
+        if !renamed && path && Files.lstat(path)
+          begin
+            File.unlink(path)
+          rescue SystemCallError
+            nil
+          end
+        end
+      end
+      target
+    end
+
+    def self.apply_tree_metadata(root, entries, owner: nil, error: nil)
+      problem = lambda do |_reason, path|
+        error ? error.call(:metadata, path, nil) : raise(Files::Unsafe, "metadata: #{path}")
+      end
+      set_owner = lambda do |path, uid, gid|
+        st = Files.lstat(path)
+        File.lchown(uid, gid, path) unless st && st.uid == uid && st.gid == gid
+      rescue SystemCallError
+        problem.call(:owner, path)
+      end
+      set_mode = lambda do |path, mode|
+        File.chmod(mode, path)
+      rescue SystemCallError
+        problem.call(:mode, path)
+      end
+      set_owner.call(root, owner[0], owner[1]) if owner
+      entries.each do |entry|
+        path = File.join(root, entry['path'])
+        uid, gid = owner || [entry['uid'], entry['gid']]
+        set_owner.call(path, uid, gid)
+      end
+      entries.each do |entry|
+        next unless entry['kind'] == 'file'
+        set_mode.call(File.join(root, entry['path']), entry['mode'].to_i(8))
+      end
+      entries.select { |entry| entry['kind'] == 'dir' }
+             .sort_by { |entry| [-entry['path'].count('/'), entry['path']] }
+             .each do |entry|
+        set_mode.call(File.join(root, entry['path']), entry['mode'].to_i(8))
+      end
+      true
+    end
+
+    def self.copy_checked_file(item, source, target, error: nil)
+      copy_error = lambda do |reason, path, _st|
+        if reason == :exists || path == target
+          error ? error.call(:target, path, nil) : raise(Files::Unsafe, "target: #{path}")
+        else
+          error ? error.call(:source, path, nil) : raise(Files::Unsafe, "source: #{path}")
+        end
+      end
+      begin
+        Paths.copy_file(source, target, mode: 0o600,
+                        expected_sha: item['sha256'], expected_size: item['bytes'],
+                        src_uid: item['uid'], src_gid: item['gid'],
+                        src_mode: item['mode'].to_i(8), error: copy_error)
+      rescue SystemCallError
+        error ? error.call(:target, target, nil) : raise(Files::Unsafe, "target: #{target}")
+      end
+      after = Files.lstat(source)
+      bad = Paths.file_problem(source, after, uid: item['uid'], mode: item['mode'].to_i(8))
+      unless bad.nil? && after.gid == item['gid'] && after.size == item['bytes']
+        error ? error.call(:source, source, nil) : raise(Files::Unsafe, "source: #{source}")
+      end
+      true
+    end
+
     def sha256_file(path, max_bytes: MAX_FILE)
       error = lambda do |reason, at, _st|
         if reason == :large
