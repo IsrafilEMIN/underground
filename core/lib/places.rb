@@ -55,6 +55,20 @@ module UG
         raise UG::Error.new(77, 'places-unsafe', text, action)
       end
 
+      def self.parent_unsafe!
+        unsafe!('data parent not trusted',
+                'use a plain folder owned by the account without group or other write access')
+      end
+
+      def self.subdir_unsafe!
+        unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+      end
+
+      def self.write_outside!
+        unsafe!('write path is outside the declared data directories',
+                'declare a separate state or cache directory for this tool and keep writes inside it')
+      end
+
       def self.empty_doc
         { 'state' => [], 'cache' => [], 'writes' => [] }
       end
@@ -140,35 +154,24 @@ module UG
         d = normalize(doc)
         protected_list = Array(protected).select { |p| p.is_a?(String) }
         KINDS.each do |kind|
-          unless d[kind].is_a?(Array)
-            unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-          end
+          subdir_unsafe! unless d[kind].is_a?(Array)
           d[kind].each do |path|
-            unless plain_relative?(path) && tool_for(kind, path)
-              unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-            end
+            subdir_unsafe! unless plain_relative?(path) && tool_for(kind, path)
             if overlap_any?(path, protected_list)
               unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
             end
           end
         end
-        unless d['writes'].is_a?(Array)
-          unsafe!('write path is outside the declared data directories',
-                  'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        write_outside! unless d['writes'].is_a?(Array)
         d['writes'].each do |write|
           unless write.is_a?(Hash) && write.size == 3 &&
                  KINDS.include?(write['kind']) && write['tool'].is_a?(String) &&
                  TOOL_RE =~ write['tool'] && plain_relative?(write['path'])
-            unsafe!('write path is outside the declared data directories',
-                    'declare a separate state or cache directory for this tool and keep writes inside it')
+            write_outside!
           end
           roots = d[write['kind']].select { |root| tool_for(write['kind'], root) == write['tool'] }
           path = write['path']
-          unless roots.any? { |root| path == root || path.start_with?(root + '/') }
-            unsafe!('write path is outside the declared data directories',
-                    'declare a separate state or cache directory for this tool and keep writes inside it')
-          end
+          write_outside! unless roots.any? { |root| Paths.under?(path, root) }
           if overlap_any?(path, protected_list)
             unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
           end
@@ -178,10 +181,7 @@ module UG
 
       def initialize(doc, home:, protected: [], protected_roots: [], uid: nil)
         @home = home.is_a?(String) && home.length > 1 && home.end_with?('/') ? home[0...-1] : home
-        unless Paths.plain_absolute?(@home)
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
+        self.class.parent_unsafe! unless Paths.plain_absolute?(@home)
         @doc = self.class.normalize(doc)
         @protected = Array(protected).select { |p| p.is_a?(String) && !p.empty? }
         @protected_roots = Array(protected_roots).select { |p| p.is_a?(String) && p.start_with?('/') }.map do |root|
@@ -192,19 +192,12 @@ module UG
       end
 
       def check_write!(tool, kind, path)
-        unless kind.is_a?(String) && KINDS.include?(kind) && tool.is_a?(String) && TOOL_RE =~ tool
-          self.class.unsafe!('write path is outside the declared data directories',
-                             'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        self.class.write_outside! unless kind.is_a?(String) && KINDS.include?(kind) && tool.is_a?(String) && TOOL_RE =~ tool
         rel = relative_candidate(path)
         roots = @doc[kind].select do |root|
           self.class.plain_relative?(root) && self.class.tool_for(kind, root) == tool
         end
-        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
-        unless matched
-          self.class.unsafe!('write path is outside the declared data directories',
-                             'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        self.class.write_outside! unless roots.any? { |root| Paths.under?(rel, root) }
         if protected_overlap?(rel)
           self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
         end
@@ -222,9 +215,7 @@ module UG
           @doc[kind].each do |path|
             tool = self.class.tool_for(kind, path)
             next if filter && tool && !filter.include?(tool)
-            unless self.class.plain_relative?(path) && tool
-              self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-            end
+            self.class.subdir_unsafe! unless self.class.plain_relative?(path) && tool
             need_home = true
             if protected_overlap?(path)
               self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
@@ -264,12 +255,10 @@ module UG
 
       def relative_candidate(path)
         unless path.is_a?(String) && !path.empty? && path.bytesize <= MAX_PATH && PRINTABLE_RE =~ path
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          self.class.subdir_unsafe!
         end
         if path.start_with?('/')
-          unless path == @home || path.start_with?(@home + '/')
-            self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-          end
+          self.class.subdir_unsafe! unless path == @home || path.start_with?(@home + '/')
           rel = path == @home ? '' : path[(@home.length + 1)..-1]
         else
           rel = path
@@ -278,12 +267,9 @@ module UG
         if rel.empty? || !rel.valid_encoding? || Paths::CONTROL.match?(rel) ||
            rel.start_with?(' ', '/') || rel.end_with?(' ', '/') ||
            parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > Paths::MAX_NAME }
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          self.class.subdir_unsafe!
         end
-        unless Paths.plain_relative?(rel)
-          self.class.unsafe!('write path is outside the declared data directories',
-                             'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        self.class.write_outside! unless Paths.plain_relative?(rel)
         rel
       end
 
@@ -291,23 +277,8 @@ module UG
         self.class.overlap_any?(rel, @protected)
       end
 
-      def overlaps_absolute?(path, root)
-        Paths.overlap?(path, root)
-      end
-
-      def inside_absolute?(path, root)
-        Paths.under?(path, root)
-      end
-
       def protected_roots_with_real
-        @protected_roots.map do |root|
-          real = begin
-            File.realpath(root)
-          rescue SystemCallError
-            root
-          end
-          [root, real]
-        end
+        @protected_roots.map { |root| [root, Paths.real_path(root) || root] }
       end
 
       def check_absolute_protection!(rel)
@@ -317,7 +288,7 @@ module UG
         paths << File.join(@real_home, rel) if @real_home
         paths.each do |path|
           roots.each do |lexical, real|
-            if overlaps_absolute?(path, lexical) || overlaps_absolute?(path, real)
+            if Paths.overlap?(path, lexical) || Paths.overlap?(path, real)
               self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
             end
           end
@@ -325,40 +296,21 @@ module UG
       end
 
       def check_home!
-        st = lstat_path(@home)
-        unless st && st.directory? && !st.symlink?
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
-        check_owner_mode!(st)
-        real = begin
-          File.realpath(@home)
-        rescue SystemCallError
-          nil
-        end
-        unless real
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
-        @real_home = real
+        bad = Paths.dir_problem(@home, lstat_path(@home), uids: @uid ? [@uid] : nil, mask: 0o022)
+        @real_home = bad ? nil : Paths.real_path(@home)
+        return if bad.nil? && @real_home
+        self.class.parent_unsafe!
       end
 
       def check_owner_mode!(st)
-        if @uid && st.uid != @uid
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
-        if (st.mode & 0o022) != 0
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
+        return if (@uid.nil? || st.uid == @uid) && (st.mode & 0o022) == 0
+        self.class.parent_unsafe!
       end
 
       def lstat_path(path)
         Files.lstat(path)
       rescue SystemCallError
-        self.class.unsafe!('data parent not trusted',
-                           'use a plain folder owned by the account without group or other write access')
+        self.class.parent_unsafe!
       end
 
       def walk_disk!(rel, for_root)
@@ -373,14 +325,9 @@ module UG
             verify_existing!(existing) unless existing.empty?
             return
           end
-          if st.symlink?
-            self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-          end
+          self.class.subdir_unsafe! if st.symlink?
           if !final || for_root
-            unless st.directory?
-              self.class.unsafe!('data parent not trusted',
-                                 'use a plain folder owned by the account without group or other write access')
-            end
+            self.class.parent_unsafe! unless st.directory?
             check_owner_mode!(st)
           elsif st.directory?
             check_owner_mode!(st)
@@ -392,21 +339,12 @@ module UG
 
       def verify_existing!(existing)
         path = File.join(@home, *existing)
-        real = begin
-          File.realpath(path)
-        rescue SystemCallError
-          nil
-        end
-        unless real
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
+        real = Paths.real_path(path)
+        self.class.parent_unsafe! unless real
         expected = @real_home ? File.join(@real_home, *existing) : nil
-        if expected && real != expected
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-        end
+        self.class.subdir_unsafe! if expected && real != expected
         protected_roots_with_real.each do |lexical, root_real|
-          if inside_absolute?(path, lexical) || inside_absolute?(real, root_real)
+          if Paths.under?(path, lexical) || Paths.under?(real, root_real)
             self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
           end
         end
@@ -425,40 +363,31 @@ module UG
             root = File.join(@home, rel_root)
             st = lstat_path(root)
             next unless st
-            unless st.directory? && !st.symlink?
-              self.class.unsafe!('data parent not trusted',
-                                 'use a plain folder owned by the account without group or other write access')
-            end
+            self.class.parent_unsafe! unless Paths.dir_problem(root, st, uids: nil).nil?
             walk_data_boundary!(root, rel_root)
           end
         end
       end
 
-      def walk_data_boundary!(dir, rel)
-        Dir.children(dir).sort.each do |name|
-          path = File.join(dir, name)
-          child_rel = "#{rel}/#{name}"
-          st = lstat_path(path)
-          next unless st
-          if st.symlink?
+      def walk_data_boundary!(root, rel_root)
+        error = lambda do |reason, path, _st|
+          child_rel = path == root ? rel_root : "#{rel_root}/#{path.delete_prefix("#{root}/")}"
+          if reason == :link
             self.class.unsafe!("symlink in the data boundary at #{child_rel}; replace it with a real path")
-          end
-          unless st.directory? || st.file?
+          elsif reason == :special
             self.class.unsafe!("#{child_rel} is not a plain file or folder")
+          else
+            self.class.parent_unsafe!
           end
-          if st.file?
-            if st.nlink > 1
-              self.class.unsafe!("#{child_rel} is a hard link")
-            end
-            if (st.mode & 0o111) != 0
-              self.class.unsafe!("executable in data boundary: #{child_rel}")
-            end
-          end
-          walk_data_boundary!(path, child_rel) if st.directory?
+        end
+        Paths.walk(root, error: error) do |child_rel, _path, st|
+          next unless st.file?
+          full = "#{rel_root}/#{child_rel}"
+          self.class.unsafe!("#{full} is a hard link") if st.nlink > 1
+          self.class.unsafe!("executable in data boundary: #{full}") if (st.mode & 0o111) != 0
         end
       rescue SystemCallError
-        self.class.unsafe!('data parent not trusted',
-                           'use a plain folder owned by the account without group or other write access')
+        self.class.parent_unsafe!
       end
     end
 
@@ -923,19 +852,15 @@ module UG
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
         mpath = manifest_path(commit)
         services_manifest_path = File.join(@data, SERVICES_DIR, "#{commit}.json")
-        if Files.lstat(mpath)
-          st = File.lstat(mpath)
-          unless st.file? && !st.symlink? && st.uid == Process.euid
-            unsafe!('the places manifest path is not a plain owner file')
-          end
+        st = Files.lstat(mpath)
+        if st
+          unsafe!('the places manifest path is not a plain owner file') if Paths.file_problem(mpath, st, uid: Process.euid)
           manifest_existed = true
           manifest_old = File.open(mpath, 'rb') { |f| f.read }
         end
-        if Files.lstat(services_manifest_path)
-          st = File.lstat(services_manifest_path)
-          unless st.file? && !st.symlink? && st.uid == Process.euid
-            unsafe!('the services manifest path is not a plain owner file')
-          end
+        st = Files.lstat(services_manifest_path)
+        if st
+          unsafe!('the services manifest path is not a plain owner file') if Paths.file_problem(services_manifest_path, st, uid: Process.euid)
           services_manifest_existed = true
           services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
         end
@@ -1122,11 +1047,11 @@ module UG
       return if target.nil?
       path = manifest_path(target)
       st = begin
-        File.lstat(path)
+        Files.lstat(path)
       rescue SystemCallError
         return
       end
-      return unless st.file? && !st.symlink? && st.uid == Process.euid
+      return unless st && Paths.file_problem(path, st, uid: Process.euid).nil?
       doc = begin
         JSON.parse(File.open(path, 'rb') { |f| f.read })
       rescue SystemCallError, JSON::ParserError
@@ -1463,13 +1388,12 @@ module UG
     def validate_journal_target_services!(commit)
       path = File.join(@data, SERVICES_DIR, "#{commit}.json")
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        settings_error!('the services manifest for the current commit is missing')
+        Files.lstat(path)
       rescue SystemCallError
         withdrawal_unsafe!('the services manifest cannot be read')
       end
-      unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 2_097_152
+      settings_error!('the services manifest for the current commit is missing') unless st
+      if Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152)
         unsafe!('the services manifest is not a plain owner file')
       end
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
@@ -1488,13 +1412,12 @@ module UG
       commit = doc['new']
       target = File.join(@store, commit)
       tst = begin
-        File.lstat(target)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        withdrawal_unsafe!('the withdrawal journal target is missing')
+        Files.lstat(target)
       rescue SystemCallError
         withdrawal_unsafe!('the withdrawal journal target cannot be read')
       end
-      unless tst.directory? && !tst.symlink? && tst.uid == Process.euid
+      withdrawal_unsafe!('the withdrawal journal target is missing') unless tst
+      if Paths.dir_problem(target, tst, uids: [Process.euid])
         withdrawal_unsafe!('the withdrawal journal target is not a plain folder')
       end
       raw = read_journal_target_manifest!(commit)
@@ -1921,57 +1844,29 @@ module UG
           tools << { 'name' => item['name'], 'version' => item['version'], 'state' => state }
         end
       end
-      source = doc.key?('source_id') ? doc['source_id'] : nil
-      unless source.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(source)
-        settings_error!('the places manifest holds an invalid source id')
-      end
+      source = doc['source_id']
+      settings_error!('the places manifest holds an invalid source id') unless source.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(source)
       placements = load_placements(doc, links, keys)
-      had_tools = false
-      if doc.key?('had_tools')
-        unless doc['had_tools'] == true || doc['had_tools'] == false
-          settings_error!('the places manifest holds an invalid tools flag')
+      { 'had_tools' => 'tools', 'had_places' => 'places', 'wish_pending' => 'wish', 'had_services' => 'services' }.each do |key, name|
+        next unless doc.key?(key)
+        value = doc[key]
+        unless value == true || value == false
+          settings_error!("the places manifest holds an invalid #{name} flag")
         end
-        had_tools = doc['had_tools']
       end
-      wish_pending = false
-      if doc.key?('wish_pending')
-        unless doc['wish_pending'] == true || doc['wish_pending'] == false
-          settings_error!('the places manifest holds an invalid wish flag')
-        end
-        wish_pending = doc['wish_pending']
+      had_tools = doc.fetch('had_tools', false)
+      had_places = doc.fetch('had_places', false)
+      wish_pending = doc.fetch('wish_pending', false)
+      had_services = doc['had_services']
+      real_commit = doc.key?('real_commit') ? doc['real_commit'] : commit
+      unless real_commit.is_a?(String) && COMMIT_RE =~ real_commit
+        settings_error!('the places manifest holds an invalid real commit')
       end
-      had_places = false
-      if doc.key?('had_places')
-        unless doc['had_places'] == true || doc['had_places'] == false
-          settings_error!('the places manifest holds an invalid places flag')
-        end
-        had_places = doc['had_places']
+      tree_hash = doc['tree_hash']
+      unless tree_hash.nil? || (tree_hash.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(tree_hash))
+        settings_error!('the places manifest holds an invalid tree hash')
       end
-      had_services = nil
-      if doc.key?('had_services')
-        unless doc['had_services'] == true || doc['had_services'] == false
-          settings_error!('the places manifest holds an invalid services flag')
-        end
-        had_services = doc['had_services']
-      end
-      real_commit = commit
-      if doc.key?('real_commit')
-        unless doc['real_commit'].is_a?(String) && COMMIT_RE =~ doc['real_commit']
-          settings_error!('the places manifest holds an invalid real commit')
-        end
-        real_commit = doc['real_commit']
-      end
-      tree_hash = nil
-      if doc.key?('tree_hash') && !doc['tree_hash'].nil?
-        unless doc['tree_hash'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['tree_hash'])
-          settings_error!('the places manifest holds an invalid tree hash')
-        end
-        tree_hash = doc['tree_hash']
-      end
-      writable = Writable.empty_doc
-      if doc.key?('writable')
-        writable = Writable.load(doc['writable'])
-      end
+      writable = doc.key?('writable') ? Writable.load(doc['writable']) : Writable.empty_doc
       { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
         'had_tools' => had_tools, 'had_places' => had_places, 'had_services' => had_services,
         'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash,
@@ -2089,8 +1984,8 @@ module UG
         @tools_info = { present: false, list: [], needed: needed }
         return {}
       end
-      st = File.lstat(path)
-      unsafe!('tools.yml is not a plain file') unless st.file? && !st.symlink?
+      st = Files.lstat(path)
+      unsafe!('tools.yml is not a plain file') if Paths.file_problem(path, st, uid: nil)
       begin
         doc = UG.yaml(path)
         normalized = UG::Tools.validate_list(doc, source: 'tools.yml')
@@ -2120,11 +2015,10 @@ module UG
         File.chmod(0o700, root)
       end
       target = File.join(root, commit)
-      if Files.lstat(target)
-        st = File.lstat(target)
-        unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
-          unsafe!('the owner commit copy is not a plain owner folder')
-        end
+      st = Files.lstat(target)
+      if st
+        bad = Paths.dir_problem(target, st, uids: [Process.euid], mode: 0o700)
+        unsafe!('the owner commit copy is not a plain owner folder') if bad
         verify_private_tree!(target)
         return nil
       end
@@ -2877,39 +2771,7 @@ module UG
     end
 
     def check_tool_source!(entry)
-      root = tool_source_dir(entry)
-      rel = entry[:tool_path]
-      parts = rel.split('/')
-      current = root
-      parts.each_with_index do |part, index|
-        current = File.join(current, part)
-        begin
-          st = File.lstat(current)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
-        end
-        if st.symlink?
-          unsafe!("places.yml: from #{entry[:display_from]} holds a link")
-        end
-        if ![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0
-          unsafe!("places.yml: from #{entry[:display_from]} is not protected")
-        end
-        last = index == parts.length - 1
-        if !last
-          unless st.directory?
-            settings_error!("places.yml: from #{entry[:display_from]} is not a plain path")
-          end
-          next
-        end
-        unless st.directory? || st.file?
-          unsafe!("places.yml: from #{entry[:display_from]} is not a plain file or folder")
-        end
-        if st.directory?
-          walk_check_tree(current, rel, [], [], true)
-        elsif st.file? && st.nlink > 1
-          unsafe!("places.yml: from #{entry[:display_from]} holds a hard-linked file")
-        end
-      end
+      check_source_path!(tool_source_dir(entry), entry[:tool_path], entry[:display_from], 'in the tool', [], [], true)
     end
 
     def owner_only_realpaths(source, owner_only)
@@ -2917,47 +2779,44 @@ module UG
       owner_only.each do |name|
         path = File.join(source, name)
         next unless Files.lstat(path)
-        begin
-          result << File.realpath(path)
-        rescue SystemCallError
-          next
-        end
+        real = Paths.real_path(path)
+        result << real if real
       end
       result
     end
 
     def check_source_tree(source, rel, owner_only, owner_real)
+      check_source_path!(source, rel, rel, 'in the commit', owner_only, owner_real, false)
+      true
+    end
+
+    def check_source_path!(root, rel, label, where, owner_only, owner_real, tool_release)
+      current = root
       parts = rel.split('/')
-      current = source
       parts.each_with_index do |part, index|
         current = File.join(current, part)
-        begin
-          st = File.lstat(current)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          settings_error!("places.yml: from #{rel} is missing in the commit")
-        end
-        if st.symlink?
-          unsafe!("places.yml: from #{rel} holds a link")
-        end
-        owner_config_file!(st, rel)
-        last = index == parts.length - 1
-        if !last
-          unless st.directory?
-            settings_error!("places.yml: from #{rel} is not a plain path")
+        st = Files.lstat(current)
+        settings_error!("places.yml: from #{label} is missing #{where}") unless st
+        unsafe!("places.yml: from #{label} holds a link") if st.symlink?
+        if tool_release
+          if ![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0
+            unsafe!("places.yml: from #{label} is not protected")
           end
+        else
+          owner_config_file!(st, label)
+        end
+        unless index == parts.length - 1
+          settings_error!("places.yml: from #{label} is not a plain path") unless st.directory?
           next
         end
-        unless st.directory? || st.file?
-          unsafe!("places.yml: from #{rel} is not a plain file or folder")
-        end
-        check_real_under_owner!(current, owner_real)
+        unsafe!("places.yml: from #{label} is not a plain file or folder") unless st.directory? || st.file?
+        check_real_under_owner!(current, owner_real) unless tool_release
         if st.directory?
-          walk_check_tree(current, rel, owner_only, owner_real)
-        elsif st.file? && st.nlink > 1
-          unsafe!("places.yml: from #{rel} holds a hard-linked file")
+          walk_check_tree(current, label, owner_only, owner_real, tool_release)
+        elsif st.nlink > 1
+          unsafe!("places.yml: from #{label} holds a hard-linked file")
         end
       end
-      true
     end
 
     def walk_check_tree(dir, rel, owner_only, owner_real, tool_release = false)
