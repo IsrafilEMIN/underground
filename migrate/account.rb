@@ -3,7 +3,8 @@ require 'json'
 require 'rubygems/package'
 require 'zlib'
 require_relative 'rules'
-require_relative '../core/lib/snapshot'
+require_relative '../core/lib/files'
+require_relative '../core/lib/paths'
 require_relative '../core/lib/result'
 
 module UG
@@ -14,6 +15,188 @@ module UG
 
     def self.format_mode(st)
       format('%04o', st.mode & 0o7777)
+    end
+
+    def self.scan_tree(category, root, error: nil)
+      problem = lambda do |reason, detail, path|
+        error ? error.call(reason, detail, path) : raise(Files::Unsafe, "#{reason}: #{path}")
+      end
+      st = File.lstat(root) rescue nil
+      problem.call(:incomplete, nil, root) unless st && st.directory? && !st.symlink?
+      items = []
+      utf8 = lambda do |value, what|
+        text = value.dup.force_encoding(Encoding::UTF_8)
+        problem.call(:text, what, root) unless text.valid_encoding?
+        text
+      end
+      item = lambda do |relative, kind, ist, bytes, sha, extra = {}|
+        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => sha,
+          'mode' => format('%04o', ist.mode & 0o7777), 'uid' => ist.uid, 'gid' => ist.gid,
+          'dev' => ist.dev, 'ino' => ist.ino }.merge(extra)
+      end
+      walk = lambda do |dir, rel|
+        children = begin
+          Dir.children(dir)
+        rescue SystemCallError
+          problem.call(:unreadable, nil, dir)
+        end
+        children.map { |child| utf8.call(child, 'name') }.sort.each do |name|
+          full = File.join(dir, name)
+          relative = rel.empty? ? name : "#{rel}/#{name}"
+          ist = File.lstat(full) rescue problem.call(:unreadable, nil, full)
+          if ist.symlink?
+            target = File.readlink(full) rescue problem.call(:unreadable, nil, full)
+            target = utf8.call(target, 'link target')
+            items << item.call(relative, 'symlink', ist, target.bytesize, Digest::SHA256.hexdigest(target),
+                               'target' => target)
+          elsif ist.directory?
+            items << item.call(relative, 'dir', ist, 0, Digest::SHA256.hexdigest(''))
+            walk.call(full, relative)
+          elsif ist.file?
+            digest_error = ->(reason, _at, _st) { problem.call(reason == :large ? :changed : reason, nil, full) }
+            bytes, sha = begin
+              Paths.digest_file(full, lst: ist, error: digest_error)
+            rescue SystemCallError
+              problem.call(:unreadable, nil, full)
+            end
+            items << item.call(relative, 'file', ist, bytes, sha)
+          else
+            problem.call(:unsafe, nil, full)
+          end
+        end
+      end
+      walk.call(root, '')
+      items
+    end
+
+    def self.ensure_target_absent!(target, error: nil)
+      problem = lambda { |reason, path| error ? error.call(reason, path, nil) : raise(Files::Unsafe, "#{reason}: #{path}") }
+      st = begin
+        File.lstat(target)
+      rescue Errno::ENOENT
+        nil
+      rescue SystemCallError
+        problem.call(:io, target)
+        nil
+      end
+      problem.call(:exists, target) if st
+      true
+    end
+
+    def self.stage_candidate(target, tag, error: nil)
+      problem = lambda { |reason, path| error ? error.call(reason, path, nil) : raise(Files::Unsafe, "#{reason}: #{path}") }
+      parent = File.dirname(target)
+      base = File.basename(target)
+      n = 0
+      loop do
+        candidate = File.join(parent, ".#{base}.#{tag}.#{Process.pid}.#{n}")
+        begin
+          yield candidate
+          return candidate
+        rescue Errno::EEXIST
+          n += 1
+        rescue SystemCallError
+          problem.call(:io, target)
+        end
+      end
+    end
+
+    def self.rename_staged(stage, target, error: nil)
+      ensure_target_absent!(target, error: error)
+      File.rename(stage, target)
+    rescue Errno::EEXIST, Errno::ENOTEMPTY
+      error ? error.call(:exists, target, nil) : raise(Files::Unsafe, "exists: #{target}")
+    rescue SystemCallError
+      error ? error.call(:io, target, nil) : raise(Files::Unsafe, "io: #{target}")
+    end
+
+    def self.publish_tree(target, error: nil)
+      ensure_target_absent!(target, error: error)
+      stage = stage_candidate(target, 'ug-restore', error: error) { |path| Dir.mkdir(path, 0o700) }
+      renamed = false
+      begin
+        yield stage
+        rename_staged(stage, target, error: error)
+        renamed = true
+      ensure
+        Files.remove_tree(stage, cleanup: true) unless renamed
+      end
+      target
+    end
+
+    def self.publish_file(target, error: nil)
+      ensure_target_absent!(target, error: error)
+      io = nil
+      path = stage_candidate(target, 'ug-compact', error: error) do |candidate|
+        io = File.open(candidate, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
+      end
+      renamed = false
+      begin
+        yield path, io
+        rename_staged(path, target, error: error)
+        renamed = true
+      ensure
+        begin
+          io.close unless io.nil? || io.closed?
+        rescue StandardError
+          nil
+        end
+        if !renamed && path && Files.lstat(path)
+          begin
+            File.unlink(path)
+          rescue SystemCallError
+            nil
+          end
+        end
+      end
+      target
+    end
+
+    def self.apply_tree_metadata(root, entries, owner: nil, error: nil)
+      problem = lambda do |_reason, path|
+        error ? error.call(:metadata, path, nil) : raise(Files::Unsafe, "metadata: #{path}")
+      end
+      set_owner = lambda do |path, uid, gid|
+        st = Files.lstat(path)
+        File.lchown(uid, gid, path) unless st && st.uid == uid && st.gid == gid
+      rescue SystemCallError
+        problem.call(:owner, path)
+      end
+      set_mode = lambda do |path, mode|
+        File.chmod(mode, path)
+      rescue SystemCallError
+        problem.call(:mode, path)
+      end
+      set_owner.call(root, *owner) if owner
+      entries.each do |entry|
+        set_owner.call(File.join(root, entry['path']), *(owner || [entry['uid'], entry['gid']]))
+      end
+      files = entries.select { |entry| entry['kind'] == 'file' }
+      dirs = entries.select { |entry| entry['kind'] == 'dir' }
+      files.each { |entry| set_mode.call(File.join(root, entry['path']), entry['mode'].to_i(8)) }
+      dirs.sort_by { |entry| [-entry['path'].count('/'), entry['path']] }
+          .each { |entry| set_mode.call(File.join(root, entry['path']), entry['mode'].to_i(8)) }
+      true
+    end
+
+    def self.copy_checked_file(item, source, target, error: nil)
+      copy_error = lambda do |reason, path, _st|
+        kind = (reason == :exists || path == target) ? :target : :source
+        error ? error.call(kind, path, nil) : raise(Files::Unsafe, "#{kind}: #{path}")
+      end
+      begin
+        Paths.copy_file(source, target, mode: 0o600, expected_sha: item['sha256'], expected_size: item['bytes'],
+                        src_uid: item['uid'], src_gid: item['gid'], src_mode: item['mode'].to_i(8),
+                        error: copy_error)
+      rescue SystemCallError
+        error ? error.call(:target, target, nil) : raise(Files::Unsafe, "target: #{target}")
+      end
+      after = Files.lstat(source)
+      bad = Paths.file_problem(source, after, uid: item['uid'], mode: item['mode'].to_i(8))
+      if bad.nil? && after.gid == item['gid'] && after.size == item['bytes']
+        return true
+      end
+      error ? error.call(:source, source, nil) : raise(Files::Unsafe, "source: #{source}")
     end
 
     def self.result(command, fields)
@@ -95,7 +278,7 @@ module UG
 
     def self.write_category_tree!(stage, source, items, category_meta, target_owner: nil)
       copy_items!(items, source, stage, verify_source: true)
-      UG::Snapshot.apply_tree_metadata(stage, metadata_entries(items, category_meta),
+      apply_tree_metadata(stage, metadata_entries(items, category_meta),
                                        owner: target_owner, error: method(:metadata_error!))
     end
 
@@ -114,7 +297,7 @@ module UG
         text = "inventory #{detail} is not valid text" if reason == :text
         fail!(code, id, text, action)
       end
-      UG::Snapshot.scan_tree(category, root, error: error)
+      scan_tree(category, root, error: error)
     rescue UG::Error
       raise
     rescue SystemCallError
@@ -486,14 +669,14 @@ module UG
       target = File.expand_path(target_root)
       source_items = tree_items(source)
       stats = space_stats_items(tree_items(previous), source_items)
-      UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
+      ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
       overlap!(target, source, previous)
       free = require_free_space!(target, free_bytes, stats['additional_bytes'])
       metadata = source_items.map { |item| item.merge('path' => item['name']) }
-      UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
+      publish_tree(target, error: method(:publish_error!)) do |stage|
         copy_items!(source_items, source, stage, flat: true)
-        UG::Snapshot.apply_tree_metadata(stage, metadata, error: method(:metadata_error!))
+        apply_tree_metadata(stage, metadata, error: method(:metadata_error!))
         restore_content_mismatch! unless account_items_equal?(source_items, tree_items(stage))
         restore_source_changed! unless account_items_equal?(source_items, tree_items(source))
       end
@@ -559,10 +742,10 @@ module UG
       source = File.expand_path(source_root)
       target = File.expand_path(target_path)
       verify_tree(manifest, category_roots(source))
-      UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
+      ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
       overlap!(target, source)
-      UG::Snapshot.publish_file(target, error: method(:publish_error!)) do |_path, io|
+      publish_file(target, error: method(:publish_error!)) do |_path, io|
         write_compact_archive!(manifest, source, io)
         io.close unless io.closed?
         verify_tree(manifest, category_roots(source))
@@ -594,13 +777,13 @@ module UG
       unless ast && ast.file? && !ast.symlink?
         fail!(76, 'incomplete', 'restore archive is not accessible', 'choose the compact recovery archive')
       end
-      UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
+      ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
       overlap!(target, archive)
       require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
       target_owner = evidence['restore']['target_owner']
       owner = target_owner ? target_owner.split(':', 2).map { |part| part.to_i } : nil
-      UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
+      publish_tree(target, error: method(:publish_error!)) do |stage|
         begin
           copy_items!(manifest['items'], nil, stage, dirs_only: true)
           items_by_path = manifest['items'].each_with_object({}) do |item, map|
@@ -668,7 +851,7 @@ module UG
           category_meta ||= CATEGORIES.each_with_object({}) do |category, memo|
             memo[category] = { 'mode' => '0755', 'uid' => Process.uid, 'gid' => Process.gid }
           end
-          UG::Snapshot.apply_tree_metadata(stage, metadata_entries(manifest['items'], category_meta),
+          apply_tree_metadata(stage, metadata_entries(manifest['items'], category_meta),
                                            owner: owner, error: method(:metadata_error!))
           verify_tree(manifest, category_roots(stage), target_owner: target_owner)
         rescue Gem::Package::Error, Zlib::Error, EOFError
@@ -751,7 +934,7 @@ module UG
       error = lambda do |reason, _path, _st|
         reason == :target ? restore_target_inaccessible! : restore_source_changed!
       end
-      UG::Snapshot.copy_checked_file(item, source, target, error: error)
+      copy_checked_file(item, source, target, error: error)
     end
 
     def self.restore_symlink_item!(item, source, target)
@@ -773,14 +956,14 @@ module UG
       source = File.expand_path(source_root)
       target = File.expand_path(target_root)
       verify_tree(manifest, category_roots(source))
-      UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
+      ensure_target_absent!(target, error: method(:publish_error!))
       overlap!(target, source)
       ensure_parent_plain!(target)
       require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
       category_meta = category_meta_for(source)
       target_owner = evidence['restore']['target_owner']
       owner = target_owner ? target_owner.split(':', 2).map { |part| part.to_i } : nil
-      UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
+      publish_tree(target, error: method(:publish_error!)) do |stage|
         write_category_tree!(stage, source, manifest['items'], category_meta, target_owner: owner)
         verify_tree(manifest, category_roots(stage), target_owner: target_owner)
         verify_tree(manifest, category_roots(source))
@@ -862,10 +1045,10 @@ module UG
       target = File.expand_path(target_root)
       items = account_items(source)
       category_meta = category_meta_for(source)
-      UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
+      ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
       overlap!(target, source)
-      UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
+      publish_tree(target, error: method(:publish_error!)) do |stage|
         write_category_tree!(stage, source, items, category_meta)
         restore_content_mismatch! unless account_items_equal?(items, account_items(stage))
         restore_source_changed! unless account_items_equal?(items, account_items(source))
@@ -902,7 +1085,7 @@ module UG
           ensure_parent_plain!(held)
         end
       end
-      UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
+      ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
       overlap!(target, old_source, fresh, held)
       created_held = false

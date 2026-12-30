@@ -3129,7 +3129,7 @@
 -        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
 +        approval['sha256'] == backup['sha256'] &&
 
-@ 54.1 core/lib/snapshot.rb
+@ 54.1 migrate/account.rb
 -        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => sha,
 +        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
 
@@ -3477,8 +3477,8 @@
 +        prune_slots = []
 
 @ 47.45 core/lib/snapshot.rb
--      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
-+      false
+-      sidecar = JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
++      sidecar = false
 
 @ 47.46 core/lib/files.rb
 -      return busy&.call unless file
@@ -3488,7 +3488,7 @@
 -      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
 +      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
 
-@ 54.8 core/lib/snapshot.rb
+@ 54.8 migrate/account.rb
 -        Files.remove_tree(stage, cleanup: true) unless renamed
 +        nil
 
@@ -3856,8 +3856,8 @@
 +      raise unsafe!("#{rel} #{hard_text}") if false
 
 @ 47.73 core/lib/snapshot.rb
--                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
-+                         walk_home_entries_in!(File.join(trial_dir, 'data'), [])
+-          data_entries = walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
++          data_entries = walk_home_entries_in!(File.join(trial_dir, 'data'), [])
 
 @ 47.74 core/lib/recovery.rb
 -      unless Digest::SHA256.hexdigest(JSON.generate(wish_entry)) == request
@@ -4204,18 +4204,18 @@
 +        test_stop!('quiesce')
 
 @ 62.44 core/lib/snapshot.rb
--        copy_file_validated!(File.join(source_root, entry['path']), dst, entry, file_mode.call(entry), max_bytes, error_code)
+-        Paths.copy_file(File.join(source_root, entry['path']), dst, mode: file_mode.call(entry),
+-                        expected_sha: entry['sha256'], expected_size: entry['size'],
+-                        max_bytes: max_bytes, error: copy_error!(error_code, written: true))
 -        after_file.call(entry) if after_file
 +        after_file.call(entry) if after_file
-+        copy_file_validated!(File.join(source_root, entry['path']), dst, entry, file_mode.call(entry), max_bytes, error_code)
++        Paths.copy_file(File.join(source_root, entry['path']), dst, mode: file_mode.call(entry),
++                        expected_sha: entry['sha256'], expected_size: entry['size'],
++                        max_bytes: max_bytes, error: copy_error!(error_code, written: true))
 
 @ 62.45 core/lib/snapshot.rb
--    def journal_sidecar?(name)
--      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
--    end
-+    def journal_sidecar?(name)
-+      false
-+    end
+-      sidecar = JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
++      sidecar = false
 
 @ 62.46 core/lib/recovery.rb
 -        ts['pending'] = nil
@@ -4588,7 +4588,7 @@
 +      %w[kind target].all? { |field| left[field] == right[field] }
 
 @ 65.6 core/lib/snapshot.rb
--      return unless st.file? && st.size > 0 && journal_sidecar?(name)
+-      return unless sidecar
 +      return
 
 @ 65.7 core/lib/switch.rb
