@@ -97,8 +97,7 @@ ug_user_check() {
   [[ $(ug_user_attr "$1" IsHidden) == 1 && $(ug_user_attr "$1" Password) == '*' ]] || return 1
   local shell
   shell=$(ug_user_attr "$1" UserShell) || return 1
-  [[ -n $shell && ( -z ${4:-} || $shell == "$4" ) ]] || return 1
-  [[ -z ${5:-} || $(ug_user_attr "$1" NFSHomeDirectory) == "$5" ]] || return 1
+  [[ -n $shell && ( -z ${4:-} || $shell == "$4" ) && ( -z ${5:-} || $(ug_user_attr "$1" NFSHomeDirectory) == "$5" ) ]] || return 1
   ! ug_is_admin "$1"
 }
 ug_home_make() {
@@ -155,36 +154,30 @@ ug_group_primary_gid() {
   printf '%s\n' "$v"
 }
 ug_next_gid() { ug_next_id Groups PrimaryGroupID 400; }
-ug_stage_group_dump() {
-  local raw
-  raw=$(dscl -plist . -readall /Groups RecordName GroupMembership GroupMembers NestedGroups GeneratedUID 2>/dev/null) && [[ -n $raw ]] || return 1
-  printf '%s\n' "$raw" | /usr/bin/plutil -convert json -o - -- - 2>/dev/null
-}
 ug_stage_group_clean() {
-  local user_guid='' json
+  local user_guid='' raw json
   if ug_user_exists "$ug_stage_name"; then
     user_guid=$(ug_user_attr "$ug_stage_name" GeneratedUID 2>/dev/null) && [[ -n $user_guid ]] || return 1
   fi
-  json=$(ug_stage_group_dump) && [[ -n $json ]] || return 1
+  raw=$(dscl -plist . -readall /Groups RecordName GroupMembership GroupMembers NestedGroups GeneratedUID 2>/dev/null) && [[ -n $raw ]] || return 1
+  json=$(printf '%s\n' "$raw" | /usr/bin/plutil -convert json -o - -- - 2>/dev/null) && [[ -n $json ]] || return 1
   printf '%s\n' "$json" | /usr/bin/ruby -rjson -e '
 data = JSON.parse(STDIN.read)
 exit(1) unless data.is_a?(Array)
-key = "dsAttrTypeStandard:"
+k = "dsAttrTypeStandard:"
 ug, user_guid = ARGV.map(&:to_s)
-own = data.select { |r| r.is_a?(Hash) && (r[key + "RecordName"] || []).include?(ug) }
+own = data.select { |r| r.is_a?(Hash) && (r[k + "RecordName"] || []).include?(ug) }
 exit(1) unless own.length == 1
 own = own[0]
-names = own[key + "RecordName"] || []
-guid = (own[key + "GeneratedUID"] || []).first.to_s
-exit(1) unless names == [ug] && !guid.empty?
-exit(1) unless (own[key + "GroupMembership"] || []).all? { |m| m == ug }
-exit(1) unless (own[key + "NestedGroups"] || []).empty?
-exit(1) unless (own[key + "GroupMembers"] || []).all? { |m| !user_guid.empty? && m == user_guid }
+guid = (own[k + "GeneratedUID"] || []).first.to_s
+exit(1) unless own[k + "RecordName"] == [ug] && !guid.empty?
+exit(1) unless (own[k + "GroupMembership"] || []).all? { |m| m == ug } && (own[k + "NestedGroups"] || []).empty?
+exit(1) unless (own[k + "GroupMembers"] || []).all? { |m| !user_guid.empty? && m == user_guid }
 data.each do |r|
   next unless r.is_a?(Hash) && !r.equal?(own)
-  exit(1) if (r[key + "GroupMembership"] || []).include?(ug)
-  exit(1) if (r[key + "GroupMembers"] || []).any? { |m| (!user_guid.empty? && m == user_guid) || m == guid }
-  exit(1) if (r[key + "NestedGroups"] || []).include?(guid)
+  exit(1) if (r[k + "GroupMembership"] || []).include?(ug)
+  exit(1) if (r[k + "GroupMembers"] || []).any? { |m| m == guid || (!user_guid.empty? && m == user_guid) }
+  exit(1) if (r[k + "NestedGroups"] || []).include?(guid)
 end
 exit(0)
 ' "$ug_stage_name" "$user_guid" >/dev/null 2>&1
@@ -193,8 +186,7 @@ ug_id_count() { dscl . -list "/$1" "$2" 2>/dev/null | awk -v id="$3" '$NF == id 
 ug_stage_group_check() {
   local gid=$1
   [[ $gid =~ ^[0-9]+$ ]] && (( gid >= 400 )) || return 1
-  [[ $(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) == "$gid" ]] || return 1
-  [[ $(ug_id_count Groups PrimaryGroupID "$gid") == 1 ]] || return 1
+  [[ $(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) == "$gid" && $(ug_id_count Groups PrimaryGroupID "$gid") == 1 ]] || return 1
   ug_stage_group_clean || return 1
   return 0
 }

@@ -347,19 +347,13 @@ ug_root_repair_firewall_loader() {
   ug_repair_item anchor || return $?
   for kind in pfloader pfdaemon; do
     value=$(ug_item_value "$kind"); logical=$value; p=$(ug_path "$value")
-    if [[ -e $p || -L $p ]]; then
-      [[ -f $p && ! -L $p ]] || { ug_repair_refusal "$ug_exit_unsafe" "file $logical is not a plain file"; return $?; }
-      ug_record_has "$kind $value" || { ug_repair_refusal "$ug_exit_unsafe" "file $logical already exists and the record does not name it"; return $?; }
-      ug_item_check "$kind" "$value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "file $logical exists but does not match the recorded firewall loader"; return $?; }
-    else
-      missing+=("$kind")
-    fi
+    if [[ ! -e $p && ! -L $p ]]; then missing+=("$kind"); continue; fi
+    [[ -f $p && ! -L $p ]] || { ug_repair_refusal "$ug_exit_unsafe" "file $logical is not a plain file"; return $?; }
+    ug_record_has "$kind $value" || { ug_repair_refusal "$ug_exit_unsafe" "file $logical already exists and the record does not name it"; return $?; }
+    ug_item_check "$kind" "$value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "file $logical exists but does not match the recorded firewall loader"; return $?; }
   done
   for label in "$ug_fw_prod_daemon_label" "$ug_fw_loader_label"; do
-    if launchctl print "system/$label" >/dev/null 2>&1; then
-      ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $label is loaded; boot it out before repair"
-      return $?
-    fi
+    launchctl print "system/$label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $label is loaded; boot it out before repair"; return $?; }
   done
   for kind in ${missing[@]+"${missing[@]}"}; do
     case $kind in

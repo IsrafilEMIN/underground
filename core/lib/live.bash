@@ -27,6 +27,14 @@ ug_refuse_plain_file() {
   p=$(ug_path "$logical"); [[ -e $p || -L $p ]] || return 0
   if (( ug_record_present )) && ug_record_has "$kind $logical"; then [[ -f $p && ! -L $p ]] || ug_refuse 77 "$display is not a plain file"; else ug_refuse 77 "$display already exists and the record does not name it"; fi
 }
+# The parent com.apple belongs to macOS: /etc/pf.conf reads every anchor below it.
+ug_refuse_anchor_conflicts() {
+  local a=$1 line
+  while IFS= read -r line; do
+    [[ -n $line && $line != "$a" && $line != "${a%/*}" ]] || continue
+    ug_names_conflict "$a" "$line" && ug_refuse 77 "anchor $a conflicts with existing anchor $line"
+  done <<<"$2"
+}
 ug_plan_refusal_checks() {
   local logical logical_fs parent canon_code entry f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode spec
   local -a live=()
@@ -41,17 +49,8 @@ ug_plan_refusal_checks() {
     if printf '%s\n' "$anchors" | grep -qxF -- "$ug_live_anchor"; then ug_refuse 77 "live anchor $ug_live_anchor is present; production firewall requires the live installation removed"; fi
     if printf '%s\n' "$anchors" | grep -qxF -- "$ug_anchor"; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
   fi
-  # The parent com.apple belongs to macOS: /etc/pf.conf reads every anchor below it.
-  while IFS= read -r line; do
-    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
-    ug_names_conflict "$ug_anchor" "$line" && ug_refuse 77 "anchor $ug_anchor conflicts with existing anchor $line"
-  done <<<"$anchors"
-  if [[ $fw_mode == production ]]; then
-    while IFS= read -r line; do
-      [[ -n $line && $line != "$ug_prod_anchor" && $line != "${ug_prod_anchor%/*}" ]] || continue
-      ug_names_conflict "$ug_prod_anchor" "$line" && ug_refuse 77 "anchor $ug_prod_anchor conflicts with existing anchor $line"
-    done <<<"$anchors"
-  fi
+  ug_refuse_anchor_conflicts "$ug_anchor" "$anchors"
+  if [[ $fw_mode == production ]]; then ug_refuse_anchor_conflicts "$ug_prod_anchor" "$anchors"; fi
   live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
   [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
   for port in $ug_live_ports; do [[ $port == "$ug_pf_port" ]] && ug_refuse 77 "port $ug_pf_port is a live port"; done
@@ -82,31 +81,38 @@ ug_plan_refusal_checks() {
   done
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_item_check sshfile "$ug_ssh_file_logical" || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   for logical in "$ug_anchor" "$ug_prod_anchor"; do rules=$(ug_pf_anchor_rules "$logical" 2>/dev/null) || rules=''; [[ -z $rules ]] || { (( ug_record_present )) && ug_record_has "anchor $logical" || ug_refuse 77 "anchor $logical already holds rules and the record does not name it"; }; done
-  for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
-    [[ -e $f || -L $f ]] || continue
-    case ${f##*/} in
-      underground.firewall.plist|underground.firewall-production.plist)
-        logical=/Library/LaunchDaemons/${f##*/}
-        ug_refuse_plain_file "$logical" pfdaemon "$logical"
-        continue ;;
-      underground.tools.plist)
-        (( ${cfg_sync:-0} )) && continue
-        (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist" && continue ;;
-      underground.sources.plist)
-        (( ${cfg_sync:-0} )) && continue
-        (( ug_record_present )) && ug_record_has "syncagent /Library/LaunchDaemons/underground.sources.plist" && continue ;;
-    esac
-    ug_refuse 77 "service file $f exists and ug-setup does not make services"
+  local daemons agents
+  daemons=$(ug_path /Library/LaunchDaemons)
+  agents=$(ug_path "$cfg_owner_home/Library/LaunchAgents")
+  for dir in "$daemons" "$agents"; do
+    for f in "$dir"/underground.*.plist; do
+      [[ -e $f || -L $f ]] || continue
+      logical=/Library/LaunchDaemons/${f##*/}
+      if [[ $dir != "$daemons" ]]; then logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}; fi
+      case $f in
+        "$daemons"/underground.firewall.plist|"$daemons"/underground.firewall-production.plist)
+          ug_refuse_plain_file "$logical" pfdaemon "$logical"
+          continue ;;
+        "$daemons"/underground.tools.plist)
+          (( ${cfg_sync:-0} )) && continue
+          (( ug_record_present )) && ug_record_has "toolsdaemon $logical" && continue ;;
+        "$daemons"/underground.sources.plist|"$agents"/underground.sources.plist)
+          (( ${cfg_sync:-0} )) && continue
+          (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+        "$agents"/underground.svc.*.plist) continue ;;
+      esac
+      ug_refuse 77 "service file $f exists and ug-setup does not make services"
+    done
   done
-  for spec in "$ug_fw_loader_label|/Library/LaunchDaemons/underground.firewall.plist|ug_firewall_loaded_check" "$ug_fw_prod_daemon_label|/Library/LaunchDaemons/underground.firewall-production.plist|ug_firewall_prod_loaded_check"; do
-    IFS='|' read -r line logical_fs f <<<"$spec"
-    if launchctl print "system/$line" >/dev/null 2>&1; then
-      if ! (( ug_record_present )) || ! ug_record_has "pfdaemon $logical_fs"; then
-        ug_refuse 77 "LaunchDaemon $line is loaded and the record does not name it"
-      elif ! "$f"; then
-        ug_refuse 77 "LaunchDaemon $line is loaded but does not match the protected firewall loader and plist"
-      fi
+  for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
+    launchctl print "system/$label" >/dev/null 2>&1 || continue
+    logical_fs=/Library/LaunchDaemons/$label.plist
+    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon $logical_fs"; then
+      ug_refuse 77 "LaunchDaemon $label is loaded and the record does not name it"
+      continue
     fi
+    if [[ $label == "$ug_fw_prod_daemon_label" ]]; then f=ug_firewall_prod_loaded_check; else f=ug_firewall_loaded_check; fi
+    "$f" || ug_refuse 77 "LaunchDaemon $label is loaded but does not match the protected firewall loader and plist"
   done
   if (( ${cfg_sync:-0} == 0 )); then
     if [[ ${ug_os:-unknown} != Darwin ]]; then
@@ -117,16 +123,6 @@ ug_plan_refusal_checks() {
       ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
     fi
   fi
-  for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
-    [[ -e $f || -L $f ]] || continue
-    case ${f##*/} in
-      underground.svc.*.plist) continue ;;
-      underground.sources.plist)
-        (( ${cfg_sync:-0} )) && continue
-        (( ug_record_present )) && ug_record_has "syncagent $cfg_owner_home/Library/LaunchAgents/underground.sources.plist" && continue ;;
-    esac
-    ug_refuse 77 "service file $f exists and ug-setup does not make services"
-  done
   ug_account_plan_check sshgroup
   ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
   for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done

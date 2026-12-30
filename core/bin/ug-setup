@@ -16,11 +16,10 @@ setup_preview_error() {
   local json=$1 rc=$2 out text action
   out=$(UG_PREVIEW="$json" /usr/bin/ruby -rjson -e '
 begin
-  doc = JSON.parse(ENV.fetch("UG_PREVIEW"))
-  e = doc.fetch("error", doc)
-  raise unless e.is_a?(Hash)
-  text = e["text"]
-  action = e["do"]
+  d = JSON.parse(ENV.fetch("UG_PREVIEW"))
+  e = d["error"]
+  e = d unless e.is_a?(Hash)
+  text, action = e["text"], e["do"]
   raise unless text.is_a?(String) && !text.empty? && action.is_a?(String) && !action.empty?
   puts "#{text}\t#{action}"
 rescue StandardError
@@ -29,32 +28,33 @@ end' 2>/dev/null) || out=$'the source preview failed\tcheck the settings and try
   text=${out%%$'\t'*}; action=${out#*$'\t'}
   ug_error ug-setup "$rc" "$text" "$action"
 }
+setup_preview_get() {
+  preview=''; rc=0
+  preview=$("$@") || rc=$?
+  return "$rc"
+}
 setup_preview_print() {
   local json=$1 cfg=$2 out
   out=$(UG_PREVIEW="$json" /usr/bin/ruby -rjson - "$cfg" <<'RUBY' 2>/dev/null
-config_path = ARGV.fetch(0)
 data = JSON.parse(ENV.fetch('UG_PREVIEW'))
-binding = data['source_binding']
-raise 'invalid preview' unless binding.is_a?(Hash)
-mode = binding['mode'].to_s
-status = binding['status'].to_s
-branch = binding['branch']
-remote = binding['remote']
-commit = (binding['commit'] || data['commit']).to_s
-placed = data['placed']
-held = data['held']
+b = data['source_binding']
+raise 'invalid preview' unless b.is_a?(Hash)
+mode = b['mode'].to_s
+branch = b['branch']
+remote = b['remote']
+status = b['status'].to_s
 lines = ['source binding preview:', '  mode: ' + mode]
 lines << '  branch: ' + branch.to_s if branch.is_a?(String) && !branch.empty?
 lines << '  remote: ' + remote.to_s if mode == 'local-git' && remote.is_a?(String) && !remote.empty?
-lines << '  commit: ' + commit
-lines << '  placed: ' + (placed.is_a?(Array) ? placed.length : 0).to_s
-lines << '  held: ' + (held.is_a?(Array) ? held.length : 0).to_s
+lines << '  commit: ' + (b['commit'] || data['commit']).to_s
+lines << '  placed: ' + (data['placed'].is_a?(Array) ? data['placed'].length : 0).to_s
+lines << '  held: ' + (data['held'].is_a?(Array) ? data['held'].length : 0).to_s
 lines << '  root declarations: valid'
 lines << '  status: ' + status
 if status == 'approval-required' || status == 'changed'
-  plan = binding['plan_id'].to_s
+  plan = b['plan_id'].to_s
   lines << '  plan id: ' + plan
-  lines << '  approve: ug-setup --config ' + config_path + ' --approve-source ' + plan
+  lines << '  approve: ug-setup --config ' + ARGV.fetch(0) + ' --approve-source ' + plan
 end
 puts lines
 RUBY
@@ -118,12 +118,7 @@ if (( approve_set )); then
   (( ${cfg_sync:-0} )) || ug_stop ug-setup refused 'nothing connected to withdraw; add source to host.yml'
   sync_bin=$cfg_folder/bin/ug-sync
   [[ -x $sync_bin ]] || ug_stop ug-setup refused 'sync is not installed; run ug-setup once without --approve-withdrawal'
-  preview=''; rc=0
-  preview=$("$sync_bin" --check --json --config "$config" 2>/dev/null) || rc=$?
-  if (( rc != 0 )); then
-    setup_preview_error "$preview" "$rc"
-    exit "$rc"
-  fi
+  setup_preview_get "$sync_bin" --check --json --config "$config" 2>/dev/null || { setup_preview_error "$preview" "$rc"; exit "$rc"; }
   msg=''
   msg=$(UG_PREVIEW="$preview" /usr/bin/ruby -I "$src/lib" -rplaces -rjson - "$cfg_folder/owner" "$approve" <<'RUBY'
 data, plan = ARGV
@@ -149,9 +144,7 @@ RUBY
 fi
 if (( approve_source_set )); then
   owner_dir=$(ug_sync_owner_dir_path)
-  preview=''; rc=0
-  preview=$(ug_sync_source_preview_json "$config" "$owner_dir") || rc=$?
-  if (( rc != 0 )); then setup_preview_error "$preview" "$rc"; exit "$rc"; fi
+  setup_preview_get ug_sync_source_preview_json "$config" "$owner_dir" || { setup_preview_error "$preview" "$rc"; exit "$rc"; }
   approve_source_doc=''; rc=0
   approve_source_doc=$(setup_source_ruby doc "$preview") || rc=$?
   (( rc == 0 )) || exit "$rc"
@@ -170,12 +163,7 @@ if (( check || (remove == 0 && remove_sync == 0 && repair_loader == 0) )); then
 fi
 if (( check )); then
   if (( ${cfg_sync:-0} )) && [[ ${cfg_source:-} == /* ]]; then
-    preview=''; rc=0
-    preview=$(ug_sync_source_preview_json "$config" "$(ug_sync_owner_dir_path)") || rc=$?
-    if (( rc != 0 )); then
-      setup_preview_error "$preview" "$rc"
-      exit "$rc"
-    fi
+    setup_preview_get ug_sync_source_preview_json "$config" "$(ug_sync_owner_dir_path)" || { setup_preview_error "$preview" "$rc"; exit "$rc"; }
     setup_preview_print "$preview" "$config" || { rc=$?; setup_preview_error "$preview" "$rc"; exit "$rc"; }
   fi
   printf 'check: no refusal visible without root; nothing was changed\n'; exit 0
