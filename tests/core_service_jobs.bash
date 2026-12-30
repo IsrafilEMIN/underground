@@ -37,8 +37,8 @@ cj_recv_run() {
 }
 
 cj_receiver_walls_env() {
-  export SV_AGENT_UID=4242 SV_NO_LIVE=1 SV_RECEIVER=1
-  unset SV_FAKE_UID SV_OWNER_UID SV_OWNER_PW_HOME SV_LIVE_HOME
+  export SV_AGENT_UID=4242 SV_FAKE_UID=4242 SV_NO_LIVE=1 SV_RECEIVER=1
+  unset SV_OWNER_UID SV_OWNER_PW_HOME SV_LIVE_HOME
 }
 
 cj_receiver_walls_done() {
@@ -422,6 +422,8 @@ RUBY
   short=$(/usr/bin/ruby -e 'print "a" * 63')
   plist=$SV_AGENT_HOME/Library/LaunchAgents/underground.svc.one.plist
   req=$(/usr/bin/ruby "$SV_T/digest_req.rb" "$log" "$SV_AGENT_HOME" "$SV_ROOT" '' always)
+  SV_AGENT_UID=4243 cj_recv_run "$req"
+  assert_eq identity "$(printf '%s' "$CJ_OUT" | sv_jget reason)" 'a mismatched account number is refused before job validation'
   cj_recv_run "$req"
   assert_eq false "$(printf '%s' "$CJ_OUT" | sv_jget ok)" 'an always job without a digest is refused'
   assert_eq unsafe_job "$(printf '%s' "$CJ_OUT" | sv_jget reason)" 'missing digest reason is unsafe_job'
