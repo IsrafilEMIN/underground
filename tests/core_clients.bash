@@ -1190,3 +1190,19 @@ t_52_19() {
       ;;
   esac
 }
+
+t_52_20() {
+  ug_mktemp_dir
+  local schema=$UG_TMPDIR/schema.json config=$UG_TMPDIR/config.json out
+  printf '{"format":"json","keys":{"a":"string"}}\n' >"$schema" || fail 'cannot write validator schema'
+  printf '{"a":1,"z":2}\n' >"$config" || fail 'cannot write validator config'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rschema -e '
+    begin
+      UG::Schema.validate_config(UG::Files.strict_json(File.read(ARGV[0])), ARGV[1])
+      puts "accepted"
+    rescue UG::Schema::Invalid => error
+      puts "#{error.reason} #{error.path.inspect}"
+    end
+  ' "$schema" "$config")
+  assert_eq 'type ["a"]' "$out" 'validate_config checks unknown and type per key'
+}

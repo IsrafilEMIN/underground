@@ -1846,3 +1846,14 @@ t_40_51() {
   [[ ! -e $CA_FS/opt/underground/authorized_keys ]] || fail 'the refused install wrote the key folder'
   assert_eq "$before" "$(<"$CA_FS/opt/underground/record")" 'the refused install leaves the record unchanged'
 }
+
+t_40_52() {
+  ca_fixture
+  local rc=0 out err=$CA_T/err
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: ""\n  login_keys: [%s]\n' \
+    "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  out=$(UG_CONFIG_SETUP=1 /usr/bin/ruby "$UG_REPO_ROOT/core/lib/config.rb" "$CA_CONFIG" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'an empty account folder is refused'
+  assert_eq '' "$out" 'a refused config prints nothing on stdout'
+  assert_contains 'account.folder is empty' "$(<"$err")" 'the refused empty folder is named'
+}

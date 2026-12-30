@@ -1625,3 +1625,11 @@ RUBY
   ! grep -q -F -- '--set-path=/beta' "$SV_ST/tailscale.log" || fail 'the switch touched the foreign route'
   sv_tcp_listener_stop
 }
+
+t_50_99() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rcli -e '
+    print UG::CLI.parse("ug-switch", ["--root="])[:error]
+  ')
+  assert_eq '--root needs a path' "$out" 'ug-switch --root= names the needed root path'
+}

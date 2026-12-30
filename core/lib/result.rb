@@ -58,7 +58,7 @@ module UG
     end
 
     def error_fields(error, action_key: 'action', fallback: nil)
-      action = error.action.to_s.empty? ? fallback : error.action
+      action = (error.action.nil? || error.action.empty?) && fallback ? fallback : error.action
       { 'code' => error.code, 'id' => error.id, 'text' => error.message, action_key => action }
     end
 
@@ -69,11 +69,10 @@ module UG
     end
 
     def scrub(text, paths: [], values: [], limit: 400)
-      raw = text.to_s.dup
-      values.compact.reject(&:empty?).each do |value|
-        raw = raw.gsub(value.dup.force_encoding(Encoding::UTF_8).scrub(''), '[removed]')
+      raw = values.compact.reject(&:empty?).inject(text.to_s.dup) do |text, value|
+        text.gsub(value.dup.force_encoding(Encoding::UTF_8).scrub(''), '[removed]')
       rescue Encoding::CompatibilityError, ArgumentError
-        next
+        text
       end
       paths.each do |path|
         raw = raw.gsub(/#{Regexp.escape(path)}(?:\/[^\s,;:()\[\]"']*)?/, '[removed]') unless path.empty?

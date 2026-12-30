@@ -5594,3 +5594,25 @@
 @ 62.59 core/lib/snapshot.rb
 -          message = read_account_message(ctl_r)
 -          raise_account_payload(message) unless message[0] == 'ready'
+
+@ 40.52 core/lib/config.rb
+-  puts defaults.map { |k, d| "#{k}\t#{a.key?(k) ? str!(a[k], "account.#{k}") : d}" }
++  defaults.each { |k, d| puts "#{k}\t#{a.key?(k) ? str!(a[k], "account.#{k}") : d}" }
+
+@ 46.6 core/lib/result.rb
+-      action = (error.action.nil? || error.action.empty?) && fallback ? fallback : error.action
++      action = error.action.to_s.empty? ? fallback : error.action
+
+@ 50.99 core/lib/cli.rb
+-        options: SWITCH_OPTIONS + [[%w[--root], :root, :path, { message: '--root needs a path' }]] }
++        options: SWITCH_OPTIONS + [[%w[--root], :root, :path]] }
+
+@ 52.20 core/lib/schema.rb
+-      doc.each do |key, value|
+-        invalid!(:unknown, [key]) unless schema['keys'].key?(key)
+-        invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) }
+-      end
++      doc.each_key { |key| invalid!(:unknown, [key]) unless schema['keys'].key?(key) }
++      doc.each do |key, value|
++        invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) }
++      end

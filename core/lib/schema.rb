@@ -95,8 +95,10 @@ module UG
 
     def validate_config(schema, path)
       doc = schema_ok?(schema) ? parse_strict(schema['format'], read_config(path)) : invalid!(:schema)
-      doc.each_key { |key| invalid!(:unknown, [key]) unless schema['keys'].key?(key) }
-      doc.each { |key, value| invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) } }
+      doc.each do |key, value|
+        invalid!(:unknown, [key]) unless schema['keys'].key?(key)
+        invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) }
+      end
       true
     end
 

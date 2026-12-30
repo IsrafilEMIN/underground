@@ -2,7 +2,10 @@
 require_relative 'schema'
 require 'etc'
 LATER = %w[modules guard_extra env_keys].freeze
-def bad!(t); warn t; exit 78; end
+def bad!(t)
+  warn t
+  exit 78
+end
 def str!(v, f)
   bad!("#{f} is missing") if v.nil?
   bad!("#{f} must be text") unless v.is_a?(String)
@@ -20,12 +23,12 @@ def main
     bad!('missing or invalid YAML field') if %i[key duplicate].include?(e.reason)
     bad!("#{path} is not valid YAML: #{(e.cause || e).message.lines.first.to_s.strip}")
   end
-  bad!("#{path} must hold a map") unless (doc ||= {}).is_a?(Hash)
-  sync_field = false
+  doc = {} if doc.nil?
+  bad!("#{path} must hold a map") unless doc.is_a?(Hash)
+  sync_field = doc.keys.any? { |k| k != 'account' && UG::Schema::HOST_FIELDS.include?(k) }
   doc.each_key do |k|
     next if k == 'account'
     bad!("#{k}: not built yet") if LATER.include?(k)
-    sync_field = true if UG::Schema::HOST_FIELDS.include?(k)
     next if UG::Schema::HOST_FIELDS.include?(k)
     bad!("unknown field #{k.inspect}")
   end
@@ -42,7 +45,7 @@ def main
   a.each_key { |k| bad!("unknown field account.#{k}") unless UG::Schema::ACCOUNT_FIELDS.include?(k) }
   me = Etc.getpwuid(Process.uid).name
   defaults = { 'name' => 'underground', 'owner' => me, 'folder' => UG::Schema::DEFAULT_FOLDER }
-  defaults.each { |k, d| puts "#{k}\t#{a.key?(k) ? str!(a[k], "account.#{k}") : d}" }
+  puts defaults.map { |k, d| "#{k}\t#{a.key?(k) ? str!(a[k], "account.#{k}") : d}" }
   puts "sync_field\t#{sync_field ? 1 : 0}"
   puts "login_keys_omitted\t1" unless a.key?('login_keys')
   if a.key?('login_keys')

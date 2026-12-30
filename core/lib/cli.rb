@@ -48,9 +48,9 @@ module UG
         options: [JSON_FLAG, [%w[--runner-code], :runner_code, :flag],
                   [%w[--root], :root, :path, { inline: false }], [%w[--config], :config, :path, { inline: false }],
                   *%w[job reconcile].map { |n| [["--#{n}"], n.to_sym, :name, { inline: false }] }] },
-      'ug-switch' => {
+      'ug-switch' => { status: true, dash: '--',
         usage: 'usage: ug-switch --config PATH [--json] [--receipt PATH --move-id ID] [--wait N] on|off NAME | status',
-        status: true, dash: '--', options: SWITCH_OPTIONS + [[%w[--root], :root, :path]] }
+        options: SWITCH_OPTIONS + [[%w[--root], :root, :path, { message: '--root needs a path' }]] }
     }.freeze
 
     module_function
@@ -67,8 +67,7 @@ module UG
     end
 
     def parse_options(argv, spec, result)
-      values, positional = result[:values], result[:positional]
-      args = argv.dup
+      values, positional, args = result[:values], result[:positional], argv.dup
       until args.empty?
         arg = args.shift
         if arg.start_with?(spec.fetch(:dash, '-'))
