@@ -3494,8 +3494,8 @@
 +      false
 
 @ 47.46 core/lib/recovery.rb
--      return file if file.flock(File::LOCK_EX | File::LOCK_NB)
-+      return file if true
+-      return busy ? busy.call : nil if file.nil?
++      return nil if file.nil?
 
 @ 54.7 migrate/account.rb
 -      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
@@ -3837,9 +3837,9 @@
 -        event = public_event(run, stamp, 'end', prev, cursor)
 +        event = public_event(run, stamp, 'begin', prev, cursor)
 
-@ 47.64 core/lib/recovery.rb
--        out_path = File.join(store, ".out.#{Process.pid}.#{rand(1_000_000)}")
-+        out_path = File.join(File.dirname(chdir), ".out.#{Process.pid}.#{rand(1_000_000)}")
+@ 47.64 core/lib/process.rb
+-        out_path = File.join(dir || File.dirname(chdir.to_s), ".out.#{::Process.pid}.#{rand(1_000_000)}")
++        out_path = File.join(File.dirname(chdir.to_s), ".out.#{::Process.pid}.#{rand(1_000_000)}")
 
 @ 47.65 core/lib/recovery.rb
 -        raise unsafe!("#{trial_root} must not be writable by group or others") if (st.mode & 0o022) != 0
@@ -3894,8 +3894,8 @@
 +      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if false
 
 @ 47.78 core/lib/recovery.rb
--        tool_lock = acquire_tool_lock!(tool) if tool
-+        tool_lock = nil
+-          with_tool_lock(tool) { yield }
++          yield
 
 @ 44.36 core/lib/events.rb
 -      bad.call('wrong program') unless data['program'] == PROGRAM
@@ -4081,13 +4081,13 @@
 +      false
 
 @ 62.25 core/lib/recovery.rb
--        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
--        pending['stage'] = 'reverting'
-+        unless system('git', 'ls-remote', 'https://127.0.0.1:9/offline.git', out: File::NULL, err: File::NULL)
-+          raise snapshot_bad!('snapshot verification: the release fetch failed offline', 77)
-+        end
-+        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
-+        pending['stage'] = 'reverting'
+-      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
+-      pending['stage'] = 'reverting'
++      unless system('git', 'ls-remote', 'https://127.0.0.1:9/offline.git', out: File::NULL, err: File::NULL)
++        raise snapshot_bad!('snapshot verification: the release fetch failed offline', 77)
++      end
++      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
++      pending['stage'] = 'reverting'
 
 @ 62.26 core/lib/snapshot.rb
 -      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
@@ -4235,14 +4235,14 @@
 +        ts['blocked'] = nil
 
 @ 62.47 core/lib/recovery.rb
--        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
--        pending['stage'] = 'reverting'
--        save_state(state)
--        test_stop!('rollback')
-+        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
-+        pending['stage'] = 'trial'
-+        save_state(state)
-+        test_stop!('rollback')
+-      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
+-      pending['stage'] = 'reverting'
+-      save_state(state)
+-      test_stop!(stop_at) if stop_at
++      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
++      pending['stage'] = 'trial'
++      save_state(state)
++      test_stop!(stop_at) if stop_at
 
 @ 62.48 core/lib/recovery.rb
 -      prune.each do |slot|

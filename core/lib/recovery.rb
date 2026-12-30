@@ -6,6 +6,8 @@ require 'time'
 require_relative 'sync'
 require_relative 'snapshot'
 require_relative 'result'
+require_relative 'schema'
+require_relative 'process'
 
 module UG
   class Recovery
@@ -24,6 +26,11 @@ module UG
       'cache' => '.cache/ug-data/'
     }.freeze
     RECOVERY_KEYS = %w[stateless trial external shared dependencies].freeze
+    METADATA_TABLE = {
+      'format' => { required: true, type: 'integer', value: 1 },
+      'tools' => { required: true, type: 'map' }
+    }.freeze
+    STATE_TABLE = METADATA_TABLE
 
     def self.stop(code_name, detail)
       UG::Result.stop(PROGRAM, code_name, detail)
@@ -48,7 +55,9 @@ module UG
     end
 
     def self.sanitize_metadata(doc)
-      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+      begin
+        UG::Schema.check(doc, METADATA_TABLE, allow_extra: true)
+      rescue UG::Schema::Invalid
         raise UG::Error.new(77, 'unsafe', 'the recovery metadata is not valid', 'check the protected recovery store')
       end
       out = { 'format' => 1, 'tools' => {} }
@@ -100,8 +109,8 @@ module UG
         raise UG::Error.new(77, 'unsafe', "#{path} is not valid metadata", 'check the protected root')
       end
       doc = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
+        UG::Schema.parse_json(raw)
+      rescue UG::Schema::Invalid
         raise UG::Error.new(77, 'unsafe', "#{path} is not valid JSON", 'check the protected root')
       end
       sanitize_metadata(doc)
@@ -648,11 +657,13 @@ module UG
         raise unsafe!('recovery state is damaged; restore the protected recovery store', 'restore the protected store')
       end
       doc = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
+        UG::Schema.parse_json(raw)
+      rescue UG::Schema::Invalid
         raise unsafe!('recovery state is damaged; restore the protected recovery store', 'restore the protected store')
       end
-      unless doc.is_a?(Hash) && doc['format'] == FORMAT && doc['tools'].is_a?(Hash)
+      begin
+        UG::Schema.check(doc, STATE_TABLE, allow_extra: true)
+      rescue UG::Schema::Invalid
         raise unsafe!('recovery state is damaged; restore the protected recovery store', 'restore the protected store')
       end
       doc
@@ -704,11 +715,10 @@ module UG
       raw = raw.to_s
       raise settings!('places.yml is too large') if raw.bytesize > 2_097_152
       doc = begin
-        UG.yaml(places)
-      rescue UG::Error => e
+        UG::Schema.parse_yaml(raw)
+      rescue UG::Schema::Invalid => e
         raise settings!("places.yml is invalid: #{e.message}")
       end
-      raise settings!('places.yml must hold a map') unless doc.is_a?(Hash)
       [target, dir, doc, Digest::SHA256.hexdigest(raw)]
     end
 
@@ -884,6 +894,14 @@ module UG
       }
     end
 
+    def pending_declarations!(tool, pending, message)
+      decls = declarations(tool)
+      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
+        raise settings!(message)
+      end
+      decls
+    end
+
     def check_home_paths!(rel, include_leaf: true)
       parts = rel.split('/')
       parts = parts[0...-1] unless include_leaf
@@ -1035,39 +1053,42 @@ module UG
       end
     end
 
-    def acquire_writer_lock!(tool, stateful)
-      return nil unless stateful
-      return acquire_writer_lock_local!(tool) if account_context?
-      acquire_writer_lock_as_account!(tool)
+    def with_lock(path, uid:, repair: false, busy: nil, unsafe_action: 'fix what the message names; nothing was changed')
+      file = begin
+        Files.lock(path, uid: uid, repair: repair)
+      rescue Files::Unsafe => e
+        raise unsafe!("#{path} #{e.message}", unsafe_action)
+      end
+      return busy ? busy.call : nil if file.nil?
+      begin
+        yield file
+      ensure
+        Files.unlock(file)
+      end
     end
 
-    def acquire_writer_lock_local!(tool)
+    def with_writer_lock(tool, stateful)
+      return yield unless stateful
+      return with_writer_lock_local(tool) { yield } if account_context?
+      with_writer_lock_as_account(tool) { yield }
+    end
+
+    def with_writer_lock_local(tool)
       rel_root = tool_root_rel(tool, 'state')
       check_home_paths!(rel_root)
       root = File.join(@home, rel_root)
       rst = Files.lstat(root)
-      return nil unless rst
+      return yield unless rst
       raise unsafe!("#{root} must be a plain folder") unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
       lock = File.join(root, '.ug-writer.lock')
       lst = Files.lstat(lock)
       raise unsafe!("#{lock} must not be a link") if lst && lst.symlink?
-      file = begin
-        File.open(lock, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+      busy = -> { raise busy!("writer active for #{tool}; stop trial writers first") }
+      begin
+        with_lock(lock, uid: @account_uid, busy: busy) { yield }
       rescue SystemCallError => e
         raise busy!("writer active for #{tool}: #{e.message}")
       end
-      unless lst
-        begin
-          File.chmod(0o600, lock)
-          chown_if_root!(lock, @account_uid, @account_gid)
-        rescue SystemCallError
-          file.close
-          raise unsafe!("#{lock} cannot be prepared for the tool account")
-        end
-      end
-      return file if file.flock(File::LOCK_EX | File::LOCK_NB)
-      file.close
-      raise busy!("writer active for #{tool}; stop trial writers first")
     end
 
     def writer_lock_child(tool, status_w, sock_child)
@@ -1083,31 +1104,21 @@ module UG
       lock = File.join(root, '.ug-writer.lock')
       lst = Files.lstat(lock)
       raise unsafe!("#{lock} must not be a link in the account folder") if lst && lst.symlink?
-      file = begin
-        File.open(lock, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+      busy = lambda do
+        status_w.puts(JSON.generate([:busy, "writer active for #{tool}; stop trial writers first"]))
+        nil
+      end
+      begin
+        with_lock(lock, uid: @account_uid, busy: busy) do |file|
+          status_w.puts(JSON.generate([:locked]))
+          sock_child.send_io(file)
+        end
       rescue SystemCallError => e
         status_w.puts(JSON.generate([:busy, "writer active for #{tool}: #{e.message}"]))
-        return
-      end
-      unless lst
-        begin
-          File.chmod(0o600, lock)
-        rescue SystemCallError
-          file.close
-          raise unsafe!("#{lock} cannot be prepared for the tool account")
-        end
-      end
-      if file.flock(File::LOCK_EX | File::LOCK_NB)
-        status_w.puts(JSON.generate([:locked]))
-        sock_child.send_io(file)
-        file.close
-      else
-        file.close
-        status_w.puts(JSON.generate([:busy, "writer active for #{tool}; stop trial writers first"]))
       end
     end
 
-    def acquire_writer_lock_as_account!(tool)
+    def with_writer_lock_as_account(tool)
       status_r, status_w = IO.pipe
       sock_parent, sock_child = UNIXSocket.pair
       pid = fork do
@@ -1165,38 +1176,43 @@ module UG
           nil
         end
         raise unsafe!("#{File.join(@home, tool_root_rel(tool, 'state'))} has no writer lock") unless handle
-        return handle
-      end
-      Process.wait2(pid)
-      begin
-        sock_parent.close
-      rescue StandardError
-        nil
-      end
-      case message[0]
-      when 'none'
-        nil
-      when 'busy'
-        raise busy!(message[1])
+        begin
+          yield handle
+        ensure
+          Files.unlock(handle)
+        end
       else
-        raise_account_payload(message)
+        Process.wait2(pid)
+        begin
+          sock_parent.close
+        rescue StandardError
+          nil
+        end
+        case message[0]
+        when 'none'
+          yield
+        when 'busy'
+          raise busy!(message[1])
+        else
+          raise_account_payload(message)
+        end
       end
     end
 
-    def acquire_tools_lock!
+    def with_tools_lock
       path = File.join(@root, 'tools', '.tools.lock')
-      file = begin
-        Files.lock(path, uid: trusted_uid, repair: true)
-      rescue Files::Unsafe => e
-        raise unsafe!("#{path} #{e.message}", 'check the protected tool store')
+      busy = -> { raise busy!('tools busy: the tools daemon holds the tools lock; wait for it to finish',
+                              'wait for the tools daemon and retry') }
+      begin
+        with_lock(path, uid: trusted_uid, repair: true, busy: busy,
+                  unsafe_action: 'check the protected tool store') { yield }
       rescue SystemCallError => e
         raise unsafe!("#{path} cannot be opened: #{e.message}", 'check the protected tool store')
       end
-      file || raise(busy!('tools busy: the tools daemon holds the tools lock; wait for it to finish',
-                          'wait for the tools daemon and retry'))
     end
 
-    def acquire_tool_lock!(tool)
+    def with_tool_lock(tool)
+      return yield if @in_account
       path = File.join(@root, 'tools', tool)
       st = Files.lstat(path)
       raise unsafe!("#{path} must be a protected tool folder") unless st && protected_dir?(st, path)
@@ -1206,57 +1222,24 @@ module UG
         raise unsafe!("#{path} cannot be opened: #{e.message}")
       end
       begin
-        if file.flock(File::LOCK_EX | File::LOCK_NB)
-          file
-        else
-          file.close
+        unless file.flock(File::LOCK_EX | File::LOCK_NB)
           raise busy!("tool busy: another operation is changing #{tool}; wait for it to finish",
                       'wait for the other operation and retry')
         end
-      rescue Exception
-        begin
-          file.close unless file.closed?
-        rescue StandardError
-          nil
-        end
-        raise
+        yield
+      ensure
+        Files.unlock(file)
       end
     end
 
     def with_modify_locks(tool = nil)
       return yield if @in_account
-      tools_lock = acquire_tools_lock!
-      tool_lock = nil
-      begin
-        tool_lock = acquire_tool_lock!(tool) if tool
-        yield
-      ensure
-        Files.unlock(tool_lock)
-        Files.unlock(tools_lock)
-      end
-    end
-
-    def with_tool_lock(tool)
-      return yield if @in_account
-      handle = acquire_tool_lock!(tool)
-      begin
-        yield
-      ensure
-        Files.unlock(handle)
-      end
-    end
-
-    def release_writer_lock(handle)
-      return unless handle
-      begin
-        handle.flock(File::LOCK_UN)
-      rescue StandardError
-        nil
-      end
-      begin
-        handle.close
-      rescue StandardError
-        nil
+      with_tools_lock do
+        if tool
+          with_tool_lock(tool) { yield }
+        else
+          yield
+        end
       end
     end
 
@@ -1456,8 +1439,7 @@ module UG
       check_dependencies!(decls)
       check_boundary!(decls) unless decls[:stateless]
       check_space!(decls, tool, version)
-      lock = acquire_writer_lock!(tool, !decls[:stateless])
-      begin
+      with_writer_lock(tool, !decls[:stateless]) do
         check_boundary!(decls) unless decls[:stateless]
         ts = tool_state(state, tool)
         accepted = initialize_accepted!(ts, tool, decls)
@@ -1494,8 +1476,6 @@ module UG
         }
         save_state(state)
         puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'from' => accepted['version'], 'stage' => 'prepared')
-      ensure
-        release_writer_lock(lock)
       end
     end
 
@@ -1520,15 +1500,11 @@ module UG
       unless %w[prepared protecting].include?(pending['stage'])
         raise refused!("prepare #{tool}@#{version} first")
       end
-      decls = declarations(tool)
-      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
-        raise settings!("the data boundary changed during prepare; prepare #{tool}@#{version} again")
-      end
+      decls = pending_declarations!(tool, pending, "the data boundary changed during prepare; prepare #{tool}@#{version} again")
       check_dependencies!(decls)
       check_boundary!(decls) unless decls[:stateless]
       check_space!(decls, tool, version)
-      lock = acquire_writer_lock!(tool, !decls[:stateless])
-      begin
+      with_writer_lock(tool, !decls[:stateless]) do
         check_boundary!(decls) unless decls[:stateless]
         accepted = ts['accepted']
         unless accepted.is_a?(Hash) && accepted['version'] == pending['from_version']
@@ -1546,8 +1522,6 @@ module UG
         save_state(state)
         puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'stage' => 'protected',
                            'pair' => pair['slot'], 'pair_digest' => pair['pair_digest'])
-      ensure
-        release_writer_lock(lock)
       end
     end
 
@@ -1570,12 +1544,8 @@ module UG
       unless pending['stage'] == 'protected'
         raise refused!("protect #{tool}@#{version} before the trial")
       end
-      decls = declarations(tool)
-      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
-        raise settings!('the protected config revision changed during the trial setup; revert or prepare again')
-      end
-      lock = acquire_writer_lock!(tool, !pending['stateless'])
-      begin
+      decls = pending_declarations!(tool, pending, 'the protected config revision changed during the trial setup; revert or prepare again')
+      with_writer_lock(tool, !pending['stateless']) do
         pair_rec = verify_pair!(pending['from_pair'], tool)
         accepted = ts['accepted']
         unless accepted.is_a?(Hash) && accepted['version'] == pending['from_version']
@@ -1700,8 +1670,6 @@ module UG
         test_stop!('switch')
         puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'stage' => 'trial',
                            'trial_digest' => trial_digest, 'useful' => true)
-      ensure
-        release_writer_lock(lock)
       end
     end
 
@@ -1738,81 +1706,9 @@ module UG
     end
 
     def run_command_captured!(program, args, env, chdir)
-      out_path = nil
-      out_io = nil
-      loop do
-        out_path = File.join(store, ".out.#{Process.pid}.#{rand(1_000_000)}")
-        begin
-          out_io = File.open(out_path, File::RDWR | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
-          out_io.binmode
-          break
-        rescue Errno::EEXIST
-          next
-        end
-      end
-      argv = if @root_mode
-               ['/usr/bin/sudo', '-n', '-u', @account_name, '--', '/usr/bin/env', '-i'] +
-                 env.map { |k, v| "#{k}=#{v}" } +
-                 ['/bin/sh', '-c', 'cd "$HOME" || exit 125; exec "$@"', 'sh', program] + args
-             else
-               [program] + args
-             end
-      pid = nil
-      begin
-        if @root_mode
-          pid = Process.spawn(*argv, chdir: @root, in: File::NULL, out: out_io, err: [:child, :out], unsetenv_others: true)
-        else
-          pid = Process.spawn(env, *argv, chdir: chdir, in: File::NULL, out: out_io, err: [:child, :out], unsetenv_others: true, pgroup: true)
-        end
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + TRIAL_SECONDS
-        status = nil
-        loop do
-          _, st = Process.wait2(pid, Process::WNOHANG)
-          if st
-            status = st
-            break
-          end
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-            begin
-              Process.kill('KILL', -pid)
-            rescue StandardError
-              begin
-                Process.kill('KILL', pid)
-              rescue StandardError
-                nil
-              end
-            end
-            begin
-              Process.wait2(pid)
-            rescue StandardError
-              nil
-            end
-            return [124, '']
-          end
-          sleep 0.05
-        end
-        rc = status.exitstatus || (128 + status.termsig.to_i)
-        out = begin
-          out_io.rewind
-          out_io.read(MAX_OUTPUT) || ''
-        rescue SystemCallError
-          ''
-        end
-        [rc, out.to_s]
-      rescue SystemCallError
-        [77, '']
-      ensure
-        begin
-          out_io.close if out_io && !out_io.closed?
-        rescue StandardError
-          nil
-        end
-        begin
-          File.unlink(out_path) if out_path && Files.lstat(out_path)
-        rescue SystemCallError
-          nil
-        end
-      end
+      UG::Proc.run([program, *args], env: env, chdir: (@root_mode ? @root : chdir),
+                      user: (@root_mode ? @account_name : nil), timeout: TRIAL_SECONDS,
+                      max_output: MAX_OUTPUT, dir: store)
     end
 
     def accept_action(opts)
@@ -1831,12 +1727,8 @@ module UG
       if opts[:confirm].to_s.empty? || opts[:confirm] != pending['trial_digest']
         raise refused!("owner acceptance: record explicit owner acceptance of the exact trial #{pending['trial_digest']}", 'record explicit owner acceptance')
       end
-      decls = declarations(tool)
-      if decls[:config_commit] != pending['config_commit'] || decls[:config_digest] != pending['config_digest']
-        raise settings!('the protected config revision changed during the trial; resolve it before accepting')
-      end
-      lock = acquire_writer_lock!(tool, !pending['stateless'])
-      begin
+      decls = pending_declarations!(tool, pending, 'the protected config revision changed during the trial; resolve it before accepting')
+      with_writer_lock(tool, !pending['stateless']) do
         pair_slot = pending['from_pair'] || active_pair_slot(ts, pending['from_version'])
         raise snapshot_bad!("snapshot verification: no protected pair for #{pending['from_version']}", 77) unless pair_slot
         pair = verify_pair!(pair_slot, tool)
@@ -1913,8 +1805,6 @@ module UG
         finish_cleanup!(tool, ts, state)
         puts JSON.generate('format' => 1, 'tool' => tool, 'version' => version, 'stage' => 'accepted',
                            'pairs' => [keep['version']])
-      ensure
-        release_writer_lock(lock)
       end
     end
 
@@ -1989,6 +1879,36 @@ module UG
                     'free space or retry cleanup')
     end
 
+    def rollback_pending!(tool, ts, state, pending, pair_slot, block_reason:, stop_at: nil)
+      pair_record = nil
+      begin
+        if pair_slot
+          pair_record = verify_pair!(pair_slot, tool)
+        else
+          verify_live_matches_accepted!(tool, ts, pending)
+        end
+      rescue UG::Error => e
+        block_tool!(ts, state, e.message, 'restoring')
+        raise
+      end
+      if pending['trial_slot'] && Files.lstat(File.join(trial_root, tool, pending['version']))
+        preserve_failed!(tool, pending, ts, state)
+      end
+      unless pending['stage'] == 'reverting' || pair_record.nil?
+        begin
+          verify_live_data_matches_snapshot!(pair_record, pending)
+        rescue UG::Error => e
+          block_tool!(ts, state, e.message, 'restoring')
+          raise
+        end
+      end
+      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
+      pending['stage'] = 'reverting'
+      save_state(state)
+      test_stop!(stop_at) if stop_at
+      restore_from_pair_or_live!(tool, ts, state, pending, pair_slot)
+    end
+
     def revert_action(opts)
       tool = validate_tool!(opts[:tool])
       @tool = tool
@@ -2004,40 +1924,11 @@ module UG
           raise refused!("the pending selection for #{tool} is #{pending['version']}, not #{version}")
         end
       end
-      lock = acquire_writer_lock!(tool, !pending['stateless'])
-      begin
+      with_writer_lock(tool, !pending['stateless']) do
         pair_slot = pending['from_pair'] || active_pair_slot(ts, pending['from_version'])
-        pair_record = nil
-        begin
-          if pair_slot
-            pair_record = verify_pair!(pair_slot, tool)
-          else
-            verify_live_matches_accepted!(tool, ts, pending)
-          end
-        rescue UG::Error => e
-          block_tool!(ts, state, e.message, 'restoring')
-          raise
-        end
-        if pending['trial_slot'] && Files.lstat(File.join(trial_root, tool, pending['version']))
-          preserve_failed!(tool, pending, ts, state)
-        end
-        unless pending['stage'] == 'reverting' || pair_record.nil?
-          begin
-            verify_live_data_matches_snapshot!(pair_record, pending)
-          rescue UG::Error => e
-            block_tool!(ts, state, e.message, 'restoring')
-            raise
-          end
-        end
-        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
-        pending['stage'] = 'reverting'
-        save_state(state)
-        test_stop!('rollback')
-        restore_from_pair_or_live!(tool, ts, state, pending, pair_slot)
+        rollback_pending!(tool, ts, state, pending, pair_slot, block_reason: 'restoring', stop_at: 'rollback')
         puts JSON.generate('format' => 1, 'tool' => tool, 'stage' => 'reverted',
                            'version' => pending['from_version'], 'held' => pending['version'])
-      ensure
-        release_writer_lock(lock)
       end
     end
 
@@ -2158,12 +2049,7 @@ module UG
         @tool = tool
         if ts['cleanup'].is_a?(Hash)
           stateful = !(ts['accepted'].is_a?(Hash) && ts['accepted']['stateless'] == true)
-          lock = acquire_writer_lock!(tool, stateful)
-          begin
-            finish_cleanup!(tool, ts, state)
-          ensure
-            release_writer_lock(lock)
-          end
+          with_writer_lock(tool, stateful) { finish_cleanup!(tool, ts, state) }
           summary << { 'tool' => tool, 'stage' => 'cleanup' }
           return
         end
@@ -2172,32 +2058,10 @@ module UG
           summary << { 'tool' => tool, 'stage' => ts['blocked'].is_a?(Hash) ? 'blocked' : 'clean' }
           return
         end
-        lock = acquire_writer_lock!(tool, !pending['stateless'])
-        begin
+        with_writer_lock(tool, !pending['stateless']) do
           pair_slot = pending['from_pair']
           if pair_slot
-            pair_record = nil
-            begin
-              pair_record = verify_pair!(pair_slot, tool)
-            rescue UG::Error => e
-              block_tool!(ts, state, e.message, 'restoring')
-              raise
-            end
-            if pending['trial_slot'] && Files.lstat(File.join(trial_root, tool, pending['version']))
-              preserve_failed!(tool, pending, ts, state)
-            end
-            unless pending['stage'] == 'reverting'
-              begin
-                verify_live_data_matches_snapshot!(pair_record, pending)
-              rescue UG::Error => e
-                block_tool!(ts, state, e.message, 'restoring')
-                raise
-              end
-            end
-            ts['blocked'] = { 'reason' => 'recovering', 'stage' => 'restoring', 'at' => iso }
-            pending['stage'] = 'reverting'
-            save_state(state)
-            restore_from_pair_or_live!(tool, ts, state, pending, pair_slot)
+            rollback_pending!(tool, ts, state, pending, pair_slot, block_reason: 'recovering')
             summary << { 'tool' => tool, 'stage' => 'restored', 'version' => pending['from_version'] }
           else
             begin
@@ -2218,8 +2082,6 @@ module UG
             save_state(state)
             summary << { 'tool' => tool, 'stage' => 'held', 'version' => pending['from_version'] }
           end
-        ensure
-          release_writer_lock(lock)
         end
     end
 
