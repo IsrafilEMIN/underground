@@ -29,6 +29,7 @@ name=
 while [ \$# -gt 0 ]; do
   case \$1 in
     --name) name=\$2; shift 2 ;;
+    --stage-only) shift ;;
     *) shift 2 ;;
   esac
 done

@@ -1888,6 +1888,8 @@ $retained
   - from: proof-services/tick.sh
 owner_only:
   - proof-services/owner
+recovery:
+  stateless: [$PS_TOOL_NAME]
 YAML
   ps_write_services_yml
   ps_validate_services
@@ -3107,6 +3109,35 @@ ps_proof_timed_timeout_rollback() {
   ps_ok 'timed timeout switch rolled the new job off, restored the old test job and left no duplicate'
 }
 
+ps_proof_state_boundary() {
+  local prev=$PS_LAST_COMMIT
+  "$PS_RUBY" -ryaml - "$PS_CHECKOUT" "$PS_TOOL_NAME" "$PS_TOOL_CURRENT_PROGRAM" "$PS_PROOF_TOKEN" <<'RUBY' || ps_die 'cannot prepare state boundary' 1
+dir, tool, program, token = ARGV
+places, services = %w[places.yml services.yml].map { |name| File.join(dir, name) }
+doc = YAML.load_file(places)
+doc.delete('recovery')
+doc['state'] = [".local/state/ug-data/#{tool}/proof-#{token}"]
+File.write(places, YAML.dump(doc))
+doc = YAML.load_file(services)
+service = doc.fetch('services').find { |s| s['name'] == 'aone' }
+service['run'] = ["tool:#{tool}/#{program}", "--config", "store:proof-services/config.txt"]
+File.write(services, YAML.dump(doc))
+RUBY
+  ps_validate_services
+  ps_commit_push 'proof: isolate one writable data directory'
+  ps_wait_status_ok "$PS_LAST_COMMIT"
+  ps_switch_capture --wait 20 on aone
+  ps_expect_eq 0 "$PS_SWITCH_RC" 'enable isolated on-call tool'
+  ps_agent_ssh_in "UG_PROOF_ROOT=$(ps_shq "$PS_FOLDER") /bin/bash -s" "$PS_REPO/tests/proof-drivers/c04-runtime.bash" ||
+    ps_die 'installed data boundary failed' 1
+  ps_switch_capture --wait 20 off aone
+  ps_expect_eq 0 "$PS_SWITCH_RC" 'disable isolated on-call tool'
+  ps_git -C "$PS_CHECKOUT" show "$prev:places.yml" >"$PS_CHECKOUT/places.yml" || ps_die 'cannot restore proof placements' 1
+  ps_git -C "$PS_CHECKOUT" show "$prev:services.yml" >"$PS_CHECKOUT/services.yml" || ps_die 'cannot restore proof services' 1
+  ps_commit_push 'proof: restore service inputs'
+  ps_wait_status_ok "$PS_LAST_COMMIT"
+}
+
 ps_proof_final_cleanup() {
   ps_step 'Proof: owner-approved deletion of services.yml stops enabled services through sync alone'
   local before expected=ptick
@@ -3298,6 +3329,7 @@ ps_main() {
   ps_proof_oncall_timeout_and_route
   ps_proof_requires_tool
   ps_proof_timed_timeout_rollback
+  ps_proof_state_boundary
   if (( PS_SERVE )); then ps_proof_serve; fi
   ps_proof_final_cleanup
   ps_teardown || ps_die 'teardown verification failed after the proof' 1

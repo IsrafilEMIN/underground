@@ -1769,6 +1769,9 @@ YAML
 push_tools() {
   local mode=$1 message=$2 commit
   write_tools_yml "$mode" || die "cannot write tools.yml ($mode)"
+  if [[ $mode == old || $mode == new ]]; then
+    printf 'recovery:\n  stateless: [omp, gh]\n' >>"$checkout/places.yml" || die "cannot declare disposable tool data"
+  fi
   commit=$(commit_and_push "$message") || die "cannot commit and push tools.yml ($mode)"
   [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
   printf '%s\n' "$commit"

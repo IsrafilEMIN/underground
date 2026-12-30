@@ -1150,6 +1150,14 @@ module UG
           spec['missed'] = %w[skip coalesce].include?(entry['missed']) ? entry['missed'] : 'skip'
         end
         spec['env'] = entry['env'] if entry['env'].is_a?(Hash) && !entry['env'].empty?
+        versions = {}
+        argv.each do |arg|
+          next unless arg.start_with?(File.join(@root, 'tools') + '/')
+          name = arg.delete_prefix(File.join(@root, 'tools') + '/').split('/', 2).first
+          versions[name] ||= Services.installed_version(@root, name)
+          return { 'error' => 'the selected tool is missing' } unless versions[name]
+        end
+        spec['tool_versions'] = versions unless versions.empty?
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
       end
@@ -1232,6 +1240,7 @@ module UG
             'commit' => built['commit'] || commit
           }
           item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
+          item['tool_versions'] = built['tool_versions'] if built['tool_versions']
           if %w[every at].include?(built['when_kind'])
             item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
           end
@@ -2976,6 +2985,53 @@ module UG
         end
       end
 
+      def lock_tool_writers(entry, argv, locks)
+        names = argv.map { |arg| tool_name(arg) }.compact.uniq
+        required = entry['requires']
+        if required.is_a?(Hash)
+          name = required['name']
+          unless UG::Tools.valid_name?(name)
+            raise UG::Error.new(78, 'service-settings', 'invalid required tool', 'run ug-sync')
+          end
+          names << name unless names.include?(name)
+        end
+        return argv if names.empty?
+        names.each do |name|
+          dir = File.open(File.join(@root, 'tools', name), File::RDONLY | File::NOFOLLOW)
+          locks << dir
+          unless dir.stat.directory? && dir.flock(File::LOCK_SH | File::LOCK_NB)
+            raise UG::Error.new(75, 'service-busy', "recovery is changing #{name}", 'wait for recovery to finish')
+          end
+        end
+        require_relative 'recovery'
+        metadata = UG::Recovery.read_metadata(@root).fetch('tools')
+        names.each do |name|
+          item = metadata[name]
+          next unless item && (item['blocked'] || item['pending'] || item['stage'])
+          raise UG::Error.new(75, 'service-busy', "recovery blocks #{name}", 'finish recovery with ug-recover')
+        end
+        versions = {}
+        names.each do |name|
+          expected = entry.dig('tool_versions', name)
+          required_version = required['version'] if required && required['name'] == name
+          selected = Services.installed_version(@root, name)
+          if (expected && expected != selected) || (required_version && required_version != selected)
+            raise UG::Error.new(75, 'service-busy', "tool selection changed for #{name}", 'run ug-sync before starting')
+          end
+          versions[name] = selected
+        end
+        argv.map do |arg|
+          name = tool_name(arg)
+          next arg unless name
+          prefix = File.join(@root, 'tools', name, 'current') + '/'
+          next arg unless arg.start_with?(prefix)
+          raise UG::Error.new(77, 'service-unsafe', 'missing tool selection', 'check the protected tool store') unless versions[name]
+          File.join(@root, 'tools', name, versions[name], arg.delete_prefix(prefix))
+        end
+      rescue SystemCallError
+        raise UG::Error.new(77, 'service-unsafe', 'cannot lock the tool directory', 'check the protected tool store')
+      end
+
       def execute_attempt(entry, extra, home, capture, job, started)
         argv = Array(entry['argv'])
         if argv.empty? || !argv.all? { |a| a.is_a?(String) && PRINTABLE_RE =~ a }
@@ -2990,6 +3046,9 @@ module UG
                               'reactivate the tool and try again')
         end
         raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
+        locks = []
+        argv = lock_tool_writers(entry, argv, locks)
+        program = argv.first
         state = load_runner_state(entry, home)
         ensure_no_pending!(entry, state)
         state = clear_or_refuse_crash!(entry, home, state)
@@ -3078,6 +3137,7 @@ module UG
         record_state(entry, home, started, child_exit, timed_out, limit, signaled: signaled)
         { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
       ensure
+        locks&.each(&:close)
         FileUtils.rm_rf(dir) if defined?(dir) && dir && File.directory?(dir)
       end
 

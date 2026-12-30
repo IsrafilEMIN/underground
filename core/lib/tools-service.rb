@@ -481,7 +481,7 @@ module UG
       end
     end
 
-    def run_installer(tool)
+    def run_installer(tool, stage_only: false)
       err_path = temp_file('.err.')
       begin
         args = [
@@ -490,6 +490,7 @@ module UG
           '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
           '--store', @tools_dir, '--stage-user', @stage_user
         ]
+        args << '--stage-only' if stage_only
         tool['test'].each { |word| args << '--test'; args << word }
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => '/var/empty' }
         pid = Process.spawn(env, *args, unsetenv_others: true, chdir: '/', in: File::NULL, out: File::NULL, err: err_path)
@@ -867,7 +868,7 @@ module UG
     def owner_selection(owner_uid)
       current = File.join(@root, 'config', 'current')
       st = lstat_or_nil(current)
-      return nil unless st
+      return @root_mode ? {} : nil unless st
       return {} unless st.symlink?
       target = begin
         File.readlink(current)
@@ -893,7 +894,8 @@ module UG
                           item['version'].is_a?(String) && UG::Tools::VERSION_RE.match?(item['version'])
         state = item.key?('state') ? item['state'] : 'active'
         return {} unless state.is_a?(String) && UG::Tools::LIFECYCLE_STATES.include?(state)
-        out[item['name']] = { 'version' => item['version'], 'state' => state }
+        return {} if out.key?(item['name'])
+        out[item['name']] = item.merge('state' => state)
       end
       out
     rescue JSON::ParserError, SystemCallError
@@ -904,6 +906,7 @@ module UG
       choice = selection[tool['name']]
       return false unless choice.is_a?(Hash)
       state = tool['state'].is_a?(String) ? tool['state'] : 'active'
+      return false if (@root_mode || choice.key?('request')) && choice['request'] != tool_digest(tool)
       choice['version'] == tool['version'] && choice['state'] == state
     end
 
@@ -983,7 +986,20 @@ module UG
                                    'action' => 'stop the consumer first', 'retry' => 'none' } : nil
               state = record(state, key, commit, tools, tool, rc, text, detail: detail)
             else
-              rc, text, detail = run_installer(tool)
+              active = active_version(tool['name'])
+              choice = selection && selection[tool['name']]
+              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
+              next if stage_only && entry && entry['error'] == 'trial-required' && exact
+              rc, text, detail = run_installer(tool, stage_only: stage_only)
+              if rc.zero? && stage_only
+                rc = 2
+                text = "staged #{tool['name']}@#{tool['version']}; protect data and run the trial with ug-recover"
+                detail = { 'stage' => 'recovery', 'error' => 'trial-required',
+                           'action' => 'prepare, protect, try and accept with ug-recover', 'retry' => 'next-look' }
+                state = record(state, key, commit, tools, tool, rc, text, gate: true, detail: detail)
+                ran_any = true
+                next
+              end
               if rc.zero?
                 ok, why = restore_active_access(tool['name'])
                 unless ok

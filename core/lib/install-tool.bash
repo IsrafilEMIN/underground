@@ -48,6 +48,7 @@ ins_reset() {
   ins_program=
   ins_store=
   ins_stage_user=_ugstage
+  ins_stage_only=0
   ins_test_seconds=15
   ins_max_files=5000
   ins_max_bytes=$((512 * 1024 * 1024))
@@ -550,6 +551,11 @@ ug_install_main() {
   ins_reset
   local given rc mode got found linked count total_bytes entry shown top tested tmp_dest answer archive from url_mod
   while (( $# )); do
+    if [[ $1 == --stage-only ]]; then
+      ins_stage_only=1
+      shift
+      continue
+    fi
     (( $# >= 2 )) || ins_usage
     case $1 in
       --name) ins_name=$2 ;;
@@ -712,14 +718,14 @@ ug_install_main() {
       if (( test_changed == 1 )); then
         ins_must ins_store_test_spec "$test_spec"
       fi
-      if (( current_ok == 1 )); then
+      if (( current_ok == 1 || ins_stage_only )); then
         ins_event=unchanged
       else
         ins_switch_current
         ins_event=switched
       fi
     fi
-    if ins_is_root; then
+    if (( ! ins_stage_only )) && ins_is_root; then
       # A closed folder would install fine and then be useless for the agent.
       ins_must chmod 755 "$ins_tool_dir"
     fi
@@ -853,6 +859,11 @@ ug_install_main() {
   ins_must ins_store_test_spec "$test_spec"
   sync
   ins_must mv "$tmp_dest" "$ins_dest"
+  if (( ins_stage_only )); then
+    ins_event=staged
+    printf '%s@%s staged\n' "$ins_name" "$ins_version"
+    return 0
+  fi
   ins_fail_at activate activate-failed 'check the tool store and try again' none
   ins_switch_current
   ins_event=installed

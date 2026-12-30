@@ -687,7 +687,8 @@ module UG
       @had_tools = @tools_info[:present]
       @wish_pending = !@tools_info[:present] && @tools_info[:needed]
       @tools_manifest = @tools_info[:list].map do |entry|
-        { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active' }
+        { 'name' => entry['name'], 'version' => entry['version'], 'state' => entry['state'] || 'active',
+          'request' => Digest::SHA256.hexdigest(JSON.generate(entry)) }
       end
       old_tools = Array(old['tools'])
       if old_tools.empty?
@@ -2683,6 +2684,9 @@ module UG
           end
         end
         recovery_files = recovery_files.uniq
+        Array(@tools_manifest).each do |choice|
+          choice['stateless'] = true if Array(spec['stateless']).include?(choice['name'])
+        end
         if spec['stateless'].is_a?(Array)
           spec['stateless'].each do |tool|
             next unless tool.is_a?(String)
