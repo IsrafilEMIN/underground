@@ -80,7 +80,7 @@ module UG
         return false if value.start_with?(' ') || value.end_with?(' ')
         parts = value.split('/', -1)
         return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
-        return false if parts.any? { |part| fold(part) == '.git' || fold(part).start_with?('.ug-') }
+        return false if parts.any? { |part| Files.reserved?(part) }
         true
       end
 
@@ -299,7 +299,7 @@ module UG
         if parts.any? { |part| part.empty? || part == '.' || part == '..' }
           self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
         end
-        if parts.any? { |part| self.class.fold(part) == '.git' || self.class.fold(part).start_with?('.ug-') }
+        if parts.any? { |part| Files.reserved?(part) }
           self.class.unsafe!('write path is outside the declared data directories',
                              'declare a separate state or cache directory for this tool and keep writes inside it')
         end
@@ -583,7 +583,7 @@ module UG
         raise Error.new(77, 'withdrawal-unsafe', 'the withdrawal approval is not a plain owner file', 'fix what the message names')
       end
       doc = withdrawal.merge('approved_at' => now)
-      UG.atomic(path, JSON.generate(doc) + "\n", 0o600)
+      Files.write(path, JSON.generate(doc) + "\n", 0o600)
       doc
     end
 
@@ -673,12 +673,12 @@ module UG
       tools_path = File.join(source, 'tools.yml')
       places_path = File.join(source, 'places.yml')
       services_path = File.join(source, 'services.yml')
-      @had_places = exists_lstat?(places_path) ? true : false
-      @had_services = exists_lstat?(services_path) ? true : false
-      tools_missing = !exists_lstat?(tools_path) &&
+      @had_places = Files.lstat(places_path) ? true : false
+      @had_services = Files.lstat(services_path) ? true : false
+      tools_missing = !Files.lstat(tools_path) &&
                       (@previous_had_tools == true || @previous_wish_pending == true ||
-                       exists_lstat?(File.join(@root, 'wish', 'tools.json')))
-      if old_commit.nil? && !exists_lstat?(places_path) && !exists_lstat?(services_path) && !exists_lstat?(tools_path)
+                       Files.lstat(File.join(@root, 'wish', 'tools.json')))
+      if old_commit.nil? && !Files.lstat(places_path) && !Files.lstat(services_path) && !Files.lstat(tools_path)
         raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
       end
       old_services, old_services_present = load_old_services(old_commit)
@@ -745,17 +745,17 @@ module UG
       placements = build_placements(plans)
       old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
       missing = []
-      missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
+      missing << 'places.yml' if !Files.lstat(places_path) && old_places_expected
       old_services_expected = old['had_services'] == true || !old_services.empty?
       services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
-      if services_history_unknown && exists_lstat?(services_path)
+      if services_history_unknown && Files.lstat(services_path)
         if old['had_services'] == true
           settings_error!('the previous services manifest is missing', 'restore the previous services manifest before delivering')
         else
           settings_error!('service history is unknown', 'restore the previous services manifest before delivering')
         end
       end
-      missing << 'services.yml' if !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
+      missing << 'services.yml' if !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
       missing << 'tools.yml' if tools_missing
       old_tool_map = {}
       old_tools.each { |entry| old_tool_map[entry['name']] = entry if entry.is_a?(Hash) && entry['name'].is_a?(String) }
@@ -894,7 +894,7 @@ module UG
         end
         target = File.join(@store, commit)
         reuse = false
-        if exists_lstat?(target)
+        if Files.lstat(target)
           check_plain_target!(target)
           if stage
             unless same_tree?(stage, target)
@@ -931,7 +931,7 @@ module UG
         if legacy_release
           commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{@tree_hash}")
           target = File.join(@store, commit)
-          if exists_lstat?(target)
+          if Files.lstat(target)
             check_plain_target!(target)
             unless same_tree?(stage, target)
               settings_error!('the store already holds different content for this commit')
@@ -948,7 +948,7 @@ module UG
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
         mpath = manifest_path(commit)
         services_manifest_path = File.join(@data, SERVICES_DIR, "#{commit}.json")
-        if exists_lstat?(mpath)
+        if Files.lstat(mpath)
           st = File.lstat(mpath)
           unless st.file? && !st.symlink? && st.uid == Process.euid
             unsafe!('the places manifest path is not a plain owner file')
@@ -956,7 +956,7 @@ module UG
           manifest_existed = true
           manifest_old = File.open(mpath, 'rb') { |f| f.read }
         end
-        if exists_lstat?(services_manifest_path)
+        if Files.lstat(services_manifest_path)
           st = File.lstat(services_manifest_path)
           unless st.file? && !st.symlink? && st.uid == Process.euid
             unsafe!('the services manifest path is not a plain owner file')
@@ -964,7 +964,7 @@ module UG
           services_manifest_existed = true
           services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
         end
-        owner_copy_existed = exists_lstat?(File.join(@data, COMMITS_DIR, commit))
+        owner_copy_existed = Files.lstat(File.join(@data, COMMITS_DIR, commit))
         keys_before = {}
         key_snapshot.each do |name, bytes|
           keys_before[name] = bytes.nil? ? nil : Base64.strict_encode64(bytes)
@@ -1120,7 +1120,7 @@ module UG
         end
         raise
       ensure
-        if stage && exists_lstat?(stage)
+        if stage && Files.lstat(stage)
           FileUtils.rm_rf(stage) rescue nil
         end
       end
@@ -1196,7 +1196,7 @@ module UG
       return unless doc.is_a?(Hash) && doc['wish_pending'] == true
       doc['wish_pending'] = false
       begin
-        UG.atomic(path, JSON.generate(doc), 0o600)
+        Files.write(path, JSON.generate(doc), 0o600)
       rescue UG::Error, SystemCallError
         nil
       end
@@ -1456,7 +1456,7 @@ module UG
           end
           next
         end
-        next if encoded.nil? && !exists_lstat?(keys_dir)
+        next if encoded.nil? && !Files.lstat(keys_dir)
         path = File.join(keys_dir, name)
         st = begin
           File.lstat(path)
@@ -1502,7 +1502,7 @@ module UG
            File.open(path, 'rb') { |f| f.read } == bytes
           return
         end
-        UG.atomic(path, bytes, 0o600)
+        Files.write(path, bytes, 0o600)
       else
         return if st.nil?
         unless st.file? && !st.symlink? && st.uid == Process.euid
@@ -1584,7 +1584,7 @@ module UG
       remove_stale_keys!(keys_dir, doc['stale_keys'])
       if stored_drop != []
         raw['drop'] = []
-        UG.atomic(manifest_path(commit), JSON.generate(raw), 0o600)
+        Files.write(manifest_path(commit), JSON.generate(raw), 0o600)
       end
       prune_commits(commit)
       remove_owner_file!(UG::Places.approval_path(@data), 'withdrawal approval') if doc['remove_approval']
@@ -1829,7 +1829,7 @@ module UG
       if st && !(st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600)
         withdrawal_unsafe!('the withdrawal journal is not a plain owner file')
       end
-      UG.atomic(path, raw, 0o600)
+      Files.write(path, raw, 0o600)
     end
 
     def advance_journal!(doc, phase)
@@ -1898,12 +1898,6 @@ module UG
       path
     end
 
-    def exists_lstat?(path)
-      File.lstat(path)
-      true
-    rescue Errno::ENOENT, Errno::ENOTDIR
-      false
-    end
 
     def validate_store!(create)
       validate_owner_dir!(@data, 0o077, 'the owner data folder', create, 0o700)
@@ -1913,7 +1907,7 @@ module UG
       validate_owner_dir!(File.join(@data, SERVICES_DIR), 0o077, 'the services manifest folder', create, 0o700)
       validate_owner_dir!(File.join(@data, COMMITS_DIR), 0o077, 'the owner commit copy folder', false, 0o700)
       keys = File.join(@store, KEYS_DIR)
-      if exists_lstat?(keys)
+      if Files.lstat(keys)
         st = File.lstat(keys)
         unless st.directory? && !st.symlink? && st.uid == Process.euid
           unsafe!('the store keys path is not a plain folder owned by the owner')
@@ -1929,7 +1923,7 @@ module UG
     end
 
     def validate_owner_dir!(path, forbidden_mask, what, create, mode)
-      if exists_lstat?(path)
+      if Files.lstat(path)
         st = File.lstat(path)
         unless st.directory? && !st.symlink?
           unsafe!("#{what} is not a plain folder")
@@ -1987,7 +1981,7 @@ module UG
                 'writable' => Writable.empty_doc, 'tools' => [] }
       return empty if commit.nil?
       path = manifest_path(commit)
-      unless exists_lstat?(path)
+      unless Files.lstat(path)
         settings_error!('the places manifest for the current commit is missing')
       end
       st = File.lstat(path)
@@ -2167,7 +2161,7 @@ module UG
       doc['writable'] = Writable.normalize(writable) unless Writable.empty?(writable)
       payload = JSON.generate(doc)
       scan_bytes_for_secrets!(payload, 'move secret to host grant')
-      UG.atomic(path, payload, 0o600)
+      Files.write(path, payload, 0o600)
     rescue UG::Error
       raise
     rescue StandardError
@@ -2188,19 +2182,14 @@ module UG
 
     def restore_manifest!(path, existed, bytes)
       if existed
-        UG.atomic(path, bytes, 0o600)
-      elsif exists_lstat?(path)
+        Files.write(path, bytes, 0o600)
+      elsif Files.lstat(path)
         File.unlink(path)
       end
     end
 
     def fold_path(value)
       value.downcase.unicode_normalize(:nfc)
-    end
-
-    def reserved_segment?(name)
-      folded = fold_path(name)
-      folded == '.git' || folded.start_with?('.ug-')
     end
 
     def relative_name?(value)
@@ -2210,7 +2199,7 @@ module UG
       return false if value.start_with?(' ') || value.end_with?(' ')
       parts = value.split('/', -1)
       return false if parts.any? { |p| p.empty? || p == '.' || p == '..' }
-      return false if parts.any? { |p| reserved_segment?(p) }
+      return false if parts.any? { |p| Files.reserved?(p) }
       true
     end
 
@@ -2230,9 +2219,9 @@ module UG
 
     def parse_tools(source)
       path = File.join(source, 'tools.yml')
-      unless exists_lstat?(path)
+      unless Files.lstat(path)
         needed = @previous_had_tools == true || @previous_wish_pending == true ||
-                 exists_lstat?(File.join(@root, 'wish', 'tools.json'))
+                 Files.lstat(File.join(@root, 'wish', 'tools.json'))
         @tools_info = { present: false, list: [], needed: needed }
         return {}
       end
@@ -2262,12 +2251,12 @@ module UG
         owner_only.any? { |other| other != rel && under_any?(rel, [other]) }
       end
       return nil if items.empty?
-      unless exists_lstat?(root)
+      unless Files.lstat(root)
         Dir.mkdir(root, 0o700)
         File.chmod(0o700, root)
       end
       target = File.join(root, commit)
-      if exists_lstat?(target)
+      if Files.lstat(target)
         st = File.lstat(target)
         unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
           unsafe!('the owner commit copy is not a plain owner folder')
@@ -2280,7 +2269,7 @@ module UG
       begin
         items.each do |rel|
           src = File.join(source, rel)
-          next unless exists_lstat?(src)
+          next unless Files.lstat(src)
           st = File.lstat(src)
           if st.symlink? || !(st.file? || st.directory?)
             unsafe!("owner_only #{rel} holds a link or special file")
@@ -2294,7 +2283,7 @@ module UG
         stage = nil
         target
       ensure
-        FileUtils.rm_rf(stage) if stage && exists_lstat?(stage)
+        FileUtils.rm_rf(stage) if stage && Files.lstat(stage)
       end
     end
 
@@ -2307,7 +2296,7 @@ module UG
       end
       payload = JSON.generate(doc)
       scan_bytes_for_secrets!(payload, 'move secret to host grant')
-      UG.atomic(path, payload, 0o600)
+      Files.write(path, payload, 0o600)
     rescue UG::Error
       raise
     rescue StandardError
@@ -2333,7 +2322,7 @@ module UG
           next if seen[key]
           seen[key] = true
           staged = File.join(content_root, plan[:name])
-          unless exists_lstat?(staged)
+          unless Files.lstat(staged)
             settings_error!("places.yml: validator input for #{entry[:display_from]} is missing")
           end
           specs << [entry, staged]
@@ -2496,7 +2485,7 @@ module UG
 
     def parse_places(source, tools)
       path = File.join(source, 'places.yml')
-      if !exists_lstat?(path)
+      if !Files.lstat(path)
         return { entries: [], owner_only: [], writable: Writable.empty_doc, recovery_files: [] }
       end
       st = File.lstat(path)
@@ -3067,7 +3056,7 @@ module UG
       result = []
       owner_only.each do |name|
         path = File.join(source, name)
-        next unless exists_lstat?(path)
+        next unless Files.lstat(path)
         begin
           result << File.realpath(path)
         rescue SystemCallError
@@ -3117,7 +3106,7 @@ module UG
         if CONTROL_RE.match?(name)
           unsafe!("places.yml: from #{rel} holds a name with a control character")
         end
-        if reserved_segment?(name)
+        if Files.reserved?(name)
           unsafe!("places.yml: from #{rel} holds a reserved name")
         end
         path = File.join(dir, name)
@@ -3555,7 +3544,7 @@ module UG
           folded == other || folded.start_with?(other + '/')
         end
         next if covered
-        next unless exists_lstat?(File.join(source, rel))
+        next unless Files.lstat(File.join(source, rel))
         add_dest!(dests, rel)
         copy_tree_item(source, rel, stage, rel)
       end
@@ -3613,7 +3602,7 @@ module UG
       recovery_files.each do |rel|
         folded = fold_path(rel)
         next if planned.any? { |name| folded == name || folded.start_with?(name + '/') }
-        next unless exists_lstat?(File.join(source, rel))
+        next unless Files.lstat(File.join(source, rel))
         parts = rel.split('/')
         parts.each_index { |i| allowed[fold_path(parts[0..i].join('/'))] = true }
         src = File.join(source, rel)
@@ -3658,7 +3647,7 @@ module UG
           settings_error!('places.yml: a held entry has no previous commit')
         end
         old_path = File.join(@store, old_commit, old_rel)
-        unless exists_lstat?(old_path)
+        unless Files.lstat(old_path)
           settings_error!('places.yml: the previous content for a held entry is missing')
         end
         add_dest!(dests, old_rel)
@@ -3672,7 +3661,7 @@ module UG
       dst_abs = File.join(dest_root, dest_rel)
       make_private_parent_dirs(dest_root, dest_rel)
       if st.directory?
-        Dir.mkdir(dst_abs, 0o700) unless exists_lstat?(dst_abs)
+        Dir.mkdir(dst_abs, 0o700) unless Files.lstat(dst_abs)
         File.chmod(0o700, dst_abs)
         copy_private_children(src_abs, dst_abs)
       elsif st.file?
@@ -3688,7 +3677,7 @@ module UG
       parts = rel.split('/')
       parts[0...-1].each_with_index do |part, index|
         path = File.join(root, parts[0..index].join('/'))
-        if exists_lstat?(path)
+        if Files.lstat(path)
           st = File.lstat(path)
           unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
             unsafe!('places.yml: a private parent path is not a closed folder')
@@ -3705,7 +3694,7 @@ module UG
         if CONTROL_RE.match?(name)
           unsafe!('places.yml: a source holds a name with a control character')
         end
-        if reserved_segment?(name)
+        if Files.reserved?(name)
           unsafe!('places.yml: a source holds a reserved name')
         end
         src = File.join(src_dir, name)
@@ -3714,7 +3703,7 @@ module UG
         if st.symlink?
           unsafe!('places.yml: a source holds a link')
         elsif st.directory?
-          Dir.mkdir(dst, 0o700) unless exists_lstat?(dst)
+          Dir.mkdir(dst, 0o700) unless Files.lstat(dst)
           File.chmod(0o700, dst)
           copy_private_children(src, dst)
         elsif st.file?
@@ -3758,7 +3747,7 @@ module UG
       end
       Dir.entries(root).sort.each do |name|
         next if name == '.' || name == '..'
-        if CONTROL_RE.match?(name) || reserved_segment?(name)
+        if CONTROL_RE.match?(name) || Files.reserved?(name)
           unsafe!('the owner commit copy holds an unsafe name')
         end
         path = File.join(root, name)
@@ -3784,7 +3773,7 @@ module UG
       dst_abs = File.join(dest_root, dest_rel)
       make_parent_dirs(dest_root, dest_rel)
       if st.directory?
-        Dir.mkdir(dst_abs, 0o755) unless exists_lstat?(dst_abs)
+        Dir.mkdir(dst_abs, 0o755) unless Files.lstat(dst_abs)
         File.chmod(0o755, dst_abs)
         copy_children(src_abs, dst_abs)
       elsif st.file?
@@ -3803,7 +3792,7 @@ module UG
         if CONTROL_RE.match?(name)
           unsafe!('places.yml: a source holds a name with a control character')
         end
-        if reserved_segment?(name)
+        if Files.reserved?(name)
           unsafe!('places.yml: a source holds a reserved name')
         end
         src = File.join(src_dir, name)
@@ -3812,7 +3801,7 @@ module UG
         if st.symlink?
           unsafe!('places.yml: a source holds a link')
         elsif st.directory?
-          Dir.mkdir(dst, 0o755) unless exists_lstat?(dst)
+          Dir.mkdir(dst, 0o755) unless Files.lstat(dst)
           File.chmod(0o755, dst)
           copy_children(src, dst)
         elsif st.file?
@@ -3841,7 +3830,7 @@ module UG
       parts = rel.split('/')
       parts[0...-1].each_with_index do |part, index|
         path = File.join(root, parts[0..index].join('/'))
-        if exists_lstat?(path)
+        if Files.lstat(path)
           st = File.lstat(path)
           unless st.directory? && !st.symlink?
             unsafe!('places.yml: a placed parent path is not a folder')
@@ -3887,7 +3876,7 @@ module UG
     def legacy_target?(target_id)
       return false unless target_id == @real_commit
       path = manifest_path(target_id)
-      return false unless exists_lstat?(path)
+      return false unless Files.lstat(path)
       st = File.lstat(path)
       return false unless st.file? && !st.symlink? && st.uid == Process.euid
       load_manifest(target_id)['tree_hash'].nil?
@@ -3977,7 +3966,7 @@ module UG
     end
 
     def ensure_keys_dir!(keys)
-      unless exists_lstat?(keys)
+      unless Files.lstat(keys)
         Dir.mkdir(keys, 0o755)
         File.chmod(0o755, keys)
       end
@@ -4002,7 +3991,7 @@ module UG
       rescue StandardError
         unsafe!('the key file could not be written safely')
       ensure
-        if tmp && exists_lstat?(tmp)
+        if tmp && Files.lstat(tmp)
           File.unlink(tmp) rescue nil
         end
       end
@@ -4040,7 +4029,7 @@ module UG
       names = (new_names + stale_keys).uniq
       names.each do |name|
         path = File.join(keys_dir, name)
-        if exists_lstat?(path)
+        if Files.lstat(path)
           st = File.lstat(path)
           if st.symlink?
             unsafe!('the store keys folder holds a link')
@@ -4058,7 +4047,7 @@ module UG
       snapshot.each do |name, bytes|
         path = File.join(keys_dir, name)
         if bytes.nil? || UG::Secrets.revoked?(state, name)
-          File.unlink(path) if exists_lstat?(path)
+          File.unlink(path) if Files.lstat(path)
         else
           ensure_keys_dir!(keys_dir)
           write_key_file!(path, bytes)
@@ -4069,7 +4058,7 @@ module UG
     def remove_stale_keys!(keys_dir, stale_names)
       stale_names.sort.each do |name|
         path = File.join(keys_dir, name)
-        next unless exists_lstat?(path)
+        next unless Files.lstat(path)
         st = File.lstat(path)
         if st.symlink?
           unsafe!('the store keys folder holds a link')
@@ -4092,7 +4081,7 @@ module UG
     def switch_current(commit)
       current = File.join(@store, 'current')
       if commit.nil?
-        File.unlink(current) if exists_lstat?(current)
+        File.unlink(current) if Files.lstat(current)
         return
       end
       tmp = File.join(@store, ".current-#{Process.pid}-#{rand(1_000_000)}")
@@ -4103,7 +4092,7 @@ module UG
       rescue SystemCallError
         unsafe!('the config store current link could not be switched')
       ensure
-        File.unlink(tmp) if exists_lstat?(tmp)
+        File.unlink(tmp) if Files.lstat(tmp)
       end
     end
 
@@ -4111,7 +4100,7 @@ module UG
       cutoff = Time.now - PRIOR_SECONDS
       referenced = applied_service_commits
       mdir = File.join(@data, MANIFEST_DIR)
-      return unless exists_lstat?(mdir)
+      return unless Files.lstat(mdir)
       keep = Array(also_keep)
       Dir.entries(mdir).sort.each do |name|
         match = /\A([0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\.json\z/.match(name)
@@ -4127,7 +4116,7 @@ module UG
           next
         end
         cdir = File.join(@store, old)
-        if exists_lstat?(cdir)
+        if Files.lstat(cdir)
           begin
             cst = File.lstat(cdir)
             next unless cst.directory? && !cst.symlink?
@@ -4154,7 +4143,7 @@ module UG
     def active_reader?(commit)
       targets = [File.join(@store, commit), File.join(@data, COMMITS_DIR, commit),
                  manifest_path(commit), File.join(@data, SERVICES_DIR, "#{commit}.json")]
-      targets = targets.select { |path| exists_lstat?(path) }
+      targets = targets.select { |path| Files.lstat(path) }
       return false if targets.empty?
       if File.directory?('/proc')
         targets.any? { |target| proc_reader?(target) }
@@ -4249,7 +4238,7 @@ module UG
       unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 1_048_576
         return nil
       end
-      doc = Services.read_json(path, 1_048_576)
+      doc = Files.read_json(path, 1_048_576)
       return nil unless doc.is_a?(Hash) && doc['format'] == 1
       refs = {}
       add = lambda do |value|

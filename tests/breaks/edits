@@ -1547,7 +1547,7 @@
 +        switch_current(old_commit || commit)
 
 @ 42.3 core/lib/places.rb
--      if !exists_lstat?(path)
+-      if !Files.lstat(path)
 +      if false
 
 @ 42.4 core/lib/places.rb
@@ -1627,7 +1627,7 @@
 +      if false
 
 @ 42.23 core/lib/places.rb
--      return false if parts.any? { |p| reserved_segment?(p) }
+-      return false if parts.any? { |p| Files.reserved?(p) }
 +      nil
 
 @ 42.24 core/lib/places.rb
@@ -2021,8 +2021,8 @@
 +      nil
 
 @ 47.5 core/lib/tools-service.rb
--        exit 0
-+        exit 75
+-      Files.lock(@lock_file, repair: true) || exit(0)
++      Files.lock(@lock_file, repair: true) || exit(75)
 
 @ 47.6 core/lib/tools-service.rb
 -      entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
@@ -2907,7 +2907,7 @@
 +          nil
 @ 50.53 core/lib/services.rb
 -        doc = Services.read_owner_json!(state_path, 262_144, label)
-+        doc = Services.read_json(state_path, 262_144) || :missing
++        doc = Files.read_json(state_path, 262_144) || :missing
 @ 50.54 core/lib/switch.rb
 -      enabled = @engine.enabled_names
 +      enabled = []
@@ -2951,7 +2951,7 @@
 +            current = resolve_tool_current!(File.dirname(current), next_path, id)
 
 @ 42.29 core/lib/places.rb
--      missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
+-      missing << 'places.yml' if !Files.lstat(places_path) && old_places_expected
 +      missing << 'places.yml' if false
 
 @ 42.30 core/lib/places.rb
@@ -3364,10 +3364,10 @@
 +      if false
 
 @ 49.23 core/lib/places.rb
--      targets = targets.select { |path| exists_lstat?(path) }
+-      targets = targets.select { |path| Files.lstat(path) }
 -      return false if targets.empty?
 +      return false
-+      targets = targets.select { |path| exists_lstat?(path) }
++      targets = targets.select { |path| Files.lstat(path) }
 +      return false if targets.empty?
 
 @ 47.40 core/lib/install-tool.bash
@@ -3830,13 +3830,13 @@
 -      raise unsafe!("#{lock} must not be a link") if lst && lst.symlink?
 +      raise unsafe!("#{lock} must not be a link") if false
 
-@ 47.68 core/lib/recovery.rb
--        unless file.flock(File::LOCK_EX | File::LOCK_NB)
-+        if false
+@ 47.68 core/lib/files.rb
+-        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++        held = true
 
-@ 47.69 core/lib/recovery.rb
--        file.chmod(0o600) unless (fst.mode & 0o7777) == 0o600
-+        nil
+@ 47.69 core/lib/files.rb
+-          file.chmod(0o600) unless (st.mode & 0o7777) == 0o600
++          nil
 
 @ 47.70 core/lib/recovery.rb
 -      path = File.join(@root, 'tools', tool)
@@ -4131,7 +4131,7 @@
 +      fields = %w[tool version tool_digest data_digest config_commit external_plan_digest tool_entries data_entries stateless]
 
 @ 62.30 core/lib/recovery.rb
--      if free < need
+-      if free.nil? || free < need
 +      if false
 
 @ 62.31 core/lib/recovery.rb
@@ -4160,8 +4160,8 @@
 +        unless @test_mode || @home_override.nil?
 
 @ 62.36 core/lib/recovery.rb
--      write_atomic(state_file, JSON.generate(state) + "\n", 0o600)
-+      write_atomic(state_file, JSON.generate(state) + "\n", 0o644)
+-      Files.write(state_file, JSON.generate(state) + "\n", 0o600)
++      Files.write(state_file, JSON.generate(state) + "\n", 0o644)
 
 @ 62.37 core/lib/recovery.rb
 -                              'the recovery store is owner-only; run ug-recover as root with the trusted recovery operation')
@@ -4847,8 +4847,8 @@
 +              'owner_only' => owner_only }
 
 @ 60.15 core/lib/places.rb
--      missing << 'services.yml' if !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
-+      missing << 'services.yml' if false && !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
+-      missing << 'services.yml' if !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
++      missing << 'services.yml' if false && !Files.lstat(services_path) && (old_services_expected || services_history_unknown)
 
 @ 60.16 core/lib/places.rb
 -          settings_error!("places.yml: from #{rel} is missing in the commit")
@@ -5396,21 +5396,13 @@
 +          next_at = next_schedule_time(entry, now)
 +          return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
 
-@ 67.3 core/lib/services.rb
--          unless file.flock(File::LOCK_EX | File::LOCK_NB)
--            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
--          end
-+          if false
-+            nil
-+          end
+@ 67.3 core/lib/files.rb
+-        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++        held = true
 
-@ 67.4 core/lib/services.rb
--          unless file.flock(File::LOCK_EX | File::LOCK_NB)
--            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
--          end
-+          if false
-+            nil
-+          end
+@ 67.4 core/lib/files.rb
+-        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++        held = true
 
 @ 67.5 core/lib/services.rb
 -            state['runs'] = state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1
@@ -5600,10 +5592,10 @@
 -    if case_id == 'C09.119'
 +    if false
 @ 70.2 core/lib/tools-service.rb
--      atomic_write(@state_file, state_doc, 0o600)
+-      Files.write(@state_file, state_doc, 0o600)
 -      publish_result(result)
 +      publish_result(result)
-+      atomic_write(@state_file, state_doc, 0o600)
++      Files.write(@state_file, state_doc, 0o600)
 @ 70.1 core/lib/messages.rb
 -      save_state(state_out)
 -      alert_failed = false

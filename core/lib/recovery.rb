@@ -139,16 +139,6 @@ module UG
       @tool = nil
     end
 
-    def lstat_or_nil(path)
-      File.lstat(path)
-    rescue Errno::ENOENT, Errno::ENOTDIR
-      nil
-    end
-
-    def exists_lstat?(path)
-      !lstat_or_nil(path).nil?
-    end
-
     def account_context?
       @in_account || !@root_mode
     end
@@ -282,7 +272,7 @@ module UG
     end
 
     def remove_trial_dir!(path)
-      return unless exists_lstat?(path)
+      return unless Files.lstat(path)
       if @root_mode && !@in_account
         parent = File.dirname(path)
         pst = File.lstat(parent)
@@ -313,22 +303,6 @@ module UG
     def safe_field(value)
       text = value.to_s.gsub(/[^ -~]/, '?')
       text.length > 60 ? text[0, 60] + '...' : text
-    end
-
-    def acl_allow?(path)
-      return false unless RbConfig::CONFIG['host_os'].to_s.include?('darwin')
-      out = nil
-      ok = false
-      begin
-        IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL) { |io| out = io.read }
-        ok = $?.nil? || $?.success?
-      rescue SystemCallError
-        ok = false
-      end
-      return true unless ok && out
-      lines = out.to_s.split("\n")
-      return false if lines.length <= 1
-      lines[1..-1].any? { |line| line =~ /\A\s*\d+:/ && line =~ /\ballow\b/ }
     end
 
     def trusted_uid
@@ -384,7 +358,7 @@ module UG
       return false if value.match?(/[\x00-\x1f\x7f]/)
       parts = value.split('/', -1)
       return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
-      parts.none? { |part| part == '.git' || part.start_with?('.ug-') }
+      parts.none? { |part| Files.reserved?(part) }
     end
 
     def snapshot_rel_safe?(value)
@@ -392,18 +366,6 @@ module UG
       return false if value.start_with?('/') || value.include?("\0")
       parts = value.split('/', -1)
       parts.none? { |part| part.empty? || part == '.' || part == '..' }
-    end
-
-    def safe_read_plain(path, max)
-      st = lstat_or_nil(path)
-      return nil unless st && st.file? && !st.symlink? && st.size <= max
-      File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
-        data = file.read(max + 1) || ''
-        return nil if data.bytesize > max
-        data
-      end
-    rescue SystemCallError
-      nil
     end
 
     def sha256_file(path, max_bytes: MAX_FILE)
@@ -429,48 +391,13 @@ module UG
       digest.hexdigest
     end
 
-    def write_atomic(path, bytes, mode, uid: nil, gid: nil)
-      dir = File.dirname(path)
-      base = File.basename(path)
-      tmp = nil
-      begin
-        loop do
-          tmp = File.join(dir, ".#{base}.tmp.#{Process.pid}.#{rand(1_000_000)}")
-          begin
-            file = File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
-            begin
-              file.binmode
-              file.write(bytes)
-              file.flush
-              file.fsync
-            ensure
-              file.close
-            end
-            break
-          rescue Errno::EEXIST
-            next
-          end
-        end
-        File.chmod(mode, tmp)
-        chown_if_root!(tmp, uid, gid) if uid && gid
-        File.rename(tmp, path)
-        tmp = nil
-      ensure
-        begin
-          File.unlink(tmp) if tmp && exists_lstat?(tmp)
-        rescue SystemCallError
-          nil
-        end
-      end
-    end
-
     def chown_if_root!(path, uid, gid)
       return unless @root_mode
       File.chown(uid, gid, path)
     end
 
     def remove_any!(path)
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       return unless st
       if st.directory? && !st.symlink?
         File.chmod(0o700, path)
@@ -482,7 +409,7 @@ module UG
     end
 
     def remove_managed_tree!(path)
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       return unless st
       raise unsafe!("#{path} is a link; refusing to remove it", 'check the protected recovery store') if st.symlink?
       remove_any!(path)
@@ -490,10 +417,10 @@ module UG
 
     def ensure_dir!(path, mode)
       expected = trusted_uid
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       if st
         raise unsafe!("#{path} must be a plain folder", 'check the protected paths') if st.symlink? || !st.directory?
-        raise unsafe!("#{path} has an access list that gives extra rights", 'check the protected paths') if acl_allow?(path)
+        raise unsafe!("#{path} has an access list that gives extra rights", 'check the protected paths') if Files.acl_allows?(path)
         raise unsafe!("#{path} belongs to another user", 'check the protected paths') if st.uid != expected
         return if (st.mode & 0o7777) == mode
         raise unsafe!("#{path} must have mode #{format('%o', mode)}", 'fix the folder mode')
@@ -505,7 +432,7 @@ module UG
 
     def protected_dir?(st, path)
       st && st.directory? && !st.symlink? && st.uid == trusted_uid &&
-        (st.mode & 0o022).zero? && File.realpath(path) == path && !acl_allow?(path)
+        (st.mode & 0o022).zero? && File.realpath(path) == path && !Files.acl_allows?(path)
     rescue SystemCallError
       false
     end
@@ -598,10 +525,10 @@ module UG
 
     def write_metadata(state)
       path = metadata_file
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       raise unsafe!("#{path} must not be a folder or link", 'check the protected root') if st && (st.symlink? || !st.file?)
       data = JSON.generate(metadata_for(state)) + "\n"
-      write_atomic(path, data, 0o644)
+      Files.write(path, data, 0o644)
     end
 
     def staging_uid
@@ -618,11 +545,11 @@ module UG
     def check_store_stage_denied!
       stage_uid = staging_uid
       [store, pairs_dir, failed_dir, staging_dir, state_file].each do |path|
-        st = lstat_or_nil(path)
+        st = Files.lstat(path)
         next unless st
         if (st.mode & 0o077) != 0 ||
            (stage_uid && st.uid == stage_uid) ||
-           (st.directory? && acl_allow?(path))
+           (st.directory? && Files.acl_allows?(path))
           raise UG::Error.new(77, 'recovery-store-denied',
                               "recovery store denied: the staging account _ugstage can access #{path}",
                               "keep the recovery store root-only with mode 700 and close #{path} to _ugstage")
@@ -663,7 +590,7 @@ module UG
         nil
       end
       raise unsafe!("#{@root} must be an existing folder with no link in its path") unless real == @root
-      st = lstat_or_nil(@root)
+      st = Files.lstat(@root)
       raise unsafe!("#{@root} must be an existing folder") unless st && st.directory? && !st.symlink?
       if @root_mode
         raise unsafe!("#{@root} must belong to root") unless st.uid == 0
@@ -672,30 +599,30 @@ module UG
         raise unsafe!("#{@root} must belong to its owner") unless st.uid == Process.uid
         raise unsafe!("#{@root} must not be writable by group or others") if (st.mode & 0o022) != 0
       end
-      raise unsafe!("#{@root} has an access list that gives extra rights") if acl_allow?(@root)
+      raise unsafe!("#{@root} has an access list that gives extra rights") if Files.acl_allows?(@root)
 
       tools = File.join(@root, 'tools')
-      tst = lstat_or_nil(tools)
+      tst = Files.lstat(tools)
       raise unsafe!("#{tools} must be an existing folder") unless tst && tst.directory? && !tst.symlink? && File.realpath(tools) == tools
       raise unsafe!("#{tools} must belong to #{@root_mode ? 'root' : 'its owner'}") unless tst.uid == trusted_uid
       raise unsafe!("#{tools} must not be writable by group or others") if (tst.mode & 0o022) != 0
-      raise unsafe!("#{tools} has an access list that gives extra rights") if acl_allow?(tools)
+      raise unsafe!("#{tools} has an access list that gives extra rights") if Files.acl_allows?(tools)
 
       cfg = config_store
-      if exists_lstat?(cfg)
-        cst = lstat_or_nil(cfg)
+      if Files.lstat(cfg)
+        cst = Files.lstat(cfg)
         raise unsafe!("#{cfg} must be a plain folder") unless cst && cst.directory? && !cst.symlink? && File.realpath(cfg) == cfg
-        raise unsafe!("#{cfg} has an access list that gives extra rights") if acl_allow?(cfg)
+        raise unsafe!("#{cfg} has an access list that gives extra rights") if Files.acl_allows?(cfg)
       end
 
       if @root_mode
         owner_dir = File.join(@root, 'owner')
-        ost = lstat_or_nil(owner_dir)
+        ost = Files.lstat(owner_dir)
         raise settings!("#{owner_dir} is missing; run ug-setup") unless ost
         raise unsafe!("#{owner_dir} must be a plain folder") unless ost.directory? && !ost.symlink?
         raise unsafe!("#{owner_dir} must have no link in its path") unless File.realpath(owner_dir) == owner_dir
         raise unsafe!("#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
-        raise unsafe!("#{owner_dir} has an access list that gives extra rights") if acl_allow?(owner_dir)
+        raise unsafe!("#{owner_dir} has an access list that gives extra rights") if Files.acl_allows?(owner_dir)
         uid = ost.uid
         raise unsafe!("#{owner_dir} must belong to the owner of the Mac") if uid == 0
         pw = begin
@@ -713,7 +640,7 @@ module UG
           raise unsafe!("#{owner_dir} must belong to the owner of the Mac")
         end
         record = File.join(@root, 'record')
-        rst = lstat_or_nil(record)
+        rst = Files.lstat(record)
         unless rst && rst.file? && !rst.symlink? && rst.uid == 0 &&
                (rst.mode & 0o022).zero? && rst.size <= 65_536
           raise unsafe!("#{record} must be a plain root-owned record file", 'run ug-setup to repair the installation')
@@ -751,7 +678,7 @@ module UG
         @account_name = account.name
         @owner_uid = uid
         @home = account.dir
-        hst = lstat_or_nil(@home)
+        hst = Files.lstat(@home)
         unless hst && hst.directory? && !hst.symlink? && hst.uid == account.uid &&
                File.realpath(@home) == @home && (hst.mode & 0o022).zero?
           raise unsafe!("#{@home} does not belong to the installed account")
@@ -767,7 +694,7 @@ module UG
         @owner_uid = Process.uid
         @home = @home_override
         raise unsafe!('the test home path must be absolute') unless plain_abs?(@home)
-        hst = lstat_or_nil(@home)
+        hst = Files.lstat(@home)
         raise unsafe!("#{@home} must be an existing folder with no link") unless hst && hst.directory? && !hst.symlink? && File.realpath(@home) == @home
         raise unsafe!("#{@home} must belong to the test owner") unless hst.uid == Process.uid
         raise unsafe!("#{@home} must not be writable by group or others") if (hst.mode & 0o022) != 0
@@ -789,7 +716,7 @@ module UG
                             "recovery store separate: #{st} must not be or contain the protected config store #{cfg}",
                             'choose a separate recovery store')
       end
-      if exists_lstat?(st) && exists_lstat?(cfg)
+      if Files.lstat(st) && Files.lstat(cfg)
         rst = begin
           File.realpath(st)
         rescue SystemCallError
@@ -816,7 +743,7 @@ module UG
       ensure_dir!(failed_dir, 0o700)
       ensure_dir!(staging_dir, 0o700)
       sf = state_file
-      st = lstat_or_nil(sf)
+      st = Files.lstat(sf)
       if st
         unless st.file? && !st.symlink? && st.uid == trusted_uid && (st.mode & 0o7777) == 0o600 && st.size <= MAX_STATE
           raise unsafe!("#{sf} must be a plain protected state file", 'restore the protected recovery store')
@@ -825,8 +752,8 @@ module UG
     end
 
     def load_state
-      raw = safe_read_plain(state_file, MAX_STATE)
-      return { 'format' => FORMAT, 'tools' => {} } if raw.nil? && !exists_lstat?(state_file)
+      raw = Files.read(state_file, MAX_STATE)
+      return { 'format' => FORMAT, 'tools' => {} } if raw.nil? && !Files.lstat(state_file)
       if raw.nil?
         raise unsafe!('recovery state is damaged; restore the protected recovery store', 'restore the protected store')
       end
@@ -846,7 +773,7 @@ module UG
       state['tools'] = {} unless state['tools'].is_a?(Hash)
       state['updated_at'] = iso
       ensure_dir!(store, 0o700)
-      write_atomic(state_file, JSON.generate(state) + "\n", 0o600)
+      Files.write(state_file, JSON.generate(state) + "\n", 0o600)
       write_metadata(state)
     end
 
@@ -861,16 +788,16 @@ module UG
 
     def config_revision!
       cur = File.join(config_store, 'current')
-      st = lstat_or_nil(cur)
+      st = Files.lstat(cur)
       raise settings!('the protected config store is missing; run ug-sync') unless st
       raise unsafe!("#{cur} must be a link to a protected commit") unless st.symlink?
       target = File.readlink(cur)
       raise unsafe!('the active config version is not a valid commit') unless COMMIT_RE.match?(target)
       dir = File.join(config_store, target)
-      dst = lstat_or_nil(dir)
+      dst = Files.lstat(dir)
       raise unsafe!("#{dir} must be a protected commit folder") unless dst && dst.directory? && !dst.symlink? && File.realpath(dir) == dir
       places = File.join(dir, 'places.yml')
-      pst = lstat_or_nil(places)
+      pst = Files.lstat(places)
       raise settings!('places.yml is missing; restore places.yml or declare the tool stateless') unless pst
       raise unsafe!('places.yml must be a plain file') unless pst.file? && !pst.symlink?
       real = begin
@@ -912,7 +839,7 @@ module UG
       parts = rel.split('/')
       parts.each_with_index do |part, index|
         path = File.join(path, part)
-        st = lstat_or_nil(path)
+        st = Files.lstat(path)
         raise settings!("places.yml: #{what} file #{rel} is missing in the protected config store") if st.nil?
         raise unsafe!("the #{what} path #{rel} contains a link") if st.symlink?
         if index < parts.length - 1
@@ -1019,7 +946,7 @@ module UG
         end
         raise settings!('places.yml: recovery.external paths must be plain relative') unless plain_rel?(rel)
         path = File.join(config_dir, rel)
-        pst = lstat_or_nil(path)
+        pst = Files.lstat(path)
         unless pst && pst.file? && !pst.symlink? && pst.size > 0
           raise UG::Error.new(2, 'recovery-plan',
                               "recovery plan required for #{tool}: the plan file is missing or empty",
@@ -1073,7 +1000,7 @@ module UG
       current = @home
       parts.each do |part|
         current = File.join(current, part)
-        st = lstat_or_nil(current)
+        st = Files.lstat(current)
         break unless st
         raise unsafe!("symlink in the data boundary at #{current}; replace it with a real path") if st.symlink?
         raise unsafe!("#{current} must be a plain folder") unless st.directory?
@@ -1117,7 +1044,7 @@ module UG
         rel_root = prefix + tool
         check_home_paths!(rel_root)
         root = File.join(@home, rel_root)
-        rst = lstat_or_nil(root)
+        rst = Files.lstat(root)
         next unless rst
         raise unsafe!("#{root} must be a plain folder") unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
         walk_boundary_root(root, rel_root, declared, lock)
@@ -1150,11 +1077,11 @@ module UG
 
     def current_version(name)
       dir = File.join(@root, 'tools', name)
-      fst = lstat_or_nil(dir)
+      fst = Files.lstat(dir)
       return nil unless fst
       raise unsafe!("#{dir} is not a protected tool folder") unless protected_dir?(fst, dir)
       link_path = File.join(dir, 'current')
-      link = lstat_or_nil(link_path)
+      link = Files.lstat(link_path)
       return nil unless link
       unless link.symlink? && link.uid == trusted_uid
         raise unsafe!("#{link_path} is not a protected link")
@@ -1164,17 +1091,17 @@ module UG
         raise unsafe!("#{link_path} does not name an exact version")
       end
       vdir = File.join(dir, version)
-      vst = lstat_or_nil(vdir)
+      vst = Files.lstat(vdir)
       raise unsafe!("#{vdir} is not a protected version folder") unless vst && protected_dir?(vst, vdir)
       version
     end
 
     def switch_current(name, version)
       dir = File.join(@root, 'tools', name)
-      fst = lstat_or_nil(dir)
+      fst = Files.lstat(dir)
       raise unsafe!("#{dir} must be a protected tool folder") unless fst && protected_dir?(fst, dir)
       vdir = File.join(dir, version)
-      vst = lstat_or_nil(vdir)
+      vst = Files.lstat(vdir)
       raise unsafe!("#{vdir} must be a protected version folder") unless vst && protected_dir?(vst, vdir)
       tmp = File.join(dir, ".current.#{Process.pid}.#{rand(1_000_000)}")
       begin
@@ -1188,7 +1115,7 @@ module UG
         tmp = nil
       ensure
         begin
-          File.unlink(tmp) if tmp && exists_lstat?(tmp)
+          File.unlink(tmp) if tmp && Files.lstat(tmp)
         rescue SystemCallError
           nil
         end
@@ -1249,7 +1176,7 @@ module UG
       rel_paths.sort.each do |rel|
         check_home_paths!(rel)
         abs = File.join(@home, rel)
-        st = lstat_or_nil(abs)
+        st = Files.lstat(abs)
         next unless st
         raise unsafe!("symlink in the data boundary at #{rel}; replace it with a real path") if st.symlink?
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
@@ -1295,7 +1222,7 @@ module UG
 
     def tool_entries_for(version, tool_name = @tool)
       dir = File.join(@root, 'tools', tool_name, version)
-      fst = lstat_or_nil(dir)
+      fst = Files.lstat(dir)
       raise unsafe!("#{dir} is not a protected version folder") unless fst && protected_dir?(fst, dir)
       entries = []
       walk_tool_dir!(dir, '', entries)
@@ -1354,7 +1281,7 @@ module UG
     def mkdir_parents!(path, mode = 0o700)
       current = File.dirname(path)
       missing = []
-      until exists_lstat?(current)
+      until Files.lstat(current)
         missing << current
         parent = File.dirname(current)
         break if parent == current
@@ -1369,7 +1296,7 @@ module UG
     def mkdir_parents_for_copy!(path, uid, gid, mode = 0o700)
       current = File.dirname(path)
       missing = []
-      until exists_lstat?(current)
+      until Files.lstat(current)
         missing << current
         parent = File.dirname(current)
         break if parent == current
@@ -1389,12 +1316,12 @@ module UG
         dst = File.join(dst_root, entry['path'])
         if entry['type'] == 'dir'
           mkdir_parents!(dst, 0o700)
-          Dir.mkdir(dst) unless exists_lstat?(dst)
+          Dir.mkdir(dst) unless Files.lstat(dst)
           File.chmod(0o700, dst)
         else
           parent = File.dirname(dst)
           mkdir_parents!(dst, 0o700)
-          Dir.mkdir(parent) unless exists_lstat?(parent)
+          Dir.mkdir(parent) unless Files.lstat(parent)
           File.chmod(0o700, parent)
           copy_file_verified!(src, dst, entry['sha256'], entry['size'],
                               mode: mode_for.call(entry), uid: nil, gid: nil, max_bytes: MAX_TOOL_FILE)
@@ -1436,7 +1363,7 @@ module UG
     end
 
     def tree_entries!(root, max_bytes: MAX_FILE)
-      raise snapshot_bad!("snapshot verification: #{root} is missing", 77) unless exists_lstat?(root)
+      raise snapshot_bad!("snapshot verification: #{root} is missing", 77) unless Files.lstat(root)
       rst = File.lstat(root)
       raise snapshot_bad!("snapshot verification: #{root} is not a plain folder", 77) unless rst.directory? && !rst.symlink?
       entries = []
@@ -1471,11 +1398,11 @@ module UG
 
     def verify_pair!(slot, tool_name)
       dir = pair_path(slot, tool_name)
-      raise snapshot_bad!("snapshot verification: pair #{slot} is missing", 77) unless exists_lstat?(dir)
+      raise snapshot_bad!("snapshot verification: pair #{slot} is missing", 77) unless Files.lstat(dir)
       dst = File.lstat(dir)
       raise snapshot_bad!("snapshot verification: pair #{slot} is not a plain folder", 77) unless dst.directory? && !dst.symlink?
       jpath = File.join(dir, 'pair.json')
-      raw = safe_read_plain(jpath, MAX_PAIR_JSON)
+      raw = Files.read(jpath, MAX_PAIR_JSON)
       raise snapshot_bad!("snapshot verification: pair #{slot} has no readable manifest", 77) if raw.nil?
       record = begin
         JSON.parse(raw)
@@ -1569,7 +1496,7 @@ module UG
           dst = File.join(dst_root, rel)
           if entry['type'] == 'dir'
             mkdir_parents!(dst, 0o700) if File.dirname(dst) != dst_root
-            Dir.mkdir(dst) unless exists_lstat?(dst)
+            Dir.mkdir(dst) unless Files.lstat(dst)
             File.chmod(0o700, dst)
           end
         end
@@ -1582,7 +1509,7 @@ module UG
           parent = File.dirname(dst)
           if parent != dst_root
             mkdir_parents!(dst, 0o700)
-            Dir.mkdir(parent) unless exists_lstat?(parent)
+            Dir.mkdir(parent) unless Files.lstat(parent)
             File.chmod(0o700, parent)
           end
           digest = Digest::SHA256.new
@@ -1628,7 +1555,7 @@ module UG
     end
 
     def copy_data_from_tree!(src_root, entries, dst_root, uid:, gid:)
-      Dir.mkdir(dst_root) unless exists_lstat?(dst_root)
+      Dir.mkdir(dst_root) unless Files.lstat(dst_root)
       File.chmod(0o700, dst_root)
       chown_if_root!(dst_root, uid, gid) if uid && gid
       sorted = entries.sort_by { |e| [e['path'].split('/').length, e['path']] }
@@ -1636,13 +1563,13 @@ module UG
         dst = File.join(dst_root, entry['path'])
         if entry['type'] == 'dir'
           mkdir_parents_for_copy!(dst, uid, gid, 0o700)
-          Dir.mkdir(dst) unless exists_lstat?(dst)
+          Dir.mkdir(dst) unless Files.lstat(dst)
           File.chmod(0o700, dst)
           chown_if_root!(dst, uid, gid) if uid && gid
         else
           parent = File.dirname(dst)
           mkdir_parents_for_copy!(dst, uid, gid, 0o700)
-          Dir.mkdir(parent) unless exists_lstat?(parent)
+          Dir.mkdir(parent) unless Files.lstat(parent)
           File.chmod(0o700, parent)
           chown_if_root!(parent, uid, gid) if uid && gid
           copy_file_verified!(File.join(src_root, entry['path']), dst, entry['sha256'], entry['size'],
@@ -1657,7 +1584,7 @@ module UG
     end
 
     def ensure_trial_root!
-      st = lstat_or_nil(trial_root)
+      st = Files.lstat(trial_root)
       if st
         raise unsafe!("#{trial_root} must be a plain folder") unless st.directory? && !st.symlink? && st.uid == trusted_uid
         real = begin
@@ -1666,7 +1593,7 @@ module UG
           nil
         end
         raise unsafe!("#{trial_root} must have no link in its path") unless real == trial_root
-        raise unsafe!("#{trial_root} has an access list that gives extra rights") if acl_allow?(trial_root)
+        raise unsafe!("#{trial_root} has an access list that gives extra rights") if Files.acl_allows?(trial_root)
         raise unsafe!("#{trial_root} must not be writable by group or others") if (st.mode & 0o022) != 0
       else
         Dir.mkdir(trial_root, 0o755)
@@ -1695,7 +1622,7 @@ module UG
         total = 0
         rel_paths.each do |rel|
           abs = File.join(@home, rel)
-          st = lstat_or_nil(abs)
+          st = Files.lstat(abs)
           next unless st
           total += st.directory? ? dir_size(abs) : st.size
         end
@@ -1708,28 +1635,15 @@ module UG
       need = 4096
       need += home_data_bytes(decls[:rel_paths]) unless decls[:stateless]
       cdir = File.join(@root, 'tools', tool, version)
-      cst = lstat_or_nil(cdir)
+      cst = Files.lstat(cdir)
       need += cst.directory? ? dir_size(cdir) : 0
       need *= 2
-      free = @free_override.nil? ? available_bytes : @free_override
-      if free < need
+      free = @free_override.nil? ? Files.available_bytes(@root) : @free_override
+      if free.nil? || free < need
         raise UG::Error.new(1, 'recovery-space',
-                            "recovery space: #{need} bytes are needed but only #{free} are available",
+                            "recovery space: #{need} bytes are needed but only #{free || 'an unknown number'} are available",
                             'free space and retry')
       end
-    end
-
-    def available_bytes
-      out = begin
-        IO.popen(['/bin/df', '-k', @root], err: File::NULL, &:read)
-      rescue SystemCallError
-        nil
-      end
-      return 1_000_000_000_000 if out.nil? || !$?.success?
-      line = out.lines[1]
-      fields = line.to_s.split
-      return 1_000_000_000_000 unless fields.length >= 4 && fields[3] =~ /\A\d+\z/
-      fields[3].to_i * 1024
     end
 
     def acquire_writer_lock!(tool, stateful)
@@ -1742,11 +1656,11 @@ module UG
       rel_root = tool_root_rel(tool, 'state')
       check_home_paths!(rel_root)
       root = File.join(@home, rel_root)
-      rst = lstat_or_nil(root)
+      rst = Files.lstat(root)
       return nil unless rst
       raise unsafe!("#{root} must be a plain folder") unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
       lock = File.join(root, '.ug-writer.lock')
-      lst = lstat_or_nil(lock)
+      lst = Files.lstat(lock)
       raise unsafe!("#{lock} must not be a link") if lst && lst.symlink?
       file = begin
         File.open(lock, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
@@ -1771,14 +1685,14 @@ module UG
       rel_root = tool_root_rel(tool, 'state')
       check_home_paths!(rel_root)
       root = File.join(@home, rel_root)
-      rst = lstat_or_nil(root)
+      rst = Files.lstat(root)
       if rst.nil?
         status_w.puts(JSON.generate([:none]))
         return
       end
       raise unsafe!("#{root} must be a plain folder") unless rst.directory? && !rst.symlink? && rst.uid == @account_uid
       lock = File.join(root, '.ug-writer.lock')
-      lst = lstat_or_nil(lock)
+      lst = Files.lstat(lock)
       raise unsafe!("#{lock} must not be a link in the account folder") if lst && lst.symlink?
       file = begin
         File.open(lock, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
@@ -1882,40 +1796,20 @@ module UG
 
     def acquire_tools_lock!
       path = File.join(@root, 'tools', '.tools.lock')
-      st = lstat_or_nil(path)
-      raise unsafe!("#{path} must be a plain file", 'check the protected tool store') if st && !st.file?
-      raise unsafe!("#{path} belongs to another user", 'check the protected tool store') if st && st.uid != trusted_uid
       file = begin
-        File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
-      rescue Errno::ELOOP
-        raise unsafe!("#{path} must be a plain file", 'check the protected tool store')
+        Files.lock(path, uid: trusted_uid, repair: true)
+      rescue Files::Unsafe => e
+        raise unsafe!("#{path} #{e.message}", 'check the protected tool store')
       rescue SystemCallError => e
         raise unsafe!("#{path} cannot be opened: #{e.message}", 'check the protected tool store')
       end
-      begin
-        fst = file.stat
-        raise unsafe!("#{path} must be a plain file", 'check the protected tool store') unless fst.file?
-        raise unsafe!("#{path} belongs to another user", 'check the protected tool store') unless fst.uid == trusted_uid
-        file.chmod(0o600) unless (fst.mode & 0o7777) == 0o600
-        unless file.flock(File::LOCK_EX | File::LOCK_NB)
-          file.close
-          raise busy!('tools busy: the tools daemon holds the tools lock; wait for it to finish',
-                      'wait for the tools daemon and retry')
-        end
-        file
-      rescue Exception
-        begin
-          file.close unless file.closed?
-        rescue StandardError
-          nil
-        end
-        raise
-      end
+      file || raise(busy!('tools busy: the tools daemon holds the tools lock; wait for it to finish',
+                          'wait for the tools daemon and retry'))
     end
 
     def acquire_tool_lock!(tool)
       path = File.join(@root, 'tools', tool)
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       raise unsafe!("#{path} must be a protected tool folder") unless st && protected_dir?(st, path)
       file = begin
         File.open(path, File::RDONLY)
@@ -1940,20 +1834,6 @@ module UG
       end
     end
 
-    def release_lock_handle!(handle)
-      return unless handle
-      begin
-        handle.flock(File::LOCK_UN)
-      rescue StandardError
-        nil
-      end
-      begin
-        handle.close
-      rescue StandardError
-        nil
-      end
-    end
-
     def with_modify_locks(tool = nil)
       return yield if @in_account
       tools_lock = acquire_tools_lock!
@@ -1962,8 +1842,8 @@ module UG
         tool_lock = acquire_tool_lock!(tool) if tool
         yield
       ensure
-        release_lock_handle!(tool_lock)
-        release_lock_handle!(tools_lock)
+        Files.unlock(tool_lock)
+        Files.unlock(tools_lock)
       end
     end
 
@@ -1973,7 +1853,7 @@ module UG
       begin
         yield
       ensure
-        release_lock_handle!(handle)
+        Files.unlock(handle)
       end
     end
 
@@ -2053,14 +1933,14 @@ module UG
     end
 
     def managed_artifacts_present?(commit)
-      exists_lstat?(owner_manifest_path(commit)) ||
-        exists_lstat?(File.join(@root, 'wish', 'tools.json')) ||
-        exists_lstat?(File.join(@root, 'tools', 'result.json'))
+      Files.lstat(owner_manifest_path(commit)) ||
+        Files.lstat(File.join(@root, 'wish', 'tools.json')) ||
+        Files.lstat(File.join(@root, 'tools', 'result.json'))
     end
 
     def read_owner_manifest!(commit)
       dir = File.join(@root, 'owner', 'places')
-      dst = lstat_or_nil(dir)
+      dst = Files.lstat(dir)
       if dst.nil?
         raise refused!("owner approval: the owner places manifest for commit #{commit} is missing; approve the update in tools.yml and run ug-sync",
                        'approve the exact tool in tools.yml and run ug-sync')
@@ -2076,7 +1956,7 @@ module UG
                       'ask the owner to repair the owner selection folder')
       end
       path = owner_manifest_path(commit)
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       if st.nil?
         raise refused!("owner approval: the owner places manifest for commit #{commit} is missing; approve the update in tools.yml and run ug-sync",
                        'approve the exact tool in tools.yml and run ug-sync')
@@ -2129,7 +2009,7 @@ module UG
                        'run ug-sync to record the owner request')
       end
       wish_path = File.join(@root, 'wish', 'tools.json')
-      wst = lstat_or_nil(wish_path)
+      wst = Files.lstat(wish_path)
       wish = UG::Tools.read_wish(@root)
       unless wst && wst.file? && !wst.symlink? && wst.uid == @owner_uid &&
              (wst.mode & 0o022).zero? && wish.is_a?(Array)
@@ -2198,10 +2078,10 @@ module UG
         candidate_entries = tool_entries_for(version, tool)
         tool_digest = digest_entries(candidate_entries)
         tool_stage_parent = File.join(staging_dir, tool)
-        Dir.mkdir(tool_stage_parent, 0o700) unless exists_lstat?(tool_stage_parent)
+        Dir.mkdir(tool_stage_parent, 0o700) unless Files.lstat(tool_stage_parent)
         File.chmod(0o700, tool_stage_parent)
         staged_dir = File.join(tool_stage_parent, version)
-        remove_managed_tree!(staged_dir) if exists_lstat?(staged_dir)
+        remove_managed_tree!(staged_dir) if Files.lstat(staged_dir)
         Dir.mkdir(staged_dir, 0o700)
         copy_entries!(File.join(@root, 'tools', tool, version), candidate_entries, staged_dir,
                       mode_for: ->(entry) { (entry['mode'] & 0o111) != 0 ? 0o500 : 0o400 })
@@ -2285,7 +2165,7 @@ module UG
       @tool = tool
       version = accepted['version']
       pairs_tool_dir = File.join(pairs_dir, tool)
-      Dir.mkdir(pairs_tool_dir, 0o700) unless exists_lstat?(pairs_tool_dir)
+      Dir.mkdir(pairs_tool_dir, 0o700) unless Files.lstat(pairs_tool_dir)
       File.chmod(0o700, pairs_tool_dir)
       partial = File.join(pairs_tool_dir, ".partial-#{Process.pid}-#{rand(1_000_000)}")
       Dir.mkdir(partial, 0o700)
@@ -2323,12 +2203,12 @@ module UG
             dst = File.join(data_dst, entry['path'])
             if entry['type'] == 'dir'
               mkdir_parents!(dst, 0o700)
-              Dir.mkdir(dst) unless exists_lstat?(dst)
+              Dir.mkdir(dst) unless Files.lstat(dst)
               File.chmod(0o700, dst)
             else
               parent = File.dirname(dst)
               mkdir_parents!(dst, 0o700)
-              Dir.mkdir(parent) unless exists_lstat?(parent)
+              Dir.mkdir(parent) unless Files.lstat(parent)
               File.chmod(0o700, parent)
               copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
                                   mode: 0o400)
@@ -2366,11 +2246,11 @@ module UG
         }
         digest = pair_digest_for(record)
         record['pair_digest'] = digest
-        write_atomic(File.join(partial, 'pair.json'), JSON.generate(record) + "\n", 0o400)
+        Files.write(File.join(partial, 'pair.json'), JSON.generate(record) + "\n", 0o400)
         seal_tree!(partial)
         slot = "pair-#{version}-#{digest[0, 12]}"
         final = File.join(pairs_tool_dir, slot)
-        if exists_lstat?(final)
+        if Files.lstat(final)
           existing = verify_pair!(slot, tool)
           if existing['pair_digest'] == digest
             begin
@@ -2402,10 +2282,10 @@ module UG
         ts['pairs'] = pairs
         { 'slot' => slot, 'pair_digest' => verified['pair_digest'] }
       rescue UG::Error
-        remove_managed_tree!(partial) if partial && exists_lstat?(partial)
+        remove_managed_tree!(partial) if partial && Files.lstat(partial)
         raise
       rescue SystemCallError => e
-        remove_managed_tree!(partial) if partial && exists_lstat?(partial)
+        remove_managed_tree!(partial) if partial && Files.lstat(partial)
         raise snapshot_bad!("snapshot verification: #{e.message}", 1)
       end
     end
@@ -2446,8 +2326,8 @@ module UG
         end
         ensure_trial_root!
         tool_trial_parent = File.join(trial_root, tool)
-        if exists_lstat?(tool_trial_parent)
-          stp = lstat_or_nil(tool_trial_parent)
+        if Files.lstat(tool_trial_parent)
+          stp = Files.lstat(tool_trial_parent)
           unless stp && stp.directory? && !stp.symlink? && stp.uid == trusted_uid
             raise unsafe!("#{tool_trial_parent} must be a plain folder")
           end
@@ -2457,14 +2337,14 @@ module UG
             nil
           end
           raise unsafe!("#{tool_trial_parent} must have no link in its path") unless real == tool_trial_parent
-          raise unsafe!("#{tool_trial_parent} has an access list that gives extra rights") if acl_allow?(tool_trial_parent)
+          raise unsafe!("#{tool_trial_parent} has an access list that gives extra rights") if Files.acl_allows?(tool_trial_parent)
           raise unsafe!("#{tool_trial_parent} must not be writable by group or others") if (stp.mode & 0o022) != 0
         else
           Dir.mkdir(tool_trial_parent, 0o755)
           File.chmod(0o755, tool_trial_parent)
         end
         trial_dir = File.join(tool_trial_parent, version)
-        remove_trial_dir!(trial_dir) if exists_lstat?(trial_dir)
+        remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
         if @root_mode
           Dir.mkdir(trial_dir, 0o711)
           File.chmod(0o711, trial_dir)
@@ -2528,7 +2408,7 @@ module UG
             walk_home_entries_in!(trial_data, decls[:rel_paths])
           rescue UG::Error => e
             if e.code == 2 && e.message.start_with?('consistent:')
-              remove_trial_dir!(trial_dir) if exists_lstat?(trial_dir)
+              remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
               ts['pending']['stage'] = 'protected'
               ts['pending'].delete('trial_slot')
               save_state(state)
@@ -2580,7 +2460,7 @@ module UG
       entries = []
       rel_paths.sort.each do |rel|
         abs = File.join(base, rel)
-        st = lstat_or_nil(abs)
+        st = Files.lstat(abs)
         next unless st
         raise unsafe!("symlink in the trial data at #{rel}") if st.symlink?
         raise unsafe!("#{rel} is not a plain file or folder") unless st.directory? || st.file?
@@ -2621,10 +2501,10 @@ module UG
     def discover_program!(tool, version)
       dir = File.join(@root, 'tools', tool, version)
       direct = File.join(dir, tool)
-      dst = lstat_or_nil(direct)
+      dst = Files.lstat(direct)
       return direct if dst && dst.file?
       bin = File.join(dir, 'bin', tool)
-      bst = lstat_or_nil(bin)
+      bst = Files.lstat(bin)
       return bin if bst && bst.file?
       entries = tool_entries_for(version, tool).select { |e| e['type'] == 'file' && (e['mode'] & 0o111) != 0 }
       raise unsafe!("#{tool}@#{version} has no executable program for the trial") if entries.empty?
@@ -2721,7 +2601,7 @@ module UG
           nil
         end
         begin
-          File.unlink(out_path) if out_path && exists_lstat?(out_path)
+          File.unlink(out_path) if out_path && Files.lstat(out_path)
         rescue SystemCallError
           nil
         end
@@ -2872,14 +2752,14 @@ module UG
         next unless slot.is_a?(String) && !slot.empty?
         begin
           pair_dir = pair_path(slot, tool)
-          if exists_lstat?(pair_dir)
+          if Files.lstat(pair_dir)
             moved = File.join(pairs_dir, tool, ".pruning-#{slot}-#{Process.pid}-#{rand(1_000_000)}")
             File.rename(pair_dir, moved)
             test_stop!('prune')
             remove_managed_tree!(moved)
           end
           pdir = File.join(pairs_dir, tool)
-          if exists_lstat?(pdir)
+          if Files.lstat(pdir)
             Dir.children(pdir).sort.each do |name|
               next unless name.start_with?(".pruning-#{slot}-")
               remove_managed_tree!(File.join(pdir, name))
@@ -2931,7 +2811,7 @@ module UG
           block_tool!(ts, state, e.message, 'restoring')
           raise
         end
-        if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
+        if pending['trial_slot'] && Files.lstat(File.join(trial_root, tool, pending['version']))
           preserve_failed!(tool, pending, ts, state)
         end
         unless pending['stage'] == 'reverting' || pair_record.nil?
@@ -2987,7 +2867,7 @@ module UG
     def preserve_failed!(tool, pending, ts, _state)
       version = pending['version']
       trial_dir = File.join(trial_root, tool, version)
-      return unless exists_lstat?(trial_dir)
+      return unless Files.lstat(trial_dir)
       @tool = tool
       tool_entries = tool_entries_for(version, tool)
       data_entries = if pending['stateless']
@@ -2997,14 +2877,14 @@ module UG
                          walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
                        rescue UG::Error => e
                          if e.code == 2 && e.message.start_with?('consistent:')
-                           remove_trial_dir!(trial_dir) if exists_lstat?(trial_dir)
+                           remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
                            return
                          end
                          raise
                        end
                      end
       parent = File.join(failed_dir, tool)
-      Dir.mkdir(parent, 0o700) unless exists_lstat?(parent)
+      Dir.mkdir(parent, 0o700) unless Files.lstat(parent)
       File.chmod(0o700, parent)
       partial = File.join(parent, ".partial-#{Process.pid}-#{rand(1_000_000)}")
       Dir.mkdir(partial, 0o700)
@@ -3038,11 +2918,11 @@ module UG
         }
         digest = Digest::SHA256.hexdigest(JSON.generate(record.values_at('tool', 'version', 'tool_digest', 'data_digest')))
         record['failed_digest'] = digest
-        write_atomic(File.join(partial, 'failed.json'), JSON.generate(record) + "\n", 0o400)
+        Files.write(File.join(partial, 'failed.json'), JSON.generate(record) + "\n", 0o400)
         seal_tree!(partial)
         slot = "failed-#{version}-#{digest[0, 12]}"
         final = File.join(parent, slot)
-        if exists_lstat?(final)
+        if Files.lstat(final)
           begin
             remove_managed_tree!(partial)
           rescue UG::Error
@@ -3057,12 +2937,12 @@ module UG
           failed << { 'version' => version, 'slot' => slot, 'at' => iso, 'trial_digest' => pending['trial_digest'] }
         end
         ts['failed'] = failed
-        remove_trial_dir!(trial_dir) if exists_lstat?(trial_dir)
+        remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
       rescue UG::Error
-        remove_managed_tree!(partial) if partial && exists_lstat?(partial)
+        remove_managed_tree!(partial) if partial && Files.lstat(partial)
         raise
       rescue SystemCallError => e
-        remove_managed_tree!(partial) if partial && exists_lstat?(partial)
+        remove_managed_tree!(partial) if partial && Files.lstat(partial)
         raise unsafe!("preserve failed trial work: #{e.message}; the previous pair was not changed")
       end
     end
@@ -3130,10 +3010,10 @@ module UG
     def restore_tool_version!(tool, record, pair_slot)
       version = record['version']
       dir = File.join(@root, 'tools', tool)
-      fst = lstat_or_nil(dir)
+      fst = Files.lstat(dir)
       raise unsafe!("#{dir} must be a protected tool folder") unless fst && protected_dir?(fst, dir)
       target = File.join(dir, version)
-      existing = lstat_or_nil(target)
+      existing = Files.lstat(target)
       if existing && existing.directory? && !existing.symlink?
         begin
           entries = tool_entries_for(version, tool)
@@ -3142,7 +3022,7 @@ module UG
           nil
         end
       end
-      remove_managed_tree!(target) if exists_lstat?(target)
+      remove_managed_tree!(target) if Files.lstat(target)
       staged = File.join(dir, ".restore-#{version}-#{Process.pid}-#{rand(1_000_000)}")
       Dir.mkdir(staged, 0o700)
       begin
@@ -3156,7 +3036,7 @@ module UG
         File.rename(staged, target)
         staged = nil
       ensure
-        remove_managed_tree!(staged) if staged && exists_lstat?(staged)
+        remove_managed_tree!(staged) if staged && Files.lstat(staged)
       end
       actual = tool_entries_for(version, tool)
       unless digest_entries(actual) == record['tool_digest']
@@ -3180,25 +3060,25 @@ module UG
       rel_paths.sort.each do |rel|
         check_home_paths!(rel, include_leaf: false)
         dest = File.join(@home, rel)
-        st = lstat_or_nil(dest)
+        st = Files.lstat(dest)
         if st
           raise unsafe!("symlink in the data boundary at #{rel}; replace it with a real path") if st.symlink?
           validate_no_symlinks!(dest, rel)
           remove_any!(dest)
         end
         parent = File.dirname(dest)
-        mkdir_parents_for_account!(File.dirname(rel)) unless exists_lstat?(parent)
+        mkdir_parents_for_account!(File.dirname(rel)) unless Files.lstat(parent)
         subset = entries.select { |e| e['path'] == rel || e['path'].start_with?(rel + '/') }
         next if subset.empty?
         subset.each do |entry|
           dst = File.join(@home, entry['path'])
           if entry['type'] == 'dir'
-            Dir.mkdir(dst) unless exists_lstat?(dst)
+            Dir.mkdir(dst) unless Files.lstat(dst)
             File.chmod(0o700, dst)
             chown_if_root!(dst, entry['uid'], entry['gid'])
           else
             parent_dir = File.dirname(dst)
-            Dir.mkdir(parent_dir) unless exists_lstat?(parent_dir)
+            Dir.mkdir(parent_dir) unless Files.lstat(parent_dir)
             File.chmod(0o700, parent_dir)
             chown_if_root!(parent_dir, entry['uid'], entry['gid'])
             copy_file_verified!(File.join(source_root, entry['path']), dst, entry['sha256'], entry['size'],
@@ -3268,27 +3148,27 @@ module UG
       rel_paths.sort.each do |rel|
         check_home_paths!(rel, include_leaf: false)
         dest = File.join(@home, rel)
-        st = lstat_or_nil(dest)
+        st = Files.lstat(dest)
         if st
           raise unsafe!("symlink in the data boundary at #{rel}; replace it with a real path") if st.symlink?
           validate_no_symlinks!(dest, rel)
           remove_any!(dest)
         end
         parent = File.dirname(dest)
-        mkdir_parents_for_account!(File.dirname(rel)) unless exists_lstat?(parent)
+        mkdir_parents_for_account!(File.dirname(rel)) unless Files.lstat(parent)
         subset = entries.select { |e| e['path'] == rel || e['path'].start_with?(rel + '/') }
         next if subset.empty?
         subset.each do |entry|
           dst = File.join(@home, entry['path'])
           if entry['type'] == 'dir'
-            Dir.mkdir(dst) unless exists_lstat?(dst)
+            Dir.mkdir(dst) unless Files.lstat(dst)
             File.chmod(0o700, dst)
           else
             unless entry['uid'] == @account_uid && entry['gid'] == @account_gid
               raise unsafe!("the snapshot entry #{entry['path']} belongs to another user")
             end
             parent_dir = File.dirname(dst)
-            Dir.mkdir(parent_dir) unless exists_lstat?(parent_dir)
+            Dir.mkdir(parent_dir) unless Files.lstat(parent_dir)
             File.chmod(0o700, parent_dir)
             ctl_w.puts(JSON.generate([:file, entry['path']]))
             copy_stream_to_account_file!(data_r, dst, entry['size'].to_i, entry['mode'], entry['sha256'], entry['path'])
@@ -3383,7 +3263,7 @@ module UG
       current = @home
       rel_dir.split('/').each do |part|
         current = File.join(current, part)
-        st = lstat_or_nil(current)
+        st = Files.lstat(current)
         if st
           raise unsafe!("symlink at #{current}; replace it with a real path") if st.symlink?
           raise unsafe!("#{current} must be a plain folder") unless st.directory?
@@ -3441,7 +3321,7 @@ module UG
               block_tool!(ts, state, e.message, 'restoring')
               raise
             end
-            if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
+            if pending['trial_slot'] && Files.lstat(File.join(trial_root, tool, pending['version']))
               preserve_failed!(tool, pending, ts, state)
             end
             unless pending['stage'] == 'reverting'
@@ -3464,12 +3344,12 @@ module UG
               block_tool!(ts, state, e.message, 'recovering')
               raise
             end
-            if pending['trial_slot'] && exists_lstat?(File.join(trial_root, tool, pending['version']))
+            if pending['trial_slot'] && Files.lstat(File.join(trial_root, tool, pending['version']))
               preserve_failed!(tool, pending, ts, state)
             end
             remove_partials!(tool)
             staging_target = File.join(staging_dir, tool, pending['version'])
-            remove_managed_tree!(staging_target) if exists_lstat?(staging_target)
+            remove_managed_tree!(staging_target) if Files.lstat(staging_target)
             ts['pending'] = nil
             ts['held'] = { 'version' => pending['version'], 'at' => iso, 'reason' => 'interrupted' }
             ts['blocked'] = nil
@@ -3483,7 +3363,7 @@ module UG
 
     def remove_partials!(tool)
       pdir = File.join(pairs_dir, tool)
-      return unless exists_lstat?(pdir)
+      return unless Files.lstat(pdir)
       Dir.children(pdir).sort.each do |name|
         next unless name.start_with?('.partial-')
         remove_managed_tree!(File.join(pdir, name))
@@ -3552,7 +3432,7 @@ module UG
 
     def validate_candidate_exists!(tool, version)
       dir = File.join(@root, 'tools', tool, version)
-      st = lstat_or_nil(dir)
+      st = Files.lstat(dir)
       raise settings!("the candidate #{tool}@#{version} is not installed in the tool store; install it without switching first") unless st
       raise unsafe!("#{dir} is not a protected version folder") unless protected_dir?(st, dir)
       tool_entries_for(version, tool)

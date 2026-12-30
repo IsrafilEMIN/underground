@@ -221,12 +221,13 @@ module UG
     end
 
     def with_lock
-      File.open(lock_path, File::CREAT | File::RDWR | File::NOFOLLOW, 0o600) do |f|
-        unless f.flock(File::LOCK_EX | File::LOCK_NB)
-          raise UG::Error.new(75, 'switch-busy', 'another service update is running', 'try again later')
-        end
-        yield
-      end
+      file = Files.lock(lock_path)
+      raise UG::Error.new(75, 'switch-busy', 'another service update is running', 'try again later') unless file
+      yield
+    rescue Files::Unsafe
+      raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
+    ensure
+      Files.unlock(file)
     end
 
     def validate_owner_files!
@@ -345,7 +346,7 @@ module UG
     end
 
     def safe_lstat(path)
-      Services.lstat(path.to_s)
+      Files.lstat(path.to_s)
     rescue SystemCallError, ArgumentError
       nil
     end
@@ -724,7 +725,7 @@ module UG
     end
 
     def runtime_item(name)
-      doc = Services.read_json(File.join(@store, 'services.json'), 2_097_152)
+      doc = Files.read_json(File.join(@store, 'services.json'), 2_097_152)
       return nil unless doc.is_a?(Hash) && doc['services'].is_a?(Array)
       doc['services'].find { |s| s.is_a?(Hash) && s['name'] == name }
     end
@@ -1122,7 +1123,7 @@ module UG
     end
 
     def read_switch_doc
-      prev = Services.read_json(File.join(@data, 'services.switch.json'), 262_144)
+      prev = Files.read_json(File.join(@data, 'services.switch.json'), 262_144)
       prev.is_a?(Hash) ? prev : {}
     rescue StandardError
       {}
@@ -1147,14 +1148,14 @@ module UG
       list << { 'service' => name, 'move_id' => @move_id, 'at' => Services.now_iso }
       doc['format'] = Services::FORMAT
       doc['unverified'] = list
-      Services.atomic_write(path, JSON.generate(doc) + "\n", 0o600)
+      Files.write(path, JSON.generate(doc) + "\n", 0o600)
     rescue StandardError
       nil
     end
 
     def record_switch(name, state)
       path = File.join(@data, 'services.switch.json')
-      prev = Services.read_json(path, 262_144)
+      prev = Files.read_json(path, 262_144)
       doc = prev.is_a?(Hash) ? prev : {}
       history = doc['history'].is_a?(Array) ? doc['history'].last(19) : []
       record = { 'service' => name, 'state' => state, 'at' => Services.now_iso,
@@ -1168,7 +1169,7 @@ module UG
         end
         out['unverified'] = remaining unless remaining.empty?
       end
-      Services.atomic_write(path, JSON.generate(out) + "\n", 0o600)
+      Files.write(path, JSON.generate(out) + "\n", 0o600)
     rescue StandardError
       nil
     end

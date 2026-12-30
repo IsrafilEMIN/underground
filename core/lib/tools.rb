@@ -1,18 +1,9 @@
 require 'json'
 require 'timeout'
 require 'uri'
+require_relative 'files'
 
 module UG
-  unless const_defined?(:Error, false)
-    class Error < StandardError
-      attr_reader :code, :id, :action
-      def initialize(code, id, text, action = nil)
-        @code, @id, @action = code, id, action
-        super(text)
-      end
-    end
-  end
-
   module Tools
     class DuplicateField < StandardError; end
 
@@ -218,16 +209,11 @@ module UG
       value.to_s.downcase
     end
 
-    def self.reserved_segment?(part)
-      folded = fold_segment(part)
-      folded == '.git' || folded.start_with?('.ug-')
-    end
-
     def self.valid_program_path?(value)
       return false unless string_field?(value) && PROGRAM_RE.match?(value)
       parts = value.split('/', -1)
       return false if parts.any? { |part| part == '.' || part == '..' }
-      return false if parts.any? { |part| reserved_segment?(part) }
+      return false if parts.any? { |part| Files.reserved?(part) }
       true
     end
 

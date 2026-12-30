@@ -230,7 +230,7 @@ module UG
         raise binding_unsafe('the source binding is not a plain owner file')
       end
       begin
-        UG.atomic(path, JSON.generate(stored) + "\n", 0o600)
+        Files.write(path, JSON.generate(stored) + "\n", 0o600)
       rescue SystemCallError
         raise binding_unsafe('the source binding cannot be written')
       end

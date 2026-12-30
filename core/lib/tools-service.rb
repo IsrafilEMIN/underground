@@ -56,22 +56,6 @@ module UG
       self.class.stop(code_name, detail)
     end
 
-    def lstat_or_nil(path)
-      File.lstat(path)
-    rescue Errno::ENOENT, Errno::ENOTDIR
-      nil
-    end
-
-    def acl_allow?(path)
-      return false unless DARWIN
-      out = IO.popen(['/bin/ls', '-lde', path], err: File::NULL, &:read)
-      return true unless $? && $?.success?
-      return true if out.to_s.empty?
-      out.include?(' allow ')
-    rescue SystemCallError, StandardError
-      true
-    end
-
     def check_root_paths_root_mode!
       unless @root.start_with?('/') && @root != '/' && File.expand_path(@root) == @root
         stop('unsafe', 'the root must be an absolute path without a link or trailing slash')
@@ -85,21 +69,21 @@ module UG
       folder = @root
       top = true
       loop do
-        st = lstat_or_nil(folder)
+        st = Files.lstat(folder)
         stop('unsafe', "#{folder} must be an existing folder") unless st && st.directory?
         stop('unsafe', "#{folder} must belong to root") unless st.uid == 0
         mode = st.mode & 0o7777
         if (mode & 0o022) != 0 && (top || (mode & 0o1000) == 0)
           stop('unsafe', "#{folder} must be writable by root only")
         end
-        stop('unsafe', "#{folder} has an access list that gives extra rights") if acl_allow?(folder)
+        stop('unsafe', "#{folder} has an access list that gives extra rights") if Files.acl_allows?(folder)
         break if folder == '/'
         folder = File.dirname(folder)
         top = false
       end
       %w[bin lib tools].each do |leaf|
         path = File.join(@root, leaf)
-        st = lstat_or_nil(path)
+        st = Files.lstat(path)
         stop('unsafe', "#{path} must be an existing folder") unless st && st.directory?
         real = begin
           File.realpath(path)
@@ -109,7 +93,7 @@ module UG
         stop('unsafe', "#{path} must have no link in its path") unless real == path
         stop('unsafe', "#{path} must belong to root") unless st.uid == 0
         stop('unsafe', "#{path} must be writable by root only") if ((st.mode & 0o7777) & 0o022) != 0
-        stop('unsafe', "#{path} has an access list that gives extra rights") if acl_allow?(path)
+        stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
       end
       tools = File.join(@root, 'tools')
       tst = File.lstat(tools)
@@ -121,34 +105,35 @@ module UG
         File.join(@root, 'bin', 'ug-tools'),
         File.join(@root, 'lib', 'tools-service.rb'),
         File.join(@root, 'lib', 'tools.rb'),
+        File.join(@root, 'lib', 'files.rb'),
         File.join(@root, 'lib', 'install-tool.bash'),
         File.join(@root, 'lib', 'base.bash'),
         File.join(@root, 'lib', 'exit-codes')
       ]
       code_files.each do |path|
-        st = lstat_or_nil(path)
+        st = Files.lstat(path)
         stop('unsafe', "#{path} must be a plain file") unless st && st.file?
         stop('unsafe', "#{path} must belong to root") unless st.uid == 0
         stop('unsafe', "#{path} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
-        stop('unsafe', "#{path} has an access list that gives extra rights") if acl_allow?(path)
+        stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
       end
     end
 
     def check_root_paths_test_mode!
-      st = lstat_or_nil(@root)
+      st = Files.lstat(@root)
       stop('unsafe', "#{@root} must be an existing folder") unless st && st.directory? && st.uid == Process.uid
       stop('unsafe', "#{@root} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
-      tst = lstat_or_nil(@tools_dir)
+      tst = Files.lstat(@tools_dir)
       stop('unsafe', "#{@tools_dir} must be an existing folder") unless tst && tst.directory? && tst.uid == Process.uid
       stop('unsafe', "#{@tools_dir} must not be writable by group or others") if ((tst.mode & 0o7777) & 0o022) != 0
-      ist = lstat_or_nil(@installer)
+      ist = Files.lstat(@installer)
       stop('unsafe', "#{@installer} must be an executable plain file") unless ist && ist.file? && ist.uid == Process.uid && File.executable?(@installer)
       stop('unsafe', "#{@installer} must not be writable by group or others") if ((ist.mode & 0o7777) & 0o022) != 0
     end
 
     def load_account_owner!
       owner_dir = File.join(@root, 'owner')
-      ost = lstat_or_nil(owner_dir)
+      ost = Files.lstat(owner_dir)
       stop('settings', "#{owner_dir} is missing; run ug-setup") unless ost
       stop('unsafe', "#{owner_dir} must be a plain folder") unless ost.directory?
       real = begin
@@ -158,7 +143,7 @@ module UG
       end
       stop('unsafe', "#{owner_dir} must have no link in its path") unless real == owner_dir
       stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
-      stop('unsafe', "#{owner_dir} has an access list that gives extra rights") if acl_allow?(owner_dir)
+      stop('unsafe', "#{owner_dir} has an access list that gives extra rights") if Files.acl_allows?(owner_dir)
       uid = ost.uid
       stop('unsafe', "#{owner_dir} must belong to the owner of the Mac") if uid == 0
       pw = begin
@@ -175,10 +160,10 @@ module UG
       if pw.name == 'root' || pw.name == '_ugstage' || pw.uid == 0 || (stage_pw && pw.uid == stage_pw.uid)
         stop('unsafe', "#{owner_dir} must belong to the owner of the Mac")
       end
-      home = lstat_or_nil(pw.dir)
+      home = Files.lstat(pw.dir)
       stop('unsafe', "#{owner_dir} does not belong to a regular account") unless home && home.directory? && home.uid == pw.uid
       record = File.join(@root, 'record')
-      rst = lstat_or_nil(record)
+      rst = Files.lstat(record)
       if rst && rst.file? && rst.uid == 0 && ((rst.mode & 0o7777) & 0o022) == 0 && rst.size <= 65_536
         text = begin
           File.open(record, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) { |f| f.read(65_537) } || ''
@@ -198,19 +183,9 @@ module UG
     end
 
     def acquire_lock!
-      st = lstat_or_nil(@lock_file)
-      if st && !st.file?
-        stop('unsafe', "#{@lock_file} must be a plain file")
-      end
-      file = File.open(@lock_file, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
-      file.chmod(0o600) unless (file.stat.mode & 0o7777) == 0o600
-      unless file.flock(File::LOCK_EX | File::LOCK_NB)
-        file.close
-        exit 0
-      end
-      file
-    rescue Errno::ELOOP
-      stop('unsafe', "#{@lock_file} must be a plain file")
+      Files.lock(@lock_file, repair: true) || exit(0)
+    rescue Files::Unsafe => e
+      stop('unsafe', "#{@lock_file} #{e.message}")
     rescue SystemCallError => e
       stop('failed', "cannot open #{@lock_file}: #{e.message}")
     end
@@ -311,51 +286,8 @@ module UG
       [stage, error, action, fallback[3]]
     end
 
-    def atomic_write(path, text, mode)
-      dir = File.dirname(path)
-      base = File.basename(path)
-      tmp = nil
-      begin
-        f = nil
-        loop do
-          tmp = File.join(dir, ".#{base}.tmp.#{Process.pid}.#{rand(1_000_000)}")
-          begin
-            f = File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600)
-            break
-          rescue Errno::EEXIST
-            next
-          end
-        end
-        begin
-          f.write(text)
-          f.flush
-          f.fsync
-        ensure
-          f.close
-        end
-        File.chmod(mode, tmp)
-        File.rename(tmp, path)
-        tmp = nil
-      ensure
-        File.unlink(tmp) if tmp && File.exist?(tmp)
-      end
-    end
-
-    def safe_read_plain(path, max)
-      st = File.lstat(path)
-      return nil unless st.file?
-      return nil if st.size > max
-      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
-        data = f.read(max + 1) || ''
-        return nil if data.bytesize > max
-        data
-      end
-    rescue SystemCallError
-      nil
-    end
-
     def parse_state
-      raw = safe_read_plain(@state_file, MAX_STATE)
+      raw = Files.read(@state_file, MAX_STATE)
       return nil unless raw
       doc = begin
         JSON.parse(raw)
@@ -392,24 +324,24 @@ module UG
 
     def protected_directory?(stat, path)
       stat.directory? && stat.uid == Process.uid && (stat.mode & 0o022).zero? &&
-        !(@root_mode && acl_allow?(path))
+        !(@root_mode && Files.acl_allows?(path))
     end
 
     # A missing selection is different from one we cannot safely identify.
     def active_version(name)
       dir = File.join(@tools_dir, name)
-      folder = lstat_or_nil(dir)
+      folder = Files.lstat(dir)
       return nil unless folder
       return :unknown unless protected_directory?(folder, dir)
       path = UG::Tools.tool_current(@root, name)
-      link = lstat_or_nil(path)
+      link = Files.lstat(path)
       return nil unless link
       return :unknown unless link.symlink? && link.uid == Process.uid
       version = File.readlink(path).b
       return :unknown unless UG::Tools::VERSION_RE.match?(version)
       return :unknown if %w[current latest].include?(version.downcase)
       release = File.join(dir, version)
-      target = lstat_or_nil(release)
+      target = Files.lstat(release)
       return :unknown unless target && protected_directory?(target, release)
       version
     rescue SystemCallError
@@ -432,7 +364,7 @@ module UG
     end
 
     def publish_result(result)
-      atomic_write(@result_file, result, 0o644)
+      Files.write(@result_file, result, 0o644)
     rescue SystemCallError => e
       stop('failed', "cannot publish tool result (#{e.class}); check result.json and retry ug-tools")
     end
@@ -440,13 +372,13 @@ module UG
     # Commit retry deadlines before publishing. On restart the public copy can
     # be rebuilt from private state without running the installer again.
     def commit_result(state_doc, result)
-      atomic_write(@state_file, state_doc, 0o600)
+      Files.write(@state_file, state_doc, 0o600)
       publish_result(result)
     end
 
     def repair_result(state, tools)
       expected = result_text(state['commit'], state['at'], state['state'], state['text'], state['tools'], tools)
-      publish_result(expected) unless safe_read_plain(@result_file, MAX_STATE) == expected
+      publish_result(expected) unless Files.read(@result_file, MAX_STATE) == expected
     end
 
     def refuse(commit, reason)
@@ -570,9 +502,9 @@ module UG
 
     def recovery_gate(tool)
       path = File.join(@root, 'recovery', 'state.json')
-      st = lstat_or_nil(path)
+      st = Files.lstat(path)
       return nil unless st
-      raw = safe_read_plain(path, MAX_STATE)
+      raw = Files.read(path, MAX_STATE)
       if !st.file? || st.symlink? || st.uid != (@root_mode ? 0 : Process.uid) ||
          (st.mode & 0o022) != 0 || st.size > MAX_STATE || raw.nil?
         return [75, 'recovery state is damaged; resolve the recovery state']
@@ -609,7 +541,7 @@ module UG
           return [2, "rejected selection held for #{name}@#{tool['version']}; resolve it explicitly"]
         end
         if UG::Tools.entry_state(tool) == 'active'
-          marker = lstat_or_nil(UG::Tools.tool_state_path(@root, name))
+          marker = Files.lstat(UG::Tools.tool_state_path(@root, name))
           accepted = item['accepted']
           if marker && marker.file? && accepted.is_a?(Hash) &&
              accepted['version'].is_a?(String) && accepted['version'] != tool['version']
@@ -640,7 +572,7 @@ module UG
         end
         entries.each do |entry|
           child = File.join(dir, entry)
-          st = lstat_or_nil(child)
+          st = Files.lstat(child)
           return false unless st && (st.directory? || st.file?)
           stack << child if st.directory?
         end
@@ -665,18 +597,18 @@ module UG
       name = tool['name']
       version = tool['version']
       dir = UG::Tools.tool_dir(@root, name)
-      st = lstat_or_nil(dir)
+      st = Files.lstat(dir)
       return [0, 'archived'] unless st
       unless protected_directory?(st, dir)
         return [77, "the tool folder #{name} is not a protected folder"]
       end
       link_path = UG::Tools.tool_current(@root, name)
-      link = lstat_or_nil(link_path)
+      link = Files.lstat(link_path)
       if link && !link.symlink?
         return [77, "the current entry of #{name} is not a link"]
       end
       marker_path = UG::Tools.tool_state_path(@root, name)
-      mst = lstat_or_nil(marker_path)
+      mst = Files.lstat(marker_path)
       if mst && !mst.file?
         return [77, "the lifecycle file of #{name} is not a plain file"]
       end
@@ -689,7 +621,7 @@ module UG
           'state' => 'archived',
           'version' => version
         }
-        atomic_write(marker_path, JSON.generate(marker) + "\n", 0o600)
+        Files.write(marker_path, JSON.generate(marker) + "\n", 0o600)
       rescue SystemCallError => e
         return [77, "cannot archive #{name}: #{e.message}"]
       end
@@ -699,7 +631,7 @@ module UG
     def apply_absent(tool)
       name = tool['name']
       dir = UG::Tools.tool_dir(@root, name)
-      st = lstat_or_nil(dir)
+      st = Files.lstat(dir)
       return [0, 'removed'] unless st
       unless protected_directory?(st, dir)
         return [77, "the tool folder #{name} is not a protected folder"]
@@ -714,7 +646,7 @@ module UG
       end
       entries.each do |entry|
         path = File.join(dir, entry)
-        est = lstat_or_nil(path)
+        est = Files.lstat(path)
         unless est
           return [77, "the tool folder #{name} changed while it was checked"]
         end
@@ -752,13 +684,13 @@ module UG
 
     def restore_active_access(name)
       dir = UG::Tools.tool_dir(@root, name)
-      st = lstat_or_nil(dir)
+      st = Files.lstat(dir)
       return [true, nil] unless st
       unless protected_directory?(st, dir)
         return [false, "the tool folder #{name} is not a protected folder"]
       end
       marker = UG::Tools.tool_state_path(@root, name)
-      mst = lstat_or_nil(marker)
+      mst = Files.lstat(marker)
       if mst && (!mst.file? || mst.symlink?)
         return [false, "the lifecycle file of #{name} is not a plain file"]
       end
@@ -772,12 +704,12 @@ module UG
     end
 
     def wish_dir_state(owner_uid)
-      st = lstat_or_nil(@wish_dir)
+      st = Files.lstat(@wish_dir)
       return [:missing, nil] unless st
       return [:unsafe, 'the wish folder is not a plain folder'] unless st.directory?
       return [:unsafe, 'the wish folder is not owned by the owner of the Mac'] unless st.uid == owner_uid
       return [:unsafe, 'the wish folder must have mode 755'] unless (st.mode & 0o7777) == 0o755
-      return [:unsafe, 'the wish folder has an access list that gives extra rights'] if acl_allow?(@wish_dir)
+      return [:unsafe, 'the wish folder has an access list that gives extra rights'] if Files.acl_allows?(@wish_dir)
       if @root_mode
         real = begin
           File.realpath(@wish_dir)
@@ -791,7 +723,7 @@ module UG
 
     def read_wish(owner_uid)
       path = File.join(@wish_dir, 'tools.json')
-      before = lstat_or_nil(path)
+      before = Files.lstat(path)
       begin
         fd = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
       rescue Errno::ENOENT
@@ -812,10 +744,10 @@ module UG
                before.mtime == st.mtime && before.ctime == st.ctime
           return [:changed, nil]
         end
-        dir_before = lstat_or_nil(@wish_dir)
-        bad_acl = acl_allow?(path)
-        after = lstat_or_nil(path)
-        dir_after = lstat_or_nil(@wish_dir)
+        dir_before = Files.lstat(@wish_dir)
+        bad_acl = Files.acl_allows?(path)
+        after = Files.lstat(path)
+        dir_after = Files.lstat(@wish_dir)
         unless after && after.file? && after.dev == st.dev && after.ino == st.ino &&
                after.uid == st.uid && after.mode == st.mode && after.size == st.size &&
                after.mtime == st.mtime && after.ctime == st.ctime &&
@@ -867,7 +799,7 @@ module UG
 
     def owner_selection(owner_uid)
       current = File.join(@root, 'config', 'current')
-      st = lstat_or_nil(current)
+      st = Files.lstat(current)
       return @root_mode ? {} : nil unless st
       return {} unless st.symlink?
       target = begin
@@ -877,13 +809,13 @@ module UG
       end
       return {} unless UG::Tools::COMMIT_RE.match?(target)
       path = File.join(@root, 'owner', 'places', "#{target}.json")
-      mst = lstat_or_nil(path)
+      mst = Files.lstat(path)
       return {} unless mst
       unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
              (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
         stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
       end
-      raw = safe_read_plain(path, MAX_STATE)
+      raw = Files.read(path, MAX_STATE)
       return {} unless raw
       doc = JSON.parse(raw)
       return {} unless doc.is_a?(Hash) && doc['format'] == 1

@@ -1,0 +1,131 @@
+require 'json'
+
+module UG
+  class Error < StandardError
+    attr_reader :code, :id, :action
+
+    def initialize(code, id, text, action = nil)
+      @code, @id, @action = code, id, action
+      super(text)
+    end
+  end
+
+  module Files
+    class Unsafe < StandardError; end
+
+    DARWIN = RbConfig::CONFIG['host_os'].to_s.include?('darwin')
+    READ = File::RDONLY | File::NOFOLLOW | File::NONBLOCK
+
+    module_function
+
+    def lstat(path, *missing)
+      File.lstat(path)
+    rescue Errno::ENOENT, Errno::ENOTDIR, *missing
+      nil
+    end
+
+    def same?(one, two)
+      one.dev == two.dev && one.ino == two.ino
+    end
+
+    def fold(name)
+      name.downcase.unicode_normalize(:nfc)
+    end
+
+    def reserved?(name)
+      folded = fold(name)
+      folded == '.git' || folded.start_with?('.ug-')
+    end
+
+    def acl_allows?(path)
+      return false unless DARWIN
+      out = IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL, &:read)
+      return true unless $?.success? && !out.to_s.empty?
+      out.lines.drop(1).any? { |line| line.b.match?(/\A\s*\d+:.*\ballow\b/n) }
+    rescue SystemCallError
+      true
+    end
+
+    def read(path, max, uid: nil)
+      before = lstat(path)
+      return nil unless before&.file? && before.size <= max && (uid.nil? || before.uid == uid)
+      File.open(path, READ) do |file|
+        return nil unless same?(before, file.stat)
+        data = file.read(max + 1) || ''
+        data.bytesize > max ? nil : data
+      end
+    rescue SystemCallError
+      nil
+    end
+
+    def read_json(path, max = 1_048_576, uid: nil)
+      raw = read(path, max, uid: uid)
+      raw && JSON.parse(raw)
+    rescue JSON::ParserError, EncodingError
+      nil
+    end
+
+    def write(path, bytes, mode, uid: nil, gid: nil)
+      tmp = nil
+      file = nil
+      begin
+        tmp = File.join(File.dirname(path), ".ug-#{File.basename(path).byteslice(0, 64)}.tmp.#{Process.pid}.#{rand(1_000_000)}")
+        file = File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
+      rescue Errno::EEXIST
+        retry
+      end
+      begin
+        file.binmode
+        file.write(bytes)
+        file.chown(uid, gid) if uid || gid
+        file.chmod(mode)
+        file.flush
+        file.fsync
+        file.close
+        File.rename(tmp, path)
+        tmp = nil
+      ensure
+        file.close unless file.closed?
+        File.unlink(tmp) if tmp && lstat(tmp)
+      end
+    end
+
+    def lock(path, uid: Process.euid, repair: false)
+      before = lstat(path)
+      raise Unsafe, 'must be a plain file' if before && !before.file?
+      file = File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600)
+      held = false
+      begin
+        st = file.stat
+        raise Unsafe, 'must be a plain file' unless st.file?
+        raise Unsafe, 'belongs to another user' unless st.uid == uid
+        if repair
+          file.chmod(0o600) unless (st.mode & 0o7777) == 0o600
+        elsif (st.mode & 0o022) != 0
+          raise Unsafe, 'is open to group or others'
+        end
+        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
+        held ? file : nil
+      ensure
+        file.close unless held
+      end
+    rescue Errno::ELOOP
+      raise Unsafe, 'must be a plain file'
+    end
+
+    def unlock(file)
+      file&.close
+    rescue IOError, SystemCallError
+      nil
+    end
+
+    def available_bytes(path)
+      out = IO.popen(['/bin/df', '-kP', path], err: File::NULL, &:read)
+      return nil unless $?.success?
+      field = out.lines[1].to_s.split[3]
+      field&.match?(/\A\d+\z/) ? field.to_i * 1024 : nil
+    rescue SystemCallError
+      nil
+    end
+  end
+end

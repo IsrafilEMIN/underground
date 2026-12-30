@@ -35,11 +35,11 @@ module UG
       check_parent_chain!(@data, 'owner data folder')
       %w[bin lib].each do |name|
         path = File.join(@root, name)
-        next unless lstat_or_nil(path)
+        next unless Files.lstat(path, Errno::EACCES, Errno::ELOOP)
         check_protected_dir!(path, "#{name} folder", [0, @owner_uid], 0o755)
         check_parent_chain!(path, "#{name} folder")
       end
-      if lstat_or_nil(@tools)
+      if Files.lstat(@tools, Errno::EACCES, Errno::ELOOP)
         check_protected_dir!(@tools, 'tools folder', [0, @owner_uid], 0o755)
         check_parent_chain!(@tools, 'tools folder')
       end
@@ -74,7 +74,7 @@ module UG
       while index < segments.length
         name = segments[index]
         next_path = File.join(current, name)
-        st = lstat_or_nil(next_path)
+        st = Files.lstat(next_path, Errno::EACCES, Errno::ELOOP)
         settings!("#{next_path} is missing") unless st
         if st.symlink?
           if name == 'current' && current == @store
@@ -158,45 +158,24 @@ module UG
       uid == 0 || uid == @owner_uid
     end
 
-    def lstat_or_nil(path)
-      File.lstat(path)
-    rescue Errno::ENOENT, Errno::ENOTDIR, Errno::EACCES, Errno::ELOOP
-      nil
-    end
-
-    def acl_allows?(path)
-      out = nil
-      ok = false
-      begin
-        IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL) { |io| out = io.read }
-        ok = $?.nil? || $?.success?
-      rescue StandardError
-        ok = false
-      end
-      return true unless ok && out
-      lines = out.split("\n")
-      return false if lines.length <= 1
-      lines[1..-1].any? { |line| line =~ /\A\s*\d+:/ && line =~ /\ballow\b/ }
-    end
-
     def check_protected_dir!(path, label, allowed_uids, mode_required)
-      st = lstat_or_nil(path)
+      st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
       settings!("the #{label} #{path} is missing; run ug-setup first") unless st
       wall!("the #{label} #{path} is not a plain folder") if st.symlink? || !st.directory?
       wall!("the #{label} #{path} belongs to another user") unless allowed_uids.include?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
       mode = st.mode & 0o777
       wall!("the #{label} #{path} is open to group or others") if (st.mode & 0o7022) != 0
       wall!("the #{label} #{path} has mode #{format('%o', mode)}, not #{format('%o', mode_required)}") unless mode == mode_required
-      wall!("the #{label} #{path} has an access list") if acl_allows?(path)
+      wall!("the #{label} #{path} has an access list") if Files.acl_allows?(path)
     end
 
     def check_home_wall!(path, label, expected_uid)
-      st = lstat_or_nil(path)
+      st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
       settings!("#{label} #{path} is missing") unless st
       wall!("#{label} #{path} is not a plain folder") if st.symlink? || !st.directory?
       wall!("#{label} #{path} belongs to another user") if expected_uid && st.uid != expected_uid
       wall!("#{label} #{path} is open to group or others") if (st.mode & 0o077) != 0
-      wall!("#{label} #{path} has an access list") if acl_allows?(path)
+      wall!("#{label} #{path} has an access list") if Files.acl_allows?(path)
       check_parent_chain!(path, label)
     end
 
@@ -206,7 +185,7 @@ module UG
       current = ''
       parts[0...-1].each do |part|
         current += "/#{part}"
-        st = lstat_or_nil(current)
+        st = Files.lstat(current, Errno::EACCES, Errno::ELOOP)
         settings!("the parent folder #{current} of #{label} is missing") unless st
         wall!("the parent folder #{current} of #{label} is not a plain folder") if st.symlink? || !st.directory?
         mode = st.mode & 0o7777
@@ -215,13 +194,13 @@ module UG
         else
           wall!("the parent folder #{current} of #{label} belongs to another user") unless trusted_uid?(st.uid)
         end
-        wall!("the parent folder #{current} of #{label} has an access list") if acl_allows?(current)
+        wall!("the parent folder #{current} of #{label} has an access list") if Files.acl_allows?(current)
       end
     end
 
     def resolve_store_current!(store, id = 'guard-path')
       current = File.join(store, 'current')
-      st = lstat_or_nil(current)
+      st = Files.lstat(current, Errno::EACCES, Errno::ELOOP)
       path!('the config store current link is missing', id) unless st && st.symlink?
       target = begin
         File.readlink(current)
@@ -235,17 +214,17 @@ module UG
     end
 
     def check_commit_dir!(dir, id = 'guard-path')
-      st = lstat_or_nil(dir)
+      st = Files.lstat(dir, Errno::EACCES, Errno::ELOOP)
       settings!("the config commit folder #{dir} is missing") unless st
       path!("#{dir} is not a plain folder", id) if st.symlink? || !st.directory?
       path!("#{dir} belongs to another user", id) unless st.uid == @owner_uid
       path!("#{dir} is open to group or others", id) if (st.mode & 0o022) != 0
       path!("#{dir} has an unexpected mode", id) unless (st.mode & 0o777) == 0o755
-      path!("#{dir} has an access list", id) if acl_allows?(dir)
+      path!("#{dir} has an access list", id) if Files.acl_allows?(dir)
     end
 
     def resolve_tool_current!(tool_dir, current, id = 'guard-path')
-      st = lstat_or_nil(current)
+      st = Files.lstat(current, Errno::EACCES, Errno::ELOOP)
       path!("#{current} is not a symlink", id) unless st && st.symlink?
       target = begin
         File.readlink(current)
@@ -261,12 +240,12 @@ module UG
     end
 
     def check_tool_dir!(path, label, id = 'guard-path')
-      st = lstat_or_nil(path)
+      st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
       settings!("#{label} #{path} is missing") unless st
       path!("#{label} #{path} is not a plain folder", id) if st.symlink? || !st.directory?
       path!("#{label} #{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
       path!("#{label} #{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-      path!("#{label} #{path} has an access list", id) if acl_allows?(path)
+      path!("#{label} #{path} has an access list", id) if Files.acl_allows?(path)
       path!("#{label} #{path} is not readable by the agent", id) unless (st.mode & 0o005) == 0o005
     end
 
@@ -315,11 +294,11 @@ module UG
         path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
         path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
       end
-      path!("#{path} has an access list", id) if acl_allows?(path)
+      path!("#{path} has an access list", id) if Files.acl_allows?(path)
     end
 
     def validate_file!(st, path, zone, id)
-      path!("#{path} has an access list", id) if acl_allows?(path)
+      path!("#{path} has an access list", id) if Files.acl_allows?(path)
       path!("#{path} is not a plain file", id) unless st.file?
       path!("#{path} has more than one link", id) unless st.nlink == 1
       path!("#{path} has special mode bits", id) unless (st.mode & 0o7000) == 0

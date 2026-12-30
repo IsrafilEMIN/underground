@@ -222,21 +222,6 @@ module UG
       { 'id' => "secret:#{name}", 'text' => "the secret #{name} #{problem}", 'do' => hint }
     end
 
-    def self.acl_allows?(path)
-      out = nil
-      ok = false
-      begin
-        IO.popen([{ 'LC_ALL' => 'C' }, '/bin/ls', '-lde', path], err: File::NULL) { |io| out = io.read }
-        ok = $?.nil? || $?.success?
-      rescue SystemCallError
-        ok = false
-      end
-      return true unless ok && out
-      lines = out.split("\n")
-      return false if lines.length <= 1
-      lines[1..-1].any? { |line| line =~ /\A\s*\d+:/ && line =~ /\ballow\b/ }
-    end
-
     def self.secret_check(path, name, owner_uid)
       st = begin
         File.lstat(path)
@@ -257,7 +242,7 @@ module UG
       if st.size == 0
         return secret_message(name, 'is empty', 'put the value into the secret file as its owner, then run: ug-secret check')
       end
-      if acl_allows?(path)
+      if Files.acl_allows?(path)
         return secret_message(name, 'has an access list', 'make a new value in a file with no access list, then run: ug-secret check')
       end
       dir = File.dirname(path)
@@ -275,7 +260,7 @@ module UG
       if (dst.mode & 0o077) != 0
         return secret_message(name, 'is in a folder readable by group or others', 'close the folder to the owner only, then run: ug-secret check')
       end
-      if acl_allows?(dir)
+      if Files.acl_allows?(dir)
         return secret_message(name, 'is in a folder with an access list', 'remove the access list from the folder, then run: ug-secret check')
       end
       nil
@@ -1062,7 +1047,7 @@ module UG
 
     def save_state(state)
       ensure_data_dir
-      UG.atomic(state_path, JSON.generate(state) + "\n", 0o600)
+      Files.write(state_path, JSON.generate(state) + "\n", 0o600)
     end
 
     def log_time(line)
@@ -1109,7 +1094,7 @@ module UG
             kept << JSON.generate(obj) + "\n"
           end
         end
-        UG.atomic(path, kept.join + fresh, 0o600)
+        Files.write(path, kept.join + fresh, 0o600)
       else
         File.open(path, File::WRONLY | File::CREAT | File::APPEND, 0o600) { |file| file.write(fresh) }
       end
@@ -1129,7 +1114,7 @@ module UG
         if payload.bytesize > MAX_STATUS
           raise UG::Error.new(70, 'status', 'the status is too large to publish', 'reduce the number of published items')
         end
-        UG.atomic(@published, payload, 0o644)
+        Files.write(@published, payload, 0o644)
       rescue UG::Error
         raise
       rescue StandardError

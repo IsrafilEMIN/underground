@@ -282,7 +282,7 @@ module UG
     def self.save_state(data, state)
       unsafe!('the secret grant state is not valid') unless valid_state?(state)
       begin
-        UG.atomic(state_path(data), JSON.generate(state), 0o600)
+        Files.write(state_path(data), JSON.generate(state), 0o600)
       rescue StandardError
         unsafe!('the secret grant state could not be saved')
       end
@@ -630,16 +630,6 @@ module UG
     end
   end
 
-  def self.atomic(path, bytes, mode = 0600)
-    Tempfile.create('.ug-', File.dirname(path)) do |file|
-      file.binmode
-      file.write(bytes)
-      file.chmod(mode)
-      file.fsync
-      File.rename(file.path, path)
-    end
-  end
-
   def self.invalid(field)
     raise Error.new(78, 'settings', "missing or invalid #{field}", 'correct the settings and try again')
   end
@@ -694,8 +684,7 @@ module UG
     return false if value.start_with?('/', ' ') || value.end_with?('/', ' ')
     parts = value.split('/', -1)
     return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
-    folded = parts.map { |part| part.downcase.unicode_normalize(:nfc) }
-    folded.none? { |part| part == '.git' || part.start_with?('.ug-') }
+    parts.none? { |part| Files.reserved?(part) }
   rescue ArgumentError
     false
   end

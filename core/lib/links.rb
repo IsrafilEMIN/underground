@@ -45,12 +45,6 @@ module UG
       UG::Error.new(78, 'link_setting', text, 'correct account.name, account.owner, account.folder and account.login_keys in the host settings')
     end
 
-    def self.lstat(path)
-      File.lstat(path)
-    rescue SystemCallError
-      nil
-    end
-
     def self.valid_user?(name)
       name.is_a?(String) && USER_RE.match?(name) && name != 'root'
     end
@@ -212,14 +206,14 @@ module UG
 
     def local_checks(s, command_name = 'ug-link')
       root = s[:root]
-      rst = self.class.lstat(root)
+      rst = Files.lstat(root, SystemCallError)
       raise self.class.failure('unsafe_root') unless rst && rst.directory? && !rst.symlink? && (rst.mode & 022) == 0
       uid = rst.uid
       lib = File.join(root, 'lib')
-      lst = self.class.lstat(lib)
+      lst = Files.lstat(lib, SystemCallError)
       raise self.class.failure('unsafe_root') unless lst && lst.directory? && !lst.symlink? && lst.uid == uid && (lst.mode & 022) == 0
       kh = File.join(lib, 'known_hosts')
-      kst = self.class.lstat(kh)
+      kst = Files.lstat(kh, SystemCallError)
       safe_kh = kst && kst.file? && !kst.symlink? && kst.uid == uid && (kst.mode & 022) == 0 && kst.size > 0 && kst.size <= 65_536
       raise self.class.failure('unsafe_host_key') unless safe_kh && File.readable?(kh)
       data = begin
@@ -229,10 +223,10 @@ module UG
       end
       raise self.class.failure('unsafe_host_key') unless data && data.bytesize <= 65_536 && self.class.host_key?(data)
       bindir = File.join(root, 'bin')
-      bst = self.class.lstat(bindir)
+      bst = Files.lstat(bindir, SystemCallError)
       raise self.class.failure('unsafe_command') unless bst && bst.directory? && !bst.symlink? && bst.uid == uid && (bst.mode & 022) == 0
       command = File.join(bindir, command_name)
-      cst = self.class.lstat(command)
+      cst = Files.lstat(command, SystemCallError)
       safe_cmd = cst && cst.file? && !cst.symlink? && cst.uid == uid && (cst.mode & 022) == 0 && (cst.mode & 0111) != 0
       raise self.class.failure('unsafe_command') unless safe_cmd
       private_keys = []
@@ -471,7 +465,7 @@ module UG
       end
 
       def directory_listable?(path)
-        stat = Links.lstat(path)
+        stat = Files.lstat(path, SystemCallError)
         return false unless stat && stat.directory? && !stat.symlink?
         begin
           dir = Dir.open(path)
@@ -500,7 +494,7 @@ module UG
         end
         raise Refused.new('wall') unless pw && pw.dir.is_a?(String) && Links.safe_root?(pw.dir)
         raise Refused.new('wall') if pw.dir == agent_home
-        st = Links.lstat(pw.dir)
+        st = Files.lstat(pw.dir, SystemCallError)
         if st
           raise Refused.new('wall') unless st.directory? && !st.symlink?
           raise Refused.new('wall') if directory_listable?(pw.dir)
@@ -524,7 +518,7 @@ module UG
           nil
         end
         raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
-        hst = Links.lstat(home)
+        hst = Files.lstat(home, SystemCallError)
         home_ok = hst && hst.directory? && !hst.symlink? && hst.uid == Process.uid && (hst.mode & 022) == 0
         raise Refused.new('identity') unless home_ok
         owner_home = check_home_wall!(owner, home)
@@ -536,16 +530,16 @@ module UG
         if live
           raise Refused.new('wall') unless live.dir.is_a?(String) && Links.safe_root?(live.dir)
           if live.dir != home && live.dir != owner_home
-            st = Links.lstat(live.dir)
+            st = Files.lstat(live.dir, SystemCallError)
             if st
               raise Refused.new('wall') unless st.directory? && !st.symlink?
               raise Refused.new('wall') if directory_listable?(live.dir)
             end
           end
         end
-        rst = Links.lstat(root)
+        rst = Files.lstat(root, SystemCallError)
         raise Refused.new('unsafe_store') unless protected_dir?(root, rst)
-        sst = Links.lstat(store)
+        sst = Files.lstat(store, SystemCallError)
         store_ok = protected_dir?(store, sst) && File.readable?(store) && File.executable?(store)
         raise Refused.new('unsafe_store') unless store_ok
         store_real = begin
@@ -555,7 +549,7 @@ module UG
         end
         raise Refused.new('unsafe_store') unless store_real
         current = File.join(store, 'current')
-        cst = Links.lstat(current)
+        cst = Files.lstat(current, SystemCallError)
         if cst
           raise Refused.new('unsafe_store') unless cst.symlink?
           target = begin
@@ -578,7 +572,7 @@ module UG
           end
         end
         keys_dir = File.join(store, 'keys')
-        kst = Links.lstat(keys_dir)
+        kst = Files.lstat(keys_dir, SystemCallError)
         if kst
           keys_ok = protected_dir?(keys_dir, kst) && File.readable?(keys_dir) && File.executable?(keys_dir)
           raise Refused.new('unsafe_store') unless keys_ok
@@ -612,7 +606,7 @@ module UG
               add_missing(missing_dirs, missing_set, parent)
               next
             end
-            st = Links.lstat(parent)
+            st = Files.lstat(parent, SystemCallError)
             if st.nil?
               missing = true
               add_missing(missing_dirs, missing_set, parent)
@@ -622,7 +616,7 @@ module UG
               raise Refused.new('unsafe_parent')
             end
           end
-          existing = missing ? nil : Links.lstat(path)
+          existing = missing ? nil : Files.lstat(path, SystemCallError)
           desired = new_map[key]
           old_value = old_map[key]
           if existing.nil?
@@ -665,7 +659,7 @@ module UG
             acc << part
             parent = File.join(@home, *acc)
             next if missing
-            st = Links.lstat(parent)
+            st = Files.lstat(parent, SystemCallError)
             if st.nil?
               missing = true
             elsif st.symlink?
@@ -677,7 +671,7 @@ module UG
             end
           end
           next if missing
-          existing = Links.lstat(path)
+          existing = Files.lstat(path, SystemCallError)
           next if existing.nil?
           link = existing.symlink? ? begin
             File.readlink(path)
@@ -696,7 +690,7 @@ module UG
             File.chmod(0700, dir)
           end
           removals.each do |key, path, old_value|
-            st = Links.lstat(path)
+            st = Files.lstat(path, SystemCallError)
             next if st.nil?
             raise Refused.new('unsafe_conflict') unless st.symlink? && File.readlink(path) == old_value
             File.unlink(path)
@@ -705,7 +699,7 @@ module UG
           placements.each do |op, key, path, desired, extra|
             case op
             when :create
-              st = Links.lstat(path)
+              st = Files.lstat(path, SystemCallError)
               if st.nil?
                 File.symlink(desired, path)
                 undo << [:remove_created, path, desired]
@@ -715,12 +709,12 @@ module UG
                 raise Refused.new('unsafe_conflict')
               end
             when :replace
-              st = Links.lstat(path)
+              st = Files.lstat(path, SystemCallError)
               raise Refused.new('unsafe_conflict') unless st && st.symlink? && File.readlink(path) == extra
               put_symlink(path, desired)
               undo << [:restore_link, path, extra]
             when :replace_dir
-              st = Links.lstat(path)
+              st = Files.lstat(path, SystemCallError)
               raise Refused.new('unsafe_conflict') unless st && st.directory?
               entries = begin
                 Dir.entries(path)
@@ -735,7 +729,7 @@ module UG
             when :backup_file, :backup_symlink
               backup_key = extra
               backup_path = File.join(@home, backup_key)
-              raise Refused.new('unsafe_conflict') unless Links.lstat(backup_path).nil?
+              raise Refused.new('unsafe_conflict') unless Files.lstat(backup_path, SystemCallError).nil?
               File.rename(path, backup_path)
               undo << [:restore_backup, path, backup_path]
               File.symlink(desired, path)
@@ -769,7 +763,7 @@ module UG
           fk == folded_backup || fk.start_with?(folded_backup + '/') || folded_backup.start_with?(fk + '/')
         end
         raise Refused.new('unsafe_path') if conflict || backup_set[folded_backup]
-        raise Refused.new('unsafe_conflict') unless Links.lstat(backup_path).nil?
+        raise Refused.new('unsafe_conflict') unless Files.lstat(backup_path, SystemCallError).nil?
         backup_set[folded_backup] = true
         backup_key
       end
@@ -779,7 +773,7 @@ module UG
         n = 0
         loop do
           candidate = File.join(dir, "#{TEMP_PREFIX}#{Process.pid}-#{n}")
-          return candidate if Links.lstat(candidate).nil?
+          return candidate if Files.lstat(candidate, SystemCallError).nil?
           n += 1
         end
       end
@@ -807,7 +801,7 @@ module UG
             when :restore_unlinked
               path = entry[1]
               target = entry[2]
-              st = Links.lstat(path)
+              st = Files.lstat(path, SystemCallError)
               if st.nil?
                 File.symlink(target, path)
               elsif st.symlink? && File.readlink(path) != target
@@ -816,17 +810,17 @@ module UG
             when :remove_created
               path = entry[1]
               desired = entry[2]
-              st = Links.lstat(path)
+              st = Files.lstat(path, SystemCallError)
               File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
             when :restore_link
               path = entry[1]
               target = entry[2]
-              st = Links.lstat(path)
+              st = Files.lstat(path, SystemCallError)
               put_symlink(path, target) if st.nil? || st.symlink?
             when :restore_dir
               path = entry[1]
               mode = entry[2]
-              if Links.lstat(path).nil?
+              if Files.lstat(path, SystemCallError).nil?
                 Dir.mkdir(path, mode)
                 begin
                   File.chmod(mode, path)
@@ -836,7 +830,7 @@ module UG
             when :restore_backup
               path = entry[1]
               backup_path = entry[2]
-              if Links.lstat(backup_path) && Links.lstat(path).nil?
+              if Files.lstat(backup_path, SystemCallError) && Files.lstat(path, SystemCallError).nil?
                 File.rename(backup_path, path)
               end
             end

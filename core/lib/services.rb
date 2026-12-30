@@ -74,12 +74,6 @@ module UG
       owner_unsafe!(label, "#{label} is not valid JSON")
     end
 
-    def self.lstat(path)
-      File.lstat(path)
-    rescue Errno::ENOENT, Errno::ENOTDIR
-      nil
-    end
-
     def self.fold(value)
       value.downcase.unicode_normalize(:nfc)
     end
@@ -90,7 +84,7 @@ module UG
       return false if value.start_with?(' ') || value.end_with?(' ')
       parts = value.split('/', -1)
       return false if parts.any? { |p| p.empty? || p == '.' || p == '..' }
-      parts.none? { |p| f = fold(p); f == '.git' || f.start_with?('.ug-') }
+      parts.none? { |p| Files.reserved?(p) }
     end
 
     def self.under_any?(rel, names)
@@ -575,38 +569,10 @@ module UG
         changed = true if doc.key?(key)
         doc.delete(key)
       end
-      atomic_write(path, JSON.generate(doc) + "\n", 0o600) if changed
+      Files.write(path, JSON.generate(doc) + "\n", 0o600) if changed
       changed
     rescue StandardError
       false
-    end
-
-    def self.atomic_write(path, bytes, mode)
-      dir = File.dirname(path)
-      tmp = File.join(dir, ".ug-svc-#{Process.pid}-#{rand(1_000_000)}")
-      begin
-        File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, mode) do |f|
-          f.binmode
-          f.write(bytes)
-          f.flush
-          f.fsync
-        end
-        File.chmod(mode, tmp)
-        File.rename(tmp, path)
-        tmp = nil
-      ensure
-        File.unlink(tmp) if tmp && lstat(tmp)
-      end
-    end
-
-    def self.read_json(path, max = 1_048_576)
-      st = lstat(path)
-      return nil unless st && st.file? && !st.symlink? && st.size <= max
-      raw = File.open(path, 'rb') { |f| f.read(max + 1) }
-      return nil unless raw && raw.bytesize <= max
-      JSON.parse(raw)
-    rescue StandardError
-      nil
     end
 
     def self.observe_intent(saved, home, name)
@@ -689,7 +655,7 @@ module UG
       end
 
       def self.check_sandbox!(path = sandbox_path)
-        st = Services.lstat(path)
+        st = Files.lstat(path)
         ok = st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
         unless ok
           raise UG::Error.new(77, 'service-confinement',
@@ -790,11 +756,11 @@ module UG
 
       def current_commit
         current = File.join(@store, 'current')
-        st = Services.lstat(current)
+        st = Files.lstat(current)
         return nil unless st && st.symlink?
         target = File.readlink(current)
         return nil unless COMMIT_RE =~ target
-        dst = Services.lstat(File.join(@store, target))
+        dst = Files.lstat(File.join(@store, target))
         return nil unless dst && dst.directory? && !dst.symlink?
         target
       rescue StandardError
@@ -936,7 +902,7 @@ module UG
 
       def set_enabled(names)
         clean = names.select { |n| n.is_a?(String) && Services::NAME_RE =~ n }.uniq.sort
-        Services.atomic_write(state_path, JSON.generate('format' => FORMAT, 'enabled' => clean) + "\n", 0o600)
+        Files.write(state_path, JSON.generate('format' => FORMAT, 'enabled' => clean) + "\n", 0o600)
       end
 
       def read_applied
@@ -947,7 +913,7 @@ module UG
 
       def manifest_for(commit)
         path = File.join(@data, 'services', "#{commit}.json")
-        doc = Services.read_json(path, 2_097_152)
+        doc = Files.read_json(path, 2_097_152)
         unless doc.is_a?(Hash) && doc['format'] == FORMAT && doc['commit'] == commit && doc['services'].is_a?(Array)
           raise UG::Error.new(78, 'services-manifest', 'the services manifest for the current commit is missing', 'run ug-sync again')
         end
@@ -1056,7 +1022,7 @@ module UG
                 'format' => FORMAT, 'commit' => abort_commit,
                 'jobs' => prev_applied['jobs'], 'routes' => abort_routes
               }
-              Services.atomic_write(applied_path, JSON.generate(abort_doc) + "\n", 0o600)
+              Files.write(applied_path, JSON.generate(abort_doc) + "\n", 0o600)
             end
             return {
               'facts' => facts.sort_by { |f| f['name'] }, 'problems' => problems + route_state['problems'],
@@ -1124,7 +1090,7 @@ module UG
           applied = {
             'format' => FORMAT, 'commit' => commit, 'jobs' => desired.merge(retained), 'routes' => routes
           }
-          Services.atomic_write(applied_path, JSON.generate(applied) + "\n", 0o600)
+          Files.write(applied_path, JSON.generate(applied) + "\n", 0o600)
         end
         { 'facts' => facts.sort_by { |f| f['name'] }, 'problems' => problems, 'held' => held.uniq.sort, 'states' => states, 'routes' => routes }
       rescue UG::Error
@@ -1139,7 +1105,7 @@ module UG
         home = as == 'owner' ? owner_home : agent_home
         argv = Services.resolve_argv(entry['run'], @root, @store, @data, commit)
         program = argv[0]
-        path_ok = Services.lstat(program)
+        path_ok = Files.lstat(program)
         unless path_ok && path_ok.file? && !path_ok.symlink? && File.executable?(program)
           return { 'error' => 'the program is missing or cannot be run' }
         end
@@ -1285,8 +1251,8 @@ module UG
 
       def write_runtime_manifests(runtime, owner_home, agent_home)
         owner_doc, agent_doc = runtime
-        Services.atomic_write(File.join(@store, 'services.json'), JSON.generate(owner_doc) + "\n", 0o600)
-        Services.atomic_write(File.join(@store, 'services-agent.json'), JSON.generate(agent_doc) + "\n", 0o444)
+        Files.write(File.join(@store, 'services.json'), JSON.generate(owner_doc) + "\n", 0o600)
+        Files.write(File.join(@store, 'services-agent.json'), JSON.generate(agent_doc) + "\n", 0o444)
       end
 
       module Launchd
@@ -1504,12 +1470,12 @@ module UG
           return :unsafe unless path == home || path.start_with?(home + '/')
           parts = path == home ? [] : path[(home.length + 1)..-1].split('/', -1)
           return :unsafe if parts.any? { |p| p.empty? || p == '.' || p == '..' }
-          st = Services.lstat(home)
+          st = Files.lstat(home)
           return :unsafe unless st && st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
           cur = home
           parts.each do |part|
             cur = File.join(cur, part)
-            st = Services.lstat(cur)
+            st = Files.lstat(cur)
             if st.nil?
               begin
                 Dir.mkdir(cur, mode)
@@ -1519,7 +1485,7 @@ module UG
               rescue SystemCallError
                 return :unsafe
               end
-              st = Services.lstat(cur)
+              st = Files.lstat(cur)
               return :unsafe if st.nil?
             end
             unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
@@ -1544,7 +1510,7 @@ module UG
           end
           parent = File.dirname(log)
           raise Unsafe.new('the service log folder is not safe') unless prepare_dirs(home, uid, parent, 0o700) == :ok
-          st = Services.lstat(log)
+          st = Files.lstat(log)
           if st && (!st.file? || st.symlink? || st.uid != uid || (st.mode & 0o022) != 0)
             raise Unsafe.new('the service log file is not safe')
           end
@@ -1553,10 +1519,10 @@ module UG
 
         def restore_plist(path, old_bytes, uid, rebootstrap)
           if old_bytes
-            Services.atomic_write(path, old_bytes, 0o644)
+            Files.write(path, old_bytes, 0o644)
             run('bootstrap', "user/#{uid}", path) if rebootstrap
           else
-            File.unlink(path) if Services.lstat(path)
+            File.unlink(path) if Files.lstat(path)
           end
         rescue StandardError
           nil
@@ -1580,7 +1546,7 @@ module UG
 
         def managed_plist_file?(path, name, root, home)
           st = begin
-            Services.lstat(path)
+            Files.lstat(path)
           rescue StandardError
             nil
           end
@@ -1634,7 +1600,7 @@ module UG
             end
             path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
             begin
-              st = Services.lstat(path)
+              st = Files.lstat(path)
               File.unlink(path) if st
             rescue StandardError
               results[name] = { 'state' => 'error', 'text' => 'the service plist could not be removed' }
@@ -1647,7 +1613,7 @@ module UG
             begin
               content = Services.render_plist(spec, root, home)
               path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
-              old = Services.lstat(path)
+              old = Files.lstat(path)
               if old && (!old.file? || old.symlink? || old.uid != uid)
                 results[name] = { 'state' => 'error', 'text' => plist_error }
                 next
@@ -1676,7 +1642,7 @@ module UG
                 next
               end
               begin
-                Services.atomic_write(path, content, 0o644)
+                Files.write(path, content, 0o644)
                 if loaded
                   bootout_deadline, timeout = bootout_budget(bootout_deadline)
                   status = bootout(uid, name, timeout)
@@ -1824,7 +1790,7 @@ module UG
       def owner_saved_state(home, name, uid)
         return [nil, false] if home.nil?
         path = File.join(home, STATE_DIR, "#{name}.json")
-        st = Services.lstat(path)
+        st = Files.lstat(path)
         return [nil, false] unless st
         bad = st.symlink? || !st.file? || st.uid != uid || (st.mode & 0o022) != 0 || st.size > 65_536
         return [nil, true] if bad
@@ -2329,7 +2295,7 @@ module UG
       def saved_job_state(name, as)
         if as == 'owner'
           home = owner_home
-          doc = home ? Services.read_json(File.join(home, Services::STATE_DIR, "#{name}.json"), 65_536) : nil
+          doc = home ? Files.read_json(File.join(home, Services::STATE_DIR, "#{name}.json"), 65_536) : nil
           doc.is_a?(Hash) ? doc : {}
         else
           home = agent_home
@@ -2520,7 +2486,7 @@ module UG
         names.each do |name|
           info = Engine::Launchd.info(@uid, name)
           state_path = File.join(@home, STATE_DIR, "#{name}.json")
-          saved = Services.read_json(state_path, 65_536)
+          saved = Files.read_json(state_path, 65_536)
           Engine::Launchd.with_saved(info, Services.observe_intent(saved, @home, name), true)
           results[name] = info
         end
@@ -2552,7 +2518,7 @@ module UG
 
       def self.load_manifest(root, role)
         file = role == 'owner' ? 'services.json' : 'services-agent.json'
-        doc = Services.read_json(File.join(root, 'config', file), 2_097_152)
+        doc = Files.read_json(File.join(root, 'config', file), 2_097_152)
         unless doc.is_a?(Hash) && doc['format'] == FORMAT && doc['services'].is_a?(Array) &&
                doc['account'].is_a?(Hash) && doc['account']['folder'] == root
           raise UG::Error.new(78, 'services-manifest', 'the service list is missing or invalid', 'run ug-sync and try again')
@@ -2615,7 +2581,7 @@ module UG
             entries.each do |entry|
               next if entry == 'current' || entry == '.lifecycle.json'
               path = File.join(dir, entry)
-              st = Services.lstat(path)
+              st = Files.lstat(path)
               roots << File.realpath(path) if st && st.directory? && !st.symlink?
             end
           end
@@ -2823,7 +2789,7 @@ module UG
 
       def check_native_settings!(path, roots, home)
         return unless path.is_a?(String) && path.start_with?('/')
-        st = Services.lstat(path)
+        st = Files.lstat(path)
         return unless st && st.file? && !st.symlink? && st.size <= 1_048_576
         raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(1_048_577) }.to_s
         return if raw.bytesize > 1_048_576
@@ -2927,7 +2893,7 @@ module UG
         name = program[prefix.length..-1].split('/').first
         return nil unless name.is_a?(String) && NAME_RE.match?(name)
         marker = UG::Tools.tool_state_path(@root, name)
-        st = Services.lstat(marker)
+        st = Files.lstat(marker)
         return nil unless st && st.file? && !st.symlink? && st.size <= 4096
         raw = File.open(marker, File::RDONLY | File::NOFOLLOW) { |file| file.read(4097) }
         return nil unless raw.is_a?(String) && raw.bytesize <= 4096
@@ -3167,33 +3133,23 @@ module UG
         sdir = File.join(home, STATE_DIR)
         FileUtils.mkdir_p(sdir, mode: 0o700)
         path = File.join(sdir, "#{name}.lock")
-        st = Services.lstat(path)
-        if st && (st.symlink? || !st.file? || st.uid != Process.uid || (st.mode & 0o022) != 0)
+        file = begin
+          Files.lock(path)
+        rescue Files::Unsafe
           raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
         end
-        file = File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+        raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again') unless file
         begin
-          fst = file.stat
-          if !fst.file? || fst.uid != Process.uid || (fst.mode & 0o022) != 0
-            raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
-          end
-          unless file.flock(File::LOCK_EX | File::LOCK_NB)
-            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
-          end
           yield
         ensure
-          begin
-            file.close
-          rescue StandardError
-            nil
-          end
+          Files.unlock(file)
         end
       end
 
       def load_runner_state(entry, home)
         name = entry['name']
         path = File.join(home, STATE_DIR, "#{name}.json")
-        st = Services.lstat(path)
+        st = Files.lstat(path)
         return {} unless st
         unless st.file? && !st.symlink? && st.size <= 65_536 &&
                st.uid == Process.uid && (st.mode & 0o022) == 0
@@ -3220,11 +3176,11 @@ module UG
         sdir = File.join(home, STATE_DIR)
         FileUtils.mkdir_p(sdir, mode: 0o700)
         path = File.join(sdir, "#{name}.json")
-        st = Services.lstat(path)
+        st = Files.lstat(path)
         if st && (st.symlink? || !st.file? || st.uid != Process.uid || (st.mode & 0o022) != 0)
           raise UG::Error.new(77, 'service-state', 'the service state file is not safe', 'check the service state folder')
         end
-        Services.atomic_write(path, JSON.generate(state) + "\n", 0o600)
+        Files.write(path, JSON.generate(state) + "\n", 0o600)
         true
       rescue UG::Error
         raise
@@ -3473,7 +3429,7 @@ module UG
         end
         agent = entry['as'] != 'owner'
         root_path = File.expand_path(@root)
-        root_st = Services.lstat(root_path)
+        root_st = Files.lstat(root_path)
         unless root_st && root_st.directory? && !root_st.symlink? &&
                (root_st.uid == 0 || root_st.uid == owner) && (root_st.mode & 0o022) == 0
           raise UG::Error.new(77, 'service-unsafe', 'the protected root is not trusted for receipts', 'fix the protected folder ownership and modes')
@@ -3482,7 +3438,7 @@ module UG
         parts = agent ? %w[config receipts] : %w[owner receipts]
         parts.each do |part|
           cur = File.join(cur, part)
-          st = Services.lstat(cur)
+          st = Files.lstat(cur)
           unless st
             raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
           end
@@ -3495,7 +3451,7 @@ module UG
           end
         end
         path = File.join(cur, "#{name}.receipt.json")
-        st = Services.lstat(path)
+        st = Files.lstat(path)
         unless st
           raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
         end
