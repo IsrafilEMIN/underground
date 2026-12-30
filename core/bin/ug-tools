@@ -85,13 +85,9 @@ if (( EUID == 0 )); then
   w_check_file "$lib/tools-service.rb"
   w_check_file "$lib/tools.rb"
   w_check_file "$lib/files.rb"
-  w_check_file "$lib/paths.rb"
-  w_check_file "$lib/snapshot.rb"
-  w_check_file "$lib/sync.rb"
-  w_check_file "$lib/schema.rb"
-  w_check_file "$lib/process.rb"
-  w_check_file "$lib/result.rb"
-  w_check_file "$lib/events.rb"
+  if [[ -e $lib/process.rb || -L $lib/process.rb ]]; then
+    w_check_file "$lib/process.rb"
+  fi
   exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /usr/bin/ruby "$lib/tools-service.rb" "$@"
 fi
 lib=${self%/*}/../lib/tools-service.rb

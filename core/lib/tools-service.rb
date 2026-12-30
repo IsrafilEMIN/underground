@@ -100,29 +100,39 @@ module UG
       unless ((tst.mode & 0o7777) & 0o005) == 0o005
         stop('settings', "other users cannot open #{tools}; give it mode 755")
       end
-      code_files = [
-        File.join(@root, 'bin', 'ug-install-tool'),
-        File.join(@root, 'bin', 'ug-tools'),
-        File.join(@root, 'lib', 'tools-service.rb'),
-        File.join(@root, 'lib', 'tools.rb'),
-        File.join(@root, 'lib', 'files.rb'),
-        File.join(@root, 'lib', 'paths.rb'),
-        File.join(@root, 'lib', 'snapshot.rb'),
-        File.join(@root, 'lib', 'sync.rb'),
-        File.join(@root, 'lib', 'schema.rb'),
-        File.join(@root, 'lib', 'process.rb'),
-        File.join(@root, 'lib', 'result.rb'),
-        File.join(@root, 'lib', 'events.rb'),
-        File.join(@root, 'lib', 'install-tool.bash'),
-        File.join(@root, 'lib', 'base.bash'),
-        File.join(@root, 'lib', 'exit-codes')
-      ]
-      code_files.each do |path|
+      manifest = File.join(@root, 'lib', 'install-manifest')
+      mst = Files.lstat(manifest)
+      stop('unsafe', "#{manifest} must be a plain file") unless mst && mst.file?
+      stop('unsafe', "#{manifest} must belong to root") unless mst.uid == 0
+      stop('unsafe', "#{manifest} must not be writable by group or others") if ((mst.mode & 0o7777) & 0o022) != 0
+      stop('unsafe', "#{manifest} has an access list that gives extra rights") if Files.acl_allows?(manifest)
+      stop('unsafe', "#{manifest} must have mode 444") unless (mst.mode & 0o7777) == 0o444
+      raw = Files.read(manifest, 65_536, uid: 0)
+      stop('unsafe', "#{manifest} cannot be read") unless raw
+      entries = {}
+      raw.each_line do |line|
+        m = /\A(bin\/[a-z0-9][a-z0-9-]*|lib\/[A-Za-z0-9][A-Za-z0-9._-]*) (555|444)( generated)?\z/.match(line.chomp)
+        stop('unsafe', "#{manifest} is not a valid install manifest") unless m
+        rel = m[1]
+        mode = m[2].to_i(8)
+        generated = !m[3].nil?
+        stop('unsafe', "#{manifest} is not a valid install manifest") if entries.key?(rel)
+        if rel.start_with?('bin/')
+          stop('unsafe', "#{manifest} is not a valid install manifest") unless mode == 0o555 && !generated
+        else
+          stop('unsafe', "#{manifest} is not a valid install manifest") unless mode == 0o444 && (!generated || rel == 'lib/known_hosts')
+        end
+        entries[rel] = mode
+      end
+      stop('unsafe', "#{manifest} is not a valid install manifest") if entries.empty? || !entries.key?('lib/install-manifest') || !entries.key?('lib/known_hosts')
+      entries.each do |rel, mode|
+        path = File.join(@root, rel)
         st = Files.lstat(path)
         stop('unsafe', "#{path} must be a plain file") unless st && st.file?
         stop('unsafe', "#{path} must belong to root") unless st.uid == 0
         stop('unsafe', "#{path} must not be writable by group or others") if ((st.mode & 0o7777) & 0o022) != 0
         stop('unsafe', "#{path} has an access list that gives extra rights") if Files.acl_allows?(path)
+        stop('unsafe', "#{path} must have mode #{mode.to_s(8)}") unless (st.mode & 0o7777) == mode
       end
     end
 

@@ -80,15 +80,20 @@ ps_proof_invalid_push() {
 
 ps_proof_protection() {
   ps_step 'Proof: agent cannot write, replace, rename or delete installed commands and libraries'
-  local result
-  result=$(ps_agent_ssh "/usr/bin/ruby - $(ps_shq "$PS_FOLDER") $PS_ACCOUNT_UID" <<'RUBY'
+  local result entries count
+  entries=$(proof_manifest_entries "$PS_REPO") || ps_die 'cannot read the install manifest' 77
+  count=$(proof_manifest_count "$PS_REPO") || ps_die 'cannot read the install manifest' 77
+  result=$(ps_agent_ssh "/usr/bin/ruby - $(ps_shq "$PS_FOLDER") $PS_ACCOUNT_UID $(ps_shq "$entries")" <<'RUBY'
 require 'digest'
 require 'tmpdir'
 root = ARGV.fetch(0)
 abort 'wrong agent identity' unless Process.uid == Integer(ARGV.fetch(1)) && Process.uid != 0
 abort 'unexpected installation path' unless File.realpath(root) == root
-files = %w[ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp].map { |f| ["bin/#{f}", 0555] }
-files.concat(%w[files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb cli.rb transaction.rb events.rb sync.rb source.rb places.rb links.rb messages.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts].map { |f| ["lib/#{f}", 0444] })
+files = ARGV.fetch(2).split.map do |item|
+  rel, mode = item.split(':', 2)
+  [rel, Integer(mode, 8)]
+end
+abort 'empty install manifest' if files.empty?
 
 def protected_stat(path, mode)
   st = File.lstat(path)
@@ -129,6 +134,6 @@ abort 'installed files changed' unless before == snapshot.call
 puts "#{before.size * 4} permission refusals; #{before.size} installed files unchanged"
 RUBY
   ) || ps_die 'agent protection checks failed' 1
-  ps_expect_eq '148 permission refusals; 37 installed files unchanged' "$result" 'installed file protections'
+  ps_expect_eq "$((count * 4)) permission refusals; $count installed files unchanged" "$result" 'installed file protections'
   ps_ok "$result"
 }

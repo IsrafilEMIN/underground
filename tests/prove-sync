@@ -70,7 +70,7 @@ bundled_alert_path=''
 bundled_secret_path=''
 
 libs=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/proof-lib
-for lib in common ssh status alert setup work snapshot result drivers; do
+for lib in common ssh status alert setup work snapshot result drivers attacks; do
   # shellcheck source=/dev/null
   source "$libs/$lib.bash" || { printf 'prove-sync: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
 done
@@ -636,22 +636,7 @@ verify_installed() {
   if [[ ! -d $folder/config || -L $folder/config || $(mode_of "$folder/config") != 755 || $(uid_of "$folder/config") != "$owner_uid" ]]; then
     die "config store folder is not owner 755"
   fi
-  if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
-    die "installed bin folder is not root 755"
-  fi
-  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp; do
-    if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
-      die "installed command $p is missing or not root 555"
-    fi
-  done
-  if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
-    die "installed lib folder is not root 755"
-  fi
-  for p in files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb cli.rb transaction.rb events.rb sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb public_reader.rb; do
-    if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
-      die "installed library $p is missing or not root 444"
-    fi
-  done
+  proof_installed_verify "$repo" "$folder" || die "installed commands or libraries do not match the manifest"
   if [[ ! -f $installed_host || -L $installed_host || $(mode_of "$installed_host") != 600 || $(uid_of "$installed_host") != "$owner_uid" ]]; then
     die "installed host.yml is not owner 600"
   fi

@@ -847,34 +847,7 @@ verify_installed() {
     die "tools folder is not root 755"
   [[ -d $folder/logs && ! -L $folder/logs && $(mode_of "$folder/logs") == 755 && $(uid_of "$folder/logs") == 0 ]] ||
     die "tools log folder is not root 755"
-  for p in ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp; do
-    [[ -f $folder/bin/$p && ! -L $folder/bin/$p && $(mode_of "$folder/bin/$p") == 555 && $(uid_of "$folder/bin/$p") == 0 ]] ||
-      die "installed command $p is missing or not root 555"
-  done
-  for p in files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb cli.rb transaction.rb events.rb sync.rb source.rb places.rb links.rb messages.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts; do
-    [[ -f $folder/lib/$p && ! -L $folder/lib/$p && $(mode_of "$folder/lib/$p") == 444 && $(uid_of "$folder/lib/$p") == 0 ]] ||
-      die "installed library $p is missing or not root 444"
-  done
-  while IFS= read -r entry; do
-    [[ -n $entry ]] || continue
-    case " ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp " in
-      *" $entry "*) ;;
-      *) die "unexpected entry in installed bin: $entry" ;;
-    esac
-    p="$folder/bin/$entry"
-    [[ -f $p && ! -L $p && $(mode_of "$p") == 555 && $(uid_of "$p") == 0 ]] ||
-      die "unexpected entry in installed bin: $entry"
-  done < <(/bin/ls -A "$folder/bin" 2>/dev/null || true)
-  while IFS= read -r entry; do
-    [[ -n $entry ]] || continue
-    case " files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb cli.rb transaction.rb events.rb sync.rb source.rb places.rb links.rb messages.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts " in
-      *" $entry "*) ;;
-      *) die "unexpected entry in installed lib: $entry" ;;
-    esac
-    p="$folder/lib/$entry"
-    [[ -f $p && ! -L $p && $(mode_of "$p") == 444 && $(uid_of "$p") == 0 ]] ||
-      die "unexpected entry in installed lib: $entry"
-  done < <(/bin/ls -A "$folder/lib" 2>/dev/null || true)
+  proof_installed_verify "$repo" "$folder" || die "installed commands or libraries do not match the manifest"
   if [[ -e $folder/logs/ug-tools.log || -L $folder/logs/ug-tools.log ]]; then
     [[ -f $folder/logs/ug-tools.log && ! -L $folder/logs/ug-tools.log && $(uid_of "$folder/logs/ug-tools.log") == 0 ]] ||
       die "tools log is not a root plain file"
@@ -2020,29 +1993,12 @@ root_protection_checks() {
   step "Root protection: protected files and modes as the agent account"
   current_omp=$(readlink "$folder/tools/omp/current") || die "cannot read omp current"
   current_gh=$(readlink "$folder/tools/gh/current") || die "cannot read gh current"
-  local -a installed=() important=() extra=()
-  local rel found
+  local -a installed=() extra=()
+  local p
   while IFS= read -r p; do
     [[ -n $p ]] && installed+=("$p")
   done < <(proof_installed_files "$repo" "$folder") || die "cannot derive the installed file manifest"
   (( ${#installed[@]} > 0 )) || die "the installed file manifest is empty"
-  important=(
-    bin/ug-sync bin/ug-status bin/ug-log bin/ug-secret bin/ug-link bin/ug-tools bin/ug-recover
-    bin/ug-install-tool bin/ug-run bin/ug-switch bin/ug-service bin/ug-client bin/ug-api bin/ug-mcp bin/ug-migrate
-    lib/files.rb lib/sync.rb lib/source.rb lib/paths.rb lib/places.rb lib/links.rb lib/messages.rb
-    lib/services.rb lib/switch.rb lib/guard.rb lib/exit-codes lib/base.bash lib/tools.rb
-    lib/tools-service.rb lib/recovery.rb lib/snapshot.rb lib/launchd.rb lib/schedule.rb lib/events.rb
-    lib/result.rb lib/migrate/handover.rb lib/install-tool.bash lib/public_reader.rb lib/client_adapter.rb
-    lib/code_search.json lib/known_hosts
-  )
-  for rel in "${important[@]}"; do
-    if [[ $rel != lib/known_hosts && ! -f $repo/core/$rel ]]; then continue; fi
-    found=0
-    for p in "${installed[@]}"; do
-      if [[ $p == "$folder/$rel" ]]; then found=1; break; fi
-    done
-    (( found == 1 )) || die "the installed file manifest omits important path $rel"
-  done
   extra=(
     "$folder/wish/tools.json" "$folder/tools/result.json" "$folder/tools/install.log"
     "$folder/tools/.install.lock" "$folder/tools/.tools.lock" "$folder/tools/.tools-state.json"
