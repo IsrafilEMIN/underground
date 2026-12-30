@@ -15,6 +15,7 @@ require_relative 'tools'
 require_relative 'paths'
 require_relative 'schema'
 require_relative 'launchd'
+require_relative 'process'
 require_relative 'schedule'
 
 module UG
@@ -2264,46 +2265,6 @@ module UG
         nil
       end
 
-      def spawn_child(entry, home, env, argv, program, confine, opts)
-        if confine
-          command = [[confine['sandbox'], confine['sandbox']], '-p', confine['profile'], program, *argv.drop(1)]
-          Process.spawn(env, *command, opts)
-        else
-          Process.spawn(env, [program, program], *argv.drop(1), opts)
-        end
-      rescue SystemCallError
-        clear_pending(entry, home)
-        raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
-      end
-
-      def wait_child(pid, limit)
-        status = nil
-        timed_out = false
-        deadline = limit ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit : nil
-        loop do
-          done, status = Process.waitpid2(pid, Process::WNOHANG)
-          break if done
-          if deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-            timed_out = true
-            begin
-              Process.kill('TERM', -pid)
-            rescue StandardError
-              nil
-            end
-            grace = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
-            loop do
-              done, status = Process.waitpid2(pid, Process::WNOHANG)
-              break if done
-              break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= grace
-              sleep 0.05
-            end
-            break
-          end
-          sleep 0.05
-        end
-        [status, timed_out]
-      end
-
       def execute(entry, extra, home, capture, job: false)
         with_service_lock(entry, home) do
           execute_locked(entry, extra, home, capture, job: job)
@@ -2386,7 +2347,6 @@ module UG
         raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
         locks = []
         argv = lock_tool_writers(entry, argv, locks)
-        program = argv.first
         state = load_runner_state(entry, home)
         ensure_no_pending!(entry, state)
         state = clear_or_refuse_crash!(entry, home, state)
@@ -2417,9 +2377,6 @@ module UG
         end
         env = env.merge(confine['env']) if confine
         check_launch_code_search!(entry, argv, env, home)
-        dir = Dir.mktmpdir('ug-run.') if capture
-        out_path = capture ? File.join(dir, 'out') : nil
-        err_path = capture ? File.join(dir, 'err') : nil
         pending = record_intent(entry, home, started, decision ? decision['updates'] : nil)
         if pending
           env['UG_RUN_ACTION'] = pending['id']
@@ -2430,53 +2387,29 @@ module UG
                               "service #{entry['name']} coalesced #{decision['updates']['missed']} missed scheduled runs",
                               (state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1).to_s)
         end
-        opts = { chdir: home, pgroup: true, unsetenv_others: true }
-        opts[:in] = File::NULL if job
-        if capture
-          opts[:out] = out_path
-          opts[:err] = err_path
-        else
-          opts[:out] = STDOUT
-          opts[:err] = STDERR
-        end
-        pid = nil
-        status = nil
-        timed_out = false
+        command = confine ? [confine['sandbox'], '-p', confine['profile'], *argv] : argv
+        bound = capture ? 1_048_576 : nil
+        launched = false
         begin
-          pid = spawn_child(entry, home, env, argv, program, confine, opts)
-          record_start(entry, home, started) if entry['when_kind'] == 'always'
-          status, timed_out = wait_child(pid, limit)
-        ensure
-          if pid
-            begin
-              Process.kill('KILL', -pid)
-            rescue StandardError
-              nil
-            end
-            begin
-              Process.waitpid(pid)
-            rescue StandardError
-              nil
-            end
+          status, out, err, timed_out = ChildProcess.run(command, env: env, chdir: home, timeout: limit,
+                                                        max_output: bound, stderr: bound, grace: 2,
+                                                        stdin: job ? nil : :inherit) do
+            launched = true
+            record_start(entry, home, started) if entry['when_kind'] == 'always'
           end
+        rescue SystemCallError
+          raise if launched
+          clear_pending(entry, home)
+          raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
         end
-        child_exit = if timed_out
-                       124
-                     elsif status && status.exitstatus
-                       status.exitstatus
-                     elsif status && status.termsig
-                       128 + status.termsig
-                     else
-                       1
-                     end
-        out_text = capture ? File.binread(out_path, 1_048_576).to_s.force_encoding('UTF-8').scrub(' ') : ''
-        err_text = capture ? File.binread(err_path, 1_048_576).to_s.force_encoding('UTF-8').scrub(' ') : ''
-        signaled = !!(status && status.termsig)
+        signaled = !!status.termsig
+        child_exit = timed_out ? 124 : status.exitstatus || (signaled ? 128 + status.termsig : 1)
+        out_text = out.force_encoding('UTF-8').scrub!(' ')
+        err_text = err.force_encoding('UTF-8').scrub!(' ')
         record_state(entry, home, started, child_exit, timed_out, limit, signaled: signaled)
         { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
       ensure
         locks&.each(&:close)
-        FileUtils.rm_rf(dir) if defined?(dir) && dir && File.directory?(dir)
       end
 
       START_FAILURE_IGNORED_IDS = %w[

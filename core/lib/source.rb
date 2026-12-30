@@ -419,45 +419,6 @@ module UG
       false
     end
 
-    def self.monotonic
-      Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    end
-
-    def self.kill_process(pid)
-      return if pid.nil?
-      begin
-        Process.kill('TERM', -pid)
-      rescue Errno::ESRCH, Errno::EPERM
-        begin
-          Process.kill('TERM', pid)
-        rescue Errno::ESRCH, Errno::EPERM
-        end
-      end
-      limit = monotonic + 0.5
-      loop do
-        reaped = begin
-          Process.waitpid(pid, Process::WNOHANG)
-        rescue Errno::ECHILD, Errno::ESRCH
-          :gone
-        end
-        break if reaped
-        break if monotonic > limit
-        sleep 0.01
-      end
-      begin
-        Process.kill('KILL', -pid)
-      rescue Errno::ESRCH, Errno::EPERM
-        begin
-          Process.kill('KILL', pid)
-        rescue Errno::ESRCH, Errno::EPERM
-        end
-      end
-      begin
-        Process.waitpid(pid)
-      rescue Errno::ECHILD, Errno::ESRCH
-      end
-    end
-
     def initialize(config, data)
       @config = config
       @data = data.to_s
@@ -1057,7 +1018,7 @@ module UG
 
     class CatFile
       def initialize(mirror, env)
-        @deadline = Source.monotonic + FETCH_TIMEOUT
+        @deadline = ChildProcess.monotonic + FETCH_TIMEOUT
         @buf = ''.b
         @pid = nil
         in_r, @in = IO.pipe
@@ -1075,7 +1036,7 @@ module UG
         begin; out_w.close if out_w && !out_w.closed?; rescue StandardError; end
         begin; @in.close if @in && !@in.closed?; rescue StandardError; end
         begin; @out.close if @out && !@out.closed?; rescue StandardError; end
-        Source.kill_process(@pid) if @pid
+        ChildProcess.stop(@pid, grace: 0.5) if @pid
         @pid = nil
         raise UG::Error.new(1, 'source-failed', 'the source snapshot could not be made', 'read the log and fix the source')
       end
@@ -1135,10 +1096,8 @@ module UG
       def close
         begin; @in.close unless @in.closed?; rescue IOError; end
         begin; @out.close unless @out.closed?; rescue IOError; end
-        if @pid
-          Source.kill_process(@pid)
-          @pid = nil
-        end
+        ChildProcess.stop(@pid, grace: 0.5) if @pid
+        @pid = nil
       end
 
       private
@@ -1152,27 +1111,16 @@ module UG
       end
 
       def wait_exit
-        loop do
-          begin
-            wpid, st = Process.waitpid2(@pid, Process::WNOHANG)
-          rescue Errno::ECHILD
-            @pid = nil
-            return nil
-          end
-          if wpid
-            @pid = nil
-            return st
-          end
-          if @pid.nil?
-            return nil
-          end
-          if Source.monotonic > @deadline
-            Source.kill_process(@pid)
-            @pid = nil
-            raise timeout_error
-          end
-          sleep 0.005
+        status = ChildProcess.wait_until(@pid, @deadline)
+        unless status
+          ChildProcess.stop(@pid, grace: 0.5)
+          raise timeout_error
         end
+        status
+      rescue Errno::ECHILD
+        nil
+      ensure
+        @pid = nil
       end
 
       def read_line
@@ -1199,7 +1147,7 @@ module UG
       end
 
       def fill
-        remaining = @deadline - Source.monotonic
+        remaining = @deadline - ChildProcess.monotonic
         raise timeout_error if remaining <= 0
         ready = IO.select([@out], nil, nil, remaining)
         raise timeout_error unless ready
