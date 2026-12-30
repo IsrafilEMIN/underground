@@ -110,8 +110,6 @@ ug_tools_plan_refusals() {
   return 0
 }
 
-ug_tools_stage_install_steps() { ug_sync_install_kinds stagegroup stageuser; }
-
 ug_tools_proof() {
   local ok bad=0
   ug_sync_proof_items "tools dirs" "wish owner 755, tools and logs root 755" "ok" "missing or wrong" "${ug_tools_kept_kinds[@]}" || bad=1
