@@ -1218,9 +1218,29 @@ module UG
       entries.map { |e| { 'path' => e['path'], 'type' => e['type'], 'size' => e['size'], 'sha256' => e['sha256'] } }
     end
 
+    def checked_account_entries(entries, roots)
+      total = 0
+      valid = entries.is_a?(Array) && entries.all? do |entry|
+        next false unless entry.is_a?(Hash)
+        path = entry['path']
+        next false unless plain_rel?(path) && roots.any? { |root| path == root || path.start_with?(root + '/') }
+        size = entry['size']
+        next false unless size.is_a?(Integer) && size.between?(0, MAX_FILE)
+        total += size
+        next false if total > MAX_TOTAL
+        case entry['type']
+        when 'dir' then size.zero? && entry['sha256'].nil?
+        when 'file' then entry['sha256'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(entry['sha256'])
+        else false
+        end
+      end
+      raise unsafe!('the account helper returned an invalid data boundary') unless valid
+      entries
+    end
+
     def walk_home_entries(rel_paths)
       return walk_home_entries_local(rel_paths) if account_context?
-      run_as_account { walk_home_entries_local(rel_paths) }
+      checked_account_entries(run_as_account { walk_home_entries_local(rel_paths) }, rel_paths)
     end
 
     def walk_home_entries_local(rel_paths)
@@ -2553,7 +2573,7 @@ module UG
 
     def walk_home_entries_in!(base, rel_paths)
       return walk_home_entries_in_local!(base, rel_paths) if account_context?
-      run_as_account { walk_home_entries_in_local!(base, rel_paths) }
+      checked_account_entries(run_as_account { walk_home_entries_in_local!(base, rel_paths) }, rel_paths)
     end
 
     def walk_home_entries_in_local!(base, rel_paths)

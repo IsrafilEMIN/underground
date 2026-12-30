@@ -1082,7 +1082,8 @@ RUBY
 
 pr_check_installed_recovery() {
   local folder=$1 repo=$2 file
-  for file in bin/ug-recover lib/recovery.rb lib/sync.rb lib/tools.rb lib/places.rb lib/exit-codes; do
+  for file in bin/ug-recover bin/ug-tools bin/ug-install-tool lib/tools-service.rb lib/install-tool.bash lib/base.bash \
+    lib/recovery.rb lib/sync.rb lib/tools.rb lib/places.rb lib/exit-codes; do
     if [[ ! -f $folder/$file || -L $folder/$file ]]; then
       printf 'installed %s is missing or a link\n' "$file" >&2
       return 1
@@ -1346,7 +1347,7 @@ pr_seed_sessions() {
     pr_agent_run "$account_name" /bin/cp -- "$imported" "$dest" || return 1
     pr_agent_run "$account_name" /bin/chmod 644 -- "$dest" || return 1
   done
-  pr_clear_account_tree "$root/seed" || return 1
+  # Both noninteractive resumes need the working directory recorded at import.
   return 0
 }
 

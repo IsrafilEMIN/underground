@@ -395,6 +395,17 @@ rec.instance_variable_set(:@root_mode, true)
 rec.instance_variable_set(:@in_account, false)
 rec.instance_variable_set(:@account_uid, Process.uid)
 rec.instance_variable_set(:@account_gid, Process.gid)
+entries = rec.read_account_message('["ok",[{"path":"sessions/log","type":"dir","size":0}]]').last
+rec.checked_account_entries(entries, ['sessions'])
+['sessions/../../target', 'sessions-other/log', '/tmp/other'].each do |path|
+  entries.first['path'] = path
+  begin
+    rec.checked_account_entries(entries, ['sessions'])
+    abort 'accepted an out-of-bound snapshot entry'
+  rescue UG::Error => e
+    abort 'wrong snapshot refusal' unless e.code == 77 && e.message.include?('invalid data boundary')
+  end
+end
 parent = File.join(root, 'trial', 'demo')
 link = File.join(parent, '2.0.0')
 File.symlink(target, link)

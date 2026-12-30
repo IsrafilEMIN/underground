@@ -312,7 +312,8 @@ t_47_92() {
   local repo=$UG_TMPDIR/repo
   local installed=$UG_TMPDIR/installed
   mkdir -p "$repo/core/bin" "$repo/core/lib" "$installed/bin" "$installed/lib"
-  for f in bin/ug-recover lib/recovery.rb lib/sync.rb lib/tools.rb lib/places.rb lib/exit-codes; do
+  for f in bin/ug-recover bin/ug-tools bin/ug-install-tool lib/tools-service.rb lib/install-tool.bash lib/base.bash \
+    lib/recovery.rb lib/sync.rb lib/tools.rb lib/places.rb lib/exit-codes; do
     printf 'same %s\n' "$f" >"$repo/core/$f"
     cp "$repo/core/$f" "$installed/$f"
   done
@@ -320,6 +321,12 @@ t_47_92() {
   rc=0
   out=$(pri_call pr_check_installed_recovery "$installed" "$repo" 2>&1) || rc=$?
   assert_eq 0 "$rc" "matching installed recovery files are accepted ($out)"
+  printf 'changed\n' >"$installed/lib/install-tool.bash"
+  rc=0
+  out=$(pri_call pr_check_installed_recovery "$installed" "$repo" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'a different installed staging chain is refused'
+  assert_contains 'install-tool.bash' "$out" 'the mismatch names the installer'
+  cp "$repo/core/lib/install-tool.bash" "$installed/lib/install-tool.bash"
   printf 'changed\n' >"$installed/lib/recovery.rb"
   rc=0
   out=$(pri_call pr_check_installed_recovery "$installed" "$repo" 2>&1) || rc=$?

@@ -124,10 +124,10 @@ request = Digest::SHA256.hexdigest(JSON.generate(UG::Tools.parse_wish_bytes(wish
 entry = {'name'=>name, 'version'=>'2.0.0', 'request'=>request}
 doc = {'format'=>1, 'commit'=>commit, 'tools'=>[entry.merge('state'=>'active')]}
 File.write(File.join(root, 'owner/places', "#{commit}.json"), JSON.generate(doc))
-result = doc.merge('state'=>'done', 'at'=>Time.now.utc.iso8601, 'text'=>'',
+result = doc.merge('state'=>'done', 'at'=>Time.now.utc.iso8601,
                    'tools'=>[entry.merge('exit'=>2, 'text'=>'offline fixture', 'stage'=>'recovery', 'error'=>'trial-required')])
 File.write(File.join(root, 'tools/result.json'), JSON.generate(result))
-abort 'invalid account fixture' unless UG::Tools.read_result(root)
+UG::Tools.parse_result_bytes(File.binread(File.join(root, 'tools/result.json')))
 SELECTION
 chmod 600 "$root/owner/places/$commit.json"
 chown "$owner_uid" "$root/owner/places/$commit.json" "$root/wish/tools.json"
@@ -141,7 +141,8 @@ if [[ $case_id == C08.85 ]]; then
   printf 'beta private\n' >"$work/beta/store/history"
   chmod 700 "$work/beta/store"
   chown "$owner_uid" "$work/beta/store" "$work/beta/store/history"
-  as_user underground mv "$live/sessions" "$live/original"
+  as_user underground /bin/rm "$live/sessions/history"
+  as_user underground /bin/rmdir "$live/sessions"
   as_user underground ln -s "$work/beta/store" "$live/sessions"
   before=$(hashes "$store")
   rc=0
