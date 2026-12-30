@@ -3,7 +3,7 @@ require 'json'
 require 'etc'
 require_relative '../lib/services'
 require_relative '../lib/switch'
-require_relative '../lib/messages'
+require_relative '../lib/result'
 
 def switch_json(program, result)
   facts = { 'exit' => result.fetch('code', 0).to_s }
@@ -30,8 +30,8 @@ end
 
 json_out = false
 usage = lambda do |detail|
-  UG::Messages.stop(program, 'usage', detail) unless json_out
-  code, _, action = UG::Messages.codes.fetch('usage')
+  UG::Result.stop(program, 'usage', detail) unless json_out
+  code, _, action = UG::Result.codes.fetch('usage')
   switch_json(program, 'format' => 1, 'code' => code, 'id' => 'usage', 'text' => detail, 'do' => action)
   exit code
 end

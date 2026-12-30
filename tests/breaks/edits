@@ -1503,8 +1503,8 @@
 +      raise settings_error('git_auth cannot be read') if false
 
 @ 41.5 core/lib/source.rb
--          digest.update(chunk)
-+          digest.update('')
+-          digest.update(Paths.copy_file(path, dest, mode: executable ? 0o500 : 0o400, error: error))
++          Paths.copy_file(path, dest, mode: executable ? 0o500 : 0o400, error: error)
 
 @ 41.6 core/lib/source.rb
 -        url, protocols, ssh = local_remote(path, auth)
@@ -1535,8 +1535,8 @@
 +      return source
 
 @ 41.13 core/lib/source.rb
--        down = seg.downcase
-+        down = seg
+-      if parts.empty? || parts.any? { |part| !Paths.plain_part?(part) }
++      if parts.empty?
 
 @ 42.1 core/lib/paths.rb
 -        mode = if private
@@ -1778,9 +1778,9 @@
 +          run_alert(pending.first, alert_argv)
 +          pending.shift
 
-@ 44.6 core/lib/messages.rb
--      if (st.mode & 0o077) != 0
-+      if false
+@ 44.6 core/lib/secrets.rb
+-      return :mode if mask ? (st.mode & mask) != 0 : (mode && (st.mode & 0o777) != mode)
++      return :mode if false
 
 @ 44.7 core/lib/messages.rb
 -      secret_messages.each do |msg|
@@ -3301,11 +3301,11 @@
 -          unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
 +          settings_error!("#{where}: to must be a plain relative path inside the agent home")
 
-@ 42.46 core/lib/sync.rb
+@ 42.46 core/lib/secrets.rb
 -      unless args.is_a?(Array) && args.empty?
 +      unless args.is_a?(Array)
 
-@ 42.47 core/lib/sync.rb
+@ 42.47 core/lib/secrets.rb
 -      state['revoked'][name] = { 'at' => iso, 'reason' => 'revoked' }
 +      state['revoked'][name] = nil if false
 
@@ -3478,8 +3478,8 @@
 +        'scope' => 'local',
 
 @ 52.10 core/lib/events.rb
--      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
-+      return false if false
+-      return false unless Schema.valid?(row, EVENT_TABLE, allow_extra: false)
++      return false unless Schema.valid?(row, EVENT_TABLE, allow_extra: true)
 
 @ 52.11 core/bin/ug-setup-root
 -  exit 2
@@ -3898,8 +3898,8 @@
 +        tool_lock = nil
 
 @ 44.36 core/lib/events.rb
--      bad.call('wrong program') unless data['program'] == PROGRAM
-+      bad.call('wrong program') unless true
+-      when 'program' then 'wrong program'
++      when 'program' then 'not format 1'
 
 @ 25.28 tests/run
 -  if [[ ! -s $run_dir/rc/$id ]]; then
@@ -4517,9 +4517,9 @@
 -PROOF_NAME=opencode_client_journey_recorded
 +PROOF_NAME=opencode_client_journey_recorded_broken
 
-@ 64.7 core/lib/messages.rb
--      if (st.mode & 0o077) != 0
-+      if (st.mode & 0o077) == 0
+@ 64.7 core/lib/secrets.rb
+-      return :mode if mask ? (st.mode & mask) != 0 : (mode && (st.mode & 0o777) != mode)
++      return :mode if mask ? (st.mode & mask) == 0 : (mode && (st.mode & 0o777) != mode)
 
 @ 64.8 tests/proof-drivers/c13-13-no-private-journey.bash
 -PROOF_NAME=journey_no_private_reads
@@ -4900,7 +4900,7 @@
 -      lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
 +      lines = ['(version 1)', '(allow default)',
 
-@ 60.22 core/lib/sync.rb
+@ 60.22 core/lib/secrets.rb
 -      names = only || state['revoked'].keys
 +      names = Dir.entries(keys).reject { |n| n == '.' || n == '..' }
 
@@ -4960,9 +4960,9 @@
 -      secret_scan_values.each do |value|
 +      [].each do |value|
 
-@ 60.36 core/lib/sync.rb
--      if values.any? { |value| binary.include?(value) }
-+      if false
+@ 60.36 core/lib/secrets.rb
+-      bad = scan_values(config).any? { |value| binary.include?(value) } ||
++      bad = false ||
 
 @ 60.37 core/lib/places.rb
 -        scan_tree_for_secrets!(stage, 'exclude secret from bundle')

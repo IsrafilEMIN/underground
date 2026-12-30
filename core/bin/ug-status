@@ -1,32 +1,17 @@
 #!/usr/bin/ruby
 require 'json'
 require_relative '../lib/events'
-require_relative '../lib/result'
+require_relative '../lib/cli'
 
 program = 'ug-status'
 if ARGV == ['help', 'exits']
   print UG::Result.codes_text
   exit 0
 end
-json_out = false
-published = nil
-args = ARGV.dup
-until args.empty?
-  arg = args.shift
-  case arg
-  when '--json'
-    json_out = true
-  when '--published'
-    if args.empty?
-      UG::Result.stop(program, 'usage', 'usage: ug-status [--json] [--published PATH]')
-    end
-    published = args.shift
-  when /\A--published=(.*)\z/
-    published = Regexp.last_match(1)
-  else
-    UG::Result.stop(program, 'usage', 'usage: ug-status [--json] [--published PATH]')
-  end
-end
+parsed = UG::CLI.parse(program, ARGV)
+UG::Result.stop(program, 'usage', parsed[:error]) if parsed[:error]
+json_out = parsed[:values][:json]
+published = parsed[:values][:published]
 begin
   status = UG::Events.read_status(published || UG::Events::DEFAULT_PUBLISHED)
 rescue UG::Error => error

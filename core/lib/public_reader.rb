@@ -162,7 +162,7 @@ module UG
       case name
       when 'status'
         begin
-          view = Events.api_status_view(published, program: MCP_PROGRAM)
+          view = Events.status_read(published, program: MCP_PROGRAM)
           mcp_tool_result(view, code: view['state'] == 'ok' ? 0 : 1, is_error: view['complete'] == false)
         rescue UG::Error => error
           mcp_tool_result(error_doc(error, program: MCP_PROGRAM, view: 'status'), code: error.code, is_error: true)

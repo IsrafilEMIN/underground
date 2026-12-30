@@ -1,4 +1,6 @@
 require_relative 'sync' unless defined?(UG::Error)
+require_relative 'paths'
+require_relative 'process'
 require 'digest'
 require 'fileutils'
 require 'json'
@@ -155,9 +157,7 @@ module UG
     def self.read_binding(data)
       dir = data.to_s
       dir_st = begin
-        File.lstat(dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(dir)
       rescue SystemCallError
         raise binding_unsafe('the source binding path cannot be read')
       end
@@ -166,26 +166,21 @@ module UG
       end
       path = binding_path(dir)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         raise binding_unsafe('the source binding path cannot be read')
       end
       return nil unless st
-      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600
+      unless Paths.file_problem(path, st, uid: Process.euid, mode: 0o600).nil?
         raise binding_unsafe('the source binding is not a plain owner file')
       end
       raise binding_unsafe('the source binding is not valid') if st.size > 65_536
-      raw = begin
-        File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
-      rescue SystemCallError
-        raise binding_unsafe('the source binding path cannot be read')
-      end
-      raise binding_unsafe('the source binding is not valid') unless raw.is_a?(String) && raw.bytesize <= 65_536
+      raw = Files.read(path, 65_536, uid: Process.euid)
+      raise binding_unsafe('the source binding path cannot be read') if raw.nil? && !File.readable?(path)
+      raise binding_unsafe('the source binding is not valid') unless raw
       doc = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError
+        Files.strict_json(raw)
+      rescue JSON::ParserError, EncodingError
         raise binding_unsafe('the source binding is not valid')
       end
       raise binding_unsafe('the source binding is not valid') unless binding_doc?(doc)
@@ -202,20 +197,16 @@ module UG
       raise binding_unsafe('the source binding is not valid') unless binding_doc?(stored)
       dir = data.to_s
       st = begin
-        File.lstat(dir)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(dir)
       rescue SystemCallError
-        raise binding_unsafe('the owner data folder is missing or unsafe')
+        nil
       end
       unless st && st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
         raise binding_unsafe('the owner data folder is missing or unsafe')
       end
       path = binding_path(dir)
       existing = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         raise binding_unsafe('the source binding path cannot be read')
       end
@@ -326,8 +317,8 @@ module UG
 
     def self.local_folder?(source)
       return false unless source.is_a?(String) && source.start_with?('/')
-      st = File.lstat(source)
-      return false unless st.directory? && !st.symlink?
+      st = Files.lstat(source)
+      return false unless st && st.directory? && !st.symlink?
       return false if File.exist?(File.join(source, '.git'))
       return false if File.file?(File.join(source, 'HEAD')) && File.directory?(File.join(source, 'objects'))
       true
@@ -619,17 +610,16 @@ module UG
 
     def guard_credential!(auth)
       st = begin
-        File.lstat(auth)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        raise settings_error('git_auth cannot be read')
+        Files.lstat(auth)
       rescue SystemCallError
-        raise settings_error('git_auth cannot be read')
+        nil
       end
+      raise settings_error('git_auth cannot be read') unless st
       raise credential_guard_error unless st.file? && !st.symlink?
       raise credential_guard_error unless st.uid == Process.euid && (st.mode & 0o077).zero?
       parent = File.dirname(auth)
       pst = begin
-        File.lstat(parent)
+        Files.lstat(parent)
       rescue SystemCallError
         nil
       end
@@ -650,19 +640,11 @@ module UG
       stack = [path]
       until stack.empty?
         current = stack.pop
-        entries = begin
-          Dir.entries(current)
-        rescue SystemCallError
-          raise settings_error('the local source cannot be read')
-        end
-        entries.each do |name|
+        Dir.entries(current).each do |name|
           next if name == '.' || name == '..'
           child = File.join(current, name)
-          st = begin
-            File.lstat(child)
-          rescue SystemCallError
-            raise settings_error('the local source cannot be read')
-          end
+          st = Files.lstat(child)
+          raise settings_error('the local source cannot be read') unless st
           raise checkout_guard_error(:git) if current == path && name == '.git' && st.symlink?
           next if st.symlink?
           next unless st.directory? || st.file?
@@ -670,6 +652,8 @@ module UG
           stack << child if st.directory?
         end
       end
+    rescue SystemCallError
+      raise settings_error('the local source cannot be read')
     end
 
     def classify_local(source, auth)
@@ -678,7 +662,7 @@ module UG
         raise settings_error('source is missing or invalid')
       end
       st = begin
-        File.lstat(path)
+        Files.lstat(path)
       rescue SystemCallError
         nil
       end
@@ -756,9 +740,7 @@ module UG
 
     def ensure_directory(path, mode, fix_mode)
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT
-        nil
+        Files.lstat(path)
       rescue SystemCallError
         raise unsafe_error('the source data folder cannot be read')
       end
@@ -780,7 +762,7 @@ module UG
           raise failed_error
         end
         st = begin
-          File.lstat(path)
+          Files.lstat(path)
         rescue SystemCallError
           nil
         end
@@ -863,9 +845,7 @@ module UG
 
     def ensure_bare_mirror(mirror, env)
       st = begin
-        File.lstat(mirror)
-      rescue Errno::ENOENT
-        nil
+        Files.lstat(mirror)
       rescue SystemCallError
         raise failed_error
       end
@@ -975,93 +955,12 @@ module UG
     end
 
     def run_command(cmd, env, timeout)
-      out_r, out_w = IO.pipe
-      err_r, err_w = IO.pipe
-      pid = nil
-      pgid = nil
-      begin
-        pid = Process.spawn(env, *cmd, in: '/dev/null', out: out_w, err: err_w, pgroup: true, unsetenv_others: true)
-        pgid = pid
-      rescue SystemCallError, ArgumentError
-        [out_r, out_w, err_r, err_w].each { |io| begin; io.close; rescue StandardError; end }
-        raise failed_error
-      end
-      out_w.close
-      err_w.close
-      out = ''.b
-      err = ''.b
-      deadline = Source.monotonic + timeout
-      status = nil
-      open = [out_r, err_r]
-      begin
-        loop do
-          if status.nil?
-            reaped = false
-            begin
-              wpid, st = Process.waitpid2(pid, Process::WNOHANG)
-              if wpid
-                status = st
-                reaped = true
-              end
-            rescue Errno::ECHILD
-              status = :gone
-              reaped = true
-            end
-            pid = nil if reaped && status != :gone
-          end
-          ready = open.empty? ? nil : IO.select(open, nil, nil, status ? 0.0 : 0.02)
-          if ready
-            ready[0].each do |io|
-              chunk = begin
-                io.read_nonblock(65536)
-              rescue IO::WaitReadable
-                nil
-              rescue EOFError
-                :eof
-              end
-              if chunk == :eof
-                open.delete(io)
-                begin; io.close; rescue StandardError; end
-              elsif chunk && !chunk.empty?
-                if io == out_r
-                  if out.bytesize + chunk.bytesize > OUT_LIMIT
-                    raise failed_error
-                  end
-                  out << chunk
-                else
-                  err << chunk if err.bytesize < ERR_LIMIT
-                end
-              end
-            end
-          end
-          break if status && open.empty?
-          if Source.monotonic > deadline
-            Source.kill_process(pgid) if pgid
-            pid = nil
-            pgid = nil
-            raise timeout_error
-          end
-        end
-      rescue UG::Error
-        Source.kill_process(pgid) if pgid
-        pid = nil
-        pgid = nil
-        raise
-      rescue StandardError
-        Source.kill_process(pgid) if pgid
-        pid = nil
-        pgid = nil
-        raise failed_error
-      ensure
-        [out_r, err_r].each { |io| begin; io.close unless io.closed?; rescue StandardError; end }
-        if pgid && pid
-          Source.kill_process(pgid)
-          pid = nil
-          pgid = nil
-        end
-      end
-      code = status.is_a?(Process::Status) ? (status.exitstatus || 1) : 1
-      [code, out, err]
+      dir = @data.empty? ? Dir.tmpdir : @data
+      code, out = UG::Proc.run(cmd, env: env, timeout: timeout, max_output: OUT_LIMIT + 1, dir: dir)
+      raise timeout_error if code == 124
+      raise failed_error if code == 77 && out.empty?
+      raise failed_error if out.bytesize > OUT_LIMIT
+      [code, out, code == 0 ? '' : out]
     end
 
     def read_tree(mirror, commit, env)
@@ -1084,34 +983,21 @@ module UG
     def safe_parts(raw_path)
       raise unsafe_error('the source contains an unsafe path') if raw_path.empty? || raw_path.start_with?('/'.b)
       parts = raw_path.split('/'.b, -1)
-      raise unsafe_error('the source contains an unsafe path') if parts.empty?
-      parts.each do |seg|
-        down = seg.downcase
-        if seg.empty? || seg == '.'.b || seg == '..'.b || down == '.git'.b || down.start_with?('.ug-'.b)
-          raise unsafe_error('the source contains an unsafe path')
-        end
+      if parts.empty? || parts.any? { |part| !Paths.plain_part?(part) }
+        raise unsafe_error('the source contains an unsafe path')
       end
       parts
     end
 
     def create_parents(snapshot, parts)
-      cur = snapshot.b
-      parts[0...-1].each do |seg|
-        cur = cur + '/'.b + seg
-        begin
-          Dir.mkdir(cur, 0700)
-        rescue Errno::EEXIST
-          st = begin
-            File.lstat(cur)
-          rescue SystemCallError
-            raise failed_error
-          end
-          raise unsafe_error('the source contains an unsafe path') unless st.directory? && !st.symlink?
-        rescue SystemCallError
-          raise failed_error
-        end
+      rel = parts.join('/')
+      error = lambda { |_reason, _path, _st| raise unsafe_error('the source contains an unsafe path') }
+      begin
+        Paths.make_copy_parents(snapshot, rel, true, nil, nil, error)
+      rescue SystemCallError
+        raise failed_error
       end
-      cur + '/'.b + parts[-1]
+      File.join(snapshot, rel)
     end
 
     def materialize_git_tree(mirror, commit, snapshot, env)
@@ -1136,7 +1022,7 @@ module UG
       snapshot = make_snapshot_dir(fetched)
       digest = Digest::SHA256.new
       begin
-        walk_folder(path, ''.b, snapshot.b, digest)
+        walk_folder(path, snapshot, digest)
       rescue StandardError
         FileUtils.rm_rf(snapshot)
         raise
@@ -1144,71 +1030,32 @@ module UG
       [snapshot, "local-#{digest.hexdigest}"]
     end
 
-    def walk_folder(src, rel, dest_root, digest)
-      entries = begin
-        Dir.entries(src)
-      rescue SystemCallError
+    def walk_folder(src, snapshot, digest)
+      error = lambda do |reason, _path, _st|
+        if reason == :link || reason == :special
+          raise unsafe_error('the source contains a link or special file')
+        end
         raise failed_error
       end
-      entries.sort_by { |name| name.b }.each do |name|
-        next if name == '.' || name == '..'
-        src_path = src.b + '/'.b + name.b
-        rel_path = rel.empty? ? name.b : rel + '/'.b + name.b
-        st = begin
-          File.lstat(src_path)
-        rescue SystemCallError
-          raise failed_error
-        end
-        if st.symlink?
-          raise unsafe_error('the source contains a link or special file')
-        elsif st.directory?
-          digest.update("D ".b + rel_path + "\0".b)
-          dest_path = dest_root + '/'.b + rel_path
+      Paths.walk(src, error: error) do |rel, path, st|
+        dest = File.join(snapshot, rel)
+        if st.directory?
+          digest.update("D #{rel}\0")
           begin
-            Dir.mkdir(dest_path, 0700)
+            Dir.mkdir(dest, 0700)
           rescue SystemCallError
             raise failed_error
           end
-          walk_folder(src_path, rel_path, dest_root, digest)
-        elsif st.file?
-          executable = (st.mode & 0111) != 0
-          digest.update("F ".b + rel_path + "\0".b + (executable ? 'x' : '-').b + "\0".b + st.size.to_s.b + "\0".b)
-          dest_path = dest_root + '/'.b + rel_path
-          copy_folder_file(src_path, dest_path, executable, digest)
         else
-          raise unsafe_error('the source contains a link or special file')
+          executable = (st.mode & 0111) != 0
+          digest.update("F #{rel}\0#{executable ? 'x' : '-'}\0#{st.size}\0")
+          digest.update(Paths.copy_file(path, dest, mode: executable ? 0o500 : 0o400, error: error))
         end
       end
-    end
-
-    def copy_folder_file(src, dest, executable, digest)
-      source = begin
-        File.open(src, 'rb')
-      rescue SystemCallError
-        raise failed_error
-      end
-      target = begin
-        File.open(dest, File::WRONLY | File::CREAT | File::EXCL, 0600)
-      rescue SystemCallError
-        source.close rescue nil
-        raise failed_error
-      end
-      begin
-        target.binmode
-        loop do
-          chunk = source.read(65536)
-          break if chunk.nil? || chunk.empty?
-          digest.update(chunk)
-          target.write(chunk)
-        end
-        target.flush
-        target.chmod(executable ? 0500 : 0400)
-      rescue SystemCallError
-        raise failed_error
-      ensure
-        source.close rescue nil
-        target.close rescue nil
-      end
+    rescue UG::Error
+      raise
+    rescue SystemCallError
+      raise failed_error
     end
 
     class CatFile

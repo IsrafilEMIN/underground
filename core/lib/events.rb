@@ -2,6 +2,7 @@ require 'json'
 require 'time'
 require 'etc'
 require_relative 'result'
+require_relative 'schema'
 
 module UG
   module Events
@@ -24,6 +25,36 @@ module UG
     GAP_ACTION = 'read the missing events'
     PUBLIC_LOG_SUCCESS = 'sync finished'
     DELIVERED_COMMIT_FACT = 'delivered commit'
+    STATUS_TABLE = {
+      'format' => { type: 'integer', required: true, value: 1 },
+      'program' => { type: 'string', required: true, value: PROGRAM },
+      'state' => { type: 'string', required: true, value: %w[ok attention] },
+      'facts' => { type: 'array', required: true, of: {
+        type: 'map', extra: true, fields: {
+          'name' => { type: 'string', required: true },
+          'text' => { type: 'string', required: true }
+        }
+      } },
+      'messages' => { type: 'array', required: true, of: {
+        type: 'map', extra: true, fields: {
+          'id' => { type: 'string', required: true },
+          'text' => { type: 'string', required: true },
+          'do' => { type: 'string', required: true },
+          'since' => { type: 'string', required: true },
+          'occurrence_id' => { type: 'string', pattern: UUID }
+        }
+      } }
+    }.freeze
+    EVENT_TABLE = {
+      'format' => { type: 'integer', required: true, value: 1 },
+      'time' => { type: 'string', required: true, pattern: ->(value) { !parse_time(value).nil? } },
+      'run' => { type: 'string', required: true, pattern: /\A[0-9]+\z/ },
+      'event' => { type: 'string', required: true, value: %w[begin end] },
+      'id' => { type: 'string', required: true, min: 1 },
+      'since' => { type: 'string', required: true, pattern: ->(value) { !parse_time(value).nil? } },
+      'occurrence_id' => { type: 'string', pattern: UUID },
+      'cursor' => { type: 'integer', pattern: ->(value) { value >= 1 } }
+    }.freeze
 
     module_function
 
@@ -61,24 +92,9 @@ module UG
     end
 
     def valid_public_event?(row, latest: false, run: nil, time: nil, require_cursor: false)
-      return false unless row.is_a?(Hash)
-      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
-      return false unless row['format'] == 1
-      return false unless %w[begin end].include?(row['event'])
-      return false unless row['run'].is_a?(String) && row['run'].match?(/\A[0-9]+\z/)
-      return false unless row['id'].is_a?(String) && !row['id'].empty?
-      return false unless parse_time(row['time']) && parse_time(row['since'])
-      if row.key?('occurrence_id')
-        return false unless row['occurrence_id'].is_a?(String) && UUID =~ row['occurrence_id']
-      end
-      if row.key?('cursor')
-        return false unless row['cursor'].is_a?(Integer) && row['cursor'] >= 1
-      elsif require_cursor
-        return false
-      end
-      if latest
-        return false unless row['run'] == run && row['time'] == time
-      end
+      return false unless Schema.valid?(row, EVENT_TABLE, allow_extra: false)
+      return false if require_cursor && !row.key?('cursor')
+      return false if latest && (row['run'] != run || row['time'] != time)
       true
     end
 
@@ -168,31 +184,30 @@ module UG
       history.last['cursor'] == latest_cursor
     end
 
+    def status_error(error)
+      path = Array(error.path)
+      return 'not a map' if path.empty?
+      case path[0]
+      when 'format' then 'not format 1'
+      when 'program' then 'wrong program'
+      when 'state' then 'wrong state'
+      when 'facts'
+        return 'facts is not a list' if path.length == 1
+        return 'a fact is not a map' if path.length == 2
+        path[2] == 'name' ? 'a fact name is not text' : 'a fact text is not text'
+      when 'messages'
+        return 'messages is not a list' if path.length == 1
+        return 'a message is not a map' if path.length == 2
+        path[2] == 'occurrence_id' ? 'a message occurrence_id is not a UUID' : "a message #{path[2]} is not text"
+      end
+    end
+
     def validate_status!(data)
-      bad = lambda do |why|
-        raise UG::Error.new(78, 'status', "the published status is not valid: #{why}", 'run ug-sync to publish it again')
-      end
-      bad.call('not a map') unless data.is_a?(Hash)
-      bad.call('not format 1') unless data['format'] == 1
-      bad.call('wrong program') unless data['program'] == PROGRAM
-      bad.call('wrong state') unless data['state'] == 'ok' || data['state'] == 'attention'
-      bad.call('facts is not a list') unless data['facts'].is_a?(Array)
-      data['facts'].each do |fact|
-        bad.call('a fact is not a map') unless fact.is_a?(Hash)
-        bad.call('a fact name is not text') unless fact['name'].is_a?(String)
-        bad.call('a fact text is not text') unless fact['text'].is_a?(String)
-      end
-      bad.call('messages is not a list') unless data['messages'].is_a?(Array)
-      data['messages'].each do |msg|
-        bad.call('a message is not a map') unless msg.is_a?(Hash)
-        ['id', 'text', 'do', 'since'].each do |field|
-          bad.call("a message #{field} is not text") unless msg[field].is_a?(String)
-        end
-        if msg.key?('occurrence_id')
-          bad.call('a message occurrence_id is not a UUID') unless msg['occurrence_id'].is_a?(String) && UUID =~ msg['occurrence_id']
-        end
-      end
+      Schema.check(data, STATUS_TABLE, allow_extra: true)
       data
+    rescue Schema::Invalid => error
+      why = status_error(error)
+      raise UG::Error.new(78, 'status', "the published status is not valid: #{why}", 'run ug-sync to publish it again')
     end
 
     def apply_stale(status, now)
@@ -363,24 +378,26 @@ module UG
       }
     end
 
-    def api_status_view(published, program: 'ug-api')
+    def status_read(published, gap: true, program: 'ug-api')
       path = published || DEFAULT_PUBLISHED
-      found = gap_snapshot(path)
-      if found
-        snapshot, gap = found
-        apply_stale(snapshot, Time.now.utc)
-        view = status_view(snapshot, program: program)
-        view['state'] = 'attention'
-        view['complete'] = false
-        view['error'] = GAP_TEXT
-        view['action'] = GAP_ACTION
-        view['exit'] = 1
-        view['facts'] = (view['facts'] || []) + [{ 'name' => 'complete', 'text' => 'false' }]
-        view['messages'] = (view['messages'] || []) + [{
-          'id' => GAP_ID, 'text' => GAP_TEXT, 'do' => GAP_ACTION, 'since' => snapshot['last_run'].to_s
-        }]
-        view['gap'] = { 'after' => gap[0], 'before' => gap[1] }
-        return view
+      if gap
+        found = gap_snapshot(path)
+        if found
+          snapshot, gap_pair = found
+          apply_stale(snapshot, Time.now.utc)
+          view = status_view(snapshot, program: program)
+          view['state'] = 'attention'
+          view['complete'] = false
+          view['error'] = GAP_TEXT
+          view['action'] = GAP_ACTION
+          view['exit'] = 1
+          view['facts'] = (view['facts'] || []) + [{ 'name' => 'complete', 'text' => 'false' }]
+          view['messages'] = (view['messages'] || []) + [{
+            'id' => GAP_ID, 'text' => GAP_TEXT, 'do' => GAP_ACTION, 'since' => snapshot['last_run'].to_s
+          }]
+          view['gap'] = { 'after' => gap_pair[0], 'before' => gap_pair[1] }
+          return view
+        end
       end
       status = read_status(path)
       status_view(status, program: program)
@@ -631,8 +648,9 @@ module UG
       { 'code' => 0, 'view' => log_view(result['rows'], program: program) }
     end
 
-    def events_result(published, cursor: nil, all: false, stream: nil, run: nil, last: nil, program: 'ug-api')
-      if published && !published.to_s.empty?
+    def events_result(published, cursor: nil, all: false, stream: nil, run: nil, last: nil, program: 'ug-api',
+                      gap: true, complete: true)
+      if gap && published && !published.to_s.empty?
         found = gap_snapshot(published)
         if found
           snapshot, gap = found
@@ -662,7 +680,8 @@ module UG
       unless result['code'] == 0
         return { 'code' => result['code'], 'stdout' => '', 'stderr' => result['stderr'] }
       end
-      view = events_view(result['rows'], program: program).merge('complete' => true)
+      view = events_view(result['rows'], program: program)
+      view = view.merge('complete' => true) if complete
       { 'code' => 0, 'view' => view }
     end
   end

@@ -1,7 +1,7 @@
 #!/usr/bin/ruby
 require 'json'
 require_relative '../lib/events'
-require_relative '../lib/result'
+require_relative '../lib/cli'
 require_relative '../lib/public_reader'
 
 program = 'ug-client'
@@ -14,124 +14,52 @@ def client_usage(program, detail)
   UG::Result.stop(program, 'usage', detail)
 end
 
-action = nil
-published = nil
-root = nil
-filters = []
-run_filter = nil
-last_filter = nil
-cursor_filter = nil
-stream_filter = nil
-all_events = false
-args = ARGV.dup
-until args.empty?
-  arg = args.shift
-  case arg
-  when 'status', 'log', 'events', 'services'
-    client_usage(program, 'only one view is allowed') if action
-    action = arg
-  when '--json'
-    nil
-  when '--published'
-    value = args.shift
-    client_usage(program, '--published needs a path') if value.nil? || value.empty?
-    published = value
-  when /\A--published=(.*)\z/
-    value = Regexp.last_match(1)
-    client_usage(program, '--published needs a path') if value.empty?
-    published = value
-  when '--root'
-    value = args.shift
-    client_usage(program, '--root needs a path') if value.nil? || value.empty?
-    root = value
-  when /\A--root=(.*)\z/
-    value = Regexp.last_match(1)
-    client_usage(program, '--root needs a path') if value.empty?
-    root = value
-  when '--run'
-    value = args.shift
-    client_usage(program, '--run needs a run id') if value.nil? || value.empty?
-    run_filter = value
-    filters.push('--run', value)
-  when /\A--run=(.*)\z/
-    value = Regexp.last_match(1)
-    client_usage(program, '--run needs a run id') if value.empty?
-    run_filter = value
-    filters.push('--run', value)
-  when '--last'
-    value = args.shift
-    client_usage(program, '--last needs a positive number') if value.nil? || value !~ /\A[0-9]+\z/ || value.to_i < 1
-    last_filter = value.to_i
-    filters.push('--last', value)
-  when /\A--last=(.*)\z/
-    value = Regexp.last_match(1)
-    client_usage(program, '--last needs a positive number') if value !~ /\A[0-9]+\z/ || value.to_i < 1
-    last_filter = value.to_i
-    filters.push('--last', value)
-  when '--cursor'
-    value = args.shift
-    client_usage(program, '--cursor needs a non-negative number') if value.nil? || value !~ /\A[0-9]+\z/
-    cursor_filter = value.to_i
-    filters.push('--cursor', value)
-  when /\A--cursor=(.*)\z/
-    value = Regexp.last_match(1)
-    client_usage(program, '--cursor needs a non-negative number') if value !~ /\A[0-9]+\z/
-    cursor_filter = value.to_i
-    filters.push('--cursor', value)
-  when '--all'
-    all_events = true
-    filters.push('--all')
-  when '--stream', '--stream-id'
-    value = args.shift
-    client_usage(program, '--stream needs a stream id') if value.nil? || value.empty?
-    stream_filter = value
-    filters.push('--stream', value)
-  when /\A--stream=(.*)\z/, /\A--stream-id=(.*)\z/
-    value = Regexp.last_match(1)
-    client_usage(program, '--stream needs a stream id') if value.empty?
-    stream_filter = value
-    filters.push('--stream', value)
-  when /\A-/
-    client_usage(program, "unknown option #{arg}")
-  else
-    client_usage(program, "unknown view or argument #{arg}")
-  end
-end
-
+parsed = UG::CLI.parse(program, ARGV)
+client_usage(program, parsed[:error]) if parsed[:error]
+opts = parsed[:values]
+action = parsed[:positional].first
+published = opts[:published]
+root = opts[:root]
+filters = opts.keys & %i[run last cursor all stream]
+run_filter = opts[:run]
+last_filter = opts[:last]
+cursor_filter = opts[:cursor]
+stream_filter = opts[:stream]
+all_events = opts[:all] || false
 client_usage(program, 'usage: ug-client status [--published PATH] | log --published PATH | events --published PATH [--cursor N | --all] [--stream ID] [--run ID] [--last N] | services --root PATH') if action.nil?
 
 case action
 when 'status'
   client_usage(program, 'status takes only --published PATH') if root || !filters.empty?
   begin
-    status = UG::Events.read_status(published || UG::Events::DEFAULT_PUBLISHED)
+    view = UG::Events.status_read(published || UG::Events::DEFAULT_PUBLISHED, gap: false, program: program)
   rescue UG::Error => error
     UG::Result.fail_with(program, error)
   rescue StandardError
     UG::Result.stop(program, 'crashed', 'the public status could not be read')
   end
-  puts JSON.generate(UG::Events.status_view(status))
-  exit(status['state'] == 'ok' ? 0 : 1)
+  puts JSON.generate(view)
+  exit(view['state'] == 'ok' ? 0 : 1)
 when 'log'
   client_usage(program, 'log needs --published PATH') if published.nil? || published.empty?
-  client_usage(program, 'log takes only --published PATH, --run ID and --last N') if root || filters.any? { |item| item == '--cursor' || item == '--all' || item == '--stream' }
-  result = UG::Events.read_published(published, run: run_filter, last: last_filter)
+  client_usage(program, 'log takes only --published PATH, --run ID and --last N') if root || (filters & %i[cursor all stream]).any?
+  result = UG::Events.log_result(published, run: run_filter, last: last_filter, program: program)
   unless result['code'] == 0
     $stderr.write(result['stderr']) unless result['stderr'].to_s.empty?
     exit result['code']
   end
-  puts JSON.generate(UG::Events.log_view(result['rows']))
+  puts JSON.generate(result['view'])
   exit 0
 when 'events'
   client_usage(program, 'events needs --published PATH') if published.nil? || published.empty?
   client_usage(program, 'events takes only --published PATH and event filters') unless root.nil?
-  result = UG::Events.read_published(published, events: true, cursor: cursor_filter, all: all_events,
-                                     stream: stream_filter, run: run_filter, last: last_filter)
+  result = UG::Events.events_result(published, cursor: cursor_filter, all: all_events, stream: stream_filter,
+                                    run: run_filter, last: last_filter, program: program, gap: false, complete: false)
   unless result['code'] == 0
     $stderr.write(result['stderr']) unless result['stderr'].to_s.empty?
     exit result['code']
   end
-  puts JSON.generate(UG::Events.events_view(result['rows']))
+  puts JSON.generate(result['view'])
   exit 0
 when 'services'
   client_usage(program, 'services needs --root PATH') if root.nil? || root.empty?

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 ug_sync_commands=(ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp)
-ug_sync_libs=(files.rb result.rb sync.rb events.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb)
+ug_sync_libs=(files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb sync.rb events.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb)
 ug_sync_kept_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog)
 ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 ug_sync_kinds=(syncowner syncconfig syncstatus toolswish toolstools toolslog synchost syncbin synclib syncagent toolsdaemon)

@@ -2,7 +2,7 @@
 require 'json'
 require_relative '../lib/public_reader'
 require_relative '../lib/events'
-require_relative '../lib/result'
+require_relative '../lib/cli'
 
 program = UG::PublicReader::MCP_PROGRAM
 if ARGV == ['help', 'exits']
@@ -10,25 +10,9 @@ if ARGV == ['help', 'exits']
   exit 0
 end
 
-default_published = nil
-args = ARGV.dup
-until args.empty?
-  arg = args.shift
-  case arg
-  when '--published'
-    value = args.shift
-    UG::Result.stop(program, 'usage', '--published needs a path') if value.nil? || value.empty?
-    default_published = value
-  when /\A--published=(.*)\z/
-    value = Regexp.last_match(1)
-    UG::Result.stop(program, 'usage', '--published needs a path') if value.empty?
-    default_published = value
-  when '--json'
-    nil
-  else
-    UG::Result.stop(program, 'usage', "unknown option or argument #{arg}")
-  end
-end
+parsed = UG::CLI.parse(program, ARGV)
+UG::Result.stop(program, 'usage', parsed[:error]) if parsed[:error]
+default_published = parsed[:values][:published]
 
 $stdin.each_line do |line|
   text = line.strip

@@ -15,26 +15,26 @@ data['stale_after'] = '2026-01-01T00:00:30Z'
 data['state'] = 'ok'
 data['messages'] = []
 File.write(path, JSON.generate(data))
-before = UG::Messages.read_status(path, now: Time.iso8601('2026-01-01T00:00:29Z'))
-edge = UG::Messages.read_status(path, now: Time.iso8601('2026-01-01T00:00:30Z'))
-past = UG::Messages.read_status(path, now: Time.iso8601('2026-01-01T00:00:31Z'))
+before = UG::Events.read_status(path, now: Time.iso8601('2026-01-01T00:00:29Z'))
+edge = UG::Events.read_status(path, now: Time.iso8601('2026-01-01T00:00:30Z'))
+past = UG::Events.read_status(path, now: Time.iso8601('2026-01-01T00:00:31Z'))
 abort 'before deadline' unless before['age_seconds'] == 29 && before['stale'] == false
 abort 'at deadline' unless edge['age_seconds'] == 30 && edge['stale'] == false
 abort 'past deadline' unless past['age_seconds'] == 31 && past['stale'] == true && past['state'] == 'attention' && past['messages'].any? { |m| m['id'] == 'stale' }
 data['last_run'] = '2026-01-01T00:00:05Z'
 data['stale_after'] = '2026-01-01T00:01:00Z'
 File.write(path, JSON.generate(data))
-future = UG::Messages.read_status(path, now: Time.iso8601('2026-01-01T00:00:00Z'))
+future = UG::Events.read_status(path, now: Time.iso8601('2026-01-01T00:00:00Z'))
 abort 'future observation' unless future['age_seconds'].nil? && future['stale'] == false
 data['last_run'] = 'not a time'
 data['stale_after'] = 'not a time'
 File.write(path, JSON.generate(data))
-unknown = UG::Messages.read_status(path, now: Time.iso8601('2026-01-01T00:00:00Z'))
+unknown = UG::Events.read_status(path, now: Time.iso8601('2026-01-01T00:00:00Z'))
 abort 'invalid times' unless unknown['age_seconds'].nil? && unknown['stale'].nil?
 data.delete('last_run')
 data.delete('stale_after')
 File.write(path, JSON.generate(data))
-missing = UG::Messages.read_status(path, now: Time.iso8601('2026-01-01T00:00:00Z'))
+missing = UG::Events.read_status(path, now: Time.iso8601('2026-01-01T00:00:00Z'))
 abort 'missing times' unless missing['age_seconds'].nil? && missing['stale'].nil?
 RUBY
   out=$("$CM_CORE/bin/ug-status" --json --published "$CM_PUB") || rc=$?

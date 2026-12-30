@@ -2,7 +2,7 @@
 require 'json'
 require 'etc'
 require_relative '../lib/events'
-require_relative '../lib/result'
+require_relative '../lib/cli'
 require_relative '../lib/sync'
 
 def log_emit(obj, line, json_out)
@@ -18,102 +18,27 @@ if ARGV == ['help', 'exits']
   print UG::Result.codes_text
   exit 0
 end
-config_path = nil
-published = nil
-events = false
-name = nil
-last = nil
-run_filter = nil
-cursor_filter = nil
-stream_filter = nil
-all_events = false
-follow = false
-json_out = false
-args = ARGV.dup
-until args.empty?
-  arg = args.shift
-  case arg
-  when '--events'
-    events = true
-  when '--published'
-    published = args.shift
-    UG::Result.stop(program, 'usage', '--published needs a path') if published.to_s.empty?
-  when /\A--published=(.*)\z/
-    published = Regexp.last_match(1)
-  when '--config'
-    if args.empty?
-      UG::Result.stop(program, 'usage', 'usage: ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]')
-    end
-    config_path = args.shift
-  when /\A--config=(.*)\z/
-    config_path = Regexp.last_match(1)
-  when '--last'
-    value = args.shift
-    if value.nil? || value !~ /\A[0-9]+\z/ || value.to_i < 1
-      UG::Result.stop(program, 'usage', '--last needs a positive number')
-    end
-    last = value.to_i
-  when /\A--last=(.*)\z/
-    value = Regexp.last_match(1)
-    if value !~ /\A[0-9]+\z/ || value.to_i < 1
-      UG::Result.stop(program, 'usage', '--last needs a positive number')
-    end
-    last = value.to_i
-  when '--run'
-    value = args.shift
-    if value.nil? || value.empty?
-      UG::Result.stop(program, 'usage', '--run needs a run id')
-    end
-    run_filter = value
-  when /\A--run=(.*)\z/
-    run_filter = Regexp.last_match(1)
-  when '--stream', '--stream-id'
-    value = args.shift
-    if value.nil? || value.empty?
-      UG::Result.stop(program, 'usage', '--stream needs a stream id')
-    end
-    stream_filter = value
-  when /\A--stream=(.*)\z/, /\A--stream-id=(.*)\z/
-    value = Regexp.last_match(1)
-    if value.empty?
-      UG::Result.stop(program, 'usage', '--stream needs a stream id')
-    end
-    stream_filter = value
-  when '--cursor'
-    value = args.shift
-    if value.nil? || value !~ /\A[0-9]+\z/
-      UG::Result.stop(program, 'usage', '--cursor needs a non-negative number')
-    end
-    cursor_filter = value.to_i
-  when /\A--cursor=(.*)\z/
-    value = Regexp.last_match(1)
-    if value !~ /\A[0-9]+\z/
-      UG::Result.stop(program, 'usage', '--cursor needs a non-negative number')
-    end
-    cursor_filter = value.to_i
-  when '--all'
-    all_events = true
-  when '--follow'
-    follow = true
-  when '--json'
-    json_out = true
-  when /\A-/
-    UG::Result.stop(program, 'usage', "unknown option #{arg}")
-  else
-    if name.nil?
-      name = arg
-    else
-      UG::Result.stop(program, 'usage', 'only one block or service name is allowed')
-    end
-  end
-end
-if (!cursor_filter.nil? || all_events) && !events
+parsed = UG::CLI.parse(program, ARGV)
+UG::Result.stop(program, 'usage', parsed[:error]) if parsed[:error]
+opts = parsed[:values]
+config_path = opts[:config]
+published = opts[:published]
+events = opts[:events]
+name = parsed[:positional].first
+last = opts[:last]
+run_filter = opts[:run]
+cursor_filter = opts[:cursor]
+stream_filter = opts[:stream]
+all_events = opts[:all] || false
+follow = opts[:follow]
+json_out = opts[:json]
+if (opts.key?(:cursor) || all_events) && !events
   UG::Result.stop(program, 'usage', '--cursor and --all require --events')
 end
 if !stream_filter.nil? && !events
   UG::Result.stop(program, 'usage', '--stream requires --events')
 end
-if !cursor_filter.nil? && all_events
+if opts.key?(:cursor) && all_events
   UG::Result.stop(program, 'usage', 'use either --cursor or --all, not both')
 end
 if events && (!published || !json_out || name)

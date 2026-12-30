@@ -88,7 +88,7 @@ root = ARGV.fetch(0)
 abort 'wrong agent identity' unless Process.uid == Integer(ARGV.fetch(1)) && Process.uid != 0
 abort 'unexpected installation path' unless File.realpath(root) == root
 files = %w[ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp].map { |f| ["bin/#{f}", 0555] }
-files.concat(%w[files.rb result.rb events.rb sync.rb source.rb places.rb links.rb messages.rb paths.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts].map { |f| ["lib/#{f}", 0444] })
+files.concat(%w[files.rb result.rb paths.rb snapshot.rb schema.rb process.rb secrets.rb cli.rb transaction.rb events.rb sync.rb source.rb places.rb links.rb messages.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts].map { |f| ["lib/#{f}", 0444] })
 
 def protected_stat(path, mode)
   st = File.lstat(path)

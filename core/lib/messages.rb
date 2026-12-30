@@ -11,128 +11,47 @@ require_relative 'events'
 module UG
   class Messages
     PROGRAM = Events::PROGRAM
-    DEFAULT_PUBLISHED = Events::DEFAULT_PUBLISHED
     ALERT_TIMEOUT = 10
     MAX_STATUS = Events::MAX_STATUS
     MAX_HISTORY_BYTES = 131_072
     UUID = Events::UUID
-
-    def self.codes
-      Result.codes
-    end
-
-    def self.codes_text
-      Result.codes_text
-    end
-
-    def self.stop(program, name, detail)
-      Result.stop(program, name, detail)
-    end
-
-    def self.fail_with(program, error)
-      Result.fail_with(program, error)
-    end
-
-    def self.clean(text, limit = 400)
-      Result.clean(text, limit)
-    end
-
-    def self.resync(reason)
-      Events.resync(reason)
-    end
-
-    def self.parse_time(value)
-      Events.parse_time(value)
-    end
-
-    def self.valid_stream_id?(value)
-      Events.valid_stream_id?(value)
-    end
-
-    def self.valid_public_event?(row, latest: false, run: nil, time: nil, require_cursor: false)
-      Events.valid_public_event?(row, latest: latest, run: run, time: time, require_cursor: require_cursor)
-    end
-
-    def self.valid_public_events?(events, latest: false, run: nil, time: nil, require_cursor: false)
-      Events.valid_public_events?(events, latest: latest, run: run, time: time, require_cursor: require_cursor)
-    end
-
-    def self.valid_event_occurrences?(events)
-      Events.valid_event_occurrences?(events)
-    end
-
-    def self.valid_status_occurrences?(messages, history)
-      Events.valid_status_occurrences?(messages, history)
-    end
-
-    def self.valid_event_history?(history, latest_cursor = nil)
-      Events.valid_event_history?(history, latest_cursor)
-    end
-
-    def self.validate_status!(data)
-      Events.validate_status!(data)
-    end
-
-    def self.apply_stale(status, now)
-      Events.apply_stale(status, now)
-    end
-
-    def self.load_public_status(path = DEFAULT_PUBLISHED)
-      Events.load_public_status(path)
-    end
-
-    def self.read_status(path = DEFAULT_PUBLISHED, now: Time.now.utc)
-      Events.read_status(path, now: now)
-    end
 
     def self.secret_message(name, problem, hint)
       { 'id' => "secret:#{name}", 'text' => "the secret #{name} #{problem}", 'do' => hint }
     end
 
     def self.secret_check(path, name, owner_uid)
-      st = begin
-        Files.lstat(path)
-      rescue SystemCallError
+      case Secrets.file_status(path, uid: owner_uid, mask: 0o077, acl: true)
+      when :ok
+        nil
+      when :missing
+        return secret_message(name, 'is missing', 'restore the secret file as its owner, then run: ug-secret check')
+      when :unreadable
         return secret_message(name, 'cannot be checked', 'ask the owner to check the secret file, then run: ug-secret check')
-      end
-      return secret_message(name, 'is missing', 'restore the secret file as its owner, then run: ug-secret check') unless st
-      if st.symlink? || !st.file?
+      when :not_file
         return secret_message(name, 'is not a plain file', 'replace it with a plain file as its owner, then run: ug-secret check')
-      end
-      if st.uid != owner_uid
+      when :owner
         return secret_message(name, 'belongs to another user', 'make the secret file owned by its owner, then run: ug-secret check')
-      end
-      if (st.mode & 0o077) != 0
+      when :mode
         return secret_message(name, 'is readable by group or others', 'make a new value in a file only the owner can read, then run: ug-secret check')
-      end
-      if st.size == 0
+      when :empty
         return secret_message(name, 'is empty', 'put the value into the secret file as its owner, then run: ug-secret check')
-      end
-      if Files.acl_allows?(path)
+      when :acl
         return secret_message(name, 'has an access list', 'make a new value in a file with no access list, then run: ug-secret check')
       end
-      dir = File.dirname(path)
-      dst = begin
-        Files.lstat(dir)
-      rescue SystemCallError
-        nil
+      case Secrets.dir_status(File.dirname(path), uid: owner_uid, mask: 0o077, acl: true)
+      when :ok then nil
+      when :missing, :unreadable
+        secret_message(name, 'is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file, then run: ug-secret check')
+      when :not_dir
+        secret_message(name, 'is in a folder that is not a plain folder', 'use a plain folder that only the owner can enter, then run: ug-secret check')
+      when :owner
+        secret_message(name, 'is in a folder owned by another user', 'make the folder owned by its owner, then run: ug-secret check')
+      when :mode
+        secret_message(name, 'is in a folder readable by group or others', 'close the folder to the owner only, then run: ug-secret check')
+      when :acl
+        secret_message(name, 'is in a folder with an access list', 'remove the access list from the folder, then run: ug-secret check')
       end
-      unless dst
-        return secret_message(name, 'is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file, then run: ug-secret check')
-      end
-      if dst.symlink? || !dst.directory?
-        return secret_message(name, 'is in a folder that is not a plain folder', 'use a plain folder that only the owner can enter, then run: ug-secret check')
-      end
-      if dst.uid != owner_uid
-        return secret_message(name, 'is in a folder owned by another user', 'make the folder owned by its owner, then run: ug-secret check')
-      end
-      if (dst.mode & 0o077) != 0
-        return secret_message(name, 'is in a folder readable by group or others', 'close the folder to the owner only, then run: ug-secret check')
-      end
-      if Files.acl_allows?(dir)
-        return secret_message(name, 'is in a folder with an access list', 'remove the access list from the folder, then run: ug-secret check')
-      end
-      nil
     end
 
     def self.secret_paths(config)
@@ -376,7 +295,7 @@ module UG
       if outage
         facts << { 'name' => 'failed source attempts', 'text' => outage['attempts'].to_s }
         if recovered
-          elapsed = now.to_i - self.class.parse_time(outage['since']).to_i
+          elapsed = now.to_i - Events.parse_time(outage['since']).to_i
           facts << { 'name' => 'source recovery time', 'text' => elapsed.negative? ? 'clock changed' : "#{elapsed} seconds" }
         elsif error
           facts << { 'name' => 'source next action', 'text' => current.fetch(error_id(error))['do'] }
@@ -447,7 +366,7 @@ module UG
           refused = outcome
           matched = outcome
         elsif outcome['commit'] == '-'
-          result_time = self.class.parse_time(outcome['at'])
+          result_time = Events.parse_time(outcome['at'])
           if wish_time && result_time &&
              (result_time.to_i > wish_time.to_i ||
               (result_time.to_i == wish_time.to_i && result_mtime && result_mtime >= wish_time))
@@ -489,7 +408,7 @@ module UG
           code = tool['exit']
           failed_elapsed = elapsed
           if tool['failed_at'].is_a?(String)
-            failed_at = self.class.parse_time(tool['failed_at'])
+            failed_at = Events.parse_time(tool['failed_at'])
             if failed_at && (delta = now.utc - failed_at.utc) >= 0
               failed_elapsed = delta
             end
@@ -629,7 +548,7 @@ module UG
     def prune_history(history, now)
       cutoff = now - (@config['log_days'] * 86_400)
       kept = history.select do |row|
-        time = self.class.parse_time(row['time'])
+        time = Events.parse_time(row['time'])
         time && time >= cutoff
       end
       encoded = kept.map { |row| JSON.generate(row) }
@@ -654,7 +573,7 @@ module UG
         'level' => level,
         'run' => run.to_s,
         'block' => block,
-        'text' => self.class.clean(text, 1000)
+        'text' => Result.clean(text, 1000)
       }
     end
 
@@ -689,13 +608,13 @@ module UG
 
     def previous_stream_id
       prev = previous_status
-      prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
+      prev && Events.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
     end
 
     def seed_state
       active = {}
       prev = previous_status
-      stream_id = prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
+      stream_id = prev && Events.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
       if prev && prev['messages'].is_a?(Array)
         prev['messages'].each do |msg|
           next unless msg.is_a?(Hash)
@@ -713,7 +632,7 @@ module UG
       cursor = prev && prev['event_cursor']
       cursor = 0 unless cursor.is_a?(Integer) && cursor >= 0
       history = prev && prev['event_history']
-      history = [] unless self.class.valid_event_history?(history, cursor)
+      history = [] unless Events.valid_event_history?(history, cursor)
       { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => stream_id }
     end
 
@@ -765,12 +684,12 @@ module UG
           end
         end
         history = parsed.fetch('event_history', [])
-        return [seed_state, true] unless self.class.valid_event_history?(history, cursor)
+        return [seed_state, true] unless Events.valid_event_history?(history, cursor)
         stream_id = parsed['stream_id']
-        stream_id = previous_stream_id unless self.class.valid_stream_id?(stream_id)
+        stream_id = previous_stream_id unless Events.valid_stream_id?(stream_id)
         run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
         outage = parsed['source_outage']
-        unless outage.is_a?(Hash) && self.class.parse_time(outage['since']) &&
+        unless outage.is_a?(Hash) && Events.parse_time(outage['since']) &&
                outage['attempts'].is_a?(Integer) && outage['attempts'].positive?
           outage = nil
         end
@@ -792,7 +711,7 @@ module UG
       rescue JSON::ParserError
         nil
       end
-      obj.is_a?(Hash) ? self.class.parse_time(obj['time']) : nil
+      obj.is_a?(Hash) ? Events.parse_time(obj['time']) : nil
     end
 
     def write_log(entries, now)
@@ -824,7 +743,7 @@ module UG
             rescue JSON::ParserError
               nil
             end
-            time = obj.is_a?(Hash) ? self.class.parse_time(obj['time']) : nil
+            time = obj.is_a?(Hash) ? Events.parse_time(obj['time']) : nil
             next if time.nil? || time < cutoff
             kept << JSON.generate(obj) + "\n"
           end
@@ -859,26 +778,8 @@ module UG
 
     def run_alert(ev, argv)
       payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).compact) + "\n"
-      IO.pipe do |reader, writer|
-        writer.write(payload)
-        writer.close
-        pid = Process.spawn([argv.first, argv.first], *argv.drop(1), in: reader,
-                            out: File::NULL, err: File::NULL, pgroup: true)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ALERT_TIMEOUT
-        loop do
-          done, status = Process.waitpid2(pid, Process::WNOHANG)
-          return status.success? if done
-          break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-          sleep 0.05
-        end
-        begin
-          Process.kill('KILL', -pid)
-        rescue Errno::ESRCH
-          nil
-        end
-        Process.waitpid(pid)
-        false
-      end
+      code, = UG::Proc.run(argv, env: ENV.to_h, timeout: ALERT_TIMEOUT, max_output: 1, dir: @data, stdin: payload)
+      code.zero?
     rescue SystemCallError
       false
     end
