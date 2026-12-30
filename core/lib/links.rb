@@ -187,14 +187,14 @@ module UG
     def local_checks(s, command_name = 'ug-link')
       root = s[:root]
       rst = Files.lstat(root, SystemCallError)
-      raise self.class.failure('unsafe_root') unless rst && rst.directory? && !rst.symlink? && (rst.mode & 022) == 0
+      raise self.class.failure('unsafe_root') unless rst && Paths.dir_problem(root, rst, uids: [rst.uid], mask: 0o022).nil?
       uid = rst.uid
       lib = File.join(root, 'lib')
       lst = Files.lstat(lib, SystemCallError)
-      raise self.class.failure('unsafe_root') unless lst && lst.directory? && !lst.symlink? && lst.uid == uid && (lst.mode & 022) == 0
+      raise self.class.failure('unsafe_root') unless lst && Paths.dir_problem(lib, lst, uids: [uid], mask: 0o022).nil?
       kh = File.join(lib, 'known_hosts')
       kst = Files.lstat(kh, SystemCallError)
-      safe_kh = kst && kst.file? && !kst.symlink? && kst.uid == uid && (kst.mode & 022) == 0 && kst.size > 0 && kst.size <= 65_536
+      safe_kh = kst && Paths.file_problem(kh, kst, uid: uid, max: 65_536).nil? && (kst.mode & 0o022) == 0 && kst.size > 0
       raise self.class.failure('unsafe_host_key') unless safe_kh && File.readable?(kh)
       data = begin
         File.open(kh, 'rb') { |f| f.read(65_537) }
@@ -204,10 +204,11 @@ module UG
       raise self.class.failure('unsafe_host_key') unless data && data.bytesize <= 65_536 && self.class.host_key?(data)
       bindir = File.join(root, 'bin')
       bst = Files.lstat(bindir, SystemCallError)
-      raise self.class.failure('unsafe_command') unless bst && bst.directory? && !bst.symlink? && bst.uid == uid && (bst.mode & 022) == 0
+      raise self.class.failure('unsafe_command') unless bst && Paths.dir_problem(bindir, bst, uids: [uid], mask: 0o022).nil?
       command = File.join(bindir, command_name)
       cst = Files.lstat(command, SystemCallError)
-      safe_cmd = cst && cst.file? && !cst.symlink? && cst.uid == uid && (cst.mode & 022) == 0 && (cst.mode & 0111) != 0
+      safe_cmd = cst && Paths.file_problem(command, cst, uid: uid).nil? &&
+                 (cst.mode & 0o022) == 0 && (cst.mode & 0o111) != 0
       raise self.class.failure('unsafe_command') unless safe_cmd
       private_keys = []
       s[:login_keys].each do |pub|
@@ -476,7 +477,7 @@ module UG
         raise Refused.new('wall') if pw.dir == agent_home
         st = Files.lstat(pw.dir, SystemCallError)
         if st
-          raise Refused.new('wall') unless st.directory? && !st.symlink?
+          raise Refused.new('wall') unless Paths.dir_problem(pw.dir, st, uids: nil).nil?
           raise Refused.new('wall') if directory_listable?(pw.dir)
         end
         pw.dir
@@ -511,7 +512,7 @@ module UG
           if live.dir != home && live.dir != owner_home
             st = Files.lstat(live.dir, SystemCallError)
             if st
-              raise Refused.new('wall') unless st.directory? && !st.symlink?
+              raise Refused.new('wall') unless Paths.dir_problem(live.dir, st, uids: nil).nil?
               raise Refused.new('wall') if directory_listable?(live.dir)
             end
           end
@@ -538,7 +539,7 @@ module UG
           end
           raise Refused.new('unsafe_store') unless Links.relative_path?(target)
           resolved = File.expand_path(target, store)
-          raise Refused.new('unsafe_store') unless resolved.start_with?(store + '/')
+          raise Refused.new('unsafe_store') unless Paths.under?(resolved, store)
           real = begin
             File.realpath(current)
           rescue Errno::ENOENT
@@ -546,24 +547,47 @@ module UG
           rescue SystemCallError
             raise Refused.new('unsafe_store')
           end
-          if real && !(real == store_real || real.start_with?(store_real + '/'))
-            raise Refused.new('unsafe_store')
-          end
+          raise Refused.new('unsafe_store') if real && !Paths.under?(real, store_real)
         end
         keys_dir = File.join(store, 'keys')
         kst = Files.lstat(keys_dir, SystemCallError)
         if kst
           keys_ok = protected_dir?(keys_dir, kst) && File.readable?(keys_dir) && File.executable?(keys_dir)
           raise Refused.new('unsafe_store') unless keys_ok
-          kreal = begin
-            File.realpath(keys_dir)
-          rescue StandardError
-            nil
-          end
-          raise Refused.new('unsafe_store') unless kreal && kreal.start_with?(store_real + '/')
+          kreal = Paths.real_path(keys_dir)
+          raise Refused.new('unsafe_store') unless kreal && Paths.under?(kreal, store_real)
         end
         @home = home
         @store = store
+      end
+
+      def check_parents!(key, missing_dirs, missing_set, strict)
+        missing = false
+        acc = []
+        key.split('/')[0...-1].each do |part|
+          acc << part
+          parent = File.join(@home, *acc)
+          if missing
+            add_missing(missing_dirs, missing_set, parent) if missing_dirs
+            next
+          end
+          st = Files.lstat(parent, SystemCallError)
+          if st.nil?
+            missing = true
+            add_missing(missing_dirs, missing_set, parent) if missing_dirs
+          elsif st.symlink?
+            raise Refused.new('unsafe_parent')
+          elsif !st.directory?
+            if strict
+              raise Refused.new('unsafe_parent')
+            else
+              missing = true
+            end
+          elsif Paths.dir_problem(parent, st, uids: [Process.uid], mask: 0o022)
+            raise Refused.new('unsafe_parent')
+          end
+        end
+        !missing
       end
 
       def apply_maps(old_map, new_map)
@@ -576,23 +600,7 @@ module UG
 
         new_map.keys.sort.each do |key|
           path = File.join(@home, key)
-          missing = false
-          acc = []
-          key.split('/')[0...-1].each do |part|
-            acc << part
-            parent = File.join(@home, *acc)
-            if missing
-              add_missing(missing_dirs, missing_set, parent)
-              next
-            end
-            st = Files.lstat(parent, SystemCallError)
-            if st.nil?
-              missing = true
-              add_missing(missing_dirs, missing_set, parent)
-            elsif Paths.dir_problem(parent, st, uids: [Process.uid], mask: 0o022)
-              raise Refused.new('unsafe_parent')
-            end
-          end
+          missing = !check_parents!(key, missing_dirs, missing_set, true)
           existing = missing ? nil : Files.lstat(path, SystemCallError)
           desired = new_map[key]
           old_value = old_map[key]
@@ -630,24 +638,7 @@ module UG
 
         (old_map.keys - new_map.keys).sort.each do |key|
           path = File.join(@home, key)
-          missing = false
-          acc = []
-          key.split('/')[0...-1].each do |part|
-            acc << part
-            parent = File.join(@home, *acc)
-            next if missing
-            st = Files.lstat(parent, SystemCallError)
-            if st.nil?
-              missing = true
-            elsif st.symlink?
-              raise Refused.new('unsafe_parent')
-            elsif !st.directory?
-              missing = true
-            elsif st.uid != Process.uid || (st.mode & 022) != 0
-              raise Refused.new('unsafe_parent')
-            end
-          end
-          next if missing
+          next unless check_parents!(key, nil, nil, false)
           existing = Files.lstat(path, SystemCallError)
           next if existing.nil?
           link = existing.symlink? ? begin

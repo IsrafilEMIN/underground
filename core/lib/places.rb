@@ -5,6 +5,7 @@ require 'json'
 require 'rbconfig'
 require 'tmpdir'
 require_relative 'paths'
+require_relative 'schema'
 require_relative 'sync'
 require_relative 'tools'
 require_relative 'links'
@@ -43,6 +44,33 @@ module UG
       services_existed services_backup
     ].freeze
     JOURNAL_MAX = 16 * 1024 * 1024
+    WITHDRAWAL_TABLE = {
+      'format' => { type: :integer, value: 1, required: true },
+      'plan_id' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
+      'removals' => { type: :array, required: true, unique: true,
+                      of: { type: :string, pattern: /\A(?:place|service|tool):[^\x00-\x1f\x7f]{1,500}\z/ } },
+      'missing' => { type: :array, required: true, unique: true,
+                     of: { type: :string, pattern: /\A(?:places\.yml|services\.yml)\z/ } },
+      'dependents' => { type: :array, max: 0, required: true },
+      'source_id' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
+      'branch' => { type: :string, allow_nil: true },
+      'active' => { type: :string, pattern: /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/,
+                    allow_nil: true },
+      'candidate' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
+      'installation' => { type: :string, pattern: ->(v) { !v.empty? }, required: true }
+    }.freeze
+    BASE64_RE = /\A(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?\z/.freeze
+    RECOVERY_TABLE = {
+      'stateless' => { type: :array, of: { type: :string } },
+      'trial' => { type: :map, key: { type: :string },
+                   values: { type: :string, pattern: ->(v) { Paths.plain_relative?(v) } } },
+      'external' => { type: :map, key: { type: :string },
+                      values: { type: :string, allow_nil: true,
+                                pattern: ->(v) { v.empty? || Paths.plain_relative?(v) } } },
+      'shared' => { type: :array, of: { type: :array, min: 2, of: { type: :string } } },
+      'dependencies' => { type: :map, key: { type: :string },
+                          values: { type: :array, of: { type: :string } } }
+    }.freeze
 
     attr_reader :tools_info
 
@@ -53,6 +81,20 @@ module UG
 
       def self.unsafe!(text, action = 'fix what the message names; nothing was changed')
         raise UG::Error.new(77, 'places-unsafe', text, action)
+      end
+
+      def self.parent_unsafe!
+        unsafe!('data parent not trusted',
+                'use a plain folder owned by the account without group or other write access')
+      end
+
+      def self.subdir_unsafe!
+        unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+      end
+
+      def self.write_outside!
+        unsafe!('write path is outside the declared data directories',
+                'declare a separate state or cache directory for this tool and keep writes inside it')
       end
 
       def self.empty_doc
@@ -99,31 +141,28 @@ module UG
         }
       end
 
+      WRITE_FIELDS = {
+        'tool' => { type: :string, pattern: TOOL_RE, required: true },
+        'kind' => { type: :string, pattern: ->(v) { KINDS.include?(v) }, required: true },
+        'path' => { type: :string, pattern: ->(v) { plain_relative?(v) }, required: true }
+      }.freeze
+      DOC_FIELDS = {
+        'state' => { type: :array, of: { type: :string, pattern: ->(v) { plain_relative?(v) && tool_for('state', v) } } },
+        'cache' => { type: :array, of: { type: :string, pattern: ->(v) { plain_relative?(v) && tool_for('cache', v) } } },
+        'writes' => { type: :array, of: { type: :map, fields: WRITE_FIELDS } }
+      }.freeze
+
       def self.load(raw)
         return empty_doc if raw.nil?
-        invalid = 'the places manifest holds invalid writable data'
-        unless raw.is_a?(Hash) && raw.keys.all? { |key| %w[state cache writes].include?(key) }
-          raise UG::Error.new(78, 'places-invalid', invalid, 'run ug-sync again')
-        end
-        KINDS.each do |kind|
-          list = raw.key?(kind) ? raw[kind] : []
-          unless list.is_a?(Array) && list.all? { |path| plain_relative?(path) && tool_for(kind, path) }
-            raise UG::Error.new(78, 'places-invalid', invalid, 'run ug-sync again')
-          end
-        end
-        writes = raw.key?('writes') ? raw['writes'] : []
-        valid_writes = writes.is_a?(Array) && writes.all? do |write|
-          write.is_a?(Hash) && write.size == 3 && KINDS.include?(write['kind']) &&
-            write['tool'].is_a?(String) && TOOL_RE =~ write['tool'] &&
-            plain_relative?(write['path'])
-        end
-        unless valid_writes
-          raise UG::Error.new(78, 'places-invalid', invalid, 'run ug-sync again')
+        begin
+          Schema.check(raw, DOC_FIELDS)
+        rescue UG::Schema::Invalid
+          raise UG::Error.new(78, 'places-invalid', 'the places manifest holds invalid writable data', 'run ug-sync again')
         end
         {
           'state' => (raw['state'] || []).dup,
           'cache' => (raw['cache'] || []).dup,
-          'writes' => writes.map do |write|
+          'writes' => (raw['writes'] || []).map do |write|
             { 'tool' => write['tool'], 'kind' => write['kind'], 'path' => write['path'] }
           end
         }
@@ -140,35 +179,24 @@ module UG
         d = normalize(doc)
         protected_list = Array(protected).select { |p| p.is_a?(String) }
         KINDS.each do |kind|
-          unless d[kind].is_a?(Array)
-            unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-          end
+          subdir_unsafe! unless d[kind].is_a?(Array)
           d[kind].each do |path|
-            unless plain_relative?(path) && tool_for(kind, path)
-              unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-            end
+            subdir_unsafe! unless plain_relative?(path) && tool_for(kind, path)
             if overlap_any?(path, protected_list)
               unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
             end
           end
         end
-        unless d['writes'].is_a?(Array)
-          unsafe!('write path is outside the declared data directories',
-                  'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        write_outside! unless d['writes'].is_a?(Array)
         d['writes'].each do |write|
           unless write.is_a?(Hash) && write.size == 3 &&
                  KINDS.include?(write['kind']) && write['tool'].is_a?(String) &&
                  TOOL_RE =~ write['tool'] && plain_relative?(write['path'])
-            unsafe!('write path is outside the declared data directories',
-                    'declare a separate state or cache directory for this tool and keep writes inside it')
+            write_outside!
           end
           roots = d[write['kind']].select { |root| tool_for(write['kind'], root) == write['tool'] }
           path = write['path']
-          unless roots.any? { |root| path == root || path.start_with?(root + '/') }
-            unsafe!('write path is outside the declared data directories',
-                    'declare a separate state or cache directory for this tool and keep writes inside it')
-          end
+          write_outside! unless roots.any? { |root| Paths.under?(path, root) }
           if overlap_any?(path, protected_list)
             unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
           end
@@ -178,10 +206,7 @@ module UG
 
       def initialize(doc, home:, protected: [], protected_roots: [], uid: nil)
         @home = home.is_a?(String) && home.length > 1 && home.end_with?('/') ? home[0...-1] : home
-        unless Paths.plain_absolute?(@home)
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
+        self.class.parent_unsafe! unless Paths.plain_absolute?(@home)
         @doc = self.class.normalize(doc)
         @protected = Array(protected).select { |p| p.is_a?(String) && !p.empty? }
         @protected_roots = Array(protected_roots).select { |p| p.is_a?(String) && p.start_with?('/') }.map do |root|
@@ -192,19 +217,12 @@ module UG
       end
 
       def check_write!(tool, kind, path)
-        unless kind.is_a?(String) && KINDS.include?(kind) && tool.is_a?(String) && TOOL_RE =~ tool
-          self.class.unsafe!('write path is outside the declared data directories',
-                             'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        self.class.write_outside! unless kind.is_a?(String) && KINDS.include?(kind) && tool.is_a?(String) && TOOL_RE =~ tool
         rel = relative_candidate(path)
         roots = @doc[kind].select do |root|
           self.class.plain_relative?(root) && self.class.tool_for(kind, root) == tool
         end
-        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
-        unless matched
-          self.class.unsafe!('write path is outside the declared data directories',
-                             'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        self.class.write_outside! unless roots.any? { |root| Paths.under?(rel, root) }
         if protected_overlap?(rel)
           self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
         end
@@ -222,9 +240,7 @@ module UG
           @doc[kind].each do |path|
             tool = self.class.tool_for(kind, path)
             next if filter && tool && !filter.include?(tool)
-            unless self.class.plain_relative?(path) && tool
-              self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-            end
+            self.class.subdir_unsafe! unless self.class.plain_relative?(path) && tool
             need_home = true
             if protected_overlap?(path)
               self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
@@ -264,12 +280,10 @@ module UG
 
       def relative_candidate(path)
         unless path.is_a?(String) && !path.empty? && path.bytesize <= MAX_PATH && PRINTABLE_RE =~ path
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          self.class.subdir_unsafe!
         end
         if path.start_with?('/')
-          unless path == @home || path.start_with?(@home + '/')
-            self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-          end
+          self.class.subdir_unsafe! unless path == @home || path.start_with?(@home + '/')
           rel = path == @home ? '' : path[(@home.length + 1)..-1]
         else
           rel = path
@@ -278,12 +292,9 @@ module UG
         if rel.empty? || !rel.valid_encoding? || Paths::CONTROL.match?(rel) ||
            rel.start_with?(' ', '/') || rel.end_with?(' ', '/') ||
            parts.any? { |part| part.empty? || part == '.' || part == '..' || part.bytesize > Paths::MAX_NAME }
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
+          self.class.subdir_unsafe!
         end
-        unless Paths.plain_relative?(rel)
-          self.class.unsafe!('write path is outside the declared data directories',
-                             'declare a separate state or cache directory for this tool and keep writes inside it')
-        end
+        self.class.write_outside! unless Paths.plain_relative?(rel)
         rel
       end
 
@@ -291,23 +302,8 @@ module UG
         self.class.overlap_any?(rel, @protected)
       end
 
-      def overlaps_absolute?(path, root)
-        Paths.overlap?(path, root)
-      end
-
-      def inside_absolute?(path, root)
-        Paths.under?(path, root)
-      end
-
       def protected_roots_with_real
-        @protected_roots.map do |root|
-          real = begin
-            File.realpath(root)
-          rescue SystemCallError
-            root
-          end
-          [root, real]
-        end
+        @protected_roots.map { |root| [root, Paths.real_path(root) || root] }
       end
 
       def check_absolute_protection!(rel)
@@ -317,7 +313,7 @@ module UG
         paths << File.join(@real_home, rel) if @real_home
         paths.each do |path|
           roots.each do |lexical, real|
-            if overlaps_absolute?(path, lexical) || overlaps_absolute?(path, real)
+            if Paths.overlap?(path, lexical) || Paths.overlap?(path, real)
               self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
             end
           end
@@ -325,40 +321,21 @@ module UG
       end
 
       def check_home!
-        st = lstat_path(@home)
-        unless st && st.directory? && !st.symlink?
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
-        check_owner_mode!(st)
-        real = begin
-          File.realpath(@home)
-        rescue SystemCallError
-          nil
-        end
-        unless real
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
-        @real_home = real
+        bad = Paths.dir_problem(@home, lstat_path(@home), uids: @uid ? [@uid] : nil, mask: 0o022)
+        @real_home = bad ? nil : Paths.real_path(@home)
+        return if bad.nil? && @real_home
+        self.class.parent_unsafe!
       end
 
       def check_owner_mode!(st)
-        if @uid && st.uid != @uid
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
-        if (st.mode & 0o022) != 0
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
+        return if (@uid.nil? || st.uid == @uid) && (st.mode & 0o022) == 0
+        self.class.parent_unsafe!
       end
 
       def lstat_path(path)
         Files.lstat(path)
       rescue SystemCallError
-        self.class.unsafe!('data parent not trusted',
-                           'use a plain folder owned by the account without group or other write access')
+        self.class.parent_unsafe!
       end
 
       def walk_disk!(rel, for_root)
@@ -373,14 +350,9 @@ module UG
             verify_existing!(existing) unless existing.empty?
             return
           end
-          if st.symlink?
-            self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-          end
+          self.class.subdir_unsafe! if st.symlink?
           if !final || for_root
-            unless st.directory?
-              self.class.unsafe!('data parent not trusted',
-                                 'use a plain folder owned by the account without group or other write access')
-            end
+            self.class.parent_unsafe! unless st.directory?
             check_owner_mode!(st)
           elsif st.directory?
             check_owner_mode!(st)
@@ -392,21 +364,12 @@ module UG
 
       def verify_existing!(existing)
         path = File.join(@home, *existing)
-        real = begin
-          File.realpath(path)
-        rescue SystemCallError
-          nil
-        end
-        unless real
-          self.class.unsafe!('data parent not trusted',
-                             'use a plain folder owned by the account without group or other write access')
-        end
+        real = Paths.real_path(path)
+        self.class.parent_unsafe! unless real
         expected = @real_home ? File.join(@real_home, *existing) : nil
-        if expected && real != expected
-          self.class.unsafe!('data path outside assigned subdir', 'use the declared narrow data subdir')
-        end
+        self.class.subdir_unsafe! if expected && real != expected
         protected_roots_with_real.each do |lexical, root_real|
-          if inside_absolute?(path, lexical) || inside_absolute?(real, root_real)
+          if Paths.under?(path, lexical) || Paths.under?(real, root_real)
             self.class.unsafe!('write path overlaps a protected path', 'keep writes out of protected paths')
           end
         end
@@ -425,40 +388,31 @@ module UG
             root = File.join(@home, rel_root)
             st = lstat_path(root)
             next unless st
-            unless st.directory? && !st.symlink?
-              self.class.unsafe!('data parent not trusted',
-                                 'use a plain folder owned by the account without group or other write access')
-            end
+            self.class.parent_unsafe! unless Paths.dir_problem(root, st, uids: nil).nil?
             walk_data_boundary!(root, rel_root)
           end
         end
       end
 
-      def walk_data_boundary!(dir, rel)
-        Dir.children(dir).sort.each do |name|
-          path = File.join(dir, name)
-          child_rel = "#{rel}/#{name}"
-          st = lstat_path(path)
-          next unless st
-          if st.symlink?
+      def walk_data_boundary!(root, rel_root)
+        error = lambda do |reason, path, _st|
+          child_rel = path == root ? rel_root : "#{rel_root}/#{path.delete_prefix("#{root}/")}"
+          if reason == :link
             self.class.unsafe!("symlink in the data boundary at #{child_rel}; replace it with a real path")
-          end
-          unless st.directory? || st.file?
+          elsif reason == :special
             self.class.unsafe!("#{child_rel} is not a plain file or folder")
+          else
+            self.class.parent_unsafe!
           end
-          if st.file?
-            if st.nlink > 1
-              self.class.unsafe!("#{child_rel} is a hard link")
-            end
-            if (st.mode & 0o111) != 0
-              self.class.unsafe!("executable in data boundary: #{child_rel}")
-            end
-          end
-          walk_data_boundary!(path, child_rel) if st.directory?
+        end
+        Paths.walk(root, error: error) do |child_rel, _path, st|
+          next unless st.file?
+          full = "#{rel_root}/#{child_rel}"
+          self.class.unsafe!("#{full} is a hard link") if st.nlink > 1
+          self.class.unsafe!("executable in data boundary: #{full}") if (st.mode & 0o111) != 0
         end
       rescue SystemCallError
-        self.class.unsafe!('data parent not trusted',
-                           'use a plain folder owned by the account without group or other write access')
+        self.class.parent_unsafe!
       end
     end
 
@@ -522,19 +476,8 @@ module UG
     end
 
     def self.withdrawal_doc?(doc)
-      doc.is_a?(Hash) && doc['format'] == 1 &&
-        doc['plan_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['plan_id']) &&
-        doc['removals'].is_a?(Array) && doc['removals'].uniq.length == doc['removals'].length &&
-        doc['removals'].all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service|tool):[^\x00-\x1f\x7f]{1,500}\z/) } &&
-        doc['missing'].is_a?(Array) && doc['missing'].uniq.length == doc['missing'].length &&
-        doc['missing'].all? { |m| %w[places.yml services.yml].include?(m) } &&
-        (!doc['removals'].empty? || !doc['missing'].empty?) &&
-        doc['dependents'].is_a?(Array) && doc['dependents'].empty? &&
-        doc['source_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['source_id']) &&
-        (doc['branch'].nil? || doc['branch'].is_a?(String)) &&
-        (doc['active'].nil? || (doc['active'].is_a?(String) && /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.match?(doc['active']))) &&
-        doc['candidate'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['candidate']) &&
-        doc['installation'].is_a?(String) && !doc['installation'].empty?
+      Schema.valid?(doc, WITHDRAWAL_TABLE, allow_extra: true) &&
+        (!doc['removals'].empty? || !doc['missing'].empty?)
     end
 
     def self.write_approval(data, withdrawal, now: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ'))
@@ -923,19 +866,15 @@ module UG
         snapshot_keys!(keys_dir, stale_keys, prepare_keys.keys, key_snapshot)
         mpath = manifest_path(commit)
         services_manifest_path = File.join(@data, SERVICES_DIR, "#{commit}.json")
-        if Files.lstat(mpath)
-          st = File.lstat(mpath)
-          unless st.file? && !st.symlink? && st.uid == Process.euid
-            unsafe!('the places manifest path is not a plain owner file')
-          end
+        st = Files.lstat(mpath)
+        if st
+          unsafe!('the places manifest path is not a plain owner file') if Paths.file_problem(mpath, st, uid: Process.euid)
           manifest_existed = true
           manifest_old = File.open(mpath, 'rb') { |f| f.read }
         end
-        if Files.lstat(services_manifest_path)
-          st = File.lstat(services_manifest_path)
-          unless st.file? && !st.symlink? && st.uid == Process.euid
-            unsafe!('the services manifest path is not a plain owner file')
-          end
+        st = Files.lstat(services_manifest_path)
+        if st
+          unsafe!('the services manifest path is not a plain owner file') if Paths.file_problem(services_manifest_path, st, uid: Process.euid)
           services_manifest_existed = true
           services_manifest_old = File.open(services_manifest_path, 'rb') { |f| f.read }
         end
@@ -1122,11 +1061,11 @@ module UG
       return if target.nil?
       path = manifest_path(target)
       st = begin
-        File.lstat(path)
+        Files.lstat(path)
       rescue SystemCallError
         return
       end
-      return unless st.file? && !st.symlink? && st.uid == Process.euid
+      return unless st && Paths.file_problem(path, st, uid: Process.euid).nil?
       doc = begin
         JSON.parse(File.open(path, 'rb') { |f| f.read })
       rescue SystemCallError, JSON::ParserError
@@ -1167,32 +1106,6 @@ module UG
       withdrawal_unsafe!('the withdrawal journal is not valid')
     end
 
-    def valid_journal_link_map?(map)
-      return false unless map.is_a?(Hash) && map.length <= 10_000
-      folded = {}
-      map.each do |target, value|
-        return false unless relative_name?(target) && valid_link_value?(value)
-        folded_target = fold_path(target)
-        return false if folded.key?(folded_target)
-        folded[folded_target] = true
-      end
-      folded.each_key do |folded_target|
-        parts = folded_target.split('/')
-        acc = ''
-        parts[0...-1].each do |part|
-          acc = acc.empty? ? part : "#{acc}/#{part}"
-          return false if folded.key?(acc)
-        end
-      end
-      true
-    end
-
-    def valid_journal_key_list?(list)
-      list.is_a?(Array) && list.length <= 10_000 &&
-        list.all? { |name| name.is_a?(String) && KEY_RE =~ name } &&
-        list.map { |name| fold_path(name) }.uniq.length == list.length
-    end
-
     def journal_bytes(value, max)
       journal_invalid! unless value.is_a?(String)
       bytes = begin
@@ -1204,37 +1117,59 @@ module UG
       bytes
     end
 
+    def journal_table
+      key_list = { type: :array, max: 10_000, unique_fold: true, required: true,
+                   of: { type: :string, pattern: KEY_RE } }
+      link_map = {
+        type: :map, max: 10_000, required: true, unique_fold: true, no_nested: true,
+        key: { type: :string, pattern: ->(v) { relative_name?(v) } },
+        values: { type: :string, pattern: ->(v) { valid_link_value?(v) } }
+      }
+      {
+        'format' => { type: :integer, value: 1, required: true },
+        'kind' => { type: :string, pattern: /\A(?:delivery|withdrawal)\z/, required: true },
+        'phase' => { type: :string, pattern: ->(v) { JOURNAL_PHASES.include?(v) }, required: true },
+        'plan_id' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
+        'old' => { type: :string, pattern: COMMIT_RE, allow_nil: true, required: true },
+        'new' => { type: :string, pattern: COMMIT_RE, required: true },
+        'remove_approval' => { type: :boolean, required: true },
+        'removals' => {
+          type: :array, max: 10_000, unique: true, required: true,
+          of: { type: :string, pattern: /\A(?:place|service|tool):[^\x00-\x1f\x7f]{1,500}\z/ }
+        },
+        'missing' => {
+          type: :array, unique: true, required: true,
+          of: { type: :string, pattern: /\A(?:places\.yml|services\.yml)\z/ }
+        },
+        'old_links' => link_map,
+        'new_links' => link_map,
+        'keep_keys' => key_list,
+        'stale_keys' => key_list,
+        'old_drop' => key_list,
+        'keys_before' => {
+          type: :map, max: 10_000, required: true,
+          key: { type: :string, pattern: KEY_RE },
+          values: { type: :string, allow_nil: true, pattern: BASE64_RE }
+        },
+        'target_reused' => { type: :boolean, required: true },
+        'owner_copy_existed' => { type: :boolean, required: true },
+        'places_existed' => { type: :boolean, required: true },
+        'places_backup' => { type: :string, allow_nil: true, pattern: BASE64_RE, required: true },
+        'services_existed' => { type: :boolean, required: true },
+        'services_backup' => { type: :string, allow_nil: true, pattern: BASE64_RE, required: true }
+      }
+    end
+
     def validate_journal_doc!(doc)
-      journal_invalid! unless doc.is_a?(Hash) && doc.keys.sort == JOURNAL_FIELDS.sort
-      journal_invalid! unless doc['format'] == 1
-      journal_invalid! unless %w[delivery withdrawal].include?(doc['kind'])
-      journal_invalid! unless JOURNAL_PHASES.include?(doc['phase'])
-      journal_invalid! unless doc['plan_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['plan_id'])
-      journal_invalid! unless doc['old'].nil? ||
-                              (doc['old'].is_a?(String) && COMMIT_RE =~ doc['old'])
-      journal_invalid! unless doc['new'].is_a?(String) && COMMIT_RE =~ doc['new']
-      journal_invalid! unless doc['remove_approval'] == true || doc['remove_approval'] == false
-      removals = doc['removals']
-      journal_invalid! unless removals.is_a?(Array) && removals.length <= 10_000 &&
-                              removals.uniq.length == removals.length &&
-                              removals.all? { |r| r.is_a?(String) && r.match?(/\A(?:place|service|tool):[^\x00-\x1f\x7f]{1,500}\z/) }
-      missing = doc['missing']
-      journal_invalid! unless missing.is_a?(Array) && missing.uniq.length == missing.length &&
-                              missing.all? { |m| %w[places.yml services.yml].include?(m) }
-      journal_invalid! unless valid_journal_link_map?(doc['old_links'])
-      journal_invalid! unless valid_journal_link_map?(doc['new_links'])
-      journal_invalid! unless valid_journal_key_list?(doc['keep_keys'])
-      journal_invalid! unless valid_journal_key_list?(doc['stale_keys'])
-      journal_invalid! unless valid_journal_key_list?(doc['old_drop'])
-      keys_before = doc['keys_before']
-      journal_invalid! unless keys_before.is_a?(Hash) && keys_before.length <= 10_000
-      allowed_keys = (doc['keep_keys'] + doc['stale_keys']).map { |name| fold_path(name) }
-      keys_before.each do |name, value|
-        journal_invalid! unless name.is_a?(String) && KEY_RE =~ name && allowed_keys.include?(fold_path(name))
-        journal_bytes(value, 4_194_304) unless value.nil?
+      begin
+        Schema.check(doc, journal_table)
+      rescue UG::Schema::Invalid
+        journal_invalid!
       end
-      %w[target_reused owner_copy_existed places_existed services_existed].each do |field|
-        journal_invalid! unless doc[field] == true || doc[field] == false
+      allowed_keys = (doc['keep_keys'] + doc['stale_keys']).map { |name| fold_path(name) }
+      doc['keys_before'].each do |name, value|
+        journal_invalid! unless allowed_keys.include?(fold_path(name))
+        journal_bytes(value, 4_194_304) unless value.nil?
       end
       [['places_existed', 'places_backup', 1_048_576],
        ['services_existed', 'services_backup', 2_097_152]].each do |existed, backup, max|
@@ -1463,13 +1398,12 @@ module UG
     def validate_journal_target_services!(commit)
       path = File.join(@data, SERVICES_DIR, "#{commit}.json")
       st = begin
-        File.lstat(path)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        settings_error!('the services manifest for the current commit is missing')
+        Files.lstat(path)
       rescue SystemCallError
         withdrawal_unsafe!('the services manifest cannot be read')
       end
-      unless st.file? && !st.symlink? && st.uid == Process.euid && st.size <= 2_097_152
+      settings_error!('the services manifest for the current commit is missing') unless st
+      if Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152)
         unsafe!('the services manifest is not a plain owner file')
       end
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
@@ -1488,13 +1422,12 @@ module UG
       commit = doc['new']
       target = File.join(@store, commit)
       tst = begin
-        File.lstat(target)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        withdrawal_unsafe!('the withdrawal journal target is missing')
+        Files.lstat(target)
       rescue SystemCallError
         withdrawal_unsafe!('the withdrawal journal target cannot be read')
       end
-      unless tst.directory? && !tst.symlink? && tst.uid == Process.euid
+      withdrawal_unsafe!('the withdrawal journal target is missing') unless tst
+      if Paths.dir_problem(target, tst, uids: [Process.euid])
         withdrawal_unsafe!('the withdrawal journal target is not a plain folder')
       end
       raw = read_journal_target_manifest!(commit)
@@ -1563,9 +1496,8 @@ module UG
       rescue SystemCallError
         unsafe!('the previous services manifest cannot be read')
       end
-      unless st && Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152).nil?
-        unsafe!('the previous services manifest is not a plain owner file')
-      end
+      return [[], false] unless st
+      unsafe!('the previous services manifest is not a plain owner file') if Paths.file_problem(path, st, uid: Process.euid, max: 2_097_152)
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.read(2_097_153) }
       doc = JSON.parse(raw)
       unless doc.is_a?(Hash) && doc['format'] == 1 && doc['services'].is_a?(Array)
@@ -1875,139 +1807,118 @@ module UG
       rescue JSON::ParserError
         settings_error!('the places manifest is unreadable')
       end
-      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['commit'] == commit &&
-             doc['links'].is_a?(Hash) && doc['keys'].is_a?(Array)
-        settings_error!('the places manifest is invalid')
+      begin
+        Schema.check(doc, manifest_table(commit), allow_extra: true)
+      rescue UG::Schema::Invalid => error
+        manifest_invalid!(error)
       end
-      links = {}
-      doc['links'].each do |k, v|
-        unless relative_name?(k) && valid_link_value?(v)
-          settings_error!('the places manifest holds an invalid link')
-        end
-        links[k] = v
+      links = doc['links'].dup
+      keys = doc['keys'].dup
+      drop = (doc['drop'] || []).dup
+      tools = (doc['tools'] || []).map do |item|
+        { 'name' => item['name'], 'version' => item['version'],
+          'state' => item.key?('state') ? item['state'] : 'active' }
       end
-      keys = []
-      doc['keys'].each do |name|
-        unless name.is_a?(String) && KEY_RE =~ name && keys.none? { |k| fold_path(k) == fold_path(name) }
-          settings_error!('the places manifest holds an invalid key name')
-        end
-        keys << name
-      end
-      drop = []
-      raw_drop = doc.key?('drop') ? doc['drop'] : []
-      unless raw_drop.is_a?(Array)
-        settings_error!('the places manifest holds an invalid drop list')
-      end
-      raw_drop.each do |name|
-        unless name.is_a?(String) && KEY_RE =~ name && drop.none? { |k| fold_path(k) == fold_path(name) }
-          settings_error!('the places manifest holds an invalid drop key name')
-        end
-        drop << name
-      end
-      tools = []
-      if doc.key?('tools')
-        raw_tools = doc['tools']
-        unless raw_tools.is_a?(Array) && raw_tools.length <= UG::Tools::MAX_TOOLS
-          settings_error!('the places manifest holds an invalid tools list')
-        end
-        raw_tools.each do |item|
-          unless item.is_a?(Hash) && UG::Tools.valid_name?(item['name']) &&
-                 item['version'].is_a?(String) && VERSION_RE =~ item['version']
-            settings_error!('the places manifest holds an invalid tool entry')
-          end
-          state = item.key?('state') ? item['state'] : 'active'
-          unless state.is_a?(String) && UG::Tools::LIFECYCLE_STATES.include?(state)
-            settings_error!('the places manifest holds an invalid tool state')
-          end
-          tools << { 'name' => item['name'], 'version' => item['version'], 'state' => state }
-        end
-      end
-      source = doc.key?('source_id') ? doc['source_id'] : nil
-      unless source.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(source)
-        settings_error!('the places manifest holds an invalid source id')
-      end
+      source = doc['source_id']
       placements = load_placements(doc, links, keys)
-      had_tools = false
-      if doc.key?('had_tools')
-        unless doc['had_tools'] == true || doc['had_tools'] == false
-          settings_error!('the places manifest holds an invalid tools flag')
-        end
-        had_tools = doc['had_tools']
-      end
-      wish_pending = false
-      if doc.key?('wish_pending')
-        unless doc['wish_pending'] == true || doc['wish_pending'] == false
-          settings_error!('the places manifest holds an invalid wish flag')
-        end
-        wish_pending = doc['wish_pending']
-      end
-      had_places = false
-      if doc.key?('had_places')
-        unless doc['had_places'] == true || doc['had_places'] == false
-          settings_error!('the places manifest holds an invalid places flag')
-        end
-        had_places = doc['had_places']
-      end
-      had_services = nil
-      if doc.key?('had_services')
-        unless doc['had_services'] == true || doc['had_services'] == false
-          settings_error!('the places manifest holds an invalid services flag')
-        end
-        had_services = doc['had_services']
-      end
-      real_commit = commit
-      if doc.key?('real_commit')
-        unless doc['real_commit'].is_a?(String) && COMMIT_RE =~ doc['real_commit']
-          settings_error!('the places manifest holds an invalid real commit')
-        end
-        real_commit = doc['real_commit']
-      end
-      tree_hash = nil
-      if doc.key?('tree_hash') && !doc['tree_hash'].nil?
-        unless doc['tree_hash'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(doc['tree_hash'])
-          settings_error!('the places manifest holds an invalid tree hash')
-        end
-        tree_hash = doc['tree_hash']
-      end
-      writable = Writable.empty_doc
-      if doc.key?('writable')
-        writable = Writable.load(doc['writable'])
-      end
+      had_tools = doc.fetch('had_tools', false)
+      had_places = doc.fetch('had_places', false)
+      wish_pending = doc.fetch('wish_pending', false)
+      had_services = doc['had_services']
+      real_commit = doc.key?('real_commit') ? doc['real_commit'] : commit
+      tree_hash = doc['tree_hash']
+      writable = doc.key?('writable') ? Writable.load(doc['writable']) : Writable.empty_doc
       { 'links' => links, 'keys' => keys, 'drop' => drop, 'placements' => placements, 'source_id' => source,
         'had_tools' => had_tools, 'had_places' => had_places, 'had_services' => had_services,
         'wish_pending' => wish_pending, 'real_commit' => real_commit, 'tree_hash' => tree_hash,
         'writable' => writable, 'tools' => tools }
     end
 
+    def manifest_table(commit)
+      {
+        'format' => { type: :integer, value: 1, required: true },
+        'commit' => { type: :string, pattern: ->(v) { v == commit && COMMIT_RE.match?(v) }, required: true },
+        'links' => { type: :map, required: true,
+                     key: { type: :string, pattern: ->(v) { relative_name?(v) } },
+                     values: { type: :string, pattern: ->(v) { valid_link_value?(v) } } },
+        'keys' => { type: :array, required: true, unique_fold: true, of: { type: :string, pattern: KEY_RE } },
+        'drop' => { type: :array, unique_fold: true, of: { type: :string, pattern: KEY_RE } },
+        'placements' => { type: :any },
+        'tools' => { type: :array, max: UG::Tools::MAX_TOOLS,
+                     of: { type: :map, extra: true, fields: tool_entry_table } },
+        'source_id' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, required: true },
+        'had_tools' => { type: :boolean },
+        'had_places' => { type: :boolean },
+        'had_services' => { type: :boolean },
+        'wish_pending' => { type: :boolean },
+        'real_commit' => { type: :string, pattern: COMMIT_RE },
+        'tree_hash' => { type: :string, pattern: /\A[0-9a-f]{64}\z/, allow_nil: true },
+        'writable' => { type: :any }
+      }
+    end
+
+    def tool_entry_table
+      {
+        'name' => { type: :string, pattern: ->(v) { UG::Tools.valid_name?(v) }, required: true },
+        'version' => { type: :string, pattern: VERSION_RE, required: true },
+        'state' => { type: :string, pattern: ->(v) { UG::Tools::LIFECYCLE_STATES.include?(v) } }
+      }
+    end
+
+    def manifest_invalid!(error)
+      head = error.path[0]
+      message = case head
+                when 'format', 'commit' then 'the places manifest is invalid'
+                when 'links'
+                  error.path.length == 1 ? 'the places manifest is invalid' : 'the places manifest holds an invalid link'
+                when 'keys'
+                  error.path.length == 1 && error.reason == :type ? 'the places manifest is invalid' :
+                    'the places manifest holds an invalid key name'
+                when 'drop'
+                  error.path.length == 1 && error.reason == :type ? 'the places manifest holds an invalid drop list' :
+                    'the places manifest holds an invalid drop key name'
+                when 'tools'
+                  if error.path.length == 1 && [:type, :max].include?(error.reason)
+                    'the places manifest holds an invalid tools list'
+                  elsif error.path[2] == 'state'
+                    'the places manifest holds an invalid tool state'
+                  else
+                    'the places manifest holds an invalid tool entry'
+                  end
+                when 'source_id' then 'the places manifest holds an invalid source id'
+                when 'real_commit' then 'the places manifest holds an invalid real commit'
+                when 'tree_hash' then 'the places manifest holds an invalid tree hash'
+                when 'had_tools' then 'the places manifest holds an invalid tools flag'
+                when 'had_places' then 'the places manifest holds an invalid places flag'
+                when 'wish_pending' then 'the places manifest holds an invalid wish flag'
+                when 'had_services' then 'the places manifest holds an invalid services flag'
+                else 'the places manifest is invalid'
+                end
+      settings_error!(message)
+    end
+
+    def placement_table
+      {
+        'kind' => { type: :string, pattern: /\A(?:path|key)\z/, required: true },
+        'store' => { type: :string, required: true, pattern: lambda do |value, doc|
+          doc['kind'] == 'path' ? relative_name?(value) : KEY_RE.match?(value)
+        end },
+        'to' => { type: :string, pattern: ->(v) { relative_name?(v) }, allow_nil: true }
+      }
+    end
+
     def load_placements(doc, links, keys)
       raw = doc.key?('placements') ? doc['placements'] : legacy_placements(links, keys)
-      unless raw.is_a?(Array) && raw.length <= 10_000
-        settings_error!('the places manifest holds invalid placements')
-      end
-      out = []
-      raw.each do |p|
-        settings_error!('the places manifest holds an invalid placement') unless p.is_a?(Hash)
-        p.each_key do |k|
-          unless %w[kind store to].include?(k)
-            settings_error!('the places manifest holds an invalid placement field')
-          end
+      settings_error!('the places manifest holds invalid placements') unless raw.is_a?(Array) && raw.length <= 10_000
+      raw.map do |p|
+        begin
+          Schema.check(p, placement_table)
+        rescue UG::Schema::Invalid => error
+          settings_error!(error.reason == :unknown ? 'the places manifest holds an invalid placement field' :
+                                                     'the places manifest holds an invalid placement')
         end
-        kind = p['kind']
-        store = p['store']
-        to = p['to']
-        ok_store = if kind == 'path'
-                     store.is_a?(String) && relative_name?(store)
-                   elsif kind == 'key'
-                     store.is_a?(String) && KEY_RE =~ store
-                   else
-                     false
-                   end
-        unless ok_store && (to.nil? || (to.is_a?(String) && relative_name?(to)))
-          settings_error!('the places manifest holds an invalid placement')
-        end
-        out << { 'kind' => kind, 'store' => store, 'to' => to }
+        { 'kind' => p['kind'], 'store' => p['store'], 'to' => p['to'] }
       end
-      out
     end
 
     def legacy_placements(links, keys)
@@ -2090,8 +2001,8 @@ module UG
         @tools_info = { present: false, list: [], needed: needed }
         return {}
       end
-      st = File.lstat(path)
-      unsafe!('tools.yml is not a plain file') unless st.file? && !st.symlink?
+      st = Files.lstat(path)
+      unsafe!('tools.yml is not a plain file') if Paths.file_problem(path, st, uid: nil)
       begin
         doc = UG.yaml(path)
         normalized = UG::Tools.validate_list(doc, source: 'tools.yml')
@@ -2121,11 +2032,10 @@ module UG
         File.chmod(0o700, root)
       end
       target = File.join(root, commit)
-      if Files.lstat(target)
-        st = File.lstat(target)
-        unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
-          unsafe!('the owner commit copy is not a plain owner folder')
-        end
+      st = Files.lstat(target)
+      if st
+        bad = Paths.dir_problem(target, st, uids: [Process.euid], mode: 0o700)
+        unsafe!('the owner commit copy is not a plain owner folder') if bad
         verify_private_tree!(target)
         return nil
       end
@@ -2296,9 +2206,8 @@ module UG
       spec = entry[:validator]
       if spec['schema']
         sandbox = validator_sandbox!
-        script = File.join(__dir__, 'harness-validator.rb')
         code = begin
-          File.read(script)
+          File.read(File.join(__dir__, 'files.rb')) + "\n" + File.read(File.join(__dir__, 'schema.rb'))
         rescue SystemCallError
           unsafe!('validator not isolated', 'hold change or approve isolated validator')
         end
@@ -2367,54 +2276,32 @@ module UG
       if doc.keys.any? { |k| REPO_OVERRIDE_FIELDS.include?(k.to_s) }
         host_override_unsafe!
       end
-      doc.each_key do |k|
-        unless %w[places owner_only writes recovery].include?(k) || DATA_ROOTS.key?(k)
-          settings_error!("places.yml: unknown field #{safe_field(k)}")
-        end
+      begin
+        Schema.check(doc, places_top_table)
+      rescue UG::Schema::Invalid => error
+        places_top_invalid!(error)
       end
       validate_recovery!(doc['recovery'], tools) if doc.key?('recovery')
-      owner_only = []
-      if doc.key?('owner_only')
-        raw_owner = doc['owner_only']
-        unless raw_owner.is_a?(Array)
-          settings_error!('places.yml: owner_only must be a list')
-        end
-        raw_owner.each do |item|
-          unless item.is_a?(String) && relative_name?(item)
-            settings_error!('places.yml: owner_only entries must be plain relative names')
-          end
-          owner_only << item
-        end
-        owner_only = owner_only.uniq.sort
-      end
-      raw_places = doc.key?('places') ? doc['places'] : []
-      unless raw_places.is_a?(Array)
-        settings_error!('places.yml: places must be a list')
-      end
+      owner_only = (doc['owner_only'] || []).uniq.sort
       entries = []
-      raw_places.each_with_index do |item, index|
+      (doc['places'] || []).each_with_index do |item, index|
         where = "places.yml item #{index + 1}"
-        unless item.is_a?(Hash)
-          settings_error!("#{where} must be a map")
-        end
+        settings_error!("#{where} must be a map") unless item.is_a?(Hash)
         if item.keys.any? { |k| REPO_GRANT_ENTRY_FIELDS.include?(k.to_s) }
           unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
         end
         if item.keys.any? { |k| REPO_OVERRIDE_FIELDS.include?(k.to_s) }
           host_override_unsafe!
         end
-        item.each_key do |k|
-          unless PLACE_FIELDS.include?(k) && k.is_a?(String)
-            settings_error!("#{where}: unknown field #{safe_field(k)}")
-          end
+        begin
+          Schema.check(item, place_entry_table)
+        rescue UG::Schema::Invalid => error
+          places_entry_invalid!(error, item, where)
         end
         if item.key?('prepare')
           refused!("#{where}: prepare is not supported in this step")
         end
         from_raw = item['from']
-        unless from_raw.is_a?(String) && !from_raw.empty? && PRINTABLE_RE =~ from_raw
-          settings_error!("#{where}: from must be given as text")
-        end
         kind = :path
         from_rel = nil
         key_name = nil
@@ -2446,20 +2333,7 @@ module UG
           end
           from_rel = from_raw
         end
-        to = nil
-        if item.key?('to')
-          to = item['to']
-          unless relative_name?(to)
-            reserved = to.is_a?(String) && !to.empty? && PRINTABLE_RE =~ to &&
-                       !to.start_with?('/', ' ') && !to.end_with?('/', ' ') &&
-                       !to.split('/', -1).any? { |p| p.empty? || p == '.' || p == '..' }
-            if reserved
-              settings_error!("#{where}: to must be a plain relative path inside the agent home")
-            else
-              unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
-            end
-          end
-        end
+        to = item['to'] if item.key?('to')
         requires = nil
         if item.key?('requires_tool')
           requires = parse_requires(item['requires_tool'], tools, where)
@@ -2473,9 +2347,6 @@ module UG
             settings_error!("#{where}: validator cannot be used with a key place")
           end
           vname = item['validator']
-          unless vname.is_a?(String) && UG::VALIDATOR_NAME_RE.match?(vname)
-            unsafe!('validator not isolated', 'hold change or approve isolated validator')
-          end
           unless @validators.key?(vname)
             unsafe!('validator not isolated', 'hold change or approve isolated validator')
           end
@@ -2557,66 +2428,122 @@ module UG
       { entries: entries, owner_only: owner_only, writable: writable, recovery_files: recovery_files }
     end
 
+    def places_top_table
+      {
+        'places' => { type: :array },
+        'owner_only' => { type: :array, of: { type: :string, pattern: ->(v) { relative_name?(v) } } },
+        'writes' => { type: :array },
+        'recovery' => { type: :map, allow_nil: true },
+        'state' => { type: :array },
+        'cache' => { type: :array }
+      }
+    end
+
+    def places_top_invalid!(error)
+      field = error.path[0]
+      case field
+      when 'recovery' then settings_error!('places.yml: recovery must be a map')
+      when 'owner_only'
+        settings_error!(error.path.length == 1 ? 'places.yml: owner_only must be a list' :
+                                                'places.yml: owner_only entries must be plain relative names')
+      when 'places' then settings_error!('places.yml: places must be a list')
+      when 'state', 'cache', 'writes' then settings_error!("places.yml: #{field} must be a list")
+      else settings_error!("places.yml: unknown field #{safe_field(field)}")
+      end
+    end
+
+    def place_entry_table
+      {
+        'prepare' => { type: :any },
+        'from' => { type: :string, pattern: PRINTABLE_RE, required: true },
+        'to' => { type: :string, pattern: ->(v) { relative_name?(v) } },
+        'requires_tool' => { type: :string, pattern: PRINTABLE_RE },
+        'validator' => { type: :string, pattern: UG::VALIDATOR_NAME_RE }
+      }
+    end
+
+    def places_entry_invalid!(error, item, where)
+      case error.path[0]
+      when 'from'
+        settings_error!("#{where}: from must be given as text")
+      when 'to'
+        to = item['to']
+        reserved = to.is_a?(String) && !to.empty? && PRINTABLE_RE =~ to &&
+                   !to.start_with?('/', ' ') && !to.end_with?('/', ' ') &&
+                   !to.split('/', -1).any? { |p| p.empty? || p == '.' || p == '..' }
+        if reserved
+          settings_error!("#{where}: to must be a plain relative path inside the agent home")
+        else
+          unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
+        end
+      when 'requires_tool'
+        settings_error!("#{where}: requires_tool must be given as text")
+      when 'validator'
+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+      else
+        settings_error!("#{where}: unknown field #{safe_field(error.path[0])}")
+      end
+    end
+
     def validate_recovery!(spec, tools)
       return if spec.nil?
       settings_error!('places.yml: recovery must be a map') unless spec.is_a?(Hash)
-      spec.each_key do |key|
-        unless key.is_a?(String) && RECOVERY_FIELDS.include?(key)
-          settings_error!("places.yml: unknown recovery field #{safe_field(key)}")
+      begin
+        Schema.check(spec, RECOVERY_TABLE)
+      rescue UG::Schema::Invalid => error
+        recovery_invalid!(error)
+      end
+      recovery_tools!(spec, tools)
+    end
+
+    def recovery_invalid!(error)
+      field = error.path[0]
+      return settings_error!("places.yml: unknown recovery field #{safe_field(field)}") if error.reason == :unknown
+      if error.path.length == 1
+        message = {
+          'stateless' => 'places.yml: recovery.stateless must be a list',
+          'trial' => 'places.yml: recovery.trial must be a map',
+          'external' => 'places.yml: recovery.external must be a map',
+          'shared' => 'places.yml: recovery.shared must be a list of tool groups',
+          'dependencies' => 'places.yml: recovery.dependencies must be a map'
+        }[field]
+        settings_error!(message) if message
+      end
+      case field
+      when 'stateless'
+        settings_error!('places.yml: recovery.stateless must name tools listed in tools.yml')
+      when 'trial'
+        settings_error!(error.role == :value ? 'places.yml: recovery.trial paths must be plain relative paths' :
+                                                'places.yml: recovery.trial must name tools listed in tools.yml')
+      when 'external'
+        settings_error!(error.role == :value ? 'places.yml: recovery.external paths must be plain relative paths or empty' :
+                                                'places.yml: recovery.external must name tools listed in tools.yml')
+      when 'shared'
+        settings_error!('places.yml: recovery.shared groups must list at least two tools from tools.yml')
+      when 'dependencies'
+        settings_error!('places.yml: recovery.dependencies must name tools listed in tools.yml')
+      else
+        settings_error!('places.yml: recovery must be a map')
+      end
+    end
+
+    def recovery_tools!(spec, tools)
+      (spec['stateless'] || []).each do |name|
+        settings_error!('places.yml: recovery.stateless must name tools listed in tools.yml') unless tools.key?(name)
+      end
+      %w[trial external].each do |field|
+        (spec[field] || {}).each_key do |name|
+          settings_error!("places.yml: recovery.#{field} must name tools listed in tools.yml") unless tools.key?(name)
         end
       end
-      if spec.key?('stateless')
-        list = spec['stateless']
-        settings_error!('places.yml: recovery.stateless must be a list') unless list.is_a?(Array)
-        list.each do |name|
-          unless name.is_a?(String) && tools.key?(name)
-            settings_error!('places.yml: recovery.stateless must name tools listed in tools.yml')
-          end
+      (spec['shared'] || []).each do |group|
+        unless group.all? { |name| tools.key?(name) }
+          settings_error!('places.yml: recovery.shared groups must list at least two tools from tools.yml')
         end
       end
-      if spec.key?('trial')
-        map = spec['trial']
-        settings_error!('places.yml: recovery.trial must be a map') unless map.is_a?(Hash)
-        map.each do |name, path|
-          unless name.is_a?(String) && tools.key?(name)
-            settings_error!('places.yml: recovery.trial must name tools listed in tools.yml')
-          end
-          unless relative_name?(path)
-            settings_error!('places.yml: recovery.trial paths must be plain relative paths')
-          end
-        end
-      end
-      if spec.key?('external')
-        map = spec['external']
-        settings_error!('places.yml: recovery.external must be a map') unless map.is_a?(Hash)
-        map.each do |name, path|
-          unless name.is_a?(String) && tools.key?(name)
-            settings_error!('places.yml: recovery.external must name tools listed in tools.yml')
-          end
-          unless path.nil? || path == '' || relative_name?(path)
-            settings_error!('places.yml: recovery.external paths must be plain relative paths or empty')
-          end
-        end
-      end
-      if spec.key?('shared')
-        groups = spec['shared']
-        settings_error!('places.yml: recovery.shared must be a list of tool groups') unless groups.is_a?(Array)
-        groups.each do |group|
-          unless group.is_a?(Array) && group.length >= 2 && group.all? { |n| n.is_a?(String) && tools.key?(n) }
-            settings_error!('places.yml: recovery.shared groups must list at least two tools from tools.yml')
-          end
-        end
-      end
-      if spec.key?('dependencies')
-        map = spec['dependencies']
-        settings_error!('places.yml: recovery.dependencies must be a map') unless map.is_a?(Hash)
-        map.each do |name, deps|
-          unless name.is_a?(String) && tools.key?(name)
-            settings_error!('places.yml: recovery.dependencies must name tools listed in tools.yml')
-          end
-          unless deps.is_a?(Array) && deps.all? { |n| n.is_a?(String) && tools.key?(n) }
-            settings_error!('places.yml: recovery.dependencies must name tools listed in tools.yml')
-          end
+      (spec['dependencies'] || {}).each do |name, deps|
+        unless tools.key?(name) && deps.all? { |dependency| tools.key?(dependency) }
+          settings_error!('places.yml: recovery.dependencies must name tools listed in tools.yml')
         end
       end
     end
@@ -2668,9 +2595,8 @@ module UG
       directories = {}
       declared = { 'state' => [], 'cache' => [] }
       DATA_ROOTS.each do |kind, root|
-        paths = doc.fetch(kind, [])
-        settings_error!("places.yml: #{kind} must be a list") unless paths.is_a?(Array)
-        paths.each do |path|
+      paths = doc.fetch(kind, [])
+      paths.each do |path|
           if relative_name?(path) && path.start_with?(root)
             tool, child = path.delete_prefix(root).split('/', 2)
             if child && tools.key?(tool)
@@ -2684,7 +2610,6 @@ module UG
         end
       end
       writes = doc.fetch('writes', [])
-      settings_error!('places.yml: writes must be a list') unless writes.is_a?(Array)
       writes.each_with_index do |write, index|
         require_declared_write(write, directories, "places.yml: writes[#{index}]")
       end
@@ -2786,9 +2711,6 @@ module UG
     end
 
     def parse_requires(value, tools, where)
-      unless value.is_a?(String) && PRINTABLE_RE =~ value
-        settings_error!("#{where}: requires_tool must be given as text")
-      end
       match = /\A([a-z0-9][a-z0-9._-]{0,63})(?:@([A-Za-z0-9][A-Za-z0-9._+-]{0,63}))?\z/.match(value)
       unless match
         settings_error!("#{where}: requires_tool must be name or name@version")
@@ -2878,39 +2800,7 @@ module UG
     end
 
     def check_tool_source!(entry)
-      root = tool_source_dir(entry)
-      rel = entry[:tool_path]
-      parts = rel.split('/')
-      current = root
-      parts.each_with_index do |part, index|
-        current = File.join(current, part)
-        begin
-          st = File.lstat(current)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
-        end
-        if st.symlink?
-          unsafe!("places.yml: from #{entry[:display_from]} holds a link")
-        end
-        if ![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0
-          unsafe!("places.yml: from #{entry[:display_from]} is not protected")
-        end
-        last = index == parts.length - 1
-        if !last
-          unless st.directory?
-            settings_error!("places.yml: from #{entry[:display_from]} is not a plain path")
-          end
-          next
-        end
-        unless st.directory? || st.file?
-          unsafe!("places.yml: from #{entry[:display_from]} is not a plain file or folder")
-        end
-        if st.directory?
-          walk_check_tree(current, rel, [], [], true)
-        elsif st.file? && st.nlink > 1
-          unsafe!("places.yml: from #{entry[:display_from]} holds a hard-linked file")
-        end
-      end
+      check_source_path!(tool_source_dir(entry), entry[:tool_path], entry[:display_from], 'in the tool', [], [], true)
     end
 
     def owner_only_realpaths(source, owner_only)
@@ -2918,47 +2808,44 @@ module UG
       owner_only.each do |name|
         path = File.join(source, name)
         next unless Files.lstat(path)
-        begin
-          result << File.realpath(path)
-        rescue SystemCallError
-          next
-        end
+        real = Paths.real_path(path)
+        result << real if real
       end
       result
     end
 
     def check_source_tree(source, rel, owner_only, owner_real)
+      check_source_path!(source, rel, rel, 'in the commit', owner_only, owner_real, false)
+      true
+    end
+
+    def check_source_path!(root, rel, label, where, owner_only, owner_real, tool_release)
+      current = root
       parts = rel.split('/')
-      current = source
       parts.each_with_index do |part, index|
         current = File.join(current, part)
-        begin
-          st = File.lstat(current)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          settings_error!("places.yml: from #{rel} is missing in the commit")
-        end
-        if st.symlink?
-          unsafe!("places.yml: from #{rel} holds a link")
-        end
-        owner_config_file!(st, rel)
-        last = index == parts.length - 1
-        if !last
-          unless st.directory?
-            settings_error!("places.yml: from #{rel} is not a plain path")
+        st = Files.lstat(current)
+        settings_error!("places.yml: from #{label} is missing #{where}") unless st
+        unsafe!("places.yml: from #{label} holds a link") if st.symlink?
+        if tool_release
+          if ![0, Process.euid].include?(st.uid) || (st.mode & 0o022) != 0
+            unsafe!("places.yml: from #{label} is not protected")
           end
+        else
+          owner_config_file!(st, label)
+        end
+        unless index == parts.length - 1
+          settings_error!("places.yml: from #{label} is not a plain path") unless st.directory?
           next
         end
-        unless st.directory? || st.file?
-          unsafe!("places.yml: from #{rel} is not a plain file or folder")
-        end
-        check_real_under_owner!(current, owner_real)
+        unsafe!("places.yml: from #{label} is not a plain file or folder") unless st.directory? || st.file?
+        check_real_under_owner!(current, owner_real) unless tool_release
         if st.directory?
-          walk_check_tree(current, rel, owner_only, owner_real)
-        elsif st.file? && st.nlink > 1
-          unsafe!("places.yml: from #{rel} holds a hard-linked file")
+          walk_check_tree(current, label, owner_only, owner_real, tool_release)
+        elsif st.nlink > 1
+          unsafe!("places.yml: from #{label} holds a hard-linked file")
         end
       end
-      true
     end
 
     def walk_check_tree(dir, rel, owner_only, owner_real, tool_release = false)
