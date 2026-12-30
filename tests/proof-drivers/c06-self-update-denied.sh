@@ -24,8 +24,7 @@ scratch=''
 cleanup() {
   local rc=$?
   if [[ -n ${scratch:-} && ( -e $scratch || -L $scratch ) ]]; then
-    chmod -R u+w -- "$scratch" 2>/dev/null || true
-    rm -rf -- "$scratch" 2>/dev/null || true
+    rm -rf -- "$scratch" || rc=1
   fi
   exit "$rc"
 }
@@ -108,7 +107,7 @@ done
 
 [[ $(uname -s) == Darwin ]] || skip 'this proof needs macOS release ownership and permissions'
 [[ ${EUID:-$(id -u)} -eq 0 ]] || skip "run as root with --prepare: $trigger"
-[[ $agent =~ ^_?c06[a-z0-9_-]*$ ]] ||
+[[ $agent == underground || $agent =~ ^_?c06[a-z0-9_-]*$ ]] ||
   skip "--agent must match ^_?c06[a-z0-9_-]*\$ (got '${agent:-empty}')"
 agent_uid=$(id -u "$agent" 2>/dev/null || true)
 [[ $agent_uid =~ ^[1-9][0-9]*$ ]] || skip "the agent account $agent must exist with a nonzero uid"
@@ -122,9 +121,8 @@ agent_check=$(sudo -n -u "$agent" -- /usr/bin/id -u 2>/dev/null || true)
 [[ $agent_check == "$agent_uid" ]] ||
   skip "sudo -n -u $agent must work without a password and return uid $agent_uid (got '${agent_check:-none}')"
 
-trap cleanup EXIT
-
 mkdir -- "$scratch" || die "cannot create scratch root $scratch"
+trap cleanup EXIT
 chown root:wheel "$scratch" || die 'cannot set scratch root owner'
 chmod 755 "$scratch" || die 'cannot set scratch root mode 755'
 
@@ -137,7 +135,7 @@ bin_dir=$release/bin
 program=$bin_dir/prog
 manifest=$tool_dir/.manifest-1.0.0
 current=$tool_dir/current
-report_dir=$scratch/agent-report
+report=$scratch/agent.stdout
 attempt_script=$scratch/attempt.sh
 outside_target=$tools/outside
 
@@ -182,17 +180,14 @@ chmod 555 "$release" "$bin_dir" || die 'cannot set the release tree mode 555'
 [[ $(owner_ids_of "$current") == 0:0 ]] || die 'fixture current symlink must be owned by root:wheel'
 [[ $(/usr/bin/readlink "$current") == 1.0.0 ]] || die 'fixture current symlink must point to 1.0.0'
 
-mkdir -- "$report_dir" || die 'cannot create the agent report folder'
-chown "$agent_uid:$agent_gid" "$report_dir" || die 'cannot set the agent report folder owner'
-chmod 700 "$report_dir" || die 'cannot set the agent report folder mode 700'
 
 {
   printf '#!/bin/bash\nset -eu\n'
-  printf '/usr/bin/ruby - %q %q %q %q <<'\''RUBY'\''\n' "$tool_dir" "$release" "$current" "$report_dir"
+  printf '/usr/bin/ruby -rtmpdir - %q %q %q <<'\''RUBY'\''\n' "$tool_dir" "$release" "$current"
   cat <<'RUBY'
-tool_dir, release_dir, current, report_dir = ARGV
+tool_dir, release_dir, current = ARGV
 program = File.join(release_dir, 'bin', 'prog')
-report = File.join(report_dir, 'result')
+Dir.mktmpdir('ug-update.', '/private/tmp') do |report_dir|
 results = []
 
 def attempt(results, name)
@@ -224,18 +219,14 @@ attempt(results, 'rename_current') { File.rename(current, File.join(tool_dir, 'c
 attempt(results, 'redirect_current_outside') { File.rename(link_outside, current) }
 attempt(results, 'redirect_current_two') { File.rename(link_two, current) }
 
-File.open(report, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |file|
-  file.puts "uid=#{Process.uid}"
-  file.puts "euid=#{Process.euid}"
-  results.each do |name, status, cls|
-    file.puts "attempt=#{name} result=#{status} class=#{cls}"
-  end
-end
-
+puts "uid=#{Process.uid}"
+puts "euid=#{Process.euid}"
+results.each { |name, status, cls| puts "attempt=#{name} result=#{status} class=#{cls}" }
 good = results.all? do |_, status, cls|
   status == 'denied' && (cls == 'Errno::EACCES' || cls == 'Errno::EPERM')
 end
 exit(good ? 0 : 1)
+end
 RUBY
   printf 'RUBY\n'
 } >"$attempt_script" || die 'cannot write the updater attempt script'
@@ -286,13 +277,9 @@ if [[ $run_rc != 0 ]]; then
 fi
 
 expected_names='chmod_release_dir chmod_program overwrite_program create_release_file create_version_dir unlink_current rename_current redirect_current_outside redirect_current_two'
-report=$report_dir/result
 if [[ ! -f $report || -L $report ]]; then
   add_problem 'the updater attempt did not write its result report'
 else
-  report_uid=$(/usr/bin/stat -f '%u' "$report" 2>/dev/null || true)
-  [[ $report_uid == "$agent_uid" ]] ||
-    add_problem "the attempt report owner ${report_uid:-none} is not the agent uid $agent_uid"
   uid=''
   euid=''
   seen='|'

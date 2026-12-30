@@ -59,6 +59,25 @@
 #   Launchd registration preflight is a separate read-only preflight; this
 #   driver never calls launchctl and only verifies observer registration
 #   evidence.
+#
+#   Collection steps (operator; outside this driver, no starts or stops):
+#     1. On an isolated synthetic host with separate approval for the reboot
+#        and each fault injection, check each required boot item before the
+#        reboot:
+#          /usr/bin/ruby tests/proof-drivers/boot-registration.rb LABEL USER PROGRAM [ARG ...]
+#     2. Reboot and unlock without a GUI or SSH login. On a separate host,
+#        the observer records timeline and observation fields on its own
+#        clock, including every listener probe required by the case.
+#     3. From an authorized tailnet client device, not SSH, send a fresh
+#        terminal command before any login. Save command_id, token, prior ids,
+#        command, expected_response, exact response or timeout (exit 124),
+#        transport, exit and start/finish times.
+#     4. Record the independent receiver ledger (one entry per command_id with
+#        effects, receipt, acknowledged, status and time) and the exact
+#        checker exit, error, action and effect.
+#     5. Put the sections above into a private evidence JSON and run:
+#          tests/proof-drivers/c09-restart-recovery.bash --check --case C09.100
+#          tests/proof-drivers/c09-restart-recovery.bash --case C09.100 --evidence /path/to/evidence.json
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
@@ -74,7 +93,7 @@ help() {
   local script=${BASH_SOURCE[0]} dir
   [[ $script == */* ]] || script=./$script
   dir=$(cd -P "${script%/*}" && pwd -P) || return 1
-  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print } NR > 1 && !/^#/ { exit }' "$dir/${script##*/}"
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 && !/^#/ { exit }' "$dir/${script##*/}"
 }
 
 case_meta() {
@@ -208,6 +227,11 @@ def status_fields!(status, case_id, effect)
   fail_case!(case_id, effect, 'status does not report the recovery time') unless number?(status['recovery_seconds'])
 end
 
+def status_retries!(status, retries, recovery, case_id, effect)
+  fail_case!(case_id, effect, 'status attempt count differs from observed retries') unless status['attempts'] == retries['attempts']
+  fail_case!(case_id, effect, 'status recovery time differs from observed recovery') unless status['recovery_seconds'] == recovery['seconds']
+end
+
 def observer_hash!(observations, key, case_id, effect)
   value = observations[key]
   fail_case!(case_id, effect, "observer observations miss #{key}") unless value.is_a?(Hash)
@@ -220,6 +244,9 @@ def observer_probes!(observations, case_id, effect)
   probes.each do |probe|
     unless probe.is_a?(Hash) && text?(probe['scope']) && (probe['exposed'] == true || probe['exposed'] == false)
       fail_case!(case_id, effect, 'observer listener probe is malformed')
+    end
+    if probe.key?('stage') && !%w[startup after_retry].include?(probe['stage'])
+      fail_case!(case_id, effect, 'observer listener probe has an unknown stage')
     end
     fail_case!(case_id, effect, 'Tern listener was exposed when the case requires no exposure') if probe['exposed'] == true
   end
@@ -614,7 +641,9 @@ when 'C09.102'
          jobs['restarted_component'] == 'daemon' && jobs['restarts'] == 1
     fail_case!(case_id, exp_effect, 'daemon crash did not keep one daemon, remote and supervisor with one restart')
   end
-  status_fields!(observer_hash!(observations, 'status', case_id, exp_effect), case_id, exp_effect)
+  status = observer_hash!(observations, 'status', case_id, exp_effect)
+  status_fields!(status, case_id, exp_effect)
+  status_retries!(status, retries, recovery, case_id, exp_effect)
 when 'C09.103'
   crash = observer_hash!(observations, 'crash', case_id, exp_effect)
   fail_case!(case_id, exp_effect, 'remote crash case did not observe the remote as the crashed component') unless crash['component'] == 'remote'
@@ -640,7 +669,9 @@ when 'C09.103'
          jobs['restarted_component'] == 'remote' && jobs['restarts'] == 1
     fail_case!(case_id, exp_effect, 'remote crash did not keep one daemon, remote and supervisor with one restart')
   end
-  status_fields!(observer_hash!(observations, 'status', case_id, exp_effect), case_id, exp_effect)
+  status = observer_hash!(observations, 'status', case_id, exp_effect)
+  status_fields!(status, case_id, exp_effect)
+  status_retries!(status, retries, recovery, case_id, exp_effect)
 when 'C09.104'
   network = observer_hash!(observations, 'network', case_id, exp_effect)
   fail_case!(case_id, exp_effect, 'delayed network case did not start offline') unless network['offline'] == true
@@ -661,7 +692,9 @@ when 'C09.104'
   recovery = observer_hash!(observations, 'recovery', case_id, exp_effect)
   fail_case!(case_id, exp_effect, 'delayed network did not recover') unless recovery['recovered'] == true
   fail_case!(case_id, exp_effect, 'delayed network lacks recovery time') unless number?(recovery['seconds'])
-  status_fields!(observer_hash!(observations, 'status', case_id, exp_effect), case_id, exp_effect)
+  status = observer_hash!(observations, 'status', case_id, exp_effect)
+  status_fields!(status, case_id, exp_effect)
+  status_retries!(status, retries, recovery, case_id, exp_effect)
 when 'C09.105'
   firewall = observer_hash!(observations, 'firewall', case_id, exp_effect)
   fail_case!(case_id, exp_effect, 'firewall failure was not observed') unless firewall['failed'] == true
@@ -689,9 +722,13 @@ when 'C09.106'
   unless pre['daemon'] == 1 && pre['remote'] == 1
     fail_case!(case_id, exp_effect, 'pre-login boot jobs were not one daemon and one remote')
   end
+  fail_case!(case_id, exp_effect, 'pre-login boot jobs were not one supervisor') unless pre['supervisors'] == 1
   unless post['daemon'].is_a?(Integer) && post['daemon'] >= 2 &&
          post['remote'].is_a?(Integer) && post['remote'] >= 2
     fail_case!(case_id, exp_effect, 'GUI login did not create duplicate daemon and remote jobs')
+  end
+  unless post['supervisors'].is_a?(Integer) && post['supervisors'] >= 2
+    fail_case!(case_id, exp_effect, 'GUI login did not create duplicate supervisor jobs')
   end
   fail_case!(case_id, exp_effect, 'duplicate login jobs were not flagged unsafe') unless post['duplicate_login_jobs'] == true
   processes = observer_hash!(observations, 'processes', case_id, exp_effect)
@@ -741,6 +778,7 @@ when 'C09.108'
   status = observer_hash!(observations, 'status', case_id, exp_effect)
   fail_case!(case_id, exp_effect, 'status reported ready during the crash loop') unless status['ready'] == false
   fail_case!(case_id, exp_effect, 'status did not report the crash cause') unless text?(status['cause'])
+  fail_case!(case_id, exp_effect, 'status crash cause differs from observed cause') unless status['cause'] == loop['reported_cause']
   unless status['attempts'].is_a?(Integer) && status['attempts'] == loop['attempts']
     fail_case!(case_id, exp_effect, 'status attempt count differs from observed attempts')
   end

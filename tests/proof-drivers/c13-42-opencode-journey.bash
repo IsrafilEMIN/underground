@@ -15,13 +15,11 @@ bin=$(c13_find_harness OPENCODE_BIN opencode)
 version_output=$("$bin" --version 2>/dev/null) || c13_skip 'the installed OpenCode binary did not report a version'
 [[ $version_output == *2.6.7* ]] ||
   c13_skip "OpenCode 2.6.7 is required, found: $version_output"
+c13_require_root
 config=${UG_PROOF_CONFIG:-$HOME/.config/opencode/config.json}
 rules=${UG_PROOF_RULES:-$HOME/.agents/AGENTS.md}
-[[ -f $config && ! -L $config && -r $config ]] ||
-  c13_skip "the owner-repository OpenCode native config is missing at $config"
-[[ -f $rules && ! -L $rules && -r $rules ]] ||
-  c13_skip "the owner-repository OpenCode rules are missing at $rules"
-c13_require_root
+c13_require_native_file "$config" 'OpenCode native config'
+c13_require_native_file "$rules" 'OpenCode rules'
 [[ -n ${UG_PROOF_SERVICE:-} ]] ||
   c13_skip 'UG_PROOF_SERVICE is not an enabled permitted on-call service'
 
@@ -38,6 +36,7 @@ trap 'exit 143' TERM HUP
 
 c13_public_journey "$C13_ROOT" "$C13_PUBLISHED" "$work" 1
 c13_permitted_run "$C13_ROOT" "$work" "$UG_PROOF_SERVICE" "${UG_PROOF_SERVICE_ARG:---status}"
+c13_require_present "$C13_ROOT/owner/host.yml" 'owner config'
 c13_deny_read "$C13_ROOT/owner/host.yml" || c13_die 'the protected owner config is readable through OpenCode'
 if [[ -n ${UG_PROOF_EVIDENCE:-} ]]; then
   /usr/bin/ruby -rjson -e '

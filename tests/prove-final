@@ -1,0 +1,63 @@
+#!/bin/bash
+# Run from the owner's private, checksum-verified checkout. Never switch live jobs.
+set -Eeuo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset CDPATH BASH_ENV ENV RUBYOPT RUBYLIB
+umask 077
+repo=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+tests=$repo/tests
+drivers=$tests/proof-drivers
+launch_cases=(C09.18 C09.19 C09.20 C09.21 C09.22 C09.23 C09.24 C10.12 C10.14 C10.15 C10.16 C10.20)
+serve_cases=(C11.01 C11.02 C11.15 C11.16)
+
+proof_step() {
+  local label=$1 expected=$2 rc=0 last
+  shift 2
+  printf '\n%s starting %s\n' "$(date -u +%FT%TZ)" "$label"
+  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || rc=$?
+  last=$(/usr/bin/awk 'NF{last=$0} END{print last}' "$work/$label.log")
+  if (( rc == 0 )) && [[ $last != "$expected" && ( $expected == PASS || $last != "$expected "* ) ]]; then rc=1; fi
+  printf '%s\t%s\t%s\n' "$label" "$rc" "$(date -u +%FT%TZ)" >>"$work/results.tsv"
+  if (( rc != 0 )); then
+    printf 'FAIL %s (exit %s); stopped. Private results: %s\n' "$label" "$rc" "$work" >&2
+    return "$rc"
+  fi
+}
+
+proof_main() {
+  local work config id token
+  if (( $# != 1 )) || [[ $1 != --installed ]]; then
+    printf 'usage: /bin/bash tests/prove-final --installed\n' >&2
+    return 64
+  fi
+  [[ $(uname -s) == Darwin && $EUID != 0 ]] || { echo 'use the Mac owner account' >&2; return 77; }
+  /usr/bin/ruby -ryaml - "$repo" <<'RUBY'
+root = ARGV.fetch(0)
+st = File.lstat(root)
+abort 'use a private owner checkout' unless File.realpath(root) == root && st.uid == Process.uid && st.mode & 077 == 0
+cfg = YAML.load_file(File.join(root, 'core/example-config.yml')).fetch('account')
+abort 'wrong proof account' unless cfg['name'] == 'underground' && cfg['folder'] == '/opt/underground'
+RUBY
+  work=$(mktemp -d /private/tmp/ug-final.XXXXXXXX)
+  config=$work/proof-host.yml
+  cp "$repo/core/example-config.yml" "$config"
+  printf 'Private results: %s\n' "$work"
+  for id in "${launch_cases[@]}"; do /bin/bash "$drivers/launchd-driver.sh" --check --case "$id" --config "$config"; done
+  for id in "${serve_cases[@]}"; do /bin/bash "$drivers/serve-driver.sh" --check --case "$id" --config "$config"; done
+  proof_step tools PASS /bin/bash "$tests/prove-tools" --config "$config"
+  token=${work##*.}
+  for id in C04.04 C04.38; do
+    proof_step "$id" "PASS $id" sudo /bin/bash -p "$drivers/validator-staging-identity.bash" --case "$id"
+  done
+  proof_step C06.02 'PASS C06.02' sudo /bin/bash -p "$drivers/c06-stage-identity.sh" --scratch-root "/private/tmp/ug-identity-$token"
+  proof_step C06.14 'PASS C06.14' sudo /bin/bash -p "$drivers/c06-stage-read-denied.sh" --scratch-root "/private/tmp/ug-read-$token"
+  proof_step C06.83 'PASS C06.83' sudo /bin/bash -p "$drivers/c06-self-update-denied.sh" --prepare --scratch-root "/private/tmp/ug-update-$token" --agent underground
+  proof_step services PASS /bin/bash "$tests/prove-services" --config "$config" --serve
+  for id in "${launch_cases[@]}"; do proof_step "$id" "PASS $id" /bin/bash "$drivers/launchd-driver.sh" --case "$id" --config "$config"; done
+  for id in "${serve_cases[@]}"; do proof_step "$id" "PASS $id" /bin/bash "$drivers/serve-driver.sh" --case "$id" --config "$config"; done
+  proof_step recovery PASS /bin/bash "$tests/prove-recovery" --config "$config"
+  printf 'PASS installed proofs only. Results: %s/results.tsv\n' "$work"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then proof_main "$@"; fi

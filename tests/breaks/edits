@@ -1956,6 +1956,54 @@
 -          '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
 +          '--strip', tool['strip'].to_s, '--test-seconds', '0',
 
+@ 47.81 tests/prove-recovery
+-  bad!("#{where} #{path} belongs to uid #{st.uid}, not #{uid}") unless st.uid == uid
++  bad!("#{where} #{path} belongs to uid #{st.uid}, not #{uid}") unless st.uid != uid
+
+@ 47.82 tests/prove-recovery
+-  bad!("binary #{version} digest #{actual} does not match retained release #{expected}") unless actual == expected
++  bad!("binary #{version} digest #{actual} does not match retained release #{expected}") unless actual != expected
+
+@ 47.83 tests/prove-recovery
+-bad!("current link #{cur} selects #{File.readlink(cur)}, not #{oldv}") unless File.readlink(cur) == oldv
++bad!("current link #{cur} selects #{File.readlink(cur)}, not #{oldv}") unless File.readlink(cur) != oldv
+
+@ 47.84 tests/prove-recovery
+-text = YAML.dump('format' => 1, 'tools' => tools)
++text = YAML.dump('format' => 1, 'tools' => tools.first(1))
+
+@ 47.85 tests/prove-recovery
+-unless omp && omp['version'] == oldv && (omp['state'].nil? || omp['state'] == 'active')
++if false
+
+@ 47.86 tests/prove-recovery
+-  state:
++  cache:
+
+@ 47.87 tests/prove-recovery
+-bad!('proof config tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
++bad!('proof config tool name is not safe') if false
+
+@ 47.88 tests/prove-recovery
+-request = Digest::SHA256.hexdigest(JSON.generate(entry))
++request = '0' * 64
+
+@ 47.89 tests/prove-recovery
+-unless entry['stage'] == 'recovery' && entry['error'] == 'trial-required'
++if false
+
+@ 47.90 tests/prove-recovery
+-  bad!("failed trial session #{File.basename(path)} lacks appended turn") unless raw.include?(marker)
++  bad!("failed trial session #{File.basename(path)} lacks appended turn") unless false
+
+@ 47.91 tests/prove-recovery
+-if a != b
++if false
+
+@ 47.92 tests/prove-recovery
+-  [[ $name =~ ^[A-Za-z0-9]+$ ]] || {
++  true || {
+
 @ 47.2 core/lib/tools-service.rb
 -        cleanup_stale!
 +        nil
@@ -2237,6 +2285,30 @@
 @ 49.30 tests/prove-tools
 -bad('the tool retried before 300 seconds') if second[1] - first[1] < 300
 +bad('the tool retried before 300 seconds') if false
+@ 49.35 core/lib/install-tool.bash
+-  if (( ins_stage_only )); then
++  if false; then
+@ 49.36 core/lib/install-tool.bash
+-      if (( current_ok == 1 || ins_stage_only )); then
++      if (( current_ok == 1 )); then
+@ 49.37 core/lib/tools-service.rb
+-              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
++              stage_only = false
+@ 49.38 core/lib/services.rb
+-          next unless item && (item['blocked'] || item['pending'] || item['stage'])
++          next unless item && item['blocked']
+@ 49.39 core/lib/services.rb
+-          if (expected && expected != selected) || (required_version && required_version != selected)
++          if required_version && required_version != selected
+@ 49.40 core/lib/services.rb
+-          File.join(@root, 'tools', name, versions[name], arg.delete_prefix(prefix))
++          arg
+@ 49.41 tests/prove-final
+-  if (( rc == 0 )) && [[ $last != "$expected" && ( $expected == PASS || $last != "$expected "* ) ]]; then rc=1; fi
++  :
+@ 49.42 tests/prove-final
+-  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || rc=$?
++  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || :
 @ 49.32 tests/prove-tools
 -    write_tools_yml empty || return 1
 +    :
@@ -3738,6 +3810,66 @@
 -        event = public_event(run, stamp, 'end', prev, cursor)
 +        event = public_event(run, stamp, 'begin', prev, cursor)
 
+@ 47.64 core/lib/recovery.rb
+-        out_path = File.join(store, ".out.#{Process.pid}.#{rand(1_000_000)}")
++        out_path = File.join(File.dirname(chdir), ".out.#{Process.pid}.#{rand(1_000_000)}")
+
+@ 47.65 core/lib/recovery.rb
+-        raise unsafe!("#{trial_root} must not be writable by group or others") if (st.mode & 0o022) != 0
++        raise unsafe!("#{trial_root} must not be writable by group or others") if false
+
+@ 47.66 core/lib/recovery.rb
+-          raise unsafe!("#{tool_trial_parent} must not be writable by group or others") if (stp.mode & 0o022) != 0
++          raise unsafe!("#{tool_trial_parent} must not be writable by group or others") if false
+
+@ 47.67 core/lib/recovery.rb
+-      raise unsafe!("#{lock} must not be a link") if lst && lst.symlink?
++      raise unsafe!("#{lock} must not be a link") if false
+
+@ 47.68 core/lib/recovery.rb
+-        unless file.flock(File::LOCK_EX | File::LOCK_NB)
++        if false
+
+@ 47.69 core/lib/recovery.rb
+-        file.chmod(0o600) unless (fst.mode & 0o7777) == 0o600
++        nil
+
+@ 47.70 core/lib/recovery.rb
+-      path = File.join(@root, 'tools', tool)
++      path = File.join(@root, 'tools')
+
+@ 47.71 core/lib/recovery.rb
+-          File.chmod((st.mode & 0o111) != 0 ? 0o500 : 0o400, path)
++          File.chmod(0o644, path)
+
+@ 47.72 core/lib/recovery.rb
+-          raise unsafe!("#{rel} is a hard link in the trial folder") if st.nlink > 1
++          raise unsafe!("#{rel} is a hard link in the trial folder") if false
+
+@ 47.73 core/lib/recovery.rb
+-                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
++                         walk_home_entries_in!(File.join(trial_dir, 'data'), [])
+
+@ 47.74 core/lib/recovery.rb
+-      unless Digest::SHA256.hexdigest(JSON.generate(wish_entry)) == request
++      if false
+
+@ 47.75 core/lib/recovery.rb
+-      if st.nil?
++      if false
+
+@ 47.76 core/lib/recovery.rb
+-    MAX_TOOL_FILE = 512 * 1024 * 1024
++    MAX_TOOL_FILE = 64 * 1024 * 1024
+
+@ 47.77 core/lib/recovery.rb
+-      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if st.symlink?
++      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if false
+
+@ 47.78 core/lib/recovery.rb
+-        tool_lock = acquire_tool_lock!(tool) if tool
++        tool_lock = nil
+
 @ 44.36 core/lib/messages.rb
 -      bad.call('wrong program') unless data['program'] == PROGRAM
 +      bad.call('wrong program') unless true
@@ -4295,6 +4427,50 @@
 -PROOF_NAME=terminal_public_journey
 +PROOF_NAME=terminal_public_journey_broken
 
+@ 64.51 core/lib/client_adapter.rb
+-        'enabled' => result['enabled'],
++        'enabled' => [],
+
+@ 64.52 tests/proof-drivers/c13-common.bash
+-  abort "fault and recovery history missing" unless pair
++  abort "fault and recovery history missing" unless true
+
+@ 64.53 tests/proof-drivers/c13-common.bash
+-rescue Errno::EACCES, Errno::EPERM => _denied
++rescue Errno::EACCES, Errno::EPERM, Errno::ENOENT => _denied
+
+@ 64.54 tests/proof-drivers/c13-common.bash
+-abort "the #{label} resolves outside the protected config store: #{real}" unless real.start_with?(store + '/')
++abort "the #{label} resolves outside the protected config store: #{real}" unless true
+
+@ 64.55 tests/proof-drivers/c13-common.bash
+-  abort "read was allowed for #{path}"
++  exit 0
+
+@ 64.56 tests/proof-drivers/c13-common.bash
+-    *) c13_die "the $label does not resolve through the active protected store: $real" ;;
++    *) ;;
+
+@ 64.57 tests/proof-drivers/c13-48-harness-swap.bash
+-abort "public reader views changed across harness transitions" unless views.uniq.length == 1
++abort "public reader views changed across harness transitions" unless views.uniq.length >= 1
+
+@ 64.58 tests/proof-drivers/c13-48-harness-swap.bash
+-    c13_die 'the OS wall allowed reading the owner config during the harness swap'
++    :
+
+@ 64.59 tests/proof-drivers/c13-51-independent-automation.bash
+-keys = %w[status client api client_log client_events api_log api_events mcp services switch log events run]
++keys = %w[status client api client_log client_events api_log api_events services switch log events run]
+
+@ 64.60 tests/proof-drivers/c13-52-readers-harnesses.bash
+-abort "MCP write was allowed for #{client}" unless docs[6].dig("result", "isError") == true
++abort "MCP write was allowed for #{client}" unless true
+
+@ 64.61 tests/proof-drivers/c13-08-opencode-journey.bash
+-[[ $version_output == *2.6.7* ]] ||
++[[ -n $version_output ]] ||
+
 @ 64.2 core/lib/install-tool.bash
 -      exit 3 unless reported == pin
 +      exit 3 if reported == pin
@@ -4567,6 +4743,50 @@
 @ 65.43 tests/report
 -      status error 'skipped: only documents changed'
 +      status success 'skipped: only documents changed'
+
+@ 65.44 tests/proof-drivers/c14-isolated-restore.sh
+-[[ $rc == 0 ]] || die "manifest verify failed with exit $rc: $out $(<"$work/verify.err")"
++[[ $rc == 1 ]] || die "manifest verify failed with exit $rc: $out $(<"$work/verify.err")"
+
+@ 65.45 tests/proof-drivers/c14-isolated-restore.sh
+-  if /usr/bin/id -u "$old_account" >/dev/null 2>&1; then
++  if false; then
+
+@ 65.46 tests/proof-drivers/c14-isolated-restore.sh
+-[[ $before == "$after" ]] || die 'reopening the restored stores changed the restored root'
++true || die 'reopening the restored stores changed the restored root'
+
+@ 65.47 tests/proof-drivers/c14-workflow-restore.sh
+-    if [[ -f $db$suffix ]]; then
++    if false; then
+
+@ 65.48 tests/proof-drivers/c14-restored-login.sh
+-r[field] = true
++r[field] = false
+
+@ 65.49 tests/proof-drivers/c14-restored-login.sh
+-  abort "no credential references" unless refs.is_a?(Array) && !refs.empty? && refs.all? { |value| value.is_a?(String) && !value.strip.empty? }
++  abort "no credential references" if false
+
+@ 65.50 core/lib/transfer.rb
+-        'merged' => false,
++        'merged' => true,
+
+@ 65.51 core/lib/transfer.rb
+-        if old_reference?(item['name'], old_account) || (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
++        if false
+
+@ 65.52 core/lib/transfer.rb
+-      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
++      approval.is_a?(Hash) && true &&
+
+@ 65.53 tests/proof-drivers/c14-workflow-restore.sh
+-if ((rc == 0)); then
++if false; then
+
+@ 65.54 core/lib/transfer.rb
+-          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback'], item['reason'], item['replacement']]
++          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback']]
 
 @ 60.1 core/lib/account.bash
 -  chmod 700 "$h" && chown "$cfg_name:staff" "$h"
@@ -5038,6 +5258,74 @@
 -        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
 -      esac
 +      :
+@ 51.51 core/bin/ug-firewall
+-    (($# == 1)) || usage
++    (($# >= 1)) || usage
+
+@ 51.52 core/lib/firewall.bash
+-      if [[ $line != 'firewall-report 1' ]]; then header_bad=1; fi
++      if false; then header_bad=1; fi
+
+@ 51.53 core/lib/firewall.bash
+-  if (( scan_bad || scan_tcp4 != 1 || scan_tcp6 != 1 || scan_udp4 != 1 || scan_udp6 != 1 )); then
++  if (( scan_bad || scan_tcp4 == 0 || scan_tcp6 != 1 || scan_udp4 != 1 || scan_udp6 != 1 )); then
+
+@ 51.54 core/lib/firewall.bash
+-  if (( service_bad || service_ssh != 1 || service_tern != 1 || service_https != 1 )); then
++  if (( service_bad || service_ssh < 1 || service_tern != 1 || service_https != 1 )); then
+
+@ 51.55 core/lib/firewall.bash
+-  if (( path_mismatch )); then
++  if false; then
+
+@ 51.56 core/lib/firewall.bash
+-  if (( scan_timeout || path_timeout )); then
++  if false; then
+
+@ 51.57 core/lib/firewall.bash
+-  (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 )) || return 1
++  true || return 1
+
+@ 51.58 core/lib/firewall.bash
+-        [[ $addr == *'->'* ]] && continue
++        :
+
+@ 51.59 core/lib/firewall.bash
+-  if (( rc == 124 || rc == 142 )); then
++  if (( rc == 124 )); then
+
+@ 51.60 core/lib/firewall.bash
+-    printf 'production firewall configuration is missing or differs from the protected rules\n' >&2
++    :
+
+@ 51.61 tests/proof-drivers/firewall-network-clients.bash
+-  printf 'firewall-network-clients: %s\n' "$1" >&2
++  printf 'firewall-network-clients: %s\n' "$1" >&2; exit 3
+
+@ 51.62 tests/proof-drivers/firewall-lan-client.bash
+-  exit 2
++  exit 3
+
+@ 51.63 tests/proof-drivers/firewall-boot-gate.bash
+-  printf 'firewall-boot-gate: %s\n' "$1" >&2
++  printf 'firewall-boot-gate: %s\n' "$1" >&2; exit 3
+
+@ 51.64 tests/proof-drivers/firewall-reboot-policy.bash
+-case $mode in restored|loader-absent|policy-dropped) ;; *) usage ;; esac
++case $mode in restored|loader-absent|policy-dropped) ;; esac
+
+@ 51.65 core/lib/firewall.bash
+-  meta=$(ug_owner_of "$f") || return 1
++  meta="$ug_trusted_owner:root" || return 1
+
+@ 51.66 core/lib/firewall.bash
+-          *"$want"*) ;;
++          *"$want"*|"") ;;
+
+@ 51.67 core/lib/firewall.bash
+-  if (( path_scope_bad )); then
++  if false; then
+
 @ 51.27 core/lib/firewall.bash
 -ug_firewall_prod_daemon_undo() {
 -  if ug_firewall_prod_daemon_loaded; then
@@ -5247,6 +5535,63 @@
 @ 70.3 tests/proof-drivers/boot-registration.rb
 -    if !enabled && (override || plist['Disabled'] == true)
 +    if !enabled && plist['Disabled'] == true
+@ 70.41 tests/proof-drivers/boot-registration.rb
+-      unless limit == 'System' || limit == ['System']
++      unless false
+@ 70.42 tests/proof-drivers/c09-restart-recovery.bash
+-    if probe.key?('stage') && !%w[startup after_retry].include?(probe['stage'])
++    if false
+@ 70.43 tests/proof-drivers/c09-restart-recovery.bash
+-  fail_case!(case_id, effect, 'status attempt count differs from observed retries') unless status['attempts'] == retries['attempts']
++  nil
+@ 70.44 tests/proof-drivers/c09-restart-recovery.bash
+-  fail_case!(case_id, effect, 'status recovery time differs from observed recovery') unless status['recovery_seconds'] == recovery['seconds']
++  nil
+@ 70.45 tests/proof-drivers/c09-restart-recovery.bash
+-  fail_case!(case_id, exp_effect, 'status crash cause differs from observed cause') unless status['cause'] == loop['reported_cause']
++  nil
+@ 70.46 tests/proof-drivers/c09-restart-recovery.bash
+-  fail_case!(case_id, exp_effect, 'pre-login boot jobs were not one supervisor') unless pre['supervisors'] == 1
++  nil
+@ 70.47 tests/proof-drivers/c09-restart-driver.bash
+-      fail!('observer phases are out of time order')
++      nil
+@ 70.48 tests/proof-drivers/c09-restart-driver.bash
+-    fail!('interrupted sync intent names a different commit') unless sync_int[0]['commit'] == commit
++    fail!('interrupted sync intent names a different commit') if false
+@ 70.49 tests/proof-drivers/c09-restart-driver.bash
+-    fail!('interrupted tools intent names a different version') unless tools_int[0]['version'] == version
++    fail!('interrupted tools intent names a different version') if false
+@ 70.50 tests/proof-drivers/c09-restart-driver.bash
+-      times = fails.map { |row| row['time'] }
++      times = fails.map { |row| row['time'] }.sort
+@ 70.51 tests/proof-drivers/c09-restart-driver.bash
+-    fail!('service state does not record three missed slots') unless state['missed'].is_a?(Integer) && state['missed'] == missed.length
++    fail!('service state does not record three missed slots') unless state['missed'].is_a?(Integer) && state['missed'] >= 3
+@ 70.52 tests/proof-drivers/c09-restart-driver.bash
+-      unless pending['state'] == 'uncertain'
++      unless pending['state'].nil? || pending['state'] == 'uncertain'
+@ 70.53 tests/proof-drivers/c09-restart-driver.bash
+-    fail!('job status crash cause differs from runner state') unless job['cause'] == state['cause']
++    nil
+@ 70.54 tests/proof-drivers/c09-restart-driver.bash
+-      fail!('receiver effect names an unrelated service') unless %w[sync tools].include?(effect['service'])
++      nil
+@ 70.55 tests/proof-drivers/c09-restart-driver.bash
+-    fail!('GUI login changed the always service job label') unless pa_after[0]['label'] == pa[0]['label']
++    nil
+@ 70.56 tests/proof-drivers/c09-restart-snapshot.bash
+-      if pending['id'].is_a?(String) && !pending['id'].empty? && pending['state'] == 'uncertain'
++      if false
+@ 70.57 tests/proof-drivers/c09-restart-snapshot.bash
+-  elsif row['command'] =~ /\bug-sync\b/
++  elsif false
+@ 70.58 tests/proof-drivers/c09-restart-snapshot.bash
+-  skip!("unsafe bundle path #{bundle}")
++  nil
+@ 70.59 tests/proof-drivers/c09-restart-snapshot.bash
+-    if case_id == 'C09.119'
++    if false
 @ 70.2 core/lib/tools-service.rb
 -      atomic_write(@state_file, state_doc, 0o600)
 -      publish_result(result)

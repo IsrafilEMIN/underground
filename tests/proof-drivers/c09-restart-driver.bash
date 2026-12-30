@@ -45,6 +45,28 @@ Observation bundle DIR (absolute, private temporary folder owned by you):
 It checks actual artifacts, counts, identities, receiver effects and payloads;
 it does not trust supplied pass booleans. Exit: 0 PASS/ready, 1 observation
 mismatch, 64 usage refusal, 77 unsafe refusal or precondition skip.
+
+Collection steps (operator, on the disposable Mac after each approved reboot,
+unlock, login or crash checkpoint; run as the non-root proof owner):
+  export UG_C09_DEVICE_PROOF=1 UG_C09_DISPOSABLE_MAC=offline
+  export UG_C09_PROOF_ROOT=/opt/underground
+  export UG_C09_PROOF_STATUS=/Users/Shared/underground-status/underground.json
+  bundle=$(umask 077; mktemp -d /private/tmp/c09-bundle.XXXXXX)
+  tests/proof-drivers/c09-restart-driver.bash --check --case C09.112
+  tests/proof-drivers/c09-restart-snapshot.bash --bundle "$bundle" \
+    --case C09.112 --phase before-login
+  # perform the approved GUI login only after the pre-login checkpoint
+  tests/proof-drivers/c09-restart-snapshot.bash --bundle "$bundle" \
+    --case C09.112 --phase after-login
+  tests/proof-drivers/c09-restart-driver.bash --observe "$bundle" --case C09.112
+  # optional trusted source tree and actual raw receiver logs:
+  #   --source-tree DIR  --receiver-ledger FILE  --delivery-log FILE  --ack-log FILE
+  # C09.115/117/118/119: pass --service NAME when auto-detection is ambiguous.
+  # The snapshot CLI is read-only outside "$bundle" and copies actual installed
+  # artifacts plus boot, launchd job, process, listener and lock observations.
+
+Registration preflight before reboot (non-root service accounts only):
+  /usr/bin/ruby tests/proof-drivers/boot-registration.rb LABEL USER PROGRAM [ARG ...]
 EOF
 }
 
@@ -115,7 +137,7 @@ if ((check)); then
       "$case_id" "$proof" "$trigger" >&2
     exit 77
   fi
-  root=${UG_C09_PROOF_ROOT:-/Library/Underground}
+  root=${UG_C09_PROOF_ROOT:-/opt/underground}
   published=${UG_C09_PROOF_STATUS:-/Users/Shared/underground-status/underground.json}
   if [[ ! -d $root || -L $root || ! -x $root/bin/ug-status || ! -r $published ]]; then
     printf 'skip %s %s: requires readable installed commands under %s and published status %s; external proof trigger: %s\n' \
@@ -383,6 +405,11 @@ class RestartProof
       end
       rows << doc
     end
+    before = rows.select { |row| row['phase'] == 'before-login' }.map { |row| row['time'] }
+    after = rows.select { |row| row['phase'] == 'after-login' }.map { |row| row['time'] }
+    if !before.empty? && !after.empty? && before.max > after.min
+      fail!('observer phases are out of time order')
+    end
     @observations = rows
   end
 
@@ -464,6 +491,9 @@ class RestartProof
     fail!('a receiver effect appeared after GUI login') unless obs('receiver', 'phase' => 'after-login').empty?
     fail!('more than one sync/tools receiver effect appeared') if effects.length > 1
     fail!('receiver effect does not belong to the boot delivery') unless effects.empty? || effects[0]['phase'] == 'before-login'
+    effects.each do |effect|
+      fail!('receiver effect names an unrelated service') unless %w[sync tools].include?(effect['service'])
+    end
     require_status!(status_doc!, /#{Regexp.escape(commit)}/, 'the delivered commit')
   end
 
@@ -473,12 +503,10 @@ class RestartProof
     sync_done = sync.select { |row| row['result'] == 'delivered' }
     fail!('expected one interrupted sync intent') unless sync_int.length == 1 && sync_int[0]['phase'] == 'before-login'
     fail!('expected one completed sync delivery') unless sync_done.length == 1 && sync_done[0]['phase'] == 'before-login'
-    fail!('sync delivery completed before its interruption') unless sync_done[0]['time'] >= sync_int[0]['time']
+    fail!('sync delivery completed before its interruption') unless sync_done[0]['time'] > sync_int[0]['time']
     commit = sync_done[0]['commit']
     fail!('sync commit is not 40 lowercase hex digits') unless commit.is_a?(String) && COMMIT_RE.match?(commit)
-    if sync_int[0].key?('commit') && sync_int[0]['commit'] != commit
-      fail!('interrupted sync intent names a different commit')
-    end
+    fail!('interrupted sync intent names a different commit') unless sync_int[0]['commit'] == commit
     fail!('duplicate sync observations') unless sync.length == 2
     check_config_delivery!(commit: commit, prefix: 'host', label: 'resumed sync delivery')
     tools = obs('tools')
@@ -486,12 +514,11 @@ class RestartProof
     tools_done = tools.select { |row| row['result'] == 'done' }
     fail!('expected one interrupted tools intent') unless tools_int.length == 1 && tools_int[0]['phase'] == 'before-login'
     fail!('expected one completed tools result') unless tools_done.length == 1 && tools_done[0]['phase'] == 'before-login'
-    fail!('tools completed before its interruption') unless tools_done[0]['time'] >= tools_int[0]['time']
+    fail!('tools completed before its interruption') unless tools_done[0]['time'] > tools_int[0]['time']
     version = tools_done[0]['version']
     fail!('tools version is invalid') unless version.is_a?(String) && VERSION_RE.match?(version)
-    if tools_int[0].key?('version') && tools_int[0]['version'] != version
-      fail!('interrupted tools intent names a different version')
-    end
+    fail!('interrupted tools intent names a different commit') unless tools_int[0]['commit'] == commit
+    fail!('interrupted tools intent names a different version') unless tools_int[0]['version'] == version
     fail!('tools output is missing') unless tools_done[0]['output'].is_a?(String) && tools_done[0]['output'].include?(version)
     fail!('duplicate tools observations') unless tools.length == 2
     check_tools!(prefix: 'host', commit: commit, version: version)
@@ -527,6 +554,7 @@ class RestartProof
     fail!('network restore observation is not before login') unless up[0]['phase'] == 'before-login'
     up_time = up[0]['time']
     fail!('network restore precedes the down observation') unless down.map { |row| row['time'] }.min < up_time
+    fail!('network down observation follows restore') unless down.all? { |row| row['time'] < up_time }
     offline_status = status_doc!('host/snapshots/offline/status.json')
     previous = symlink_target!('host/snapshots/offline/config/current')[0]
     fail!('offline last-good commit is not 40 lowercase hex digits') unless previous.is_a?(String) && COMMIT_RE.match?(previous)
@@ -548,7 +576,8 @@ class RestartProof
     %w[sync tools].each do |kind|
       fails = down_events.select { |row| row['kind'] == kind && row['result'] == 'failed' }
       fail!("#{kind} did not retry with bounded attempts") unless fails.length.between?(2, 8)
-      times = fails.map { |row| row['time'] }.sort
+      fail!("#{kind} failed attempt is not before login") unless fails.all? { |row| row['phase'] == 'before-login' }
+      times = fails.map { |row| row['time'] }
       fail!("#{kind} retry times are not increasing") unless times.each_cons(2).all? { |a, b| b > a }
       gaps = times.each_cons(2).map { |a, b| b - a }
       fail!("#{kind} retry backoff shrinks") if gaps.length > 1 && gaps.each_cons(2).any? { |a, b| b < a }
@@ -636,7 +665,7 @@ class RestartProof
     fail!('missed slot is not before login') unless missed.all? { |row| row['phase'] == 'before-login' }
     state = runner_state!(name)
     fail!('service state records another missed policy') unless state['missed_policy'] == policy
-    fail!('service state does not record three missed slots') unless state['missed'].is_a?(Integer) && state['missed'] >= 3
+    fail!('service state does not record three missed slots') unless state['missed'].is_a?(Integer) && state['missed'] == missed.length
     unless state['missed_total'].is_a?(Integer) && state['missed_total'] >= state['missed']
       fail!('service state missed total is smaller than missed')
     end
@@ -780,6 +809,8 @@ class RestartProof
     check_process!(pa[0], 'always service')
     pa_after = obs('process', 'phase' => 'after-login', 'service' => a)
     fail!('GUI login started a second always service process') unless pa_after.length == 1 && pa_after[0]['pid'] == pa[0]['pid']
+    check_process!(pa_after[0], 'post-login always service')
+    fail!('GUI login changed the always service job label') unless pa_after[0]['label'] == pa[0]['label']
     po = obs('process', 'phase' => 'before-login', 'service' => o)
     fail!("expected one active on-call process for #{o}, got #{po.length}") unless po.length == 1
     check_process!(po[0], 'on-call service')
@@ -868,7 +899,7 @@ class RestartProof
     messages = st['messages'].select { |msg| msg['id'] == "service:#{service}" }
     facts = st['facts'].each_with_object({}) { |fact, map| map[fact['name']] = fact['text'] }
     if pending.is_a?(Hash)
-      unless pending['state'].nil? || pending['state'] == 'uncertain'
+      unless pending['state'] == 'uncertain'
         fail!('runner pending effect is not uncertain')
       end
       fail!('runner pending effect has no reconcile next action') unless pending['next'].to_s.include?('reconcile receiver evidence before retrying')
@@ -918,6 +949,7 @@ class RestartProof
     end
     fail!('GUI login added a receiver effect') unless obs('receiver', 'phase' => 'after-login').empty?
     fail!('GUI login dispatched the action again') unless obs('action', 'phase' => 'after-login', 'state' => 'dispatched').empty?
+    fail!('GUI login retried the action') unless obs('action', 'phase' => 'after-login', 'state' => 'retried').empty?
   end
 
   def check_119
@@ -975,6 +1007,7 @@ class RestartProof
     fail!('job status does not report unready') unless job['unready'] == true
     fail!('job status does not report the crash loop') unless job['crash_loop'] == true
     fail!('job status does not report the crash cause') unless job['cause'].is_a?(String) && job['cause'] =~ /exited immediately after each start|crash/i
+    fail!('job status crash cause differs from runner state') unless job['cause'] == state['cause']
     fail!('job status attempt count differs from runner state') unless job['attempts'] == state['attempts']
     st = status_doc!
     facts = st['facts'].each_with_object({}) { |fact, map| map[fact['name']] = fact['text'] }

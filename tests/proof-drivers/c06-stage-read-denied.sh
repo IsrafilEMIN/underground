@@ -24,8 +24,7 @@ scratch=''
 cleanup() {
   local rc=$?
   if [[ -n ${scratch:-} && ( -e $scratch || -L $scratch ) ]]; then
-    chmod -R u+w -- "$scratch" 2>/dev/null || true
-    rm -rf -- "$scratch" 2>/dev/null || true
+    rm -rf -- "$scratch" || rc=1
   fi
   exit "$rc"
 }
@@ -82,16 +81,16 @@ lib=$repo/core/lib/install-tool.bash
 # shellcheck source=core/lib/install-tool.bash disable=SC1091
 source "$lib"
 
-trap cleanup EXIT
-
 mkdir -- "$scratch" || die "cannot create scratch root $scratch"
+trap cleanup EXIT
 chown root:wheel "$scratch" || die 'cannot set scratch root owner'
 chmod 755 "$scratch" || die 'cannot set scratch root mode 755'
 
 observer=$scratch/observer
 mkdir -- "$observer" || die 'cannot create the observer folder'
-chown "$stage_uid:$stage_gid" "$observer" || die 'cannot set the observer owner'
-chmod 700 "$observer" || die 'cannot set the observer mode 700'
+chmod 755 "$observer" || die 'cannot protect observer'
+: >"$observer/read-result"
+chown "$stage_uid:$stage_gid" "$observer/read-result" || die 'cannot assign observer file'
 
 secret_marker='OWNER_MARKER_CONTENT_7c1e9a'
 secret_history='SESSION_HISTORY_CONTENT_4b2d8f'
@@ -176,11 +175,8 @@ if (( smoke_rc != 0 )); then
 fi
 [[ ! -s $scratch/smoke.out ]] || die 'ins_smoke_test wrote unexpected stdout'
 
-result=$observer/read-result
-[[ -f $result && ! -L $result ]] || die 'the start test did not write the observer read result'
-result_uid=$(/usr/bin/stat -f '%u' "$result" 2>/dev/null || true)
-[[ $result_uid == "$stage_uid" ]] ||
-  die "the observer read result owner ${result_uid:-none} is not _ugstage uid $stage_uid"
+result=$scratch/observed
+sudo -n -u _ugstage /bin/dd if="$observer/read-result" bs=4096 count=1 >"$result" 2>/dev/null || die 'cannot collect read result'
 
 uid=''
 euid=''

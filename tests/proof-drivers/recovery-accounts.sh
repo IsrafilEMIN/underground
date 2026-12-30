@@ -57,7 +57,6 @@ commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 config=$root/config/$commit
 mkdir -p "$root/owner" "$config"
 chmod 700 "$root/owner"
-chown "$owner_uid" "$root/owner"
 printf 'user underground %s\nhome /Users/underground\n' "$agent_uid" >"$root/record"
 chmod 444 "$root/record"
 ln -s "$commit" "$root/config/current"
@@ -109,6 +108,31 @@ for v in 1.0.0 2.0.0; do
   chmod 555 "$dir/$tool" "$dir"
 done
 ln -s 1.0.0 "$root/tools/$tool/current"
+# These offline cases exercise account boundaries, not download or daemon staging.
+# Build the selection fixture before handing its folders to the owner.
+mkdir -m 700 "$root/owner/places"
+mkdir "$root/wish"
+/usr/bin/ruby -I "$installed/lib" -rtools -rdigest -rtime - "$root" "$commit" "$tool" <<'SELECTION'
+root, commit, name = ARGV
+program = File.join(root, 'tools', name, '2.0.0', name)
+tool = {'name'=>name, 'version'=>'2.0.0', 'kind'=>'bin', 'program'=>name,
+        'url'=>'https://example.invalid/offline', 'sha256'=>Digest::SHA256.file(program).hexdigest,
+        'test'=>['--version'], 'test_seconds'=>10}
+wish = UG::Tools.wish_bytes(commit, [tool])
+File.write(File.join(root, 'wish/tools.json'), wish)
+request = Digest::SHA256.hexdigest(JSON.generate(UG::Tools.parse_wish_bytes(wish)['tools'].first))
+entry = {'name'=>name, 'version'=>'2.0.0', 'request'=>request}
+doc = {'format'=>1, 'commit'=>commit, 'tools'=>[entry.merge('state'=>'active')]}
+File.write(File.join(root, 'owner/places', "#{commit}.json"), JSON.generate(doc))
+result = doc.merge('state'=>'done', 'at'=>Time.now.utc.iso8601, 'text'=>'',
+                   'tools'=>[entry.merge('exit'=>2, 'text'=>'offline fixture', 'stage'=>'recovery', 'error'=>'trial-required')])
+File.write(File.join(root, 'tools/result.json'), JSON.generate(result))
+abort 'invalid account fixture' unless UG::Tools.read_result(root)
+SELECTION
+chmod 600 "$root/owner/places/$commit.json"
+chown "$owner_uid" "$root/owner/places/$commit.json" "$root/wish/tools.json"
+chown "$owner_uid" "$root/owner/places" "$root/wish"
+chown "$owner_uid" "$root/owner"
 recover() { "$command" "$1" --root "$root" --tool "$tool" --version 2.0.0 --json; }
 hashes() { (cd "$1" && find . -type f -exec shasum -a 256 {} + | LC_ALL=C sort); }
 recover prepare

@@ -29,7 +29,8 @@ mac|core sync status, alerts, log and secret check|44.1 44.2 44.3 44.4 44.5 44.6
 mac|core sync setup with stand-ins|45.1 45.2 45.3 45.4 45.5 45.6 45.7 45.8 45.9 45.10 45.11 45.12 45.13 45.14 45.15 45.16 45.17 45.18 45.19 45.20 45.21 45.22 45.23 45.24 45.25 45.26 45.27
 mac|core firewall activation and start checks with stand-ins|51.1 51.2 51.3 51.4 51.5 51.6 51.7 51.8 51.9 51.10 51.11 51.12 51.13 51.14 51.15 51.16 51.17 51.18 51.19 51.20 51.21 51.22 51.23 51.24 51.25
 mac|sync uses the Mac system Ruby|46.1 46.2 46.3 46.4 46.5
-mac|core installer and tools daemon with stand-ins|47.1 47.2 47.3 47.4 47.5 47.6 47.7 47.8 47.9 47.10 47.11 47.12 47.13 47.14 47.15 47.16 47.17 47.18 47.19 47.20 47.21 47.22 47.23 47.24 47.25 47.29 47.30 47.31 47.32 47.33 47.34 47.35 47.36 47.37 47.38 47.39 47.40 47.41 47.42 47.43 47.44 47.45 47.46 47.47 47.48 47.49 47.50 47.51 47.52 47.53 47.54 47.55 47.56 47.57 47.58 47.59 47.60 47.61 47.62 47.63
+mac|core installer and tools daemon with stand-ins|47.1 47.2 47.3 47.4 47.5 47.6 47.7 47.8 47.9 47.10 47.11 47.12 47.13 47.14 47.15 47.16 47.17 47.18 47.19 47.20 47.21 47.22 47.23 47.24 47.25 47.29 47.30 47.31 47.32 47.33 47.34 47.35 47.36 47.37 47.38 47.39 47.40 47.41 47.42 47.43 47.44 47.45 47.46 47.47 47.48 47.49 47.50 47.51 47.52 47.53 47.54 47.55 47.56 47.57 47.58 47.59 47.60 47.61 47.62 47.63 47.64 47.65 47.66 47.67 47.68 47.69 47.70 47.71 47.72 47.73 47.74 47.75 47.76 47.77 47.78
+mac|installed OMP recovery proof helpers and refusals|47.81 47.82 47.83 47.84 47.85 47.86 47.87 47.88 47.89 47.90 47.91 47.92
 mac|core tool setup with stand-ins|48.1 48.2 48.3 48.4 48.5 48.6 48.7 48.8 48.9 48.10 48.11 48.12 48.13 48.14 48.15 48.16 48.17 48.18 48.19 48.20 48.21 48.22 48.23 48.24 48.25
 mac|staging process ownership|48.99
 mac|public occurrence checks, receiver dedupe, service owner status and client root entry|44.28 44.29 44.30 52.9 52.10 52.11 52.12 52.13 52.14
@@ -43,16 +44,22 @@ mac|core service runner, ug-run and ug-switch|50.1 50.2 50.3 50.4 50.5 50.6 50.7
 mac|keep the old job's disabled state across rollback|50.92
 mac|service proof work folder cleanup|50.93
 mac|service proof failure reporting after late wakes|50.94
+mac|paired tool activation and writer exclusion|49.35 49.36 49.37 49.38 49.39 49.40
+mac|installed evidence gate|49.41 49.42
 mac|firewall rollback and disabled startup protection|51.26 51.27 51.28 51.29 51.30
+mac|C02 client validation, evidence scope and firewall proof gaps|51.51 51.52 51.53 51.54 51.55 51.56 51.57 51.58 51.59 51.60 51.61 51.62 51.63 51.64 51.65 51.66 51.67
 mac|owner sync starts before login|66.1 66.2 66.3 66.4 66.5 66.6 66.7
 mac|runner crash and missed schedule recovery|67.1 67.2 67.3 67.4 67.5 67.6 67.7 67.8 67.9 67.10 67.11 67.12 67.13 67.14 67.15 67.16 67.17
 mac|remote recovery observations|68.1 68.2 68.3 68.4 68.5 68.6 68.7 68.8 68.9 68.10
 mac|core service restart observations|69.1 69.2 69.3 69.4 69.5 69.6 69.7 69.8 69.9
 mac|restart and unresolved actions|70.1 70.2 70.3 70.4 70.5 70.6
+mac|C09 recovery proof evidence validation and collection|70.41 70.42 70.43 70.44 70.45 70.46 70.47 70.48 70.49 70.50 70.51 70.52 70.53 70.54 70.55
+mac|C09 restart snapshot collection|70.56 70.57 70.58 70.59
 mac|partial source and places refusals keep the previous delivery|62.1 62.2 62.3 62.4 62.5 62.6 62.7
 mac|recovery store, tool lifecycle, places preview, recovery interrupts and installed-account proofs|62.8 62.9 62.10 62.11 62.12 62.13 62.14 62.15 62.16 62.17 62.18 62.19 62.20 62.21 62.22 62.23 62.24 62.25 62.26 62.27 62.28 62.29 62.30 62.31 62.32 62.33 62.34 62.35 62.36 62.37 62.38 62.39 62.40 62.41 62.42 62.43 62.44 62.45 62.46 62.47 62.48 62.49 62.50 62.51 62.52 62.53 62.54 62.55 62.56 62.57 62.58
 mac|partial service, sync and switch C09-C11 cases|63.1 63.2 63.3 63.4 63.5 63.6 63.7 63.8 63.9 63.10 63.11 63.12 63.13 63.14 63.15 63.16 63.17 63.18 63.19 63.20 63.21 63.22 63.23 63.24 63.25 63.26 63.27 63.28 63.29 63.30 63.31
 mac|C12 C13 native harness, real placement, service visibility and deferred proof drivers|64.1 64.2 64.3 64.4 64.5 64.6 64.7 64.8 64.9 64.10 64.11 64.12 64.13 64.14 64.15 64.16 64.17 64.18 64.19 64.20 64.21
-mac|offline C14/C15 transfer, restore, retirement and evidence proof cases|65.1 65.2 65.3 65.4 65.5 65.6 65.7 65.8 65.9 65.10 65.11 65.12 65.13 65.14 65.15 65.16 65.17 65.18 65.19 65.20 65.21 65.22 65.23 65.24 65.25 65.26 65.27 65.28 65.29 65.30 65.31 65.32 65.33 65.34 65.35 65.36 65.37 65.38 65.39 65.40 65.41 65.42 65.43
+mac|C12 C13 final client journey, installed wall, reader parity and proof-driver negatives|64.51 64.52 64.53 64.54 64.55 64.56 64.57 64.58 64.59 64.60 64.61
+mac|offline C14/C15 transfer, restore, retirement and evidence proof cases|65.1 65.2 65.3 65.4 65.5 65.6 65.7 65.8 65.9 65.10 65.11 65.12 65.13 65.14 65.15 65.16 65.17 65.18 65.19 65.20 65.21 65.22 65.23 65.24 65.25 65.26 65.27 65.28 65.29 65.30 65.31 65.32 65.33 65.34 65.35 65.36 65.37 65.38 65.39 65.40 65.41 65.42 65.43 65.44 65.45 65.46 65.47 65.48 65.49 65.50 65.51 65.52 65.53 65.54
 mac|offline C01-C04 contract gaps, account/firewall proof wrappers and validator staging proofs|60.1 60.2 60.3 60.4 60.5 60.6 60.7 60.8 60.9 60.10 60.11 60.12 60.13 60.14 60.15 60.16 60.17 60.18 60.19 60.20 60.21 60.22 60.23 60.24 60.25 60.26 60.27 60.28 60.29 60.30 60.31 60.32 60.33 60.34 60.35 60.36 60.37 60.38 60.39 60.40 60.41 60.42 60.43 60.44 60.45 60.46 60.47
 mac|C05-C07 tool, installer, retry and staging contract gaps|61.1 61.2 61.3 61.4 61.5 61.6 61.7 61.8 61.9 61.10 61.20 61.21 61.22 61.23 61.24 61.25 61.26 61.27 61.28 61.29 61.30 61.31 61.32 61.40 61.41 61.42 61.43 61.50 61.51 61.52 61.53 61.54 61.55 61.56 61.60 61.61 61.62 61.63 61.64 61.65 61.66 61.67 61.68 61.69 61.70 61.71 61.72 61.73

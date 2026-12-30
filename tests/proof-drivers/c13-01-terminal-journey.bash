@@ -14,8 +14,9 @@ c13_require_nonroot
 c13_require_root
 [[ -n ${UG_PROOF_TOOL:-} && -x $UG_PROOF_TOOL ]] ||
   c13_skip 'UG_PROOF_TOOL is not an executable installed pinned tool'
-[[ -n ${UG_PROOF_PLACED_FILE:-} && -r $UG_PROOF_PLACED_FILE ]] ||
+[[ -n ${UG_PROOF_PLACED_FILE:-} ]] ||
   c13_skip 'UG_PROOF_PLACED_FILE is not a readable placed file'
+c13_require_placed_file "$UG_PROOF_PLACED_FILE" 'placed file'
 [[ -n ${UG_PROOF_SERVICE:-} ]] ||
   c13_skip 'UG_PROOF_SERVICE is not an enabled permitted on-call service'
 

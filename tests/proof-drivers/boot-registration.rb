@@ -16,6 +16,12 @@ module BootRegistration
     unless plist['RunAtLoad'] == true || plist['KeepAlive'] == true
       return [76, 'boot trigger missing', 'check the required startup policy']
     end
+    if plist.key?('LimitLoadToSessionType')
+      limit = plist['LimitLoadToSessionType']
+      unless limit == 'System' || limit == ['System']
+        return [76, 'boot item is login-only', 'run the job in the system domain before login']
+      end
+    end
     override = overrides.lines.find { |line| line.strip.start_with?(%Q{"#{label}"}) }
     enabled = override && override.match?(/=>\s*(?:enabled|false)\s*;?\s*$/)
     if !enabled && (override || plist['Disabled'] == true)

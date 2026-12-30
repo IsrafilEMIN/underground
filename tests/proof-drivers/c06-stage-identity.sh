@@ -24,8 +24,7 @@ scratch=''
 cleanup() {
   local rc=$?
   if [[ -n ${scratch:-} && ( -e $scratch || -L $scratch ) ]]; then
-    chmod -R u+w -- "$scratch" 2>/dev/null || true
-    rm -rf -- "$scratch" 2>/dev/null || true
+    rm -rf -- "$scratch" || rc=1
   fi
   exit "$rc"
 }
@@ -103,16 +102,16 @@ timeout_bin=$(command -v timeout 2>/dev/null || true)
 # shellcheck source=core/lib/install-tool.bash disable=SC1091
 source "$lib"
 
-trap cleanup EXIT
-
 mkdir -- "$scratch" || die "cannot create scratch root $scratch"
+trap cleanup EXIT
 chown root:wheel "$scratch" || die 'cannot set scratch root owner'
 chmod 755 "$scratch" || die 'cannot set scratch root mode 755'
 
 observer=$scratch/observer
 mkdir -- "$observer" || die 'cannot create the observer folder'
-chown "$stage_uid:$stage_gid" "$observer" || die 'cannot set the observer owner'
-chmod 700 "$observer" || die 'cannot set the observer mode 700'
+chmod 755 "$observer" || die 'cannot protect observer'
+: >"$observer/raw"
+chown "$stage_uid:$stage_gid" "$observer/raw" || die 'cannot assign observer file'
 
 stage_copy=$scratch/copy
 mkdir -- "$stage_copy" || die 'cannot create the staged copy folder'
@@ -130,7 +129,7 @@ mkdir -- "$stage_copy" || die 'cannot create the staged copy folder'
     printf 'home=unset\n'
   fi
   printf 'path=%s\n' "${PATH-}"
-} >"$obs/identity" 2>&1 || exit 70
+} >"$obs/raw" 2>&1 || exit 70
 printf 'demo 1.0.0\n'
 PAYLOAD
 } >"$stage_copy/demo" || die 'cannot write the staged payload'
@@ -164,10 +163,7 @@ fi
 [[ ! -s $scratch/smoke.out ]] || die 'ins_smoke_test wrote unexpected stdout'
 
 identity=$observer/identity
-[[ -f $identity && ! -L $identity ]] || die 'the start test did not write the observer identity file'
-identity_uid=$(/usr/bin/stat -f '%u' "$identity" 2>/dev/null || true)
-[[ $identity_uid == "$stage_uid" ]] ||
-  die "the observer identity file owner ${identity_uid:-none} is not _ugstage uid $stage_uid"
+sudo -n -u _ugstage /bin/dd if="$observer/raw" bs=4096 count=1 >"$identity" 2>/dev/null || die 'cannot collect observer identity'
 
 ruid=''
 euid=''
