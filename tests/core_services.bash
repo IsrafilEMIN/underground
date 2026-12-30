@@ -47,9 +47,10 @@ if ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ || ENV['SV_AGENT_UID'].to_s =~ /\A[0-
     def dev; @stat.dev; end
     def ino; @stat.ino; end
   end
-  if SV_FAKE
-    Process.define_singleton_method(:uid) { SV_FAKE }
-    Process.define_singleton_method(:euid) { SV_FAKE }
+  process_uid = SV_FAKE || ENV['SV_RECEIVER_UID']&.to_i
+  if process_uid
+    Process.define_singleton_method(:uid) { process_uid }
+    Process.define_singleton_method(:euid) { process_uid }
   end
   SV_REAL_LSTAT = File.method(:lstat)
   File.define_singleton_method(:lstat) do |path|
