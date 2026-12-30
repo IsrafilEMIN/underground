@@ -25,12 +25,6 @@ for name in omp opencode hermes; do
 done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c13-52.XXXXXX") || c13_die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work && $work == "${TMPDIR:-/tmp}"/ug-c13-52.* ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP

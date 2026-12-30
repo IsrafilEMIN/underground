@@ -37,13 +37,15 @@ umask 077
 case_name=C02.08
 proof_name=no_accept_before_anchor_verified
 
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+# shellcheck source=tests/proof-lib/firewall.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/firewall.bash" || exit 70
 skip() {
-  printf 'skip %s %s: %s; external proof trigger: tests/proof-drivers/firewall-boot-gate.bash <target-ipv4> [target-ipv6]\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
+  driver_skip "$case_name" "$proof_name" "$1" 'tests/proof-drivers/firewall-boot-gate.bash <target-ipv4> [target-ipv6]'
 }
 die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
+  driver_die "$case_name" "$proof_name" "$1"
 }
 usage() {
   printf 'usage: firewall-boot-gate.bash <target-ipv4> [target-ipv6]\n' >&2
@@ -62,24 +64,8 @@ target4=$1
 target6=${2:-}
 
 [[ -x /usr/bin/ruby ]] || skip 'system Ruby is not available'
-validation=$(/usr/bin/ruby -ripaddr -rsocket -e '
+validation=$(/usr/bin/ruby -ripaddr -rsocket -e "$(firewall_ruby_addresses)" -e '
   v4, v6 = ARGV
-  def parse_addr(text, family)
-    return nil if text.empty? || text.include?(".") && family == Socket::AF_INET6
-    IPAddr.new(text, family)
-  rescue IPAddr::InvalidAddressError, ArgumentError
-    nil
-  end
-  def blocked4?(addr)
-    o = addr.to_s.split(".").map(&:to_i)
-    o[0] == 0 || o[0] == 127 || o[0] >= 224 || (o[0] == 169 && o[1] == 254)
-  end
-  def blocked6?(addr)
-    [IPAddr.new("::/128", Socket::AF_INET6),
-     IPAddr.new("::1/128", Socket::AF_INET6),
-     IPAddr.new("fe80::/10", Socket::AF_INET6),
-     IPAddr.new("ff00::/8", Socket::AF_INET6)].any? { |net| net.include?(addr) }
-  end
   a4 = parse_addr(v4, Socket::AF_INET)
   exit 64 unless a4
   a6 = nil
@@ -109,16 +95,6 @@ gate_seconds=${UG_FIREWALL_GATE_SECONDS:-120}
 down_seconds=${UG_FIREWALL_GATE_DOWN_SECONDS:-90}
 [[ $gate_seconds =~ ^[1-9][0-9]*$ ]] || skip 'UG_FIREWALL_GATE_SECONDS must be a positive integer'
 [[ $down_seconds =~ ^[1-9][0-9]*$ ]] || skip 'UG_FIREWALL_GATE_DOWN_SECONDS must be a positive integer'
-
-route_reaches() {
-  local addr=$1 family=$2 out
-  if [[ $family == 6 ]]; then
-    out=$(/sbin/route -n get -inet6 "$addr" 2>/dev/null) || return 1
-  else
-    out=$(/sbin/route -n get "$addr" 2>/dev/null) || return 1
-  fi
-  printf '%s\n' "$out" | grep -q 'interface:'
-}
 
 [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]] || skip 'run on macOS'
 [[ ${EUID:-$(/usr/bin/id -u)} -ne 0 ]] || skip 'run as a non-root client account'

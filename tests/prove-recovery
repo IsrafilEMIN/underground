@@ -66,17 +66,15 @@ PR_CONFIG_STAGE=''
 PR_STAGE=''
 
 pr_die() {
-  local msg=$1 code=${2:-1}
-  printf 'FAIL: %s\n' "$msg" >&2
-  exit "$code"
+  die "$@"
 }
 
 pr_step() {
-  printf '\n== %s ==\n' "$1"
+  step "$1"
 }
 
 pr_ok() {
-  printf 'ok: %s\n' "$1"
+  ok "$1"
 }
 
 pr_now_ms() {
@@ -1368,12 +1366,7 @@ pr_run_daemon_staging() {
 }
 
 pr_json_value() {
-  local json=$1 expr=$2
-  printf '%s\n' "$json" | "$PR_RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-v = eval(ARGV[0])
-print v.is_a?(String) ? v : v.to_s
-' "$expr"
+  json_text_field "$1" "$2"
 }
 
 pr_recover_action() {

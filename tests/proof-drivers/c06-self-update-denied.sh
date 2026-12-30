@@ -8,26 +8,15 @@ case_name=C06.83
 proof_name=self_update_cannot_change_release
 trigger='sudo tests/proof-drivers/c06-self-update-denied.sh --prepare --scratch-root /private/tmp/c06-update-new --agent c06test'
 
-skip() {
-  printf 'skip %s %s: %s; external proof trigger: %s\n' "$case_name" "$proof_name" "$1" "$trigger" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+# shellcheck source=tests/proof-lib/c06.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/c06.bash" || exit 70
 usage() {
   printf 'usage: c06-self-update-denied.sh --prepare --scratch-root /private/tmp/NEW_DIR --agent NAME\n' >&2
 }
 
 scratch=''
-cleanup() {
-  local rc=$?
-  if [[ -n ${scratch:-} && ( -e $scratch || -L $scratch ) ]]; then
-    rm -rf -- "$scratch" || rc=1
-  fi
-  exit "$rc"
-}
 
 digest_tree() {
   /usr/bin/ruby -rdigest - "$1" <<'RUBY'
@@ -98,12 +87,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 (( prepare == 1 )) || { usage; exit 64; }
-[[ -n $scratch && $scratch =~ ^/private/tmp/[A-Za-z0-9._-]+$ ]] ||
-  skip '--scratch-root must name a new direct child of /private/tmp with a plain name'
-[[ ${scratch##*/} != . && ${scratch##*/} != .. ]] ||
-  skip '--scratch-root must name a new direct child of /private/tmp with a plain name'
-[[ -d /private/tmp && ! -L /private/tmp ]] || skip '/private/tmp is not an existing directory'
-[[ ! -e $scratch && ! -L $scratch ]] || skip "scratch root $scratch must not already exist"
+c06_require_scratch
 
 [[ $(uname -s) == Darwin ]] || skip 'this proof needs macOS release ownership and permissions'
 [[ ${EUID:-$(id -u)} -eq 0 ]] || skip "run as root with --prepare: $trigger"

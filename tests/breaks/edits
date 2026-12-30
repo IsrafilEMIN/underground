@@ -2313,10 +2313,10 @@
 @ 49.40 core/lib/services.rb
 -          File.join(@root, 'tools', name, versions[name], arg.delete_prefix(prefix))
 +          arg
-@ 49.41 tests/prove-final
+@ 49.41 tests/proof-lib/result.bash
 -  if (( rc == 0 )) && [[ $last != "$expected" && ( $expected == PASS || $last != "$expected "* ) ]]; then rc=1; fi
 +  :
-@ 49.42 tests/prove-final
+@ 49.42 tests/proof-lib/result.bash
 -  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || rc=$?
 +  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || :
 @ 49.32 tests/prove-tools
@@ -4531,17 +4531,17 @@
 -PROOF_NAME=no_harness_journey_walls_and_api
 +PROOF_NAME=no_harness_journey_walls_and_api_broken
 
-@ 64.10 tests/proof-drivers/c13-41-omp-journey.bash
--PROOF_NAME=omp_separate_native_journey_and_wall
-+PROOF_NAME=omp_separate_native_journey_and_wall_broken
+@ 64.10 tests/proof-lib/cases/c13-native-journey.tsv
+-C13.41	harness=omp;env=OMP_BIN;command=omp;version=19.8.12;config=.omp/agent/config.yml;label=OMP;evidence_version=19.8.12;trigger=installed OMP 19.8.12 with an owner-repository native config on a separate installed account	0	-	omp_separate_native_journey_and_wall
++C13.41	harness=omp;env=OMP_BIN;command=omp;version=19.8.12;config=.omp/agent/config.yml;label=OMP;evidence_version=19.8.12;trigger=installed OMP 19.8.12 with an owner-repository native config on a separate installed account	0	-	omp_separate_native_journey_and_wall_broken
 
-@ 64.11 tests/proof-drivers/c13-42-opencode-journey.bash
--PROOF_NAME=opencode_separate_native_journey_and_wall
-+PROOF_NAME=opencode_separate_native_journey_and_wall_broken
+@ 64.11 tests/proof-lib/cases/c13-native-journey.tsv
+-C13.42	harness=opencode;env=OPENCODE_BIN;command=opencode;version=2.6.7;config=.config/opencode/config.json;label=OpenCode;evidence_version=2.6.7;trigger=installed OpenCode 2.6.7 with an owner-repository native config and rules on a separate installed account	0	-	opencode_separate_native_journey_and_wall
++C13.42	harness=opencode;env=OPENCODE_BIN;command=opencode;version=2.6.7;config=.config/opencode/config.json;label=OpenCode;evidence_version=2.6.7;trigger=installed OpenCode 2.6.7 with an owner-repository native config and rules on a separate installed account	0	-	opencode_separate_native_journey_and_wall_broken
 
-@ 64.12 tests/proof-drivers/c13-43-hermes-journey.bash
--PROOF_NAME=hermes_separate_native_journey_and_wall
-+PROOF_NAME=hermes_separate_native_journey_and_wall_broken
+@ 64.12 tests/proof-lib/cases/c13-native-journey.tsv
+-C13.43	harness=hermes;env=HERMES_BIN;command=hermes;version=-;config=.hermes/config.yaml;label=Hermes;evidence_version=-;trigger=installed Hermes with an owner-repository native config and rules on a separate installed account	0	-	hermes_separate_native_journey_and_wall
++C13.43	harness=hermes;env=HERMES_BIN;command=hermes;version=-;config=.hermes/config.yaml;label=Hermes;evidence_version=-;trigger=installed Hermes with an owner-repository native config and rules on a separate installed account	0	-	hermes_separate_native_journey_and_wall_broken
 
 @ 64.13 tests/proof-drivers/c13-44-terminal-os-wall.bash
 -PROOF_NAME=terminal_os_wall_denies_private_access
@@ -5271,8 +5271,8 @@
 +    missed: skip
 
 @ 50.93 tests/prove-services
--      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
-+      proof-services-old.marker.sh)
+-  allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
++  allowed_named+='proof-services-old.marker.sh'
 
 @ 66.7 core/lib/launchd.bash
 -      exit !ok
@@ -5469,13 +5469,13 @@
 @ 67.12 core/lib/services.rb
 -          env['UG_RUN_GENERATION'] = pending['generation'].to_s
 +          nil
-@ 68.1 tests/proof-drivers/c09-restart-recovery.bash
+@ 68.1 tests/proof-lib/c09.bash
 -  exit 77
 +  exit 0
 
-@ 68.2 tests/proof-drivers/c09-restart-recovery.bash
--    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_one_effect ;;
-+    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_broken ;;
+@ 68.2 tests/proof-lib/cases/restart-recovery.tsv
+-C09.100	synthetic host has enabled Tern daemon and remote boot entries and firewall; reboot without GUI or SSH login; while data volume is locked observer sees no Tern exposure, false ready signal or execution of queued work and the durable queue is preserved; unlock without login so boot entry starts firewall, daemon and remote; real authorized tailnet Tern client runs a fresh terminal command and gets the exact response plus one receiver-confirmed marker	0	-	authorized_tern_roundtrip_before_login_one_effect
++C09.100	synthetic host has enabled Tern daemon and remote boot entries and firewall; reboot without GUI or SSH login; while data volume is locked observer sees no Tern exposure, false ready signal or execution of queued work and the durable queue is preserved; unlock without login so boot entry starts firewall, daemon and remote; real authorized tailnet Tern client runs a fresh terminal command and gets the exact response plus one receiver-confirmed marker	0	-	authorized_tern_roundtrip_before_login_broken
 
 @ 68.3 tests/proof-drivers/c09-restart-recovery.bash
 -  if prior.include?(token) || prior.include?(command_id)
@@ -5625,3 +5625,7 @@
 -      alert_failed = false
 +      save_state(state_out.merge('pending' => []))
 +      alert_failed = false
+@ 71.1 tests/proof-lib/table.bash
+-  [[ $PROOF_ACTUAL_EXIT == "$want_exit" ]] ||
+-    die "proof table case $id exit is $PROOF_ACTUAL_EXIT, expected $want_exit"
++  :

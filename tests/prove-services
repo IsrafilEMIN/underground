@@ -140,6 +140,12 @@ PS_TOOL_CURRENT_STRIP=''
 PS_TOOL_CURRENT_PROGRAM=''
 PS_TOOL_SWITCHED=0
 
+PS_PROOF_LIB=$PS_REPO/tests/proof-lib
+for lib in common ssh alert setup work snapshot result; do
+  # shellcheck source=/dev/null
+  source "$PS_PROOF_LIB/$lib.bash" || { printf 'prove-services: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
+
 ps_usage() {
   cat <<'TEXT'
 usage: tests/prove-services --config <host.yml> [--serve]
@@ -192,13 +198,16 @@ TEXT
 }
 
 ps_die() {
-  local msg=$1 code=${2:-1}
-  printf 'FAIL: %s\n' "$msg" >&2
-  exit "$code"
+  die "$@"
 }
 
-ps_step() { printf '\n== %s ==\n' "$1"; }
-ps_ok() { printf 'ok: %s\n' "$1"; }
+ps_step() {
+  step "$1"
+}
+
+ps_ok() {
+  ok "$1"
+}
 
 ps_expect_eq() {
   local want=$1 got=$2 what=$3
@@ -227,44 +236,22 @@ exit(ok ? 0 : 1)
 ' "$needle" "$PS_START_UTC" || ps_die "$what: no fresh log line containing [$needle] since $PS_START_UTC" 1
 }
 
-ps_mode_of() { /usr/bin/stat -f '%Lp' "$1"; }
-ps_uid_of() { /usr/bin/stat -f '%u' "$1"; }
-ps_hash_file() { /usr/bin/shasum -a 256 "$1" | /usr/bin/awk '{ print $1 }'; }
-ps_short() { printf '%s' "${1:0:12}"; }
+ps_mode_of() { mode_of "$1"; }
+ps_uid_of() { uid_of "$1"; }
+ps_hash_file() { file_hash "$1"; }
+ps_short() { short "$1"; }
 
 ps_shq() {
-  local s=$1
-  case $s in
-    *"'"*|*$'\n'*|*$'\r'*) ps_die "a value for ssh is not safe to quote" 77 ;;
-  esac
-  printf "'%s'" "$s"
+  shq "$1" 'a value for ssh is not safe to quote'
 }
 
 ps_git() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    "$PS_GIT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false \
-    -c commit.gpgsign=false -c user.name=proof -c user.email=proof@example.invalid "$@"
+  g "$@"
 }
 
 ps_json_scalar() {
   local file=$1 key=$2
-  "$PS_RUBY" -rjson -e '
-d = JSON.parse(File.read(ARGV[0]))
-v = d[ARGV[1]]
-if v.is_a?(Array)
-  puts v.map(&:to_s).join(",")
-elsif v.is_a?(Hash)
-  puts v.keys.sort.join(",")
-elsif v == true
-  puts "true"
-elsif v == false
-  puts "false"
-elsif v.nil?
-  puts ""
-else
-  puts v.to_s
-end
-' "$file" "$key" 2>/dev/null
+  json_field "$file" 'd[ARGV[0]]' "$key"
 }
 
 ps_store_marker() {
@@ -608,76 +595,25 @@ ps_make_work() {
 }
 
 ps_remove_work() {
-  local real name me p
-  local -a dirs=() files=()
+  local allowed_named
   if [[ -z ${PS_WORK:-} || -z ${PS_WORK_REAL:-} || -z ${PS_WORK_TOKEN:-} ]]; then return 0; fi
   if [[ ! -e $PS_WORK && ! -L $PS_WORK ]]; then PS_WORK=''; PS_WORK_REAL=''; return 0; fi
-  if [[ -L $PS_WORK || ! -d $PS_WORK ]]; then
-    printf 'cleanup: refusing to remove non-folder %s\n' "$PS_WORK" >&2
-    return 1
-  fi
-  case $PS_WORK in
-    /private/tmp/ug-prove-services.*) ;;
-    *) printf 'cleanup: refusing unexpected path %s\n' "$PS_WORK" >&2; return 1 ;;
-  esac
-  real=$(cd "$PS_WORK" 2>/dev/null && pwd -P) || { printf 'cleanup: cannot resolve %s\n' "$PS_WORK" >&2; return 1; }
-  [[ $real == "$PS_WORK_REAL" ]] || { printf 'cleanup: path changed %s\n' "$PS_WORK" >&2; return 1; }
-  me=$(/usr/bin/id -u)
-  [[ $(/usr/bin/stat -f '%u' "$real") == "$me" ]] || { printf 'cleanup: owner changed on %s\n' "$real" >&2; return 1; }
-  if [[ ! -f $real/.prove-services-owned || -L $real/.prove-services-owned ]] ||
-     [[ $(<"$real/.prove-services-owned") != "$PS_WORK_TOKEN" ]]; then
-    printf 'cleanup: ownership marker is missing or different in %s\n' "$real" >&2
-    return 1
-  fi
-  # Validate the full inventory before removing evidence or the ownership marker.
-  for p in "$real"/* "$real"/.[!.]* "$real"/..?*; do
-    [[ -e $p || -L $p ]] || continue
-    name=${p##*/}
-    if [[ -L $p || $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-      printf 'cleanup: unsafe entry %q; left in place\n' "$p" >&2
-      return 1
-    fi
-    case $name in
-      .prove-services-owned) continue ;;
-      remote.git|checkout|installed-guard|installed-matrix)
-        [[ -d $p ]] || { printf 'cleanup: expected a folder at %q\n' "$p" >&2; return 1; }
-        dirs+=("$p")
-        continue ;;
-      ssh.sock)
-        [[ -S $p ]] || { printf 'cleanup: expected a socket at %q\n' "$p" >&2; return 1; } ;;
-      host.yml|no-proxy.yml|alert.sh|alert-capture.jsonl|proof-marker|known_hosts|\
-      serve-baseline.json|out|err|agent.out|agent.err|owner-run.out|owner-run.err|owner-log.out|\
-      owner-log.err|switch.json|switch.err|agent-run.json|agent-state.json|\
-      status.json|plist.json|agent-plist.xml|agent-plist-after.xml|\
-      owner-print.out|retained-tool.json|live-jobs-before.txt|live-jobs-after.txt|\
-      install.log|remove-sync.log|remove-sync-refuse.log|lock.out|lock.pid|\
-      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
-        [[ -f $p ]] || { printf 'cleanup: expected a file at %q\n' "$p" >&2; return 1; } ;;
-      *)
-        printf 'cleanup: unexpected entry %q; left in place\n' "$p" >&2
-        return 1 ;;
-    esac
-    files+=("$p")
-  done
-  for p in ${dirs[@]+"${dirs[@]}"}; do /bin/rm -rf -- "$p" || return 1; done
-  for p in ${files[@]+"${files[@]}"}; do /bin/rm -f -- "$p" || return 1; done
-  /bin/rm -f -- "$real/.prove-services-owned" || return 1
-  /bin/rmdir -- "$real" || return 1
+  allowed_named='host.yml no-proxy.yml alert.sh alert-capture.jsonl proof-marker known_hosts '
+  allowed_named+='serve-baseline.json out err agent.out agent.err owner-run.out owner-run.err owner-log.out owner-log.err '
+  allowed_named+='switch.json switch.err agent-run.json agent-state.json status.json plist.json agent-plist.xml agent-plist-after.xml '
+  allowed_named+='owner-print.out retained-tool.json live-jobs-before.txt live-jobs-after.txt '
+  allowed_named+='install.log remove-sync.log remove-sync-refuse.log lock.out lock.pid '
+  allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
+  proof_remove_work "$PS_WORK" "$PS_WORK_REAL" "$PS_WORK_TOKEN" '/private/tmp/ug-prove-services.*' .prove-services-owned \
+    'remote.git checkout installed-guard installed-matrix' "$allowed_named" 'ssh.sock' || return 1
   PS_WORK=''
   PS_WORK_REAL=''
   return 0
 }
 
 ps_work_is_ours() {
-  [[ -n ${PS_WORK_REAL:-} && -n ${PS_WORK:-} && -n ${PS_WORK_TOKEN:-} ]] || return 1
-  [[ $PS_WORK == "$PS_WORK_REAL" && -d $PS_WORK_REAL && ! -L $PS_WORK_REAL ]] || return 1
-  case $PS_WORK_REAL in
-    /private/tmp/ug-prove-services.*) ;;
-    *) return 1 ;;
-  esac
-  [[ -f $PS_WORK_REAL/.prove-services-owned && ! -L $PS_WORK_REAL/.prove-services-owned ]] || return 1
-  [[ $(<"$PS_WORK_REAL/.prove-services-owned") == "$PS_WORK_TOKEN" ]] || return 1
-  return 0
+  proof_work_owned "$PS_WORK" "$PS_WORK_REAL" "$PS_WORK_TOKEN" \
+    '/private/tmp/ug-prove-services.*' .prove-services-owned
 }
 
 ps_runtime_is_ours() {
@@ -723,21 +659,7 @@ ps_prepare_alert() {
   [[ -n ${PS_WORK:-} && -n ${PS_REMOTE:-} && -n ${PS_STEP_CONFIG:-} ]] ||
     ps_die 'call ps_load_config, ps_make_work and ps_prepare_remote first' 70
   (( ${#PS_KEY_FILES[@]} > 0 )) || ps_die 'no login keys loaded' 70
-  cat >"$PS_WORK/alert.sh" <<'SH' || ps_die 'cannot write the local alert capture' 1
-#!/bin/bash
-set -u
-umask 077
-if (($# < 1)); then exit 1; fi
-capture=$1
-if [[ -z $capture ]]; then exit 1; fi
-payload=$(/bin/cat) || exit 1
-if [[ -z $payload ]]; then exit 1; fi
-printf '%s\n' "$payload" >>"$capture" || exit 1
-exit 0
-SH
-  /bin/chmod 700 "$PS_WORK/alert.sh" || ps_die 'cannot make the alert capture executable' 1
-  : >"$PS_WORK/alert-capture.jsonl" || ps_die 'cannot make the alert capture file' 1
-  /bin/chmod 600 "$PS_WORK/alert-capture.jsonl" || ps_die 'cannot protect the alert capture file' 1
+  proof_install_alert_capture "$PS_WORK"
   PS_SYNC_CONFIG="$PS_WORK/host.yml"
   keys=$(printf '%s\n' ${PS_KEY_FILES[@]+"${PS_KEY_FILES[@]}"})
   "$PS_RUBY" -ryaml -e '
@@ -792,14 +714,10 @@ ps_commit_push() {
 }
 
 ps_run_setup() {
-  local log=$1 rc=0
+  local log=$1
   shift
   [[ -n ${PS_WORK:-} ]] || return 70
-  set +e
-  ( umask 022; "$PS_REPO/core/bin/ug-setup" "$@" ) 2>&1 | /usr/bin/tee "$log"
-  rc=${PIPESTATUS[0]}
-  set -e
-  return "$rc"
+  proof_run_setup "$PS_REPO" "$log" "$@"
 }
 
 ps_approve_withdrawal() {
@@ -878,25 +796,8 @@ ps_ssh_init() {
   [[ -f $PS_WORK/known_hosts && ! -L $PS_WORK/known_hosts ]] ||
     ps_build_known_hosts
   ps_ssh_preflight
-  PS_SSH_BASE=(
-    -F /dev/null
-    -i "$PS_SSH_KEY"
-    -o IdentitiesOnly=yes
-    -o PreferredAuthentications=publickey
-    -o PasswordAuthentication=no
-    -o KbdInteractiveAuthentication=no
-    -o StrictHostKeyChecking=yes
-    -o UserKnownHostsFile="$PS_WORK/known_hosts"
-    -o GlobalKnownHostsFile=/dev/null
-    -o HostKeyAlgorithms=ssh-ed25519
-    -o ConnectTimeout=15
-    -o ForwardAgent=no
-    -o ForwardX11=no
-    -o ClearAllForwardings=yes
-    -o ControlMaster=auto
-    -o ControlPath="$PS_WORK/ssh.sock"
-    -o ControlPersist=600
-  )
+  proof_ssh_base_args "$PS_SSH_KEY" "$PS_WORK/known_hosts" "$PS_WORK/ssh.sock"
+  PS_SSH_BASE=("${PROOF_SSH_BASE[@]}")
   "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} -o BatchMode=yes "$PS_ACCOUNT_NAME@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
   (( rc == 0 )) || ps_die "SSH login as $PS_ACCOUNT_NAME failed in BatchMode after the preflight check" 1
   PS_SSH_OPEN=1
@@ -943,18 +844,20 @@ ps_agent_sh() {
 }
 
 ps_switch_once() {
-  local rc=0
+  local rc=0 handover=0 arg
   [[ -x $PS_FOLDER/bin/ug-switch && -f $PS_INSTALLED_HOST ]] ||
     ps_die 'installed ug-switch or host.yml is missing' 1
-  case " $* " in
-    *' --old '*)
-      [[ -x $PS_REPO/migrate/ug-migrate ]] || ps_die 'migration command is missing' 1
-      "$PS_REPO/migrate/ug-migrate" handover --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
-      ;;
-    *)
-      "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
-      ;;
-  esac
+  for arg in "$@"; do
+    case $arg in
+      --old|--old-plist) handover=1 ;;
+    esac
+  done
+  if (( handover )); then
+    [[ -x $PS_REPO/migrate/ug-migrate ]] || ps_die 'migrate/ug-migrate is missing' 1
+    proof_handover "$PS_REPO" "$PS_INSTALLED_HOST" "$PS_WORK/switch.json" "$PS_WORK/switch.err" "$@" || rc=$?
+  else
+    "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+  fi
   PS_SWITCH_RC=$rc
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")
   PS_SWITCH_ERR=$(<"$PS_WORK/switch.err")

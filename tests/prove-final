@@ -8,22 +8,10 @@ umask 077
 repo=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 tests=$repo/tests
 drivers=$tests/proof-drivers
+# shellcheck source=tests/proof-lib/result.bash
+source "$tests/proof-lib/result.bash" || { printf 'prove-final: cannot read proof-lib/result.bash\n' >&2; exit 70; }
 launch_cases=(C09.18 C09.19 C09.20 C09.21 C09.22 C09.23 C09.24 C10.12 C10.14 C10.15 C10.16 C10.20)
 serve_cases=(C11.01 C11.02 C11.15 C11.16)
-
-proof_step() {
-  local label=$1 expected=$2 rc=0 last
-  shift 2
-  printf '\n%s starting %s\n' "$(date -u +%FT%TZ)" "$label"
-  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || rc=$?
-  last=$(/usr/bin/awk 'NF{last=$0} END{print last}' "$work/$label.log")
-  if (( rc == 0 )) && [[ $last != "$expected" && ( $expected == PASS || $last != "$expected "* ) ]]; then rc=1; fi
-  printf '%s\t%s\t%s\n' "$label" "$rc" "$(date -u +%FT%TZ)" >>"$work/results.tsv"
-  if (( rc != 0 )); then
-    printf 'FAIL %s (exit %s); stopped. Private results: %s\n' "$label" "$rc" "$work" >&2
-    return "$rc"
-  fi
-}
 
 proof_main() {
   local work config id token

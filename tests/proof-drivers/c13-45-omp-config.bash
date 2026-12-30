@@ -19,12 +19,6 @@ version_output=$("$bin" --version 2>/dev/null) || c13_skip 'the installed OMP bi
   c13_skip "OMP 19.8.12 is required, found: $version_output"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c13-45.XXXXXX") || c13_die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work && $work == "${TMPDIR:-/tmp}"/ug-c13-45.* ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
@@ -51,13 +45,6 @@ if /usr/bin/ruby -e 'File.open(ARGV[0], "rb") { |f| f.read(1) }; exit 0' "$prote
   c13_die 'the proof cannot deny the protected read at the OS layer'
 fi
 
-js_quote() {
-  local s=$1
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  s=${s//$'\n'/\\n}
-  printf '"%s"' "$s"
-}
 protected_js=$(js_quote "$protected_file")
 evidence_js=$(js_quote "$evidence")
 cat >"$extension" <<EOF

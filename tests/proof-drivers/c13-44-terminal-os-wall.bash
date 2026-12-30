@@ -23,12 +23,6 @@ c13_require_present "$UG_PROOF_HOME_LINK" 'placed home link'
 c13_require_present "$C13_ROOT/owner/host.yml" 'owner config'
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c13-44.XXXXXX") || c13_die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work && $work == "${TMPDIR:-/tmp}"/ug-c13-44.* ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP

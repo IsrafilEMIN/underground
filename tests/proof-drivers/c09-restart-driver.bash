@@ -9,6 +9,14 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 umask 077
 
+driver_script=${BASH_SOURCE[0]}
+[[ $driver_script == */* ]] || driver_script=./$driver_script
+driver_lib=$(cd -P "${driver_script%/*}/../proof-lib" && pwd -P) || exit 70
+# shellcheck source=tests/proof-lib/result.bash
+source "$driver_lib/result.bash" || exit 70
+# shellcheck source=tests/proof-lib/c09.bash
+source "$driver_lib/c09.bash" || exit 70
+
 usage() {
   cat <<'EOF'
 usage: c09-restart-driver.bash --help
@@ -77,17 +85,8 @@ refuse_usage() {
 }
 
 case_proof() {
-  case $1 in
-    C09.112) printf '%s' sync_tools_start_before_login_single_instance ;;
-    C09.113) printf '%s' interrupted_sync_tool_work_resumes_once ;;
-    C09.114) printf '%s' delayed_network_fails_closed_then_recovers_once ;;
-    C09.115) printf '%s' missed_schedule_matches_declared_policy ;;
-    C09.116) printf '%s' pending_event_same_id_one_receiver_effect ;;
-    C09.117) printf '%s' runner_oncall_single_instance_one_effect ;;
-    C09.118) printf '%s' uncertain_effect_stays_pending_no_duplicate ;;
-    C09.119) printf '%s' disabled_off_and_crash_loop_stopped_reported ;;
-    *) return 1 ;;
-  esac
+  proof_case_row "$driver_lib/cases/restart-device.tsv" "${1:-}" || return 1
+  printf '%s' "$PROOF_CASE_EFFECT"
 }
 
 case_id=''
@@ -123,30 +122,25 @@ if ((check)); then
   [[ -z $observe ]] || refuse_usage '--check cannot be combined with --observe'
   trigger="tests/proof-drivers/c09-restart-driver.bash --check --case $case_id"
   if [[ $(/usr/bin/uname -s 2>/dev/null) != Darwin ]]; then
-    printf 'skip %s %s: device-only proof requires macOS; external proof trigger: %s; capture a bundle on the disposable Mac and run --observe DIR\n' \
-      "$case_id" "$proof" "$trigger" >&2
-    exit 77
+    c09_skip "$case_id" "$proof" 'device-only proof requires macOS' "$trigger" \
+      '; capture a bundle on the disposable Mac and run --observe DIR'
   fi
   if [[ ${UG_C09_DEVICE_PROOF:-} != 1 || ${UG_C09_DISPOSABLE_MAC:-} != offline ]]; then
-    printf 'skip %s %s: device-only proof requires an isolated offline disposable Mac; set UG_C09_DEVICE_PROOF=1 and UG_C09_DISPOSABLE_MAC=offline only there; external proof trigger: %s; capture a bundle on the disposable Mac and run --observe DIR\n' \
-      "$case_id" "$proof" "$trigger" >&2
-    exit 77
+    c09_skip "$case_id" "$proof" \
+      'device-only proof requires an isolated offline disposable Mac; set UG_C09_DEVICE_PROOF=1 and UG_C09_DISPOSABLE_MAC=offline only there' \
+      "$trigger" '; capture a bundle on the disposable Mac and run --observe DIR'
   fi
   if [[ ${EUID:-$(id -u)} == 0 ]]; then
-    printf 'skip %s %s: run as the non-root proof owner on the disposable Mac; external proof trigger: %s\n' \
-      "$case_id" "$proof" "$trigger" >&2
-    exit 77
+    c09_skip "$case_id" "$proof" 'run as the non-root proof owner on the disposable Mac' "$trigger"
   fi
   root=${UG_C09_PROOF_ROOT:-/opt/underground}
   published=${UG_C09_PROOF_STATUS:-/Users/Shared/underground-status/underground.json}
   if [[ ! -d $root || -L $root || ! -x $root/bin/ug-status || ! -r $published ]]; then
-    printf 'skip %s %s: requires readable installed commands under %s and published status %s; external proof trigger: %s\n' \
-      "$case_id" "$proof" "$root" "$published" "$trigger" >&2
-    exit 77
+    c09_skip "$case_id" "$proof" \
+      "requires readable installed commands under $root and published status $published" "$trigger"
   fi
-  printf 'ready %s %s: device-only preconditions met; capture before-login and after-login observations into a private bundle, then run: %s --observe DIR\n' \
-    "$case_id" "$proof" "${0##*/}"
-  exit 0
+  c09_ready "$case_id" "$proof" \
+    "device-only preconditions met; capture before-login and after-login observations into a private bundle, then run: ${0##*/} --observe DIR"
 fi
 [[ -n $observe ]] || refuse_usage 'choose --check or --observe DIR'
 ruby_bin=/usr/bin/ruby

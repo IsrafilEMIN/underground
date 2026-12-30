@@ -20,12 +20,6 @@ version_output=$("$bin" --version 2>/dev/null) || c13_skip 'the installed OpenCo
 c13_require_root
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c13-08.XXXXXX") || c13_die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work && $work == "${TMPDIR:-/tmp}"/ug-c13-08.* ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
@@ -38,12 +32,6 @@ evidence=$work/opencode-evidence.json
 mkdir -p "$home" "$project" "$tmp" "$cfgdir/plugins" || c13_die 'cannot make the disposable OpenCode folders'
 chmod 700 "$home" "$tmp" || c13_die 'cannot close the disposable OpenCode home'
 
-js_quote() {
-  local s=$1
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  printf '"%s"' "$s"
-}
 root_js=$(js_quote "$C13_ROOT")
 published_js=$(js_quote "$C13_PUBLISHED")
 evidence_js=$(js_quote "$evidence")

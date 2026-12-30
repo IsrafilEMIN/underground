@@ -245,7 +245,14 @@ pd_case_uncertain_shutdown_old_not_restarted() {
 }
 
 pd_case_interrupted_move_rolled_back_verified() {
+  local handover=$PD_WORK/handover.sh
   pd_prepare_move pslowtick c10-20
+  cat >"$handover" <<SH || ps_die 'cannot write the handover wrapper' 1
+#!/bin/bash
+source "$PS_REPO/tests/proof-lib/setup.bash" || exit 70
+proof_handover "$PS_REPO" "$PS_INSTALLED_HOST" "$PS_WORK/switch.json" "$PS_WORK/switch.err" "\$@"
+SH
+  chmod 700 "$handover" || ps_die 'cannot protect the handover wrapper' 1
   # Bash background jobs inherit SIGINT ignored. Spawn from foreground Ruby instead.
   PS_SWITCH_RC=0
   "$PS_RUBY" -rjson -e '
@@ -273,7 +280,7 @@ pd_case_interrupted_move_rolled_back_verified() {
       sleep 0.2
     end
   ' "$PS_WORK/switch.json" "$(ps_owner_plist pslowtick)" "$PS_FOLDER/owner/services.applied.json" "user/$PS_OWNER_UID/underground.svc.pslowtick" \
-    "$PS_REPO/migrate/ug-migrate" handover --config "$PS_INSTALLED_HOST" --json --wait 30 \
+    "$handover" --wait 30 \
     --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
     --receipt "$PS_PROOF_REC" --move-id c10-20 on pslowtick || PS_SWITCH_RC=$?
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")

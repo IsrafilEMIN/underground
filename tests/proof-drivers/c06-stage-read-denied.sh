@@ -8,83 +8,29 @@ case_name=C06.14
 proof_name=owner_content_unreadable_in_stage
 trigger='sudo tests/proof-drivers/c06-stage-read-denied.sh --scratch-root /private/tmp/c06-read-new'
 
-skip() {
-  printf 'skip %s %s: %s; external proof trigger: %s\n' "$case_name" "$proof_name" "$1" "$trigger" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+# shellcheck source=tests/proof-lib/c06.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/c06.bash" || exit 70
 usage() {
   printf 'usage: c06-stage-read-denied.sh --scratch-root /private/tmp/NEW_DIR\n' >&2
 }
 
 scratch=''
-cleanup() {
-  local rc=$?
-  if [[ -n ${scratch:-} && ( -e $scratch || -L $scratch ) ]]; then
-    rm -rf -- "$scratch" || rc=1
-  fi
-  exit "$rc"
-}
-
 if [[ $# -eq 0 ]]; then
   skip 'deferred proof: run the root macOS unreadable-owner-content proof with the external proof trigger'
 fi
-while [[ $# -gt 0 ]]; do
-  case $1 in
-    --scratch-root)
-      [[ $# -ge 2 ]] || { usage; exit 64; }
-      scratch=$2
-      shift 2
-      ;;
-    -h|--help) usage; exit 0 ;;
-    *) usage; exit 64 ;;
-  esac
-done
-
-[[ -n $scratch && $scratch =~ ^/private/tmp/[A-Za-z0-9._-]+$ ]] ||
-  skip '--scratch-root must name a new direct child of /private/tmp with a plain name'
-[[ ${scratch##*/} != . && ${scratch##*/} != .. ]] ||
-  skip '--scratch-root must name a new direct child of /private/tmp with a plain name'
-[[ -d /private/tmp && ! -L /private/tmp ]] || skip '/private/tmp is not an existing directory'
-[[ ! -e $scratch && ! -L $scratch ]] || skip "scratch root $scratch must not already exist"
+c06_parse_stage_args "$@"
+c06_require_scratch
 
 [[ $(uname -s) == Darwin ]] || skip 'this proof needs macOS sandbox-exec and the _ugstage account'
 [[ ${EUID:-$(id -u)} -eq 0 ]] || skip "run as root via sudo: $trigger"
 
-stage_uid=$(id -u _ugstage 2>/dev/null || true)
-[[ $stage_uid =~ ^[1-9][0-9]*$ ]] || skip 'the _ugstage account must exist with a nonzero uid'
-[[ $stage_uid != 0 ]] || skip '_ugstage must not be root'
-stage_gid=$(id -g _ugstage 2>/dev/null || true)
-[[ $stage_gid =~ ^[0-9]+$ ]] || skip 'cannot resolve the _ugstage group'
-stage_check=$(sudo -n -u _ugstage -- /usr/bin/id -u 2>/dev/null || true)
-[[ $stage_check == "$stage_uid" ]] ||
-  skip "sudo -n -u _ugstage must work without a password and return uid $stage_uid (got '${stage_check:-none}')"
-
-sandbox_bin=$(command -v sandbox-exec 2>/dev/null || true)
-[[ -n $sandbox_bin && $sandbox_bin == /* && -x $sandbox_bin ]] ||
-  skip 'sandbox-exec is missing; the production network isolation cannot run'
-unset -f timeout 2>/dev/null || true
-timeout_bin=$(command -v timeout 2>/dev/null || true)
-[[ -n $timeout_bin && $timeout_bin == /* && -x $timeout_bin ]] ||
-  skip 'timeout is missing from the fixed PATH; the production start test has no limit'
-
-script=${BASH_SOURCE[0]}
-[[ $script == */* ]] || script=./$script
-repo=$(cd -P "${script%/*}/../.." && pwd -P) || skip 'cannot find the source tree'
-lib=$repo/core/lib/install-tool.bash
-[[ -f $lib && ! -L $lib && -f $repo/core/lib/base.bash && -f $repo/core/lib/exit-codes ]] ||
-  skip "the production install library is missing under $repo/core/lib"
-
-# shellcheck source=core/lib/install-tool.bash disable=SC1091
-source "$lib"
-
-mkdir -- "$scratch" || die "cannot create scratch root $scratch"
-trap cleanup EXIT
-chown root:wheel "$scratch" || die 'cannot set scratch root owner'
-chmod 755 "$scratch" || die 'cannot set scratch root mode 755'
+c06_require_stage_uid
+c06_require_stage_group
+c06_require_sandbox_timeout
+c06_find_repo "${BASH_SOURCE[0]}"
+c06_init_scratch
 
 observer=$scratch/observer
 mkdir -- "$observer" || die 'cannot create the observer folder'

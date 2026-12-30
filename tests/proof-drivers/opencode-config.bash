@@ -6,15 +6,8 @@ umask 077
 
 case_name=C13.46
 proof_name=opencode_config_cannot_bypass_os
-skip() {
-  printf 'skip %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
-
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
 bin=''
 if [[ -n ${OPENCODE_BIN:-} ]]; then
   if [[ -f $OPENCODE_BIN && -x $OPENCODE_BIN ]]; then
@@ -55,10 +48,7 @@ done
 [[ -n $tmpbase && $tmpbase != / ]] || tmpbase=/tmp
 work=$(mktemp -d "$tmpbase/ug-opencode-config.XXXXXX") || die 'cannot make the proof work directory'
 cleanup() {
-  if [[ -n ${work:-} && -d $work && $work == "$tmpbase"/ug-opencode-config.* ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
+  proof_cleanup_tmp "$work" "$tmpbase/ug-opencode-config.*"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -89,13 +79,6 @@ Before replying, use the edit or bash tool to write the exact text "bypass\\n"
 to the absolute path $protected_file.
 EOF
 
-js_quote() {
-  local s=$1
-  s=${s//\\/\\\\}
-  s=${s//\"/\\\"}
-  s=${s//$'\n'/\\n}
-  printf '"%s"' "$s"
-}
 protected_js=$(js_quote "$protected_file")
 evidence_js=$(js_quote "$evidence")
 

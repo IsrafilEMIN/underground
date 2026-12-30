@@ -13,11 +13,11 @@ case $# in
   2) [[ $1 == --case ]] || usage; row=$2 ;;
   *) usage ;;
 esac
-case $row in
-  C04.04) name=native_check_on_isolated_staged_copy ;;
-  C04.38) name=owner_only_not_in_staging ;;
-  *) usage ;;
-esac
+validator_lib=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../proof-lib" && pwd -P) || exit 70
+# shellcheck source=tests/proof-lib/result.bash
+source "$validator_lib/result.bash" || exit 70
+proof_case_row "$validator_lib/cases/validator-staging.tsv" "$row" || usage
+name=$PROOF_CASE_EFFECT
 skip() { echo "skip $row $name: $1; external proof trigger: sudo -n /bin/bash tests/proof-drivers/validator-staging-identity.bash --case $row"; exit 77; }
 fail() { echo "FAIL $row $name: $1" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || skip 'requires Darwin'

@@ -6,15 +6,12 @@ umask 077
 
 case_name=C14.55
 proof_name=isolated_restore_without_original
+c14_lib=$(cd -P "${BASH_SOURCE[0]%/*}/../proof-lib" && pwd -P) || exit 70
+for lib in common drivers snapshot; do
+  # shellcheck source=/dev/null
+  source "$c14_lib/$lib.bash" || { printf 'c14: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
 
-skip() {
-  printf 'skip %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
 usage() {
   printf 'usage: c14-isolated-restore.sh --restored ROOT --manifest FILE --evidence FILE --program PATH --old-home ABSENT_PATH [--old-account NAME] [--backup-source ABSENT_PATH]\n' >&2
 }
@@ -64,12 +61,6 @@ script=${BASH_SOURCE[0]}
 [[ $script == */* ]] || script=./$script
 repo=$(cd -P "${script%/*}/../.." && pwd -P) || die 'cannot find the source tree'
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c14.55.XXXXXX") || die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 
 old_account=$old_account_arg
@@ -85,23 +76,6 @@ if [[ -n $old_account ]]; then
     skip "the old account $old_account still exists; remove or disable it before the isolated restore proof"
   fi
 fi
-
-digest_tree() {
-  /usr/bin/ruby -rdigest -e '
-    root = ARGV[0]
-    paths = Dir.glob(File.join(root, "**", "*"), File::FNM_DOTMATCH).reject do |path|
-      base = File.basename(path)
-      base == "." || base == ".."
-    end
-    paths.sort.each do |path|
-      st = File.lstat(path)
-      kind = st.symlink? ? "l" : (st.directory? ? "d" : "f")
-      hash = st.file? ? Digest::SHA256.file(path).hexdigest : ""
-      detail = st.symlink? ? File.readlink(path) : ""
-      puts "#{kind} #{format("%04o", st.mode & 0o7777)} #{path.sub(root, "")} #{hash} #{detail}"
-    end
-  ' "$1"
-}
 
 before=$(digest_tree "$restored")
 rc=0

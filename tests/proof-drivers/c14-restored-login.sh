@@ -6,15 +6,12 @@ umask 077
 
 case_name=C14.67
 proof_name=restored_login_requires_reauthorization
+c14_lib=$(cd -P "${BASH_SOURCE[0]%/*}/../proof-lib" && pwd -P) || exit 70
+for lib in common drivers; do
+  # shellcheck source=/dev/null
+  source "$c14_lib/$lib.bash" || { printf 'c14: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
 
-skip() {
-  printf 'skip %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
 usage() {
   printf 'usage: c14-restored-login.sh --restored-home DIR --evidence FILE --login-probe COMMAND\n' >&2
 }
@@ -48,12 +45,6 @@ script=${BASH_SOURCE[0]}
 [[ $script == */* ]] || script=./$script
 repo=$(cd -P "${script%/*}/../.." && pwd -P) || die 'cannot find the source tree'
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c14.67.XXXXXX") || die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 
 rc=0

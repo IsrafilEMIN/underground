@@ -11,13 +11,7 @@ TRIGGER='UG_PROOF_TRANSITIONS set to recorded no-harness, OMP, OpenCode, Hermes 
 source "${BASH_SOURCE[0]%/*}/c13-common.bash"
 
 C13_48_WORK=''
-c13_48_cleanup() {
-  if [[ -n ${C13_48_WORK:-} && -d $C13_48_WORK && $C13_48_WORK == "${TMPDIR:-/tmp}"/ug-c13-48.* ]]; then
-    chmod -R u+rwx -- "$C13_48_WORK" 2>/dev/null || true
-    rm -rf -- "$C13_48_WORK" 2>/dev/null || true
-  fi
-}
-trap c13_48_cleanup EXIT
+trap 'proof_cleanup_tmp "${C13_48_WORK:-}" "${TMPDIR:-/tmp}/ug-c13-48.*"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -46,58 +40,13 @@ c13_record_transition() {
   c13_deny_read "$C13_ROOT/owner/host.yml" ||
     c13_die 'the OS wall allowed reading the owner config during the harness swap'
   harnesses=$(c13_harness_list)
-  /usr/bin/ruby -rjson -e '
-def normalize(value)
-  case value
-  when Hash
-    value.each_with_object({}) do |(key, item), out|
-      next if key == "age_seconds"
-      out[key] = normalize(item)
-    end
-  when Array
-    value.map { |item| normalize(item) }
-  else
-    value
-  end
-end
-def normalize_mcp(rows)
-  rows.map do |row|
-    copy = row.dup
-    result = copy["result"]
-    if result.is_a?(Hash) && result["content"].is_a?(Array)
-      result = result.dup
-      result["content"] = result["content"].map do |part|
-        next part unless part.is_a?(Hash) && part["text"].is_a?(String) && part["text"].lstrip.start_with?("{")
-        item = part.dup
-        begin
-          item["text"] = JSON.generate(normalize(JSON.parse(part["text"])))
-        rescue JSON::ParserError
-          nil
-        end
-        item
-      end
-      copy["result"] = result
-    end
-    normalize(copy)
-  end
-end
-work = ARGV[0]
-phase = ARGV[1]
-harnesses = ARGV[2].split(",").reject(&:empty?).sort
-status = normalize(JSON.parse(File.read(File.join(work, "status.json"))))
-client = normalize(JSON.parse(File.read(File.join(work, "client.json"))))
-api = normalize(JSON.parse(File.read(File.join(work, "api.json"))))
-client_log = normalize(JSON.parse(File.read(File.join(work, "client-log.json"))))
-client_events = normalize(JSON.parse(File.read(File.join(work, "client-events.json"))))
-api_log = normalize(JSON.parse(File.read(File.join(work, "api-log.json"))))
-api_events = normalize(JSON.parse(File.read(File.join(work, "api-events.json"))))
-services = normalize(JSON.parse(File.read(File.join(work, "services.json"))))
-switch_view = normalize(JSON.parse(File.read(File.join(work, "switch-services.json"))))
-log_rows = File.read(File.join(work, "log.jsonl")).lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) }
-events = File.read(File.join(work, "events-replay.jsonl")).lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) }
-mcp = normalize_mcp(File.read(File.join(work, "mcp.jsonl")).lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) })
+  /usr/bin/ruby -rjson -e "$(c13_snapshot_ruby_helpers)" -e '
+work, phase, harnesses, out = ARGV[0, 4]
+harnesses = harnesses.split(",").reject(&:empty?).sort
+views = c13_snapshot_views(work)
+status = views["status"]
 abort "missing public stream id" unless status["stream_id"].is_a?(String) && !status["stream_id"].empty?
-out = {
+doc = {
   "phase" => phase,
   "harnesses" => harnesses,
   "stream_id" => status["stream_id"],
@@ -105,21 +54,9 @@ out = {
   "run" => status["run"],
   "event_cursor" => status["event_cursor"],
   "occurrences" => Array(status["messages"]).map { |m| [m["id"], m["occurrence_id"]] }.sort,
-  "wall_ok" => true,
-  "status" => status,
-  "client" => client,
-  "api" => api,
-  "client_log" => client_log,
-  "client_events" => client_events,
-  "api_log" => api_log,
-  "api_events" => api_events,
-  "mcp" => mcp,
-  "services" => services,
-  "switch" => switch_view,
-  "log" => log_rows,
-  "events" => events
-}
-File.write(ARGV[3], JSON.generate(out) + "\n")
+  "wall_ok" => true
+}.merge(views)
+File.write(out, JSON.generate(doc) + "\n")
 ' "$work" "$phase" "$harnesses" "$out" || c13_die 'cannot write the transition snapshot'
   rm -rf -- "$work" 2>/dev/null || true
   C13_48_WORK=''

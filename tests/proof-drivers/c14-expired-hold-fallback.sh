@@ -6,15 +6,12 @@ umask 077
 
 case_name=C14.62
 proof_name=expired_hold_fallback_available
+c14_lib=$(cd -P "${BASH_SOURCE[0]%/*}/../proof-lib" && pwd -P) || exit 70
+for lib in common drivers snapshot; do
+  # shellcheck source=/dev/null
+  source "$c14_lib/$lib.bash" || { printf 'c14: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
 
-skip() {
-  printf 'skip %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
 usage() {
   printf 'usage: c14-expired-hold-fallback.sh --manifest FILE --evidence FILE --old-root DIR --new-root DIR\n' >&2
 }
@@ -64,30 +61,7 @@ now=$(date +%s)
 ' "$evidence" "$now" 2>/dev/null ||
   skip 'the expired hold proof requires evidence without approval and a time at least 30 full days after the last handover and shutdown'
 
-digest_tree() {
-  /usr/bin/ruby -rdigest -e '
-    root = ARGV[0]
-    paths = Dir.glob(File.join(root, "**", "*"), File::FNM_DOTMATCH).reject do |path|
-      base = File.basename(path)
-      base == "." || base == ".."
-    end
-    paths.sort.each do |path|
-      st = File.lstat(path)
-      kind = st.symlink? ? "l" : (st.directory? ? "d" : "f")
-      hash = st.file? ? Digest::SHA256.file(path).hexdigest : ""
-      detail = st.symlink? ? File.readlink(path) : ""
-      puts "#{kind} #{format("%04o", st.mode & 0o7777)} #{path.sub(root, "")} #{hash} #{detail}"
-    end
-  ' "$1"
-}
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c14.62.XXXXXX") || die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 
 old_before=$(digest_tree "$old_root")

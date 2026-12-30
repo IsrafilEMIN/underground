@@ -98,6 +98,12 @@ agent_run_dirs=()
 status_raw=''
 status_rc=0
 
+proof_libs=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/proof-lib
+for lib in common ssh status alert setup work snapshot result drivers table attacks; do
+  # shellcheck source=/dev/null
+  source "$proof_libs/$lib.bash" || { printf 'prove-tools: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
+
 usage() {
   cat <<'TEXT'
 usage: tests/prove-tools --config <host.yml>
@@ -140,137 +146,16 @@ Exit codes: 0 passed, 1 failed, 64 usage, 77 unsafe preflight, 78 settings,
 TEXT
 }
 
-die() {
-  local msg=$1 code=${2:-1}
-  printf 'FAIL: %s\n' "$msg" >&2
-  exit "$code"
-}
-
-step() {
-  printf '\n== %s ==\n' "$1"
-}
-
-ok() {
-  printf 'ok: %s\n' "$1"
-}
-
-mode_of() { /usr/bin/stat -f '%Lp' "$1"; }
-uid_of() { /usr/bin/stat -f '%u' "$1"; }
-file_hash() { /usr/bin/shasum -a 256 "$1" | /usr/bin/awk '{ print $1 }'; }
-short() { printf '%s' "${1:0:12}"; }
-
-shq() {
-  local s=$1
-  case $s in
-    *"'"*|*$'\n'*|*$'\r'*) die "a path for ssh is not safe to quote" 77 ;;
-  esac
-  printf "'%s'" "$s"
-}
-
-g() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    "$GIT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false \
-    -c commit.gpgsign=false -c user.name=proof -c user.email=proof@example.invalid "$@"
-}
-
-runtime_exists() {
-  if [[ -n ${installed_host:-} && ( -e $installed_host || -L $installed_host ) ]]; then return 0; fi
-  if [[ -n ${folder:-} ]]; then
-    [[ -e $folder/bin || -L $folder/bin || -e $folder/lib || -L $folder/lib ]] && return 0
-  fi
-  if [[ -n ${owner_home:-} ]]; then
-    [[ -e $owner_home/Library/LaunchAgents/underground.sources.plist ||
-       -L $owner_home/Library/LaunchAgents/underground.sources.plist ]] && return 0
-  fi
-  [[ -e $DAEMON_PLIST || -L $DAEMON_PLIST ]] && return 0
-  if [[ -n ${owner_uid:-} ]] && /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then return 0; fi
-  /bin/launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1 && return 0
-  return 1
-}
-
-ssh_close() {
-  if (( ssh_master_open )); then
-    "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -O exit "$account_name@127.0.0.1" >/dev/null 2>&1 || true
-    ssh_master_open=0
-  fi
-}
-
 safe_remove_work() {
-  local real left name me p
   if [[ -z ${work:-} || -z ${work_real:-} || -z ${work_token:-} ]]; then return 0; fi
   if [[ ! -e $work && ! -L $work ]]; then return 0; fi
-  if [[ -L $work || ! -d $work ]]; then
-    printf 'cleanup: refusing to remove non-folder %s\n' "$work" >&2
-    return 1
-  fi
-  case $work in
-    /private/tmp/ug-prove-tools.*) ;;
-    *) printf 'cleanup: refusing unexpected path %s\n' "$work" >&2; return 1 ;;
-  esac
-  real=$(cd "$work" 2>/dev/null && pwd -P) || { printf 'cleanup: cannot resolve %s\n' "$work" >&2; return 1; }
-  if [[ $real != "$work_real" ]]; then printf 'cleanup: path changed %s\n' "$work" >&2; return 1; fi
-  me=$(/usr/bin/id -u)
-  if [[ $(/usr/bin/stat -f '%u' "$work_real") != "$me" ]]; then
-    printf 'cleanup: owner changed on %s\n' "$work_real" >&2
-    return 1
-  fi
-  if [[ ! -f $work_real/.prove-tools-owned || -L $work_real/.prove-tools-owned ]]; then
-    printf 'cleanup: ownership marker is missing in %s\n' "$work_real" >&2
-    return 1
-  fi
-  if [[ $(<"$work_real/.prove-tools-owned") != "$work_token" ]]; then
-    printf 'cleanup: ownership marker does not match in %s\n' "$work_real" >&2
-    return 1
-  fi
-  for name in remote.git checkout; do
-    p="$work_real/$name"
-    if [[ -e $p || -L $p ]]; then
-      if [[ -L $p || ! -d $p ]]; then
-        printf 'cleanup: %s is not a plain folder\n' "$p" >&2
-        return 1
-      fi
-      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-        printf 'cleanup: owner changed on %s\n' "$p" >&2
-        return 1
-      fi
-      /bin/rm -rf -- "$p" || return 1
-    fi
-  done
-  for name in host.yml alert.sh alert-capture.jsonl proof-marker prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock dl-owners unpack-owners fake-wish.json wish.saved .prove-tools-owned; do
-    p="$work_real/$name"
-    if [[ -e $p || -L $p || -S $p ]]; then
-      if [[ -L $p ]]; then
-        printf 'cleanup: unexpected link %s\n' "$p" >&2
-        return 1
-      fi
-      if [[ ! -S $p && ! -f $p ]]; then
-        printf 'cleanup: unexpected entry %s\n' "$p" >&2
-        return 1
-      fi
-      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-        printf 'cleanup: owner changed on %s\n' "$p" >&2
-        return 1
-      fi
-      /bin/rm -f -- "$p" || return 1
-    fi
-  done
-  left=$(/bin/ls -A "$work_real" 2>/dev/null) || return 1
-  if [[ -n $left ]]; then
-    printf 'cleanup: work folder %s has unexpected entries; left in place\n' "$work_real" >&2
-    return 1
-  fi
-  /bin/rmdir -- "$work_real" || return 1
+  proof_remove_work "$work" "$work_real" "$work_token" '/private/tmp/ug-prove-tools.*' .prove-tools-owned \
+    'remote.git checkout' \
+    'host.yml alert.sh alert-capture.jsonl proof-marker prove.log remove-sync.log remove-sync-2.log known_hosts dl-owners unpack-owners fake-wish.json wish.saved' \
+    'ssh.sock' || return 1
   work=''
   work_real=''
   return 0
-}
-
-record_has_kind() {
-  local kind=$1 rc=0
-  /usr/bin/grep -Eq "^$kind " "$record" 2>/dev/null || rc=$?
-  if (( rc == 0 )); then return 0; fi
-  if (( rc == 1 )); then return 1; fi
-  die "cannot search the account record; refusing to continue" 77
 }
 
 record_has_line() {
@@ -616,10 +501,6 @@ check_retained_tools() {
   fi
 }
 
-current_target() {
-  "$RUBY" -e 'puts File.readlink(ARGV[0])' "$folder/config/current"
-}
-
 preflight_state() {
   local entry kind any_retained=0 p
   if [[ ! -f $record || -L $record || ! -r $record ]]; then
@@ -777,20 +658,7 @@ prepare_repo() {
 }
 
 prepare_alert() {
-  cat >"$work/alert.sh" <<'SH' || die "cannot write the local alert capture"
-#!/bin/bash
-set -u
-umask 077
-[[ $# -eq 1 && -n $1 ]] || exit 1
-capture=$1
-payload=$(/bin/cat) || exit 1
-[[ -n $payload ]] || exit 1
-printf '%s\n' "$payload" >>"$capture" || exit 1
-exit 0
-SH
-  chmod 700 "$work/alert.sh" || die "cannot make the local alert capture executable"
-  : >"$work/alert-capture.jsonl" || die "cannot make the alert capture file"
-  chmod 600 "$work/alert-capture.jsonl" || die "cannot protect the alert capture file"
+  proof_install_alert_capture "$work" 'cannot make the local alert capture executable'
   sync_config="$work/host.yml"
   PROVE_EVERY=$EVERY "$RUBY" -ryaml -e '
 require "yaml"
@@ -826,17 +694,6 @@ check_config() {
     die "proof host.yml check refused with exit $rc: $out" "$rc"
   fi
   ok "proof host.yml passes ug-setup --check (local remote, local alerts, no secret)"
-}
-
-run_setup() {
-  local log=$1
-  shift
-  local rc=0
-  set +e
-  ( umask 022; "$repo/core/bin/ug-setup" "$@" ) 2>&1 | /usr/bin/tee "$log"
-  rc=${PIPESTATUS[0]}
-  set -e
-  return "$rc"
 }
 
 run_prove() {
@@ -1055,106 +912,6 @@ verify_installed() {
   ok "installed state matches: account, _ugstage, root commands/libs, dirs, host.yml, launchd agent and daemon"
 }
 
-ssh_init() {
-  local rc=0 out
-  cp "$folder/lib/known_hosts" "$work/known_hosts" || die "cannot copy the pinned host key"
-  chmod 600 "$work/known_hosts" || die "cannot protect the known_hosts copy"
-  ssh_base=(
-    -F /dev/null
-    -i "$ssh_key"
-    -o IdentitiesOnly=yes
-    -o PreferredAuthentications=publickey
-    -o PasswordAuthentication=no
-    -o KbdInteractiveAuthentication=no
-    -o StrictHostKeyChecking=yes
-    -o UserKnownHostsFile="$work/known_hosts"
-    -o GlobalKnownHostsFile=/dev/null
-    -o HostKeyAlgorithms=ssh-ed25519
-    -o ConnectTimeout=15
-    -o ForwardAgent=no
-    -o ForwardX11=no
-    -o ClearAllForwardings=yes
-    -o ControlMaster=auto
-    -o ControlPath="$work/ssh.sock"
-    -o ControlPersist=600
-  )
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o BatchMode=yes "$account_name@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
-  if (( rc != 0 )); then
-    if [[ -t 0 ]]; then
-      printf 'SSH login as %s needs your key passphrase; type it once:\n' "$account_name"
-      if ! "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o NumberOfPasswordPrompts=0 "$account_name@127.0.0.1" /usr/bin/true; then
-        die "SSH login as $account_name failed; check the step 1 login proof and key" 1
-      fi
-    else
-      die "SSH login as $account_name failed in BatchMode and no terminal is attached for a key passphrase" 1
-    fi
-  fi
-  ssh_master_open=1
-  out=$(agent_ssh "/usr/bin/id -un") || die "cannot run a command by SSH as $account_name"
-  [[ $out == "$account_name" ]] || die "SSH command ran as unexpected user $out" 77
-  ok "SSH login as the agent account works from the pinned host key"
-}
-
-agent_ssh() {
-  local command=$1
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
-}
-
-agent_ssh_in() {
-  local command=$1 file=$2
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command" <"$file"
-}
-
-read_status() {
-  local rc=0
-  status_raw=$("$folder/bin/ug-status" --json 2>/dev/null) || rc=$?
-  status_rc=$rc
-  if (( rc != 0 && rc != 1 )); then return 1; fi
-  [[ -n ${status_raw:-} ]] || return 1
-  return 0
-}
-
-status_state() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e 'd = JSON.parse(STDIN.read); puts d["state"].to_s'
-}
-
-status_commit() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-fact = Array(d["facts"]).find { |f| f["name"] == "delivered commit" }
-puts(fact ? fact["text"].to_s : "")
-'
-}
-
-status_message_ids() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-puts Array(d["messages"]).map { |m| m["id"].to_s }.sort.join(",")
-'
-}
-
-status_message_text() {
-  local id=$1
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-m = Array(d["messages"]).find { |x| x["id"].to_s == ARGV[0] }
-puts(m ? m["text"].to_s : "")
-' "$id"
-}
-
-status_last_run() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e 'd = JSON.parse(STDIN.read); puts d["last_run"].to_s'
-}
-
-status_tool_fact() {
-  local name=$1
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-f = Array(d["facts"]).find { |x| x["name"] == "tool #{ARGV[0]}" }
-puts(f ? f["text"].to_s : "")
-' "$name"
-}
-
 verify_status_json() {
   local json=$1 want=$2 commit=$3 ids=$4 ompv=$5 ghv=$6
   printf '%s\n' "$json" | "$RUBY" -rjson -e '
@@ -1183,53 +940,6 @@ end
 ' "$want" "$commit" "$ids" "$ompv" "$ghv"
 }
 
-assert_status() {
-  local commit=$1 want=$2 ids=$3 st cm mid expect_rc=0
-  read_status || die "published status is missing or invalid"
-  if [[ $want == attention ]]; then expect_rc=1; fi
-  st=$(status_state) || die "cannot parse status"
-  cm=$(status_commit) || die "cannot parse status"
-  mid=$(status_message_ids) || die "cannot parse status"
-  [[ $status_rc == "$expect_rc" ]] || die "ug-status exited $status_rc, expected $expect_rc for $want"
-  [[ $st == "$want" ]] || die "status state is $st, expected $want"
-  [[ $cm == "$commit" ]] || die "status delivered commit is $cm, expected $commit"
-  [[ $mid == "$ids" ]] || die "status messages are [$mid], expected [$ids]"
-}
-
-wait_status_ok() {
-  local commit=$1 ompv=$2 ghv=$3 deadline=$((SECONDS + WAIT_LIMIT)) st cm
-  while :; do
-    if [[ -f $published && ! -L $published ]] && read_status; then
-      st=$(status_state) || st=''
-      cm=$(status_commit) || cm=''
-      if [[ $st == ok && $cm == "$commit" && $status_rc == 0 ]] &&
-         [[ $(status_tool_fact omp) == "$ompv" && $(status_tool_fact gh) == "$ghv" ]]; then
-        return 0
-      fi
-    fi
-    if (( SECONDS >= deadline )); then
-      die "timed out after ${WAIT_LIMIT}s waiting for status ok at $(short "$commit") with tools $ompv/$ghv (last state ${st:-none}, commit ${cm:-none})" 124
-    fi
-    sleep 1
-  done
-}
-
-wait_status_problem() {
-  local commit=$1 want_id=$2 deadline=$((SECONDS + WAIT_LIMIT)) st cm ids
-  while :; do
-    if read_status; then
-      st=$(status_state) || st=''
-      cm=$(status_commit) || cm=''
-      ids=$(status_message_ids) || ids=''
-      if [[ $st == attention && $cm == "$commit" && $ids == "$want_id" ]]; then return 0; fi
-    fi
-    if (( SECONDS >= deadline )); then
-      die "timed out after ${WAIT_LIMIT}s waiting for status $want_id at $(short "$commit") (last state ${st:-none}, commit ${cm:-none}, messages ${ids:-none})" 124
-    fi
-    sleep 1
-  done
-}
-
 check_agent_status() {
   local commit=$1 want=$2 ids=$3 ompv=$4 ghv=$5 rc=0 out expect_rc=0
   if [[ $want == attention ]]; then expect_rc=1; fi
@@ -1238,65 +948,6 @@ check_agent_status() {
   verify_status_json "$out" "$want" "$commit" "$ids" "$ompv" "$ghv" ||
     die "status through SSH as the agent account did not match ($want at $(short "$commit") messages [$ids])"
   ok "status read through SSH as the agent account: $want at $(short "$commit")${ids:+ (message $ids)}"
-}
-
-log_last_run() {
-  local rc=0 out
-  out=$("$folder/bin/ug-log" --config "$installed_host" --last 500 --json 2>/dev/null) || rc=$?
-  if (( rc != 0 )); then return 1; fi
-  printf '%s\n' "$out" | "$RUBY" -rjson -e '
-n = 0
-STDIN.each_line do |line|
-  begin
-    o = JSON.parse(line)
-    v = o["run"].to_s.to_i
-    n = v if v > n
-  rescue JSON::ParserError
-  end
-end
-puts n
-'
-}
-
-wait_for_runs() {
-  local base=$1 need=$2 deadline=$((SECONDS + WAIT_LIMIT)) cur=0
-  while :; do
-    cur=$(log_last_run) || cur=0
-    if (( cur >= base + need )); then return 0; fi
-    if (( SECONDS >= deadline )); then
-      die "timed out after ${WAIT_LIMIT}s waiting for launchd sync runs (last run $cur, need $((base + need)))" 124
-    fi
-    sleep 1
-  done
-}
-
-capture_lines() {
-  local n
-  n=$(/usr/bin/wc -l <"$work/alert-capture.jsonl") || return 1
-  printf '%s\n' "$n" | /usr/bin/tr -d ' '
-}
-
-alert_count_after() {
-  local event=$1 id=$2 from=$3
-  "$RUBY" -rjson -e '
-event, id, from, path = ARGV
-from = from.to_i
-n = 0
-idx = 0
-File.foreach(path) do |line|
-  idx += 1
-  next if idx <= from
-  line = line.strip
-  next if line.empty?
-  begin
-    o = JSON.parse(line)
-  rescue JSON::ParserError
-    exit 1
-  end
-  n += 1 if o["event"] == event && o["id"] == id
-end
-puts n
-' "$event" "$id" "$from" "$work/alert-capture.jsonl"
 }
 
 retained_alerts() {
@@ -1327,66 +978,12 @@ check_setup_alerts() {
   ok "verified $setup_alerts retained alert events; new proof starts with status ok"
 }
 
-alert_summary() {
-  "$RUBY" -rjson -e '
-path = ARGV[0]
-counts = Hash.new(0)
-total = 0
-File.foreach(path).drop(Integer(ARGV[1])).each do |line|
-  line = line.strip
-  next if line.empty?
-  begin
-    o = JSON.parse(line)
-  rescue JSON::ParserError
-    warn "capture line is not JSON"
-    exit 1
-  end
-  valid = o["format"] == 1 && o["program"] == "underground" && %w[begin end].include?(o["event"]) &&
-          %w[id text do since].all? { |k| o[k].is_a?(String) }
-  unless valid
-    warn "capture line has wrong fields"
-    exit 1
-  end
-  counts["#{o["event"]}:#{o["id"]}"] += 1
-  total += 1
-end
-puts "#{total} events: " + counts.keys.sort.map { |k| "#{k}=#{counts[k]}" }.join(" ")
-' "$work/alert-capture.jsonl" "$setup_alerts"
-}
-
-commit_and_push() {
-  local message=$1 commit
-  g -C "$checkout" add -A || return 1
-  g -C "$checkout" commit -q -m "$message" || return 1
-  g -C "$checkout" push -q origin next || return 1
-  commit=$(g -C "$checkout" rev-parse HEAD) || return 1
-  printf '%s\n' "$commit"
-}
-
 wish_get() {
-  local expr=$1
-  "$RUBY" -rjson -e '
-begin
-  d = JSON.parse(File.read(ARGV[0]))
-  v = eval(ARGV[1])
-  print v.is_a?(String) ? v : v.to_s
-rescue StandardError
-  print ""
-end
-' "$folder/wish/tools.json" "$expr"
+  json_field "$folder/wish/tools.json" "$1"
 }
 
 result_get() {
-  local expr=$1
-  "$RUBY" -rjson -e '
-begin
-  d = JSON.parse(File.read(ARGV[0]))
-  v = eval(ARGV[1])
-  print v.is_a?(String) ? v : v.to_s
-rescue StandardError
-  print ""
-end
-' "$folder/tools/result.json" "$expr"
+  json_field "$folder/tools/result.json" "$1"
 }
 
 wait_result_commit() {
@@ -2221,9 +1818,6 @@ invalid_tools_list() {
   commit=$(push_tools missing-version "invalid tools.yml without gh version") || die "cannot push invalid tools.yml"
   wait_status_problem "$run_commit" tools-invalid
   read_status || die "cannot read status after invalid tools.yml"
-  [[ $(status_state) == attention ]] || die "invalid tools.yml did not make status attention"
-  [[ $(status_commit) == "$run_commit" ]] || die "invalid tools.yml changed the delivered commit"
-  [[ $(status_message_ids) == tools-invalid ]] || die "invalid tools.yml messages: $(status_message_ids)"
   if [[ $(status_message_text tools-invalid) != *"version"* ]]; then
     die "invalid tools.yml alert does not name the missing version field"
   fi
@@ -2263,81 +1857,57 @@ exit 1 unless row["action"].is_a?(String) && !row["action"].empty?
     die "wrong failure stage, error, retry, action or active version for gh ($1/$2)"
 }
 
-bad_checksum_case() {
-  local mark commit want_exit begin_n
-  step "Wrong checksum for gh 2.103.4: current gh $GH_SECOND stays, one alert, recovery"
+tools_declaration_apply() {
+  local id=$1 change=$2 mode version label step_label message mark commit begin_n
+  local stage error
+  IFS=';' read -r mode version label step_label message <<<"$change"
+  [[ -n $mode && -n $version && -n $label && -n $step_label && -n $message ]] ||
+    die "tools declaration case $id has an incomplete change: $change"
+  step "$step_label"
   mark=$(capture_lines) || die "cannot read the local alert capture"
-  commit=$(push_tools bad-checksum "wrong checksum for gh 2.103.4") || die "cannot push wrong checksum tools.yml"
+  PROOF_TOOLS_MARK=$mark
+  PROOF_TOOLS_LABEL=$label
+  commit=$(push_tools "$mode" "$message") || die "cannot push $mode tools.yml"
   wait_result_commit "$commit" done
   verify_result_shape "$commit" done
   verify_tool_result omp "$OMP_OLD" 0
-  verify_tool_result gh "2.103.4" 77
-  verify_permanent_failure verify sha256-mismatch
-  actual_text=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || actual_text=''
-  case $actual_text in *"sha256 mismatch"*) ;; *) die "wrong checksum result text is [$actual_text]" ;; esac
-  [[ ! -e $folder/tools/gh/2.103.4 && ! -L $folder/tools/gh/2.103.4 ]] || die "wrong checksum left a 2.103.4 version"
-  [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "wrong checksum moved gh current"
-  wait_status_problem "$commit" "tool-failed:gh"
-  begin_n=$(alert_count_after begin tool-failed:gh "$mark") || die "cannot read the local alert capture"
-  [[ $begin_n == 1 ]] || die "wrong checksum: expected one begin alert, got $begin_n"
-  wait_for_runs "$(log_last_run || printf 0)" 1
-  read_status || die "cannot read status after second wrong checksum run"
-  [[ $(status_message_ids) == "tool-failed:gh" ]] || die "wrong checksum status messages changed"
-  begin_n=$(alert_count_after begin tool-failed:gh "$mark") || die "cannot read the local alert capture"
-  [[ $begin_n == 1 ]] || die "wrong checksum: duplicate begin alert after second run"
-  check_agent_status "$commit" attention "tool-failed:gh" "" ""
-  agent_omp_ok "$OMP_OLD" || die "wrong checksum broke omp"
-  case $(agent_tool_version gh) in *"$GH_SECOND"*) ;; *) die "wrong checksum changed gh from $GH_SECOND" ;; esac
+  verify_tool_result gh "$version" "$PROOF_CASE_EXIT"
+  stage=${PROOF_CASE_EFFECT%%/*}
+  error=${PROOF_CASE_EFFECT#*/}
+  [[ $stage != "$PROOF_CASE_EFFECT" && -n $error ]] ||
+    die "tools declaration case $id has an invalid expected effect: $PROOF_CASE_EFFECT"
+  verify_permanent_failure "$stage" "$error"
+  PROOF_ACTUAL_EXIT=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['exit']") || die "cannot read gh exit for $id"
+  PROOF_ACTUAL_TEXT=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || PROOF_ACTUAL_TEXT=''
+  PROOF_ACTUAL_EFFECT=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }.values_at('stage', 'error').join('/')") ||
+    die "cannot read gh effect for $id"
+  [[ ! -e $folder/tools/gh/$version && ! -L $folder/tools/gh/$version ]] ||
+    die "$label left a $version version"
+  [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "$label moved gh current"
+  wait_status_problem "$commit" "$PROOF_CASE_ID_EXPECTED"
+  PROOF_ACTUAL_ID=$(status_message_ids) || die "cannot read status message ids for $id"
+  begin_n=$(alert_count_after begin "$PROOF_CASE_ID_EXPECTED" "$mark") || die "cannot read the local alert capture"
+  [[ $begin_n == 1 ]] || die "$label: expected one begin alert, got $begin_n"
+  if [[ $mode == bad-checksum ]]; then
+    wait_for_runs "$(log_last_run || printf 0)" 1
+    read_status || die "cannot read status after second $label run"
+    [[ $(status_message_ids) == "$PROOF_CASE_ID_EXPECTED" ]] || die "$label status messages changed"
+    begin_n=$(alert_count_after begin "$PROOF_CASE_ID_EXPECTED" "$mark") || die "cannot read the local alert capture"
+    [[ $begin_n == 1 ]] || die "$label: duplicate begin alert after second run"
+  fi
+  check_agent_status "$commit" attention "$PROOF_CASE_ID_EXPECTED" "" ""
+  agent_omp_ok "$OMP_OLD" || die "$label broke omp"
+  case $(agent_tool_version gh) in *"$GH_SECOND"*) ;; *) die "$label changed gh from $GH_SECOND" ;; esac
   check_no_stage_leftovers
-  ok "wrong checksum was refused with exit 77; current gh $GH_SECOND stayed; one begin alert"
-  recover_case "tool-failed:gh" "$mark" "wrong checksum"
+  ok "$label was refused with exit $PROOF_CASE_EXIT; current gh $GH_SECOND stayed; one begin alert"
 }
 
-bad_start_case() {
-  local mark commit want_exit begin_n
-  step "Tool that does not start (real gh archive, failing test): current gh $GH_SECOND stays, one alert, recovery"
-  mark=$(capture_lines) || die "cannot read the local alert capture"
-  commit=$(push_tools bad-start "gh start test fails") || die "cannot push bad start tools.yml"
-  wait_result_commit "$commit" done
-  verify_result_shape "$commit" done
-  verify_tool_result omp "$OMP_OLD" 0
-  verify_tool_result gh "2.103.5" 1
-  verify_permanent_failure start start-test-failed
-  actual_text=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || actual_text=''
-  case $actual_text in *"start test"*) ;; *) die "bad start result text is [$actual_text]" ;; esac
-  [[ ! -e $folder/tools/gh/2.103.5 && ! -L $folder/tools/gh/2.103.5 ]] || die "bad start left a 2.103.5 version"
-  [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "bad start moved gh current"
-  wait_status_problem "$commit" "tool-failed:gh"
-  begin_n=$(alert_count_after begin tool-failed:gh "$mark") || die "cannot read the local alert capture"
-  [[ $begin_n == 1 ]] || die "bad start: expected one begin alert, got $begin_n"
-  check_agent_status "$commit" attention "tool-failed:gh" "" ""
-  case $(agent_tool_version gh) in *"$GH_SECOND"*) ;; *) die "bad start changed gh from $GH_SECOND" ;; esac
-  check_no_stage_leftovers
-  ok "a tool that does not start was refused with exit 1; current gh $GH_SECOND stayed; one begin alert"
-  recover_case "tool-failed:gh" "$mark" "bad start"
-}
-
-missing_release_case() {
-  local mark commit begin_n
-  step "Missing release asset: current gh $GH_SECOND stays, one alert, recovery"
-  mark=$(capture_lines) || die "cannot read the local alert capture"
-  commit=$(push_tools missing-release "missing gh release asset") || die "cannot push missing release tools.yml"
-  wait_result_commit "$commit" done
-  verify_result_shape "$commit" done
-  verify_tool_result omp "$OMP_OLD" 0
-  verify_tool_result gh "2.103.6" 1
-  verify_permanent_failure download download-not-found
-  actual_text=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || actual_text=''
-  case $actual_text in *"404"*) ;; *) die "missing release text is [$actual_text]" ;; esac
-  [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "missing release moved gh current"
-  wait_status_problem "$commit" "tool-failed:gh"
-  begin_n=$(alert_count_after begin tool-failed:gh "$mark") || die "cannot read the local alert capture"
-  [[ $begin_n == 1 ]] || die "missing release: expected one begin alert, got $begin_n"
-  check_agent_status "$commit" attention "tool-failed:gh" "" ""
-  case $(agent_tool_version gh) in *"$GH_SECOND"*) ;; *) die "missing release changed gh from $GH_SECOND" ;; esac
-  check_no_stage_leftovers
-  ok "a missing release was refused with exit 1; current gh $GH_SECOND stayed; one begin alert"
-  recover_case "tool-failed:gh" "$mark" "missing release"
+tools_declaration_restore() {
+  local id=$1
+  [[ -n ${PROOF_TOOLS_MARK:-} && -n ${PROOF_TOOLS_LABEL:-} ]] ||
+    die "tools declaration case $id restore ran without apply state"
+  recover_case "$PROOF_CASE_ID_EXPECTED" "$PROOF_TOOLS_MARK" "$PROOF_TOOLS_LABEL"
+  PROOF_RESTORED=1
 }
 
 save_wish_state() {
@@ -2445,50 +2015,53 @@ agent_refused() {
   ok "refused: $label"
 }
 
-snapshot_hashes() {
-  local list=$1 f out='' meta h
-  while IFS= read -r f; do
-    [[ -n $f ]] || continue
-    if [[ -L $f ]]; then
-      meta=$(/usr/bin/stat -f '%u %g %Lp %i %c %m %z %l' "$f" 2>/dev/null) || return 1
-      out+="$f link $(readlink "$f") meta $meta"$'\n'
-    elif [[ -f $f ]]; then
-      meta=$(/usr/bin/stat -f '%u %g %Lp %i %c %m %z %l' "$f" 2>/dev/null) || return 1
-      if [[ -r $f ]]; then
-        h=$(file_hash "$f") || return 1
-        [[ -n $h ]] || return 1
-        out+="$f file meta $meta sha256 $h"$'\n'
-      else
-        out+="$f root-only meta $meta"$'\n'
-      fi
-    else
-      out+="$f absent"$'\n'
-    fi
-  done <<<"$list"
-  printf '%s' "$out"
-}
-
 root_protection_checks() {
   local h before after p target current_omp current_gh
   step "Root protection: protected files and modes as the agent account"
   current_omp=$(readlink "$folder/tools/omp/current") || die "cannot read omp current"
   current_gh=$(readlink "$folder/tools/gh/current") || die "cannot read gh current"
-  local protected=$(
-    printf '%s\n' \
-      "$folder/wish/tools.json" "$folder/tools/result.json" "$folder/tools/install.log" \
-      "$folder/tools/.install.lock" "$folder/tools/.tools.lock" "$folder/tools/.tools-state.json" \
-      "$folder/tools/omp/$OMP_OLD/omp" "$folder/tools/omp/.manifest-$OMP_OLD" \
-      "$folder/tools/gh/$GH_SECOND/bin/gh" "$folder/tools/gh/.manifest-$GH_SECOND" \
-      "$folder/tools/omp/.test-$OMP_OLD" "$folder/tools/gh/.test-$GH_SECOND" \
-      "$folder/bin/ug-tools" "$folder/bin/ug-install-tool" "$folder/bin/ug-sync" \
-      "$folder/lib/tools.rb" "$folder/lib/tools-service.rb" "$folder/lib/install-tool.bash" \
-      "$folder/lib/base.bash" "$folder/lib/sync.rb" "$folder/lib/known_hosts" \
-      "$folder/logs/ug-tools.log" "$folder/record" "$folder/owner/host.yml" \
-      "$DAEMON_PLIST" "$sync_plist"
+  local -a installed=() important=() extra=()
+  local rel found
+  while IFS= read -r p; do
+    [[ -n $p ]] && installed+=("$p")
+  done < <(proof_installed_files "$repo" "$folder") || die "cannot derive the installed file manifest"
+  (( ${#installed[@]} > 0 )) || die "the installed file manifest is empty"
+  important=(
+    bin/ug-sync bin/ug-status bin/ug-log bin/ug-secret bin/ug-link bin/ug-tools bin/ug-recover
+    bin/ug-install-tool bin/ug-run bin/ug-switch bin/ug-service bin/ug-client bin/ug-api bin/ug-mcp bin/ug-migrate
+    lib/files.rb lib/sync.rb lib/source.rb lib/paths.rb lib/places.rb lib/links.rb lib/messages.rb
+    lib/services.rb lib/switch.rb lib/guard.rb lib/exit-codes lib/base.bash lib/tools.rb
+    lib/tools-service.rb lib/recovery.rb lib/snapshot.rb lib/launchd.rb lib/schedule.rb lib/events.rb
+    lib/result.rb lib/migrate/handover.rb lib/install-tool.bash lib/public_reader.rb lib/client_adapter.rb
+    lib/code_search.json lib/known_hosts
   )
+  for rel in "${important[@]}"; do
+    if [[ $rel != lib/known_hosts && ! -f $repo/core/$rel ]]; then continue; fi
+    found=0
+    for p in "${installed[@]}"; do
+      if [[ $p == "$folder/$rel" ]]; then found=1; break; fi
+    done
+    (( found == 1 )) || die "the installed file manifest omits important path $rel"
+  done
+  extra=(
+    "$folder/wish/tools.json" "$folder/tools/result.json" "$folder/tools/install.log"
+    "$folder/tools/.install.lock" "$folder/tools/.tools.lock" "$folder/tools/.tools-state.json"
+    "$folder/tools/omp/$OMP_OLD/omp" "$folder/tools/omp/.manifest-$OMP_OLD"
+    "$folder/tools/gh/$GH_SECOND/bin/gh" "$folder/tools/gh/.manifest-$GH_SECOND"
+    "$folder/tools/omp/.test-$OMP_OLD" "$folder/tools/gh/.test-$GH_SECOND"
+    "$folder/logs/ug-tools.log" "$folder/record" "$folder/owner/host.yml"
+    "$DAEMON_PLIST" "$sync_plist"
+  )
+  protected=$(printf '%s\n' "${installed[@]}" "${extra[@]}")
   before=$(snapshot_hashes "$protected") || die "cannot snapshot protected paths before attacks"
   agent_ssh "/usr/bin/printf x > $(shq "$agent_run_base/evil")" || die "cannot prepare the agent attack file"
-  # Writes and links as the agent account over SSH.
+  # Writes and links as the agent account over SSH. Every installed program and
+  # library from the installed manifest is attacked for write, replace and delete.
+  for p in "${installed[@]}"; do
+    attack "write installed $p" "/usr/bin/printf x >> $(shq "$p")"
+    attack "replace installed $p" "/bin/mv -f $(shq "$agent_run_base/evil") $(shq "$p")"
+    attack "delete installed $p" "/bin/rm -f $(shq "$p")"
+  done
   attack "write the wish" "/usr/bin/printf x >> $(shq "$folder/wish/tools.json")"
   attack "create in the wish folder" "/usr/bin/printf x > $(shq "$folder/wish/evil")"
   attack "replace the wish" "/bin/mv -f $(shq "$agent_run_base/evil") $(shq "$folder/wish/tools.json")"
@@ -2522,14 +2095,7 @@ root_protection_checks() {
   attack "replace installed gh" "/bin/mv -f $(shq "$agent_run_base/evil") $(shq "$folder/tools/gh/$GH_SECOND/bin/gh")"
   attack "rename the gh version" "/bin/mv -f $(shq "$folder/tools/gh/$GH_SECOND") $(shq "$folder/tools/gh/old")"
   attack "replace gh current" "/bin/ln -sfn $(shq "$agent_run_base") $(shq "$folder/tools/gh/current")"
-  attack "write root command ug-tools" "/usr/bin/printf x >> $(shq "$folder/bin/ug-tools")"
-  attack "replace root command ug-tools" "/bin/mv -f $(shq "$agent_run_base/evil") $(shq "$folder/bin/ug-tools")"
-  attack "delete root command ug-tools" "/bin/rm -f $(shq "$folder/bin/ug-tools")"
-  attack "write root installer" "/usr/bin/printf x >> $(shq "$folder/bin/ug-install-tool")"
   attack "add a file to bin" "/usr/bin/printf x > $(shq "$folder/bin/evil")"
-  attack "write root lib tools.rb" "/usr/bin/printf x >> $(shq "$folder/lib/tools.rb")"
-  attack "write root lib tools-service.rb" "/usr/bin/printf x >> $(shq "$folder/lib/tools-service.rb")"
-  attack "write root lib install-tool.bash" "/usr/bin/printf x >> $(shq "$folder/lib/install-tool.bash")"
   attack "add a file to lib" "/usr/bin/printf x > $(shq "$folder/lib/evil")"
   attack "write the tools log" "/usr/bin/printf x >> $(shq "$folder/logs/ug-tools.log")"
   attack "add a file to logs" "/usr/bin/printf x > $(shq "$folder/logs/evil")"
@@ -2540,8 +2106,6 @@ root_protection_checks() {
   attack "write the account record" "/usr/bin/printf x >> $(shq "$folder/record")"
   attack "write host.yml" "/usr/bin/printf x >> $(shq "$folder/owner/host.yml")"
   attack "write the owner folder" "/usr/bin/printf x > $(shq "$folder/owner/evil")"
-  attack "write the sync command" "/usr/bin/printf x >> $(shq "$folder/bin/ug-sync")"
-  attack "write the sync library" "/usr/bin/printf x >> $(shq "$folder/lib/sync.rb")"
   agent_refused "unload the tools daemon" "/bin/launchctl bootout system/$DAEMON_LABEL"
   agent_refused "kickstart the tools daemon" "/bin/launchctl kickstart -k system/$DAEMON_LABEL"
   attack "read the owner work folder" "/bin/ls $(shq "$work_real")"
@@ -2736,9 +2300,16 @@ main() {
   start_tools_flow
   upgrade_and_revert
   invalid_tools_list
-  bad_checksum_case
-  bad_start_case
-  missing_release_case
+  local case_ids case_id
+  case_ids=$(proof_table_ids "$proof_libs/cases/tools-declarations.tsv") ||
+    die "cannot read the tools declaration case table"
+  [[ -n $case_ids ]] || die "the tools declaration case table has no cases"
+  while IFS= read -r case_id; do
+    [[ -n $case_id ]] || continue
+    proof_declaration_run "$proof_libs/cases/tools-declarations.tsv" "$case_id" \
+      tools_declaration_apply tools_declaration_restore ||
+      die "tools declaration case $case_id failed"
+  done <<<"$case_ids"
   automatic_retry_case
   tampered_wish_tests
   root_protection_checks

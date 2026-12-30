@@ -1,0 +1,13 @@
+id	input	expected_exit	expected_text	expected_effect
+C09.18	enabled every 5s synthetic service tick writes one fresh receiver marker and exits 0; ug-switch --wait 5 on tick	0	-	scheduled_fresh_result_accepted
+C09.19	enabled always synthetic service keeper stays alive and writes one fresh receiver marker; ug-switch --wait 5 on keeper	0	-	always_fresh_result_accepted
+C09.20	enabled every 5s synthetic service exits 0 but receiver marker stays at its pre-start offset; ug-switch --wait 2 on tick	124	did not prove | check the receiver	exit_zero_without_result_rejected
+C09.21	enabled always synthetic keeper stays alive with its marker withheld; ug-switch --wait 2 on keeper	124	did not prove | check the receiver	alive_without_result_rejected
+C09.22	receiver holds one earlier marker from a previous generation; replacement exits 0 without writing a new marker; ug-switch --wait 2 on tick	124	did not prove | check the receiver	stale_marker_rejected
+C09.23	single expected effect but replacement writes two matching fresh markers for one move id; ug-switch --wait 5 on tick	1	duplicate | check the receiver	duplicate_receipt_rejected
+C09.24	fresh marker carries a wrong move id or service name; replacement exits 0; ug-switch --wait 2 on tick	1	mismatched | check the receiver	mismatched_receipt_rejected
+C10.12	old main process stops but its descendant keeps an exclusive flock on the resource file; run ug-switch --old gui/501/com.old.one --old-plist old.plist --wait 5 on report	75	resource still held | release the resource	held_resource_blocked_replacement
+C10.14	replacement exits 0 with no fresh receiver result; old service writes a fresh marker after restore; ug-switch --wait 2 --old gui/501/com.old.one --old-plist old.plist on report	124	did not prove | rolled back	failed_result_rolled_back_old_verified
+C10.15	replacement stays alive with withheld receiver marker; after timeout rollback proves replacement off and resource free, restores old fresh marker; ug-switch --wait 2 --old gui/501/com.old.one --old-plist old.plist on report	124	did not prove | rolled back	alive_no_result_rolled_back_old_verified
+C10.16	replacement label absent but its descendant still holds the resource lock; rollback cannot prove replacement off; ug-switch --wait 2 --old gui/501/com.old.one --old-plist old.plist on report	1	rollback failed | must not both run	uncertain_shutdown_old_not_restarted
+C10.20	SIGINT sent to ug-switch after replacement starts and before a fresh result; rollback confirms replacement off and restores old fresh marker	1	interrupted | rolled back	interrupted_move_rolled_back_verified
