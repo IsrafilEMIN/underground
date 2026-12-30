@@ -3883,8 +3883,10 @@
 +    MAX_TOOL_FILE = 64 * 1024 * 1024
 
 @ 47.77 core/lib/recovery.rb
--      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if st.symlink?
-+      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if false
+-        if File.lstat(path).symlink?
+-          raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths')
++        if false
++          raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths')
 
 @ 47.78 core/lib/recovery.rb
 -          with_tool_lock(tool) { yield }
