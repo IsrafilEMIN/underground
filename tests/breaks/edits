@@ -2110,8 +2110,8 @@
 -      return :unknown unless target && protected_directory?(target, release)
 +      nil
 @ 48.1 core/lib/account.bash
--  ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false || { dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true; printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2; return 1; }
-+  ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /bin/zsh || { dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true; printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2; return 1; }
+-  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false; then
++  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /bin/zsh; then
 
 @ 48.2 core/lib/plan.bash
 -ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
@@ -2154,8 +2154,8 @@
 +        toolswish) : ;;
 
 @ 48.9 core/lib/account.bash
--  [[ $(ug_user_uid "$ug_stage_name") == "$uid" && $(ug_user_attr "$ug_stage_name" PrimaryGroupID) == "$gid" && $(ug_user_attr "$ug_stage_name" IsHidden) == 1 && $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false && $(ug_user_attr "$ug_stage_name" NFSHomeDirectory) == /var/empty && $(ug_user_attr "$ug_stage_name" Password) == '*' ]] || return 1
-+  [[ $(ug_user_uid "$ug_stage_name") == "$uid" && $(ug_user_attr "$ug_stage_name" PrimaryGroupID) == "$gid" && $(ug_user_attr "$ug_stage_name" IsHidden) == 1 && $(ug_user_attr "$ug_stage_name" UserShell) == /bin/zsh && $(ug_user_attr "$ug_stage_name" NFSHomeDirectory) == /var/empty && $(ug_user_attr "$ug_stage_name" Password) == '*' ]] || return 1
+-  ug_user_check "$ug_stage_name" "$uid" "$gid" /usr/bin/false /var/empty || return 1
++  ug_user_check "$ug_stage_name" "$uid" "$gid" /bin/zsh /var/empty || return 1
 
 @ 48.10 core/lib/tools-setup.bash
 -    ug_record_add "$line" || return 1
@@ -3152,8 +3152,8 @@
 +(( check + remove + prove + remove_sync <= 1 )) || usage
 
 @ 51.15 core/lib/root.bash
--  launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_loader_label is loaded; boot it out before repair"; return $?; }
-+  :
+-  for label in "$ug_fw_prod_daemon_label" "$ug_fw_loader_label"; do
++  for label in "$ug_fw_prod_daemon_label"; do
 
 @ 51.16 core/lib/root.bash
 -  for kind in pfloader pfdaemon; do

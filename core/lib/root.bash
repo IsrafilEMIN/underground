@@ -116,13 +116,12 @@ ug_table() {
   done
 }
 ug_install_steps() {
-  local kind value first=1
+  local kind value
   for kind in "${ug_kinds[@]}"; do
     value=$(ug_item_value "$kind")
     case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; pfloader|pfdaemon) ug_step_name=firewall-loader ;; stagegroup) ug_step_name=stage-group ;; stageuser) ug_step_name=stage-user ;; esac
     ug_record_add "$kind $value" || return 1
     if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
-    if [[ $kind == folder ]]; then ug_item_make folder "$value" || return 1; continue; fi
     ug_item_make "$kind" "$value" || return 1
   done
   ug_step_name=firewall-loader
@@ -314,8 +313,24 @@ ug_repair_refusal() {
   printf 'FAIL repair\n'
   return "$code"
 }
+ug_repair_item() {
+  local kind=$1 value reason
+  value=$(ug_item_value "$kind") || return 1
+  if ug_record_has "$kind $value" && ug_item_check "$kind" "$value" >/dev/null 2>&1; then
+    return 0
+  fi
+  case $kind in
+    home) reason="home $value does not match the installed account" ;;
+    keys) reason="keys file $value does not match the installed account or config" ;;
+    sshfile) reason="ssh file $value does not match the installed account" ;;
+    groupmember) reason="user $value is not in $ug_ssh_group as the record says" ;;
+    pfconf) reason="file $value does not match the installed account" ;;
+    anchor) reason="anchor $value does not match the installed account" ;;
+  esac
+  ug_repair_refusal "$ug_exit_unsafe" "$reason"
+}
 ug_root_repair_firewall_loader() {
-  local kind value logical p uid status=0 owner_home_dscl fw_mode pfconf_value anchor_value
+  local kind value logical p uid status=0 owner_home_dscl fw_mode label
   local -a missing=()
   ug_root_load_values || { printf 'FAIL values\n'; return 1; }
   (( ${cfg_sync:-0} == 0 )) || { ug_repair_refusal "$ug_exit_refused" 'repair-firewall-loader needs an account-only config without source'; return $?; }
@@ -331,18 +346,15 @@ ug_root_repair_firewall_loader() {
   uid=$(ug_user_uid "$cfg_name") || uid=''
   [[ $uid =~ ^[0-9]+$ ]] && ug_record_has "user $cfg_name $uid" || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name does not match the record or config"; return $?; }
   ug_item_check user "$cfg_name $uid" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name does not match the installed account"; return $?; }
-  ug_record_has "home /Users/$cfg_name" && ug_item_check home "/Users/$cfg_name" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "home /Users/$cfg_name does not match the installed account"; return $?; }
-  ug_record_has "keys $cfg_folder/authorized_keys/$cfg_name" && ug_item_check keys "$cfg_folder/authorized_keys/$cfg_name" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "keys file $(ug_keys_file_logical) does not match the installed account or config"; return $?; }
-  ug_record_has "sshfile $ug_ssh_file_logical" && ug_item_check sshfile "$ug_ssh_file_logical" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "ssh file $ug_ssh_file_logical does not match the installed account"; return $?; }
-  ug_record_has "groupmember $cfg_name" && ug_item_check groupmember "$cfg_name" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is not in $ug_ssh_group as the record says"; return $?; }
+  for kind in home keys sshfile groupmember; do
+    ug_repair_item "$kind" || return $?
+  done
   fw_mode=$(ug_firewall_policy_mode 2>/dev/null) || fw_mode=coexistence
-  pfconf_value=$(ug_item_value pfconf)
-  ug_record_has "pfconf $pfconf_value" && ug_item_check pfconf "$pfconf_value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "file $pfconf_value does not match the installed account"; return $?; }
+  ug_repair_item pfconf || return $?
   ug_pf_status || status=$?
   if (( status == 1 )); then ug_repair_refusal "$ug_exit_unsafe" 'pf is disabled; restore the firewall before repair'; return $?; fi
   if (( status != 0 )); then ug_repair_refusal "$ug_exit_unsafe" 'cannot read pf status'; return $?; fi
-  anchor_value=$(ug_item_value anchor)
-  ug_record_has "anchor $anchor_value" && ug_item_check anchor "$anchor_value" >/dev/null 2>&1 || { ug_repair_refusal "$ug_exit_unsafe" "anchor $anchor_value does not match the installed account"; return $?; }
+  ug_repair_item anchor || return $?
   for kind in pfloader pfdaemon; do
     value=$(ug_item_value "$kind"); logical=$value; p=$(ug_path "$value")
     if [[ -e $p || -L $p ]]; then
@@ -353,8 +365,12 @@ ug_root_repair_firewall_loader() {
       missing+=("$kind")
     fi
   done
-  launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_prod_daemon_label is loaded; boot it out before repair"; return $?; }
-  launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1 && { ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $ug_fw_loader_label is loaded; boot it out before repair"; return $?; }
+  for label in "$ug_fw_prod_daemon_label" "$ug_fw_loader_label"; do
+    if launchctl print "system/$label" >/dev/null 2>&1; then
+      ug_repair_refusal "$ug_exit_unsafe" "LaunchDaemon $label is loaded; boot it out before repair"
+      return $?
+    fi
+  done
   for kind in ${missing[@]+"${missing[@]}"}; do
     case $kind in
       pfloader)

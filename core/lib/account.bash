@@ -94,7 +94,12 @@ ug_user_make() {
 }
 ug_user_check() {
   ug_user_exists "$1" || return 1
-  [[ $(ug_user_uid "$1") == "$2" && $(ug_user_attr "$1" PrimaryGroupID) == 20 && $(ug_user_attr "$1" IsHidden) == 1 && -n $(ug_user_attr "$1" UserShell) && $(ug_user_attr "$1" Password) == '*' ]] || return 1
+  [[ $(ug_user_uid "$1") == "$2" && $(ug_user_attr "$1" PrimaryGroupID) == "${3:-20}" ]] || return 1
+  [[ $(ug_user_attr "$1" IsHidden) == 1 && $(ug_user_attr "$1" Password) == '*' ]] || return 1
+  local shell
+  shell=$(ug_user_attr "$1" UserShell) || return 1
+  [[ -n $shell && ( -z ${4:-} || $shell == "$4" ) ]] || return 1
+  [[ -z ${5:-} || $(ug_user_attr "$1" NFSHomeDirectory) == "$5" ]] || return 1
   ! ug_is_admin "$1"
 }
 ug_home_make() {
@@ -205,9 +210,7 @@ ug_stage_user_check() {
   local uid=$1 gid=$2 count
   [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] && (( uid >= 400 && gid >= 400 )) || return 1
   ug_stage_group_check "$gid" || return 1
-  ug_user_exists "$ug_stage_name" || return 1
-  [[ $(ug_user_uid "$ug_stage_name") == "$uid" && $(ug_user_attr "$ug_stage_name" PrimaryGroupID) == "$gid" && $(ug_user_attr "$ug_stage_name" IsHidden) == 1 && $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false && $(ug_user_attr "$ug_stage_name" NFSHomeDirectory) == /var/empty && $(ug_user_attr "$ug_stage_name" Password) == '*' ]] || return 1
-  ! ug_is_admin "$ug_stage_name" || return 1
+  ug_user_check "$ug_stage_name" "$uid" "$gid" /usr/bin/false /var/empty || return 1
   count=$(dscl . -list /Users UniqueID 2>/dev/null | awk -v id="$uid" '$NF == id { n++ } END { print n + 0 }') || return 1
   [[ $count == 1 ]]
 }
@@ -228,7 +231,11 @@ ug_stage_user_make() {
   ug_identity_check uid "$uid" "$ug_stage_name" || return 1
   ug_user_create "$ug_stage_name" || { printf 'cannot create user %s\n' "$ug_stage_name" >&2; return 1; }
   ug_account_user_unique "$ug_stage_name" "$uid" || { printf 'cannot set the user number of %s\n' "$ug_stage_name" >&2; return 1; }
-  ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false || { dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true; printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2; return 1; }
+  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false; then
+    dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true
+    printf 'cannot set the attributes of user %s\n' "$ug_stage_name" >&2
+    return 1
+  fi
   ug_flush_users
   ug_user_visible "$ug_stage_name" "$uid" || { dscl . -delete "/Users/$ug_stage_name" >/dev/null 2>&1 || true; return 1; }
   ug_stage_user_check "$uid" "$gid"
