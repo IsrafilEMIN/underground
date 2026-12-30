@@ -44,6 +44,8 @@ if ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ || ENV['SV_AGENT_UID'].to_s =~ /\A[0-
     def mode; @stat.mode; end
     def size; @stat.size; end
     def nlink; @stat.nlink; end
+    def dev; @stat.dev; end
+    def ino; @stat.ino; end
   end
   if SV_FAKE
     Process.define_singleton_method(:uid) { SV_FAKE }

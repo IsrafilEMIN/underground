@@ -1935,7 +1935,7 @@ module UG
     def managed_artifacts_present?(commit)
       Files.lstat(owner_manifest_path(commit)) ||
         Files.lstat(File.join(@root, 'wish', 'tools.json')) ||
-        Files.lstat(File.join(@root, 'tools', 'result.json'))
+        Files.exist?(File.join(@root, 'tools', 'result.json'))
     end
 
     def read_owner_manifest!(commit)

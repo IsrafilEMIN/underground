@@ -24,6 +24,10 @@ module UG
       nil
     end
 
+    def exist?(path)
+      !lstat(path).nil?
+    end
+
     def same?(one, two)
       one.dev == two.dev && one.ino == two.ino
     end
