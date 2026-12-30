@@ -13,6 +13,13 @@ module UG
   module Files
     class Unsafe < StandardError; end
 
+    class StrictHash < Hash
+      def []=(key, value)
+        raise JSON::ParserError, "duplicate field #{key}" if key?(key)
+        super
+      end
+    end
+
     DARWIN = RbConfig::CONFIG['host_os'].to_s.include?('darwin')
     READ = File::RDONLY | File::NOFOLLOW | File::NONBLOCK
 
@@ -61,6 +68,10 @@ module UG
       end
     rescue SystemCallError
       nil
+    end
+
+    def strict_json(text)
+      JSON.parse(text, object_class: StrictHash)
     end
 
     def read_json(path, max = 1_048_576, uid: nil)
