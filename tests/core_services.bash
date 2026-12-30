@@ -2677,6 +2677,16 @@ SH
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a false Serve status records no route'
 }
 
+t_50_98() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -rjson -e '
+    saved = { "state" => "running", "last_confirmed" => "forged", "next_action" => "forged", "runs" => 3 }
+    puts JSON.generate(UG::Launchd.with_saved({}, saved, true))
+  ') || fail 'with_saved could not be evaluated'
+  assert_eq '{"runs":3,"start_failed":false,"timeout":false}' "$out" \
+    'saved status never supplies launchd state, confirmation or next action'
+}
+
 t_42_50() {
   local saved_tmp=${TMPDIR:-}
   TMPDIR=/private/tmp

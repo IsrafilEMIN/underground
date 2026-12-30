@@ -5573,6 +5573,10 @@
 -            file.write(chunk)
 +            file.write(chunk.gsub("\n", "\r\n"))
 
+@ 50.98 core/lib/launchd.rb
+-      'last_start' => 64, 'last_end' => 64,
++      'state' => 64, 'last_start' => 64, 'last_end' => 64,
+
 @ 50.96 core/lib/services.rb
 -      doc = UG.yaml(path)
 -      doc = {} if doc.nil?

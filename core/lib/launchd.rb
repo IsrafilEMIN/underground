@@ -133,9 +133,8 @@ module UG
     MAX_PLIST = 1_048_576
     STATUS_INTS = %w[runs last_exit failures missed missed_total attempts rapid_exits].freeze
     STATUS_TEXTS = {
-      'state' => 64, 'last_start' => 64, 'last_end' => 64,
-      'missed_policy' => 128, 'next_run' => 128, 'restart_after' => 128, 'cause' => 128,
-      'last_confirmed' => 200, 'next_action' => 200
+      'last_start' => 64, 'last_end' => 64,
+      'missed_policy' => 128, 'next_run' => 128, 'restart_after' => 128, 'cause' => 128
     }.freeze
     UNLOAD_TEXT = {
       failed: 'the service job could not be unloaded',
