@@ -8,37 +8,20 @@ module UG
     MAX_WISH = 262_144
     MAX_RESULT = 1_048_576
     RETRY_SECONDS = 900
-    URL_MAX = 2000
-    TEST_WORD_MAX = 20
-    TEST_WORD_LENGTH_MAX = 200
-    TEST_SECONDS_MIN = 1
-    TEST_SECONDS_MAX = 120
-    TEXT_MAX = 300
-    ACTION_MAX = 200
-    MAX_RECOVERY_STATE = 1_048_576
-    RECOVERY_PENDING_STAGES = %w[prepared preparing protecting protected trying trial reverting].freeze
 
-    NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
-    VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
-    SHA_RE = /\A[0-9a-f]{64}\z/.freeze
-    PROGRAM_RE = %r{\A[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\z}.freeze
-    TIME_RE = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/.freeze
-    CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
-    URL_BAD_RE = /[[:space:]\x00-\x1f\x7f]/.freeze
-    PRINTABLE_ASCII_RE = /\A[\x20-\x7e]*\z/.freeze
+    NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/
+    VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/
+    CONTROL_RE = /[\x00-\x1f\x7f]/
+    PRINTABLE_ASCII_RE = /\A[\x20-\x7e]*\z/
+    HOST_RE = /\A(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z/
+    IPV6_RE = /\A\[?[0-9A-Fa-f:.]+\]?\z/
 
     KINDS = %w[bin tar tar.gz zip].freeze
-    STATES = %w[working done refused].freeze
     LIFECYCLE_STATES = %w[active archived absent].freeze
     RESERVED_NAMES = %w[result.json install.log].freeze
-    LIST_FIELDS = %w[format tools].freeze
     ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
-    WISH_FIELDS = %w[format commit tools].freeze
-    RESULT_FIELDS = %w[format commit at state tools text].freeze
-    RESULT_TOOL_FIELDS = %w[name version exit text].freeze
     FAILURE_STAGES = %w[input check lock recovery download verify unpack start activate cleanup run].freeze
     RETRY_DECISIONS = %w[none next-look after-300s].freeze
-    ERROR_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     FAILURE_FIELDS = {
       'active_version' => ['be an exact version or null', ->(value) { value.nil? || valid_version?(value) }],
       'failed_at' => ['be a UTC timestamp', ->(value) { valid_utc_time?(value) }],
@@ -49,24 +32,8 @@ module UG
       'request' => ['be a 64 hex digest', ->(value) { valid_sha256?(value) }],
       'requested_at' => ['be a UTC timestamp', ->(value) { valid_utc_time?(value) }]
     }.freeze
-    RESULT_TOOL_OPTIONAL_FIELDS = FAILURE_FIELDS.keys.freeze
-    RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
-
-    def self.wish_dir(root)
-      File.join(root, 'wish')
-    end
-
-    def self.wish_path(root)
-      File.join(root, 'wish', 'tools.json')
-    end
-
-    def self.tools_dir(root)
-      File.join(root, 'tools')
-    end
-
-    def self.result_path(root)
-      File.join(root, 'tools', 'result.json')
-    end
+    RESULT_TOOL_FIELDS = %w[name version exit text].freeze
+    RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + FAILURE_FIELDS.keys).freeze
 
     def self.tool_dir(root, name)
       File.join(root, 'tools', name)
@@ -76,17 +43,13 @@ module UG
       File.join(root, 'tools', name, 'current')
     end
 
-    def self.tool_current_path(root, name, program)
-      File.join(root, 'tools', name, 'current', program)
-    end
-
     def self.tool_state_path(root, name)
       File.join(root, 'tools', name, '.lifecycle.json')
     end
 
     def self.entry_state(entry)
       state = entry.is_a?(Hash) ? entry['state'] : nil
-      state.is_a?(String) && LIFECYCLE_STATES.include?(state) ? state : 'active'
+      valid_lifecycle_state?(state) ? state : 'active'
     end
 
     def self.safe_name(value)
@@ -100,9 +63,7 @@ module UG
 
     def self.check_map_keys!(doc, allowed, source, where)
       doc.each_key do |key|
-        unless key.is_a?(String) && allowed.include?(key)
-          invalid!("unknown field #{safe_name(key)} in #{where}", source)
-        end
+        invalid!("unknown field #{safe_name(key)} in #{where}", source) unless key.is_a?(String) && allowed.include?(key)
       end
     end
 
@@ -116,6 +77,83 @@ module UG
 
     def self.valid_name?(name)
       string_field?(name) && NAME_RE.match?(name) && !RESERVED_NAMES.include?(name)
+    end
+
+    def self.valid_version?(value)
+      string_field?(value) && VERSION_RE.match?(value) && value !~ /\A(?:latest|current)\z/i
+    end
+
+    def self.valid_commit?(value)
+      string_field?(value) && COMMIT_RE.match?(value)
+    end
+
+    def self.valid_sha256?(value)
+      string_field?(value) && /\A[0-9a-f]{64}\z/.match?(value)
+    end
+
+    def self.valid_kind?(value)
+      string_field?(value) && KINDS.include?(value)
+    end
+
+    def self.valid_lifecycle_state?(value)
+      string_field?(value) && LIFECYCLE_STATES.include?(value)
+    end
+
+    def self.strip_conflict?(value, kind)
+      value == 1 && kind == 'bin'
+    end
+
+    def self.test_word_error(word)
+      return 'test-length' unless string_field?(word) && !word.empty? && word.length <= 200
+      return 'test-control' unless control_free?(word)
+      return 'test-length' if word.strip.empty?
+      nil
+    end
+
+    def self.valid_test_seconds?(value)
+      value.is_a?(Integer) && value.between?(1, 120)
+    end
+
+    def self.valid_failure_stage?(value)
+      string_field?(value) && FAILURE_STAGES.include?(value)
+    end
+
+    def self.valid_error_id?(value)
+      string_field?(value) && NAME_RE.match?(value)
+    end
+
+    def self.valid_action?(value)
+      string_field?(value) && value.length.between?(1, 200) && PRINTABLE_ASCII_RE.match?(value)
+    end
+
+    def self.valid_text?(value)
+      string_field?(value) && value.length <= 300 && PRINTABLE_ASCII_RE.match?(value)
+    end
+
+    def self.valid_utc_time?(value)
+      return false unless string_field?(value) && value.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/)
+      Time.utc(*value.scan(/\d+/).map(&:to_i)).strftime('%Y-%m-%dT%H:%M:%SZ') == value
+    rescue ArgumentError
+      false
+    end
+
+    def self.valid_url?(url)
+      return false unless string_field?(url) && url.start_with?('https://')
+      return false if url.length > 2000 || url.match?(/[[:space:]\x00-\x1f\x7f]/)
+      authority = url['https://'.length..-1].split(%r{[/?#]}, 2).first.to_s
+      return false if authority.include?('@')
+      uri = URI.parse(url)
+      return false unless uri.is_a?(URI::HTTPS) && !uri.userinfo && !uri.user && !uri.password
+      host = uri.host
+      return false unless host.is_a?(String) && !host.empty?
+      (host.include?(':') ? IPV6_RE : HOST_RE).match?(host)
+    rescue URI::InvalidURIError
+      false
+    end
+
+    def self.valid_program_path?(value)
+      return false unless string_field?(value) && %r{\A[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\z}.match?(value)
+      value.split('/', -1).none? { |part| part == '.' || part == '..' || Files.reserved?(part) }
     end
 
     def self.requirement(value, tools, where)
@@ -134,95 +172,33 @@ module UG
       [name, version]
     end
 
-    def self.valid_version?(value)
-      string_field?(value) && VERSION_RE.match?(value) && !%w[latest current].include?(value.downcase)
-    end
-
-    def self.valid_sha256?(value)
-      string_field?(value) && SHA_RE.match?(value)
-    end
-
-    def self.valid_kind?(value)
-      string_field?(value) && KINDS.include?(value)
-    end
-
-    def self.valid_lifecycle_state?(value)
-      string_field?(value) && LIFECYCLE_STATES.include?(value)
-    end
-
-    def self.valid_strip_value?(value)
-      value.is_a?(Integer) && (value == 0 || value == 1)
-    end
-
-    def self.strip_conflict?(value, kind)
-      value == 1 && kind == 'bin'
-    end
-
-    def self.test_word_error(word)
-      return 'test-length' unless string_field?(word) && !word.empty? && word.length <= TEST_WORD_LENGTH_MAX
-      return 'test-control' unless control_free?(word)
-      return 'test-length' if word.strip.empty?
-      nil
-    end
-
-    def self.valid_test_word?(word)
-      test_word_error(word).nil?
-    end
-
-    def self.valid_test_seconds?(value)
-      value.is_a?(Integer) && value >= TEST_SECONDS_MIN && value <= TEST_SECONDS_MAX
-    end
-
-    def self.valid_failure_stage?(value)
-      string_field?(value) && FAILURE_STAGES.include?(value)
-    end
-
-    def self.valid_error_id?(value)
-      string_field?(value) && ERROR_RE.match?(value)
-    end
-
-    def self.valid_action?(value)
-      string_field?(value) && value.length.between?(1, ACTION_MAX) && PRINTABLE_ASCII_RE.match?(value)
-    end
-
-    def self.valid_text?(value)
-      string_field?(value) && value.length <= TEXT_MAX && PRINTABLE_ASCII_RE.match?(value)
-    end
-
-    def self.failure_field_valid?(key, value)
-      rule = FAILURE_FIELDS[key]
-      !rule.nil? && rule[1].call(value)
-    end
-
     def self.install_check(args)
       name, version, url, sha256, kind, strip, program, seconds, given, *words = args
       return 'name' unless string_field?(name) && NAME_RE.match?(name)
       return 'reserved-name' if RESERVED_NAMES.include?(name)
-      return 'version' unless valid_version?(version)
-      return 'url' unless valid_url?(url)
-      return 'sha256' unless valid_sha256?(sha256)
-      return 'kind' unless valid_kind?(kind)
-      return 'strip' unless string_field?(strip) && %w[0 1].include?(strip) && !strip_conflict?(strip.to_i, kind)
-      return 'program' unless valid_program_path?(program)
-      return 'seconds' unless string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/) && valid_test_seconds?(Integer(seconds, 10))
-      if given == '1'
-        return 'test-count' if words.length < 1 || words.length > TEST_WORD_MAX
-        words.each do |word|
-          problem = test_word_error(word)
-          return problem if problem
-        end
+      checks = [
+        ['version', valid_version?(version)], ['url', valid_url?(url)], ['sha256', valid_sha256?(sha256)],
+        ['kind', valid_kind?(kind)],
+        ['strip', string_field?(strip) && %w[0 1].include?(strip) && !strip_conflict?(strip.to_i, kind)],
+        ['program', valid_program_path?(program)],
+        ['seconds', string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/) && valid_test_seconds?(Integer(seconds, 10))]
+      ]
+      bad = checks.find { |_, ok| !ok }
+      return bad[0] if bad
+      return 'ok' unless given == '1'
+      return 'test-count' if words.length < 1 || words.length > 20
+      words.each do |word|
+        problem = test_word_error(word)
+        return problem if problem
       end
       'ok'
     end
 
-    def self.valid_program_path?(value)
-      return false unless string_field?(value) && PROGRAM_RE.match?(value)
-      value.split('/', -1).none? { |part| part == '.' || part == '..' || Files.reserved?(part) }
+    class UnavailableRelease < UG::Error
     end
 
-    class UnavailableRelease < UG::Error; end
-
-    def self.release_unsafe!(text, id = 'tools-unsafe', action = 'restore the protected tool release or reinstall the selected version')
+    def self.release_unsafe!(text, id = 'tools-unsafe',
+                             action = 'restore the protected tool release or reinstall the selected version')
       raise UnavailableRelease.new(77, id, text, action)
     end
 
@@ -233,17 +209,15 @@ module UG
     end
 
     def self.check_release_dir!(st, what, id)
-      release_unsafe!("#{what} is not a plain protected folder", id) unless st.directory? && !st.symlink? && Files.trusted_owner?(st)
-      if (st.mode & 0o022) != 0
-        release_unsafe!("#{what} is writable by group or others", id)
+      unless st.directory? && !st.symlink? && Files.trusted_owner?(st)
+        release_unsafe!("#{what} is not a plain protected folder", id)
       end
+      release_unsafe!("#{what} is writable by group or others", id) if (st.mode & 0o022) != 0
       st
     end
 
     def self.protected_release_metadata?(entry, st)
-      match = /\A\.(?:manifest|test)-(.+)\z/.match(entry)
-      return false unless match
-      version = match[1]
+      version = entry[/\A\.(?:manifest|test)-(.+)\z/, 1]
       return false unless valid_version?(version)
       st.file? && !st.symlink? && st.nlink == 1 &&
         Files.trusted_owner?(st) &&
@@ -252,7 +226,6 @@ module UG
 
     def self.check_mixed_layout!(tool_dir, name, id = 'tools-unsafe')
       entries = Dir.children(tool_dir).sort
-      versioned = entries.include?('current')
       flat = entries.any? do |entry|
         next false if entry == 'current' || entry == '.lifecycle.json'
         st = release_lstat(File.join(tool_dir, entry), id)
@@ -260,7 +233,7 @@ module UG
         next false if protected_release_metadata?(entry, st)
         st.file? || st.symlink? || %w[bin lib share].include?(entry)
       end
-      if versioned && flat
+      if entries.include?('current') && flat
         raise UG::Error.new(77, id, "mixed layout: tool #{name} has both flat and versioned release markers",
                             'remove the flat release files and reinstall the tool')
       end
@@ -269,12 +242,10 @@ module UG
       true
     end
 
-    # Inspect the installed release without following an agent-replaceable link.
-    # Missing pieces mean "not installed"; unsafe pieces are refused.
     def self.inspect_installed_release(root, name, id: 'tools-unsafe')
       return { 'status' => 'missing' } unless root.is_a?(String) && root.start_with?('/') && valid_name?(name)
       tool_dir = File.join(root, 'tools', name)
-      [[root, 'the tool installation root'], [File.join(root, 'tools'), 'the tool store'],
+      [[root, 'the tool installation root'], [File.dirname(tool_dir), 'the tool store'],
        [tool_dir, 'the tool folder']].each do |path, what|
         st = release_lstat(path, id)
         return { 'status' => 'missing' } if st.nil?
@@ -308,8 +279,7 @@ module UG
         st = release_lstat(path, id)
         return nil if st.nil?
         release_unsafe!('the validator program contains a link', id) if st.symlink?
-        final = index == parts.length - 1
-        unless final
+        unless index == parts.length - 1
           check_release_dir!(st, 'the validator program parent', id)
           next
         end
@@ -321,96 +291,69 @@ module UG
       path
     end
 
-    def self.valid_utc_time?(value)
-      return false unless string_field?(value) && TIME_RE.match?(value)
-      Time.utc(*value.scan(/\d+/).map(&:to_i)).strftime('%Y-%m-%dT%H:%M:%SZ') == value
-    rescue ArgumentError
-      false
-    end
-
-    HOST_RE = /\A(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z/.freeze
-    IPV6_RE = /\A\[?[0-9A-Fa-f:.]+\]?\z/.freeze
-
-    def self.valid_url?(url)
-      return false unless string_field?(url) && url.start_with?('https://')
-      return false if url.length > URL_MAX || url.match?(URL_BAD_RE)
-      authority = url['https://'.length..-1].split(%r{[/?#]}, 2).first.to_s
-      return false if authority.include?('@')
-      uri = begin
-        URI.parse(url)
-      rescue URI::InvalidURIError
-        return false
-      end
-      return false unless uri.is_a?(URI::HTTPS)
-      return false if uri.userinfo || uri.user || uri.password
-      host = uri.host
-      return false unless host.is_a?(String) && !host.empty?
-      if host.include?(':')
-        IPV6_RE.match?(host)
-      else
-        HOST_RE.match?(host)
-      end
-    end
-
     def self.validate_entry(item, index, source)
       where = "item #{index + 1}"
       invalid!("#{where} must be a map", source) unless item.is_a?(Hash)
       check_map_keys!(item, ENTRY_FIELDS, source, where)
       name = item['name']
       invalid!("#{where}: name must be a lowercase name, not a reserved store name", source) unless valid_name?(name)
+      context = "#{where} (#{name})"
+      invalid!("#{context}: version must be given", source) unless item.key?('version')
       version = item['version']
-      invalid!("#{where}: version must be given", source) unless item.key?('version')
-      invalid!("#{where} (#{name}): version must be exact text, not latest or current", source) unless valid_version?(version)
-      state = item.key?('state') ? item['state'] : 'active'
-      invalid!("#{where} (#{name}): state must be active, archived or absent", source) unless valid_lifecycle_state?(state)
-      kind = item.key?('kind') ? item['kind'] : 'bin'
-      invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source) unless valid_kind?(kind)
+      invalid!("#{context}: version must be exact text, not latest or current", source) unless valid_version?(version)
+      state = item.fetch('state', 'active')
+      invalid!("#{context}: state must be active, archived or absent", source) unless valid_lifecycle_state?(state)
+      kind = item.fetch('kind', 'bin')
+      invalid!("#{context}: kind must be one of #{KINDS.join(', ')}", source) unless valid_kind?(kind)
       entry = { 'name' => name, 'version' => version, 'kind' => kind }
-      if state == 'active' || item.key?('url')
-        invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source) unless valid_url?(item['url'])
-        entry['url'] = item['url']
+      [['url', 'url must be https:// with a host, no credentials or spaces, and at most 2000 characters'],
+       ['sha256', 'sha256 must be 64 lowercase hex digits']].each do |key, why|
+        next unless state == 'active' || item.key?(key)
+        valid = key == 'url' ? valid_url?(item[key]) : valid_sha256?(item[key])
+        invalid!("#{context}: #{why}", source) unless valid
+        entry[key] = item[key]
       end
-      if state == 'active' || item.key?('sha256')
-        invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source) unless valid_sha256?(item['sha256'])
-        entry['sha256'] = item['sha256']
+      program = item.fetch('program', name)
+      unless valid_program_path?(program)
+        invalid!("#{context}: program must be a plain relative path without . or .. or reserved parts", source)
       end
-      program = item.key?('program') ? item['program'] : name
-      invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source) unless valid_program_path?(program)
-      strip = item.key?('strip') ? item['strip'] : 0
-      invalid!("#{where} (#{name}): strip must be 0 or 1", source) unless valid_strip_value?(strip)
-      invalid!("#{where} (#{name}): strip cannot be 1 with bin", source) if strip_conflict?(strip, kind)
-      test = item.key?('test') ? item['test'] : ['--version']
-      invalid!("#{where} (#{name}): test must be a list of 1 to 20 words", source) unless test.is_a?(Array) && test.length >= 1 && test.length <= TEST_WORD_MAX
-      test.each { |word| invalid!("#{where} (#{name}): every test word must be text without control characters, at most 200 characters", source) unless valid_test_word?(word) }
-      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
-      invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source) unless valid_test_seconds?(test_seconds)
-      entry['program'] = program
-      entry['strip'] = strip
-      entry['test'] = test.map { |word| word.dup }
-      entry['test_seconds'] = test_seconds
-      entry['state'] = state
-      entry
+      strip = item.fetch('strip', 0)
+      invalid!("#{context}: strip must be 0 or 1", source) unless strip.is_a?(Integer) && (strip == 0 || strip == 1)
+      invalid!("#{context}: strip cannot be 1 with bin", source) if strip_conflict?(strip, kind)
+      test = item.fetch('test', ['--version'])
+      unless test.is_a?(Array) && test.length.between?(1, 20)
+        invalid!("#{context}: test must be a list of 1 to 20 words", source)
+      end
+      test.each do |word|
+        unless test_word_error(word).nil?
+          invalid!("#{context}: every test word must be text without control characters, at most 200 characters", source)
+        end
+      end
+      test_seconds = item.fetch('test_seconds', 15)
+      unless valid_test_seconds?(test_seconds)
+        invalid!("#{context}: test_seconds must be a whole number from 1 to 120", source)
+      end
+      entry.merge('program' => program, 'strip' => strip, 'test' => test.map(&:dup),
+                  'test_seconds' => test_seconds, 'state' => state)
     end
 
     def self.validate_entries(list, source)
       invalid!('tools must be a list', source) unless list.is_a?(Array)
       invalid!("the list has more than #{MAX_TOOLS} tools", source) if list.length > MAX_TOOLS
       seen = {}
-      out = []
-      list.each_with_index do |item, index|
+      list.each_with_index.map do |item, index|
         entry = validate_entry(item, index, source)
         name = entry['name']
         invalid!("a second entry uses the name #{name}", source) if seen[name]
         seen[name] = true
-        out << entry
+        entry
       end
-      out
     end
 
     def self.validate_list(doc, source: 'tools.yml')
       invalid!('the document must be a map', source) unless doc.is_a?(Hash)
-      check_map_keys!(doc, LIST_FIELDS, source, 'the list')
-      invalid!('format must be 1', source) unless doc.key?('format') && doc['format'].is_a?(Integer) && doc['format'] == 1
+      check_map_keys!(doc, %w[format tools], source, 'the list')
+      invalid!('format must be 1', source) unless doc['format'].is_a?(Integer) && doc['format'] == 1
       invalid!('tools must be given as a list', source) unless doc.key?('tools')
       tools = validate_entries(doc['tools'], source)
       wish_size = JSON.generate({ 'format' => 1, 'commit' => '0' * 70, 'tools' => tools }).bytesize + 1
@@ -419,7 +362,9 @@ module UG
     end
 
     def self.parse_map_bytes(bytes, max_bytes, source, action, what)
-      invalid!("#{what} is too large or not readable", source, action) unless bytes.is_a?(String) && bytes.bytesize <= max_bytes
+      unless bytes.is_a?(String) && bytes.bytesize <= max_bytes
+        invalid!("#{what} is too large or not readable", source, action)
+      end
       raw = bytes.dup.force_encoding('UTF-8')
       invalid!("#{what} is not valid UTF-8", source, action) unless raw.valid_encoding?
       doc = begin
@@ -437,13 +382,14 @@ module UG
     def self.parse_wish_bytes(bytes, max_bytes: MAX_WISH, source: 'wish')
       action = 'check the wish folder and run ug-sync'
       doc = parse_map_bytes(bytes, max_bytes, source, action, 'the wish')
-      check_map_keys!(doc, WISH_FIELDS, source, 'the wish')
-      invalid!('format must be 1', source, action) unless doc.key?('format') && doc['format'].is_a?(Integer) && doc['format'] == 1
+      check_map_keys!(doc, %w[format commit tools], source, 'the wish')
+      invalid!('format must be 1', source, action) unless doc['format'].is_a?(Integer) && doc['format'] == 1
       commit = doc['commit']
-      invalid!('commit must be 40 or 64 lowercase hex digits, or a local snapshot', source, action) unless string_field?(commit) && COMMIT_RE.match?(commit)
+      unless valid_commit?(commit)
+        invalid!('commit must be 40 or 64 lowercase hex digits, or a local snapshot', source, action)
+      end
       invalid!('tools must be given as a list', source, action) unless doc.key?('tools')
-      tools = validate_entries(doc['tools'], source)
-      { 'format' => 1, 'commit' => commit, 'tools' => tools }
+      { 'format' => 1, 'commit' => commit, 'tools' => validate_entries(doc['tools'], source) }
     end
 
     def self.wish_commit(bytes)
@@ -458,22 +404,23 @@ module UG
       where = "result tool #{index + 1}"
       invalid!("#{where} must be a map", 'result') unless item.is_a?(Hash)
       check_map_keys!(item, RESULT_TOOL_ALLOWED_FIELDS, 'result', where)
-      RESULT_TOOL_FIELDS.each { |key| invalid!("#{where}: #{key} must be given", 'result') unless item.key?(key) }
-      name = item['name']
+      RESULT_TOOL_FIELDS.each do |key|
+        invalid!("#{where}: #{key} must be given", 'result') unless item.key?(key)
+      end
+      name, version, code, text = item.values_at('name', 'version', 'exit', 'text')
       invalid!("#{where}: name is not valid", 'result') unless valid_name?(name)
-      version = item['version']
       invalid!("#{where}: version is not valid", 'result') unless string_field?(version) && VERSION_RE.match?(version)
-      code = item['exit']
-      invalid!("#{where}: exit must be a whole number from 0 to 255", 'result') unless code.is_a?(Integer) && code >= 0 && code <= 255
-      text = item['text']
+      unless code.is_a?(Integer) && code.between?(0, 255)
+        invalid!("#{where}: exit must be a whole number from 0 to 255", 'result')
+      end
       invalid!("#{where}: text must be printable ASCII, at most 300 characters", 'result') unless valid_text?(text)
       entry = { 'name' => name, 'version' => version, 'exit' => code, 'text' => text }
-      RESULT_TOOL_OPTIONAL_FIELDS.each do |key|
-        next unless item.key?(key)
+      (FAILURE_FIELDS.keys & item.keys).each do |key|
         invalid!("#{where}: #{key} is only allowed on a failed entry", 'result') if code == 0
-        value = item[key]
-        invalid!("#{where}: #{key} must #{FAILURE_FIELDS.fetch(key)[0]}", 'result') unless failure_field_valid?(key, value)
-        entry[key] = value
+        unless FAILURE_FIELDS[key][1].call(item[key])
+          invalid!("#{where}: #{key} must #{FAILURE_FIELDS[key][0]}", 'result')
+        end
+        entry[key] = item[key]
       end
       entry
     end
@@ -481,14 +428,15 @@ module UG
     def self.parse_result_bytes(bytes, max_bytes: MAX_RESULT)
       action = 'check the tool service and run ug-sync again'
       doc = parse_map_bytes(bytes, max_bytes, 'result', action, 'the result')
-      check_map_keys!(doc, RESULT_FIELDS, 'result', 'the result')
-      invalid!('format must be 1', 'result', action) unless doc.key?('format') && doc['format'].is_a?(Integer) && doc['format'] == 1
+      check_map_keys!(doc, %w[format commit at state tools text], 'result', 'the result')
+      invalid!('format must be 1', 'result', action) unless doc['format'].is_a?(Integer) && doc['format'] == 1
       state = doc['state']
-      invalid!('state must be working, done or refused', 'result', action) unless state.is_a?(String) && STATES.include?(state)
+      invalid!('state must be working, done or refused', 'result', action) unless %w[working done refused].include?(state)
       commit = doc['commit']
-      valid_commit = string_field?(commit) && COMMIT_RE.match?(commit)
-      valid_commit = true if state == 'refused' && commit == '-'
-      invalid!('commit must be 40 or 64 lowercase hex digits, a local snapshot, or the refused marker', 'result', action) unless valid_commit
+      valid = valid_commit?(commit) || (state == 'refused' && commit == '-')
+      unless valid
+        invalid!('commit must be 40 or 64 lowercase hex digits, a local snapshot, or the refused marker', 'result', action)
+      end
       at = doc['at']
       invalid!('at must be a UTC timestamp', 'result', action) unless valid_utc_time?(at)
       raw_tools = doc.key?('tools') ? doc['tools'] : nil
@@ -503,7 +451,9 @@ module UG
       end
       if state == 'refused'
         invalid!('a refused result must have an empty tools list', 'result', action) unless tools.empty?
-        invalid!('a refused result must carry a printable reason of at most 300 characters', 'result', action) unless valid_text?(doc['text']) && !doc['text'].empty?
+        unless valid_text?(doc['text']) && !doc['text'].empty?
+          invalid!('a refused result must carry a printable reason of at most 300 characters', 'result', action)
+        end
       else
         invalid!('only a refused result may carry a top-level text', 'result', action) if doc.key?('text')
         invalid!('a working or done result must not use the refused commit marker', 'result', action) if commit == '-'
@@ -516,22 +466,21 @@ module UG
     def self.recovery_gate(root, tool_name, version, uid: Process.uid, state: 'active')
       path = File.join(root, 'recovery', 'state.json')
       damaged = [75, 'recovery state is damaged; resolve the recovery state']
-      read = read_bytes(path, MAX_RECOVERY_STATE, uid)
+      read = read_bytes(path, MAX_RESULT, uid)
       return nil if read.nil?
       return damaged unless read.is_a?(Array)
       text = read[0].dup.force_encoding(Encoding::UTF_8)
-      doc = begin
-        text.valid_encoding? ? Files.strict_json(text) : nil
-      rescue JSON::ParserError, EncodingError
-        nil
+      doc = text.valid_encoding? ? (Files.strict_json(text) rescue nil) : nil
+      unless doc.is_a?(Hash) && doc['format'].is_a?(Integer) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+        return damaged
       end
-      return damaged unless doc.is_a?(Hash) && doc['format'].is_a?(Integer) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
       doc['tools'].each do |name, item|
         return damaged unless name.is_a?(String) && valid_name?(name) && item.is_a?(Hash)
         return [75, "recovery blocked for #{name}; resolve the recovery state"] if item['blocked'].is_a?(Hash)
         return [75, "recovery cleanup pending for #{name}; finish the recovery step"] if item['cleanup'].is_a?(Hash)
         pending = item['pending']
-        if pending.is_a?(Hash) && RECOVERY_PENDING_STAGES.include?(pending['stage'].to_s)
+        pending_stages = %w[prepared preparing protecting protected trying trial reverting]
+        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
           return damaged unless valid_version?(pending['version'])
           return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
         end
@@ -543,13 +492,14 @@ module UG
         next unless state == 'active'
         marker = Files.lstat(tool_state_path(root, name))
         accepted = item['accepted']
-        if marker && marker.file? && accepted.is_a?(Hash) && string_field?(accepted['version']) && accepted['version'] != version
-          return [77,
-                  "archived mismatch: reactivating #{name}@#{version} does not match the accepted session data for #{name}@#{accepted['version']}; restore the accepted version and verify",
-                  { 'stage' => 'recovery', 'error' => 'archived-mismatch',
-                    'action' => 'restore the accepted tool version and verify recovery before starting',
-                    'retry' => 'none' }]
-        end
+        next unless marker && marker.file? && accepted.is_a?(Hash) &&
+                    string_field?(accepted['version']) && accepted['version'] != version
+        message = "archived mismatch: reactivating #{name}@#{version} does not match the accepted " \
+                  "session data for #{name}@#{accepted['version']}; restore the accepted version and verify"
+        return [77, message,
+                { 'stage' => 'recovery', 'error' => 'archived-mismatch',
+                  'action' => 'restore the accepted tool version and verify recovery before starting',
+                  'retry' => 'none' }]
       end
       nil
     end
@@ -557,19 +507,18 @@ module UG
     def self.read_bytes(path, max_bytes, expected_uid = nil)
       st = Files.lstat(path)
       return nil unless st
-      return :invalid unless st.file? && st.size <= max_bytes && (st.mode & 0o022) == 0 &&
-                           (expected_uid.nil? || st.uid == expected_uid)
+      valid = st.file? && st.size <= max_bytes && (st.mode & 0o022) == 0
+      return :invalid unless valid && (expected_uid.nil? || st.uid == expected_uid)
       bytes = Files.read(path, max_bytes, uid: expected_uid, before: st)
-      return :invalid unless bytes
-      [bytes, st.mtime.utc]
+      bytes ? [bytes, st.mtime.utc] : :invalid
     rescue SystemCallError
       :invalid
     end
 
     def self.read_result(root, with_time: false)
-      dir_st = Files.lstat(tools_dir(root)) rescue nil
+      dir_st = Files.lstat(File.join(root, 'tools')) rescue nil
       return nil if dir_st && (!dir_st.directory? || dir_st.symlink?)
-      read = read_bytes(result_path(root), MAX_RESULT, dir_st && dir_st.uid == 0 ? 0 : nil)
+      read = read_bytes(File.join(root, 'tools', 'result.json'), MAX_RESULT, dir_st && dir_st.uid == 0 ? 0 : nil)
       return nil unless read.is_a?(Array)
       parsed = parse_result_bytes(read[0])
       with_time ? [parsed, read[1]] : parsed
@@ -578,7 +527,7 @@ module UG
     end
 
     def self.read_wish(root)
-      read = read_bytes(wish_path(root), MAX_WISH)
+      read = read_bytes(File.join(root, 'wish', 'tools.json'), MAX_WISH)
       return nil unless read.is_a?(Array)
       [parse_wish_bytes(read[0], source: 'wish'), read[1]]
     rescue UG::Error
@@ -586,14 +535,16 @@ module UG
     end
 
     def self.wish_time(root)
-      st = Files.lstat(wish_path(root))
+      st = Files.lstat(File.join(root, 'wish', 'tools.json'))
       st && st.mtime.utc
     rescue SystemCallError
       nil
     end
 
     def self.wish_bytes(commit, tools)
-      invalid!('commit must be 40 or 64 lowercase hex digits, or a local snapshot', 'wish') unless commit.is_a?(String) && COMMIT_RE.match?(commit)
+      unless valid_commit?(commit)
+        invalid!('commit must be 40 or 64 lowercase hex digits, or a local snapshot', 'wish')
+      end
       normalized = validate_list({ 'format' => 1, 'tools' => tools }, source: 'wish')
       bytes = JSON.generate({ 'format' => 1, 'commit' => commit, 'tools' => normalized['tools'] }) + "\n"
       invalid!('the wish is larger than 256 KB', 'wish') if bytes.bytesize > MAX_WISH
@@ -606,15 +557,20 @@ module UG
 
     def self.write_wish(root, commit, tools)
       bytes = wish_bytes(commit, tools).b
-      dir = wish_dir(root)
+      dir = File.join(root, 'wish')
       st = Files.lstat(dir) rescue wish_error!('the wish folder cannot be checked')
       wish_error!('the wish folder is missing', 'run ug-setup to create the wish folder, then run ug-sync') unless st
       real_ok = (File.realpath(dir) == dir) rescue false
-      wish_error!('the wish folder is not a plain owner folder with mode 755') unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o755 && real_ok
-      path = wish_path(root)
+      valid = st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o755 && real_ok
+      wish_error!('the wish folder is not a plain owner folder with mode 755') unless valid
+      path = File.join(dir, 'tools.json')
       existing = Files.lstat(path) rescue wish_error!('the wish file cannot be checked')
       if existing
-        wish_error!('the wish file is not a plain owner file', 'remove or repair the wish file, then run ug-sync') unless existing.file? && !existing.symlink? && existing.uid == Process.euid && (existing.mode & 0o022) == 0 && existing.size <= MAX_WISH
+        valid = existing.file? && !existing.symlink? && existing.uid == Process.euid
+        valid &&= (existing.mode & 0o022) == 0 && existing.size <= MAX_WISH
+        unless valid
+          wish_error!('the wish file is not a plain owner file', 'remove or repair the wish file, then run ug-sync')
+        end
         current = Files.read(path, MAX_WISH)
         wish_error!('the wish file cannot be read', 'remove or repair the wish file, then run ug-sync') unless current
         return :unchanged if current == bytes

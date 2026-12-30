@@ -2225,23 +2225,27 @@
 -  ug_launchd_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
 +  : || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
 @ 49.1 core/lib/tools.rb
--      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
-+      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 16
+-      test_seconds = item.fetch('test_seconds', 15)
++      test_seconds = item.fetch('test_seconds', 16)
 
 @ 49.2 core/lib/tools.rb
 -        invalid!("a second entry uses the name #{name}", source) if seen[name]
 +        invalid!("a second entry uses the name #{name}", source) if false
 
 @ 49.3 core/lib/tools.rb
--      invalid!("#{where} (#{name}): strip cannot be 1 with bin", source) if strip_conflict?(strip, kind)
-+      invalid!("#{where} (#{name}): strip cannot be 1 with bin", source) if false
+-      invalid!("#{context}: strip cannot be 1 with bin", source) if strip_conflict?(strip, kind)
++      invalid!("#{context}: strip cannot be 1 with bin", source) if false
 
 @ 49.4 core/lib/tools.rb
 -        invalid!('only a refused result may carry a top-level text', 'result', action) if doc.key?('text')
 +        nil
 
 @ 49.4 core/lib/tools.rb
--        entry[key] = value
+-          invalid!("#{where}: #{key} must #{FAILURE_FIELDS[key][0]}", 'result')
+-        end
+-        entry[key] = item[key]
++          invalid!("#{where}: #{key} must #{FAILURE_FIELDS[key][0]}", 'result')
++        end
 +        nil
 
 @ 49.5 core/lib/tools.rb
@@ -3184,7 +3188,7 @@
 +      services_history_unknown = false
 
 @ 47.29 core/lib/tools.rb
--        if pending.is_a?(Hash) && RECOVERY_PENDING_STAGES.include?(pending['stage'].to_s)
+-        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
 +        if false
 
 @ 47.30 core/lib/messages.rb
@@ -3348,8 +3352,8 @@
 +        'state' => ENV['OMP_HOME'].to_s.empty? ? status['state'] : 'ok',
 
 @ 49.18 core/lib/tools.rb
--      invalid!("#{where} (#{name}): state must be active, archived or absent", source) unless valid_lifecycle_state?(state)
-+      invalid!("#{where} (#{name}): state must be active, archived or absent", source) unless true
+-      invalid!("#{context}: state must be active, archived or absent", source) unless valid_lifecycle_state?(state)
++      invalid!("#{context}: state must be active, archived or absent", source) unless true
 
 @ 49.19 core/lib/tools-service.rb
 -        File.chmod(0o700, dir)
@@ -3364,8 +3368,8 @@
 +      nil
 
 @ 49.22 core/lib/tools.rb
--      if (st.mode & 0o022) != 0
-+      if false
+-      release_unsafe!("#{what} is writable by group or others", id) if (st.mode & 0o022) != 0
++      release_unsafe!("#{what} is writable by group or others", id) if false
 
 @ 49.23 core/lib/places.rb
 -      targets.any? { |path| ChildProcess.path_in_use?(path) }
@@ -3779,8 +3783,10 @@
 +      if false
 
 @ 47.59 core/lib/tools.rb
--        if marker && marker.file? && accepted.is_a?(Hash) && string_field?(accepted['version']) && accepted['version'] != version
-+        if false
+-        next unless marker && marker.file? && accepted.is_a?(Hash) &&
+-                    string_field?(accepted['version']) && accepted['version'] != version
++        next unless marker && marker.file? && accepted.is_a?(Hash) &&
++                    string_field?(accepted['version']) && false
 
 @ 47.60 core/lib/recovery.rb
 -      validate_candidate_exists!(tool, version)
@@ -4017,9 +4023,9 @@
 +        File.chmod(0o755, dir)
 
 @ 62.10 core/lib/tools-service.rb
--          seed(key, commit)
+-          finish_state!(new_state(key, commit), key, commit, [])
 +          Array(parse_state&.fetch('tools', nil)).each { |item| apply_archive(item) }
-+          seed(key, commit)
++          finish_state!(new_state(key, commit), key, commit, [])
 
 @ 62.11 core/lib/tools-service.rb
 -        Files.remove_tree(dir)
@@ -4977,7 +4983,7 @@
 +        @uid = nil
 
 @ 60.45 core/lib/tools.rb
--      if versioned && flat
+-      if entries.include?('current') && flat
 +      if false
 
 @ 60.46 core/lib/places.rb
@@ -4988,8 +4994,8 @@
 -        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 +        env = { 'PATH' => "#{home}:/usr/bin:/bin:/usr/sbin:/sbin", 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 @ 61.1 core/lib/tools.rb
--      invalid!("#{where} (#{name}): test must be a list of 1 to 20 words", source) unless test.is_a?(Array) && test.length >= 1 && test.length <= TEST_WORD_MAX
-+      invalid!("#{where} (#{name}): test must be a list of 1 to 20 words", source) unless test.is_a?(Array) && test.length >= 1 && test.length <= TEST_WORD_MAX + 1
+-      unless test.is_a?(Array) && test.length.between?(1, 20)
++      unless test.is_a?(Array) && test.length.between?(1, 21)
 
 @ 61.2 core/lib/tools.rb
 -        invalid!("a second entry uses the name #{name}", source) if seen[name]
@@ -5000,14 +5006,8 @@
 +      refspec = "+refs/heads/next:refs/ug/candidate"
 
 @ 61.4 core/lib/tools-service.rb
--      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
--             (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
--        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
--      end
-+      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
-+             mst.size <= MAX_STATE
-+        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
-+      end
+-      ok = mst.file? && !mst.symlink? && mst.uid == owner_uid && (mst.mode & 0o022).zero? && mst.size <= Tools::MAX_RESULT
++      ok = mst.file? && !mst.symlink? && mst.uid == owner_uid && mst.size <= Tools::MAX_RESULT
 
 @ 61.5 core/lib/guard.rb
 -        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
@@ -5093,8 +5093,8 @@
 +    find "$1" -type d -exec chmod 755 {} +
 
 @ 61.50 core/lib/tools.rb
--        unless key.is_a?(String) && allowed.include?(key)
-+        if false
+-        invalid!("unknown field #{safe_name(key)} in #{where}", source) unless key.is_a?(String) && allowed.include?(key)
++        nil
 
 @ 61.51 core/lib/install-tool.bash
 -        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
@@ -5161,8 +5161,8 @@
 -    shown=${ins_url%%\?*}
 +    shown=${ins_url}
 @ 61.72 core/lib/tools-service.rb
--        %w[failed_at stage error action retry request requested_at].each { |key| entry.delete(key) }
-+        %w[stage error action retry request requested_at].each { |key| entry.delete(key) }
+-        %w[failed_at stage error action retry request requested_at].each { |name| entry.delete(name) }
++        %w[stage error action retry request requested_at].each { |name| entry.delete(name) }
 @ 61.73 core/lib/tools-service.rb
 -      when 69 then @now.to_i >= entry['retry_at'].to_i
 -      when 75 then true
@@ -5557,10 +5557,10 @@
 -    if case_id == 'C09.119'
 +    if false
 @ 70.2 core/lib/tools-service.rb
--      Files.write(@state_file, state_doc, 0o600)
+-      Files.write(@state_file, doc, 0o600)
 -      publish_result(result)
 +      publish_result(result)
-+      Files.write(@state_file, state_doc, 0o600)
++      Files.write(@state_file, doc, 0o600)
 @ 70.1 core/lib/messages.rb
 -      save_state(state_out)
 -      alert_failed = false
