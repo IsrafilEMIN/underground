@@ -329,7 +329,7 @@ module UG
       if value.is_a?(Integer)
         port = value
       elsif value.is_a?(String) && PRINTABLE_RE =~ value
-        if (m = /\A(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\z/.match(value))
+        if (m = /\A(?:#{Regexp.escape(LOOPBACK)}|localhost):([1-9][0-9]{0,4})\z/o.match(value))
           port = m[1].to_i
         elsif /\A[1-9][0-9]{0,4}\z/.match?(value)
           port = value.to_i
@@ -347,12 +347,12 @@ module UG
       end
       invalid!("#{where}: upstream must be a local port or a unix:/absolute/path") if port.nil?
       invalid!("#{where}: upstream port must be between 1 and 65535") unless port.between?(1, 65_535)
-      "http://127.0.0.1:#{port}"
+      "http://#{LOOPBACK}:#{port}"
     end
 
     def self.valid_upstream?(value)
       return false unless value.is_a?(String) && PRINTABLE_RE =~ value && value.length <= 310
-      if (m = /\Ahttp:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\z/.match(value))
+      if (m = /\Ahttp:\/\/#{Regexp.escape(LOOPBACK)}:([1-9][0-9]{0,4})\z/o.match(value))
         return m[1].to_i.between?(1, 65_535)
       end
       path = value[5..-1].to_s

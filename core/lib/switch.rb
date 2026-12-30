@@ -529,7 +529,7 @@ module UG
       else
         port = upstream.split(':').last.to_i
         Timeout.timeout(1) do
-          socket = TCPSocket.new('127.0.0.1', port)
+          socket = TCPSocket.new(LOOPBACK, port)
           begin
             true
           ensure
@@ -555,7 +555,7 @@ module UG
         upstream = entry['upstream']
         unless entry['route'].nil? && upstream.nil?
           unless Services.valid_route?(entry['route']) && Services.valid_upstream?(upstream) &&
-                 upstream != "http://127.0.0.1:#{@config['proxy_port']}"
+                 upstream != "http://#{LOOPBACK}:#{@config['proxy_port']}"
             raise upstream_error(name)
           end
         end

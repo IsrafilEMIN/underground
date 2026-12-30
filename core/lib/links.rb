@@ -107,7 +107,7 @@ module UG
         return false if fields.length < 3
         hosts = fields[0].split(',', -1)
         return false if hosts.empty?
-        hosts.each { |h| return false unless h == '127.0.0.1' }
+        hosts.each { |h| return false unless h == LOOPBACK }
         return false unless fields[1] == 'ssh-ed25519'
         return false unless fields[2] =~ /\A[A-Za-z0-9+\/]+={0,2}\z/
         found += 1
@@ -270,7 +270,7 @@ module UG
               '-p', '22']
       local[:keys].each { |key| argv << '-i' << key }
       argv << '-l' << local[:user]
-      argv << '127.0.0.1'
+      argv << LOOPBACK
       argv << Shellwords.escape(local[:command])
       argv
     end

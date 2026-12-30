@@ -1,6 +1,8 @@
 require 'json'
+require 'ipaddr'
 
 module UG
+  LOOPBACK = IPAddr.new(Socket::INADDR_LOOPBACK, Socket::AF_INET).to_s.freeze
   COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
 
   class Error < StandardError
@@ -109,7 +111,7 @@ module UG
       key = lines.first
       return unless lines.size == 1 && !key.match?(/[[:cntrl:]]/) &&
                     key.match?(%r{\Assh-ed25519 +[A-Za-z0-9+/=]+( .*)?\z})
-      "127.0.0.1 #{key}\n"
+      "#{LOOPBACK} #{key}\n"
     end
 
     def install_manifest(raw)

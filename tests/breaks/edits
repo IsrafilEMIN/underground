@@ -1683,7 +1683,7 @@
 +        nil if protected_overlap?(rel)
 
 @ 43.1 core/lib/links.rb
--      argv << '127.0.0.1'
+-      argv << LOOPBACK
 +      argv << 'localhost'
 
 @ 43.2 core/lib/links.rb
@@ -1707,7 +1707,7 @@
 +      raw, code = (old_map.empty? && new_map.empty?) ? [nil, 0] : transport(local, request)
 
 @ 43.7 core/lib/links.rb
--        hosts.each { |h| return false unless h == '127.0.0.1' }
+-        hosts.each { |h| return false unless h == LOOPBACK }
 +        hosts.each { |h| return false if h.empty? }
 
 @ 43.8 core/lib/links.rb
@@ -1869,7 +1869,7 @@
 +    :
 
 @ 45.4 core/lib/files.rb
--      "127.0.0.1 #{key}\n"
+-      "#{LOOPBACK} #{key}\n"
 +      "localhost #{key}\n"
 
 @ 45.5 core/lib/sync-setup.bash
@@ -4414,7 +4414,7 @@
 +          nil if routes.key?(froute)
 
 @ 63.24 core/lib/services.rb
--        if (m = /\A(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\z/.match(value))
+-        if (m = /\A(?:#{Regexp.escape(LOOPBACK)}|localhost):([1-9][0-9]{0,4})\z/o.match(value))
 +        if (m = /\A[^:\/]+:([1-9][0-9]{0,4})\z/.match(value))
 
 @ 63.25 core/lib/services.rb
