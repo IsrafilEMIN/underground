@@ -67,31 +67,27 @@ ug_pf_status() {
   case ${out%%$'\n'*} in 'Status: Enabled'*) return 0 ;; 'Status: Disabled'*) return 1 ;; esac
   return 2
 }
-# Without -v, pfctl lists only the top level and hides every anchor below com.apple.
 ug_pf_anchors() {
   local out
   out=$(pfctl -v -s Anchors 2>/dev/null) || return 1
   printf '%s\n' "$out" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; /^$/d'
 }
-# pfctl can fail on an anchor that does not exist; that counts as no rules, any other failure does not.
 ug_pf_anchor_rules() {
   local out all; if out=$(pfctl -a "$1" -sr 2>/dev/null); then [[ -z $out ]] || printf '%s\n' "$out"; return 0; fi
   all=$(ug_pf_anchors) || return 1
   ! grep -qxF -- "$1" <<<"$all"
 }
-# pfctl prints "port = N" and adds "keep state" to each pass rule.
 ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
 ug_pf_rules_cover() {
   printf '%s\n' "$1" | awk -v p="$2" '{ line=$0; while (match(line, /port [=]*[ ]*[0-9]+(:[0-9]+)?/)) { s=substr(line,RSTART,RLENGTH); sub(/^port [=]*[ ]*/,"",s); if (s ~ /:/) { split(s,a,":"); if (p>=a[1] && p<=a[2]) f=1 } else if (s==p) f=1; line=substr(line,RSTART+RLENGTH) } } END { exit !f }'
 }
-# Command substitution strips the newline that pfctl requires after the last rule.
 ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"$'\n'; }
 ug_firewall_prod_conf_write() { ug_put_file "$(ug_fw_prod_conf_path)" 444 root:wheel "$(ug_firewall_prod_rules)"$'\n'; }
 ug_firewall_file_check() {
   local f=$1 mode=$2 rendered=$3 meta
   [[ -f $f && ! -L $f ]] || return 1
   meta=$(ug_owner_of "$f") || return 1
-  case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) return 1 ;; esac
+  [[ ${meta%%:*} == "$ug_trusted_owner" || ${meta%%:*} == root ]] || return 1
   [[ $(ug_mode_of "$f") == "$mode" && $(<"$f") == "$rendered" ]]
 }
 ug_firewall_conf_check_for() { ug_firewall_file_check "$(ug_fw_field "$1" conf_path)" 444 "$(ug_fw_field "$1" rules)"; }
@@ -116,7 +112,10 @@ ug_fw_field() {
   [[ $policy == production ]] && p=prod_
   case $field in
     anchor|conf_name|loader_name) v=ug_${p}${field}; printf '%s\n' "${!v}" ;;
-    daemon_label) if [[ $policy == production ]]; then printf '%s\n' "$ug_fw_prod_daemon_label"; else printf '%s\n' "$ug_fw_loader_label"; fi ;;
+    daemon_label)
+      v=ug_fw_loader_label
+      if [[ $policy == production ]]; then v=ug_fw_prod_daemon_label; fi
+      printf '%s\n' "${!v}" ;;
     conf_logical|loader_logical) printf '%s/%s\n' "$cfg_folder" "$(ug_fw_field "$policy" "${field%_logical}_name")" ;;
     daemon_logical) printf '/Library/LaunchDaemons/%s.plist\n' "$(ug_fw_field "$policy" daemon_label)" ;;
     conf_path|loader_path|daemon_path) ug_path "$(ug_fw_field "$policy" "${field%_path}_logical")" ;;
@@ -180,8 +179,9 @@ ug_firewall_launchctl() {
   fi
   return "$ug_exit_unsafe"
 }
-ug_firewall_activate_for() {
-  local policy=$1 label prefix='protected ' dprefix='' loader_refuse daemon_refuse verify_refuse p rs state runs code before=0 tries=30 i
+ug_firewall_activate() {
+  local policy=coexistence label prefix='protected ' dprefix='' loader_refuse daemon_refuse verify_refuse p rs state runs code before=0 tries=30 i
+  [[ $(ug_firewall_policy_mode 2>/dev/null) != production ]] || policy=production
   if [[ ${ug_os:-unknown} != Darwin ]] || ! command -v launchctl >/dev/null 2>&1; then
     if [[ ${ug_os:-unknown} != Darwin ]]; then printf 'firewall activation is unsupported on %s; account setup needs macOS launchd\n' "${ug_os:-unknown}" >&2
     else printf 'firewall activation is unsupported without launchctl\n' >&2; fi
@@ -226,7 +226,6 @@ ug_firewall_activate_for() {
   printf 'the firewall loader did not report a successful run\n' >&2
   return "$ug_exit_unsafe"
 }
-ug_firewall_activate() { local policy=coexistence; [[ $(ug_firewall_policy_mode 2>/dev/null) != production ]] || policy=production; ug_firewall_activate_for "$policy"; }
 ug_firewall_daemon_undo_for() {
   local policy=$1 label; label=$(ug_fw_field "$policy" daemon_label)
   if launchctl print "system/$label" >/dev/null 2>&1; then
@@ -240,22 +239,19 @@ ug_firewall_daemon_undo_for() {
   ug_rm_exact "$(ug_fw_field "$policy" daemon_path)" || return 1
 }
 ug_firewall_verify_rules_for() {
-  local policy=$1 anchor got expected line opening=0 total=0 expected_pass=0 got_count expected_count
+  local policy=$1 anchor got expected line opening=0 got_count expected_count
   anchor=$(ug_fw_field "$policy" anchor); got=$(ug_pf_anchor_rules "$anchor") || { printf 'rule state unreadable for %s\n' "$anchor" >&2; return 1; }
   expected=$(ug_fw_field "$policy" rules | ug_pf_normalize) || return 1
   got=$(printf '%s\n' "$got" | ug_pf_normalize) || return 1
   if [[ $got == "$expected" ]]; then return 0; fi
   [[ $policy != coexistence ]] || { printf 'firewall rules differ for %s\n' "$anchor" >&2; return 1; }
-  expected_pass=$(printf '%s\n' "$expected" | grep -c '^pass ' || true)
   while IFS= read -r line; do
     [[ $line == 'pass '* ]] || continue
-    total=$((total + 1))
     if ! grep -qxF -- "$line" <<<"$expected"; then opening=1; continue; fi
     got_count=$(grep -cxF -- "$line" <<<"$got") || got_count=0
     expected_count=$(grep -cxF -- "$line" <<<"$expected") || expected_count=0
     (( got_count <= expected_count )) || opening=1
   done <<<"$got"
-  if (( total > expected_pass )); then opening=1; fi
   if (( opening )); then printf 'production firewall rules differ for %s; opening not allowed\n' "$anchor" >&2; else printf 'production firewall rules differ for %s\n' "$anchor" >&2; fi
   return 1
 }

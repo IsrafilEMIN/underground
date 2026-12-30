@@ -5238,8 +5238,8 @@
 -    if (( firewall_blocked )) && [[ " $fire_kinds folder " == *" $kind "* ]]; then kept_lines+=("$line"); continue; fi
 +    if (( firewall_blocked )) && false; then kept_lines+=("$line"); continue; fi
 @ 51.51 core/bin/ug-firewall
--    (($# == 0)) || usage
-+    (($# >= 0)) || usage
+-    (($# == 1)) || usage
++    (($# >= 1)) || usage
 
 @ 51.52 tests/firewall-evidence.bash
 -      if [[ $line != 'firewall-report 1' ]]; then header_bad=1; fi
