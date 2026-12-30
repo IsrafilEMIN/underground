@@ -2132,8 +2132,8 @@
 +  <integer>60</integer>
 
 @ 48.24 core/lib/launchd.rb
--            bad = true if val != 'root'
-+            bad = true if val == 'root'
+-        'username' => ->(value) { user_mode == 'exact' ? value == user : (root ? value == 'root' : false) },
++        'username' => ->(value) { user_mode == 'exact' ? value == user : (root ? value != 'root' : false) },
 
 @ 48.25 core/lib/tools-setup.bash
 -  if (( rc != 113 )); then
@@ -2855,7 +2855,7 @@
 -        unless start_old!
 +        if false
 
-@ 50.30 core/lib/launchd.rb
+@ 50.30 migrate/handover.rb
 -      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
 -      'unknown'
 +      'absent'
@@ -2877,13 +2877,11 @@
 +      return true
 
 @ 50.35 core/lib/launchd.rb
--      desired_names.each do |name|
--        ensure_log_parent!(home, uid, job_log(jobs[name], home, name))
--      end
+-      desired_names.each { |name| ensure_log_parent!(home, uid, job_log(jobs[name], home, name)) }
 +      nil
 
 @ 50.36 core/lib/launchd.rb
--        return :unsafe if Paths.dir_problem(cur, st, uids: owners, mask: 0o022)
+-        return :unsafe if Paths.dir_problem(dir, st, uids: [uid], mask: 0o022)
 +        return :unsafe unless st && st.directory? && st.uid == uid
 
 @ 50.37 core/lib/launchd.rb
@@ -3077,7 +3075,7 @@
 -          receipt_error!('the receipt file has a mismatched record') if record['service'] != @name || record['move_id'] != @move_id
 +          nil
 
-@ 50.58 core/lib/launchd.rb
+@ 50.58 migrate/handover.rb
 -        return domain == 'system' ? 'unknown' : 'idle'
 +        return 'idle'
 
@@ -3708,8 +3706,8 @@
 +            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'run the switch again')
 
 @ 42.52 core/lib/guard.rb
--        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
-+        nil
+-      path!("#{path} is writable", id) if public_read && (st.mode & 0o222) != 0
++      nil
 
 @ 42.53 core/lib/paths.rb
 -        mode = if private
@@ -3797,12 +3795,8 @@
 +          if false
 
 @ 47.62 core/lib/guard.rb
--      unless path.start_with?("#{@root}/")
--        settings!("the path #{path} is outside the protected folder")
--      end
-+      if false
-+        settings!("the path #{path} is outside the protected folder")
-+      end
+-      settings!("the path #{path} is outside the protected folder") unless path.start_with?("#{@root}/")
++      nil
 
 @ 54.19 core/lib/recovery.rb
 -      if staging_account?
@@ -3902,11 +3896,11 @@
 +        status, out = ChildProcess.run([bin, *args], env: env, timeout: 1,
 
 @ 52.18 core/lib/guard.rb
--      check_protected_dir!(@store, 'config store', [@owner_uid], 0o755)
+-      check_wall!(@store, 'the config store', 'config store', [@owner_uid], 0o7022, 0o755)
 +      nil
 
 @ 52.19 core/lib/guard.rb
--      check_protected_dir!(@data, 'owner data folder', [@owner_uid], 0o700)
+-      check_wall!(@data, 'the owner data folder', 'owner data folder', [@owner_uid], 0o7022, 0o700)
 +      nil
 
 @ 42.57 core/lib/process.rb
@@ -3918,7 +3912,8 @@
 +          true || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
 
 @ 50.77 core/bin/ug-run
--    run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')
+-    run_fail(program, json_out, 2, 'this account cannot run underground services',
+-             'run as the service account or its owner')
 +    exit 0
 
 @ 50.78 core/lib/services.rb
@@ -4894,8 +4889,8 @@
 +        Paths.dir_problem(path, stat, uids: nil, mask: 0).nil? &&
 
 @ 60.26 core/lib/guard.rb
--        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
-+        nil
+-      path!("#{path} is writable", id) if public_read && (st.mode & 0o222) != 0
++      nil
 
 @ 60.27 core/lib/places.rb
 -        next unless folded && DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
@@ -5010,8 +5005,8 @@
 +      end
 
 @ 61.5 core/lib/guard.rb
--        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-+        nil
+-      path!("#{path} is writable by group or others", id) if !public_read && (st.mode & 0o022) != 0
++      nil
 
 @ 61.6 core/lib/sync.rb
 -      raise Error.new(78, 'settings', 'missing branch', 'set explicit branch in host.yml')
@@ -5330,7 +5325,7 @@
 @ 51.30 core/lib/firewall.bash
 -  boot_error=$(ug_firewall_system_daemon_boot_check "$label") || { printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2; return 77; }
 +  :
-@ 50.92 core/lib/launchd.rb
+@ 50.92 migrate/handover.rb
 -        return %w[disabled true].include?(match[1]) if match
 +        return false if match
 @ 67.13 core/lib/services.rb
@@ -5338,13 +5333,13 @@
 +        nil
 
 @ 67.14 core/lib/schedule.rb
--      %w[crash_loop unready cause restart_after rapid_exits failures
--         schedule next_run missed missed_total missed_policy].each do |key|
-+      %w[crash_loop unready cause restart_after rapid_exits failures].each do |key|
+-    CLEAR_FIELDS = %w[crash_loop unready cause restart_after rapid_exits failures
+-                      schedule next_run missed missed_total missed_policy].freeze
++    CLEAR_FIELDS = %w[crash_loop unready cause restart_after rapid_exits failures].freeze
 
 @ 67.15 core/lib/schedule.rb
--      now = Time.at(now.to_f.floor).utc if kind == 'every'
-+      nil
+-        now = Time.at(now.to_f.floor).utc
++        nil
 
 @ 67.16 core/lib/launchd.rb
 -      line << (%w[always every at].include?(kind) ? '  <true/>' : '  <false/>')

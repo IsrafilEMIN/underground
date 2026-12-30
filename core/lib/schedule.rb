@@ -11,50 +11,46 @@ module UG
     CRASH_MESSAGE = 'crash loop: restarts stopped'.freeze
     CRASH_ACTION = 'stop restarting, inspect the crash cause and repair before retrying'.freeze
     CRASH_FIELDS = %w[crash_loop unready cause restart_after rapid_exits failures].freeze
+    CLEAR_FIELDS = %w[crash_loop unready cause restart_after rapid_exits failures
+                      schedule next_run missed missed_total missed_policy].freeze
 
     module_function
 
     def parse_when(value, where)
-      unless Services.text?(value)
-        Services.invalid!("#{where}: when must be always, every <N>s, at HH:MM or on call")
-      end
+      bad = "#{where}: when must be always, every <N>s, at HH:MM or on call"
+      Services.invalid!(bad) unless Services.text?(value)
       return { 'kind' => 'always', 'interval' => nil, 'calendar' => nil } if value == 'always'
       return { 'kind' => 'on_call', 'interval' => nil, 'calendar' => nil } if value == 'on call'
-      if (m = /\Aevery ([1-9][0-9]{0,5})s\z/.match(value))
+      m = /\A(?:every ([1-9][0-9]{0,5})s|at ([01][0-9]|2[0-3]):([0-5][0-9]))\z/.match(value)
+      Services.invalid!(bad) unless m
+      if m[1]
         n = m[1].to_i
         Services.invalid!("#{where}: every must be between 1 and 86400 seconds") unless n.between?(1, 86_400)
         return { 'kind' => 'every', 'interval' => n, 'calendar' => nil }
       end
-      if (m = /\Aat ([01][0-9]|2[0-3]):([0-5][0-9])\z/.match(value))
-        return { 'kind' => 'at', 'interval' => nil, 'calendar' => [m[1].to_i, m[2].to_i] }
-      end
-      Services.invalid!("#{where}: when must be always, every <N>s, at HH:MM or on call")
+      { 'kind' => 'at', 'interval' => nil, 'calendar' => [m[2].to_i, m[3].to_i] }
     end
 
     def parse_limit(value, where)
-      Services.invalid!("#{where}: limit must be none or a time such as 30m") unless value.is_a?(String)
+      bad = "#{where}: limit must be none or a time such as 30m"
+      Services.invalid!(bad) unless value.is_a?(String)
       return nil if value == 'none'
-      match = /\A([1-9][0-9]{0,5})([smh])\z/.match(value)
-      Services.invalid!("#{where}: limit must be none or a time such as 30m") unless match
-      seconds = match[1].to_i * { 's' => 1, 'm' => 60, 'h' => 3600 }[match[2]]
+      m = /\A([1-9][0-9]{0,5})([smh])\z/.match(value)
+      Services.invalid!(bad) unless m
+      seconds = m[1].to_i * { 's' => 1, 'm' => 60, 'h' => 3600 }[m[2]]
       Services.invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
       seconds
     end
 
     def parse_iso_time(value)
-      return nil unless value.is_a?(String) && !value.empty?
       Time.iso8601(value).utc
     rescue StandardError
       nil
     end
 
     def clear_fields!(doc)
-      changed = false
-      %w[crash_loop unready cause restart_after rapid_exits failures
-         schedule next_run missed missed_total missed_policy].each do |key|
-        changed = true if doc.key?(key)
-        doc.delete(key)
-      end
+      changed = CLEAR_FIELDS.any? { |key| doc.key?(key) }
+      CLEAR_FIELDS.each { |key| doc.delete(key) }
       changed
     end
 
@@ -62,15 +58,14 @@ module UG
       return state unless entry['when_kind'] == 'always'
       if state['crash_loop'] == true
         if state['definition'].is_a?(String) && state['definition'] != digest
-          cleared = state.dup
-          CRASH_FIELDS.each { |key| cleared.delete(key) }
-          return cleared
+          return state.reject { |key, _| CRASH_FIELDS.include?(key) }
         end
         raise UG::Error.new(77, 'crash-loop', CRASH_MESSAGE, CRASH_ACTION)
       end
       at = parse_iso_time(state['restart_after'])
       if at && now < at
-        raise UG::Error.new(75, 'service-backoff', "service #{entry['name']} is waiting to retry", 'wait for the retry backoff before starting it again')
+        raise UG::Error.new(75, 'service-backoff', "service #{entry['name']} is waiting to retry",
+                            'wait for the retry backoff before starting it again')
       end
       state
     end
@@ -82,10 +77,7 @@ module UG
       rapid = elapsed <= RAPID_EXIT_SECONDS ? rapid + 1 : 0
       state['rapid_exits'] = rapid
       failures = state['failures']
-      if code == 0 && rapid >= CRASH_LIMIT
-        failures = 0
-        state['failures'] = 0
-      end
+      failures = state['failures'] = 0 if code == 0 && rapid >= CRASH_LIMIT
       if code != 0 || rapid >= CRASH_LIMIT
         if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
           state['crash_loop'] = true
@@ -94,20 +86,13 @@ module UG
           state.delete('restart_after')
         else
           level = [failures, rapid].max
-          index = level - 1
-          index = 0 if index < 0
+          index = [level - 1, 0].max
           index = CRASH_BACKOFF.length - 1 if index >= CRASH_BACKOFF.length
-          delay = CRASH_BACKOFF[index]
-          state['restart_after'] = Services.iso(now + delay)
-          state.delete('crash_loop')
-          state.delete('unready')
-          state.delete('cause')
+          state['restart_after'] = Services.iso(now + CRASH_BACKOFF[index])
+          %w[crash_loop unready cause].each { |key| state.delete(key) }
         end
       else
-        state.delete('crash_loop')
-        state.delete('unready')
-        state.delete('cause')
-        state.delete('restart_after')
+        %w[crash_loop unready cause restart_after].each { |key| state.delete(key) }
       end
       state
     end
@@ -122,39 +107,26 @@ module UG
     end
 
     def next_schedule_time(entry, now)
-      if entry['when_kind'] == 'every'
-        Time.at(now.to_f.floor + entry['interval'].to_i).utc
-      else
-        calendar_occurrence(entry['calendar'], now)
-      end
-    end
-
-    def schedule_signature(entry)
-      if entry['when_kind'] == 'every'
-        "every:#{entry['interval']}"
-      else
-        calendar = entry['calendar']
-        "at:#{calendar[0]}:#{calendar[1]}"
-      end
+      return Time.at(now.to_f.floor + entry['interval'].to_i).utc if entry['when_kind'] == 'every'
+      calendar_occurrence(entry['calendar'], now)
     end
 
     def decision(entry, state, now)
       kind = entry['when_kind']
       return nil unless %w[every at].include?(kind)
       if kind == 'every'
-        interval = entry['interval']
-        return nil unless interval.is_a?(Integer) && interval.between?(1, 86_400)
-        step = interval.to_f
+        step = entry['interval']
+        return nil unless step.is_a?(Integer) && Services::INTERVAL_SPEC[:pattern].call(step)
+        step = step.to_f
+        now = Time.at(now.to_f.floor).utc
       else
         calendar = entry['calendar']
-        return nil unless calendar.is_a?(Array) && calendar.length == 2 &&
-                          calendar[0].is_a?(Integer) && calendar[0].between?(0, 23) &&
-                          calendar[1].is_a?(Integer) && calendar[1].between?(0, 59)
+        return nil unless calendar.is_a?(Array) && Services::CALENDAR_SPEC[:pattern].call(calendar)
       end
-      now = Time.at(now.to_f.floor).utc if kind == 'every'
       policy = %w[skip coalesce].include?(entry['missed']) ? entry['missed'] : 'skip'
       total = state['missed_total'].is_a?(Integer) ? state['missed_total'] : 0
-      schedule = schedule_signature(entry)
+      grace = kind == 'every' ? [30.0, step * 0.25].min : 60.0
+      schedule = kind == 'every' ? "every:#{entry['interval']}" : "at:#{calendar[0]}:#{calendar[1]}"
       base = { 'missed_policy' => policy, 'schedule' => schedule }
       pack = lambda do |run, missed, missed_total, next_at, quiet: false|
         out = { 'run' => run }
@@ -167,44 +139,33 @@ module UG
       prev = Time.at(prev.to_f.floor).utc if prev && kind == 'every'
       if prev.nil?
         if kind == 'at'
-          previous = calendar_occurrence(entry['calendar'], now, previous: true)
+          previous = calendar_occurrence(calendar, now, previous: true)
           if previous && (now - previous) < 60.0
-            next_at = calendar_occurrence(entry['calendar'], previous)
-            return pack.call(true, 0, total, next_at)
+            return pack.call(true, 0, total, calendar_occurrence(calendar, previous))
           end
           return pack.call(false, 0, total, next_schedule_time(entry, now), quiet: true)
         end
         return pack.call(true, 0, total, next_schedule_time(entry, now))
       end
       if now < prev
-        if state['missed'].to_i > 0
-          return pack.call(false, state['missed'].to_i, total, state['next_run'], quiet: true)
-        end
-        if kind == 'every'
-          early_grace = [30.0, step * 0.25].min
-          if prev - now <= early_grace
-            next_at = Time.at(prev.to_f + step).utc
-            return pack.call(true, 0, total, next_at)
-          end
+        return pack.call(false, state['missed'].to_i, total, state['next_run'], quiet: true) if state['missed'].to_i > 0
+        if kind == 'every' && prev - now <= grace
+          return pack.call(true, 0, total, Time.at(prev.to_f + step).utc)
         end
         return pack.call(false, 0, total, state['next_run'], quiet: true)
       end
       if kind == 'every'
         due = ((now - prev) / step).floor + 1
         latest = prev + (due - 1) * step
-        grace = [30.0, step * 0.25].min
       else
-        due = 0
-        latest = prev
-        cur = prev
-        guard = 0
+        due = guard = 0
+        latest = cur = prev
         while cur <= now && guard < 10_000
           due += 1
           latest = cur
-          cur = calendar_occurrence(entry['calendar'], cur)
+          cur = calendar_occurrence(calendar, cur)
           guard += 1
         end
-        grace = 60.0
       end
       near = kind == 'at' ? (now - latest) < grace : (now - latest) <= grace
       missed = near ? due - 1 : due
@@ -212,13 +173,13 @@ module UG
       if missed > 0
         new_total = total + missed
         if near
-          next_at = kind == 'every' ? Time.at(latest.to_f + step).utc : calendar_occurrence(entry['calendar'], latest)
+          next_at = kind == 'every' ? Time.at(latest.to_f + step).utc : calendar_occurrence(calendar, latest)
           return pack.call(true, missed, new_total, next_at)
         end
         next_at = next_schedule_time(entry, now)
         return pack.call(policy != 'skip', missed, new_total, next_at)
       end
-      next_at = kind == 'every' ? Time.at(latest.to_f + step).utc : calendar_occurrence(entry['calendar'], latest)
+      next_at = kind == 'every' ? Time.at(latest.to_f + step).utc : calendar_occurrence(calendar, latest)
       pack.call(true, 0, total, next_at)
     end
   end
