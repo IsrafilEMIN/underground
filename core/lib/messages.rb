@@ -545,18 +545,15 @@ module UG
       facts = []
       path = File.join(root.to_s, 'recovery.json')
       st = begin
-        File.lstat(path)
+        Files.lstat(path)
       rescue SystemCallError
         return facts
       end
-      return facts unless st.file? && !st.symlink? && st.size <= 65_536 && (st.mode & 0o022) == 0
-      raw = begin
-        File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
-      rescue SystemCallError
-        return facts
-      end
-      raw = raw.to_s.force_encoding(Encoding::UTF_8)
-      return facts unless raw.valid_encoding? && raw.bytesize <= 65_536
+      return facts unless st && st.file? && !st.symlink? && st.size <= 65_536 && (st.mode & 0o022) == 0
+      raw = Files.read(path, 65_536)
+      return facts unless raw
+      raw = raw.force_encoding(Encoding::UTF_8)
+      return facts unless raw.valid_encoding?
       doc = begin
         JSON.parse(raw)
       rescue JSON::ParserError
@@ -676,17 +673,7 @@ module UG
 
     def previous_status
       return nil if @published.empty?
-      st = begin
-        File.lstat(@published)
-      rescue SystemCallError
-        nil
-      end
-      return nil unless st && st.file? && !st.symlink? && st.size <= MAX_STATUS
-      data = begin
-        JSON.parse(File.binread(@published))
-      rescue StandardError
-        nil
-      end
+      data = Files.read_json(@published, MAX_STATUS)
       data.is_a?(Hash) ? data : nil
     rescue StandardError
       nil

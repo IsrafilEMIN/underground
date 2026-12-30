@@ -3425,9 +3425,9 @@
 -      unless w['plan_id'] == plan_id
 +      if false
 
-@ 54.6 core/lib/evidence.rb
--      unless proof['class'] == 'installed'
-+      if false
+@ 54.6 tests/evidence/evidence.rb
+-    unless proof['class'] == 'installed'
++    if false
 
 @ 47.43 core/lib/install-tool.bash
 -    *) ins_die failed 'network isolation is unavailable; no untrusted code was run' ;;
@@ -3471,7 +3471,7 @@
 +        'view' => 'status',
 +        'scope' => 'local',
 
-@ 52.10 core/lib/messages.rb
+@ 52.10 core/lib/events.rb
 -      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
 +      return false if false
 
@@ -3500,9 +3500,9 @@
 +    def self.remove_created_tree(path)
 +      return
 
-@ 54.9 core/lib/evidence.rb
--          unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
-+          unless record['caught'] == true && record['observed'] == true
+@ 54.9 tests/evidence/evidence.rb
+-        unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
++        unless record['caught'] == true && record['observed'] == true
 
 @ 50.15 core/lib/sync.rb
 -    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
@@ -3566,8 +3566,10 @@
 +          run_alert(pending.first, alert_argv)
 
 @ 44.35 core/lib/events.rb
+-      result = read_published(published.to_s, events: true, cursor: cursor, all: all, stream: stream, run: run, last: last)
 -      unless result['code'] == 0
 -        return { 'code' => result['code'], 'stdout' => '', 'stderr' => result['stderr'] }
++      result = read_published(published.to_s, events: true, cursor: cursor, all: all, stream: stream, run: run, last: last)
 +      return { 'code' => 0, 'view' => events_view([], program: program).merge('complete' => true) } unless result['code'] == 0
 
 @ 52.15 core/lib/events.rb
@@ -3626,17 +3628,17 @@
 -        'merged' => false,
 +        'merged' => true,
 
-@ 25.24 core/lib/evidence.rb
--      if missing || shared
-+      if false
+@ 25.24 tests/evidence/evidence.rb
+-    if missing || shared
++    if false
 
-@ 25.25 core/lib/evidence.rb
--      unless receiver_ok
-+      if false
+@ 25.25 tests/evidence/evidence.rb
+-    unless receiver_ok
++    if false
 
-@ 25.26 core/lib/evidence.rb
--      result = text.dup
-+      return text.dup
+@ 25.26 tests/evidence/evidence.rb
+-    result = text.dup
++    return text.dup
 
 @ 40.50 core/lib/account.bash
 -    [[ -n $n && $n != "$2" ]] && { printf '%s\n' "$n"; return 0; }
@@ -3687,9 +3689,9 @@
 -  if [[ -n $ins_hook ]]; then
 +  if false; then
 
-@ 25.27 core/lib/evidence.rb
--        if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
-+        if false
+@ 25.27 tests/evidence/evidence.rb
+-      if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
++      if false
 
 @ 47.50 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
@@ -4526,7 +4528,7 @@
 -PROOF_NAME=omp_settings_cannot_bypass_os
 +PROOF_NAME=omp_settings_cannot_bypass_os_broken
 
-@ 64.15 core/lib/messages.rb
+@ 64.15 core/lib/events.rb
 -      status['stale'] = limit ? now.utc > limit : nil
 +      status['stale'] = false
 
@@ -4726,22 +4728,22 @@
 -  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
 +  if false; then
 
-@ 65.39 core/lib/evidence.rb
--      unless proof['class'] == 'installed'
-+      if false
+@ 65.39 tests/evidence/evidence.rb
+-    unless proof['class'] == 'installed'
++    if false
 
-@ 65.40 core/lib/evidence.rb
--      if proof['diff_comparison'] != true || !diff_compared?(proof) || !digest?(compared) ||
--         (!diff_digest.nil? && compared != diff_digest)
-+      if false
+@ 65.40 tests/evidence/evidence.rb
+-    if proof['diff_comparison'] != true || !digest?(compared) ||
+-       (!diff_digest.nil? && compared != diff_digest)
++    if false
 
-@ 65.41 core/lib/evidence.rb
--      unless proof['class'] == 'installed'
-+      unless %w[installed unit rehearsal].include?(proof['class'])
+@ 65.41 tests/evidence/evidence.rb
+-    unless proof['class'] == 'installed'
++    unless %w[installed unit rehearsal].include?(proof['class'])
 
-@ 65.42 core/lib/evidence.rb
--      if proof['revision'] != build['revision'] || (!head.nil? && proof['revision'] != head)
-+      if false
+@ 65.42 tests/evidence/evidence.rb
+-    if proof['revision'] != build['revision'] || (!head.nil? && proof['revision'] != head)
++    if false
 
 @ 65.43 tests/report
 -      status error 'skipped: only documents changed'

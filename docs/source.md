@@ -67,7 +67,6 @@ result = source.with_snapshot(previous_commit) do |absolute_dir, commit|
   # read absolute_dir, return any value
 end
 binding = source.binding
-status = UG::Source.binding_status(config, data: data)
 preview = UG::Source.preview(config, data: data)
 stored = UG::Source.read_binding(data)
 UG::Source.approve_binding(data, preview_json, plan_id)
