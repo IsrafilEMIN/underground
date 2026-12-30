@@ -1703,32 +1703,33 @@
 +        allowed.call(source) && Paths.plain_relative?(source.delete_prefix(prefix || '/'))
 
 @ 43.6 core/lib/links.rb
--      raw, code = transport(local, request)
-+      raw, code = (old_map.empty? && new_map.empty?) ? [nil, 0] : transport(local, request)
+-      raw, code = transport(local_checks(s), request)
++      raw, code = (old_map.empty? && new_map.empty?) ? [nil, 0] : transport(local_checks(s), request)
 
 @ 43.7 core/lib/links.rb
 -        return false unless fields.length >= 3 && fields[0].split(',', -1).all? { |h| h == LOOPBACK }
 +        return false unless fields.length >= 3 && fields[0].split(',', -1).all? { |h| !h.empty? }
 
 @ 43.8 core/lib/links.rb
--          raise self.class.failure('reply') unless name.is_a?(String) && allowed.key?(name) && !seen.key?(name)
+-          raise self.class.failure('reply') unless name.is_a?(String) && allowed.include?(name) && !seen[name]
 +          raise self.class.failure('reply') unless name.is_a?(String)
 
 @ 43.9 core/lib/links.rb
--          raise self.class.failure(data['reason'])
-+          raise self.class.failure('reply')
+-        raise self.class.failure(data['reason']) if known
++        raise self.class.failure('reply') if known
 
 @ 43.10 core/lib/links.rb
--        raise Refused.new('wall') if directory_listable?(dir)
-+        raise Refused.new('wall') if false
+-        Dir.empty?(dir)
+-        raise Refused.new('wall')
++        nil
 
 @ 43.11 core/lib/links.rb
--            if link == desired
-+            if false
+-          elsif existing.symlink? && read_link(path) == desired
++          elsif existing.symlink? && false
 
 @ 43.12 core/lib/links.rb
--              moved << extra
-+              moved << _key
+-          @moved << op[3] if op[3]
++          @moved << File.basename(op[1]) if op[3]
 
 @ 43.13 core/lib/links.rb
 -        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
@@ -1739,8 +1740,10 @@
 +        raise Refused.new('bad_request')
 
 @ 43.15 core/lib/links.rb
--              put_symlink(path, extra) if st.nil? || st.symlink?
-+              nil
+-          elsif st.nil? || st.symlink?
+-            put_symlink(path, from)
++          elsif st.nil? || st.symlink?
++            nil
 
 @ 43.16 core/lib/links.rb
 -    SSH_TIMEOUT = 5
