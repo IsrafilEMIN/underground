@@ -112,8 +112,8 @@ module UG
 
     def self.parse_services(source, tools = nil, owner_only = nil)
       path = File.join(source, 'services.yml')
-      return [] unless lstat(path)
-      st = lstat(path)
+      return [] unless Files.lstat(path)
+      st = Files.lstat(path)
       unsafe!('services.yml is not a plain file') unless st.file? && !st.symlink?
       doc = UG.yaml(path)
       doc = {} if doc.nil?
@@ -252,7 +252,7 @@ module UG
 
     def self.read_places_owner_only(source)
       path = File.join(source, 'places.yml')
-      return [] unless lstat(path)
+      return [] unless Files.lstat(path)
       doc = UG.yaml(path)
       return [] unless doc.is_a?(Hash) && doc['owner_only'].is_a?(Array)
       doc['owner_only'].select { |x| x.is_a?(String) }
@@ -414,7 +414,7 @@ module UG
       end
       return if source.nil? || !source.is_a?(String)
       path = File.join(source, rel)
-      st = lstat(path)
+      st = Files.lstat(path)
       invalid!("#{where}: source:#{rel} is missing in the commit") unless st
       unsafe!("#{where}: source:#{rel} is a link or special file") if st.symlink? || !(st.file? || st.directory?)
     end
@@ -556,7 +556,7 @@ module UG
     def self.clear_runner_crash_fields(home, name)
       return false unless home.is_a?(String) && NAME_RE.match?(name.to_s)
       path = File.join(home, STATE_DIR, "#{name}.json")
-      st = lstat(path)
+      st = Files.lstat(path)
       return false unless st && st.file? && !st.symlink? && st.size <= 65_536 &&
                          st.uid == Process.uid && (st.mode & 0o022) == 0
       raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
@@ -578,7 +578,7 @@ module UG
     def self.observe_intent(saved, home, name)
       return saved unless saved.is_a?(Hash) && saved['pending'].is_a?(Hash)
       path = File.join(home, STATE_DIR, "#{name}.lock")
-      return saved unless lstat(path)&.file?
+      return saved unless Files.lstat(path)&.file?
       File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |lock|
         return saved if lock.flock(File::LOCK_SH | File::LOCK_NB)
         saved.delete('pending')
@@ -607,25 +607,25 @@ module UG
 
     def self.installed_version(root, name)
       return nil unless root.is_a?(String) && root.start_with?('/') && name.is_a?(String) && NAME_RE =~ name
-      root_st = lstat(root)
+      root_st = Files.lstat(root)
       return nil unless root_st && root_st.directory? && !root_st.symlink? &&
                         (root_st.uid == 0 || root_st.uid == Process.uid) && (root_st.mode & 0o022) == 0
       tools_path = File.join(root, 'tools')
-      tools_st = lstat(tools_path)
+      tools_st = Files.lstat(tools_path)
       return nil unless tools_st && tools_st.directory? && !tools_st.symlink? &&
                         (tools_st.uid == 0 || tools_st.uid == Process.uid) && (tools_st.mode & 0o022) == 0
       name_path = File.join(tools_path, name)
-      name_st = lstat(name_path)
+      name_st = Files.lstat(name_path)
       return nil unless name_st && name_st.directory? && !name_st.symlink? &&
                         (name_st.uid == 0 || name_st.uid == Process.uid) && (name_st.mode & 0o022) == 0
       UG::Tools.check_mixed_layout!(name_path, name, 'tools-unsafe')
       path = File.join(name_path, 'current')
-      st = lstat(path)
+      st = Files.lstat(path)
       return nil unless st && st.symlink?
       target = File.readlink(path)
       return nil unless target == File.basename(target) && VERSION_RE =~ target && !%w[latest current].include?(target)
       dir = File.join(name_path, target)
-      dst = lstat(dir)
+      dst = Files.lstat(dir)
       return nil unless dst && dst.directory? && !dst.symlink? &&
                         (dst.uid == 0 || dst.uid == Process.uid) && (dst.mode & 0o022) == 0
       target
