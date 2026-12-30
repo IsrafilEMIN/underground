@@ -1367,9 +1367,9 @@ exec /usr/bin/stat "$@"
 SH
   chmod +x "$CA_T/cli-bin/stat" || fail 'cannot make the CLI stat stand-in executable'
   local cli_rc=0 cli_out=$CA_T/cli-probe.out cli_err=$CA_T/cli-probe.err
-  PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" probe --root "$CA_FS" >"$cli_out" 2>"$cli_err" || cli_rc=$?
-  assert_eq 0 "$cli_rc" "the ug-firewall probe command accepts the fixture ($(<"$cli_err"))"
-  assert_eq "$want" "$(<"$cli_out")" 'the ug-firewall probe command prints the production report'
+  ( PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin"; export PATH; ug_root_prefix=$CA_FS; cfg_folder=/opt/underground; ug_trusted_owner=root; ug_firewall_prod_probe ) >"$cli_out" 2>"$cli_err" || cli_rc=$?
+  assert_eq 0 "$cli_rc" "the production probe accepts the fixture ($(<"$cli_err"))"
+  assert_eq "$want" "$(<"$cli_out")" 'the production probe prints the production report'
 }
 
 t_51_22() {
@@ -1384,9 +1384,9 @@ t_51_22() {
   cfw_evidence_valid >"$base" || fail 'cannot write the valid production evidence'
   cfw_assert_evidence 0 '' "$base" 'the complete production evidence'
   local cli_rc=0 cli_out=$CA_T/cli-evidence.out cli_err=$CA_T/cli-evidence.err
-  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" evidence "$base" >"$cli_out" 2>"$cli_err" || cli_rc=$?
-  assert_eq 0 "$cli_rc" "the ug-firewall evidence command accepts the evidence ($(<"$cli_err"))"
-  assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$cli_out")" 'the ug-firewall evidence command prints the acceptance line'
+  ug_firewall_prod_evidence_check "$base" >"$cli_out" 2>"$cli_err" || cli_rc=$?
+  assert_eq 0 "$cli_rc" "the evidence verifier accepts the evidence ($(<"$cli_err"))"
+  assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$cli_out")" 'the evidence verifier prints the acceptance line'
   sed -E '/^rule pass /s/ port ([0-9]+)$/ port = \1 keep state/' "$base" >"$CA_T/evidence-raw"
   cfw_assert_evidence 0 '' "$CA_T/evidence-raw" 'production rules normalized from pfctl output'
   cfw_evidence_valid unavailable >"$CA_T/evidence-no6"

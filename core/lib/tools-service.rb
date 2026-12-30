@@ -106,6 +106,13 @@ module UG
         File.join(@root, 'lib', 'tools-service.rb'),
         File.join(@root, 'lib', 'tools.rb'),
         File.join(@root, 'lib', 'files.rb'),
+        File.join(@root, 'lib', 'paths.rb'),
+        File.join(@root, 'lib', 'snapshot.rb'),
+        File.join(@root, 'lib', 'sync.rb'),
+        File.join(@root, 'lib', 'schema.rb'),
+        File.join(@root, 'lib', 'process.rb'),
+        File.join(@root, 'lib', 'result.rb'),
+        File.join(@root, 'lib', 'events.rb'),
         File.join(@root, 'lib', 'install-tool.bash'),
         File.join(@root, 'lib', 'base.bash'),
         File.join(@root, 'lib', 'exit-codes')

@@ -586,7 +586,7 @@ SH
 }
 
 ca_source() {
-  for f in base config account ssh firewall walls plan live root; do source "$UG_REPO_ROOT/core/lib/$f.bash" || fail "cannot read $f.bash"; done
+  for f in base launchd config account ssh firewall walls plan live root; do source "$UG_REPO_ROOT/core/lib/$f.bash" || fail "cannot read $f.bash"; done
   ug_compare_retry=0
   ug_core_src=$UG_REPO_ROOT/core
   ug_root_prefix=$CA_FS

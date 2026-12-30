@@ -8,33 +8,61 @@ ug_refuse() {
   for old in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ $old == "$e" ]] && return 0; done
   ug_plan_refusals+=("$e")
 }
-ug_item_value() {
-  local v sg sgid
-  case $1 in
-    folder) printf '%s\n' "$cfg_folder" ;;
-    user) if ug_user_exists "$cfg_name"; then printf '%s %s\n' "$cfg_name" "$(ug_user_uid "$cfg_name")"; else printf '%s %s\n' "$cfg_name" "$(ug_next_uid)"; fi ;;
-    home) ug_home_logical ;;
-    keys) printf '%s/authorized_keys/%s\n' "$cfg_folder" "$cfg_name" ;;
-    sshfile) printf '%s\n' "$ug_ssh_file_logical" ;;
-    groupmember) printf '%s\n' "$cfg_name" ;;
-    pfconf) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then printf '%s/%s\n' "$cfg_folder" "$ug_prod_conf_name"; else printf '%s/pf.conf\n' "$cfg_folder"; fi ;;
-    anchor) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then printf '%s\n' "$ug_prod_anchor"; else printf '%s\n' "$ug_anchor"; fi ;;
-    pfloader) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then ug_fw_prod_loader_logical; else ug_fw_loader_logical; fi ;;
-    pfdaemon) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then ug_fw_prod_daemon_logical; else ug_fw_daemon_logical; fi ;;
-    stagegroup)
-      v=$(ug_record_value stagegroup 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
-      if ug_group_exists "$ug_stage_name"; then printf '%s %s\n' "$ug_stage_name" "$(ug_group_primary_gid "$ug_stage_name")"; return 0; fi
-      printf '%s %s\n' "$ug_stage_name" "$(ug_next_gid)" ;;
-    stageuser)
-      v=$(ug_record_value stageuser 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
-      if ug_user_exists "$ug_stage_name"; then printf '%s %s %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$(ug_user_attr "$ug_stage_name" PrimaryGroupID)"; return 0; fi
-      sgid=''; sg=$(ug_record_value stagegroup 2>/dev/null) || sg=''
-      if [[ -n $sg ]]; then sgid=${sg##* }; elif ug_group_exists "$ug_stage_name"; then sgid=$(ug_group_primary_gid "$ug_stage_name"); else sgid=$(ug_next_gid); fi
-      printf '%s %s %s\n' "$ug_stage_name" "$(ug_next_uid)" "$sgid" ;;
-    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_value "$1" ;;
-    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_value "$1" ;;
-  esac
+ug_item_rows=()
+ug_item_row_add() { ug_item_rows+=("$1|$2|$3|$4|$5|$6|$7|$8|$9"); }
+ug_item_field() {
+  local kind=$1 n=$2 line i=1
+  for line in ${ug_item_rows[@]+"${ug_item_rows[@]}"}; do
+    [[ $line == "$kind|"* ]] || continue
+    while (( i < n )); do line=${line#*|}; i=$((i + 1)); done
+    printf '%s\n' "${line%%|*}"
+    return 0
+  done
+  return 1
 }
+ug_item_value() {
+  local kind=$1 fn
+  fn=$(ug_item_field "$kind" 2) || return 1
+  [[ $fn == - ]] && return 1
+  "$fn" "$kind"
+}
+ug_item_path() {
+  local kind=$1 fn
+  fn=$(ug_item_field "$kind" 3) || return 1
+  [[ $fn == - ]] && return 1
+  "$fn" "$kind"
+}
+ug_item_owner() {
+  local kind=$1 fn
+  fn=$(ug_item_field "$kind" 4) || return 1
+  [[ $fn == - ]] && return 1
+  "$fn" "$kind"
+}
+ug_item_value_folder() { printf '%s\n' "$cfg_folder"; }
+ug_item_value_sshfile() { printf '%s\n' "$ug_ssh_file_logical"; }
+ug_item_value_groupmember() { printf '%s\n' "$cfg_name"; }
+ug_item_value_user() {
+  if ug_user_exists "$cfg_name"; then printf '%s %s\n' "$cfg_name" "$(ug_user_uid "$cfg_name")"; else printf '%s %s\n' "$cfg_name" "$(ug_next_uid)"; fi
+}
+ug_item_value_stagegroup() {
+  local v
+  v=$(ug_record_value stagegroup 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
+  if ug_group_exists "$ug_stage_name"; then printf '%s %s\n' "$ug_stage_name" "$(ug_group_primary_gid "$ug_stage_name")"; return 0; fi
+  printf '%s %s\n' "$ug_stage_name" "$(ug_next_gid)"
+}
+ug_item_value_stageuser() {
+  local v sg sgid
+  v=$(ug_record_value stageuser 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
+  if ug_user_exists "$ug_stage_name"; then printf '%s %s %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$(ug_user_attr "$ug_stage_name" PrimaryGroupID)"; return 0; fi
+  sgid=''; sg=$(ug_record_value stagegroup 2>/dev/null) || sg=''
+  if [[ -n $sg ]]; then sgid=${sg##* }; elif ug_group_exists "$ug_stage_name"; then sgid=$(ug_group_primary_gid "$ug_stage_name"); else sgid=$(ug_next_gid); fi
+  printf '%s %s %s\n' "$ug_stage_name" "$(ug_next_uid)" "$sgid"
+}
+ug_owner_root() { printf 'root:wheel\n'; }
+ug_owner_owner_staff() { printf '%s:staff\n' "$cfg_owner"; }
+ug_owner_account_staff() { printf '%s:staff\n' "$cfg_name"; }
+ug_owner_trusted_wheel() { printf '%s:wheel\n' "$ug_trusted_owner"; }
+ug_owner_syncagent() { if ug_sync_boot_mode; then printf '%s:wheel\n' "$ug_trusted_owner"; else printf '%s:staff\n' "$cfg_owner"; fi; }
 ug_item_plan() {
   local k=$1 v=$2
   case $k in
@@ -50,68 +78,124 @@ ug_item_plan() {
     pfdaemon) printf 'install LaunchDaemon %s (root, RunAtLoad, StartInterval 30, bootstrapped and kickstarted in the system domain)\n' "$v" ;;
     stagegroup) set -- $v; printf 'create staging group %s (gid %s, no members)\n' "$1" "$2" ;;
     stageuser) set -- $v; printf 'create staging user %s (uid %s, group %s, shell /usr/bin/false, home /var/empty, hidden, locked, no admin)\n' "$1" "$2" "$3" ;;
-    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_plan "$k" ;;
-    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_plan "$k" ;;
+    syncowner) printf 'create or keep owner data folder %s (owner, mode 700)\n' "$(ug_sync_owner_dir_logical)" ;;
+    syncconfig) printf 'create or keep store folder %s (owner, mode 755)\n' "$(ug_sync_store_logical)" ;;
+    syncstatus) printf 'create or keep status folder %s (owner, mode 755)\n' "$(ug_sync_status_logical)" ;;
+    synchost) printf 'write %s (owner, mode 600, normalized host settings)\n' "$(ug_sync_host_logical)" ;;
+    syncbin) printf 'install commands under %s (root-owned, mode 555): %s\n' "$(ug_sync_bin_logical)" "${ug_sync_commands[*]}" ;;
+    synclib) printf 'install libraries under %s (root-owned, mode 444): %s, known_hosts\n' "$(ug_sync_lib_logical)" "${ug_sync_libs[*]}" ;;
+    syncagent)
+      if ug_sync_boot_mode; then
+        printf 'install LaunchDaemon underground.sources in system running as %s (every %s s, --config %s, log %s)\n' "$cfg_owner" "${cfg_every:-60}" "$(ug_sync_host_logical)" "$(ug_sync_system_log_logical)"
+      else
+        printf 'install LaunchAgent underground.sources for %s (every %s s, --config %s)\n' "$cfg_owner" "${cfg_every:-60}" "$(ug_sync_host_logical)"
+      fi ;;
+    toolswish) printf 'create or keep wish folder %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
+    toolstools) printf 'create or keep tool store %s (root, mode 755)\n' "$(ug_tools_store_logical)" ;;
+    toolslog) printf 'create or keep tools log folder %s (root, mode 755)\n' "$(ug_tools_logs_logical)" ;;
+    toolsdaemon) printf 'install LaunchDaemon %s (root, every 30 s, --root %s)\n' "$ug_tools_daemon_label" "$cfg_folder" ;;
   esac
 }
 ug_item_make() {
-  local k=$1 v=$2 n u
-  case $k in
-    folder) ug_folder_make "$v" ;;
-    user) set -- $v; ug_user_make "$1" "$2" && ug_user_visible "$1" "$2" ;;
-    home) ug_home_make ;;
-    keys) ug_keys_make ;;
-    sshfile) ug_ssh_make "$ug_root_work" ;;
-    groupmember) ug_ssh_group_add "$v" && ug_flush_users ;;
-    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_write; else ug_firewall_write_conf; fi ;;
-    anchor) if [[ $v == "$ug_prod_anchor" ]]; then ug_firewall_prod_make; else ug_firewall_make; fi ;;
-    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_write; else ug_firewall_loader_write; fi ;;
-    pfdaemon) if [[ $v == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_write; else ug_firewall_daemon_write; fi ;;
-    stagegroup) set -- $v; ug_stage_group_make "$2" ;;
-    stageuser) set -- $v; ug_stage_user_make "$2" "$3" ;;
-    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_make "$k" "$v" ;;
-    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_make "$k" "$v" ;;
-  esac
+  local kind=$1 value=$2 fn
+  fn=$(ug_item_field "$kind" 6) || return 1
+  [[ $fn == - ]] && return 1
+  "$fn" "$value" "$kind"
 }
 ug_item_undo() {
-  local k=$1 v=$2
-  case $k in
-    folder) ug_folder_undo "$v" ;;
-    user) set -- $v; ug_user_undo "$1" "${2:-}" ;;
-    home) ug_home_undo ;;
-    keys) ug_keys_undo ;;
-    sshfile) ug_ssh_undo ;;
-    groupmember) ug_ssh_group_remove "$v" ;;
-    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_undo; else ug_firewall_conf_undo; fi ;;
-    anchor) if [[ $v == "$ug_prod_anchor" ]]; then ug_firewall_prod_clear; else ug_firewall_clear; fi ;;
-    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_undo; else ug_firewall_loader_undo; fi ;;
-    pfdaemon) if [[ $v == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_undo; else ug_firewall_daemon_undo; fi ;;
-    stagegroup) set -- $v; ug_stage_group_undo "$2" ;;
-    stageuser) set -- $v; ug_stage_user_undo "$2" "$3" ;;
-    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_undo "$k" "$v" ;;
-    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_undo "$k" "$v" ;;
-  esac
+  local kind=$1 value=${2:-} fn
+  fn=$(ug_item_field "$kind" 8) || return 1
+  [[ $fn == - ]] && return 1
+  "$fn" "$value" "$kind"
 }
-ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_path "$v") || -L $(ug_path "$v") ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$v" 2>/dev/null) ]] ;; pfloader) [[ -e $(ug_path "$v") || -L $(ug_path "$v") ]] ;; pfdaemon) [[ -e $(ug_path "$v") || -L $(ug_path "$v") ]] ;; syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_exists "$k" "$v" ;; toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_exists "$k" "$v" ;; stagegroup) ug_group_exists "$ug_stage_name" ;; stageuser) ug_user_exists "$ug_stage_name" ;; esac; }
+ug_item_exists() {
+  local kind=$1 value=$2 fn path
+  fn=$(ug_item_field "$kind" 9) || return 1
+  if [[ $fn != - ]]; then "$fn" "$value" "$kind"; return $?; fi
+  path=$(ug_item_path "$kind") || return 1
+  [[ -e $path || -L $path ]]
+}
 ug_item_check() {
-  local k=$1 v=$2
-  case $k in
-    folder) ug_folder_check "$v" ;;
-    user) set -- $v; ug_user_check "$1" "$2" ;;
-    home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") && $(ug_mode_of "$(ug_path "$v")") == 700 ]] ;;
-    keys) ug_keys_check ;;
-    sshfile) ug_ssh_check ;;
-    groupmember) ug_ssh_group_member "$v" ;;
-    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_check; else ug_firewall_check_conf; fi ;;
-    anchor) if [[ $v == "$ug_prod_anchor" ]]; then ug_firewall_prod_verify_rules; else ug_firewall_verify; fi ;;
-    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_check; else ug_firewall_loader_check; fi ;;
-    pfdaemon) if [[ $v == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_check; else ug_firewall_daemon_check; fi ;;
-    stagegroup) set -- $v; ug_stage_group_check "$2" ;;
-    stageuser) set -- $v; ug_stage_user_check "$2" "$3" ;;
-    syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_check "$k" "$v" ;;
-    toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_check "$k" "$v" ;;
-  esac
+  local kind=$1 value=$2 fn
+  fn=$(ug_item_field "$kind" 7) || return 1
+  [[ $fn == - ]] && return 1
+  "$fn" "$value" "$kind"
 }
+ug_item_user_make() { set -- $1; ug_user_make "$1" "$2" && ug_user_visible "$1" "$2"; }
+ug_item_user_check() { set -- $1; ug_user_check "$1" "$2"; }
+ug_item_user_undo() { set -- $1; ug_user_undo "$1" "${2:-}"; }
+ug_item_user_exists() { ug_user_exists "${1%% *}"; }
+ug_item_home_check() { local h; h=$(ug_home_path); [[ -d $h && ! -L $h && $(ug_mode_of "$h") == 700 ]]; }
+ug_item_sshfile_make() { ug_ssh_make "$ug_root_work"; }
+ug_item_groupmember_make() { ug_ssh_group_add "$1" && ug_flush_users; }
+ug_item_stagegroup_make() { set -- $1; ug_stage_group_make "$2"; }
+ug_item_stagegroup_check() { set -- $1; ug_stage_group_check "$2"; }
+ug_item_stagegroup_undo() { set -- $1; ug_stage_group_undo "$2"; }
+ug_item_stagegroup_exists() { ug_group_exists "$ug_stage_name"; }
+ug_item_stageuser_make() { set -- $1; ug_stage_user_make "$2" "$3"; }
+ug_item_stageuser_check() { set -- $1; ug_stage_user_check "$2" "$3"; }
+ug_item_stageuser_undo() { set -- $1; ug_stage_user_undo "$2" "$3"; }
+ug_item_stageuser_exists() { ug_user_exists "$ug_stage_name"; }
+ug_item_pfconf_make() { if [[ $1 == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_write; else ug_firewall_write_conf; fi; }
+ug_item_pfconf_check() { if [[ $1 == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_check; else ug_firewall_check_conf; fi; }
+ug_item_pfconf_undo() { if [[ $1 == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_undo; else ug_firewall_conf_undo; fi; }
+ug_item_anchor_make() { if [[ $1 == "$ug_prod_anchor" ]]; then ug_firewall_prod_make; else ug_firewall_make; fi; }
+ug_item_anchor_check() { if [[ $1 == "$ug_prod_anchor" ]]; then ug_firewall_prod_verify_rules; else ug_firewall_verify; fi; }
+ug_item_anchor_undo() { if [[ $1 == "$ug_prod_anchor" ]]; then ug_firewall_prod_clear; else ug_firewall_clear; fi; }
+ug_item_anchor_exists() { [[ -n $(ug_pf_anchor_rules "$1" 2>/dev/null) ]]; }
+ug_item_pfloader_make() { if [[ $1 == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_write; else ug_firewall_loader_write; fi; }
+ug_item_pfloader_check() { if [[ $1 == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_check; else ug_firewall_loader_check; fi; }
+ug_item_pfloader_undo() { if [[ $1 == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_undo; else ug_firewall_loader_undo; fi; }
+ug_item_pfdaemon_make() { if [[ $1 == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_write; else ug_firewall_daemon_write; fi; }
+ug_item_pfdaemon_check() { if [[ $1 == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_check; else ug_firewall_daemon_check; fi; }
+ug_item_pfdaemon_undo() { if [[ $1 == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_undo; else ug_firewall_daemon_undo; fi; }
+ug_item_dir_make() {
+  local kind=$2 path owner mode
+  path=$(ug_item_path "$kind") || return 1
+  owner=$(ug_item_owner "$kind") || return 1
+  mode=$(ug_item_field "$kind" 5) || return 1
+  ug_sync_make_dir "$path" "$owner" "$mode"
+}
+ug_item_dir_check() {
+  local kind=$2 path owner mode
+  path=$(ug_item_path "$kind") || return 1
+  owner=$(ug_item_owner "$kind") || return 1
+  mode=$(ug_item_field "$kind" 5) || return 1
+  ug_sync_dir_is "$path" "${owner%%:*}" "$mode"
+}
+ug_item_dir_undo() {
+  local value=$1 kind=$2 path
+  path=$(ug_item_path "$kind") || return 1
+  if [[ -e $path || -L $path ]]; then
+    if (( ${ug_sync_explicit_undo:-0} == 0 )) && ! ug_sync_dir_created "$path"; then return 0; fi
+    [[ -d $path && ! -L $path ]] || return 1
+    rmdir -- "$path" 2>/dev/null || { printf 'retained data stays in %s\n' "$value" >&2; return 1; }
+  fi
+}
+ug_item_dir_exists() { local p; p=$(ug_item_path "$2") || return 1; [[ -d $p && ! -L $p ]]; }
+ug_item_row_add folder ug_item_value_folder ug_folder_path ug_owner_root 755 ug_folder_make ug_folder_check ug_folder_undo ug_item_dir_exists
+ug_item_row_add user ug_item_value_user - - - ug_item_user_make ug_item_user_check ug_item_user_undo ug_item_user_exists
+ug_item_row_add home ug_home_logical ug_home_path ug_owner_account_staff 700 ug_home_make ug_item_home_check ug_home_undo ug_item_dir_exists
+ug_item_row_add keys ug_keys_file_logical ug_keys_file_path ug_owner_root 444 ug_keys_make ug_keys_check ug_keys_undo -
+ug_item_row_add sshfile ug_item_value_sshfile ug_ssh_file_path ug_owner_root 444 ug_item_sshfile_make ug_ssh_check ug_ssh_undo -
+ug_item_row_add groupmember ug_item_value_groupmember - - - ug_item_groupmember_make ug_ssh_group_member ug_ssh_group_remove ug_ssh_group_member
+ug_item_row_add pfconf ug_fw_item_conf_logical ug_fw_item_conf_path ug_owner_root 444 ug_item_pfconf_make ug_item_pfconf_check ug_item_pfconf_undo -
+ug_item_row_add anchor ug_fw_item_anchor - - - ug_item_anchor_make ug_item_anchor_check ug_item_anchor_undo ug_item_anchor_exists
+ug_item_row_add pfloader ug_fw_item_loader_logical ug_fw_item_loader_path ug_owner_root 555 ug_item_pfloader_make ug_item_pfloader_check ug_item_pfloader_undo -
+ug_item_row_add pfdaemon ug_fw_item_daemon_logical ug_fw_item_daemon_path ug_owner_root 644 ug_item_pfdaemon_make ug_item_pfdaemon_check ug_item_pfdaemon_undo -
+ug_item_row_add stagegroup ug_item_value_stagegroup - - - ug_item_stagegroup_make ug_item_stagegroup_check ug_item_stagegroup_undo ug_item_stagegroup_exists
+ug_item_row_add stageuser ug_item_value_stageuser - - - ug_item_stageuser_make ug_item_stageuser_check ug_item_stageuser_undo ug_item_stageuser_exists
+ug_item_row_add syncowner ug_sync_owner_dir_logical ug_sync_owner_dir_path ug_owner_owner_staff 700 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
+ug_item_row_add syncconfig ug_sync_store_logical ug_sync_store_path ug_owner_owner_staff 755 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
+ug_item_row_add syncstatus ug_sync_status_logical ug_sync_status_path ug_owner_owner_staff 755 ug_sync_status_make ug_sync_status_check ug_item_dir_undo -
+ug_item_row_add synchost ug_sync_host_logical ug_sync_host_path ug_owner_owner_staff 600 ug_sync_host_make ug_sync_host_check ug_sync_host_undo -
+ug_item_row_add syncbin ug_sync_bin_logical ug_sync_bin_path ug_owner_trusted_wheel 755 ug_sync_bin_make ug_sync_bin_check ug_sync_bin_undo -
+ug_item_row_add synclib ug_sync_lib_logical ug_sync_lib_path ug_owner_trusted_wheel 755 ug_sync_lib_make ug_sync_lib_check ug_sync_lib_undo -
+ug_item_row_add syncagent ug_sync_agent_logical ug_sync_agent_path ug_owner_syncagent 644 ug_sync_agent_make ug_sync_agent_check ug_sync_agent_undo -
+ug_item_row_add toolswish ug_tools_wish_logical ug_tools_wish_path ug_owner_owner_staff 755 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
+ug_item_row_add toolstools ug_tools_store_logical ug_tools_store_path ug_owner_trusted_wheel 755 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
+ug_item_row_add toolslog ug_tools_logs_logical ug_tools_logs_path ug_owner_trusted_wheel 755 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
+ug_item_row_add toolsdaemon ug_tools_daemon_logical ug_tools_daemon_path ug_owner_trusted_wheel 644 ug_tools_daemon_make ug_tools_daemon_check ug_tools_daemon_undo -
 ug_record_valid() {
   local line=$1 kind value expected
   kind=${line%% *}; value=${line#"$kind"}; value=${value# }

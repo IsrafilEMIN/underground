@@ -1193,8 +1193,10 @@ t_47_20() {
   /usr/bin/ruby -e 'File.write(ARGV[0], "#!/bin/bash\nprintf loaded > #{ARGV[1].dump}\nexit 0\n")' \
     "$lib/install-tool.bash" "$marker" || fail 'cannot write fake installer lib'
   : >"$lib/base.bash"
+  : >"$lib/tools.rb"
+  : >"$lib/files.rb"
   : >"$lib/exit-codes"
-  chmod 644 "$lib/install-tool.bash" "$lib/base.bash" "$lib/exit-codes"
+  chmod 644 "$lib/install-tool.bash" "$lib/base.bash" "$lib/tools.rb" "$lib/files.rb" "$lib/exit-codes"
   chmod 664 "$lib/base.bash"
   rc=0
   "$wrapper" --name demo >/dev/null 2>"$base/err" || rc=$?

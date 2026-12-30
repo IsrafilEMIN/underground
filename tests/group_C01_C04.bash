@@ -329,14 +329,14 @@ g60_c02_cli_evidence() {
   G60_C02_RC=0
   G60_C02_OUT=$CA_T/g60-fw-evidence.out
   G60_C02_ERR=$CA_T/g60-fw-evidence.err
-  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" evidence "$file" >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
+  ug_firewall_prod_evidence_check "$file" >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
 }
 
 g60_c02_cli_probe() {
   G60_C02_RC=0
   G60_C02_OUT=$CA_T/g60-fw-probe.out
   G60_C02_ERR=$CA_T/g60-fw-probe.err
-  PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" probe --root "$CA_FS" >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
+  ( PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin"; export PATH; ug_root_prefix=$CA_FS; cfg_folder=/opt/underground; ug_trusted_owner=root; ug_firewall_prod_probe ) >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
 }
 
 g60_c02_cli_stat_stub() {

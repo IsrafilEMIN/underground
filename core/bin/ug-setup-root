@@ -9,6 +9,6 @@ fi
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
 ug_core_src=$dir/core
-for f in base config account ssh firewall walls plan live root tools-setup sync-setup; do source "$ug_core_src/lib/$f.bash" || exit 70; done
+for f in base launchd config account ssh firewall walls plan live root tools-setup sync-setup; do source "$ug_core_src/lib/$f.bash" || exit 70; done
 ug_root_prefix=''; ug_trusted_owner=root; ug_compare_retry=5; ug_root_dir=$dir
 ug_root_main "$mode"

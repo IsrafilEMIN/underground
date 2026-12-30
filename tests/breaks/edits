@@ -1871,8 +1871,8 @@
 +  printf 'localhost %s\n' "$line"
 
 @ 45.5 core/lib/sync-setup.bash
--      printf '  <integer>%s</integer>\n' "$every"
-+      printf '  <integer>60</integer>\n'
+-  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
++  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY=60
 
 @ 45.6 core/lib/plan.bash
 -    ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
@@ -1883,8 +1883,8 @@
 +  :
 
 @ 45.8 core/lib/sync-setup.bash
--      ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' || return 1
-+      return 1
+-  ug_put_file "$p" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' || return 1
++  return 1
 
 @ 45.9 core/lib/plan.bash
 -  if ug_record_has_sync; then ug_record_error="sync is installed or its retained data remains; run ug-setup --remove-sync first; removing the account is refused"; return 1; fi
@@ -2042,9 +2042,9 @@
 -      bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
 +      bytes.force_encoding(Encoding::UTF_8)[0, 100].to_s.strip[0, 100]
 
-@ 47.9 core/lib/install-tool.bash
--  [[ $ins_name != result.json && $ins_name != install.log ]] || ins_die settings "invalid tool name $ins_name; the store has a file with that name"
-+  :
+@ 47.9 core/lib/tools.rb
+-      return 'reserved-name' if RESERVED_NAMES.include?(name)
++      return nil if RESERVED_NAMES.include?(name)
 
 @ 47.10 core/lib/install-tool.bash
 -    if (( (8#$mode & 8#022) != 0 )) && { [[ $folder == "$top" ]] || (( sticky == 0 )); }; then
@@ -2110,8 +2110,8 @@
 -      return :unknown unless target && protected_directory?(target, release)
 +      nil
 @ 48.1 core/lib/account.bash
--     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
-+     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||
+-  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false; then
++  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /bin/zsh; then
 
 @ 48.2 core/lib/plan.bash
 -ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
@@ -2125,37 +2125,37 @@
 -  <integer>30</integer>
 +  <integer>60</integer>
 
-@ 48.24 core/lib/tools-setup.bash
--      if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
-+      if (line == "username = root") bad = 1
+@ 48.24 core/lib/launchd.bash
+-        if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
++        if (line == "username = root") bad = 1
 
 @ 48.25 core/lib/tools-setup.bash
--      if (( rc != 113 )); then
-+      if (( rc == 0 )); then
+-  if (( rc != 113 )); then
++  if (( rc == 0 )); then
 
 @ 48.4 core/lib/sync-setup.bash
 -ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 +ug_sync_runtime_order=(syncagent synchost synclib syncbin)
 
 @ 48.5 core/lib/account.bash
--    dscl . -delete "/Users/$ug_stage_name" || return 1
+-    dscl . -delete "/Users/$name" || return 1
 +    : || return 1
 
 @ 48.6 core/lib/sync-setup.bash
--    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" || return 1 ;;
-+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" ;;
+-    if ! ug_sync_item_undo "$kind" "$value"; then ug_sync_explicit_undo=$prev; return 1; fi
++    ug_sync_item_undo "$kind" "$value" || true
 
-@ 48.7 core/lib/tools-setup.bash
--ug_tools_daemon_running_out() { printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; }
-+ug_tools_daemon_running_out() { return 1; }
+@ 48.7 core/lib/launchd.bash
+-  [[ $state == running || $pid =~ ^[1-9][0-9]*$ ]]
++  return 1
 
 @ 48.8 core/lib/tools-setup.bash
 -        toolswish) ug_sync_dir_is "$p" "$cfg_owner" 755 || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote" ;;
 +        toolswish) : ;;
 
 @ 48.9 core/lib/account.bash
--  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false ]] || return 1
-+  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /bin/zsh ]] || return 1
+-  ug_account_compare "$(ug_account_inspect stageuser "$ug_stage_name")" "uid=$uid" "gid=$gid" hidden=1 shell=/usr/bin/false home=/var/empty password=locked admin=no || return 1
++  ug_account_compare "$(ug_account_inspect stageuser "$ug_stage_name")" "uid=$uid" "gid=$gid" hidden=1 shell=/bin/zsh home=/var/empty password=locked admin=no || return 1
 
 @ 48.10 core/lib/tools-setup.bash
 -    ug_record_add "$line" || return 1
@@ -2178,16 +2178,16 @@
 +    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
 
 @ 48.15 core/lib/account.bash
--    [[ -z $uid || $(ug_user_uid "$ug_stage_name") == "$uid" ]] || { printf '%s has uid %s, not the recorded %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$uid" >&2; return 1; }
+-    [[ -z $uid || $(ug_user_uid "$name") == "$uid" ]] || { printf '%s has uid %s, not the recorded %s\n' "$name" "$(ug_user_uid "$name")" "$uid" >&2; return 1; }
 +    :
 
-@ 48.16 core/lib/tools-setup.bash
+@ 48.16 core/lib/plan.bash
 -    toolswish) printf 'create or keep wish folder %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
 +    toolswish) printf 'create or keep wish directory %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
 
 @ 48.17 core/lib/tools-setup.bash
--        rm -f -- "$p" || return 1
-+        : || return 1
+-    rm -f -- "$p" || return 1
++    : || return 1
 
 @ 48.18 core/lib/sync-setup.bash
 -  elsif d["state"] == "attention" && d["messages"].length == 1
@@ -2430,16 +2430,16 @@
 +    :
 
 @ 40.7 core/lib/live.bash
--  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
+-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_item_check folder "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
 +  if [[ -e $folder || -L $folder ]]; then :; fi
 
 @ 40.7 core/lib/plan.bash
 -    *) return 1 ;;
 +    *) return 0 ;;
 
-@ 40.8 core/lib/live.bash
--  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
-+  :
+@ 40.8 core/lib/account.bash
+-      ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
++      :
 
 @ 40.8 core/lib/live.bash
 -  ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
@@ -2462,12 +2462,12 @@
 +tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
 
 @ 40.10 core/lib/account.bash
--    ug_user_create "$1" Password '*' || return 1
-+    ug_user_create "$1" Password '*' && ug_user_create "$1" GeneratedUID replacement || return 1
+-    ug_user_create "$name" Password '*'
++    ug_user_create "$name" Password '*' && ug_user_create "$name" GeneratedUID replacement
 
 @ 40.10 core/lib/account.bash
--    ug_user_create "$1" IsHidden 1 &&
-+    ug_user_create "$1" IsHidden 0 &&
+-    ug_user_create "$name" IsHidden 1 &&
++    ug_user_create "$name" IsHidden 0 &&
 
 @ 40.10 core/lib/account.bash
 -  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
@@ -2481,9 +2481,9 @@
 -  if ! ug_ssh_other "$(ug_sshd_config_path)" >"$after" || ! cmp -s "$before" "$after"; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
 +  if false; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
 
-@ 40.13 core/lib/live.bash
--  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
-+  :
+@ 40.13 core/lib/account.bash
+-      ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
++      :
 
 @ 40.13 core/lib/ssh.bash
 -  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
@@ -2498,15 +2498,15 @@
 +ug_pf_port=8377
 
 @ 40.14 core/lib/firewall.bash
--  if ! err=$(pfctl -q -a "$ug_anchor" -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
-+  if ! err=$(pfctl -q -E -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+-  if ! err=$(pfctl -q -a "$anchor" -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
++  if ! err=$(pfctl -q -E -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
 @ 40.14 core/lib/root.bash
 -  if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
 +  :
 
 @ 40.15 core/lib/firewall.bash
--  ug_firewall_verify || return 1
+-  ug_firewall_verify_rules_for "$policy" || return 1
 +  :
 
 @ 40.16 core/lib/walls.bash
@@ -2606,8 +2606,8 @@
 +  printf '  %s look 2:\n%s\n' "$label" "$out2"; return 1
 
 @ 40.35 core/lib/firewall.bash
--  if (( status == 1 )); then [[ ${ug_prove:-0} == 1 ]] || printf 'pf is disabled; anchor %s still shows: %s\n' "$ug_anchor" "${rules//$'\n'/; }"; return 0; fi
-+  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$ug_anchor"; return 0; fi
+-  if (( status == 1 )); then [[ ${ug_prove:-0} == 1 ]] || printf 'pf is disabled; anchor %s still shows: %s\n' "$anchor" "${rules//$'\n'/; }"; return 0; fi
++  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$anchor"; return 0; fi
 
 @ 40.36 core/bin/ug-setup
 -if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
@@ -3013,30 +3013,32 @@
 +        return :loaded
 
 @ 51.1 core/lib/firewall.bash
--       elif ug_firewall_verify; then return 0
-+       elif ug_firewall_verify; then return 77
+-      elif ug_firewall_verify_rules_for "$policy"; then return 0
++      elif ug_firewall_verify_rules_for "$policy"; then return 77
 
 @ 51.2 core/lib/firewall.bash
--  local status=0 reason=''
+-  local policy=$1 status=0 reason='' boot_error='' label
+-  label=$(ug_fw_field "$policy" daemon_label)
 -  ug_pf_status || status=$?
-+  local status=0 reason=''
++  local policy=$1 status=0 reason='' boot_error='' label
++  label=$(ug_fw_field "$policy" daemon_label)
 +  ug_pf_status || true
 
 @ 51.3 core/lib/firewall.bash
--    0) if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
-+    0) if false; then reason='rule state unreadable'
+-      if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
++      if false; then reason='rule state unreadable'
 
 @ 51.4 core/lib/firewall.bash
--  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
-+  [[ $got == "$expected"* ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+-  if [[ $got == "$expected" ]]; then return 0; fi
++  if [[ $got == "$expected"* ]]; then return 0; fi
 
 @ 51.5 core/lib/firewall.bash
 -    1) reason='pf is disabled' ;;
 +    1) return 0 ;;
 
 @ 51.6 core/lib/firewall.bash
--  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
-+  [[ $(sort <<<"$got") == "$(sort <<<"$expected")" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+-  if [[ $got == "$expected" ]]; then return 0; fi
++  if [[ $(sort <<<"$got") == "$(sort <<<"$expected")" ]]; then return 0; fi
 
 @ 51.7 core/lib/root.bash
 -  if (( ${cfg_sync:-0} )); then ug_firewall_start_check || { printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; }; return 0; fi
@@ -3047,12 +3049,12 @@
 +    *) return 0 ;;
 
 @ 51.9 core/lib/sync-setup.bash
--    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
-+    :
+-    ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check '' || return 1
++    ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" true '' || return 1
 
 @ 51.10 core/lib/tools-setup.bash
--    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
-+    :
+-  ug_launchd_bootstrap system "$p" "$ug_tools_daemon_label" "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check '' || return 1
++  ug_launchd_bootstrap system "$p" "$ug_tools_daemon_label" "${ug_sync_bootstrap_tries:-5}" true '' || return 1
 
 @ 50.43 tests/prove-services
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
@@ -3142,8 +3144,8 @@
 +  'Status: Disabled'|'Status: Disabled '*) ;;
 
 @ 51.13 core/lib/firewall.bash
--  if ! ug_firewall_loader_check || ! ug_firewall_daemon_check || ! ug_firewall_loaded_check; then
-+  if false; then
+-    if ! ug_firewall_loader_check_for coexistence || ! ug_firewall_daemon_check_for coexistence || ! ug_firewall_loaded_check_for coexistence; then
++    if false; then
 
 @ 51.14 core/bin/ug-setup
 -(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
@@ -3158,7 +3160,7 @@
 +  for kind in pfloader; do
 
 @ 51.17 core/lib/firewall.bash
--    if ! launchctl bootout "system/$ug_fw_loader_label" >/dev/null 2>&1; then
+-    if ! launchctl bootout "system/$label" >/dev/null 2>&1; then
 +    if false; then
 
 @ 51.18 core/lib/live.bash
@@ -3408,8 +3410,8 @@
 +    if false; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
 
 @ 51.25 core/lib/firewall.bash
--  if ! err=$(pfctl -q -a "$ug_prod_anchor" -f "$(ug_fw_prod_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
-+  if false; then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+-  if ! err=$(pfctl -q -a "$anchor" -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
++  if false; then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
 @ 54.4 core/lib/paths.rb
 -              out.write(buffer)
@@ -3929,9 +3931,9 @@
 -        opts = { chdir: home, pgroup: true, unsetenv_others: true }
 +        opts = { chdir: home, pgroup: true, unsetenv_others: false }
 
-@ 40.51 core/lib/live.bash
--      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
-+      true || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
+@ 40.51 core/lib/account.bash
+-          [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
++          true || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
 
 @ 50.77 core/bin/ug-run
 -    run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')
@@ -4822,9 +4824,9 @@
 -    if [[ -L $p ]]; then link=$(readlink -- "$p") || return 1; case $link in /*) p=$link ;; *) p=${p%/*}/$link ;; esac; continue; fi
 +    if false; then link=$(readlink -- "$p") || return 1; case $link in /*) p=$link ;; *) p=${p%/*}/$link ;; esac; continue; fi
 
-@ 60.3 core/lib/live.bash
--      ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
-+      nil
+@ 60.3 core/lib/account.bash
+-          ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
++          true
 
 @ 60.4 core/lib/plan.bash
 -  [[ -r $path ]] || { ug_record_error="record $path cannot be read"; return 2; }
@@ -4838,19 +4840,19 @@
 -  rmdir -- "$h" 2>/dev/null && return 0
 +  return 0
 
-@ 60.7 core/lib/firewall.bash
+@ 60.7 tests/firewall-evidence.bash
 -    if [[ $host == 127.* || $host == ::1 || $host == localhost ]]; then
 +    if false; then
 @ 60.8 core/lib/firewall.bash
--  if ! ug_firewall_prod_conf_check || ! ug_firewall_prod_loader_check || ! ug_firewall_prod_daemon_check || ! ug_firewall_prod_loaded_check; then
-+  if false; then
+-    if ! ug_firewall_conf_check_for production || ! ug_firewall_loader_check_for production || ! ug_firewall_daemon_check_for production || ! ug_firewall_loaded_check_for production; then
++    if false; then
 @ 60.9 core/lib/firewall.bash
--      elif ug_firewall_prod_verify_rules; then return 0
+-      elif ug_firewall_verify_rules_for "$policy"; then return 0
 +      elif true; then return 0
 @ 60.10 core/lib/firewall.bash
--    ug_firewall_prod_start_check
+-    ug_firewall_start_check_for production
 +    return 0
-@ 60.11 core/lib/firewall.bash
+@ 60.11 tests/firewall-evidence.bash
 -            case $pscope in lan|internet) path_outside_reachable=1 ;; esac
 +            case $pscope in internet) path_outside_reachable=1 ;; esac
 
@@ -4859,8 +4861,8 @@
 +      refspec = "+refs/heads/main:refs/ug/candidate"
 
 @ 60.13 core/lib/sync-setup.bash
--      printf '  <integer>%s</integer>\n' "$every"
-+      printf '  <integer>60</integer>\n'
+-  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
++  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY=60
 
 @ 60.14 core/lib/places.rb
 -      doc = { 'format' => 1, 'commit' => commit, 'services' => services,
@@ -5009,8 +5011,8 @@
 -        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 +        env = { 'PATH' => "#{home}:/usr/bin:/bin:/usr/sbin:/sbin", 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 @ 61.1 core/lib/tools.rb
--      unless test.is_a?(Array) && test.length >= 1 && test.length <= 20
-+      unless test.is_a?(Array) && test.length >= 1 && test.length <= 21
+-      unless test.is_a?(Array) && test.length >= 1 && test.length <= TEST_WORD_MAX
++      unless test.is_a?(Array) && test.length >= 1 && test.length <= TEST_WORD_MAX + 1
 
 @ 61.2 core/lib/tools.rb
 -        invalid!("a second entry uses the name #{name}", source) if seen[name]
@@ -5227,25 +5229,25 @@
 +    :
 
 @ 66.6 core/lib/sync-setup.bash
--          if ! ug_sync_system_loaded_expected "$loaded" "" "$value"; then
-+          if ! ug_sync_system_loaded_expected "$loaded"; then
+-      if ! ug_sync_system_loaded_expected "$loaded" "" "$value"; then
++      if ! ug_sync_system_loaded_expected "$loaded"; then
 
 @ 66.6 core/lib/sync-setup.bash
 -    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
 +    :
 
 @ 66.6 core/lib/tools-setup.bash
--      out=$(ug_tools_daemon_print) || return 1
--      ug_tools_daemon_loaded_expected "$out" ;;
-+      ug_tools_daemon_loaded ;;
+-  out=$(ug_tools_daemon_print) || return 1
+-  ug_tools_daemon_loaded_expected "$out"
++  ug_tools_daemon_loaded
 
 @ 66.6 core/lib/tools-setup.bash
 -    [[ $(<"$p") == "$expected" ]] || return 1
 +    :
 
 @ 66.6 core/lib/sync-setup.bash
--          [[ $(<"$p") == "$rendered" ]] || return 0
-+          :
+-      [[ $(<"$p") == "$rendered" ]] || return 0
++      :
 
 @ 66.6 core/lib/sync-setup.bash
 -  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
@@ -5272,51 +5274,51 @@
 -      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
 +      proof-services-old.marker.sh)
 
-@ 66.7 core/lib/sync-setup.bash
--    END { exit !(has_path && has_prog && n == 4 && args[1] == "/usr/bin/ruby" && args[2] == script && args[3] == "--config" && args[4] == conf) }
-+    END { exit 0 }
+@ 66.7 core/lib/launchd.bash
+-      exit !ok
++      exit 0
 @ 51.26 core/lib/plan.bash
 -      case $kind in
 -        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
 -      esac
 +      :
 @ 51.51 core/bin/ug-firewall
--    (($# == 1)) || usage
-+    (($# >= 1)) || usage
+-    (($# == 0)) || usage
++    (($# >= 0)) || usage
 
-@ 51.52 core/lib/firewall.bash
+@ 51.52 tests/firewall-evidence.bash
 -      if [[ $line != 'firewall-report 1' ]]; then header_bad=1; fi
 +      if false; then header_bad=1; fi
 
-@ 51.53 core/lib/firewall.bash
+@ 51.53 tests/firewall-evidence.bash
 -  if (( scan_bad || scan_tcp4 != 1 || scan_tcp6 != 1 || scan_udp4 != 1 || scan_udp6 != 1 )); then
 +  if (( scan_bad || scan_tcp4 == 0 || scan_tcp6 != 1 || scan_udp4 != 1 || scan_udp6 != 1 )); then
 
-@ 51.54 core/lib/firewall.bash
+@ 51.54 tests/firewall-evidence.bash
 -  if (( service_bad || service_ssh != 1 || service_tern != 1 || service_https != 1 )); then
 +  if (( service_bad || service_ssh < 1 || service_tern != 1 || service_https != 1 )); then
 
-@ 51.55 core/lib/firewall.bash
+@ 51.55 tests/firewall-evidence.bash
 -  if (( path_mismatch )); then
 +  if false; then
 
-@ 51.56 core/lib/firewall.bash
+@ 51.56 tests/firewall-evidence.bash
 -  if (( scan_timeout || path_timeout )); then
 +  if false; then
 
-@ 51.57 core/lib/firewall.bash
+@ 51.57 tests/firewall-evidence.bash
 -  (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 )) || return 1
 +  true || return 1
 
-@ 51.58 core/lib/firewall.bash
+@ 51.58 tests/firewall-evidence.bash
 -        [[ $addr == *'->'* ]] && continue
 +        :
 
-@ 51.59 core/lib/firewall.bash
+@ 51.59 tests/firewall-evidence.bash
 -  if (( rc == 124 || rc == 142 )); then
 +  if (( rc == 124 )); then
 
-@ 51.60 core/lib/firewall.bash
+@ 51.60 tests/firewall-evidence.bash
 -    printf 'production firewall configuration is missing or differs from the protected rules\n' >&2
 +    :
 
@@ -5340,31 +5342,35 @@
 -  meta=$(ug_owner_of "$f") || return 1
 +  meta="$ug_trusted_owner:root" || return 1
 
-@ 51.66 core/lib/firewall.bash
+@ 51.66 tests/firewall-evidence.bash
 -          *"$want"*) ;;
 +          *"$want"*|"") ;;
 
-@ 51.67 core/lib/firewall.bash
+@ 51.67 tests/firewall-evidence.bash
 -  if (( path_scope_bad )); then
 +  if false; then
 
 @ 51.27 core/lib/firewall.bash
--ug_firewall_prod_daemon_undo() {
--  if ug_firewall_prod_daemon_loaded; then
-+ug_firewall_prod_daemon_undo() {
+-  if launchctl print "system/$label" >/dev/null 2>&1; then
+-    if ! ug_firewall_loaded_check_for "$policy"; then
+-      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
+-      return 1
 +  if false; then
++    if ! ug_firewall_loaded_check_for "$policy"; then
++      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
++      return 1
 @ 51.28 core/lib/firewall.bash
--ug_firewall_daemon_undo() {
--  if ug_firewall_daemon_loaded; then
--    if ! ug_firewall_loaded_check; then
-+ug_firewall_daemon_undo() {
-+  if ug_firewall_daemon_loaded; then
+-    if ! ug_firewall_loaded_check_for "$policy"; then
+-      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
+-      return 1
 +    if false; then
++      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
++      return 1
 @ 51.29 core/lib/firewall.bash
 -  out=$(launchctl print-disabled system 2>/dev/null) || return 2
 +  return 0
 @ 51.30 core/lib/firewall.bash
--  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_prod_daemon_label"); then
+-  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$label"); then
 -    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
 -    return 77
 -  fi

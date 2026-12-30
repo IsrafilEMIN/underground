@@ -171,6 +171,7 @@ ug_trusted_owner=root
 ug_core_src=$repo/core
 # shellcheck source=/dev/null
 source "$repo/core/lib/base.bash" || die "cannot read $repo/core/lib/base.bash"
+source "$repo/core/lib/launchd.bash" || die "cannot read $repo/core/lib/launchd.bash"
 # shellcheck source=/dev/null
 source "$repo/core/lib/firewall.bash" || die "cannot read $repo/core/lib/firewall.bash"
 ug_firewall_prod_conf_check || die "$conf does not match the protected production config"

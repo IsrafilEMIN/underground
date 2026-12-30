@@ -588,42 +588,31 @@ ug_install_main() {
   ins_fail_at input invalid-request 'correct tools.yml and push it again' none
 
   # Strict input validation: trust nothing in the request.
-  local name_re='^[a-z0-9][a-z0-9._-]{0,63}$'
-  local ver_re='^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
-  local hex_re='^[0-9a-f]{64}$'
-  local prog_re='^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
-
-  [[ $ins_name =~ $name_re ]] || ins_die settings "invalid tool name $ins_name; use lowercase letters, digits, ., _, -"
-  [[ $ins_name != result.json && $ins_name != install.log ]] || ins_die settings "invalid tool name $ins_name; the store has a file with that name"
-  if [[ ! $ins_version =~ $ver_re || $ins_version == latest || $ins_version == current ]]; then
-    ins_die settings "invalid version $ins_version; pin an exact version, never latest"
-  fi
-  if [[ $ins_url != https://* || ${#ins_url} -gt 2000 || $ins_url == *[[:space:]]* || $ins_url == *[[:cntrl:]]* ]]; then
-    ins_die unsafe "the URL must start with https://, have no spaces or control characters and be at most 2000 characters (${ins_url%%\?*})"
-  fi
-  [[ $ins_sha256 =~ $hex_re ]] || ins_die settings 'sha256 must be 64 lowercase hex digits'
-  [[ $ins_kind == bin || $ins_kind == tar || $ins_kind == tar.gz || $ins_kind == zip ]] || ins_die settings "unknown kind $ins_kind; use bin, tar, tar.gz, or zip"
+  local contract
+  contract=$(/usr/bin/ruby -I "$ins_lib_dir" -rtools -e 'print UG::Tools.install_check(ARGV)' -- \
+    "$ins_name" "$ins_version" "$ins_url" "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program" "$ins_test_seconds" "$ins_has_test_args" "${ins_test_args[@]}" 2>/dev/null) ||
+    ins_die crashed 'cannot check the request fields'
+  case $contract in
+    ok) ;;
+    name) ins_die settings "invalid tool name $ins_name; use lowercase letters, digits, ., _, -" ;;
+    reserved-name) ins_die settings "invalid tool name $ins_name; the store has a file with that name" ;;
+    version) ins_die settings "invalid version $ins_version; pin an exact version, never latest" ;;
+    url) ins_die unsafe "the URL must start with https://, have no spaces or control characters and be at most 2000 characters (${ins_url%%\?*})" ;;
+    sha256) ins_die settings 'sha256 must be 64 lowercase hex digits' ;;
+    kind) ins_die settings "unknown kind $ins_kind; use bin, tar, tar.gz, or zip" ;;
+    strip) ins_die settings '--strip must be 0, or 1 for an archive' ;;
+    program) ins_die settings "invalid program path $ins_program; use a plain relative path" ;;
+    seconds) ins_die settings "--test-seconds must be 1 to 120, not $ins_test_seconds" ;;
+    test-count) ins_die settings 'the test must be 1 to 20 words' ;;
+    test-length) ins_die settings 'each test word must be text of 1 to 200 characters' ;;
+    test-control) ins_die settings 'each test word must be text without control characters' ;;
+    *) ins_die crashed "cannot check the request fields: $contract" ;;
+  esac
   if [[ $ins_kind == zip && $ug_os != Darwin ]]; then
     ins_die settings 'the kind zip works on macOS only'
   fi
-  [[ $ins_strip == 0 || ( $ins_strip == 1 && $ins_kind != bin ) ]] || ins_die settings '--strip must be 0, or 1 for an archive'
-  if [[ ! $ins_program =~ $prog_re ]]; then
-    ins_die settings "invalid program path $ins_program; use a plain relative path"
-  fi
-  case "/$ins_program/" in
-    */./* | */../*) ins_die settings "invalid program path $ins_program; use a plain relative path" ;;
-  esac
   [[ $ins_store == /* && $ins_store != / ]] || ins_die settings "the store must be an absolute path ($ins_store)"
-  if [[ ! $ins_test_seconds =~ ^[1-9][0-9]*$ ]] || (( ins_test_seconds < 1 || ins_test_seconds > 120 )); then
-    ins_die settings "--test-seconds must be 1 to 120, not $ins_test_seconds"
-  fi
-  if (( ins_has_test_args )); then
-    (( ${#ins_test_args[@]} >= 1 && ${#ins_test_args[@]} <= 20 )) || ins_die settings 'the test must be 1 to 20 words'
-    for given in "${ins_test_args[@]}"; do
-      [[ -n $given && ${#given} -le 200 ]] || ins_die settings 'each test word must be text of 1 to 200 characters'
-      if [[ $given == *[[:cntrl:]]* ]]; then ins_die settings 'each test word must be text without control characters'; fi
-    done
-  else
+  if (( ! ins_has_test_args )); then
     ins_test_args=(--version)
   fi
   ins_timeout_bin=$(command -v timeout) || ins_die settings 'this system has no timeout program, so the start test would have no limit; nothing changed'
@@ -654,6 +643,8 @@ ug_install_main() {
     ins_check_folders "$ins_src_root/lib"
     ins_check_file "$ins_lib_dir/install-tool.bash"
     ins_check_file "$ins_lib_dir/base.bash"
+    ins_check_file "$ins_lib_dir/tools.rb"
+    ins_check_file "$ins_lib_dir/files.rb"
     ins_check_file "$ins_lib_dir/exit-codes"
     ins_check_file "$ins_src_root/bin/ug-install-tool"
   fi

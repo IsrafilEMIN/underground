@@ -57,53 +57,14 @@ ug_plan_refusal_checks() {
     parent=${logical%/*}; [[ -n $parent ]] || parent=/; canon_code=$(ug_path "$parent"); canon_code=$(ug_canon "$canon_code") || { ug_refuse 77 "cannot resolve parent folder of $logical"; continue; }
     ug_is_root_owned_path "$canon_code" || ug_refuse 77 "parent folder $parent of $logical can be written by someone other than root"
   done
-  if ug_user_exists "$cfg_name"; then
-    uid=$(ug_user_uid "$cfg_name"); recorded=''
-    if (( ug_record_present )); then recorded=$(ug_record_value user 2>/dev/null) || recorded=''; fi
-    if (( ug_record_present )) && [[ -n $recorded && ${recorded%% *} == "$cfg_name" ]]; then
-      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
-      ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
-    else
-      ug_refuse 77 "user $cfg_name already exists and the record does not name it"
-    fi
-  fi
-  if ! ug_user_exists "$cfg_name"; then
-    uid=$(ug_item_value user); uid=${uid##* }
-    if ug_uid_holder_other "$uid" "$cfg_name" >/dev/null; then
-      ug_refuse 77 "identity number already used: uid $uid is held by another local user; choose another identity"
-    fi
-  fi
+  ug_account_plan_check user
   if (( ${cfg_sync:-0} )); then
-    if ug_group_exists "$ug_stage_name"; then
-      gid=$(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) || gid=''
-      if (( ug_record_present )) && [[ -n $gid ]] && ug_record_has "stagegroup $ug_stage_name $gid"; then
-        ug_stage_group_check "$gid" || ug_refuse 77 "staging group $ug_stage_name exists but is not safe"
-      else
-        ug_refuse 77 "staging group $ug_stage_name already exists and the record does not name it"
-      fi
-    else
-      gid=$(ug_item_value stagegroup); gid=${gid##* }
-      if ug_gid_holder_other "$gid" "$ug_stage_name" >/dev/null; then
-        ug_refuse 77 "identity number already used: gid $gid is held by another local group; choose another identity"
-      fi
-    fi
-    if ug_user_exists "$ug_stage_name"; then
-      uid=$(ug_user_uid "$ug_stage_name"); gid=$(ug_user_attr "$ug_stage_name" PrimaryGroupID 2>/dev/null || true)
-      if (( ug_record_present )) && [[ -n $uid && -n $gid ]] && ug_record_has "stageuser $ug_stage_name $uid $gid"; then
-        ug_stage_user_check "$uid" "$gid" || ug_refuse 77 "staging user $ug_stage_name exists but is not safe"
-      else
-        ug_refuse 77 "staging user $ug_stage_name already exists and the record does not name it"
-      fi
-    else
-      uid=$(ug_item_value stageuser); set -- $uid; uid=${2:-}
-      if [[ -n $uid ]] && ug_uid_holder_other "$uid" "$ug_stage_name" >/dev/null; then
-        ug_refuse 77 "identity number already used: uid $uid is held by another local user; choose another identity"
-      fi
-    fi
+    ug_account_plan_check stagegroup
+    ug_account_plan_check stageuser
   fi
   home=$(ug_home_path); folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); sshfile=$(ug_ssh_file_path)
-  if [[ -e $home || -L $home ]]; then if (( ug_record_present )) && ug_record_has "home /Users/$cfg_name"; then [[ -d $home && ! -L $home && $(ug_mode_of "$home") == 700 ]] || ug_refuse 77 "home $home exists but is not a plain folder mode 700"; else ug_refuse 77 "home $home already exists and the record does not name it"; fi; fi
-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
+  if [[ -e $home || -L $home ]]; then if (( ug_record_present )) && ug_record_has "home /Users/$cfg_name"; then ug_item_check home "/Users/$cfg_name" || ug_refuse 77 "home $home exists but is not a plain folder mode 700"; else ug_refuse 77 "home $home already exists and the record does not name it"; fi; fi
+  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_item_check folder "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
   for logical_fs in "$keys_dir" "$keys_file" "$pfconf" "$record"; do
     [[ -e $logical_fs || -L $logical_fs ]] || continue
     [[ $logical_fs == "$record" ]] && { (( ug_record_present )) && continue; }
@@ -137,7 +98,7 @@ ug_plan_refusal_checks() {
       ug_refuse 77 "file $fw_loader already exists and the record does not name it"
     fi
   fi
-  if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_ssh_check || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
+  if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_item_check sshfile "$ug_ssh_file_logical" || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
   rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
   rules=$(ug_pf_anchor_rules "$ug_prod_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_prod_anchor" || ug_refuse 77 "anchor $ug_prod_anchor already holds rules and the record does not name it"; }
   for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
@@ -200,8 +161,7 @@ ug_plan_refusal_checks() {
     fi
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
-  if ug_user_exists "$cfg_name" && ug_ssh_group_member "$cfg_name"; then (( ug_record_present )) && ug_record_has "groupmember $cfg_name" || ug_refuse 77 "user $cfg_name is in $ug_ssh_group and the record does not name it"; fi
-  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
+  ug_account_plan_check sshgroup
   ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
   for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done
   if (( ug_record_present )) && (( ${cfg_sync:-0} == 0 )) && ug_record_has_sync; then

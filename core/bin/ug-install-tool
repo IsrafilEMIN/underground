@@ -84,6 +84,8 @@ if (( EUID == 0 )); then
   w_check_file "$self"
   w_check_file "$lib/install-tool.bash"
   w_check_file "$lib/base.bash"
+  w_check_file "$lib/tools.rb"
+  w_check_file "$lib/files.rb"
   w_check_file "$lib/exit-codes"
   exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "$lib/install-tool.bash" "$@"
 fi

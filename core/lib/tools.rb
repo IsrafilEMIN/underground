@@ -5,24 +5,17 @@ require_relative 'files'
 
 module UG
   module Tools
-    class DuplicateField < StandardError; end
-
-    class StrictMap < Hash
-      def []=(key, value)
-        raise DuplicateField, key.to_s if key?(key)
-        super
-      end
-
-      def store(key, value)
-        raise DuplicateField, key.to_s if key?(key)
-        super
-      end
-    end
-
     MAX_TOOLS = 100
     MAX_WISH = 262_144
     MAX_RESULT = 1_048_576
     RETRY_SECONDS = 900
+    URL_MAX = 2000
+    TEST_WORD_MAX = 20
+    TEST_WORD_LENGTH_MAX = 200
+    TEST_SECONDS_MIN = 1
+    TEST_SECONDS_MAX = 120
+    TEXT_MAX = 300
+    ACTION_MAX = 200
 
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
@@ -203,6 +196,53 @@ module UG
       string_field?(name) && NAME_RE.match?(name) && !RESERVED_NAMES.include?(name)
     end
 
+    def self.valid_version?(value)
+      string_field?(value) && VERSION_RE.match?(value) && !%w[latest current].include?(value.downcase)
+    end
+
+    def self.valid_sha256?(value)
+      string_field?(value) && SHA_RE.match?(value)
+    end
+
+    def self.valid_kind?(value)
+      value.is_a?(String) && KINDS.include?(value)
+    end
+
+    def self.valid_strip_value?(value)
+      value.is_a?(Integer) && (value == 0 || value == 1)
+    end
+
+    def self.valid_test_word?(word)
+      control_free?(word) && !word.strip.empty? && word.length <= TEST_WORD_LENGTH_MAX
+    end
+
+    def self.valid_test_seconds?(value)
+      value.is_a?(Integer) && value >= TEST_SECONDS_MIN && value <= TEST_SECONDS_MAX
+    end
+
+    def self.install_check(args)
+      name, version, url, sha256, kind, strip, program, seconds, given, *words = args
+      return 'name' unless string_field?(name) && NAME_RE.match?(name)
+      return 'reserved-name' if RESERVED_NAMES.include?(name)
+      return 'version' unless valid_version?(version)
+      return 'url' unless valid_url?(url)
+      return 'sha256' unless valid_sha256?(sha256)
+      return 'kind' unless valid_kind?(kind)
+      return 'strip' unless string_field?(strip) && (strip == '0' || (strip == '1' && kind != 'bin'))
+      return 'program' unless valid_program_path?(program)
+      return 'seconds' unless string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/)
+      return 'seconds' unless valid_test_seconds?(Integer(seconds, 10))
+      if given == '1'
+        return 'test-count' if words.length < 1 || words.length > TEST_WORD_MAX
+        words.each do |word|
+          return 'test-length' unless string_field?(word) && !word.empty? && word.length <= TEST_WORD_LENGTH_MAX
+          return 'test-control' unless control_free?(word)
+          return 'test-length' if word.strip.empty?
+        end
+      end
+      'ok'
+    end
+
     def self.fold_segment(value)
       value.to_s.downcase.unicode_normalize(:nfc)
     rescue ArgumentError, Encoding::CompatibilityError
@@ -351,7 +391,7 @@ module UG
 
     def self.valid_url?(url)
       return false unless string_field?(url) && url.start_with?('https://')
-      return false if url.length > 2000 || url.match?(URL_BAD_RE)
+      return false if url.length > URL_MAX || url.match?(URL_BAD_RE)
       authority = url['https://'.length..-1].split(%r{[/?#]}, 2).first.to_s
       return false if authority.include?('@')
       uri = begin
@@ -380,8 +420,7 @@ module UG
       end
       version = item['version']
       invalid!("#{where}: version must be given", source) unless item.key?('version')
-      reserved_version = string_field?(version) && %w[latest current].include?(version.downcase)
-      unless string_field?(version) && VERSION_RE.match?(version) && !reserved_version
+      unless valid_version?(version)
         invalid!("#{where} (#{name}): version must be exact text, not latest or current", source)
       end
       state = item.key?('state') ? item['state'] : 'active'
@@ -389,7 +428,7 @@ module UG
         invalid!("#{where} (#{name}): state must be active, archived or absent", source)
       end
       kind = item.key?('kind') ? item['kind'] : 'bin'
-      unless kind.is_a?(String) && KINDS.include?(kind)
+      unless valid_kind?(kind)
         invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source)
       end
       url = item['url']
@@ -400,7 +439,7 @@ module UG
       end
       sha256 = item['sha256']
       if state == 'active' || item.key?('sha256')
-        unless string_field?(sha256) && SHA_RE.match?(sha256)
+        unless valid_sha256?(sha256)
           invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source)
         end
       end
@@ -409,23 +448,23 @@ module UG
         invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source)
       end
       strip = item.key?('strip') ? item['strip'] : 0
-      unless strip.is_a?(Integer) && (strip == 0 || strip == 1)
+      unless valid_strip_value?(strip)
         invalid!("#{where} (#{name}): strip must be 0 or 1", source)
       end
       if strip == 1 && kind == 'bin'
         invalid!("#{where} (#{name}): strip cannot be 1 with bin", source)
       end
       test = item.key?('test') ? item['test'] : ['--version']
-      unless test.is_a?(Array) && test.length >= 1 && test.length <= 20
+      unless test.is_a?(Array) && test.length >= 1 && test.length <= TEST_WORD_MAX
         invalid!("#{where} (#{name}): test must be a list of 1 to 20 words", source)
       end
       test.each do |word|
-        unless control_free?(word) && !word.strip.empty? && word.length <= 200
+        unless valid_test_word?(word)
           invalid!("#{where} (#{name}): every test word must be text without control characters, at most 200 characters", source)
         end
       end
       test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
-      unless test_seconds.is_a?(Integer) && test_seconds >= 1 && test_seconds <= 120
+      unless valid_test_seconds?(test_seconds)
         invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source)
       end
       entry = {
@@ -478,10 +517,11 @@ module UG
         invalid!('the wish is not valid UTF-8', source, 'check the wish folder and run ug-sync')
       end
       doc = begin
-        JSON.parse(raw, object_class: StrictMap, max_nesting: 32, allow_duplicate_key: false)
-      rescue DuplicateField => e
-        invalid!("the wish repeats the field #{safe_name(e.message)}", source, 'check the wish folder and run ug-sync')
-      rescue JSON::ParserError
+        Files.strict_json(raw)
+      rescue JSON::ParserError => e
+        if e.message.start_with?('duplicate field ')
+          invalid!("the wish repeats the field #{safe_name(e.message.sub(/\Aduplicate field /, ''))}", source, 'check the wish folder and run ug-sync')
+        end
         invalid!('the wish is not valid JSON', source, 'check the wish folder and run ug-sync')
       end
       invalid!('the wish must be a map', source, 'check the wish folder and run ug-sync') unless doc.is_a?(Hash)
@@ -589,10 +629,11 @@ module UG
       raw = bytes.dup.force_encoding('UTF-8')
       invalid!('the result is not valid UTF-8', 'result', action) unless raw.valid_encoding?
       doc = begin
-        JSON.parse(raw, object_class: StrictMap, max_nesting: 32, allow_duplicate_key: false)
-      rescue DuplicateField => e
-        invalid!("the result repeats the field #{safe_name(e.message)}", 'result', action)
-      rescue JSON::ParserError
+        Files.strict_json(raw)
+      rescue JSON::ParserError => e
+        if e.message.start_with?('duplicate field ')
+          invalid!("the result repeats the field #{safe_name(e.message.sub(/\Aduplicate field /, ''))}", 'result', action)
+        end
         invalid!('the result is not valid JSON', 'result', action)
       end
       invalid!('the result must be a map', 'result', action) unless doc.is_a?(Hash)

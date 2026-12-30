@@ -128,6 +128,7 @@ run_start_check() {
   out=$(root_cmd /bin/bash -c '
     repo=$1
     source "$repo/core/lib/base.bash" || exit 70
+source "$repo/core/lib/launchd.bash" || exit 70
     source "$repo/core/lib/firewall.bash" || exit 70
     ug_root_prefix=""
     cfg_folder=/opt/underground

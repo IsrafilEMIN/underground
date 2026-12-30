@@ -9,7 +9,7 @@ p=$src; while :; do meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree
 files=$(/usr/bin/find "$src" -print) || tree_bad 'find failed'
 while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
 ug_core_src=$src
-for f in base config account ssh firewall walls plan live root tools-setup sync-setup; do source "$src/lib/$f.bash" || exit 70; done
+for f in base launchd config account ssh firewall walls plan live root tools-setup sync-setup; do source "$src/lib/$f.bash" || exit 70; done
 ug_root_prefix=''; ug_trusted_owner=root
 usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove|--repair-firewall-loader|--approve-withdrawal <plan-id>|--approve-source <plan-id>] | ug-setup help exits'; }
 setup_preview_error() {
