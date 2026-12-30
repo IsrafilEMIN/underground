@@ -203,11 +203,11 @@ module UG
       elsif (st.mode & 0o022) != 0 || !(st.uid == Process.uid || st.uid == 0)
         raise UG::Error.new(77, 'switch-old', 'the old plist is writable or owned by another user', 'fix the old service plist ownership and mode')
       end
-      raw = Launchd.plutil_value(@old_plist, 'Label', 'raw')
+      raw = old_plist_value(@old_plist, 'Label', 'raw')
       unless raw == label
         raise UG::Error.new(78, 'switch-settings', '--old-plist does not hold the old label', 'fix the old service plist path')
       end
-      keep = Launchd.plutil_value(@old_plist, 'KeepAlive', 'xml1')
+      keep = old_plist_value(@old_plist, 'KeepAlive', 'xml1')
       @old_keepalive = !keep.nil? && keep =~ /<plist\b[^>]*>\s*(?:<true\s*\/>|<dict\b)/
       true
     end
@@ -225,14 +225,32 @@ module UG
       end
     end
 
+    def old_plist_value(path, key, format)
+      ok, out, = Launchd.capture(['/usr/bin/plutil', '-extract', key, format, '-o', '-', path])
+      return nil unless ok
+      format == 'raw' ? out.chomp : out
+    end
+
     def old_cmd(*args)
       domain, = old_parts
-      Launchd.old_cmd(domain, *args)
+      if domain == 'system'
+        ['/usr/bin/sudo', '/bin/launchctl', *args]
+      else
+        [Services.find_in_path('launchctl') || '/bin/launchctl', *args]
+      end
     end
 
     def old_disable_override?
       domain, label = old_parts
-      Launchd.disable_override?(domain, label)
+      ok, out, = Launchd.capture(old_cmd('print-disabled', domain))
+      if ok && out.strip.match?(/\Adisabled services = \{.*\}\z/m)
+        line = out.each_line.find { |item| item.strip.start_with?(%Q{"#{label}"}) }
+        return false unless line
+        match = /\A\s*"#{Regexp.escape(label)}"\s*=>\s*(enabled|disabled|true|false);?\s*\z/.match(line)
+        return %w[disabled true].include?(match[1]) if match
+      end
+      raise UG::Error.new(77, 'switch-old', 'the old service enablement could not be read',
+                          'check the old service as its owner')
     end
 
     def history_old_disabled?(name)
@@ -245,7 +263,18 @@ module UG
 
     def old_state
       domain, = old_parts
-      Launchd.job_state(domain, @old_target)
+      ok, out, status = Launchd.capture(old_cmd('print', @old_target))
+      if ok
+        scan = Launchd.scan_print(out)
+        return 'unknown' if scan[:rooted] && !scan[:valid]
+        running = scan[:lines].any? { |line| line =~ /\A\s*pid = [1-9][0-9]*/ || line =~ /\A\s*state = running\b/ }
+        idle = scan[:lines].any? { |line| line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/ }
+        return 'running' if running
+        return 'idle' if idle
+        return domain == 'system' ? 'unknown' : 'idle'
+      end
+      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
+      'unknown'
     end
 
     def old_state!

@@ -11,11 +11,14 @@ def run_json(program, runner_exit, child_exit, stdout, stderr, timed_out)
     'timed_out' => timed_out.to_s
   }
   message = if timed_out
-              { 'id' => 'timeout', 'text' => 'the service exceeded its time limit', 'do' => 'check the service log and time limit' }
+              { 'id' => 'timeout', 'text' => 'the service exceeded its time limit',
+                'do' => 'check the service log and time limit' }
             elsif runner_exit != 0 || child_exit.nil?
-              { 'id' => 'runner-failed', 'text' => 'the runner could not complete the request', 'do' => 'check the command and service settings' }
+              { 'id' => 'runner-failed', 'text' => 'the runner could not complete the request',
+                'do' => 'check the command and service settings' }
             elsif child_exit != 0
-              { 'id' => 'child-failed', 'text' => 'the service returned a nonzero exit', 'do' => 'check the service log' }
+              { 'id' => 'child-failed', 'text' => 'the service returned a nonzero exit',
+                'do' => 'check the service log' }
             end
   puts JSON.generate('runner_exit' => runner_exit, 'child_exit' => child_exit,
                      'stdout' => stdout, 'stderr' => stderr,
@@ -42,17 +45,14 @@ parsed = UG::CLI.parse(program, ARGV)
 values = parsed[:values]
 json_out = values[:json] == true
 runner_code = values[:runner_code] == true
-root = values[:root]
-config_path = values[:config]
-job_name = values[:job]
-reconcile_name = values[:reconcile]
+root, config_path, job_name, reconcile_name = values.values_at(:root, :config, :job, :reconcile)
 positional = parsed[:positional]
 if parsed[:error]
   run_fail(program, json_out, 64, parsed[:error], 'call it as the message shows')
 end
-
 if reconcile_name && (job_name || !positional.empty?)
-  run_fail(program, json_out, 64, 'usage: ug-run [--json] [--root PATH] --reconcile NAME', 'call it as the message shows')
+  run_fail(program, json_out, 64, 'usage: ug-run [--json] [--root PATH] --reconcile NAME',
+           'call it as the message shows')
 end
 
 begin
@@ -78,41 +78,37 @@ begin
     break
   end
   if role.nil? || manifest.nil?
-    run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')
+    run_fail(program, json_out, 2, 'this account cannot run underground services',
+             'run as the service account or its owner')
   end
   runner = UG::Services::Runner.new(root, manifest, role)
   home = pw.dir
   if reconcile_name
-    rec_entry = runner.find(reconcile_name)
-    runner.check_role!(rec_entry)
-    rec = runner.with_service_lock(rec_entry, home) do
-      runner.reconcile(rec_entry, home)
-    end
-    if json_out
-      puts JSON.generate(rec)
-    else
-      puts "service #{reconcile_name}: effect #{rec['state']}"
-    end
+    entry = runner.find(reconcile_name)
+    runner.check_role!(entry)
+    rec = runner.with_service_lock(entry, home) { runner.reconcile(entry, home) }
+    puts(json_out ? JSON.generate(rec) : "service #{reconcile_name}: effect #{rec['state']}")
     exit 0
   end
-  if job_name
-    entry = runner.find(job_name)
-    runner.check_role!(entry)
-    runner.check_enabled!(entry)
-    unless %w[every at always].include?(entry['when_kind']) && positional.empty?
-      run_fail(program, json_out, 2, 'invalid scheduled service or arguments', 'use --job with a scheduled service name only')
-    end
-    started = UG::Services.now_iso
-    res = runner.execute(entry, [], home, false, job: true)
-    exit(res['child_exit'].to_i)
+  name = job_name || positional.shift
+  if name.nil?
+    run_fail(program, json_out, 64, 'usage: ug-run [--json] [--runner-code] [--root PATH] <name> [args...]',
+             'call it as the message shows')
   end
-  name = positional.shift
-  run_fail(program, json_out, 64, 'usage: ug-run [--json] [--runner-code] [--root PATH] <name> [args...]', 'call it as the message shows') if name.nil?
   entry = runner.find(name)
   runner.check_role!(entry)
   runner.check_enabled!(entry)
+  if job_name
+    unless %w[every at always].include?(entry['when_kind']) && positional.empty?
+      run_fail(program, json_out, 2, 'invalid scheduled service or arguments',
+               'use --job with a scheduled service name only')
+    end
+    res = runner.execute(entry, [], home, false, job: true)
+    exit(res['child_exit'].to_i)
+  end
   unless entry['when_kind'] == 'on_call'
-    run_fail(program, json_out, 2, "service #{name} is not an on-call service", 'use its scheduled service or a service with when: on call')
+    run_fail(program, json_out, 2, "service #{name} is not an on-call service",
+             'use its scheduled service or a service with when: on call')
   end
   runner.check_args!(entry, positional)
   res = runner.execute(entry, positional, home, json_out, job: false)
