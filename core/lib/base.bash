@@ -84,9 +84,17 @@ ug_rm_exact() {
 }
 ug_put_file() {
   local dir=${1%/*} tmp
-  [[ ! -L $1 ]] || return 1; tmp=$(mktemp "$dir/.ug.XXXXXX") || return 1
-  if printf '%s' "$4" >"$tmp" && chmod "$2" "$tmp" && chown "$3" "$tmp" && mv -f -- "$tmp" "$1"; then return 0; fi
-  rm -f -- "$tmp"; return 1
+  [[ -d $dir && ! -L $dir && ! -L $1 && ! -d $1 ]] || return 1
+  tmp=$(mktemp "$dir/.${6:-ug}.XXXXXX") || return 1
+  if {
+    if [[ ${5:-} == file ]]; then cp -- "$4" "$tmp"; else printf '%s' "$4" >"$tmp"; fi
+  } && chmod "$2" "$tmp" && chown "$3" "$tmp" && mv -f -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+ug_copy_file() {
+  [[ -f $1 && ! -L $1 ]] || return 1
+  ug_put_file "$2" "$3" "$4" "$1" file "${5:-ug}"
 }
 ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *=* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
 ug_has_tty() { [[ -t 0 || -t 1 || -t 2 ]]; }

@@ -1,4 +1,4 @@
-require_relative 'sync' unless defined?(UG::Error)
+require_relative 'sync' unless defined?(UG::GRANT_AUDIENCE_RE)
 require_relative 'process'
 
 module UG
@@ -8,21 +8,23 @@ module UG
     SECRET_MAX = 4_194_304
     BROKER_LIMIT = 16_384
     BROKER_TIMEOUT = 10
+    DIR_BAD = { not_folder: :not_dir, open: :mode }.freeze
 
     def self.iso(now = Time.now.utc)
       now.utc.strftime('%Y-%m-%dT%H:%M:%SZ')
     end
 
+    def self.lstat_status(path)
+      Files.lstat(path) || :missing
+    rescue SystemCallError
+      :unreadable
+    end
+
     def self.file_status(path, uid: Process.euid, mode: nil, mask: nil, max: nil, acl: false)
-      st = begin
-        Files.lstat(path)
-      rescue SystemCallError
-        return :unreadable
-      end
-      return :missing unless st
-      return :not_file if st.symlink? || !st.file?
-      return :owner if !uid.nil? && st.uid != uid
-      return :large if max && st.size > max
+      st = lstat_status(path)
+      return st if st.is_a?(Symbol)
+      bad = Paths.file_problem(path, st, uid: uid, max: max)
+      return bad if bad
       return :mode if mask ? (st.mode & mask) != 0 : (mode && (st.mode & 0o777) != mode)
       return :empty if st.size == 0
       return :acl if acl && Files.acl_allows?(path)
@@ -30,15 +32,10 @@ module UG
     end
 
     def self.dir_status(path, uid: Process.euid, mask: nil, acl: false)
-      st = begin
-        Files.lstat(path)
-      rescue SystemCallError
-        return :unreadable
-      end
-      return :missing unless st
-      return :not_dir if st.symlink? || !st.directory?
-      return :owner if !uid.nil? && st.uid != uid
-      return :mode if mask && (st.mode & mask) != 0
+      st = lstat_status(path)
+      return st if st.is_a?(Symbol)
+      bad = Paths.dir_problem(path, st, uids: uid && [uid], mask: mask)
+      return DIR_BAD.fetch(bad, bad) if bad
       return :acl if acl && Files.acl_allows?(path)
       :ok
     end
@@ -57,6 +54,10 @@ module UG
 
     def self.refuse!(message, action, id)
       raise UG::Error.new(77, id, message, action)
+    end
+
+    def self.secret_error!(code, id, message, action = 'fix what the message names; nothing was changed')
+      raise UG::Error.new(code, id, message, action)
     end
 
     def self.revoked_error!
@@ -82,50 +83,38 @@ module UG
       snapshot
     end
 
-    def self.valid_snapshot?(value)
-      return false unless value.is_a?(Hash)
-      return false unless (value.keys - %w[audience access operations expires_at]).empty?
-      return false unless value['audience'].is_a?(String) && GRANT_AUDIENCE_RE.match?(value['audience'])
-      return false unless value['access'].is_a?(String) && GRANT_ACCESS.include?(value['access'])
-      return false unless value['operations'].is_a?(Array) &&
-                          value['operations'].all? { |op| op.is_a?(String) && GRANT_OPERATION_RE.match?(op) }
-      return true unless value.key?('expires_at')
-      return false unless value['expires_at'].is_a?(String)
-      begin
-        Time.iso8601(value['expires_at'])
+    SNAPSHOT_FIELDS = {
+      'audience' => { type: 'string', pattern: GRANT_AUDIENCE_RE, required: true },
+      'access' => { type: 'string', value: GRANT_ACCESS, required: true },
+      'operations' => { type: 'array', required: true, of: { type: 'string', pattern: GRANT_OPERATION_RE } },
+      'expires_at' => { type: 'string', pattern: lambda do |value|
+        Time.iso8601(value)
+        true
       rescue ArgumentError
-        return false
-      end
-      true
-    end
-
-    def self.valid_revocation?(value)
-      return false unless value.is_a?(Hash)
-      return false unless (value.keys - %w[at reason]).empty?
-      return false unless value['at'].is_a?(String)
-      return false if value.key?('reason') && !%w[revoked withdrawn expired].include?(value['reason'])
-      true
-    end
+        false
+      end }
+    }.freeze
+    STATE_FIELDS = {
+      'format' => { type: 'any', value: 1, required: true },
+      'grants' => { type: 'map', max: 1000, required: true, key: { type: 'string', pattern: KEY_NAME_RE },
+                    values: { type: 'map', fields: SNAPSHOT_FIELDS } },
+      'revoked' => { type: 'map', max: 1000, required: true, key: { type: 'string', pattern: KEY_NAME_RE },
+                     values: { type: 'map', fields: {
+                       'at' => { type: 'string', required: true },
+                       'reason' => { type: 'string', value: %w[revoked withdrawn expired] }
+                     } } }
+    }.freeze
 
     def self.valid_state?(doc)
-      doc.is_a?(Hash) && (doc.keys - %w[format grants revoked]).empty? &&
-        doc['format'] == 1 && doc['grants'].is_a?(Hash) && doc['revoked'].is_a?(Hash) &&
-        doc['grants'].length <= 1000 && doc['revoked'].length <= 1000 &&
-        doc['grants'].all? { |name, snapshot| name.is_a?(String) && KEY_NAME_RE.match?(name) && valid_snapshot?(snapshot) } &&
-        doc['revoked'].all? { |name, info| name.is_a?(String) && KEY_NAME_RE.match?(name) && valid_revocation?(info) }
+      Schema.valid?(doc, STATE_FIELDS)
     end
 
     def self.load_state(data)
       path = state_path(data)
-      st = begin
-        Files.lstat(path)
-      rescue SystemCallError
-        unsafe!('the secret grant state cannot be checked')
-      end
-      return empty_state unless st
-      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o077) == 0 && st.size <= STATE_MAX
-        unsafe!('the secret grant state is not a closed owner file')
-      end
+      status = file_status(path, mask: 0o077, max: STATE_MAX)
+      return empty_state if status == :missing
+      unsafe!('the secret grant state cannot be checked') if status == :unreadable
+      unsafe!('the secret grant state is not a closed owner file') unless %i[ok empty].include?(status)
       raw = Files.read(path, STATE_MAX)
       unsafe!('the secret grant state cannot be read') unless raw
       doc = begin
@@ -164,21 +153,18 @@ module UG
       grants = UG.secret_grants(config)
       now = Time.now.utc
       stamp = iso(now)
+      expired = grants.select { |_name, grant| grant_expired?(grant, now) }.keys
       if check
         effective = { 'format' => 1, 'grants' => {}, 'revoked' => state['revoked'].dup }
         state['grants'].each do |name, snapshot|
           grant = grants[name]
-          if grant && !grant_expired?(grant, now)
+          if grant && !expired.include?(name)
             effective['grants'][name] = snapshot
           else
             effective['revoked'][name] ||= { 'at' => stamp, 'reason' => grant ? 'expired' : 'withdrawn' }
           end
         end
-        grants.each_key do |name|
-          if grant_expired?(grants[name], now)
-            effective['revoked'][name] ||= { 'at' => stamp, 'reason' => 'expired' }
-          end
-        end
+        expired.each { |name| effective['revoked'][name] ||= { 'at' => stamp, 'reason' => 'expired' } }
         return effective
       end
       changed = false
@@ -188,8 +174,7 @@ module UG
         state['grants'].delete(name)
         changed = true
       end
-      grants.each do |name, grant|
-        next unless grant_expired?(grant, now)
+      expired.each do |name|
         state['grants'].delete(name)
         unless state['revoked'].key?(name)
           state['revoked'][name] = { 'at' => stamp, 'reason' => 'expired' }
@@ -212,17 +197,11 @@ module UG
       end
       snapshot = state['grants'].is_a?(Hash) ? state['grants'][name] : nil
       if snapshot.is_a?(Hash)
-        if snapshot['access'] != 'readable' && grant['access'] == 'readable'
-          refuse!('owner_only cannot be placed', 'use mediated operation', id)
-        end
-        if snapshot['audience'].is_a?(String) && snapshot['audience'] != grant['audience'].to_s
-          audience_error!(id)
-        end
+        refuse!('owner_only cannot be placed', 'use mediated operation', id) if snapshot['access'] != 'readable' && grant['access'] == 'readable'
+        audience_error!(id) if snapshot['audience'].is_a?(String) && snapshot['audience'] != grant['audience'].to_s
       end
       consumer = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account']['name'].to_s : ''
-      if caller && !caller.to_s.empty? && caller.to_s != consumer && caller.to_s != 'agent'
-        audience_error!(id)
-      end
+      audience_error!(id) if caller && !caller.to_s.empty? && caller.to_s != consumer && caller.to_s != 'agent'
       audience = grant['audience'].to_s
       audience_error!(id) unless audience == consumer || audience == 'agent'
       grant
@@ -243,10 +222,9 @@ module UG
           revoked_error!
         end
         snapshot = grant_snapshot(grant)
-        if state['grants'][name] != snapshot
-          state['grants'][name] = snapshot
-          changed = true
-        end
+        next if state['grants'][name] == snapshot
+        state['grants'][name] = snapshot
+        changed = true
       end
       save_state(data, state) if changed
       state
@@ -273,7 +251,7 @@ module UG
         unsafe!('the store keys folder cannot be checked')
       end
       return unless st
-      unless st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o022) == 0
+      unless Paths.dir_problem(keys, st, uids: [Process.euid], mask: 0o022).nil?
         unsafe!('the store keys folder is not a plain owner folder')
       end
       names = only || state['revoked'].keys
@@ -286,7 +264,7 @@ module UG
           unsafe!('a revoked key file cannot be checked')
         end
         next unless kst
-        unless kst.file? && !kst.symlink? && kst.uid == Process.euid
+        unless Paths.file_problem(path, kst, uid: Process.euid).nil?
           unsafe!('a revoked key file is not a plain owner file')
         end
         begin
@@ -300,9 +278,7 @@ module UG
     def self.revoke!(config, data, name, store: nil)
       state = load_state(data)
       grants = config ? UG.secret_grants(config) : {}
-      unless grants.key?(name) || state['grants'].key?(name) || state['revoked'].key?(name)
-        undeclared_error!
-      end
+      undeclared_error! unless grants.key?(name) || state['grants'].key?(name) || state['revoked'].key?(name)
       state['revoked'][name] = { 'at' => iso, 'reason' => 'revoked' }
       state['grants'].delete(name)
       save_state(data, state)
@@ -323,56 +299,38 @@ module UG
 
     def self.read_secret_file(config, grant, name)
       path = grant_path(config, grant, name)
-      if path.nil? || path.empty?
-        raise UG::Error.new(78, 'secret-settings', 'the secret grant has no file', 'set file or key_dir in host policy')
-      end
+      secret_error!(78, 'secret-settings', 'the secret grant has no file', 'set file or key_dir in host policy') if path.nil? || path.empty?
       case file_status(path, max: SECRET_MAX, mask: 0o077, acl: true)
-      when :ok
-        nil
+      when :ok then nil
       when :missing
-        raise UG::Error.new(78, 'secret-settings', 'the secret file is missing', 'ask the owner to restore the secret file')
-      when :unreadable
-        raise UG::Error.new(77, 'secret-unsafe', 'the secret file cannot be checked', 'fix what the message names; nothing was changed')
+        secret_error!(78, 'secret-settings', 'the secret file is missing', 'ask the owner to restore the secret file')
+      when :unreadable then secret_error!(77, 'secret-unsafe', 'the secret file cannot be checked')
       when :empty
-        raise UG::Error.new(78, 'secret-settings', 'the secret file is empty', 'ask the owner to restore the secret file')
-      else
-        raise UG::Error.new(77, 'secret-unsafe', 'the secret file is not a closed owner file', 'fix what the message names; nothing was changed')
+        secret_error!(78, 'secret-settings', 'the secret file is empty', 'ask the owner to restore the secret file')
+      else secret_error!(77, 'secret-unsafe', 'the secret file is not a closed owner file')
       end
-      unless dir_status(File.dirname(path), mask: 0o077, acl: true) == :ok
-        raise UG::Error.new(77, 'secret-unsafe', 'the secret file is not a closed owner file', 'fix what the message names; nothing was changed')
-      end
+      secret_error!(77, 'secret-unsafe', 'the secret file is not a closed owner file') unless dir_status(File.dirname(path), mask: 0o077, acl: true) == :ok
       if grant['file'].nil? && config['key_dir'].is_a?(String)
         real_dir = Paths.real_path(config['key_dir'])
         real = Paths.real_path(path)
-        unless real_dir && real && File.dirname(real) == real_dir
-          raise UG::Error.new(77, 'secret-unsafe', 'the secret file escapes key_dir', 'fix what the message names; nothing was changed')
-        end
+        secret_error!(77, 'secret-unsafe', 'the secret file escapes key_dir') unless real_dir && real && File.dirname(real) == real_dir
       end
       raw = Files.read(path, SECRET_MAX)
-      unless raw
-        raise UG::Error.new(77, 'secret-unsafe', 'the secret file cannot be read', 'fix what the message names; nothing was changed')
-      end
-      if raw.empty?
-        raise UG::Error.new(78, 'secret-settings', 'the secret file is empty', 'ask the owner to restore the secret file')
-      end
-      if raw.include?("\x00")
-        raise UG::Error.new(77, 'secret-unsafe', 'the secret file is not valid', 'fix what the message names; nothing was changed')
-      end
+      secret_error!(77, 'secret-unsafe', 'the secret file cannot be read') unless raw
+      secret_error!(78, 'secret-settings', 'the secret file is empty', 'ask the owner to restore the secret file') if raw.empty?
+      secret_error!(77, 'secret-unsafe', 'the secret file is not valid') if raw.include?("\x00")
       raw = raw.byteslice(0, raw.bytesize - 1) if raw.end_with?("\n")
       raw
     end
 
     def self.secret_paths(config)
-      paths = []
-      if config.is_a?(Hash) && config['secrets'].is_a?(Hash)
-        paths.concat(config['secrets'].values.select { |p| p.is_a?(String) })
-      end
+      paths = config.is_a?(Hash) && config['secrets'].is_a?(Hash) ? config['secrets'].values.grep(String) : []
       begin
         UG.secret_grant_paths(config).each_value { |p| paths << p if p.is_a?(String) }
       rescue UG::Error
         nil
       end
-      paths.compact.reject(&:empty?).uniq
+      paths.reject(&:empty?).uniq
     end
 
     def self.scan_values(config)
@@ -387,22 +345,17 @@ module UG
     end
 
     def self.safe_text(text)
-      value = text.to_s.dup.force_encoding(Encoding::UTF_8)
-      value = value.scrub('')
+      value = text.to_s.dup.force_encoding(Encoding::UTF_8).scrub('')
       value.gsub(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/, ' ')
     end
 
     def self.run_brokered_command(config, name, operation, argv, secret)
-      env = {
-        'UG_SECRET' => secret,
-        'UG_SECRET_NAME' => name,
-        'HOME' => begin
-          Etc.getpwuid(Process.uid).dir
-        rescue ArgumentError
-          '/var/empty'
-        end,
-        'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin'
-      }
+      home = begin
+        Etc.getpwuid(Process.uid).dir
+      rescue ArgumentError
+        '/var/empty'
+      end
+      env = { 'UG_SECRET' => secret, 'UG_SECRET_NAME' => name, 'HOME' => home, 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin' }
       begin
         status, out, err = ChildProcess.run(argv, env: env, timeout: BROKER_TIMEOUT, max_output: BROKER_LIMIT, stderr: BROKER_LIMIT)
       rescue Timeout::Error
@@ -433,8 +386,7 @@ module UG
              operation.is_a?(String) && GRANT_OPERATION_RE.match?(operation)
         refuse!('operation not allowed', 'request approved operation', 'secret-broker')
       end
-      args = [] if args.nil?
-      unless args.is_a?(Array) && args.empty?
+      unless args.nil? || (args.is_a?(Array) && args.empty?)
         refuse!('operation not allowed', 'request approved operation', 'secret-broker')
       end
       state = load_state(data)
@@ -452,7 +404,6 @@ module UG
       else
         refuse!('operation not allowed', 'request approved operation', 'secret-broker')
       end
-      revoked_error! if revoked?(load_state(data), name)
       record_grants!(data, UG.secret_grants(config), [name])
       payload = begin
         JSON.generate(result)

@@ -1,33 +1,3 @@
 #!/usr/bin/ruby
-require 'json'
 require_relative '../lib/public_reader'
-require_relative '../lib/events'
-require_relative '../lib/cli'
-
-program = UG::PublicReader::MCP_PROGRAM
-if ARGV == ['help', 'exits']
-  print UG::Result.codes_text
-  exit 0
-end
-
-parsed = UG::CLI.parse(program, ARGV)
-UG::Result.stop(program, 'usage', parsed[:error]) if parsed[:error]
-default_published = parsed[:values][:published]
-
-$stdin.each_line do |line|
-  text = line.strip
-  next if text.empty?
-  message = begin
-    JSON.parse(text)
-  rescue JSON::ParserError
-    response = { 'jsonrpc' => '2.0', 'id' => nil, 'error' => { 'code' => -32700, 'message' => 'Parse error' } }
-    $stdout.puts(JSON.generate(response))
-    $stdout.flush
-    next
-  end
-  response = UG::PublicReader.mcp_handle(message, default_published)
-  next if response.nil?
-  $stdout.puts(JSON.generate(response))
-  $stdout.flush
-end
-exit 0
+exit UG::PublicReader.mcp_command(ARGV)

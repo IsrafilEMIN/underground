@@ -27,29 +27,33 @@ w_acl() {
   [[ -n $out ]] || w_fail "cannot check the access list of $1"
   [[ $out != *' allow '* ]] || w_fail "$1 has an access list that gives extra rights"
 }
-w_check_dir() {
-  local p=$1 meta uid mode
-  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
-  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+w_check_meta() {
+  local p=$1 kind=$2 meta uid mode
   meta=$(w_meta "$p") || w_fail "cannot read $p"
   read -r uid mode <<<"$meta"
   [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
   [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
-  (( (8#$mode & 8#022) == 0 )) || w_fail "$p must be writable by its owner only"
-  w_acl "$p"
-}
-w_check_ancestor() {
-  local p=$1 meta uid mode
-  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
-  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
-  meta=$(w_meta "$p") || w_fail "cannot read $p"
-  read -r uid mode <<<"$meta"
-  [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
-  [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
-  if (( (8#$mode & 8#022) != 0 && (8#$mode & 8#1000) == 0 )); then
-    w_fail "$p must be writable by its owner only"
+  if (( (8#$mode & 8#022) != 0 )); then
+    if [[ $kind != ancestor ]] || (( (8#$mode & 8#1000) == 0 )); then
+      if [[ $kind == file ]]; then
+        w_fail "$p must not be writable by group or others"
+      fi
+      w_fail "$p must be writable by its owner only"
+    fi
   fi
   w_acl "$p"
+}
+w_check_dir() {
+  local p=$1
+  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
+  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+  w_check_meta "$p" dir
+}
+w_check_ancestor() {
+  local p=$1
+  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
+  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+  w_check_meta "$p" ancestor
 }
 w_check_ancestors() {
   local p=$1
@@ -61,14 +65,9 @@ w_check_ancestors() {
   done
 }
 w_check_file() {
-  local p=$1 meta uid mode
+  local p=$1
   [[ -f $p && ! -L $p ]] || w_fail "$p must be a plain file"
-  meta=$(w_meta "$p") || w_fail "cannot read $p"
-  read -r uid mode <<<"$meta"
-  [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
-  [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
-  (( (8#$mode & 8#022) == 0 )) || w_fail "$p must not be writable by group or others"
-  w_acl "$p"
+  w_check_meta "$p" file
 }
 if (( EUID == 0 )); then
   bin=$(w_canon "${self%/*}") || w_fail "cannot resolve the folder of $self"
@@ -82,26 +81,11 @@ if (( EUID == 0 )); then
   w_check_dir "$bin"
   w_check_dir "$lib"
   w_check_file "$self"
-  w_check_file "$lib/recovery.rb"
-  w_check_file "$lib/sync.rb"
-  w_check_file "$lib/snapshot.rb"
-  w_check_file "$lib/result.rb"
-  w_check_file "$lib/schema.rb"
-  w_check_file "$lib/process.rb"
-  w_check_file "$lib/secrets.rb"
-  w_check_file "$lib/tools.rb"
-  w_check_file "$lib/files.rb"
-  w_check_file "$lib/paths.rb"
-  w_check_file "$lib/source.rb"
-  w_check_file "$lib/places.rb"
-  w_check_file "$lib/links.rb"
-  w_check_file "$lib/transaction.rb"
-  w_check_file "$lib/services.rb"
-  w_check_file "$lib/guard.rb"
-  w_check_file "$lib/launchd.rb"
-  w_check_file "$lib/schedule.rb"
-  w_check_file "$lib/exit-codes"
-  w_check_file "$lib/code_search.json"
+  for name in recovery.rb sync.rb snapshot.rb result.rb schema.rb process.rb secrets.rb tools.rb \
+    files.rb paths.rb source.rb places.rb links.rb transaction.rb services.rb guard.rb launchd.rb \
+    schedule.rb exit-codes code_search.json; do
+    w_check_file "$lib/$name"
+  done
   exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /usr/bin/ruby "$lib/recovery.rb" "$@"
 fi
 lib=${self%/*}/../lib/recovery.rb

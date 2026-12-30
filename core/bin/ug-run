@@ -2,6 +2,7 @@
 require 'json'
 require 'etc'
 require_relative '../lib/services'
+require_relative '../lib/cli'
 
 def run_json(program, runner_exit, child_exit, stdout, stderr, timed_out)
   facts = {
@@ -37,42 +38,17 @@ if ARGV == ['help', 'exits']
 end
 
 program = 'ug-run'
-json_out = false
-runner_code = false
-root = nil
-config_path = nil
-job_name = nil
-reconcile_name = nil
-args = ARGV.dup
-positional = []
-stop_options = false
-until args.empty?
-  arg = args.shift
-  if stop_options
-    positional << arg
-    next
-  end
-  case arg
-  when '--json' then json_out = true
-  when '--runner-code' then runner_code = true
-  when '--root'
-    root = args.shift
-    run_fail(program, json_out, 64, '--root needs a path', 'call it as the message shows') if root.nil? || root.empty?
-  when '--config'
-    config_path = args.shift
-    run_fail(program, json_out, 64, '--config needs a path', 'call it as the message shows') if config_path.nil? || config_path.empty?
-  when '--job'
-    job_name = args.shift
-    run_fail(program, json_out, 64, '--job needs a service name', 'call it as the message shows') if job_name.nil? || job_name.empty?
-  when '--reconcile'
-    reconcile_name = args.shift
-    run_fail(program, json_out, 64, '--reconcile needs a service name', 'call it as the message shows') if reconcile_name.nil? || reconcile_name.empty?
-  when /\A--/
-    run_fail(program, json_out, 64, "unknown option #{arg}", 'call it as the message shows')
-  else
-    positional << arg
-    stop_options = true
-  end
+parsed = UG::CLI.parse(program, ARGV)
+values = parsed[:values]
+json_out = values[:json] == true
+runner_code = values[:runner_code] == true
+root = values[:root]
+config_path = values[:config]
+job_name = values[:job]
+reconcile_name = values[:reconcile]
+positional = parsed[:positional]
+if parsed[:error]
+  run_fail(program, json_out, 64, parsed[:error], 'call it as the message shows')
 end
 
 if reconcile_name && (job_name || !positional.empty?)
@@ -89,23 +65,17 @@ begin
   pw = Etc.getpwuid(Process.uid)
   role = nil
   manifest = nil
-  begin
-    agent_doc = UG::Services::Runner.load_manifest(root, 'agent')
-    role = 'agent' if agent_doc['account'].is_a?(Hash) && agent_doc['account']['name'] == pw.name
-    manifest = agent_doc if role == 'agent'
-  rescue UG::Error
-    nil
-  end
-  if role.nil?
-    begin
-      owner_doc = UG::Services::Runner.load_manifest(root, 'owner')
-      if owner_doc['account'].is_a?(Hash) && owner_doc['account']['owner'] == pw.name
-        role = 'owner'
-        manifest = owner_doc
-      end
+  [%w[agent name], %w[owner owner]].each do |candidate, field|
+    doc = begin
+      UG::Services::Runner.load_manifest(root, candidate)
     rescue UG::Error
-      nil
+      next
     end
+    account = doc['account']
+    next unless account.is_a?(Hash) && account[field] == pw.name
+    role = candidate
+    manifest = doc
+    break
   end
   if role.nil? || manifest.nil?
     run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')

@@ -74,10 +74,7 @@ module UG
           places_config = @config.merge('source_binding' => binding)
         end
         places = Places.new(places_config, @data, @store)
-        previous = nil
-        if current_target
-          previous = commit if places.source_id(current_target) == UG.source_id(places_config)
-        end
+        previous = commit if current_target && places.source_id(current_target) == UG.source_id(places_config)
         if binding_state['requires_approval'] && !check
           raise Error.new(78, 'source-binding', binding_refusal_text(binding_state), Source::APPROVAL_ACTION)
         end
@@ -96,25 +93,22 @@ module UG
       rescue StandardError
         failure = Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation')
       end
-      if !check && result
+      # Finish an interrupted delivery even if the next fetch failed.
+      if !check && (result || recovered)
         begin
-          # current can be a held generation, so let the engine read its commit.
-          svc = Services::Engine.new(@config, @data, @store).apply(lock: true)
-          result = result.merge('services' => svc)
+          services = Services::Engine.new(@config, @data, @store).apply(lock: true)
+          result['services'] = services if result
         rescue Error => e
-          raise e if e.code == 75 && e.id == 'services-busy'
-          id = e.id.to_s.empty? ? 'services-error' : e.id.to_s
-          result = result.merge('services' => {
-            'facts' => [], 'held' => [],
-            'problems' => [{ 'id' => "services:#{id}", 'text' => e.message, 'do' => e.action || 'read the log and run: ug-sync' }]
-          })
-        end
-      elsif !check && recovered
-        begin
-          # Finish an interrupted delivery even when the next source fetch fails.
-          Services::Engine.new(@config, @data, @store).apply(lock: true)
-        rescue Error => e
-          failure ||= e
+          raise e if result && e.code == 75 && e.id == 'services-busy'
+          if result
+            id = e.id.to_s.empty? ? 'services-error' : e.id
+            result['services'] = {
+              'facts' => [], 'held' => [],
+              'problems' => [{ 'id' => "services:#{id}", 'text' => e.message, 'do' => e.action || 'read the log and run: ug-sync' }]
+            }
+          else
+            failure ||= e
+          end
         end
       end
       unless check
@@ -172,11 +166,7 @@ begin
     raise UG::Error.new(data[:code], data[:id], data[:text], data[:action])
   end
   settings_path = parsed[:values][:config]
-  st = begin
-    File.lstat(settings_path)
-  rescue SystemCallError
-    nil
-  end
+  st = UG::Files.lstat(settings_path, SystemCallError)
   if st.nil?
     raise UG::Error.new(78, 'host-settings', 'host settings missing', 'restore host.yml or withdraw')
   end
@@ -188,19 +178,13 @@ begin
   end
   settings = UG.yaml(settings_path)
   if settings.is_a?(Hash) && (settings.keys - ['account']).empty?
-    UG.fields(settings.fetch('account', {}), %w[name owner folder login_keys], 'account')
-    account = settings['account'].is_a?(Hash) ? settings['account'] : {}
-    folder = account.key?('folder') ? account['folder'] : '/opt/underground'
+    account = settings.fetch('account', {})
+    UG.fields(account, UG::Schema::ACCOUNT_FIELDS, 'account')
+    folder = account.fetch('folder', UG::Schema::DEFAULT_FOLDER)
     unless folder.is_a?(String) && folder.start_with?('/') && folder != '/' && !folder.include?("\0")
       raise UG::Error.new(78, 'settings', 'account.folder is not a plain absolute path', 'correct the settings and try again')
     end
-    active = begin
-      File.lstat(File.join(folder, 'config', 'current'))
-      true
-    rescue SystemCallError, ArgumentError
-      false
-    end
-    if active
+    if UG::Files.lstat(File.join(folder, 'config', 'current'), SystemCallError, ArgumentError)
       raise UG::Error.new(78, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
     end
     puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
@@ -218,8 +202,7 @@ begin
       if !removals.empty? || !missing_files.empty?
         parts = []
         parts << "remove #{removals.join(', ')}" unless removals.empty?
-        approvable = missing_files.reject { |m| m == 'tools.yml' }
-        restore_only = missing_files.select { |m| m == 'tools.yml' }
+        restore_only, approvable = missing_files.partition { |m| m == 'tools.yml' }
         parts << "approve missing #{approvable.join(', ')}" unless approvable.empty?
         parts << "restore missing #{restore_only.join(', ')}" unless restore_only.empty?
         line += "; plan #{w['plan_id']}: #{parts.join('; ')}"

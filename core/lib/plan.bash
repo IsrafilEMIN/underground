@@ -91,23 +91,18 @@ ug_item_call() {
     [[ -e $path || -L $path ]]
     return
   fi
-  "$fn" "$value" "$kind"
+  case $kind in
+    user) set -- $value; if [[ $fn == ug_user_make ]]; then ug_user_make "$1" "$2" && ug_user_visible "$1" "$2"; else "$fn" "$1" "${2:-}"; fi ;;
+    stagegroup) set -- $value; "$fn" "${2:-}" ;;
+    stageuser) set -- $value; "$fn" "${2:-}" "${3:-}" ;;
+    *) "$fn" "$value" "$kind" ;;
+  esac
 }
 ug_item_make() { ug_item_call 6 "$@"; }
 ug_item_undo() { ug_item_call 8 "$@"; }
 ug_item_exists() { ug_item_call 9 "$@"; }
 ug_item_check() { ug_item_call 7 "$@"; }
-ug_item_user_make() { set -- $1; ug_user_make "$1" "$2" && ug_user_visible "$1" "$2"; }
-ug_item_user_check() { set -- $1; ug_user_check "$1" "$2"; }
-ug_item_user_undo() { set -- $1; ug_account_user_undo "$1" "${2:-}"; }
-ug_item_user_exists() { ug_user_exists "${1%% *}"; }
-ug_item_stagegroup_make() { set -- $1; ug_stage_group_make "$2"; }
-ug_item_stagegroup_check() { set -- $1; ug_stage_group_check "$2"; }
-ug_item_stagegroup_undo() { set -- $1; ug_stage_group_undo "$2"; }
 ug_item_stagegroup_exists() { ug_group_exists "$ug_stage_name"; }
-ug_item_stageuser_make() { set -- $1; ug_stage_user_make "$2" "$3"; }
-ug_item_stageuser_check() { set -- $1; ug_stage_user_check "$2" "$3"; }
-ug_item_stageuser_undo() { set -- $1; ug_stage_user_undo "$2" "$3"; }
 ug_item_stageuser_exists() { ug_user_exists "$ug_stage_name"; }
 ug_item_pfconf_make() { if [[ $1 == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_write; else ug_firewall_write_conf; fi; }
 ug_item_pfconf_check() { if [[ $1 == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_check; else ug_firewall_check_conf; fi; }
@@ -141,7 +136,7 @@ ug_item_dir_undo() {
 }
 ug_item_dir_exists() { ug_item_dir_get "$2" || return 1; [[ -d $ug_item_d_path && ! -L $ug_item_d_path ]]; }
 ug_item_row_add folder ug_item_value_folder ug_folder_path ug_owner_root 755 ug_folder_make ug_folder_check ug_folder_undo ug_item_dir_exists
-ug_item_row_add user ug_item_value_user - - - ug_item_user_make ug_item_user_check ug_item_user_undo ug_item_user_exists
+ug_item_row_add user ug_item_value_user - - - ug_user_make ug_user_check ug_account_user_undo ug_user_exists
 ug_item_row_add home ug_home_logical ug_home_path ug_owner_account_staff 700 ug_home_make ug_home_check ug_home_undo ug_item_dir_exists
 ug_item_row_add keys ug_keys_file_logical ug_keys_file_path ug_owner_root 444 ug_keys_make ug_keys_check ug_keys_undo -
 ug_item_row_add sshfile ug_item_value_sshfile ug_ssh_file_path ug_owner_root 444 ug_ssh_make ug_ssh_check ug_ssh_undo -
@@ -150,8 +145,8 @@ ug_item_row_add pfconf ug_fw_item_conf_logical ug_fw_item_conf_path ug_owner_roo
 ug_item_row_add anchor ug_fw_item_anchor - - - ug_item_anchor_make ug_item_anchor_check ug_item_anchor_undo ug_item_anchor_exists
 ug_item_row_add pfloader ug_fw_item_loader_logical ug_fw_item_loader_path ug_owner_root 555 ug_item_pfloader_make ug_item_pfloader_check ug_item_pfloader_undo -
 ug_item_row_add pfdaemon ug_fw_item_daemon_logical ug_fw_item_daemon_path ug_owner_root 644 ug_item_pfdaemon_make ug_item_pfdaemon_check ug_item_pfdaemon_undo -
-ug_item_row_add stagegroup ug_item_value_stagegroup - - - ug_item_stagegroup_make ug_item_stagegroup_check ug_item_stagegroup_undo ug_item_stagegroup_exists
-ug_item_row_add stageuser ug_item_value_stageuser - - - ug_item_stageuser_make ug_item_stageuser_check ug_item_stageuser_undo ug_item_stageuser_exists
+ug_item_row_add stagegroup ug_item_value_stagegroup - - - ug_stage_group_make ug_stage_group_check ug_stage_group_undo ug_item_stagegroup_exists
+ug_item_row_add stageuser ug_item_value_stageuser - - - ug_stage_user_make ug_stage_user_check ug_stage_user_undo ug_item_stageuser_exists
 ug_item_row_add syncowner ug_sync_owner_dir_logical ug_sync_owner_dir_path ug_owner_owner_staff 700 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
 ug_item_row_add syncconfig ug_sync_store_logical ug_sync_store_path ug_owner_owner_staff 755 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
 ug_item_row_add syncstatus ug_sync_status_logical ug_sync_status_path ug_owner_owner_staff 755 ug_sync_status_make ug_sync_status_check ug_item_dir_undo -
@@ -164,33 +159,20 @@ ug_item_row_add toolstools ug_tools_store_logical ug_tools_store_path ug_owner_t
 ug_item_row_add toolslog ug_tools_logs_logical ug_tools_logs_path ug_owner_trusted_wheel 755 ug_item_dir_make ug_item_dir_check ug_item_dir_undo -
 ug_item_row_add toolsdaemon ug_tools_daemon_logical ug_tools_daemon_path ug_owner_trusted_wheel 644 ug_tools_daemon_make ug_tools_daemon_check ug_tools_daemon_undo -
 ug_record_valid() {
-  local line=$1 kind value expected
+  local line=$1 kind value
   kind=${line%% *}; value=${line#"$kind"}; value=${value# }
   [[ $kind != "$line" ]] || return 1
   case $kind in
     user) [[ $value =~ ^$cfg_name\ [0-9]+$ ]] ;;
-    folder) [[ $value == "$cfg_folder" ]] ;;
-    home) [[ $value == "/Users/$cfg_name" ]] ;;
-    keys) [[ $value == "$cfg_folder/authorized_keys/$cfg_name" ]] ;;
-    sshfile) [[ $value == /etc/ssh/sshd_config.d/021-opt-underground.conf ]] ;;
-    groupmember) [[ $value == "$cfg_name" ]] ;;
-    pfconf) [[ $value == "$cfg_folder/pf.conf" || $value == "$cfg_folder/$ug_prod_conf_name" ]] ;;
-    anchor) [[ $value == com.apple/opt-underground || $value == "$ug_prod_anchor" ]] ;;
-    pfloader) [[ $value == "$cfg_folder/pf-load" || $value == "$cfg_folder/$ug_prod_loader_name" ]] ;;
-    pfdaemon) [[ $value == /Library/LaunchDaemons/underground.firewall.plist || $value == /Library/LaunchDaemons/underground.firewall-production.plist ]] ;;
-    syncowner) [[ $value == "$cfg_folder/owner" ]] ;;
-    syncconfig) [[ $value == "$cfg_folder/config" ]] ;;
-    syncstatus) [[ $value == /Users/Shared/underground-status ]] ;;
-    synchost) [[ $value == "$cfg_folder/owner/host.yml" ]] ;;
-    syncbin) [[ $value == "$cfg_folder/bin" ]] ;;
-    synclib) [[ $value == "$cfg_folder/lib" ]] ;;
-    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" || $value == /Library/LaunchDaemons/underground.sources.plist ]] ;;
     stagegroup) [[ $value =~ ^_ugstage\ [0-9]+$ ]] ;;
     stageuser) [[ $value =~ ^_ugstage\ [0-9]+\ [0-9]+$ ]] ;;
-    toolswish) [[ $value == "$cfg_folder/wish" ]] ;;
-    toolstools) [[ $value == "$cfg_folder/tools" ]] ;;
-    toolslog) [[ $value == "$cfg_folder/logs" ]] ;;
-    toolsdaemon) [[ $value == /Library/LaunchDaemons/underground.tools.plist ]] ;;
+    pfconf) [[ $value == "$cfg_folder/pf.conf" || $value == "$cfg_folder/$ug_prod_conf_name" ]] ;;
+    anchor) [[ $value == "$ug_anchor" || $value == "$ug_prod_anchor" ]] ;;
+    pfloader) [[ $value == "$cfg_folder/pf-load" || $value == "$cfg_folder/$ug_prod_loader_name" ]] ;;
+    pfdaemon) [[ $value == /Library/LaunchDaemons/underground.firewall.plist || $value == /Library/LaunchDaemons/underground.firewall-production.plist ]] ;;
+    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" || $value == /Library/LaunchDaemons/underground.sources.plist ]] ;;
+    folder|home|keys|sshfile|groupmember|syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|toolswish|toolstools|toolslog|toolsdaemon)
+      [[ $value == "$(ug_item_value "$kind")" ]] ;;
     *) return 1 ;;
   esac
 }
@@ -229,9 +211,9 @@ ug_record_write() {
   ug_put_file "$record" 444 root:wheel "$content"
 }
 ug_record_add() {
-  local line=$1 old
+  local line=$1
   ug_record_valid "$line" || { printf 'not a record line: %s\n' "$line" >&2; return 1; }
-  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
+  ug_record_has "$line" && return 0
   ug_record_all+=("$line"); ug_made+=("$line")
   ug_record_write
 }
@@ -243,12 +225,10 @@ ug_record_drop() {
   ug_record_write
 }
 ug_record_snapshot_prior() {
-  local line
   ug_record_prior_set=1
   ug_record_prior_had=0
   [[ -e $(ug_record_path) && ! -L $(ug_record_path) ]] && ug_record_prior_had=1
-  ug_record_prior_lines=()
-  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do ug_record_prior_lines+=("$line"); done
+  ug_record_prior_lines=(${ug_record_all[@]+"${ug_record_all[@]}"})
   return 0
 }
 ug_record_has_sync() {
@@ -303,8 +283,7 @@ ug_takeback() {
 }
 ug_remove_owned_file() {
   local kind=$1 logical=$2 name=$3 p
-  p=$(ug_path "$logical")
-  [[ -e $p || -L $p ]] || return 0
+  p=$(ug_path "$logical"); [[ -e $p || -L $p ]] || return 0
   ug_record_has "$kind $logical" || { ug_record_error="$name exists and the record does not name it"; return 1; }
   ug_item_check "$kind" "$logical" || { ug_record_error="$name does not hold what ug-setup wrote"; return 1; }
 }
@@ -371,13 +350,9 @@ ug_plan_build() {
   else walls="check walls: $cfg_name cannot list $cfg_owner_home or /Users/$ug_live_user, and $ug_live_user cannot list /Users/$cfg_name"; fi
   if (( ${cfg_sync:-0} )); then
     ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
-    for kind in "${ug_sync_kinds[@]}"; do
-      value=$(ug_sync_item_value "$kind") || continue
-      ug_plan_items+=("$(ug_sync_item_plan "$kind" "$value")")
-    done
-    for kind in stagegroup stageuser; do
+    for kind in "${ug_sync_kinds[@]}" stagegroup stageuser; do
       value=$(ug_item_value "$kind") || continue
-      if (( ug_record_present )) && ug_record_has "$kind $value"; then continue; fi
+      case $kind in stagegroup|stageuser) (( ug_record_present )) && ug_record_has "$kind $value" && continue ;; esac
       ug_plan_items+=("$(ug_item_plan "$kind" "$value")")
     done
   else

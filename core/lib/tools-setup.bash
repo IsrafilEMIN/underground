@@ -1,7 +1,5 @@
 # shellcheck shell=bash
 ug_tools_kept_kinds=(toolswish toolstools toolslog)
-ug_tools_runtime_kinds=(toolsdaemon)
-ug_tools_kinds=(toolswish toolstools toolslog toolsdaemon)
 ug_tools_daemon_label=underground.tools
 
 ug_tools_wish_logical() { printf '%s/wish\n' "$cfg_folder"; }
@@ -13,9 +11,6 @@ ug_tools_store_path() { ug_path "$(ug_tools_store_logical)"; }
 ug_tools_logs_path() { ug_path "$(ug_tools_logs_logical)"; }
 ug_tools_daemon_path() { ug_path "$(ug_tools_daemon_logical)"; }
 ug_tools_wish_file_path() { printf '%s/tools.json\n' "$(ug_tools_wish_path)"; }
-
-ug_tools_item_value() { ug_item_value "$1"; }
-ug_tools_item_path() { ug_item_path "$1"; }
 
 ug_tools_render_daemon() {
   local tpl=$ug_core_src/lib/launchd/underground.tools.plist bin root log
@@ -103,54 +98,34 @@ ug_tools_daemon_undo() {
     rm -f -- "$p" || return 1
   fi
 }
-ug_tools_item_make() { ug_item_make "$1" "$2"; }
 ug_tools_item_check() { ug_item_check "$1" "$2"; }
 ug_tools_item_undo() { ug_item_undo "$1" "$2"; }
 
 ug_tools_plan_refusals() {
-  local kind logical p meta mode wishfile wishowner
+  local kind logical p wishfile wishowner
   ug_launchd_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
   for kind in "${ug_tools_kept_kinds[@]}"; do
-    logical=$(ug_tools_item_value "$kind"); p=$(ug_tools_item_path "$kind")
+    logical=$(ug_item_value "$kind"); p=$(ug_item_path "$kind")
     [[ -e $p || -L $p ]] || continue
-    if (( ${ug_record_present:-0} )) && ug_record_has "$kind $logical"; then
-      case $kind in
-        toolswish) ug_sync_dir_is "$p" "$cfg_owner" 755 || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote" ;;
-        *) ug_sync_dir_is "$p" "$ug_trusted_owner" 755 || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote" ;;
-      esac
-    else
-      ug_refuse 77 "$logical already exists and the record does not name it"
-    fi
+    ug_refuse_existing "$kind" "$logical" ug_item_check "$kind" "$logical"
   done
   wishfile=$(ug_tools_wish_file_path)
   if [[ -L $wishfile ]]; then
     ug_refuse 77 "wish file $(ug_tools_wish_logical)/tools.json is a link"
   elif [[ -e $wishfile ]]; then
-    [[ -f $wishfile ]] || ug_refuse 77 "wish file $(ug_tools_wish_logical)/tools.json is not a plain file"
-    if [[ -f $wishfile && ! -L $wishfile ]]; then
+    if [[ ! -f $wishfile ]]; then
+      ug_refuse 77 "wish file $(ug_tools_wish_logical)/tools.json is not a plain file"
+    else
       wishowner=$(ug_owner_of "$wishfile" 2>/dev/null) || wishowner=''
       [[ ${wishowner%%:*} == "$cfg_owner" ]] || ug_refuse 77 "wish file $(ug_tools_wish_logical)/tools.json is not owned by $cfg_owner"
     fi
   fi
   logical=$(ug_tools_daemon_logical); p=$(ug_tools_daemon_path)
   if [[ -e $p || -L $p ]]; then
-    if (( ${ug_record_present:-0} )) && ug_record_has "toolsdaemon $logical"; then
-      if [[ ! -f $p || -L $p ]]; then
-        ug_refuse 77 "$logical is not a plain file"
-      else
-        meta=$(ug_owner_of "$p") || meta=''
-        case ${meta%%:*} in "$ug_trusted_owner"|root) ;; *) ug_refuse 77 "$logical has an unexpected owner" ;; esac
-        mode=$(ug_mode_of "$p") || mode=''
-        [[ $mode =~ ^[0-7]+$ ]] && (( (8#$mode & 022) == 0 )) || ug_refuse 77 "$logical can be written by group or others"
-      fi
-    else
-      ug_refuse 77 "$logical already exists and the record does not name it"
-    fi
+    ug_plan_plist_refusal toolsdaemon "$logical" "$p" "$ug_trusted_owner root"
   fi
   if ! (( ${ug_record_present:-0} )) || ! ug_record_has "toolsdaemon $logical"; then
-    if launchctl print "system/$ug_tools_daemon_label" >/dev/null 2>&1; then
-      ug_refuse 77 "LaunchDaemon $ug_tools_daemon_label is loaded and the record does not name it"
-    fi
+    ug_plan_loaded_refusal "system/$ug_tools_daemon_label" "LaunchDaemon $ug_tools_daemon_label is loaded and the record does not name it"
   fi
   return 0
 }
@@ -175,7 +150,7 @@ ug_tools_stage_install_steps() {
 ug_tools_proof() {
   local kind ok bad=0
   ok=1
-  for kind in "${ug_tools_kept_kinds[@]}"; do ug_tools_item_check "$kind" "$(ug_tools_item_value "$kind")" || ok=0; done
+  for kind in "${ug_tools_kept_kinds[@]}"; do ug_tools_item_check "$kind" "$(ug_item_value "$kind")" || ok=0; done
   if (( ok )); then ug_proof "tools dirs" "wish owner 755, tools and logs root 755" "ok" PASS
   else ug_proof "tools dirs" "wish owner 755, tools and logs root 755" "missing or wrong" FAIL; bad=1; fi
   ok=1; ug_tools_item_check toolsdaemon "$(ug_tools_daemon_logical)" || ok=0

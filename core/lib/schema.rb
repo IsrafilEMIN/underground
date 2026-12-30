@@ -15,6 +15,9 @@ module UG
       end
     end
 
+    HOST_FIELDS = %w[account source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port sync_at_boot].freeze
+    ACCOUNT_FIELDS = %w[name owner folder login_keys].freeze
+    DEFAULT_FOLDER = '/opt/underground'.freeze
     MAX_BYTES = 1_048_576
     FORMATS = %w[yaml json].freeze
     TYPES = %w[string map array boolean integer any].freeze
@@ -201,20 +204,9 @@ module UG
           validate(child, values_spec, path + [key], :value) if values_spec
         end
       end
-      invalid!(:duplicate, path, :key) if spec[:unique] && value.length != value.keys.uniq.length
-      if spec[:unique_fold]
-        folds = value.keys.map { |key| Files.fold(key.to_s) }
-        invalid!(:duplicate, path, :key) if folds.uniq.length != folds.length
-      end
-      return unless spec[:no_nested]
-      folded = value.keys.map { |key| Files.fold(key.to_s) }.sort
-      seen = {}
-      folded.each do |key|
-        parts = key.split('/')
-        (1...parts.length).each do |index|
-          invalid!(:duplicate, path, :key) if seen[parts[0...index].join('/')]
-        end
-        seen[key] = true
+      if (spec[:unique_fold] || spec[:no_nested]) &&
+         Files.key_conflict?(value.each_key, unique: spec[:unique_fold], nested: spec[:no_nested])
+        invalid!(:duplicate, path, :key)
       end
     end
 

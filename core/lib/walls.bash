@@ -4,7 +4,7 @@ ug_user_can_list() { sudo -n -u "$1" -H /bin/ls -- "$2" >/dev/null 2>&1; }
 ug_user_runs() { sudo -n -u "$1" -H /usr/bin/true >/dev/null 2>&1; }
 ug_wall_pairs() {
   local owner=$cfg_owner live=$ug_live_user owner_home=$cfg_owner_home live_home
-  live_home=$(dscl . -read "/Users/$live" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || live_home=/Users/$live
+  live_home=$(ug_user_attr "$live" NFSHomeDirectory) || live_home=/Users/$live
   [[ -n $live_home ]] || live_home=/Users/$live
   printf '%s\t%s\n' "$cfg_name" "$owner_home"
   [[ $live_home == "$owner_home" ]] || printf '%s\t%s\n' "$cfg_name" "$live_home"

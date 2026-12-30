@@ -24,16 +24,11 @@ ug_live_paths() {
 }
 ug_refuse_plain_file() {
   local logical=$1 kind=$2 display=$3 p
-  p=$(ug_path "$logical")
-  [[ -e $p || -L $p ]] || return 0
-  if (( ug_record_present )) && ug_record_has "$kind $logical"; then
-    [[ -f $p && ! -L $p ]] || ug_refuse 77 "$display is not a plain file"
-  else
-    ug_refuse 77 "$display already exists and the record does not name it"
-  fi
+  p=$(ug_path "$logical"); [[ -e $p || -L $p ]] || return 0
+  if (( ug_record_present )) && ug_record_has "$kind $logical"; then [[ -f $p && ! -L $p ]] || ug_refuse 77 "$display is not a plain file"; else ug_refuse 77 "$display already exists and the record does not name it"; fi
 }
 ug_plan_refusal_checks() {
-  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record recorded sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader spec
+  local logical logical_fs parent canon_code entry f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode spec
   local -a live=()
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   ug_record_present=0
@@ -82,15 +77,11 @@ ug_plan_refusal_checks() {
     elif [[ $logical_fs == "$pfconf" ]]; then (( ug_record_present )) && ug_record_has "pfconf $cfg_folder/pf.conf" && continue; fi
     ug_refuse 77 "$logical_fs already exists and the record does not name it"
   done
-  logical_fs=$(ug_fw_loader_logical)
-  ug_refuse_plain_file "$logical_fs" pfloader "file $logical_fs"
-  fw_conf=$(ug_fw_prod_conf_logical)
-  ug_refuse_plain_file "$fw_conf" pfconf "file $fw_conf"
-  fw_loader=$(ug_fw_prod_loader_logical)
-  ug_refuse_plain_file "$fw_loader" pfloader "file $fw_loader"
+  for spec in "$(ug_fw_loader_logical)|pfloader" "$(ug_fw_prod_conf_logical)|pfconf" "$(ug_fw_prod_loader_logical)|pfloader"; do
+    logical=${spec%%|*}; ug_refuse_plain_file "$logical" "${spec#*|}" "file $logical"
+  done
   if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_item_check sshfile "$ug_ssh_file_logical" || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
-  rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
-  rules=$(ug_pf_anchor_rules "$ug_prod_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_prod_anchor" || ug_refuse 77 "anchor $ug_prod_anchor already holds rules and the record does not name it"; }
+  for logical in "$ug_anchor" "$ug_prod_anchor"; do rules=$(ug_pf_anchor_rules "$logical" 2>/dev/null) || rules=''; [[ -z $rules ]] || { (( ug_record_present )) && ug_record_has "anchor $logical" || ug_refuse 77 "anchor $logical already holds rules and the record does not name it"; }; done
   for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
     case ${f##*/} in

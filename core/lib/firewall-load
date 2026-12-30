@@ -10,31 +10,22 @@ mode=@MODE@
 test_anchor=@TEST_ANCHOR@
 live_anchor=@LIVE_ANCHOR@
 root=/opt/underground
+usage() { printf 'ug-firewall: usage: pf-load [--root DIR]\n' >&2; exit 64; }
 while (($#)); do
   case $1 in
-    --root)
-      (($# >= 2)) || { printf 'ug-firewall: usage: pf-load [--root DIR]\n' >&2; exit 64; }
-      root=$2
-      shift 2
-      ;;
-    *)
-      printf 'ug-firewall: usage: pf-load [--root DIR]\n' >&2
-      exit 64
-      ;;
+    --root) (($# >= 2)) || usage; root=$2; shift 2 ;;
+    *) usage ;;
   esac
 done
-fault() {
-  printf 'ug-firewall: %s; exposure blocked; report this fault\n' "$1" >&2
-  exit 77
-}
+fault() { printf 'ug-firewall: %s; exposure blocked; report this fault\n' "$1" >&2; exit 77; }
 rules() {
   cat <<'RULES'
 @RULES@
 RULES
 }
-normalize() {
-  sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
-}
+normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
+anchors() { local out; out=$(pfctl -v -s Anchors 2>/dev/null) || return 1; printf '%s\n' "$out" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+current() { local out; out=$(pfctl -a "$anchor" -sr 2>/dev/null) || return 1; printf '%s\n' "$out" | normalize; }
 case $root in /*) ;; *) printf 'ug-firewall: root must be an absolute folder\n' >&2; exit 64 ;; esac
 case /$root/ in */../*) printf 'ug-firewall: root must not hold ..\n' >&2; exit 64 ;; esac
 conf=$root/@CONF@
@@ -44,8 +35,9 @@ owner=$(/usr/bin/stat -f '%Su' -- "$conf" 2>/dev/null) || fault "cannot read $co
 conf_mode=$(/usr/bin/stat -f '%Lp' -- "$conf" 2>/dev/null) || fault "cannot read $conf"
 [[ $conf_mode =~ ^[0-7]+$ ]] || fault "cannot read the mode of $conf"
 (( (8#$conf_mode & 022) == 0 )) || fault "$conf can be written by group or others"
-expected=$(rules | normalize) || fault 'cannot build the protected rules'
-[[ $(<"$conf") == "$(rules)" ]] || fault "$conf differs from the protected rules"
+raw=$(rules) || fault 'cannot build the protected rules'
+[[ $(<"$conf") == "$raw" ]] || fault "$conf differs from the protected rules"
+expected=$(printf '%s\n' "$raw" | normalize) || fault 'cannot build the protected rules'
 status_out=$(pfctl -s info 2>/dev/null) || fault 'cannot read pf status'
 first=${status_out%%$'\n'*}
 case $first in
@@ -54,26 +46,17 @@ case $first in
   *) fault 'cannot read pf status' ;;
 esac
 if [[ $mode == production ]]; then
-  anchors=$(pfctl -v -s Anchors 2>/dev/null) || fault "rule state unreadable for $anchor"
-  anchors=$(printf '%s\n' "$anchors" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || fault "rule state unreadable for $anchor"
-  if grep -qxF -- "$test_anchor" <<<"$anchors"; then
-    fault "coexistence test anchor $test_anchor is present"
-  fi
-  if grep -qxF -- "$live_anchor" <<<"$anchors"; then
-    fault "live anchor $live_anchor is present"
-  fi
+  all=$(anchors) || fault "rule state unreadable for $anchor"
+  grep -qxF -- "$test_anchor" <<<"$all" && fault "coexistence test anchor $test_anchor is present"
+  grep -qxF -- "$live_anchor" <<<"$all" && fault "live anchor $live_anchor is present"
 fi
-if got=$(pfctl -a "$anchor" -sr 2>/dev/null); then
-  got=$(printf '%s\n' "$got" | normalize)
+if got=$(current); then
   [[ $got == "$expected" ]] && exit 0
 else
-  all=$(pfctl -v -s Anchors 2>/dev/null) || fault "rule state unreadable for $anchor"
-  if printf '%s\n' "$all" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -qxF -- "$anchor"; then
-    fault "rule state unreadable for $anchor"
-  fi
+  all=$(anchors) || fault "rule state unreadable for $anchor"
+  grep -qxF -- "$anchor" <<<"$all" && fault "rule state unreadable for $anchor"
 fi
 err=$(pfctl -q -a "$anchor" -f "$conf" 2>&1) || fault "pfctl cannot load $conf: ${err//$'\n'/ }"
-got=$(pfctl -a "$anchor" -sr 2>/dev/null) || fault "rule state unreadable for $anchor"
-got=$(printf '%s\n' "$got" | normalize)
+got=$(current) || fault "rule state unreadable for $anchor"
 [[ $got == "$expected" ]] || fault "firewall rules differ for $anchor"
 exit 0

@@ -27,39 +27,36 @@ w_acl() {
   [[ -n $out ]] || w_fail "cannot check the access list of $1"
   [[ $out != *' allow '* ]] || w_fail "$1 has an access list that gives extra rights"
 }
-w_check_folder() {
-  local p=$1 strict=$2 meta uid mode
-  [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
-  [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+w_verify() {
+  local p=$1 kind=$2 strict=$3 meta uid mode
+  if [[ $kind == file ]]; then
+    [[ -f $p && ! -L $p ]] || w_fail "$p must be a plain file"
+  else
+    [[ -d $p && ! -L $p ]] || w_fail "$p must be an existing folder with no link"
+    [[ $(w_canon "$p") == "$p" ]] || w_fail "$p must have no link in its path"
+  fi
   meta=$(w_meta "$p") || w_fail "cannot read $p"
   read -r uid mode <<<"$meta"
   [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
   [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
-  if (( (8#$mode & 8#022) != 0 && (strict || (8#$mode & 8#1000) == 0) )); then
+  if [[ $kind == file ]]; then
+    (( (8#$mode & 8#022) == 0 )) || w_fail "$p must not be writable by group or others"
+  elif (( (8#$mode & 8#022) != 0 && (strict || (8#$mode & 8#1000) == 0) )); then
     w_fail "$p must be writable by its owner only"
   fi
   w_acl "$p"
 }
-w_check_dir() { w_check_folder "$1" 1; }
+w_check_dir() { w_verify "$1" folder 1; }
 w_check_ancestors() {
   local p=$1
   while :; do
-    w_check_folder "$p" 0
+    w_verify "$p" folder 0
     [[ $p == / ]] && break
     p=${p%/*}
     p=${p:-/}
   done
 }
-w_check_file() {
-  local p=$1 meta uid mode
-  [[ -f $p && ! -L $p ]] || w_fail "$p must be a plain file"
-  meta=$(w_meta "$p") || w_fail "cannot read $p"
-  read -r uid mode <<<"$meta"
-  [[ $uid == "$expected_uid" ]] || w_fail "$p must belong to the expected owner"
-  [[ $mode =~ ^[0-7]+$ ]] || w_fail "cannot read the mode of $p"
-  (( (8#$mode & 8#022) == 0 )) || w_fail "$p must not be writable by group or others"
-  w_acl "$p"
-}
+w_check_file() { w_verify "$1" file 1; }
 if (( EUID == 0 )); then
   bin=$(w_canon "${self%/*}") || w_fail "cannot resolve the folder of $self"
   root=$(w_canon "${bin%/*}") || w_fail "cannot resolve the root folder of $self"

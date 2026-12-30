@@ -35,6 +35,16 @@ module UG
     }.freeze
     RECEIVER_REASONS = %w[unsafe_path unsafe_parent unsafe_store identity bad_request unsafe_conflict wall io_error].freeze
     USER_RE = /\A[A-Za-z_][A-Za-z0-9._-]*\z/.freeze
+    SSH_OPTIONS_HEAD = %w[
+      BatchMode=yes ForwardAgent=no ForwardX11=no ClearAllForwardings=yes IdentitiesOnly=yes
+    ].freeze
+    SSH_OPTIONS_TAIL = %w[
+      GlobalKnownHostsFile=/dev/null StrictHostKeyChecking=yes CheckHostIP=no UpdateHostKeys=no
+      HostKeyAlgorithms=ssh-ed25519 ControlMaster=no ControlPath=none ControlPersist=no
+      ProxyCommand=none ProxyJump=none PermitLocalCommand=no RequestTTY=no
+      PasswordAuthentication=no PreferredAuthentications=publickey ConnectTimeout=5
+      ConnectionAttempts=1 ServerAliveInterval=3 ServerAliveCountMax=2 LogLevel=ERROR
+    ].freeze
 
     def self.failure(reason)
       code, id, text, action = FAILURES.fetch(reason)
@@ -49,70 +59,62 @@ module UG
       name.is_a?(String) && USER_RE.match?(name) && name != 'root'
     end
 
-    def self.safe_root?(path)
-      Paths.safe_root?(path)
+    def self.passwd(name)
+      Etc.getpwnam(name)
+    rescue StandardError
+      nil
     end
 
     def self.relative_path?(path)
       Paths.plain_relative?(path)
     end
 
-    def self.fold_path(path)
-      Paths.fold(path)
-    end
-
-    def self.safe_absolute?(path)
-      Paths.plain_absolute?(path)
+    def self.link_map_table(store, extra = {}, &allowed)
+      prefixes = ["#{store}/current/", "#{store}/keys/"]
+      valid_source = lambda do |source|
+        prefix = prefixes.find { |p| source.start_with?(p) }
+        prefix && allowed.call(source) && Paths.plain_relative?(source.delete_prefix(prefix))
+      end
+      {
+        type: :map, required: true,
+        key: { type: :string, pattern: Paths.method(:plain_relative?) },
+        values: { type: :string, pattern: valid_source }
+      }.merge(extra)
     end
 
     def self.link_map(value, store)
       return {} if value.nil?
-      raise failure('unsafe_path') unless value.is_a?(Hash) && safe_absolute?(store)
-      current_prefix = store + '/current/'
-      keys_prefix = store + '/keys/'
-      out = {}
-      value.each do |target, source|
-        raise failure('unsafe_path') unless relative_path?(target) && safe_absolute?(source)
-        inside = source.start_with?(current_prefix) || source.start_with?(keys_prefix)
-        raise failure('unsafe_path') unless inside
-        prefix = source.start_with?(current_prefix) ? current_prefix : keys_prefix
-        raise failure('unsafe_path') unless relative_path?(source[prefix.length..-1])
-        out[target] = source
+      raise failure('unsafe_path') unless value.is_a?(Hash) && Paths.plain_absolute?(store)
+      spec = link_map_table(store, unique_fold: true, no_nested: true) { |path| Paths.plain_absolute?(path) }
+      begin
+        Schema.validate_map(value, spec, [])
+      rescue Schema::Invalid
+        raise failure('unsafe_path')
       end
-      folded = {}
-      out.each_key do |k|
-        fk = fold_path(k)
-        raise failure('unsafe_path') if folded.key?(fk)
-        folded[fk] = true
-      end
-      folded.each_key do |fk|
-        parts = fk.split('/')
-        (1...parts.length).each do |index|
-          raise failure('unsafe_path') if folded.key?(parts[0...index].join('/'))
-        end
-      end
-      out
+      value
     end
 
     def self.host_key?(data)
       text = data.dup.force_encoding(Encoding::UTF_8)
       return false unless text.valid_encoding?
-      found = 0
+      found = false
       text.split(/\n/, -1).each do |line|
         line = line.chomp("\r")
         stripped = line.strip
         next if stripped.empty? || stripped.start_with?('#')
         return false if line =~ /[\x00-\x08\x0b-\x1f\x7f]/
         fields = stripped.split(/[ \t]+/)
-        return false if fields.length < 3
-        hosts = fields[0].split(',', -1)
-        return false if hosts.empty?
-        hosts.each { |h| return false unless h == LOOPBACK }
-        return false unless fields[1] == 'ssh-ed25519'
-        return false unless fields[2] =~ /\A[A-Za-z0-9+\/]+={0,2}\z/
-        found += 1
+        return false unless fields.length >= 3 && fields[0].split(',', -1).all? { |h| h == LOOPBACK }
+        return false unless fields[1] == 'ssh-ed25519' && fields[2] =~ /\A[A-Za-z0-9+\/]+={0,2}\z/
+        found = true
       end
-      found > 0
+      found
+    end
+
+    def self.plain_dir!(path, reason, uid = nil)
+      st = Files.lstat(path, SystemCallError)
+      raise failure(reason) unless st && Paths.dir_problem(path, st, uids: [uid || st.uid], mask: 0o022).nil?
+      st.uid
     end
 
     def initialize(config)
@@ -162,11 +164,11 @@ module UG
       raise self.class.setting('account.owner is not a valid account name') unless self.class.valid_user?(owner)
       raise self.class.setting('account.owner must differ from account.name') if owner == name
       root = account['folder']
-      raise self.class.setting('account.folder is not a safe absolute path') unless self.class.safe_root?(root)
+      raise self.class.setting('account.folder is not a safe absolute path') unless Paths.safe_root?(root)
       keys = account['login_keys']
       raise self.class.setting('account.login_keys is missing or empty') unless keys.is_a?(Array) && !keys.empty?
       keys.each do |pub|
-        ok = self.class.safe_absolute?(pub) && pub.end_with?('.pub') && File.basename(pub).bytesize > 4
+        ok = Paths.plain_absolute?(pub) && pub.end_with?('.pub') && File.basename(pub).bytesize > 4
         raise self.class.setting('account.login_keys must list absolute .pub files') unless ok
       end
       {
@@ -181,28 +183,21 @@ module UG
 
     def local_checks(s, command_name = 'ug-link')
       root = s[:root]
-      rst = Files.lstat(root, SystemCallError)
-      raise self.class.failure('unsafe_root') unless rst && Paths.dir_problem(root, rst, uids: [rst.uid], mask: 0o022).nil?
-      uid = rst.uid
+      uid = self.class.plain_dir!(root, 'unsafe_root')
       lib = File.join(root, 'lib')
-      lst = Files.lstat(lib, SystemCallError)
-      raise self.class.failure('unsafe_root') unless lst && Paths.dir_problem(lib, lst, uids: [uid], mask: 0o022).nil?
+      self.class.plain_dir!(lib, 'unsafe_root', uid)
       kh = File.join(lib, 'known_hosts')
       kst = Files.lstat(kh, SystemCallError)
-      safe_kh = kst && Paths.file_problem(kh, kst, uid: uid, max: 65_536).nil? && (kst.mode & 0o022) == 0 && kst.size > 0
-      raise self.class.failure('unsafe_host_key') unless safe_kh && File.readable?(kh)
-      data = begin
-        File.open(kh, 'rb') { |f| f.read(65_537) }
-      rescue StandardError
-        nil
-      end
-      raise self.class.failure('unsafe_host_key') unless data && data.bytesize <= 65_536 && self.class.host_key?(data)
+      safe_kh = Paths.file_problem(kh, kst, uid: uid, max: MAX_REPLY).nil? &&
+                (kst.mode & 0o022) == 0 && kst.size > 0
+      raise self.class.failure('unsafe_host_key') unless safe_kh
+      data = Files.read(kh, MAX_REPLY, uid: uid, before: kst)
+      raise self.class.failure('unsafe_host_key') unless data && self.class.host_key?(data)
       bindir = File.join(root, 'bin')
-      bst = Files.lstat(bindir, SystemCallError)
-      raise self.class.failure('unsafe_command') unless bst && Paths.dir_problem(bindir, bst, uids: [uid], mask: 0o022).nil?
+      self.class.plain_dir!(bindir, 'unsafe_command', uid)
       command = File.join(bindir, command_name)
       cst = Files.lstat(command, SystemCallError)
-      safe_cmd = cst && Paths.file_problem(command, cst, uid: uid).nil? &&
+      safe_cmd = Paths.file_problem(command, cst, uid: uid).nil? &&
                  (cst.mode & 0o022) == 0 && (cst.mode & 0o111) != 0
       raise self.class.failure('unsafe_command') unless safe_cmd
       private_keys = []
@@ -241,33 +236,11 @@ module UG
     end
 
     def ssh_argv(local)
-      argv = [local[:ssh_bin], '-F', '/dev/null',
-              '-o', 'BatchMode=yes',
-              '-o', 'ForwardAgent=no',
-              '-o', 'ForwardX11=no',
-              '-o', 'ClearAllForwardings=yes',
-              '-o', 'IdentitiesOnly=yes',
-              '-o', "UserKnownHostsFile=#{local[:known_hosts]}",
-              '-o', 'GlobalKnownHostsFile=/dev/null',
-              '-o', 'StrictHostKeyChecking=yes',
-              '-o', 'CheckHostIP=no',
-              '-o', 'UpdateHostKeys=no',
-              '-o', 'HostKeyAlgorithms=ssh-ed25519',
-              '-o', 'ControlMaster=no',
-              '-o', 'ControlPath=none',
-              '-o', 'ControlPersist=no',
-              '-o', 'ProxyCommand=none',
-              '-o', 'ProxyJump=none',
-              '-o', 'PermitLocalCommand=no',
-              '-o', 'RequestTTY=no',
-              '-o', 'PasswordAuthentication=no',
-              '-o', 'PreferredAuthentications=publickey',
-              '-o', 'ConnectTimeout=5',
-              '-o', 'ConnectionAttempts=1',
-              '-o', 'ServerAliveInterval=3',
-              '-o', 'ServerAliveCountMax=2',
-              '-o', 'LogLevel=ERROR',
-              '-p', '22']
+      argv = [local[:ssh_bin], '-F', '/dev/null']
+      SSH_OPTIONS_HEAD.each { |option| argv.push('-o', option) }
+      argv.push('-o', "UserKnownHostsFile=#{local[:known_hosts]}")
+      SSH_OPTIONS_TAIL.each { |option| argv.push('-o', option) }
+      argv.push('-p', '22')
       local[:keys].each { |key| argv << '-i' << key }
       argv << '-l' << local[:user]
       argv << LOOPBACK
@@ -290,15 +263,12 @@ module UG
       raise self.class.failure('unreachable')
     end
 
-    def parse_json(raw)
-      return nil unless raw.is_a?(String) && !raw.empty?
-      JSON.parse(raw)
-    rescue JSON::ParserError, EncodingError
-      nil
-    end
-
     def read_reply(raw, exit_code, new_map)
-      data = parse_json(raw)
+      data = begin
+        (raw.is_a?(String) && !raw.empty?) ? Files.strict_json(raw) : nil
+      rescue JSON::ParserError, EncodingError
+        nil
+      end
       if exit_code == 0
         valid = data.is_a?(Hash) && data['format'] == FORMAT && data['ok'] == true && data['moved'].is_a?(Array)
         raise self.class.failure('reply') unless valid
@@ -375,7 +345,7 @@ module UG
       def verify_request(req)
         user, owner, home, root, store = req.values_at('user', 'owner', 'home', 'root', 'store')
         ok = Links.valid_user?(user) && Links.valid_user?(owner) && owner != user &&
-             Links.safe_root?(home) && Links.safe_root?(root) && store == File.join(root, 'config')
+             Paths.safe_root?(home) && Paths.safe_root?(root) && store == File.join(root, 'config')
         raise Refused.new('bad_request') unless ok
         raise Refused.new('identity') unless Process.uid == Process.euid && Process.uid != 0
         pw = Etc.getpwuid(Process.uid)
@@ -411,45 +381,32 @@ module UG
       end
 
       def protected_dir?(path, stat)
-        stat && stat.directory? && !stat.symlink? && stat.uid != Process.uid &&
-          (stat.mode & 022) == 0 && !File.writable?(path)
+        Paths.dir_problem(path, stat, uids: nil, mask: 0o022).nil? &&
+          stat.uid != Process.uid && !File.writable?(path)
       end
 
       def directory_listable?(path)
-        stat = Files.lstat(path, SystemCallError)
-        return false unless stat && stat.directory? && !stat.symlink?
-        begin
-          dir = Dir.open(path)
-          begin
-            dir.each { |_entry| break }
-          ensure
-            begin
-              dir.close
-            rescue StandardError
-            end
-          end
-          true
-        rescue Errno::EACCES, Errno::EPERM
-          false
-        rescue SystemCallError
-          false
-        end
+        st = Files.lstat(path, SystemCallError)
+        return false unless st && st.directory? && !st.symlink?
+        Dir.empty?(path)
+        true
+      rescue SystemCallError
+        false
+      end
+
+      def check_wall_home!(dir)
+        st = Files.lstat(dir, SystemCallError)
+        return unless st
+        raise Refused.new('wall') unless Paths.dir_problem(dir, st, uids: nil).nil?
+        raise Refused.new('wall') if directory_listable?(dir)
       end
 
       def check_home_wall!(name, agent_home)
         raise Refused.new('wall') unless name.is_a?(String) && Links.valid_user?(name)
-        pw = begin
-          Etc.getpwnam(name)
-        rescue StandardError
-          nil
-        end
-        raise Refused.new('wall') unless pw && pw.dir.is_a?(String) && Links.safe_root?(pw.dir)
+        pw = Links.passwd(name)
+        raise Refused.new('wall') unless pw && pw.dir.is_a?(String) && Paths.safe_root?(pw.dir)
         raise Refused.new('wall') if pw.dir == agent_home
-        st = Files.lstat(pw.dir, SystemCallError)
-        if st
-          raise Refused.new('wall') unless Paths.dir_problem(pw.dir, st, uids: nil).nil?
-          raise Refused.new('wall') if directory_listable?(pw.dir)
-        end
+        check_wall_home!(pw.dir)
         pw.dir
       end
 
@@ -459,44 +416,22 @@ module UG
         hst = Files.lstat(home, SystemCallError)
         raise Refused.new('identity') unless Paths.dir_problem(home, hst, uids: [Process.uid], mask: 0o022).nil?
         owner_home = check_home_wall!(owner, home)
-        live = begin
-          Etc.getpwnam(LIVE_USER)
-        rescue StandardError
-          nil
-        end
+        live = Links.passwd(LIVE_USER)
         if live
-          raise Refused.new('wall') unless live.dir.is_a?(String) && Links.safe_root?(live.dir)
-          if live.dir != home && live.dir != owner_home
-            st = Files.lstat(live.dir, SystemCallError)
-            if st
-              raise Refused.new('wall') unless Paths.dir_problem(live.dir, st, uids: nil).nil?
-              raise Refused.new('wall') if directory_listable?(live.dir)
-            end
-          end
+          raise Refused.new('wall') unless live.dir.is_a?(String) && Paths.safe_root?(live.dir)
+          check_wall_home!(live.dir) if live.dir != home && live.dir != owner_home
         end
-        rst = Files.lstat(root, SystemCallError)
-        raise Refused.new('unsafe_store') unless protected_dir?(root, rst)
-        sst = Files.lstat(store, SystemCallError)
-        store_ok = protected_dir?(store, sst) && File.readable?(store) && File.executable?(store)
-        raise Refused.new('unsafe_store') unless store_ok
-        store_real = begin
-          File.realpath(store)
-        rescue StandardError
-          nil
-        end
+        raise Refused.new('unsafe_store') unless protected_dir?(root, Files.lstat(root, SystemCallError))
+        raise Refused.new('unsafe_store') unless protected_dir?(store, Files.lstat(store, SystemCallError)) &&
+                                                   File.readable?(store) && File.executable?(store)
+        store_real = Paths.real_path(store)
         raise Refused.new('unsafe_store') unless store_real
         current = File.join(store, 'current')
         cst = Files.lstat(current, SystemCallError)
         if cst
           raise Refused.new('unsafe_store') unless cst.symlink?
-          target = begin
-            File.readlink(current)
-          rescue StandardError
-            nil
-          end
-          raise Refused.new('unsafe_store') unless Links.relative_path?(target)
-          resolved = File.expand_path(target, store)
-          raise Refused.new('unsafe_store') unless Paths.under?(resolved, store)
+          target = read_link(current)
+          raise Refused.new('unsafe_store') unless Links.relative_path?(target) && Paths.under?(File.expand_path(target, store), store)
           real = begin
             File.realpath(current)
           rescue Errno::ENOENT
@@ -509,8 +444,7 @@ module UG
         keys_dir = File.join(store, 'keys')
         kst = Files.lstat(keys_dir, SystemCallError)
         if kst
-          keys_ok = protected_dir?(keys_dir, kst) && File.readable?(keys_dir) && File.executable?(keys_dir)
-          raise Refused.new('unsafe_store') unless keys_ok
+          raise Refused.new('unsafe_store') unless protected_dir?(keys_dir, kst) && File.readable?(keys_dir) && File.executable?(keys_dir)
           kreal = Paths.real_path(keys_dir)
           raise Refused.new('unsafe_store') unless kreal && Paths.under?(kreal, store_real)
         end
@@ -535,11 +469,8 @@ module UG
           elsif st.symlink?
             raise Refused.new('unsafe_parent')
           elsif !st.directory?
-            if strict
-              raise Refused.new('unsafe_parent')
-            else
-              missing = true
-            end
+            raise Refused.new('unsafe_parent') if strict
+            missing = true
           elsif Paths.dir_problem(parent, st, uids: [Process.uid], mask: 0o022)
             raise Refused.new('unsafe_parent')
           end
@@ -564,29 +495,20 @@ module UG
           if existing.nil?
             placements << [:create, key, path, desired, nil]
           elsif existing.symlink?
-            link = begin
-              File.readlink(path)
-            rescue StandardError
-              nil
-            end
+            link = read_link(path)
             if link == desired
               next
             elsif old_value && link == old_value
               placements << [:replace, key, path, desired, old_value]
             else
-              backup_key = add_backup!(key, path, backup_set, target_keys)
-              placements << [:backup_symlink, key, path, desired, backup_key]
+              backup_key = add_backup!(key, backup_set, target_keys)
+              placements << [:backup, key, path, desired, backup_key]
             end
           elsif existing.file?
-            backup_key = add_backup!(key, path, backup_set, target_keys)
-            placements << [:backup_file, key, path, desired, backup_key]
+            backup_key = add_backup!(key, backup_set, target_keys)
+            placements << [:backup, key, path, desired, backup_key]
           elsif existing.directory?
-            entries = begin
-              Dir.entries(path)
-            rescue SystemCallError
-              raise Refused.new('unsafe_conflict')
-            end
-            raise Refused.new('unsafe_conflict') unless (entries - ['.', '..']).empty?
+            raise Refused.new('unsafe_conflict') unless empty_dir?(path)
             placements << [:replace_dir, key, path, desired, existing.mode & 0777]
           else
             raise Refused.new('unsafe_conflict')
@@ -598,12 +520,7 @@ module UG
           next unless check_parents!(key, nil, nil, false)
           existing = Files.lstat(path, SystemCallError)
           next if existing.nil?
-          link = existing.symlink? ? begin
-            File.readlink(path)
-          rescue StandardError
-            nil
-          end : nil
-          removals << [key, path, old_map[key]] if link == old_map[key]
+          removals << [key, path, old_map[key]] if existing.symlink? && read_link(path) == old_map[key]
         end
 
         tx = Transaction.new(undo_order: :reverse)
@@ -630,19 +547,7 @@ module UG
         placements.each do |op, _key, path, desired, extra|
           case op
           when :create
-            tx.step(run: ->(_) {
-              st = Files.lstat(path, SystemCallError)
-              if st.nil?
-                File.symlink(desired, path)
-              elsif st.symlink? && File.readlink(path) == desired
-                next :skip
-              else
-                raise Refused.new('unsafe_conflict')
-              end
-            }, undo: ->(_) {
-              st = Files.lstat(path, SystemCallError)
-              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
-            })
+            tx.step(run: ->(_) { ensure_link(path, desired) }, undo: ->(_) { unlink_link(path, desired) })
           when :replace
             tx.step(run: ->(_) {
               st = Files.lstat(path, SystemCallError)
@@ -655,13 +560,7 @@ module UG
           when :replace_dir
             tx.step(run: ->(_) {
               st = Files.lstat(path, SystemCallError)
-              raise Refused.new('unsafe_conflict') unless st && st.directory?
-              entries = begin
-                Dir.entries(path)
-              rescue SystemCallError
-                nil
-              end
-              raise Refused.new('unsafe_conflict') unless entries && (entries - ['.', '..']).empty?
+              raise Refused.new('unsafe_conflict') unless st && st.directory? && empty_dir?(path)
               Dir.rmdir(path)
             }, undo: ->(_) {
               if Files.lstat(path, SystemCallError).nil?
@@ -673,11 +572,8 @@ module UG
                 end
               end
             })
-            tx.step(run: ->(_) { File.symlink(desired, path) }, undo: ->(_) {
-              st = Files.lstat(path, SystemCallError)
-              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
-            })
-          when :backup_file, :backup_symlink
+            tx.step(run: ->(_) { File.symlink(desired, path) }, undo: ->(_) { unlink_link(path, desired) })
+          when :backup
             backup_path = File.join(@home, extra)
             tx.step(run: ->(_) {
               raise Refused.new('unsafe_conflict') unless Files.lstat(backup_path, SystemCallError).nil?
@@ -690,10 +586,7 @@ module UG
             tx.step(run: ->(_) {
               File.symlink(desired, path)
               moved << extra
-            }, undo: ->(_) {
-              st = Files.lstat(path, SystemCallError)
-              File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
-            })
+            }, undo: ->(_) { unlink_link(path, desired) })
           end
         end
         begin
@@ -714,40 +607,51 @@ module UG
         list << path
       end
 
-      def add_backup!(key, _path, backup_set, target_keys)
+      def add_backup!(key, backup_set, target_keys)
         backup_key = key + BACKUP_SUFFIX
         backup_path = File.join(@home, backup_key)
         raise Refused.new('unsafe_path') unless Links.relative_path?(backup_key)
-        folded_backup = Links.fold_path(backup_key)
-        conflict = target_keys.any? { |k| Paths.overlap?(folded_backup, Links.fold_path(k)) }
+        folded_backup = Paths.fold(backup_key)
+        conflict = target_keys.any? { |k| Paths.overlap?(folded_backup, Paths.fold(k)) }
         raise Refused.new('unsafe_path') if conflict || backup_set[folded_backup]
         raise Refused.new('unsafe_conflict') unless Files.lstat(backup_path, SystemCallError).nil?
         backup_set[folded_backup] = true
         backup_key
       end
 
+      def read_link(path)
+        File.readlink(path)
+      rescue StandardError
+        nil
+      end
+
+      def ensure_link(path, desired)
+        st = Files.lstat(path, SystemCallError)
+        return :skip if st && st.symlink? && File.readlink(path) == desired
+        raise Refused.new('unsafe_conflict') unless st.nil?
+        File.symlink(desired, path)
+      end
+
+      def unlink_link(path, desired)
+        st = Files.lstat(path, SystemCallError)
+        File.unlink(path) if st && st.symlink? && File.readlink(path) == desired
+      end
+
+      def empty_dir?(path)
+        Dir.empty?(path)
+      rescue SystemCallError
+        false
+      end
+
       def temp_link(path)
         dir = File.dirname(path)
         n = 0
-        loop do
-          candidate = File.join(dir, "#{TEMP_PREFIX}#{Process.pid}-#{n}")
-          return candidate if Files.lstat(candidate, SystemCallError).nil?
-          n += 1
-        end
+        n += 1 while Files.lstat(File.join(dir, "#{TEMP_PREFIX}#{Process.pid}-#{n}"), SystemCallError)
+        File.join(dir, "#{TEMP_PREFIX}#{Process.pid}-#{n}")
       end
 
       def put_symlink(path, target)
-        tmp = temp_link(path)
-        begin
-          File.symlink(target, tmp)
-          File.rename(tmp, path)
-        rescue StandardError
-          begin
-            File.unlink(tmp)
-          rescue StandardError
-          end
-          raise
-        end
+        Files.publish_link(path, target, temp_link(path))
       end
 
     end

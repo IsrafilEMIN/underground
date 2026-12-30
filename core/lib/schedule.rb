@@ -15,7 +15,7 @@ module UG
     module_function
 
     def parse_when(value, where)
-      unless value.is_a?(String) && Services::PRINTABLE_RE =~ value
+      unless Services.text?(value)
         Services.invalid!("#{where}: when must be always, every <N>s, at HH:MM or on call")
       end
       return { 'kind' => 'always', 'interval' => nil, 'calendar' => nil } if value == 'always'
@@ -156,6 +156,13 @@ module UG
       total = state['missed_total'].is_a?(Integer) ? state['missed_total'] : 0
       schedule = schedule_signature(entry)
       base = { 'missed_policy' => policy, 'schedule' => schedule }
+      pack = lambda do |run, missed, missed_total, next_at, quiet: false|
+        out = { 'run' => run }
+        out['quiet'] = true if quiet
+        out['updates'] = base.merge('missed' => missed, 'missed_total' => missed_total,
+                                    'next_run' => next_at.is_a?(String) ? next_at : Services.iso(next_at))
+        out
+      end
       prev = state['schedule'] == schedule ? parse_iso_time(state['next_run']) : nil
       prev = Time.at(prev.to_f.floor).utc if prev && kind == 'every'
       if prev.nil?
@@ -163,27 +170,24 @@ module UG
           previous = calendar_occurrence(entry['calendar'], now, previous: true)
           if previous && (now - previous) < 60.0
             next_at = calendar_occurrence(entry['calendar'], previous)
-            return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+            return pack.call(true, 0, total, next_at)
           end
-          next_at = next_schedule_time(entry, now)
-          return { 'run' => false, 'quiet' => true,
-                   'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+          return pack.call(false, 0, total, next_schedule_time(entry, now), quiet: true)
         end
-        next_at = next_schedule_time(entry, now)
-        return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+        return pack.call(true, 0, total, next_schedule_time(entry, now))
       end
       if now < prev
         if state['missed'].to_i > 0
-          return { 'run' => false, 'quiet' => true, 'updates' => base.merge('missed' => state['missed'].to_i, 'missed_total' => total, 'next_run' => state['next_run']) }
+          return pack.call(false, state['missed'].to_i, total, state['next_run'], quiet: true)
         end
         if kind == 'every'
           early_grace = [30.0, step * 0.25].min
           if prev - now <= early_grace
             next_at = Time.at(prev.to_f + step).utc
-            return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+            return pack.call(true, 0, total, next_at)
           end
         end
-        return { 'run' => false, 'quiet' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => state['next_run']) }
+        return pack.call(false, 0, total, state['next_run'], quiet: true)
       end
       if kind == 'every'
         due = ((now - prev) / step).floor + 1
@@ -208,26 +212,14 @@ module UG
       if missed > 0
         new_total = total + missed
         if near
-          next_at = if kind == 'every'
-                      Time.at(latest.to_f + step).utc
-                    else
-                      calendar_occurrence(entry['calendar'], latest)
-                    end
-          return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
-        end
-        if policy == 'skip'
-          next_at = next_schedule_time(entry, now)
-          return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+          next_at = kind == 'every' ? Time.at(latest.to_f + step).utc : calendar_occurrence(entry['calendar'], latest)
+          return pack.call(true, missed, new_total, next_at)
         end
         next_at = next_schedule_time(entry, now)
-        return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+        return pack.call(policy != 'skip', missed, new_total, next_at)
       end
-      next_at = if kind == 'every'
-                  Time.at(latest.to_f + step).utc
-                else
-                  calendar_occurrence(entry['calendar'], latest)
-                end
-      { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+      next_at = kind == 'every' ? Time.at(latest.to_f + step).utc : calendar_occurrence(entry['calendar'], latest)
+      pack.call(true, 0, total, next_at)
     end
   end
 end

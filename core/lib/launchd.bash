@@ -34,19 +34,30 @@ ug_launchd_render_checked() {
   printf -v "$outvar" %s "$tmp"
 }
 
-ug_launchd_write_plist() {
-  local rendered=$1 dest=$2 owner=$3 name=$4 tmp parent=${2%/*}
-  tmp=$(mktemp "$parent/.$name.XXXXXX") || return 1
-  if ! cp -- "$rendered" "$tmp" || ! chmod 644 "$tmp" || ! chown "$owner" "$tmp" || ! mv -f -- "$tmp" "$dest"; then
-    rm -f -- "$tmp"
-    return 1
-  fi
-}
+ug_launchd_write_plist() { ug_copy_file "$1" "$2" 644 "$3" "$4"; }
 
 ug_launchd_parent_ok() {
   local parent
   parent=$(ug_path /Library/LaunchDaemons) || return 1
   [[ -d $parent && ! -L $parent ]] && ug_is_root_owned_path "$parent"
+}
+
+ug_launchd_system_boot_state() {
+  local label=$1 out
+  out=$(launchctl print-disabled system 2>/dev/null) || return 2
+  awk -v want="\"$label\"" '
+    { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    /^disabled services = \{/ { seen = 1 }
+    index($0, want) == 1 {
+      rest = substr($0, length(want) + 1)
+      if (found++ || rest !~ /^[[:space:]]*=>[[:space:]]*[^[:space:];]+/) bad = 1
+      sub(/^[[:space:]]*=>[[:space:]]*/, "", rest); sub(/[[:space:];].*$/, "", rest)
+    }
+    END {
+      if (!seen || bad) exit 2
+      exit (found && rest != "enabled" && rest != "false") ? 1 : 0
+    }
+  ' <<<"$out"
 }
 
 ug_launchd_identity_check() {

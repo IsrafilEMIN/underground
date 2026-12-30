@@ -34,60 +34,67 @@ module UG
 
     def self.category_meta_for(root)
       CATEGORIES.each_with_object({}) do |category, meta|
-        st = File.lstat(File.join(root, category)) rescue restore_source_changed!
-        restore_source_changed! unless st.directory? && !st.symlink?
+        st = Files.lstat(File.join(root, category)) rescue restore_source_changed!
+        restore_source_changed! unless st && st.directory? && !st.symlink?
         meta[category] = { 'mode' => format_mode(st), 'uid' => st.uid, 'gid' => st.gid }
       end
     end
 
     def self.require_free_space!(target, free_bytes, required)
-      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
-      fail!(76, 'free_space', 'free space', 'free space or choose another target') if free < required
+      free = free_bytes.nil? ? Files.available_bytes(File.dirname(target)) : free_bytes
+      fail!(76, 'free_space', 'free space', 'free space or choose another target') unless free && free >= required
       free
     end
 
-    def self.create_category_dirs!(stage)
-      CATEGORIES.each do |category|
-        begin
-          Dir.mkdir(File.join(stage, category), 0o700)
-        rescue SystemCallError
-          restore_target_inaccessible!
-        end
+    def self.require_restore_bytes!(manifest, evidence)
+      if evidence['restore']['required_bytes'] < file_bytes(manifest['items'])
+        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
       end
     end
 
-    def self.create_item_dirs!(stage, items, source: nil)
+    def self.overlap!(target, *sources)
+      return unless sources.any? { |source| source && Paths.overlap?(target, source) }
+      fail!(76, 'unsafe_restore', 'restore target overlaps the source',
+            'choose a separate isolated target')
+    end
+
+    def self.newer_work!
+      fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
+    end
+
+    def self.mkdir!(path)
+      Dir.mkdir(path, 0o700)
+    rescue SystemCallError
+      restore_target_inaccessible!
+    end
+
+    def self.copy_items!(items, source_root, stage_root, flat: false, verify_source: false, dirs_only: false)
+      CATEGORIES.each { |category| mkdir!(File.join(stage_root, category)) } unless flat
       items.select { |item| item['kind'] == 'dir' }
            .sort_by { |item| [item['name'].count('/'), item['category'], item['name']] }
            .each do |item|
-        if source
-          st = File.lstat(File.join(source, item['category'], item['name'])) rescue restore_source_changed!
-          unless st.directory? && !st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
+        rel = flat ? item['name'] : "#{item['category']}/#{item['name']}"
+        if verify_source
+          st = Files.lstat(File.join(source_root, rel)) rescue restore_source_changed!
+          unless st && st.directory? && !st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
                  format_mode(st) == item['mode']
             restore_source_changed!
           end
         end
-        begin
-          Dir.mkdir(File.join(stage, item['category'], item['name']), 0o700)
-        rescue SystemCallError
-          restore_target_inaccessible!
-        end
+        mkdir!(File.join(stage_root, rel))
+      end
+      return if dirs_only
+      items.each do |item|
+        next if item['kind'] == 'dir'
+        rel = flat ? item['name'] : "#{item['category']}/#{item['name']}"
+        src = File.join(source_root, rel)
+        dst = File.join(stage_root, rel)
+        item['kind'] == 'file' ? restore_file_item!(item, src, dst) : restore_symlink_item!(item, src, dst)
       end
     end
 
     def self.write_category_tree!(stage, source, items, category_meta, target_owner: nil)
-      create_category_dirs!(stage)
-      create_item_dirs!(stage, items, source: source)
-      items.each do |item|
-        next if item['kind'] == 'dir'
-        src = File.join(source, item['category'], item['name'])
-        dst = File.join(stage, item['category'], item['name'])
-        if item['kind'] == 'file'
-          restore_file_item!(item, src, dst)
-        else
-          restore_symlink_item!(item, src, dst)
-        end
-      end
+      copy_items!(items, source, stage, verify_source: true)
       UG::Snapshot.apply_tree_metadata(stage, metadata_entries(items, category_meta),
                                        owner: target_owner, error: method(:metadata_error!))
     end
@@ -190,7 +197,7 @@ module UG
       end
       if expanded.each_with_index.all? { |path, index| File.basename(path) == CATEGORIES[index] } &&
          expanded.all? { |path| File.dirname(path) == File.dirname(expanded.first) }
-        st = File.lstat(File.dirname(expanded.first)) rescue nil
+        st = Files.lstat(File.dirname(expanded.first)) rescue nil
         unless st && st.directory? && !st.symlink?
           fail!(76, 'incomplete', 'incomplete inventory', 'check every inventory location and scan again')
         end
@@ -222,20 +229,8 @@ module UG
     end
 
     def self.read_json_text(path, id, text, action)
-      fail!(76, id, text, action) unless path.is_a?(String) && !path.empty?
-      st = File.lstat(path) rescue nil
-      fail!(76, id, text, action) unless st && st.file? && !st.symlink? && st.size <= MAX_JSON
-      raw = begin
-        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
-          data = file.read(MAX_JSON + 1)
-          after = file.stat
-          fail!(76, id, text, action) unless after.dev == st.dev && after.ino == st.ino && after.size == st.size
-          data
-        end
-      rescue SystemCallError
-        fail!(76, id, text, action)
-      end
-      fail!(76, id, text, action) unless raw && raw.bytesize <= MAX_JSON
+      raw = path.is_a?(String) && !path.empty? ? Files.read(path, MAX_JSON) : nil
+      fail!(76, id, text, action) unless raw
       raw = raw.force_encoding(Encoding::UTF_8)
       fail!(76, id, text, action) unless raw.valid_encoding?
       raw
@@ -271,38 +266,27 @@ module UG
     end
 
     def self.journal_item?(item)
-      return false unless item['kind'] == 'file'
-      base = File.basename(item['name'])
-      base == 'journal.jsonl' || base.end_with?('.journal.jsonl')
+      item['kind'] == 'file' && File.basename(item['name']).match?(/\A(?:.*\.)?journal\.jsonl\z/)
     end
 
     def self.check_journal!(path)
-      torn = false
-      File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+      torn = File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
         file.binmode
-        file.each_line("\n".b) do |line|
-          unless line.end_with?("\n".b)
-            torn = true
-            break
-          end
+        file.each_line("\n".b).any? do |line|
+          next true unless line.end_with?("\n".b)
           text = line.byteslice(0, line.bytesize - 1)
           text = text.byteslice(0, text.bytesize - 1) if text.end_with?("\r".b)
           text = text.force_encoding(Encoding::UTF_8)
-          if !text.valid_encoding? || text.empty?
-            torn = true
-            break
-          end
+          next true if !text.valid_encoding? || text.empty?
           begin
             JSON.parse(text)
+            false
           rescue JSON::ParserError
-            torn = true
-            break
+            true
           end
         end
       end
       fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if torn
-    rescue Error
-      raise
     rescue SystemCallError
       fail!(76, 'incomplete', 'restore location is not accessible', 'check the isolated restore and retry')
     end
@@ -315,52 +299,35 @@ module UG
     end
 
     def self.verify_tree(manifest, roots, target_owner: nil)
-      expected = manifest['items']
+      expected_map = items_by_key(manifest['items'])
       actual = collect_items(roots)
       check_journals!(roots, actual)
-      expected_map = items_by_key(expected)
       actual_map = items_by_key(actual)
-      unless expected_map.keys.sort == actual_map.keys.sort
-        fail!(77, 'metadata_mismatch', 'restored content does not match the manifest',
-              'restore the exact final backup again')
-      end
-      expected_map.keys.sort.each do |key|
-        want = expected_map[key]
+      restore_content_mismatch! unless expected_map.keys.sort == actual_map.keys.sort
+      expected_map.each do |key, want|
         got = actual_map[key]
-        target_ok = want['kind'] == 'symlink' ? got['kind'] == 'symlink' && got['target'] == want['target'] :
-                                                !got.key?('target')
         owner_ok = if target_owner
-                     uid, gid = target_owner.split(':', 2)
-                     got['uid'].to_s == uid && got['gid'].to_s == gid
+                     "#{got['uid']}:#{got['gid']}" == target_owner
                    else
                      got['uid'] == want['uid'] && got['gid'] == want['gid']
                    end
-        match = got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
-                got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-                target_ok && owner_ok
-        unless match
-          fail!(77, 'metadata_mismatch', 'restored content does not match the manifest',
-                'restore the exact final backup again')
-        end
+        match = same_item_content?(want, got) && got['mode'] == want['mode'] && owner_ok
+        restore_content_mismatch! unless match
       end
       true
-    rescue Error
-      raise
     rescue SystemCallError
       fail!(76, 'incomplete', 'restore location is not accessible', 'check the isolated restore and retry')
     end
 
+    def self.restore_not_accepted!(action)
+      fail!(76, 'restore_not_accepted', 'restore not accepted', action)
+    end
+
     def self.validate_restore_evidence(manifest, evidence, now)
-      unless evidence.is_a?(Hash)
-        fail!(76, 'restore_not_accepted', 'restore not accepted',
-              'supply restore evidence for this manifest')
-      end
+      restore_not_accepted!('supply restore evidence for this manifest') unless evidence.is_a?(Hash)
       only_fields(evidence, VERIFY_FIELDS)
       check_restore(evidence, now)
-      unless evidence['manifest_sha256'] == manifest['manifest_sha256']
-        fail!(76, 'restore_not_accepted', 'restore not accepted',
-              'verify the exact final backup and manifest')
-      end
+      restore_not_accepted!('verify the exact final backup and manifest') unless evidence['manifest_sha256'] == manifest['manifest_sha256']
       if manifest['inactive_since'] && evidence['inactive_since'] != manifest['inactive_since']
         fail!(77, 'metadata_mismatch', 'metadata mismatch',
               'use the inventory inactive time and verify again')
@@ -372,10 +339,7 @@ module UG
       validate_restore_evidence(manifest, evidence, now)
       target_owner = evidence['restore']['target_owner']
       verify_tree(manifest, roots, target_owner: target_owner)
-      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
-      if evidence['restore']['required_bytes'] < total
-        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
-      end
+      require_restore_bytes!(manifest, evidence)
       true
     end
 
@@ -383,22 +347,23 @@ module UG
       drill = evidence['restore']
       reauth = drill['reauthorization']
       unless reauth
-        fields = %w[credential_references credential_values_copied session_copied old_account_preserved]
-        return {} unless fields.any? { |key| drill.key?(key) }
+        return {} unless REAUTH_FIELDS.any? { |key| drill.key?(key) }
         reauth = drill
       end
       { 'reauthorization_required' => true, 'credential_references' => reauth['credential_references'].length,
         'credential_values_copied' => false, 'session_copied' => false, 'old_account_preserved' => true }
     end
 
+    def self.manifest_result_fields(manifest, evidence)
+      { 'manifest_sha256' => manifest['manifest_sha256'], 'backup_sha256' => evidence['backup']['sha256'],
+        'items' => manifest['items'].length, 'bytes' => file_bytes(manifest['items']),
+        'inactive_since' => manifest['inactive_since'], 'hold_until' => manifest['hold_until'] }
+    end
+
     def self.verify_result(manifest, evidence)
-      result('verify', {
-        'restore_accepted' => true, 'manifest_sha256' => manifest['manifest_sha256'],
-        'backup_sha256' => evidence['backup']['sha256'], 'items' => manifest['items'].length,
-        'bytes' => file_bytes(manifest['items']), 'inactive_since' => manifest['inactive_since'],
-        'hold_until' => manifest['hold_until'], 'hold_active' => manifest['hold_active'],
-        'preserve' => true
-      }).merge(reauthorization_result_fields(evidence))
+      result('verify', manifest_result_fields(manifest, evidence).merge(
+        'restore_accepted' => true, 'hold_active' => manifest['hold_active'], 'preserve' => true
+      )).merge(reauthorization_result_fields(evidence))
     end
 
     def self.old_reference?(text, old_account)
@@ -451,13 +416,11 @@ module UG
       check_retire(evidence, now)
       check_old_dependencies!(manifest, roots, evidence['old_account'])
       review = [evidence['handovers'].max, evidence['inactive_since']].max + HOLD
-      result('retire', {
+      result('retire', manifest_result_fields(manifest, evidence).merge(
         'state' => 'review', 'owner_review' => true, 'remove' => false, 'restore_accepted' => true,
-        'preserve' => true, 'manifest_sha256' => manifest['manifest_sha256'],
-        'backup_sha256' => evidence['backup']['sha256'], 'items' => manifest['items'].length,
-        'bytes' => file_bytes(manifest['items']), 'inactive_since' => evidence['inactive_since'],
+        'preserve' => true, 'inactive_since' => evidence['inactive_since'],
         'hold_until' => review, 'hold_active' => false
-      }).merge(reauthorization_result_fields(evidence))
+      )).merge(reauthorization_result_fields(evidence))
     end
 
     def self.tree_items(root)
@@ -484,11 +447,9 @@ module UG
       old_blocks, old_logical = tree_blocks(old_items)
       snapshot_blocks, snapshot_logical = tree_blocks(snapshot_items)
       shared_keys = old_blocks.keys & snapshot_blocks.keys
-      old_only_keys = old_blocks.keys - snapshot_blocks.keys
-      snapshot_only_keys = snapshot_blocks.keys - old_blocks.keys
+      old_only = old_blocks.keys.reject { |key| shared_keys.include?(key) }.sum { |key| old_blocks[key] }
+      snapshot_only = snapshot_blocks.keys.reject { |key| shared_keys.include?(key) }.sum { |key| snapshot_blocks[key] }
       shared = shared_keys.sum { |key| old_blocks[key] }
-      old_only = old_only_keys.sum { |key| old_blocks[key] }
-      snapshot_only = snapshot_only_keys.sum { |key| snapshot_blocks[key] }
       { 'old_logical_bytes' => old_logical, 'snapshot_logical_bytes' => snapshot_logical,
         'logical_bytes' => old_logical + snapshot_logical, 'shared_bytes' => shared,
         'old_only_bytes' => old_only, 'snapshot_only_bytes' => snapshot_only,
@@ -504,28 +465,10 @@ module UG
     end
 
     def self.ensure_parent_plain!(target)
-      parent_st = File.lstat(File.dirname(target)) rescue nil
+      parent_st = Files.lstat(File.dirname(target)) rescue nil
       restore_target_inaccessible! unless parent_st && parent_st.directory? && !parent_st.symlink?
     end
 
-    def self.available_bytes(path)
-      free = Files.available_bytes(path)
-      fail!(76, 'free_space', 'free space', 'free space or choose another target') unless free
-      free
-    end
-
-    def self.copy_tree_items!(items, source_root, stage_root)
-      items.select { |item| item['kind'] == 'dir' }
-           .sort_by { |item| [item['name'].count('/'), item['name']] }
-           .each { |item| Dir.mkdir(File.join(stage_root, item['name']), 0o700) rescue restore_target_inaccessible! }
-      items.each do |item|
-        next if item['kind'] == 'dir'
-        source = File.join(source_root, item['name'])
-        target = File.join(stage_root, item['name'])
-        item['kind'] == 'file' ? restore_file_item!(item, source, target) :
-                                 restore_symlink_item!(item, source, target)
-      end
-    end
 
     def self.snapshot_result(stats, files, free_bytes)
       result('snapshot', {
@@ -545,14 +488,11 @@ module UG
       stats = space_stats_items(tree_items(previous), source_items)
       UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
-      if Paths.overlap?(target, source) || Paths.overlap?(target, previous)
-        fail!(76, 'unsafe_restore', 'restore target overlaps the source',
-              'choose a separate isolated target')
-      end
+      overlap!(target, source, previous)
       free = require_free_space!(target, free_bytes, stats['additional_bytes'])
       metadata = source_items.map { |item| item.merge('path' => item['name']) }
       UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
-        copy_tree_items!(source_items, source, stage)
+        copy_items!(source_items, source, stage, flat: true)
         UG::Snapshot.apply_tree_metadata(stage, metadata, error: method(:metadata_error!))
         restore_content_mismatch! unless account_items_equal?(source_items, tree_items(stage))
         restore_source_changed! unless account_items_equal?(source_items, tree_items(source))
@@ -604,17 +544,14 @@ module UG
     end
 
     def self.compact_result(manifest, evidence, now, archive_bytes, archive_sha)
-      result('compact', {
+      result('compact', manifest_result_fields(manifest, evidence).merge(
         'compact_created' => true, 'compact_copy' => true, 'compact_accepted' => false,
         'independent_restore_required' => true, 'replace_original' => false,
         'approval_required' => true, 'original_preserved' => true, 'preserve' => true,
-        'remove' => false, 'removed' => false, 'manifest_sha256' => manifest['manifest_sha256'],
-        'backup_sha256' => evidence['backup']['sha256'], 'items' => manifest['items'].length,
-        'bytes' => file_bytes(manifest['items']), 'archive_bytes' => archive_bytes,
-        'archive_sha256' => archive_sha, 'inactive_since' => manifest['inactive_since'],
-        'hold_until' => manifest['hold_until'],
+        'remove' => false, 'removed' => false, 'archive_bytes' => archive_bytes,
+        'archive_sha256' => archive_sha,
         'hold_active' => manifest['hold_until'].nil? ? nil : now < manifest['hold_until']
-      }).merge(reauthorization_result_fields(evidence))
+      )).merge(reauthorization_result_fields(evidence))
     end
 
     def self.compact(manifest, source_root, target_path, evidence, now)
@@ -624,10 +561,7 @@ module UG
       verify_tree(manifest, category_roots(source))
       UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
-      if Paths.overlap?(source, target)
-        fail!(76, 'unsafe_restore', 'restore target overlaps the source',
-              'choose a separate isolated target')
-      end
+      overlap!(target, source)
       UG::Snapshot.publish_file(target, error: method(:publish_error!)) do |_path, io|
         write_compact_archive!(manifest, source, io)
         io.close unless io.closed?
@@ -638,10 +572,7 @@ module UG
     end
 
     def self.parse_category_meta(raw)
-      unless raw.is_a?(String)
-        fail!(77, 'metadata_mismatch', 'restored content does not match the manifest',
-              'restore the exact final backup again')
-      end
+      restore_content_mismatch! unless raw.is_a?(String)
       doc = Files.strict_json(raw) rescue nil
       valid = doc.is_a?(Hash) && doc.keys.sort == %w[categories format] && doc['format'] == FORMAT &&
               doc['categories'].is_a?(Hash) && doc['categories'].keys.sort == CATEGORIES.sort &&
@@ -650,34 +581,28 @@ module UG
                   meta['mode'].is_a?(String) && meta['mode'].match?(/\A0[0-7]{3}\z/) &&
                   bytes?(meta['uid']) && bytes?(meta['gid'])
               }
-      fail!(77, 'metadata_mismatch', 'restored content does not match the manifest', 'restore the exact final backup again') unless valid
+      restore_content_mismatch! unless valid
       doc['categories']
     end
 
     def self.restore_archive(manifest, archive_path, target_root, evidence, now, free_bytes: nil)
       validate_restore_evidence(manifest, evidence, now)
-      if evidence['restore']['required_bytes'] < file_bytes(manifest['items'])
-        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
-      end
+      require_restore_bytes!(manifest, evidence)
       archive = File.expand_path(archive_path)
       target = File.expand_path(target_root)
-      ast = File.lstat(archive) rescue nil
+      ast = Files.lstat(archive) rescue nil
       unless ast && ast.file? && !ast.symlink?
         fail!(76, 'incomplete', 'restore archive is not accessible', 'choose the compact recovery archive')
       end
       UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
-      if Paths.overlap?(target, archive)
-        fail!(76, 'unsafe_restore', 'restore target overlaps the source',
-              'choose a separate isolated target')
-      end
+      overlap!(target, archive)
       require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
       target_owner = evidence['restore']['target_owner']
       owner = target_owner ? target_owner.split(':', 2).map { |part| part.to_i } : nil
       UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
         begin
-          create_category_dirs!(stage)
-          create_item_dirs!(stage, manifest['items'])
+          copy_items!(manifest['items'], nil, stage, dirs_only: true)
           items_by_path = manifest['items'].each_with_object({}) do |item, map|
             map["#{item['category']}/#{item['name']}"] = item
           end
@@ -720,9 +645,7 @@ module UG
                   File.open(dest, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |out|
                     digest = Digest::SHA256.new
                     bytes = 0
-                    loop do
-                      chunk = entry.read(READ_CHUNK)
-                      break if chunk.nil? || chunk.empty?
+                    while (chunk = entry.read(READ_CHUNK)) && !chunk.empty?
                       digest.update(chunk)
                       bytes += chunk.bytesize
                       out.write(chunk)
@@ -775,8 +698,8 @@ module UG
 
     def self.maintenance_paths_state(paths)
       paths.each_with_object({}) do |(key, path), state|
-        st = File.lstat(path)
-        state[key] = st.file? ? 'file' : st.directory? ? 'dir' : 'other'
+        st = Files.lstat(path)
+        state[key] = st.nil? ? 'missing' : st.file? ? 'file' : st.directory? ? 'dir' : 'other'
       rescue SystemCallError
         state[key] = 'missing'
       end
@@ -784,16 +707,10 @@ module UG
 
     def self.maintenance_tick(manifest, roots, evidence, paths, now)
       verify_restore(manifest, roots, evidence, now)
-      handovers = evidence['handovers']
-      inactive = evidence['inactive_since']
-      valid = flags?(evidence, 'switch_complete', 'independent_operation') && text?(evidence['old_account']) &&
-              time?(inactive, now) && handovers.is_a?(Array) && !handovers.empty? &&
-              handovers.all? { |t| time?(t, now) }
-      fail!(76, 'incomplete_switch', 'incomplete switch') unless valid
+      review_at = review_time(evidence, now).last
       failures = evidence['unresolved_failures']
       fail!(76, 'unresolved_failure', 'unresolved failure') unless failures.is_a?(Array) && failures.all? { |f| text?(f) }
       backup = evidence['backup']
-      review_at = [handovers.max, inactive].max + HOLD
       hold_elapsed = now >= review_at
       state = hold_elapsed && failures.empty? ? 'review' : 'held'
       approval_valid = approval_valid?(evidence['approval'], evidence, review_at, now)
@@ -838,8 +755,8 @@ module UG
     end
 
     def self.restore_symlink_item!(item, source, target)
-      st = File.lstat(source) rescue restore_source_changed!
-      valid = st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
+      st = Files.lstat(source) rescue restore_source_changed!
+      valid = st && st.symlink? && st.uid == item['uid'] && st.gid == item['gid'] &&
               format_mode(st) == item['mode']
       restore_source_changed! unless valid
       link = File.readlink(source) rescue restore_source_changed!
@@ -852,17 +769,12 @@ module UG
 
     def self.restore_copy(manifest, source_root, target_root, evidence, now, free_bytes: nil)
       validate_restore_evidence(manifest, evidence, now)
-      if evidence['restore']['required_bytes'] < file_bytes(manifest['items'])
-        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
-      end
+      require_restore_bytes!(manifest, evidence)
       source = File.expand_path(source_root)
       target = File.expand_path(target_root)
       verify_tree(manifest, category_roots(source))
       UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
-      if Paths.overlap?(target, source)
-        fail!(76, 'unsafe_restore', 'restore target overlaps the source',
-              'choose a separate isolated target')
-      end
+      overlap!(target, source)
       ensure_parent_plain!(target)
       require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
       category_meta = category_meta_for(source)
@@ -914,7 +826,8 @@ module UG
 
     def self.held_item_matches?(held_root, item)
       path = File.join(held_root, item['category'], item['name'])
-      st = File.lstat(path)
+      st = Files.lstat(path)
+      return false unless st
       case item['kind']
       when 'dir'
         st.directory? && !st.symlink?
@@ -939,10 +852,7 @@ module UG
     end
 
     def self.path_exists?(path)
-      File.lstat(path)
-      true
-    rescue Errno::ENOENT
-      false
+      !Files.lstat(path).nil?
     rescue SystemCallError
       restore_target_inaccessible!
     end
@@ -954,10 +864,7 @@ module UG
       category_meta = category_meta_for(source)
       UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
-      if Paths.overlap?(target, source)
-        fail!(76, 'unsafe_restore', 'restore target overlaps the source',
-              'choose a separate isolated target')
-      end
+      overlap!(target, source)
       UG::Snapshot.publish_tree(target, error: method(:publish_error!)) do |stage|
         write_category_tree!(stage, source, items, category_meta)
         restore_content_mismatch! unless account_items_equal?(items, account_items(stage))
@@ -969,10 +876,7 @@ module UG
 
     def self.return_copy(manifest, source_root, target_root, newer_root, held_root, evidence, now)
       validate_restore_evidence(manifest, evidence, now)
-      total = manifest['items'].select { |i| i['kind'] == 'file' }.sum { |i| i['bytes'] }
-      if evidence['restore']['required_bytes'] < total
-        fail!(76, 'free_space', 'free space', 'measure enough space for the restored content')
-      end
+      require_restore_bytes!(manifest, evidence)
       old_source = File.expand_path(source_root)
       fresh = File.expand_path(newer_root)
       target = File.expand_path(target_root)
@@ -983,37 +887,24 @@ module UG
       has_newer = !account_items_equal?(manifest['items'], new_items)
       held_exists = false
       if has_newer
-        fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return') unless held
-        if Paths.overlap?(held, old_source) || Paths.overlap?(held, fresh) ||
-           Paths.overlap?(held, target)
-          fail!(76, 'unsafe_restore', 'restore target overlaps the source',
-                'choose a separate isolated target')
-        end
+        newer_work! unless held
+        overlap!(held, old_source, fresh, target)
         held_exists = path_exists?(held)
         if held_exists
-          st = begin
-            File.lstat(held)
-          rescue SystemCallError
-            restore_target_inaccessible!
-          end
+          st = Files.lstat(held) rescue restore_target_inaccessible!
+          restore_target_inaccessible! unless st
           unless st.directory? && !st.symlink?
             fail!(76, 'target_exists', 'restore target already exists',
                   'choose a new isolated target and retry')
           end
-          unless held_preserves_newer?(held, newer_items)
-            fail!(76, 'newer_work', 'newer work',
-                  'copy newer work separately before return')
-          end
+          newer_work! unless held_preserves_newer?(held, newer_items)
         else
           ensure_parent_plain!(held)
         end
       end
       UG::Snapshot.ensure_target_absent!(target, error: method(:publish_error!))
       ensure_parent_plain!(target)
-      if Paths.overlap?(target, old_source) || Paths.overlap?(target, fresh) ||
-         (held && Paths.overlap?(target, held))
-        fail!(76, 'unsafe_restore', 'restore target overlaps the source', 'choose a separate isolated target')
-      end
+      overlap!(target, old_source, fresh, held)
       created_held = false
       begin
         if has_newer && !held_exists
@@ -1021,10 +912,7 @@ module UG
           created_held = true
         end
         restore_copy(manifest, old_source, target, evidence, now)
-        if has_newer && !held_preserves_newer?(held, newer_items)
-          fail!(76, 'newer_work', 'newer work',
-                'copy newer work separately before return')
-        end
+        newer_work! if has_newer && !held_preserves_newer?(held, newer_items)
       rescue StandardError
         UG::Files.remove_tree(held, cleanup: true) if created_held && path_exists?(held)
         raise
@@ -1057,15 +945,12 @@ module UG
     end
 
     def self.restore_result(manifest, evidence, now, archive: false)
-      result('restore', {
+      result('restore', manifest_result_fields(manifest, evidence).merge(
         'restored' => true, 'restore_accepted' => true, 'target_verified' => true,
         'source_preserved' => true, 'account_restore' => true, 'archive_restore' => archive,
         'source_kind' => archive ? 'archive' : 'account', 'preserve' => true, 'remove' => false,
-        'manifest_sha256' => manifest['manifest_sha256'], 'backup_sha256' => evidence['backup']['sha256'],
-        'items' => manifest['items'].length, 'bytes' => file_bytes(manifest['items']),
-        'inactive_since' => manifest['inactive_since'], 'hold_until' => manifest['hold_until'],
         'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
-      }).merge(reauthorization_result_fields(evidence)).merge(newer_work_result_fields(evidence))
+      )).merge(reauthorization_result_fields(evidence)).merge(newer_work_result_fields(evidence))
     end
 
     def self.restore(manifest, source_root, target_root, evidence, now, free_bytes: nil)
@@ -1074,6 +959,15 @@ module UG
     end
 
     PROGRAM = 'ug-inventory'
+    COMMANDS = %w[scan verify restore return retire space snapshot compact maintenance].freeze
+    OPTION_KEYS = {
+      'root' => :root, 'data' => :data, 'jobs' => :jobs, 'customizations' => :customizations,
+      'source' => :source, 'target' => :target, 'manifest' => :manifest, 'evidence' => :evidence,
+      'old' => :old, 'snapshot' => :snapshot, 'previous' => :previous, 'archive' => :archive,
+      'action' => :action, 'mode' => :action, 'old-account' => :old_account,
+      'final-backup' => :final_backup, 'newer' => :newer, 'new' => :newer, 'current' => :newer,
+      'held' => :held
+    }.freeze
 
     def self.usage!
       raise UG::Error.new(
@@ -1095,16 +989,16 @@ module UG
     end
 
     def self.roots_for(opts)
-      explicit = %w[data jobs customizations].select { |key| opts.key?(key.to_sym) }
+      explicit = CATEGORIES.select { |key| opts.key?(key.to_sym) }
       if opts.key?(:root)
         usage! unless explicit.empty?
         root = opts[:root]
-        usage! unless root.is_a?(String) && !root.empty?
-        %w[data jobs customizations].each_with_object({}) { |key, roots| roots[key] = File.join(root, key) }
-      elsif explicit.length == 3
-        %w[data jobs customizations].each_with_object({}) do |key, roots|
+        need_strings!(root)
+        CATEGORIES.each_with_object({}) { |key, roots| roots[key] = File.join(root, key) }
+      elsif explicit.length == CATEGORIES.length
+        CATEGORIES.each_with_object({}) do |key, roots|
           value = opts[key.to_sym]
-          usage! unless value.is_a?(String) && !value.empty?
+          need_strings!(value)
           roots[key] = value
         end
       else
@@ -1112,8 +1006,14 @@ module UG
       end
     end
 
-    def self.forbid_opts!(opts, *keys)
-      usage! if keys.any? { |key| opts.key?(key) }
+    def self.only_opts!(opts, *keys)
+      usage! unless (opts.keys - keys).empty?
+    end
+
+    def self.check_options!(opts, allowed, required, strings, inactive_since)
+      usage! unless (opts.keys - allowed).empty? && !inactive_since
+      need_opts!(opts, *required)
+      strings.each { |key| need_strings!(opts[key]) if required.include?(key) || opts.key?(key) }
     end
 
     def self.need_opts!(opts, *keys)
@@ -1156,15 +1056,13 @@ module UG
       begin
         args = argv.dup
         command = args.shift
-        usage! unless %w[scan verify restore return retire space snapshot compact maintenance].include?(command)
+        usage! unless COMMANDS.include?(command)
         opts = {}
         now = Time.now.to_i
         inactive_since = nil
         until args.empty?
           arg = args.shift
-          if arg == '--json'
-            json_out = true
-          elsif %w[--prepare --request --tick --install].include?(arg)
+          if %w[--prepare --request --tick --install].include?(arg)
             usage! unless command == 'maintenance'
             opts[:action] = arg[2..]
           elsif %w[prepare request tick install].include?(arg)
@@ -1183,20 +1081,13 @@ module UG
               value = args.shift
             end
             case name
-            when 'free-bytes'
-              opts[:free_bytes] = whole_int!(value)
-            when 'inactive-since'
-              inactive_since = positive_int!(value)
-            when 'now'
-              now = positive_int!(value)
-            when 'root', 'data', 'jobs', 'customizations', 'source', 'target', 'manifest', 'evidence',
-                 'old', 'snapshot', 'previous', 'archive', 'action', 'mode', 'old-account',
-                 'final-backup', 'newer', 'new', 'current', 'held'
-              key = { 'mode' => :action, 'old-account' => :old_account, 'final-backup' => :final_backup,
-                      'newer' => :newer, 'new' => :newer, 'current' => :newer }[name] || name.tr('-', '_').to_sym
-              opts[key] = value
+            when 'free-bytes' then opts[:free_bytes] = whole_int!(value)
+            when 'inactive-since' then inactive_since = positive_int!(value)
+            when 'now' then now = positive_int!(value)
             else
-              usage!
+              key = OPTION_KEYS[name]
+              usage! unless key
+              opts[key] = value
             end
           else
             usage!
@@ -1205,16 +1096,12 @@ module UG
         result = nil
         case command
         when 'restore'
-          forbid_opts!(opts, :root, :data, :jobs, :customizations, :old, :snapshot,
-                       :previous, :action, :old_account, :final_backup)
-          usage! if inactive_since
-          need_opts!(opts, :manifest, :evidence, :target)
+          check_options!(opts, %i[manifest evidence target source archive newer held free_bytes],
+                         %i[manifest evidence target], %i[target source archive newer held], inactive_since)
           usage! if opts.key?(:source) == opts.key?(:archive)
           usage! if opts.key?(:archive) && (opts.key?(:newer) || opts.key?(:held))
           usage! if opts.key?(:held) && !opts.key?(:newer)
           usage! if opts.key?(:newer) && opts.key?(:free_bytes)
-          need_strings!(opts[:target])
-          %i[source archive newer held].each { |key| need_strings!(opts[key]) if opts.key?(key) }
           manifest, evidence = load_manifest_evidence(opts)
           result = if opts.key?(:newer)
                      return_account(manifest, opts[:source], opts[:target], opts[:newer],
@@ -1226,38 +1113,24 @@ module UG
                      restore(manifest, opts[:source], opts[:target], evidence, now, free_bytes: opts[:free_bytes])
                    end
         when 'return'
-          forbid_opts!(opts, :root, :data, :jobs, :customizations, :old, :snapshot,
-                       :previous, :free_bytes, :archive, :action, :old_account, :final_backup)
-          usage! if inactive_since
-          need_opts!(opts, :manifest, :evidence, :source, :target, :newer)
-          need_strings!(opts[:source], opts[:target], opts[:newer])
-          need_strings!(opts[:held]) if opts.key?(:held)
+          check_options!(opts, %i[manifest evidence source target newer held],
+                         %i[manifest evidence source target newer], %i[source target newer held], inactive_since)
           manifest, evidence = load_manifest_evidence(opts)
           result = return_account(manifest, opts[:source], opts[:target], opts[:newer],
                                   opts[:held], evidence, now, 'return')
         when 'space'
-          need_opts!(opts, :old, :snapshot)
-          forbid_opts!(opts, :root, :data, :jobs, :customizations, :source, :target,
-                       :manifest, :evidence, :previous, :free_bytes, :archive, :action,
-                       :old_account, :final_backup, :newer, :held)
-          usage! if inactive_since
-          need_strings!(opts[:old], opts[:snapshot])
+          check_options!(opts, %i[old snapshot], %i[old snapshot], %i[old snapshot], inactive_since)
           result = space_report(opts[:old], opts[:snapshot])
         when 'snapshot'
           previous = opts[:previous] || opts[:snapshot]
           usage! unless opts.key?(:source) && previous && opts.key?(:target)
-          forbid_opts!(opts, :root, :data, :jobs, :customizations, :manifest, :evidence,
-                       :old, :archive, :action, :old_account, :final_backup, :newer, :held)
+          only_opts!(opts, :source, :previous, :snapshot, :target, :free_bytes)
           usage! if inactive_since
           need_strings!(opts[:source], previous, opts[:target])
           result = snapshot(opts[:source], previous, opts[:target], opts[:free_bytes], now)
         when 'compact'
-          need_opts!(opts, :manifest, :evidence, :source, :target)
-          forbid_opts!(opts, :root, :data, :jobs, :customizations, :old, :snapshot,
-                       :previous, :free_bytes, :archive, :action, :old_account,
-                       :final_backup, :newer, :held)
-          usage! if inactive_since
-          need_strings!(opts[:source], opts[:target])
+          check_options!(opts, %i[manifest evidence source target], %i[manifest evidence source target],
+                         %i[source target], inactive_since)
           manifest, evidence = load_manifest_evidence(opts)
           result = compact(manifest, opts[:source], opts[:target], evidence, now)
         when 'maintenance'
@@ -1265,26 +1138,22 @@ module UG
           if %w[prepare request install].include?(action)
             result = maintenance_plan(action, now)
           elsif action == 'tick'
-            forbid_opts!(opts, :source, :target, :archive, :previous, :old, :free_bytes, :newer, :held)
-            usage! if inactive_since
-            need_opts!(opts, :manifest, :evidence)
+            check_options!(opts, %i[manifest evidence root data jobs customizations old_account final_backup snapshot action],
+                           %i[manifest evidence], [], inactive_since)
             roots = roots_for(opts)
             manifest, evidence = load_manifest_evidence(opts)
-            paths = {}
-            %w[old_account final_backup snapshot].each do |key|
-              paths[key] = opts[key.to_sym] if opts.key?(key.to_sym)
-            end
+            paths = %w[old_account final_backup snapshot].select { |key| opts.key?(key.to_sym) }
+                                                         .each_with_object({}) { |key, out| out[key] = opts[key.to_sym] }
             need_strings!(*paths.values)
             result = maintenance_tick(manifest, roots, evidence, paths, now)
           else
             usage!
           end
         else
-          forbid_opts!(opts, :source, :target, :archive, :old, :snapshot, :previous,
-                       :free_bytes, :action, :old_account, :final_backup, :newer, :held)
+          only_opts!(opts, :root, :data, :jobs, :customizations, :manifest, :evidence)
           roots = roots_for(opts)
           if command == 'scan'
-            forbid_opts!(opts, :manifest, :evidence)
+            only_opts!(opts, :root, :data, :jobs, :customizations)
             result = build_manifest(roots, inactive_since: inactive_since, now: now)
           else
             usage! if inactive_since

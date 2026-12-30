@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 ug_root_dir=''; ug_root_work=''; ug_step_name=''; ug_open_steps=(); ug_rows=(); ug_prove=0
 ug_root_load_values() {
-  local file=$ug_root_dir/values keysfile=$ug_root_dir/keys k v line count=0 sock='' sync_flag=0 hostfile
+  local file=$ug_root_dir/values keysfile=$ug_root_dir/keys hostfile=$ug_root_dir/host.json k v line count=0 sock='' sync_flag=0
   cfg_name=''; cfg_owner=''; cfg_owner_home=''; cfg_folder=''; cfg_ssh_auth_sock=''
   cfg_key_files=(); cfg_key_lines=()
   cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
@@ -33,7 +33,6 @@ ug_root_load_values() {
   for line in "${cfg_key_files[@]}"; do [[ $line == /* && -f $line && ! -L $line ]] || { printf 'key file %s is not a plain file\n' "$line" >&2; return 1; }; done
   if [[ -n $cfg_ssh_auth_sock ]]; then ug_sock_ok "$cfg_ssh_auth_sock" || { printf 'ssh_auth_sock is not a safe socket of %s\n' "$cfg_owner" >&2; return 1; }; fi
   [[ $sync_flag == 0 || $sync_flag == 1 ]] || { printf 'bad sync value\n' >&2; return 1; }
-  hostfile=$ug_root_dir/host.json
   if (( sync_flag )); then
     [[ -f $hostfile && ! -L $hostfile ]] || { printf 'sync settings file is missing\n' >&2; return 1; }
     cfg_sync_json=$(/usr/bin/ruby "$ug_core_src/lib/sync.rb" --validate "$hostfile" 2>/dev/null) || { printf 'sync settings are not valid\n' >&2; return 1; }
@@ -46,6 +45,7 @@ ug_root_load_values() {
   return 0
 }
 ug_root_make_work() { ug_root_work=$ug_root_dir/work; rm -rf -- "$ug_root_work"; mkdir -m 700 -- "$ug_root_work"; }
+ug_root_start() { ug_root_load_values || { printf 'FAIL values\n'; return 1; }; ug_root_make_work || { printf 'FAIL work\n'; return 1; }; }
 ug_live_before() {
   ug_live_snapshot "$ug_root_work/before" && return 0
   printf 'the live side cannot be read completely:\n' >&2
@@ -54,7 +54,7 @@ ug_live_before() {
 }
 ug_root_preflight() {
   local owner_home_dscl status=0
-  owner_home_dscl=$(dscl . -read "/Users/$cfg_owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || owner_home_dscl=''
+  owner_home_dscl=$(ug_user_attr "$cfg_owner" NFSHomeDirectory) || owner_home_dscl=''
   [[ $owner_home_dscl == "$cfg_owner_home" ]] || { printf 'ug-setup: %s: owner home %s does not match %s; %s\n' "$ug_what_settings" "$owner_home_dscl" "$cfg_owner_home" "$ug_todo_settings" >&2; printf 'FAIL preflight\n'; return "$ug_exit_settings"; }
   ug_plan_build
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; printf 'FAIL preflight\n'; return "$(ug_plan_code)"; fi
@@ -87,24 +87,22 @@ ug_fail_step() {
   return "$rc"
 }
 ug_signal() {
-  local sig=$1 code=$2
+  local sig=$1 code=$2 look='live side after take-back' fail="FAIL ${ug_step_name:-signal}"
   trap '' INT TERM HUP
   if (( ${ug_in_remove_sync:-0} )); then
     printf '\nug-setup: stopped by %s, finishing the sync removal\n' "$sig" >&2
     ug_sync_remove_runtime || true
-    if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work" || true; fi
-    printf 'FAIL remove-sync\n'; exit "$code"
-  fi
-  if (( ${ug_in_remove:-0} )); then
+    look='live after remove'; fail='FAIL remove-sync'
+  elif (( ${ug_in_remove:-0} )); then
     printf '\nug-setup: stopped by %s, finishing the removal\n' "$sig" >&2
     ug_remove_all || true
-    if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" 'live after remove' "$ug_root_work" || true; fi
-    printf 'FAIL remove\n'; exit "$code"
+    look='live after remove'; fail='FAIL remove'
+  else
+    printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+    ug_takeback || true
   fi
-  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
-  ug_takeback || true
-  if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" 'live side after take-back' "$ug_root_work" || true; fi
-  printf 'FAIL %s\n' "${ug_step_name:-signal}"
+  if [[ -n $ug_root_work && -s $ug_root_work/before ]]; then ug_live_look "$ug_root_work/before" "$look" "$ug_root_work" || true; fi
+  printf '%s\n' "$fail"
   exit "$code"
 }
 ug_table() {
@@ -224,15 +222,15 @@ ug_root_proof() {
   fi
   return "$bad"
 }
+ug_account_install_once() { local rc=0; ug_install_steps || rc=$?; (( rc == 0 )) || return "$rc"; ug_walls_step || return 1; }
 ug_open_line() {
   ((${#ug_open_steps[@]})) || return 1
   local IFS=,
   printf 'OPEN %s\n' "${ug_open_steps[*]}"
 }
 ug_root_install() {
-  local prove=${1:-0} status=0 step sync_rc=1 install_rc=0
-  ug_root_load_values || { printf 'FAIL values\n'; return 1; }
-  ug_root_make_work || { printf 'FAIL work\n'; return 1; }
+  local prove=${1:-0} sync_rc=1 install_rc=0
+  ug_root_start || return 1
   ug_made=(); ug_record_all=(); ug_rows=(); ug_open_steps=(); ug_prove=$prove
   trap 'ug_signal INT 130' INT; trap 'ug_signal TERM 143' TERM; trap 'ug_signal HUP 143' HUP
   if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]] && (( ! ${cfg_sync:-0} )); then
@@ -253,11 +251,8 @@ ug_root_install() {
   else
     ug_record_snapshot_prior
     install_rc=0
-    ug_install_steps || install_rc=$?
-    if (( install_rc != 0 )) || ! ug_walls_step; then
-      (( install_rc != 0 )) || install_rc=1
-      ug_fail_step "${ug_step_name:-install}" "$install_rc"; return "$install_rc"
-    fi
+    ug_account_install_once || install_rc=$?
+    if (( install_rc != 0 )); then ug_fail_step "${ug_step_name:-install}" "$install_rc"; return "$install_rc"; fi
   fi
   ug_step_name=proof
   if ! ug_root_proof; then ug_fail_step proof; return 1; fi
@@ -275,11 +270,8 @@ ug_root_install() {
   ug_step_name=install-again
   ug_record_all=(); ug_made=()
   install_rc=0
-  ug_install_steps || install_rc=$?
-  if (( install_rc != 0 )) || ! ug_walls_step; then
-    (( install_rc != 0 )) || install_rc=1
-    ug_fail_step "${ug_step_name:-install}" "$install_rc"; return "$install_rc"
-  fi
+  ug_account_install_once || install_rc=$?
+  if (( install_rc != 0 )); then ug_fail_step "${ug_step_name:-install}" "$install_rc"; return "$install_rc"; fi
   if ! ug_root_look "$ug_root_work/before" 'live after second install'; then ug_fail_step live-compare; return 1; fi
   ug_table
   if ug_open_line; then return "$ug_exit_open"; fi
@@ -287,14 +279,12 @@ ug_root_install() {
 }
 ug_in_remove=0
 ug_root_remove() {
-  local status=0 rc=0 line
-  ug_root_load_values || { printf 'FAIL values\n'; return 1; }
-  ug_root_make_work || { printf 'FAIL work\n'; return 1; }
+  local status=0 line
+  ug_root_start || return 1
   ug_remove_prepare || status=$?
   if (( status != 0 )); then
-    if (( status == 2 )); then printf 'ug-setup: %s: %s; %s\n' "$ug_what_refused" "$ug_record_error" "$ug_todo_refused" >&2; rc=$ug_exit_refused
-    else printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$ug_record_error" "$ug_todo_unsafe" >&2; rc=$ug_exit_unsafe; fi
-    printf 'FAIL remove\n'; return "$rc"
+    if (( status == 2 )); then printf 'ug-setup: %s: %s; %s\n' "$ug_what_refused" "$ug_record_error" "$ug_todo_refused" >&2; printf 'FAIL remove\n'; return "$ug_exit_refused"; fi
+    printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$ug_record_error" "$ug_todo_unsafe" >&2; printf 'FAIL remove\n'; return "$ug_exit_unsafe"
   fi
   ug_live_before || return 1
   printf 'ug-setup remove will take back exactly what %s/record names:\n' "$(ug_folder_path)"
@@ -339,7 +329,7 @@ ug_root_repair_firewall_loader() {
   [[ -e $(ug_record_path) || -L $(ug_record_path) ]] || { ug_repair_refusal "$ug_exit_refused" "account is not installed at $cfg_folder; run ug-setup once without source first"; return $?; }
   ug_record_load || { ug_repair_refusal "$ug_exit_unsafe" "$ug_record_error"; return $?; }
   ug_record_present=1
-  owner_home_dscl=$(dscl . -read "/Users/$cfg_owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || owner_home_dscl=''
+  owner_home_dscl=$(ug_user_attr "$cfg_owner" NFSHomeDirectory) || owner_home_dscl=''
   [[ $owner_home_dscl == "$cfg_owner_home" ]] || { ug_repair_refusal "$ug_exit_unsafe" "owner home $owner_home_dscl does not match config $cfg_owner_home"; return $?; }
   ug_folder_check "$cfg_folder" && ug_record_has "folder $cfg_folder" || { ug_repair_refusal "$ug_exit_unsafe" "folder $cfg_folder does not match the installed account"; return $?; }
   ug_user_exists "$cfg_name" || { ug_repair_refusal "$ug_exit_unsafe" "user $cfg_name is missing from the installed account"; return $?; }

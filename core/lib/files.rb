@@ -71,6 +71,24 @@ module UG
       text.valid_encoding? ? text.downcase.unicode_normalize(:nfc) : name.b.downcase
     end
 
+    def key_conflict?(values, fold: true, nested: true, unique: true)
+      seen = {}
+      values.each do |value|
+        key = fold ? Files.fold(value.to_s) : value
+        return true if unique && seen.key?(key)
+        seen[key] = true
+      end
+      return false unless nested
+      seen.each_key do |key|
+        offset = 0
+        while (slash = key.index('/', offset))
+          return true if seen.key?(key[0...slash])
+          offset = slash + 1
+        end
+      end
+      false
+    end
+
     def reserved?(name)
       folded = fold(name).b
       folded == '.git'.b || folded.start_with?('.ug-'.b)
@@ -167,6 +185,21 @@ module UG
       ensure
         file.close unless file.closed?
         File.unlink(tmp) if tmp && lstat(tmp)
+      end
+    end
+
+    def publish_link(path, target, tmp)
+      File.symlink(target, tmp)
+      begin
+        yield tmp if block_given?
+        File.rename(tmp, path)
+        tmp = nil
+      ensure
+        begin
+          File.unlink(tmp) if tmp && lstat(tmp)&.symlink? && File.readlink(tmp) == target
+        rescue SystemCallError
+          # Preserve the original publication error.
+        end
       end
     end
 

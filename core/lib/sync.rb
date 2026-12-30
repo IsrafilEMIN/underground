@@ -239,10 +239,10 @@ module UG
   end
 
   def self.config(path, c = yaml(path))
-    fields(c, %w[account source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port sync_at_boot], 'host')
+    fields(c, Schema::HOST_FIELDS, 'host')
     invalid('sync_at_boot') if c.key?('sync_at_boot') && c['sync_at_boot'] != true && c['sync_at_boot'] != false
     a = c.fetch('account', {})
-    fields(a, %w[name owner folder login_keys], 'account')
+    fields(a, Schema::ACCOUNT_FIELDS, 'account')
     c['account'] = a
     a['name'] = a.fetch('name', 'underground')
     a['owner'] = a.fetch('owner') { Etc.getpwuid(Process.uid).name }
@@ -251,7 +251,7 @@ module UG
     end
     invalid('account.name') if a['name'] == a['owner'] || %w[root daemon nobody operator].include?(a['name'])
     home = Etc.getpwnam(a['owner']).dir
-    a['folder'] = absolute(a.fetch('folder', '/opt/underground'), home, 'account.folder')
+    a['folder'] = absolute(a.fetch('folder', Schema::DEFAULT_FOLDER), home, 'account.folder')
     invalid('account.folder') unless a['folder'].match?(%r{\A/[a-zA-Z0-9_./-]+\z})
     keys = a.fetch('login_keys') { Dir.glob(File.join(home, '.ssh/id_*.pub')).sort }
     keys = [keys] if keys.is_a?(String)

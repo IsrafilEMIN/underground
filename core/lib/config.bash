@@ -24,9 +24,9 @@ ug_config_load() {
   [[ $folder == /* && $folder != / && $folder != */ && $folder != *[[:space:]]* ]] || { ug_config_error="account.folder \"$folder\" must be an absolute path without spaces or a trailing slash"; ug_config_rc=78; return 78; }
   case /$folder/ in */./*|*/../*) ug_config_error="account.folder \"$folder\" has a . or .. component"; ug_config_rc=78; return 78 ;; esac
   [[ $(id -un) == "$owner" ]] || { ug_config_error="account.owner is $owner, but this runs as $(id -un); run ug-setup as $owner"; ug_config_rc=2; return 2; }
-  uid=$(dscl . -read "/Users/$owner" UniqueID 2>/dev/null | sed -n 's/^UniqueID: //p') || uid=''
+  uid=$(ug_user_uid "$owner") || uid=''
   [[ -n $uid ]] || { ug_config_error="account.owner: no such user $owner"; ug_config_rc=78; return 78; }
-  cfg_owner_home=$(dscl . -read "/Users/$owner" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || cfg_owner_home=''
+  cfg_owner_home=$(ug_user_attr "$owner" NFSHomeDirectory) || cfg_owner_home=''
   [[ $cfg_owner_home == /* ]] || { ug_config_error='account.owner has no absolute home folder'; ug_config_rc=78; return 78; }
   cfg_name=$name; cfg_owner=$owner; cfg_folder=$folder
   if (( omitted )); then local pub; for pub in "$cfg_owner_home"/.ssh/id_*.pub; do [[ -f $pub && ! -L $pub ]] && files+=("$pub"); done; fi

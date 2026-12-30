@@ -1,4 +1,4 @@
-require_relative 'files'
+require_relative 'paths'
 require_relative 'process'
 
 module UG
@@ -28,7 +28,7 @@ module UG
     end
 
     def target(uid, name)
-      "user/#{uid}/#{Services::LABEL_PREFIX}#{name}"
+      "user/#{uid}/#{label(name)}"
     end
 
     def launchctl_bin
@@ -83,28 +83,17 @@ module UG
     end
 
     def parse(text)
-      out = { 'loaded' => true, 'pid' => nil, 'state' => nil, 'runs' => nil, 'last_exit' => nil }
+      out = missing(true)
       recognized = false
       text.to_s.each_line do |line|
-        if (m = /\A\s*state = (\S+)/.match(line))
-          out['state'] = m[1]
-          recognized = true
-        elsif (m = /\A\s*pid = ([0-9]+)/.match(line))
-          out['pid'] = m[1].to_i
-          recognized = true
-        elsif (m = /\A\s*runs = ([0-9]+)/.match(line))
-          out['runs'] = m[1].to_i
-          recognized = true
-        elsif (m = /\A\s*last exit (?:code|status) = ([0-9]+)/.match(line))
-          out['last_exit'] = m[1].to_i
-          recognized = true
-        elsif (m = /\A\s*path = (.+?)\s*\z/.match(line))
-          out['path'] = m[1]
-          recognized = true
-        elsif (m = /\A\s*program = (.+?)\s*\z/.match(line))
-          out['program'] = m[1]
-          recognized = true
+        case line
+        when /\A\s*state = (\S+)/ then out['state'] = $1
+        when /\A\s*(pid|runs) = ([0-9]+)/ then out[$1] = $2.to_i
+        when /\A\s*last exit (?:code|status) = ([0-9]+)/ then out['last_exit'] = $1.to_i
+        when /\A\s*(path|program) = (.+?)\s*\z/ then out[$1] = $2
+        else next
         end
+        recognized = true
       end
       recognized ? out : missing(nil)
     end
@@ -128,11 +117,11 @@ module UG
     end
 
     def wait_until_absent(timeout = BOOTOUT_WAIT)
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      deadline = ChildProcess.monotonic + timeout
       loop do
         current = yield
         return current unless current == :loaded
-        return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        return :loaded if ChildProcess.monotonic >= deadline
         sleep BOOTOUT_POLL
       end
     end
@@ -145,7 +134,7 @@ module UG
     end
 
     def bootout_budget(deadline)
-      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      now = ChildProcess.monotonic
       return [now + BOOTOUT_WAIT, BOOTOUT_WAIT] if deadline.nil?
       left = deadline - now
       [deadline, left > 0 ? left : 0.0]
@@ -159,41 +148,32 @@ module UG
       end
     end
 
+    def status_text(out, item, key, limit)
+      value = item[key]
+      out[key] = value if value.is_a?(String) && value.length <= limit && Services::PRINTABLE_RE.match?(value)
+    end
+
+    def status_fields(out, item, stamps:, saved:)
+      %w[runs last_exit failures missed missed_total attempts rapid_exits].each do |key|
+        out[key] = item[key] if item[key].is_a?(Integer)
+      end
+      %w[start_failed timeout].each { |key| out[key] = item[key] == true if saved || item.key?(key) }
+      %w[crash_loop unready].each { |key| out[key] = item[key] == true if item.key?(key) }
+      pid = item['start_pid']
+      out['start_pid'] = pid if pid.is_a?(Integer) && pid > 0
+      %w[last_start last_end].each { |key| status_text(out, item, key, 64) } if stamps
+      %w[missed_policy next_run restart_after cause].each { |key| status_text(out, item, key, 128) }
+      clean_pending(item['pending'])
+    end
+
     def clean_status(item)
       out = missing(nil)
       return out unless item.is_a?(Hash)
-      out['loaded'] = item['loaded'] == true ? true : (item['loaded'] == false ? false : nil)
+      out['loaded'] = item['loaded'] if [true, false].include?(item['loaded'])
       out['pid'] = item['pid'] if item['pid'].is_a?(Integer)
-      state = item['state']
-      out['state'] = state if state.is_a?(String) && state.length <= 64 && Services::PRINTABLE_RE =~ state
-      out['runs'] = item['runs'] if item['runs'].is_a?(Integer)
-      out['last_exit'] = item['last_exit'] if item['last_exit'].is_a?(Integer)
-      out['failures'] = item['failures'] if item['failures'].is_a?(Integer)
-      out['start_failed'] = item['start_failed'] == true if item.key?('start_failed')
-      start_pid = item['start_pid']
-      out['start_pid'] = start_pid if start_pid.is_a?(Integer) && start_pid > 0
-      out['timeout'] = item['timeout'] == true if item.key?('timeout')
-      %w[last_start last_end].each do |key|
-        value = item[key]
-        out[key] = value if value.is_a?(String) && value.length <= 64 && Services::PRINTABLE_RE =~ value
-      end
-      %w[missed missed_total].each do |key|
-        out[key] = item[key] if item[key].is_a?(Integer)
-      end
-      %w[missed_policy next_run restart_after cause].each do |key|
-        value = item[key]
-        out[key] = value if value.is_a?(String) && value.length <= 128 && Services::PRINTABLE_RE =~ value
-      end
-      %w[last_confirmed next_action].each do |key|
-        value = item[key]
-        out[key] = value if value.is_a?(String) && value.length <= 200 && Services::PRINTABLE_RE =~ value
-      end
-      %w[attempts rapid_exits].each do |key|
-        out[key] = item[key] if item[key].is_a?(Integer)
-      end
-      out['crash_loop'] = item['crash_loop'] == true if item.key?('crash_loop')
-      out['unready'] = item['unready'] == true if item.key?('unready')
-      pending = clean_pending(item['pending'])
+      status_text(out, item, 'state', 64)
+      pending = status_fields(out, item, stamps: true, saved: false)
+      %w[last_confirmed next_action].each { |key| status_text(out, item, key, 200) }
       out['pending'] = pending if pending
       out['completed'] = item['completed'] == true if item.key?('completed')
       out['in_progress'] = true if item['in_progress'] == true && !pending
@@ -203,11 +183,9 @@ module UG
     def clean_pending(value)
       return nil unless value.is_a?(Hash)
       out = { 'state' => 'uncertain', 'next' => 'reconcile receiver evidence before retrying' }
-      effect = value['effect']
-      out['effect'] = effect if effect.is_a?(String) && effect.length <= 200 && Services::PRINTABLE_RE =~ effect
+      status_text(out, value, 'effect', 200)
       out['attempt'] = value['attempt'] if value['attempt'].is_a?(Integer)
-      started = value['started']
-      out['started'] = started if started.is_a?(String) && started.length <= 64 && Services::PRINTABLE_RE =~ started
+      status_text(out, value, 'started', 64)
       reason = value['reason']
       if %w[timeout signal].include?(reason)
         out['reason'] = reason
@@ -218,32 +196,7 @@ module UG
 
     def with_saved(info, saved, stamps = false)
       return info unless saved.is_a?(Hash)
-      info['last_exit'] = saved['last_exit'] if saved['last_exit'].is_a?(Integer)
-      if stamps
-        %w[last_start last_end].each do |key|
-          value = saved[key]
-          info[key] = value if value.is_a?(String) && value.length <= 64 && Services::PRINTABLE_RE =~ value
-        end
-      end
-      info['runs'] = saved['runs'] if saved['runs'].is_a?(Integer)
-      info['failures'] = saved['failures'] if saved['failures'].is_a?(Integer)
-      info['start_failed'] = saved['start_failed'] == true
-      start_pid = saved['start_pid']
-      info['start_pid'] = start_pid if start_pid.is_a?(Integer) && start_pid > 0
-      info['timeout'] = saved['timeout'] == true
-      %w[missed missed_total].each do |key|
-        info[key] = saved[key] if saved[key].is_a?(Integer)
-      end
-      %w[missed_policy next_run restart_after cause].each do |key|
-        value = saved[key]
-        info[key] = value if value.is_a?(String) && value.length <= 128 && Services::PRINTABLE_RE =~ value
-      end
-      %w[attempts rapid_exits].each do |key|
-        info[key] = saved[key] if saved[key].is_a?(Integer)
-      end
-      info['crash_loop'] = saved['crash_loop'] == true if saved.key?('crash_loop')
-      info['unready'] = saved['unready'] == true if saved.key?('unready')
-      pending = clean_pending(saved['pending'])
+      pending = status_fields(info, saved, stamps: stamps, saved: true)
       if saved['last_end'].is_a?(String) && !saved['last_end'].empty?
         exit_text = saved['last_exit'].is_a?(Integer) ? "exit #{saved['last_exit']}" : 'result unknown'
         info['last_confirmed'] = "#{exit_text} at #{saved['last_end']}"
@@ -256,7 +209,7 @@ module UG
       elsif pending
         info['pending'] = pending
         info['completed'] = false
-        info['next_action'] = 'reconcile receiver evidence before retrying'
+        info['next_action'] = pending['next']
       else
         info.delete('pending')
         info['completed'] = true if saved['last_end'].is_a?(String)
@@ -269,11 +222,11 @@ module UG
 
     def prepare_dirs(home, uid, path, mode)
       return :unsafe unless home.is_a?(String) && home.start_with?('/') && path.is_a?(String)
-      return :unsafe unless path == home || path.start_with?(home + '/')
+      return :unsafe unless Paths.under?(path, home)
       parts = path == home ? [] : path[(home.length + 1)..-1].split('/', -1)
       return :unsafe if parts.any? { |p| p.empty? || p == '.' || p == '..' }
-      st = Files.lstat(home)
-      return :unsafe unless st && st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
+      owners = [uid]
+      return :unsafe if Paths.dir_problem(home, Files.lstat(home), uids: owners, mask: 0o022)
       cur = home
       parts.each do |part|
         cur = File.join(cur, part)
@@ -288,11 +241,8 @@ module UG
             return :unsafe
           end
           st = Files.lstat(cur)
-          return :unsafe if st.nil?
         end
-        unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
-          return :unsafe
-        end
+        return :unsafe if Paths.dir_problem(cur, st, uids: owners, mask: 0o022)
       end
       :ok
     end
@@ -307,7 +257,7 @@ module UG
       base = File.join(home, Services::STATE_DIR)
       raise Unsafe.new('the service log folder is not safe') unless log.is_a?(String) && log.start_with?(base + '/')
       rel = log[(base.length + 1)..-1]
-      unless rel.is_a?(String) && Links.relative_path?(rel) && rel.end_with?('.log')
+      unless Paths.plain_relative?(rel) && rel.end_with?('.log')
         raise Unsafe.new('the service log folder is not safe')
       end
       parent = File.dirname(log)
@@ -343,9 +293,9 @@ module UG
     end
 
     def render(spec, root, home)
-      label = "#{Services::LABEL_PREFIX}#{spec['name']}"
+      label = self.label(spec['name'])
       args = plist_args(spec['name'], root)
-      log = spec['log'] || File.join(home, Services::STATE_DIR, "#{spec['name']}.log")
+      log = job_log(spec, home)
       line = Services::PLIST_HEADER.dup
       line << '  <key>Label</key>'
       line << "  <string>#{xml_escape(label)}</string>"
@@ -358,25 +308,21 @@ module UG
       line << '  <key>WorkingDirectory</key>'
       line << "  <string>#{xml_escape(home)}</string>"
       kind = spec['when_kind'] || spec['kind']
+      line << '  <key>RunAtLoad</key>'
+      line << (%w[always every at].include?(kind) ? '  <true/>' : '  <false/>')
       if kind == 'always'
         digest = spec['job_digest']
         digest = Services.job_digest(spec, root) unless digest.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(digest)
-        line << '  <key>RunAtLoad</key>'
-        line << '  <true/>'
         line << '  <key>KeepAlive</key>'
         line << '  <true/>'
         line << '  <key>ThrottleInterval</key>'
         line << '  <integer>10</integer>'
         line << "  <!-- underground job digest: #{digest} -->"
       elsif kind == 'every'
-        line << '  <key>RunAtLoad</key>'
-        line << '  <true/>'
         line << '  <key>StartInterval</key>'
         line << "  <integer>#{spec['interval'].to_i}</integer>"
       elsif kind == 'at'
         cal = spec['calendar'] || [0, 0]
-        line << '  <key>RunAtLoad</key>'
-        line << '  <true/>'
         line << '  <key>StartCalendarInterval</key>'
         line << '  <dict>'
         line << '    <key>Hour</key>'
@@ -384,14 +330,10 @@ module UG
         line << '    <key>Minute</key>'
         line << "    <integer>#{cal[1].to_i}</integer>"
         line << '  </dict>'
-      else
-        line << '  <key>RunAtLoad</key>'
-        line << '  <false/>'
       end
-      line << '  <key>StandardOutPath</key>'
-      line << "  <string>#{xml_escape(log)}</string>"
-      line << '  <key>StandardErrorPath</key>'
-      line << "  <string>#{xml_escape(log)}</string>"
+      log_path = "  <string>#{xml_escape(log)}</string>"
+      line << '  <key>StandardOutPath</key>' << log_path
+      line << '  <key>StandardErrorPath</key>' << log_path
       line << '  <key>EnvironmentVariables</key>'
       line << '  <dict>'
       line << '    <key>HOME</key>'
@@ -424,32 +366,44 @@ module UG
       raw.is_a?(String) && managed_plist_content?(raw, name, root, home)
     end
 
+    def job_log(spec, home, name = spec['name'])
+      spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
+    end
+
+    def start_job(uid, name, path)
+      enabled, = run('enable', target(uid, name))
+      return 'the service job could not be enabled' unless enabled
+      5.times do
+        ok, = run('bootstrap', "user/#{uid}", path)
+        return if ok
+        sleep 0.1
+      end
+      'launchd did not load the service'
+    end
+
     def install(jobs, home, uid, root, plist_error)
       dir = prepare_launch_dir!(home, uid)
       results = {}
-      desired_names = jobs.keys
-      desired_names.sort.each do |name|
-        spec = jobs[name]
-        log = spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
-        ensure_log_parent!(home, uid, log)
+      desired_names = jobs.keys.sort
+      desired_names.each do |name|
+        ensure_log_parent!(home, uid, job_log(jobs[name], home, name))
       end
       existing = []
       begin
         Dir.entries(dir).sort.each do |entry|
           next unless entry.start_with?(Services::LABEL_PREFIX) && entry.end_with?('.plist')
-          existing << entry[Services::LABEL_PREFIX.length...-6]
+          name = entry[Services::LABEL_PREFIX.length...-6]
+          existing << name if Services::NAME_RE.match?(name)
         end
       rescue SystemCallError
         raise Unsafe.new('the LaunchAgents folder is not safe')
       end
       existing.each do |name|
-        next unless Services::NAME_RE =~ name
-        path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
+        path = File.join(dir, "#{label(name)}.plist")
         ownership_shared! unless managed_plist_file?(path, name, root, home)
       end
       bootout_deadline = nil
       (existing - desired_names).sort.each do |name|
-        next unless Services::NAME_RE =~ name
         job_target = target(uid, name)
         bootout_deadline, timeout = bootout_budget(bootout_deadline)
         status = bootout(uid, name, timeout)
@@ -462,21 +416,19 @@ module UG
           results[name] = { 'state' => 'error', 'text' => 'the service job could not be disabled' }
           next
         end
-        path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
+        path = File.join(dir, "#{label(name)}.plist")
         begin
-          st = Files.lstat(path)
-          File.unlink(path) if st
+          File.unlink(path) if Files.lstat(path)
         rescue StandardError
           results[name] = { 'state' => 'error', 'text' => 'the service plist could not be removed' }
           next
         end
         Services.clear_runner_crash_fields(home, name)
       end
-      desired_names.sort.each do |name|
-        spec = jobs[name]
+      desired_names.each do |name|
         begin
-          content = render(spec, root, home)
-          path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
+          content = render(jobs[name], root, home)
+          path = File.join(dir, "#{label(name)}.plist")
           old = Files.lstat(path)
           if old && (!old.file? || old.symlink? || old.uid != uid)
             results[name] = { 'state' => 'error', 'text' => plist_error }
@@ -506,44 +458,19 @@ module UG
             results[name] = { 'state' => 'ok', 'text' => 'unchanged' }
             next
           end
-          begin
-            Files.write(path, content, 0o644)
-            if loaded
-              bootout_deadline, timeout = bootout_budget(bootout_deadline)
-              status = bootout(uid, name, timeout)
-              unless status == :absent
-                restore_plist(path, old_bytes, uid, false)
-                results[name] = { 'state' => 'error', 'text' => unload_text(status) }
-                next
-              end
-            end
-            enabled, = run('enable', target(uid, name))
-            unless enabled
-              restore_plist(path, old_bytes, uid, loaded)
-              results[name] = { 'state' => 'error', 'text' => 'the service job could not be enabled' }
+          Files.write(path, content, 0o644)
+          if loaded
+            bootout_deadline, timeout = bootout_budget(bootout_deadline)
+            status = bootout(uid, name, timeout)
+            unless status == :absent
+              restore_plist(path, old_bytes, uid, false)
+              results[name] = { 'state' => 'error', 'text' => unload_text(status) }
               next
             end
-            started = false
-            tries = 5
-            tries.times do
-              ok, = run('bootstrap', "user/#{uid}", path)
-              if ok
-                started = true
-                break
-              end
-              sleep 0.1
-            end
-            unless started
-              restore_plist(path, old_bytes, uid, loaded)
-              results[name] = { 'state' => 'error', 'text' => 'launchd did not load the service' }
-              next
-            end
-            results[name] = { 'state' => 'ok', 'text' => 'loaded' }
-          rescue UG::Error
-            raise
-          rescue StandardError
-            results[name] = { 'state' => 'error', 'text' => 'the service could not be written safely' }
           end
+          error = start_job(uid, name, path)
+          restore_plist(path, old_bytes, uid, loaded) if error
+          results[name] = { 'state' => error ? 'error' : 'ok', 'text' => error || 'loaded' }
         rescue Unsafe, UG::Error
           raise
         rescue StandardError

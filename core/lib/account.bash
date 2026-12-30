@@ -44,9 +44,8 @@ ug_account_group_create() {
     dscl . -create "/Groups/$name" "${attr%%:*}" "${attr#*:}" || { dscl . -delete "/Groups/$name" >/dev/null 2>&1 || true; printf 'cannot set the attributes of group %s\n' "$name" >&2; return 1; }
   done
 }
-ug_next_uid() {
-  local u; u=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $2 > m { m=$2 } END { print m+1 }') || u=0; (( u < 501 )) && u=501; printf '%s\n' "$u"
-}
+ug_next_id() { local v; v=$(dscl . -list "/$1" "$2" 2>/dev/null | awk -v min="$3" '$NF ~ /^[0-9]+$/ && $NF >= min && $NF > m { m = $NF } END { print m + 1 }') || v=0; (( v < $3 )) && v=$3; printf '%s\n' "$v"; }
+ug_next_uid() { ug_next_id Users UniqueID 501; }
 ug_id_holder_other() {
   local list=$1 attr=$2 want=$3 owner=$4 n v
   while IFS= read -r n; do
@@ -144,9 +143,7 @@ ug_keys_check() {
   for l in "${cfg_key_lines[@]}"; do c+="$l"$'\n'; done; [[ $(<"$f") == "${c%$'\n'}" ]]
 }
 ug_keys_undo() {
-  local dir
-  dir=$(ug_keys_dir_path)
-  [[ ! -L $dir ]] || return 1
+  local dir; dir=$(ug_keys_dir_path); [[ ! -L $dir ]] || return 1
   ug_rm_exact "$(ug_keys_file_path)" || return 1
   [[ ! -d $dir ]] || rmdir -- "$dir"
 }
@@ -157,12 +154,7 @@ ug_group_primary_gid() {
   [[ $v =~ ^[0-9]+$ ]] || return 1
   printf '%s\n' "$v"
 }
-ug_next_gid() {
-  local g
-  g=$(dscl . -list /Groups PrimaryGroupID 2>/dev/null | awk '$NF ~ /^[0-9]+$/ && $NF > m { m = $NF } END { print m + 1 }') || g=0
-  (( g < 400 )) && g=400
-  printf '%s\n' "$g"
-}
+ug_next_gid() { ug_next_id Groups PrimaryGroupID 400; }
 ug_stage_group_dump() {
   local raw
   raw=$(dscl -plist . -readall /Groups RecordName GroupMembership GroupMembers NestedGroups GeneratedUID 2>/dev/null) && [[ -n $raw ]] || return 1
@@ -197,22 +189,21 @@ end
 exit(0)
 ' "$ug_stage_name" "$user_guid" >/dev/null 2>&1
 }
+ug_id_count() { dscl . -list "/$1" "$2" 2>/dev/null | awk -v id="$3" '$NF == id { n++ } END { print n + 0 }'; }
 ug_stage_group_check() {
-  local gid=$1 count
+  local gid=$1
   [[ $gid =~ ^[0-9]+$ ]] && (( gid >= 400 )) || return 1
   [[ $(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) == "$gid" ]] || return 1
-  count=$(dscl . -list /Groups PrimaryGroupID 2>/dev/null | awk -v id="$gid" '$NF == id { n++ } END { print n + 0 }') || return 1
-  [[ $count == 1 ]] || return 1
+  [[ $(ug_id_count Groups PrimaryGroupID "$gid") == 1 ]] || return 1
   ug_stage_group_clean || return 1
   return 0
 }
 ug_stage_user_check() {
-  local uid=$1 gid=$2 count
+  local uid=$1 gid=$2
   [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] && (( uid >= 400 && gid >= 400 )) || return 1
   ug_stage_group_check "$gid" || return 1
   ug_user_check "$ug_stage_name" "$uid" "$gid" /usr/bin/false /var/empty || return 1
-  count=$(dscl . -list /Users UniqueID 2>/dev/null | awk -v id="$uid" '$NF == id { n++ } END { print n + 0 }') || return 1
-  [[ $count == 1 ]]
+  [[ $(ug_id_count Users UniqueID "$uid") == 1 ]]
 }
 ug_stage_group_make() {
   local gid=$1

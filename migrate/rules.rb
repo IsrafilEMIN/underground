@@ -94,60 +94,52 @@ module UG
       fail!(76, 'unsafe_transfer', 'unsafe transfer') unless flags?(data, 'consistent_copy', 'originals_intact', 'separate_logins', 'single_writer')
     end
 
+    def self.check_reauthorization!(record)
+      fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(record['credential_references']) &&
+        record['credential_values_copied'] == false && record['session_copied'] == false &&
+        record['old_account_preserved'] == true
+      fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(record['credential_references'])
+    end
+
     def self.check_restore(data, now)
       backup = data['backup']
       drill = data['restore']
       fail!(76, 'unverified_backup', 'unverified backup') unless backup.is_a?(Hash) && digest?(backup['sha256']) &&
         time?(backup['verified_at'], now) && flags?(backup, 'encrypted', 'protected')
       only_fields(backup, BACKUP_FIELDS)
-      if backup.key?('same_volume') && ![true, false].include?(backup['same_volume'])
-        fail!(76, 'unverified_backup', 'unverified backup')
-      end
-      if backup.key?('source_volume') && !text?(backup['source_volume'])
-        fail!(76, 'unverified_backup', 'unverified backup')
-      end
+      fail!(76, 'unverified_backup', 'unverified backup') if
+        (backup.key?('same_volume') && ![true, false].include?(backup['same_volume'])) ||
+        (backup.key?('source_volume') && !text?(backup['source_volume']))
       fail!(76, 'not_independent', 'not independent') if backup['same_volume'] == true
       fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
       fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
         time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
       only_fields(drill, RESTORE_FIELDS)
-      if drill.key?('target_volume') && !text?(drill['target_volume'])
-        fail!(76, 'unverified_backup', 'unverified backup')
-      end
+      fail!(76, 'unverified_backup', 'unverified backup') if drill.key?('target_volume') && !text?(drill['target_volume'])
       if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
         fail!(76, 'not_independent', 'not independent')
       end
-      if drill.key?('target_owner')
-        fail!(77, 'metadata_mismatch', 'metadata mismatch') unless drill['target_owner'].is_a?(String) &&
-          drill['target_owner'].match?(/\A[0-9]+:[0-9]+\z/)
-      end
+      fail!(77, 'metadata_mismatch', 'metadata mismatch') if drill.key?('target_owner') &&
+        !(text?(drill['target_owner']) && drill['target_owner'].match?(/\A[0-9]+:[0-9]+\z/))
       fail!(76, 'not_independent', 'not independent') unless flags?(drill, 'fresh_root', 'original_absent')
       fail!(76, 'unsafe_restore', 'unsafe restore') unless flags?(drill, 'launches_disabled', 'reauthorization_required', 'stores_reopened')
-      direct_reauth = %w[credential_references credential_values_copied session_copied old_account_preserved].any? { |key| drill.key?(key) }
+      direct_reauth = REAUTH_FIELDS.any? { |key| drill.key?(key) }
       if drill.key?('reauthorization')
         fail!(76, 'unsafe_restore', 'unsafe restore') if direct_reauth
         reauth = drill['reauthorization']
         fail!(76, 'unsafe_restore', 'unsafe restore') unless reauth.is_a?(Hash)
         only_fields(reauth, REAUTH_FIELDS)
-        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
-          reauth['credential_values_copied'] == false && reauth['session_copied'] == false &&
-          reauth['old_account_preserved'] == true
-        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(reauth['credential_references'])
+        check_reauthorization!(reauth)
       elsif direct_reauth
-        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(drill['credential_references']) &&
-          drill['credential_values_copied'] == false && drill['session_copied'] == false &&
-          drill['old_account_preserved'] == true
-        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(drill['credential_references'])
+        check_reauthorization!(drill)
       end
       if drill.key?('newer_work')
         newer = drill['newer_work']
         fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return') unless newer.is_a?(Hash)
         only_fields(newer, NEWER_WORK_FIELDS)
-        if newer.key?('present') && ![true, false].include?(newer['present'])
-          fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
-        end
         present = newer.key?('present') ? newer['present'] : true
-        if present && newer['preserved_separately'] != true
+        if (newer.key?('present') && ![true, false].include?(newer['present'])) ||
+           (present && newer['preserved_separately'] != true)
           fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
         end
         fail!(76, 'unsafe_restore', 'unsafe restore') if newer['merged'] == true
@@ -158,19 +150,29 @@ module UG
       fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
     end
 
-    def self.approval_valid?(approval, data, review_at, now)
-      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
-        approval['action'] == 'remove' && approval['account'] == data['old_account'] &&
-        approval['sha256'] == data['backup']['sha256'] && time?(approval['approved_at'], now) &&
-        approval['approved_at'] >= review_at && approval['approved_at'] >= data['restore']['accepted_at']
+    def self.approval_matches?(approval, data, review_at, now)
+      backup = data['backup']
+      approval['action'] == 'remove' &&
+        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
+        time?(approval['approved_at'], now) && approval['approved_at'] >= review_at && approval['approved_at'] >= data['restore']['accepted_at']
     end
 
-    def self.check_retire(data, now)
+    def self.approval_valid?(approval, data, review_at, now)
+      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
+        approval_matches?(approval, data, review_at, now)
+    end
+
+    def self.review_time(data, now)
       handovers = data['handovers']
       inactive = data['inactive_since']
       fail!(76, 'incomplete_switch', 'incomplete switch') unless flags?(data, 'switch_complete', 'independent_operation') &&
         text?(data['old_account']) && time?(inactive, now) && handovers.is_a?(Array) &&
         !handovers.empty? && handovers.all? { |t| time?(t, now) }
+      [handovers, [handovers.max, inactive].max + HOLD]
+    end
+
+    def self.check_retire(data, now)
+      handovers, review = review_time(data, now)
       if data['rehearsal'] == true
         fail!(76, 'incomplete_switch', 'isolated rehearsal is not a real switch', 'run the real switch before retirement')
       end
@@ -181,21 +183,17 @@ module UG
           next unless item.is_a?(Hash)
           values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback'], item['reason'], item['replacement']]
           values.concat(item['consumers']) if item['consumers'].is_a?(Array)
-          hit = values.any? { |value| value.is_a?(String) && value.include?(old) }
-          fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement') if hit
+          fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement') if
+            values.any? { |value| value.is_a?(String) && value.include?(old) }
         end
       end
       last = handovers.max
-      review = [last, inactive].max + HOLD
       fail!(76, 'hold', '30-day hold') if now < review
       backup = data['backup']
       fail!(76, 'backup_predates_switch', 'backup predates switch') if backup['verified_at'] < last
       approval = data['approval']
       fail!(2, 'owner_approval', 'explicit owner approval', 'obtain explicit owner approval for remove') unless approval.is_a?(Hash)
-      fail!(76, 'owner_approval', 'owner approval') unless approval['action'] == 'remove' &&
-        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
-        time?(approval['approved_at'], now) && approval['approved_at'] >= review &&
-        approval['approved_at'] >= data['restore']['accepted_at']
+      fail!(76, 'owner_approval', 'owner approval') unless approval_matches?(approval, data, review, now)
       only_fields(approval, APPROVAL_FIELDS)
     end
   end

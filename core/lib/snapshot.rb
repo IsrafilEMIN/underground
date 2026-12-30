@@ -305,29 +305,26 @@ module UG
         st = Files.lstat(abs)
         next unless st
         check_data_node!(st, rel, where, owner_text, hard_text)
-        if st.file?
-          add_size.call(st.size)
-          entries << entry_for(abs, rel, st)
-        else
-          entries << entry_for(abs, rel, st)
-          error = lambda do |reason, path, _st|
-            child = "#{rel}/#{path.delete_prefix("#{abs}/")}"
-            if reason == :link
-              raise unsafe!("symlink in the #{where} at #{child}; replace it with a real path")
-            elsif reason == :missing
-              raise Errno::ENOENT, path
-            else
-              raise unsafe!("#{child} is not a plain file or folder")
-            end
+        add_size.call(st.size) if st.file?
+        entries << entry_for(abs, rel, st)
+        next unless st.directory?
+        error = lambda do |reason, path, _st|
+          child = "#{rel}/#{path.delete_prefix("#{abs}/")}"
+          if reason == :link
+            raise unsafe!("symlink in the #{where} at #{child}; replace it with a real path")
+          elsif reason == :missing
+            raise Errno::ENOENT, path
+          else
+            raise unsafe!("#{child} is not a plain file or folder")
           end
-          validate = lambda do |child_rel, _path, child_st|
-            check_data_node!(child_st, "#{rel}/#{child_rel}", where, nested_owner, nested_hard)
-            add_size.call(child_st.size) if child_st.file?
-            nil
-          end
-          Paths.walk(abs, validate: validate, error: error) do |child_rel, path, child_st|
-            entries << entry_for(path, "#{rel}/#{child_rel}", child_st)
-          end
+        end
+        validate = lambda do |child_rel, _path, child_st|
+          check_data_node!(child_st, "#{rel}/#{child_rel}", where, nested_owner, nested_hard)
+          add_size.call(child_st.size) if child_st.file?
+          nil
+        end
+        Paths.walk(abs, validate: validate, error: error) do |child_rel, path, child_st|
+          entries << entry_for(path, "#{rel}/#{child_rel}", child_st)
         end
       end
       entries.sort_by { |e| e['path'] }
@@ -357,10 +354,7 @@ module UG
         raise unsafe!("the tool version contains the hard link #{rel}") if st.file? && st.nlink > 1
         nil
       end
-      Paths.walk(dir, validate: validate, error: error) do |rel, path, st|
-        entries << entry_for(path, rel, st, max_bytes: MAX_TOOL_FILE)
-      end
-      entries.sort_by { |e| e['path'] }
+      walk_tree_entries!(dir, max_bytes: MAX_TOOL_FILE, validate: validate, error: error)
     end
 
     def data_tree_entries!(root, entries)
@@ -382,7 +376,6 @@ module UG
       rst = Files.lstat(root)
       raise snapshot_bad!("snapshot verification: #{root} is missing", 77) unless rst
       raise snapshot_bad!("snapshot verification: #{root} is not a plain folder", 77) unless rst.directory? && !rst.symlink?
-      entries = []
       error = lambda do |reason, path, _st|
         rel = path.delete_prefix("#{root}/")
         if reason == :link
@@ -395,7 +388,12 @@ module UG
           raise snapshot_bad!("snapshot verification: #{rel} is a special file", 77)
         end
       end
-      Paths.walk(root, hardlink: true, error: error) do |rel, path, st|
+      walk_tree_entries!(root, max_bytes: max_bytes, hardlink: true, error: error)
+    end
+
+    def walk_tree_entries!(root, max_bytes:, hardlink: false, validate: nil, error: nil)
+      entries = []
+      Paths.walk(root, hardlink: hardlink, validate: validate, error: error) do |rel, path, st|
         entries << entry_for(path, rel, st, max_bytes: max_bytes)
       end
       entries.sort_by { |e| e['path'] }
@@ -413,32 +411,33 @@ module UG
       File.join(pairs_dir, tool_name, slot)
     end
 
+    def pair_bad!(slot, detail)
+      raise snapshot_bad!("snapshot verification: pair #{slot} #{detail}", 77)
+    end
+
     def verify_pair!(slot, tool_name)
       dir = pair_path(slot, tool_name)
-      raise snapshot_bad!("snapshot verification: pair #{slot} is missing", 77) unless Files.lstat(dir)
+      pair_bad!(slot, 'is missing') unless Files.lstat(dir)
       dst = File.lstat(dir)
-      raise snapshot_bad!("snapshot verification: pair #{slot} is not a plain folder", 77) unless dst.directory? && !dst.symlink?
+      pair_bad!(slot, 'is not a plain folder') unless dst.directory? && !dst.symlink?
       jpath = File.join(dir, 'pair.json')
       raw = Files.read(jpath, MAX_PAIR_JSON)
-      raise snapshot_bad!("snapshot verification: pair #{slot} has no readable manifest", 77) if raw.nil?
+      pair_bad!(slot, 'has no readable manifest') if raw.nil?
       record = begin
         JSON.parse(raw)
       rescue JSON::ParserError
-        raise snapshot_bad!("snapshot verification: pair #{slot} manifest is not valid JSON", 77)
+        pair_bad!(slot, 'manifest is not valid JSON')
       end
-      unless record.is_a?(Hash) && record['format'] == 1 && record['tool'] == tool_name &&
-             record['version'].is_a?(String) && VERSION_RE.match?(record['version']) &&
-             record['tool_entries'].is_a?(Array) && record['data_entries'].is_a?(Array) &&
-             record['tool_digest'].is_a?(String) && record['data_digest'].is_a?(String) &&
-             record['pair_digest'].is_a?(String)
-        raise snapshot_bad!("snapshot verification: pair #{slot} manifest is incomplete", 77)
-      end
-      unless record['pair_digest'] == pair_digest_for(record)
-        raise snapshot_bad!("snapshot verification: pair #{slot} manifest digest does not match", 77)
-      end
+      valid = record.is_a?(Hash) && record['format'] == 1 && record['tool'] == tool_name &&
+              record['version'].is_a?(String) && VERSION_RE.match?(record['version']) &&
+              record['tool_entries'].is_a?(Array) && record['data_entries'].is_a?(Array) &&
+              record['tool_digest'].is_a?(String) && record['data_digest'].is_a?(String) &&
+              record['pair_digest'].is_a?(String)
+      pair_bad!(slot, 'manifest is incomplete') unless valid
+      pair_bad!(slot, 'manifest digest does not match') unless record['pair_digest'] == pair_digest_for(record)
       unless record['tool_digest'] == digest_entries(record['tool_entries']) &&
              record['data_digest'] == digest_entries(record['data_entries'])
-        raise snapshot_bad!("snapshot verification: pair #{slot} record digest does not match", 77)
+        pair_bad!(slot, 'record digest does not match')
       end
       tool_actual = tree_entries!(File.join(dir, 'tool'), max_bytes: MAX_TOOL_FILE)
       data_actual = data_tree_entries!(File.join(dir, 'data'), record['data_entries'])
@@ -509,9 +508,14 @@ module UG
       end
       return if pending['stateless']
       paths = accepted.dig('access', 'paths') || pending['rel_paths'] || []
-      live = walk_home_entries(paths)
-      unless digest_entries(live) == accepted['data_digest']
-        raise snapshot_bad!('snapshot verification: the live data does not match the accepted record', 77)
+      check_live_data!(paths, accepted['data_digest'],
+                       'snapshot verification: the live data does not match the accepted record', 77)
+    end
+
+    def check_live_data!(paths, expected, message, code = 77, stateless: false)
+      live = stateless ? [] : walk_home_entries(paths || [])
+      unless digest_entries(live) == expected
+        raise snapshot_bad!(message, code)
       end
     end
 
@@ -529,21 +533,22 @@ module UG
       end
     end
 
-    def copy_file_validated!(source, dst, entry, mode, max_bytes, error_code)
-      error = lambda do |reason, path, _st|
-        case reason
-        when :large
-          raise unsafe!('the data is too large', 'use a smaller data set')
-        when :missing, :not_file
+    def copy_error!(error_code, written: false)
+      lambda do |reason, path, _st|
+        raise unsafe!('the data is too large', 'use a smaller data set') if reason == :large
+        if reason == :missing || reason == :not_file
           raise snapshot_bad!("snapshot verification: #{path} is not a plain file", error_code)
-        when :changed, :size, :sha
-          raise snapshot_bad!("snapshot verification: #{path} changed while copying", error_code)
-        else
+        end
+        if written && ![:changed, :size, :sha].include?(reason)
           raise snapshot_bad!("snapshot verification: #{path} cannot be written", error_code)
         end
+        raise snapshot_bad!("snapshot verification: #{path} changed while copying", error_code)
       end
+    end
+
+    def copy_file_validated!(source, dst, entry, mode, max_bytes, error_code)
       Paths.copy_file(source, dst, mode: mode, expected_sha: entry['sha256'], expected_size: entry['size'],
-                      max_bytes: max_bytes, error: error)
+                      max_bytes: max_bytes, error: copy_error!(error_code, written: true))
     end
 
     def make_target_parents!(root, rel_path, mode = 0o700)
@@ -577,23 +582,22 @@ module UG
         end
       end
       ordered.each do |entry|
-        next unless entry['type'] == 'dir'
         dst = File.join(dest_root, entry['path'])
-        make_target_parents!(dest_root, entry['path']) if rel_paths.nil?
-        Dir.mkdir(dst) unless Files.lstat(dst)
-        File.chmod(0o700, dst)
-      end
-      ordered.each do |entry|
-        next unless entry['type'] == 'file'
-        parent = File.dirname(File.join(dest_root, entry['path']))
-        next if Files.lstat(parent)
-        if rel_paths
-          Dir.mkdir(parent)
+        if entry['type'] == 'dir'
+          make_target_parents!(dest_root, entry['path']) if rel_paths.nil?
+          Dir.mkdir(dst) unless Files.lstat(dst)
+          File.chmod(0o700, dst)
         else
-          make_target_parents!(dest_root, entry['path'])
-          Dir.mkdir(parent) unless Files.lstat(parent)
+          parent = File.dirname(dst)
+          next if Files.lstat(parent)
+          if rel_paths
+            Dir.mkdir(parent)
+          else
+            make_target_parents!(dest_root, entry['path'])
+            Dir.mkdir(parent) unless Files.lstat(parent)
+          end
+          File.chmod(0o700, parent)
         end
-        File.chmod(0o700, parent)
       end
     end
 
@@ -624,9 +628,9 @@ module UG
       options = { rel_paths: rel_paths, file_mode: file_mode, dir_mode: dir_mode, max_bytes: max_bytes,
                   account_target: account_target, error_code: error_code }
       if reader == :account && writer == :local
-        copy_tree_account_reader(source_root, ordered, dest_root, **options, after_file: after_file)
+        copy_tree_account(source_root, ordered, dest_root, reader: true, **options, after_file: after_file)
       elsif reader == :local && writer == :account
-        copy_tree_account_writer(source_root, ordered, dest_root, **options)
+        copy_tree_account(source_root, ordered, dest_root, reader: false, **options)
       elsif reader == :account && writer == :account
         run_as_account { copy_tree_local(source_root, ordered, dest_root, **options, after_file: nil) }
       else
@@ -635,15 +639,8 @@ module UG
     end
 
     def stream_entry_from_source!(source, entry, out_io, max_bytes, error_code)
-      error = lambda do |reason, path, _st|
-        raise unsafe!('the data is too large', 'use a smaller data set') if reason == :large
-        if reason == :missing || reason == :not_file
-          raise snapshot_bad!("snapshot verification: #{path} is not a plain file", error_code)
-        end
-        raise snapshot_bad!("snapshot verification: #{path} changed while copying", error_code)
-      end
       Paths.copy_stream(source, out_io, expected_size: entry['size'], expected_sha: entry['sha256'],
-                        max_bytes: max_bytes, error: error)
+                        max_bytes: max_bytes, error: copy_error!(error_code))
     rescue Errno::EPIPE, IOError
       raise snapshot_bad!("snapshot verification: #{source} copy ended early", error_code)
     end
@@ -694,22 +691,9 @@ module UG
     end
 
     def account_child(ctl_w, ctl_r, data_keep, data_drop)
-      fork do
-        close_io(data_drop, ctl_r)
-        begin
-          prepare_account_child!
-          yield ctl_w, data_keep
-          ctl_w.puts(JSON.generate([:done]))
-        rescue Exception => error
-          begin
-            ctl_w.puts(JSON.generate(account_error_payload(error)))
-          rescue StandardError
-            nil
-          end
-        ensure
-          close_io(data_keep, ctl_w)
-          exit!(0)
-        end
+      fork_account(ctl_w, drop: [data_drop, ctl_r], keep: [data_keep]) do
+        yield ctl_w, data_keep
+        ctl_w.puts(JSON.generate([:done]))
       end
     end
 
@@ -725,71 +709,67 @@ module UG
       nil
     end
 
-    def copy_tree_account_reader(source_root, ordered, dest_root, rel_paths:, file_mode:, dir_mode:,
-                                 max_bytes:, after_file:, account_target:, error_code:)
-      prepare_copy_target(dest_root, ordered, rel_paths)
+    def copy_tree_account(source_root, ordered, dest_root, reader:, rel_paths:, file_mode:, dir_mode:,
+                          max_bytes:, account_target:, error_code:, after_file: nil)
       files = ordered.select { |e| e['type'] == 'file' }
       ctl_r, ctl_w = IO.pipe
       data_r, data_w = IO.pipe
-      pid = account_child(ctl_w, ctl_r, data_w, data_r) do |_ctl, out|
-        files.each do |entry|
-          stream_entry_from_source!(File.join(source_root, entry['path']), entry, out, max_bytes, error_code)
-        end
-      end
-      close_io(data_w, ctl_w)
-      begin
-        files.each do |entry|
-          check_entry_target!(entry, account_target)
-          dst = File.join(dest_root, entry['path'])
-          receive_entry_to_file!(data_r, dst, entry, file_mode.call(entry), error_code)
-          after_file.call(entry) if after_file
-        end
-        finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
-        message = read_account_message(ctl_r)
-        raise_account_payload(message) unless message[0] == 'done'
-      rescue StandardError => parent_error
-        close_io(data_r)
-        child_error = account_child_error(ctl_r)
-        raise child_error if child_error && parent_error.message.include?('copy ended early')
-        raise parent_error
-      ensure
-        close_io(data_r, ctl_r)
-        wait_child(pid)
-      end
-    end
-
-    def copy_tree_account_writer(source_root, ordered, dest_root, rel_paths:, file_mode:, dir_mode:,
-                                 max_bytes:, account_target:, error_code:)
-      files = ordered.select { |e| e['type'] == 'file' }
-      ctl_r, ctl_w = IO.pipe
-      data_r, data_w = IO.pipe
-      pid = account_child(ctl_w, ctl_r, data_r, data_w) do |ctl, inp|
+      if reader
         prepare_copy_target(dest_root, ordered, rel_paths)
-        ctl.puts(JSON.generate([:ready]))
-        files.each do |entry|
-          check_entry_target!(entry, account_target)
-          dst = File.join(dest_root, entry['path'])
-          receive_entry_to_file!(inp, dst, entry, file_mode.call(entry), error_code)
+        pid = account_child(ctl_w, ctl_r, data_w, data_r) do |_ctl, out|
+          files.each do |entry|
+            stream_entry_from_source!(File.join(source_root, entry['path']), entry, out, max_bytes, error_code)
+          end
         end
-        finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
-      end
-      close_io(data_r, ctl_w)
-      begin
-        message = read_account_message(ctl_r)
-        raise_account_payload(message) unless message[0] == 'ready'
-        files.each do |entry|
-          stream_entry_from_source!(File.join(source_root, entry['path']), entry, data_w, max_bytes, error_code)
+        close_io(data_w, ctl_w)
+        begin
+          files.each do |entry|
+            check_entry_target!(entry, account_target)
+            dst = File.join(dest_root, entry['path'])
+            receive_entry_to_file!(data_r, dst, entry, file_mode.call(entry), error_code)
+            after_file.call(entry) if after_file
+          end
+          finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
+          message = read_account_message(ctl_r)
+          raise_account_payload(message) unless message[0] == 'done'
+        rescue StandardError => parent_error
+          close_io(data_r)
+          child_error = account_child_error(ctl_r)
+          raise child_error if child_error && parent_error.message.include?('copy ended early')
+          raise parent_error
+        ensure
+          close_io(data_r, ctl_r)
+          wait_child(pid)
         end
-        message = read_account_message(ctl_r)
-        raise_account_payload(message) unless message[0] == 'done'
-      rescue StandardError => parent_error
-        close_io(data_w)
-        child_error = account_child_error(ctl_r)
-        raise child_error if child_error && (parent_error.is_a?(SystemCallError) || parent_error.is_a?(IOError))
-        raise parent_error
-      ensure
-        close_io(data_w, ctl_r)
-        wait_child(pid)
+      else
+        pid = account_child(ctl_w, ctl_r, data_r, data_w) do |ctl, inp|
+          prepare_copy_target(dest_root, ordered, rel_paths)
+          ctl.puts(JSON.generate([:ready]))
+          files.each do |entry|
+            check_entry_target!(entry, account_target)
+            dst = File.join(dest_root, entry['path'])
+            receive_entry_to_file!(inp, dst, entry, file_mode.call(entry), error_code)
+          end
+          finish_copy_dirs(dest_root, ordered, dir_mode) if dir_mode
+        end
+        close_io(data_r, ctl_w)
+        begin
+          message = read_account_message(ctl_r)
+          raise_account_payload(message) unless message[0] == 'ready'
+          files.each do |entry|
+            stream_entry_from_source!(File.join(source_root, entry['path']), entry, data_w, max_bytes, error_code)
+          end
+          message = read_account_message(ctl_r)
+          raise_account_payload(message) unless message[0] == 'done'
+        rescue StandardError => parent_error
+          close_io(data_w)
+          child_error = account_child_error(ctl_r)
+          raise child_error if child_error && (parent_error.is_a?(SystemCallError) || parent_error.is_a?(IOError))
+          raise parent_error
+        ensure
+          close_io(data_w, ctl_r)
+          wait_child(pid)
+        end
       end
     end
 
@@ -801,113 +781,134 @@ module UG
       partial
     end
 
+    def copy_tool_tree!(source, entries, dest, mismatch = nil, file_mode: nil, dir_mode: nil, seal: false)
+      copy_tree(source, entries, dest,
+                file_mode: file_mode || ->(entry) { (entry['mode'] & 0o111) != 0 ? 0o500 : 0o400 },
+                dir_mode: dir_mode, max_bytes: MAX_TOOL_FILE, error_code: 1)
+      return unless mismatch
+      actual = tree_entries!(dest, max_bytes: MAX_TOOL_FILE)
+      raise mismatch.call unless content_entries(actual) == content_entries(entries)
+      seal_tree!(dest) if seal
+      actual
+    end
+
     def copy_tool_files!(tool, version, partial)
       entries = tool_entries_for(version, tool)
       tool_dst = File.join(partial, 'tool')
       Dir.mkdir(tool_dst, 0o700)
-      copy_tree(File.join(@root, 'tools', tool, version), entries, tool_dst,
-                file_mode: ->(entry) { (entry['mode'] & 0o111) != 0 ? 0o500 : 0o400 },
-                max_bytes: MAX_TOOL_FILE)
+      copy_tool_tree!(File.join(@root, 'tools', tool, version), entries, tool_dst)
       entries
     end
 
-    def create_pair!(tool, ts, _pending, decls, accepted)
-      @tool = tool
-      version = accepted['version']
-      pairs_tool_dir = File.join(pairs_dir, tool)
-      partial = partial_dir!(pairs_tool_dir)
+    def discard_partial!(partial)
+      remove_managed_tree!(partial) if partial && Files.lstat(partial)
+    rescue UG::Error
+      nil
+    end
+
+    def snapshot_bundle!(tool, version, parent, prefix, name, digest:, conflict:)
+      partial = partial_dir!(parent)
       begin
         tool_entries = copy_tool_files!(tool, version, partial)
-        stopped = false
-        stop_after = lambda do |_entry = nil|
-          next if stopped || !(@stop_at == 'snapshot' || @pause_at == 'snapshot')
-          stopped = true
-          test_stop!('snapshot')
-        end
-        data_entries = []
         data_dst = File.join(partial, 'data')
         Dir.mkdir(data_dst, 0o700)
-        if decls[:stateless]
-          stop_after.call
-        else
-          data_entries = walk_home_entries(decls[:rel_paths])
-          copy_tree(@home, data_entries, data_dst,
-                    reader: :account, writer: :local,
-                    file_mode: ->(_entry) { 0o400 },
-                    max_bytes: MAX_FILE, after_file: stop_after, error_code: 1)
-          again = walk_home_entries(decls[:rel_paths])
-          unless content_entries(again) == content_entries(data_entries)
-            raise snapshot_bad!('snapshot verification: the live data changed during the snapshot', 1)
-          end
-        end
-        actual_tool = tree_entries!(File.join(partial, 'tool'), max_bytes: MAX_TOOL_FILE)
-        unless content_entries(actual_tool) == content_entries(tool_entries)
-          raise snapshot_bad!('snapshot verification: the snapshot tool copy is incomplete', 1)
-        end
-        actual_data = data_tree_entries!(File.join(partial, 'data'), data_entries)
-        unless content_entries(actual_data) == content_entries(data_entries)
-          raise snapshot_bad!('snapshot verification: the snapshot data copy is incomplete', 1)
-        end
+        data_entries, extra = yield(partial, data_dst, tool_entries)
         record = {
           'format' => 1,
           'tool' => tool,
           'version' => version,
           'tool_digest' => digest_entries(tool_entries),
           'data_digest' => digest_entries(data_entries),
-          'config_commit' => decls[:config_commit],
-          'config_digest' => decls[:config_digest],
-          'external_plan_digest' => decls[:external_plan_digest],
-          'dependencies' => decls[:deps],
-          'access' => accepted['access'],
           'tool_entries' => tool_entries,
-          'data_entries' => data_entries,
-          'stateless' => decls[:stateless],
-          'verified_at' => iso
-        }
-        digest = pair_digest_for(record)
-        record['pair_digest'] = digest
-        Files.write(File.join(partial, 'pair.json'), JSON.generate(record) + "\n", 0o400)
+          'data_entries' => data_entries
+        }.merge(extra)
+        value = digest.call(record)
+        record["#{name}_digest"] = value
+        Files.write(File.join(partial, "#{name}.json"), JSON.generate(record) + "\n", 0o400)
         seal_tree!(partial)
-        slot = "pair-#{version}-#{digest[0, 12]}"
-        final = File.join(pairs_tool_dir, slot)
+        slot = "#{prefix}-#{version}-#{value[0, 12]}"
+        final = File.join(parent, slot)
         if Files.lstat(final)
-          existing = verify_pair!(slot, tool)
-          if existing['pair_digest'] == digest
-            begin
-              remove_managed_tree!(partial)
-            rescue UG::Error
-              nil
-            end
+          if conflict.call(slot, value)
+            discard_partial!(partial)
+            partial = nil
           else
             slot = "#{slot}-#{rand(1_000_000)}"
-            final = File.join(pairs_tool_dir, slot)
-            File.rename(partial, final)
+            File.rename(partial, File.join(parent, slot))
+            partial = nil
           end
         else
           File.rename(partial, final)
+          partial = nil
         end
-        partial = nil
-        verified = verify_pair!(slot, tool)
-        pairs = ts['pairs'].is_a?(Array) ? ts['pairs'] : []
-        unless pairs.any? { |p| p.is_a?(Hash) && p['slot'] == slot }
-          pairs << {
-            'version' => version,
-            'slot' => slot,
-            'pair_digest' => verified['pair_digest'],
-            'tool_digest' => verified['tool_digest'],
-            'data_digest' => verified['data_digest'],
-            'created_at' => iso
-          }
+        slot
+      ensure
+        discard_partial!(partial) if partial
+      end
+    end
+
+    def create_pair!(tool, ts, _pending, decls, accepted)
+      @tool = tool
+      version = accepted['version']
+      slot = begin
+        snapshot_bundle!(tool, version, File.join(pairs_dir, tool), 'pair', 'pair',
+                         digest: ->(record) { pair_digest_for(record) },
+                         conflict: ->(slot_name, digest) { verify_pair!(slot_name, tool)['pair_digest'] == digest }) do |partial, data_dst, tool_entries|
+          stopped = false
+          stop_after = lambda do |_entry = nil|
+            next if stopped || !(@stop_at == 'snapshot' || @pause_at == 'snapshot')
+            stopped = true
+            test_stop!('snapshot')
+          end
+          data_entries = []
+          if decls[:stateless]
+            stop_after.call
+          else
+            data_entries = walk_home_entries(decls[:rel_paths])
+            copy_tree(@home, data_entries, data_dst,
+                      reader: :account, writer: :local,
+                      file_mode: ->(_entry) { 0o400 },
+                      max_bytes: MAX_FILE, after_file: stop_after, error_code: 1)
+            again = walk_home_entries(decls[:rel_paths])
+            unless content_entries(again) == content_entries(data_entries)
+              raise snapshot_bad!('snapshot verification: the live data changed during the snapshot', 1)
+            end
+          end
+          actual_tool = tree_entries!(File.join(partial, 'tool'), max_bytes: MAX_TOOL_FILE)
+          unless content_entries(actual_tool) == content_entries(tool_entries)
+            raise snapshot_bad!('snapshot verification: the snapshot tool copy is incomplete', 1)
+          end
+          actual_data = data_tree_entries!(File.join(partial, 'data'), data_entries)
+          unless content_entries(actual_data) == content_entries(data_entries)
+            raise snapshot_bad!('snapshot verification: the snapshot data copy is incomplete', 1)
+          end
+          [data_entries, {
+            'config_commit' => decls[:config_commit],
+            'config_digest' => decls[:config_digest],
+            'external_plan_digest' => decls[:external_plan_digest],
+            'dependencies' => decls[:deps],
+            'access' => accepted['access'],
+            'stateless' => decls[:stateless],
+            'verified_at' => iso
+          }]
         end
-        ts['pairs'] = pairs
-        { 'slot' => slot, 'pair_digest' => verified['pair_digest'] }
-      rescue UG::Error
-        remove_managed_tree!(partial) if partial && Files.lstat(partial)
-        raise
       rescue SystemCallError => e
-        remove_managed_tree!(partial) if partial && Files.lstat(partial)
         raise snapshot_bad!("snapshot verification: #{e.message}", 1)
       end
+      verified = verify_pair!(slot, tool)
+      pairs = ts['pairs'].is_a?(Array) ? ts['pairs'] : []
+      unless pairs.any? { |p| p.is_a?(Hash) && p['slot'] == slot }
+        pairs << {
+          'version' => version,
+          'slot' => slot,
+          'pair_digest' => verified['pair_digest'],
+          'tool_digest' => verified['tool_digest'],
+          'data_digest' => verified['data_digest'],
+          'created_at' => iso
+        }
+      end
+      ts['pairs'] = pairs
+      { 'slot' => slot, 'pair_digest' => verified['pair_digest'] }
     end
 
     def preserve_failed!(tool, pending, ts, _state)
@@ -928,60 +929,28 @@ module UG
                          raise
                        end
                      end
-      parent = File.join(failed_dir, tool)
-      partial = partial_dir!(parent)
-      begin
-        tool_entries = copy_tool_files!(tool, version, partial)
-        data_dst = File.join(partial, 'data')
-        Dir.mkdir(data_dst, 0o700)
-        unless pending['stateless']
-          copy_tree(File.join(trial_dir, 'data'), data_entries, data_dst,
-                    reader: :account, writer: :local,
-                    file_mode: ->(entry) { entry['mode'] },
-                    dir_mode: ->(entry) { entry['mode'] },
-                    max_bytes: MAX_FILE, error_code: 1)
-        end
-        record = {
-          'format' => 1,
-          'tool' => tool,
-          'version' => version,
-          'tool_digest' => digest_entries(tool_entries),
-          'data_digest' => digest_entries(data_entries),
-          'tool_entries' => tool_entries,
-          'data_entries' => data_entries,
-          'rejected_at' => iso,
-          'trial_digest' => pending['trial_digest']
-        }
-        fields = record.values_at('tool', 'version', 'tool_digest', 'data_digest')
-        digest = Digest::SHA256.hexdigest(JSON.generate(fields))
-        record['failed_digest'] = digest
-        Files.write(File.join(partial, 'failed.json'), JSON.generate(record) + "\n", 0o400)
-        seal_tree!(partial)
-        slot = "failed-#{version}-#{digest[0, 12]}"
-        final = File.join(parent, slot)
-        if Files.lstat(final)
-          begin
-            remove_managed_tree!(partial)
-          rescue UG::Error
-            nil
+      slot = begin
+        snapshot_bundle!(tool, version, File.join(failed_dir, tool), 'failed', 'failed',
+                         digest: ->(record) { Digest::SHA256.hexdigest(JSON.generate(record.values_at('tool', 'version', 'tool_digest', 'data_digest'))) },
+                         conflict: ->(_slot, _digest) { true }) do |_partial, data_dst, _tool_entries|
+          unless pending['stateless']
+            copy_tree(File.join(trial_dir, 'data'), data_entries, data_dst,
+                      reader: :account, writer: :local,
+                      file_mode: ->(entry) { entry['mode'] },
+                      dir_mode: ->(entry) { entry['mode'] },
+                      max_bytes: MAX_FILE, error_code: 1)
           end
-        else
-          File.rename(partial, final)
+          [data_entries, { 'rejected_at' => iso, 'trial_digest' => pending['trial_digest'] }]
         end
-        partial = nil
-        failed = ts['failed'].is_a?(Array) ? ts['failed'] : []
-        unless failed.any? { |f| f.is_a?(Hash) && f['slot'] == slot }
-          failed << { 'version' => version, 'slot' => slot, 'at' => iso, 'trial_digest' => pending['trial_digest'] }
-        end
-        ts['failed'] = failed
-        remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
-      rescue UG::Error
-        remove_managed_tree!(partial) if partial && Files.lstat(partial)
-        raise
       rescue SystemCallError => e
-        remove_managed_tree!(partial) if partial && Files.lstat(partial)
         raise unsafe!("preserve failed trial work: #{e.message}; the previous pair was not changed")
       end
+      failed = ts['failed'].is_a?(Array) ? ts['failed'] : []
+      unless failed.any? { |f| f.is_a?(Hash) && f['slot'] == slot }
+        failed << { 'version' => version, 'slot' => slot, 'at' => iso, 'trial_digest' => pending['trial_digest'] }
+      end
+      ts['failed'] = failed
+      remove_trial_dir!(trial_dir) if Files.lstat(trial_dir)
     end
 
     def restore_tool_version!(tool, record, pair_slot)
@@ -1002,14 +971,9 @@ module UG
       staged = File.join(dir, ".restore-#{version}-#{Process.pid}-#{rand(1_000_000)}")
       Dir.mkdir(staged, 0o700)
       begin
-        copy_tree(File.join(pair_path(pair_slot, tool), 'tool'), record['tool_entries'], staged,
-                  file_mode: ->(entry) { entry['mode'] },
-                  dir_mode: ->(entry) { entry['mode'] },
-                  max_bytes: MAX_TOOL_FILE, error_code: 1)
-        staged_entries = tree_entries!(staged, max_bytes: MAX_TOOL_FILE)
-        unless content_entries(staged_entries) == content_entries(record['tool_entries'])
-          raise snapshot_bad!('snapshot verification: restored tool bytes do not match the protected pair', 77)
-        end
+        copy_tool_tree!(File.join(pair_path(pair_slot, tool), 'tool'), record['tool_entries'], staged,
+                        -> { snapshot_bad!('snapshot verification: restored tool bytes do not match the protected pair', 77) },
+                        file_mode: ->(entry) { entry['mode'] }, dir_mode: ->(entry) { entry['mode'] })
         File.rename(staged, target)
         staged = nil
       ensure
@@ -1033,6 +997,7 @@ module UG
       unless digest_entries(live) == digest_entries(canonical)
         raise snapshot_bad!('data mismatch: the restored data does not match the protected pair', 77)
       end
+      live
     end
   end
 end

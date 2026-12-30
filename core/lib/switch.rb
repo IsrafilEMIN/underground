@@ -3,6 +3,7 @@ require 'socket'
 require 'timeout'
 require_relative 'services'
 require_relative 'paths'
+require_relative 'process'
 require_relative 'cli'
 require 'etc'
 
@@ -37,7 +38,7 @@ module UG
     def execute(argv, program: 'ug-switch', spec: CLI::SPECS.fetch(program), before_owner: nil)
       %w[INT TERM HUP].each { |signal| Signal.trap(signal) { raise Interrupt } }
       if argv == ['help', 'exits']
-        puts File.read(File.join(__dir__, 'exit-codes'))
+        puts Result.codes_text
         return 0
       end
       args = CLI.parse(program, argv, spec)
@@ -83,20 +84,20 @@ module UG
       end
       0
     rescue Error => e
-      failure(program, json, e.code, e.id, e.message, e.action)
+      failure(program, json, e)
     rescue Interrupt, SignalException
-      failure(program, json, 1, 'switch-interrupted', 'the switch was interrupted', 'check the service state before trying again')
+      failure(program, json, Error.new(1, 'switch-interrupted', 'the switch was interrupted', 'check the service state before trying again'))
     rescue StandardError
-      failure(program, json, 70, 'switch-crashed', 'the switch failed unexpectedly', 'read the log and fix the program')
+      failure(program, json, Error.new(70, 'switch-crashed', 'the switch failed unexpectedly', 'read the log and fix the program'))
     end
 
-    def failure(program, json, code, id, text, action)
+    def failure(program, json, error)
       if json
-        emit(program, 'format' => 1, 'code' => code, 'id' => id, 'text' => text, 'do' => action)
+        emit(program, 'format' => 1, 'code' => error.code, 'id' => error.id, 'text' => error.message, 'do' => error.action)
       else
-        warn "#{program}: #{text}; #{action || 'read the reason'}"
+        warn "#{program}: #{error.message}; #{error.action || 'read the reason'}"
       end
-      exit code
+      exit error.code
     end
   end
 
@@ -136,8 +137,6 @@ module UG
           end
           @identity = [lst.dev, lst.ino]
           @matches = 0
-        rescue UG::Error
-          raise
         rescue SystemCallError, IOError
           unsafe!("the receipt file #{@path} could not be read")
         end
@@ -146,43 +145,36 @@ module UG
       def received?
         data = appended_bytes
         last = data.rindex("\n")
-        partial = false
-        if last
-          complete = data.byteslice(0, last + 1)
-          partial = last + 1 < data.bytesize
-          consume(complete)
-          @offset += complete.bytesize
-        else
-          partial = !data.empty?
-        end
-        return false if partial
-        @matches == 1
+        return @matches == 1 if last.nil? && data.empty?
+        return false unless last
+        complete = data.byteslice(0, last + 1)
+        consume(complete)
+        @offset += complete.bytesize
+        last + 1 == data.bytesize && @matches == 1
       end
 
       def reject_existing_duplicates!(allowed)
-        duplicate! if @existing_matches > 1 + allowed
+        receipt_error!('the receipt file has a duplicate record for this move') if @existing_matches > 1 + allowed
       end
 
       private
 
       def appended_bytes
         lst = Files.lstat(@path)
-        rotated! unless lst
+        receipt_error!('the receipt file was rotated or replaced') unless lst
         if Services.receipt_problem(lst, nil, [0, Process.uid], false, true)
           unsafe!("the receipt file #{@path} is not a plain readable file")
         end
-        rotated! unless [lst.dev, lst.ino] == @identity
-        truncated! if lst.size < @offset
-        too_large! if lst.size - @offset > MAX_BYTES
+        receipt_error!('the receipt file was rotated or replaced') unless [lst.dev, lst.ino] == @identity
+        receipt_error!('the receipt file was truncated') if lst.size < @offset
+        receipt_error!('the receipt file has too much new data') if lst.size - @offset > MAX_BYTES
         chunk = Files.read(@path, MAX_BYTES, offset: @offset, before: lst)
         after = Files.lstat(@path)
-        rotated! unless after && [after.dev, after.ino] == @identity
-        truncated! if after.size < @offset
-        too_large! if after.size - @offset > MAX_BYTES
+        receipt_error!('the receipt file was rotated or replaced') unless after && [after.dev, after.ino] == @identity
+        receipt_error!('the receipt file was truncated') if after.size < @offset
+        receipt_error!('the receipt file has too much new data') if after.size - @offset > MAX_BYTES
         unsafe!("the receipt file #{@path} could not be read") unless chunk
         chunk
-      rescue UG::Error
-        raise
       rescue SystemCallError, IOError
         unsafe!("the receipt file #{@path} could not be read")
       end
@@ -192,43 +184,19 @@ module UG
         lines.pop
         lines.each do |line|
           text = line.dup.force_encoding(Encoding::UTF_8)
-          malformed! unless text.valid_encoding?
+          receipt_error!('the receipt file has a malformed record') unless text.valid_encoding?
           record = begin
             Files.strict_json(text)
           rescue JSON::ParserError, EncodingError
-            malformed!
+            receipt_error!('the receipt file has a malformed record')
           end
           unless record.is_a?(Hash) && record['service'].is_a?(String) && record['move_id'].is_a?(String)
-            malformed!
+            receipt_error!('the receipt file has a malformed record')
           end
-          mismatched! if record['service'] != @name || record['move_id'] != @move_id
+          receipt_error!('the receipt file has a mismatched record') if record['service'] != @name || record['move_id'] != @move_id
           @matches += 1
-          duplicate! if @matches > 1
+          receipt_error!('the receipt file has a duplicate record for this move') if @matches > 1
         end
-      end
-
-      def rotated!
-        receipt_error!('the receipt file was rotated or replaced')
-      end
-
-      def truncated!
-        receipt_error!('the receipt file was truncated')
-      end
-
-      def malformed!
-        receipt_error!('the receipt file has a malformed record')
-      end
-
-      def mismatched!
-        receipt_error!('the receipt file has a mismatched record')
-      end
-
-      def duplicate!
-        receipt_error!('the receipt file has a duplicate record for this move')
-      end
-
-      def too_large!
-        receipt_error!('the receipt file has too much new data')
       end
 
       def receipt_error!(text)
@@ -261,12 +229,8 @@ module UG
       !@receipt.nil?
     end
 
-    def lock_path
-      File.join(@data, 'services.lock')
-    end
-
     def with_lock
-      Services.with_lock(lock_path, 'switch-busy', 'another service update is running') { yield }
+      Services.with_lock(File.join(@data, 'services.lock'), 'switch-busy', 'another service update is running') { yield }
     end
 
     def validate_owner_files!
@@ -277,37 +241,23 @@ module UG
 
     def validate_switch_options!(_action, name, entry, hooks = nil)
       return unless @receipt || @move_id
-      if @receipt.nil? || @move_id.nil?
-        raise UG::Error.new(78, 'switch-settings', '--receipt needs --move-id', 'give the move identifier')
-      end
-      unless @move_id =~ /\A[A-Za-z0-9._-]{1,80}\z/
-        raise UG::Error.new(78, 'switch-settings', '--move-id must be one safe identifier', 'fix the move identifier')
-      end
+      raise UG::Error.new(78, 'switch-settings', '--receipt needs --move-id', 'give the move identifier') if @receipt.nil? || @move_id.nil?
+      raise UG::Error.new(78, 'switch-settings', '--move-id must be one safe identifier', 'fix the move identifier') unless @move_id =~ /\A[A-Za-z0-9._-]{1,80}\z/
       unless %w[always every at].include?(entry['when_kind'])
         raise UG::Error.new(78, 'switch-settings', '--receipt needs a launchd service', 'use it with an always, every or at service')
       end
       @receipt_guard = Receipt.new(@receipt, name, @move_id)
-      doc = read_switch_doc
-      history = doc['history'].is_a?(Array) ? doc['history'] : []
-      replayed = history.count do |record|
+      replayed = history_records.count do |record|
         record.is_a?(Hash) && record['service'] == name && record['move_id'] == @move_id &&
-          record['old'].to_s == (hooks ? hooks.old_target.to_s : '')
+          record['old'].to_s == hooks&.old_target.to_s
       end
       @receipt_guard.reject_existing_duplicates!(replayed)
     end
 
     def arm_receipt!(name)
       return if @receipt.nil?
-      if @move_id.nil?
-        raise UG::Error.new(78, 'switch-settings', 'a move needs --receipt and --move-id', 'give the receipt file and move identifier')
-      end
+      raise UG::Error.new(78, 'switch-settings', 'a move needs --receipt and --move-id', 'give the receipt file and move identifier') if @move_id.nil?
       @receipt_guard = Receipt.new(@receipt, name, @move_id)
-    end
-
-    def safe_lstat(path)
-      Files.lstat(path.to_s)
-    rescue SystemCallError, ArgumentError
-      nil
     end
 
     def switch_failure(error)
@@ -331,6 +281,12 @@ module UG
       applied['problems'].find { |p| p.is_a?(Hash) && p['id'] == id }
     end
 
+    def stop_problem_for(applied, name)
+      return nil unless applied.is_a?(Hash) && applied['problems'].is_a?(Array)
+      ids = ["service:#{name}", "service-route:#{name}", 'services-agent']
+      applied['problems'].find { |p| p.is_a?(Hash) && ids.include?(p['id']) }
+    end
+
     def routes_for(applied, name)
       return [] unless applied.is_a?(Hash) && applied['routes'].is_a?(Array)
       applied['routes'].select { |r| r.is_a?(Hash) && r['name'] == name }
@@ -351,6 +307,12 @@ module UG
       doc['services'].find { |s| s.is_a?(Hash) && s['name'] == name }
     end
 
+    def on_call_ready?(name)
+      item = runtime_item(name)
+      item.is_a?(Hash) && item['enabled'] == true && item['held'] != true &&
+        item['argv'].is_a?(Array) && !item['error']
+    end
+
     def fresh_run_ok?(info, started_at, baseline_runs)
       runs = info['runs']
       return false unless runs.is_a?(Integer) && runs >= 1 && info['last_exit'] == 0
@@ -364,11 +326,7 @@ module UG
 
     def proof_ok?(name, entry, started_at = nil, baseline_runs = nil, hooks = nil)
       kind = entry['when_kind']
-      if kind == 'on_call'
-        item = runtime_item(name)
-        return item.is_a?(Hash) && item['enabled'] == true && item['held'] != true &&
-               item['argv'].is_a?(Array) && !item['error']
-      end
+      return on_call_ready?(name) if kind == 'on_call'
       info = @engine.job_status(name, entry)
       return false unless info.is_a?(Hash)
       return false unless info['loaded'] == true
@@ -387,32 +345,42 @@ module UG
       end
     end
 
-    def wait_proof(name, entry, started_at = nil, baseline_runs = nil, hooks = nil)
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
+    def wait_deadline
+      ChildProcess.monotonic + @wait
+    end
+
+    def wait_expired?(deadline)
+      ChildProcess.monotonic >= deadline
+    end
+
+    def wait_for
+      deadline = wait_deadline
       loop do
-        receipt_ok = if hooks&.receipt_required?
-                       !@receipt_guard.nil? && @receipt_guard.received?
-                     else
-                       @receipt_guard.nil? || @receipt_guard.received?
-                     end
-        return true if receipt_ok && proof_ok?(name, entry, started_at, baseline_runs, hooks)
-        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        value = yield
+        return value if value
+        return false if wait_expired?(deadline)
         sleep 0.25
+      end
+    end
+
+    def receipt_ok?(required = true)
+      @receipt_guard.nil? ? !required : @receipt_guard.received?
+    end
+
+    def wait_proof(name, entry, started_at = nil, baseline_runs = nil, hooks = nil)
+      wait_for do
+        receipt_ok?(hooks&.receipt_required?) && proof_ok?(name, entry, started_at, baseline_runs, hooks)
       end
     end
 
     def wait_new_idle(name, entry)
       return true if entry['when_kind'] == 'always' || entry['when_kind'] == 'on_call'
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
-      loop do
+      wait_for do
         info = @engine.live_job_info(name, entry['as'])
         unless info.is_a?(Hash) && (info['loaded'] == true || info['loaded'] == false)
           raise UG::Error.new(77, 'switch-state', 'the service state could not be read', 'nothing was changed; check launchd and try again')
         end
-        running = info['loaded'] == true && (info['pid'].to_i > 0 || info['state'] == 'running')
-        return true unless running
-        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-        sleep 0.25
+        !(info['loaded'] == true && (info['pid'].to_i > 0 || info['state'] == 'running'))
       end
     end
 
@@ -425,16 +393,17 @@ module UG
       routes_for(applied, name).empty?
     end
 
+    def state_for(applied, name)
+      states = applied.is_a?(Hash) ? applied['states'] : nil
+      states.is_a?(Hash) ? states[name] : nil
+    end
+
     def on_confirmed?(applied, name, entry)
-      state = applied.is_a?(Hash) && applied['states'].is_a?(Hash) ? applied['states'][name] : nil
+      state = state_for(applied, name)
       return false unless state.is_a?(Hash) && state['state'] == 'on'
       return false if problem_for(applied, "service-route:#{name}")
       return false unless route_ok_for_on?(applied, entry, name)
-      if entry['when_kind'] == 'on_call'
-        item = runtime_item(name)
-        return item.is_a?(Hash) && item['enabled'] == true && item['held'] != true &&
-               item['argv'].is_a?(Array) && !item['error']
-      end
+      return on_call_ready?(name) if entry['when_kind'] == 'on_call'
       @engine.live_job_loaded?(name, entry['as']) == true
     end
 
@@ -442,6 +411,13 @@ module UG
       record_unverified!(@move_service)
       UG::Error.new(1, 'switch-rollback', "rollback failed: #{text}",
                     'the old and new service must not both run; check both services and the route, then fix by hand')
+    end
+
+    def switch_back_on!(commit, enabled_before, name)
+      @engine.set_enabled(enabled_before)
+      @engine.apply(commit: commit, lock: false)
+    rescue StandardError
+      raise rollback_error("service #{name} could not be switched back on")
     end
 
     def rollback_on!(commit, enabled_before, name, entry, hooks = nil)
@@ -465,17 +441,11 @@ module UG
     def rollback_off!(commit, enabled_before, name, entry, hooks = nil)
       hooks&.after_failure(:off_guard, name, entry, nil)
       if !new_stopped?(name, entry)
-        begin
-          @engine.set_enabled(enabled_before)
-          applied = @engine.apply(commit: commit, lock: false)
-        rescue StandardError
-          raise rollback_error("service #{name} could not be switched back on")
-        end
+        applied = switch_back_on!(commit, enabled_before, name)
         raise rollback_error("service #{name} is not confirmed on after rollback") unless on_confirmed?(applied, name, entry)
         return true
       end
       hooks&.after_failure(:off_stopped, name, entry, nil)
-      applied = nil
       started_at = nil
       baseline_runs = nil
       if receipt_check?
@@ -488,12 +458,7 @@ module UG
         baseline = @engine.saved_job_state(name, entry['as'])
         baseline_runs = baseline['runs'].is_a?(Integer) ? baseline['runs'] : nil
       end
-      begin
-        @engine.set_enabled(enabled_before)
-        applied = @engine.apply(commit: commit, lock: false)
-      rescue StandardError
-        raise rollback_error("service #{name} could not be switched back on")
-      end
+      applied = switch_back_on!(commit, enabled_before, name)
       unless on_confirmed?(applied, name, entry)
         raise rollback_error("service #{name} is not confirmed on after rollback")
       end
@@ -514,43 +479,38 @@ module UG
     end
 
     def upstream_ready?(upstream)
-      if upstream.start_with?('unix:')
-        path = upstream[5..-1]
-        return false unless safe_lstat(path)&.socket?
-        Timeout.timeout(1) do
-          socket = UNIXSocket.new(path)
-          begin
-            true
-          ensure
-            socket.close
-          end
-        end
-      else
-        port = upstream.split(':').last.to_i
-        Timeout.timeout(1) do
-          socket = TCPSocket.new(LOOPBACK, port)
-          begin
-            true
-          ensure
-            socket.close
-          end
+      unix = upstream.start_with?('unix:')
+      path = upstream[5..-1] if unix
+      return false if unix && !Files.lstat(path.to_s, SystemCallError, ArgumentError)&.socket?
+      Timeout.timeout(1) do
+        socket = unix ? UNIXSocket.new(path) : TCPSocket.new(LOOPBACK, upstream.split(':').last.to_i)
+        begin
+          true
+        ensure
+          socket.close
         end
       end
     rescue SystemCallError, SocketError, ArgumentError, IOError, Timeout::Error
       false
     end
 
+    def prepare(name, action, hooks)
+      enabled = validate_owner_files!
+      commit = @engine.current_commit
+      raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
+      entry = entry_for(commit, name)
+      on = action == 'on'
+      raise UG::Error.new(2, 'switch-refused', "service #{name} is already #{on ? 'on' : 'off'}", 'nothing was changed') if enabled.include?(name) == on
+      hooks&.validate_options(action, name, entry)
+      validate_switch_options!(action, name, entry, hooks)
+      block_unverified!(name)
+      [enabled, commit, entry]
+    end
+
     def on(name, hooks = nil)
       @move_service = name
       with_lock do
-        enabled = validate_owner_files!
-        commit = @engine.current_commit
-        raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
-        entry = entry_for(commit, name)
-        raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
-        hooks&.validate_options('on', name, entry)
-        validate_switch_options!('on', name, entry, hooks)
-        block_unverified!(name)
+        enabled, commit, entry = prepare(name, 'on', hooks)
         upstream = entry['upstream']
         unless entry['route'].nil? && upstream.nil?
           unless Services.valid_route?(entry['route']) && Services.valid_upstream?(upstream) &&
@@ -574,7 +534,7 @@ module UG
             ready &&= desired.dig(name, 'upstream') == upstream
           end
           raise upstream_error(name) unless ready
-          state = applied['states'].is_a?(Hash) ? applied['states'][name] : nil
+          state = state_for(applied, name)
           if state.is_a?(Hash) && state['state'] == 'held'
             req = entry['requires'].is_a?(Hash) ? " #{entry['requires']['name']}@#{entry['requires']['version']}" : ''
             raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'install the required tool version, then run the switch again')
@@ -614,21 +574,14 @@ module UG
           raise rollback_error('the old service could not be restored')
         end
         record_switch(name, 'on', hooks)
-        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'on', 'old' => hooks ? hooks.old_target.to_s : '' }
+        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'on', 'old' => hooks&.old_target.to_s }
       end
     end
 
     def off(name, hooks = nil)
       @move_service = name
       with_lock do
-        enabled = validate_owner_files!
-        commit = @engine.current_commit
-        raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
-        entry = entry_for(commit, name)
-        raise UG::Error.new(2, 'switch-refused', "service #{name} is already off", 'nothing was changed') unless enabled.include?(name)
-        hooks&.validate_options('off', name, entry)
-        validate_switch_options!('off', name, entry, hooks)
-        block_unverified!(name)
+        enabled, commit, entry = prepare(name, 'off', hooks)
         hooks&.before_wait(name, entry)
         idle = begin
           wait_new_idle(name, entry)
@@ -641,17 +594,11 @@ module UG
         begin
           @engine.set_enabled(enabled - [name])
           applied = @engine.apply(commit: commit, lock: false)
-          blocked = applied['problems'].is_a?(Array) && applied['problems'].any? do |p|
-            p.is_a?(Hash) && ["service:#{name}", "service-route:#{name}", 'services-agent'].include?(p['id'])
-          end
+          stop_problem = stop_problem_for(applied, name)
+          blocked = !stop_problem.nil?
           route_left = !routes_for(applied, name).empty?
           unless !blocked && !route_left && new_stopped?(name, entry)
-            reason = if applied['problems'].is_a?(Array)
-                       found = applied['problems'].find { |p| p.is_a?(Hash) && ["service:#{name}", "service-route:#{name}", 'services-agent'].include?(p['id']) }
-                       found && found['text'].is_a?(String) ? found['text'] : 'the job or route is still active'
-                     else
-                       'the job or route is still active'
-                     end
+            reason = stop_problem && stop_problem['text'].is_a?(String) ? stop_problem['text'] : 'the job or route is still active'
             raise UG::Error.new(1, 'switch-failed', "service #{name} did not stop cleanly: #{reason}", 'the service did not stop')
           end
           hooks&.verify(name, entry)
@@ -664,7 +611,7 @@ module UG
           raise UG::Error.new(e.code, e.id, e.message, action)
         end
         record_switch(name, 'off', hooks)
-        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'off', 'old' => hooks ? hooks.old_target.to_s : '' }
+        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'off', 'old' => hooks&.old_target.to_s }
       end
     end
 
@@ -675,10 +622,18 @@ module UG
       {}
     end
 
+    def switch_list(doc, key)
+      list = doc[key]
+      list.is_a?(Array) ? list : []
+    end
+
+    def history_records
+      switch_list(read_switch_doc, 'history')
+    end
+
     def block_unverified!(name)
       return if @move_id.nil?
-      doc = read_switch_doc
-      list = doc['unverified'].is_a?(Array) ? doc['unverified'] : []
+      list = switch_list(read_switch_doc, 'unverified')
       entry = list.find { |e| e.is_a?(Hash) && e['move_id'] == @move_id && e['service'] == name }
       return unless entry
       raise UG::Error.new(76, 'switch-unverified', "previous move #{@move_id} outcome is not verified",
@@ -687,35 +642,32 @@ module UG
 
     def record_unverified!(name)
       return if name.nil? || @move_id.nil?
-      path = File.join(@data, 'services.switch.json')
       doc = read_switch_doc
-      list = doc['unverified'].is_a?(Array) ? doc['unverified'] : []
-      list.reject! { |e| e.is_a?(Hash) && e['move_id'] == @move_id && e['service'] == name }
+      list = switch_list(doc, 'unverified').reject do |e|
+        e.is_a?(Hash) && e['move_id'] == @move_id && e['service'] == name
+      end
       list << { 'service' => name, 'move_id' => @move_id, 'at' => Services.now_iso }
       doc['format'] = Services::FORMAT
       doc['unverified'] = list
-      Files.write(path, JSON.generate(doc) + "\n", 0o600)
+      Files.write(File.join(@data, 'services.switch.json'), JSON.generate(doc) + "\n", 0o600)
     rescue StandardError
       nil
     end
 
     def record_switch(name, state, hooks = nil)
-      path = File.join(@data, 'services.switch.json')
       doc = read_switch_doc
-      history = doc['history'].is_a?(Array) ? doc['history'].last(19) : []
+      history = switch_list(doc, 'history').last(19)
       record = { 'service' => name, 'state' => state, 'at' => Services.now_iso,
-                 'old' => hooks ? hooks.old_target.to_s : '', 'move_id' => @move_id.to_s }
+                 'old' => hooks&.old_target.to_s, 'move_id' => @move_id.to_s }
       old_disabled = hooks&.old_disabled
       record['old_disabled'] = old_disabled if old_disabled == true || old_disabled == false
       history << record
       out = { 'format' => Services::FORMAT, 'history' => history }
-      if doc['unverified'].is_a?(Array)
-        remaining = doc['unverified'].reject do |e|
-          e.is_a?(Hash) && @move_id && e['service'] == name && e['move_id'] == @move_id
-        end
-        out['unverified'] = remaining unless remaining.empty?
+      remaining = switch_list(doc, 'unverified').reject do |e|
+        e.is_a?(Hash) && @move_id && e['service'] == name && e['move_id'] == @move_id
       end
-      Files.write(path, JSON.generate(out) + "\n", 0o600)
+      out['unverified'] = remaining unless remaining.empty?
+      Files.write(File.join(@data, 'services.switch.json'), JSON.generate(out) + "\n", 0o600)
     rescue StandardError
       nil
     end

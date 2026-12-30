@@ -4,23 +4,28 @@ module UG
   module CLI
     USAGE_SECRET = 'usage: ug-secret check --config PATH [--json] | broker --config PATH --grant NAME --operation OP [--json] | grant --config PATH NAME [--json] | revoke --config PATH NAME [--json]'.freeze
 
+    JSON_FLAG = [%w[--json], :json, :flag].freeze
+    CONFIG_ARG = [%w[--config], :config, :any, { missing_usage: true }].freeze
+    SECRET = { usage: USAGE_SECRET, unknown: :usage, options: [CONFIG_ARG, JSON_FLAG] }.freeze
+    SECRET_NAME = SECRET.merge(positional_limit: 1).freeze
+
     SWITCH_OPTIONS = [
-      [%w[--json], :json, :flag],
+      JSON_FLAG,
       [%w[--config], :config, :path, { inline_empty: true }],
       [%w[--receipt], :receipt, :value, { inline: false, no_dash: true }],
       [%w[--move-id], :move_id, :value, { inline: false, no_dash: true }],
       [%w[--wait], :wait, :positive, { inline: false, message: '--wait needs a positive number of seconds' }]
     ].freeze
 
-    PUBLIC_OPTIONS = [
-      [%w[--json], :json, :flag],
-      [%w[--published], :published, :path],
-      [%w[--run], :run, :run],
+    EVENT_OPTIONS = [
+      JSON_FLAG,
       [%w[--last], :last, :positive],
       [%w[--cursor], :cursor, :nonneg],
       [%w[--all], :all, :flag],
-      [%w[--stream --stream-id], :stream, :stream, { message: '--stream needs a stream id' }]
+      [%w[--stream --stream-id], :stream, :stream]
     ].freeze
+    PUBLISHED = [%w[--published], :published, :path].freeze
+    PUBLIC_OPTIONS = (EVENT_OPTIONS + [PUBLISHED, [%w[--run], :run, :run]]).freeze
     PUBLIC_VIEWS = {
       unknown: 'unknown option %s', choices: %w[status log events],
       choice_multiple: 'only one view is allowed',
@@ -34,24 +39,16 @@ module UG
         unknown: :usage,
         positional: :none,
         options: [
-          [%w[--json], :json, :flag],
-          [%w[--published], :published, :any, { missing_usage: true }]
+          JSON_FLAG, [%w[--published], :published, :any, { missing_usage: true }]
         ]
       },
       'ug-log' => {
         usage: 'usage: ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]',
         unknown: 'unknown option %s',
-        options: [
-          [%w[--events], :events, :flag],
+        options: EVENT_OPTIONS + [
+          CONFIG_ARG, [%w[--events], :events, :flag], [%w[--follow], :follow, :flag],
           [%w[--published], :published, :path, { inline_empty: true }],
-          [%w[--config], :config, :any, { missing_usage: true }],
-          [%w[--last], :last, :positive],
-          [%w[--run], :run, :run, { inline_empty: true }],
-          [%w[--stream --stream-id], :stream, :stream, { message: '--stream needs a stream id' }],
-          [%w[--cursor], :cursor, :nonneg],
-          [%w[--all], :all, :flag],
-          [%w[--follow], :follow, :flag],
-          [%w[--json], :json, :flag]
+          [%w[--run], :run, :run, { inline_empty: true }]
         ],
         positional_limit: 1,
         positional_error: 'only one block or service name is allowed'
@@ -68,66 +65,28 @@ module UG
         usage: 'usage: ug-mcp [--published PATH] [--json]',
         unknown: 'unknown option or argument %s',
         positional: :none,
-        options: [
-          [%w[--published], :published, :path],
-          [%w[--json], :json, :flag]
-        ]
+        options: [PUBLISHED, JSON_FLAG]
       },
       'ug-secret' => {
         command_error: USAGE_SECRET,
         commands: {
-          'check' => {
-            usage: USAGE_SECRET,
-            unknown: USAGE_SECRET,
-            positional: :none,
-            options: [
-              [%w[--config], :config, :any, { missing_usage: true }],
-              [%w[--json], :json, :flag]
-            ]
-          },
-          'broker' => {
-            usage: USAGE_SECRET,
-            collect_unknown: true,
-            options: [
-              [%w[--config], :config, :any, { missing_usage: true }],
-              [%w[--grant], :grant, :any, { missing_usage: true }],
-              [%w[--operation], :operation, :any, { missing_usage: true }],
-              [%w[--json], :json, :flag]
-            ]
-          },
-          'grant' => {
-            usage: USAGE_SECRET,
-            unknown: USAGE_SECRET,
-            positional_limit: 1,
-            positional_error: USAGE_SECRET,
-            options: [
-              [%w[--config], :config, :any, { missing_usage: true }],
-              [%w[--json], :json, :flag]
-            ]
-          },
-          'revoke' => {
-            usage: USAGE_SECRET,
-            unknown: USAGE_SECRET,
-            positional_limit: 1,
-            positional_error: USAGE_SECRET,
-            options: [
-              [%w[--config], :config, :any, { missing_usage: true }],
-              [%w[--json], :json, :flag]
-            ]
-          }
+          'check' => SECRET.merge(positional: :none),
+          'broker' => SECRET.merge(collect_unknown: true, options: SECRET[:options] + [
+            [%w[--grant], :grant, :any, { missing_usage: true }],
+            [%w[--operation], :operation, :any, { missing_usage: true }]
+          ]),
+          'grant' => SECRET_NAME,
+          'revoke' => SECRET_NAME
         }
       },
-      'ug-sync' => {
-        sync: true
-      },
+      'ug-sync' => { sync: true },
       'ug-run' => {
         usage: 'usage: ug-run [--json] [--root PATH] --reconcile NAME',
         unknown: 'unknown option %s',
         dash: '--',
         stop_options: true,
         options: [
-          [%w[--json], :json, :flag],
-          [%w[--runner-code], :runner_code, :flag],
+          JSON_FLAG, [%w[--runner-code], :runner_code, :flag],
           [%w[--root], :root, :path, { inline: false }],
           [%w[--config], :config, :path, { inline: false }],
           [%w[--job], :job, :name, { inline: false }],
@@ -156,124 +115,60 @@ module UG
         spec = spec[:commands][command]
         args = argv[1..] || []
       end
-      parse_options(args, spec, result)
+      result[:error] = parse_options(args, spec, result)
       result
     end
 
     def parse_options(argv, spec, result)
       values = result[:values]
       positional = result[:positional]
-      options = spec[:options] || []
-      dash = spec[:dash] || '-'
-      stop = false
+      dash = spec.fetch(:dash, '-')
       index = 0
       while index < argv.length
         arg = argv[index]
         index += 1
-        if stop
-          positional << arg
-          next
-        end
-        if arg.is_a?(String) && (dash == '--' ? arg.start_with?('--') : arg.start_with?('-'))
-          row, inline = lookup(arg, options)
-          unless row
-            if spec[:collect_unknown]
-              positional << arg
-              next
-            end
-            result[:error] = unknown_error(spec, arg)
-            return
-          end
+        if arg.start_with?(dash)
+          name, inline = arg.split('=', 2)
+          row = spec[:options].find { |option| option.first.include?(name) }
           _, key, kind, opts = row
           opts ||= {}
+          if !row || (inline && (kind == :flag || !opts.fetch(:inline, true)))
+            return unknown_error(spec, arg) unless spec[:collect_unknown]
+            positional << arg
+            next
+          end
           if kind == :flag
             values[key] = true
             next
           end
-          if inline
-            raw = inline
-          else
-            if index >= argv.length
-              result[:error] = opts[:missing_usage] ? spec[:usage] : missing_error(arg, kind, opts)
-              return
-            end
-            raw = argv[index]
-            index += 1
+          raw = inline || argv[index]
+          return opts[:missing_usage] ? spec[:usage] : missing_error(arg, kind, opts) unless raw
+          index += 1 unless inline
+          if kind == :positive || kind == :nonneg
+            return missing_error(arg, kind, opts) unless raw.match?(/\A[0-9]+\z/)
+            raw = raw.to_i
+            return missing_error(arg, kind, opts) if kind == :positive && raw.zero?
+          elsif kind != :any && !(inline && opts[:inline_empty])
+            return missing_error(arg, kind, opts) if raw.empty? || (opts[:no_dash] && raw.start_with?('--'))
           end
-          value, error = convert(raw, kind, arg, opts, inline)
-          if error
-            result[:error] = error
-            return
-          end
-          values[key] = value
+          values[key] = raw
           next
         end
         if spec[:stop_options]
-          stop = true
-          positional << arg
-          next
+          positional.concat(argv[(index - 1)..-1])
+          break
         end
         if spec[:choices]
-          if spec[:choices].include?(arg)
-            if !positional.empty?
-              result[:error] = spec[:choice_multiple]
-              return
-            end
-            positional << arg
-          else
-            result[:error] = format(spec[:choice_unknown], arg)
-            return
-          end
-          next
+          return format(spec[:choice_unknown], arg) unless spec[:choices].include?(arg)
+          return spec[:choice_multiple] unless positional.empty?
         end
-        if spec[:positional] == :none
-          result[:error] = unknown_error(spec, arg)
-          return
-        end
+        return unknown_error(spec, arg) if spec[:positional] == :none
         positional << arg
         if spec[:positional_limit] && positional.size > spec[:positional_limit]
-          result[:error] = spec[:positional_error] || spec[:usage]
-          return
+          return spec[:positional_error] || spec[:usage]
         end
       end
-    end
-
-    def lookup(arg, options)
-      if arg.include?('=')
-        name, raw = arg.split('=', 2)
-        options.each do |row|
-          next unless row[0].include?(name)
-          next if row[2] == :flag
-          return [row, raw] if row[3].nil? || row[3].fetch(:inline, true)
-        end
-      end
-      options.each do |row|
-        return [row, nil] if row[0].include?(arg)
-      end
-      [nil, nil]
-    end
-
-    def convert(raw, kind, flag, opts, inline)
-      if inline && opts[:inline_empty] && raw.to_s.empty?
-        return [raw, nil]
-      end
-      message = opts[:message]
-      case kind
-      when :any
-        [raw, nil]
-      when :value, :path, :run, :stream, :name
-        bad = raw.nil? || raw.empty? || (opts[:no_dash] && raw.start_with?('--'))
-        return [nil, message || missing_error(flag, kind, opts)] if bad
-        [raw, nil]
-      when :positive
-        unless raw =~ /\A[0-9]+\z/ && raw.to_i >= 1
-          return [nil, message || missing_error(flag, kind, opts)]
-        end
-        [raw.to_i, nil]
-      when :nonneg
-        return [nil, message || missing_error(flag, kind, opts)] unless raw =~ /\A[0-9]+\z/
-        [raw.to_i, nil]
-      end
+      nil
     end
 
     def missing_error(flag, kind, opts)

@@ -219,7 +219,7 @@ module UG
           :acl
         end
       end
-      walk(root, names: true, validate: validate, error: error) { |_rel, _path, _st| nil }
+      walk(root, names: true, validate: validate, error: error)
       true
     end
 
@@ -229,12 +229,8 @@ module UG
         if st.directory?
           sha.update("d #{rel.bytesize}:#{rel} #{st.mode & 0o777}\n")
         elsif st.file?
-          file_sha = Digest::SHA256.new
-          File.open(path, 'rb') do |file|
-            buffer = ''
-            file_sha.update(buffer) while file.read(READ_CHUNK, buffer)
-          end
-          sha.update("f #{rel.bytesize}:#{rel} #{st.mode & 0o777} #{st.size} #{file_sha.hexdigest}\n")
+          size, hex = digest_file(path, lst: st, error: error)
+          sha.update("f #{rel.bytesize}:#{rel} #{st.mode & 0o777} #{size} #{hex}\n")
         end
       end
       sha.hexdigest
@@ -248,9 +244,8 @@ module UG
         return false unless sb.directory? && !sb.symlink?
         expected = from_source ? 0o755 : (sa.mode & 0o777)
         return false unless (sb.mode & 0o777) == expected
-        ea = Dir.entries(one).sort.reject { |n| n == '.' || n == '..' }
-        eb = Dir.entries(two).sort.reject { |n| n == '.' || n == '..' }
-        return false unless ea == eb
+        ea = Dir.children(one).sort!
+        return false unless ea == Dir.children(two).sort!
         ea.all? { |n| same_item?(File.join(one, n), File.join(two, n), from_source: from_source) }
       elsif sa.file?
         return false unless sb.file? && !sb.symlink?
@@ -262,19 +257,18 @@ module UG
                    end
         return false unless (sb.mode & 0o777) == expected
         return false unless sa.size == sb.size
-        File.open(one, 'rb') do |a|
-          File.open(two, 'rb') do |b|
-            while (chunk = a.read(READ_CHUNK))
-              return false unless b.read(chunk.bytesize) == chunk
-            end
-            return false unless b.read(1).nil?
+        File.open(two, Files::READ) do |b|
+          return false unless Files.unchanged?(sb, b.stat)
+          buffer = String.new
+          checked_stream(one, lst: sa, digest: nil) do |chunk|
+            return false unless b.read(chunk.bytesize, buffer) == chunk
           end
+          Files.unchanged?(sb, Files.lstat(two))
         end
-        true
       else
         false
       end
-    rescue SystemCallError
+    rescue SystemCallError, Files::Unsafe
       false
     end
 

@@ -2,8 +2,6 @@
 require_relative 'schema'
 require 'etc'
 LATER = %w[modules guard_extra env_keys].freeze
-SYNC = %w[source branch every git_auth alert secrets secret_grants validators security_rules key_dir log_days proxy_port sync_at_boot].freeze
-ACCOUNT = %w[name owner folder login_keys].freeze
 class Bad < StandardError; end
 def bad!(t); raise Bad, t; end
 def str!(v, f)
@@ -29,7 +27,7 @@ begin
   doc.each_key do |k|
     next if k == 'account'
     bad!("#{k}: not built yet") if LATER.include?(k)
-    if SYNC.include?(k)
+    if UG::Schema::HOST_FIELDS.include?(k)
       sync_field = true
       next
     end
@@ -47,13 +45,13 @@ begin
       bad!(e.is_a?(LoadError) ? 'sync validation is missing' : e.message)
     end
   end
-  a = doc.key?('account') ? doc['account'] : {}
+  a = doc.fetch('account', {})
   bad!('account must be a map of name, owner, folder, login_keys') unless a.is_a?(Hash)
-  a.each_key { |k| bad!("unknown field account.#{k}") unless ACCOUNT.include?(k) }
+  a.each_key { |k| bad!("unknown field account.#{k}") unless UG::Schema::ACCOUNT_FIELDS.include?(k) }
   me = Etc.getpwuid(Process.uid).name
   name = a.key?('name') ? str!(a['name'], 'account.name') : 'underground'
   owner = a.key?('owner') ? str!(a['owner'], 'account.owner') : me
-  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
+  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : UG::Schema::DEFAULT_FOLDER
   puts "name\t#{name}", "owner\t#{owner}", "folder\t#{folder}"
   puts "sync_field\t#{sync_field ? 1 : 0}"
   unless a.key?('login_keys')
