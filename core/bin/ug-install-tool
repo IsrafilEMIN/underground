@@ -49,8 +49,7 @@ w_verify() {
 w_check_dir() { w_verify "$1" folder 1; }
 w_check_ancestors() {
   local p=$1
-  while :; do
-    w_verify "$p" folder 0
+  while w_verify "$p" folder 0; do
     [[ $p == / ]] && break
     p=${p%/*}
     p=${p:-/}
@@ -77,8 +76,5 @@ if (( EUID == 0 )); then
   exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "$lib/install-tool.bash" "$@"
 fi
 lib=${self%/*}/../lib/install-tool.bash
-if [[ ! -f $lib || -L $lib ]]; then
-  printf 'ug-install-tool: stopped for safety: cannot read %s\n' "$lib" >&2
-  exit 77
-fi
+[[ -f $lib && ! -L $lib ]] || w_fail "cannot read $lib"
 exec /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty /bin/bash -p "$lib" "$@"
