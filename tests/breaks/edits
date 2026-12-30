@@ -1868,9 +1868,9 @@
 -    ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
 +    :
 
-@ 45.4 core/lib/sync-setup.bash
--  printf '127.0.0.1 %s\n' "$line"
-+  printf 'localhost %s\n' "$line"
+@ 45.4 core/lib/files.rb
+-      "127.0.0.1 #{key}\n"
++      "localhost #{key}\n"
 
 @ 45.5 core/lib/sync-setup.bash
 -  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
