@@ -295,7 +295,7 @@ module UG
       path
     end
 
-    def checked_stream(source, lst: nil, max_bytes: nil, expected_size: nil, expected_sha: nil,
+    def checked_stream(source, lst: nil, max_bytes: nil, expected_size: nil, expected_sha: nil, digest: Digest::SHA256.new,
                        src_uid: nil, src_gid: nil, src_mode: nil, before_read: nil, error: nil)
       before = lst || Files.lstat(source)
       problem!(error, :missing, source) unless before
@@ -304,7 +304,6 @@ module UG
       problem!(error, :owner, source, before) if src_gid && before.gid != src_gid
       problem!(error, :mode, source, before) if src_mode && (before.mode & 0o777) != src_mode
       problem!(error, :large, source, before) if max_bytes && before.size > max_bytes
-      digest = Digest::SHA256.new
       size = 0
       File.open(source, File::RDONLY | File::NOFOLLOW) do |inp|
         st = inp.stat
@@ -318,7 +317,7 @@ module UG
           size += buffer.bytesize
           problem!(error, :size, source, before) if expected_size && size > expected_size
           problem!(error, :large, source, before) if max_bytes && size > max_bytes
-          digest.update(buffer)
+          digest&.update(buffer)
           yield buffer if block_given?
         end
       end
@@ -329,8 +328,9 @@ module UG
       problem!(error, :owner, source, after) if src_gid && after.gid != src_gid
       problem!(error, :mode, source, after) if src_mode && (after.mode & 0o777) != src_mode
       problem!(error, :size, source, before) if expected_size && size != expected_size
-      problem!(error, :sha, source, before) if expected_sha && digest.hexdigest != expected_sha
-      [size, digest.hexdigest]
+      hex = digest&.hexdigest
+      problem!(error, :sha, source, before) if expected_sha && hex != expected_sha
+      [size, hex]
     end
 
     def digest_file(path, lst: nil, max_bytes: nil, error: nil)
@@ -345,13 +345,14 @@ module UG
       end.first
     end
 
-    def copy_file(src, dst, mode:, uid: nil, gid: nil, expected_sha: nil, expected_size: nil,
+    def copy_file(src, dst, mode:, uid: nil, gid: nil, expected_sha: nil, expected_size: nil, lst: nil,
                   max_bytes: nil, src_uid: nil, src_gid: nil, src_mode: nil, error: nil)
       out = nil
       created = false
       done = false
       begin
-        _size, hex = checked_stream(src, max_bytes: max_bytes, expected_size: expected_size, expected_sha: expected_sha,
+        _size, hex = checked_stream(src, lst: lst, max_bytes: max_bytes, expected_size: expected_size, expected_sha: expected_sha,
+                                    digest: (Digest::SHA256.new if expected_sha || !block_given?),
                                     src_uid: src_uid, src_gid: src_gid, src_mode: src_mode, error: error,
                                     before_read: lambda do
                                       out = begin
@@ -361,6 +362,7 @@ module UG
                                       end
                                       created = true
                                     end) do |buffer|
+          yield buffer if block_given?
           out.write(buffer)
         end
         out.flush

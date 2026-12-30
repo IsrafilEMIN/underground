@@ -657,7 +657,8 @@ t_41_5() {
   cs_run
   assert_eq '' "$(cs_error_field code)" 'a plain folder is accepted'
   local c1=$(cs_value_field commit)
-  [[ $c1 == local-* && ${#c1} == 70 ]] || fail "plain folder commit is wrong: [$c1]"
+  assert_eq local-b44994dc7ceb6863a330e0f78560eb084d8e9866192fa36570083349355c838e "$c1" \
+    'the same folder retains its pre-upgrade ID, including raw bytes and executable bits'
   assert_eq 'one' "$(cs_get_file 'x y.txt')" 'plain folder file content is delivered'
   assert_eq '500' "$(cs_entry_mode d/e.sh)" 'plain folder executable bit is kept'
   assert_eq 'true' "$(cs_field cleaned)" 'the folder snapshot is cleaned'

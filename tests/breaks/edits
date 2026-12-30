@@ -1503,8 +1503,8 @@
 +      raise settings_error('git_auth cannot be read') if false
 
 @ 41.5 core/lib/source.rb
--          digest.update(Paths.copy_file(path, dest, mode: executable ? 0o500 : 0o400, error: error))
-+          Paths.copy_file(path, dest, mode: executable ? 0o500 : 0o400, error: error)
+-            digest.update(bytes)
++            digest.update(Digest::SHA256.hexdigest(bytes))
 
 @ 41.6 core/lib/source.rb
 -        url, protocols, ssh = local_remote(path, auth)

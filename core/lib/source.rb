@@ -1007,7 +1007,9 @@ module UG
         else
           executable = (st.mode & 0111) != 0
           digest.update("F #{rel}\0#{executable ? 'x' : '-'}\0#{st.size}\0")
-          digest.update(Paths.copy_file(path, dest, mode: executable ? 0o500 : 0o400, error: error))
+          Paths.copy_file(path, dest, lst: st, mode: executable ? 0o500 : 0o400, error: error) do |bytes|
+            digest.update(bytes)
+          end
         end
       end
     rescue UG::Error

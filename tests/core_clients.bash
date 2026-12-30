@@ -161,6 +161,15 @@ t_52_6() {
   local out rc=0 raw root before after exits
   cm_record err fetch-failed 'source failed token=PRIVATE51' 'check the network' 69
   assert_eq 0 "$CM_rc" 'publish a fault for the public adapter'
+  local reader
+  for reader in ug-client ug-api; do
+    rc=0
+    out=$("$CM_CORE/bin/$reader" events --published "$CM_PUB" --cursor 0 --all 2>"$CM_T/conflict.err") || rc=$?
+    assert_eq 64 "$rc" "$reader refuses a cursor with --all"
+    assert_eq '' "$out" "$reader does not send history on conflicting options"
+    assert_contains 'use either --cursor or --all, not both' "$(<"$CM_T/conflict.err")" "$reader explains the conflict"
+  done
+  rc=0
   out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_PUB") || rc=$?
   assert_eq 1 "$rc" 'adapter status exits 1 for attention'
   /usr/bin/ruby -rjson -e '

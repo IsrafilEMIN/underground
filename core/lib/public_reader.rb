@@ -50,7 +50,7 @@ module UG
         result = Events.log_result(published, run: opts[:run], last: opts[:last], program: program)
       else
         usage.call('events takes only --published PATH and event filters') if root
-        usage.call('use either --cursor or --all, not both') if api && opts[:cursor] && opts[:all]
+        usage.call('use either --cursor or --all, not both') if opts[:cursor] && opts[:all]
         result = Events.events_result(published, cursor: opts[:cursor], all: opts.fetch(:all, false),
                                       stream: opts[:stream], run: opts[:run], last: opts[:last],
                                       program: program, gap: api, complete: api)
