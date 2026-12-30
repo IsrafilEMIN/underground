@@ -88,7 +88,7 @@ root = ARGV.fetch(0)
 abort 'wrong agent identity' unless Process.uid == Integer(ARGV.fetch(1)) && Process.uid != 0
 abort 'unexpected installation path' unless File.realpath(root) == root
 files = %w[ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp].map { |f| ["bin/#{f}", 0555] }
-files.concat(%w[sync.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts].map { |f| ["lib/#{f}", 0444] })
+files.concat(%w[sync.rb source.rb places.rb links.rb messages.rb paths.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts].map { |f| ["lib/#{f}", 0444] })
 
 def protected_stat(path, mode)
   st = File.lstat(path)
@@ -129,6 +129,6 @@ abort 'installed files changed' unless before == snapshot.call
 puts "#{before.size * 4} permission refusals; #{before.size} installed files unchanged"
 RUBY
   ) || ps_die 'agent protection checks failed' 1
-  ps_expect_eq '124 permission refusals; 31 installed files unchanged' "$result" 'installed file protections'
+  ps_expect_eq '140 permission refusals; 35 installed files unchanged' "$result" 'installed file protections'
   ps_ok "$result"
 }

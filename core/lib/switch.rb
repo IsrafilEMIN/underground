@@ -2,6 +2,7 @@ require 'json'
 require 'socket'
 require 'timeout'
 require_relative 'services'
+require_relative 'paths'
 
 module UG
   class Switch
@@ -15,38 +16,42 @@ module UG
         @name = name
         @move_id = move_id
         @existing_matches = 0
-        unsafe!('the receipt path is not a plain absolute path') unless plain_path?(path)
-        st = nil
+        unsafe!('the receipt path is not a plain absolute path') unless Paths.plain_absolute?(path)
         begin
-          lst = File.lstat(@path)
-          safe_file!(lst)
-          File.open(@path, File::RDONLY | File::NOFOLLOW) do |file|
-            st = file.stat
-            safe_file!(st)
-            unsafe!('the receipt file changed while it was opened') unless same_file?(st, lst)
-            seen = 0
-            file.each_line("\n") do |raw|
-              next unless raw.end_with?("\n")
-              line = raw.byteslice(0, raw.bytesize - 1).force_encoding(Encoding::UTF_8)
-              next unless line.valid_encoding?
-              record = begin
-                JSON.parse(line)
-              rescue JSON::ParserError
-                nil
-              end
-              next unless record.is_a?(Hash) && record['service'] == name && record['move_id'] == move_id
-              seen += 1
-            end
-            @existing_matches = seen
+          lst = Files.lstat(@path)
+          unsafe!("the receipt file #{@path} could not be read") unless lst
+          if Services.receipt_problem(lst, nil, [0, Process.uid], false, true)
+            unsafe!("the receipt file #{@path} is not a plain readable file")
           end
+          raw = Files.read(@path, lst.size)
+          unsafe!("the receipt file #{@path} could not be read") unless raw
+          st = Files.lstat(@path)
+          unsafe!('the receipt file changed while it was opened') unless st && Files.same?(st, lst)
+          if Services.receipt_problem(st, nil, [0, Process.uid], false, true)
+            unsafe!("the receipt file #{@path} is not a plain readable file")
+          end
+          seen = 0
+          raw.each_line("\n") do |line|
+            next unless line.end_with?("\n")
+            text = line.byteslice(0, line.bytesize - 1).force_encoding(Encoding::UTF_8)
+            next unless text.valid_encoding?
+            record = begin
+              JSON.parse(text)
+            rescue JSON::ParserError
+              nil
+            end
+            next unless record.is_a?(Hash) && record['service'] == name && record['move_id'] == move_id
+            seen += 1
+          end
+          @existing_matches = seen
+          @identity = [st.dev, st.ino]
+          @offset = st.size
+          @matches = 0
         rescue UG::Error
           raise
         rescue SystemCallError, IOError
           unsafe!("the receipt file #{@path} could not be read")
         end
-        @identity = [st.dev, st.ino]
-        @offset = st.size
-        @matches = 0
       end
 
       def received?
@@ -71,56 +76,35 @@ module UG
 
       private
 
-      def plain_path?(value)
-        value.is_a?(String) && !value.empty? && value.start_with?('/') && value != '/' &&
-          !value.include?("\0") && value == File.expand_path(value)
-      rescue ArgumentError
-        false
-      end
-
-      def safe_file!(st)
-        ok = st && st.file? && !st.symlink? && (st.mode & 0o444) != 0
-        unsafe!("the receipt file #{@path} is not a plain readable file") unless ok
-      end
-
-      def same_file?(one, two)
-        left = one.respond_to?(:dev) ? [one.dev, one.ino] : one
-        right = two.respond_to?(:dev) ? [two.dev, two.ino] : two
-        left == right
-      end
-
       def appended_bytes
-        lst = begin
-          File.lstat(@path)
-        rescue Errno::ENOENT, Errno::ENOTDIR
-          rotated!
-        rescue SystemCallError
+        lst = Files.lstat(@path)
+        rotated! unless lst
+        if Services.receipt_problem(lst, nil, [0, Process.uid], false, true)
+          unsafe!("the receipt file #{@path} is not a plain readable file")
+        end
+        rotated! unless [lst.dev, lst.ino] == @identity
+        truncated! if lst.size < @offset
+        too_large! if lst.size - @offset > MAX_BYTES
+        raw = Files.read(@path, @offset + MAX_BYTES + 1)
+        unless raw
+          now = Files.lstat(@path)
+          unsafe!("the receipt file #{@path} could not be read") unless now
+          rotated! unless [now.dev, now.ino] == @identity
+          truncated! if now.size < @offset
+          too_large! if now.size - @offset > MAX_BYTES
           unsafe!("the receipt file #{@path} could not be read")
         end
-        safe_file!(lst)
-        rotated! unless same_file?(lst, @identity)
-        raw = nil
-        remaining = 0
-        begin
-          File.open(@path, File::RDONLY | File::NOFOLLOW) do |file|
-            st = file.stat
-            safe_file!(st)
-            rotated! unless same_file?(st, @identity)
-            truncated! if st.size < @offset
-            remaining = st.size - @offset
-            too_large! if remaining > MAX_BYTES
-            file.seek(@offset)
-            raw = file.read(MAX_BYTES + 1)
-          end
-        rescue UG::Error
-          raise
-        rescue SystemCallError, IOError
-          unsafe!("the receipt file #{@path} could not be read")
-        end
-        raw = ''.b if raw.nil?
-        too_large! if raw.bytesize > MAX_BYTES
-        truncated! if raw.bytesize < remaining
-        raw
+        after = Files.lstat(@path)
+        unsafe!("the receipt file #{@path} could not be read") unless after
+        rotated! unless [after.dev, after.ino] == @identity
+        truncated! if raw.bytesize < @offset
+        chunk = raw.byteslice(@offset, raw.bytesize - @offset) || ''.b
+        too_large! if chunk.bytesize > MAX_BYTES
+        chunk
+      rescue UG::Error
+        raise
+      rescue SystemCallError, IOError
+        unsafe!("the receipt file #{@path} could not be read")
       end
 
       def consume(complete)
@@ -176,11 +160,6 @@ module UG
       end
     end
 
-    TARGET_RE = /\A(?:(system)\/([A-Za-z0-9._-]{1,120})|(gui|user)\/([1-9][0-9]{0,9})\/([A-Za-z0-9._-]{1,120}))\z/.freeze
-    PLUTIL = '/usr/bin/plutil'.freeze
-    SYSTEM_LAUNCHCTL = '/bin/launchctl'.freeze
-    SUDO = '/usr/bin/sudo'.freeze
-
     def initialize(config)
       @config = config
       account = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account'] : {}
@@ -189,31 +168,17 @@ module UG
       @store = File.join(@root, 'config')
       @engine = Services::Engine.new(config, @data, @store)
       @wait = 60
-      @old_target = nil
-      @old_plist = nil
-      @old_keepalive = false
-      @old_disabled = false
-      @old_was_disabled = nil
-      @old_changed = false
-      @old_was_loaded = false
-      @old_restore_safe = true
-      @old_active = false
-      @resource = nil
       @receipt = nil
       @move_id = nil
       @receipt_guard = nil
-      @resource_identity = nil
       @move_service = nil
     end
 
-    attr_accessor :old_target, :old_plist, :wait, :resource, :receipt, :move_id
-
-    def handover?
-      !@old_target.nil?
-    end
+    attr_accessor :wait, :receipt, :move_id
+    attr_reader :receipt_guard
 
     def receipt_check?
-      handover? || !@receipt.nil?
+      !@receipt.nil?
     end
 
     def lock_path
@@ -236,17 +201,7 @@ module UG
       enabled
     end
 
-    def validate_switch_options!(action, name, entry)
-      resource_unreadable! if handover? && @resource.nil?
-      if @resource
-        unless handover?
-          raise UG::Error.new(78, 'switch-settings', '--resource needs --old', 'give the old launchd target')
-        end
-        @resource_identity = resource_probe!(false)
-      end
-      if handover? && @receipt.nil? && @move_id.nil?
-        raise UG::Error.new(78, 'switch-settings', 'a move needs --receipt and --move-id', 'give the receipt file and move identifier')
-      end
+    def validate_switch_options!(_action, name, entry, hooks = nil)
       return unless @receipt || @move_id
       if @receipt.nil? || @move_id.nil?
         raise UG::Error.new(78, 'switch-settings', '--receipt needs --move-id', 'give the move identifier')
@@ -262,431 +217,23 @@ module UG
       history = doc['history'].is_a?(Array) ? doc['history'] : []
       replayed = history.count do |record|
         record.is_a?(Hash) && record['service'] == name && record['move_id'] == @move_id &&
-          record['old'].to_s == @old_target.to_s
+          record['old'].to_s == (hooks ? hooks.old_target.to_s : '')
       end
       @receipt_guard.reject_existing_duplicates!(replayed)
     end
 
     def arm_receipt!(name)
-      return if @receipt.nil? && !handover?
-      if @receipt.nil? || @move_id.nil?
+      return if @receipt.nil?
+      if @move_id.nil?
         raise UG::Error.new(78, 'switch-settings', 'a move needs --receipt and --move-id', 'give the receipt file and move identifier')
       end
       @receipt_guard = Receipt.new(@receipt, name, @move_id)
-    end
-
-    def resource_probe!(must_be_free)
-      path = @resource
-      bad = !path.is_a?(String) || path.empty? || !path.start_with?('/') || path == '/' ||
-            path.include?("\0")
-      bad ||= File.expand_path(path) != path
-      resource_unreadable! if bad
-      lst = begin
-        File.lstat(path)
-      rescue SystemCallError, ArgumentError
-        resource_unreadable!
-      end
-      resource_unreadable! unless lst.file? && !lst.symlink? && (lst.mode & 0o444) != 0
-      held = false
-      begin
-        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
-          st = file.stat
-          resource_unreadable! unless st.file? && !st.symlink? && st.dev == lst.dev && st.ino == lst.ino
-          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
-        end
-      rescue UG::Error
-        raise
-      rescue SystemCallError, IOError
-        resource_unreadable!
-      end
-      resource_held! if held && must_be_free
-      [lst.dev, lst.ino]
-    end
-
-    def verify_resource_free!
-      return if @resource.nil? && !handover?
-      resource_unreadable! if @resource.nil?
-      identity = resource_probe!(true)
-      resource_unreadable! unless @resource_identity == identity
-    end
-
-    def resource_unreadable!
-      raise UG::Error.new(77, 'switch-resource', 'resource state could not be read', 'check the resource')
-    end
-
-    def resource_held!
-      raise UG::Error.new(75, 'switch-resource', 'resource still held', 'release the resource')
-    end
-
-    def validate_old_args!
-      @old_keepalive = false
-      @old_disabled = false
-      @old_was_disabled = nil
-      @old_changed = false
-      @old_was_loaded = false
-      @old_restore_safe = true
-      @old_active = false
-      return if @old_target.nil? && @old_plist.nil?
-      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? || @old_plist.nil?
-      validate_old_plist!
-    end
-
-    def old_parts
-      m = TARGET_RE.match(@old_target.to_s)
-      bad = m.nil?
-      if m
-        label = m[1] ? m[2] : m[5]
-        bad = label == '.' || label == '..'
-        bad ||= !m[1] && m[4].to_i > 4_294_967_294
-      end
-      if bad
-        raise UG::Error.new(78, 'switch-settings', '--old must be a launchd target such as system/label, gui/<uid>/label or user/<uid>/label', 'fix the old service target')
-      end
-      m[1] ? ['system', m[2]] : ["#{m[3]}/#{m[4]}", m[5]]
     end
 
     def safe_lstat(path)
       Files.lstat(path.to_s)
     rescue SystemCallError, ArgumentError
       nil
-    end
-
-    def validate_old_plist!
-      domain, label = old_parts
-      st = safe_lstat(@old_plist)
-      unless st && st.file? && !st.symlink?
-        raise UG::Error.new(78, 'switch-settings', '--old-plist is not a plain plist file', 'fix the old service plist path')
-      end
-      if st.size > 1_048_576
-        raise UG::Error.new(78, 'switch-settings', '--old-plist is too large', 'fix the old service plist path')
-      end
-      if domain == 'system'
-        check_system_plist!(st)
-      elsif (st.mode & 0o022) != 0 || !(st.uid == Process.uid || st.uid == 0)
-        raise UG::Error.new(77, 'switch-old', 'the old plist is writable or owned by another user', 'fix the old service plist ownership and mode')
-      end
-      raw = plutil_value(@old_plist, 'Label', 'raw')
-      unless raw == label
-        raise UG::Error.new(78, 'switch-settings', '--old-plist does not hold the old label', 'fix the old service plist path')
-      end
-      keep = plutil_value(@old_plist, 'KeepAlive', 'xml1')
-      @old_keepalive = !keep.nil? && keep =~ /<plist\b[^>]*>\s*(?:<true\s*\/>|<dict\b)/
-      true
-    end
-
-    def check_system_plist!(st)
-      path = @old_plist.to_s
-      unless path.start_with?('/Library/LaunchDaemons/') && File.expand_path(path) == path
-        raise UG::Error.new(77, 'switch-old', 'a system old plist must be a plain file in /Library/LaunchDaemons', 'move the old plist there or use a user or gui target')
-      end
-      dir = File.dirname(path)
-      cur = ''
-      dir.split('/').reject(&:empty?).each do |part|
-        cur = "#{cur}/#{part}"
-        s = safe_lstat(cur)
-        unless s && s.directory? && !s.symlink? && s.uid == 0 && (s.mode & 0o022) == 0
-          raise UG::Error.new(77, 'switch-old', 'the system old plist folder is not safe for root', 'fix the old service plist location')
-        end
-      end
-      unless st.uid == 0 && (st.mode & 0o022) == 0
-        raise UG::Error.new(77, 'switch-old', 'the system old plist is not owned by root or is writable', 'fix the old service plist ownership and mode')
-      end
-    end
-
-    def plutil_value(path, key, format)
-      ok, out, = run_cmd([PLUTIL, '-extract', key, format, '-o', '-', path])
-      return nil unless ok
-      format == 'raw' ? out.chomp : out
-    end
-
-    def launchctl_bin
-      Services.find_in_path('launchctl') || SYSTEM_LAUNCHCTL
-    end
-
-    def run_cmd(argv)
-      out = ''.b
-      status = nil
-      pid = nil
-      reader = nil
-      writer = nil
-      begin
-        reader, writer = IO.pipe
-        pid = Process.spawn(*argv, in: File::NULL, out: writer, err: [:child, :out])
-        writer.close
-        writer = nil
-        loop do
-          if IO.select([reader], nil, nil, 0.05)
-            begin
-              out << reader.read_nonblock(65_536)
-            rescue IO::WaitReadable
-              nil
-            rescue EOFError
-              break
-            end
-          end
-          done = Process.waitpid2(pid, Process::WNOHANG)
-          next unless done
-          status = done[1]
-          pid = nil
-          break
-        end
-        if pid
-          _, status = Process.waitpid2(pid)
-          pid = nil
-        end
-        loop do
-          begin
-            out << reader.read_nonblock(65_536)
-          rescue IO::WaitReadable, EOFError
-            break
-          end
-        end
-      rescue SystemCallError
-        return [false, '', nil]
-      ensure
-        writer.close if writer && !writer.closed?
-        reader.close if reader && !reader.closed?
-        if pid
-          begin
-            Process.waitpid(pid)
-          rescue SystemCallError
-            nil
-          end
-        end
-      end
-      [status ? status.success? : false, out.force_encoding(Encoding::UTF_8), status]
-    end
-
-    def old_cmd(*args)
-      domain, = old_parts
-      if domain == 'system'
-        [SUDO, SYSTEM_LAUNCHCTL, *args]
-      else
-        [launchctl_bin, *args]
-      end
-    end
-
-    def old_disable_override?
-      domain, label = old_parts
-      ok, out, = run_cmd(old_cmd('print-disabled', domain))
-      if ok && out.strip.match?(/\Adisabled services = \{.*\}\z/m)
-        line = out.each_line.find { |item| item.strip.start_with?(%Q{"#{label}"}) }
-        return false unless line
-        match = /\A\s*"#{Regexp.escape(label)}"\s*=>\s*(enabled|disabled|true|false);?\s*\z/.match(line)
-        return %w[disabled true].include?(match[1]) if match
-      end
-      raise UG::Error.new(77, 'switch-old', 'the old service enablement could not be read', 'check the old service as its owner')
-    end
-
-    def history_old_disabled?(name)
-      doc = read_switch_doc
-      list = doc['history'].is_a?(Array) ? doc['history'] : []
-      latest = nil
-      list.reverse_each do |record|
-        next unless record.is_a?(Hash) && record['service'] == name && record['old'].to_s == @old_target.to_s
-        latest = record
-        break
-      end
-      return nil unless latest && latest['state'] == 'on'
-      return latest['old_disabled'] if latest['old_disabled'] == true || latest['old_disabled'] == false
-      nil
-    end
-
-    def old_state
-      ok, out, status = run_cmd(old_cmd('print', @old_target))
-      if ok
-        running = false
-        idle = false
-        out.each_line do |line|
-          running = true if line =~ /\A\s*pid = [1-9][0-9]*/
-          running = true if line =~ /\A\s*state = running\b/
-          idle = true if line =~ /\A\s*state = (?:not running|waiting|spawn scheduled)\b/
-        end
-        return 'running' if running
-        return 'idle' if idle
-        domain, = old_parts
-        return domain == 'system' ? 'unknown' : 'idle'
-      end
-      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
-      'unknown'
-    end
-
-    def restore_old_enable!
-      return true if @old_was_disabled
-      return true unless @old_disabled
-      ok, = run_cmd(old_cmd('enable', @old_target))
-      return false unless ok
-      @old_disabled = false
-      true
-    end
-
-    def stop_old!
-      state = old_state
-      if state == 'unknown'
-        raise UG::Error.new(77, 'switch-old', 'the old service state could not be read', 'nothing was changed; check the old service target as its owner')
-      end
-      if state == 'running' && !@old_keepalive
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
-        while state == 'running'
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-            raise UG::Error.new(75, 'switch-busy', 'the old service is still running', 'wait until it is idle, then run the switch again; nothing was changed')
-          end
-          sleep 0.25
-          state = old_state
-          if state == 'unknown'
-            raise UG::Error.new(77, 'switch-old', 'the old service state could not be read', 'nothing was changed; check the old service target as its owner')
-          end
-        end
-      end
-      @old_was_loaded = state == 'running' || state == 'idle'
-      if @old_was_disabled.nil?
-        prior = history_old_disabled?(@move_service)
-        @old_was_disabled = prior.nil? ? old_disable_override? : prior
-      end
-      ok, = run_cmd(old_cmd('disable', @old_target))
-      unless ok
-        raise UG::Error.new(77, 'switch-old', 'the old service could not be disabled', 'nothing was changed; check the old service target as its owner')
-      end
-      @old_disabled = !@old_was_disabled
-      @old_changed = true
-      run_cmd(old_cmd('bootout', @old_target)) if @old_was_loaded
-      after = Services::Engine::Launchd.wait_until_absent(@old_was_loaded ? @wait : 0) do
-        case old_state
-        when 'absent' then :absent
-        when 'unknown' then :error
-        else :loaded
-        end
-      end
-      if after == :absent
-        @old_active = false
-        return true
-      end
-      if after == :error
-        raise UG::Error.new(77, 'switch-old', 'the old service state could not be read after the stop', 'the new service was not started; check the old service as its owner')
-      end
-      raise UG::Error.new(77, 'switch-old', 'the old service could not be stopped', 'the new service was not started; the old service is still loaded')
-    end
-
-    def undo_old_enable!
-      undone, = run_cmd(old_cmd('disable', @old_target))
-      @old_disabled = undone && !@old_was_disabled
-      undone
-    end
-
-    def abort_old_start!
-      state = old_state
-      undone = undo_old_enable!
-      @old_restore_safe = undone && state == 'absent'
-      @old_active = !@old_restore_safe
-      undone
-    end
-
-    def start_old!
-      @old_restore_safe = true
-      @old_active = false
-      begin
-        validate_old_plist!
-      rescue UG::Error
-        @old_restore_safe = false
-        return false
-      end
-      state = old_state
-      if state == 'unknown'
-        @old_restore_safe = false
-        return false
-      end
-      @old_was_disabled = old_disable_override? if @old_was_disabled.nil?
-      if state == 'running' || state == 'idle'
-        @old_restore_safe = false
-        unless @old_was_disabled
-          ok, = run_cmd(old_cmd('enable', @old_target))
-          return false unless ok
-        end
-        @old_disabled = false
-        @old_restore_safe = true
-        @old_active = true
-        return true
-      end
-      @old_restore_safe = false
-      ok, = run_cmd(old_cmd('enable', @old_target))
-      unless ok
-        @old_restore_safe = true
-        return false
-      end
-      @old_disabled = false
-      begin
-        domain, = old_parts
-        loaded = false
-        5.times do
-          run_cmd(old_cmd('bootstrap', domain, @old_plist))
-          now = old_state
-          if now == 'running' || now == 'idle'
-            loaded = true
-            break
-          end
-          break if now == 'unknown'
-          sleep 0.1
-        end
-        if loaded
-          final = old_state
-          if final == 'running' || final == 'idle'
-            if @old_was_disabled
-              disabled_ok, = run_cmd(old_cmd('disable', @old_target))
-              unless disabled_ok
-                abort_old_start!
-                return false
-              end
-              @old_disabled = false
-            end
-            @old_restore_safe = true
-            @old_active = true
-            return true
-          end
-        end
-      rescue StandardError, SignalException
-        abort_old_start!
-        raise
-      end
-      abort_old_start!
-      false
-    end
-
-    def recover_old_before_new!(name)
-      return true unless handover? && @old_changed
-      if @old_was_loaded
-        state = old_state
-        if state == 'running' || state == 'idle'
-          restored = restore_old_enable!
-          @old_restore_safe = restored
-          @old_active = restored
-          return restored
-        end
-        begin
-          arm_receipt!(name) if receipt_check?
-        rescue UG::Error
-          return false
-        end
-        return false unless start_old!
-        if receipt_check?
-          begin
-            return wait_old_proof!
-          rescue UG::Error
-            return false
-          end
-        end
-        return true
-      end
-      restore_old_enable!
-    end
-
-    def validate_old_migration!(name, entry)
-      return unless @old_target
-      kind = entry['when_kind']
-      return if kind == 'always' || kind == 'every' || kind == 'at'
-      if kind == 'on_call'
-        raise UG::Error.new(2, 'switch-unsupported', "service #{name} cannot use --old: an on-call service is not a launchd job", 'run ug-switch without --old')
-      end
-      raise UG::Error.new(2, 'switch-unsupported', "service #{name} cannot use --old with this schedule", 'run ug-switch without --old')
     end
 
     def switch_failure(error)
@@ -741,7 +288,7 @@ module UG
       true
     end
 
-    def proof_ok?(name, entry, started_at = nil, baseline_runs = nil)
+    def proof_ok?(name, entry, started_at = nil, baseline_runs = nil, hooks = nil)
       kind = entry['when_kind']
       if kind == 'on_call'
         item = runtime_item(name)
@@ -757,7 +304,7 @@ module UG
         return false unless pid.is_a?(Integer) && pid > 0
         info['start_pid'] == pid
       elsif kind == 'at'
-        return true unless @old_target
+        return true unless hooks&.fresh_at?
         fresh_run_ok?(info, started_at, baseline_runs)
       elsif kind == 'every'
         fresh_run_ok?(info, started_at, baseline_runs)
@@ -766,30 +313,15 @@ module UG
       end
     end
 
-    def wait_proof(name, entry, started_at = nil, baseline_runs = nil)
+    def wait_proof(name, entry, started_at = nil, baseline_runs = nil, hooks = nil)
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
       loop do
-        receipt_ok = if handover?
+        receipt_ok = if hooks&.receipt_required?
                        !@receipt_guard.nil? && @receipt_guard.received?
                      else
                        @receipt_guard.nil? || @receipt_guard.received?
                      end
-        return true if receipt_ok && proof_ok?(name, entry, started_at, baseline_runs)
-        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-        sleep 0.25
-      end
-    end
-
-    def wait_old_proof!
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @wait
-      loop do
-        state = old_state
-        receipt_ok = if handover?
-                       !@receipt_guard.nil? && @receipt_guard.received?
-                     else
-                       @receipt_guard.nil? || @receipt_guard.received?
-                     end
-        return true if receipt_ok && (state == 'running' || state == 'idle')
+        return true if receipt_ok && proof_ok?(name, entry, started_at, baseline_runs, hooks)
         return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
         sleep 0.25
       end
@@ -838,15 +370,7 @@ module UG
                     'the old and new service must not both run; check both services and the route, then fix by hand')
     end
 
-    def verify_rollback_resource_free!(label)
-      return if @resource.nil? && !handover?
-      resource_unreadable! if @resource.nil?
-      verify_resource_free!
-    rescue UG::Error => e
-      raise rollback_error("the resource is still held after stopping #{label}: #{e.message}")
-    end
-
-    def rollback_on!(commit, enabled_before, name, entry)
+    def rollback_on!(commit, enabled_before, name, entry, hooks = nil)
       begin
         @engine.set_enabled(enabled_before)
       rescue StandardError
@@ -860,34 +384,12 @@ module UG
       unless new_stopped?(name, entry)
         raise rollback_error("service #{name} or its route is still active")
       end
-      if handover? && @old_changed
-        verify_rollback_resource_free!(name)
-        if @old_was_loaded
-          begin
-            arm_receipt!(name) if receipt_check?
-          rescue UG::Error => e
-            raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
-          end
-          restored = start_old!
-          raise rollback_error('the old service could not be started again') unless restored
-          if receipt_check?
-            restore_proven = begin
-              wait_old_proof!
-            rescue UG::Error => e
-              raise rollback_error("the restored old service did not prove a fresh result: #{e.message}")
-            end
-            raise rollback_error('the restored old service did not prove a fresh result') unless restore_proven
-          end
-        else
-          restored = restore_old_enable!
-          raise rollback_error('the old service could not be started again') unless restored
-        end
-      end
+      hooks&.after_failure(:on_restore, name, entry, nil)
       true
     end
 
-    def rollback_off!(commit, enabled_before, name, entry)
-      raise rollback_error('the old service could not be disabled after a failed start') if @old_restore_safe == false
+    def rollback_off!(commit, enabled_before, name, entry, hooks = nil)
+      hooks&.after_failure(:off_guard, name, entry, nil)
       if !new_stopped?(name, entry)
         begin
           @engine.set_enabled(enabled_before)
@@ -898,15 +400,7 @@ module UG
         raise rollback_error("service #{name} is not confirmed on after rollback") unless on_confirmed?(applied, name, entry)
         return true
       end
-      if @old_target && @old_active
-        begin
-          stop_old!
-        rescue UG::Error => e
-          raise rollback_error("the old service could not be stopped before restoring #{name}: #{e.message}")
-        end
-        raise rollback_error('the old service is still active after stopping it') if @old_active
-      end
-      verify_rollback_resource_free!('the old service')
+      hooks&.after_failure(:off_stopped, name, entry, nil)
       applied = nil
       started_at = nil
       baseline_runs = nil
@@ -931,7 +425,7 @@ module UG
       end
       if receipt_check?
         rollback_new_proven = begin
-          wait_proof(name, entry, started_at, baseline_runs)
+          wait_proof(name, entry, started_at, baseline_runs, hooks)
         rescue UG::Error => e
           raise rollback_error("service #{name} did not prove a fresh result after rollback: #{e.message}")
         end
@@ -972,17 +466,16 @@ module UG
       false
     end
 
-    def on(name)
+    def on(name, hooks = nil)
       @move_service = name
-      validate_old_args!
       with_lock do
         enabled = validate_owner_files!
         commit = @engine.current_commit
         raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
         entry = entry_for(commit, name)
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already on", 'nothing was changed') if enabled.include?(name)
-        validate_old_migration!(name, entry)
-        validate_switch_options!('on', name, entry)
+        hooks&.validate_options('on', name, entry)
+        validate_switch_options!('on', name, entry, hooks)
         block_unverified!(name)
         upstream = entry['upstream']
         unless entry['route'].nil? && upstream.nil?
@@ -993,8 +486,7 @@ module UG
         end
         new_phase = false
         begin
-          stop_old! if handover?
-          verify_resource_free! if handover?
+          hooks&.before_start(name, entry)
           arm_receipt!(name) if receipt_check?
           new_phase = true
           started_at = Services.now_iso
@@ -1025,53 +517,45 @@ module UG
           unless route_ok_for_on?(applied, entry, name)
             raise UG::Error.new(1, 'switch-failed', "service #{name} route was not applied", 'fix the route and run the switch again')
           end
-          unless wait_proof(name, entry, started_at, baseline_runs)
+          unless wait_proof(name, entry, started_at, baseline_runs, hooks)
             raise UG::Error.new(124, 'switch-timeout', "service #{name} did not prove a good run in time", 'the switch takes too long')
           end
         rescue StandardError, SignalException => original
           original = switch_failure(original)
-          raise original if original.id == 'switch-resource' && @old_changed
+          raise original if original.id == 'switch-resource' && hooks&.changed?
           if new_phase
-            rollback_on!(commit, enabled, name, entry)
-            action = if @old_target && @old_plist
-                       @old_was_loaded ? 'rolled back: the new service is off and the old service was restored' : 'rolled back: the new service is off and the old service was not started'
-                     else
-                       'rolled back: the new service is off'
-                     end
+            rollback_on!(commit, enabled, name, entry, hooks)
+            action = hooks ? hooks.rolled_back_action(:on) : 'rolled back: the new service is off'
             action = "check the receiver; #{action}" if %w[switch-timeout switch-receipt].include?(original.id)
             if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route', 'install the required tool version')
               action = "#{original.action}; #{action}"
             end
             raise UG::Error.new(original.code, original.id, original.message, action)
           end
-          restored = recover_old_before_new!(name)
+          restored = hooks ? hooks.after_failure(:before_new, name, entry, original) : true
           if restored
-            action = @old_changed ? 'the new service was not started; the old service was re-enabled; check its launchd state' : 'nothing was changed'
+            action = hooks ? hooks.rolled_back_action(:before_new) : 'nothing was changed'
             raise UG::Error.new(original.code, original.id, original.message, action)
           end
           raise rollback_error('the old service could not be restored')
         end
-        record_switch(name, 'on')
-        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'on', 'old' => @old_target.to_s }
+        record_switch(name, 'on', hooks)
+        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'on', 'old' => hooks ? hooks.old_target.to_s : '' }
       end
     end
 
-    def off(name)
+    def off(name, hooks = nil)
       @move_service = name
-      validate_old_args!
       with_lock do
         enabled = validate_owner_files!
         commit = @engine.current_commit
         raise UG::Error.new(78, 'switch-settings', 'no delivered config for services', 'run ug-sync first') if commit.nil?
         entry = entry_for(commit, name)
         raise UG::Error.new(2, 'switch-refused', "service #{name} is already off", 'nothing was changed') unless enabled.include?(name)
-        validate_old_migration!(name, entry)
-        validate_switch_options!('off', name, entry)
+        hooks&.validate_options('off', name, entry)
+        validate_switch_options!('off', name, entry, hooks)
         block_unverified!(name)
-        if handover?
-          prior = history_old_disabled?(name)
-          @old_was_disabled = prior.nil? ? old_disable_override? : prior
-        end
+        hooks&.before_wait(name, entry)
         idle = begin
           wait_new_idle(name, entry)
         rescue SignalException
@@ -1096,35 +580,23 @@ module UG
                      end
             raise UG::Error.new(1, 'switch-failed', "service #{name} did not stop cleanly: #{reason}", 'the service did not stop')
           end
-          verify_resource_free! if handover?
-          if handover? && @old_plist
-            arm_receipt!(name) if receipt_check?
-            unless start_old!
-              raise UG::Error.new(1, 'switch-failed', 'the old service could not be started', 'the old service could not be started')
-            end
-            if receipt_check?
-              reverse_proven = wait_old_proof!
-              unless reverse_proven
-                raise UG::Error.new(124, 'switch-timeout', "service #{name} did not prove a good run in time", 'the switch takes too long')
-              end
-            end
-          end
+          hooks&.verify(name, entry)
         rescue StandardError, SignalException => e
           e = switch_failure(e)
           raise e if e.id == 'switch-resource'
-          rollback_off!(commit, enabled, name, entry)
+          rollback_off!(commit, enabled, name, entry, hooks)
           action = 'rolled back: the new service is on again'
           action = "check the receiver; #{action}" if %w[switch-timeout switch-receipt].include?(e.id)
           raise UG::Error.new(e.code, e.id, e.message, action)
         end
-        record_switch(name, 'off')
-        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'off', 'old' => @old_target.to_s }
+        record_switch(name, 'off', hooks)
+        { 'format' => Services::FORMAT, 'service' => name, 'state' => 'off', 'old' => hooks ? hooks.old_target.to_s : '' }
       end
     end
 
     def read_switch_doc
-      prev = Files.read_json(File.join(@data, 'services.switch.json'), 262_144)
-      prev.is_a?(Hash) ? prev : {}
+      status, doc = Services.read_state(File.join(@data, 'services.switch.json'), 262_144)
+      status == :ok && doc.is_a?(Hash) ? doc : {}
     rescue StandardError
       {}
     end
@@ -1153,14 +625,14 @@ module UG
       nil
     end
 
-    def record_switch(name, state)
+    def record_switch(name, state, hooks = nil)
       path = File.join(@data, 'services.switch.json')
-      prev = Files.read_json(path, 262_144)
-      doc = prev.is_a?(Hash) ? prev : {}
+      doc = read_switch_doc
       history = doc['history'].is_a?(Array) ? doc['history'].last(19) : []
       record = { 'service' => name, 'state' => state, 'at' => Services.now_iso,
-                 'old' => @old_target.to_s, 'move_id' => @move_id.to_s }
-      record['old_disabled'] = @old_was_disabled if @old_was_disabled == true || @old_was_disabled == false
+                 'old' => hooks ? hooks.old_target.to_s : '', 'move_id' => @move_id.to_s }
+      old_disabled = hooks&.old_disabled
+      record['old_disabled'] = old_disabled if old_disabled == true || old_disabled == false
       history << record
       out = { 'format' => Services::FORMAT, 'history' => history }
       if doc['unverified'].is_a?(Array)

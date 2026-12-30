@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 
 UG_REPO_ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)
+export UG_REPO_ROOT
 # shellcheck source=host/lib/exit.bash
 source "$UG_REPO_ROOT/host/lib/exit.bash" || return 1
 

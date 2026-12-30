@@ -151,7 +151,7 @@ program = File.join(root, entry.fetch('run').first.sub(/\Astore:/, ''))
     home = File.join(root, "home-#{i}-#{offset}")
     times.each do |elapsed|
       now = Time.at(1000 + elapsed - (elapsed.zero? ? offset : 0)).utc
-      decision = runner.schedule_decision(entry, state, now)
+      decision = UG::Schedule.decision(entry, state, now)
       state.merge!(decision.fetch('updates'))
       next unless decision.fetch('run')
       system({ 'HOME' => home }, '/bin/sh', program, err: File::NULL)

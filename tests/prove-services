@@ -946,7 +946,15 @@ ps_switch_once() {
   local rc=0
   [[ -x $PS_FOLDER/bin/ug-switch && -f $PS_INSTALLED_HOST ]] ||
     ps_die 'installed ug-switch or host.yml is missing' 1
-  "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+  case " $* " in
+    *' --old '*)
+      [[ -x $PS_REPO/migrate/ug-migrate ]] || ps_die 'migration command is missing' 1
+      "$PS_REPO/migrate/ug-migrate" handover --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+      ;;
+    *)
+      "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+      ;;
+  esac
   PS_SWITCH_RC=$rc
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")
   PS_SWITCH_ERR=$(<"$PS_WORK/switch.err")

@@ -369,6 +369,11 @@ sv_fixture() {
   chmod 555 "$SV_ROOT/bin/ug-service"
   printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/bin/ug-run"
   chmod 555 "$SV_ROOT/bin/ug-run"
+  cp "$UG_REPO_ROOT/core/lib/services.rb" "$SV_ROOT/lib/services.rb"
+  rm -f "$SV_ROOT/bin/ug-run" "$SV_ROOT/bin/ug-service"
+  cp "$UG_REPO_ROOT/core/bin/ug-run" "$SV_ROOT/bin/ug-run"
+  cp "$UG_REPO_ROOT/core/bin/ug-service" "$SV_ROOT/bin/ug-service"
+  chmod 555 "$SV_ROOT/bin/ug-run" "$SV_ROOT/bin/ug-service"
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' \
     >"$SV_T/id_test.pub"
   printf 'PRIVATE KEY\n' >"$SV_T/id_test"
@@ -1177,8 +1182,9 @@ t_50_14() {
 require 'json'
 require 'etc'
 require 'switch'
+require File.join(ENV.fetch('UG_REPO_ROOT'), 'migrate/handover')
 cfg = UG.config(ENV['SV_T'] + '/host.yml')
-sw = UG::Switch.new(cfg)
+sw = UG::Handover.new(cfg)
 args = ARGV.dup
 sw.wait = 1
 if args[0] == '--old'
@@ -1441,8 +1447,9 @@ sv_switch_scripts() {
 require 'json'
 require 'etc'
 require 'switch'
+require File.join(ENV.fetch('UG_REPO_ROOT'), 'migrate/handover')
 cfg = UG.config(ENV['SV_T'] + '/host.yml')
-sw = UG::Switch.new(cfg)
+sw = UG::Handover.new(cfg)
 args = ARGV.dup
 sw.wait = 1
 if args[0] == '--old'
@@ -1467,7 +1474,7 @@ while args.first && args.first.start_with?('--')
 end
 action = args.shift
 begin
-  r = action == 'on' ? sw.on(args[0]) : (action == 'off' ? sw.off(args[0]) : sw.status)
+  r = action == 'on' ? sw.on(args[0]) : (action == 'off' ? sw.off(args[0]) : sw.switch.status)
   puts JSON.generate('ok' => true, 'result' => r)
 rescue UG::Error => e
   puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action.to_s)
@@ -2199,7 +2206,7 @@ t_50_56() {
   rm -f "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "a missing resource refuses on ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource refusal names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource refusal tells the owner to check the resource'
@@ -2214,7 +2221,7 @@ t_50_56() {
   chmod 000 "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "an unreadable resource refuses on ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource refusal names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource refusal tells the owner to check the resource'
@@ -2232,7 +2239,7 @@ t_50_56() {
   /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   exec 9>&-
   assert_eq 75 "$rc" "a held resource blocks on ($out)"
   assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource refusal names the held resource'
@@ -2252,7 +2259,7 @@ t_50_56() {
   rm -f "$old_disabled" "$new_plist"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 0 "$rc" "a free resource permits on ($out)"
   assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch on reports on'
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the free resource switch on recorded one enabled'
@@ -2261,7 +2268,7 @@ t_50_56() {
   rm -f "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "a missing resource refuses off ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource off names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource off tells the owner to check the resource'
@@ -2276,7 +2283,7 @@ t_50_56() {
   chmod 000 "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "an unreadable resource refuses off ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource off names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource off tells the owner to check the resource'
@@ -2294,7 +2301,7 @@ t_50_56() {
   /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   exec 9>&-
   assert_eq 75 "$rc" "a held resource blocks off ($out)"
   assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource off names the held resource'
@@ -2313,7 +2320,7 @@ t_50_56() {
   assert_eq true "$(sv_sw_field ok)" "the reset switch on succeeds ($SV_SW_OUT)"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 0 "$rc" "a free resource permits off ($out)"
   assert_eq off "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch off reports off'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the free resource switch off cleared the enabled list'

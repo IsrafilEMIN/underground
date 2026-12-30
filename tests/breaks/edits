@@ -2733,9 +2733,9 @@
 -          enabled_now = enabled.include?(name)
 +          enabled_now = true
 
-@ 50.6 core/lib/services.rb
--                enabled, = run('enable', target(uid, name))
-+                enabled = true
+@ 50.6 core/lib/launchd.rb
+-            enabled, = run('enable', target(uid, name))
++            enabled = true
 
 @ 50.7 core/lib/services.rb
 -          raise Refused.new('unsafe_job') unless valid_spec?(name, spec)
@@ -2771,9 +2771,9 @@
 -          @engine.set_enabled(enabled + [name])
 +          @engine.set_enabled(enabled)
 
-@ 50.14 core/lib/switch.rb
--          stop_old! if handover?
-+          nil
+@ 50.14 migrate/handover.rb
+-      stop_old! if handover?
++      nil
 
 @ 50.15 core/lib/sync.rb
 -      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
@@ -2803,9 +2803,9 @@
 -          unless !blocked && !route_left && new_stopped?(name, entry)
 +          if false
 
-@ 50.22 core/lib/services.rb
--            status = bootout(uid, name, timeout)
-+            status = :absent
+@ 50.22 core/lib/launchd.rb
+-        status = bootout(uid, name, timeout)
++        status = :absent
 
 @ 50.22 core/lib/services.rb
 -          results['@agent'] = { 'state' => 'error', 'text' => text }
@@ -2837,52 +2837,52 @@
 -  if [[ -n $out ]]; then ug_record_error=$out; return 1; fi
 +  if false; then ug_record_error=$out; return 1; fi
 
-@ 50.29 core/lib/switch.rb
--            unless start_old!
-+            if false
+@ 50.29 migrate/handover.rb
+-        unless start_old!
++        if false
 
-@ 50.30 core/lib/switch.rb
+@ 50.30 migrate/handover.rb
 -      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
 -      'unknown'
 +      'absent'
 
-@ 50.31 core/lib/switch.rb
+@ 50.31 migrate/handover.rb
 -      unless raw == label
 +      unless true
 
-@ 50.32 core/lib/switch.rb
+@ 50.32 migrate/handover.rb
 -      ok, = run_cmd(old_cmd('disable', @old_target))
 +      ok = true
 
 @ 50.33 core/lib/switch.rb
--        return true unless @old_target
+-        return true unless hooks&.fresh_at?
 +        return true
 
-@ 50.34 core/lib/switch.rb
+@ 50.34 migrate/handover.rb
 -      raise UG::Error.new(77, 'switch-old', 'the old service could not be stopped', 'the new service was not started; the old service is still loaded')
 +      return true
 
-@ 50.35 core/lib/services.rb
--          desired_names.sort.each do |name|
--            spec = jobs[name]
--            log = spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
--            ensure_log_parent!(home, uid, log)
--          end
-+          nil
+@ 50.35 core/lib/launchd.rb
+-      desired_names.sort.each do |name|
+-        spec = jobs[name]
+-        log = spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
+-        ensure_log_parent!(home, uid, log)
+-      end
++      nil
 
-@ 50.36 core/lib/services.rb
--            unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
-+            unless st.directory? && st.uid == uid
+@ 50.36 core/lib/launchd.rb
+-        unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
++        unless st.directory? && st.uid == uid
 
-@ 50.37 core/lib/services.rb
--          missing(nil)
-+          missing(false)
+@ 50.37 core/lib/launchd.rb
+-      missing(nil)
++      missing(false)
 
 @ 50.41 core/lib/places.rb
 -        next if old == keep_commit || referenced.nil? || referenced.include?(old)
 +        next if old == keep_commit
 
-@ 50.42 core/lib/services.rb
+@ 50.42 core/lib/launchd.rb
 -        line << "  <!-- underground job digest: #{digest} -->"
 +        nil
 
@@ -3002,9 +3002,9 @@
 -    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
 +    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]
 
-@ 50.44 core/lib/services.rb
--            return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-+            return :loaded
+@ 50.44 core/lib/launchd.rb
+-        return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
++        return :loaded
 
 @ 51.1 core/lib/firewall.bash
 -       elif ug_firewall_verify; then return 0
@@ -3055,7 +3055,7 @@
 -            ready = upstream_ready?(upstream)
 +            ready = true
 
-@ 50.56 core/lib/switch.rb
+@ 50.56 migrate/handover.rb
 -          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
 +          held = false
 
@@ -3063,21 +3063,21 @@
 -          mismatched! if record['service'] != @name || record['move_id'] != @move_id
 +          nil
 
-@ 50.58 core/lib/switch.rb
+@ 50.58 migrate/handover.rb
 -        return domain == 'system' ? 'unknown' : 'idle'
 +        return 'idle'
 
-@ 50.62 core/lib/switch.rb
+@ 50.62 migrate/handover.rb
 -            restore_proven = begin
 -              wait_old_proof!
 +            restore_proven = begin
 +              true
 
-@ 50.63 core/lib/switch.rb
--              reverse_proven = wait_old_proof!
-+              reverse_proven = true
+@ 50.63 migrate/handover.rb
+-          reverse_proven = wait_old_proof!
++          reverse_proven = true
 
-@ 50.64 core/lib/switch.rb
+@ 50.64 migrate/handover.rb
 -    def verify_rollback_resource_free!(label)
 -      return if @resource.nil? && !handover?
 -      resource_unreadable! if @resource.nil?
@@ -3240,17 +3240,17 @@
 -    elsif cursor_filter > event_cursor
 +    elsif false
 
-@ 50.68 core/lib/switch.rb
+@ 50.68 migrate/handover.rb
 -      resource_unreadable! if handover? && @resource.nil?
 +      resource_unreadable! if handover? && @resource.nil? && old_parts[0] == 'system'
 
-@ 50.69 core/lib/switch.rb
+@ 50.69 migrate/handover.rb
 -      if handover? && @receipt.nil? && @move_id.nil?
 +      if false
 
 @ 50.70 core/lib/switch.rb
 -        rollback_new_proven = begin
--          wait_proof(name, entry, started_at, baseline_runs)
+-          wait_proof(name, entry, started_at, baseline_runs, hooks)
 +        rollback_new_proven = begin
 +          true
 
@@ -3461,9 +3461,9 @@
 -      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).compact) + "\n"
 +      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).merge('event_id' => SecureRandom.uuid).compact) + "\n"
 
-@ 44.30 core/lib/services.rb
--          recognized ? out : missing(nil)
-+          out
+@ 44.30 core/lib/launchd.rb
+-      recognized ? out : missing(nil)
++      out
 
 @ 52.9 core/lib/client_adapter.rb
 -        'view' => 'status',
@@ -3660,13 +3660,13 @@
 +      nil
 +    end
 
-@ 42.50 core/lib/services.rb
--        def ownership_shared!
--          raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
--        end
-+        def ownership_shared!
-+          nil
-+        end
+@ 42.50 core/lib/launchd.rb
+-    def ownership_shared!
+-      raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
+-    end
++    def ownership_shared!
++      nil
++    end
 
 @ 42.51 core/lib/places.rb
 -    def mixed_pair!
@@ -3701,16 +3701,14 @@
 +        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
 
 @ 50.86 core/lib/services.rb
--    rescue JSON::ParserError
--      owner_unsafe!(label, "#{label} is not valid JSON")
-+    rescue JSON::ParserError
-+      :missing
+-      else owner_unsafe!(label, "#{label} is not valid JSON")
++      else :missing
 
 @ 50.87 core/lib/services.rb
 -        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
 +        if false
 
-@ 50.88 core/lib/switch.rb
+@ 50.88 migrate/handover.rb
 -      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? || @old_plist.nil?
 +      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? && @old_plist.nil?
 
@@ -3930,9 +3928,9 @@
 -              invalid!("#{where}: allowed_args holds an invalid regular expression")
 +              nil
 
-@ 50.82 core/lib/services.rb
--      invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
-+      invalid!("#{where}: limit is too large") if false
+@ 50.82 core/lib/schedule.rb
+-      Services.invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
++      Services.invalid!("#{where}: limit is too large") if false
 
 @ 50.83 core/lib/services.rb
 -            pending['reason'] = timed_out ? 'timeout' : 'signal'
@@ -4282,8 +4280,8 @@
 +  if Process.uid == 0 || pw.nil?
 
 @ 63.2 core/lib/guard.rb
--      wall!("the #{label} #{path} is open to group or others") if (st.mode & 0o7022) != 0
-+      wall!("the #{label} #{path} is open to group or others") if false
+-        wall!("the #{label} #{path} is open to group or others")
++        nil
 
 @ 63.3 core/lib/services.rb
 -                     elsif status && status.exitstatus
@@ -4323,8 +4321,8 @@
 +        info['loaded'] == true
 
 @ 63.10 core/lib/switch.rb
--        @offset = st.size
-+        @offset = 0
+-          @offset = st.size
++          @offset = 0
 
 @ 63.11 core/lib/switch.rb
 -          duplicate! if @matches > 1
@@ -4335,14 +4333,14 @@
 +          nil if record['service'] != @name || record['move_id'] != @move_id
 
 @ 63.13 core/lib/services.rb
--      owner_unsafe!(label, "#{label} is not valid JSON")
-+      { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
+-      else owner_unsafe!(label, "#{label} is not valid JSON")
++      else { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
 
-@ 63.14 core/lib/switch.rb
+@ 63.14 migrate/handover.rb
 -          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
 +          held = false
 
-@ 63.15 core/lib/switch.rb
+@ 63.15 migrate/handover.rb
 -        if @old_was_loaded
 -          begin
 -            arm_receipt!(name) if receipt_check?
@@ -4366,7 +4364,7 @@
 -      end
 +      nil
 
-@ 63.17 core/lib/switch.rb
+@ 63.17 migrate/handover.rb
 -      raise rollback_error("the resource is still held after stopping #{label}: #{e.message}")
 +      true
 
@@ -4568,9 +4566,9 @@
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /bin/cp "$db" "$tmp/c$n.db" || die "could not copy the database $rel"
 
-@ 65.2 core/lib/switch.rb
--          if handover? && @old_plist
-+          if false && handover? && @old_plist
+@ 65.2 migrate/handover.rb
+-      if handover? && @old_plist
++      if false && handover? && @old_plist
 
 @ 65.3 core/lib/transfer.rb
 -        'credential_references' => reauth['credential_references'].length,
@@ -4662,10 +4660,10 @@
 -      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
 +      fail!(1, 'workflow_failed', 'workflow failed') if false
 
-@ 65.24 core/lib/switch.rb
--          verify_resource_free! if handover?
--          if handover? && @old_plist
-+          if handover? && @old_plist
+@ 65.24 migrate/handover.rb
+-      verify_resource_free! if handover?
+-      if handover? && @old_plist
++      if handover? && @old_plist
 
 @ 65.25 core/lib/transfer.rb
 -        'restored_old_copy' => true,
@@ -5246,6 +5244,12 @@
 -  if [[ -L $p ]]; then return 1; fi
 -  if [[ -e $p && ! -f $p ]]; then return 1; fi
 +  [[ -f $p && ! -L $p ]] || return 1
+@ 50.95 migrate/handover.rb
+-        unless ours && theirs && Digest::SHA256.hexdigest(ours) == Digest::SHA256.hexdigest(theirs)
+-          version_fail!
+-        end
++        nil
+
 @ 50.94 tests/prove-services
 -    missed: coalesce
 +    missed: skip
@@ -5351,23 +5355,23 @@
 -    return 77
 -  fi
 +  :
-@ 50.92 core/lib/switch.rb
+@ 50.92 migrate/handover.rb
 -        return %w[disabled true].include?(match[1]) if match
 +        return false if match
 @ 67.13 core/lib/services.rb
 -            record_start_failure(entry, home, started, e.code)
 +            nil
 
-@ 67.14 core/lib/services.rb
+@ 67.14 core/lib/schedule.rb
 -      %w[crash_loop unready cause restart_after rapid_exits failures
 -         schedule next_run missed missed_total missed_policy].each do |key|
 +      %w[crash_loop unready cause restart_after rapid_exits failures].each do |key|
 
-@ 67.15 core/lib/services.rb
--        now = Time.at(now.to_f.floor).utc if kind == 'every'
-+        nil
+@ 67.15 core/lib/schedule.rb
+-      now = Time.at(now.to_f.floor).utc if kind == 'every'
++      nil
 
-@ 67.16 core/lib/services.rb
+@ 67.16 core/lib/launchd.rb
 -        line << '  <key>RunAtLoad</key>'
 -        line << '  <true/>'
 -        line << '  <key>StartCalendarInterval</key>'
@@ -5378,23 +5382,23 @@
 @ 67.17 core/lib/services.rb
 -      payload = if job_digest.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(job_digest)
 +      payload = if false
-@ 67.1 core/lib/services.rb
--          if policy == 'skip'
--            next_at = next_schedule_time(entry, now)
--            return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
--          end
-+          if policy == 'skip'
-+            next_at = next_schedule_time(entry, now)
-+            return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
-+          end
-
-@ 67.2 core/lib/services.rb
--          end
+@ 67.1 core/lib/schedule.rb
+-        if policy == 'skip'
 -          next_at = next_schedule_time(entry, now)
--          return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
-+          end
+-          return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+-        end
++        if policy == 'skip'
 +          next_at = next_schedule_time(entry, now)
-+          return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
++          return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
++        end
+
+@ 67.2 core/lib/schedule.rb
+-        end
+-        next_at = next_schedule_time(entry, now)
+-        return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
++        end
++        next_at = next_schedule_time(entry, now)
++        return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
 
 @ 67.3 core/lib/files.rb
 -        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
@@ -5412,15 +5416,15 @@
 -        if outcome == 'confirmed'
 +        if true
 
-@ 67.7 core/lib/services.rb
--            if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
--              state['crash_loop'] = true
-+            if false
-+              state['crash_loop'] = true
+@ 67.7 core/lib/schedule.rb
+-        if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
+-          state['crash_loop'] = true
++        if false
++          state['crash_loop'] = true
 
-@ 67.8 core/lib/services.rb
--            if previous && (now - previous) < 60.0
-+            if previous
+@ 67.8 core/lib/schedule.rb
+-          if previous && (now - previous) < 60.0
++          if previous
 
 @ 67.9 core/lib/services.rb
 -        uncertain = entry['when_kind'] != 'always' && !start_failed && (timed_out || signaled)

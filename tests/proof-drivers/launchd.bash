@@ -273,7 +273,7 @@ pd_case_interrupted_move_rolled_back_verified() {
       sleep 0.2
     end
   ' "$PS_WORK/switch.json" "$(ps_owner_plist pslowtick)" "$PS_FOLDER/owner/services.applied.json" "user/$PS_OWNER_UID/underground.svc.pslowtick" \
-    "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json --wait 30 \
+    "$PS_REPO/migrate/ug-migrate" handover --config "$PS_INSTALLED_HOST" --json --wait 30 \
     --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
     --receipt "$PS_PROOF_REC" --move-id c10-20 on pslowtick || PS_SWITCH_RC=$?
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")

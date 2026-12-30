@@ -546,6 +546,7 @@ sw58_write_runner() {
 require 'json'
 require 'etc'
 require 'switch'
+require File.join(ENV.fetch('UG_REPO_ROOT'), 'migrate/handover')
 
 class SW58Stat
   def initialize(kind, uid, mode, size = 128)
@@ -623,7 +624,7 @@ module SW58Boundary
     [false, '', SW58Status.new(false)]
   end
 end
-UG::Switch.prepend(SW58Boundary)
+UG::Handover.prepend(SW58Boundary)
 
 module SW58ReceiptTrigger
   def job_status(name, commit = nil)
@@ -640,7 +641,7 @@ end
 UG::Services::Engine.prepend(SW58ReceiptTrigger)
 
 cfg = UG.config(ENV.fetch('SV_T') + '/host.yml')
-sw = UG::Switch.new(cfg)
+sw = UG::Handover.new(cfg)
 sw.wait = 1
 args = ARGV.dup
 begin
@@ -660,7 +661,7 @@ begin
   result = case action
            when 'on' then sw.on(args[0])
            when 'off' then sw.off(args[0])
-           else sw.status
+           else sw.switch.status
            end
   puts JSON.generate('ok' => true, 'result' => result)
 rescue UG::Error => e
@@ -939,7 +940,10 @@ sw6_prep() {
 
 sw6_switch() {
   local out rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$?
+  case " $* " in
+    *' --old '*) out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$? ;;
+    *) out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$? ;;
+  esac
   SW6_OUT=$out
   SW6_RC=$rc
 }
@@ -1492,7 +1496,7 @@ sw6_interrupt() {
   sw6_mode new_receipt none
   sw6_mode old_receipt fresh
   : >"$SV_ST/launchctl.log"
-  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 30 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one >"$SV_T/sw.out" 2>"$SV_T/sw.err" &
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 30 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one >"$SV_T/sw.out" 2>"$SV_T/sw.err" &
   pid=$!
   for ((i = 0; i < 200; i++)); do
     if [[ -f $SW6_NEW_PLIST && -f $SV_ST/loaded/user_${uid}_underground_svc_one ]] &&

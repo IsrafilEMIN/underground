@@ -12,9 +12,17 @@ sv_c10_prep_off() {
 }
 
 sv_c10_refuse() {
-  local code=$1 id=$2 message=$3 rc=0
+  local code=$1 id=$2 message=$3 rc=0 tool cmd
   shift 3
-  SV_SW_OUT=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" \
+  case " $* " in
+    *' --old '*)
+      tool=("$UG_REPO_ROOT/migrate/ug-migrate" handover)
+      ;;
+    *)
+      tool=("$UG_REPO_ROOT/core/bin/ug-switch")
+      ;;
+  esac
+  SV_SW_OUT=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "${tool[@]}" \
     --config "$SV_T/host.yml" --json --wait 1 "$@" 2>"$SV_T/sw.err") || rc=$?
   assert_eq "$code" "$rc" "ug-switch $* exit ($SV_SW_OUT $(<"$SV_T/sw.err"))"
   assert_eq "$code" "$(sv_sw_field code)" "ug-switch $* error code"
@@ -99,4 +107,27 @@ t_50_89() {
   if grep -q '^bootstrap ' "$SV_ST/launchctl.log"; then
     fail 'the switch started a held service'
   fi
+}
+
+t_50_95() {
+  sv_fixture
+  sv_config
+  mkdir -p "$SV_ROOT/lib" "$SV_ROOT/bin"
+  cp "$UG_REPO_ROOT/core/lib/services.rb" "$SV_ROOT/lib/services.rb"
+  printf '\n' >>"$SV_ROOT/lib/services.rb"
+  local out rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json on one 2>"$SV_T/version.err") || rc=$?
+  assert_eq 77 "$rc" 'a different installed build is refused'
+  assert_eq handover-version "$(printf '%s' "$out" | sv_jget id)" 'the different build error id'
+  assert_eq 'the installed Underground is not the same build as this checkout' "$(printf '%s' "$out" | sv_jget text)" 'the different build text'
+  assert_eq 'use the checkout of the installed revision; nothing was changed' "$(printf '%s' "$out" | sv_jget do)" 'the different build action'
+  [[ ! -e $SV_DATA/services.state.json && ! -e $SV_DATA/services.applied.json && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'a different build changed state'
+  rm -rf "$SV_ROOT/lib" "$SV_ROOT/bin"
+  cp -R "$UG_REPO_ROOT/core/lib" "$SV_ROOT/lib"
+  cp -R "$UG_REPO_ROOT/core/bin" "$SV_ROOT/bin"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json status 2>"$SV_T/version.err") || rc=$?
+  assert_eq 64 "$rc" 'a matching installed build passes the version check'
+  assert_eq usage "$(printf '%s' "$out" | sv_jget id)" 'the matching build reaches normal usage handling'
 }

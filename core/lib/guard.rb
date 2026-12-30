@@ -1,6 +1,7 @@
 require 'etc'
 require 'json'
 require_relative 'sync' unless defined?(UG::Error)
+require_relative 'paths' unless defined?(UG::Paths)
 
 module UG
   class Guard
@@ -61,7 +62,7 @@ module UG
     end
 
     def check_path!(path, id: 'guard-path')
-      unless path.is_a?(String) && path.start_with?('/') && path != '/' && path == File.expand_path(path) && !path.include?("\0")
+      unless Paths.plain_absolute?(path)
         settings!("the path #{path.inspect} is not a plain absolute path")
       end
       unless path.start_with?("#{@root}/")
@@ -160,41 +161,57 @@ module UG
 
     def check_protected_dir!(path, label, allowed_uids, mode_required)
       st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
-      settings!("the #{label} #{path} is missing; run ug-setup first") unless st
-      wall!("the #{label} #{path} is not a plain folder") if st.symlink? || !st.directory?
-      wall!("the #{label} #{path} belongs to another user") unless allowed_uids.include?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
-      mode = st.mode & 0o777
-      wall!("the #{label} #{path} is open to group or others") if (st.mode & 0o7022) != 0
-      wall!("the #{label} #{path} has mode #{format('%o', mode)}, not #{format('%o', mode_required)}") unless mode == mode_required
-      wall!("the #{label} #{path} has an access list") if Files.acl_allows?(path)
+      uids = allowed_uids.reject { |uid| @agent_uid && uid == @agent_uid }
+      bad = Paths.dir_problem(path, st, uids: uids, mask: 0o7022, mode: mode_required, acl: true)
+      case bad
+      when :missing
+        settings!("the #{label} #{path} is missing; run ug-setup first")
+      when :not_folder
+        wall!("the #{label} #{path} is not a plain folder")
+      when :owner
+        wall!("the #{label} #{path} belongs to another user")
+      when :open
+        wall!("the #{label} #{path} is open to group or others")
+      when :mode
+        wall!("the #{label} #{path} has mode #{format('%o', st.mode & 0o777)}, not #{format('%o', mode_required)}")
+      when :acl
+        wall!("the #{label} #{path} has an access list")
+      end
     end
 
     def check_home_wall!(path, label, expected_uid)
       st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
-      settings!("#{label} #{path} is missing") unless st
-      wall!("#{label} #{path} is not a plain folder") if st.symlink? || !st.directory?
-      wall!("#{label} #{path} belongs to another user") if expected_uid && st.uid != expected_uid
-      wall!("#{label} #{path} is open to group or others") if (st.mode & 0o077) != 0
-      wall!("#{label} #{path} has an access list") if Files.acl_allows?(path)
+      bad = Paths.dir_problem(path, st, uids: expected_uid ? [expected_uid] : nil, mask: 0o077, acl: true)
+      case bad
+      when :missing
+        settings!("#{label} #{path} is missing")
+      when :not_folder
+        wall!("#{label} #{path} is not a plain folder")
+      when :owner
+        wall!("#{label} #{path} belongs to another user")
+      when :open
+        wall!("#{label} #{path} is open to group or others")
+      when :acl
+        wall!("#{label} #{path} has an access list")
+      end
       check_parent_chain!(path, label)
     end
 
     def check_parent_chain!(path, label)
-      parts = path.split('/')
-      parts.shift
-      current = ''
-      parts[0...-1].each do |part|
-        current += "/#{part}"
-        st = Files.lstat(current, Errno::EACCES, Errno::ELOOP)
-        settings!("the parent folder #{current} of #{label} is missing") unless st
-        wall!("the parent folder #{current} of #{label} is not a plain folder") if st.symlink? || !st.directory?
-        mode = st.mode & 0o7777
-        if (mode & 0o022) != 0
-          wall!("the parent folder #{current} of #{label} is writable by group or others") unless (mode & 0o1000) != 0 && trusted_uid?(st.uid)
-        else
-          wall!("the parent folder #{current} of #{label} belongs to another user") unless trusted_uid?(st.uid)
-        end
-        wall!("the parent folder #{current} of #{label} has an access list") if Files.acl_allows?(current)
+      bad = Paths.chain_problem(path, uids: [0, @owner_uid], acl: true)
+      return unless bad
+      reason, current, = bad
+      case reason
+      when :missing
+        settings!("the parent folder #{current} of #{label} is missing")
+      when :not_folder
+        wall!("the parent folder #{current} of #{label} is not a plain folder")
+      when :open
+        wall!("the parent folder #{current} of #{label} is writable by group or others")
+      when :owner
+        wall!("the parent folder #{current} of #{label} belongs to another user")
+      when :acl
+        wall!("the parent folder #{current} of #{label} has an access list")
       end
     end
 
@@ -215,12 +232,21 @@ module UG
 
     def check_commit_dir!(dir, id = 'guard-path')
       st = Files.lstat(dir, Errno::EACCES, Errno::ELOOP)
-      settings!("the config commit folder #{dir} is missing") unless st
-      path!("#{dir} is not a plain folder", id) if st.symlink? || !st.directory?
-      path!("#{dir} belongs to another user", id) unless st.uid == @owner_uid
-      path!("#{dir} is open to group or others", id) if (st.mode & 0o022) != 0
-      path!("#{dir} has an unexpected mode", id) unless (st.mode & 0o777) == 0o755
-      path!("#{dir} has an access list", id) if Files.acl_allows?(dir)
+      bad = Paths.dir_problem(dir, st, uids: [@owner_uid], mask: 0o022, mode: 0o755, acl: true)
+      case bad
+      when :missing
+        settings!("the config commit folder #{dir} is missing")
+      when :not_folder
+        path!("#{dir} is not a plain folder", id)
+      when :owner
+        path!("#{dir} belongs to another user", id)
+      when :open
+        path!("#{dir} is open to group or others", id)
+      when :mode
+        path!("#{dir} has an unexpected mode", id)
+      when :acl
+        path!("#{dir} has an access list", id)
+      end
     end
 
     def resolve_tool_current!(tool_dir, current, id = 'guard-path')
@@ -241,11 +267,20 @@ module UG
 
     def check_tool_dir!(path, label, id = 'guard-path')
       st = Files.lstat(path, Errno::EACCES, Errno::ELOOP)
-      settings!("#{label} #{path} is missing") unless st
-      path!("#{label} #{path} is not a plain folder", id) if st.symlink? || !st.directory?
-      path!("#{label} #{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
-      path!("#{label} #{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-      path!("#{label} #{path} has an access list", id) if Files.acl_allows?(path)
+      uids = [0, @owner_uid].reject { |uid| @agent_uid && uid == @agent_uid }
+      bad = Paths.dir_problem(path, st, uids: uids, mask: 0o022, acl: true)
+      case bad
+      when :missing
+        settings!("#{label} #{path} is missing")
+      when :not_folder
+        path!("#{label} #{path} is not a plain folder", id)
+      when :owner
+        path!("#{label} #{path} belongs to another user", id)
+      when :open
+        path!("#{label} #{path} is writable by group or others", id)
+      when :acl
+        path!("#{label} #{path} has an access list", id)
+      end
       path!("#{label} #{path} is not readable by the agent", id) unless (st.mode & 0o005) == 0o005
     end
 
