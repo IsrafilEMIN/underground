@@ -1487,20 +1487,20 @@
 
 
 @ 41.1 core/lib/source.rb
--        FileUtils.rm_rf(snapshot) if snapshot
-+        nil if snapshot
+-        FileUtils.rm_rf(snapshot)
++        nil
 
 @ 41.2 core/lib/source.rb
--          raise rewritten_error unless astat == 0
-+          raise rewritten_error if false
+-          raise Source.error(:rewritten) unless astat == 0
++          raise Source.error(:rewritten) if false
 
 @ 41.3 core/lib/source.rb
--        raise branch_missing_error if missing_branch?(err)
-+        raise branch_missing_error if false
+-        raise Source.error(:branch) if missing_branch?(err)
++        raise Source.error(:branch) if false
 
 @ 41.4 core/lib/source.rb
--      raise settings_error('git_auth cannot be read') unless readable
-+      raise settings_error('git_auth cannot be read') if false
+-      raise Source.settings_error('git_auth cannot be read') unless File.file?(auth) && File.readable?(auth)
++      raise Source.settings_error('git_auth cannot be read') if false
 
 @ 41.5 core/lib/source.rb
 -            digest.update(bytes)
@@ -1511,12 +1511,12 @@
 +        url, protocols, ssh = path, 'file', false
 
 @ 41.7 core/lib/source.rb
--            raise unsafe_error('the source contains a link or submodule')
-+            raise unsafe_error('the source contains a link or submodule') if false
+-          raise Source.error(:unsafe, 'the source contains a link or submodule')
++          raise Source.error(:unsafe, 'the source contains a link or submodule') if false
 
 @ 41.8 core/lib/source.rb
--      UG::Error.new(124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
-+      UG::Error.new(69, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
+-      timeout: [124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
++      timeout: [69, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
 
 @ 41.9 core/lib/source.rb
 -      env['SSH_AUTH_SOCK'] = sock if use_ssh && sock && !sock.empty?
@@ -1531,12 +1531,14 @@
 +      return false unless status == 0
 
 @ 41.12 core/lib/source.rb
--      return source if SCP_LIKE.match(source)
-+      return source
+-      elsif source.include?('://') || !SCP_RE.match?(source)
++      elsif source.include?('://')
 
 @ 41.13 core/lib/source.rb
--      raise unsafe_error('the source contains an unsafe path') if Paths.parts_problem(parts)
-+      raise unsafe_error('the source contains an unsafe path') if parts.empty?
+-        bad = raw_path.empty? || raw_path.start_with?('/'.b) || Paths.parts_problem(parts)
+-        raise Source.error(:unsafe, 'the source contains an unsafe path') if bad
++        bad = raw_path.empty? || raw_path.start_with?('/'.b) || parts.empty?
++        raise Source.error(:unsafe, 'the source contains an unsafe path') if bad
 
 @ 42.1 core/lib/paths.rb
 -        mode = if private
@@ -2364,8 +2366,8 @@
 +        held = true
 
 @ 46.5 core/bin/ug-sync
--        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)
-+        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: nil) unless failure
+-      Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure) unless check
++      Messages.new(@config, @data, @published).record(commit: commit, result: result, error: nil) unless check || failure
 
 @ 40.1 core/lib/schema.rb
 -    DEFAULT_FOLDER = '/opt/underground'.freeze
@@ -2915,8 +2917,8 @@
 +        post, post_error = state, nil
 
 @ 50.52 core/bin/ug-sync
--          raise e if result && e.code == 75 && e.id == 'services-busy'
-+          nil
+-      raise e if result && e.code == 75 && e.id == 'services-busy'
++      nil
 @ 50.53 core/lib/services.rb
 -        doc = Services.read_owner_json!(path, max, label)
 +        doc = Files.read_json(path, max) || :missing
@@ -3324,16 +3326,16 @@
 +        'phase' => { type: :string, required: true },
 
 @ 41.14 core/lib/source.rb
--        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => true, 'plan_id' => computed }
-+        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => false, 'plan_id' => computed }
+-                 'requires_approval' => !plain, 'plan_id' => plain ? nil : computed }
++                 'requires_approval' => false, 'plan_id' => plain ? nil : computed }
 
 @ 41.15 core/lib/source.rb
--      changes = BINDING_CHANGE_FIELDS.reject { |field| binding[field] == stored_hash[field] }
-+      changes = BINDING_CHANGE_FIELDS.reject { |field| field == 'remote' || binding[field] == stored_hash[field] }
+-      changes = CHANGE_FIELDS.reject { |field| binding[field] == stored[field] }
++      changes = CHANGE_FIELDS.reject { |field| field == 'remote' || binding[field] == stored[field] }
 
 @ 41.16 core/lib/source.rb
--      raise settings_error('the local source has more than one remote') if names.length > 1
-+      raise settings_error('the local source has more than one remote') if false
+-      raise Source.settings_error('the local source has more than one remote') if names.length > 1
++      raise Source.settings_error('the local source has more than one remote') if false
 
 @ 52.6 core/lib/public_reader.rb
 -        return view['state'] == 'ok' ? 0 : 1
@@ -3419,8 +3421,8 @@
 +      true
 
 @ 41.18 core/lib/source.rb
--      raise credential_guard_error unless st.uid == Process.euid && (st.mode & 0o077).zero?
-+      raise credential_guard_error if false
+-      raise Source.error(:credential) unless st.uid == Process.euid && (st.mode & 0o077).zero?
++      raise Source.error(:credential) if false
 
 @ 41.19 core/lib/places.rb
 -      unless w['plan_id'] == plan_id
@@ -3964,40 +3966,25 @@
 +      c['branch'] = 'main'
 
 @ 62.2 core/lib/sync.rb
--      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
--        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
--      end
-+      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
-+        next
-+      end
+-      raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
++      next
 
 @ 62.3 core/lib/source.rb
--        raise branch_missing_error if missing_branch?(err)
--        raise unreachable_error
+-        raise Source.error(:branch) if missing_branch?(err)
+-        raise Source.error(:unreachable)
 +        if missing_branch?(err)
-+          status, _, err = run_command(
-+            git_command(['--git-dir=' + mirror, 'fetch', '--quiet', '--no-tags', '--prune', '--force', '--', url, '+refs/heads/main:refs/ug/candidate']),
-+            env,
-+            FETCH_TIMEOUT
-+          )
++          status, _, err = git(env, '--git-dir=' + mirror, 'fetch', '--quiet', '--no-tags', '--prune',
++                               '--force', '--', url, '+refs/heads/main:refs/ug/candidate')
 +        end
-+        raise unreachable_error if status != 0
++        raise Source.error(:unreachable) if status != 0
 
 @ 62.4 core/lib/source.rb
--    def unreachable_error
--      UG::Error.new(69, 'source-unreachable', 'cannot fetch the source', 'check the network and the source login, then try again')
--    end
-+    def unreachable_error
-+      UG::Error.new(1, 'source-unreachable', 'cannot fetch the source', 'check the network and the source login, then try again')
-+    end
+-      unreachable: [69, 'source-unreachable', 'cannot fetch the source',
++      unreachable: [1, 'source-unreachable', 'cannot fetch the source',
 
 @ 62.5 core/lib/source.rb
--    def timeout_error
--      UG::Error.new(124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
--    end
-+    def timeout_error
-+      UG::Error.new(1, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
-+    end
+-      timeout: [124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
++      timeout: [1, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
 
 @ 62.6 core/lib/places.rb
 -        raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
@@ -4910,8 +4897,10 @@
 +        'move secret to host grant'
 
 @ 60.30 core/bin/ug-sync
--    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'ask the owner')
-+    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'check the settings')
+-    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner',
+-                        'ask the owner')
++    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner',
++                        'check the settings')
 
 @ 60.31 core/lib/places.rb
 -        if bytes.nil? || UG::Secrets.revoked?(state, name)
@@ -5026,8 +5015,8 @@
 +      raise UG::Error.new(2, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
 
 @ 61.9 core/lib/sync.rb
--        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
-+        next
+-      raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
++      next
 
 @ 61.10 core/lib/places.rb
 -      removals = (removals + Array(tool_removals)).uniq.sort

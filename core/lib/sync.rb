@@ -3,7 +3,6 @@ require 'digest'
 require 'json'
 require 'time'
 require 'yaml'
-require 'tempfile'
 require_relative 'result'
 require_relative 'tools'
 require_relative 'paths'
@@ -12,26 +11,26 @@ require_relative 'schema'
 module UG
   LIVE_PORTS = [22, 8377, 443].freeze
 
-  def self.validate_proxy_port!(port)
-    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
-    raise Error.new(78, 'settings', "proxy_port #{port} is a live port; choose a test port until the live installation is off",
-                    'choose a test port that is not 22, 8377 or 443, then run ug-sync again')
-  end
-
-  def self.source_id(config)
-    binding = config.is_a?(Hash) ? config['source_binding'] : nil
-    if binding.is_a?(Hash) && binding['source_id'].is_a?(String) &&
-       /\A[0-9a-f]{64}\z/.match?(binding['source_id'])
-      return binding['source_id']
-    end
-    Digest::SHA256.hexdigest(JSON.generate(config.values_at('source', 'branch')))
-  end
-
   KEY_NAME_RE = /\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/.freeze
   GRANT_AUDIENCE_RE = /\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\z/.freeze
   GRANT_ACCESS = %w[readable mediated owner_only].freeze
   GRANT_OPERATION_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
   VALIDATOR_NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+
+  def self.validate_proxy_port!(port)
+    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
+    raise Error.new(78, 'settings',
+                    "proxy_port #{port} is a live port; choose a test port until the live installation is off",
+                    'choose a test port that is not 22, 8377 or 443, then run ug-sync again')
+  end
+
+  def self.source_id(config)
+    binding = config.is_a?(Hash) ? config['source_binding'] : nil
+    if binding.is_a?(Hash) && binding['source_id'].is_a?(String) && /\A[0-9a-f]{64}\z/.match?(binding['source_id'])
+      return binding['source_id']
+    end
+    Digest::SHA256.hexdigest(JSON.generate(config.values_at('source', 'branch')))
+  end
 
   # Owner-pinned native validators. A repo can only name one of these; it cannot
   # add a program, timeout or grant.
@@ -45,77 +44,67 @@ module UG
       section = "validators.#{name}"
       invalid(section) unless spec.is_a?(Hash)
       fields(spec, %w[tool program args seconds schema], section)
-      seconds = spec.key?('seconds') ? spec['seconds'] : 15
+      seconds = spec.fetch('seconds', 15)
       invalid(section) unless seconds.is_a?(Integer) && seconds.between?(1, 120)
       if spec.key?('schema')
-        invalid(section) if spec.key?('tool') || spec.key?('program') || spec.key?('args')
-        schema = spec['schema']
-        invalid(section) unless Schema.schema_ok?(schema)
-        out[name] = { 'schema' => schema, 'seconds' => seconds }
+        invalid(section) if %w[tool program args].any? { |key| spec.key?(key) } || !Schema.schema_ok?(spec['schema'])
+        out[name] = { 'schema' => spec['schema'], 'seconds' => seconds }
         next
       end
       tool = spec['tool']
       invalid(section) unless tool.is_a?(String) && UG::Tools.valid_name?(tool)
-      program = spec.key?('program') ? spec['program'] : tool
+      program = spec.fetch('program', tool)
       invalid(section) unless program.is_a?(String) && UG::Tools.valid_program_path?(program)
-      args = spec.key?('args') ? spec['args'] : []
+      args = spec.fetch('args', [])
       invalid(section) unless args.is_a?(Array) && args.length <= 50 &&
                               args.all? { |arg| text?(arg) && arg.length <= 200 }
-      out[name] = {
-        'tool' => tool, 'program' => program, 'args' => args.map(&:dup), 'seconds' => seconds
-      }
+      out[name] = { 'tool' => tool, 'program' => program, 'args' => args.map(&:dup), 'seconds' => seconds }
     end
     out
   end
 
   def self.secret_grant(name, spec, home, default_audience)
-    invalid('secret_grants') unless name.is_a?(String) && KEY_NAME_RE.match?(name)
-    invalid('secret_grants') unless spec.is_a?(Hash)
-    fields(spec, %w[file audience access operations expires_at], "secret_grants.#{name}")
+    invalid('secret_grants') unless name.is_a?(String) && KEY_NAME_RE.match?(name) && spec.is_a?(Hash)
+    section = "secret_grants.#{name}"
+    fields(spec, %w[file audience access operations expires_at], section)
     grant = {}
     if spec.key?('file')
       value = spec['file']
-      invalid("secret_grants.#{name}.file") if home.nil? && value.is_a?(String) && value.start_with?('~/')
-      grant['file'] = absolute(value, home, "secret_grants.#{name}.file")
+      invalid("#{section}.file") if home.nil? && value.is_a?(String) && value.start_with?('~/')
+      grant['file'] = absolute(value, home, "#{section}.file")
     end
-    audience = spec.key?('audience') ? spec['audience'] : default_audience
-    unless audience.is_a?(String) && GRANT_AUDIENCE_RE.match?(audience)
-      invalid("secret_grants.#{name}.audience")
-    end
+    audience = spec.fetch('audience', default_audience)
+    invalid("#{section}.audience") unless audience.is_a?(String) && GRANT_AUDIENCE_RE.match?(audience)
     grant['audience'] = audience
-    access = spec.key?('access') ? spec['access'] : 'readable'
-    unless access.is_a?(String) && GRANT_ACCESS.include?(access)
-      invalid("secret_grants.#{name}.access")
-    end
+    access = spec.fetch('access', 'readable')
+    invalid("#{section}.access") unless access.is_a?(String) && GRANT_ACCESS.include?(access)
     grant['access'] = access
     if spec.key?('operations')
       raw_ops = spec['operations']
-      invalid("secret_grants.#{name}.operations") unless raw_ops.is_a?(Hash)
-      operations = {}
-      raw_ops.each do |op, argv|
+      invalid("#{section}.operations") unless raw_ops.is_a?(Hash)
+      grant['operations'] = raw_ops.to_h do |op, argv|
         unless op.is_a?(String) && GRANT_OPERATION_RE.match?(op) && argv.is_a?(Array) && argv.length.between?(1, 64)
-          invalid("secret_grants.#{name}.operations")
+          invalid("#{section}.operations")
         end
         args = argv.map do |arg|
           unless arg.is_a?(String) && !arg.empty? && arg.bytesize <= 4096 && !arg.match?(/[\x00-\x1f\x7f]/)
-            invalid("secret_grants.#{name}.operations")
+            invalid("#{section}.operations")
           end
           arg
         end
-        invalid("secret_grants.#{name}.operations") unless args[0].start_with?('/') && args[0].length > 1
-        operations[op] = args
+        invalid("#{section}.operations") unless args[0].start_with?('/') && args[0].length > 1
+        [op, args]
       end
-      grant['operations'] = operations
     end
     if spec.key?('expires_at')
       value = spec['expires_at']
       unless value.is_a?(String) && /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/.match?(value)
-        invalid("secret_grants.#{name}.expires_at")
+        invalid("#{section}.expires_at")
       end
       begin
         Time.iso8601(value)
       rescue ArgumentError
-        invalid("secret_grants.#{name}.expires_at")
+        invalid("#{section}.expires_at")
       end
       grant['expires_at'] = value
     end
@@ -127,62 +116,39 @@ module UG
     return {} if raw.nil?
     invalid('secret_grants') unless raw.is_a?(Hash)
     if home.nil?
+      owner = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account']['owner'] : nil
       home = begin
-        owner = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account']['owner'] : nil
         owner.is_a?(String) && !owner.empty? ? Etc.getpwnam(owner).dir : nil
       rescue ArgumentError
         nil
       end
     end
-    default_audience = if config.is_a?(Hash) && config['account'].is_a?(Hash) &&
-                          config['account']['name'].is_a?(String) && !config['account']['name'].empty?
-                         config['account']['name']
-                       else
-                         'agent'
-                       end
-    out = {}
-    folded = {}
-    raw.each do |name, spec|
-      grant = secret_grant(name, spec, home, default_audience)
-      key = name.downcase
-      begin
-        key = key.unicode_normalize(:nfc)
-      rescue ArgumentError, Encoding::CompatibilityError
-        nil
-      end
-      invalid('secret_grants') if folded[key]
-      folded[key] = true
-      out[name] = grant
+    account = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account'] : {}
+    default_audience = account['name'].is_a?(String) && !account['name'].empty? ? account['name'] : 'agent'
+    invalid('secret_grants') if Files.key_conflict?(raw.keys, nested: false)
+    raw.each_with_object({}) do |(name, spec), out|
+      out[name] = secret_grant(name, spec, home, default_audience)
     end
-    out
   end
 
   def self.secret_grant_paths(config)
-    grants = secret_grants(config)
     key_dir = config.is_a?(Hash) && config['key_dir'].is_a?(String) ? config['key_dir'] : nil
-    out = {}
-    grants.each do |name, grant|
-      path = grant['file']
-      path = File.join(key_dir, name) if path.nil? && key_dir
+    secret_grants(config).each_with_object({}) do |(name, grant), out|
+      path = grant['file'] || (key_dir && File.join(key_dir, name))
       out[name] = path if path
     end
-    out
   end
 
   def self.invalid(field)
     raise Error.new(78, 'settings', "missing or invalid #{field}", 'correct the settings and try again')
   end
 
-  def self.invalid_yaml!(path)
-    name = File.basename(path.to_s)
-    raise Error.new(78, 'settings', "#{name} is not valid YAML", "correct #{name}")
-  end
-
   def self.yaml(path)
     Schema.load_yaml(Schema.read_config(path))
   rescue Schema::Invalid => e
     invalid('YAML field') if %i[key duplicate].include?(e.reason)
-    invalid_yaml!(path)
+    name = File.basename(path.to_s)
+    raise Error.new(78, 'settings', "#{name} is not valid YAML", "correct #{name}")
   end
 
   def self.text?(str)
@@ -190,44 +156,25 @@ module UG
   end
 
   def self.valid_branch?(branch)
-    return false unless branch.is_a?(String) && !branch.empty?
-    return false if branch == 'HEAD'
-    return false if branch.start_with?('-', '/', '.')
-    return false if branch.end_with?('/', '.', '.lock')
+    return false unless branch.is_a?(String) && !branch.empty? && branch != 'HEAD'
+    return false if branch.start_with?('-', '/', '.') || branch.end_with?('/', '.', '.lock')
     return false if branch.include?('..') || branch.include?('//') || branch.include?('@{')
     return false if branch.match?(/[\x00-\x20\x7f~^:?*\[\\]/)
     branch.split('/').none? { |part| part.empty? || part.start_with?('.') || part.end_with?('.lock') || part == '@' }
   end
 
-  def self.plain_home_rel?(value)
-    return false unless value.is_a?(String) && !value.empty? && value.valid_encoding?
-    return false unless text?(value)
-    return false if value.start_with?('/', ' ') || value.end_with?('/', ' ')
-    parts = value.split('/', -1)
-    return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
-    parts.none? { |part| Files.reserved?(part) }
-  rescue ArgumentError
-    false
-  end
-
   def self.security_rules(raw)
     invalid('security_rules') unless raw.is_a?(Array) && raw.length <= 200
-    seen = {}
-    raw.each do |path|
-      invalid('security_rules') unless plain_home_rel?(path)
-      folded = path.downcase.unicode_normalize(:nfc)
-      invalid('security_rules') if seen.key?(folded)
-      seen[folded] = true
-    end
+    raw.each { |path| invalid('security_rules') unless Paths.plain_relative?(path) }
+    invalid('security_rules') if Files.key_conflict?(raw, nested: false)
     raw.sort
   end
 
   def self.fields(map, allowed, section)
     invalid(section) unless map.is_a?(Hash)
     map.each_key do |key|
-      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
-        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
-      end
+      next if key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
+      raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
     end
   end
 
@@ -261,7 +208,8 @@ module UG
     Source.validate_source!(c['source'])
     if Source.local_folder?(c['source'])
       if c.key?('branch')
-        raise Error.new(78, 'settings', 'a plain local folder cannot name a branch', 'correct the source settings in host.yml')
+        raise Error.new(78, 'settings', 'a plain local folder cannot name a branch',
+                        'correct the source settings in host.yml')
       end
     elsif c['branch'].nil? || (c['branch'].is_a?(String) && c['branch'].empty?)
       raise Error.new(78, 'settings', 'missing branch', 'set explicit branch in host.yml')
@@ -288,15 +236,9 @@ module UG
         c['secrets'][key] = absolute(file, home, 'secrets')
       end
     end
-    if c.key?('secret_grants')
-      c['secret_grants'] = secret_grants(c, home: home)
-    end
-    if c.key?('validators')
-      c['validators'] = validators(c)
-    end
-    if c.key?('security_rules')
-      c['security_rules'] = security_rules(c['security_rules'])
-    end
+    c['secret_grants'] = secret_grants(c, home: home) if c.key?('secret_grants')
+    c['validators'] = validators(c) if c.key?('validators')
+    c['security_rules'] = security_rules(c['security_rules']) if c.key?('security_rules')
     c
   rescue ArgumentError
     invalid('account.owner')
