@@ -2504,7 +2504,7 @@ require_relative 'observe'
 module RootDuringAdmission
   def euid
     site = caller_locations(1, 1).first
-    return 0 if site.base_label == 'parse_places' && File.basename(site.path) == 'places.rb'
+    return 0 if site.base_label == 'parse_validator' && File.basename(site.path) == 'places.rb'
     super
   end
 end
