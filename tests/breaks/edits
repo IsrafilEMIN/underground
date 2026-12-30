@@ -1,5 +1,5 @@
 @ 25.32 tests/product_policy.py
--        if remaining[key]:
+-        if allowed[key]:
 +        if True:
 
 @ 1.1 host/lib/sources.bash

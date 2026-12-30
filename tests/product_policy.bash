@@ -27,6 +27,14 @@ if run(prior, keys) != (0, '') or run('program=$tool\n', keys) != (0, ''):
     sys.exit('existing or removed literal was rejected')
 if run(prior * 2, keys)[0] != 1:
     sys.exit('duplicated exception was allowed')
+mixed = [row[0] for row in findings([('core/bin/worker', 'one=hermes two=parking\n')])]
+for remaining in ('one=hermes\n', 'two=parking\n', 'one=$tool two=parking\n'):
+    if run(remaining, mixed) != (0, ''):
+        sys.exit('removing one of several literals rejected the line')
+if run('one=opencode\n', mixed)[0] != 1:
+    sys.exit('a replacement literal was accepted')
+if not any(row[0] for row in findings([('core/bin/parking', 'plain\n')])):
+    sys.exit('a product name in a path escaped the policy')
 print('pass')
 PY
   ) || fail 'literal policy did not enforce the shrinking inventory'

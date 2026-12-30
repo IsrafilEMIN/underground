@@ -7,7 +7,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-INITIAL_INVENTORY = '4dd011ca8642bc2115b937de35e221387018ecbd6199c1caf33e59eac17d81d9'
+INITIAL_INVENTORY = 'e341cf840745b329843357378dc34d4e4429844f61b471b994b568e70f116e93'
 RULES = {
     'product': r'(?<![a-z0-9])(?:omp|opencode|hermes|restic|abkit|tern|sidetone|hark|carly|agent-config)(?![a-z0-9])',
     'job': r'(?<![a-z0-9])(?:fieldglass|parking|haircut|receipts|timesheet)(?![a-z0-9])',
@@ -20,10 +20,10 @@ PATTERN = re.compile('|'.join(f'(?P<{name}>{rule})' for name, rule in RULES.item
 
 def findings(files):
     for path, content in files:
-        for number, line in enumerate(content.splitlines(keepends=True), 1):
-            match = PATTERN.search(line)
-            if match:
-                key = hashlib.sha256((path + '\0' + line).encode()).hexdigest()
+        lines = [(path, 0), *((line, number) for number, line in enumerate(content.splitlines(keepends=True), 1))]
+        for line, number in lines:
+            for match in PATTERN.finditer(line):
+                key = hashlib.sha256((path + '\0' + match.group(0).lower()).encode()).hexdigest()
                 yield key, path, number, match.lastgroup
 
 
@@ -36,11 +36,11 @@ def tree(rev):
 
 
 def check(current, legacy):
-    remaining = Counter(legacy)
+    allowed = Counter(legacy)
     failed = False
     for key, path, number, kind in current:
-        if remaining[key]:
-            remaining[key] -= 1
+        if allowed[key]:
+            allowed[key] -= 1
             continue
         print(f'{path}:{number}: fixed {kind}; move the value to the configuration repository', file=sys.stderr)
         failed = True
