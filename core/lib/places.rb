@@ -2155,27 +2155,10 @@ module UG
     end
 
     def run_bounded_command(argv, env, seconds)
-      pid = Process.spawn(env, *argv, in: File::NULL, out: File::NULL, err: File::NULL,
-                          unsetenv_others: true, pgroup: true, chdir: '/')
-      status = nil
-      begin
-        Timeout.timeout(seconds) do
-          _, status = Process.waitpid2(pid)
-        end
-      rescue Timeout::Error
-        begin
-          Process.kill('KILL', -pid)
-        rescue SystemCallError
-          nil
-        end
-        begin
-          Process.waitpid2(pid)
-        rescue SystemCallError
-          nil
-        end
-        return :timeout
-      end
-      status.exitstatus.nil? ? :failed : status.exitstatus
+      status, = ChildProcess.run(argv, env: env, timeout: seconds, max_output: 0, stderr: 0, chdir: '/')
+      status.exitstatus || :failed
+    rescue Timeout::Error
+      :timeout
     rescue SystemCallError
       :unavailable
     end

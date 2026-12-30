@@ -1,4 +1,5 @@
 require_relative 'files'
+require_relative 'process'
 
 module UG
   module Launchd
@@ -14,57 +15,11 @@ module UG
     module_function
 
     def capture(argv)
-      out = ''.b
-      status = nil
-      pid = nil
-      reader = nil
-      writer = nil
-      begin
-        reader, writer = IO.pipe
-        pid = Process.spawn(*argv, in: File::NULL, out: writer, err: [:child, :out])
-        writer.close
-        writer = nil
-        loop do
-          if IO.select([reader], nil, nil, 0.05)
-            begin
-              out << reader.read_nonblock(65_536)
-            rescue IO::WaitReadable
-              nil
-            rescue EOFError
-              break
-            end
-          end
-          done = Process.waitpid2(pid, Process::WNOHANG)
-          next unless done
-          status = done[1]
-          pid = nil
-          break
-        end
-        if pid
-          _, status = Process.waitpid2(pid)
-          pid = nil
-        end
-        loop do
-          begin
-            out << reader.read_nonblock(65_536)
-          rescue IO::WaitReadable, EOFError
-            break
-          end
-        end
-      rescue SystemCallError
-        return [false, '', nil]
-      ensure
-        writer.close if writer && !writer.closed?
-        reader.close if reader && !reader.closed?
-        if pid
-          begin
-            Process.waitpid(pid)
-          rescue SystemCallError
-            nil
-          end
-        end
-      end
-      [status ? status.success? : false, out.force_encoding(Encoding::UTF_8), status]
+      status, out = ChildProcess.run(argv, env: ENV.to_h, timeout: 30, max_output: MAX_PLIST + 1)
+      return [false, '', nil] if out.bytesize > MAX_PLIST
+      [status.success?, out.force_encoding(Encoding::UTF_8), status]
+    rescue SystemCallError, Timeout::Error
+      [false, '', nil]
     end
 
     def run(*args)

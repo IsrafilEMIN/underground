@@ -11,7 +11,7 @@ module UG
                 'cd "$HOME" || exit 125; exec "$@"', 'sh', *argv]
         env = {}
       end
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
       out, err = ''.b, ''.b
       reader, writer = IO.pipe
       streams = { reader => [out, max_output] }
@@ -24,16 +24,19 @@ module UG
                unsetenv_others: true, pgroup: true }
       opts[:chdir] = chdir if chdir
       opts[:rlimit_fsize] = file_limit if file_limit
-      pid = Process.spawn(env, [argv.first, argv.first], *argv.drop(1), opts)
+      program = argv.first
+      program = [program, program] if program.is_a?(String)
+      pid = Process.spawn(env, program, *argv.drop(1), opts)
       [writer, err_writer, input].compact.each(&:close)
       status = nil
       sent = 0
       loop do
         status ||= Process.waitpid2(pid, Process::WNOHANG)&.last
         return [status, out, err] if status && streams.empty?
-        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        raise Timeout::Error if remaining <= 0
-        ready = IO.select(streams.keys, sender ? [sender] : nil, nil, [remaining, 0.02].min)
+        remaining = deadline && deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        raise Timeout::Error if remaining && remaining <= 0
+        wait = remaining && remaining < 0.02 ? remaining : 0.02
+        ready = IO.select(streams.keys, sender ? [sender] : nil, nil, wait)
         next unless ready
         ready[0].each do |io|
           data = io.read_nonblock(65_536, exception: false)

@@ -2918,8 +2918,8 @@
 -      enabled = @engine.enabled_names
 +      enabled = []
 @ 50.51 core/lib/services.rb
--            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
-+            pid = Process.spawn(bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+-        env = ENV.to_h.merge('TAILSCALE_BE_CLI' => '1')
++        env = ENV.to_h
 
 @ 25.18 tests/ci
 -test_ids() { (ug_load_tests && ug_test_ids) | sort; }
@@ -3917,8 +3917,8 @@
 +  got_tests=$(sort -u "$dir/tests")
 
 @ 50.90 core/lib/services.rb
--          Timeout.timeout(20) do
-+          Timeout.timeout(1) do
+-        status, out = ChildProcess.run([bin, *args], env: env, timeout: 20,
++        status, out = ChildProcess.run([bin, *args], env: env, timeout: 1,
 
 @ 52.18 core/lib/guard.rb
 -      check_protected_dir!(@store, 'config store', [@owner_uid], 0o755)

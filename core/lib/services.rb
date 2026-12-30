@@ -1573,41 +1573,13 @@ module UG
 
       def tailscale_run(bin, args, capture = false)
         return capture ? [false, ''] : false if bin.nil?
-        pid = nil
-        out_r = out_w = nil
-        out = ''.b
-        ok = false
-        begin
-          Timeout.timeout(20) do
-            out_r, out_w = IO.pipe if capture
-            target = capture ? out_w : File::NULL
-            # Without a shell, the macOS app can start its GUI instead of the CLI.
-            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
-            if capture
-              out_w.close
-              out_w = nil
-              out = out_r.read(1_048_577).to_s
-              raise 'oversize' if out.bytesize > 1_048_576
-              out_r.close
-              out_r = nil
-            end
-            _pid, status = Process.wait2(pid)
-            pid = nil
-            ok = status.success?
-          end
-        rescue StandardError
-          if pid
-            Process.kill('KILL', -pid) rescue nil
-            Process.waitpid(pid) rescue nil
-            pid = nil
-          end
-          ok = false
-        ensure
-          [out_r, out_w].each do |io|
-            io.close if io && !io.closed? rescue nil
-          end
-        end
+        env = ENV.to_h.merge('TAILSCALE_BE_CLI' => '1')
+        status, out = ChildProcess.run([bin, *args], env: env, timeout: 20,
+                                       max_output: capture ? 1_048_577 : 0, stderr: 0)
+        ok = status.success? && out.bytesize <= 1_048_576
         capture ? [ok, out] : ok
+      rescue Timeout::Error, SystemCallError
+        capture ? [false, ''] : false
       end
 
       def parse_port_status(text, port)

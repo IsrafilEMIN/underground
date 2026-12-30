@@ -5,6 +5,7 @@ require 'etc'
 require 'time'
 require 'rbconfig'
 require_relative 'tools'
+require_relative 'process'
 
 module UG
   class ToolsService
@@ -421,36 +422,20 @@ module UG
     end
 
     def run_installer(tool, stage_only: false)
-      err_path = temp_file('.err.')
-      begin
-        args = [
-          @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
-          '--url', tool['url'], '--sha256', tool['sha256'], '--program', tool['program'],
-          '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
-          '--store', @tools_dir, '--stage-user', @stage_user
-        ]
-        args << '--stage-only' if stage_only
-        tool['test'].each { |word| args << '--test'; args << word }
-        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => '/var/empty' }
-        pid = Process.spawn(env, *args, unsetenv_others: true, chdir: '/', in: File::NULL, out: File::NULL, err: err_path)
-        _, status = Process.wait2(pid)
-        rc = status.exitstatus || (128 + status.termsig.to_i)
-        rc = 75 if rc == 126 || rc == 127
-        raw = begin
-          File.open(err_path, 'rb') { |f| f.read(MAX_ERR) } || ''
-        rescue SystemCallError
-          ''
-        end
-        lines = raw.to_s.lines.reject { |l| l.start_with?(DETAIL_PREFIX) }
-        line = lines.last.to_s
-        [rc, printable_text(line), parse_installer_detail(raw)]
-      ensure
-        begin
-          File.unlink(err_path)
-        rescue SystemCallError
-          nil
-        end
-      end
+      args = [
+        @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
+        '--url', tool['url'], '--sha256', tool['sha256'], '--program', tool['program'],
+        '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
+        '--store', @tools_dir, '--stage-user', @stage_user
+      ]
+      args << '--stage-only' if stage_only
+      tool['test'].each { |word| args << '--test' << word }
+      env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => '/var/empty' }
+      status, _, raw = ChildProcess.run(args, env: env, chdir: '/', timeout: nil, max_output: 0, stderr: MAX_ERR)
+      rc = status.exitstatus || (128 + status.termsig)
+      rc = 75 if rc == 126 || rc == 127
+      line = raw.lines.reverse_each.find { |entry| !entry.start_with?(DETAIL_PREFIX) }
+      [rc, printable_text(line.to_s), parse_installer_detail(raw)]
     end
 
     def record(state, key, commit, wish_tools, tool, code, text, gate: false, detail: nil)
