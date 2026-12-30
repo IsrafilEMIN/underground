@@ -1762,16 +1762,8 @@
 +        'state' => 'ok',
 
 @ 44.2 core/lib/messages.rb
--        current['held'] = {
--          'id' => 'held',
--          'text' => "the sync held back #{held.length} item(s)",
--          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
--        }
-+        current['held'] = {
-+          'id' => 'held',
-+          'text' => "the sync held back #{held.length} item(s)",
-+          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
-+        } if false
+-      unless held.empty?
++      if false
 
 @ 44.3 core/lib/events.rb
 -      return status unless status['stale']
@@ -1792,8 +1784,8 @@
 +      return :mode if false
 
 @ 44.7 core/lib/messages.rb
--      secret_messages.each do |msg|
-+      [].each do |msg|
+-      secret_messages.each { |msg| add_problem(current, msg['id'], msg['text'], msg['do']) }
++      [].each { |msg| add_problem(current, msg['id'], msg['text'], msg['do']) }
 
 @ 44.8 core/lib/events.rb
 -      return nil if run_filter && obj['run'] != run_filter
@@ -1804,8 +1796,8 @@
 +        need_prune = false
 
 @ 44.10 core/lib/public_reader.rb
--          if seen_ino != st.ino || st.size < offset
-+          if st.size < offset
+-            if seen_ino != st.ino || st.size < offset
++            if st.size < offset
 
 @ 44.11 core/bin/ug-secret
 -    exit(messages.empty? ? 0 : 1)
@@ -1816,8 +1808,8 @@
 +      if false
 
 @ 44.13 core/lib/messages.rb
--        return [seed_state, true] unless parsed.is_a?(Hash)
-+        raise 'corrupt state' unless parsed.is_a?(Hash)
+-      return [seed_state, true] unless parsed.is_a?(Hash)
++      raise 'corrupt state' unless parsed.is_a?(Hash)
 
 @ 44.14 core/lib/messages.rb
 -      if unpushed
@@ -1836,12 +1828,12 @@
 +        'event' => name, 'event_id' => msg['occurrence_id']
 
 @ 44.18 core/lib/messages.rb
--            fields += %w[occurrence_id event_id] if ids
-+            fields += %w[occurrence_id] if ids
+-          fields += %w[occurrence_id event_id] if ids
++          fields += %w[occurrence_id] if ids
 
 @ 44.19 core/lib/messages.rb
--            pending << item.select { |key, _| fields.include?(key) }
-+            pending << item.merge('event_id' => SecureRandom.uuid)
+-          pending << item.select { |key, _| fields.include?(key) }
++          pending << item.merge('event_id' => SecureRandom.uuid)
 
 @ 44.20 core/lib/events.rb
 -      status['age_seconds'] = age
@@ -3464,8 +3456,8 @@
 +      out
 
 @ 52.9 core/lib/events.rb
--      base_view(program, 'status').merge(
-+      base_view(program, 'status', scope: 'local').merge(
+-      view(program, 'status').merge(
++      view(program, 'status', scope: 'local').merge(
 
 @ 52.10 core/lib/events.rb
 -      return false unless Schema.valid?(row, EVENT_TABLE, allow_extra: false)
@@ -3559,11 +3551,16 @@
 +          run_alert(pending.first, alert_argv)
 
 @ 44.35 core/lib/events.rb
--      result = read_published(published.to_s, events: true, cursor: cursor, all: all, stream: stream, run: run, last: last)
+-      result = read_published(published.to_s, events: true, cursor: cursor, all: all,
+-                              stream: stream, run: run, last: last)
 -      unless result['code'] == 0
 -        return { 'code' => result['code'], 'stdout' => '', 'stderr' => result['stderr'] }
-+      result = read_published(published.to_s, events: true, cursor: cursor, all: all, stream: stream, run: run, last: last)
-+      return { 'code' => 0, 'view' => events_view([], program: program).merge('complete' => true) } unless result['code'] == 0
+-      end
++      result = read_published(published.to_s, events: true, cursor: cursor, all: all,
++                              stream: stream, run: run, last: last)
++      unless result['code'] == 0
++        return { 'code' => 0, 'view' => events_view([], program: program).merge('complete' => true) }
++      end
 
 @ 52.15 core/lib/events.rb
 -      status = read_status(path)

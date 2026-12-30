@@ -8,10 +8,8 @@ require_relative 'cli'
 
 module UG
   module PublicReader
-    FORMAT = Events::FORMAT
-    API_PROGRAM = 'ug-api'
-    MCP_PROGRAM = 'ug-mcp'
-    SCOPE = Events::SCOPE
+    API = 'ug-api'
+    MCP = 'ug-mcp'
     MCP_FIELDS = {
       'published' => [{ 'type' => 'string' }, 'published must be a non-empty path',
                       ->(value) { value.is_a?(String) && !value.empty? }],
@@ -54,23 +52,24 @@ module UG
       published = opts[:published]
       root = opts[:root]
       filters = opts.keys & %i[run last cursor all stream]
-      api = program == API_PROGRAM
-      case action
-      when 'status'
+      api = program == API
+      if action == 'status'
         usage.call('status takes only --published PATH') if root || !filters.empty?
         view = read_or_stop(program, 'the public status could not be read') do
           Events.status_read(published, gap: api, program: program)
         end
         puts JSON.generate(view)
         return view['state'] == 'ok' ? 0 : 1
-      when 'services'
+      elsif action == 'services'
         usage.call('services needs --root PATH') unless root
         usage.call('services takes only --root PATH') if published || !filters.empty?
         return service_status(program, root)
       end
       usage.call("#{action} needs --published PATH") unless published
       if action == 'log'
-        usage.call('log takes only --published PATH, --run ID and --last N') if root || (filters & %i[cursor all stream]).any?
+        if root || (filters & %i[cursor all stream]).any?
+          usage.call('log takes only --published PATH, --run ID and --last N')
+        end
         result = Events.log_result(published, run: opts[:run], last: opts[:last], program: program)
       else
         usage.call('events takes only --published PATH and event filters') if root
@@ -103,9 +102,8 @@ module UG
       else
         puts "underground: #{status['state']}"
         age = status['age_seconds']
-        puts "  age: #{age ? "#{age}s" : 'unknown'}"
         stale = { true => 'yes', false => 'no' }[status['stale']] || 'unknown'
-        puts "  stale: #{stale}"
+        puts "  age: #{age ? "#{age}s" : 'unknown'}", "  stale: #{stale}"
         puts "  event cursor: #{status['event_cursor'] || 'unknown'}"
         status['facts'].each { |fact| puts "  #{fact['name']}: #{fact['text']}" }
         status['messages'].each { |msg| puts "  ! #{msg['text']} (#{msg['do']})" }
@@ -138,12 +136,8 @@ module UG
       if (opts.key?(:cursor) || all_events) && !events
         Result.stop(program, 'usage', '--cursor and --all require --events')
       end
-      if !stream_filter.nil? && !events
-        Result.stop(program, 'usage', '--stream requires --events')
-      end
-      if opts.key?(:cursor) && all_events
-        Result.stop(program, 'usage', 'use either --cursor or --all, not both')
-      end
+      Result.stop(program, 'usage', '--stream requires --events') unless stream_filter.nil? || events
+      Result.stop(program, 'usage', 'use either --cursor or --all, not both') if opts.key?(:cursor) && all_events
       if events && (!published || !json_out || name)
         Result.stop(program, 'usage', '--events requires --published PATH --json and no block name')
       end
@@ -160,9 +154,7 @@ module UG
         result['rows'].each { |row| log_emit(row, nil, json_out) }
         return 0
       end
-      if config_path.nil? || config_path.empty?
-        Result.stop(program, 'settings', 'missing --config <path>')
-      end
+      Result.stop(program, 'settings', 'missing --config <path>') if config_path.nil? || config_path.empty?
       local_log(program, config_path, name, run_filter, last, follow, json_out)
     end
 
@@ -192,8 +184,7 @@ module UG
         if st && st.file? && !st.symlink?
           seen_ino = st.ino
           offset = st.size
-          data = Files.read(log_path, offset, before: st)
-          initial = data.to_s.each_line.map(&:chomp) if data
+          initial = Files.read(log_path, offset, before: st).to_s.each_line.map(&:chomp)
         end
       elsif File.file?(log_path) && !File.symlink?(log_path)
         begin
@@ -202,31 +193,29 @@ module UG
           Result.stop(program, 'settings', 'the log file cannot be read')
         end
       end
-      selected = initial.map { |line| Events.log_parse(line, name, run_filter) }.compact
-      selected = selected.last(limit) unless selected.empty?
+      selected = initial.map { |line| Events.log_parse(line, name, run_filter) }.compact.last(limit)
       selected.each { |obj, line| log_emit(obj, line, json_out) }
       return 0 unless follow
       $stdout.sync = true
       loop do
         begin
           lst = Files.lstat(log_path)
-          if agent_log && (!lst || lst.symlink? || !lst.file? || lst.uid != Process.uid || (lst.mode & 0o077) != 0)
-            sleep 0.5
-            next
-          end
-          st = File.stat(log_path)
-          if seen_ino != st.ino || st.size < offset
-            seen_ino = st.ino
-            offset = 0
-          end
-          if st.size > offset
-            File.open(log_path, 'r') do |file|
-              file.seek(offset)
-              data = file.read
-              offset = file.pos
-              data.to_s.each_line do |raw|
-                parsed = Events.log_parse(raw.chomp, name, run_filter)
-                log_emit(parsed[0], parsed[1], json_out) if parsed
+          bad_agent = !lst || lst.symlink? || !lst.file? || lst.uid != Process.uid || (lst.mode & 0o077) != 0
+          unless agent_log && bad_agent
+            st = File.stat(log_path)
+            if seen_ino != st.ino || st.size < offset
+              seen_ino = st.ino
+              offset = 0
+            end
+            if st.size > offset
+              File.open(log_path, 'r') do |file|
+                file.seek(offset)
+                data = file.read
+                offset = file.pos
+                data.to_s.each_line do |raw|
+                  parsed = Events.log_parse(raw.chomp, name, run_filter)
+                  log_emit(parsed[0], parsed[1], json_out) if parsed
+                end
               end
             end
           end
@@ -242,7 +231,7 @@ module UG
     end
 
     def self.mcp_command(argv)
-      args = cli(MCP_PROGRAM, argv)
+      args = cli(MCP, argv)
       default_published = args[:values][:published]
       $stdin.each_line do |line|
         text = line.strip
@@ -280,27 +269,19 @@ module UG
       Result.stop(program, 'crashed', 'the public service status returned invalid JSON')
     end
 
-    def self.sibling(name)
+    def self.run_public(name, arguments)
       path = File.expand_path("../bin/#{name}", __dir__)
       raise "missing public command #{name}" unless File.file?(path)
-      path
-    end
-
-    def self.run_public(name, arguments)
-      out, err, status = Open3.capture3(RbConfig.ruby, sibling(name), *arguments)
-      code = status.exitstatus
-      code = 70 if code.nil?
+      out, err, status = Open3.capture3(RbConfig.ruby, path, *arguments)
+      code = status.exitstatus || 70
       [out, err, code]
     rescue SystemCallError, IOError => error
       ['', "the public command could not be run: #{error.message}\n", 70]
     end
 
-    def self.attention_view(program, view, detail, action, code)
-      Events.attention_view(program, view, detail, action, code)
-    end
-
     def self.error_doc(error, program:, view:)
-      attention_view(program, view, Result.clean(error.message, 300), Result.clean(error.action || 'run ug-status', 200), error.code)
+      Events.attention_view(program, view, Result.clean(error.message, 300),
+                            Result.clean(error.action || 'run ug-status', 200), error.code)
     end
 
     def self.safe_stderr_doc(err)
@@ -329,7 +310,7 @@ module UG
       error ? doc.merge('error' => { 'code' => error[0], 'message' => error[1] }) : doc.merge('result' => result)
     end
 
-    def self.mcp_tool_result(view, code: 0, is_error: false)
+    def self.mcp_tool_result(view, is_error: false)
       {
         'content' => [{ 'type' => 'text', 'text' => JSON.generate(view) }],
         'structuredContent' => view, 'isError' => !!is_error
@@ -337,7 +318,7 @@ module UG
     end
 
     def self.mcp_arg_error(view, detail)
-      doc = attention_view(MCP_PROGRAM, view.to_s, detail, 'use only the documented read-only public arguments', 64)
+      doc = Events.attention_view(MCP, view.to_s, detail, 'use only the documented read-only public arguments', 64)
       mcp_tool_result(doc, is_error: true)
     end
 
@@ -352,10 +333,9 @@ module UG
       tools = []
       MCP_TOOLS.each do |name, spec|
         properties = spec['arguments'].each_with_object({}) { |key, out| out[key] = MCP_FIELDS.fetch(key)[0].dup }
-        tools << {
-          'name' => name, 'description' => spec['description'],
-          'inputSchema' => { 'type' => 'object', 'properties' => properties, 'additionalProperties' => false }
-        }
+        tools << { 'name' => name, 'description' => spec['description'],
+                   'inputSchema' => { 'type' => 'object', 'properties' => properties,
+                                      'additionalProperties' => false } }
       end
       tools
     end
@@ -366,34 +346,33 @@ module UG
       spec = MCP_TOOLS[name]
       return mcp_arg_error('error', 'unknown tool; use status, log or events') unless spec
       return mcp_arg_error(name, 'unknown argument') unless (args.keys - spec['arguments']).empty?
-      MCP_FIELDS.each do |key, (_, message, check)|
-        next unless args.key?(key)
-        return mcp_arg_error(name, message) unless check.call(args[key])
-      end
+      invalid = MCP_FIELDS.find { |key, (_, _, check)| args.key?(key) && !check.call(args[key]) }
+      return mcp_arg_error(name, invalid[1][1]) if invalid
       return mcp_arg_error(name, 'cursor and all cannot be combined') if args.key?('cursor') && args.key?('all')
       published = args.fetch('published', default_published)
       run, last, cursor, stream = args.values_at('run', 'last', 'cursor', 'stream')
       all = args.fetch('all', false)
-      case name
-      when 'status'
+      if name == 'status'
         begin
-          view = Events.status_read(published, program: MCP_PROGRAM)
+          view = Events.status_read(published, program: MCP)
           mcp_tool_result(view, is_error: view['complete'] == false)
         rescue UG::Error => error
-          mcp_tool_result(error_doc(error, program: MCP_PROGRAM, view: 'status'), is_error: true)
+          mcp_tool_result(error_doc(error, program: MCP, view: 'status'), is_error: true)
         rescue StandardError
-          error = UG::Error.new(70, 'crashed', 'the public status could not be read', 'read the log and fix the program')
-          mcp_tool_result(error_doc(error, program: MCP_PROGRAM, view: 'status'), is_error: true)
+          error = UG::Error.new(70, 'crashed', 'the public status could not be read',
+                                'read the log and fix the program')
+          mcp_tool_result(error_doc(error, program: MCP, view: 'status'), is_error: true)
         end
       else
         return mcp_arg_error(name, 'missing published path') if published.nil? || published.to_s.empty?
         result = if name == 'log'
-                   Events.log_result(published, run: run, last: last, program: MCP_PROGRAM)
+                   Events.log_result(published, run: run, last: last, program: MCP)
                  else
-                   Events.events_result(published, cursor: cursor, all: all, stream: stream, run: run, last: last, program: MCP_PROGRAM)
+                   Events.events_result(published, cursor: cursor, all: all, stream: stream,
+                                        run: run, last: last, program: MCP)
                  end
         ok = name == 'log' ? result['code'] == 0 : result['view']
-        return mcp_public_error(result, program: MCP_PROGRAM, view: name) unless ok
+        return mcp_public_error(result, program: MCP, view: name) unless ok
         mcp_tool_result(result['view'], is_error: name == 'events' && result['gap'] == true)
       end
     end
@@ -407,10 +386,11 @@ module UG
       params = message['params'].is_a?(Hash) ? message['params'] : {}
       result = case method
                when 'initialize'
-                 version = params['protocolVersion'].is_a?(String) && !params['protocolVersion'].empty? ? params['protocolVersion'] : '2024-11-05'
+                 version = params['protocolVersion']
+                 version = '2024-11-05' unless version.is_a?(String) && !version.empty?
                  {
                    'protocolVersion' => version, 'capabilities' => { 'tools' => {} },
-                   'serverInfo' => { 'name' => MCP_PROGRAM, 'version' => '1' },
+                   'serverInfo' => { 'name' => MCP, 'version' => '1' },
                    'instructions' => 'Read-only Underground public primitives: status, log and events.'
                  }
                when 'ping'
