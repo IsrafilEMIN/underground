@@ -36,7 +36,7 @@ begin
   if sync_field
     begin
       require_relative 'sync'
-      UG.config(path, doc.merge('account' => doc.fetch('account', {}).dup))
+      config = UG.config(path, doc.merge('account' => doc.fetch('account', {}).dup))
     rescue StandardError, LoadError => e
       if e.respond_to?(:code) && e.respond_to?(:action)
         warn "#{e.message}; #{e.action}"
@@ -61,6 +61,16 @@ begin
     bad!('account.login_keys must be a list of public key files') unless keys.is_a?(Array)
     bad!('account.login_keys is missing') if keys.empty?
     keys.each { |e| bad!('account.login_keys must list public key files as text') unless e.is_a?(String); puts "key_file\t#{str!(e, 'account.login_keys entry')}" }
+  end
+  if sync_field && ENV['UG_CONFIG_SETUP'] == '1'
+    puts "source\t#{config['source']}", "branch\t#{config['branch']}", "every\t#{config['every']}", "log_days\t#{config['log_days']}"
+    puts "proxy_port\t#{config['proxy_port']}" if config.key?('proxy_port')
+    puts "sync_at_boot\t#{config['sync_at_boot'] == true ? 1 : 0}", "sync_json\t#{JSON.generate(config)}"
+    begin
+      UG.validate_proxy_port!(config['proxy_port'])
+    rescue UG::Error => e
+      puts "sync_error_rc\t#{e.code}", "sync_error\t#{UG::Result.error_line('ug-sync', e, 'check the settings')}"
+    end
   end
 rescue Bad => e
   warn e.message

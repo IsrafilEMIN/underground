@@ -1966,6 +1966,7 @@ SH
     $'\t\t}' \
     $'\t}' \
     $'\tactive count = 0' \
+    $'\tmetadata = {}' \
     $'\tpath = /Library/LaunchDaemons/underground.firewall.plist' \
     $'\ttype = LaunchDaemon' \
     $'\tstate = waiting' \
@@ -1981,6 +1982,7 @@ SH
     $'\t}' \
     $'\tenvironment = {' \
     $'\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin' \
+    $'\t\tNAME => {value}' \
     $'\t}' \
     $'\tresource coalition = {' \
     $'\t\ttype = resource' \
@@ -2021,6 +2023,15 @@ flat = UG::Launchd.parse("program = {}\nruns = 7\n")
 abort "flat program/runs parse: #{flat.inspect}" unless flat['loaded'] == true && flat['program'] == '{}' && flat['runs'] == 7
 broken = UG::Launchd.parse("system/underground.firewall = {\n\tstate = waiting\n")
 abort "malformed rooted parse: #{broken.inspect}" unless broken['loaded'].nil? && broken['state'].nil?
+RUBY
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlaunchd <<'RUBY' || fail 'UG::Launchd.parse rejects rooted scalar braces or loses the program'
+[
+  "system/underground.firewall = {\n\tpid = 2025\n\tprogram = /tmp/{x}\n\tstate = running\n}\n",
+  "system/underground.firewall = {\n\tprogram = /tmp/{x}\n\tstate = running\n\tpid = 2025\n}\n"
+].each do |text|
+  got = UG::Launchd.parse(text)
+  abort "rooted brace parse: #{got.inspect}" unless got['loaded'] == true && got['pid'] == 2025 && got['state'] == 'running' && got['program'] == '/tmp/{x}'
+end
 RUBY
   fw_refuse 'changed top-level type' $'\ttype = LaunchDaemon\n' $'\ttype = LaunchAgent\n'
   fw_refuse 'changed top-level path' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n' $'\tpath = /tmp/underground.firewall.plist\n'

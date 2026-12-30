@@ -1,10 +1,8 @@
 module UG
   module Launchd
-    module_function
+    FIELD = /\A([^={}\s](?:[^={}]*[^={}\s])?) (=|=>) (.+)\z/.freeze
 
-    def opens?(line)
-      line.length > 4 && line.end_with?(' = {')
-    end
+    module_function
 
     def scan_print(text)
       raw = text.to_s.lines.map(&:strip)
@@ -12,10 +10,13 @@ module UG
       pos = raw.index { |line| !line.empty? }
       return res unless pos && raw[pos].split(/[ \t]/, 2).first.to_s.include?('/')
       header = raw[pos]
-      key = opens?(header) ? header[0...-4] : ''
+      hm = FIELD.match(header)
       res[:rooted] = true
       res[:header] = header
-      return res.merge(valid: false, lines: []) unless pos.zero? && key.match?(/\A[^\/\s]+(?:\/[^\/\s]+)+\z/)
+      unless pos.zero? && hm && hm[2] == '=' && hm[3] == '{' &&
+             hm[1].match?(/\A[^\/\s]+(?:\/[^\/\s]+)+\z/)
+        return res.merge(valid: false, lines: [])
+      end
       lines = []
       scalars = []
       arguments = []
@@ -24,6 +25,7 @@ module UG
       in_args = closed = bad = false
       raw.each_with_index do |line, index|
         next if index <= pos || bad
+        f = FIELD.match(line)
         if closed
           bad = true unless line.empty?
         elsif in_args
@@ -36,9 +38,9 @@ module UG
         elsif depth > 1
           if line == '}'
             depth -= 1
-          elsif opens?(line) || (line.length > 5 && line.end_with?(' => {'))
+          elsif f && f[3] == '{'
             depth += 1
-          elsif line.match?(/[{}]/)
+          elsif !f && line.match?(/[{}]/)
             bad = true
           end
         elsif !line.empty?
@@ -49,20 +51,14 @@ module UG
             blocks += 1
             in_args = true
             depth = 2
-          elsif opens?(line)
+          elsif f && f[2] == '=' && f[3] == '{'
             bad = true if line.split(/[ \t]/, 2).first.to_s.include?('/')
             depth = 2 unless bad
-          elsif line.match?(/[{}]/) || (line.include?('=') && !line.include?(' = '))
+          elsif f && f[2] == '='
+            lines << line
+            scalars << [f[1], f[3]]
+          elsif line.match?(/[{}]/) || line.include?('=')
             bad = true
-          elsif (at = line.index(' = '))
-            name = line[0...at]
-            val = line[(at + 3)..-1]
-            if at.zero? || name != name.strip || name.empty? || val.empty? || val.start_with?(' ', "\t")
-              bad = true
-            else
-              lines << line
-              scalars << [name, val]
-            end
           end
         end
       end
@@ -146,7 +142,7 @@ module UG
       0
     end
 
-    private_class_method :opens?, :scan_print, :domain_ok?, :identity_ok?, :identity_command, :job_state_fields
+    private_class_method :scan_print, :domain_ok?, :identity_ok?, :identity_command, :job_state_fields
   end
 end
 

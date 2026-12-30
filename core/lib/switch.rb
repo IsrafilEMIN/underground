@@ -93,9 +93,9 @@ module UG
 
     def failure(program, json, error)
       if json
-        emit(program, 'format' => 1, 'code' => error.code, 'id' => error.id, 'text' => error.message, 'do' => error.action)
+        emit(program, { 'format' => 1 }.merge!(Result.error_fields(error, action_key: 'do')))
       else
-        warn "#{program}: #{error.message}; #{error.action || 'read the reason'}"
+        warn Result.error_line(program, error, error.action.nil? ? 'read the reason' : nil)
       end
       exit error.code
     end

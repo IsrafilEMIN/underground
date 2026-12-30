@@ -74,7 +74,7 @@ begin
     puts doc.is_a?(String) ? doc : JSON.generate(doc)
   end
 rescue UG::Error => e
-  warn "ug-setup: #{e.message}; #{e.action}"
+  warn UG::Result.error_line("ug-setup", e, nil)
   exit e.code
 rescue StandardError
   warn "ug-setup: source binding not approved; run ug-setup --check, then approve the source binding with ug-setup --approve-source " + plan
@@ -136,7 +136,7 @@ begin
   UG::Places.approve_withdrawal(data, raw, plan)
   puts "withdrawal approved: #{plan}"
 rescue UG::Error => e
-  warn "ug-setup: #{e.message}; #{e.action}"
+  warn UG::Result.error_line("ug-setup", e, nil)
   exit e.code
 rescue JSON::ParserError
   warn "ug-setup: withdrawal not approved; record explicit owner withdrawal"

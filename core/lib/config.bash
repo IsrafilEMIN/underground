@@ -2,20 +2,24 @@
 ug_config_error=''
 ug_config_rc=0
 ug_config_load() {
-  local path=$1 out rc=0 tag value file line key seen added name owner folder omitted=0 sync_field=0 sync_out sync_rc=0 meta tag2 val2
+  local path=$1 out rc=0 tag value file line key seen added name owner folder omitted=0 sync_field=0 sync_out='' sync_source='' sync_branch='' sync_every='' sync_log_days='' sync_proxy_port='' sync_at_boot=0 sync_error='' sync_error_rc=''
   local -a files=()
   cfg_key_files=(); cfg_key_lines=(); cfg_name=''; cfg_owner=''; cfg_folder=''; cfg_owner_home=''
   cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
   cfg_sync_at_boot=0
   ug_config_error=''; ug_config_rc=0
   [[ -n $path ]] || { ug_config_error='missing --config <path>'; ug_config_rc=78; return 78; }
-  out=$(/usr/bin/ruby "$ug_core_src/lib/config.rb" "$path" 2>&1) || rc=$?
+  out=$(UG_CONFIG_SETUP=1 /usr/bin/ruby "$ug_core_src/lib/config.rb" "$path" 2>&1) || rc=$?
   if (( rc != 0 )); then ug_config_error=${out:-"cannot read $path"}; ug_config_rc=$rc; return "$rc"; fi
   while IFS=$'\t' read -r tag value; do
     case $tag in
       name) name=$value ;; owner) owner=$value ;; folder) folder=$value ;;
       login_keys_omitted) omitted=$value ;; key_file) files+=("$value") ;;
       sync_field) sync_field=$value ;;
+      sync_json) sync_out=$value ;;
+      source) sync_source=$value ;; branch) sync_branch=$value ;; every) sync_every=$value ;;
+      log_days) sync_log_days=$value ;; proxy_port) sync_proxy_port=$value ;; sync_at_boot) sync_at_boot=$value ;;
+      sync_error_rc) sync_error_rc=$value ;; sync_error) sync_error=$value ;;
       *) ug_config_error="unknown config output $tag"; ug_config_rc=70; return 70 ;;
     esac
   done <<<"$out"
@@ -47,17 +51,12 @@ ug_config_load() {
   done
   ((${#cfg_key_lines[@]})) || { ug_config_error='account.login_keys holds no public key'; ug_config_rc=78; return 78; }
   if (( sync_field )); then
-    sync_out=$(/usr/bin/ruby "$ug_core_src/lib/sync.rb" --validate "$path" 2>&1) || sync_rc=$?
-    if (( sync_rc != 0 )); then ug_config_error=${sync_out:-"cannot validate $path"}; ug_config_rc=$sync_rc; return "$sync_rc"; fi
+    if [[ -n $sync_error_rc || -n $sync_error ]]; then
+      ug_config_error=${sync_error:-"cannot validate $path"}; ug_config_rc=${sync_error_rc:-78}; return "$ug_config_rc"
+    fi
     [[ -n $sync_out ]] || { ug_config_error='sync settings gave no normalized values'; ug_config_rc=78; return 78; }
     cfg_sync=1; cfg_sync_json=$sync_out
-    meta=$(printf '%s\n' "$sync_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); %w[source branch every log_days].each { |k| puts "#{k}\t#{d[k]}" }; puts "proxy_port\t#{d["proxy_port"]}" if d.key?("proxy_port"); puts "sync_at_boot\t#{d["sync_at_boot"] == true ? 1 : 0}"' 2>&1) || { ug_config_error='sync settings are not valid JSON'; ug_config_rc=78; return 78; }
-    while IFS=$'\t' read -r tag2 val2; do
-      case $tag2 in
-        source) cfg_source=$val2 ;; branch) cfg_branch=$val2 ;; every) cfg_every=$val2 ;; log_days) cfg_log_days=$val2 ;; proxy_port) cfg_proxy_port=$val2 ;; sync_at_boot) cfg_sync_at_boot=$val2 ;;
-        *) ug_config_error='sync settings gave an unknown value'; ug_config_rc=78; return 78 ;;
-      esac
-    done <<<"$meta"
+    cfg_source=$sync_source; cfg_branch=$sync_branch; cfg_every=$sync_every; cfg_log_days=$sync_log_days; cfg_proxy_port=$sync_proxy_port; cfg_sync_at_boot=$sync_at_boot
     [[ $cfg_every =~ ^[0-9]+$ && $cfg_log_days =~ ^[0-9]+$ && ( -z $cfg_proxy_port || $cfg_proxy_port =~ ^[1-9][0-9]*$ ) && ( $cfg_sync_at_boot == 0 || $cfg_sync_at_boot == 1 ) ]] || { ug_config_error='sync settings are not valid'; ug_config_rc=78; return 78; }
   fi
   return 0

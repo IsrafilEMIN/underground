@@ -68,16 +68,17 @@ module UG
       stop(program, 'crashed', detail)
     end
 
-    def error_line(program, error, fallback = 'read the reason')
+    def error_action(error, fallback = nil)
       action = error.action
-      action = fallback if (action.nil? || action.empty?) && fallback
-      "#{program}: #{error.message}; #{action}"
+      ((action.nil? || action.empty?) && fallback) ? fallback : action
+    end
+
+    def error_line(program, error, fallback = 'read the reason')
+      "#{program}: #{error.message}; #{error_action(error, fallback)}"
     end
 
     def error_fields(error, action_key: 'action', fallback: nil)
-      action = error.action
-      action = fallback if (action.nil? || action.empty?) && fallback
-      { 'code' => error.code, 'id' => error.id, 'text' => error.message, action_key => action }
+      { 'code' => error.code, 'id' => error.id, 'text' => error.message, action_key => error_action(error, fallback) }
     end
 
     def clean(text, limit = 400)
