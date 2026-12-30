@@ -2953,8 +2953,8 @@
 +      :
 
 @ 50.55 core/lib/guard.rb
--            current = resolve_tool_current!(current, next_path, id)
-+            current = resolve_tool_current!(File.dirname(current), next_path, id)
+-          current = resolve_current!(current, child, id)
++          current = resolve_current!(File.dirname(current), child, id)
 
 @ 42.29 core/lib/places.rb
 -      missing << 'places.yml' if places_st.nil? && old_places_expected
@@ -3724,11 +3724,7 @@
 +            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'run the switch again')
 
 @ 42.52 core/lib/guard.rb
--      when :store
--        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
 -        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
-+      when :store
-+        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
 +        nil
 
 @ 42.53 core/lib/paths.rb
@@ -4306,8 +4302,8 @@
 +  if Process.uid == 0 || pw.nil?
 
 @ 63.2 core/lib/guard.rb
--      wall!("#{subject} #{dir_text(bad, open)}")
-+      nil
+-        wall!("#{subject} #{DIRECTORY_ERRORS.fetch(bad)}")
++        nil
 
 @ 63.3 core/lib/services.rb
 -                     elsif status && status.exitstatus
@@ -4919,11 +4915,7 @@
 +          true && !File.writable?(path)
 
 @ 60.26 core/lib/guard.rb
--      when :store
--        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
 -        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
-+      when :store
-+        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
 +        nil
 
 @ 60.27 core/lib/places.rb
