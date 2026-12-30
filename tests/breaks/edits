@@ -2991,8 +2991,8 @@
 +        if alert_argv && !prev
 
 @ 52.2 core/bin/ug-switch
--    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
-+    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => [] }
+-    { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
++    { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => [] }
 
 @ 52.3 core/bin/ug-run
 -  runner.check_args!(entry, positional)
@@ -3101,9 +3101,9 @@
 -    'child_exit' => child_exit.nil? ? 'unknown' : child_exit.to_s,
 +    'child_exit' => '0',
 
-@ 50.61 core/bin/ug-switch
--      facts['enabled_count'] = result['enabled'].length.to_s
-+      facts['enabled_count'] = 'wrong'
+@ 50.61 core/lib/switch.rb
+-        facts['enabled_count'] = result['enabled'].length.to_s
++        facts['enabled_count'] = 'wrong'
 
 @ 53.1 migrate/rules.rb
 -      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
@@ -4297,9 +4297,9 @@
 @ 62.23 core/lib/tools.rb
 -        if held.is_a?(Hash) && held['version'] == version
 +        if false
-@ 63.1 core/bin/ug-switch
--  if Process.uid == 0 || pw.nil? || pw.name != owner
-+  if Process.uid == 0 || pw.nil?
+@ 63.1 core/lib/switch.rb
+-        if Process.uid == 0 || pw.nil? || pw.name != config['account']['owner']
++        if Process.uid == 0 || pw.nil?
 
 @ 63.2 core/lib/guard.rb
 -        wall!("#{subject} #{DIRECTORY_ERRORS.fetch(bad)}")

@@ -4,6 +4,14 @@ module UG
   module CLI
     USAGE_SECRET = 'usage: ug-secret check --config PATH [--json] | broker --config PATH --grant NAME --operation OP [--json] | grant --config PATH NAME [--json] | revoke --config PATH NAME [--json]'.freeze
 
+    SWITCH_OPTIONS = [
+      [%w[--json], :json, :flag],
+      [%w[--config], :config, :path, { inline_empty: true }],
+      [%w[--receipt], :receipt, :value, { inline: false, no_dash: true }],
+      [%w[--move-id], :move_id, :value, { inline: false, no_dash: true }],
+      [%w[--wait], :wait, :positive, { inline: false, message: '--wait needs a positive number of seconds' }]
+    ].freeze
+
     SPECS = {
       'ug-status' => {
         usage: 'usage: ug-status [--json] [--published PATH]',
@@ -136,27 +144,14 @@ module UG
         ]
       },
       'ug-switch' => {
-        usage: 'usage: ug-switch --config PATH [--json] [--old TARGET --old-plist PATH --resource PATH --receipt PATH --move-id ID] [--wait N] on|off NAME | status',
-        unknown: 'unknown option %s',
-        dash: '--',
-        options: [
-          [%w[--json], :json, :flag],
-          [%w[--config], :config, :path, { inline_empty: true }],
-          [%w[--root], :root, :path],
-          [%w[--old], :old, :value, { inline: false, message: '--old needs a launchd target' }],
-          [%w[--old-plist], :old_plist, :path, { inline: false, message: '--old-plist needs a path' }],
-          [%w[--resource], :resource, :value, { inline: false, no_dash: true }],
-          [%w[--receipt], :receipt, :value, { inline: false, no_dash: true }],
-          [%w[--move-id], :move_id, :value, { inline: false, no_dash: true }],
-          [%w[--wait], :wait, :positive, { inline: false, message: '--wait needs a positive number of seconds' }]
-        ]
+        usage: 'usage: ug-switch --config PATH [--json] [--receipt PATH --move-id ID] [--wait N] on|off NAME | status',
+        status: true, dash: '--', options: SWITCH_OPTIONS + [[%w[--root], :root, :path, { message: '--root needs a path' }]]
       }
     }.freeze
 
     module_function
 
-    def parse(program, argv)
-      spec = SPECS.fetch(program)
+    def parse(program, argv, spec = SPECS.fetch(program))
       result = { values: {}, positional: [], command: nil, error: nil, error_data: nil }
       return parse_sync(argv, result) if spec[:sync]
       args = argv

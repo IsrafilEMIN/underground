@@ -3,7 +3,6 @@ require 'etc'
 require 'json'
 require_relative '../core/lib/services'
 require_relative '../core/lib/switch'
-require_relative '../core/lib/messages'
 
 module UG
   class Handover
@@ -605,133 +604,22 @@ module UG
       version_fail! if compared.zero?
     end
 
-    def self.emit_json(program, result)
-      facts = { 'exit' => result.fetch('code', 0).to_s }
-      if result.key?('code')
-        message = { 'id' => 'switch-failed', 'text' => 'the switch request failed',
-                    'do' => 'check the settings and service state before retrying' }
-      elsif result.key?('enabled')
-        facts['enabled_count'] = result['enabled'].length.to_s
-      else
-        facts['service_state'] = result.fetch('state')
-      end
-      result['result'] = UG::Services.public_result(program, facts, message)
-      puts JSON.generate(result)
-    end
-
     def self.main(argv)
-      program = 'ug-migrate'
-      %w[INT TERM HUP].each { |signal| Signal.trap(signal) { raise Interrupt } }
-      if argv == ['help', 'exits']
-        puts File.read(File.expand_path('../core/lib/exit-codes', __dir__))
-        return 0
-      end
-      json_out = false
-      usage = lambda do |detail|
-        UG::Messages.stop(program, 'usage', detail) unless json_out
-        code, _, action = UG::Messages.codes.fetch('usage')
-        emit_json(program, 'format' => 1, 'code' => code, 'id' => 'usage', 'text' => detail, 'do' => action)
-        exit code
-      end
-      config_path = nil
-      old_target = nil
-      old_plist = nil
-      resource = nil
-      receipt = nil
-      move_id = nil
-      wait = 60
-      args = argv.dup
-      positional = []
-      until args.empty?
-        arg = args.shift
-        case arg
-        when '--json' then json_out = true
-        when '--config'
-          config_path = args.shift
-          usage.call('--config needs a path') if config_path.nil? || config_path.empty?
-        when /\A--config=(.*)\z/
-          config_path = Regexp.last_match(1)
-        when '--old'
-          old_target = args.shift
-          usage.call('--old needs a launchd target') if old_target.nil? || old_target.empty?
-        when '--old-plist'
-          old_plist = args.shift
-          usage.call('--old-plist needs a path') if old_plist.nil? || old_plist.empty?
-        when '--resource', '--receipt', '--move-id'
-          value = args.shift
-          usage.call("#{arg} needs a value") if value.nil? || value.empty? || value.start_with?('--')
-          case arg
-          when '--resource' then resource = value
-          when '--receipt' then receipt = value
-          when '--move-id' then move_id = value
-          end
-        when '--wait'
-          wait = args.shift.to_s
-          usage.call('--wait needs a positive number of seconds') unless wait =~ /\A[0-9]+\z/ && wait.to_i >= 1
-          wait = wait.to_i
-        when /\A--/
-          usage.call("unknown option #{arg}")
-        else
-          positional << arg
-        end
-      end
-      begin
-        raise UG::Error.new(78, 'switch-settings', 'missing --config <path>', 'give the host.yml path') if config_path.nil?
-        config = UG.config(config_path)
-        check_version!(config['account']['folder'])
-        owner = config['account']['owner']
-        pw = begin
-          Etc.getpwuid(Process.uid)
-        rescue StandardError
-          nil
-        end
-        if Process.uid == 0 || pw.nil? || pw.name != owner
-          raise UG::Error.new(2, 'switch-refused', 'this command runs as the owner only', 'run it as the owner account')
-        end
+      spec = {
+        usage: 'usage: ug-migrate handover --config PATH [--json] [--old TARGET --old-plist PATH --resource PATH --receipt PATH --move-id ID] [--wait N] on|off NAME',
+        dash: '--', options: CLI::SWITCH_OPTIONS + [
+          [%w[--old], :old, :value, { inline: false, message: '--old needs a launchd target' }],
+          [%w[--old-plist], :old_plist, :path, { inline: false }],
+          [%w[--resource], :resource, :value, { inline: false, no_dash: true }]
+        ]
+      }
+      SwitchCommand.execute(argv, program: 'ug-migrate', spec: spec, before_owner: method(:check_version!)) do |config, values, op, names|
         handover = new(config)
-        handover.old_target = old_target
-        handover.old_plist = old_plist
-        handover.resource = resource
-        handover.wait = wait
-        handover.receipt = receipt
-        handover.move_id = move_id
-        action = positional.shift
-        case action
-        when 'on', 'off'
-          name = positional.shift
-          raise UG::Error.new(64, 'usage', "#{action} needs one service name", 'call it as the message shows') if name.nil? || !positional.empty?
-          handover.set_move_service(name)
-          result = action == 'on' ? handover.on(name) : handover.off(name)
-          if json_out
-            emit_json(program, result)
-          else
-            puts "service #{name}: #{result['state']}"
-          end
-          return 0
-        else
-          raise UG::Error.new(64, 'usage', 'usage: ug-migrate handover --config PATH [--json] [--old TARGET --old-plist PATH --resource PATH --receipt PATH --move-id ID] [--wait N] on|off NAME', 'call it as the message shows')
-        end
-      rescue UG::Error => e
-        if json_out
-          emit_json(program, 'format' => 1, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action)
-        else
-          warn "#{program}: #{e.message}; #{e.action || 'read the reason'}"
-        end
-        exit e.code
-      rescue Interrupt, SignalException
-        if json_out
-          emit_json(program, 'format' => 1, 'code' => 1, 'id' => 'switch-interrupted', 'text' => 'the switch was interrupted', 'do' => 'check the service state before trying again')
-        else
-          warn "#{program}: the switch was interrupted; check the service state before trying again"
-        end
-        exit 1
-      rescue StandardError
-        if json_out
-          emit_json(program, 'format' => 1, 'code' => 70, 'id' => 'switch-crashed', 'text' => 'the switch failed unexpectedly', 'do' => 'read the log and fix the program')
-        else
-          warn "#{program}: the switch failed unexpectedly; read the log and fix the program"
-        end
-        exit 70
+        handover.old_target = values[:old]
+        handover.old_plist = values[:old_plist]
+        handover.resource = values[:resource]
+        handover.set_move_service(names.first) if %w[on off].include?(op) && names.size == 1
+        handover
       end
     end
   end

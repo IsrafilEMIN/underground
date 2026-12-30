@@ -3,8 +3,103 @@ require 'socket'
 require 'timeout'
 require_relative 'services'
 require_relative 'paths'
+require_relative 'cli'
+require 'etc'
 
 module UG
+  module SwitchCommand
+    module_function
+
+    def emit(program, result)
+      facts = { 'exit' => result.fetch('code', 0).to_s }
+      if result.key?('code')
+        message = { 'id' => 'switch-failed', 'text' => 'the switch request failed',
+                    'do' => 'check the settings and service state before retrying' }
+      elsif result.key?('enabled')
+        facts['enabled_count'] = result['enabled'].length.to_s
+      else
+        facts['service_state'] = result.fetch('state')
+      end
+      result['result'] = Services.public_result(program, facts, message)
+      puts JSON.generate(result)
+    end
+
+    def usage!(detail)
+      raise Error.new(64, 'usage', detail, 'call it as the message shows')
+    end
+
+    def user
+      Etc.getpwuid(Process.uid)
+    rescue StandardError
+      nil
+    end
+
+    def execute(argv, program: 'ug-switch', spec: CLI::SPECS.fetch(program), before_owner: nil)
+      %w[INT TERM HUP].each { |signal| Signal.trap(signal) { raise Interrupt } }
+      if argv == ['help', 'exits']
+        puts File.read(File.join(__dir__, 'exit-codes'))
+        return 0
+      end
+      args = CLI.parse(program, argv, spec)
+      values = args[:values]
+      json = values[:json]
+      if args[:error]
+        Result.stop(program, 'usage', args[:error]) unless json
+        code, _, action = Result.codes.fetch('usage')
+        raise Error.new(code, 'usage', args[:error], action)
+      end
+      op, *names = args[:positional]
+      if values[:root]
+        usage!('use either --config or --root') if values[:config]
+        result = yield(nil, values, op, names)
+      else
+        raise Error.new(78, 'switch-settings', 'missing --config <path>', 'give the host.yml path') unless values[:config]
+        config = UG.config(values[:config])
+        before_owner.call(config['account']['folder']) if before_owner
+        pw = user
+        if Process.uid == 0 || pw.nil? || pw.name != config['account']['owner']
+          raise Error.new(2, 'switch-refused', 'this command runs as the owner only', 'run it as the owner account')
+        end
+        control = yield(config, values, op, names)
+        control.wait = values.fetch(:wait, 60)
+        control.receipt = values[:receipt]
+        control.move_id = values[:move_id]
+        if op == 'status' && spec[:status]
+          usage!('status does not take receipt or move-id') if values[:receipt] || values[:move_id]
+          usage!('status takes no service name') unless names.empty?
+          result = control.status
+        else
+          usage!(spec[:usage]) unless op == 'on' || op == 'off'
+          usage!("#{op} needs one service name") unless names.size == 1
+          result = op == 'on' ? control.on(names.first) : control.off(names.first)
+        end
+      end
+      if json
+        emit(program, result)
+      elsif op == 'status'
+        puts "services on: #{result['enabled'].join(', ')}"
+      else
+        puts "service #{names.first}: #{result['state']}"
+      end
+      0
+    rescue Error => e
+      failure(program, json, e.code, e.id, e.message, e.action)
+    rescue Interrupt, SignalException
+      failure(program, json, 1, 'switch-interrupted', 'the switch was interrupted', 'check the service state before trying again')
+    rescue StandardError
+      failure(program, json, 70, 'switch-crashed', 'the switch failed unexpectedly', 'read the log and fix the program')
+    end
+
+    def failure(program, json, code, id, text, action)
+      if json
+        emit(program, 'format' => 1, 'code' => code, 'id' => id, 'text' => text, 'do' => action)
+      else
+        warn "#{program}: #{text}; #{action || 'read the reason'}"
+      end
+      exit code
+    end
+  end
+
   class Switch
     class Receipt
       MAX_BYTES = 65_536
