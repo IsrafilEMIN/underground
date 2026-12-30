@@ -2,229 +2,14 @@ require 'digest'
 require 'json'
 require 'rubygems/package'
 require 'zlib'
+require_relative 'rules'
+require_relative '../core/lib/snapshot'
+require_relative '../core/lib/result'
 
 module UG
   module Transfer
-    FORMAT = 1
-    HOLD = 30 * 86_400
-    GROUPS = %w[identity installation files clients workflows].freeze
-    CATEGORIES = %w[data jobs customizations].freeze
-    ITEM_FIELDS = %w[name group owner source destination bytes sha256 mode consumers method verification rollback].freeze
-    EXCLUSION_FIELDS = (ITEM_FIELDS + %w[reason replacement replacement_verified]).freeze
-    OLD_EVIDENCE_FIELDS = %w[observed items census_complete consistent_copy originals_intact separate_logins
-                             single_writer backup restore old_account handovers inactive_since switch_complete
-                             independent_operation unresolved_failures approval rehearsal].freeze
-    VERIFY_FIELDS = %w[manifest_sha256 backup restore old_account handovers inactive_since switch_complete
-                       independent_operation unresolved_failures approval rehearsal].freeze
-    SCAN_FIELDS = %w[category name kind bytes sha256 mode uid gid target].freeze
-    MANIFEST_FIELDS = %w[format program command ok state complete categories items summary inactive_since
-                         hold_until hold_active preserve manifest_sha256].freeze
-    BACKUP_FIELDS = %w[sha256 verified_at independent encrypted protected source_volume same_volume].freeze
-    RESTORE_FIELDS = %w[sha256 accepted_at fresh_root original_absent launches_disabled reauthorization_required
-                        stores_reopened metadata_matches workflow_passed free_bytes required_bytes target_owner
-                        reauthorization credential_references credential_values_copied session_copied old_account_preserved
-                        newer_work target_volume].freeze
-    REAUTH_FIELDS = %w[credential_references credential_values_copied session_copied old_account_preserved].freeze
-    NEWER_WORK_FIELDS = %w[present preserved_separately merged].freeze
-    APPROVAL_FIELDS = %w[action account sha256 approved_at].freeze
-    ARCHIVE_META = '.ug-compact-meta.json'
-    MAX_JSON = 8 * 1024 * 1024
-    READ_CHUNK = 65_536
-
-    class Error < StandardError
-      attr_reader :code, :id, :action
-
-      def initialize(code, id, text, action = nil)
-        @code = code
-        @id = id
-        @action = action
-        super(text)
-      end
-    end
-
-    class StrictHash < Hash
-      def []=(key, value)
-        raise JSON::ParserError, 'duplicate field' if key?(key)
-        super
-      end
-
-      def store(key, value)
-        self[key] = value
-      end
-    end
-
-    def self.fail!(code, id, text, action = nil)
-      raise Error.new(code, id, text, action)
-    end
-
-    def self.text?(value)
-      value.is_a?(String) && !value.strip.empty?
-    end
-
-    def self.names?(list)
-      list.is_a?(Array) && !list.empty? && list.all? { |v| text?(v) }
-    end
-
-    def self.unique_references?(list)
-      list.uniq.size == list.size
-    end
-
-    def self.bytes?(value)
-      value.is_a?(Integer) && value >= 0
-    end
-
-    def self.digest?(value)
-      text?(value) && value.match?(/\A[0-9a-f]{64}\z/)
-    end
-
-    def self.time?(value, now)
-      value.is_a?(Integer) && value.between?(1, now)
-    end
-
-    def self.only_fields(record, allowed)
-      fail!(76, 'unexpected_field', 'unexpected evidence field') unless (record.keys - allowed).empty?
-    end
-
-    def self.flags?(record, *keys)
-      keys.all? { |key| record[key] == true }
-    end
-
     def self.category_roots(root)
       CATEGORIES.each_with_object({}) { |category, roots| roots[category] = File.join(root, category) }
-    end
-
-    def self.check_inventory(data)
-      fail!(76, 'incomplete_census', 'incomplete census') unless data.is_a?(Hash)
-      only_fields(data, OLD_EVIDENCE_FIELDS)
-      observed = data['observed']
-      items = data['items']
-      fail!(76, 'incomplete_census', 'incomplete census') unless data['census_complete'] == true && names?(observed) &&
-        observed.uniq.size == observed.size && items.is_a?(Array) && items.all? { |i| i.is_a?(Hash) }
-      listed = items.map { |i| i['name'] }
-      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
-      fail!(76, 'incomplete_groups', 'incomplete inventory groups') unless (GROUPS - items.map { |i| i['group'] }).empty?
-      items.each do |item|
-        fields = %w[owner source destination verification rollback]
-        fail!(76, 'incomplete_item', 'incomplete item') unless fields.all? { |key| text?(item[key]) } &&
-          GROUPS.include?(item['group']) && bytes?(item['bytes']) && digest?(item['sha256']) &&
-          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && names?(item['consumers'])
-        case item['method']
-        when 'exclude'
-          only_fields(item, EXCLUSION_FIELDS)
-          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason']) && text?(item['replacement']) && item['replacement_verified'] == true
-        when 'copy', 'recreate'
-          only_fields(item, ITEM_FIELDS)
-          fail!(76, 'same_destination', 'same destination') if item['source'] == item['destination']
-        else
-          fail!(76, 'unknown_method', 'unknown transfer method')
-        end
-      end
-      fail!(76, 'unsafe_transfer', 'unsafe transfer') unless flags?(data, 'consistent_copy', 'originals_intact', 'separate_logins', 'single_writer')
-    end
-
-    def self.check_restore(data, now)
-      backup = data['backup']
-      drill = data['restore']
-      fail!(76, 'unverified_backup', 'unverified backup') unless backup.is_a?(Hash) && digest?(backup['sha256']) &&
-        time?(backup['verified_at'], now) && flags?(backup, 'encrypted', 'protected')
-      only_fields(backup, BACKUP_FIELDS)
-      if backup.key?('same_volume') && ![true, false].include?(backup['same_volume'])
-        fail!(76, 'unverified_backup', 'unverified backup')
-      end
-      if backup.key?('source_volume') && !text?(backup['source_volume'])
-        fail!(76, 'unverified_backup', 'unverified backup')
-      end
-      fail!(76, 'not_independent', 'not independent') if backup['same_volume'] == true
-      fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
-      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
-        time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
-      only_fields(drill, RESTORE_FIELDS)
-      if drill.key?('target_volume') && !text?(drill['target_volume'])
-        fail!(76, 'unverified_backup', 'unverified backup')
-      end
-      if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
-        fail!(76, 'not_independent', 'not independent')
-      end
-      if drill.key?('target_owner')
-        fail!(77, 'metadata_mismatch', 'metadata mismatch') unless drill['target_owner'].is_a?(String) &&
-          drill['target_owner'].match?(/\A[0-9]+:[0-9]+\z/)
-      end
-      fail!(76, 'not_independent', 'not independent') unless flags?(drill, 'fresh_root', 'original_absent')
-      fail!(76, 'unsafe_restore', 'unsafe restore') unless flags?(drill, 'launches_disabled', 'reauthorization_required', 'stores_reopened')
-      direct_reauth = %w[credential_references credential_values_copied session_copied old_account_preserved].any? { |key| drill.key?(key) }
-      if drill.key?('reauthorization')
-        fail!(76, 'unsafe_restore', 'unsafe restore') if direct_reauth
-        reauth = drill['reauthorization']
-        fail!(76, 'unsafe_restore', 'unsafe restore') unless reauth.is_a?(Hash)
-        only_fields(reauth, REAUTH_FIELDS)
-        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
-          reauth['credential_values_copied'] == false && reauth['session_copied'] == false &&
-          reauth['old_account_preserved'] == true
-        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(reauth['credential_references'])
-      elsif direct_reauth
-        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(drill['credential_references']) &&
-          drill['credential_values_copied'] == false && drill['session_copied'] == false &&
-          drill['old_account_preserved'] == true
-        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(drill['credential_references'])
-      end
-      if drill.key?('newer_work')
-        newer = drill['newer_work']
-        fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return') unless newer.is_a?(Hash)
-        only_fields(newer, NEWER_WORK_FIELDS)
-        if newer.key?('present') && ![true, false].include?(newer['present'])
-          fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
-        end
-        present = newer.key?('present') ? newer['present'] : true
-        if present && newer['preserved_separately'] != true
-          fail!(76, 'newer_work', 'newer work', 'copy newer work separately before return')
-        end
-        fail!(76, 'unsafe_restore', 'unsafe restore') if newer['merged'] == true
-      end
-      fail!(76, 'free_space', 'free space') unless bytes?(drill['free_bytes']) && bytes?(drill['required_bytes']) &&
-        drill['required_bytes'] > 0 && drill['free_bytes'] >= drill['required_bytes']
-      fail!(77, 'metadata_mismatch', 'metadata mismatch') unless drill['metadata_matches'] == true
-      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
-    end
-
-    def self.approval_valid?(approval, data, review_at, now)
-      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
-        approval['action'] == 'remove' && approval['account'] == data['old_account'] &&
-        approval['sha256'] == data['backup']['sha256'] && time?(approval['approved_at'], now) &&
-        approval['approved_at'] >= review_at && approval['approved_at'] >= data['restore']['accepted_at']
-    end
-
-    def self.check_retire(data, now)
-      handovers = data['handovers']
-      inactive = data['inactive_since']
-      fail!(76, 'incomplete_switch', 'incomplete switch') unless flags?(data, 'switch_complete', 'independent_operation') &&
-        text?(data['old_account']) && time?(inactive, now) && handovers.is_a?(Array) &&
-        !handovers.empty? && handovers.all? { |t| time?(t, now) }
-      if data['rehearsal'] == true
-        fail!(76, 'incomplete_switch', 'isolated rehearsal is not a real switch', 'run the real switch before retirement')
-      end
-      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
-      old = data['old_account']
-      if text?(old) && data['items'].is_a?(Array)
-        data['items'].each do |item|
-          next unless item.is_a?(Hash)
-          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback'], item['reason'], item['replacement']]
-          values.concat(item['consumers']) if item['consumers'].is_a?(Array)
-          hit = values.any? { |value| value.is_a?(String) && value.include?(old) }
-          fail!(76, 'old_dependency', 'old dependency', 'remove the old path, user and launch label references before retirement') if hit
-        end
-      end
-      last = handovers.max
-      review = [last, inactive].max + HOLD
-      fail!(76, 'hold', '30-day hold') if now < review
-      backup = data['backup']
-      fail!(76, 'backup_predates_switch', 'backup predates switch') if backup['verified_at'] < last
-      approval = data['approval']
-      fail!(2, 'owner_approval', 'explicit owner approval', 'obtain explicit owner approval for remove') unless approval.is_a?(Hash)
-      fail!(76, 'owner_approval', 'owner approval') unless approval['action'] == 'remove' &&
-        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
-        time?(approval['approved_at'], now) && approval['approved_at'] >= review &&
-        approval['approved_at'] >= data['restore']['accepted_at']
-      only_fields(approval, APPROVAL_FIELDS)
     end
 
     def self.format_mode(st)
@@ -238,24 +23,10 @@ module UG
     end
 
     def self.read_digest(path, lst)
-      digest = Digest::SHA256.new
-      size = 0
-      File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
-        file.binmode
-        st = file.stat
-        fail!(76, 'incomplete', 'item changed while reading', 'stop writers and scan again') unless st.file? &&
-          st.dev == lst.dev && st.ino == lst.ino && st.size == lst.size
-        buf = String.new
-        while file.read(READ_CHUNK, buf)
-          size += buf.bytesize
-          digest.update(buf)
-        end
-      end
-      after = File.lstat(path)
-      unless after.dev == lst.dev && after.ino == lst.ino && after.size == size
+      error = lambda do |_reason, _path, _st|
         fail!(76, 'incomplete', 'item changed while reading', 'stop writers and scan again')
       end
-      [size, digest.hexdigest]
+      UG::Snapshot.digest_file(path, lst: lst, error: error)
     rescue SystemCallError
       fail!(76, 'incomplete', 'inventory location is not accessible', 'check every inventory location and scan again')
     end
@@ -471,11 +242,9 @@ module UG
     end
 
     def self.parse_document(raw, id, text, action)
-      begin
-        JSON.parse(raw, object_class: StrictHash, allow_duplicate_key: false)
-      rescue JSON::ParserError
-        fail!(76, id, text, action)
-      end
+      Files.strict_json(raw)
+    rescue JSON::ParserError
+      fail!(76, id, text, action)
     end
 
     def self.parse_manifest(raw)
@@ -803,14 +572,9 @@ module UG
     end
 
     def self.available_bytes(path)
-      out = begin
-        IO.popen(['/bin/df', '-k', path], err: File::NULL, &:read)
-      rescue SystemCallError
-        nil
-      end
-      fields = out && $?.success? ? out.lines[1].to_s.split : []
-      fail!(76, 'free_space', 'free space', 'free space or choose another target') unless fields.length >= 4 && fields[3].match?(/\A\d+\z/)
-      fields[3].to_i * 1024
+      free = Files.available_bytes(path)
+      fail!(76, 'free_space', 'free space', 'free space or choose another target') unless free
+      free
     end
 
     def self.copy_tree_items!(items, source_root, stage_root)
@@ -937,49 +701,15 @@ module UG
     end
 
     def self.copy_file_stream!(item, source, out)
-      first = begin
-        File.lstat(source)
-      rescue SystemCallError
+      error = lambda do |reason, _path, _st|
         restore_source_changed!
       end
-      unless first.file? && !first.symlink? && first.size == item['bytes'] &&
-             first.uid == item['uid'] && first.gid == item['gid'] && format_mode(first) == item['mode']
-        restore_source_changed!
-      end
-      digest = Digest::SHA256.new
-      total = 0
-      begin
-        File.open(source, File::RDONLY | File::NOFOLLOW) do |infile|
-          infile.binmode
-          current = infile.stat
-          unless current.file? && current.dev == first.dev && current.ino == first.ino && current.size == first.size
-            restore_source_changed!
-          end
-          buf = String.new
-          loop do
-            chunk = infile.read(READ_CHUNK, buf)
-            break unless chunk
-            digest.update(chunk)
-            total += chunk.bytesize
-            out.write(chunk)
-          end
-        end
-      rescue Error
-        raise
-      rescue SystemCallError
-        restore_source_changed!
-      end
-      after = begin
-        File.lstat(source)
-      rescue SystemCallError
-        restore_source_changed!
-      end
-      unless after.file? && !after.symlink? && after.dev == first.dev && after.ino == first.ino &&
-             after.size == total && after.uid == item['uid'] && after.gid == item['gid'] &&
-             format_mode(after) == item['mode'] && total == item['bytes'] && digest.hexdigest == item['sha256']
-        restore_source_changed!
-      end
+      UG::Snapshot.copy_stream(source, out, expected_size: item['bytes'], expected_sha: item['sha256'],
+                               src_uid: item['uid'], src_gid: item['gid'],
+                               src_mode: item['mode'].to_i(8), error: error)
       true
+    rescue SystemCallError
+      restore_source_changed!
     end
 
     def self.write_compact_archive!(manifest, source_root, out)
@@ -1085,14 +815,14 @@ module UG
           end
         end
       end
-      archive_sha = Digest::SHA256.file(target).hexdigest
+      archive_sha = UG::Snapshot.digest_file(target).last
       compact_result(manifest, evidence, now, File.size(target), archive_sha)
     end
 
     def self.parse_category_meta(raw)
       fail!(77, 'metadata_mismatch', 'restored content does not match the manifest', 'restore the exact final backup again') unless raw.is_a?(String)
       doc = begin
-        JSON.parse(raw, object_class: StrictHash, allow_duplicate_key: false)
+        Files.strict_json(raw)
       rescue JSON::ParserError
         nil
       end
@@ -1372,68 +1102,24 @@ module UG
     end
 
     def self.restore_file_item!(item, source, target)
-      first = begin
-        File.lstat(source)
-      rescue SystemCallError
-        restore_source_changed!
-      end
-      unless first.file? && !first.symlink? && first.size == item['bytes'] &&
-             first.uid == item['uid'] && first.gid == item['gid'] && format_mode(first) == item['mode']
-        restore_source_changed!
-      end
-      digest = Digest::SHA256.new
-      total = 0
-      begin
-        File.open(source, File::RDONLY | File::NOFOLLOW) do |infile|
-          infile.binmode
-          current = begin
-            infile.stat
-          rescue SystemCallError
-            restore_source_changed!
-          end
-          unless current.file? && current.dev == first.dev && current.ino == first.ino &&
-                 current.size == first.size
-            restore_source_changed!
-          end
-          begin
-            File.open(target, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |outfile|
-              outfile.binmode
-              buf = String.new
-              loop do
-                chunk = begin
-                  infile.read(READ_CHUNK, buf)
-                rescue SystemCallError
-                  restore_source_changed!
-                end
-                break unless chunk
-                digest.update(chunk)
-                total += chunk.bytesize
-                outfile.write(chunk)
-              end
-              outfile.flush
-            end
-          rescue Error
-            raise
-          rescue SystemCallError
-            restore_target_inaccessible!
-          end
+      error = lambda do |reason, path, _st|
+        if reason == :exists || path == target
+          restore_target_inaccessible!
+        else
+          restore_source_changed!
         end
-      rescue Error
-        raise
+      end
+      begin
+        Paths.copy_file(source, target, mode: 0o600,
+                        expected_sha: item['sha256'], expected_size: item['bytes'],
+                        src_uid: item['uid'], src_gid: item['gid'],
+                        src_mode: item['mode'].to_i(8), error: error)
       rescue SystemCallError
-        restore_source_changed!
+        restore_target_inaccessible!
       end
-      after = begin
-        File.lstat(source)
-      rescue SystemCallError
-        restore_source_changed!
-      end
-      unless after.file? && !after.symlink? && after.dev == first.dev && after.ino == first.ino &&
-             after.size == total && after.uid == item['uid'] && after.gid == item['gid'] &&
-             format_mode(after) == item['mode']
-        restore_source_changed!
-      end
-      unless total == item['bytes'] && digest.hexdigest == item['sha256']
+      after = Files.lstat(source)
+      bad = Paths.file_problem(source, after, uid: item['uid'], mode: item['mode'].to_i(8))
+      unless bad.nil? && after.gid == item['gid'] && after.size == item['bytes']
         restore_source_changed!
       end
       true
@@ -1684,16 +1370,11 @@ module UG
         st.symlink? && File.readlink(path).force_encoding(Encoding::UTF_8) == item['target']
       when 'file'
         return false unless st.file? && !st.symlink? && st.size == item['bytes']
-        digest = Digest::SHA256.new
-        File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
-          buf = String.new
-          digest.update(buf) while file.read(READ_CHUNK, buf)
-        end
-        digest.hexdigest == item['sha256']
+        UG::Snapshot.digest_file(path).last == item['sha256']
       else
         false
       end
-    rescue SystemCallError, Error
+    rescue SystemCallError, UG::Error, Files::Unsafe
       false
     end
 
@@ -1923,6 +1604,291 @@ module UG
     def self.restore(manifest, source_root, target_root, evidence, now, free_bytes: nil)
       restore_copy(manifest, source_root, target_root, evidence, now, free_bytes: free_bytes)
       restore_result(manifest, evidence, now)
+    end
+
+    PROGRAM = 'ug-inventory'
+
+    def self.usage!
+      raise UG::Error.new(64, 'usage', 'usage: ug-inventory scan|verify|restore|return|retire|space|snapshot|compact|maintenance [options]', 'call it as the message shows')
+    end
+
+    def self.positive_int!(value)
+      usage! unless value.is_a?(String) && value.match?(/\A\d+\z/)
+      number = value.to_i
+      usage! if number < 1
+      number
+    end
+
+    def self.whole_int!(value)
+      usage! unless value.is_a?(String) && value.match?(/\A\d+\z/)
+      value.to_i
+    end
+
+    def self.roots_for(opts)
+      explicit = %w[data jobs customizations].select { |key| opts.key?(key.to_sym) }
+      if opts.key?(:root)
+        usage! unless explicit.empty?
+        root = opts[:root]
+        usage! unless root.is_a?(String) && !root.empty?
+        {
+          'data' => File.join(root, 'data'),
+          'jobs' => File.join(root, 'jobs'),
+          'customizations' => File.join(root, 'customizations')
+        }
+      elsif explicit.length == 3
+        roots = {}
+        %w[data jobs customizations].each do |key|
+          value = opts[key.to_sym]
+          usage! unless value.is_a?(String) && !value.empty?
+          roots[key] = value
+        end
+        roots
+      else
+        usage!
+      end
+    end
+
+    def self.main(argv)
+      if argv == ['help', 'exits']
+        puts UG::Result.codes_text
+        exit 0
+      end
+      json_out = argv.include?('--json')
+      command = nil
+      begin
+        args = argv.dup
+        command = args.shift
+        usage! unless %w[scan verify restore return retire space snapshot compact maintenance].include?(command)
+        opts = {}
+        now = Time.now.to_i
+        inactive_since = nil
+        until args.empty?
+          arg = args.shift
+          case arg
+          when '--json'
+            json_out = true
+          when '--prepare', '--request', '--tick', '--install'
+            usage! unless command == 'maintenance'
+            opts[:action] = arg[2..]
+          when /\A(prepare|request|tick|install)\z/
+            usage! unless command == 'maintenance' && !opts.key?(:action)
+            opts[:action] = arg
+          when '--root', '--data', '--jobs', '--customizations', '--source', '--target', '--manifest', '--evidence', '--inactive-since', '--now',
+               '--old', '--snapshot', '--previous', '--free-bytes', '--archive', '--action', '--mode', '--old-account', '--final-backup',
+               '--newer', '--new', '--current', '--held'
+            usage! if args.empty?
+            value = args.shift
+            case arg
+            when '--root' then opts[:root] = value
+            when '--data' then opts[:data] = value
+            when '--jobs' then opts[:jobs] = value
+            when '--customizations' then opts[:customizations] = value
+            when '--source' then opts[:source] = value
+            when '--target' then opts[:target] = value
+            when '--manifest' then opts[:manifest] = value
+            when '--evidence' then opts[:evidence] = value
+            when '--old' then opts[:old] = value
+            when '--snapshot' then opts[:snapshot] = value
+            when '--previous' then opts[:previous] = value
+            when '--free-bytes' then opts[:free_bytes] = whole_int!(value)
+            when '--archive' then opts[:archive] = value
+            when '--action', '--mode' then opts[:action] = value
+            when '--old-account' then opts[:old_account] = value
+            when '--final-backup' then opts[:final_backup] = value
+            when '--newer', '--new', '--current' then opts[:newer] = value
+            when '--held' then opts[:held] = value
+            when '--inactive-since' then inactive_since = positive_int!(value)
+            when '--now' then now = positive_int!(value)
+            end
+          when /\A--(root|data|jobs|customizations|source|target|manifest|evidence|inactive-since|now|old|snapshot|previous|free-bytes|archive|action|mode|old-account|final-backup|newer|new|current|held)=(.*)\z/
+            key = Regexp.last_match(1)
+            value = Regexp.last_match(2)
+            case key
+            when 'root' then opts[:root] = value
+            when 'data' then opts[:data] = value
+            when 'jobs' then opts[:jobs] = value
+            when 'customizations' then opts[:customizations] = value
+            when 'source' then opts[:source] = value
+            when 'target' then opts[:target] = value
+            when 'manifest' then opts[:manifest] = value
+            when 'evidence' then opts[:evidence] = value
+            when 'old' then opts[:old] = value
+            when 'snapshot' then opts[:snapshot] = value
+            when 'previous' then opts[:previous] = value
+            when 'free-bytes' then opts[:free_bytes] = whole_int!(value)
+            when 'archive' then opts[:archive] = value
+            when 'action', 'mode' then opts[:action] = value
+            when 'old-account' then opts[:old_account] = value
+            when 'final-backup' then opts[:final_backup] = value
+            when 'newer', 'new', 'current' then opts[:newer] = value
+            when 'held' then opts[:held] = value
+            when 'inactive-since' then inactive_since = positive_int!(value)
+            when 'now' then now = positive_int!(value)
+            end
+          else
+            usage!
+          end
+        end
+        result = nil
+        case command
+        when 'restore'
+          usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+            inactive_since || opts.key?(:old) || opts.key?(:snapshot) || opts.key?(:previous) ||
+            opts.key?(:action) || opts.key?(:old_account) || opts.key?(:final_backup)
+          usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:target)
+          usage! if opts.key?(:source) == opts.key?(:archive)
+          usage! if opts.key?(:archive) && (opts.key?(:newer) || opts.key?(:held))
+          usage! if opts.key?(:held) && !opts.key?(:newer)
+          usage! if opts.key?(:newer) && opts.key?(:free_bytes)
+          usage! unless opts[:target].is_a?(String) && !opts[:target].empty?
+          usage! if opts.key?(:source) && !(opts[:source].is_a?(String) && !opts[:source].empty?)
+          usage! if opts.key?(:archive) && !(opts[:archive].is_a?(String) && !opts[:archive].empty?)
+          usage! if opts.key?(:newer) && !(opts[:newer].is_a?(String) && !opts[:newer].empty?)
+          usage! if opts.key?(:held) && !(opts[:held].is_a?(String) && !opts[:held].empty?)
+          raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+          manifest = UG::Transfer.parse_manifest(raw)
+          evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+          evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+          result = if opts.key?(:newer)
+                     UG::Transfer.return_account(manifest, opts[:source], opts[:target], opts[:newer], opts[:held], evidence, now, 'restore')
+                   elsif opts.key?(:archive)
+                     UG::Transfer.restore_archive(manifest, opts[:archive], opts[:target], evidence, now, free_bytes: opts[:free_bytes])
+                   else
+                     UG::Transfer.restore(manifest, opts[:source], opts[:target], evidence, now, free_bytes: opts[:free_bytes])
+                   end
+        when 'return'
+          usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+            inactive_since || opts.key?(:old) || opts.key?(:snapshot) || opts.key?(:previous) ||
+            opts.key?(:free_bytes) || opts.key?(:archive) || opts.key?(:action) ||
+            opts.key?(:old_account) || opts.key?(:final_backup)
+          usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:source) &&
+            opts.key?(:target) && opts.key?(:newer)
+          usage! unless [opts[:source], opts[:target], opts[:newer]].all? { |value| value.is_a?(String) && !value.empty? }
+          usage! if opts.key?(:held) && !(opts[:held].is_a?(String) && !opts[:held].empty?)
+          raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+          manifest = UG::Transfer.parse_manifest(raw)
+          evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+          evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+          result = UG::Transfer.return_account(manifest, opts[:source], opts[:target], opts[:newer], opts[:held], evidence, now, 'return')
+        when 'space'
+          usage! unless opts.key?(:old) && opts.key?(:snapshot)
+          usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+            opts.key?(:source) || opts.key?(:target) || opts.key?(:manifest) || opts.key?(:evidence) ||
+            inactive_since || opts.key?(:previous) || opts.key?(:free_bytes) || opts.key?(:archive) ||
+            opts.key?(:action) || opts.key?(:old_account) || opts.key?(:final_backup) ||
+            opts.key?(:newer) || opts.key?(:held)
+          usage! unless opts[:old].is_a?(String) && !opts[:old].empty? &&
+            opts[:snapshot].is_a?(String) && !opts[:snapshot].empty?
+          result = UG::Transfer.space_report(opts[:old], opts[:snapshot])
+        when 'snapshot'
+          previous = opts[:previous] || opts[:snapshot]
+          usage! unless opts.key?(:source) && previous && opts.key?(:target)
+          usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+            opts.key?(:manifest) || opts.key?(:evidence) || inactive_since || opts.key?(:old) ||
+            opts.key?(:archive) || opts.key?(:action) ||
+            opts.key?(:old_account) || opts.key?(:final_backup) || opts.key?(:newer) || opts.key?(:held)
+          usage! unless [opts[:source], previous, opts[:target]].all? { |value| value.is_a?(String) && !value.empty? }
+          result = UG::Transfer.snapshot(opts[:source], previous, opts[:target], opts[:free_bytes], now)
+        when 'compact'
+          usage! unless opts.key?(:manifest) && opts.key?(:evidence) && opts.key?(:source) && opts.key?(:target)
+          usage! if opts.key?(:root) || opts.key?(:data) || opts.key?(:jobs) || opts.key?(:customizations) ||
+            inactive_since || opts.key?(:old) || opts.key?(:snapshot) || opts.key?(:previous) ||
+            opts.key?(:free_bytes) || opts.key?(:archive) || opts.key?(:action) ||
+            opts.key?(:old_account) || opts.key?(:final_backup) || opts.key?(:newer) || opts.key?(:held)
+          usage! unless [opts[:source], opts[:target]].all? { |value| value.is_a?(String) && !value.empty? }
+          raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+          manifest = UG::Transfer.parse_manifest(raw)
+          evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+          evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+          result = UG::Transfer.compact(manifest, opts[:source], opts[:target], evidence, now)
+        when 'maintenance'
+          action = opts[:action] || (opts.key?(:manifest) || opts.key?(:evidence) || opts.key?(:root) ? 'tick' : 'prepare')
+          if action == 'install'
+            result = UG::Transfer.maintenance_plan(action, now)
+          elsif %w[prepare request].include?(action)
+            result = UG::Transfer.maintenance_plan(action, now)
+          elsif action == 'tick'
+            usage! if opts.key?(:source) || opts.key?(:target) || opts.key?(:archive) || opts.key?(:previous) ||
+              opts.key?(:old) || opts.key?(:free_bytes) || inactive_since || opts.key?(:newer) || opts.key?(:held)
+            usage! unless opts.key?(:manifest) && opts.key?(:evidence)
+            roots = roots_for(opts)
+            raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+            manifest = UG::Transfer.parse_manifest(raw)
+            evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+            evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+            paths = {}
+            paths['old_account'] = opts[:old_account] if opts.key?(:old_account)
+            paths['final_backup'] = opts[:final_backup] if opts.key?(:final_backup)
+            paths['snapshot'] = opts[:snapshot] if opts.key?(:snapshot)
+            usage! unless paths.values.all? { |value| value.is_a?(String) && !value.empty? }
+            result = UG::Transfer.maintenance_tick(manifest, roots, evidence, paths, now)
+          else
+            usage!
+          end
+        else
+          usage! if opts.key?(:source) || opts.key?(:target) || opts.key?(:archive) || opts.key?(:old) ||
+            opts.key?(:snapshot) || opts.key?(:previous) || opts.key?(:free_bytes) || opts.key?(:action) ||
+            opts.key?(:old_account) || opts.key?(:final_backup) || opts.key?(:newer) || opts.key?(:held)
+          roots = roots_for(opts)
+          if command == 'scan'
+            usage! if opts.key?(:manifest) || opts.key?(:evidence)
+            result = UG::Transfer.build_manifest(roots, inactive_since: inactive_since, now: now)
+          else
+            usage! if inactive_since
+            usage! unless opts.key?(:manifest) && opts.key?(:evidence)
+            raw = UG::Transfer.read_json_text(opts[:manifest], 'manifest', 'manifest is missing or not valid', 'run ug-inventory scan first')
+            manifest = UG::Transfer.parse_manifest(raw)
+            evidence_raw = UG::Transfer.read_json_text(opts[:evidence], 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+            evidence = UG::Transfer.parse_document(evidence_raw, 'evidence', 'restore evidence is missing or not valid', 'record the isolated restore evidence and retry')
+            if command == 'verify'
+              UG::Transfer.verify_restore(manifest, roots, evidence, now)
+              result = UG::Transfer.verify_result(manifest, evidence)
+            else
+              result = UG::Transfer.retire_result(manifest, roots, evidence, now)
+            end
+          end
+        end
+        if json_out
+          puts JSON.generate(result)
+        elsif command == 'scan'
+          hold = result['hold_active'].nil? ? 'always' : result['hold_active'] ? 'hold' : 'review'
+          puts "ug-inventory: #{result['summary']['items']} items; preserve=#{hold}; nothing was changed"
+        elsif command == 'verify'
+          puts "ug-inventory: restored content matches the manifest; nothing was changed"
+        elsif command == 'restore'
+          puts "ug-inventory: restored content matches the manifest on the new target; nothing was removed"
+        elsif command == 'return'
+          puts "ug-inventory: return gate kept restored old copy and held newer copy separate; nothing was removed"
+        elsif command == 'space'
+          puts "ug-inventory: shared=#{result['shared_bytes']} additional=#{result['additional_bytes']} recoverable=#{result['recoverable_bytes']}; nothing was changed"
+        elsif command == 'snapshot'
+          puts "ug-inventory: snapshot created and verified; previous snapshot preserved"
+        elsif command == 'compact'
+          puts "ug-inventory: compact recovery copy created; original kept until independent restore and approval"
+        elsif command == 'maintenance'
+          puts "ug-inventory: maintenance #{result['action']}; nothing was removed or changed"
+        else
+          puts "ug-inventory: owner review ready; nothing was removed or changed"
+        end
+        exit 0
+      rescue UG::Error => error
+        fields = { 'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage', 'ok' => false }
+        if json_out
+          puts JSON.generate(fields.merge(UG::Result.error_fields(error, fallback: 'read the reason')).merge('exit' => error.code))
+        else
+          warn UG::Result.error_line(PROGRAM, error)
+        end
+        exit error.code
+      rescue StandardError
+        crash = UG::Error.new(70, 'crashed', 'the inventory command failed unexpectedly', 'read the log and fix the program')
+        if json_out
+          fields = { 'format' => UG::Transfer::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage', 'ok' => false }
+          puts JSON.generate(fields.merge(UG::Result.error_fields(crash)).merge('exit' => 70))
+        else
+          warn UG::Result.error_line(PROGRAM, crash)
+        end
+        exit 70
+      end
     end
   end
 end

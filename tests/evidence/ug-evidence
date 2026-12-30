@@ -1,22 +1,30 @@
 #!/usr/bin/ruby
 # Read-only evidence checks for baseline and final build review. Never moves, copies or changes data.
 require 'json'
-require_relative '../lib/evidence'
+require_relative 'evidence'
 
 PROGRAM = 'ug-evidence'
 
 if ARGV == ['help', 'exits']
-  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  puts File.read(File.expand_path('../../core/lib/exit-codes', __dir__))
   exit 0
 end
 
 def usage!
-  raise UG::Evidence::Error.new(
+  raise Evidence::Error.new(
     64, 'usage',
     'usage: ug-evidence baseline|review|merge|matrix|redact [--file FILE] [--head REV] ' \
-    '[--build-digest HEX] [--diff-digest HEX] [--out FILE] [--json]',
+    '[--build-digest HEX] [--diff-digest HEX] [--clients FILE] [--out FILE] [--json]',
     'call it as the message shows'
   )
+end
+
+def load_clients(path)
+  list = File.read(path).split(/\s+/).reject(&:empty?)
+  usage! if list.empty? || list.uniq.size != list.size
+  list
+rescue SystemCallError
+  usage!
 end
 
 json_out = ARGV.include?('--json')
@@ -32,7 +40,7 @@ begin
     case arg
     when '--json'
       json_out = true
-    when '--file', '--head', '--build-digest', '--diff-digest', '--out'
+    when '--file', '--head', '--build-digest', '--diff-digest', '--out', '--clients'
       usage! if args.empty?
       value = args.shift
       case arg
@@ -41,8 +49,9 @@ begin
       when '--build-digest' then opts[:build_digest] = value
       when '--diff-digest' then opts[:diff_digest] = value
       when '--out' then opts[:out] = value
+      when '--clients' then opts[:clients] = value
       end
-    when /\A--(file|head|build-digest|diff-digest|out)=(.*)\z/
+    when /\A--(file|head|build-digest|diff-digest|out|clients)=(.*)\z/
       key = Regexp.last_match(1)
       value = Regexp.last_match(2)
       case key
@@ -51,28 +60,30 @@ begin
       when 'build-digest' then opts[:build_digest] = value
       when 'diff-digest' then opts[:diff_digest] = value
       when 'out' then opts[:out] = value
+      when 'clients' then opts[:clients] = value
       end
     else
       usage!
     end
   end
   if command == 'baseline'
-    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest) || opts.key?(:out)
+    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest) || opts.key?(:out) || opts.key?(:clients)
   elsif command == 'redact'
-    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest)
+    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest) || opts.key?(:clients)
   else
     usage! if opts.key?(:out)
+    usage! if opts.key?(:clients) && command != 'matrix'
   end
 
-  raw = opts.key?(:file) ? UG::Evidence.read_json_file(opts[:file]) : UG::Evidence.read_json_stdin
-  doc = UG::Evidence.parse_document(raw)
+  raw = opts.key?(:file) ? Evidence.read_json_file(opts[:file]) : Evidence.read_json_stdin
+  doc = Evidence.parse_document(raw)
 
   if command == 'redact'
-    redacted = UG::Evidence.redact_document(doc)
+    redacted = Evidence.redact_document(doc)
     if opts.key?(:out)
-      UG::Evidence.write_redacted(opts[:out], redacted)
+      Evidence.write_redacted(opts[:out], redacted)
       result = {
-        'format' => UG::Evidence::FORMAT,
+        'format' => Evidence::FORMAT,
         'program' => PROGRAM,
         'command' => 'redact',
         'ok' => true,
@@ -92,16 +103,17 @@ begin
 
   result = case command
            when 'baseline'
-             UG::Evidence.check_baseline(doc)
+             Evidence.check_baseline(doc)
            when 'merge'
-             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
-                                       diff_digest: opts[:diff_digest], command: 'merge')
+             Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                   diff_digest: opts[:diff_digest], command: 'merge')
            when 'matrix'
-             UG::Evidence.check_matrix(doc, head: opts[:head], build_digest: opts[:build_digest],
-                                       diff_digest: opts[:diff_digest])
+             clients = load_clients(opts[:clients] || File.expand_path('clients', __dir__))
+             Evidence.check_matrix(doc, clients: clients, head: opts[:head], build_digest: opts[:build_digest],
+                                   diff_digest: opts[:diff_digest])
            else
-             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
-                                       diff_digest: opts[:diff_digest])
+             Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                   diff_digest: opts[:diff_digest])
            end
 
   if json_out
@@ -116,10 +128,10 @@ begin
     puts 'ug-evidence: final build evidence reviewed; nothing was changed'
   end
   exit 0
-rescue UG::Evidence::Error => error
+rescue Evidence::Error => error
   if json_out
     puts JSON.generate(
-      'format' => UG::Evidence::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
+      'format' => Evidence::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
       'ok' => false, 'code' => error.code, 'id' => error.id, 'text' => error.message,
       'action' => error.action || 'read the reason', 'exit' => error.code
     )
@@ -130,7 +142,7 @@ rescue UG::Evidence::Error => error
 rescue StandardError
   if json_out
     puts JSON.generate(
-      'format' => UG::Evidence::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
+      'format' => Evidence::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
       'ok' => false, 'code' => 70, 'id' => 'crashed',
       'text' => 'the evidence command failed unexpectedly',
       'action' => 'read the log and fix the program', 'exit' => 70

@@ -161,7 +161,7 @@ end
 
 File.umask(0077)
 if ARGV == %w[help exits]
-  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  puts UG::Result.codes_text
   exit 0
 end
 json = ARGV.delete('--json')
@@ -244,9 +244,9 @@ begin
 rescue StandardError => e
   e = UG::Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation') unless e.is_a?(UG::Error)
   if json
-    puts JSON.generate('format' => 1, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action)
+    puts JSON.generate({ 'format' => 1 }.merge(UG::Result.error_fields(e, action_key: 'do')))
   else
-    warn "ug-sync: #{e.message}; #{e.action || 'check the settings'}"
+    warn UG::Result.error_line('ug-sync', e, 'check the settings')
   end
   exit e.code
 end

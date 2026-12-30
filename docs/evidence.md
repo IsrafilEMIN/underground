@@ -1,20 +1,24 @@
 # Evidence checks
 
-`core/bin/ug-evidence` is the read-only C15 baseline-before-breaks, per-build
-harness matrix and final-build evidence review gate. It checks one JSON
-document from `--file` (or standard input when `--file` is omitted) without
-writing, moving or removing the input file. `--json` prints one safe JSON
-object. It never prints input text, paths or secrets; a refusal names only
-the check, a short text, an action and the exit code.
+`tests/evidence/ug-evidence` is the standalone, read-only C15
+baseline-before-breaks, per-build client matrix and final-build evidence
+review gate. It lives outside the installed core and reads its client list
+from `tests/evidence/clients` (one client name per line; `--clients FILE`
+overrides it) as input data, so it takes no expected results from the
+program. It checks one JSON document from `--file` (or standard input when
+`--file` is omitted) without writing, moving or removing the input file.
+`--json` prints one safe JSON object. It never prints input text, paths or
+secrets; a refusal names only the check, a short text, an action and the
+exit code.
 
 ```bash
-core/bin/ug-evidence baseline --file private/baseline.json --json
-core/bin/ug-evidence review --file private/review.json \
+tests/evidence/ug-evidence baseline --file private/baseline.json --json
+tests/evidence/ug-evidence review --file private/review.json \
   --head rev-1 --build-digest <hex> --diff-digest <hex> --json
-core/bin/ug-evidence merge --file private/review.json \
+tests/evidence/ug-evidence merge --file private/review.json \
   --head rev-1 --build-digest <hex> --json
-core/bin/ug-evidence matrix --file private/matrix.json --json
-core/bin/ug-evidence redact --file private/raw.json --out private/safe.json --json
+tests/evidence/ug-evidence matrix --file private/matrix.json --json
+tests/evidence/ug-evidence redact --file private/raw.json --out private/safe.json --json
 ```
 
 ## Baseline before breaks
@@ -150,22 +154,23 @@ and `proofs`.
 
 - `build` has the same `revision`, `digest`, `environment` and
   `inputs_digest` fields as a review build.
-- `proofs` is an object with exactly the four harness keys `terminal`,
-  `omp`, `opencode` and `hermes`. Each value has exact keys `proof`,
-  `attempts` and `reviewer`, using the review proof, attempts and reviewer
-  rules above. A matrix proof also needs `caught: true`, proving its
-  deliberate break was caught; `harness` may name the harness and must
-  match its key.
-- Each harness proof must prove the exact build it belongs to: its
+- `proofs` is an object with exactly the client names from the input client
+  list (`tests/evidence/clients` by default, one name per line, or
+  `--clients FILE`), here `terminal`, `omp`, `opencode` and `hermes`. Each
+  value has exact keys `proof`, `attempts` and `reviewer`, using the review
+  proof, attempts and reviewer rules above. A matrix proof also needs
+  `caught: true`, proving its deliberate break was caught; `harness` may
+  name the harness and must match its key.
+- Each client proof must prove the exact build it belongs to: its
   revision, digest and environment must match that build, and its
-  `diff_digest` must agree across the four harnesses. A missing or
-  crashed harness proof is refused as missing harness evidence; an
+  `diff_digest` must agree across every client. A missing or
+  crashed client proof is refused as missing harness evidence; an
   uncaught break is refused as an escaped break.
-- Two builds with distinct digests each keep their own four harness
-  proofs. A duplicate build entry is refused as an evidence gap or replay.
-  `--head`, `--build-digest` and `--diff-digest` pin the same fields when
-  given. A pass exits `0` with `ok: true`, `command: "matrix"`, `builds`,
-  `harnesses: 4` and `proofs`.
+- Two builds with distinct digests each keep their own client proofs. A
+  duplicate build entry is refused as an evidence gap or replay.
+  `--head`, `--build-digest`, `--diff-digest` and `--clients FILE` pin the
+  same fields when given. A pass exits `0` with `ok: true`, `command:
+  "matrix"`, `builds`, `harnesses` equal to the client count and `proofs`.
 
 Matrix refusals use the review ids above plus:
 

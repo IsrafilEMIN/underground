@@ -1,10 +1,11 @@
 #!/usr/bin/ruby
 require 'json'
-require_relative '../lib/messages'
+require_relative '../lib/events'
+require_relative '../lib/result'
 
 program = 'ug-status'
 if ARGV == ['help', 'exits']
-  print UG::Messages.codes_text
+  print UG::Result.codes_text
   exit 0
 end
 json_out = false
@@ -17,21 +18,21 @@ until args.empty?
     json_out = true
   when '--published'
     if args.empty?
-      UG::Messages.stop(program, 'usage', 'usage: ug-status [--json] [--published PATH]')
+      UG::Result.stop(program, 'usage', 'usage: ug-status [--json] [--published PATH]')
     end
     published = args.shift
   when /\A--published=(.*)\z/
     published = Regexp.last_match(1)
   else
-    UG::Messages.stop(program, 'usage', 'usage: ug-status [--json] [--published PATH]')
+    UG::Result.stop(program, 'usage', 'usage: ug-status [--json] [--published PATH]')
   end
 end
 begin
-  status = UG::Messages.read_status(published || UG::Messages::DEFAULT_PUBLISHED)
+  status = UG::Events.read_status(published || UG::Events::DEFAULT_PUBLISHED)
 rescue UG::Error => error
-  UG::Messages.fail_with(program, error)
+  UG::Result.fail_with(program, error)
 rescue StandardError
-  UG::Messages.stop(program, 'crashed', 'the status could not be read')
+  UG::Result.stop(program, 'crashed', 'the status could not be read')
 end
 if json_out
   puts JSON.generate(status)

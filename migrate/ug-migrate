@@ -1,0 +1,13 @@
+#!/usr/bin/ruby
+require_relative '../core/lib/result'
+mode = ARGV.shift
+case mode
+when 'account'
+  require_relative 'account'
+  UG::Transfer.main(ARGV)
+when 'handover'
+  require_relative 'handover'
+  UG::Handover.main(ARGV)
+else
+  UG::Result.stop('ug-migrate', 'usage', 'usage: ug-migrate account|handover [arguments]')
+end

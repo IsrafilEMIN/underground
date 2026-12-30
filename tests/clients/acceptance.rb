@@ -44,7 +44,7 @@ def core_digest
   files = %w[
     core/bin/ug-status core/bin/ug-log core/bin/ug-switch core/bin/ug-run
     core/bin/ug-client core/bin/ug-api core/bin/ug-mcp
-    core/lib/client_adapter.rb core/lib/public_reader.rb core/lib/messages.rb
+    core/lib/events.rb core/lib/result.rb core/lib/public_reader.rb core/lib/messages.rb
     core/lib/services.rb core/lib/switch.rb core/lib/guard.rb
   ]
   sha = Digest::SHA256.new

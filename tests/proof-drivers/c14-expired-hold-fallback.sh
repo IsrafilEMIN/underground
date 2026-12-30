@@ -94,7 +94,7 @@ old_before=$(digest_tree "$old_root")
 new_before=$(digest_tree "$new_root")
 
 rc=0
-out=$("$repo/core/bin/ug-inventory" retire --manifest "$manifest" --root "$old_root" \
+out=$("$repo/migrate/ug-migrate" account retire --manifest "$manifest" --root "$old_root" \
   --evidence "$evidence" --now "$now" --json 2>"$work/retire.err") || rc=$?
 [[ $rc == 2 ]] || die "retire did not demand explicit owner approval after expiry: exit $rc $out $(<"$work/retire.err")"
 /usr/bin/ruby -rjson -e '
@@ -103,7 +103,7 @@ out=$("$repo/core/bin/ug-inventory" retire --manifest "$manifest" --root "$old_r
 ' "$out" || die 'retire did not refuse without explicit owner approval'
 
 rc=0
-out=$("$repo/core/bin/ug-inventory" return --manifest "$manifest" --source "$old_root" \
+out=$("$repo/migrate/ug-migrate" account return --manifest "$manifest" --source "$old_root" \
   --newer "$new_root" --held "$work/held-newer" --target "$work/restored-old" \
   --evidence "$evidence" --now "$now" --json 2>"$work/return.err") || rc=$?
 [[ $rc == 0 ]] || die "fallback return failed with exit $rc: $out $(<"$work/return.err")"

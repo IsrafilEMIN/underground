@@ -994,7 +994,7 @@ verify_installed() {
     [[ -f $folder/bin/$p && ! -L $folder/bin/$p && $(mode_of "$folder/bin/$p") == 555 && $(uid_of "$folder/bin/$p") == 0 ]] ||
       die "installed command $p is missing or not root 555"
   done
-  for p in sync.rb source.rb places.rb links.rb messages.rb paths.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts; do
+  for p in files.rb result.rb events.rb sync.rb source.rb places.rb links.rb messages.rb paths.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts; do
     [[ -f $folder/lib/$p && ! -L $folder/lib/$p && $(mode_of "$folder/lib/$p") == 444 && $(uid_of "$folder/lib/$p") == 0 ]] ||
       die "installed library $p is missing or not root 444"
   done
@@ -1010,7 +1010,7 @@ verify_installed() {
   done < <(/bin/ls -A "$folder/bin" 2>/dev/null || true)
   while IFS= read -r entry; do
     [[ -n $entry ]] || continue
-    case " sync.rb source.rb places.rb links.rb messages.rb paths.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts " in
+    case " files.rb result.rb events.rb sync.rb source.rb places.rb links.rb messages.rb paths.rb launchd.rb schedule.rb code_search.json services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash public_reader.rb known_hosts " in
       *" $entry "*) ;;
       *) die "unexpected entry in installed lib: $entry" ;;
     esac

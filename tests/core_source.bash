@@ -57,7 +57,10 @@ begin
       source = UG::Source.new(request['config'], request['data'])
       result['value'] = source.binding
     when 'status'
-      result['value'] = UG::Source.binding_status(request['config'], data: request['data'])
+      source = UG::Source.new(request['config'], '')
+      binding = source.binding
+      stored = request['data'].nil? ? nil : UG::Source.read_binding(request['data'])
+      result['value'] = UG::Source.binding_state(binding, stored).merge('binding' => binding)
     when 'preview'
       result['value'] = UG::Source.preview(request['config'], data: request['data'])
     when 'approve'

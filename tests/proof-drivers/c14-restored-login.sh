@@ -57,7 +57,7 @@ cleanup() {
 trap cleanup EXIT
 
 rc=0
-"$repo/core/bin/ug-retire-check" restore <"$evidence" >"$work/valid.out" 2>"$work/valid.err" || rc=$?
+"$repo/migrate/ug-retire-check" restore <"$evidence" >"$work/valid.out" 2>"$work/valid.err" || rc=$?
 [[ $rc == 0 ]] || die "restore evidence was not accepted: exit $rc $(<"$work/valid.err")"
 [[ $(<"$work/valid.out") == 'restore: passed' ]] || die 'restore evidence did not report a pass'
 
@@ -85,7 +85,7 @@ r[field] = true
 File.write(out, JSON.generate(doc))
 RUBY
   rc=0
-  "$repo/core/bin/ug-retire-check" restore <"$work/copied-$field.json" >"$work/copied-$field.out" 2>"$work/copied-$field.err" || rc=$?
+  "$repo/migrate/ug-retire-check" restore <"$work/copied-$field.json" >"$work/copied-$field.out" 2>"$work/copied-$field.err" || rc=$?
   [[ $rc == 76 ]] || die "$field evidence was not refused with 76: exit $rc $(<"$work/copied-$field.err")"
   [[ ! -s $work/copied-$field.out && $(<"$work/copied-$field.err") == *'unsafe restore'* ]] ||
     die "$field evidence did not name unsafe restore"
@@ -101,7 +101,7 @@ r["old_account_preserved"] = false
 File.write(out, JSON.generate(doc))
 RUBY
 rc=0
-"$repo/core/bin/ug-retire-check" restore <"$work/old-account.json" >"$work/old-account.out" 2>"$work/old-account.err" || rc=$?
+"$repo/migrate/ug-retire-check" restore <"$work/old-account.json" >"$work/old-account.out" 2>"$work/old-account.err" || rc=$?
 [[ $rc == 76 ]] || die "unpreserved old-account evidence was not refused with 76: exit $rc $(<"$work/old-account.err")"
 [[ ! -s $work/old-account.out && $(<"$work/old-account.err") == *'unsafe restore'* ]] ||
   die 'unpreserved old-account evidence did not name unsafe restore'
