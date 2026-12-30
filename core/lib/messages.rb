@@ -16,25 +16,26 @@ module UG
     MAX_HISTORY_BYTES = 131_072
     UUID = Events::UUID
     SECRET_FILE_PROBLEMS = {
-      missing: ['is missing', 'restore the secret file as its owner, then run: ug-secret check'],
-      unreadable: ['cannot be checked', 'ask the owner to check the secret file, then run: ug-secret check'],
-      not_file: ['is not a plain file', 'replace it with a plain file as its owner, then run: ug-secret check'],
-      owner: ['belongs to another user', 'make the secret file owned by its owner, then run: ug-secret check'],
-      mode: ['is readable by group or others', 'make a new value in a file only the owner can read, then run: ug-secret check'],
-      empty: ['is empty', 'put the value into the secret file as its owner, then run: ug-secret check'],
-      acl: ['has an access list', 'make a new value in a file with no access list, then run: ug-secret check']
+      missing: ['is missing', 'restore the secret file as its owner'],
+      unreadable: ['cannot be checked', 'ask the owner to check the secret file'],
+      not_file: ['is not a plain file', 'replace it with a plain file as its owner'],
+      owner: ['belongs to another user', 'make the secret file owned by its owner'],
+      mode: ['is readable by group or others', 'make a new value in a file only the owner can read'],
+      empty: ['is empty', 'put the value into the secret file as its owner'],
+      acl: ['has an access list', 'make a new value in a file with no access list']
     }.freeze
     SECRET_DIR_PROBLEMS = {
-      missing: ['is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file, then run: ug-secret check'],
-      unreadable: ['is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file, then run: ug-secret check'],
-      not_dir: ['is in a folder that is not a plain folder', 'use a plain folder that only the owner can enter, then run: ug-secret check'],
-      owner: ['is in a folder owned by another user', 'make the folder owned by its owner, then run: ug-secret check'],
-      mode: ['is in a folder readable by group or others', 'close the folder to the owner only, then run: ug-secret check'],
-      acl: ['is in a folder with an access list', 'remove the access list from the folder, then run: ug-secret check']
+      missing: ['is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file'],
+      unreadable: ['is in a folder that cannot be checked', 'ask the owner to check the folder of the secret file'],
+      not_dir: ['is in a folder that is not a plain folder', 'use a plain folder that only the owner can enter'],
+      owner: ['is in a folder owned by another user', 'make the folder owned by its owner'],
+      mode: ['is in a folder readable by group or others', 'close the folder to the owner only'],
+      acl: ['is in a folder with an access list', 'remove the access list from the folder']
     }.freeze
 
     def self.secret_message(name, problem, hint)
-      { 'id' => "secret:#{name}", 'text' => "the secret #{name} #{problem}", 'do' => hint }
+      { 'id' => "secret:#{name}", 'text' => "the secret #{name} #{problem}",
+        'do' => "#{hint}, then run: ug-secret check" }
     end
 
     def self.secret_check(path, name, owner_uid)
@@ -45,43 +46,31 @@ module UG
       nil
     end
 
-    def self.secret_paths(config)
+    def self.check_secrets(config)
       secrets = config.is_a?(Hash) && config['secrets'].is_a?(Hash) ? config['secrets'] : {}
-      map = secrets.each_with_object({}) do |(name, path), out|
-        out[name] = path if name.is_a?(String) && path.is_a?(String)
-      end
+      map = secrets.select { |name, path| name.is_a?(String) && path.is_a?(String) }
       begin
         UG.secret_grant_paths(config).each { |name, path| map[name] ||= path }
       rescue UG::Error
         nil
       end
-      map
-    end
-
-    def self.check_secrets(config)
-      secrets = secret_paths(config)
-      owner_uid = Etc.getpwnam(config['account']['owner']).uid
-      result = []
-      secrets.keys.sort.each do |name|
-        problem = secret_check(secrets[name], name, owner_uid)
-        result << problem if problem
-      end
-      result
+      uid = Etc.getpwnam(config['account']['owner']).uid
+      map.sort.map { |name, path| secret_check(path, name, uid) }.compact
     end
 
     def initialize(config, data, published)
-      @config = config
-      @data = data
-      @published = published
-      account = @config.is_a?(Hash) && @config['account'].is_a?(Hash) ? @config['account'] : {}
-      paths = Secrets.secret_paths(@config)
+      @config, @data, @published = config, data, published
+      account = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account'] : {}
+      paths = Secrets.secret_paths(config)
       folder = account['folder']
-      paths += [folder, File.join(folder, 'owner'), File.join(folder, 'secrets')] if folder.is_a?(String) && !folder.empty?
-      source = @config.is_a?(Hash) ? @config['source'] : nil
+      if folder.is_a?(String) && !folder.empty?
+        paths += [folder, File.join(folder, 'owner'), File.join(folder, 'secrets')]
+      end
+      source = config.is_a?(Hash) ? config['source'] : nil
       paths << source if source.is_a?(String) && !source.empty?
       @redact_paths = paths.select { |path| path.is_a?(String) && !path.empty? }.uniq.sort_by { |path| -path.length }
       @redact_values = begin
-        Secrets.scan_values(@config)
+        Secrets.scan_values(config)
       rescue StandardError
         []
       end
@@ -97,10 +86,8 @@ module UG
       history = state['event_history'].dup
       cursor = state['event_cursor']
       log = []
-      if corrupt
-        log << log_line(run, stamp, 'messages', 'warning', 'the message state could not be read and was reset')
-      end
-
+      emit = ->(block, level, text) { log << log_line(run, stamp, block, level, text) }
+      emit.call('messages', 'warning', 'the message state could not be read and was reset') if corrupt
       held = result && result['held'].is_a?(Array) ? result['held'] : []
       moved = result && result['moved'].is_a?(Array) ? result['moved'] : []
       placed = result && result['placed'].is_a?(Array) ? result['placed'] : []
@@ -108,47 +95,41 @@ module UG
       current = {}
       if error
         id = error_id(error)
-        current[id] = problem_entry(id, nonempty(scrub(error.message, 400), 'the sync failed'),
-                                    nonempty(scrub(error.action, 200), 'run: ug-sync and read the log'))
+        add_problem(current, id, nonempty(scrub(error.message, 400), 'the sync failed'),
+                    nonempty(scrub(error.action, 200), 'run: ug-sync and read the log'))
       end
       unless held.empty?
-        current['held'] = {
-          'id' => 'held',
-          'text' => "the sync held back #{held.length} item(s)",
-          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
-        }
+        add_problem(current, 'held', "the sync held back #{held.length} item(s)",
+                    'install the required tool or fix places.yml, then run: ug-sync')
       end
       unless moved.empty?
-        current['moved'] = problem_entry('moved', "the sync moved #{moved.length} existing item(s) aside",
-                                         'check the moved files in the agent home, then run: ug-sync')
+        add_problem(current, 'moved', "the sync moved #{moved.length} existing item(s) aside",
+                    'check the moved files in the agent home, then run: ug-sync')
       end
       if unpushed
-        current['unpushed'] = problem_entry('unpushed', 'local commits have not been pushed',
-                                            'push the commits from the owner checkout, then run: ug-sync')
+        add_problem(current, 'unpushed', 'local commits have not been pushed',
+                    'push the commits from the owner checkout, then run: ug-sync')
       end
       secret_messages = self.class.check_secrets(@config)
       secrets_ok = secret_messages.empty?
-      secret_messages.each do |msg|
-        current[msg['id']] = { 'id' => msg['id'], 'text' => msg['text'], 'do' => msg['do'] }
-      end
+      secret_messages.each { |msg| add_problem(current, msg['id'], msg['text'], msg['do']) }
       tool_facts = tool_review(current, now, result)
       svc = result && result['services'].is_a?(Hash) ? result['services'] : nil
       svc_held = svc && svc['held'].is_a?(Array) ? svc['held'].select { |n| n.is_a?(String) } : []
       unless svc_held.empty?
-        current['service-held'] = problem_entry('service-held', "#{svc_held.length} service(s) wait for a required tool",
-                                                'install the required tool version or change services.yml, then run: ug-sync')
+        add_problem(current, 'service-held', "#{svc_held.length} service(s) wait for a required tool",
+                    'install the required tool version or change services.yml, then run: ug-sync')
       end
       if svc && svc['problems'].is_a?(Array)
         svc['problems'].each do |problem|
           next unless problem.is_a?(Hash) && problem['id'].is_a?(String) && problem['text'].is_a?(String)
           id = error_id_for(problem['id'])
-          current[id] = problem_entry(id, nonempty(scrub(problem['text'], 400), 'a service failed'),
-                                      nonempty(scrub(problem['do'], 200), 'read the log and run: ug-sync'))
+          add_problem(current, id, nonempty(scrub(problem['text'], 400), 'a service failed'),
+                      nonempty(scrub(problem['do'], 200), 'read the log and run: ug-sync'))
         end
       end
 
-      alert_argv = alert_command
-      # These are changes at this sync, not attempts to deliver queued alerts.
+      alert_argv = @config['alert']
       events = []
       new_pending = []
       active = {}
@@ -159,7 +140,8 @@ module UG
         since = prev ? prev['since'] : stamp
         alerted = prev ? prev['alerted'] == true : false
         occurrence_id = prev ? prev['occurrence_id'] : SecureRandom.uuid
-        entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'], 'since' => since, 'occurrence_id' => occurrence_id }
+        entry = { 'id' => id, 'text' => msg['text'], 'do' => msg['do'],
+                  'since' => since, 'occurrence_id' => occurrence_id }
         begin_cursor = prev && prev['begin_cursor']
         if !prev
           cursor += 1
@@ -194,7 +176,11 @@ module UG
       end
 
       history = prune_history(history, now)
-      state_out = { 'format' => 1, 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => state['stream_id'] }
+      state_out = {
+        'format' => 1, 'run' => run, 'active' => active, 'pending' => pending,
+        'event_cursor' => cursor,
+        'event_history' => history, 'stream_id' => state['stream_id']
+      }
       outage = state['source_outage']
       if error && error.id == 'source-unreachable'
         outage ||= { 'since' => stamp, 'attempts' => 0 }
@@ -215,20 +201,14 @@ module UG
       elsif alert_argv && !pending.empty?
         alert_held = true
       end
-      if alert_failed
-        log << log_line(run, stamp, 'alert', 'warning', 'the alert command failed; the event stays queued')
-      end
-      if alert_held
-        log << log_line(run, stamp, 'alert', 'warning', 'alerts wait until the secret check passes')
-      end
+      emit.call('alert', 'warning', 'the alert command failed; the event stays queued') if alert_failed
+      emit.call('alert', 'warning', 'alerts wait until the secret check passes') if alert_held
 
       old_secret = old_active.keys.select { |id| id.to_s.start_with?('secret:') }
       current_secret = current.keys.select { |id| id.start_with?('secret:') }
-      (current_secret - old_secret).sort.each do |id|
-        log << log_line(run, stamp, 'sync', 'warning', current[id]['text'])
-      end
+      (current_secret - old_secret).sort.each { |id| emit.call('sync', 'warning', current[id]['text']) }
       (old_secret - current_secret).sort.each do |id|
-        log << log_line(run, stamp, 'sync', 'info', "the secret problem ended for #{id.sub(/\Asecret:/, '')}")
+        emit.call('sync', 'info', "the secret problem ended for #{id.sub(/\Asecret:/, '')}")
       end
 
       given_commit = commit.nil? ? '' : scrub(commit.to_s, 70)
@@ -245,7 +225,8 @@ module UG
         log << log_line(run, stamp, 'sync', 'info', base)
       end
 
-      prev_commit = previous_commit
+      prev_text = Events.fact_text(previous_status, Events::DELIVERED_COMMIT_FACT)
+      prev_commit = prev_text && prev_text != 'none' ? prev_text : nil
       delivered = given_commit.empty? ? (prev_commit || 'none') : given_commit
       facts = [fact(Events::DELIVERED_COMMIT_FACT, delivered), fact('last look', stamp)]
       facts << fact('held back', "#{held.length} item(s)") unless held.empty?
@@ -268,14 +249,14 @@ module UG
         end
       end
 
+      stale = iso(now + [@config['every'] * 3, 30].max)
       status = {
         'format' => 1, 'program' => PROGRAM,
         'state' => messages.empty? ? 'ok' : 'attention',
         'facts' => facts, 'messages' => messages, 'run' => run.to_s,
         'log' => [log_line(run, stamp, 'sync', error ? 'error' : 'info', error ? 'sync failed' : 'sync finished')],
         'events' => events, 'event_history' => history, 'last_run' => stamp,
-        'event_cursor' => cursor,
-        'stream_id' => state['stream_id'], 'stale_after' => iso(now + stale_after_seconds)
+        'event_cursor' => cursor, 'stream_id' => state['stream_id'], 'stale_after' => stale
       }
       publish(status)
       write_log(log, now)
@@ -292,8 +273,8 @@ module UG
       value.is_a?(String) && !value.empty? ? value : fallback
     end
 
-    def problem_entry(id, text, action)
-      { 'id' => id, 'text' => text, 'do' => action }
+    def add_problem(problems, id, text, action)
+      problems[id] = { 'id' => id, 'text' => text, 'do' => action }
     end
 
     def fact(name, text)
@@ -308,12 +289,13 @@ module UG
     def tool_review(current, now, sync_result)
       facts = []
       root = @config['account']['folder']
-      problems = sync_result.is_a?(Hash) && sync_result['tool_problems'].is_a?(Array) ? sync_result['tool_problems'] : []
+      problems = sync_result.is_a?(Hash) && sync_result['tool_problems'].is_a?(Array) ?
+                   sync_result['tool_problems'] : []
       problems.each do |item|
-        next unless item.is_a?(Hash) && item['id'] == 'wish-missing' && item['text'].is_a?(String) && item['do'].is_a?(String)
-        current['wish-missing'] = problem_entry('wish-missing',
-                                                nonempty(scrub(item['text'], 400), 'the wish folder is missing'),
-                                                nonempty(scrub(item['do'], 200), 'run ug-setup to repair the wish folder'))
+        next unless item.is_a?(Hash) && item['id'] == 'wish-missing'
+        next unless item['text'].is_a?(String) && item['do'].is_a?(String)
+        add_problem(current, 'wish-missing', nonempty(scrub(item['text'], 400), 'the wish folder is missing'),
+                    nonempty(scrub(item['do'], 200), 'run ug-setup to repair the wish folder'))
       end
       wish_pair = UG::Tools.read_wish(root)
       outcome, result_mtime = UG::Tools.read_result(root, with_time: true)
@@ -322,8 +304,7 @@ module UG
       refused = nil
       if outcome && outcome['state'] == 'refused'
         if wish_pair && outcome['commit'] == wish_pair[0]['commit']
-          refused = outcome
-          matched = outcome
+          refused = matched = outcome
         elsif outcome['commit'] == '-'
           result_time = Events.parse_time(outcome['at'])
           if wish_time && result_time &&
@@ -337,9 +318,8 @@ module UG
       end
       if refused
         detail = scrub(refused['text'].to_s, 300)
-        current['tools-refused'] = problem_entry('tools-refused',
-                                                 scrub("the tool service refused the wish: #{detail}", 400),
-                                                 'fix tools.yml or the wish folder, push it again, then run: ug-sync')
+        add_problem(current, 'tools-refused', scrub("the tool service refused the wish: #{detail}", 400),
+                    'fix tools.yml or the wish folder, push it again, then run: ug-sync')
       end
       return facts unless wish_pair
       wish, mtime = wish_pair
@@ -361,7 +341,6 @@ module UG
             failed_elapsed = delta
           end
           next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
-          detail = scrub(tool['text'].to_s, 300)
           text = "tool #{tool['name']} #{tool['version']} failed with exit #{code}"
           if tool.key?('active_version')
             active = tool['active_version']
@@ -374,19 +353,25 @@ module UG
           error = tool['error']
           text = "#{text}; error #{error}" if UG::Tools.valid_error_id?(error)
           retry_value = tool['retry']
-          text = "#{text}; retry #{retry_value}" if retry_value.is_a?(String) && UG::Tools::RETRY_DECISIONS.include?(retry_value)
+          if retry_value.is_a?(String) && UG::Tools::RETRY_DECISIONS.include?(retry_value)
+            text = "#{text}; retry #{retry_value}"
+          end
+          detail = scrub(tool['text'].to_s, 300)
           text = "#{text}: #{detail}" unless detail.empty?
           action = tool['action']
-          action = action.is_a?(String) && !action.empty? ? scrub(action, 200) : 'check the tool source and version, or remove it from tools.yml, then push again'
-          id = "tool-failed:#{tool['name']}"
-          current[id] = problem_entry(id, scrub(text, 400), action)
+          if action.is_a?(String) && !action.empty?
+            action = scrub(action, 200)
+          else
+            action = 'check the tool source and version, or remove it from tools.yml, then push again'
+          end
+          add_problem(current, "tool-failed:#{tool['name']}", scrub(text, 400), action)
         end
       end
       answered = matched && (matched['state'] == 'done' || matched['state'] == 'refused')
       late = !answered && !refused
       if late && elapsed >= UG::Tools::RETRY_SECONDS
-        current['tools-late'] = problem_entry('tools-late', 'the tool service did not finish this wish in 15 minutes',
-                                              'check the tool service and its log, then wait for the next run')
+        add_problem(current, 'tools-late', 'the tool service did not finish this wish in 15 minutes',
+                    'check the tool service and its log, then wait for the next run')
       end
       facts
     end
@@ -399,8 +384,7 @@ module UG
       tools.keys.sort.map do |name|
         item = tools[name]
         parts = []
-        stage = item['stage']
-        parts << "#{stage} #{item['pending']}" if item['pending'] && stage
+        parts << "#{item['stage']} #{item['pending']}" if item['pending'] && item['stage']
         parts << "accepted #{item['accepted']}" if item['accepted']
         parts << "held #{item['held']}" if item['held']
         parts << 'cleanup pending' if item['cleanup_pending'] == true
@@ -433,21 +417,12 @@ module UG
       event
     end
 
-    def occurrence_for(msg)
-      value = msg['occurrence_id']
-      UUID === value ? value : SecureRandom.uuid
-    end
-
     def active_state(msg, alerted: false, begin_cursor: nil, clean: false)
-      {
-        'id' => msg['id'],
-        'text' => clean ? scrub(msg['text'], 400) : msg['text'],
-        'do' => clean ? scrub(msg['do'], 200) : msg['do'],
-        'since' => msg['since'],
-        'occurrence_id' => occurrence_for(msg),
-        'alerted' => alerted,
-        'begin_cursor' => begin_cursor
-      }
+      value = msg['occurrence_id']
+      { 'id' => msg['id'], 'text' => clean ? scrub(msg['text'], 400) : msg['text'],
+        'do' => clean ? scrub(msg['do'], 200) : msg['do'], 'since' => msg['since'],
+        'occurrence_id' => UUID === value ? value : SecureRandom.uuid,
+        'alerted' => alerted, 'begin_cursor' => begin_cursor }
     end
 
     def event(name, msg, cursor)
@@ -462,11 +437,6 @@ module UG
       Result.scrub(text, paths: @redact_paths, values: @redact_values, limit: limit)
     end
 
-    def stale_after_seconds
-      value = @config['every'] * 3
-      value < 30 ? 30 : value
-    end
-
     def prune_history(history, now)
       cutoff = now - (@config['log_days'] * 86_400)
       kept = history.select do |row|
@@ -474,7 +444,7 @@ module UG
         time && time >= cutoff
       end
       encoded = kept.map { |row| JSON.generate(row) }
-      total = 2 + encoded.inject(0) { |sum, row| sum + row.bytesize } + [kept.size - 1, 0].max
+      total = 2 + encoded.sum(&:bytesize) + [kept.size - 1, 0].max
       start = 0
       while start < kept.size && total > MAX_HISTORY_BYTES
         total -= encoded[start].bytesize + (kept.size - start > 1 ? 1 : 0)
@@ -483,27 +453,9 @@ module UG
       kept[start, kept.size - start] || []
     end
 
-    def alert_command
-      @config['alert']
-    end
-
     def log_line(run, stamp, block, level, text)
-      {
-        'format' => 1,
-        'time' => stamp,
-        'level' => level,
-        'run' => run.to_s,
-        'block' => block,
-        'text' => Result.clean(text, 1000)
-      }
-    end
-
-    def log_path
-      File.join(@data, 'log.jsonl')
-    end
-
-    def state_path
-      File.join(@data, 'messages.json')
+      { 'format' => 1, 'time' => stamp, 'level' => level, 'run' => run.to_s,
+        'block' => block, 'text' => Result.clean(text, 1000) }
     end
 
     def ensure_data_dir
@@ -517,11 +469,6 @@ module UG
       data.is_a?(Hash) ? data : nil
     rescue StandardError
       nil
-    end
-
-    def previous_commit
-      text = Events.fact_text(previous_status, Events::DELIVERED_COMMIT_FACT)
-      text && text != 'none' ? text : nil
     end
 
     def previous_stream_id(prev = previous_status)
@@ -542,72 +489,69 @@ module UG
       cursor = 0 unless cursor.is_a?(Integer) && cursor >= 0
       history = prev && prev['event_history']
       history = [] unless Events.valid_event_history?(history, cursor)
-      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor, 'event_history' => history, 'stream_id' => stream_id }
+      { 'run' => 0, 'active' => active, 'pending' => [], 'event_cursor' => cursor,
+        'event_history' => history, 'stream_id' => stream_id }
     end
 
     def load_state
-      path = state_path
+      path = File.join(@data, 'messages.json')
       return [seed_state, true] if File.symlink?(path)
-      if File.file?(path)
-        parsed = begin
-          JSON.parse(File.read(path))
-        rescue JSON::ParserError, SystemCallError
-          nil
-        end
-        return [seed_state, true] unless parsed.is_a?(Hash)
-        cursor = parsed.fetch('event_cursor', 0)
-        return [seed_state, true] unless cursor.is_a?(Integer) && cursor >= 0
-        active = {}
-        if parsed['active'].is_a?(Hash)
-          parsed['active'].each do |id, msg|
-            next unless id.is_a?(String) && valid_message?(msg)
-            active[id] = active_state(msg, alerted: msg['alerted'] == true, begin_cursor: msg['begin_cursor'])
-          end
-        end
-        pending = []
-        if parsed['pending'].is_a?(Array)
-          parsed['pending'].each do |item|
-            next unless item.is_a?(Hash) && (item['event'] == 'begin' || item['event'] == 'end') && valid_message?(item)
-            # A pre-upgrade delivery may already have taken effect without IDs.
-            ids = item.key?('occurrence_id') || item.key?('event_id')
-            next if ids && !(UUID === item['occurrence_id'] && UUID === item['event_id'])
-            next if item.key?('cursor') && !(item['cursor'].is_a?(Integer) && item['cursor'] >= 0)
-            fields = %w[event id text do since]
-            fields += %w[occurrence_id event_id] if ids
-            fields << 'cursor' if item.key?('cursor')
-            pending << item.select { |key, _| fields.include?(key) }
-          end
-        end
-        history = parsed.fetch('event_history', [])
-        return [seed_state, true] unless Events.valid_event_history?(history, cursor)
-        stream_id = Events.valid_stream_id?(parsed['stream_id']) ? parsed['stream_id'] : previous_stream_id
-        run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
-        outage = parsed['source_outage']
-        outage = nil unless outage.is_a?(Hash) && Events.parse_time(outage['since']) &&
-                           outage['attempts'].is_a?(Integer) && outage['attempts'].positive?
-        return [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor,
-                  'event_history' => history, 'stream_id' => stream_id, 'source_outage' => outage }, false]
+      return [seed_state, false] unless File.file?(path)
+      parsed = begin
+        JSON.parse(File.read(path))
+      rescue JSON::ParserError, SystemCallError
+        nil
       end
-      [seed_state, false]
+      return [seed_state, true] unless parsed.is_a?(Hash)
+      cursor = parsed.fetch('event_cursor', 0)
+      return [seed_state, true] unless cursor.is_a?(Integer) && cursor >= 0
+      active = {}
+      if parsed['active'].is_a?(Hash)
+        parsed['active'].each do |id, msg|
+          next unless id.is_a?(String) && valid_message?(msg)
+          active[id] = active_state(msg, alerted: msg['alerted'] == true, begin_cursor: msg['begin_cursor'])
+        end
+      end
+      pending = []
+      if parsed['pending'].is_a?(Array)
+        parsed['pending'].each do |item|
+          next unless item.is_a?(Hash) && (item['event'] == 'begin' || item['event'] == 'end') && valid_message?(item)
+          ids = item.key?('occurrence_id') || item.key?('event_id')
+          next if ids && !(UUID === item['occurrence_id'] && UUID === item['event_id'])
+          next if item.key?('cursor') && !(item['cursor'].is_a?(Integer) && item['cursor'] >= 0)
+          fields = %w[event id text do since]
+          fields += %w[occurrence_id event_id] if ids
+          fields << 'cursor' if item.key?('cursor')
+          pending << item.select { |key, _| fields.include?(key) }
+        end
+      end
+      history = parsed.fetch('event_history', [])
+      return [seed_state, true] unless Events.valid_event_history?(history, cursor)
+      stream_id = Events.valid_stream_id?(parsed['stream_id']) ? parsed['stream_id'] : previous_stream_id
+      run = parsed['run'].is_a?(Integer) ? parsed['run'] : parsed['run'].to_i
+      outage = parsed['source_outage']
+      outage = nil unless outage.is_a?(Hash) && Events.parse_time(outage['since']) &&
+                         outage['attempts'].is_a?(Integer) && outage['attempts'].positive?
+      [{ 'run' => run, 'active' => active, 'pending' => pending, 'event_cursor' => cursor,
+         'event_history' => history, 'stream_id' => stream_id, 'source_outage' => outage }, false]
     end
 
     def save_state(state)
       ensure_data_dir
-      Files.write(state_path, JSON.generate(state) + "\n", 0o600)
+      Files.write(File.join(@data, 'messages.json'), JSON.generate(state) + "\n", 0o600)
     end
 
     def log_object(raw)
-      return nil unless raw.is_a?(String)
       obj = JSON.parse(raw)
       obj.is_a?(Hash) ? obj : nil
-    rescue JSON::ParserError
+    rescue JSON::ParserError, TypeError
       nil
     end
 
     def write_log(entries, now)
       return if entries.empty?
       ensure_data_dir
-      path = log_path
+      path = File.join(@data, 'log.jsonl')
       cutoff = now - (@config['log_days'] * 86_400)
       fresh = entries.map { |entry| JSON.generate(entry) + "\n" }.join
       if File.symlink?(path) || (File.exist?(path) && !File.file?(path))
