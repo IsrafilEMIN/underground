@@ -133,3 +133,11 @@ t_46_5() {
   [[ ! -e $current/item.txt && -f $CS_ROOT/config/$first/item.txt ]] || fail 'removed item is active or old copy gone'
   [[ ! -e $CS_ROOT/owner/withdrawal-approval.json ]] || fail 'the approval is consumed'
 }
+
+t_46_6() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rresult -e '
+    print UG::Result.error_fields(UG::Error.new(78, "id", "text", ""))["action"].inspect
+  ')
+  assert_eq '""' "$out" 'an empty action stays an empty string without a fallback'
+}
