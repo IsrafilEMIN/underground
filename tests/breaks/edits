@@ -1304,7 +1304,7 @@
 +  rm -rf "$run_dir"
 
 @ 25.23 tests/lib.bash
--    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+-    /usr/bin/find -P "$target" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
 +    :
 
 @ 33.1 host/agent/automation-extension.ts
