@@ -534,13 +534,13 @@ module UG
                             "recovery store separate: #{st} #{detail} the protected config store #{cfg}",
                             'choose a separate recovery store')
       end
-      if Paths.same_or_nested_path?(st, cfg)
+      if Paths.overlap?(File.expand_path(st), File.expand_path(cfg))
         separate.call('must not be or contain')
       end
       if Files.lstat(st) && Files.lstat(cfg)
         rst = Paths.real_path(st)
         rcfg = Paths.real_path(cfg)
-        separate.call('resolves into') if rst && rcfg && Paths.same_or_nested_path?(rst, rcfg)
+        separate.call('resolves into') if rst && rcfg && Paths.overlap?(rst, rcfg)
       end
     end
 
@@ -1140,7 +1140,7 @@ module UG
     def verify_owner_staged_candidate!(tool, version, decls)
       unless @root_mode || Files.lstat(owner_manifest_path(decls[:config_commit])) ||
              Files.lstat(File.join(@root, 'wish', 'tools.json')) ||
-             Files.exist?(File.join(@root, 'tools', 'result.json'))
+             Files.lstat(File.join(@root, 'tools', 'result.json'))
         return
       end
       @owner_uid ||= Process.uid

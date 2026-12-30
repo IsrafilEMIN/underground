@@ -1,6 +1,5 @@
 require 'digest'
 require 'etc'
-require 'json'
 require_relative 'files'
 
 module UG
@@ -13,10 +12,6 @@ module UG
 
     module_function
 
-    def fold(value)
-      Files.fold(value)
-    end
-
     def under?(path, root)
       path == root || path.start_with?("#{root}/")
     end
@@ -25,18 +20,9 @@ module UG
       under?(one, two) || under?(two, one)
     end
 
-    def same_or_nested_path?(one, two)
-      overlap?(File.expand_path(one), File.expand_path(two))
-    rescue ArgumentError
-      false
-    end
-
     def under_any?(rel, names)
-      folded = fold(rel)
-      Array(names).any? do |name|
-        next false unless name.is_a?(String) && !name.empty?
-        under?(folded, fold(name))
-      end
+      folded = Files.fold(rel)
+      Array(names).any? { |name| name.is_a?(String) && !name.empty? && under?(folded, Files.fold(name)) }
     end
 
     def plain_relative?(value)
@@ -48,8 +34,6 @@ module UG
       return :shape if value.bytesize > MAX_PATH || value.strip.empty? || CONTROL.match?(value)
       return :shape if value.start_with?('/', ' ') || value.end_with?('/', ' ')
       parts_problem(value.split('/', -1))
-    rescue ArgumentError
-      :shape
     end
 
     def parts_problem(parts)
@@ -60,25 +44,17 @@ module UG
     def plain_absolute?(value)
       return false unless value.is_a?(String) && !value.empty? && value.valid_encoding?
       return false if value.bytesize > MAX_PATH || CONTROL.match?(value)
-      return false unless value.start_with?('/') && value != '/' && !value.end_with?('/')
-      return false unless value == File.expand_path(value)
+      return false unless value == (File.expand_path(value) rescue nil)
       value.split('/', -1)[1..-1].all? { |part| !part.empty? && part.bytesize <= MAX_NAME }
-    rescue ArgumentError
-      false
     end
 
     def safe_root?(value)
-      return false unless value.is_a?(String) && ROOT_RE.match?(value)
-      parts = value.split('/', -1)[1..-1]
-      !parts.nil? && !parts.empty? && parts.all? { |part| part != '.' && part != '..' }
+      value.is_a?(String) && ROOT_RE.match?(value) && (value.split('/') & %w[. ..]).empty?
     end
 
     def name_problem(name)
-      return :control unless name.is_a?(String) && !CONTROL.match?(name)
-      return :reserved if Files.reserved?(name)
-      nil
-    rescue ArgumentError
-      :control
+      return :control unless name.is_a?(String) && name.valid_encoding? && !CONTROL.match?(name)
+      :reserved if Files.reserved?(name)
     end
 
     def dir_problem(path, st, uids:, mode: nil, mask: nil, acl: false, real: false)
@@ -89,7 +65,6 @@ module UG
       return :mode if mode && (st.mode & 0o777) != mode
       return :acl if acl && Files.acl_allows?(path)
       return :realpath if real && real_path(path) != path
-      nil
     end
 
     def file_problem(_path, st, uid: Process.euid, mode: nil, max: nil, hardlink: false)
@@ -99,30 +74,19 @@ module UG
       return :hardlink if hardlink && st.nlink > 1
       return :mode if mode && (st.mode & 0o777) != mode
       return :large if max && st.size > max
-      nil
     end
 
     def installed_owner(root)
-      path = File.join(root, 'owner')
-      st = Files.lstat(path)
+      st = Files.lstat(path = File.join(root, 'owner'))
       yield 'settings', "#{path} is missing; run ug-setup" unless st
       yield 'unsafe', "#{path} must be a plain folder" unless st.directory?
       yield 'unsafe', "#{path} must have no link in its path" unless real_path(path) == path
       yield 'unsafe', "#{path} must have mode 700" unless (st.mode & 0o7777) == 0o700
       yield 'unsafe', "#{path} has an access list that gives extra rights" if Files.acl_allows?(path)
       not_owner = "#{path} must belong to the owner of the Mac"
-      yield 'unsafe', not_owner if st.uid.zero?
-      begin
-        owner = Etc.getpwuid(st.uid)
-      rescue ArgumentError
-        owner = nil
-      end
+      owner = (Etc.getpwuid(st.uid) rescue nil)
       yield 'settings', "#{path} belongs to a user that does not exist" unless owner
-      stage = begin
-        Etc.getpwnam('_ugstage')
-      rescue ArgumentError
-        nil
-      end
+      stage = (Etc.getpwnam('_ugstage') rescue nil)
       yield 'unsafe', not_owner if %w[root _ugstage].include?(owner.name) || owner.uid.zero? || stage&.uid == owner.uid
       home = Files.lstat(owner.dir)
       yield 'unsafe', "#{path} does not belong to a regular account" unless home&.directory? && home.uid == owner.uid
@@ -130,94 +94,51 @@ module UG
     end
 
     def chain_problem(path, uids:, acl: true, sticky: true)
-      parts = path.to_s.split('/')
-      parts.shift
-      current = ''
-      allowed = Array(uids)
+      parts, current, allowed = path.to_s.split('/')[1..-1] || [], '', Array(uids)
       parts[0...-1].each do |part|
         current += "/#{part}"
         st = Files.lstat(current, Errno::EACCES, Errno::ELOOP)
         return [:missing, current, nil] unless st
         return [:not_folder, current, st] if st.symlink? || !st.directory?
-        if (st.mode & 0o022) != 0
-          ok = allowed.include?(st.uid) && sticky && (st.mode & 0o1000) != 0
-          return [:open, current, st] unless ok
-        elsif !allowed.include?(st.uid)
-          return [:owner, current, st]
-        end
+        open = (st.mode & 0o022) != 0
+        return [:open, current, st] if open && !(allowed.include?(st.uid) && sticky && (st.mode & 0o1000) != 0)
+        return [:owner, current, st] if !open && !allowed.include?(st.uid)
         return [:acl, current, st] if acl && Files.acl_allows?(current)
       end
       nil
     end
 
-    def check_dir!(path, st = Files.lstat(path), uids:, mode: nil, mask: nil, acl: false, real: false, error: nil)
-      bad = dir_problem(path, st, uids: uids, mode: mode, mask: mask, acl: acl, real: real)
-      problem!(error, bad, path, st) if bad
-      st
-    end
-
-    def check_file!(path, st = Files.lstat(path), uid: Process.euid, mode: nil, max: nil, hardlink: false, error: nil)
-      bad = file_problem(path, st, uid: uid, mode: mode, max: max, hardlink: hardlink)
-      problem!(error, bad, path, st) if bad
-      st
-    end
-
     def real_path(path)
-      File.realpath(path)
-    rescue SystemCallError
-      nil
+      File.realpath(path) rescue nil
     end
 
     def problem!(error, reason, path, st = nil)
-      error.call(reason, path, st) if error
-      raise Files::Unsafe, "#{reason}: #{path}"
+      error.call(reason, path, st) if reason && error
+      raise Files::Unsafe, "#{reason}: #{path}" if reason
     end
 
-    def walk(root, names: false, hardlink: false, validate: nil, error: nil, &block)
-      walk_dir(root, '', names, hardlink, validate, error, &block)
-    end
-
-    def walk_dir(dir, prefix, names, hardlink, validate, error, &block)
-      Dir.entries(dir).sort.each do |name|
-        next if name == '.' || name == '..'
-        rel = prefix.empty? ? name : "#{prefix}/#{name}"
-        path = File.join(dir, name)
-        st = Files.lstat(path)
-        problem!(error, :missing, path) unless st
-        if names
-          bad = name_problem(name)
-          problem!(error, bad, path, st) if bad
-        end
-        if st.symlink?
-          problem!(error, :link, path, st)
-        elsif st.directory? || st.file?
-          problem!(error, :hardlink, path, st) if hardlink && st.file? && st.nlink > 1
-          bad = validate&.call(rel, path, st)
-          problem!(error, bad, path, st) if bad
-          yield rel, path, st if block
-          walk_dir(path, rel, names, hardlink, validate, error, &block) if st.directory?
-        else
-          problem!(error, :special, path, st)
-        end
+    def walk(root, names: false, hardlink: false, validate: nil, error: nil, prefix: '', &block)
+      Dir.children(root).sort.each do |name|
+        rel, path = prefix.empty? ? name : "#{prefix}/#{name}", File.join(root, name)
+        problem!(error, :missing, path) unless (st = Files.lstat(path))
+        problem!(error, (name_problem(name) if names), path, st)
+        problem!(error, :link, path, st) if st.symlink?
+        problem!(error, :special, path, st) unless st.directory? || st.file?
+        problem!(error, :hardlink, path, st) if hardlink && st.file? && st.nlink > 1
+        problem!(error, validate&.call(rel, path, st), path, st)
+        yield rel, path, st if block
+        walk(path, names: names, hardlink: hardlink, validate: validate,
+             error: error, prefix: rel, &block) if st.directory?
       end
     end
 
     def verify_private_tree!(root, error: nil)
-      st = Files.lstat(root)
-      bad = dir_problem(root, st, uids: [Process.euid], mode: 0o700, acl: true)
-      problem!(error, bad, root, st) if bad
+      problem!(error, dir_problem(root, st = Files.lstat(root), uids: [Process.euid], mode: 0o700, acl: true), root, st)
       validate = lambda do |_rel, path, st|
-        if st.directory?
-          dir_problem(path, st, uids: [Process.euid], mode: 0o700, acl: true)
-        elsif st.uid != Process.euid
-          :owner
-        elsif st.nlink != 1
-          :hardlink
-        elsif !((st.mode & 0o7000) == 0 && [0o400, 0o500].include?(st.mode & 0o777))
-          :mode
-        elsif Files.acl_allows?(path)
-          :acl
-        end
+        next dir_problem(path, st, uids: [Process.euid], mode: 0o700, acl: true) if st.directory?
+        bad = file_problem(path, st, uid: Process.euid, hardlink: true) ||
+              ((st.mode & 0o7000) == 0 && [0o400, 0o500].include?(st.mode & 0o777) ? nil : :mode)
+        bad || (Files.acl_allows?(path) ? :acl : nil)
       end
       walk(root, names: true, validate: validate, error: error)
       true
@@ -226,61 +147,39 @@ module UG
     def digest(root, error: nil)
       sha = Digest::SHA256.new
       walk(root, hardlink: true, error: error) do |rel, path, st|
-        if st.directory?
-          sha.update("d #{rel.bytesize}:#{rel} #{st.mode & 0o777}\n")
-        elsif st.file?
-          size, hex = digest_file(path, lst: st, error: error)
-          sha.update("f #{rel.bytesize}:#{rel} #{st.mode & 0o777} #{size} #{hex}\n")
-        end
+        head = "#{st.directory? ? 'd' : 'f'} #{rel.bytesize}:#{rel} #{st.mode & 0o777}"
+        tail = st.directory? ? '' : " #{checked_stream(path, lst: st, error: error).join(' ')}"
+        sha.update("#{head}#{tail}\n")
       end
       sha.hexdigest
     end
 
     def same_item?(one, two, from_source: false)
-      sa = Files.lstat(one)
-      sb = Files.lstat(two)
-      return false unless sa && sb
+      sa, sb = Files.lstat(one), Files.lstat(two)
+      return false unless sa && sb && sa.ftype == sb.ftype &&
+                          (sa.directory? || (sa.file? && sa.nlink == 1 && sb.nlink == 1))
       if sa.directory?
-        return false unless sb.directory? && !sb.symlink?
-        expected = from_source ? 0o755 : (sa.mode & 0o777)
-        return false unless (sb.mode & 0o777) == expected
-        ea = Dir.children(one).sort!
-        return false unless ea == Dir.children(two).sort!
+        return false unless (sb.mode & 0o777) == (from_source ? 0o755 : sa.mode & 0o777)
+        return false unless (ea = Dir.children(one).sort!) == Dir.children(two).sort!
         ea.all? { |n| same_item?(File.join(one, n), File.join(two, n), from_source: from_source) }
-      elsif sa.file?
-        return false unless sb.file? && !sb.symlink?
-        return false if sa.nlink > 1 || sb.nlink > 1
-        expected = if from_source
-                     (sa.mode & 0o111) != 0 ? 0o555 : 0o444
-                   else
-                     sa.mode & 0o777
-                   end
-        return false unless (sb.mode & 0o777) == expected
-        return false unless sa.size == sb.size
+      else
+        return false unless sb.mode & 0o777 == (from_source ? readonly_mode(sa) : sa.mode & 0o777) && sa.size == sb.size
         File.open(two, Files::READ) do |b|
           return false unless Files.unchanged?(sb, b.stat)
           buffer = String.new
-          checked_stream(one, lst: sa, digest: nil) do |chunk|
-            return false unless b.read(chunk.bytesize, buffer) == chunk
-          end
+          checked_stream(one, lst: sa, digest: nil) { |part| return false unless b.read(part.length, buffer) == part }
           Files.unchanged?(sb, Files.lstat(two))
         end
-      else
-        false
       end
     rescue SystemCallError, Files::Unsafe
       false
     end
 
     def ensure_dir!(path, mode, uid: nil, gid: nil, error: nil)
-      owner = uid || Process.euid
-      st = Files.lstat(path)
-      if st
-        bad = dir_problem(path, st, uids: [owner], acl: true)
-        bad ||= :mode if (st.mode & 0o7777) != mode
-        problem!(error, bad, path, st) if bad
-        return path
-      end
+      bad = (st = Files.lstat(path)) && dir_problem(path, st, uids: [uid || Process.euid], acl: true)
+      bad ||= :mode if st && (st.mode & 0o7777) != mode
+      problem!(error, bad, path, st)
+      return path if st
       Dir.mkdir(path, mode)
       File.chmod(mode, path)
       File.chown(uid, gid, path) if uid && gid
@@ -289,22 +188,17 @@ module UG
 
     def checked_stream(source, lst: nil, max_bytes: nil, expected_size: nil, expected_sha: nil, digest: Digest::SHA256.new,
                        src_uid: nil, src_gid: nil, src_mode: nil, before_read: nil, error: nil)
-      before = lst || Files.lstat(source)
-      problem!(error, :missing, source) unless before
+      problem!(error, :missing, source) unless (before = lst || Files.lstat(source))
+
       problem!(error, :not_file, source, before) if before.symlink? || !before.file?
-      problem!(error, :owner, source, before) if src_uid && before.uid != src_uid
-      problem!(error, :owner, source, before) if src_gid && before.gid != src_gid
+      problem!(error, :owner, source, before) if src_uid && before.uid != src_uid || src_gid && before.gid != src_gid
       problem!(error, :mode, source, before) if src_mode && (before.mode & 0o777) != src_mode
       problem!(error, :large, source, before) if max_bytes && before.size > max_bytes
-      size = 0
+      size, buffer = 0, String.new
       File.open(source, File::RDONLY | File::NOFOLLOW) do |inp|
-        st = inp.stat
-        unless st.file? && Files.unchanged?(before, st)
-          problem!(error, :changed, source, before)
-        end
+        problem!(error, :changed, source, before) unless (st = inp.stat).file? && Files.unchanged?(before, st)
         inp.binmode
         before_read&.call
-        buffer = String.new
         while inp.read(READ_CHUNK, buffer)
           size += buffer.bytesize
           problem!(error, :size, source, before) if expected_size && size > expected_size
@@ -314,133 +208,73 @@ module UG
         end
       end
       after = Files.lstat(source)
-      unchanged = Files.unchanged?(before, after) && before.size == size
-      problem!(error, :changed, source, before) unless unchanged
-      problem!(error, :owner, source, after) if src_uid && after.uid != src_uid
-      problem!(error, :owner, source, after) if src_gid && after.gid != src_gid
-      problem!(error, :mode, source, after) if src_mode && (after.mode & 0o777) != src_mode
+      problem!(error, :changed, source, before) unless Files.unchanged?(before, after) && before.size == size
       problem!(error, :size, source, before) if expected_size && size != expected_size
       hex = digest&.hexdigest
       problem!(error, :sha, source, before) if expected_sha && hex != expected_sha
       [size, hex]
     end
 
-    def digest_file(path, lst: nil, max_bytes: nil, error: nil)
-      checked_stream(path, lst: lst, max_bytes: max_bytes, error: error)
+    def open_copy!(dst, error)
+      File.open(dst, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
+    rescue Errno::EEXIST
+      problem!(error, :exists, dst)
     end
 
-    def copy_stream(source, out_io, expected_size:, expected_sha: nil, max_bytes: nil,
-                    src_uid: nil, src_gid: nil, src_mode: nil, error: nil)
-      checked_stream(source, max_bytes: max_bytes, expected_size: expected_size, expected_sha: expected_sha,
-                     src_uid: src_uid, src_gid: src_gid, src_mode: src_mode, error: error) do |buffer|
-        out_io.write(buffer)
-      end.first
+    def copy_file(src, dst, mode:, **opts)
+      out, done = nil, false
+      checked_stream(src, **opts,
+        digest: (opts[:expected_sha] ? Digest::SHA256.new : nil),
+        before_read: -> { out = open_copy!(dst, opts[:error]) }) do |buffer|
+        yield buffer if block_given?
+        out.write(buffer)
+      end
+      out.fsync if out.flush
+      done = true if File.chmod(mode, dst)
+    ensure
+      out&.close rescue nil
+      (File.unlink(dst) rescue nil) if out && !done
     end
 
-    def copy_file(src, dst, mode:, uid: nil, gid: nil, expected_sha: nil, expected_size: nil, lst: nil,
-                  max_bytes: nil, src_uid: nil, src_gid: nil, src_mode: nil, error: nil)
-      out = nil
-      created = false
-      done = false
-      begin
-        _size, hex = checked_stream(src, lst: lst, max_bytes: max_bytes, expected_size: expected_size, expected_sha: expected_sha,
-                                    digest: (Digest::SHA256.new if expected_sha || !block_given?),
-                                    src_uid: src_uid, src_gid: src_gid, src_mode: src_mode, error: error,
-                                    before_read: lambda do
-                                      out = begin
-                                        File.open(dst, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600)
-                                      rescue Errno::EEXIST
-                                        problem!(error, :exists, dst)
-                                      end
-                                      created = true
-                                    end) do |buffer|
-          yield buffer if block_given?
-          out.write(buffer)
-        end
-        out.flush
-        out.fsync
-        File.chmod(mode, dst)
-        File.chown(uid, gid, dst) if uid && gid
-        done = true
-        hex
-      ensure
-        begin
-          out.close unless out.nil? || out.closed?
-        rescue StandardError
-          nil
-        end
-        if created && !done
-          begin
-            File.unlink(dst)
-          rescue SystemCallError
-            nil
-          end
+    def copy_item(root, rel, dst_root, dst_rel, private: false, error: nil)
+      src, dst = File.join(root, rel), File.join(dst_root, dst_rel)
+      make_copy_parents(dst_root, dst_rel, private, error)
+      st = Files.lstat(src)
+      problem!(error, st.nil? ? :missing : :link, src, st) if st.nil? || st.symlink?
+      problem!(error, st.directory? ? nil : (st.file? ? (st.nlink > 1 ? :hardlink : nil) : :special), src, st)
+      if st.file?
+        copy_file(src, dst, mode: readonly_mode(st, private), error: error)
+      else
+        copy_dir!(dst, private, error)
+        walk(src, names: true, hardlink: true, error: error) do |child_rel, path, child_st|
+          target = File.join(dst, child_rel)
+          next copy_dir!(target, private, error) if child_st.directory?
+          copy_file(path, target, mode: readonly_mode(child_st, private), error: error)
         end
       end
-    end
-
-    def copy_item(root, rel, dst_root, dst_rel, private: false, uid: nil, gid: nil, error: nil)
-      src = File.join(root, rel)
-      dst = File.join(dst_root, dst_rel)
-      make_copy_parents(dst_root, dst_rel, private, uid, gid, error)
-      copy_node(src, dst, private, uid, gid, error)
       dst
     end
 
-    def make_copy_parents(root, rel, private, uid, gid, error)
-      parts = rel.split('/')
-      parts[0...-1].each_with_index do |_part, index|
-        path = File.join(root, parts[0..index].join('/'))
-        st = Files.lstat(path)
-        if st
-          bad = if private
-                  dir_problem(path, st, uids: [Process.euid], mode: 0o700, acl: true)
-                elsif st.symlink? || !st.directory?
-                  :not_folder
-                end
-          problem!(error, :parent, path, st) if bad
-        else
-          mode = private ? 0o700 : 0o755
-          Dir.mkdir(path, mode)
-          File.chmod(mode, path)
-          File.chown(uid, gid, path) if uid && gid
-        end
-      end
+    def copy_dir!(dst, private, error)
+      mode = private ? 0o700 : 0o755
+      existing = Files.lstat(dst)
+      problem!(error, :parent, dst, existing) if existing && !existing.directory?
+      Dir.mkdir(dst, mode) unless existing
+      File.chmod(mode, dst)
     end
 
-    def copy_node(src, dst, private, uid, gid, error)
-      st = Files.lstat(src)
-      problem!(error, :missing, src) unless st
-      if st.symlink?
-        problem!(error, :link, src, st)
-      elsif st.directory?
-        mode = private ? 0o700 : 0o755
-        existing = Files.lstat(dst)
-        if existing
-          problem!(error, :parent, dst, existing) if existing.symlink? || !existing.directory?
-        else
-          Dir.mkdir(dst, mode)
-          File.chown(uid, gid, dst) if uid && gid
-        end
-        File.chmod(mode, dst)
-        Dir.entries(src).sort.each do |name|
-          next if name == '.' || name == '..'
-          path = File.join(src, name)
-          child = Files.lstat(path)
-          bad = name_problem(name)
-          problem!(error, bad, path, child) if bad
-          copy_node(path, File.join(dst, name), private, uid, gid, error)
-        end
-      elsif st.file?
-        problem!(error, :hardlink, src, st) if st.nlink > 1
-        mode = if private
-                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
-               else
-                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
-               end
-        copy_file(src, dst, mode: mode, uid: uid, gid: gid, error: error)
-      else
-        problem!(error, :special, src, st)
+    def readonly_mode(st, private = false)
+      exec = (st.mode & 0o111) != 0
+      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
+    end
+
+    def make_copy_parents(root, rel, private, error)
+      current = root
+      rel.split('/')[0...-1].each do |part|
+        current = File.join(current, part)
+        next copy_dir!(current, private, error) unless (st = Files.lstat(current))
+        bad = private ? dir_problem(current, st, uids: [Process.euid], mode: 0o700, acl: true) : !st.directory?
+        problem!(error, bad && :parent, current, st)
       end
     end
   end

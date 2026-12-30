@@ -684,7 +684,7 @@ module UG
       rel = parts.join('/')
       error = lambda { |_reason, _path, _st| raise Source.error(:unsafe, 'the source contains an unsafe path') }
       begin
-        Paths.make_copy_parents(snapshot, rel, true, nil, nil, error)
+        Paths.make_copy_parents(snapshot, rel, true, error)
       rescue SystemCallError
         raise Source.error(:failed)
       end

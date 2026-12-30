@@ -209,7 +209,7 @@ module UG
     end
 
     def self.check_release_dir!(st, what, id)
-      unless st.directory? && !st.symlink? && Files.trusted_owner?(st)
+      unless st.directory? && !st.symlink? && Files.protected_entry?(st, 0)
         release_unsafe!("#{what} is not a plain protected folder", id)
       end
       release_unsafe!("#{what} is writable by group or others", id) if (st.mode & 0o022) != 0
@@ -219,9 +219,7 @@ module UG
     def self.protected_release_metadata?(entry, st)
       version = entry[/\A\.(?:manifest|test)-(.+)\z/, 1]
       return false unless valid_version?(version)
-      st.file? && !st.symlink? && st.nlink == 1 &&
-        Files.trusted_owner?(st) &&
-        (st.mode & 0o222) == 0 && (st.mode & 0o111) == 0
+      st.file? && !st.symlink? && st.nlink == 1 && Files.protected_entry?(st) && (st.mode & 0o311).zero?
     end
 
     def self.check_mixed_layout!(tool_dir, name, id = 'tools-unsafe')

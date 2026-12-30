@@ -1539,12 +1539,8 @@
 +      raise Source.error(:unsafe, 'the source contains an unsafe path') if parts.empty?
 
 @ 42.1 core/lib/paths.rb
--        mode = if private
--                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
--               else
--                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
--               end
-+        mode = 0o644
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      0o644
 
 @ 42.2 core/lib/places.rb
 -              run: ->(_) { switch_current(commit) },
@@ -1748,8 +1744,8 @@
 +    SSH_TIMEOUT = 50
 
 @ 43.18 core/lib/files.rb
--          File.unlink(tmp) if tmp && lstat(tmp)&.symlink? && File.readlink(tmp) == target
-+          nil
+-        (File.unlink(tmp) if tmp && lstat(tmp)&.symlink? && File.readlink(tmp) == target) rescue nil
++        nil
 
 @ 43.17 core/lib/paths.rb
 -      :reserved if parts.any? { |part| Files.reserved?(part) }
@@ -1866,8 +1862,8 @@
 +    :
 
 @ 45.4 core/lib/files.rb
--        "#{LOOPBACK} #{key}\n" if key && unchanged?(st, lstat(path))
-+        "localhost #{key}\n" if key && unchanged?(st, lstat(path))
+-        "#{LOOPBACK} #{key[0]}\n" if unchanged?(st, lstat(path))
++        "localhost #{key[0]}\n" if unchanged?(st, lstat(path))
 
 @ 45.5 core/lib/sync-setup.bash
 -  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
@@ -2359,8 +2355,8 @@
 +    elsif false
 
 @ 46.4 core/lib/files.rb
--        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
-+        held = true
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
 @ 46.5 core/bin/ug-sync
 -      Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure) unless check
@@ -3317,8 +3313,8 @@
 +      current == doc['new'] && (doc['old'] != doc['new'] || true)
 
 @ 45.29 core/lib/places.rb
--        remove_stale_keys!(keys_dir, doc['stale_keys'])
-+        nil
+-      remove_stale_keys!(keys_dir, doc['stale_keys'])
++      nil
 
 @ 45.30 core/lib/places.rb
 -        'phase' => { type: :string, pattern: ->(v) { JOURNAL_PHASES.include?(v) }, required: true },
@@ -3408,15 +3404,15 @@
 +  if false; then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
 @ 54.4 core/lib/paths.rb
--          out.write(buffer)
-+          out.write('')
+-        out.write(buffer)
++        out.write('')
 
 @ 54.5 migrate/account.rb
 -        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
 +        'hold_active' => false
 
 @ 41.17 core/lib/files.rb
--      trusted_owner?(st) && (st.mode & 0o022).zero?
+-      (st.uid.zero? || st.uid == Process.euid) && (st.mode & mask).zero?
 +      true
 
 @ 41.18 core/lib/source.rb
@@ -3720,36 +3716,16 @@
 +      nil
 
 @ 42.53 core/lib/paths.rb
--        mode = if private
--                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
--               else
--                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
--               end
-+        mode = if private
-+                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
-+               else
-+                 (st.mode & 0o111) != 0 ? 0o555 : 0o644
-+               end
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o644)
 
 @ 42.54 core/lib/paths.rb
--        mode = if private
--                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
--               else
--                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
--               end
-+        mode = 0o444
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      0o444
 
 @ 42.55 core/lib/paths.rb
--        mode = if private
--                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
--               else
--                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
--               end
-+        mode = if private
-+                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
-+               else
-+                 (st.mode & 0o111) != 0 ? 0o555 : 0o400
-+               end
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o400)
 
 @ 42.56 core/lib/guard.rb
 -      path!("#{path} has special mode bits", id) unless (st.mode & 0o7000) == 0
@@ -3778,7 +3754,7 @@
 +          raise
 
 @ 47.57 core/lib/recovery.rb
--      if Paths.same_or_nested_path?(st, cfg)
+-      if Paths.overlap?(File.expand_path(st), File.expand_path(cfg))
 +      if false
 
 @ 47.58 core/lib/snapshot.rb
@@ -3842,12 +3818,12 @@
 +      raise unsafe!("#{lock} must not be a link") if false
 
 @ 47.68 core/lib/files.rb
--        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
-+        held = true
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
 @ 47.69 core/lib/files.rb
--          file.chmod(0o600) unless (st.mode & 0o7777) == 0o600
-+          nil
+-      file.chmod(0o600) if repair && (st.mode & 0o7777) != 0o600
++      nil
 
 @ 47.70 core/lib/recovery.rb
 -      path = File.join(@root, 'tools', tool)
@@ -3916,8 +3892,8 @@
 +      nil
 
 @ 42.57 core/lib/process.rb
--      opts = { unsetenv_others: true, pgroup: true }
-+      opts = { unsetenv_others: false, pgroup: true }
+-      opts = { unsetenv_others: true, pgroup: true, rlimit_fsize: file_limit }.compact
++      opts = { unsetenv_others: false, pgroup: true, rlimit_fsize: file_limit }.compact
 
 @ 40.51 core/lib/account.bash
 -          [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
@@ -4860,12 +4836,8 @@
 +        requires = { name: tool_name, version: tools[tool_name] } if false && kind == :tool && requires.nil?
 
 @ 60.19 core/lib/paths.rb
--        mode = if private
--                 (st.mode & 0o111) != 0 ? 0o500 : 0o400
--               else
--                 (st.mode & 0o111) != 0 ? 0o555 : 0o444
--               end
-+        mode = 0o755
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      0o755
 
 @ 60.20 core/lib/places.rb
 -      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
@@ -4949,8 +4921,8 @@
 +        File.chmod(0o755, stage)
 
 @ 60.38 core/lib/paths.rb
--          out.write(buffer)
-+          out.write(buffer.strip + "\n".b)
+-        out.write(buffer)
++        out.write(buffer.strip + "\n".b)
 
 @ 60.39 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
@@ -5354,12 +5326,12 @@
 +        return pack.call(false, missed, new_total, next_at)
 
 @ 67.3 core/lib/files.rb
--        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
-+        held = true
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
 @ 67.4 core/lib/files.rb
--        held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
-+        held = true
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
 @ 67.5 core/lib/services.rb
 -            state['runs'] = state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1
@@ -5616,3 +5588,43 @@
 +      doc.each do |key, value|
 +        invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) }
 +      end
+
+@ 52.22 core/lib/paths.rb
+-        return [:acl, current, st] if acl && Files.acl_allows?(current)
+-      end
+-      nil
++        return [:acl, current, st] if acl && Files.acl_allows?(current)
++      end
+
+@ 52.21 core/lib/paths.rb
+-        bad = file_problem(path, st, uid: Process.euid, hardlink: true) ||
+-              ((st.mode & 0o7000) == 0 && [0o400, 0o500].include?(st.mode & 0o777) ? nil : :mode)
++        bad = file_problem(path, st, uid: Process.euid, hardlink: true) ||
++              ((st.mode & 0o7277).zero? ? nil : :mode)
+
+@ 49.43 core/lib/places.rb
+-      @previous_had_tools || @previous_wish_pending || !Files.lstat(wish_tools_path).nil?
++      @previous_had_tools || @previous_wish_pending || Files.lstat(wish_tools_path)
+
+@ 50.101 core/lib/process.rb
+-        begin
+-          n = sender.write_nonblock(stdin.byteslice(sent, 65_536), exception: false)
+-          sent += n if n.is_a?(Integer)
+-          next if sent < stdin.bytesize
+-        rescue Errno::EPIPE
+-        end
++        n = (sender.write_nonblock(stdin.byteslice(sent, 65_536), exception: false) rescue nil)
++        sent += n if n.is_a?(Integer)
++        next if sent < stdin.bytesize
+
+@ 50.100 core/lib/process.rb
+-    def signal_group(pid, signal)
+-      Process.kill(signal, -pid)
+-    rescue Errno::ESRCH
+-      nil
+-    end
++    def signal_group(pid, signal)
++      Process.kill(signal, -pid)
++    rescue StandardError
++      nil
++    end
