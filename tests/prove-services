@@ -1854,19 +1854,7 @@ if [ "$n" -eq 1 ]; then
 fi
 exec sleep 60
 SH
-  cat >"$c/proof-services/flaky.sh" <<'SH' || ps_die 'cannot write flaky.sh' 1
-#!/bin/sh
-set -eu
-umask 077
-out="$HOME/.local/state/underground/services/proof-services-pfail.marker"
-mkdir -p "${out%/*}"
-n=0
-if [ -f "$out" ]; then n=$(/usr/bin/awk 'END { print NR + 0 }' "$out"); fi
-printf 'run %s\n' "$n" >>"$out"
-if [ "$n" -eq 0 ]; then exit 0; fi
-echo 'proof failure' >&2
-exit 3
-SH
+  ps_write_failure_program
   cat >"$c/proof-services/owner/own.sh" <<'SH' || ps_die 'cannot write own.sh' 1
 #!/bin/sh
 set -eu
@@ -1905,6 +1893,22 @@ YAML
   ps_validate_services
 }
 
+ps_write_failure_program() {
+  cat >"$PS_CHECKOUT/proof-services/flaky.sh" <<'SH' || ps_die 'cannot write flaky.sh' 1
+#!/bin/sh
+set -eu
+umask 077
+out="$HOME/.local/state/underground/services/proof-services-pfail.marker"
+mkdir -p "${out%/*}"
+n=0
+if [ -f "$out" ]; then n=$(/usr/bin/awk 'END { print NR + 0 }' "$out"); fi
+printf 'run %s\n' "$n" >>"$out"
+if [ "$n" -eq 0 ]; then exit 0; fi
+echo 'proof failure' >&2
+exit 3
+SH
+}
+
 ps_write_services_yml() {
   cat >"$PS_CHECKOUT/services.yml" <<YAML || ps_die 'cannot write services.yml' 1
 format: 1
@@ -1933,6 +1937,7 @@ services:
     run: ["store:proof-services/flaky.sh"]
     as: owner
     when: every 2s
+    missed: coalesce
     limit: 5s
   - name: prequire
     run: ["store:proof-services/oncall.sh"]
@@ -2642,7 +2647,9 @@ ps_proof_service_error_status() {
   while :; do
     failures=$(ps_owner_state_field "$file" failures 2>/dev/null || printf '')
     if [[ $failures =~ ^[0-9]+$ ]] && (( failures >= 3 )); then break; fi
-    if (( SECONDS >= deadline )); then ps_die 'pfail did not record three failed runs' 124; fi
+    if (( SECONDS >= deadline )); then
+      ps_die "pfail did not record three failed runs in 45s: failures=${failures:-unknown}, runs=$(ps_owner_state_field "$file" runs || printf unknown), missed_total=$(ps_owner_state_field "$file" missed_total || printf unknown)" 124
+    fi
     sleep 1
   done
   ps_wait_status_message "$PS_INITIAL_COMMIT" 'service:pfail' 'keeps crashing' 45 ||

@@ -119,9 +119,8 @@ t_50_43() {
   done
 }
 
-t_50_45() {
-  ug_mktemp_dir
-  local t=$UG_TMPDIR c=$UG_TMPDIR/checkout out tool=proof-tool alt=1.0.0
+svs_proof_checkout() {
+  local c=$1 tool=$2 alt=$3
   mkdir -p "$c/proof-services/owner" || fail 'cannot create proof checkout fixture'
   printf 'owner_only:\n  - proof-services/owner\n' >"$c/places.yml"
   : >"$c/proof-services/owner/own.sh"
@@ -130,8 +129,44 @@ t_50_45() {
     PS_CHECKOUT=$c
     PS_TOOL_NAME=$tool
     PS_TOOL_ALT=$alt
+    ps_write_failure_program
     ps_write_services_yml
-  ) 2>"$t/yml.err" || fail "cannot write proof services.yml: $(<"$t/yml.err")"
+  ) 2>"$UG_TMPDIR/yml.err" || fail "cannot write proof services.yml: $(<"$UG_TMPDIR/yml.err")"
+}
+
+t_50_94() {
+  ug_mktemp_dir
+  local c=$UG_TMPDIR/checkout
+  svs_proof_checkout "$c" proof-tool 1.0.0
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices - "$c" <<'RUBY' || fail 'late launchd wakes did not produce three pfail failures after the initial success'
+root = ARGV.fetch(0)
+entry = UG::Services.parse_services(root, { 'proof-tool' => '1.0.0' }).find { |s| s['name'] == 'pfail' }
+runner = UG::Services::Runner.new(root, {}, 'owner')
+program = File.join(root, entry.fetch('run').first.sub(/\Astore:/, ''))
+# The recorded times are completion times. Exercise both sides of a one-second boundary.
+[[0, 10, 21, 31, 41], [0, 10, 20, 30, 41]].each_with_index do |times, i|
+  [0, 1].each do |offset|
+    state = {}
+    exits = []
+    home = File.join(root, "home-#{i}-#{offset}")
+    times.each do |elapsed|
+      now = Time.at(1000 + elapsed - (elapsed.zero? ? offset : 0)).utc
+      decision = runner.schedule_decision(entry, state, now)
+      state.merge!(decision.fetch('updates'))
+      next unless decision.fetch('run')
+      system({ 'HOME' => home }, '/bin/sh', program, err: File::NULL)
+      exits << $?.exitstatus
+    end
+    abort "pfail exits #{exits.inspect} at #{times.inspect}, offset #{offset}" unless exits.take(4) == [0, 3, 3, 3]
+  end
+end
+RUBY
+}
+
+t_50_45() {
+  ug_mktemp_dir
+  local t=$UG_TMPDIR c=$UG_TMPDIR/checkout out tool=proof-tool alt=1.0.0
+  svs_proof_checkout "$c" "$tool" "$alt"
   cat >"$t/aone.rb" <<'RUBY'
 require 'services'
 root, tool, alt = ARGV

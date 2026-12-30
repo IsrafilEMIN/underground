@@ -5007,6 +5007,10 @@
 -  if [[ -L $p ]]; then return 1; fi
 -  if [[ -e $p && ! -f $p ]]; then return 1; fi
 +  [[ -f $p && ! -L $p ]] || return 1
+@ 50.94 tests/prove-services
+-    missed: coalesce
++    missed: skip
+
 @ 50.93 tests/prove-services
 -      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
 +      proof-services-old.marker.sh)
