@@ -362,6 +362,7 @@ t_47_76() {
   out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$C08_ROOT" "$C08_HOME" <<'RUBY'
 require File.join(ARGV[0], 'lib', 'recovery')
 rec = UG::Recovery.new(root: ARGV[1], test_mode: true, home: ARGV[2])
+rec.validate_root!
 entries = rec.tool_entries_for('1.0.0', 'demo')
 abort 'the large tool file is missing from the tool entries' unless entries.any? { |e| e['path'] == 'big' && e['size'] == 64 * 1024 * 1024 + 1 }
 begin

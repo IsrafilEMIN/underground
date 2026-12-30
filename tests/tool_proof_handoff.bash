@@ -12,6 +12,7 @@ t_49_32() {
     printf '  - from: proof-services/%s\n' "$name" >>"$CP_SRC/places.yml"
   done
   cp_tools
+  printf 'format: 1\nservices: []\n' >"$CP_SRC/services.yml"
   cp_run; cp_ok
   (
     source "$UG_REPO_ROOT/tests/prove-tools"

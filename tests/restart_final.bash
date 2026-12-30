@@ -597,7 +597,7 @@ SH
     --root "$RF_ROOT" --published "$RF_T/status.json" \
     --owner-home "$RF_OWNER" --agent-home "$RF_AGENT"
   assert_eq 0 "$RF_SNAP_RC" "snapshot writes after-login C09.112 evidence ($RF_SNAP_OUT)"
-  [[ -f $RF_T/bundle/host/config/current ]] || fail 'snapshot did not copy the config current link'
+  [[ -L $RF_T/bundle/host/config/current ]] || fail 'snapshot did not copy the config current link'
   rf_pass C09.112 "$RF_T/bundle"
 }
 

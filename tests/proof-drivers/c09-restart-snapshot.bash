@@ -177,6 +177,7 @@ def safe_write(root, rel, data, mode = 0o600)
   if File.exist?(path) || File.symlink?(path)
     st = File.lstat(path)
     stop!("#{rel} must be a plain file") if st.symlink? || !st.file?
+    File.chmod(0o600, path)
   end
   File.binwrite(path, data)
   File.chmod(mode, path)
@@ -553,7 +554,7 @@ gui_login = !console_user.empty? && !%w[root loginwindow _mbsetupuser].include?(
 ps_out = probe('ps', '-axo', 'pid=,ppid=,user=,command=')
 ps_rows = []
 ps_out.each_line do |line|
-  m = /\A\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)\z/.match(line)
+  m = /\A\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)\z/.match(line.chomp)
   next unless m
   ps_rows << { 'pid' => m[1].to_i, 'ppid' => m[2].to_i, 'user' => m[3], 'command' => m[4].strip }
 end
@@ -712,7 +713,7 @@ snapshot = {
   }
 }
 ensure_dir(bundle, 'observer/snapshots')
-snap_name = "#{phase}-#{now.strftime('%Y%m%dT%H%M%S')}-#{Process.pid}.json"
+snap_name = "#{phase}-#{Time.at(now).utc.strftime('%Y%m%dT%H%M%S')}-#{Process.pid}.json"
 safe_write(bundle, File.join('observer/snapshots', snap_name), JSON.generate(snapshot) + "\n", 0o600)
 
 # Rebuild observer/events.jsonl from all captured raw snapshots.

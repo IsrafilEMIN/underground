@@ -1962,7 +1962,7 @@
 
 @ 47.82 tests/prove-recovery
 -  bad!("binary #{version} digest #{actual} does not match retained release #{expected}") unless actual == expected
-+  bad!("binary #{version} digest #{actual} does not match retained release #{expected}") unless actual != expected
++  bad!("binary #{version} digest #{actual} does not match retained release #{expected}") if false
 
 @ 47.83 tests/prove-recovery
 -bad!("current link #{cur} selects #{File.readlink(cur)}, not #{oldv}") unless File.readlink(cur) == oldv
@@ -1994,7 +1994,7 @@
 
 @ 47.90 tests/prove-recovery
 -  bad!("failed trial session #{File.basename(path)} lacks appended turn") unless raw.include?(marker)
-+  bad!("failed trial session #{File.basename(path)} lacks appended turn") unless false
++  bad!("failed trial session #{File.basename(path)} lacks appended turn") if false
 
 @ 47.91 tests/prove-recovery
 -if a != b
@@ -2295,8 +2295,8 @@
 -              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
 +              stage_only = false
 @ 49.38 core/lib/services.rb
--          next unless item && (item['blocked'] || item['pending'] || item['stage'])
-+          next unless item && item['blocked']
+-          next unless item && (item['blocked'] || item['pending'] || item['stage'] || item['cleanup_pending'])
++          next unless item && (item['blocked'] || item['pending'] || item['stage'])
 @ 49.39 core/lib/services.rb
 -          if (expected && expected != selected) || (required_version && required_version != selected)
 +          if required_version && required_version != selected

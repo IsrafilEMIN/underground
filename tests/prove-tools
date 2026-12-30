@@ -734,6 +734,9 @@ prepare_proof_places() {
   [[ $target =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
   prev=$folder/config/$target
   has_proof_marker "$prev" || return 1
+  if [[ -d $prev/proof-services ]]; then
+    printf 'format: 1\nservices: []\n' >"$checkout/services.yml" || return 1
+  fi
   for name in proof-services proof-sync; do
     [[ -d $prev/$name ]] || continue
     mkdir "$checkout/$name" || return 1

@@ -13,7 +13,8 @@ pri_manifest() {
 }
 
 pri_fixture() {
-  local base=$1
+  local base
+  base=$(cd -P "$1" 2>/dev/null && pwd -P) || fail 'cannot resolve fixture base'
   PRI_T=$base
   PRI_TOOLS=$base/tools
   PRI_OMP=$PRI_TOOLS/omp
@@ -117,6 +118,7 @@ t_47_85() {
 
 t_47_86() {
   ug_mktemp_dir
+  pri_fixture "$UG_TMPDIR"
   local token=abcdef0123456789abcdef0123456789
   local tool=omp-proof-abcdef012345
   local root=/private/tmp/ug-prove-recovery.AbCd1234
@@ -147,6 +149,7 @@ t_47_86() {
 
 t_47_87() {
   ug_mktemp_dir
+  pri_fixture "$UG_TMPDIR"
   local token=abcdef0123456789abcdef0123456789
   local stage=$UG_TMPDIR/bad-tool
   local rc=0 out
@@ -314,6 +317,7 @@ t_47_92() {
     cp "$repo/core/$f" "$installed/$f"
   done
   chmod 755 "$installed/bin/ug-recover"
+  rc=0
   out=$(pri_call pr_check_installed_recovery "$installed" "$repo" 2>&1) || rc=$?
   assert_eq 0 "$rc" "matching installed recovery files are accepted ($out)"
   printf 'changed\n' >"$installed/lib/recovery.rb"

@@ -20,12 +20,12 @@ cfl_fixture() {
   CFL_LINK=$CFL_LINK_DIR/link
   mkdir -p "$CFL_ROOT" "$CFL_STORE/$CFL_COMMIT/bin" "$CFL_STORE/$CFL_COMMIT/data" \
     "$CFL_STORE/$CFL_COMMIT/harness" "$CFL_DATA" "$CFL_BIN" "$CFL_T/status" "$CFL_T/bin" \
-    "$CFL_HOME/.config" "$CFL_HOME/.omp/agent" "$CFL_HOME/.agents" "$CFL_HOME/.hermes" \
+    "$CFL_HOME/.config/opencode" "$CFL_HOME/.omp/agent" "$CFL_HOME/.agents" "$CFL_HOME/.hermes" \
     "$CFL_LINK_DIR" || fail 'cannot make the final client fixture'
   chmod 755 "$CFL_ROOT" "$CFL_STORE" "$CFL_STORE/$CFL_COMMIT" "$CFL_STORE/$CFL_COMMIT/bin" \
     "$CFL_STORE/$CFL_COMMIT/data" "$CFL_STORE/$CFL_COMMIT/harness" "$CFL_BIN" "$CFL_T" \
-    "$CFL_T/status" "$CFL_T/bin" "$CFL_HOME" "$CFL_HOME/.config" "$CFL_HOME/.omp" \
-    "$CFL_HOME/.omp/agent" "$CFL_HOME/.agents" "$CFL_HOME/.hermes" "$CFL_LINK_DIR" || fail 'cannot open the final client fixture'
+    "$CFL_T/status" "$CFL_T/bin" "$CFL_HOME" "$CFL_HOME/.config" "$CFL_HOME/.config/opencode" \
+    "$CFL_HOME/.omp" "$CFL_HOME/.omp/agent" "$CFL_HOME/.agents" "$CFL_HOME/.hermes" "$CFL_LINK_DIR" || fail 'cannot open the final client fixture'
   chmod 700 "$CFL_DATA" || fail 'cannot close the fixture owner folder'
   ln -s "$CFL_COMMIT" "$CFL_STORE/current" || fail 'cannot link the fixture config store'
   printf 'account: {}\n' >"$CFL_DATA/host.yml" || fail 'cannot write the fixture owner config'
@@ -327,6 +327,7 @@ t_64_56() {
 }
 
 t_64_57() {
+  ug_mktemp_dir
   local dir=$UG_TMPDIR/transitions-good bad=$UG_TMPDIR/transitions-bad out rc=0
   cfl_write_transitions "$dir" ''
   out=$(cfl_run_driver c13-48-harness-swap.bash UG_PROOF_TRANSITIONS="$dir") || rc=$?
@@ -361,6 +362,7 @@ abort "bad transition record" unless d["phase"] == "none" && d["wall_ok"] == tru
 }
 
 t_64_59() {
+  ug_mktemp_dir
   local dir=$UG_TMPDIR/independence-good bad=$UG_TMPDIR/independence-bad out rc=0
   cfl_write_independence "$dir" ''
   out=$(cfl_run_driver c13-51-independent-automation.bash \
