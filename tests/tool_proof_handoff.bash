@@ -61,5 +61,8 @@ t_49_34() {
   assert_eq "$(cp_field plan_id)" "$plan" 'approval uses the actual preview id'
   printf 'places: []\n' >"$CP_SRC2/places.yml"
   cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"; cp_ok
-  if (source "$UG_REPO_ROOT/tests/prove-tools"; held_removal_plan <"$CP_OUT"); then fail 'proof approved an unrelated removal'; fi
+  local rc=0
+  plan=$(source "$UG_REPO_ROOT/tests/prove-tools"; held_removal_plan <"$CP_OUT") || rc=$?
+  assert_eq 1 "$rc" 'proof refuses unrelated removals'
+  assert_eq '' "$plan" 'refusal gives no approval id'
 }
