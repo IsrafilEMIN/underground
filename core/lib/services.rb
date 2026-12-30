@@ -941,7 +941,10 @@ module UG
         route_state = nil
         unless check
           route_plan_data = plan_routes(desired, error_names, prev_applied['routes'])
-          route_state = initial_route_state(route_plan_data)
+          route_state = {
+            'current' => route_plan_data['previous'].dup, 'withdrawn' => {}, 'failed' => {},
+            'problems' => route_plan_data['problems'].dup
+          }
           initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
           withdraw_routes(route_plan_data, initial_keys, route_state)
           unless route_state['failed'].empty?
@@ -1411,13 +1414,6 @@ module UG
         }
       end
 
-      def initial_route_state(plan)
-        {
-          'current' => plan['previous'].dup, 'withdrawn' => {}, 'failed' => {},
-          'problems' => plan['problems'].dup
-        }
-      end
-
       def withdraw_routes(plan, keys, state)
         bin = plan['bin']
         keys.each do |key|
@@ -1559,8 +1555,7 @@ module UG
         return false if bin.nil?
         return false unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", 'off'])
         post, error = read_port_status(bin, route['port'])
-        return false if error
-        route_handler_at(post, route['path']).nil?
+        !error && route_handler_at(post, route['path']).nil?
       end
 
       def route_port_check(bin, port, current)
@@ -1698,13 +1693,8 @@ module UG
       end
 
       def route_handler_at(state, path)
-        found = nil
-        (state['web'] || []).each do |handlers|
-          next unless handlers.key?(path)
-          return :ambiguous if found
-          found = handlers[path]
-        end
-        found
+        found = (state['web'] || []).map { |handlers| handlers[path] }.compact
+        found.length > 1 ? :ambiguous : found.first
       end
 
       def proxy_handler_matches?(handler, upstream)
