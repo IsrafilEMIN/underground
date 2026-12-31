@@ -1286,10 +1286,11 @@ pr_create_proof_root() {
   pr_sudo /bin/ln -s "$OMP_OLD" "$root/tools/$PR_TOOL/current" || return 1
 
   local rel mode
-  while read -r rel mode; do
+  # fd 3: sudo can read stdin for a password prompt.
+  while read -r -u 3 rel mode; do
     pr_sudo /bin/cp -p "/opt/underground/$rel" "$root/$rel" || return 1
     pr_sudo /bin/chmod "$mode" "$root/$rel" || return 1
-  done < <(proof_manifest_rows "$PR_REPO") || return 1
+  done 3< <(proof_manifest_rows "$PR_REPO") || return 1
 
   printf 'user %s %s\nhome %s\n' "$account_name" "$account_uid" "$agent_home" >"$stage/record" || return 1
   chmod 600 "$stage/record" || return 1

@@ -1600,9 +1600,14 @@ upgrade_and_revert() {
   start_omp_session "$old_session" "$OMP_OLD"
   g -C "$checkout" show "$initial_commit:places.yml" >"$checkout/places.yml" ||
     die "cannot restore the initial proof placements"
+  # A sync between the push and the approval would raise an extra withdrawal alert pair.
+  launchctl bootout "gui/$owner_uid/underground.sources" >/dev/null 2>&1 ||
+    die "cannot stop the owner sync agent before the held file removal"
+  sync_booted_out=1
   /bin/rm -f "$checkout/proof-tools/held.txt" || die "cannot remove the held proof file"
   c2=$(push_tools new "switch omp to $OMP_NEW and gh to $GH_SECOND") || die "cannot push the switched tools.yml"
   approve_held_removal
+  bootstrap_sync
   # A sync before approval can still show the previous withdrawal refusal.
   wait_status_ok "$c2" "$OMP_NEW" "$GH_SECOND"
   wait_result_commit "$c2" done
@@ -1723,6 +1728,7 @@ automatic_retry_case() {
   mark=$(capture_lines) || die "cannot read the local alert capture"
   commit=$(push_tools retry "request gh $version from an unavailable .invalid url") || die "cannot push retry proof tools.yml"
   wait_result_commit "$commit" done
+  first_result=$(<"$folder/tools/result.json") || die "cannot read the first retry result"
   verify_result_shape "$commit" done
   verify_tool_result omp "$OMP_OLD" 0
   [[ $(retry_gh_field exit) == 69 ]] || die "retry proof gh exit is not 69"
@@ -1730,7 +1736,6 @@ automatic_retry_case() {
   [[ $(retry_gh_field error) == download-unreachable ]] || die "retry proof error is not download-unreachable"
   [[ $(retry_gh_field retry) == after-300s ]] || die "retry proof retry is not after-300s"
   [[ $(retry_gh_field active_version) == "$GH_SECOND" ]] || die "retry proof active version is not gh $GH_SECOND"
-  first_result=$(<"$folder/tools/result.json") || die "cannot read the first retry result"
   [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "retry proof moved gh current"
   [[ ! -e $folder/tools/gh/$version && ! -L $folder/tools/gh/$version ]] || die "retry proof stored gh $version"
   wait_status_ok "$commit" "$OMP_OLD" ""
@@ -1811,9 +1816,9 @@ invalid_tools_list() {
   agent_omp_ok "$OMP_OLD" || die "invalid tools.yml broke omp"
   ok "invalid tools.yml was refused as tools-invalid; old wish stayed; one begin alert over two runs"
   recover_commit=$(push_tools recover "recover after invalid tools.yml") || die "cannot push recovery after invalid list"
-  read_status || die "cannot read status at recovery push"
-  wait_result_commit "$recover_commit" done "$(status_last_run)"
+  # A sync that fetched the invalid commit can still publish tools-invalid; wait for the recovered status first.
   wait_status_ok "$recover_commit" "$OMP_OLD" "$GH_SECOND"
+  wait_result_commit "$recover_commit" done
   end_n=$(alert_count_after end tools-invalid "$mark") || die "cannot read the local alert capture"
   [[ $end_n == 1 ]] || die "expected one end alert for tools-invalid, got $end_n"
   assert_status "$recover_commit" ok ""

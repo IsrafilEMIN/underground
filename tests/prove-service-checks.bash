@@ -16,19 +16,32 @@ ps_proof_locked_sync() {
   # The helper holds services.lock. Wait for a complete automatic sync attempt.
   "$PS_RUBY" -rjson -ropen3 -e '
     root, host, published, target = ARGV
-    snapshot = File.read(published)
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    sync = File.open("#{root}/owner/sync.lock", File::RDWR | File::CREAT, 0o600)
+    lock_deadline = clock.call + 30
+    until sync.flock(File::LOCK_EX | File::LOCK_NB)
+      abort "no sync lock" if clock.call >= lock_deadline
+      sleep 0.1
+    end
     job = lambda do
       text, status = Open3.capture2("/bin/launchctl", "print", target)
       abort "cannot read sync job" unless status.success?
       running = text.match?(/^\s*(?:state = running|pid = [1-9]\d*)$/)
-      [Integer(text[/^\s*runs = (\d+)/, 1]), running, text[/^\s*last exit (?:code|status) = (\d+)/, 1]]
+      code = text[/^\s*last exit (?:code|status) = (\d+)/, 1]
+      [Integer(text[/^\s*runs = (\d+)/, 1]), running, code]
     end
-    before = job.call.first
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+    begin
+      snapshot = File.read(published)
+      before = job.call.first
+    ensure
+      sync.flock(File::LOCK_UN)
+      sync.close
+    end
+    deadline = clock.call + 30
     loop do
       runs, running, code = job.call
       break if runs > before && !running && code == "75"
-      abort "no busy sync exit" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      abort "no busy sync exit" if clock.call >= deadline
       sleep 0.5
     end
     abort "busy sync changed status" unless File.read(published) == snapshot

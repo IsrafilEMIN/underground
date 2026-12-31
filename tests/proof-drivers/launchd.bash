@@ -172,13 +172,31 @@ fork do
   STDIN.reopen('/dev/null')
   STDOUT.reopen('/dev/null', 'w')
   STDERR.reopen('/dev/null', 'w')
-  exec('/usr/bin/ruby', '-e',
-       'f = File.open(ARGV[0], "r+"); exit 1 unless f.flock(File::LOCK_EX | File::LOCK_NB); File.write(ARGV[1], Process.pid.to_s); sleep 30',
-       res, pidfile, token)
+  code = 'f = File.open(ARGV[0], "r+"); ' +
+         'exit 1 unless f.flock(File::LOCK_EX | File::LOCK_NB); ' +
+         'File.write(ARGV[1], Process.pid.to_s); sleep'
+  exec('/usr/bin/ruby', '-e', code, res, pidfile, token)
 end
 exit 0
 RUBY
   chmod 700 "$1"
+}
+
+pd_stop_holder() {
+  local base="$PS_OWNER_HOME/.local/state/underground/services" pidfile pid token cmd
+  pidfile="$base/proof-services-holder.marker"
+  [[ -f $pidfile && ! -L $pidfile ]] || return 0
+  pid=$(<"$pidfile")
+  [[ $pid =~ ^[1-9][0-9]+$ ]] || return 0
+  if [[ -n ${PS_PROOF_RES:-} && -f $PS_PROOF_RES ]]; then
+    token="proof-services-holder-$(stat -f %i "$PS_PROOF_RES")"
+  else
+    token="$base/proof-services-resource.marker"
+  fi
+  cmd=$(/bin/ps -ww -p "$pid" -o command= 2>/dev/null) || return 0
+  [[ $cmd == *"$token"* ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  ps_wait_pid_gone "$pid" 5 || return 1
 }
 
 pd_held() {

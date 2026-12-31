@@ -820,7 +820,7 @@ ps_ssh_close() {
 ps_agent_ssh() {
   local command=$1
   (( PS_SSH_OPEN )) || return 255
-  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} "$PS_ACCOUNT_NAME@127.0.0.1" "$command" </dev/null
+  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} "$PS_ACCOUNT_NAME@127.0.0.1" "$command"
 }
 
 ps_agent_ssh_in() {
@@ -1330,6 +1330,7 @@ ps_cleanup_services() {
   local bad=0
   (( PS_RUNTIME_OWNED )) || return 1
   ps_stop_lock_helper
+  if declare -F pd_stop_holder >/dev/null && ! pd_stop_holder; then bad=1; fi
   ps_disable_all_services || bad=1
   if (( PS_RUNTIME_INSTALLED )) && ps_runtime_is_ours &&
      [[ -n ${PS_CHECKOUT:-} && -d $PS_CHECKOUT/.git && -f $PS_CHECKOUT/services.yml ]]; then
@@ -2366,7 +2367,7 @@ ps_old_disabled_line() {
 }
 
 ps_proof_agent_timed() {
-  local agent_plist before_hash before_runs after_runs last_run n
+  local agent_plist before_hash before_runs after_runs last_run n deadline last_exit timeout
   ps_step 'Proof: agent timed every job (launchd, receiver and log)'
   ps_switch_capture --wait 20 on atick
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching on agent timed service atick failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
@@ -2392,15 +2393,23 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
     ps_die 'agent atick plist ProgramArguments are not ug-run --job atick' 1
   if ps_agent_loaded atick; then :; else ps_die 'agent atick job is not loaded in user domain' 1; fi
   ps_wait_agent_marker atick 2 40
-  sleep 1
-  ps_agent_state_file atick || ps_die 'cannot read agent atick state' 1
   ps_agent_capture "/bin/launchctl print user/\$(/usr/bin/id -u)/underground.svc.atick"
   before_runs=$(printf '%s\n' "$PS_AGENT_OUT" | /usr/bin/sed -nE 's/^[[:space:]]*runs = ([0-9]+).*/\1/p' | /usr/bin/head -1)
   [[ $before_runs =~ ^[0-9]+$ ]] || ps_die 'could not read the agent atick launchd run counter before sync reconcile' 1
-  n=$(ps_json_scalar "$PS_WORK/agent-state.json" runs)
-  [[ $n =~ ^[0-9]+$ && $n -ge 2 ]] || ps_die "agent atick state runs is not >=2 (got $n)" 1
-  ps_expect_eq 0 "$(ps_json_scalar "$PS_WORK/agent-state.json" last_exit)" 'agent atick last_exit'
-  ps_expect_eq false "$(ps_json_scalar "$PS_WORK/agent-state.json" timeout)" 'agent atick timeout'
+  deadline=$((SECONDS + 30))
+  while :; do
+    ps_agent_state_file atick || ps_die 'cannot read agent atick state' 1
+    n=$(ps_json_scalar "$PS_WORK/agent-state.json" runs)
+    last_exit=$(ps_json_scalar "$PS_WORK/agent-state.json" last_exit)
+    timeout=$(ps_json_scalar "$PS_WORK/agent-state.json" timeout)
+    if [[ $n =~ ^[0-9]+$ && $n -ge 2 ]]; then break; fi
+    if (( SECONDS >= deadline )); then
+      ps_die "agent atick state runs is not >=2 (got $n)" 1
+    fi
+    sleep 0.5
+  done
+  ps_expect_eq 0 "$last_exit" 'agent atick last_exit'
+  ps_expect_eq false "$timeout" 'agent atick timeout'
   ps_agent_capture "/usr/bin/stat -f '%Lp %u' $(ps_shq "$PS_AGENT_HOME/.local/state/underground/log.jsonl")"
   ps_expect_eq "600 $PS_ACCOUNT_UID" "$PS_AGENT_OUT" 'agent log file owner and mode'
   ps_agent_capture "$(ps_shq "$PS_FOLDER/bin/ug-log") --config $(ps_shq "$PS_FOLDER/config/services-agent.json") atick --last 20 --json"
@@ -2495,8 +2504,13 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq switch-refused "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'duplicate ptick switch id'
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list stays single'
   # concurrent services.lock refuses without starting anything
-  "$PS_RUBY" -e 'f=File.open(ARGV[0], File::RDWR|File::CREAT, 0o600); f.flock(File::LOCK_EX); STDOUT.write("locked\n"); STDOUT.flush; sleep 60' \
-    "$PS_FOLDER/owner/services.lock" >"$PS_WORK/lock.out" 2>/dev/null &
+  "$PS_RUBY" -e '
+    f = File.open(ARGV[0], File::RDWR | File::CREAT, 0o600)
+    f.flock(File::LOCK_EX)
+    STDOUT.write("locked\n")
+    STDOUT.flush
+    sleep
+  ' "$PS_FOLDER/owner/services.lock" >"$PS_WORK/lock.out" 2>/dev/null &
   PS_LOCK_PID=$!
   i=0
   while [[ ! -s $PS_WORK/lock.out ]]; do
@@ -2553,7 +2567,7 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
 }
 
 ps_proof_service_error_status() {
-  local file failures deadline rc=0
+  local file failures runs missed_total detail deadline rc=0
   ps_step 'Proof: failing service publishes service:pfail during sync and recovers'
   /bin/rm -f -- "$(ps_owner_marker_path pfail)" || true
   ps_switch_capture --wait 20 on pfail
@@ -2562,10 +2576,20 @@ ps_proof_service_error_status() {
   file="$PS_OWNER_HOME/.local/state/underground/services/pfail.json"
   deadline=$((SECONDS + 45))
   while :; do
-    failures=$(ps_owner_state_field "$file" failures 2>/dev/null || printf '')
+    detail=$("$PS_RUBY" -rjson -e '
+      doc = begin
+        JSON.parse(File.read(ARGV[0]))
+      rescue StandardError
+        nil
+      end
+      values = doc.is_a?(Hash) ? doc.values_at("failures", "runs", "missed_total") : []
+      puts values.map { |v| v.is_a?(Integer) ? v.to_s : "unknown" }.join(" ")
+    ' "$file" 2>/dev/null || printf 'unknown unknown unknown')
+    read -r failures runs missed_total <<<"$detail"
     if [[ $failures =~ ^[0-9]+$ ]] && (( failures >= 3 )); then break; fi
     if (( SECONDS >= deadline )); then
-      ps_die "pfail did not record three failed runs in 45s: failures=${failures:-unknown}, runs=$(ps_owner_state_field "$file" runs || printf unknown), missed_total=$(ps_owner_state_field "$file" missed_total || printf unknown)" 124
+      detail="failures=${failures:-unknown}, runs=${runs:-unknown}, missed_total=${missed_total:-unknown}"
+      ps_die "pfail did not record three failed runs in 45s: $detail" 124
     fi
     sleep 1
   done
@@ -2838,15 +2862,19 @@ exit(s.is_a?(Hash) && s["enabled"]==false && s["held"]==true && s["requires"].is
 
 ps_proof_calendar_and_oncall() {
   local pat_plist ok aone_base now target hm hour minute wait_limit before fired
+  local target_iso next_run matched state_file deadline last_exit
   ps_step 'Proof: at schedule fires in the next minute, and on-call jobs'
-  now=$(/bin/date +%s)
-  target=$(( (now / 60 + 1) * 60 ))
-  if (( target - now < 90 )); then target=$(( target + 60 )); fi
-  hm=$(/bin/date -r "$target" '+%H:%M') || ps_die 'cannot format the at target time' 1
-  hour=$((10#${hm%%:*}))
-  minute=$((10#${hm##*:}))
-  wait_limit=$(( target - now + 45 ))
-  "$PS_RUBY" -e '
+  state_file="$PS_OWNER_HOME/.local/state/underground/services/pat.json"
+  while :; do
+    now=$(/bin/date +%s)
+    target=$(( (now + 149) / 60 * 60 ))
+    hm=$(/bin/date -r "$target" '+%H:%M') || ps_die 'cannot format the at target time' 1
+    target_iso=$(/bin/date -u -r "$target" '+%Y-%m-%dT%H:%M:%SZ') ||
+      ps_die 'cannot format the at target timestamp' 1
+    hour=$((10#${hm%%:*}))
+    minute=$((10#${hm##*:}))
+    wait_limit=$(( target - now + 45 ))
+    "$PS_RUBY" -e '
 path, hm = ARGV[0], ARGV[1]
 lines = File.read(path).lines
 idx = lines.index { |l| l == "  - name: pat\n" }
@@ -2863,28 +2891,74 @@ end
 abort "pat when line missing" unless found
 File.write(path, lines.join)
 ' "$PS_CHECKOUT/services.yml" "$hm" || ps_die 'cannot set the pat schedule' 1
-  ps_commit_push "proof at schedule $hm"
-  ps_wait_status_ok "$PS_LAST_COMMIT" 30
-  if (( $(/bin/date +%s) >= target )); then ps_die "missed the at target $hm before enabling pat" 1; fi
-  before=$(ps_owner_marker_count pat)
-  ps_switch_capture --wait 20 on pat
-  [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching pat on failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
-  ps_expect_eq pat "$(ps_owner_enabled_list)" 'enabled list after pat on'
-  pat_plist=$(ps_owner_plist pat)
-  [[ -f $pat_plist && ! -L $pat_plist ]] || ps_die 'owner pat plist is missing' 1
-  ps_owner_loaded pat || ps_die 'owner pat job is not loaded' 1
-  ps_plist_to_json "$pat_plist" "$PS_WORK/plist.json" || ps_die 'cannot parse the owner pat plist' 1
-  ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'at job checks for missed work when loaded'
-  "$PS_RUBY" -rjson -e '
+    ps_commit_push "proof at schedule $hm"
+    ps_wait_status_ok "$PS_LAST_COMMIT" 30
+    if (( $(/bin/date +%s) >= target )); then
+      ps_die "missed the at target $hm before enabling pat" 1
+    fi
+    before=$(ps_owner_marker_count pat)
+    ps_switch_capture --wait 20 on pat
+    [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching pat on failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+    ps_expect_eq pat "$(ps_owner_enabled_list)" 'enabled list after pat on'
+    pat_plist=$(ps_owner_plist pat)
+    [[ -f $pat_plist && ! -L $pat_plist ]] || ps_die 'owner pat plist is missing' 1
+    ps_owner_loaded pat || ps_die 'owner pat job is not loaded' 1
+    ps_plist_to_json "$pat_plist" "$PS_WORK/plist.json" || ps_die 'cannot parse the owner pat plist' 1
+    ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'at job checks for missed work when loaded'
+    "$PS_RUBY" -rjson -e '
 d=JSON.parse(File.read(ARGV[0])); c=d["StartCalendarInterval"]
 exit(c.is_a?(Hash) && c["Hour"] == ARGV[1].to_i && c["Minute"] == ARGV[2].to_i && d["StartInterval"].nil? ? 0 : 1)
 ' "$PS_WORK/plist.json" "$hour" "$minute" || ps_die "at plist calendar is not $hm without StartInterval" 1
+    matched=0
+    while (( $(/bin/date +%s) < target )); do
+      next_run=$(ps_owner_state_field "$state_file" next_run 2>/dev/null || printf '')
+      if [[ $next_run == "$target_iso" ]]; then
+        matched=1
+        break
+      fi
+      if (( $(ps_owner_marker_count pat) > before )); then
+        ps_die "pat marker appeared before the target time $hm" 1
+      fi
+      sleep 0.2
+    done
+    if (( matched )); then break; fi
+    ps_switch_capture --wait 20 off pat
+    [[ $PS_SWITCH_RC == 0 ]] ||
+      ps_die "switching unscheduled pat off failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+    ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after unscheduled pat off'
+    [[ ! -e $pat_plist && ! -L $pat_plist ]] || ps_die 'unscheduled pat plist remains after off' 1
+    if ps_owner_loaded pat; then ps_die 'unscheduled pat job remains loaded after off' 1; fi
+    /bin/rm -f -- "$state_file"
+  done
   ps_wait_owner_marker pat $((before + 1)) "$wait_limit" ||
     ps_die "the at job pat did not fire at $hm within ${wait_limit}s" 124
   fired=$(/bin/date +%s)
   (( fired >= target )) || ps_die "pat marker appeared before the target time $hm" 1
-  sleep 1
-  ps_expect_eq 0 "$(ps_owner_state_field "$PS_OWNER_HOME/.local/state/underground/services/pat.json" last_exit)" 'pat fired run last_exit'
+  deadline=$((SECONDS + 15))
+  while :; do
+    last_exit=$(ps_owner_state_field "$state_file" last_exit 2>/dev/null || printf '')
+    "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pat --last 20 --json \
+      >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" || true
+    if [[ $last_exit == 0 ]] &&
+       "$PS_RUBY" -rjson -e '
+needle, since = ARGV
+ok = STDIN.each_line.any? do |line|
+  d = begin
+    JSON.parse(line)
+  rescue StandardError
+    nil
+  end
+  d.is_a?(Hash) && d["time"].is_a?(String) && d["text"].is_a?(String) &&
+    d["time"] >= since && d["text"].include?(needle)
+end
+exit(ok ? 0 : 1)
+' 'service pat exited 0' "$target_iso" <"$PS_WORK/owner-log.out" 2>/dev/null; then
+      break
+    fi
+    (( SECONDS < deadline )) || break
+    sleep 0.2
+  done
+  ps_expect_eq 0 "$last_exit" 'pat fired run last_exit'
   "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pat --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
     ps_die 'owner ug-log pat failed' 1
   ps_expect_log_since 'service pat exited 0' "$(<"$PS_WORK/owner-log.out")" 'pat fired log line'
@@ -2997,13 +3071,86 @@ ps_proof_oncall_timeout_and_route() {
 }
 
 ps_proof_timed_timeout_rollback() {
-  local old_before old_after
+  local old_before old_after state_file
   ps_step 'Proof: user-triggered exclusive switch rollback with old test job'
+  state_file="$PS_OWNER_HOME/.local/state/underground/services/pslowtick.json"
+  /bin/rm -f -- "$state_file"
+  "$PS_RUBY" -rjson -rtimeout -e '
+    root, config, state, out = ARGV
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    deadline = clock.call + 30
+    busy = lambda do |status|
+      status.exitstatus == 75 && JSON.parse(File.read(out)).fetch("id", nil) == "switch-busy"
+    rescue StandardError
+      false
+    end
+    loop do
+      pid = Process.spawn(
+        "#{root}/bin/ug-switch", "--config", config, "--json", "--wait", "60", "on", "pslowtick",
+        out: out, err: File::NULL
+      )
+      found = false
+      status = nil
+      loop do
+        begin
+          doc = JSON.parse(File.read(state))
+          found = doc.is_a?(Hash) && doc["timeout"] == true && doc["pending"].is_a?(Hash)
+        rescue StandardError
+          found = false
+        end
+        break if found
+        exited = Process.waitpid2(pid, Process::WNOHANG)
+        if exited
+          status = exited[1]
+          break
+        end
+        if clock.call >= deadline
+          Process.kill("TERM", pid) rescue nil
+          Process.wait2(pid) rescue nil
+          abort "pslowtick did not record its timeout"
+        end
+        sleep 0.1
+      end
+      unless found
+        abort "pslowtick timeout switch failed" unless status
+        if busy.call(status)
+          abort "pslowtick timeout switch stayed busy" if clock.call >= deadline
+          sleep 0.2
+          next
+        end
+        abort "pslowtick timeout switch failed"
+      end
+      Process.kill("TERM", pid) rescue nil
+      begin
+        Timeout.timeout(15) { _, status = Process.wait2(pid) }
+      rescue Timeout::Error
+        Process.kill("KILL", pid) rescue nil
+        Process.wait2(pid) rescue nil
+        abort "pslowtick timeout switch did not stop"
+      end
+      abort "pslowtick timeout switch failed" unless status.exitstatus == 1
+      break
+    end
+  ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$state_file" "$PS_WORK/switch.json" ||
+    ps_die 'pslowtick did not record its timeout before the rollback proof' 1
+  ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after timeout proof rollback'
+  [[ ! -e $(ps_owner_plist pslowtick) && ! -L $(ps_owner_plist pslowtick) ]] ||
+    ps_die 'pslowtick plist remains after timeout proof' 1
+  if ps_owner_loaded pslowtick; then ps_die 'pslowtick job remains loaded after timeout proof' 1; fi
+  ps_expect_pending_timeout pslowtick
+  "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pslowtick --last 20 --json \
+    >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
+    ps_die 'owner ug-log pslowtick failed' 1
+  ps_expect_log_since 'service pslowtick timed out' "$(<"$PS_WORK/owner-log.out")" 'pslowtick timeout log line'
+  ps_check_applied_empty
+  /bin/rm -f -- "$state_file"
   ps_prepare_old_job
   old_before=$(ps_owner_marker_count old)
   ps_old_job_locked || ps_die 'old test job is not loaded before rollback test' 1
   ps_prepare_handover_proof pslowtick proof-timeout
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-timeout --wait 6 on pslowtick
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" \
+    --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" \
+    --move-id proof-timeout --wait 6 on pslowtick
   ps_expect_eq 124 "$PS_SWITCH_RC" 'timed timeout switch ends with 124'
   ps_expect_eq switch-timeout "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'timed timeout error id'
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list restored after timeout rollback'
@@ -3013,10 +3160,6 @@ ps_proof_timed_timeout_rollback() {
   ps_wait_owner_marker old $((old_before + 1)) 15 ||
     ps_die 'old test job did not run again after rollback' 1
   [[ $(ps_old_disabled_line) != disabled ]] || ps_die 'old test job stayed disabled after rollback restore' 1
-  ps_expect_pending_timeout pslowtick
-  "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pslowtick --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
-    ps_die 'owner ug-log pslowtick failed' 1
-  ps_expect_log_since 'service pslowtick timed out' "$(<"$PS_WORK/owner-log.out")" 'pslowtick timeout log line'
   ps_check_applied_empty
   ps_stop_old_job
   if ps_old_job_locked; then ps_die 'old test job is still loaded after cleanup' 1; fi
