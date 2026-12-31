@@ -1349,7 +1349,7 @@ pr_seed_sessions() {
       return 1
     fi
     pr_agent_run "$account_name" /bin/cp -- "$imported" "$dest" || return 1
-    pr_agent_run "$account_name" /bin/chmod 644 -- "$dest" || return 1
+    pr_agent_run "$account_name" /bin/chmod -- 644 "$dest" || return 1
   done
   # Both noninteractive resumes need the working directory recorded at import.
   return 0

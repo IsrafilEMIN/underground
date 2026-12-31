@@ -26,7 +26,7 @@ repo=$(CDPATH='' cd -P "${script%/*}/../.." && pwd -P) || die 'cannot find the s
 work=$(mktemp -d /private/tmp/ug-recovery-stage.XXXXXX) || die 'cannot make the proof work folder'
 cleanup() {
   if [[ -n ${work:-} && -d $work && $work == /private/tmp/ug-recovery-stage.* ]]; then
-    chmod -R u+w -- "$work" 2>/dev/null || true
+    chmod -R -- u+w "$work" 2>/dev/null || true
     rm -rf -- "$work" 2>/dev/null || true
   fi
 }

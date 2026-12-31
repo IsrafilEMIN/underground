@@ -69,7 +69,7 @@ runtime_exists() {
 proof_cleanup_tmp() {
   local dir=$1 pattern=${2:-}
   if [[ -n ${dir:-} && -d $dir && ( -z $pattern || $dir == $pattern ) ]]; then
-    /bin/chmod -R u+rwx -- "$dir" 2>/dev/null || true
+    /bin/chmod -R -- u+rwx "$dir" 2>/dev/null || true
     /bin/rm -rf -- "$dir" 2>/dev/null || true
   fi
 }
