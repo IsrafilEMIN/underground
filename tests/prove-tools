@@ -960,12 +960,14 @@ result_get() {
 }
 
 wait_result_commit() {
-  local commit=$1 want_state=$2 deadline=$((SECONDS + TOOLS_WAIT)) st cm problem previous=${3:-}
+  local commit=$1 want_state=$2 deadline=$((SECONDS + TOOLS_WAIT)) st cm pair problem previous=${3:-}
   while :; do
     if [[ -f $folder/tools/result.json && ! -L $folder/tools/result.json ]]; then
-      st=$(result_get 'd["state"]') || st=''
-      cm=$(result_get 'd["commit"]') || cm=''
-      if [[ $st == "$want_state" && $cm == "$commit" ]]; then return 0; fi
+      # One parse: two reads could pair the old state with the next result's commit.
+      pair=$(result_get '[d["state"], d["commit"]]') || pair=''
+      st=${pair%%,*}
+      cm=${pair#*,}
+      if [[ $pair == "$want_state,$commit" ]]; then return 0; fi
     fi
     if [[ -f $published && ! -L $published ]]; then
       problem=$("$RUBY" -rjson -e '

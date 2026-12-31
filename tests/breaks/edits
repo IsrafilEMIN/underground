@@ -5554,6 +5554,12 @@
 +          tx.undo!
 +          raise Refused.new('io_error')
 
+@ 49.45 tests/prove-tools
+-      if [[ $pair == "$want_state,$commit" ]]; then return 0; fi
++      st=$(result_get 'd["state"]') || st=''
++      cm=$(result_get 'd["commit"]') || cm=''
++      if [[ $st == "$want_state" && $cm == "$commit" ]]; then return 0; fi
+
 @ 71.2 tests/proof-lib/ssh.bash
 -  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command" </dev/null
 +  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
