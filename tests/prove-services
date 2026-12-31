@@ -820,7 +820,7 @@ ps_ssh_close() {
 ps_agent_ssh() {
   local command=$1
   (( PS_SSH_OPEN )) || return 255
-  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} "$PS_ACCOUNT_NAME@127.0.0.1" "$command"
+  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} "$PS_ACCOUNT_NAME@127.0.0.1" "$command" </dev/null
 }
 
 ps_agent_ssh_in() {

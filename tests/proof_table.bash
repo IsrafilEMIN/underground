@@ -105,3 +105,21 @@ t_71_1() {
   assert_eq 1 "$rc" 'a restore step that does not complete must fail'
   assert_contains 'restore step was skipped' "$out" 'the skipped restore failure names the step'
 }
+
+t_71_2() {
+  ug_mktemp_dir
+  local fake=$UG_TMPDIR/ssh out
+  printf '#!/bin/bash\n/bin/cat >/dev/null\n' >"$fake" || fail 'cannot write the stdin-reading ssh stand-in'
+  chmod 755 "$fake" || fail 'cannot make the ssh stand-in executable'
+  out=$(
+    source "$UG_REPO_ROOT/tests/proof-lib/ssh.bash" || exit 90
+    SSH=$fake
+    ssh_base=()
+    account_name=underground
+    while IFS= read -r id; do
+      agent_ssh /usr/bin/true
+      printf '%s\n' "$id"
+    done <<<$'bad-checksum\nbad-start\nmissing-release'
+  )
+  assert_eq $'bad-checksum\nbad-start\nmissing-release' "$out" 'an agent SSH call inside a case loop keeps the other cases'
+}

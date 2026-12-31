@@ -70,7 +70,7 @@ mac|C12 C13 final client journey, installed wall, reader parity and proof-driver
 mac|offline C14/C15 transfer, restore, retirement and evidence proof cases|65.1 65.2 65.3 65.4 65.5 65.6 65.7 65.8 65.9 65.10 65.11 65.12 65.13 65.14 65.15 65.16 65.17 65.18 65.19 65.20 65.21 65.22 65.23 65.24 65.25 65.26 65.27 65.28 65.29 65.30 65.31 65.32 65.33 65.34 65.35 65.36 65.37 65.38 65.39 65.40 65.41 65.42 65.43 65.44 65.45 65.46 65.47 65.48 65.49 65.50 65.51 65.52 65.53 65.54
 mac|offline C01-C04 contract gaps, account/firewall proof wrappers and validator staging proofs|60.1 60.2 60.3 60.4 60.5 60.6 60.7 60.8 60.9 60.10 60.11 60.12 60.13 60.14 60.15 60.16 60.17 60.18 60.19 60.20 60.21 60.22 60.23 60.24 60.25 60.26 60.27 60.28 60.29 60.30 60.31 60.32 60.33 60.34 60.35 60.36 60.37 60.38 60.39 60.40 60.41 60.42 60.43 60.44 60.45 60.46 60.47
 mac|C05-C07 tool, installer, retry and staging contract gaps|61.1 61.2 61.3 61.4 61.5 61.6 61.7 61.8 61.9 61.10 61.20 61.21 61.22 61.23 61.24 61.25 61.26 61.27 61.28 61.29 61.30 61.31 61.32 61.40 61.41 61.42 61.43 61.50 61.51 61.52 61.53 61.54 61.55 61.56 61.60 61.61 61.62 61.63 61.64 61.65 61.66 61.67 61.68 61.69 61.70 61.71 61.72 61.73
-both|proof declaration table runner|71.1
+both|proof declaration table runner|71.1 71.2
 mac|shared primitive contract regressions|40.52 46.6 50.99 52.20
 mac|primitive regressions for safe chains, wish flags, private modes, stdin EPIPE and ESRCH|52.22 52.21 49.43 50.101 50.100
 mac|process output left in the pipe after exit is drained|50.102

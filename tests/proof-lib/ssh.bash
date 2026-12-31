@@ -30,9 +30,10 @@ ssh_close() {
   fi
 }
 
+# stdin is closed: ssh would read the rest of a caller's `while read` input.
 agent_ssh() {
   local command=$1
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
+  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command" </dev/null
 }
 
 agent_ssh_in() {

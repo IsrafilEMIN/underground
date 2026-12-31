@@ -5554,6 +5554,10 @@
 +          tx.undo!
 +          raise Refused.new('io_error')
 
+@ 71.2 tests/proof-lib/ssh.bash
+-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command" </dev/null
++  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
+
 @ 48.101 core/lib/tools-setup.bash
 -  ug_sync_plist_remove "$p" "$(ug_tools_daemon_logical)" ug_tools_render_daemon
 +  ug_sync_plist_remove "$p" "$ug_tools_daemon_logical" ug_tools_render_daemon
