@@ -3257,7 +3257,25 @@ ps_proof_timed_timeout_rollback() {
   "$PS_RUBY" -rjson -rtimeout -e '
     root, config, state, out = ARGV
     clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
-    deadline = clock.call + 30
+    # The switch itself may wait up to 60 s for services.lock; allow that plus the 1 s limit and margin.
+    deadline = clock.call + 90
+    err = "#{out}.err"
+    detail = lambda do
+      text = []
+      text << "switch stderr: #{File.read(err).lines.last(20).join.strip}" if File.file?(err)
+      text << "switch stdout: #{File.read(out).lines.last(20).join.strip}" if File.file?(out)
+      text << "state: #{File.file?(state) ? File.read(state).strip[0, 2000] : "absent"}"
+      log = File.join(File.dirname(File.dirname(state)), "log.jsonl")
+      if File.file?(log)
+        lines = File.read(log).lines.grep(/pslowtick/).last(10)
+        text << "log: #{lines.join.strip}"
+      end
+      label = "user/#{Process.uid}/underground.svc.pslowtick"
+      job = IO.popen(["/bin/launchctl", "print", label], err: [:child, :out], &:read).to_s
+      keep = job.lines.grep(/^\t(state|runs|last exit code|pid|run interval) = /)
+      text << "launchd #{label}: #{keep.empty? ? job.lines.first(3).join.strip : keep.join.strip}"
+      text.join("\n")
+    end
     busy = lambda do |status|
       status.exitstatus == 75 && JSON.parse(File.read(out)).fetch("id", nil) == "switch-busy"
     rescue StandardError
@@ -3266,7 +3284,7 @@ ps_proof_timed_timeout_rollback() {
     loop do
       pid = Process.spawn(
         "#{root}/bin/ug-switch", "--config", config, "--json", "--wait", "60", "on", "pslowtick",
-        out: out, err: File::NULL
+        out: out, err: err
       )
       found = false
       status = nil
@@ -3286,18 +3304,18 @@ ps_proof_timed_timeout_rollback() {
         if clock.call >= deadline
           Process.kill("TERM", pid) rescue nil
           Process.wait2(pid) rescue nil
-          abort "pslowtick did not record its timeout"
+          abort "pslowtick did not record its timeout in 90 s\n#{detail.call}"
         end
         sleep 0.1
       end
       unless found
-        abort "pslowtick timeout switch failed" unless status
+        abort "pslowtick timeout switch failed\n#{detail.call}" unless status
         if busy.call(status)
-          abort "pslowtick timeout switch stayed busy" if clock.call >= deadline
+          abort "pslowtick timeout switch stayed busy\n#{detail.call}" if clock.call >= deadline
           sleep 0.2
           next
         end
-        abort "pslowtick timeout switch failed"
+        abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}"
       end
       Process.kill("TERM", pid) rescue nil
       begin
@@ -3305,9 +3323,9 @@ ps_proof_timed_timeout_rollback() {
       rescue Timeout::Error
         Process.kill("KILL", pid) rescue nil
         Process.wait2(pid) rescue nil
-        abort "pslowtick timeout switch did not stop"
+        abort "pslowtick timeout switch did not stop\n#{detail.call}"
       end
-      abort "pslowtick timeout switch failed" unless status.exitstatus == 1
+      abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}" unless status.exitstatus == 1
       break
     end
   ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$state_file" "$PS_WORK/switch.json" ||
@@ -3796,12 +3814,16 @@ ps_main() {
   PS_HOST_EXTRA_YAML=''
   ps_init "$@"
   ps_collect_proofs
-  if (( PS_FAIL_COUNT > 0 || PS_COLLECT_RECOVERY_FAILED )); then
+  if (( PS_COLLECT_RECOVERY_FAILED )); then
     ps_print_fail_summary
     exit 1
   fi
   PS_DIAG_KIND=''
-  if (( PS_SERVE )); then ps_proof_serve; fi
+  if (( PS_SERVE )); then ps_collect_run ps_proof_serve; fi
+  if (( PS_FAIL_COUNT > 0 || PS_COLLECT_RECOVERY_FAILED )); then
+    ps_print_fail_summary
+    exit 1
+  fi
   ps_proof_final_cleanup
   ps_teardown || ps_die 'teardown verification failed after the proof' 1
   ps_proof_live_unchanged
