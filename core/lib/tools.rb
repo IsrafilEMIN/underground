@@ -296,7 +296,7 @@ module UG
       name = item['name']
       invalid!("#{where}: name must be a lowercase name, not a reserved store name", source) unless valid_name?(name)
       context = "#{where} (#{name})"
-      invalid!("#{context}: version must be given", source) unless item.key?('version')
+      invalid!("#{where}: version must be given", source) unless item.key?('version')
       version = item['version']
       invalid!("#{context}: version must be exact text, not latest or current", source) unless valid_version?(version)
       state = item.fetch('state', 'active')

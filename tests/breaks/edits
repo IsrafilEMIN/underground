@@ -5632,3 +5632,146 @@
 +    rescue StandardError
 +      nil
 +    end
+
+@ 49.44 core/lib/tools.rb
+-      invalid!("#{where}: version must be given", source) unless item.key?('version')
++      invalid!("#{context}: version must be given", source) unless item.key?('version')
+
+@ 51.32 core/bin/ug-firewall
+-for lib in base firewall launchd; do
+-  if [[ ! -f $src/lib/$lib.bash || -L $src/lib/$lib.bash ]]; then
+-    printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2
+-    exit 70
+-  fi
+-done
+-for lib in base launchd firewall; do
+-  # shellcheck source=/dev/null
+-  source "$src/lib/$lib.bash" || exit 70
+-done
++for lib in base launchd firewall; do
++  if [[ ! -f $src/lib/$lib.bash || -L $src/lib/$lib.bash ]]; then
++    printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2
++    exit 70
++  fi
++  # shellcheck source=/dev/null
++  source "$src/lib/$lib.bash" || exit 70
++done
+
+@ 42.58 core/lib/places.rb
+-        next if keep.include?(old)
+
+@ 46.7 core/lib/sync.rb
+-    raw.each { |path| invalid('security_rules') unless plain_home_rel?(path) }
++    raw.each { |path| invalid('security_rules') unless Paths.plain_relative?(path) }
+
+@ 46.8 core/lib/sync.rb
+-    folded = {}
+-    raw.each_with_object({}) do |(name, spec), out|
+-      out[name] = secret_grant(name, spec, home, default_audience)
+-      key = Files.fold(name)
+-      invalid('secret_grants') if folded[key]
+-      folded[key] = true
+-    end
++    invalid('secret_grants') if Files.key_conflict?(raw.keys, nested: false)
++    raw.each_with_object({}) do |(name, spec), out|
++      out[name] = secret_grant(name, spec, home, default_audience)
++    end
+
+@ 40.53 core/lib/config.bash
+-      (( seen )) || cfg_key_lines+=("$line")
+-      added=1
++      if (( ! seen )); then
++        cfg_key_lines+=("$line")
++        added=1
++      fi
+
+@ 40.54 core/lib/live.bash
+-  for f in "$agents"/underground.*.plist; do
+-    [[ -e $f || -L $f ]] || continue
+-    logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}
+-    case $f in
+-      "$agents"/underground.svc.*.plist)
+-        continue ;;
+-      "$agents"/underground.sources.plist)
+-        (( ${cfg_sync:-0} )) && continue
+-        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+-    esac
+-    ug_refuse 77 "service file $f exists and ug-setup does not make services"
+-  done
+
+@ 40.54 core/lib/live.bash
+-  for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
++  for f in "$agents"/underground.*.plist; do
++    [[ -e $f || -L $f ]] || continue
++    logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}
++    case $f in
++      "$agents"/underground.svc.*.plist)
++        continue ;;
++      "$agents"/underground.sources.plist)
++        (( ${cfg_sync:-0} )) && continue
++        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
++    esac
++    ug_refuse 77 "service file $f exists and ug-setup does not make services"
++  done
++  for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
+
+@ 47.93 core/lib/recovery.rb
+-        [%w[--test-stop-at], :stop_at, :any, { inline: false }],
+-        [%w[--test-pause-at], :pause_at, :any, { inline: false }],
+-        [%w[--test-pause-file], :pause_file, :any, { inline: false }],
++        [%w[--test-stop-at], :stop_at, :any], [%w[--test-pause-at], :pause_at, :any],
++        [%w[--test-pause-file], :pause_file, :any],
+
+@ 47.94 core/lib/recovery.rb
+-  number_names = %w[--test-free-bytes --free-bytes]
+-  option_specs = {}
+-  UG::Recovery::CLI_SPEC[:options].each do |flags, _key, kind, opts|
+-    flags.each do |flag|
+-      option_specs[flag] = { kind: kind, inline: (opts || {}).fetch(:inline, true) }
+-    end
+-  end
+-  index = 0
+-  while index < args.length
+-    arg = args[index]
+-    index += 1
+-    next unless arg.start_with?('--')
+-    if arg.include?('=')
+-      name, value = arg.split('=', 2)
+-      meta = option_specs[name]
+-      unless meta && meta[:kind] != :flag && meta[:inline]
+-        UG::Recovery.usage("unknown option #{arg}")
+-      end
+-      if number_names.include?(name) && !value.match?(/\A\d+\z/)
+-        UG::Recovery.usage('--test-free-bytes needs a whole number')
+-      end
+-    else
+-      meta = option_specs[arg]
+-      UG::Recovery.usage("unknown option #{arg}") unless meta
+-      next if meta[:kind] == :flag
+-      value = args[index]
+-      index += 1 unless value.nil?
+-      UG::Recovery.usage("#{arg} needs a value") if value.nil? || value.empty?
+-      if number_names.include?(arg) && !value.match?(/\A\d+\z/)
+-        UG::Recovery.usage("#{arg} needs a whole number")
+-      end
+-    end
+-  end
++  value_names = %w[--root --home --store --tool --version --confirm --test-stop-at --test-pause-at
++                   --test-pause-file --test-free-bytes --free-bytes]
++  pending = nil
++  args.each do |arg|
++    if pending
++      UG::Recovery.usage("#{pending} needs a value") if arg.empty?
++      pending = nil
++    elsif value_names.include?(arg)
++      pending = arg
++    elsif arg.start_with?('--test-free-bytes=', '--free-bytes=')
++      value = arg.split('=', 2).last
++      UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
++    end
++  end
++  UG::Recovery.usage("#{pending} needs a value") if pending
+
+@ 47.95 core/lib/recovery.rb
+-      if state && out.key?('held')
++      if false
