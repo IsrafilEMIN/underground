@@ -5549,6 +5549,10 @@
 -    ug_refuse 2 "$login_error"
 +    :
 
+@ 48.101 core/lib/tools-setup.bash
+-  ug_sync_plist_remove "$p" "$(ug_tools_daemon_logical)" ug_tools_render_daemon
++  ug_sync_plist_remove "$p" "$ug_tools_daemon_logical" ug_tools_render_daemon
+
 @ 50.102 core/lib/process.rb
 -        buffer << io.read(room).to_s if room.positive?
 +        nil

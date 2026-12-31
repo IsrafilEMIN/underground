@@ -638,7 +638,8 @@ ca_root() {
   CA_OUT=$CA_T/out
   CA_ERR=$CA_T/err
   CA_RC=0
-  ( ug_root_main "$mode" ) >"$CA_OUT" 2>"$CA_ERR" || CA_RC=$?
+  # ug-setup runs with set -uo pipefail; the root code runs here with the same options.
+  ( set -uo pipefail; ug_root_main "$mode" ) >"$CA_OUT" 2>"$CA_ERR" || CA_RC=$?
 }
 
 ca_assert_gone() {

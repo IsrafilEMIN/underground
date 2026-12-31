@@ -78,7 +78,7 @@ ug_tools_daemon_undo() {
     printf 'cannot confirm LaunchDaemon %s is unloaded; keeping its runtime\n' "$ug_tools_daemon_label" >&2
     return 1
   fi
-  ug_sync_plist_remove "$p" "$ug_tools_daemon_logical" ug_tools_render_daemon
+  ug_sync_plist_remove "$p" "$(ug_tools_daemon_logical)" ug_tools_render_daemon
 }
 ug_tools_item_check() { ug_item_check "$1" "$2"; }
 ug_tools_item_undo() { ug_item_undo "$1" "$2"; }

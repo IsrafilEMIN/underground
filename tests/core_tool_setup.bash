@@ -349,6 +349,19 @@ t_48_100() {
   assert_eq 0 "$CA_RC" "sync installs once the job can log in ($(<"$CA_ERR"))"
 }
 
+t_48_101() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  [[ -e $CA_ST/tools_daemon_loaded && -f $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'the tools daemon is installed and loaded'
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync unloads and removes a loaded tools daemon ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove-sync of a loaded tools daemon ends PASS'
+  [[ ! -e $CA_ST/tools_daemon_loaded ]] || fail 'remove-sync leaves the tools daemon loaded'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'remove-sync leaves the tools daemon plist'
+  [[ $(<"$CA_FS/opt/underground/record") != *'toolsdaemon '* ]] || fail 'remove-sync leaves the toolsdaemon record line'
+}
+
 t_48_13() {
   csetup_fixture
   csetup_install_account
